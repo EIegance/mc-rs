@@ -72,6 +72,8 @@ impl fmt::Debug for Value {
 pub enum Token {
     Val(Value),
     Bytes(Vec<u8>),
+    /// `u:<hex>`: a Java string as UTF-16 code units (4 hex digits each).
+    Units(Vec<u16>),
     Word(String),
 }
 
@@ -96,6 +98,28 @@ impl Record {
             Token::Bytes(b) => b,
             other => panic!("line {}: token {n} is not bytes: {other:?}", self.line),
         }
+    }
+
+    /// The `n`-th token as UTF-16 code units.
+    pub fn units(&self, n: usize) -> &[u16] {
+        match &self.tokens[n] {
+            Token::Units(u) => u,
+            other => panic!("line {}: token {n} is not a string: {other:?}", self.line),
+        }
+    }
+
+    /// Raw tokens after the marker word `word` up to (not including) the marker `until`, or the end.
+    pub fn tokens_between(&self, word: &str, until: Option<&str>) -> &[Token] {
+        let start = self
+            .tokens
+            .iter()
+            .position(|t| matches!(t, Token::Word(w) if w == word))
+            .unwrap_or_else(|| panic!("line {}: no '{word}' marker", self.line))
+            + 1;
+        let end = until
+            .and_then(|u| self.tokens[start..].iter().position(|t| matches!(t, Token::Word(w) if w == u)))
+            .map_or(self.tokens.len(), |p| start + p);
+        &self.tokens[start..end]
     }
 
     /// Values following the marker word `word`, up to the next marker or the end of the record.
@@ -159,7 +183,14 @@ fn parse_token(line: usize, t: &str) -> Token {
                 .map(|k| u8::from_str_radix(&v[k..k + 2], 16).unwrap_or_else(|_| bad()))
                 .collect(),
         ),
-        None => Token::Word(t.to_string()),
+        Some(("u", v)) => Token::Units(
+            (0..v.len())
+                .step_by(4)
+                .map(|k| u16::from_str_radix(&v[k..k + 4], 16).unwrap_or_else(|_| bad()))
+                .collect(),
+        ),
+        // Result markers such as `err:EOFException` or `werr:UTFDataFormatException` are words.
+        None | Some(("err" | "werr", _)) => Token::Word(t.to_string()),
         _ => bad(),
     }
 }

@@ -1,5 +1,9 @@
 //! Minecraft 1.6.4 game logic ported to Rust, bug-for-bug. Every module is verified against golden data
 //! recorded from the original game (`oracle/`, `tools/scripts/oracle.py`); see docs/FIDELITY.md.
 
+pub mod compression;
+pub mod level;
 pub mod math_helper;
+pub mod nbt;
 pub mod noise;
+pub mod region;

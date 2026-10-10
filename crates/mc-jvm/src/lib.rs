@@ -7,9 +7,14 @@
 //! - float/double `%` is truncated remainder (C `fmod`), but use [`java_frem`]/[`java_drem`] for exact NaN bits.
 //! - `StrictMath` = fdlibm: use [`strict_math`], never the platform libm.
 
+pub mod hash_map;
+pub mod io;
+pub mod jstring;
 pub mod random;
 pub mod strict_math;
 
+pub use hash_map::JavaHashMap;
+pub use jstring::JString;
 pub use random::JavaRandom;
 
 /// Java `float %` (`frem`). Same value as Rust `%` (truncated remainder), but NaN bit patterns differ: for an

@@ -6,6 +6,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+flate2 = { version = "1.1.10", default-features = false, features = ["zlib"] }
+libz-sys = { version = "1.1.29", default-features = false, features = ["static"] }
 mc-jvm = { path = "../mc-jvm" }
 
 [dev-dependencies]

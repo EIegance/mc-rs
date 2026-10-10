@@ -1,5 +1,35 @@
 # Progress
 
+## Session 3 — 2026-10-09: save formats (NBT, compression, region files) + launcher world/NBT import
+
+### What changed
+- Oracle suites `nbt`, `nbtorder`, `compress`, `region` (oracle/java/src/oracle/NbtProbe.java). oracle.py now
+  replaces only the suites it captures and checks determinism per suite (fixed: subset runs wiped other files).
+- `mc-jvm`: `JString` (UTF-16 Java strings, modified UTF-8), `io` (DataInput/DataOutput with Java errors),
+  `JavaHashMap` (exact JDK 8 order incl. red-black tree bins, D17).
+- `mc-core`: `nbt`, `compression` (C zlib, byte-identical), `region` (RegionFile with its bugs) — D18.
+- Launcher: tabs Play / Worlds / NBT viewer. Import a world from a folder or zip with a 1.6.4 compatibility
+  report, into single-player saves or the local server (sets level-name); import player data; view NBT/region
+  files (D19). Sources are never modified.
+
+### Verified
+- Differential: HashMap order 490/490 + 800,000 fuzz ops, NBT 643 round trips + 26 exact exceptions + 600 copies,
+  compression 166/166 byte-identical, lazy stream reads 572/572, region 13 sessions byte-identical. Debug and
+  release; clippy clean.
+- Launcher: 11 tests incl. a real world written by the original server (625 chunks read, 0 problems), zip import,
+  zip-slip/unsafe-name refusal, never-overwrite, padding-bug and crash detection, damaged-data semantics (lazy
+  reads, regenerated chunks, level.dat_old fallback), player-data validation. GUI opens.
+- Adversarial review of the slice fixed: a zip-slip hole (D20), eager decompression (now lazy like the game, new
+  `streamread` suite), GZIP trailer/FDICT edge cases, OOM semantics, misleading report text (D19), symlink loops,
+  case collisions, partial imports, region NPE/IllegalArgument paths; added the `hmfuzz` suite.
+
+### Next 3 steps
+1. Chunk NBT <-> chunk data (`AnvilChunkStorage`: sections, block IDs + add/metadata nibbles, light, height map,
+   entities/tile entities as NBT) with an oracle suite of chunks saved by the original.
+2. Biome layers (`world/biome/layer`), golden biome arrays per seed/area.
+3. Overworld terrain shape + surface, golden chunk block arrays per seed and position.
+
+
 ## Session 2 — 2026-10-09: Gate R → Rust; oracle harness; first port slice; launcher
 
 ### What changed

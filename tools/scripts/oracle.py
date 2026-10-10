@@ -44,11 +44,15 @@ def compile_probe():
 
 
 def capture(cp, out_dir, suites):
-    s.clear_dir(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Replace only the suites being captured (all of them when none are named).
+    for p in out_dir.glob("*.golden"):
+        if not suites or p.stem in suites:
+            p.unlink()
     subprocess.run([str(s.JDK8 / "bin" / "java"), "-Xmx2G", "-cp", cp, "oracle.Probe", str(out_dir), *suites],
                    check=True, stdout=subprocess.DEVNULL)
-    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(out_dir.glob("*.golden"))}
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(out_dir.glob("*.golden"))
+            if not suites or p.stem in suites}
 
 
 def main(argv):
@@ -59,7 +63,8 @@ def main(argv):
     if bad:
         raise SystemExit(f"NON-DETERMINISTIC golden output: {bad}")
     manifest = GOLDEN / "MANIFEST.sha256"
-    manifest.write_text("".join(f"{h}  {n}\n" for n, h in first.items()))
+    every = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(GOLDEN.glob("*.golden"))}
+    manifest.write_text("".join(f"{h}  {n}\n" for n, h in every.items()))
     for n, h in first.items():
         log(f"{n}: {(GOLDEN / n).stat().st_size:>10} bytes  sha256 {h[:16]}...  deterministic")
 

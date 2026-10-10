@@ -38,6 +38,13 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | Java float/double `%` incl. NaN bits | `mc_jvm::java_frem/java_drem` | via `wrapDegrees` | **identical** |
 | `MathHelper` (all methods) + 65,536-entry sine table | `mc_core::math_helper` | `math` (58,542), `sine` (65,536) + hash pin | **identical** |
 | `ImprovedNoise`, `PerlinNoise` (2D + 3D, huge/inf coords, cache aliasing, buffer reuse) | `mc_core::noise` | `noise` (732 records) | **identical** except NaN sign for inf/NaN inputs (D16) |
+| `java.util.HashMap<String>` order incl. TreeNode bins | `mc_jvm::JavaHashMap` | `nbtorder` (490 sequences), `hmfuzz` (800,000 ops) | **identical** |
+| Modified UTF-8 (`readUTF`/`writeUTF`), DataInput/Output | `mc_jvm::{jstring, io}` | via `nbt` | **identical** |
+| NBT read/write + Java exceptions, `copy()` | `mc_core::nbt` | `nbt` (643 round trips, 26 errors, 600 copies) | **identical** (OOM model, D18) |
+| Lazy stream reads (`BufferedInputStream`, `InflaterInputStream`, `GZIPInputStream`, `DataInputStream`) | `mc_jvm::io`, `mc_core::compression` | `streamread` (572 damaged streams) | **identical** |
+| level.dat loading (`WorldData`, `loadData` fallback) | `mc_core::level` | unit tests (semantics from source) | ported; no golden suite yet |
+| GZIP / zlib (`GZIPOutputStream`, `DeflaterOutputStream`) | `mc_core::compression` (C zlib) | `compress` (166 streams) | **byte-identical** |
+| `RegionFile` (Anvil) incl. vanilla bugs | `mc_core::region` | `region` (13 sessions, 88 writes, 338 reads) | **identical files** (save times masked) |
 | Everything else | — | — | not started (order: DECISIONS D13) |
 
 Java ↔ Rust numeric rules: DECISIONS D15. Hazard 1 (Random) and the MathHelper part of hazard 2 above are now

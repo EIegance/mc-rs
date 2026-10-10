@@ -1,0 +1,460 @@
+//! `net.minecraft.nbt` (1.6.4 named-tag format), bug-for-bug.
+//!
+//! Format facts kept from the original:
+//! - Compound children are written in `java.util.HashMap` iteration order ([`JavaHashMap`]), each as a named
+//!   tag (type, `writeUTF` name, payload); the compound ends with a 0 byte.
+//! - Lists write the type of their *first* element, or 1 (BYTE) when empty, then the payloads (no names).
+//! - Strings are Java strings (UTF-16, lone surrogates allowed) in modified UTF-8.
+//! - Floats/doubles are written with `floatToIntBits`/`doubleToLongBits`: NaNs become canonical.
+//! - Reading: depth > 512 throws, unknown types NPE, negative array sizes throw, IOExceptions inside a tag are
+//!   wrapped in `CrashException("Loading NBT data")`, duplicate keys replace the value in place.
+
+use std::cell::Cell;
+
+use mc_jvm::io::{BufferedInputStream, ByteArrayInputStream, DataInputStream, DataOutput, JavaInputStream, JavaIoError};
+
+use crate::compression::GzipInputStream;
+use mc_jvm::{JString, JavaHashMap};
+
+pub const TAG_END: u8 = 0;
+pub const TAG_BYTE: u8 = 1;
+pub const TAG_SHORT: u8 = 2;
+pub const TAG_INT: u8 = 3;
+pub const TAG_LONG: u8 = 4;
+pub const TAG_FLOAT: u8 = 5;
+pub const TAG_DOUBLE: u8 = 6;
+pub const TAG_BYTE_ARRAY: u8 = 7;
+pub const TAG_STRING: u8 = 8;
+pub const TAG_LIST: u8 = 9;
+pub const TAG_COMPOUND: u8 = 10;
+pub const TAG_INT_ARRAY: u8 = 11;
+
+/// `NbtElement.TYPE_NAMES`.
+pub const TYPE_NAMES: [&str; 12] =
+    ["END", "BYTE", "SHORT", "INT", "LONG", "FLOAT", "DOUBLE", "BYTE[]", "STRING", "LIST", "COMPOUND", "INT[]"];
+
+/// Lists of END tags need no input bytes per element; Java would allocate one object each until the heap runs
+/// out (heap-size dependent). We refuse absurd counts instead (DECISIONS D18).
+const MAX_END_LIST: i32 = 1 << 24;
+
+/// Heap assumed when deciding whether `new byte[n]` / `new int[n]` would throw `OutOfMemoryError`: the
+/// launcher's default `-Xmx1024M`. Lengths of `Integer.MAX_VALUE` and `MAX_VALUE - 1` always throw ("Requested
+/// array size exceeds VM limit"); smaller ones depend on the real heap in Java (DECISIONS D18).
+const ASSUMED_HEAP_BYTES: u64 = 1 << 30;
+
+/// Whether allocating `len` elements of `elem_size` bytes would throw `OutOfMemoryError` in the original.
+fn array_oom(len: i32, elem_size: u64) -> bool {
+    len >= i32::MAX - 1 || len as u64 * elem_size > ASSUMED_HEAP_BYTES
+}
+
+#[derive(Clone, Debug)]
+pub enum Nbt {
+    End,
+    Byte(i8),
+    Short(i16),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    ByteArray(Vec<u8>),
+    String(JString),
+    List(NbtList),
+    Compound(NbtCompound),
+    IntArray(Vec<i32>),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct NbtList {
+    /// Java's `type` field: set by `read`, `addElement` and (on write) from the first element.
+    elem_type: Cell<u8>,
+    pub elements: Vec<Nbt>,
+}
+
+#[derive(Clone, Default)]
+pub struct NbtCompound {
+    map: JavaHashMap<Nbt>,
+}
+
+impl std::fmt::Debug for NbtCompound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.map.iter()).finish()
+    }
+}
+
+/// How reading or writing failed, mirroring the Java exception the original would throw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NbtError {
+    /// A raw `EOFException` / `UTFDataFormatException` (outside any tag's try block).
+    Io(JavaIoError),
+    /// `IOException("Root tag must be a named compound tag")`.
+    RootNotCompound,
+    /// `CrashException("Loading NBT data")` wrapping an IOException raised inside a tag.
+    Crash(JavaIoError),
+    /// `RuntimeException("Tried to read NBT tag with too high complexity, depth > 512")`.
+    TooDeep,
+    /// `NegativeArraySizeException`.
+    NegativeArraySize,
+    /// `NullPointerException` (unknown tag type: `create` returned null).
+    NullPointer,
+    /// Java would exhaust its heap (`OutOfMemoryError`); see [`MAX_END_LIST`].
+    OutOfMemory,
+}
+
+impl NbtError {
+    /// The Java exception class name (and cause for CrashException), as recorded by the oracle.
+    pub fn java_name(self) -> String {
+        match self {
+            NbtError::Io(e) => e.java_class().into(),
+            NbtError::RootNotCompound => "IOException".into(),
+            NbtError::Crash(e) => format!("CrashException/{}", e.java_class()),
+            NbtError::TooDeep => "RuntimeException".into(),
+            NbtError::NegativeArraySize => "NegativeArraySizeException".into(),
+            NbtError::NullPointer => "NullPointerException".into(),
+            NbtError::OutOfMemory => "OutOfMemoryError".into(),
+        }
+    }
+
+    /// Whether Java would see this as an `IOException` (and so wrap it in a CrashException one level up).
+    fn as_io(self) -> Option<JavaIoError> {
+        match self {
+            NbtError::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<JavaIoError> for NbtError {
+    fn from(e: JavaIoError) -> Self {
+        NbtError::Io(e)
+    }
+}
+
+impl Nbt {
+    pub fn type_id(&self) -> u8 {
+        match self {
+            Nbt::End => TAG_END,
+            Nbt::Byte(_) => TAG_BYTE,
+            Nbt::Short(_) => TAG_SHORT,
+            Nbt::Int(_) => TAG_INT,
+            Nbt::Long(_) => TAG_LONG,
+            Nbt::Float(_) => TAG_FLOAT,
+            Nbt::Double(_) => TAG_DOUBLE,
+            Nbt::ByteArray(_) => TAG_BYTE_ARRAY,
+            Nbt::String(_) => TAG_STRING,
+            Nbt::List(_) => TAG_LIST,
+            Nbt::Compound(_) => TAG_COMPOUND,
+            Nbt::IntArray(_) => TAG_INT_ARRAY,
+        }
+    }
+
+    /// `NbtElement.create(type, name)`: `None` for unknown types (Java returns null).
+    fn create(type_id: u8) -> Option<Nbt> {
+        Some(match type_id {
+            TAG_END => Nbt::End,
+            TAG_BYTE => Nbt::Byte(0),
+            TAG_SHORT => Nbt::Short(0),
+            TAG_INT => Nbt::Int(0),
+            TAG_LONG => Nbt::Long(0),
+            TAG_FLOAT => Nbt::Float(0.0),
+            TAG_DOUBLE => Nbt::Double(0.0),
+            TAG_BYTE_ARRAY => Nbt::ByteArray(Vec::new()),
+            TAG_STRING => Nbt::String(JString::new()),
+            TAG_LIST => Nbt::List(NbtList::default()),
+            TAG_COMPOUND => Nbt::Compound(NbtCompound::default()),
+            TAG_INT_ARRAY => Nbt::IntArray(Vec::new()),
+            _ => return None,
+        })
+    }
+
+    /// The tag's `read(DataInput, depth)` (payload only).
+    fn read_payload<S: JavaInputStream>(&mut self, r: &mut DataInputStream<S>, depth: i32) -> Result<(), NbtError> {
+        match self {
+            Nbt::End => {}
+            Nbt::Byte(v) => *v = r.read_byte()?,
+            Nbt::Short(v) => *v = r.read_short()?,
+            Nbt::Int(v) => *v = r.read_int()?,
+            Nbt::Long(v) => *v = r.read_long()?,
+            Nbt::Float(v) => *v = r.read_float()?,
+            Nbt::Double(v) => *v = r.read_double()?,
+            Nbt::ByteArray(v) => {
+                let len = r.read_int()?;
+                if len < 0 {
+                    return Err(NbtError::NegativeArraySize);
+                }
+                if array_oom(len, 1) {
+                    return Err(NbtError::OutOfMemory);
+                }
+                *v = r.read_fully(len as usize)?;
+            }
+            Nbt::String(v) => *v = r.read_utf()?,
+            Nbt::List(l) => {
+                if depth > 512 {
+                    return Err(NbtError::TooDeep);
+                }
+                let t = r.read_byte()? as u8;
+                l.elem_type.set(t);
+                let count = r.read_int()?;
+                l.elements = Vec::new();
+                if t == TAG_END && count > MAX_END_LIST {
+                    return Err(NbtError::OutOfMemory);
+                }
+                for _ in 0..count.max(0) {
+                    let mut e = Nbt::create(t).ok_or(NbtError::NullPointer)?;
+                    e.read_payload(r, depth + 1)?;
+                    l.elements.push(e);
+                }
+            }
+            Nbt::Compound(c) => {
+                if depth > 512 {
+                    return Err(NbtError::TooDeep);
+                }
+                c.map.clear();
+                while let Some((name, tag)) = deserialize(r, depth + 1)? {
+                    c.map.insert(name, tag);
+                }
+            }
+            Nbt::IntArray(v) => {
+                let len = r.read_int()?;
+                if len < 0 {
+                    return Err(NbtError::NegativeArraySize);
+                }
+                if array_oom(len, 4) {
+                    return Err(NbtError::OutOfMemory);
+                }
+                // `new int[len]` then readInt() each: EOF once the input runs out.
+                let mut out = Vec::with_capacity((len as usize).min(1 << 20));
+                for _ in 0..len {
+                    out.push(r.read_int()?);
+                }
+                *v = out;
+            }
+        }
+        Ok(())
+    }
+
+    /// The tag's `write(DataOutput)` (payload only).
+    fn write_payload(&self, w: &mut DataOutput) -> Result<(), JavaIoError> {
+        match self {
+            Nbt::End => {}
+            Nbt::Byte(v) => w.write_byte(*v),
+            Nbt::Short(v) => w.write_short(*v),
+            Nbt::Int(v) => w.write_int(*v),
+            Nbt::Long(v) => w.write_long(*v),
+            Nbt::Float(v) => w.write_float(*v),
+            Nbt::Double(v) => w.write_double(*v),
+            Nbt::ByteArray(v) => {
+                w.write_int(v.len() as i32);
+                w.write_bytes(v);
+            }
+            Nbt::String(v) => w.write_utf(v)?,
+            Nbt::List(l) => {
+                let t = l.elements.first().map_or(TAG_BYTE, Nbt::type_id);
+                l.elem_type.set(t);
+                w.write_byte(t as i8);
+                w.write_int(l.elements.len() as i32);
+                for e in &l.elements {
+                    e.write_payload(w)?;
+                }
+            }
+            Nbt::Compound(c) => {
+                for (name, tag) in c.map.iter() {
+                    serialize(name, tag, w)?;
+                }
+                w.write_byte(0);
+            }
+            Nbt::IntArray(v) => {
+                w.write_int(v.len() as i32);
+                for x in v {
+                    w.write_int(*x);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl NbtList {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Java's `type` field.
+    pub fn elem_type(&self) -> u8 {
+        self.elem_type.get()
+    }
+
+    /// `addElement`: also sets the list type to the element's type.
+    pub fn add(&mut self, e: Nbt) {
+        self.elem_type.set(e.type_id());
+        self.elements.push(e);
+    }
+}
+
+impl NbtCompound {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Nbt> {
+        self.map.get(&JString::from(key))
+    }
+
+    pub fn get_j(&self, key: &JString) -> Option<&Nbt> {
+        self.map.get(key)
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    /// `put(key, element)` (and the typed `putX` helpers).
+    pub fn put(&mut self, key: impl Into<JString>, tag: Nbt) {
+        self.map.insert(key.into(), tag);
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        self.map.remove(&JString::from(key));
+    }
+
+    /// Children in the order the original writes them.
+    pub fn iter(&self) -> impl Iterator<Item = (&JString, &Nbt)> {
+        self.map.iter()
+    }
+
+    /// `copy()`: re-puts every child, in iteration order, into a fresh map (the order may change).
+    pub fn copy(&self) -> Self {
+        let mut c = NbtCompound::new();
+        for (k, v) in self.map.iter() {
+            c.map.insert(k.clone(), v.clone());
+        }
+        c
+    }
+
+    pub fn get_int(&self, key: &str) -> Option<i32> {
+        match self.get(key)? {
+            Nbt::Int(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn get_long(&self, key: &str) -> Option<i64> {
+        match self.get(key)? {
+            Nbt::Long(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn get_string(&self, key: &str) -> Option<&JString> {
+        match self.get(key)? {
+            Nbt::String(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn get_compound(&self, key: &str) -> Option<&NbtCompound> {
+        match self.get(key)? {
+            Nbt::Compound(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn get_list(&self, key: &str) -> Option<&NbtList> {
+        match self.get(key)? {
+            Nbt::List(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+/// `NbtElement.deserialize(input, depth)`: `Ok(None)` for an END tag.
+fn deserialize<S: JavaInputStream>(r: &mut DataInputStream<S>, depth: i32) -> Result<Option<(JString, Nbt)>, NbtError> {
+    let t = r.read_byte()? as u8;
+    if t == TAG_END {
+        return Ok(None);
+    }
+    let name = r.read_utf()?;
+    // `create` returning null makes the following `read` throw NullPointerException (not an IOException).
+    let mut tag = Nbt::create(t).ok_or(NbtError::NullPointer)?;
+    match tag.read_payload(r, depth) {
+        Ok(()) => Ok(Some((name, tag))),
+        // `catch (IOException e) -> throw new CrashException(...)`; runtime exceptions pass through.
+        Err(e) => Err(e.as_io().map_or(e, NbtError::Crash)),
+    }
+}
+
+/// `NbtElement.serialize(element, output)`.
+fn serialize(name: &JString, tag: &Nbt, w: &mut DataOutput) -> Result<(), JavaIoError> {
+    w.write_byte(tag.type_id() as i8);
+    if tag.type_id() != TAG_END {
+        w.write_utf(name)?;
+        tag.write_payload(w)?;
+    }
+    Ok(())
+}
+
+/// A root compound with its name (`NbtIo.read` / `NbtIo.write`).
+#[derive(Clone, Debug, Default)]
+pub struct NamedCompound {
+    pub name: JString,
+    pub compound: NbtCompound,
+}
+
+/// `NbtIo.read(new DataInputStream(new ByteArrayInputStream(bytes)))`: uncompressed; trailing bytes are ignored.
+pub fn read(bytes: &[u8]) -> Result<NamedCompound, NbtError> {
+    read_from(&mut DataInputStream::new(ByteArrayInputStream::new(bytes)))
+}
+
+/// `NbtIo.read(DataInput)` from any stream: reads exactly what the original reads, nothing more.
+pub fn read_from<S: JavaInputStream>(r: &mut DataInputStream<S>) -> Result<NamedCompound, NbtError> {
+    match deserialize(r, 0)? {
+        Some((name, Nbt::Compound(compound))) => Ok(NamedCompound { name, compound }),
+        _ => Err(NbtError::RootNotCompound),
+    }
+}
+
+/// `NbtIo.readCompressed(stream)` (level.dat, player data):
+/// `DataInputStream(BufferedInputStream(GZIPInputStream(stream)))`. GZIP header errors are thrown by the
+/// GZIPInputStream constructor (raw ZipException / EOFException).
+pub fn read_compressed(bytes: &[u8]) -> Result<NamedCompound, NbtError> {
+    let gz = GzipInputStream::new(ByteArrayInputStream::new(bytes))?;
+    read_from(&mut DataInputStream::new(BufferedInputStream::new(gz)))
+}
+
+/// A region chunk as `AnvilChunkStorage` reads it:
+/// `NbtIo.read(DataInputStream(BufferedInputStream(InflaterInputStream(ByteArrayInputStream(data)))))`.
+pub fn read_zlib(bytes: &[u8]) -> Result<NamedCompound, NbtError> {
+    let z = crate::compression::InflaterInputStream::new(ByteArrayInputStream::new(bytes));
+    read_from(&mut DataInputStream::new(BufferedInputStream::new(z)))
+}
+
+/// `NbtIo.write(compound, DataOutput)`: uncompressed. Fails like Java when a string encodes to > 65535 bytes.
+pub fn write(root: &NamedCompound) -> Result<Vec<u8>, JavaIoError> {
+    write_ref(&root.name, &root.compound)
+}
+
+/// [`write`] for a name and compound held separately.
+pub fn write_ref(name: &JString, compound: &NbtCompound) -> Result<Vec<u8>, JavaIoError> {
+    let mut w = DataOutput::new();
+    w.write_byte(TAG_COMPOUND as i8);
+    w.write_utf(name)?;
+    Nbt::write_compound_payload(compound, &mut w)?;
+    Ok(w.buf)
+}
+
+impl Nbt {
+    fn write_compound_payload(c: &NbtCompound, w: &mut DataOutput) -> Result<(), JavaIoError> {
+        for (name, tag) in c.map.iter() {
+            serialize(name, tag, w)?;
+        }
+        w.write_byte(0);
+        Ok(())
+    }
+}

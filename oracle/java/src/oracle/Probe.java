@@ -16,7 +16,7 @@ import net.minecraft.world.gen.noise.PerlinNoise;
  * Golden-data probe. Runs the ORIGINAL game bytecode (the remapped "named" jar, proven instruction-identical to
  * Mojang's jar) and records inputs -> outputs for the Rust port's differential tests.
  *
- * Usage: Probe <outDir> [suite ...]     suites: random, math, sine, strictlog, noise   (default: all)
+ * Usage: Probe <outDir> [suite ...]   suites: random, math, sine, strictlog, noise, nbt, nbtorder, compress, region
  *
  * Golden format, one record per line:  <op> <value> <value> ...
  * Values are typed: i:<int decimal>, l:<long decimal>, z:<0|1>, f:<float raw bits, 8 hex>, d:<double raw bits, 16 hex>.
@@ -30,11 +30,11 @@ public final class Probe {
         this.out = out;
     }
 
-    public static void main(String[] args) throws IOException {
+    public static void main(String[] args) throws Exception {
         File dir = new File(args[0]);
         dir.mkdirs();
         String[] suites = args.length > 1 ? java.util.Arrays.copyOfRange(args, 1, args.length)
-                : new String[] {"random", "math", "sine", "strictlog", "noise"};
+                : new String[] {"random", "math", "sine", "strictlog", "noise", "nbt", "nbtorder", "compress", "region", "streamread", "hmfuzz"};
         for (String suite : suites) {
             File f = new File(dir, suite + ".golden");
             Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(f), "US-ASCII"), 1 << 16);
@@ -45,6 +45,12 @@ public final class Probe {
                 else if (suite.equals("sine")) p.sine();
                 else if (suite.equals("strictlog")) p.strictLog();
                 else if (suite.equals("noise")) p.noise();
+                else if (suite.equals("nbt")) new NbtProbe(w, 11L).nbt();
+                else if (suite.equals("nbtorder")) new NbtProbe(w, 12L).nbtOrder();
+                else if (suite.equals("compress")) new NbtProbe(w, 13L).compress();
+                else if (suite.equals("region")) new NbtProbe(w, 14L).region(new File(dir, "region.tmp"));
+                else if (suite.equals("streamread")) new NbtProbe(w, 15L).streamRead();
+                else if (suite.equals("hmfuzz")) new NbtProbe(w, 16L).hashMapFuzz();
                 else throw new IllegalArgumentException("unknown suite " + suite);
             } finally {
                 w.close();

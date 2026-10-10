@@ -1,12 +1,15 @@
 //! mc-launcher: a small Windows launcher for the 1.6.4 remake.
 //!
-//! Offline profile (username only), build selection (original / named / recompiled Java, Rust port once
-//! playable), play, and a local dedicated server with live logs. Later phases add instances, mods and the
+//! Tabs: Play (offline username, build selection - original / named / recompiled Java, Rust port once
+//! playable - play, local dedicated server with live logs), Worlds (import worlds from folders or zips and
+//! player data, with a 1.6.4 compatibility report), NBT viewer. Later phases add instances, mods and the
 //! renderer choice (docs/PROJECT_BRIEF.md Phase 7).
 
 #![windows_subsystem = "windows"]
 
 mod game;
+mod tabs;
+mod worlds;
 
 use eframe::egui;
 use game::{Build, Layout, Running, Settings};
@@ -15,14 +18,24 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Minecraft 1.6.4 Remake Launcher")
-            .with_inner_size([760.0, 520.0])
+            .with_inner_size([860.0, 640.0])
             .with_min_inner_size([520.0, 360.0]),
         ..Default::default()
     };
     eframe::run_native("mc-launcher", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
 }
 
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Tab {
+    Play,
+    Worlds,
+    Nbt,
+}
+
 struct App {
+    tab: Tab,
+    worlds: tabs::WorldsTab,
+    nbt: tabs::NbtTab,
     layout: Result<Layout, String>,
     settings: Settings,
     client: Option<Running>,
@@ -40,7 +53,17 @@ impl App {
             .and_then(|l| std::fs::read_to_string(l.settings_file()).ok())
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        Self { layout, settings, client: None, server: None, show_server_log: false, error: None }
+        Self {
+            tab: Tab::Play,
+            worlds: tabs::WorldsTab::default(),
+            nbt: tabs::NbtTab::default(),
+            layout,
+            settings,
+            client: None,
+            server: None,
+            show_server_log: false,
+            error: None,
+        }
     }
 
     fn save_settings(&self) {
@@ -94,13 +117,40 @@ impl eframe::App for App {
         let client_running = self.client.as_mut().is_some_and(|c| c.is_running());
         let server_running = self.server.as_mut().is_some_and(|s| s.is_running());
 
-        egui::Panel::top("settings").show(ui, |ui| {
+        egui::Panel::top("header").show(ui, |ui| {
             ui.add_space(6.0);
-            ui.heading("Minecraft 1.6.4 Remake");
+            ui.horizontal(|ui| {
+                ui.heading("Minecraft 1.6.4 Remake");
+                ui.separator();
+                ui.selectable_value(&mut self.tab, Tab::Play, "Play");
+                ui.selectable_value(&mut self.tab, Tab::Worlds, "Worlds");
+                ui.selectable_value(&mut self.tab, Tab::Nbt, "NBT viewer");
+            });
             if let Err(e) = &self.layout {
                 ui.colored_label(egui::Color32::LIGHT_RED, e);
-                return;
             }
+            ui.add_space(4.0);
+        });
+        if self.layout.is_err() {
+            return;
+        }
+        if self.tab != Tab::Play {
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
+                    Tab::Worlds => {
+                        let layout = self.layout.as_ref().unwrap();
+                        self.worlds.show(ui, layout, self.settings.build, self.settings.username.trim());
+                    }
+                    _ => self.nbt.show(ui),
+                });
+            });
+            if client_running || server_running {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+            return;
+        }
+
+        egui::Panel::top("settings").show(ui, |ui| {
             let before = self.settings.clone();
             egui::Grid::new("form").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.label("Username (offline)");

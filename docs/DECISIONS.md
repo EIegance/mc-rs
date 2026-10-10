@@ -192,3 +192,58 @@ reason; every non-NaN value must still match bit for bit. Revisit if a code path
 Source: adversarial review of the foundation slice, which also found and fixed `strict_math::log` NaN bits for
 negative inputs and led to new golden cases (huge/inf coordinates, y-cell cache aliasing at y scale ≥ 256,
 noise scale 0, reused buffers, extreme Perlin coordinates) and a `strictlog` suite.
+
+## D17. `java.util.HashMap` iteration order is ported exactly, including red-black tree bins
+`NbtCompound` writes children in `HashMap.values()` order, so byte-identical saves need Java 8's bucket layout.
+`mc_jvm::JavaHashMap` reproduces it for String keys: `String.hashCode` + spreading, 16-start power-of-two tables,
+resize at 0.75 load, order-preserving lo/hi splits, replace-in-place on duplicate keys, `clear()` keeping capacity,
+and JDK 8 `TreeNode` bins (treeify at chain length 9 when capacity >= 64, otherwise resize; root moved to the front,
+new nodes linked after their tree parent, red-black rebalancing, removal with successor swap, untreeify when too
+small, split re-treeify/untreeify at 6). Verified: 490 put/remove sequences (76 ending with tree bins, incl. splits)
+and a 200-seed x 4000-op fuzz (`hmfuzz`, ops regenerated from java.util.Random with the bit-exact JavaRandom;
+751,448 op states with tree bins) - identical iteration order throughout.
+Why tree bins matter: a creative-mode client can send item NBT with crafted keys; the server writes it back.
+
+## D18. NBT, compression and region files are byte-identical to the original (one guarded deviation)
+- NBT read/write including Java's exact exception on malformed input (639 round trips, 22 error cases, 600 copies).
+- Compression uses statically linked C zlib: the JVM's gzip/zlib output is reproduced byte for byte (166 streams;
+  pure-Rust backends matched only ~1/3). So no "semantically equal" allowance is needed for saved files.
+- RegionFile reproduces the original's bugs (padding at the file pointer, sector over-allocation, silent drop of
+  256+ sector chunks, unchecked slot index, partial reads); 13 scripted sessions incl. corrupt files: identical files.
+- Reading is **lazy, like the game** (review finding): the game parses NBT straight from
+  `DataInputStream(BufferedInputStream(InflaterInputStream | GZIPInputStream(...)))`, so damage after the bytes it
+  needs (bad checksum, cut trailer) is never noticed - but only when that damage sits in a later 512-byte input
+  fill. `mc_jvm::io` and `mc_core::compression` port those JDK 8 streams from their bytecode (javap-verified:
+  `available()` = reachEOF ? 0 : 1, BufferedInputStream's 8192-byte bypass, readTrailer's `available()>0 || n>26`
+  rule, single-byte reads in readInt). Verified: 572 damaged chunk/level.dat streams (`streamread`) give the same
+  result as the game, 251 of them loading.
+- `OutOfMemoryError` model: array lengths `Integer.MAX_VALUE` and `MAX_VALUE - 1` always throw ("Requested array
+  size exceeds VM limit", verified); larger-than-heap arrays are judged against an assumed 1 GiB heap (the
+  launcher's default -Xmx); in Java this depends on the actual heap. A list of END tags with a count above 2^24
+  fails with `OutOfMemory` immediately (Java would allocate objects until its heap runs out). This matters because
+  the game catches `Exception`s (falls back / regenerates) but crashes on `Error`s.
+- Not yet modelled: Java tags carry their own name and can be shared between compounds (writing uses
+  `element.getName()`, mutations are shared). Rust copies on put. Irrelevant for reading files; revisit when
+  porting code that shares tags (e.g. ItemStack NBT).
+- Region save times use an injected clock; the oracle masks them (wall-clock dependent in the original).
+
+## D19. Launcher world import never touches the source
+The original's `RegionFile` constructor can rewrite a file (padding bug), so the launcher inspects copies in
+memory (`MemFile`) and imports by writing new files, verified by re-reading. The report states what 1.6.4
+actually does (`mc_core::level` ports `WorldData` and `AlphaWorldStorage.loadData`):
+- level.dat unusable (any Exception, incl. a wrongly typed field -> CrashException) -> level.dat_old; both unusable
+  -> the game creates a NEW world in that folder (error); an Error (OutOfMemoryError) -> crash (error);
+  missing `Data` -> loads with defaults (warning).
+- Chunks: unreadable, or missing `Level`/`Sections` -> regenerated, and the new terrain overwrites them on save
+  (warning); stored at the wrong position -> logged "relocating" but kept (vanilla bug: it fixes the root compound,
+  not `Level`).
+- Region files 1.6.4 would corrupt (length not a multiple of 4096) or crash on (4096..8191 bytes); old McRegion
+  worlds (converted on first load); format version. Player data import writes `players/<username>.dat`.
+
+## D20. Import security (adversarial review finding: zip-slip)
+A crafted zip could write outside the import folder (drive-absolute names, backslash traversal on Windows). Now
+every relative path is validated in both the zip reader and the importer (no `\`, `:`, NUL, absolute paths,
+`.`/`..`/empty components, trailing dot/space, Windows device names), the final path must stay inside the new
+folder, names differing only in case are refused, links/junctions in source folders are refused (no loops), a
+failed import removes its (always new) folder, and folder names are ASCII (server.properties is ISO-8859-1).
+Regression tests cover each attack the reviewer demonstrated.
