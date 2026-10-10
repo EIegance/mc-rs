@@ -106,7 +106,7 @@ of the infrastructure (oracle harness, Java-exact primitives, file formats) is i
    per biome for the generator's lifetime and call `prepare(1.0, 1.0, 1.0)` before every tree, as the
    decorator does.
 2. **Lakes** ~~done~~ (D32). **Liquid falls/pockets** ~~done~~ (D33: neighbour updates, immediate ticks, liquids).
-   **Dungeons, snow and ice** (from `OverworldChunkGenerator.populateChunk` and
+   **Dungeons** ~~done~~ (D34: block entities, items, loot). **Snow and ice** (from `OverworldChunkGenerator.populateChunk` and
    `FeatureDecorator.decorate`):
    - Liquids need `LiquidBlock.onAdded` / `FlowingLiquidBlock.onAdded`, and `World.doTicksImmediately`
      (set by `LiquidFallFeature` / `LiquidPocketFeature`, which tick the block immediately: port `tick()` of

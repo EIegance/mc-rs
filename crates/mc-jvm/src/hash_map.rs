@@ -910,3 +910,9 @@ impl<K: JavaKey, V> TreeBin<K, V> {
         (to_bin(lo), to_bin(hi))
     }
 }
+
+impl<V: std::fmt::Debug, K: JavaKey + std::fmt::Debug> std::fmt::Debug for JavaHashMap<V, K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}

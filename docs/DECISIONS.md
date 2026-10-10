@@ -518,7 +518,8 @@ cobblestone), `LiquidSourceBlock.neighborChanged` (back to flowing + tick) and `
 `tick`, `getSpread`, `getDistanceToGap`, `spreadTo`), plus `FallingBlock.neighborChanged` / `tick` (`tryFall`)
 and `PlantBlock.neighborChanged`. `feature::{LiquidFallFeature, LiquidPocketFeature}` place the liquid and tick it
 directly with `doTicksImmediately` set, so the whole flow happens inside `place`.
-**Vanilla behaviour kept (each shown necessary by a mutant the test catches):**
+**Vanilla behaviour kept (each shown necessary by a mutant the test catches, the source-below rule and tryFall at
+y 0 after the review follow-up):**
 - `setBlockWithMetadata` with flag 1 passes the **old** block id to the neighbours (unobservable so far: no ported
   `neighborChanged` reads it).
 - `Block.acceptsImmediateTicks()` is **true by default** (only fire opts out), so in immediate mode a falling
@@ -532,7 +533,8 @@ directly with `doTicksImmediately` set, so the whole flow happens inside `place`
 - Water becomes a source with 2 adjacent sources over a solid block or a water source.
 **`World.random` is not modelled:** immediate ticks receive it, and `fizz` / `dropItems` draw from it. None of
 these draws changes a block (flowing lava's `nextInt(4)` only scales the next tick's delay, which immediate mode
-ignores); the double capture confirms the blocks are deterministic. A lava tick with `World.random` outside
+ignores); the double capture confirms the blocks are deterministic. (Review: all `dropItems` overrides only spawn
+items; the feature's own Random is never drawn by liquids, since the directly ticked block has metadata 0.) A lava tick with `World.random` outside
 immediate mode panics.
 **Entities:** `dropItems` (item entities) is skipped; `FallingBlock.tryFall` without `fallImmediately` spawns a
 falling-block entity, recorded in `World::spawned_falling_blocks` (the block stays until the entity's first tick).
@@ -543,8 +545,40 @@ block classes' superclass chains), liquids, falling blocks and the ported plants
 **Oracle** (`worldfeatures`): 80 liquid falls (30 natural springs found in the area's caves; 40 prepared rooms with
 sand, gravel, tall grass on dirt, water and lava sources, floor holes, paired sources, water floors under lava,
 hanging sand with `fallImmediately`, walls that break the spring rule; 10 at decorator heights) and 12 netherrack
-pockets (both `avoidAir`). Blocks, light, ticks and the feature Random's state after each are identical: 3,371
-water, 2,013 lava, 156 obsidian, 20 cobblestone blocks made. Lake review follow-up in the same suite: lava-lake
+pockets (both `avoidAir`). Blocks, light, ticks and the feature Random's state after each are identical. (The
+commit message's block counts were from an earlier capture; the current numbers are printed by the test.)
+**Review follow-up:** still water under the gap between paired sources (the "source below" half of infinite
+water), shafts to sand at y 0 (`tryFall` removes it without re-placing), and the harness now records every other
+chunk the server has loaded (`featloaded`): the Rust world treats them as loaded but uncaptured
+(`World::assume_loaded`), so loaded-area checks agree with the original and reading one panics. Still open:
+`isLiquidBlocking`'s special ids (needs the sugar cane / ladder / sign / door `neighborChanged` ports), the nether
+(`yeetsWater`, `noSky` lava rate: no nether world in the oracle yet; `World` has no dimension constructor, so
+`has_sky_light` and `yeets_water` must be set together), the immediate-tick area check (the probe's activity stays
+well inside the loaded area). Lake review follow-up in the same suite: lava-lake
 floors of still / flowing lava, an upper water layer, water inside a lava shape (hardening), flowing / metadata-1
 corner water (`canFreeze`), biome id 40 (PLAINS fallback). Unexercised: the immediate-tick 17x17x17 loaded-area
 margin (needs the edge of the loaded area), `canFreeze(.., true)` (random ticks only).
+
+## D34. Block entities (chest, mob spawner), dungeons, items and loot
+- **Items as data:** `item_table.rs` is generated from the new `items` suite (`ItemProbe`: all 333 `Item.BY_ID`
+  entries' stack / damage limits, `Enchantment.ALL` with level ranges, `DungeonFeature.LOOT_ENTRIES`), like the
+  block table (D24).
+- **Loot:** `item.rs` ports `ItemStack` (NBT), `WeightedPicker.pick`, `LootEntry.addLoot` (random slots, overwriting
+  what is there) and `EnchantedBookItem.createLoot` (random enchantment and level, `StoredEnchantments`). Verified
+  in isolation on 400 chests filled exactly as the dungeon does: NBT byte for byte, plus the Random's state.
+- **Block entities** (`block_entity.rs`): chest (27 slots, max 64) and mob spawner (defaults; `Minecart` ->
+  `MinecartRideable` on write), with `writeNbt` in vanilla's key order. `Chunk::block_entities` is the chunk's
+  `HashMap<BlockPos, BlockEntity>` (JDK 8 order via `JavaHashMap`, `BlockPos.hashCode`); chunk saving writes
+  `TileEntities` in that order. `World::get_block_entity` creates a missing one like `getBlockEntityAt`.
+- **Block behaviour:** `ChestBlock.onAdded` / `updateState` (facing from neighbouring chests and solid blocks, set
+  with `setBlockMetadata(..., 3)`; the block entity is created there, inside `onAdded`, as in vanilla), the chest's
+  `neighborChanged`, `ChestBlockEntity.setItem` + `markDirty`, `updateNeighborComparators` (comparators panic),
+  `ChestBlock.onRemoved` (item drops are entities: not modelled) and `BlockWithBlockEntity.onRemoved`.
+- **`DungeonFeature`**: statement by statement; the clearing uses `removeBlock` (flag 3).
+**Oracle** (`worldfeatures`): 150 natural attempts and 60 on prepared boxes with 0..6 corridors (48 dungeons,
+overlapping ones included, which removes spawners and mossy cobblestone), then 40 chests next to existing chests
+(double chests). After each, every block entity of the 7x7 area is compared as NBT bytes (`featbes`): 83 at the end.
+Mutations of the opening limit, mossy chance, clearing order, chest rule, chest `break`, spawner types, chest facing,
+double-chest orientation, block-entity removal and slot overwriting are caught.
+**Not yet:** chunk loading with block entities (`load_nbt` still refuses them), block-entity ticking, comparators,
+other block entities.

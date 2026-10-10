@@ -19,6 +19,10 @@ import net.minecraft.world.gen.feature.GiantTreeFeature;
 import net.minecraft.world.gen.feature.HugeMushroomFeature;
 import net.minecraft.world.gen.feature.LargeOakTreeFeature;
 import net.minecraft.world.gen.feature.LakeFeature;
+import net.minecraft.world.gen.feature.DungeonFeature;
+import net.minecraft.block.entity.BlockEntity;
+import net.minecraft.nbt.NbtCompound;
+import net.minecraft.nbt.NbtIo;
 import net.minecraft.world.gen.feature.LiquidFallFeature;
 import net.minecraft.world.gen.feature.LiquidPocketFeature;
 import net.minecraft.world.gen.feature.PineTreeFeature;
@@ -41,6 +45,7 @@ import net.minecraft.world.gen.feature.VeinFeature;
  * worldgen features placed with a seeded Random at chosen positions, recording the effect after each placement.
  *
  * featchunk <cx> <cz> <x:>                     the 7x7 chunks around the site (as LightProbe, Entities emptied)
+ * featloaded <cx cz>...                        other loaded chunks around the site (not captured)
  * featticks ticks <block x y z time priority>...  the world's scheduled ticks in the 7x7 area, TreeSet order; both
  *                                               tick sets are then rebuilt from exactly these (HashSet.add, TreeSet.add
  *                                               in this order) so the JDK 8 HashSet layout is reproducible
@@ -56,6 +61,8 @@ import net.minecraft.world.gen.feature.VeinFeature;
  * featbiome <x0> <z0> <x1> <z1> <id>          chunk biome bytes of columns x0..x1, z0..z1 set to id (lakes)
  * featprepm <x> <y> <z> <id> <meta>          as featprep, with metadata
  * featfallimm <0|1>                          FallingBlock.fallImmediately set (as during population) / cleared
+ * featbes <op> <count> <nbt>                  after a dungeon: every block entity in the 7x7 area, sorted by (x, y, z),
+ *                                             each BlockEntity.writeNbt as uncompressed NBT (NbtIo.write), concatenated
  * featendticks ticks ...                         the area's ticks at the end, TreeSet order
  */
 final class FeatureProbe {
@@ -160,6 +167,14 @@ final class FeatureProbe {
         Names.field(ServerWorld.class, "scheduledTicks").set(world, hs);
         Names.field(ServerWorld.class, "scheduledTicksInOrder").set(world, ts);
         rec("featticks " + ticks());
+        // every other chunk the server has loaded around the site (the Rust world treats them as loaded but not
+        // captured: isAreaLoaded checks see them, reading one is refused)
+        StringBuilder loaded = new StringBuilder("featloaded");
+        for (int cx = sx - 24; cx <= sx + 24; cx++)
+            for (int cz = sz - 24; cz <= sz + 24; cz++)
+                if ((Math.abs(cx - sx) > 3 || Math.abs(cz - sz) > 3) && LightProbe.loaded(world, cx, cz))
+                    loaded.append(" i:").append(cx).append(" i:").append(cz);
+        rec(loaded.toString());
         // a non-zero world time, so new ticks get time = delay + time
         long time = 1000000007L;
         world.getData().setTime(time);
@@ -359,6 +374,8 @@ final class FeatureProbe {
         preparedLakes(g);
         liquidFalls(g);
         liquidPockets(g);
+        dungeons(g);
+        chestPairs(g);
         rec("featendticks " + ticks());
     }
 
@@ -648,6 +665,8 @@ final class FeatureProbe {
                 // two water sources with a one-block gap (infinite water: 2 adjacent sources over a solid block)
                 prep(lx + 2 * d[0] + d[1], y - 3, lz + 2 * d[1] + d[0], Block.WATER.id);
                 prep(lx + 2 * d[0] - d[1], y - 3, lz + 2 * d[1] - d[0], Block.WATER.id);
+                // half the time a still source under the gap instead of the floor (the "water source below" half)
+                if (g.nextBoolean()) prep(lx + 2 * d[0], y - 4, lz + 2 * d[1], Block.WATER.id);
             }
             if (liquid == Block.FLOWING_LAVA.id && g.nextBoolean()) {
                 // a water floor: falling lava turns the water below into stone
@@ -660,6 +679,12 @@ final class FeatureProbe {
                 // sand / gravel hanging from the room ceiling: falls (as blocks) when a liquid update reaches it; one
                 // right above the first cell the flow enters
                 prep(x + d[0], y + 1, z + d[1], Block.SAND.id);
+                if (g.nextBoolean()) {
+                    // a shaft from the landing cell's floor down to sand at y 0: the flow falls down it, the sand at
+                    // the bottom ticks (canFallThrough(y - 1) is true below the world) and is removed, not re-placed
+                    for (int yy = y - 4; yy >= 1; yy--) if (!world.isAir(lx, yy, lz)) prep(lx, yy, lz, 0);
+                    prep(lx, 0, lz, Block.SAND.id);
+                }
                 for (int n = 0; n < 3; n++) {
                     int along = 1 + g.nextInt(3), across = g.nextInt(7) - 3;
                     prep(x + along * d[0] + across * d[1], y + 1, z + along * d[1] + across * d[0],
@@ -734,6 +759,113 @@ final class FeatureProbe {
     private void prepm(int x, int y, int z, int id, int meta) throws IOException {
         world.setBlockWithMetadata(x, y, z, id, meta, 2);
         rec("featprepm i:" + x + " i:" + y + " i:" + z + " i:" + id + " i:" + meta);
+    }
+
+    /** Every block entity in the 7x7 area, sorted by position: NbtIo.write of each writeNbt, concatenated. */
+    private String blockEntityDump() throws Exception {
+        java.util.List<NbtCompound> all = new java.util.ArrayList<NbtCompound>();
+        for (int ax = -3; ax <= 3; ax++)
+            for (int az = -3; az <= 3; az++)
+                for (Object o : world.getChunkAt(sx + ax, sz + az).blockEntities.values()) {
+                    NbtCompound n = new NbtCompound();
+                    ((BlockEntity) o).writeNbt(n);
+                    all.add(n);
+                }
+        java.util.Collections.sort(all, new java.util.Comparator<NbtCompound>() {
+            public int compare(NbtCompound a, NbtCompound b) {
+                int c = Integer.compare(a.getInt("x"), b.getInt("x"));
+                if (c == 0) c = Integer.compare(a.getInt("y"), b.getInt("y"));
+                if (c == 0) c = Integer.compare(a.getInt("z"), b.getInt("z"));
+                return c;
+            }
+        });
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        java.io.DataOutputStream d = new java.io.DataOutputStream(bo);
+        for (NbtCompound n : all) NbtIo.write(n, d);
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bo.toByteArray()) sb.append(Character.forDigit(b >> 4 & 15, 16)).append(Character.forDigit(b & 15, 16));
+        return "i:" + all.size() + " x:" + sb;
+    }
+
+    /**
+     * Dungeons (DungeonFeature): 150 natural attempts at cave floors (air above a solid block, as found) and 60 on
+     * prepared stone boxes (11x7x11 from y - 1) with 0..6 two-high corridors from the box edge to the centre (the
+     * opening count decides: 1..5 places, else refused), sometimes a water source in the wall ring (removeBlock's
+     * neighbour updates reach it). After each: featbes with every block entity of the area.
+     */
+    private void dungeons(Random g) throws Exception {
+        int op = 50000;
+        for (int k = 0; k < 150; k++) {
+            int x = 0, y = 0, z = 0;
+            for (int t = 0; t < 2000; t++) {
+                x = sx * 16 + g.nextInt(32) - 8;
+                z = sz * 16 + g.nextInt(32) - 8;
+                y = 6 + g.nextInt(56);
+                if (world.isAir(x, y, z) && world.getMaterial(x, y - 1, z).isSolid()) break;
+            }
+            dungeon(op++, x, y, z, g.nextLong());
+        }
+        for (int k = 0; k < 60; k++) {
+            int x = sx * 16 + g.nextInt(24) - 4, z = sz * 16 + g.nextInt(24) - 4, y = 15 + g.nextInt(40);
+            for (int dx = -5; dx <= 5; dx++)
+                for (int dz = -5; dz <= 5; dz++)
+                    for (int dy = -1; dy <= 5; dy++)
+                        if (world.getBlock(x + dx, y + dy, z + dz) != Block.STONE.id) prep(x + dx, y + dy, z + dz, Block.STONE.id);
+            int corridors = g.nextInt(7);
+            for (int c = 0; c < corridors; c++) {
+                int side = g.nextInt(4), off = g.nextInt(5) - 2;
+                for (int t = 0; t <= 5; t++)
+                    for (int dy = 0; dy <= 1; dy++) {
+                        int cx = side == 0 ? x - t : side == 1 ? x + t : x + off;
+                        int cz = side == 2 ? z - t : side == 3 ? z + t : z + off;
+                        if (!world.isAir(cx, y + dy, cz)) prep(cx, y + dy, cz, 0);
+                    }
+            }
+            if (g.nextInt(4) == 0) prep(x + (g.nextBoolean() ? 3 : -3), y + 2, z + g.nextInt(5) - 2, Block.WATER.id);
+            dungeon(op++, x, y, z, g.nextLong());
+        }
+    }
+
+    /**
+     * 40 chests (featop setblock, World.setBlockWithMetadata(54, 0, 2)) next to existing chests in air, so
+     * ChestBlock.onAdded orients double chests (and tries triples), plus their block entities (featbes).
+     */
+    private void chestPairs(Random g) throws Exception {
+        int op = 51000;
+        int[][] dirs = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
+        for (int k = 0; k < 40; k++) {
+            java.util.List<int[]> chests = new java.util.ArrayList<int[]>();
+            for (int ax = -2; ax <= 2; ax++)
+                for (int az = -2; az <= 2; az++)
+                    for (Object o : world.getChunkAt(sx + ax, sz + az).blockEntities.values()) {
+                        NbtCompound n = new NbtCompound();
+                        ((BlockEntity) o).writeNbt(n);
+                        if (n.getString("id").equals("Chest")) chests.add(new int[] {n.getInt("x"), n.getInt("y"), n.getInt("z")});
+                    }
+            if (chests.isEmpty()) break;
+            java.util.Collections.sort(chests, new java.util.Comparator<int[]>() {
+                public int compare(int[] a, int[] b) {
+                    return a[0] != b[0] ? Integer.compare(a[0], b[0]) : a[1] != b[1] ? Integer.compare(a[1], b[1]) : Integer.compare(a[2], b[2]);
+                }
+            });
+            int[] c = chests.get(g.nextInt(chests.size()));
+            int[] d = dirs[g.nextInt(4)];
+            int x = c[0] + d[0], y = c[1], z = c[2] + d[1];
+            if (!world.isAir(x, y, z)) continue;
+            boolean ok = world.setBlockWithMetadata(x, y, z, Block.CHEST.id, 0, 2);
+            rec("featop i:" + op + " setblock i:" + Block.CHEST.id + " i:0 i:" + x + " i:" + y + " i:" + z + " l:0 z:" + (ok ? 1 : 0)
+                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:0");
+            rec("featbes i:" + op + " " + blockEntityDump());
+            op++;
+        }
+    }
+
+    private void dungeon(int op, int x, int y, int z, long seed) throws Exception {
+        Random rnd = new Random(seed);
+        boolean ok = new DungeonFeature().place(world, rnd, x, y, z);
+        rec("featop i:" + op + " dungeon i:0 i:0 i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
+                + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
+        rec("featbes i:" + op + " " + blockEntityDump());
     }
 
     /** A dark cave floor: air above a solid-rendering block, well below the column top (else the last try). */

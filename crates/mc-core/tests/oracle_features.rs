@@ -87,6 +87,27 @@ fn count_ids(world: &World, sx: i32, sz: i32, ids: &[i32]) -> Vec<usize> {
     n
 }
 
+/// The probe's block-entity dump: every block entity in the 7x7 chunks, sorted by (x, y, z), each written as
+/// uncompressed NBT, concatenated.
+fn block_entity_dump(world: &World, sx: i32, sz: i32) -> (usize, Vec<u8>) {
+    let mut all = Vec::new();
+    for dx in -3..=3 {
+        for dz in -3..=3 {
+            let c = world.chunk(sx + dx, sz + dz).unwrap();
+            for (pos, be) in c.block_entities.iter() {
+                let (x, z) = ((c.x << 4) + pos.x, (c.z << 4) + pos.z);
+                all.push(((x, pos.y, z), be.clone().write_nbt(x, pos.y, z)));
+            }
+        }
+    }
+    all.sort_by_key(|e| e.0);
+    let mut bytes = Vec::new();
+    for (_, n) in &all {
+        bytes.extend(nbt::write_ref(&mc_jvm::JString::from(""), n).unwrap());
+    }
+    (all.len(), bytes)
+}
+
 fn word(r: &Record, n: usize) -> &str {
     match &r.tokens[n] {
         Token::Word(w) => w,
@@ -107,6 +128,7 @@ fn features_match_oracle() {
     let mut prepped = false;
     let mut lake_gain = [0usize; 4];
     let mut flow_gain = [0usize; 7];
+    let mut block_entities = 0;
     // the probe's three shared big-oak instances (one per biome in vanilla), and the last one used
     let mut bigs = [LargeOakTreeFeature::new(), LargeOakTreeFeature::new(), LargeOakTreeFeature::new()];
     let mut last_big: Option<LargeOakTreeFeature> = None;
@@ -183,6 +205,7 @@ fn features_match_oracle() {
                     "lake" => LakeFeature { liquid: a }.place(w, rnd, x, y, z),
                     "fall" => LiquidFallFeature { liquid: a }.place(w, rnd, x, y, z),
                     "pocket" => LiquidPocketFeature { liquid: a, avoid_air: b != 0 }.place(w, rnd, x, y, z),
+                    "dungeon" => DungeonFeature.place(w, rnd, x, y, z),
                     "bigoakpreset" => {
                         let mut f = LargeOakTreeFeature::new();
                         f.prepare(1.0, 1.0, 1.0);
@@ -241,6 +264,19 @@ fn features_match_oracle() {
                     }
                 }
             }
+            "featloaded" => {
+                let v: Vec<i32> = (0..r.tokens.len() / 2).map(|k| r.v(2 * k).i()).collect();
+                let w: Vec<i32> = (0..r.tokens.len() / 2).map(|k| r.v(2 * k + 1).i()).collect();
+                for (cx, cz) in v.into_iter().zip(w) {
+                    world.assume_loaded(cx, cz);
+                }
+            }
+            "featbes" => {
+                let (n, bytes) = block_entity_dump(&world, site.0, site.1);
+                assert_eq!(n as i32, r.v(1).i(), "line {}: block entity count after op {}", r.line, r.v(0).i());
+                assert!(bytes == r.bytes(2), "line {}: block entity NBT after op {}", r.line, r.v(0).i());
+                block_entities = n;
+            }
             "featfallimm" => world.fall_immediately = r.v(0).z(),
             "featprepm" => {
                 world.set_block_with_metadata(r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), 2);
@@ -254,7 +290,9 @@ fn features_match_oracle() {
             other => panic!("unknown op {other}"),
         }
     }
-    assert_eq!((ops, sched), (1091, 270));
+    assert_eq!((ops, sched), (1323, 270));
+    assert!(block_entities > 0, "coverage: no dungeon block entities");
+    eprintln!("features: {block_entities} block entities (dungeon chests and spawners) identical, NBT byte for byte");
     // coverage: vines and cocoa from jungle/swamp trees
     let (mut vines, mut cocoa, mut mushroom_blocks, mut side_logs) = (0, 0, 0, 0);
     for dx in -3..=3 {

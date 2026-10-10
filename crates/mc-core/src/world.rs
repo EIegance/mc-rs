@@ -15,6 +15,7 @@ use crate::block::{self, Material};
 use crate::chunk::{Chunk, Section, TickEntry};
 use mc_jvm::JavaRandom;
 
+mod block_entities;
 mod liquid;
 
 /// `LightType`.
@@ -45,19 +46,20 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// MushroomPlantBlock, CactusBlock, SugarCaneBlock, LilyPadBlock, SnowLayerBlock, FallingBlock, PumpkinBlock,
 /// VineBlock, CocoaBlock (+ HorizontalFacingBlock), SaplingBlock, MushroomBlock (huge mushroom), MyceliumBlock,
 /// the liquids (only `onAdded`); ported: leaves and logs (`onRemoved`, see [`World::leaves_on_removed`] /
-/// [`World::log_on_removed`]).
-const REMOVABLE: [i32; 45] = [
-    0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78,
-    79, 81, 82, 83, 86, 87, 89, 99, 100, 106, 110, 111, 127,
+/// [`World::log_on_removed`]); chest and mob spawner (`World::block_entity_on_removed`).
+const REMOVABLE: [i32; 48] = [
+    0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 48, 49, 52, 54,
+    56, 73, 78, 79, 81, 82, 83, 86, 87, 89, 99, 100, 106, 110, 111, 127,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported, and which have no block entity: the blocks
 /// `set_block_with_metadata` may place. Ported: falling blocks (schedule a tick), pumpkin (golem checks), the
 /// liquids (`LiquidBlock.onAdded` incl. lava hardening; flowing liquids schedule a tick, run at once with
-/// `doTicksImmediately`). Cobblestone, obsidian, netherrack: no callbacks.
-const PLACEABLE: [i32; 44] = [
-    0, 1, 2, 3, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78,
-    79, 81, 82, 83, 86, 87, 89, 99, 100, 106, 110, 111, 127,
+/// `doTicksImmediately`). Cobblestone, mossy cobblestone, obsidian, netherrack: no callbacks. Mob spawner and chest:
+/// their block entity is created (`BlockWithBlockEntity.onAdded` is a no-op; `ChestBlock.onAdded` is ported).
+const PLACEABLE: [i32; 47] = [
+    0, 1, 2, 3, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 48, 49, 52, 54, 56,
+    73, 78, 79, 81, 82, 83, 86, 87, 89, 99, 100, 106, 110, 111, 127,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -156,6 +158,8 @@ pub struct World {
     /// Falling-block entities spawned by `FallingBlock.tryFall` (x, y, z, block, metadata). Entities are not
     /// ported; vanilla removes the block on the entity's first tick.
     pub spawned_falling_blocks: Vec<(i32, i32, i32, i32, i32)>,
+    /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
+    assumed_loaded: std::collections::HashSet<(i32, i32)>,
     /// The shared state of the `FlowingLiquidBlock` objects (water 0, lava 1): `adjacentSources`, `spread`,
     /// `distanceToGap`. Fields of the static block objects in vanilla, so recursive ticks share them.
     liquid_adjacent_sources: [i32; 2],
@@ -177,6 +181,7 @@ impl World {
             yeets_water: false,
             fall_immediately: false,
             spawned_falling_blocks: Vec::new(),
+            assumed_loaded: std::collections::HashSet::new(),
             liquid_adjacent_sources: [0; 2],
             liquid_spread: [[false; 4]; 2],
             liquid_distance: [[0; 4]; 2],
@@ -416,16 +421,32 @@ impl World {
     }
 
     pub fn is_chunk_loaded_at(&self, cx: i32, cz: i32) -> bool {
-        self.chunks.contains_key(&(cx, cz))
+        self.chunks.contains_key(&(cx, cz)) || self.assumed_loaded.contains(&(cx, cz))
+    }
+
+    /// Marks a chunk as loaded without its data (differential tests: the original had it loaded, but it was not
+    /// captured). Loaded-area checks see it; reading it panics, so nothing silently diverges.
+    pub fn assume_loaded(&mut self, cx: i32, cz: i32) {
+        self.assumed_loaded.insert((cx, cz));
     }
 
     /// `getChunkAt` for a chunk that must be loaded (see the module docs).
+    fn missing_chunk(&self, cx: i32, cz: i32) -> ! {
+        if self.assumed_loaded.contains(&(cx, cz)) {
+            panic!("chunk {cx},{cz} is loaded in the original but its data was not captured");
+        }
+        panic!("chunk {cx},{cz} not loaded (would be loaded/generated)")
+    }
+
     fn loaded(&self, cx: i32, cz: i32) -> &Chunk {
-        self.chunks.get(&(cx, cz)).unwrap_or_else(|| panic!("chunk {cx},{cz} not loaded (would be loaded/generated)"))
+        self.chunks.get(&(cx, cz)).unwrap_or_else(|| self.missing_chunk(cx, cz))
     }
 
     fn loaded_mut(&mut self, cx: i32, cz: i32) -> &mut Chunk {
-        self.chunks.get_mut(&(cx, cz)).unwrap_or_else(|| panic!("chunk {cx},{cz} not loaded (would be loaded/generated)"))
+        if !self.chunks.contains_key(&(cx, cz)) {
+            self.missing_chunk(cx, cz);
+        }
+        self.chunks.get_mut(&(cx, cz)).unwrap()
     }
 
     /// `isAreaLoaded(x, y, z, range)`.
@@ -550,7 +571,9 @@ impl World {
         // flag 2: notifyBlockChanged (listeners only)
         if changed && flags & 1 != 0 {
             self.update_neighbors(x, y, z, old);
-            assert!(!block::by_id(id).is_some_and(|b| b.is_analog_signal_source), "updateNeighborComparators not ported yet");
+            if block::by_id(id).is_some_and(|b| b.is_analog_signal_source) {
+                self.update_neighbor_comparators(x, y, z, id);
+            }
         }
         changed
     }
@@ -606,10 +629,15 @@ impl World {
         }
         s.set_metadata(lx, y & 15, lz, metadata);
         let id = s.get_block(lx, y & 15, lz);
-        assert!(!(id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity)), "block entities not ported yet");
+        if id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
+            // getBlockEntityAt creates a missing block entity; clearBlockCache / the cached metadata are not modelled
+            self.get_block_entity(x, y, z);
+        }
         if flags & 1 != 0 {
             self.update_neighbors(x, y, z, id);
-            assert!(!block::by_id(id).is_some_and(|b| b.is_analog_signal_source), "updateNeighborComparators not ported yet");
+            if block::by_id(id).is_some_and(|b| b.is_analog_signal_source) {
+                self.update_neighbor_comparators(x, y, z, id);
+            }
         }
         true
     }
@@ -647,6 +675,8 @@ impl World {
             self.leaves_on_removed(wx, y, wz);
         } else if old == LOG {
             self.log_on_removed(wx, y, wz);
+        } else if old == 52 || old == 54 {
+            self.block_entity_on_removed(wx, y, wz, old);
         }
         let c = self.loaded_mut(cx, cz);
         let s = c.sections[(y >> 4) as usize].as_mut().unwrap();
@@ -672,6 +702,13 @@ impl World {
         }
         if (8..=11).contains(&id) {
             self.liquid_on_added(wx, y, wz, id);
+        }
+        if id == 54 {
+            self.chest_on_added(wx, y, wz);
+        }
+        if id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
+            // getBlockEntityAt: create the block entity if missing (clearBlockCache: not modelled)
+            self.get_block_entity(wx, y, wz);
         }
         if id == 86 {
             // PumpkinBlock.onAdded: two snow blocks below make a snow golem; two iron blocks below with two more

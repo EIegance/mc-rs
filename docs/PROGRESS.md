@@ -32,9 +32,14 @@
   ticks, still/flowing water and lava incl. hardening, `FallingBlock.tryFall`, liquid falls and pockets. 1,091
   placements identical; vanilla's shared `spread` array across recursive ticks reproduced and proven by mutation.
 
+- Liquids review: no divergence. Follow-up: infinite water's source-below rule, `tryFall` at y 0, and the
+  harness records the server's other loaded chunks (`World::assume_loaded`) so loaded-area checks agree.
+- Dungeons + block entities + items/loot (D34): new `items` suite (registries, 400 loot chests byte for byte),
+  chest / mob spawner block entities in the chunk's Java-ordered map, chest callbacks, `DungeonFeature`. 1,323
+  placements identical; 83 block entities compared as NBT.
+
 ### Next 3 steps
-1. Dungeons (block entities: chest loot via `WeightedPicker`, mob spawner), the snow/ice pass of `populateChunk`
-   (`canSnowFall`, snow layer `canBePlaced`, `getPrecipitationHeight`).
+1. The snow/ice pass of `populateChunk` (`canSnowFall`, snow layer `canBePlaced`, `getPrecipitationHeight`).
 2. Population driver (`populateChunk`, decorator order, per-biome big-oak instances) + chunk provider.
 3. Whole-world acceptance against `worlddefault` / `worldlarge`.
 

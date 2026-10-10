@@ -6,6 +6,8 @@
 //! re-serializes them, which cannot be reproduced yet; D24).
 
 use crate::block;
+use crate::block_entity::BlockEntity;
+use mc_jvm::{JavaHashMap, JavaKey};
 use crate::nbt::{Nbt, NbtCompound, NbtList};
 
 /// `ChunkNibbleStorage` with the layout every chunk array uses (`zBitOffset` 4): index `y << 8 | z << 4 | x`.
@@ -235,6 +237,30 @@ pub struct Chunk {
     pub lowest_height: i32,
     pub terrain_populated: bool,
     pub inhabited_time: i64,
+    /// `WorldChunk.blockEntities`: a `HashMap<BlockPos, BlockEntity>` keyed by local coordinates; its iteration
+    /// order is the order of the saved `TileEntities`.
+    pub block_entities: JavaHashMap<BlockEntity, BlockPos>,
+}
+
+/// `BlockPos` (local coordinates as a chunk's block-entity key): `hashCode() = x * 8976890 + y * 981131 + z`, not
+/// `Comparable`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockPos {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+impl JavaKey for BlockPos {
+    fn hash_code(&self) -> i32 {
+        self.x.wrapping_mul(8976890).wrapping_add(self.y.wrapping_mul(981131)).wrapping_add(self.z)
+    }
+    fn java_equals(&self, other: &Self) -> bool {
+        self == other
+    }
+    fn compare_to(&self, _other: &Self) -> Option<std::cmp::Ordering> {
+        None
+    }
 }
 
 impl Chunk {
@@ -250,6 +276,7 @@ impl Chunk {
             lowest_height: 0,
             terrain_populated: false,
             inhabited_time: 0,
+            block_entities: JavaHashMap::new(),
         }
     }
 
@@ -374,9 +401,14 @@ impl Chunk {
         }
         nbt.put("Sections", Nbt::List(sections));
         nbt.put("Biomes", Nbt::ByteArray(self.biomes.clone()));
-        // No entities / block entities yet (loading refuses chunks that have them).
+        // No entities yet (loading refuses chunks that have them). Block entities in the map's order.
         nbt.put("Entities", Nbt::List(NbtList::new()));
-        nbt.put("TileEntities", Nbt::List(NbtList::new()));
+        let mut tile = NbtList::new();
+        for (pos, be) in self.block_entities.iter() {
+            let (x, z) = ((self.x << 4).wrapping_add(pos.x), (self.z << 4).wrapping_add(pos.z));
+            tile.add(Nbt::Compound(be.clone().write_nbt(x, pos.y, z)));
+        }
+        nbt.put("TileEntities", Nbt::List(tile));
         let x0 = (self.x << 4).wrapping_sub(2);
         let x1 = x0.wrapping_add(16 + 2);
         let z0 = (self.z << 4).wrapping_sub(2);

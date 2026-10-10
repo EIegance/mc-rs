@@ -538,3 +538,128 @@ impl LiquidPocketFeature {
         true
     }
 }
+
+const COBBLESTONE: i32 = 4;
+const MOSSY_COBBLESTONE: i32 = 48;
+const MOB_SPAWNER: i32 = 52;
+const CHEST: i32 = 54;
+
+/// `DungeonFeature`: a 3-high room (inner half-sizes 2..3 each way) needing solid floor and ceiling and 1..5
+/// openings (air at y and y + 1 on the wall ring). The room is cleared with `removeBlock` (flag 3: neighbour
+/// updates), walls become cobblestone, the floor mossy cobblestone (3 in 4) or cobblestone; up to two chests (8 loot
+/// picks from the dungeon table plus one random enchanted book) where exactly one side is solid; a mob spawner of
+/// skeleton / zombie (twice as likely) / spider in the centre.
+pub struct DungeonFeature;
+
+impl DungeonFeature {
+    // the two removeBlock arms are kept as in the original
+    #[allow(clippy::if_same_then_else)]
+    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        let h = 3;
+        let rx = random.next_int_bounded(2) + 2;
+        let rz = random.next_int_bounded(2) + 2;
+        let mut openings = 0;
+        for xx in x - rx - 1..=x + rx + 1 {
+            for yy in y - 1..=y + h + 1 {
+                for zz in z - rz - 1..=z + rz + 1 {
+                    let m = world.get_material(xx, yy, zz);
+                    if yy == y - 1 && !m.props().solid {
+                        return false;
+                    }
+                    if yy == y + h + 1 && !m.props().solid {
+                        return false;
+                    }
+                    if (xx == x - rx - 1 || xx == x + rx + 1 || zz == z - rz - 1 || zz == z + rz + 1)
+                        && yy == y
+                        && world.is_air(xx, yy, zz)
+                        && world.is_air(xx, yy + 1, zz)
+                    {
+                        openings += 1;
+                    }
+                }
+            }
+        }
+        if !(1..=5).contains(&openings) {
+            return false;
+        }
+        for xx in x - rx - 1..=x + rx + 1 {
+            let mut yy = y + h;
+            while yy >= y - 1 {
+                for zz in z - rz - 1..=z + rz + 1 {
+                    if xx != x - rx - 1
+                        && yy != y - 1
+                        && zz != z - rz - 1
+                        && xx != x + rx + 1
+                        && yy != y + h + 1
+                        && zz != z + rz + 1
+                    {
+                        world.set_block_with_metadata(xx, yy, zz, 0, 0, 3); // removeBlock
+                    } else if yy >= 0 && !world.get_material(xx, yy - 1, zz).props().solid {
+                        world.set_block_with_metadata(xx, yy, zz, 0, 0, 3); // removeBlock
+                    } else if world.get_material(xx, yy, zz).props().solid {
+                        if yy == y - 1 && random.next_int_bounded(4) != 0 {
+                            world.set_block_with_metadata(xx, yy, zz, MOSSY_COBBLESTONE, 0, 2);
+                        } else {
+                            world.set_block_with_metadata(xx, yy, zz, COBBLESTONE, 0, 2);
+                        }
+                    }
+                }
+                yy -= 1;
+            }
+        }
+        for _ in 0..2 {
+            for _ in 0..3 {
+                let cx = x + random.next_int_bounded(rx * 2 + 1) - rx;
+                let cy = y;
+                let cz = z + random.next_int_bounded(rz * 2 + 1) - rz;
+                if world.is_air(cx, cy, cz) {
+                    let mut solid = 0;
+                    if world.get_material(cx - 1, cy, cz).props().solid {
+                        solid += 1;
+                    }
+                    if world.get_material(cx + 1, cy, cz).props().solid {
+                        solid += 1;
+                    }
+                    if world.get_material(cx, cy, cz - 1).props().solid {
+                        solid += 1;
+                    }
+                    if world.get_material(cx, cy, cz + 1).props().solid {
+                        solid += 1;
+                    }
+                    if solid == 1 {
+                        world.set_block_with_metadata(cx, cy, cz, CHEST, 0, 2);
+                        let mut entries = crate::item::dungeon_loot();
+                        entries.push(crate::item::enchanted_book_loot(random));
+                        if world.get_block_entity(cx, cy, cz).is_some() {
+                            let size = crate::block_entity::ChestBlockEntity::SIZE;
+                            let mut stacks = Vec::new();
+                            crate::item::add_loot(random, &entries, size, 8, |slot, s| stacks.push((slot, s)));
+                            // setItem calls in order (each also runs markDirty)
+                            for (slot, s) in stacks {
+                                world.chest_set_item(cx, cy, cz, slot, s);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        world.set_block_with_metadata(x, y, z, MOB_SPAWNER, 0, 2);
+        match world.get_block_entity(x, y, z) {
+            Some(crate::block_entity::BlockEntity::MobSpawner(s)) => s.entity_type = Self::pick_dungeon_type(random).to_string(),
+            // vanilla prints "Failed to fetch mob spawner entity" (a ClassCastException for another block entity)
+            other => panic!("mob spawner block entity missing at {x},{y},{z}: {other:?}"),
+        }
+        true
+    }
+
+    /// `pickDungeonType`: skeleton, zombie, zombie, spider.
+    fn pick_dungeon_type(random: &mut JavaRandom) -> &'static str {
+        match random.next_int_bounded(4) {
+            0 => "Skeleton",
+            1 | 2 => "Zombie",
+            3 => "Spider",
+            _ => "",
+        }
+    }
+}

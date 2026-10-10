@@ -69,6 +69,10 @@ impl World {
                     self.schedule_tick(x, y, z, id - 1, rate, 0);
                 }
             }
+            // ChestBlock.neighborChanged: getBlockEntity (creates a missing one) + clearBlockCache (not modelled)
+            54 => {
+                self.get_block_entity(x, y, z);
+            }
             // FallingBlock.neighborChanged: scheduleTick(getTickRate() = 2)
             12 | 13 => self.schedule_tick(x, y, z, id, 2, 0),
             // PlantBlock.neighborChanged -> canSurviveOrBreak: dropItems (entities), setBlock(0, flag 2)

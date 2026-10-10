@@ -1,0 +1,162 @@
+//! Items as data (`ItemStack`), enchanted-book loot and loot tables (`LootEntry`, `WeightedPicker`), bug-for-bug.
+//! The static registries come from the original (`item_table.rs`, generated; checked by `oracle_items`).
+
+use crate::item_table::{EnchantmentProps, ItemProps, LootProps, DUNGEON_LOOT, ENCHANTMENTS_ALL, ITEMS};
+use crate::math_helper;
+use crate::nbt::{Nbt, NbtCompound, NbtList};
+use mc_jvm::JavaRandom;
+
+/// `Item.ENCHANTED_BOOK`.
+pub const ENCHANTED_BOOK: i32 = 403;
+
+/// `Item.BY_ID[id]` (None for unregistered ids: null in the original).
+pub fn by_id(id: i32) -> Option<&'static ItemProps> {
+    ITEMS.binary_search_by_key(&id, |p| p.id).ok().map(|i| &ITEMS[i])
+}
+
+/// `Enchantment.ALL`.
+pub fn enchantments_all() -> &'static [EnchantmentProps] {
+    &ENCHANTMENTS_ALL
+}
+
+/// `ItemStack`: id, size (count), metadata (damage) and the optional tag.
+#[derive(Clone, Debug)]
+pub struct ItemStack {
+    pub id: i32,
+    pub size: i32,
+    pub metadata: i32,
+    pub nbt: Option<NbtCompound>,
+}
+
+impl ItemStack {
+    /// `new ItemStack(id, size, metadata)` (negative metadata becomes 0).
+    pub fn new(id: i32, size: i32, metadata: i32) -> Self {
+        Self { id, size, metadata: metadata.max(0), nbt: None }
+    }
+
+    /// `copy()`: the tag is deep-copied.
+    pub fn copy(&self) -> Self {
+        Self { id: self.id, size: self.size, metadata: self.metadata, nbt: self.nbt.as_ref().map(|n| n.copy()) }
+    }
+
+    /// `getMaxSize()` -> `Item.BY_ID[id].getMaxStackSize()` (NullPointerException for unregistered ids).
+    pub fn max_size(&self) -> i32 {
+        by_id(self.id).expect("NullPointerException: unregistered item").max_stack_size
+    }
+
+    /// `writeNbt(nbt)`: id (short), Count (byte), Damage (short), tag.
+    pub fn write_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.put("id", Nbt::Short(self.id as i16));
+        nbt.put("Count", Nbt::Byte(self.size as i8));
+        nbt.put("Damage", Nbt::Short(self.metadata as i16));
+        if let Some(tag) = &self.nbt {
+            nbt.put("tag", Nbt::Compound(tag.clone()));
+        }
+    }
+}
+
+/// `LootEntry`: a stack template, min / max count and its `WeightedPicker` weight.
+#[derive(Clone, Debug)]
+pub struct LootEntry {
+    pub item: ItemStack,
+    pub min: i32,
+    pub max: i32,
+    pub weight: i32,
+}
+
+impl LootEntry {
+    pub fn from_props(p: &LootProps) -> Self {
+        Self { item: ItemStack::new(p.item, 1, p.damage), min: p.min, max: p.max, weight: p.weight }
+    }
+}
+
+/// `DungeonFeature.LOOT_ENTRIES`.
+pub fn dungeon_loot() -> Vec<LootEntry> {
+    DUNGEON_LOOT.iter().map(LootEntry::from_props).collect()
+}
+
+/// `WeightedPicker.pick(random, entries)`: total weight (must be > 0), `nextInt(total)`, then the first entry that
+/// takes the remainder below 0 (None if none does: null in the original).
+pub fn weighted_pick<'a>(random: &mut JavaRandom, entries: &'a [LootEntry]) -> Option<&'a LootEntry> {
+    let total = entries.iter().fold(0i32, |a, e| a.wrapping_add(e.weight));
+    assert!(total > 0, "IllegalArgumentException (WeightedPicker total weight {total})");
+    let mut r = random.next_int_bounded(total);
+    for e in entries {
+        r -= e.weight;
+        if r < 0 {
+            return Some(e);
+        }
+    }
+    None
+}
+
+/// `LootEntry.addLoot(random, entries, inventory, amount)`: `amount` picks; each places a stack of
+/// min..=max (or that many single items when above the item's max stack size) into random slots, overwriting what
+/// is there (vanilla). `set_item(slot, stack)` is the inventory's `setItem`.
+pub fn add_loot(
+    random: &mut JavaRandom,
+    entries: &[LootEntry],
+    inventory_size: i32,
+    amount: i32,
+    mut set_item: impl FnMut(i32, ItemStack),
+) {
+    for _ in 0..amount {
+        let e = weighted_pick(random, entries).expect("NullPointerException: no loot entry picked");
+        let count = e.min + random.next_int_bounded(e.max - e.min + 1);
+        if e.item.max_size() >= count {
+            let mut s = e.item.copy();
+            s.size = count;
+            set_item(random.next_int_bounded(inventory_size), s);
+        } else {
+            for _ in 0..count {
+                let mut s = e.item.copy();
+                s.size = 1;
+                set_item(random.next_int_bounded(inventory_size), s);
+            }
+        }
+    }
+}
+
+/// `EnchantedBookItem.createLoot(random)` = `createLoot(random, 1, 1, 1)`: a random enchantment of `Enchantment.ALL`
+/// at a random level in its range, stored in a fresh enchanted book (`StoredEnchantments`).
+pub fn enchanted_book_loot(random: &mut JavaRandom) -> LootEntry {
+    let all = enchantments_all();
+    let e = &all[random.next_int_bounded(all.len() as i32) as usize];
+    let mut stack = ItemStack::new(ENCHANTED_BOOK, 1, 0);
+    let level = math_helper::next_int(random, e.min_level, e.max_level);
+    enchanted_book_add(&mut stack, e.id, level);
+    LootEntry { item: stack, min: 1, max: 1, weight: 1 }
+}
+
+/// `EnchantedBookItem.addEnchantment(stack, entry)`: raises the level of a stored entry with the same id, or appends
+/// `{id, lvl}` (shorts); then (re)puts the list as `StoredEnchantments` in the stack's tag.
+fn enchanted_book_add(stack: &mut ItemStack, id: i32, level: i32) {
+    let mut list = match stack.nbt.as_ref().and_then(|n| n.get("StoredEnchantments")) {
+        Some(Nbt::List(l)) => l.clone(),
+        _ => NbtList::new(),
+    };
+    let mut add = true;
+    for e in list.elements.iter_mut() {
+        if let Nbt::Compound(c) = e {
+            let short = |c: &NbtCompound, k: &str| match c.get(k) {
+                Some(Nbt::Short(v)) => *v as i32,
+                _ => 0,
+            };
+            if short(c, "id") == id {
+                if short(c, "lvl") < level {
+                    c.put("lvl", Nbt::Short(level as i16));
+                }
+                add = false;
+                break;
+            }
+        }
+    }
+    if add {
+        let mut c = NbtCompound::new();
+        c.put("id", Nbt::Short(id as i16));
+        c.put("lvl", Nbt::Short(level as i16));
+        list.add(Nbt::Compound(c));
+    }
+    let tag = stack.nbt.get_or_insert_with(NbtCompound::new);
+    tag.put("StoredEnchantments", Nbt::List(list));
+}

@@ -3,12 +3,15 @@
 
 pub mod biome;
 pub mod block;
+pub mod block_entity;
 pub mod block_logic;
 mod block_table;
 pub mod chunk;
 pub mod biome_layer;
 pub mod biome_source;
 pub mod feature;
+pub mod item;
+pub mod item_table;
 pub mod compression;
 pub mod level;
 pub mod math_helper;
