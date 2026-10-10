@@ -106,6 +106,7 @@ fn features_match_oracle() {
     let mut last_hash = 0;
     let mut prepped = false;
     let mut lake_gain = [0usize; 4];
+    let mut flow_gain = [0usize; 7];
     // the probe's three shared big-oak instances (one per biome in vanilla), and the last one used
     let mut bigs = [LargeOakTreeFeature::new(), LargeOakTreeFeature::new(), LargeOakTreeFeature::new()];
     let mut last_big: Option<LargeOakTreeFeature> = None;
@@ -137,6 +138,10 @@ fn features_match_oracle() {
                 // lakes: ice / mycelium / grass / stone made by the feature (coverage of its later passes)
                 const LAKE_IDS: [i32; 4] = [79, 110, 2, 1];
                 let before = if kind == "lake" { count_ids(&world, site.0, site.1, &LAKE_IDS) } else { Vec::new() };
+                // falls / pockets / lakes: flowing and still liquids, obsidian, cobblestone, stone
+                const FLOW_IDS: [i32; 7] = [8, 9, 10, 11, 49, 4, 1];
+                let liquid_op = matches!(kind, "fall" | "pocket" | "lake");
+                let flow_before = if liquid_op { count_ids(&world, site.0, site.1, &FLOW_IDS) } else { Vec::new() };
                 let w = &mut world;
                 let rnd = &mut JavaRandom::new(seed);
                 let ok = match kind {
@@ -176,6 +181,8 @@ fn features_match_oracle() {
                     "giant" => GiantTreeFeature { size: a, log_variant: 3, leaves_variant: 3 }.place(w, rnd, x, y, z),
                     "hugemushroom" => HugeMushroomFeature.place(w, rnd, x, y, z),
                     "lake" => LakeFeature { liquid: a }.place(w, rnd, x, y, z),
+                    "fall" => LiquidFallFeature { liquid: a }.place(w, rnd, x, y, z),
+                    "pocket" => LiquidPocketFeature { liquid: a, avoid_air: b != 0 }.place(w, rnd, x, y, z),
                     "bigoakpreset" => {
                         let mut f = LargeOakTreeFeature::new();
                         f.prepare(1.0, 1.0, 1.0);
@@ -194,6 +201,12 @@ fn features_match_oracle() {
                 // how many values the feature drew: the next value of its Random (0 for setblock, no Random)
                 if kind != "setblock" {
                     assert_eq!(rnd.next_long(), r.v(12).l(), "{ctx}: Random state after place");
+                }
+                if liquid_op {
+                    let after = count_ids(&world, site.0, site.1, &FLOW_IDS);
+                    for i in 0..7 {
+                        flow_gain[i] += after[i].saturating_sub(flow_before[i]);
+                    }
                 }
                 if kind == "lake" {
                     let after = count_ids(&world, site.0, site.1, &LAKE_IDS);
@@ -228,6 +241,11 @@ fn features_match_oracle() {
                     }
                 }
             }
+            "featfallimm" => world.fall_immediately = r.v(0).z(),
+            "featprepm" => {
+                world.set_block_with_metadata(r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), 2);
+                prepped = true;
+            }
             "featprep" => {
                 world.set_block_with_metadata(r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), 0, 2);
                 prepped = true;
@@ -236,7 +254,7 @@ fn features_match_oracle() {
             other => panic!("unknown op {other}"),
         }
     }
-    assert_eq!((ops, sched), (993, 270));
+    assert_eq!((ops, sched), (1091, 270));
     // coverage: vines and cocoa from jungle/swamp trees
     let (mut vines, mut cocoa, mut mushroom_blocks, mut side_logs) = (0, 0, 0, 0);
     for dx in -3..=3 {
@@ -255,6 +273,11 @@ fn features_match_oracle() {
     }
     // lakes: ice (freezing pass), mycelium and grass (regrowth on dirt), stone (lava rim)
     assert!(lake_gain.iter().all(|&n| n > 0), "lake coverage (ice, mycelium, grass, stone gained): {lake_gain:?}");
+    // liquids: spread water and lava (settled flows become the still block, id + 1, keeping the depth), obsidian
+    // and cobblestone from lava hardening, stone from lava flowing onto water
+    assert!(flow_gain[1] > 0 && flow_gain[2] > 0 && flow_gain[3] > 0 && flow_gain[4] > 0 && flow_gain[5] > 0 && flow_gain[6] > 0, "liquid coverage {flow_gain:?}");
+    eprintln!("features: {} falling-block entities spawned (not ported; blocks unchanged)", world.spawned_falling_blocks.len());
+    eprintln!("features: liquid ops gained [flowing water, water, flowing lava, lava, obsidian, cobblestone, stone] = {flow_gain:?}");
     eprintln!("features: lakes made {} ice, {} mycelium, {} grass, {} stone blocks", lake_gain[0], lake_gain[1], lake_gain[2], lake_gain[3]);
     assert!(vines > 0 && cocoa > 0, "coverage: {vines} vines, {cocoa} cocoa");
     // big oaks: sideways branch logs (metadata 4 / 8), several instance heights incl. lowered ones

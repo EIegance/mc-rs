@@ -2,9 +2,9 @@
 //! `WorldChunk.setBlockWithMetadataAt` and its height-map bookkeeping) and the light engine (`checkLight`,
 //! `updateLight`, `findLight`), bug-for-bug.
 //!
-//! Not yet ported: block callbacks (`beforeRemoved`, `onRemoved`, `onAdded`), block entities, neighbour updates
-//! (flag 1) and the tick-time gap re-check (`lightGaps`). `set_block_with_metadata` refuses calls that would need
-//! them, so nothing silently diverges. Unloaded chunks: the server's chunk cache loads or generates them on any
+//! Block callbacks (`beforeRemoved`, `onRemoved`, `onAdded`, `neighborChanged`) are ported per block; blocks whose
+//! callbacks are not ported yet, block entities and the tick-time gap re-check (`lightGaps`) are refused (panic), so
+//! nothing silently diverges. Neighbour updates and liquids: [`liquid`]. Unloaded chunks: the server's chunk cache loads or generates them on any
 //! access (`ServerChunkCache.forceLoad` is always true), which is not modelled yet, so such accesses panic.
 
 use std::cmp::Ordering;
@@ -13,6 +13,9 @@ use std::collections::{BTreeSet, HashMap};
 use crate::biome::Biome;
 use crate::block::{self, Material};
 use crate::chunk::{Chunk, Section, TickEntry};
+use mc_jvm::JavaRandom;
+
+mod liquid;
 
 /// `LightType`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,18 +46,18 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// VineBlock, CocoaBlock (+ HorizontalFacingBlock), SaplingBlock, MushroomBlock (huge mushroom), MyceliumBlock,
 /// the liquids (only `onAdded`); ported: leaves and logs (`onRemoved`, see [`World::leaves_on_removed`] /
 /// [`World::log_on_removed`]).
-const REMOVABLE: [i32; 43] = [
-    0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79,
-    81, 82, 83, 86, 89, 99, 100, 106, 110, 111, 127,
+const REMOVABLE: [i32; 45] = [
+    0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78,
+    79, 81, 82, 83, 86, 87, 89, 99, 100, 106, 110, 111, 127,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported, and which have no block entity: the blocks
-/// `set_block_with_metadata` may place. Ported: falling blocks (schedule a tick), pumpkin (golem checks), still
-/// water and lava (`LiquidBlock.onAdded`; lava hardening guarded). Flowing liquids (8, 10) schedule a tick that
-/// `doTicksImmediately` can run at once: not yet.
-const PLACEABLE: [i32; 40] = [
-    0, 1, 2, 3, 6, 9, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79, 81, 82,
-    83, 86, 89, 99, 100, 106, 110, 111, 127,
+/// `set_block_with_metadata` may place. Ported: falling blocks (schedule a tick), pumpkin (golem checks), the
+/// liquids (`LiquidBlock.onAdded` incl. lava hardening; flowing liquids schedule a tick, run at once with
+/// `doTicksImmediately`). Cobblestone, obsidian, netherrack: no callbacks.
+const PLACEABLE: [i32; 44] = [
+    0, 1, 2, 3, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78,
+    79, 81, 82, 83, 86, 87, 89, 99, 100, 106, 110, 111, 127,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -144,6 +147,20 @@ pub struct World {
     ticks_at: HashMap<(i32, i32, i32), Vec<i32>>,
     /// `ScheduledTick.idCounter` (global in the original; only the relative order within a world matters).
     next_tick_id: u64,
+    /// `World.doTicksImmediately` (set by the liquid-fall / liquid-pocket features around their direct tick).
+    pub do_ticks_immediately: bool,
+    /// `dimension.yeetsWater` (the nether): lava spreads 1 per block instead of 2.
+    pub yeets_water: bool,
+    /// `FallingBlock.fallImmediately` (static; true while a chunk is populated).
+    pub fall_immediately: bool,
+    /// Falling-block entities spawned by `FallingBlock.tryFall` (x, y, z, block, metadata). Entities are not
+    /// ported; vanilla removes the block on the entity's first tick.
+    pub spawned_falling_blocks: Vec<(i32, i32, i32, i32, i32)>,
+    /// The shared state of the `FlowingLiquidBlock` objects (water 0, lava 1): `adjacentSources`, `spread`,
+    /// `distanceToGap`. Fields of the static block objects in vanilla, so recursive ticks share them.
+    liquid_adjacent_sources: [i32; 2],
+    liquid_spread: [[bool; 4]; 2],
+    liquid_distance: [[i32; 4]; 2],
 }
 
 impl World {
@@ -156,6 +173,13 @@ impl World {
             ticks: BTreeSet::new(),
             ticks_at: HashMap::new(),
             next_tick_id: 0,
+            do_ticks_immediately: false,
+            yeets_water: false,
+            fall_immediately: false,
+            spawned_falling_blocks: Vec::new(),
+            liquid_adjacent_sources: [0; 2],
+            liquid_spread: [[false; 4]; 2],
+            liquid_distance: [[0; 4]; 2],
         }
     }
 
@@ -207,10 +231,25 @@ impl World {
 
     /// `ServerWorld.scheduleTick(x, y, z, block, delay, priority)` (`doTicksImmediately` false: it is only set by
     /// the liquid-fall and liquid-pocket features and nether fortresses, which are not ported yet).
-    pub fn schedule_tick(&mut self, x: i32, y: i32, z: i32, id: i32, delay: i32, priority: i32) {
+    pub fn schedule_tick(&mut self, x: i32, y: i32, z: i32, id: i32, mut delay: i32, priority: i32) {
         let tick_id = self.next_tick_id; // new ScheduledTick(...) takes an id even if it is not added
         self.next_tick_id += 1;
-        if self.is_area_loaded_box(x, y, z, x, y, z) {
+        let mut margin = 0;
+        if self.do_ticks_immediately && id > 0 {
+            if block::by_id(id).expect("NullPointerException: unregistered block").accepts_immediate_ticks {
+                // run the tick now (with World.random) if the 17x17x17 area is loaded; never scheduled
+                margin = 8;
+                if self.is_area_loaded_box(x - margin, y - margin, z - margin, x + margin, y + margin, z + margin) {
+                    let b = self.get_block(x, y, z);
+                    if b == id && b > 0 {
+                        self.tick_block(b, x, y, z, None);
+                    }
+                }
+                return;
+            }
+            delay = 1;
+        }
+        if self.is_area_loaded_box(x - margin, y - margin, z - margin, x + margin, y + margin, z + margin) {
             let mut t = TickEntry { block: id, x, y, z, time: 0, priority: 0 };
             if id > 0 {
                 t.time = (delay as i64).wrapping_add(self.time);
@@ -337,35 +376,6 @@ impl World {
             }
         }
         false
-    }
-
-    /// `LiquidBlock.onAdded` -> `checkBlockCollisions` (still and flowing water/lava): lava next to water (any of
-    /// z-1, z+1, x-1, x+1, y+1) becomes obsidian / cobblestone via `setBlock` (flag 3) and fizzes (`World.random`).
-    /// Neighbour updates are not ported, so that case panics. `FlowingLiquidBlock.onAdded` also schedules a tick
-    /// (not placeable yet: `doTicksImmediately` is not ported).
-    fn liquid_on_added(&mut self, x: i32, y: i32, z: i32, id: i32) {
-        if self.get_block(x, y, z) != id {
-            return;
-        }
-        if block::by_id(id).expect("registered").material == Material::Lava {
-            let mut water = false;
-            if water || self.get_material(x, y, z - 1) == Material::Water {
-                water = true;
-            }
-            if water || self.get_material(x, y, z + 1) == Material::Water {
-                water = true;
-            }
-            if water || self.get_material(x - 1, y, z) == Material::Water {
-                water = true;
-            }
-            if water || self.get_material(x + 1, y, z) == Material::Water {
-                water = true;
-            }
-            if water || self.get_material(x, y + 1, z) == Material::Water {
-                water = true;
-            }
-            assert!(!water, "lava next to water (obsidian/cobblestone via setBlock flag 3) not ported yet");
-        }
     }
 
     /// `getMaterial(x, y, z)`.
@@ -527,16 +537,21 @@ impl World {
         }
     }
 
-    /// `setBlockWithMetadata(x, y, z, block, metadata, flags)`. Flag 1 (neighbour updates) and blocks with
-    /// callbacks are not ported yet and panic.
+    /// `setBlockWithMetadata(x, y, z, block, metadata, flags)`: flag 1 updates the neighbours (with the old block
+    /// id), flag 2 notifies listeners (none here). Blocks with unported callbacks panic.
     pub fn set_block_with_metadata(&mut self, x: i32, y: i32, z: i32, id: i32, metadata: i32, flags: i32) -> bool {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return false;
         }
-        assert!(flags & 1 == 0, "neighbour updates (flag 1) are not ported yet");
+        // vanilla reads the old block only with flag 1, and passes it (not the new one) to the neighbours
+        let old = if flags & 1 != 0 { self.loaded(x >> 4, z >> 4).get_block(x & 15, y, z & 15) } else { 0 };
         let changed = self.set_block_in_chunk(x >> 4, z >> 4, x & 15, y, z & 15, id, metadata);
         self.check_light(x, y, z);
         // flag 2: notifyBlockChanged (listeners only)
+        if changed && flags & 1 != 0 {
+            self.update_neighbors(x, y, z, old);
+            assert!(!block::by_id(id).is_some_and(|b| b.is_analog_signal_source), "updateNeighborComparators not ported yet");
+        }
         changed
     }
 
@@ -577,8 +592,8 @@ impl World {
         }
     }
 
-    /// `World.setBlockMetadata(x, y, z, metadata, flags)` -> `WorldChunk.setBlockMetadataAt`. Flag 1 (neighbour
-    /// updates) and blocks with block entities are not ported yet and panic.
+    /// `World.setBlockMetadata(x, y, z, metadata, flags)` -> `WorldChunk.setBlockMetadataAt`; flag 1 updates the
+    /// neighbours. Blocks with block entities are not ported yet and panic.
     pub fn set_block_metadata(&mut self, x: i32, y: i32, z: i32, metadata: i32, flags: i32) -> bool {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return false;
@@ -592,7 +607,10 @@ impl World {
         s.set_metadata(lx, y & 15, lz, metadata);
         let id = s.get_block(lx, y & 15, lz);
         assert!(!(id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity)), "block entities not ported yet");
-        assert!(flags & 1 == 0, "neighbour updates (flag 1) are not ported yet");
+        if flags & 1 != 0 {
+            self.update_neighbors(x, y, z, id);
+            assert!(!block::by_id(id).is_some_and(|b| b.is_analog_signal_source), "updateNeighborComparators not ported yet");
+        }
         true
     }
 
@@ -652,7 +670,7 @@ impl World {
             // FallingBlock.onAdded: world.scheduleTick(x, y, z, id, getTickRate() = 2)
             self.schedule_tick(wx, y, wz, id, 2, 0);
         }
-        if id == 9 || id == 11 {
+        if (8..=11).contains(&id) {
             self.liquid_on_added(wx, y, wz, id);
         }
         if id == 86 {

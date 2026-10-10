@@ -7,6 +7,7 @@ import java.util.Random;
 import java.util.TreeSet;
 
 import net.minecraft.block.Block;
+import net.minecraft.block.FallingBlock;
 import net.minecraft.block.material.Material;
 import net.minecraft.server.world.ScheduledTick;
 import net.minecraft.server.world.ServerWorld;
@@ -18,6 +19,8 @@ import net.minecraft.world.gen.feature.GiantTreeFeature;
 import net.minecraft.world.gen.feature.HugeMushroomFeature;
 import net.minecraft.world.gen.feature.LargeOakTreeFeature;
 import net.minecraft.world.gen.feature.LakeFeature;
+import net.minecraft.world.gen.feature.LiquidFallFeature;
+import net.minecraft.world.gen.feature.LiquidPocketFeature;
 import net.minecraft.world.gen.feature.PineTreeFeature;
 import net.minecraft.world.gen.feature.SpruceTreeFeature;
 import net.minecraft.world.gen.feature.SwampTreeFeature;
@@ -51,6 +54,8 @@ import net.minecraft.world.gen.feature.VeinFeature;
  *   place (proves how many values the feature drew; 0 for setblock).
  * featsched <k> <x> <y> <z> <block> <delay> <priority> <tickcount> <tickhash>    ServerWorld.scheduleTick
  * featbiome <x0> <z0> <x1> <z1> <id>          chunk biome bytes of columns x0..x1, z0..z1 set to id (lakes)
+ * featprepm <x> <y> <z> <id> <meta>          as featprep, with metadata
+ * featfallimm <0|1>                          FallingBlock.fallImmediately set (as during population) / cleared
  * featendticks ticks ...                         the area's ticks at the end, TreeSet order
  */
 final class FeatureProbe {
@@ -352,6 +357,8 @@ final class FeatureProbe {
         treeBoundaries(g);
         lakes(g);
         preparedLakes(g);
+        liquidFalls(g);
+        liquidPockets(g);
         rec("featendticks " + ticks());
     }
 
@@ -521,12 +528,12 @@ final class FeatureProbe {
      */
     private void preparedLakes(Random g) throws Exception {
         int op = 31000;
-        int[] biomes = {1, 12, 5, 14, 3};
-        for (int k = 0; k < 30; k++) {
+        int[] biomes = {1, 12, 5, 14, 3, 40};
+        for (int k = 0; k < 36; k++) {
             int liquid = k % 3 == 2 ? Block.LAVA.id : Block.WATER.id;
             int x = sx * 16 + g.nextInt(24) - 4, z = sz * 16 + g.nextInt(24) - 4;
             int y = Math.min(world.getHeight(x, z), 100);
-            int id = biomes[(k / 3) % 5];
+            int id = biomes[(k / 3) % 6];
             for (int bx = x - 12; bx < x + 12; bx++)
                 for (int bz = z - 12; bz < z + 12; bz++)
                     world.getChunkAt(bx >> 4, bz >> 4).getBiomes()[(bz & 15) << 4 | (bx & 15)] = (byte) id;
@@ -540,6 +547,25 @@ final class FeatureProbe {
                         if (liquid == Block.WATER.id && corner && j == 4) want = Block.WATER.id;
                         if (world.getBlock(x0 + i, y0 + j, z0 + kk) != want) prep(x0 + i, y0 + j, z0 + kk, want);
                     }
+            if (k >= 18) {
+                // review follow-up: corner water of other kinds (canFreeze: flowing, metadata 1), water at an upper
+                // border, a lava lake on a floor of still / flowing lava (lower border == / != the liquid), and
+                // water inside a lava lake's shape (lava hardening next to it, with neighbour updates)
+                if (liquid == Block.WATER.id) {
+                    prepm(x0, y0 + 4, z0 + 15, Block.FLOWING_WATER.id, 0);
+                    prepm(x0 + 15, y0 + 4, z0, Block.WATER.id, 1);
+                    prepm(x0 + 15, y0 + 4, z0 + 15, Block.FLOWING_WATER.id, 1);
+                } else {
+                    int floor = g.nextBoolean() ? Block.LAVA.id : Block.FLOWING_LAVA.id;
+                    for (int i = 0; i < 16; i++)
+                        for (int kk = 0; kk < 16; kk++) prep(x0 + i, y0, z0 + kk, floor);
+                    prep(x0 + 8, y0 + 3, z0 + 8, Block.WATER.id);
+                    prep(x0 + 7, y0 + 4, z0 + 8, Block.WATER.id);
+                }
+                if (g.nextInt(3) == 0)
+                    for (int i = 0; i < 16; i++)
+                        for (int kk = 0; kk < 16; kk++) prep(x0 + i, y0 + 6, z0 + kk, Block.WATER.id);
+            }
             long seed = g.nextLong();
             Random rnd = new Random(seed);
             boolean ok = new LakeFeature(liquid).place(world, rnd, x, y, z);
@@ -559,6 +585,155 @@ final class FeatureProbe {
                     + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
             op++;
         }
+    }
+
+    /** LiquidFallFeature's placement rule: stone above and below, air or stone here, 3 stone sides, 1 air side. */
+    private boolean springSpot(int x, int y, int z) {
+        if (world.getBlock(x, y + 1, z) != Block.STONE.id || world.getBlock(x, y - 1, z) != Block.STONE.id) return false;
+        if (world.getBlock(x, y, z) != 0 && world.getBlock(x, y, z) != Block.STONE.id) return false;
+        int stone = 0, air = 0;
+        int[][] d = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        for (int[] e : d) {
+            if (world.getBlock(x + e[0], y, z + e[1]) == Block.STONE.id) stone++;
+            if (world.isAir(x + e[0], y, z + e[1])) air++;
+        }
+        return stone == 3 && air == 1;
+    }
+
+    /**
+     * Liquid falls (LiquidFallFeature(a = flowing water 8 / flowing lava 10)): the liquid is placed and ticked at once
+     * with doTicksImmediately, so the whole flow happens inside place (neighbour updates, nested immediate ticks).
+     * 30 natural springs found in the area's caves, then 40 prepared rooms: a stone shell, the spring in one wall,
+     * a closed 3x7x5 room beside it with random contents (sand, gravel, tall grass on dirt, still water, still lava).
+     * Plus 10 placements at random decorator heights (mostly refused).
+     */
+    private void liquidFalls(Random g) throws Exception {
+        int op = 40000;
+        int found = 0;
+        for (int t = 0; t < 400000 && found < 30; t++) {
+            int x = sx * 16 + g.nextInt(40) - 12, z = sz * 16 + g.nextInt(40) - 12, y = 6 + g.nextInt(60);
+            if (!springSpot(x, y, z)) continue;
+            int liquid = found % 3 == 2 ? Block.FLOWING_LAVA.id : Block.FLOWING_WATER.id;
+            fall(op++, liquid, x, y, z, g.nextLong());
+            found++;
+        }
+        int[][] dirs = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        for (int k = 0; k < 40; k++) {
+            int x = sx * 16 + g.nextInt(24) - 4, z = sz * 16 + g.nextInt(24) - 4, y = 20 + g.nextInt(40);
+            int[] d = dirs[g.nextInt(4)];
+            for (int dx = -4; dx <= 4; dx++)
+                for (int dz = -4; dz <= 4; dz++)
+                    for (int dy = -4; dy <= 2; dy++) {
+                        // room: 1..3 along d, -3..3 across, y-3..y+1; the spring cell itself is air
+                        int along = dx * d[0] + dz * d[1], across = dx * d[1] + dz * d[0];
+                        boolean room = along >= 1 && along <= 3 && across >= -3 && across <= 3 && dy >= -3 && dy <= 1;
+                        boolean spring = dx == 0 && dz == 0 && dy == 0;
+                        int want = room || spring ? 0 : Block.STONE.id;
+                        if (world.getBlock(x + dx, y + dy, z + dz) != want || world.getBlockMetadata(x + dx, y + dy, z + dz) != 0)
+                            prep(x + dx, y + dy, z + dz, want);
+                    }
+            int liquid = g.nextInt(3) == 0 ? Block.FLOWING_LAVA.id : Block.FLOWING_WATER.id;
+            // landing cell of the fall: one step out of the wall, on the room floor (y - 3)
+            int lx = x + d[0], lz = z + d[1];
+            int variant = g.nextInt(12);
+            if (variant == 0) prep(x - d[1], y, z - d[0], Block.DIRT.id); // a wall of dirt: 2 stone sides, no spring
+            if (variant == 1) prep(x - d[1], y, z - d[0], 0); // a second air side: no spring
+            if (g.nextInt(3) == 0) {
+                // floor holes two across either side of the landing cell: getSpread picks both sides, and the
+                // nested tick of the first side overwrites the shared spread array before the second is read
+                prep(lx + 2 * d[1], y - 4, lz + 2 * d[0], 0);
+                prep(lx - 2 * d[1], y - 4, lz - 2 * d[0], 0);
+            }
+            if (g.nextInt(4) == 0) {
+                // two water sources with a one-block gap (infinite water: 2 adjacent sources over a solid block)
+                prep(lx + 2 * d[0] + d[1], y - 3, lz + 2 * d[1] + d[0], Block.WATER.id);
+                prep(lx + 2 * d[0] - d[1], y - 3, lz + 2 * d[1] - d[0], Block.WATER.id);
+            }
+            if (liquid == Block.FLOWING_LAVA.id && g.nextBoolean()) {
+                // a water floor: falling lava turns the water below into stone
+                for (int along = 1; along <= 3; along++)
+                    for (int across = -3; across <= 3; across++)
+                        prep(x + along * d[0] + across * d[1], y - 3, z + along * d[1] + across * d[0], Block.WATER.id);
+            }
+            boolean fallImm = g.nextBoolean();
+            if (fallImm) {
+                // sand / gravel hanging from the room ceiling: falls (as blocks) when a liquid update reaches it; one
+                // right above the first cell the flow enters
+                prep(x + d[0], y + 1, z + d[1], Block.SAND.id);
+                for (int n = 0; n < 3; n++) {
+                    int along = 1 + g.nextInt(3), across = g.nextInt(7) - 3;
+                    prep(x + along * d[0] + across * d[1], y + 1, z + along * d[1] + across * d[0],
+                            g.nextBoolean() ? Block.SAND.id : Block.GRAVEL.id);
+                }
+            }
+            int items = g.nextInt(5);
+            for (int n = 0; n < items; n++) {
+                int along = 1 + g.nextInt(3), across = g.nextInt(7) - 3;
+                int ix = x + along * d[0] + across * d[1], iz = z + along * d[1] + across * d[0];
+                switch (g.nextInt(5)) {
+                    case 0: prep(ix, y - 3, iz, Block.SAND.id); break;
+                    case 1: prep(ix, y - 3, iz, Block.GRAVEL.id); break;
+                    case 2: prep(ix, y - 4, iz, Block.DIRT.id); prepm(ix, y - 3, iz, Block.TALLGRASS.id, 1); break;
+                    case 3: prep(ix, y - 3, iz, Block.WATER.id); break;
+                    default: prep(ix, y - 3, iz, Block.LAVA.id); break;
+                }
+            }
+            if (fallImm) {
+                FallingBlock.fallImmediately = true;
+                rec("featfallimm z:1");
+            }
+            fall(op++, liquid, x, y, z, g.nextLong());
+            if (fallImm) {
+                FallingBlock.fallImmediately = false;
+                rec("featfallimm z:0");
+            }
+        }
+        for (int k = 0; k < 10; k++) {
+            int x = sx * 16 + g.nextInt(40) - 12, z = sz * 16 + g.nextInt(40) - 12;
+            boolean lava = g.nextBoolean();
+            int y = lava ? g.nextInt(g.nextInt(g.nextInt(112) + 8) + 8) : g.nextInt(g.nextInt(120) + 8);
+            fall(op++, lava ? Block.FLOWING_LAVA.id : Block.FLOWING_WATER.id, x, y, z, g.nextLong());
+        }
+    }
+
+    private void fall(int op, int liquid, int x, int y, int z, long seed) throws Exception {
+        Random rnd = new Random(seed);
+        boolean ok = new LiquidFallFeature(liquid).place(world, rnd, x, y, z);
+        rec("featop i:" + op + " fall i:" + liquid + " i:0 i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
+                + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
+    }
+
+    /**
+     * Liquid pockets (LiquidPocketFeature(a = flowing lava 10, b = avoidAir)), on prepared netherrack: a 5x5x5
+     * netherrack cube with the pocket at its centre, sometimes with an air channel leaving one side (or below).
+     */
+    private void liquidPockets(Random g) throws Exception {
+        int op = 41000;
+        int[][] dirs = {{-1, 0, 0}, {1, 0, 0}, {0, 0, -1}, {0, 0, 1}, {0, -1, 0}};
+        for (int k = 0; k < 12; k++) {
+            int x = sx * 16 + g.nextInt(24) - 4, z = sz * 16 + g.nextInt(24) - 4, y = 20 + g.nextInt(40);
+            for (int dx = -2; dx <= 2; dx++)
+                for (int dz = -2; dz <= 2; dz++)
+                    for (int dy = -2; dy <= 2; dy++)
+                        if (world.getBlock(x + dx, y + dy, z + dz) != Block.NETHERRACK.id) prep(x + dx, y + dy, z + dz, Block.NETHERRACK.id);
+            if (g.nextInt(3) != 0) {
+                int[] d = dirs[g.nextInt(5)];
+                for (int n = 1; n <= 2; n++) prep(x + d[0] * n, y + d[1] * n, z + d[2] * n, 0);
+            }
+            boolean avoidAir = g.nextBoolean();
+            long seed = g.nextLong();
+            Random rnd = new Random(seed);
+            boolean ok = new LiquidPocketFeature(Block.FLOWING_LAVA.id, avoidAir).place(world, rnd, x, y, z);
+            rec("featop i:" + op + " pocket i:" + Block.FLOWING_LAVA.id + " i:" + (avoidAir ? 1 : 0) + " i:" + x + " i:" + y
+                    + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0) + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash()
+                    + " l:" + rnd.nextLong());
+            op++;
+        }
+    }
+
+    private void prepm(int x, int y, int z, int id, int meta) throws IOException {
+        world.setBlockWithMetadata(x, y, z, id, meta, 2);
+        rec("featprepm i:" + x + " i:" + y + " i:" + z + " i:" + id + " i:" + meta);
     }
 
     /** A dark cave floor: air above a solid-rendering block, well below the column top (else the last try). */

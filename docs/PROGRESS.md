@@ -27,9 +27,14 @@
 - Lakes (D32): `LakeFeature`, `World::{get_biome, can_freeze, get_precipitation_height}`, still-liquid `onAdded`
   (lava hardening guarded). 108 lakes identical; the freezing pass turns out to be nearly dead code in vanilla.
 
+- Lakes review: no divergence; its gaps closed below (lake count corrected: 114, now 120).
+- Neighbour updates + liquids (D33): `updateNeighbors` / `neighborChanged` (flag 1 no longer refused), immediate
+  ticks, still/flowing water and lava incl. hardening, `FallingBlock.tryFall`, liquid falls and pockets. 1,091
+  placements identical; vanilla's shared `spread` array across recursive ticks reproduced and proven by mutation.
+
 ### Next 3 steps
-1. Liquid falls/pockets (flowing-liquid `onAdded`, `doTicksImmediately`, flowing water/lava `tick`), dungeons
-   (block entities, loot), the snow/ice pass of `populateChunk` (`canSnowFall`, snow layer `canBePlaced`).
+1. Dungeons (block entities: chest loot via `WeightedPicker`, mob spawner), the snow/ice pass of `populateChunk`
+   (`canSnowFall`, snow layer `canBePlaced`, `getPrecipitationHeight`).
 2. Population driver (`populateChunk`, decorator order, per-biome big-oak instances) + chunk provider.
 3. Whole-world acceptance against `worlddefault` / `worldlarge`.
 

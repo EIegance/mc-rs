@@ -1,0 +1,433 @@
+//! Neighbour updates (`World.updateNeighbors` -> `Block.neighborChanged`), block ticks run immediately
+//! (`ServerWorld.scheduleTick` with `doTicksImmediately`), and the liquids: `LiquidBlock` (`onAdded`,
+//! `neighborChanged`, `checkBlockCollisions`), `LiquidSourceBlock.neighborChanged` (back to flowing) and
+//! `FlowingLiquidBlock` (`onAdded`, `tick` with `getSpread` / `getDistanceToGap`), bug-for-bug.
+//!
+//! **`World.random` is not modelled.** Vanilla draws from the unseeded `World.random` in `fizz` (sound pitch),
+//! `dropItems` (item entities) and in immediate ticks (which get `World.random`); none of these draws changes a
+//! block: the only block-tick use, flowing lava's `nextInt(4)`, picks the next tick's delay, which immediate mode
+//! ignores. Where a draw could matter (a normal, non-immediate lava tick), the port panics.
+//! **Entities are not modelled:** `dropItems` spawns item entities only (masked in the oracle, D25).
+
+// Branches are kept in the original's form (e.g. `canSpreadTo`'s two `false` arms).
+#![allow(clippy::if_same_then_else)]
+
+use super::*;
+
+const COBBLESTONE: i32 = 4;
+const STONE: i32 = 1;
+const OBSIDIAN: i32 = 49;
+
+/// Blocks whose `neighborChanged` is `Block`'s no-op: every class in the chain up to `Block` was checked (the
+/// list is generated from the block table's class names and the reference sources).
+const NEIGHBOR_NOOP: [i32; 86] = [
+    1, 2, 3, 4, 5, 7, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 30, 35, 41, 42, 43, 44, 45, 47, 48, 49, 52, 53, 56, 57, 58,
+    61, 62, 67, 73, 74, 79, 80, 82, 84, 85, 86, 87, 88, 89, 91, 95, 97, 98, 99, 100, 101, 102, 103, 108, 109, 110, 112,
+    113, 114, 116, 117, 118, 119, 120, 121, 125, 126, 128, 129, 130, 133, 134, 135, 136, 138, 139, 144, 152, 153, 155,
+    156, 159, 170, 172, 173,
+];
+
+/// `PlantBlock` subclasses whose `canSurvive` is ported (`block_logic::can_survive`): `neighborChanged` ->
+/// `canSurviveOrBreak`.
+const PLANTS: [i32; 8] = [6, 31, 32, 37, 38, 39, 40, 111];
+
+/// Index of a liquid's shared block object state (water 0, lava 1).
+fn liquid_index(material: Material) -> usize {
+    if material == Material::Lava { 1 } else { 0 }
+}
+
+impl World {
+    /// `World.updateNeighbors(x, y, z, block)`: `neighborChanged` at x-1, x+1, y-1, y+1, z-1, z+1. Note vanilla
+    /// passes the *old* block id when called from `setBlockWithMetadata` (flag 1).
+    pub fn update_neighbors(&mut self, x: i32, y: i32, z: i32, block: i32) {
+        self.neighbor_changed(x - 1, y, z, block);
+        self.neighbor_changed(x + 1, y, z, block);
+        self.neighbor_changed(x, y - 1, z, block);
+        self.neighbor_changed(x, y + 1, z, block);
+        self.neighbor_changed(x, y, z - 1, block);
+        self.neighbor_changed(x, y, z + 1, block);
+    }
+
+    /// `World.neighborChanged(x, y, z, neighborBlock)` -> `Block.BY_ID[getBlock(x, y, z)].neighborChanged`.
+    pub fn neighbor_changed(&mut self, x: i32, y: i32, z: i32, _neighbor: i32) {
+        let id = self.get_block(x, y, z);
+        if block::by_id(id).is_none() {
+            return; // air or an unregistered id: BY_ID is null
+        }
+        if NEIGHBOR_NOOP.contains(&id) {
+            return;
+        }
+        match id {
+            8 | 10 => self.liquid_check_collisions(x, y, z, id),
+            9 | 11 => {
+                self.liquid_check_collisions(x, y, z, id);
+                if self.get_block(x, y, z) == id {
+                    // LiquidSourceBlock.convertToFlowing
+                    let meta = self.get_block_metadata(x, y, z);
+                    self.set_block_with_metadata(x, y, z, id - 1, meta, 2);
+                    let rate = self.liquid_tick_rate(id);
+                    self.schedule_tick(x, y, z, id - 1, rate, 0);
+                }
+            }
+            // FallingBlock.neighborChanged: scheduleTick(getTickRate() = 2)
+            12 | 13 => self.schedule_tick(x, y, z, id, 2, 0),
+            // PlantBlock.neighborChanged -> canSurviveOrBreak: dropItems (entities), setBlock(0, flag 2)
+            _ if PLANTS.contains(&id) => {
+                if !crate::block_logic::can_survive(self, id, x, y, z) {
+                    self.set_block_with_metadata(x, y, z, 0, 0, 2);
+                }
+            }
+            other => panic!("neighborChanged of block {other} not ported yet"),
+        }
+    }
+
+    /// `LiquidBlock.getTickRate`: water 5, lava 30 (10 without sky).
+    fn liquid_tick_rate(&self, id: i32) -> i32 {
+        match block::by_id(id).expect("registered").material {
+            Material::Water => 5,
+            Material::Lava => {
+                if !self.has_sky_light {
+                    10
+                } else {
+                    30
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    /// `LiquidBlock.onAdded` (`checkBlockCollisions`), plus `FlowingLiquidBlock.onAdded`'s tick.
+    pub(super) fn liquid_on_added(&mut self, x: i32, y: i32, z: i32, id: i32) {
+        self.liquid_check_collisions(x, y, z, id);
+        if (id == 8 || id == 10) && self.get_block(x, y, z) == id {
+            let rate = self.liquid_tick_rate(id);
+            self.schedule_tick(x, y, z, id, rate, 0);
+        }
+    }
+
+    /// `LiquidBlock.checkBlockCollisions`: lava with water at z-1, z+1, x-1, x+1 or y+1 hardens - metadata 0 to
+    /// obsidian, 1..4 to cobblestone (both via `setBlock`, flag 3), other metadata unchanged - and fizzes.
+    fn liquid_check_collisions(&mut self, x: i32, y: i32, z: i32, id: i32) {
+        if self.get_block(x, y, z) != id {
+            return;
+        }
+        if block::by_id(id).expect("registered").material != Material::Lava {
+            return;
+        }
+        let mut water = false;
+        if water || self.get_material(x, y, z - 1) == Material::Water {
+            water = true;
+        }
+        if water || self.get_material(x, y, z + 1) == Material::Water {
+            water = true;
+        }
+        if water || self.get_material(x - 1, y, z) == Material::Water {
+            water = true;
+        }
+        if water || self.get_material(x + 1, y, z) == Material::Water {
+            water = true;
+        }
+        if water || self.get_material(x, y + 1, z) == Material::Water {
+            water = true;
+        }
+        if water {
+            let meta = self.get_block_metadata(x, y, z);
+            if meta == 0 {
+                self.set_block_with_metadata(x, y, z, OBSIDIAN, 0, 3);
+            } else if meta <= 4 {
+                self.set_block_with_metadata(x, y, z, COBBLESTONE, 0, 3);
+            }
+            // fizz: sound + particles, World.random (not modelled)
+        }
+    }
+
+    /// `Block.BY_ID[id].tick(world, x, y, z, random)`. `random` is the caller's `Random`, or `None` for
+    /// `World.random` (immediate ticks).
+    pub fn tick_block(&mut self, id: i32, x: i32, y: i32, z: i32, random: Option<&mut JavaRandom>) {
+        match id {
+            8 | 10 => self.flowing_liquid_tick(id, x, y, z, random),
+            // LiquidSourceBlock.tick: nothing for water
+            9 => {}
+            12 | 13 => self.falling_block_try_fall(id, x, y, z),
+            other => panic!("tick of block {other} not ported yet"),
+        }
+    }
+
+    /// `FallingBlock.tick` -> `tryFall`: with `fallImmediately` (set during population) or the 65x65x65 area not
+    /// loaded, the block is removed and re-placed (`setBlock`, flag 3) on the first non-fall-through block below,
+    /// unless that is at y 0. Otherwise a falling-block entity is spawned (recorded in
+    /// [`World::spawned_falling_blocks`]); the block itself stays.
+    fn falling_block_try_fall(&mut self, id: i32, x: i32, mut y: i32, z: i32) {
+        if self.falling_can_fall_through(x, y - 1, z) && y >= 0 {
+            let r = 32;
+            if self.fall_immediately || !self.is_area_loaded_box(x - r, y - r, z - r, x + r, y + r, z + r) {
+                self.set_block_with_metadata(x, y, z, 0, 0, 3); // removeBlock
+                while self.falling_can_fall_through(x, y - 1, z) && y > 0 {
+                    y -= 1;
+                }
+                if y > 0 {
+                    self.set_block_with_metadata(x, y, z, id, 0, 3); // setBlock
+                }
+            } else {
+                // new FallingBlockEntity + addEntity: the block stays until the entity's first tick (entities are
+                // not ported: the spawn is recorded)
+                let meta = self.get_block_metadata(x, y, z);
+                self.spawned_falling_blocks.push((x, y, z, id, meta));
+            }
+        }
+    }
+
+    /// `FallingBlock.canFallThrough`: air, fire, water or lava.
+    fn falling_can_fall_through(&self, x: i32, y: i32, z: i32) -> bool {
+        let id = self.get_block(x, y, z);
+        if id == 0 || id == 51 {
+            return true;
+        }
+        let m = block::by_id(id).expect("registered").material;
+        m == Material::Water || m == Material::Lava
+    }
+
+    /// `LiquidBlock.getLiquidState`: the metadata if the material is this liquid's, else -1.
+    fn liquid_state(&self, material: Material, x: i32, y: i32, z: i32) -> i32 {
+        if self.get_material(x, y, z) == material {
+            self.get_block_metadata(x, y, z)
+        } else {
+            -1
+        }
+    }
+
+    /// `FlowingLiquidBlock.getLowestDepth` (counts sources in `adjacentSources`).
+    fn liquid_lowest_depth(&mut self, material: Material, x: i32, y: i32, z: i32, depth: i32) -> i32 {
+        let mut state = self.liquid_state(material, x, y, z);
+        if state < 0 {
+            return depth;
+        }
+        if state == 0 {
+            self.liquid_adjacent_sources[liquid_index(material)] += 1;
+        }
+        if state >= 8 {
+            state = 0;
+        }
+        if depth >= 0 && state >= depth { depth } else { state }
+    }
+
+    /// `FlowingLiquidBlock.isLiquidBlocking`: doors, signs, ladders, sugar cane, portals, or a material that blocks
+    /// movement.
+    fn liquid_blocking(&self, x: i32, y: i32, z: i32) -> bool {
+        let id = self.get_block(x, y, z);
+        if id == 64 || id == 71 || id == 63 || id == 65 || id == 83 {
+            return true;
+        }
+        if id == 0 {
+            return false;
+        }
+        let m = block::by_id(id).expect("registered").material;
+        if m == Material::Portal { true } else { m.props().blocks_movement }
+    }
+
+    /// `FlowingLiquidBlock.canSpreadTo`.
+    fn liquid_can_spread_to(&self, material: Material, x: i32, y: i32, z: i32) -> bool {
+        let m = self.get_material(x, y, z);
+        if m == material {
+            false
+        } else if m == Material::Lava {
+            false
+        } else {
+            !self.liquid_blocking(x, y, z)
+        }
+    }
+
+    /// `FlowingLiquidBlock.spreadTo`: the replaced block drops its items (entities, not modelled) or, for lava,
+    /// fizzes (`World.random`, not modelled); then `setBlockWithMetadata(id, depth, 3)`.
+    fn liquid_spread_to(&mut self, id: i32, x: i32, y: i32, z: i32, depth: i32) {
+        let material = block::by_id(id).expect("registered").material;
+        if self.liquid_can_spread_to(material, x, y, z) {
+            self.set_block_with_metadata(x, y, z, id, depth, 3);
+        }
+    }
+
+    /// `FlowingLiquidBlock.getDistanceToGap`.
+    fn liquid_distance_to_gap(&self, material: Material, x: i32, y: i32, z: i32, distance: i32, from: i32) -> i32 {
+        let mut best = 1000;
+        for d in 0..4 {
+            if (d != 0 || from != 1) && (d != 1 || from != 0) && (d != 2 || from != 3) && (d != 3 || from != 2) {
+                let (mut nx, ny, mut nz) = (x, y, z);
+                if d == 0 {
+                    nx -= 1;
+                }
+                if d == 1 {
+                    nx += 1;
+                }
+                if d == 2 {
+                    nz -= 1;
+                }
+                if d == 3 {
+                    nz += 1;
+                }
+                if !self.liquid_blocking(nx, ny, nz)
+                    && (self.get_material(nx, ny, nz) != material || self.get_block_metadata(nx, ny, nz) != 0)
+                {
+                    if !self.liquid_blocking(nx, ny - 1, nz) {
+                        return distance;
+                    }
+                    if distance < 4 {
+                        let r = self.liquid_distance_to_gap(material, nx, ny, nz, distance + 1, d);
+                        if r < best {
+                            best = r;
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// `FlowingLiquidBlock.getSpread`: fills the block object's shared `distanceToGap` / `spread` arrays (vanilla
+    /// returns the `spread` field itself, so a recursive tick of the same liquid overwrites what the caller reads).
+    fn liquid_get_spread(&mut self, material: Material, x: i32, y: i32, z: i32) {
+        let k = liquid_index(material);
+        for d in 0..4 {
+            self.liquid_distance[k][d] = 1000;
+            let (mut nx, ny, mut nz) = (x, y, z);
+            if d == 0 {
+                nx -= 1;
+            }
+            if d == 1 {
+                nx += 1;
+            }
+            if d == 2 {
+                nz -= 1;
+            }
+            if d == 3 {
+                nz += 1;
+            }
+            if !self.liquid_blocking(nx, ny, nz)
+                && (self.get_material(nx, ny, nz) != material || self.get_block_metadata(nx, ny, nz) != 0)
+            {
+                if self.liquid_blocking(nx, ny - 1, nz) {
+                    self.liquid_distance[k][d] = self.liquid_distance_to_gap(material, nx, ny, nz, 1, d as i32);
+                } else {
+                    self.liquid_distance[k][d] = 0;
+                }
+            }
+        }
+        let mut min = self.liquid_distance[k][0];
+        for d in 1..4 {
+            if self.liquid_distance[k][d] < min {
+                min = self.liquid_distance[k][d];
+            }
+        }
+        for d in 0..4 {
+            self.liquid_spread[k][d] = self.liquid_distance[k][d] == min;
+        }
+    }
+
+    /// `FlowingLiquidBlock.tick`.
+    fn flowing_liquid_tick(&mut self, id: i32, x: i32, y: i32, z: i32, random: Option<&mut JavaRandom>) {
+        let material = block::by_id(id).expect("registered").material;
+        let k = liquid_index(material);
+        let mut state = self.liquid_state(material, x, y, z);
+        let mut step = 1;
+        if material == Material::Lava && !self.yeets_water {
+            step = 2;
+        }
+        let convert = true;
+        let mut rate = self.liquid_tick_rate(id);
+        if state > 0 {
+            let mut lowest = -100;
+            self.liquid_adjacent_sources[k] = 0;
+            lowest = self.liquid_lowest_depth(material, x - 1, y, z, lowest);
+            lowest = self.liquid_lowest_depth(material, x + 1, y, z, lowest);
+            lowest = self.liquid_lowest_depth(material, x, y, z - 1, lowest);
+            lowest = self.liquid_lowest_depth(material, x, y, z + 1, lowest);
+            let mut new = lowest + step;
+            if new >= 8 || lowest < 0 {
+                new = -1;
+            }
+            if self.liquid_state(material, x, y + 1, z) >= 0 {
+                let above = self.liquid_state(material, x, y + 1, z);
+                if above >= 8 {
+                    new = above;
+                } else {
+                    new = above + 8;
+                }
+            }
+            if self.liquid_adjacent_sources[k] >= 2 && material == Material::Water {
+                if self.get_material(x, y - 1, z).props().solid {
+                    new = 0;
+                } else if self.get_material(x, y - 1, z) == material && self.get_block_metadata(x, y - 1, z) == 0 {
+                    new = 0;
+                }
+            }
+            if material == Material::Lava && state < 8 && new < 8 && new > state {
+                let draw = match random {
+                    Some(r) => r.next_int_bounded(4),
+                    None => {
+                        // World.random: the value only sets the next tick's delay, unused by immediate ticks
+                        assert!(self.do_ticks_immediately, "lava tick with World.random outside immediate ticks");
+                        1
+                    }
+                };
+                if draw != 0 {
+                    rate *= 4;
+                }
+            }
+            if new == state {
+                if convert {
+                    self.liquid_convert_to_source(id, x, y, z);
+                }
+            } else {
+                state = new;
+                if state < 0 {
+                    self.set_block_with_metadata(x, y, z, 0, 0, 3); // removeBlock
+                } else {
+                    self.set_block_metadata(x, y, z, state, 2);
+                    self.schedule_tick(x, y, z, id, rate, 0);
+                    self.update_neighbors(x, y, z, id);
+                }
+            }
+        } else {
+            self.liquid_convert_to_source(id, x, y, z);
+        }
+        if self.liquid_can_spread_to(material, x, y - 1, z) {
+            if material == Material::Lava && self.get_material(x, y - 1, z) == Material::Water {
+                self.set_block_with_metadata(x, y - 1, z, STONE, 0, 3);
+                // fizz (World.random, not modelled)
+                return;
+            }
+            if state >= 8 {
+                self.liquid_spread_to(id, x, y - 1, z, state);
+            } else {
+                self.liquid_spread_to(id, x, y - 1, z, state + 8);
+            }
+        } else if state >= 0 && (state == 0 || self.liquid_blocking(x, y - 1, z)) {
+            self.liquid_get_spread(material, x, y, z);
+            let mut depth = state + step;
+            if state >= 8 {
+                depth = 1;
+            }
+            if depth >= 8 {
+                return;
+            }
+            // each read sees the shared array as left by any recursive tick of the same liquid (vanilla)
+            if self.liquid_spread[k][0] {
+                self.liquid_spread_to(id, x - 1, y, z, depth);
+            }
+            if self.liquid_spread[k][1] {
+                self.liquid_spread_to(id, x + 1, y, z, depth);
+            }
+            if self.liquid_spread[k][2] {
+                self.liquid_spread_to(id, x, y, z - 1, depth);
+            }
+            if self.liquid_spread[k][3] {
+                self.liquid_spread_to(id, x, y, z + 1, depth);
+            }
+        }
+    }
+
+    /// `FlowingLiquidBlock.convertToSource`: the still block (id + 1) with the same metadata, flag 2.
+    fn liquid_convert_to_source(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        let meta = self.get_block_metadata(x, y, z);
+        self.set_block_with_metadata(x, y, z, id + 1, meta, 2);
+    }
+}

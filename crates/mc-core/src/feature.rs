@@ -422,3 +422,119 @@ impl LakeFeature {
         true
     }
 }
+
+const NETHERRACK: i32 = 87;
+
+/// The liquid-fall / liquid-pocket finish: place the liquid (flag 2: its `onAdded` schedules a normal tick, since
+/// `doTicksImmediately` is still false), then tick it directly with the feature's `Random` while
+/// `doTicksImmediately` is set, so the flow it starts runs to completion at once (nested ticks get `World.random`).
+fn place_and_tick_liquid(world: &mut World, random: &mut JavaRandom, liquid: i32, x: i32, y: i32, z: i32) {
+    world.set_block_with_metadata(x, y, z, liquid, 0, 2);
+    world.do_ticks_immediately = true;
+    world.tick_block(liquid, x, y, z, Some(random));
+    world.do_ticks_immediately = false;
+}
+
+/// `LiquidFallFeature(liquid)`: a spring in a stone wall (stone above and below, 3 stone sides and 1 air side).
+/// Returns true whenever the first checks pass, placed or not (vanilla).
+pub struct LiquidFallFeature {
+    pub liquid: i32,
+}
+
+impl LiquidFallFeature {
+    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        if world.get_block(x, y + 1, z) != STONE {
+            return false;
+        }
+        if world.get_block(x, y - 1, z) != STONE {
+            return false;
+        }
+        if world.get_block(x, y, z) != 0 && world.get_block(x, y, z) != STONE {
+            return false;
+        }
+        let mut stone = 0;
+        if world.get_block(x - 1, y, z) == STONE {
+            stone += 1;
+        }
+        if world.get_block(x + 1, y, z) == STONE {
+            stone += 1;
+        }
+        if world.get_block(x, y, z - 1) == STONE {
+            stone += 1;
+        }
+        if world.get_block(x, y, z + 1) == STONE {
+            stone += 1;
+        }
+        let mut air = 0;
+        if world.is_air(x - 1, y, z) {
+            air += 1;
+        }
+        if world.is_air(x + 1, y, z) {
+            air += 1;
+        }
+        if world.is_air(x, y, z - 1) {
+            air += 1;
+        }
+        if world.is_air(x, y, z + 1) {
+            air += 1;
+        }
+        if stone == 3 && air == 1 {
+            place_and_tick_liquid(world, random, self.liquid, x, y, z);
+        }
+        true
+    }
+}
+
+/// `LiquidPocketFeature(liquid, avoidAir)`: the nether's hidden lava (netherrack all round; with `avoidAir` false,
+/// also 4 netherrack sides and 1 air side, below included).
+pub struct LiquidPocketFeature {
+    pub liquid: i32,
+    pub avoid_air: bool,
+}
+
+impl LiquidPocketFeature {
+    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        if world.get_block(x, y + 1, z) != NETHERRACK {
+            return false;
+        }
+        if world.get_block(x, y, z) != 0 && world.get_block(x, y, z) != NETHERRACK {
+            return false;
+        }
+        let mut rack = 0;
+        if world.get_block(x - 1, y, z) == NETHERRACK {
+            rack += 1;
+        }
+        if world.get_block(x + 1, y, z) == NETHERRACK {
+            rack += 1;
+        }
+        if world.get_block(x, y, z - 1) == NETHERRACK {
+            rack += 1;
+        }
+        if world.get_block(x, y, z + 1) == NETHERRACK {
+            rack += 1;
+        }
+        if world.get_block(x, y - 1, z) == NETHERRACK {
+            rack += 1;
+        }
+        let mut air = 0;
+        if world.is_air(x - 1, y, z) {
+            air += 1;
+        }
+        if world.is_air(x + 1, y, z) {
+            air += 1;
+        }
+        if world.is_air(x, y, z - 1) {
+            air += 1;
+        }
+        if world.is_air(x, y, z + 1) {
+            air += 1;
+        }
+        if world.is_air(x, y - 1, z) {
+            air += 1;
+        }
+        if !self.avoid_air && rack == 4 && air == 1 || rack == 5 {
+            place_and_tick_liquid(world, random, self.liquid, x, y, z);
+        }
+        true
+    }
+}

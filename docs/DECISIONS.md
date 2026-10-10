@@ -498,13 +498,53 @@ water and lava.
   clears its layers 4+. Only unrelated water at layer 4, not next to the shape, can freeze.
 - Lava lakes get a stone rim, above layer 4 only on `nextInt(2) != 0`; the rim replaces any solid block,
   including bedrock (allowed in the guard list: plain `Block`).
-**Guarded:** lava placed next to water hardens via `setBlock` (flag 3, neighbour updates) and fizzes with the
-unseeded `World.random`; this panics until neighbour updates are ported. The `BiomeSource` fallbacks of
+Lava placed next to water hardens via `setBlock` (flag 3, neighbour updates) and fizzes with the unseeded
+`World.random`: ported with D33 (a lava lake overlapping water, e.g. the water lake of the same `populate`). The `BiomeSource` fallbacks of
 `getBiome` (unloaded chunk, biome byte 255) panic until the source is wired into `World`.
-**Oracle** (`worldfeatures`, `FeatureProbe.lakes` / `preparedLakes`): 108 lakes. 80 at decorator-style heights
+**Oracle** (`worldfeatures`, `FeatureProbe.lakes` / `preparedLakes`): 114 lakes at first (the commit message
+said 108), 120 after the review follow-up (D33). 80 at decorator-style heights
 or the surface (mostly refused at this beach site, which still checks the Random use of refusals), 30 on prepared
 boxes (stone / dirt / air layers, still water at the four corners of layer 4) under painted biome bytes (`featbiome`:
 plains, ice plains, taiga, mushroom island, extreme hills at 0.2 just above the freezing limit), and 4 at the
 sink limit (corner column air down to y 4). They produce ice, mycelium and grass regrowth and lava rims; the
 blocks, light and Random state after each are identical. Mutations of the freezing layer, rim condition,
 mycelium choice, sky-light test, border rule, sink limit, temperature limit and block-light limit are caught.
+
+## D33. Neighbour updates, immediate ticks, flowing liquids; liquid falls and pockets
+`World::world::liquid` ports `World.updateNeighbors` -> `Block.neighborChanged` (flag 1 of `setBlockWithMetadata`
+and `setBlockMetadata`; the flag-1 guard is gone), `ServerWorld.scheduleTick` with `doTicksImmediately`, and the
+liquids: `LiquidBlock` (`onAdded`, `neighborChanged`, `checkBlockCollisions`: lava next to water becomes obsidian /
+cobblestone), `LiquidSourceBlock.neighborChanged` (back to flowing + tick) and `FlowingLiquidBlock` (`onAdded`,
+`tick`, `getSpread`, `getDistanceToGap`, `spreadTo`), plus `FallingBlock.neighborChanged` / `tick` (`tryFall`)
+and `PlantBlock.neighborChanged`. `feature::{LiquidFallFeature, LiquidPocketFeature}` place the liquid and tick it
+directly with `doTicksImmediately` set, so the whole flow happens inside `place`.
+**Vanilla behaviour kept (each shown necessary by a mutant the test catches):**
+- `setBlockWithMetadata` with flag 1 passes the **old** block id to the neighbours (unobservable so far: no ported
+  `neighborChanged` reads it).
+- `Block.acceptsImmediateTicks()` is **true by default** (only fire opts out), so in immediate mode a falling
+  block's tick also runs at once.
+- `FlowingLiquidBlock.spread` / `distanceToGap` / `adjacentSources` are fields of the static block objects
+  (`World::liquid_*`, per water / lava). `tick` reads `spread` after each `spreadTo`, and a nested immediate tick
+  of the same liquid overwrites it: a flow that chose two sides can skip the second.
+- The liquid placed by the feature first schedules a normal tick (its `onAdded` runs before
+  `doTicksImmediately` is set), which stays in the tick list.
+- Settled flows become the still block (id + 1) keeping their depth metadata.
+- Water becomes a source with 2 adjacent sources over a solid block or a water source.
+**`World.random` is not modelled:** immediate ticks receive it, and `fizz` / `dropItems` draw from it. None of
+these draws changes a block (flowing lava's `nextInt(4)` only scales the next tick's delay, which immediate mode
+ignores); the double capture confirms the blocks are deterministic. A lava tick with `World.random` outside
+immediate mode panics.
+**Entities:** `dropItems` (item entities) is skipped; `FallingBlock.tryFall` without `fallImmediately` spawns a
+falling-block entity, recorded in `World::spawned_falling_blocks` (the block stays until the entity's first tick).
+`World::fall_immediately` is the static `FallingBlock.fallImmediately` that `populateChunk` sets.
+**Still guarded (panic):** `neighborChanged` of blocks other than the 86 verified no-op ids (generated from the
+block classes' superclass chains), liquids, falling blocks and the ported plants; ticks of other blocks;
+`updateNeighborComparators`.
+**Oracle** (`worldfeatures`): 80 liquid falls (30 natural springs found in the area's caves; 40 prepared rooms with
+sand, gravel, tall grass on dirt, water and lava sources, floor holes, paired sources, water floors under lava,
+hanging sand with `fallImmediately`, walls that break the spring rule; 10 at decorator heights) and 12 netherrack
+pockets (both `avoidAir`). Blocks, light, ticks and the feature Random's state after each are identical: 3,371
+water, 2,013 lava, 156 obsidian, 20 cobblestone blocks made. Lake review follow-up in the same suite: lava-lake
+floors of still / flowing lava, an upper water layer, water inside a lava shape (hardening), flowing / metadata-1
+corner water (`canFreeze`), biome id 40 (PLAINS fallback). Unexercised: the immediate-tick 17x17x17 loaded-area
+margin (needs the edge of the loaded area), `canFreeze(.., true)` (random ticks only).
