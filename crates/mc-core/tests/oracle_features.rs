@@ -1,8 +1,9 @@
 //! Differential test: worldgen features placed on the live server world (worldfeatures.golden, FeatureProbe):
-//! ore/dirt/gravel veins, sand/gravel patches, clay patches - blocks, light and scheduled ticks after each.
+//! veins, sand/gravel/clay patches, flowers, mushrooms, tall grass, dead bushes, sugar cane, cactus, pumpkins,
+//! lily pads, plus direct scheduleTick calls - blocks, light and scheduled ticks after each.
 
 use mc_core::chunk::{Chunk, TickEntry};
-use mc_core::feature::{BlockPatchFeature, ClayPatchFeature, VeinFeature};
+use mc_core::feature::*;
 use mc_core::nbt;
 use mc_core::world::World;
 use mc_golden::{load, Record, Token, Value};
@@ -56,6 +57,24 @@ fn area_ticks(world: &World, sx: i32, sz: i32) -> Vec<TickEntry> {
     world.scheduled_ticks().filter(|t| t.x >= x0 && t.x < x1 && t.z >= z0 && t.z < z1).copied().collect()
 }
 
+/// The probe's (count, hash) over the area's ticks in order.
+fn tick_hash(ticks: &[TickEntry]) -> (i32, i32) {
+    let mut h = 1i32;
+    for t in ticks {
+        for v in [t.block, t.x, t.y, t.z, (t.time ^ ((t.time as u64) >> 32) as i64) as i32, t.priority] {
+            h = h.wrapping_mul(31).wrapping_add(v);
+        }
+    }
+    (ticks.len() as i32, h)
+}
+
+fn word(r: &Record, n: usize) -> &str {
+    match &r.tokens[n] {
+        Token::Word(w) => w,
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn features_match_oracle() {
     let records = load("worldfeatures.golden");
@@ -63,9 +82,9 @@ fn features_match_oracle() {
     let chunks: Vec<(i32, i32)> =
         records.iter().filter(|r| r.op == "featchunk").map(|r| (r.v(0).i(), r.v(1).i())).collect();
     let site = (chunks.iter().map(|c| c.0).min().unwrap() + 3, chunks.iter().map(|c| c.1).min().unwrap() + 3);
-    let mut ops = 0;
-    let mut placed = 0;
-    let mut sched = 0;
+    let (mut ops, mut placed, mut sched) = (0, 0, 0);
+    let mut per_kind = std::collections::BTreeMap::<String, usize>::new();
+    let mut last_hash = 0;
     for r in &records {
         match r.op.as_str() {
             "featchunk" => {
@@ -79,46 +98,52 @@ fn features_match_oracle() {
                     world.add_scheduled_tick(t);
                 }
                 assert_eq!(area_ticks(&world, site.0, site.1), ticks_of(r), "initial ticks");
+                last_hash = hash(&world, site.0, site.1);
             }
             "feattime" => world.time = r.v(0).l(),
-            "featsched" => {
-                let (x, y, z, b, delay, priority) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i());
-                world.schedule_tick(x, y, z, b, delay, priority);
-                assert_eq!(
-                    area_ticks(&world, site.0, site.1),
-                    ticks_of(r),
-                    "line {}: scheduleTick({x},{y},{z}, {b}, {delay}, {priority})",
-                    r.line
-                );
-                sched += 1;
-            }
             "featop" => {
-                let kind = match &r.tokens[1] {
-                    Token::Word(w) => w.as_str(),
-                    other => panic!("{other:?}"),
-                };
+                let kind = word(r, 1);
                 let (a, b) = (r.v(2).i(), r.v(3).i());
                 let (x, y, z, seed) = (r.v(4).i(), r.v(5).i(), r.v(6).i(), r.v(7).l());
-                let mut random = JavaRandom::new(seed);
+                let w = &mut world;
+                let rnd = &mut JavaRandom::new(seed);
                 let ok = match kind {
-                    "vein" => VeinFeature::new(a, b).place(&mut world, &mut random, x, y, z),
-                    "sandpatch" => BlockPatchFeature { block: a, size: b }.place(&mut world, &mut random, x, y, z),
-                    "clay" => ClayPatchFeature { size: b }.place(&mut world, &mut random, x, y, z),
+                    "vein" => VeinFeature::new(a, b).place(w, rnd, x, y, z),
+                    "sandpatch" => BlockPatchFeature { block: a, size: b }.place(w, rnd, x, y, z),
+                    "clay" => ClayPatchFeature { size: b }.place(w, rnd, x, y, z),
+                    "plant" => PlantFeature { block: a }.place(w, rnd, x, y, z),
+                    "tallplant" => TallPlantFeature { block: a, variant: b }.place(w, rnd, x, y, z),
+                    "deadbush" => DeadBushFeature { block: a }.place(w, rnd, x, y, z),
+                    "sugarcane" => SugarcaneFeature.place(w, rnd, x, y, z),
+                    "cactus" => CactusFeature.place(w, rnd, x, y, z),
+                    "pumpkin" => PumpkinPatchFeature.place(w, rnd, x, y, z),
+                    "lilypad" => LilyPadFeature.place(w, rnd, x, y, z),
+                    "setblock" => w.set_block_with_metadata(x, y, z, a, b, 2),
                     other => panic!("unknown feature {other}"),
                 };
                 let ctx = format!("line {}: op {} {kind}({a},{b}) at {x},{y},{z}", r.line, r.v(0).i());
                 assert_eq!(ok, r.v(8).z(), "{ctx}: returned");
-                assert_eq!(hash(&world, site.0, site.1), r.v(9).i(), "{ctx}: blocks/light");
-                assert_eq!(area_ticks(&world, site.0, site.1), ticks_of(r), "{ctx}: scheduled ticks");
+                let h = hash(&world, site.0, site.1);
+                assert_eq!(h, r.v(9).i(), "{ctx}: blocks/light");
+                assert_eq!(tick_hash(&area_ticks(&world, site.0, site.1)), (r.v(10).i(), r.v(11).i()), "{ctx}: ticks");
+                if h != last_hash {
+                    *per_kind.entry(kind.to_string()).or_default() += 1;
+                }
+                last_hash = h;
                 ops += 1;
                 placed += ok as usize;
             }
+            "featsched" => {
+                let (x, y, z, b, delay, priority) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i());
+                world.schedule_tick(x, y, z, b, delay, priority);
+                let got = tick_hash(&area_ticks(&world, site.0, site.1));
+                assert_eq!(got, (r.v(7).i(), r.v(8).i()), "line {}: scheduleTick({x},{y},{z}, {b}, {delay}, {priority})", r.line);
+                sched += 1;
+            }
+            "featendticks" => assert_eq!(area_ticks(&world, site.0, site.1), ticks_of(r), "final ticks"),
             other => panic!("unknown op {other}"),
         }
     }
-    assert_eq!((ops, sched), (160, 150));
-    eprintln!(
-        "features: {ops} placements ({placed} placed) with identical blocks, light and scheduled ticks after each; \
-         {sched} direct scheduleTick calls with identical tick sets"
-    );
+    assert_eq!((ops, sched), (425, 150));
+    eprintln!("features: {ops} placements ({placed} returned true; changes by kind {per_kind:?}), {sched} scheduleTick calls - identical blocks, light and ticks after each");
 }

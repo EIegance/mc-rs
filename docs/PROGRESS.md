@@ -22,11 +22,15 @@
   calls with identical blocks, light and pending ticks after each. The review found no divergence; its test
   gaps (world time 0, priorities, dedup) are closed.
 
+- Plant features + `LeavesBlock.onRemoved`, `setBlockMetadata`, `getActualLight`, `hasSolidTop` (D27):
+  425 placements and 150 tick calls identical. Review: no porting bugs; coverage gaps closed (leaves next
+  to unflagged leaves, cave mushrooms), each confirmed by mutation testing.
+
 ### Next 3 steps
-1. Plant features (flowers, mushrooms, tall grass, dead bush, sugar cane, cactus, pumpkins, lily pads) with
-   their blocks' survival rules, `getActualLight` and `hasSolidTop`, verified in `worldfeatures`.
-2. Trees (oak, birch, spruce, pine, jungle, swamp, big oak, huge mushrooms; leaves callbacks), lakes, liquid
-   falls (`doTicksImmediately`), dungeons (spawner and chest block entities, loot), snow and ice.
+1. Trees (oak, birch, spruce, pine, jungle with vines and cocoa, swamp, big oak, huge mushrooms;
+   `LogBlock.onRemoved`, vine/cocoa callbacks).
+2. Lakes, liquid falls (`doTicksImmediately`, liquid ticks), dungeons (spawner and chest block entities,
+   loot), snow and ice.
 3. `populateChunk` + the decorator order, then whole-world acceptance against `worlddefault` / `worldlarge`.
 
 ## Session 4 — 2026-10-09: Ender Dragon decompile fix (FIELDREF gate) + biome layers

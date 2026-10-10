@@ -12,8 +12,15 @@ import net.minecraft.server.world.ScheduledTick;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.Vec3i;
 import net.minecraft.world.gen.feature.BlockPatchFeature;
+import net.minecraft.world.gen.feature.CactusFeature;
 import net.minecraft.world.gen.feature.ClayPatchFeature;
+import net.minecraft.world.gen.feature.DeadBushFeature;
 import net.minecraft.world.gen.feature.Feature;
+import net.minecraft.world.gen.feature.LilyPadFeature;
+import net.minecraft.world.gen.feature.PlantFeature;
+import net.minecraft.world.gen.feature.PumpkinPatchFeature;
+import net.minecraft.world.gen.feature.SugarcaneFeature;
+import net.minecraft.world.gen.feature.TallPlantFeature;
 import net.minecraft.world.gen.feature.VeinFeature;
 
 /**
@@ -22,18 +29,22 @@ import net.minecraft.world.gen.feature.VeinFeature;
  *
  * featchunk <cx> <cz> <x:>                     the 7x7 chunks around the site (as LightProbe, Entities emptied)
  * featticks ticks <block x y z time priority>...  the world's scheduled ticks in the 7x7 area, TreeSet order
- * featop <i> <kind> <a> <b> <x> <y> <z> <seed> <returned> <hash> ticks <block x y z time priority>...
- *   kind vein: VeinFeature(a = block, b = size); sandpatch: BlockPatchFeature(b = size, a = block) at
- *   y = getSurfaceHeight (as FeatureDecorator); clay: ClayPatchFeature(b = size) at getSurfaceHeight.
- *   hash as LightProbe over the 5x5 chunks; ticks: the 7x7 area's ticks after the placement, TreeSet order.
  * feattime <time>                               world time set after recording (before the placements)
- * featsched <k> <x> <y> <z> <block> <delay> <priority> ticks ...   ServerWorld.scheduleTick, then the area's ticks
+ * featop <i> <kind> <a> <b> <x> <y> <z> <seed> <returned> <hash> <tickcount> <tickhash>
+ *   kinds: vein (VeinFeature(a = block, b = size)), sandpatch (BlockPatchFeature(b = size, a = block)), clay
+ *   (ClayPatchFeature(b)), plant (PlantFeature(a)), tallplant (TallPlantFeature(a, b = variant)), deadbush
+ *   (DeadBushFeature(a)), sugarcane, cactus, pumpkin, lilypad (a, b unused).
+ *   hash: as LightProbe over the 5x5 chunks. tickhash: h = 31*h + v over the 7x7 area's ticks in TreeSet order,
+ *   v = block, x, y, z, (int)(time ^ time >>> 32), priority.
+ * featsched <k> <x> <y> <z> <block> <delay> <priority> <tickcount> <tickhash>    ServerWorld.scheduleTick
+ * featendticks ticks ...                         the area's ticks at the end, TreeSet order
  */
 final class FeatureProbe {
 
     private final Writer out;
     private final ServerWorld world;
     private final LightProbe chunks;
+    private int sx, sz;
 
     FeatureProbe(Writer out, ServerWorld world) throws Exception {
         this.out = out;
@@ -47,18 +58,40 @@ final class FeatureProbe {
     }
 
     @SuppressWarnings("unchecked")
-    private String ticks(int sx, int sz) throws Exception {
+    private static TreeSet<ScheduledTick> allTicks(ServerWorld world) throws Exception {
         Field f = ServerWorld.class.getDeclaredField("scheduledTicksInOrder");
         f.setAccessible(true);
-        int x0 = (sx - 3) * 16, x1 = (sx + 4) * 16, z0 = (sz - 3) * 16, z1 = (sz + 4) * 16;
+        return (TreeSet<ScheduledTick>) f.get(world);
+    }
+
+    private boolean inArea(ScheduledTick t) {
+        return t.x >= (sx - 3) * 16 && t.x < (sx + 4) * 16 && t.z >= (sz - 3) * 16 && t.z < (sz + 4) * 16;
+    }
+
+    private String ticks() throws Exception {
         StringBuilder sb = new StringBuilder("ticks");
-        for (ScheduledTick t : (TreeSet<ScheduledTick>) f.get(world)) {
-            if (t.x >= x0 && t.x < x1 && t.z >= z0 && t.z < z1) {
+        for (ScheduledTick t : allTicks(world)) {
+            if (inArea(t)) {
                 sb.append(" i:").append(t.block).append(" i:").append(t.x).append(" i:").append(t.y).append(" i:")
                         .append(t.z).append(" l:").append(t.time).append(" i:").append(t.priority);
             }
         }
         return sb.toString();
+    }
+
+    private String tickHash() throws Exception {
+        int h = 1, n = 0;
+        for (ScheduledTick t : allTicks(world)) {
+            if (!inArea(t)) continue;
+            n++;
+            h = 31 * h + t.block;
+            h = 31 * h + t.x;
+            h = 31 * h + t.y;
+            h = 31 * h + t.z;
+            h = 31 * h + (int) (t.time ^ t.time >>> 32);
+            h = 31 * h + t.priority;
+        }
+        return "i:" + n + " i:" + h;
     }
 
     private boolean waterAtSurface(int x, int z) {
@@ -69,7 +102,7 @@ final class FeatureProbe {
     void run() throws Exception {
         Vec3i spawn = world.getSpawnPoint();
         int scx = spawn.x >> 4, scz = spawn.z >> 4;
-        int sx = Integer.MIN_VALUE, sz = 0;
+        sx = Integer.MIN_VALUE;
         search:
         for (int r = 0; r <= 8; r++) {
             for (int dx = -r; dx <= r; dx++) {
@@ -97,8 +130,8 @@ final class FeatureProbe {
         for (int ax = -3; ax <= 3; ax++)
             for (int az = -3; az <= 3; az++)
                 rec("featchunk i:" + (sx + ax) + " i:" + (sz + az) + " " + chunks.chunkNbtPublic(sx + ax, sz + az));
-        rec("featticks " + ticks(sx, sz));
-        // a non-zero world time, so new ticks get time = delay + time (review: time was 0)
+        rec("featticks " + ticks());
+        // a non-zero world time, so new ticks get time = delay + time
         long time = 1000000007L;
         world.getData().setTime(time);
         rec("feattime l:" + time);
@@ -120,7 +153,6 @@ final class FeatureProbe {
                 f = new VeinFeature(v[0], v[1]);
                 desc = "vein i:" + v[0] + " i:" + v[1];
             } else {
-                // patches only do anything in water: prefer water columns
                 for (int t = 0; t < 40 && !waterAtSurface(x, z); t++) {
                     x = sx * 16 + g.nextInt(16);
                     z = sz * 16 + g.nextInt(16);
@@ -139,8 +171,65 @@ final class FeatureProbe {
             }
             boolean ok = f.place(world, new Random(seed), x, y, z);
             rec("featop i:" + op + " " + desc + " i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
-                    + " i:" + chunks.hashPublic(sx, sz) + " " + ticks(sx, sz));
+                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash());
             op++;
+        }
+
+        // Plants: positions as the decorator picks them (top of the column or a random height), sometimes forced
+        // to water-edge or underground columns so sugar cane, lily pads, cactus on sand and shaded mushrooms occur.
+        for (int k = 0; k < 240; k++) {
+            int kind = g.nextInt(10);
+            int plantId = 0;
+            if (kind <= 1) {
+                int[] pids = {Block.YELLOW_FLOWER.id, Block.RED_FLOWER.id, Block.BROWN_MUSHROOM.id, Block.RED_MUSHROOM.id};
+                plantId = pids[g.nextInt(pids.length)];
+            }
+            boolean mushroom = plantId == Block.BROWN_MUSHROOM.id || plantId == Block.RED_MUSHROOM.id;
+            int[] pos = mushroom && g.nextBoolean() ? caveSite(g) : site(kind, g);
+            int x = pos[0], y = pos[1], z = pos[2];
+            long seed = g.nextLong();
+            Feature f;
+            String desc;
+            switch (kind) {
+                case 0: case 1:
+                    f = new PlantFeature(plantId);
+                    desc = "plant i:" + plantId + " i:0";
+                    break;
+                case 2: case 3: {
+                    int variant = g.nextInt(3) == 0 ? 2 : 1;
+                    f = new TallPlantFeature(Block.TALLGRASS.id, variant);
+                    desc = "tallplant i:" + Block.TALLGRASS.id + " i:" + variant;
+                    break;
+                }
+                case 4: f = new DeadBushFeature(Block.DEADBUSH.id); desc = "deadbush i:" + Block.DEADBUSH.id + " i:0"; break;
+                case 5: f = new CactusFeature(); desc = "cactus i:0 i:0"; break;
+                case 6: f = new SugarcaneFeature(); desc = "sugarcane i:0 i:0"; break;
+                case 7: case 8: f = new PumpkinPatchFeature(); desc = "pumpkin i:0 i:0"; break;
+                default: f = new LilyPadFeature(); desc = "lilypad i:0 i:0"; break;
+            }
+            boolean ok = f.place(world, new Random(seed), x, y, z);
+            rec("featop i:" + op + " " + desc + " i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
+                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash());
+            op++;
+        }
+
+        // Leaves removed next to leaves without the decay flag (LeavesBlock.onRemoved flags them, metadata | 8).
+        int removed = 0;
+        for (int t = 0; t < 20000 && removed < 25; t++) {
+            int x = sx * 16 + g.nextInt(40) - 12, z = sz * 16 + g.nextInt(40) - 12, y = 55 + g.nextInt(40);
+            if (world.getBlock(x, y, z) != Block.LEAVES.id) continue;
+            boolean unflagged = false;
+            for (int dx = -1; dx <= 1; dx++)
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dz = -1; dz <= 1; dz++)
+                        if ((dx | dy | dz) != 0 && world.getBlock(x + dx, y + dy, z + dz) == Block.LEAVES.id
+                                && (world.getBlockMetadata(x + dx, y + dy, z + dz) & 8) == 0) unflagged = true;
+            if (!unflagged) continue;
+            boolean ok = world.setBlockWithMetadata(x, y, z, 0, 0, 2);
+            rec("featop i:" + op + " setblock i:0 i:0 i:" + x + " i:" + y + " i:" + z + " l:0 z:" + (ok ? 1 : 0) + " i:"
+                    + chunks.hashPublic(sx, sz) + " " + tickHash());
+            op++;
+            removed++;
         }
 
         // Direct ServerWorld.scheduleTick calls: priorities, duplicates at existing tick positions, lit/unlit
@@ -148,10 +237,8 @@ final class FeatureProbe {
         int[] ids = {12, 13, 75, 76, 93, 94, 149, 150, 1, 0, 8, 10};
         for (int k = 0; k < 150; k++) {
             int x, y, z;
-            if (k % 3 == 0) { // at a position that already has a tick
-                @SuppressWarnings("unchecked")
-                TreeSet<ScheduledTick> all = (TreeSet<ScheduledTick>) tickField().get(world);
-                ScheduledTick[] arr = all.toArray(new ScheduledTick[0]);
+            if (k % 3 == 0) {
+                ScheduledTick[] arr = allTicks(world).toArray(new ScheduledTick[0]);
                 ScheduledTick t = arr[g.nextInt(arr.length)];
                 x = t.x;
                 y = t.y;
@@ -166,13 +253,58 @@ final class FeatureProbe {
             int priority = g.nextInt(5) - 2;
             world.scheduleTick(x, y, z, b, delay, priority);
             rec("featsched i:" + k + " i:" + x + " i:" + y + " i:" + z + " i:" + b + " i:" + delay + " i:" + priority + " "
-                    + ticks(sx, sz));
+                    + tickHash());
         }
+        rec("featendticks " + ticks());
     }
 
-    private static Field tickField() throws Exception {
-        Field f = ServerWorld.class.getDeclaredField("scheduledTicksInOrder");
-        f.setAccessible(true);
-        return f;
+    /** A dark cave floor: air above a solid-rendering block, well below the column top (else the last try). */
+    private int[] caveSite(Random g) {
+        int x = 0, y = 0, z = 0;
+        for (int t = 0; t < 3000; t++) {
+            x = sx * 16 + g.nextInt(40) - 12;
+            z = sz * 16 + g.nextInt(40) - 12;
+            int top = world.getHeight(x, z);
+            if (top < 12) continue;
+            y = 5 + g.nextInt(top - 10);
+            if (world.isAir(x, y, z) && Block.IS_SOLID_RENDER[world.getBlock(x, y - 1, z)] && world.getActualLight(x, y, z) < 13) break;
+        }
+        return new int[] {x, y, z};
+    }
+
+    /**
+     * A position for plant kind (as in run()): up to 300 tries for one whose column meets the plant's prerequisite
+     * (grass / sand / water-edge soil / water surface / a dark cave floor), else the last try.
+     */
+    private int[] site(int kind, Random g) {
+        int x = 0, y = 0, z = 0;
+        for (int t = 0; t < 300; t++) {
+            x = sx * 16 + g.nextInt(40) - 12;
+            z = sz * 16 + g.nextInt(40) - 12;
+            int top = world.getHeight(x, z);
+            int below = world.getBlock(x, top - 1, z);
+            y = top;
+            boolean good;
+            switch (kind) {
+                case 0: case 1: // flowers and mushrooms: grass; mushrooms half the time in caves
+                    if (g.nextBoolean()) {
+                        y = 5 + g.nextInt(Math.max(1, top - 10));
+                        good = world.isAir(x, y, z) && Block.IS_SOLID_RENDER[world.getBlock(x, y - 1, z)];
+                    } else {
+                        good = below == Block.GRASS.id;
+                    }
+                    break;
+                case 2: case 3: case 7: case 8: good = below == Block.GRASS.id; break;
+                case 4: case 5: good = below == Block.SAND.id; break;
+                case 6:
+                    good = (below == Block.GRASS.id || below == Block.DIRT.id || below == Block.SAND.id)
+                            && (world.getMaterial(x - 1, top - 1, z) == Material.WATER || world.getMaterial(x + 1, top - 1, z) == Material.WATER
+                            || world.getMaterial(x, top - 1, z - 1) == Material.WATER || world.getMaterial(x, top - 1, z + 1) == Material.WATER);
+                    break;
+                default: good = world.getMaterial(x, top - 1, z) == Material.WATER; break;
+            }
+            if (good) break;
+        }
+        return new int[] {x, y, z};
     }
 }

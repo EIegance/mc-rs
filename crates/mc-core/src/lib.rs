@@ -3,6 +3,7 @@
 
 pub mod biome;
 pub mod block;
+pub mod block_logic;
 mod block_table;
 pub mod chunk;
 pub mod biome_layer;

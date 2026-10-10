@@ -1,0 +1,115 @@
+//! Per-block behaviour (`canSurvive`, `canBePlaced`, ...) for the blocks ported so far, bug-for-bug. Calling these
+//! for a block whose behaviour is not ported panics rather than guessing.
+
+use crate::block::{self, Material};
+use crate::world::World;
+
+pub const TALLGRASS: i32 = 31;
+pub const DEADBUSH: i32 = 32;
+pub const YELLOW_FLOWER: i32 = 37;
+pub const RED_FLOWER: i32 = 38;
+pub const BROWN_MUSHROOM: i32 = 39;
+pub const RED_MUSHROOM: i32 = 40;
+pub const CACTUS: i32 = 81;
+pub const REEDS: i32 = 83;
+pub const PUMPKIN: i32 = 86;
+pub const LILY_PAD: i32 = 111;
+
+const GRASS: i32 = 2;
+const DIRT: i32 = 3;
+const WATER: i32 = 9;
+const SAND: i32 = 12;
+const FARMLAND: i32 = 60;
+const MYCELIUM: i32 = 110;
+
+/// `Block.canBePlaced` (base): the position is air or replaceable.
+fn block_can_be_placed(world: &World, x: i32, y: i32, z: i32) -> bool {
+    let id = world.get_block(x, y, z);
+    id == 0 || block::by_id(id).expect("registered").material.props().replaceable
+}
+
+/// `canBePlacedOn(below)` of `PlantBlock` and its subclasses.
+fn plant_soil(id: i32, below: i32) -> bool {
+    match id {
+        DEADBUSH => below == SAND,
+        LILY_PAD => below == WATER,
+        BROWN_MUSHROOM | RED_MUSHROOM => block::is_solid_render(below),
+        _ => below == GRASS || below == DIRT || below == FARMLAND,
+    }
+}
+
+/// `Block.BY_ID[id].canSurvive(world, x, y, z)`.
+pub fn can_survive(world: &World, id: i32, x: i32, y: i32, z: i32) -> bool {
+    match id {
+        // PlantBlock (flowers, tall grass, dead bush): enough light or sky access, and the right soil
+        YELLOW_FLOWER | RED_FLOWER | TALLGRASS | DEADBUSH => {
+            (world.get_actual_light(x, y, z) >= 8 || world.has_sky_access(x, y, z))
+                && plant_soil(id, world.get_block(x, y - 1, z))
+        }
+        // MushroomPlantBlock: mycelium, or dark enough on a solid-rendering block
+        BROWN_MUSHROOM | RED_MUSHROOM => {
+            if (0..256).contains(&y) {
+                let below = world.get_block(x, y - 1, z);
+                below == MYCELIUM || world.get_actual_light(x, y, z) < 13 && plant_soil(id, below)
+            } else {
+                false
+            }
+        }
+        // LilyPadBlock: on still water (metadata 0)
+        LILY_PAD => {
+            if (0..256).contains(&y) {
+                world.get_material(x, y - 1, z) == Material::Water && world.get_block_metadata(x, y - 1, z) == 0
+            } else {
+                false
+            }
+        }
+        REEDS => can_be_placed(world, REEDS, x, y, z),
+        CACTUS => {
+            for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                if world.get_material(x + dx, y, z + dz).props().solid {
+                    return false;
+                }
+            }
+            let below = world.get_block(x, y - 1, z);
+            below == CACTUS || below == SAND
+        }
+        other => panic!("canSurvive of block {other} not ported yet"),
+    }
+}
+
+/// `Block.BY_ID[id].canBePlaced(world, x, y, z)`.
+pub fn can_be_placed(world: &World, id: i32, x: i32, y: i32, z: i32) -> bool {
+    match id {
+        // PlantBlock.canBePlaced: base check and soil (mushrooms add canSurvive)
+        YELLOW_FLOWER | RED_FLOWER | TALLGRASS | DEADBUSH | LILY_PAD => {
+            block_can_be_placed(world, x, y, z) && plant_soil(id, world.get_block(x, y - 1, z))
+        }
+        BROWN_MUSHROOM | RED_MUSHROOM => {
+            block_can_be_placed(world, x, y, z)
+                && plant_soil(id, world.get_block(x, y - 1, z))
+                && can_survive(world, id, x, y, z)
+        }
+        // SugarCaneBlock: on itself, or on grass/dirt/sand next to water
+        REEDS => {
+            let below = world.get_block(x, y - 1, z);
+            if below == REEDS {
+                true
+            } else if below != GRASS && below != DIRT && below != SAND {
+                false
+            } else {
+                world.get_material(x - 1, y - 1, z) == Material::Water
+                    || world.get_material(x + 1, y - 1, z) == Material::Water
+                    || world.get_material(x, y - 1, z - 1) == Material::Water
+                    || world.get_material(x, y - 1, z + 1) == Material::Water
+            }
+        }
+        CACTUS => block_can_be_placed(world, x, y, z) && can_survive(world, CACTUS, x, y, z),
+        // PumpkinBlock: replaceable position on a solid top
+        PUMPKIN => {
+            let here = world.get_block(x, y, z);
+            (here == 0 || block::by_id(here).expect("registered").material.props().replaceable)
+                && world.has_solid_top(x, y - 1, z)
+        }
+        other => panic!("canBePlaced of block {other} not ported yet"),
+    }
+}

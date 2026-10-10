@@ -384,3 +384,11 @@ After review, the world time is non-zero and 150 direct `scheduleTick` calls cov
 the paired blocks. Population is ported and verified feature by feature like this, then accepted as a whole
 against the whole-world oracle (D25). Vanilla bug noted for the decorator: its gravel-patch loop places
 `sandPatch`.
+**Plants (same suite).** Flowers, mushrooms, tall grass, dead bushes, sugar cane, cactus, pumpkins and lily
+pads, with their blocks' `canSurvive` / `canBePlaced` (`block_logic.rs`), `getActualLight`, `hasSolidTop` and
+`setBlockMetadata`. `LeavesBlock.onRemoved` is ported: sugar cane and cactus check only `canSurvive` above their
+base, so in vanilla they overwrite leaves or snow layers. The probe picks positions meeting each plant's
+prerequisite, including dark cave floors for mushrooms, and removes leaves next to unflagged leaves. Each of
+these was shown necessary by mutation. Known unexercised branches: the plants' `hasSkyAccess` alternative
+(light < 8 at or above the height map), mycelium, the nether `noSky` branch, `hasSolidTop`'s non-cube cases,
+and golem creation (guarded by panics).

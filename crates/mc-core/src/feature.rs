@@ -126,3 +126,175 @@ fn disc(
     }
     true
 }
+
+use crate::block_logic::{self, CACTUS, LILY_PAD, PUMPKIN, REEDS};
+
+const LEAVES: i32 = 18;
+
+/// `random.nextInt(a) - random.nextInt(a)` (the triangular offsets every plant feature uses; left operand first).
+fn spread(random: &mut JavaRandom, a: i32) -> i32 {
+    let p = random.next_int_bounded(a);
+    p - random.next_int_bounded(a)
+}
+
+/// `PlantFeature(block)`: flowers and mushrooms, 64 attempts.
+pub struct PlantFeature {
+    pub block: i32,
+}
+
+impl PlantFeature {
+    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        for _ in 0..64 {
+            let px = x + spread(random, 8);
+            let py = y + spread(random, 4);
+            let pz = z + spread(random, 8);
+            if world.is_air(px, py, pz)
+                && (world.has_sky_light || py < 127)
+                && block_logic::can_survive(world, self.block, px, py, pz)
+            {
+                world.set_block_with_metadata(px, py, pz, self.block, 0, 2);
+            }
+        }
+        true
+    }
+}
+
+/// Walks down from `y` through air and leaves (`while ((b = getBlock) == 0 || b == LEAVES) && y > 0`).
+fn down_to_ground(world: &World, x: i32, mut y: i32, z: i32) -> i32 {
+    loop {
+        let b = world.get_block(x, y, z);
+        if !((b == 0 || b == LEAVES) && y > 0) {
+            return y;
+        }
+        y -= 1;
+    }
+}
+
+/// `TallPlantFeature(block, variant)`: tall grass and ferns, 128 attempts.
+pub struct TallPlantFeature {
+    pub block: i32,
+    pub variant: i32,
+}
+
+impl TallPlantFeature {
+    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        let y = down_to_ground(world, x, y, z);
+        for _ in 0..128 {
+            let px = x + spread(random, 8);
+            let py = y + spread(random, 4);
+            let pz = z + spread(random, 8);
+            if world.is_air(px, py, pz) && block_logic::can_survive(world, self.block, px, py, pz) {
+                world.set_block_with_metadata(px, py, pz, self.block, self.variant, 2);
+            }
+        }
+        true
+    }
+}
+
+/// `DeadBushFeature(block)`: 4 attempts.
+pub struct DeadBushFeature {
+    pub block: i32,
+}
+
+impl DeadBushFeature {
+    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        let y = down_to_ground(world, x, y, z);
+        for _ in 0..4 {
+            let px = x + spread(random, 8);
+            let py = y + spread(random, 4);
+            let pz = z + spread(random, 8);
+            if world.is_air(px, py, pz) && block_logic::can_survive(world, self.block, px, py, pz) {
+                world.set_block_with_metadata(px, py, pz, self.block, 0, 2);
+            }
+        }
+        true
+    }
+}
+
+/// `SugarcaneFeature`: 20 attempts at the given height, next to water, 2-4 tall.
+pub struct SugarcaneFeature;
+
+impl SugarcaneFeature {
+    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        for _ in 0..20 {
+            let px = x + spread(random, 4);
+            let pz = z + spread(random, 4);
+            if world.is_air(px, y, pz)
+                && (world.get_material(px - 1, y - 1, pz) == Material::Water
+                    || world.get_material(px + 1, y - 1, pz) == Material::Water
+                    || world.get_material(px, y - 1, pz - 1) == Material::Water
+                    || world.get_material(px, y - 1, pz + 1) == Material::Water)
+            {
+                let inner = random.next_int_bounded(3) + 1;
+                let height = 2 + random.next_int_bounded(inner);
+                for k in 0..height {
+                    if block_logic::can_survive(world, REEDS, px, y + k, pz) {
+                        world.set_block_with_metadata(px, y + k, pz, REEDS, 0, 2);
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+/// `CactusFeature`: 10 attempts, 1-3 tall.
+pub struct CactusFeature;
+
+impl CactusFeature {
+    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        for _ in 0..10 {
+            let px = x + spread(random, 8);
+            let py = y + spread(random, 4);
+            let pz = z + spread(random, 8);
+            if world.is_air(px, py, pz) {
+                let inner = random.next_int_bounded(3) + 1;
+                let height = 1 + random.next_int_bounded(inner);
+                for k in 0..height {
+                    if block_logic::can_survive(world, CACTUS, px, py + k, pz) {
+                        world.set_block_with_metadata(px, py + k, pz, CACTUS, 0, 2);
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+/// `PumpkinPatchFeature`: 64 attempts on grass, random facing.
+pub struct PumpkinPatchFeature;
+
+impl PumpkinPatchFeature {
+    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        for _ in 0..64 {
+            let px = x + spread(random, 8);
+            let py = y + spread(random, 4);
+            let pz = z + spread(random, 8);
+            if world.is_air(px, py, pz)
+                && world.get_block(px, py - 1, pz) == GRASS
+                && block_logic::can_be_placed(world, PUMPKIN, px, py, pz)
+            {
+                let facing = random.next_int_bounded(4);
+                world.set_block_with_metadata(px, py, pz, PUMPKIN, facing, 2);
+            }
+        }
+        true
+    }
+}
+
+/// `LilyPadFeature`: 10 attempts.
+pub struct LilyPadFeature;
+
+impl LilyPadFeature {
+    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+        for _ in 0..10 {
+            let px = x + spread(random, 8);
+            let py = y + spread(random, 4);
+            let pz = z + spread(random, 8);
+            if world.is_air(px, py, pz) && block_logic::can_be_placed(world, LILY_PAD, px, py, pz) {
+                world.set_block_with_metadata(px, py, pz, LILY_PAD, 0, 2);
+            }
+        }
+        true
+    }
+}

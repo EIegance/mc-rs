@@ -37,9 +37,15 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 
 /// Blocks whose `beforeRemoved` / `onRemoved` / `onAdded` are the `Block` no-ops and which have no block entity
 /// (checked against their classes: Block, StoneBlock, DirtBlock, GrassBlock, TransparentBlock, OreBlock,
-/// RedstoneOreBlock, ClayBlock), plus the falling blocks sand and gravel, whose only callback is `onAdded`
-/// (scheduling a tick). The only ones `set_block_with_metadata` accepts until more block behaviour is ported.
-const PORTED_CALLBACKS: [i32; 19] = [0, 1, 2, 3, 12, 13, 14, 15, 16, 20, 21, 30, 35, 49, 56, 73, 79, 82, 89];
+/// RedstoneOreBlock, ClayBlock, PlantBlock, TallPlantBlock, DeadBushBlock, MushroomPlantBlock, CactusBlock,
+/// SugarCaneBlock, LilyPadBlock, SnowLayerBlock), leaves (`onRemoved`, see [`World::leaves_on_removed`]), the falling blocks sand and gravel (`onAdded` schedules a tick) and the
+/// pumpkin (`onAdded` golem checks, see below). The only ones `set_block_with_metadata` accepts until more block
+/// behaviour is ported.
+const PORTED_CALLBACKS: [i32; 31] =
+    [0, 1, 2, 3, 12, 13, 14, 15, 16, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79, 81, 82, 83, 86, 89, 111];
+
+/// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
+const LEAVES: i32 = 18;
 
 /// `FallingBlock` (sand, gravel; the anvil has its own class).
 fn is_falling_block(id: i32) -> bool {
@@ -180,6 +186,54 @@ impl World {
                 t.priority = priority;
             }
             self.insert_tick(t, tick_id);
+        }
+    }
+
+    /// `isAir(x, y, z)`.
+    pub fn is_air(&self, x: i32, y: i32, z: i32) -> bool {
+        self.get_block(x, y, z) == 0
+    }
+
+    /// `getActualLight(x, y, z)`: `WorldChunk.getActualLightAt(x, y, z, 0)` = max(sky, block); a missing section
+    /// counts as full sky light (15) in a world with sky.
+    pub fn get_actual_light(&self, x: i32, y: i32, z: i32) -> i32 {
+        if y < 0 {
+            return 0;
+        }
+        let y = y.min(255);
+        let c = self.loaded(x >> 4, z >> 4);
+        match &c.sections[(y >> 4) as usize] {
+            None => {
+                if self.has_sky_light {
+                    15
+                } else {
+                    0
+                }
+            }
+            Some(s) => {
+                let sky = if self.has_sky_light { s.get_sky_light(x & 15, y & 15, z & 15) } else { 0 };
+                sky.max(s.get_block_light(x & 15, y & 15, z & 15))
+            }
+        }
+    }
+
+    /// `hasSolidTop(x, y, z)`: solid-blocking full cubes, upside-down stairs, top slabs, hoppers, full snow layers.
+    pub fn has_solid_top(&self, x: i32, y: i32, z: i32) -> bool {
+        let id = self.get_block(x, y, z);
+        let Some(b) = block::by_id(id) else { return false };
+        let meta = self.get_block_metadata(x, y, z);
+        if b.material.props().solid_blocking && b.is_cube {
+            true
+        } else if b.class == "StairsBlock" {
+            meta & 4 == 4
+        } else if b.class == "StoneSlabBlock" || b.class == "WoodenSlabBlock" {
+            meta & 8 == 8
+        } else if b.class == "HopperBlock" {
+            true
+        } else if b.class == "SnowLayerBlock" {
+            meta & 7 == 7
+        } else {
+            false
         }
     }
 
@@ -351,6 +405,43 @@ impl World {
         changed
     }
 
+    /// `LeavesBlock.onRemoved`: every leaves block in the 3x3x3 around gets the decay-check flag (metadata | 8),
+    /// via `setBlockMetadata(..., 4)`, if the 5x5x5 area is loaded.
+    fn leaves_on_removed(&mut self, x: i32, y: i32, z: i32) {
+        if !self.is_area_loaded_box(x - 2, y - 2, z - 2, x + 2, y + 2, z + 2) {
+            return;
+        }
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if self.get_block(x + dx, y + dy, z + dz) == LEAVES {
+                        let meta = self.get_block_metadata(x + dx, y + dy, z + dz);
+                        self.set_block_metadata(x + dx, y + dy, z + dz, meta | 8, 4);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `World.setBlockMetadata(x, y, z, metadata, flags)` -> `WorldChunk.setBlockMetadataAt`. Flag 1 (neighbour
+    /// updates) and blocks with block entities are not ported yet and panic.
+    pub fn set_block_metadata(&mut self, x: i32, y: i32, z: i32, metadata: i32, flags: i32) -> bool {
+        if !in_world(x, z) || !(0..256).contains(&y) {
+            return false;
+        }
+        let c = self.loaded_mut(x >> 4, z >> 4);
+        let Some(s) = c.sections[(y >> 4) as usize].as_mut() else { return false };
+        let (lx, lz) = (x & 15, z & 15);
+        if s.get_metadata(lx, y & 15, lz) == metadata {
+            return false;
+        }
+        s.set_metadata(lx, y & 15, lz, metadata);
+        let id = s.get_block(lx, y & 15, lz);
+        assert!(!(id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity)), "block entities not ported yet");
+        assert!(flags & 1 == 0, "neighbour updates (flag 1) are not ported yet");
+        true
+    }
+
     /// `WorldChunk.setBlockWithMetadataAt(localX, y, localZ, block, metadata)`.
     #[allow(clippy::too_many_arguments)]
     fn set_block_in_chunk(&mut self, cx: i32, cz: i32, lx: i32, y: i32, lz: i32, id: i32, metadata: i32) -> bool {
@@ -378,8 +469,13 @@ impl World {
             c.sections[(y >> 4) as usize] = Some(Box::new(Section::new((y >> 4) << 4, has_sky)));
             created = y >= old_height;
         }
+        let (wx, wz) = (cx.wrapping_mul(16).wrapping_add(lx), cz.wrapping_mul(16).wrapping_add(lz));
+        c.sections[(y >> 4) as usize].as_mut().unwrap().set_block(lx, y & 15, lz, id);
+        if old == LEAVES {
+            self.leaves_on_removed(wx, y, wz);
+        }
+        let c = self.loaded_mut(cx, cz);
         let s = c.sections[(y >> 4) as usize].as_mut().unwrap();
-        s.set_block(lx, y & 15, lz, id);
         if s.get_block(lx, y & 15, lz) != id {
             return false;
         }
@@ -398,7 +494,18 @@ impl World {
         }
         if id != 0 && is_falling_block(id) {
             // FallingBlock.onAdded: world.scheduleTick(x, y, z, id, getTickRate() = 2)
-            self.schedule_tick(cx.wrapping_mul(16).wrapping_add(lx), y, cz.wrapping_mul(16).wrapping_add(lz), id, 2, 0);
+            self.schedule_tick(wx, y, wz, id, 2, 0);
+        }
+        if id == 86 {
+            // PumpkinBlock.onAdded: two snow blocks below make a snow golem; two iron blocks below with two more
+            // across make an iron golem. Entities are not ported: refuse rather than diverge.
+            let (b1, b2) = (self.get_block(wx, y - 1, wz), self.get_block(wx, y - 2, wz));
+            assert!(!(b1 == 80 && b2 == 80), "snow golem creation not ported yet");
+            if b1 == 42 && b2 == 42 {
+                let across_x = self.get_block(wx - 1, y - 1, wz) == 42 && self.get_block(wx + 1, y - 1, wz) == 42;
+                let across_z = self.get_block(wx, y - 1, wz - 1) == 42 && self.get_block(wx, y - 1, wz + 1) == 42;
+                assert!(!(across_x || across_z), "iron golem creation not ported yet");
+            }
         }
         true
     }
