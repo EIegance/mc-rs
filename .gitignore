@@ -1,0 +1,27 @@
+# --- Mojang material & third-party mappings/decompiled output: NEVER commit (CLAUDE.md rule 3) ---
+/vendor-private/
+/reference/
+*.jar
+*.class
+*.mca
+*.mcr
+*.ogg
+*.dll
+*.so
+*.dylib
+
+# --- Downloaded toolchains / tool binaries ---
+/tools/jdk/
+/tools/bin/
+
+# --- Run directories, build output ---
+/run/
+build/
+out/
+*.log
+__pycache__/
+
+# --- IDE ---
+.idea/
+*.iml
+.vscode/

@@ -1,0 +1,30 @@
+# Fidelity hazards
+
+Each hazard: how we handle it, and the test that guards it. "Planned" = not yet covered by a test.
+
+## Reference build hazards (Phase 0, found so far)
+
+| # | Hazard | Handling | Test |
+|---|--------|----------|------|
+| R1 | Remapping changes code | Only names change; metadata attributes are added | `verify`: named→official round-trip is instruction-identical to Mojang's jars (client 13,264 / server 36,128 methods) |
+| R2 | Package split breaks package-private overrides/access (wrong method dispatched, IllegalAccessError) | AccessWidener: package-private/protected → public, private untouched (DECISIONS D5) | `verify`: widening changes access flags only; named client joins a server with 0 GL errors, same as original |
+| R3 | Decompiled source binds to a different overload than the original | Fixes checked against original bytecode (e.g. `Gson.fromJson(JsonElement, Type)`) | `verify` ops report (`reference/verify/*-recompiled.txt`) |
+| R4 | Decompiler restructures control flow / merges or swaps variables | Cannot be proven by bytecode diff ("flow-only" bucket ignores locals and jumps) | Planned: Phase 1 oracle differential tests |
+| R5 | javac 8 vs Mojang's javac 6 codegen (qualified `new` null checks via `getClass()`, accessor naming) | Accepted: behaviorally equivalent | `verify` normalizes synthetic-member names and JDK call owners |
+| R6 | Anonymous class numbering differs between builds | Names carry no runtime meaning; paired by content in `verify` | — |
+| R7 | Constructor-less server `LocalConnection` | Default ctor added; dead code on dedicated server (DECISIONS D8) | — |
+| R8 | Decompiler types `int` locals as `byte`/`short` → silent wrap-around (render IDs, worldgen, anvil cost) | Widen to `int` unless the original narrows; per-method solver (DECISIONS D10) | `verify`: no extra `I2B/I2S/I2C` except `(byte)(flag?1:0)`; oracle join test: 0 GL errors |
+| R9 | Changing a local's type changes autoboxing (`Byte.valueOf` → `Integer.valueOf`) | Keep narrow types where values are boxed (DECISIONS D11) | `verify`: no `valueOf` owner differences; 60 s in-world run with mobs, no crash |
+| R10 | Decompiler drops bridge/delegating overrides → wrong virtual dispatch (cave spider renderer) | Hand overrides; `verify` fails on missing/extra instance synthetics (D12.1) | `verify`: bridges 0 missing / 0 extra |
+| R11 | Inherited fields shadow captured locals in anonymous classes (anvil coordinates) | Rename parameters; review every anonymous ctor descriptor mismatch (D12.2) | `verify`: MISSING/EXTRA `<init>` gated by baseline |
+| R12 | Bytecode comparison hides reordering/operand swaps ("ops" is a multiset) | All non-identical methods count as unverified (D9 correction) | Planned: oracle tests |
+
+## Game-logic hazards (from PROJECT_BRIEF §3; all planned for Phase 1+)
+1. `java.util.Random` LCG, `nextInt(bound)` rejection, `nextGaussian` caching, seeding formulas.
+2. `MathHelper` sine table vs `Math`/`StrictMath`; float/double transcendental results.
+3. Integer overflow, division/modulo signs, saturating casts, shift masking, float vs double promotion.
+4. `HashMap`/`HashSet` iteration order, `TreeSet` scheduled ticks, removal during iteration.
+5. Update ordering: entities, tile entities, scheduled/random ticks, lighting, chunk load/unload.
+6. Threading/timing: integrated server thread, async chunk IO, wall-clock tick catch-up.
+7. Entity ID counters, offline UUID/name identity, static state.
+8. Packet ordering and field encodings (protocol 78).
