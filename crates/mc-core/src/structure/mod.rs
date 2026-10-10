@@ -2,10 +2,10 @@
 //! `StructureStart`, `StructureFeature` (the per-type start map, created during `getChunk`, placed during
 //! population), and the piece types (`mineshaft`, ...). Piece and start NBT as `StructureManager` writes it.
 
-pub mod mineshaft;
-
 // Conditions kept in the original's form (`!(nextFloat() > threshold)`, NaN-safe as in Java).
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+pub mod mineshaft;
 
 use crate::nbt::{Nbt, NbtCompound, NbtList};
 use crate::world::World;
