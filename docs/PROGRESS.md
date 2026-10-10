@@ -1,5 +1,30 @@
 # Progress
 
+## Session 4 — 2026-10-09: Ender Dragon decompile fix (FIELDREF gate) + biome layers
+
+### What changed
+- Reference build: the user found the recompiled client crashing on the Ender Dragon. Cause and fix in D21
+  (shadowed fields -> `super.model`; constant inlining in PotionHelper / Long2ObjectHashMap). BytecodeDiff now
+  gates field-resolution differences (`FIELDREF`).
+- `mc-core::biome_layer`: the whole 1.6.4 biome layer stack (Layer LCG, `Layer.init` for default / largeBiomes /
+  default_1_1, Island, Fuzzy/Normal zoom, AddIsland, AddSnowy, AddMushroom, RiverInit, River, Smooth, BiomeInit,
+  RegionHills, Shore, HumidLakes, OceanRiverMixer, Voronoi). Object sharing replaced by identical copies (D22).
+- Oracle suites `layers` (full id arrays) and `layerhash` (hash + histogram of large areas, stale IntCache).
+
+### Verified
+- `layers` 210/210 areas (76,051 ids), `layerhash` 1,080/1,080 areas (17,728,994 ids; every id the overworld can
+  produce occurs, incl. FROZEN_OCEAN and TAIGA_HILLS), coordinates up to +-30,000,000. Debug and release; clippy
+  clean; whole workspace tests pass (debug + release).
+- Adversarial review: no fidelity deviation found for vanilla-reachable inputs. Fixed: int wrapping at extreme
+  coordinates (new regression test), panic-safe layer state, a wrong comment in the probe. Documented the
+  vanilla IntCache cross-thread race as an accepted deviation (D22).
+
+### Next 3 steps
+1. `BiomeSource` (biome lookups, `getBiomesForGeneration`, temperature/rainfall, spawn search, `areBiomesViable`)
+   + the `Biome` registry fields terrain needs (min/max height, top/filler blocks, temperature, rainfall).
+2. Overworld terrain shape + surface (`OverworldChunkGenerator`), golden chunk block arrays per seed/position.
+3. Chunk NBT <-> chunk data (`AnvilChunkStorage`) with chunks saved by the original.
+
 ## Session 3 — 2026-10-09: save formats (NBT, compression, region files) + launcher world/NBT import
 
 ### What changed

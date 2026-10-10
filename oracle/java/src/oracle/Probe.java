@@ -34,7 +34,7 @@ public final class Probe {
         File dir = new File(args[0]);
         dir.mkdirs();
         String[] suites = args.length > 1 ? java.util.Arrays.copyOfRange(args, 1, args.length)
-                : new String[] {"random", "math", "sine", "strictlog", "noise", "nbt", "nbtorder", "compress", "region", "streamread", "hmfuzz"};
+                : new String[] {"random", "math", "sine", "strictlog", "noise", "nbt", "nbtorder", "compress", "region", "streamread", "hmfuzz", "layers", "layerhash"};
         for (String suite : suites) {
             File f = new File(dir, suite + ".golden");
             Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(f), "US-ASCII"), 1 << 16);
@@ -45,6 +45,8 @@ public final class Probe {
                 else if (suite.equals("sine")) p.sine();
                 else if (suite.equals("strictlog")) p.strictLog();
                 else if (suite.equals("noise")) p.noise();
+                else if (suite.equals("layers")) p.layers();
+                else if (suite.equals("layerhash")) p.layerHash();
                 else if (suite.equals("nbt")) new NbtProbe(w, 11L).nbt();
                 else if (suite.equals("nbtorder")) new NbtProbe(w, 12L).nbtOrder();
                 else if (suite.equals("compress")) new NbtProbe(w, 13L).compress();
@@ -256,6 +258,72 @@ public final class Probe {
                 default: x = Double.longBitsToDouble(g.nextLong() & 0x000fffffffffffffL); // subnormals
             }
             rec("log", d(x), d(StrictMath.log(x)));
+        }
+    }
+
+    // ------------------------------------------------------------------ biome layers
+
+    /**
+     * Layer.init(seed, type) then getArea on the generation layer [0] (1/4 resolution) and the Voronoi layer [1]
+     * (block resolution). Records: layers <seed> <typeIndex> <which> <x> <z> <sx> <sz> out <ids...>
+     * typeIndex: 0 default, 1 largeBiomes, 2 default_1_1.
+     */
+    private void layers() throws IOException {
+        Random g = new Random(9L);
+        long[] seeds = {0L, 1L, -1L, 42L, 2005L, -7340940478316127287L, 3327780L};
+        net.minecraft.world.gen.WorldGeneratorType[] types = {net.minecraft.world.gen.WorldGeneratorType.DEFAULT,
+                net.minecraft.world.gen.WorldGeneratorType.LARGE_BIOMES,
+                net.minecraft.world.gen.WorldGeneratorType.DEFAULT_1_1};
+        for (long seed : seeds) {
+            for (int t = 0; t < types.length; t++) {
+                net.minecraft.world.biome.layer.Layer[] ls = net.minecraft.world.biome.layer.Layer.init(seed, types[t]);
+                for (int q = 0; q < 10; q++) {
+                    int which = q % 2;
+                    int range = q < 6 ? 400 : (which == 0 ? 7500000 : 30000000);
+                    int x = g.nextInt(2 * range) - range, z = g.nextInt(2 * range) - range;
+                    if (q == 0) { x = -5; z = -5; }
+                    int sx = 1 + g.nextInt(which == 0 ? 20 : 48), sz = 1 + g.nextInt(which == 0 ? 20 : 48);
+                    int[] out = ls[which].getArea(x, z, sx, sz);
+                    StringBuilder sb = new StringBuilder();
+                    for (int k = 0; k < sx * sz; k++) sb.append(' ').append(i(out[k]));
+                    rec("layers", l(seed), i(t), i(which), i(x), i(z), i(sx), i(sz), "out" + sb);
+                    net.minecraft.world.biome.IntCache.next();
+                }
+            }
+        }
+    }
+
+    /**
+     * Broad coverage for the layer stack: 60 seeds x 3 types x 6 large areas, recorded as Arrays.hashCode plus a
+     * histogram of ids 0..22. (Stale IntCache reuse is covered by layers(), which calls IntCache.next() after every
+     * query: IntCache.get only hands out reused arrays after next(), and requests above maxSize clear the cache.)
+     * Records: layerhash <seed> <typeIndex> <which> <x> <z> <sx> <sz> <hash> out <count of id 0> ... <count of id 22>
+     */
+    private void layerHash() throws IOException {
+        Random g = new Random(10L);
+        net.minecraft.world.gen.WorldGeneratorType[] types = {net.minecraft.world.gen.WorldGeneratorType.DEFAULT,
+                net.minecraft.world.gen.WorldGeneratorType.LARGE_BIOMES,
+                net.minecraft.world.gen.WorldGeneratorType.DEFAULT_1_1};
+        for (int s = 0; s < 60; s++) {
+            long seed = g.nextLong();
+            for (int t = 0; t < types.length; t++) {
+                net.minecraft.world.biome.layer.Layer[] ls = net.minecraft.world.biome.layer.Layer.init(seed, types[t]);
+                for (int q = 0; q < 6; q++) {
+                    int which = q % 2;
+                    int range = q < 4 ? 20000 : 30000000;
+                    int x = g.nextInt(2 * range) - range, z = g.nextInt(2 * range) - range;
+                    if (which == 0) { x >>= 2; z >>= 2; }
+                    int sx = 64 + g.nextInt(130), sz = 64 + g.nextInt(130);
+                    int[] out = ls[which].getArea(x, z, sx, sz);
+                    int[] hist = new int[23];
+                    for (int k = 0; k < sx * sz; k++) hist[out[k]]++;
+                    StringBuilder sb = new StringBuilder();
+                    for (int c : hist) sb.append(' ').append(i(c));
+                    rec("layerhash", l(seed), i(t), i(which), i(x), i(z), i(sx), i(sz),
+                            i(java.util.Arrays.hashCode(java.util.Arrays.copyOf(out, sx * sz))), "out" + sb);
+                }
+                net.minecraft.world.biome.IntCache.next();
+            }
         }
     }
 

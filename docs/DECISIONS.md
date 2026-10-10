@@ -264,3 +264,24 @@ inlined `PotionHelper`'s string constants and `Long2ObjectHashMap.loadFactor` (t
 `Item.<clinit>` therefore initialized PotionHelper at a different moment) — now blank finals assigned in
 initializer blocks, so the reads match the original.
 **Lesson:** a "benign" category must be proven benign by a check, not by argument.
+
+## D22. Biome layers: separate identical instances instead of shared layer objects
+`Layer.init` shares objects: one `AddMushroomIslandLayer` feeds both the river and the biome branch, and the
+Voronoi layer wraps the same `OceanRiverMixerLayer` that is returned as the generation layer (so
+`setLocalWorldSeed` runs twice on it). Rust builds each branch as its own tree (`Box`, no `Rc<RefCell>`).
+**Why this is safe:** a layer's only mutable state is `chunkSeed`, which every `getArea` resets with
+`setChunkSeed` before each `nextInt`, and re-seeding with the same world seed is idempotent. So a shared
+object and two identical copies give identical results. `IntCache` (arrays reused with stale contents) is
+not modelled either: every cell a layer reads was written first in the same call (the reviewer checked every
+layer's read/write windows for 1-wide and odd sizes and both coordinate parities). `layers` calls
+`IntCache.next()` after every query, so the golden data was produced with stale arrays in use. The reviewer
+also checked empirically that reusing one layer object for all queries, and querying sub-windows, gives
+identical results.
+**Accepted deviation (threading):** `IntCache` is global static state. In singleplayer the client thread can
+reach `BiomeSource.getBiomes` (`World.getBiome` for unloaded chunks), and its `IntCache.next()` can hand the
+integrated server thread's in-use arrays to both threads. That causes timing-dependent biome corruption in
+vanilla. It is not reproducible deterministically; the Rust port is immune.
+Coordinate math uses Java int wrapping (`wrapping_add`/`wrapping_sub`), so debug builds don't panic near
++-2^31 (unreachable in vanilla, but the API takes any int). The layer RNG state is a field separate from
+the layer kind, so a caught panic cannot leave a layer half-swapped.
+**Alternative:** `Rc<RefCell<Layer>>` sharing, rejected as noise with no behavioural effect.
