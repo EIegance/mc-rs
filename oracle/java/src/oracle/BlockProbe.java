@@ -3,6 +3,7 @@ package oracle;
 import java.io.IOException;
 import java.io.Writer;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -45,50 +46,94 @@ final class BlockProbe {
         return s == null ? "null" : NbtProbe.u(s);
     }
 
-    private static Object field(Object o, String name) throws Exception {
-        Field f = Block.class.getDeclaredField(name);
-        f.setAccessible(true);
-        return f.get(o);
+
+    /** A field read by its named name on {@code owner} (the original's access may be narrower than the named jar's). */
+    private static Object fv(Object o, Class<?> owner, String name) throws Exception {
+        return Names.field(owner, name).get(o);
+    }
+
+    /** A no-argument method by its named name, found on the object's class or a superclass. */
+    private static Object call(Object o, String name) throws Exception {
+        for (Class<?> c = o.getClass(); c != null; c = c.getSuperclass()) {
+            try {
+                return Names.method(c, name).invoke(o);
+            } catch (NoSuchMethodException e) {
+                // declared higher up
+            }
+        }
+        throw new NoSuchMethodException(Names.named(o.getClass()) + "." + name);
+    }
+
+    private static boolean zb(Object o, String name) throws Exception {
+        return (Boolean) call(o, name);
+    }
+
+    private static int ib(Object o, String name) throws Exception {
+        return (Integer) call(o, name);
+    }
+
+    private static float fl(Object o, Class<?> owner, String name) throws Exception {
+        return (Float) fv(o, owner, name);
+    }
+
+    private static double db(Object o, String name) throws Exception {
+        return (Double) fv(o, Block.class, name);
     }
 
     void blocks() throws Exception {
-        Class.forName("net.minecraft.block.Block"); // Block before Item, as in the game
-        Map<Material, String> names = new IdentityHashMap<Material, String>();
+        Names.init(Block.class); // Block before Item, as in the game
+        Map<Object, String> names = new IdentityHashMap<Object, String>();
         for (Field f : Material.class.getDeclaredFields()) {
             if (Modifier.isStatic(f.getModifiers()) && f.getType() == Material.class) {
-                Material m = (Material) f.get(null);
-                names.put(m, f.getName());
-                rec("material", f.getName(), Probe.z(m.isLiquid()), Probe.z(m.isSolid()), Probe.z(m.isOpaque()),
-                        Probe.z(m.blocksMovement()), Probe.z(m.isFlammable()), Probe.z(m.isReplaceable()),
-                        Probe.z(m.isSolidBlocking()), Probe.z(m.isToolNotRequired()), Probe.i(m.getPistonMoveBehavior()),
-                        Probe.z(m.canBeBrokenInAdventureMode()), Probe.i(m.color.id));
+                f.setAccessible(true);
+                Object m = f.get(null);
+                names.put(m, Names.fieldName(f));
+                Object color = fv(m, Material.class, "color");
+                rec("material", Names.fieldName(f), Probe.z(zb(m, "isLiquid")), Probe.z(zb(m, "isSolid")),
+                        Probe.z(zb(m, "isOpaque")), Probe.z(zb(m, "blocksMovement")), Probe.z(zb(m, "isFlammable")),
+                        Probe.z(zb(m, "isReplaceable")), Probe.z(zb(m, "isSolidBlocking")),
+                        Probe.z(zb(m, "isToolNotRequired")), Probe.i(ib(m, "getPistonMoveBehavior")),
+                        Probe.z(zb(m, "canBeBrokenInAdventureMode")),
+                        Probe.i((Integer) fv(color, net.minecraft.block.material.MapColor.class, "id")));
             }
         }
+        boolean[] solidRender = (boolean[]) fv(null, Block.class, "IS_SOLID_RENDER");
+        int[] opacities = (int[]) fv(null, Block.class, "OPACITIES");
+        boolean[] translucent = (boolean[]) fv(null, Block.class, "IS_TRANSLUCENT");
+        int[] light = (int[]) fv(null, Block.class, "LIGHT");
+        boolean[] neighborLight = (boolean[]) fv(null, Block.class, "USES_NEIGHBOR_LIGHT");
+        Object[] byId = (Object[]) fv(null, Block.class, "BY_ID");
+        Method isSolidStatic = Names.method(Block.class, "isSolid", int.class);
         for (int id = 0; id < 4096; id++) {
-            Block b = Block.BY_ID[id];
+            Object b = byId[id];
             if (b == null) {
                 // unregistered ids: record any static-array entry that is not the default
-                if (Block.IS_SOLID_RENDER[id] || Block.OPACITIES[id] != 0 || Block.IS_TRANSLUCENT[id] || Block.LIGHT[id] != 0
-                        || Block.USES_NEIGHBOR_LIGHT[id]) {
-                    rec("unregistered", Probe.i(id), Probe.z(Block.IS_SOLID_RENDER[id]), Probe.i(Block.OPACITIES[id]),
-                            Probe.z(Block.IS_TRANSLUCENT[id]), Probe.i(Block.LIGHT[id]), Probe.z(Block.USES_NEIGHBOR_LIGHT[id]));
+                if (solidRender[id] || opacities[id] != 0 || translucent[id] || light[id] != 0 || neighborLight[id]) {
+                    rec("unregistered", Probe.i(id), Probe.z(solidRender[id]), Probe.i(opacities[id]),
+                            Probe.z(translucent[id]), Probe.i(light[id]), Probe.z(neighborLight[id]));
                 }
                 continue;
             }
-            String mat = names.get(b.material);
+            String mat = names.get(fv(b, Block.class, "material"));
             if (mat == null) throw new IllegalStateException("unknown material for block " + id);
-            Block.Sounds s = b.sounds;
-            rec("block", Probe.i(id), u((String) field(b, "key")), u(b.spriteName), u(b.getClass().getSimpleName()), mat,
-                    Probe.z(Block.IS_SOLID_RENDER[id]), Probe.i(Block.OPACITIES[id]), Probe.z(Block.IS_TRANSLUCENT[id]),
-                    Probe.i(Block.LIGHT[id]), Probe.z(Block.USES_NEIGHBOR_LIGHT[id]), Probe.f(b.miningTime),
-                    Probe.f(b.blastResistance), Probe.z(b.ticksRandomly()), Probe.z(b.hasBlockEntity()),
-                    Probe.d(b.minX), Probe.d(b.minY), Probe.d(b.minZ), Probe.d(b.maxX), Probe.d(b.maxY), Probe.d(b.maxZ),
-                    Probe.f(b.slipperiness), Probe.f(b.gravity), Probe.z(b.isCube()), Probe.i(b.getRenderType()),
-                    Probe.z(b.canRayTrace()), Probe.z(b.isSignalSource()), Probe.i(b.getPistonMoveBehavior()),
-                    Probe.z(Block.isSolid(id)), Probe.z(b.hasStats()), Probe.z(b.acceptsImmediateTicks()),
-                    Probe.z(b.isAnalogSignalSource()), Probe.i(b.getRenderLayer()), u(s.key), Probe.f(s.getVolume()),
-                    Probe.f(s.getPitch()), u(s.getBreakSound()), u(s.getStepSound()), u(s.getPlaceSound()),
-                    Probe.z(b.isSolidRender()), Probe.z(b.f_12284928));
+            Object s = fv(b, Block.class, "sounds");
+            Class<?> sc = Block.Sounds.class;
+            rec("block", Probe.i(id), u((String) fv(b, Block.class, "key")), u((String) fv(b, Block.class, "spriteName")),
+                    u(Names.simpleName(b.getClass())), mat,
+                    Probe.z(solidRender[id]), Probe.i(opacities[id]), Probe.z(translucent[id]),
+                    Probe.i(light[id]), Probe.z(neighborLight[id]), Probe.f(fl(b, Block.class, "miningTime")),
+                    Probe.f(fl(b, Block.class, "blastResistance")), Probe.z(zb(b, "ticksRandomly")), Probe.z(zb(b, "hasBlockEntity")),
+                    Probe.d(db(b, "minX")), Probe.d(db(b, "minY")), Probe.d(db(b, "minZ")), Probe.d(db(b, "maxX")),
+                    Probe.d(db(b, "maxY")), Probe.d(db(b, "maxZ")),
+                    Probe.f(fl(b, Block.class, "slipperiness")), Probe.f(fl(b, Block.class, "gravity")),
+                    Probe.z(zb(b, "isCube")), Probe.i(ib(b, "getRenderType")),
+                    Probe.z(zb(b, "canRayTrace")), Probe.z(zb(b, "isSignalSource")), Probe.i(ib(b, "getPistonMoveBehavior")),
+                    Probe.z((Boolean) isSolidStatic.invoke(null, id)), Probe.z(zb(b, "hasStats")),
+                    Probe.z(zb(b, "acceptsImmediateTicks")), Probe.z(zb(b, "isAnalogSignalSource")),
+                    Probe.i(ib(b, "getRenderLayer")), u((String) fv(s, sc, "key")), Probe.f((Float) call(s, "getVolume")),
+                    Probe.f((Float) call(s, "getPitch")), u((String) call(s, "getBreakSound")),
+                    u((String) call(s, "getStepSound")), u((String) call(s, "getPlaceSound")),
+                    Probe.z(zb(b, "isSolidRender")), Probe.z((Boolean) fv(b, Block.class, "f_12284928")));
         }
     }
 }

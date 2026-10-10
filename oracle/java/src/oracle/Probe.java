@@ -34,7 +34,7 @@ public final class Probe {
         File dir = new File(args[0]);
         dir.mkdirs();
         String[] suites = args.length > 1 ? java.util.Arrays.copyOfRange(args, 1, args.length)
-                : new String[] {"random", "math", "sine", "strictlog", "noise", "nbt", "nbtorder", "compress", "region", "streamread", "hmfuzz", "layers", "layerhash", "biomesrc", "terrain", "terrainbiomes", "blocks", "chunknbt"};
+                : new String[] {"random", "math", "sine", "strictlog", "noise", "nbt", "nbtorder", "compress", "region", "streamread", "hmfuzz", "layers", "layerhash", "biomesrc", "terrain", "terrainbiomes", "blocks", "chunknbt", "javamath"};
         for (String suite : suites) {
             File f = new File(dir, suite + ".golden");
             Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(f), "US-ASCII"), 1 << 16);
@@ -52,6 +52,7 @@ public final class Probe {
                 else if (suite.equals("terrainbiomes")) new TerrainProbe(w).terrainBiomes();
                 else if (suite.equals("blocks")) new BlockProbe(w).blocks();
                 else if (suite.equals("chunknbt")) new ChunkProbe(w).chunkNbt();
+                else if (suite.equals("javamath")) p.javaMath();
                 else if (suite.equals("nbt")) new NbtProbe(w, 11L).nbt();
                 else if (suite.equals("nbtorder")) new NbtProbe(w, 12L).nbtOrder();
                 else if (suite.equals("compress")) new NbtProbe(w, 13L).compress();
@@ -263,6 +264,53 @@ public final class Probe {
                 default: x = Double.longBitsToDouble(g.nextLong() & 0x000fffffffffffffL); // subnormals
             }
             rec("log", d(x), d(StrictMath.log(x)));
+        }
+    }
+
+    // ------------------------------------------------------------------ java.lang.Math (HotSpot intrinsics)
+
+    private static double mSin(double v) { return Math.sin(v); }
+    private static double mCos(double v) { return Math.cos(v); }
+    private static double mPow2(double v) { return Math.pow(v, 2.0); }
+
+    /**
+     * java.lang.Math.sin / cos / pow(x, 2.0) as the game uses them (LargeOakTreeFeature). HotSpot intrinsics make
+     * Math.sin/cos differ from StrictMath (fdlibm) by 1 ulp on ~0.1% of inputs, and WHICH inputs depends on JIT state
+     * (non-deterministic across runs), so only deterministic facts are recorded:
+     * jmath <n> <every |Math.sin - StrictMath.sin| <= 1 ulp> <same for cos> <every Math.pow(x, 2.0) == x * x>
+     *   (checked interpreted and after JIT warm-up)
+     * ssin / scos <x> <StrictMath result>  - the values the port reproduces (fdlibm)
+     */
+    private void javaMath() throws IOException {
+        Random g = new Random(41L);
+        double[] xs = new double[200000];
+        for (int k = 0; k < xs.length; k++) {
+            int kind = k % 4;
+            xs[k] = kind == 0 ? g.nextFloat() * 2.0 * 3.14159               // makeBranches angles
+                  : kind == 1 ? Math.abs(g.nextInt(40) - g.nextInt(40)) + (g.nextBoolean() ? 0.5 : 0.0)
+                  : kind == 2 ? g.nextDouble() * 20.0
+                  : (g.nextDouble() - 0.5) * 100.0;
+        }
+        boolean sinOk = true, cosOk = true, powOk = true;
+        for (int phase = 0; phase < 3; phase++) {
+            for (double x : xs) {
+                sinOk &= Math.abs(mSin(x) - StrictMath.sin(x)) <= Math.ulp(StrictMath.sin(x));
+                cosOk &= Math.abs(mCos(x) - StrictMath.cos(x)) <= Math.ulp(StrictMath.cos(x));
+                powOk &= Double.doubleToRawLongBits(mPow2(x)) == Double.doubleToRawLongBits(x * x);
+            }
+        }
+        rec("jmath", i(xs.length), z(sinOk), z(cosOk), z(powOk));
+        for (int k = 0; k < 40000; k++) {
+            double x = xs[k];
+            rec("ssin", d(x), d(StrictMath.sin(x)));
+            rec("scos", d(x), d(StrictMath.cos(x)));
+        }
+        // special values and large arguments (range reduction)
+        double[] special = {0.0, -0.0, Double.MIN_VALUE, 1e-300, Math.PI, -Math.PI, Math.PI / 2, Math.PI / 4, 1e6, -1e9, 1e22,
+                Double.MAX_VALUE, Double.POSITIVE_INFINITY, Double.NaN, 3.14159, 6.28318};
+        for (double x : special) {
+            rec("ssin", d(x), d(StrictMath.sin(x)));
+            rec("scos", d(x), d(StrictMath.cos(x)));
         }
     }
 

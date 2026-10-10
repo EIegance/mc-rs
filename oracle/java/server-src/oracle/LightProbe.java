@@ -49,8 +49,19 @@ final class LightProbe {
     LightProbe(Writer out, ServerWorld world) throws Exception {
         this.out = out;
         this.world = world;
-        this.writeM = AnvilChunkStorage.class.getDeclaredMethod("writeChunkToNbt", WorldChunk.class, World.class, NbtCompound.class);
-        this.writeM.setAccessible(true);
+        this.writeM = Names.method(AnvilChunkStorage.class, "writeChunkToNbt", WorldChunk.class, World.class, NbtCompound.class);
+    }
+
+    private static Method loadedM;
+
+    /** World.isChunkLoadedAt (protected in the original). */
+    static boolean loaded(World world, int cx, int cz) {
+        try {
+            if (loadedM == null) loadedM = Names.method(World.class, "isChunkLoadedAt", int.class, int.class);
+            return (Boolean) loadedM.invoke(world, cx, cz);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static boolean in(int[] a, int v) {
@@ -74,7 +85,7 @@ final class LightProbe {
         int h = 1;
         for (int dx = -2; dx <= 2; dx++) {
             for (int dz = -2; dz <= 2; dz++) {
-                if (!world.isChunkLoadedAt(sx + dx, sz + dz)) { // (getChunkAt would generate it)
+                if (!LightProbe.loaded(world, sx + dx, sz + dz)) { // (getChunkAt would generate it)
                     h = 31 * h - 2;
                     continue;
                 }
@@ -169,7 +180,7 @@ final class LightProbe {
     private void edge(int scx, int scz) throws Exception {
         // the last loaded chunk east of spawn; slide along z to a site whose loaded 7x7 has no block entities
         int ex = scx;
-        while (world.isChunkLoadedAt(ex + 1, scz)) ex++;
+        while (LightProbe.loaded(world, ex + 1, scz)) ex++;
         int ez = Integer.MIN_VALUE;
         for (int dz = 0; dz <= 8 && ez == Integer.MIN_VALUE; dz++) {
             for (int sign = 1; sign >= -1 && ez == Integer.MIN_VALUE; sign -= 2) {
@@ -177,7 +188,7 @@ final class LightProbe {
                 boolean clean = true;
                 for (int ax = -3; ax <= 3 && clean; ax++)
                     for (int az = -3; az <= 3 && clean; az++)
-                        if (world.isChunkLoadedAt(ex + ax, cz + az))
+                        if (LightProbe.loaded(world, ex + ax, cz + az))
                             clean = world.getChunkAt(ex + ax, cz + az).blockEntities.isEmpty();
                 if (clean) ez = cz;
             }
@@ -185,7 +196,7 @@ final class LightProbe {
         if (ez == Integer.MIN_VALUE) throw new IllegalStateException("no edge site");
         for (int ax = -3; ax <= 3; ax++)
             for (int az = -3; az <= 3; az++)
-                if (world.isChunkLoadedAt(ex + ax, ez + az))
+                if (LightProbe.loaded(world, ex + ax, ez + az))
                     rec("lightedgechunk i:" + (ex + ax) + " i:" + (ez + az) + " " + chunkNbt(ex + ax, ez + az));
         Random g = new Random(32L);
         int bx = ex * 16 + 8, bz = ez * 16 + 8;
@@ -193,7 +204,7 @@ final class LightProbe {
         int done = 0;
         for (int i = 0; done < 300 && i < 20000; i++) {
             int x = bx + g.nextInt(25) - 12, z = bz + g.nextInt(25) - 12;
-            if (!world.isChunkLoadedAt(x >> 4, z >> 4)) continue;
+            if (!LightProbe.loaded(world, x >> 4, z >> 4)) continue;
             int y = g.nextInt(4) == 0 ? 1 + g.nextInt(254) : ground - 8 + g.nextInt(24);
             if (!in(REPLACEABLE, world.getBlock(x, y, z))) continue;
             int id = PLACE[g.nextInt(PLACE.length)];
@@ -205,7 +216,7 @@ final class LightProbe {
         }
         for (int ax = -2; ax <= 2; ax++)
             for (int az = -2; az <= 2; az++)
-                if (world.isChunkLoadedAt(ex + ax, ez + az))
+                if (LightProbe.loaded(world, ex + ax, ez + az))
                     rec("lightedgefinal i:" + (ex + ax) + " i:" + (ez + az) + " " + chunkNbt(ex + ax, ez + az));
     }
 

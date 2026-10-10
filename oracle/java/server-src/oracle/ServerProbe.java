@@ -33,11 +33,21 @@ import net.minecraft.world.chunk.storage.RegionFile;
  */
 public final class ServerProbe {
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        try {
+            run(args);
+        } catch (Throwable t) {
+            t.printStackTrace();
+            System.exit(1); // the server's non-daemon threads would otherwise keep the JVM alive
+        }
+    }
+
+    private static void run(String[] args) throws Exception {
         File out = new File(args[0]).getAbsoluteFile();
         net.minecraft.stat.Stats.init(); // first statement of MinecraftServer.main (static-init order)
         DedicatedServer server = new DedicatedServer(new File("."));
-        if (!server.init()) throw new IllegalStateException("server init failed");
+        // init() is protected in the original (MinecraftServer.run calls it)
+        if (!(Boolean) Names.method(DedicatedServer.class, "init").invoke(server)) throw new IllegalStateException("server init failed");
         if (args.length > 1 && (args[1].equals("light") || args[1].equals("features"))) {
             try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
                 if (args[1].equals("light")) new LightProbe(w, server.worlds[0]).run();

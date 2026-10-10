@@ -62,9 +62,7 @@ final class ChunkProbe {
     }
 
     private static Field f(Class<?> c, String name) throws Exception {
-        Field f = c.getDeclaredField(name);
-        f.setAccessible(true);
-        return f;
+        return Names.field(c, name);
     }
 
     private static World world(long seed, int type) throws Exception {
@@ -79,7 +77,7 @@ final class ChunkProbe {
     }
 
     private static void setTime(World w, long time) throws Exception {
-        f(WorldData.class, "time").set(w.data, time);
+        f(WorldData.class, "time").set(f(World.class, "data").get(w), time); // (World.data is protected)
     }
 
     @SuppressWarnings("unchecked")
@@ -93,9 +91,8 @@ final class ChunkProbe {
 
     private byte[] write(WorldChunk c, World w) throws Exception {
         if (writeM == null) {
-            writeM = AnvilChunkStorage.class.getDeclaredMethod("writeChunkToNbt", WorldChunk.class, World.class,
+            writeM = Names.method(AnvilChunkStorage.class, "writeChunkToNbt", WorldChunk.class, World.class,
                     NbtCompound.class);
-            writeM.setAccessible(true);
         }
         NbtCompound root = new NbtCompound();
         NbtCompound level = new NbtCompound();
@@ -188,9 +185,11 @@ final class ChunkProbe {
                     NbtIo.write(root, new DataOutputStream(in));
                     String result;
                     boolean noSky = v == 21;
-                    w.dimension.noSky = noSky;
+                    ((net.minecraft.world.dimension.Dimension) f(World.class, "dimension").get(w)).noSky = noSky;
                     try {
-                        WorldChunk l = storage.loadChunk(w, cx, cz, root);
+                        // protected in the original (the 3-argument loadChunk calls it)
+                        WorldChunk l = (WorldChunk) Names.method(AnvilChunkStorage.class, "loadChunk", World.class, int.class,
+                                int.class, NbtCompound.class).invoke(storage, w, cx, cz, root);
                         if (l == null) {
                             result = "null";
                         } else {
@@ -201,7 +200,7 @@ final class ChunkProbe {
                         Throwable t = e instanceof InvocationTargetException ? e.getCause() : e;
                         result = NbtProbe.err(t);
                     }
-                    w.dimension.noSky = false;
+                    ((net.minecraft.world.dimension.Dimension) f(World.class, "dimension").get(w)).noSky = false;
                     @SuppressWarnings("unchecked")
                     TreeSet<ScheduledTick> loaded = (TreeSet<ScheduledTick>) f(ServerWorld.class, "scheduledTicksInOrder").get(w);
                     StringBuilder lt = new StringBuilder(" worldticks");

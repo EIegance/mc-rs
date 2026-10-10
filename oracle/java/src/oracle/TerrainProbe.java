@@ -59,14 +59,12 @@ final class TerrainProbe {
     }
 
     private static void set(Object o, Class<?> owner, String name, Object v) throws Exception {
-        Field f = owner.getDeclaredField(name);
-        f.setAccessible(true);
-        f.set(o, v);
+        Names.field(owner, name).set(o, v);
     }
 
     static World world(long seed, WorldGeneratorType type) throws Exception {
         // Initialize Block before Item, as the game does (Item first breaks the Block/Item/Stats static-init cycle).
-        Class.forName("net.minecraft.block.Block");
+        Names.init(net.minecraft.block.Block.class);
         sun.misc.Unsafe u = unsafe();
         World w = (World) u.allocateInstance(net.minecraft.server.world.ServerWorld.class);
         WorldData data = (WorldData) u.allocateInstance(WorldData.class);
@@ -113,7 +111,7 @@ final class TerrainProbe {
                     Probe.i(b.getScaledDownfall()), Probe.z(b.isHumid()));
         }
         List<List<Biome>> lists = new ArrayList<List<Biome>>();
-        lists.add(new BiomeSource().getBiomesForSpawnPoint());
+        lists.add(new BiomeSource(0L, TYPES[0]).getBiomesForSpawnPoint()); // (the no-arg constructor is protected)
         lists.add(Arrays.asList(Biome.PLAINS, Biome.DESERT));
         lists.add(Arrays.asList(Biome.DESERT, Biome.FOREST, Biome.EXTREME_HILLS, Biome.SWAMPLAND, Biome.TAIGA,
                 Biome.ICE_PLAINS, Biome.ICE_MOUNTAINS, Biome.DESERT_HILLS, Biome.FOREST_HILLS, Biome.EXTREME_HILLS_EDGE,
@@ -204,10 +202,10 @@ final class TerrainProbe {
     private byte[] chunk(World w, OverworldChunkGenerator gen, OverworldChunkGenerator real, long seed, int t, int cx,
             int cz) throws Exception {
         if (randomF == null) {
-            randomF = OverworldChunkGenerator.class.getDeclaredField("random");
-            caveF = OverworldChunkGenerator.class.getDeclaredField("cave");
-            ravineF = OverworldChunkGenerator.class.getDeclaredField("ravine");
-            biomesF = OverworldChunkGenerator.class.getDeclaredField("biomes");
+            randomF = Names.field(OverworldChunkGenerator.class, "random");
+            caveF = Names.field(OverworldChunkGenerator.class, "cave");
+            ravineF = Names.field(OverworldChunkGenerator.class, "ravine");
+            biomesF = Names.field(OverworldChunkGenerator.class, "biomes");
             for (Field f : new Field[] {randomF, caveF, ravineF, biomesF}) f.setAccessible(true);
         }
         // replay of getChunk

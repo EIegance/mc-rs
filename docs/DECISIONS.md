@@ -392,3 +392,48 @@ prerequisite, including dark cave floors for mushrooms, and removes leaves next 
 these was shown necessary by mutation. Known unexercised branches: the plants' `hasSkyAccess` alternative
 (light < 8 at or above the height map), mycelium, the nether `noSky` branch, `hasSolidTop`'s non-cube cases,
 and golem creation (guarded by panics).
+
+## D28. The server's tick HashSet: exact membership in vanilla (a named-jar artifact, corrected)
+A first capture showed the server scheduling a duplicate sand tick at a position that already had one. The
+explanation:
+- **Collisions:** `ScheduledTick.hashCode()` collides heavily, so JDK 8 tree bins form.
+- **Named jar:** there, `ScheduledTick` is `Comparable<ScheduledTick>`, and JDK 8's `TreeNode.find` steers by
+  `compareTo`, which disagrees with `equals`. Lookups can therefore miss an equal tick.
+- **Not vanilla:** the review found this is an artifact of the deobfuscated jar. Its generic `Signature`
+  attributes were restored by the setup pipeline, while the original class `acm` implements the raw
+  `Comparable`. So `HashMap.comparableClassFor` returns null and tree-bin lookups search the whole bin, which
+  is exact.
+
+Verified on the original jar (D30): 80 re-schedules at the positions of 40 hash-colliding ticks add nothing.
+Nothing iterates `scheduledTicks`, so its layout is unobservable, and the port keeps an exact
+position -> blocks set (`Block.areEqual` per position). `mc_jvm::JavaHashMap` stays generic (`JavaKey`, JDK 8
+`find` / `putTreeVal` with their shortcuts), ready for keys that are `Comparable<Self>` in the original. It
+matches the existing String-key oracle tests.
+
+## D29. `java.lang.Math.sin/cos` are JIT intrinsics; the port uses fdlibm (`StrictMath`)
+`LargeOakTreeFeature` uses `Math.sin/cos/pow/sqrt`. Measured on the oracle JVM (suite `javamath`):
+- **pow:** `Math.pow(x, 2.0) == x * x` always.
+- **sin/cos:** within 1 ulp of `StrictMath`, but they differ on ~0.1% of inputs, and *which* inputs depends on
+  whether the code is interpreted or JIT-compiled. Two runs of the same program disagree, so the original is
+  not deterministic here either.
+
+`mc_jvm::strict_trig` ports fdlibm 5.3 `sin`/`cos` (kernels, `__ieee754_rem_pio2`, `__kernel_rem_pio2`),
+bit-identical to `StrictMath` on 80,032 values including huge arguments, infinity and NaN. Accepted
+deviation: the game only uses `floor(len * sin(a) + origin + 0.5)`. A 1-ulp difference changes a block only
+when that value is within ~1e-15 of an integer, which is negligible and not reproducible in the original.
+
+## D30. The oracle runs Mojang's ORIGINAL jars
+The named jars differ from the originals in more than names: restored generic `Signature` attributes,
+`InnerClasses`/`EnclosingMethod` (nests), `Exceptions` attributes, and access widened to public. All of these
+are visible to reflection: `HashMap.comparableClassFor` (D28), `getSimpleName`, `getConstructor`, and so on.
+`oracle.py` now:
+1. compiles the probes against the named jars;
+2. remaps the compiled probe classes named -> official with tiny-remapper, using
+   `reference/jars/feather-nested.tiny`, which is generated from feather plus the nests with inner classes in
+   their `Outer$Inner` form, and checked to cover every named class;
+3. runs them with Mojang's untouched `client.jar` / `server.jar`.
+Strings are not remapped. Reflective lookups and names written to golden files go through `oracle.Names`
+(runtime mappings from `-Doracle.mappings`). Probes call members the original keeps non-public (e.g.
+`RegionFile.writeChunkData`, `World.isChunkLoadedAt`, `DedicatedServer.init`) by reflection.
+Result: all 25 suites recaptured. Every suite except the tick-dependent `worldfeatures` is byte-identical to
+its named-jar capture, and the duplicate tick (D28) does not occur.

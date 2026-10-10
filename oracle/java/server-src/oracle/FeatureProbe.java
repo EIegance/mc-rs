@@ -11,7 +11,13 @@ import net.minecraft.block.material.Material;
 import net.minecraft.server.world.ScheduledTick;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.Vec3i;
+import net.minecraft.world.gen.feature.BirchTreeFeature;
 import net.minecraft.world.gen.feature.BlockPatchFeature;
+import net.minecraft.world.gen.feature.BushFeature;
+import net.minecraft.world.gen.feature.PineTreeFeature;
+import net.minecraft.world.gen.feature.SpruceTreeFeature;
+import net.minecraft.world.gen.feature.SwampTreeFeature;
+import net.minecraft.world.gen.feature.TreeFeature;
 import net.minecraft.world.gen.feature.CactusFeature;
 import net.minecraft.world.gen.feature.ClayPatchFeature;
 import net.minecraft.world.gen.feature.DeadBushFeature;
@@ -28,7 +34,9 @@ import net.minecraft.world.gen.feature.VeinFeature;
  * worldgen features placed with a seeded Random at chosen positions, recording the effect after each placement.
  *
  * featchunk <cx> <cz> <x:>                     the 7x7 chunks around the site (as LightProbe, Entities emptied)
- * featticks ticks <block x y z time priority>...  the world's scheduled ticks in the 7x7 area, TreeSet order
+ * featticks ticks <block x y z time priority>...  the world's scheduled ticks in the 7x7 area, TreeSet order; both
+ *                                               tick sets are then rebuilt from exactly these (HashSet.add, TreeSet.add
+ *                                               in this order) so the JDK 8 HashSet layout is reproducible
  * feattime <time>                               world time set after recording (before the placements)
  * featop <i> <kind> <a> <b> <x> <y> <z> <seed> <returned> <hash> <tickcount> <tickhash>
  *   kinds: vein (VeinFeature(a = block, b = size)), sandpatch (BlockPatchFeature(b = size, a = block)), clay
@@ -59,9 +67,7 @@ final class FeatureProbe {
 
     @SuppressWarnings("unchecked")
     private static TreeSet<ScheduledTick> allTicks(ServerWorld world) throws Exception {
-        Field f = ServerWorld.class.getDeclaredField("scheduledTicksInOrder");
-        f.setAccessible(true);
-        return (TreeSet<ScheduledTick>) f.get(world);
+        return (TreeSet<ScheduledTick>) Names.field(ServerWorld.class, "scheduledTicksInOrder").get(world);
     }
 
     private boolean inArea(ScheduledTick t) {
@@ -130,6 +136,18 @@ final class FeatureProbe {
         for (int ax = -3; ax <= 3; ax++)
             for (int az = -3; az <= 3; az++)
                 rec("featchunk i:" + (sx + ax) + " i:" + (sz + az) + " " + chunks.chunkNbtPublic(sx + ax, sz + az));
+        // Rebuild both tick sets from the area's ticks only, inserted in TreeSet order (HashSet.add, then TreeSet.add),
+        // so the HashSet's JDK 8 layout (buckets, tree bins) is reproducible from the recorded list (D28).
+        java.util.List<ScheduledTick> keep = new java.util.ArrayList<ScheduledTick>();
+        for (ScheduledTick t : allTicks(world)) if (inArea(t)) keep.add(t);
+        java.util.HashSet<ScheduledTick> hs = new java.util.HashSet<ScheduledTick>();
+        TreeSet<ScheduledTick> ts = new TreeSet<ScheduledTick>();
+        for (ScheduledTick t : keep) {
+            hs.add(t);
+            ts.add(t);
+        }
+        Names.field(ServerWorld.class, "scheduledTicks").set(world, hs);
+        Names.field(ServerWorld.class, "scheduledTicksInOrder").set(world, ts);
         rec("featticks " + ticks());
         // a non-zero world time, so new ticks get time = delay + time
         long time = 1000000007L;
@@ -232,6 +250,60 @@ final class FeatureProbe {
             removed++;
         }
 
+        // Trees on grass (as the decorator: y = getHeight), all small kinds; a = base height for the jungle tree.
+        for (int k = 0; k < 150; k++) {
+            int kind = g.nextInt(7);
+            int x = sx * 16 + g.nextInt(40) - 12, z = sz * 16 + g.nextInt(40) - 12;
+            int y = Math.min(world.getHeight(x, z), 100);
+            // Prepare the spot (most of this beach has no open grass): grass below, the space above cleared.
+            // featprep <x> <y> <z> <id>: World.setBlockWithMetadata(x, y, z, id, 0, 2), not hashed individually.
+            if (g.nextInt(5) != 0) {
+                prep(x, y - 1, z, Block.GRASS.id);
+                for (int dx = -2; dx <= 2; dx++)
+                    for (int dz = -2; dz <= 2; dz++)
+                        for (int yy = y; yy <= y + 14; yy++)
+                            if (world.getBlock(x + dx, yy, z + dz) != 0) prep(x + dx, yy, z + dz, 0);
+            }
+            long seed = g.nextLong();
+            Feature f;
+            String desc;
+            switch (kind) {
+                case 0: f = new TreeFeature(false); desc = "oak i:0 i:0"; break;
+                case 1: {
+                    int base = 4 + g.nextInt(7);
+                    f = new TreeFeature(false, base, 3, 3, true);
+                    desc = "jungletree i:" + base + " i:0";
+                    break;
+                }
+                case 2: f = new BirchTreeFeature(false); desc = "birch i:0 i:0"; break;
+                case 3: f = new SpruceTreeFeature(false); desc = "spruce i:0 i:0"; break;
+                case 4: f = new PineTreeFeature(); desc = "pine i:0 i:0"; break;
+                case 5: f = new SwampTreeFeature(); desc = "swamp i:0 i:0"; break;
+                default: f = new BushFeature(3, 0); desc = "bush i:3 i:0"; break;
+            }
+            boolean ok = f.place(world, new Random(seed), x, y, z);
+            rec("featop i:" + op + " " + desc + " i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
+                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash());
+            op++;
+        }
+
+        // Extra small jungle trees (base height 6..10) on prepared spots: cocoa needs height > 5 and nextInt(5) == 0.
+        for (int k = 0; k < 40; k++) {
+            int x = sx * 16 + g.nextInt(40) - 12, z = sz * 16 + g.nextInt(40) - 12;
+            int y = Math.min(world.getHeight(x, z), 100);
+            prep(x, y - 1, z, Block.GRASS.id);
+            for (int dx = -2; dx <= 2; dx++)
+                for (int dz = -2; dz <= 2; dz++)
+                    for (int yy = y; yy <= y + 16; yy++)
+                        if (world.getBlock(x + dx, yy, z + dz) != 0) prep(x + dx, yy, z + dz, 0);
+            int base = 6 + g.nextInt(5);
+            long seed = g.nextLong();
+            boolean ok = new TreeFeature(false, base, 3, 3, true).place(world, new Random(seed), x, y, z);
+            rec("featop i:" + op + " jungletree i:" + base + " i:0 i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:"
+                    + (ok ? 1 : 0) + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash());
+            op++;
+        }
+
         // Direct ServerWorld.scheduleTick calls: priorities, duplicates at existing tick positions, lit/unlit
         // pairs that Block.areEqual treats as one block, different blocks at one position, block 0, delays <= 0.
         int[] ids = {12, 13, 75, 76, 93, 94, 149, 150, 1, 0, 8, 10};
@@ -254,6 +326,17 @@ final class FeatureProbe {
             world.scheduleTick(x, y, z, b, delay, priority);
             rec("featsched i:" + k + " i:" + x + " i:" + y + " i:" + z + " i:" + b + " i:" + delay + " i:" + priority + " "
                     + tickHash());
+        }
+        // Colliding hash codes: ScheduledTick.hashCode() = (x*1024*1024 + z*1024 + y)*256, so positions 4 apart in x
+        // (and 4096 apart in y) collide in HashMap buckets; 40 ticks per bucket force JDK 8 tree bins. Then the same
+        // positions are scheduled again with other delays: in the original these lookups must find the equal tick.
+        int bx = sx * 16, bz = sz * 16;
+        for (int k = 0; k < 120; k++) {
+            int x = bx + 4 * (k % 4), y = 70, z = bz + (k % 40) / 4; // k and k + 40 share a position
+            int delay = g.nextInt(100);
+            world.scheduleTick(x, y, z, Block.SAND.id, delay, 0);
+            rec("featsched i:" + (1000 + k) + " i:" + x + " i:" + y + " i:" + z + " i:" + Block.SAND.id + " i:" + delay
+                    + " i:0 " + tickHash());
         }
         rec("featendticks " + ticks());
     }
@@ -306,5 +389,10 @@ final class FeatureProbe {
             if (good) break;
         }
         return new int[] {x, y, z};
+    }
+
+    private void prep(int x, int y, int z, int id) throws IOException {
+        world.setBlockWithMetadata(x, y, z, id, 0, 2);
+        rec("featprep i:" + x + " i:" + y + " i:" + z + " i:" + id);
     }
 }

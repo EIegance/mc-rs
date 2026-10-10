@@ -4,6 +4,7 @@
 
 use mc_core::chunk::{Chunk, TickEntry};
 use mc_core::feature::*;
+use mc_core::tree::*;
 use mc_core::nbt;
 use mc_core::world::World;
 use mc_golden::{load, Record, Token, Value};
@@ -95,7 +96,7 @@ fn features_match_oracle() {
             }
             "featticks" => {
                 for t in ticks_of(r) {
-                    world.add_scheduled_tick(t);
+                    world.restore_scheduled_tick(t);
                 }
                 assert_eq!(area_ticks(&world, site.0, site.1), ticks_of(r), "initial ticks");
                 last_hash = hash(&world, site.0, site.1);
@@ -119,6 +120,15 @@ fn features_match_oracle() {
                     "pumpkin" => PumpkinPatchFeature.place(w, rnd, x, y, z),
                     "lilypad" => LilyPadFeature.place(w, rnd, x, y, z),
                     "setblock" => w.set_block_with_metadata(x, y, z, a, b, 2),
+                    "oak" => TreeFeature::oak().place(w, rnd, x, y, z),
+                    "jungletree" => {
+                        TreeFeature { base_height: a, log_variant: 3, leaves_variant: 3, place_vines: true }.place(w, rnd, x, y, z)
+                    }
+                    "birch" => BirchTreeFeature.place(w, rnd, x, y, z),
+                    "spruce" => SpruceTreeFeature.place(w, rnd, x, y, z),
+                    "pine" => PineTreeFeature.place(w, rnd, x, y, z),
+                    "swamp" => SwampTreeFeature.place(w, rnd, x, y, z),
+                    "bush" => BushFeature { log_variant: a, leaves_variant: b }.place(w, rnd, x, y, z),
                     other => panic!("unknown feature {other}"),
                 };
                 let ctx = format!("line {}: op {} {kind}({a},{b}) at {x},{y},{z}", r.line, r.v(0).i());
@@ -140,10 +150,25 @@ fn features_match_oracle() {
                 assert_eq!(got, (r.v(7).i(), r.v(8).i()), "line {}: scheduleTick({x},{y},{z}, {b}, {delay}, {priority})", r.line);
                 sched += 1;
             }
+            "featprep" => {
+                world.set_block_with_metadata(r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), 0, 2);
+            }
             "featendticks" => assert_eq!(area_ticks(&world, site.0, site.1), ticks_of(r), "final ticks"),
             other => panic!("unknown op {other}"),
         }
     }
-    assert_eq!((ops, sched), (425, 150));
+    assert_eq!((ops, sched), (615, 270));
+    // coverage: vines and cocoa from jungle/swamp trees
+    let (mut vines, mut cocoa) = (0, 0);
+    for dx in -3..=3 {
+        for dz in -3..=3 {
+            for s in world.chunk(site.0 + dx, site.1 + dz).unwrap().sections.iter().flatten() {
+                vines += s.blocks.iter().filter(|&&b| b == 106).count();
+                cocoa += s.blocks.iter().filter(|&&b| b == 127).count();
+            }
+        }
+    }
+    assert!(vines > 0 && cocoa > 0, "coverage: {vines} vines, {cocoa} cocoa");
+    eprintln!("features: {vines} vine and {cocoa} cocoa blocks placed");
     eprintln!("features: {ops} placements ({placed} returned true; changes by kind {per_kind:?}), {sched} scheduleTick calls - identical blocks, light and ticks after each");
 }

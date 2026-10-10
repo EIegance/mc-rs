@@ -12,8 +12,9 @@ pub mod io;
 pub mod jstring;
 pub mod random;
 pub mod strict_math;
+pub mod strict_trig;
 
-pub use hash_map::JavaHashMap;
+pub use hash_map::{JavaHashMap, JavaKey};
 pub use jstring::JString;
 pub use random::JavaRandom;
 

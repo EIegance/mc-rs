@@ -1,4 +1,4 @@
-//! `java.util.HashMap<String, V>` (JDK 8) with Java's exact iteration order.
+//! `java.util.HashMap<K, V>` (JDK 8) with Java's exact iteration order and lookup behaviour.
 //!
 //! The game writes `NbtCompound` children in `HashMap.values()` order, so byte-identical saves require the
 //! same bucket layout as Java:
@@ -9,8 +9,47 @@
 //!   instead while capacity < 64). Tree bins keep a `next` chain that defines iteration order: the root is
 //!   moved to the front, new nodes are linked right after their tree parent, removals unlink, and small bins
 //!   revert to plain chains. All of this is ported from JDK 8 `HashMap.TreeNode` (DECISIONS D17).
+//! - lookups in tree bins follow JDK 8 `TreeNode.find` / `putTreeVal` exactly, including their shortcuts. Keys whose
+//!   `compareTo` disagrees with `equals` (e.g. `ScheduledTick`) can then be missed, as in Java (DECISIONS D28).
 
 use crate::jstring::JString;
+use std::cmp::Ordering;
+
+/// A key type with Java semantics: `hashCode()`, `equals()` and `comparableClassFor` + `compareTo`.
+pub trait JavaKey: Clone {
+    fn hash_code(&self) -> i32;
+    /// `this.equals(other)` (the map calls it as `query.equals(stored)`).
+    fn java_equals(&self, other: &Self) -> bool;
+    /// `compareComparables(comparableClassFor(this), this, other)` when the class is `Comparable<itself>`; `None`
+    /// when it is not (Java then uses `tieBreakOrder`).
+    fn compare_to(&self, other: &Self) -> Option<Ordering>;
+}
+
+impl JavaKey for JString {
+    fn hash_code(&self) -> i32 {
+        JString::hash_code(self)
+    }
+    fn java_equals(&self, other: &Self) -> bool {
+        self == other
+    }
+    fn compare_to(&self, other: &Self) -> Option<Ordering> {
+        Some(self.0.cmp(&other.0))
+    }
+}
+
+/// `tieBreakOrder(a, b)`: class name, then `System.identityHashCode` - not reproducible, so it must not be reached.
+fn tie_break() -> Ordering {
+    panic!("HashMap.tieBreakOrder (identity hash codes) is not reproducible")
+}
+
+/// `dir` as JDK 8 computes it for equal hashes and unequal keys: `compareComparables`, or `tieBreakOrder` when the
+/// key is not comparable or compares equal.
+fn dir_of<K: JavaKey>(k: &K, pk: &K) -> Ordering {
+    match k.compare_to(pk) {
+        Some(Ordering::Equal) | None => tie_break(),
+        Some(o) => o,
+    }
+}
 
 const DEFAULT_CAPACITY: usize = 16;
 const TREEIFY_THRESHOLD: usize = 8;
@@ -18,44 +57,44 @@ const UNTREEIFY_THRESHOLD: usize = 6;
 const MIN_TREEIFY_CAPACITY: usize = 64;
 
 #[derive(Clone)]
-struct Node<V> {
+struct Node<K, V> {
     hash: i32,
-    key: JString,
+    key: K,
     value: V,
 }
 
 #[derive(Clone)]
-enum Bin<V> {
-    List(Vec<Node<V>>),
-    Tree(TreeBin<V>),
+enum Bin<K, V> {
+    List(Vec<Node<K, V>>),
+    Tree(TreeBin<K, V>),
 }
 
-impl<V> Bin<V> {
+impl<K, V> Bin<K, V> {
     fn empty() -> Self {
         Bin::List(Vec::new())
     }
 }
 
 #[derive(Clone)]
-pub struct JavaHashMap<V> {
-    table: Vec<Bin<V>>,
+pub struct JavaHashMap<V, K: JavaKey = JString> {
+    table: Vec<Bin<K, V>>,
     size: usize,
     threshold: usize,
 }
 
-impl<V> Default for JavaHashMap<V> {
+impl<V, K: JavaKey> Default for JavaHashMap<V, K> {
     fn default() -> Self {
         Self::new()
     }
 }
 
 /// `HashMap.hash(key)`.
-pub fn spread(key: &JString) -> i32 {
+pub fn spread<K: JavaKey>(key: &K) -> i32 {
     let h = key.hash_code();
     h ^ ((h as u32) >> 16) as i32
 }
 
-impl<V> JavaHashMap<V> {
+impl<V, K: JavaKey> JavaHashMap<V, K> {
     pub fn new() -> Self {
         Self { table: Vec::new(), size: 0, threshold: 0 }
     }
@@ -81,35 +120,35 @@ impl<V> JavaHashMap<V> {
         (self.table.len() - 1) & hash as u32 as usize
     }
 
-    pub fn get(&self, key: &JString) -> Option<&V> {
+    pub fn get(&self, key: &K) -> Option<&V> {
         if self.table.is_empty() {
             return None;
         }
         let hash = spread(key);
         match &self.table[self.index(hash)] {
-            Bin::List(l) => l.iter().find(|n| n.hash == hash && n.key == *key).map(|n| &n.value),
+            Bin::List(l) => l.iter().find(|n| n.hash == hash && key.java_equals(&n.key)).map(|n| &n.value),
             Bin::Tree(t) => t.find(hash, key).and_then(|i| t.nodes[i].value.as_ref()),
         }
     }
 
-    pub fn get_mut(&mut self, key: &JString) -> Option<&mut V> {
+    pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
         if self.table.is_empty() {
             return None;
         }
         let hash = spread(key);
         let i = self.index(hash);
         match &mut self.table[i] {
-            Bin::List(l) => l.iter_mut().find(|n| n.hash == hash && n.key == *key).map(|n| &mut n.value),
+            Bin::List(l) => l.iter_mut().find(|n| n.hash == hash && key.java_equals(&n.key)).map(|n| &mut n.value),
             Bin::Tree(t) => t.find(hash, key).and_then(|i| t.nodes[i].value.as_mut()),
         }
     }
 
-    pub fn contains_key(&self, key: &JString) -> bool {
+    pub fn contains_key(&self, key: &K) -> bool {
         self.get(key).is_some()
     }
 
     /// `put` (`putVal`): returns the previous value. An existing key keeps its position.
-    pub fn insert(&mut self, key: JString, value: V) -> Option<V> {
+    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         if self.table.is_empty() {
             self.resize();
         }
@@ -122,7 +161,7 @@ impl<V> JavaHashMap<V> {
                 }
             }
             Bin::List(l) => {
-                if let Some(n) = l.iter_mut().find(|n| n.hash == hash && n.key == key) {
+                if let Some(n) = l.iter_mut().find(|n| n.hash == hash && key.java_equals(&n.key)) {
                     return Some(std::mem::replace(&mut n.value, value));
                 }
                 let chain_before = l.len();
@@ -146,7 +185,7 @@ impl<V> JavaHashMap<V> {
     }
 
     /// `remove` (`removeNode` with `movable = true`).
-    pub fn remove(&mut self, key: &JString) -> Option<V> {
+    pub fn remove(&mut self, key: &K) -> Option<V> {
         if self.table.is_empty() {
             return None;
         }
@@ -154,7 +193,7 @@ impl<V> JavaHashMap<V> {
         let i = self.index(hash);
         let removed = match &mut self.table[i] {
             Bin::List(l) => {
-                let pos = l.iter().position(|n| n.hash == hash && n.key == *key)?;
+                let pos = l.iter().position(|n| n.hash == hash && key.java_equals(&n.key))?;
                 l.remove(pos).value
             }
             Bin::Tree(t) => {
@@ -186,7 +225,7 @@ impl<V> JavaHashMap<V> {
         } else {
             (old_cap * 2, self.threshold * 2)
         };
-        let mut new_table: Vec<Bin<V>> = (0..new_cap).map(|_| Bin::empty()).collect();
+        let mut new_table: Vec<Bin<K, V>> = (0..new_cap).map(|_| Bin::empty()).collect();
         for (j, bin) in std::mem::take(&mut self.table).into_iter().enumerate() {
             match bin {
                 Bin::List(l) => {
@@ -213,8 +252,8 @@ impl<V> JavaHashMap<V> {
     }
 
     /// Iteration in Java order: buckets ascending; within a bucket its `next` chain.
-    pub fn iter(&self) -> Box<dyn Iterator<Item = (&JString, &V)> + '_> {
-        Box::new(self.table.iter().flat_map(|b| -> Box<dyn Iterator<Item = (&JString, &V)> + '_> {
+    pub fn iter(&self) -> Box<dyn Iterator<Item = (&K, &V)> + '_> {
+        Box::new(self.table.iter().flat_map(|b| -> Box<dyn Iterator<Item = (&K, &V)> + '_> {
             match b {
                 Bin::List(l) => Box::new(l.iter().map(|n| (&n.key, &n.value))),
                 Bin::Tree(t) => Box::new(t.chain().map(move |i| (&t.nodes[i].key, t.nodes[i].value.as_ref().expect("live node")))),
@@ -222,7 +261,7 @@ impl<V> JavaHashMap<V> {
         }))
     }
 
-    pub fn keys(&self) -> impl Iterator<Item = &JString> {
+    pub fn keys(&self) -> impl Iterator<Item = &K> {
         self.iter().map(|(k, _)| k)
     }
 
@@ -231,7 +270,7 @@ impl<V> JavaHashMap<V> {
     }
 
     /// Keys in iteration order (owned), for callers that then mutate the map.
-    pub fn key_list(&self) -> Vec<JString> {
+    pub fn key_list(&self) -> Vec<K> {
         self.keys().cloned().collect()
     }
 }
@@ -241,9 +280,9 @@ impl<V> JavaHashMap<V> {
 type Link = Option<usize>;
 
 #[derive(Clone)]
-struct TNode<V> {
+struct TNode<K, V> {
     hash: i32,
-    key: JString,
+    key: K,
     /// `None` once the node has been removed (arena slots are never reused).
     value: Option<V>,
     parent: Link,
@@ -256,23 +295,18 @@ struct TNode<V> {
 
 /// One JDK 8 tree bin: an arena of `TreeNode`s plus the bin's head (`tab[index]`).
 #[derive(Clone)]
-struct TreeBin<V> {
-    nodes: Vec<TNode<V>>,
+struct TreeBin<K, V> {
+    nodes: Vec<TNode<K, V>>,
     first: Link,
 }
 
-/// `compareComparables` for String keys: `String.compareTo` sign (UTF-16 lexicographic, then length).
-fn compare(a: &JString, b: &JString) -> std::cmp::Ordering {
-    a.0.cmp(&b.0)
-}
-
-impl<V> TreeBin<V> {
+impl<K: JavaKey, V> TreeBin<K, V> {
     fn chain(&self) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(self.first, move |&i| self.nodes[i].next)
     }
 
     /// `replacementTreeNode` for each list node, linked in order, then `treeify`.
-    fn treeify(list: Vec<Node<V>>) -> Self {
+    fn treeify(list: Vec<Node<K, V>>) -> Self {
         let n = list.len();
         let nodes = list
             .into_iter()
@@ -317,7 +351,7 @@ impl<V> TreeBin<V> {
                         } else if ph < h {
                             false
                         } else {
-                            compare(&self.nodes[xi].key, &self.nodes[p].key).is_le()
+                            dir_of(&self.nodes[xi].key, &self.nodes[p].key).is_le()
                         };
                         let child = if dir_le { self.nodes[p].left } else { self.nodes[p].right };
                         match child {
@@ -353,38 +387,76 @@ impl<V> TreeBin<V> {
         Some(r)
     }
 
-    /// `getTreeNode` / `find` for String keys (distinct keys never compare equal).
-    fn find(&self, hash: i32, key: &JString) -> Option<usize> {
-        let mut p = self.root();
+    /// `getTreeNode` = `root().find(h, k, null)`.
+    fn find(&self, hash: i32, key: &K) -> Option<usize> {
+        self.find_from(self.root(), hash, key)
+    }
+
+    /// JDK 8 `TreeNode.find(h, k, kc)` from node `p`, including its shortcuts: an empty left (right) subtree sends
+    /// the search right (left) whatever the comparison says, and a non-comparable / equal comparison searches the
+    /// right subtree first, then continues left.
+    fn find_from(&self, mut p: Link, hash: i32, key: &K) -> Option<usize> {
         while let Some(pi) = p {
             let n = &self.nodes[pi];
+            let (pl, pr) = (n.left, n.right);
             if n.hash > hash {
-                p = n.left;
+                p = pl;
             } else if n.hash < hash {
-                p = n.right;
-            } else if n.key == *key {
+                p = pr;
+            } else if key.java_equals(&n.key) {
                 return Some(pi);
+            } else if pl.is_none() {
+                p = pr;
+            } else if pr.is_none() {
+                p = pl;
             } else {
-                p = if compare(key, &n.key).is_lt() { n.left } else { n.right };
+                match key.compare_to(&n.key) {
+                    Some(Ordering::Less) => p = pl,
+                    Some(Ordering::Greater) => p = pr,
+                    _ => {
+                        if let Some(q) = self.find_from(pr, hash, key) {
+                            return Some(q);
+                        }
+                        p = pl;
+                    }
+                }
             }
         }
         None
     }
 
-    /// `putTreeVal`: returns the old value when the key exists.
-    fn put(&mut self, hash: i32, key: JString, value: V) -> Option<V> {
+    /// `putTreeVal`: returns the old value when an equal key is found on the way (or, for keys that are not
+    /// comparable / compare equal, in a one-time search of both subtrees), as in JDK 8.
+    fn put(&mut self, hash: i32, key: K, value: V) -> Option<V> {
         let root = self.root().expect("tree bin root");
         let mut p = root;
+        let mut searched = false;
         loop {
             let ph = self.nodes[p].hash;
             let dir_le = if ph > hash {
                 true
             } else if ph < hash {
                 false
-            } else if self.nodes[p].key == key {
+            } else if key.java_equals(&self.nodes[p].key) {
                 return self.nodes[p].value.replace(value);
             } else {
-                compare(&key, &self.nodes[p].key).is_le()
+                match key.compare_to(&self.nodes[p].key) {
+                    Some(Ordering::Less) => true,
+                    Some(Ordering::Greater) => false,
+                    _ => {
+                        if !searched {
+                            searched = true;
+                            let found = self.nodes[p]
+                                .left
+                                .and_then(|l| self.find_from(Some(l), hash, &key))
+                                .or_else(|| self.nodes[p].right.and_then(|r| self.find_from(Some(r), hash, &key)));
+                            if let Some(q) = found {
+                                return self.nodes[q].value.replace(value);
+                            }
+                        }
+                        tie_break().is_le()
+                    }
+                }
             };
             let xp = p;
             let child = if dir_le { self.nodes[xp].left } else { self.nodes[xp].right };
@@ -799,9 +871,9 @@ impl<V> TreeBin<V> {
     }
 
     /// `untreeify`: plain nodes in chain order.
-    fn into_chain(self) -> Vec<Node<V>> {
+    fn into_chain(self) -> Vec<Node<K, V>> {
         let order: Vec<usize> = self.chain().collect();
-        let mut slots: Vec<Option<TNode<V>>> = self.nodes.into_iter().map(Some).collect();
+        let mut slots: Vec<Option<TNode<K, V>>> = self.nodes.into_iter().map(Some).collect();
         order
             .into_iter()
             .map(|i| {
@@ -812,7 +884,7 @@ impl<V> TreeBin<V> {
     }
 
     /// `TreeNode.split` during resize: lo keeps index j, hi moves to j + bit.
-    fn split(self, bit: usize) -> (Bin<V>, Bin<V>) {
+    fn split(self, bit: usize) -> (Bin<K, V>, Bin<K, V>) {
         let order: Vec<usize> = self.chain().collect();
         let (lo_idx, hi_idx): (Vec<usize>, Vec<usize>) =
             order.iter().partition(|&&i| (self.nodes[i].hash as u32 as usize) & bit == 0);
@@ -823,8 +895,8 @@ impl<V> TreeBin<V> {
         if lo_idx.is_empty() {
             return if hi_idx.len() <= UNTREEIFY_THRESHOLD { (Bin::empty(), Bin::List(self.into_chain())) } else { (Bin::empty(), Bin::Tree(self)) };
         }
-        let mut slots: Vec<Option<TNode<V>>> = self.nodes.into_iter().map(Some).collect();
-        let mut take = |idx: &[usize]| -> Vec<Node<V>> {
+        let mut slots: Vec<Option<TNode<K, V>>> = self.nodes.into_iter().map(Some).collect();
+        let mut take = |idx: &[usize]| -> Vec<Node<K, V>> {
             idx.iter()
                 .map(|&i| {
                     let n = slots[i].take().unwrap();
@@ -834,7 +906,7 @@ impl<V> TreeBin<V> {
         };
         let lo = take(&lo_idx);
         let hi = take(&hi_idx);
-        let to_bin = |l: Vec<Node<V>>| if l.len() <= UNTREEIFY_THRESHOLD { Bin::List(l) } else { Bin::Tree(TreeBin::treeify(l)) };
+        let to_bin = |l: Vec<Node<K, V>>| if l.len() <= UNTREEIFY_THRESHOLD { Bin::List(l) } else { Bin::Tree(TreeBin::treeify(l)) };
         (to_bin(lo), to_bin(hi))
     }
 }

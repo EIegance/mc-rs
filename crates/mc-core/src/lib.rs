@@ -16,4 +16,5 @@ pub mod nbt;
 pub mod noise;
 pub mod overworld;
 pub mod region;
+pub mod tree;
 pub mod world;

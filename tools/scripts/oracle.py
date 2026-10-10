@@ -2,9 +2,11 @@
 """
 Regenerate oracle golden data from the original game code (Phase 1).
 
-The probe (oracle/java/src) runs against the *named* client jar: Mojang's bytecode with deobfuscated names,
-verified instruction-identical to the original jar by `setup_reference.py verify`. Golden files go to the
-gitignored oracle/golden/ together with a manifest of SHA-256 hashes.
+The probes (oracle/java/src, oracle/java/server-src, shared oracle/java/common) are compiled against the
+deobfuscated *named* jars, then remapped to official (obfuscated) names with tiny-remapper and run against
+Mojang's ORIGINAL client.jar / server.jar (DECISIONS D30): the named jars carry restored metadata (generic
+signatures, inner-class attributes) and widened access that can change reflection-dependent behaviour.
+Golden files go to the gitignored oracle/golden/ together with a manifest of SHA-256 hashes.
 
 Usage:
   python -I tools/scripts/oracle.py                 capture all suites, twice, and require identical output
@@ -15,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,6 +30,10 @@ GOLDEN = ORACLE / "golden"
 NAMED = s.REF / "jars" / "client-named.jar"
 SERVER_NAMED = s.REF / "jars" / "server-named.jar"
 SERVER_SRC = ORACLE / "java" / "server-src"
+COMMON_SRC = ORACLE / "java" / "common"
+SERVER_NAMED_JAR = s.REF / "jars" / "server-named.jar"
+# official -> named mappings with inner classes in their nested Outer$Inner form (as in the named jars)
+NESTED_TINY = s.REF / "jars" / "feather-nested.tiny"
 
 # Whole-world suites: the original dedicated server generates + populates its spawn area (no ticking), see
 # oracle/java/server-src/oracle/ServerProbe.java. Offline mode, loopback only, ephemeral port (never online auth).
@@ -48,16 +55,66 @@ def log(msg):
     print(f"[oracle] {msg}", flush=True)
 
 
+def nested_tiny():
+    """feather (official, intermediary, named) with named class names rewritten to the nested form the nester gave
+    the named jars (Outer__Inner -> Outer$Inner, anonymous Outer__12345 -> Outer$<index>)."""
+    nests = {}
+    for line in (s.REF / "jars" / "nests-named.nest").read_text().splitlines():
+        if line.strip():
+            cls, outer, _, _, inner, _ = line.split("\t")
+            nests[cls] = (outer, inner)
+    cache = {}
+
+    def nested(n):
+        if n not in cache:
+            cache[n] = nested(nests[n][0]) + "$" + nests[n][1] if n in nests else n
+        return cache[n]
+
+    lines = s.feather_tiny().read_text(encoding="utf-8").split("\n")
+    out = [lines[0]]
+    for line in lines[1:]:
+        p = line.split("\t")
+        if p[0] == "c" and len(p) == 4:
+            p[3] = nested(p[3])
+        out.append("\t".join(p))
+    NESTED_TINY.write_text("\n".join(out), encoding="utf-8")
+    # every class of the named jars must be covered, or the probe remap would silently miss references
+    with zipfile.ZipFile(NAMED) as z1, zipfile.ZipFile(SERVER_NAMED_JAR) as z2:
+        named_classes = {n[:-6] for z in (z1, z2) for n in z.namelist() if n.endswith(".class")}
+    mapped = {l.split("\t")[3] for l in out[1:] if l.startswith("c\t")}
+    missing = sorted(c for c in named_classes if c.startswith("net/minecraft/") and c not in mapped)
+    if missing:
+        raise SystemExit(f"nested mappings miss {len(missing)} named classes, e.g. {missing[:5]}")
+    return NESTED_TINY
+
+
+def remap_to_official(classes_dir, named_cp, out_jar):
+    """Jar the compiled probe classes and remap their references named -> official."""
+    named_jar = out_jar.with_name(out_jar.stem + "-named.jar")
+    with zipfile.ZipFile(named_jar, "w") as z:
+        for f in classes_dir.rglob("*.class"):
+            z.write(f, f.relative_to(classes_dir).as_posix())
+    if out_jar.exists():
+        out_jar.unlink()
+    subprocess.run([str(s.JDK8 / "bin" / "java"), "-jar", str(s.TOOLS_BIN / s.TINY_REMAPPER[0]),
+                    str(named_jar), str(out_jar), str(NESTED_TINY), "named", "official", *named_cp],
+                   check=True, stdout=subprocess.DEVNULL)
+
+
 def compile_probe():
     if not NAMED.exists():
         raise SystemExit(f"{NAMED} missing: run tools/scripts/setup_reference.py first")
     s.clear_dir(BUILD)
-    BUILD.mkdir(parents=True, exist_ok=True)
-    cp = os.pathsep.join([str(NAMED), *map(str, s.library_jars())])
-    srcs = [str(p) for p in SRC.rglob("*.java")]
-    subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn", "-cp", cp,
-                    "-d", str(BUILD), *srcs], check=True)
-    return os.pathsep.join([str(BUILD), cp])
+    classes = BUILD / "classes"
+    classes.mkdir(parents=True, exist_ok=True)
+    nested_tiny()
+    libs = [str(p) for p in s.library_jars()]
+    srcs = [str(p) for p in [*SRC.rglob("*.java"), *COMMON_SRC.rglob("*.java")]]
+    subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn",
+                    "-cp", os.pathsep.join([str(NAMED), *libs]), "-d", str(classes), *srcs], check=True)
+    probe = BUILD / "probe-official.jar"
+    remap_to_official(classes, [str(NAMED), *libs], probe)
+    return os.pathsep.join([str(probe), str(s.GAME / "client.jar"), *libs])
 
 
 def compile_server_probe():
@@ -65,11 +122,15 @@ def compile_server_probe():
         raise SystemExit(f"{SERVER_NAMED} missing: run tools/scripts/setup_reference.py first")
     out = BUILD / "server"
     s.clear_dir(out)
-    out.mkdir(parents=True, exist_ok=True)
-    srcs = [str(p) for p in SERVER_SRC.rglob("*.java")]
+    classes = out / "classes"
+    classes.mkdir(parents=True, exist_ok=True)
+    nested_tiny()
+    srcs = [str(p) for p in [*SERVER_SRC.rglob("*.java"), *COMMON_SRC.rglob("*.java")]]
     subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn", "-cp", str(SERVER_NAMED),
-                    "-d", str(out), *srcs], check=True)
-    return os.pathsep.join([str(out), str(SERVER_NAMED)])
+                    "-d", str(classes), *srcs], check=True)
+    probe = out / "probe-official.jar"
+    remap_to_official(classes, [str(SERVER_NAMED)], probe)
+    return os.pathsep.join([str(probe), str(s.GAME / "server.jar")])
 
 
 def capture_world(cp, out_dir, suite):
@@ -82,7 +143,8 @@ def capture_world(cp, out_dir, suite):
     out_dir.mkdir(parents=True, exist_ok=True)
     golden = (out_dir / f"{suite}.golden").resolve()
     mode = [WORLDS[suite]["mode"]] if "mode" in WORLDS[suite] else []
-    subprocess.run([str(s.JDK8 / "bin" / "java"), "-Xmx2G", "-cp", cp, "oracle.ServerProbe", str(golden), *mode],
+    subprocess.run([str(s.JDK8 / "bin" / "java"), "-Xmx2G", f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
+                    "oracle.ServerProbe", str(golden), *mode],
                    cwd=work, check=True, stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     return hashlib.sha256(golden.read_bytes()).hexdigest()
 
@@ -93,7 +155,8 @@ def capture(cp, out_dir, suites):
     for p in out_dir.glob("*.golden"):
         if not suites or p.stem in suites:
             p.unlink()
-    subprocess.run([str(s.JDK8 / "bin" / "java"), "-Xmx2G", "-cp", cp, "oracle.Probe", str(out_dir), *suites],
+    subprocess.run([str(s.JDK8 / "bin" / "java"), "-Xmx2G", f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
+                    "oracle.Probe", str(out_dir), *suites],
                    check=True, stdout=subprocess.DEVNULL)
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(out_dir.glob("*.golden"))
             if not suites or p.stem in suites}

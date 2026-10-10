@@ -35,17 +35,29 @@ const DX: [i32; 6] = [0, 0, 0, 0, -1, 1];
 const DY: [i32; 6] = [-1, 1, 0, 0, 0, 0];
 const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 
-/// Blocks whose `beforeRemoved` / `onRemoved` / `onAdded` are the `Block` no-ops and which have no block entity
-/// (checked against their classes: Block, StoneBlock, DirtBlock, GrassBlock, TransparentBlock, OreBlock,
-/// RedstoneOreBlock, ClayBlock, PlantBlock, TallPlantBlock, DeadBushBlock, MushroomPlantBlock, CactusBlock,
-/// SugarCaneBlock, LilyPadBlock, SnowLayerBlock), leaves (`onRemoved`, see [`World::leaves_on_removed`]), the falling blocks sand and gravel (`onAdded` schedules a tick) and the
-/// pumpkin (`onAdded` golem checks, see below). The only ones `set_block_with_metadata` accepts until more block
-/// behaviour is ported.
-const PORTED_CALLBACKS: [i32; 31] =
-    [0, 1, 2, 3, 12, 13, 14, 15, 16, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79, 81, 82, 83, 86, 89, 111];
+/// Blocks whose removal callbacks (`beforeRemoved`, `onRemoved`) are no-ops or ported, and which have no block
+/// entity: the blocks `set_block_with_metadata` may replace. Checked class by class: Block, StoneBlock, DirtBlock,
+/// GrassBlock, TransparentBlock, OreBlock, RedstoneOreBlock, ClayBlock, PlantBlock, TallPlantBlock, DeadBushBlock,
+/// MushroomPlantBlock, CactusBlock, SugarCaneBlock, LilyPadBlock, SnowLayerBlock, FallingBlock, PumpkinBlock,
+/// VineBlock, CocoaBlock, the liquids (only `onAdded`); ported: leaves and logs (`onRemoved`, see
+/// [`World::leaves_on_removed`] / [`World::log_on_removed`]).
+const REMOVABLE: [i32; 37] = [
+    0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79, 81,
+    82, 83, 86, 89, 106, 111,
+];
+
+/// Blocks whose `onAdded` is a no-op or ported, and which have no block entity: the blocks
+/// `set_block_with_metadata` may place. Ported: falling blocks (schedule a tick), pumpkin (golem checks).
+/// Liquids are not here (their `onAdded` mixes/schedules; not ported yet).
+const PLACEABLE: [i32; 34] = [
+    0, 1, 2, 3, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79, 81, 82, 83, 86,
+    89, 106, 111, 127,
+];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
 const LEAVES: i32 = 18;
+/// `Block.LOG` (LogBlock: `onRemoved` flags unflagged leaves within 4 for a decay check).
+const LOG: i32 = 17;
 
 /// `FallingBlock` (sand, gravel; the anvil has its own class).
 fn is_falling_block(id: i32) -> bool {
@@ -81,6 +93,7 @@ pub fn blocks_equal(a: i32, b: i32) -> bool {
 /// subtraction), then the global creation id.
 #[derive(Clone, Copy, Debug)]
 struct OrderedTick(TickEntry, u64);
+
 
 impl PartialEq for OrderedTick {
     fn eq(&self, o: &Self) -> bool {
@@ -122,7 +135,9 @@ pub struct World {
     pub time: i64,
     /// `scheduledTicksInOrder` (the `scheduledTicks` hash set holds the same ticks; see [`World::schedule_tick`]).
     ticks: BTreeSet<OrderedTick>,
-    /// Pending ticks by position, for the `scheduledTicks.contains` check.
+    /// `scheduledTicks` (the hash set): blocks with a pending tick per position. Its lookups are exact in the
+    /// original - `ScheduledTick` implements the raw `Comparable`, so JDK 8 tree bins search the whole bin - and
+    /// nothing iterates it, so its layout is unobservable (D28).
     ticks_at: HashMap<(i32, i32, i32), Vec<i32>>,
     /// `ScheduledTick.idCounter` (global in the original; only the relative order within a world matters).
     next_tick_id: u64,
@@ -146,6 +161,19 @@ impl World {
         self.ticks.iter().map(|t| &t.0)
     }
 
+    /// Re-inserts a pending tick as a fresh `scheduledTicks.add(t)` + `scheduledTicksInOrder.add(t)` would (no
+    /// `contains` check first): the hash set may find an equal tick on its insertion path and keep that one, the
+    /// tree set always takes it. Used to rebuild tick sets from an ordered list (the feature oracle does the same).
+    pub fn restore_scheduled_tick(&mut self, t: TickEntry) {
+        let id = self.next_tick_id;
+        self.next_tick_id += 1;
+        let at = self.ticks_at.entry((t.x, t.y, t.z)).or_default();
+        if !at.iter().any(|&b| blocks_equal(t.block, b)) {
+            at.push(t.block);
+        }
+        self.ticks.insert(OrderedTick(t, id));
+    }
+
     /// Adds an existing pending tick (e.g. from a save) behind all current ones with equal time and priority, as a
     /// newly created `ScheduledTick` would be; de-duplicated like `ScheduledTick.equals`.
     pub fn add_scheduled_tick(&mut self, t: TickEntry) {
@@ -163,8 +191,8 @@ impl World {
         self.insert_tick(TickEntry { block: t.block, x: t.x, y: t.y, z: t.z, time, priority: t.priority }, id);
     }
 
-    /// `if (!scheduledTicks.contains(t)) { scheduledTicks.add(t); scheduledTicksInOrder.add(t); }` where
-    /// `contains` is `t.equals(existing)`: same position and `Block.areEqual(t.block, existing.block)`.
+    /// `if (!scheduledTicks.contains(t)) { scheduledTicks.add(t); scheduledTicksInOrder.add(t); }` where `contains`
+    /// is `t.equals(existing)`: same position and `Block.areEqual(t.block, existing.block)`.
     fn insert_tick(&mut self, t: TickEntry, id: u64) {
         let at = self.ticks_at.entry((t.x, t.y, t.z)).or_default();
         if at.iter().any(|&b| blocks_equal(t.block, b)) {
@@ -423,6 +451,25 @@ impl World {
         }
     }
 
+    /// `LogBlock.onRemoved`: leaves within 4 (9x9x9) without the decay flag get it, if the 11x11x11 area is loaded.
+    fn log_on_removed(&mut self, x: i32, y: i32, z: i32) {
+        if !self.is_area_loaded_box(x - 5, y - 5, z - 5, x + 5, y + 5, z + 5) {
+            return;
+        }
+        for dx in -4..=4 {
+            for dy in -4..=4 {
+                for dz in -4..=4 {
+                    if self.get_block(x + dx, y + dy, z + dz) == LEAVES {
+                        let meta = self.get_block_metadata(x + dx, y + dy, z + dz);
+                        if meta & 8 == 0 {
+                            self.set_block_metadata(x + dx, y + dy, z + dz, meta | 8, 4);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// `World.setBlockMetadata(x, y, z, metadata, flags)` -> `WorldChunk.setBlockMetadataAt`. Flag 1 (neighbour
     /// updates) and blocks with block entities are not ported yet and panic.
     pub fn set_block_metadata(&mut self, x: i32, y: i32, z: i32, metadata: i32, flags: i32) -> bool {
@@ -458,7 +505,7 @@ impl World {
             return false;
         }
         assert!(
-            PORTED_CALLBACKS.contains(&old) && PORTED_CALLBACKS.contains(&id),
+            REMOVABLE.contains(&old) && PLACEABLE.contains(&id),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         let mut created = false;
@@ -473,6 +520,8 @@ impl World {
         c.sections[(y >> 4) as usize].as_mut().unwrap().set_block(lx, y & 15, lz, id);
         if old == LEAVES {
             self.leaves_on_removed(wx, y, wz);
+        } else if old == LOG {
+            self.log_on_removed(wx, y, wz);
         }
         let c = self.loaded_mut(cx, cz);
         let s = c.sections[(y >> 4) as usize].as_mut().unwrap();

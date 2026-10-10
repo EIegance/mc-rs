@@ -66,9 +66,9 @@ final class NbtProbe {
     }
 
     static String err(Throwable t) {
-        String s = "err:" + t.getClass().getSimpleName();
-        if (t.getClass().getSimpleName().equals("CrashException") && t.getCause() != null) {
-            s += "/" + t.getCause().getClass().getSimpleName();
+        String s = "err:" + Names.simpleName(t.getClass());
+        if (Names.simpleName(t.getClass()).equals("CrashException") && t.getCause() != null) {
+            s += "/" + Names.simpleName(t.getCause().getClass());
         }
         return s;
     }
@@ -675,7 +675,11 @@ final class NbtProbe {
             byte[] data = (byte[]) w[2];
             String res = "ok";
             try {
-                rf.writeChunkData((Integer) w[0], (Integer) w[1], data, data.length);
+                // protected in the original (the game calls it from RegionFile's own ChunkBuffer)
+                Names.method(RegionFile.class, "writeChunkData", int.class, int.class, byte[].class, int.class)
+                        .invoke(rf, (Integer) w[0], (Integer) w[1], data, data.length);
+            } catch (java.lang.reflect.InvocationTargetException t) {
+                res = err(t.getCause());
             } catch (Throwable t) {
                 res = err(t);
             }

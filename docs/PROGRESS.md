@@ -26,9 +26,16 @@
   425 placements and 150 tick calls identical. Review: no porting bugs; coverage gaps closed (leaves next
   to unflagged leaves, cave mushrooms), each confirmed by mutation testing.
 
+- Trees part A (D27): oak, small jungle (vines, cocoa), birch, spruce, pine, swamp, jungle bush,
+  `LogBlock.onRemoved`. 190 trees identical. `StrictMath.sin/cos` ported (D29).
+- **Oracle now runs Mojang's original jars (D30).** The review found that the named jar's restored metadata
+  changes reflection-dependent JVM behaviour (`HashMap` tree-bin lookup of `ScheduledTick`). A "duplicate
+  tick" I had attributed to vanilla was such an artifact (D28, corrected). All 25 suites were recaptured
+  from the original jars; all Rust tests pass.
+
 ### Next 3 steps
-1. Trees (oak, birch, spruce, pine, jungle with vines and cocoa, swamp, big oak, huge mushrooms;
-   `LogBlock.onRemoved`, vine/cocoa callbacks).
+1. Trees part B: big oak (`LargeOakTreeFeature`, with its per-biome persistent `height` and fdlibm trig),
+   giant jungle tree, huge mushrooms.
 2. Lakes, liquid falls (`doTicksImmediately`, liquid ticks), dungeons (spawner and chest block entities,
    loot), snow and ice.
 3. `populateChunk` + the decorator order, then whole-world acceptance against `worlddefault` / `worldlarge`.
