@@ -6,6 +6,8 @@ Put this file at `docs/PROJECT_BRIEF.md`. `CLAUDE.md` holds the short, always-on
 
 ## 1. Goals
 
+Decompile minecraft 1.6.4, rewrite the source code into a modern programming language such as rust with 1-1 fidelity with the orignal version.
+
 ### MUST
 - **G1. Own source version of Minecraft Java 1.6.4**, built from a decompiled/deobfuscated baseline and then restructured into our own codebase.
 - **G2. Bug-for-bug fidelity.** All game logic, quirks, glitches, and flaws of vanilla 1.6.4 are preserved. Differences are allowed only when a mod is loaded.
@@ -17,14 +19,12 @@ Put this file at `docs/PROJECT_BRIEF.md`. `CLAUDE.md` holds the short, always-on
 
 ### SHOULD (later)
 - Mojang/Microsoft account linking (explicitly out of scope until the human says so).
-- Optional port of subsystems to Rust, if the decision gate in section 5 says yes.
 
 ### Non-goals for now
 - Any version other than 1.6.4.
 - Realms, online-mode authentication, skin servers, commercial distribution.
 
----
-
+---a 
 ## 2. Technical background (verify each item early; record results in `docs/DECISIONS.md`)
 - 1.6.4 is Java bytecode (obfuscated). Decompilation is a solved problem; the hard work is **naming, structure, verification, and refactoring**, not binary reverse engineering.
 - Runtime: Java 8, LWJGL 2.9.x, fixed-function OpenGL, immediate mode and display lists.
@@ -55,7 +55,7 @@ Maintain `docs/FIDELITY.md` listing each hazard, how we handle it, and its test.
 
 ## 4. Architecture decision (decision gates, not a leap of faith)
 
-**Recommended path: Java-first, then selectively port.**
+**Recommended path: Java-first, then port.**
 - **Stage J (Phases 0-8):** Keep the engine in Java. Fidelity is then near-trivial to establish because the code is the original logic, cleaned and named. Add the renderer abstraction, world-height abstraction, mod loader, Vulkan backend (via LWJGL3), format tooling, launcher, and offline multiplayer around it.
 - **Gate R (before Phase 9):** Decide whether to port to Rust. Criteria: (a) the Java version passes the full differential suite, (b) the human still wants Rust for performance/safety/ecosystem reasons, (c) the oracle suite is strong enough to catch port regressions. If yes, port **subsystem by subsystem** behind the same tests, starting with the headless server core (world gen, tick, protocol), because it is checkable bit-for-bit. If no, stay in Java.
 - A big-bang Rust rewrite from scratch is the highest-risk option for G2 and is **not** the default. If the human insists, require the oracle suite and the Java reference to be finished first so the Java build becomes the test oracle.

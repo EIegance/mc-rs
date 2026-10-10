@@ -1,0 +1,341 @@
+//! Locating the game files and building the Java command lines (mirrors tools/scripts/run_reference.py).
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Build {
+    /// Mojang's unmodified jars: the oracle.
+    Original,
+    /// Original bytecode with deobfuscated names.
+    Named,
+    /// Our decompiled + patched + recompiled Java reference.
+    Recompiled,
+    /// The Rust port (not playable yet).
+    Rust,
+}
+
+impl Build {
+    pub const ALL: [Build; 4] = [Build::Original, Build::Named, Build::Recompiled, Build::Rust];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Build::Original => "Original 1.6.4 (oracle)",
+            Build::Named => "Named (original bytecode)",
+            Build::Recompiled => "Recompiled Java reference",
+            Build::Rust => "Rust port",
+        }
+    }
+
+    fn dir_name(self) -> &'static str {
+        match self {
+            Build::Original => "original",
+            Build::Named => "named",
+            Build::Recompiled => "recompiled",
+            Build::Rust => "rust",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Client,
+    Server,
+}
+
+impl Side {
+    fn name(self) -> &'static str {
+        match self {
+            Side::Client => "client",
+            Side::Server => "server",
+        }
+    }
+}
+
+/// Repository layout. The launcher looks for the project root (the folder holding `vendor-private/`) next to
+/// or above its own executable, then in the working directory.
+pub struct Layout {
+    pub root: PathBuf,
+}
+
+impl Layout {
+    pub fn discover() -> Result<Self, String> {
+        let mut starts = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            starts.push(exe);
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            starts.push(cwd);
+        }
+        for start in starts {
+            for dir in start.ancestors() {
+                if dir.join("vendor-private").join("1.6.4").join("1.6.4.json").is_file() {
+                    return Ok(Self { root: dir.to_path_buf() });
+                }
+            }
+        }
+        Err("Could not find the project folder (vendor-private/1.6.4). \
+             Run tools/scripts/setup_reference.py first, and start the launcher from inside the project."
+            .into())
+    }
+
+    fn game(&self) -> PathBuf {
+        self.root.join("vendor-private").join("1.6.4")
+    }
+
+    pub fn java(&self) -> PathBuf {
+        self.root.join("tools").join("jdk").join("zulu8").join("bin").join("java.exe")
+    }
+
+    pub fn game_dir(&self, build: Build, side: Side) -> PathBuf {
+        self.root.join("run").join(format!("{}-{}", side.name(), build.dir_name()))
+    }
+
+    pub fn settings_file(&self) -> PathBuf {
+        self.root.join("run").join("launcher.json")
+    }
+
+    /// Library jars (no natives) from the version JSON, in order; same rules as setup_reference.py.
+    fn library_jars(&self) -> Result<Vec<PathBuf>, String> {
+        let text = std::fs::read_to_string(self.game().join("1.6.4.json")).map_err(|e| e.to_string())?;
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for lib in json["libraries"].as_array().ok_or("version JSON has no libraries")? {
+            if lib.get("natives").is_some() || !rules_allow(&lib["rules"]) {
+                continue;
+            }
+            if let Some(path) = lib["downloads"]["artifact"]["path"].as_str() {
+                out.push(self.game().join("libraries").join(path));
+            }
+        }
+        Ok(out)
+    }
+
+    fn classpath(&self, build: Build, side: Side) -> Result<String, String> {
+        let mut parts: Vec<PathBuf> = match build {
+            Build::Original => vec![self.game().join(format!("{}.jar", side.name()))],
+            Build::Named => vec![self.root.join("reference").join("jars").join(format!("{}-named.jar", side.name()))],
+            Build::Recompiled => vec![
+                self.root.join("reference").join("build").join(side.name()).join("classes"),
+                self.root.join("reference").join("resources").join(side.name()),
+            ],
+            Build::Rust => return Err("The Rust port is not playable yet.".into()),
+        };
+        for p in &parts {
+            if !p.exists() {
+                return Err(format!("Missing {} - build it with tools/scripts/setup_reference.py", p.display()));
+            }
+        }
+        // The server jar bundles its own libraries; the recompiled classes directory does not.
+        if side == Side::Client || build == Build::Recompiled {
+            parts.extend(self.library_jars()?);
+        }
+        let parts: Vec<String> = parts.iter().map(|p| p.display().to_string()).collect();
+        Ok(parts.join(";"))
+    }
+
+    pub fn client_command(&self, build: Build, settings: &Settings, connect: Option<&str>) -> Result<Command, String> {
+        let game_dir = self.game_dir(build, Side::Client);
+        std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(self.java());
+        cmd.arg(format!("-Xmx{}M", settings.memory_mb))
+            .arg(format!("-Djava.library.path={}", self.game().join("natives").display()))
+            .arg("-cp")
+            .arg(self.classpath(build, Side::Client)?)
+            .arg("net.minecraft.client.main.Main")
+            .args(["--username", &settings.username, "--session", "-", "--version", "1.6.4"])
+            .arg("--gameDir")
+            .arg(&game_dir)
+            .arg("--assetsDir")
+            .arg(self.game().join("assets").join("virtual").join("legacy"))
+            .current_dir(&game_dir);
+        if let Some(addr) = connect {
+            let (host, port) = addr.split_once(':').unwrap_or((addr, "25565"));
+            cmd.args(["--server", host, "--port", port]);
+        }
+        Ok(cmd)
+    }
+
+    pub fn server_command(&self, build: Build, settings: &Settings) -> Result<Command, String> {
+        let game_dir = self.game_dir(build, Side::Server);
+        std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
+        write_server_properties(&game_dir, settings.server_port)?;
+        let mut cmd = Command::new(self.java());
+        cmd.arg(format!("-Xmx{}M", settings.memory_mb))
+            .arg("-cp")
+            .arg(self.classpath(build, Side::Server)?)
+            .arg("net.minecraft.server.MinecraftServer")
+            .arg("nogui")
+            .current_dir(&game_dir);
+        Ok(cmd)
+    }
+}
+
+/// Mojang library rules for Windows (the only OS-specific rule in 1.6.4 targets OS X 10.5).
+fn rules_allow(rules: &serde_json::Value) -> bool {
+    let Some(rules) = rules.as_array() else { return true };
+    let mut allowed = false;
+    for rule in rules {
+        let os = &rule["os"];
+        if os.is_null() || (os["name"] == "windows" && os.get("version").is_none()) {
+            allowed = rule["action"] == "allow";
+        }
+    }
+    allowed
+}
+
+/// Offline accounts only (CLAUDE.md rule 5): servers always get online-mode=false.
+fn write_server_properties(dir: &Path, port: u16) -> Result<(), String> {
+    let path = dir.join("server.properties");
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut lines: Vec<String> = Vec::new();
+    let (mut saw_mode, mut saw_port) = (false, false);
+    for line in existing.lines() {
+        if line.starts_with("online-mode=") {
+            lines.push("online-mode=false".into());
+            saw_mode = true;
+        } else if line.starts_with("server-port=") {
+            lines.push(format!("server-port={port}"));
+            saw_port = true;
+        } else {
+            lines.push(line.into());
+        }
+    }
+    if !saw_mode {
+        lines.push("online-mode=false".into());
+    }
+    if !saw_port {
+        lines.push(format!("server-port={port}"));
+    }
+    std::fs::write(&path, lines.join("\n") + "\n").map_err(|e| e.to_string())
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub username: String,
+    pub build: Build,
+    pub memory_mb: u32,
+    pub server_port: u16,
+    pub join_local_server: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { username: "Player".into(), build: Build::Named, memory_mb: 1024, server_port: 25565, join_local_server: false }
+    }
+}
+
+/// A running game process with its output collected for the log view.
+pub struct Running {
+    pub title: String,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    pub log: Arc<Mutex<Vec<String>>>,
+}
+
+impl Running {
+    pub fn spawn(title: String, mut cmd: Command, on_output: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("could not start Java: {e}"))?;
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let notify = Arc::new(on_output);
+        for stream in [
+            child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+            child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let log = Arc::clone(&log);
+            let notify = Arc::clone(&notify);
+            std::thread::spawn(move || {
+                for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                    let mut l = log.lock().unwrap();
+                    l.push(line);
+                    if l.len() > 5000 {
+                        l.drain(..1000);
+                    }
+                    drop(l);
+                    notify();
+                }
+            });
+        }
+        let stdin = child.stdin.take();
+        Ok(Self { title, child, stdin, log })
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Ask a server to save and stop, like typing `stop` in its console.
+    pub fn send_command(&mut self, command: &str) {
+        if let Some(stdin) = self.stdin.as_mut() {
+            let _ = writeln!(stdin, "{command}");
+            let _ = stdin.flush();
+        }
+    }
+
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_follow_mojang_semantics() {
+        // Shapes taken from the 1.6.4 version JSON (the OS X version is a regex there; its value is irrelevant).
+        let osx_only = serde_json::json!([{"action": "allow", "os": {"name": "osx", "version": "10.5"}}]);
+        let not_old_osx =
+            serde_json::json!([{"action": "allow"}, {"action": "disallow", "os": {"name": "osx", "version": "10.5"}}]);
+        assert!(rules_allow(&serde_json::Value::Null));
+        assert!(!rules_allow(&osx_only));
+        assert!(rules_allow(&not_old_osx));
+    }
+
+    /// Starts the named dedicated server through the same code the Start/Stop buttons use.
+    /// Needs the local game files: `cargo test -p launcher -- --ignored`.
+    #[test]
+    #[ignore]
+    fn named_server_starts_and_stops_cleanly() {
+        let layout = Layout::discover().expect("project layout");
+        let settings = Settings { server_port: 25599, ..Settings::default() };
+        let cmd = layout.server_command(Build::Named, &settings).expect("command");
+        let mut server = Running::spawn("test".into(), cmd, || {}).expect("spawn");
+        let started = std::time::Instant::now();
+        while !server.log.lock().unwrap().iter().any(|l| l.contains("Done (")) {
+            assert!(server.is_running(), "server exited early: {:?}", server.log.lock().unwrap());
+            assert!(started.elapsed().as_secs() < 120, "server did not start in time");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let props = std::fs::read_to_string(layout.game_dir(Build::Named, Side::Server).join("server.properties")).unwrap();
+        assert!(props.contains("online-mode=false") && props.contains("server-port=25599"));
+        server.send_command("stop");
+        for _ in 0..300 {
+            if !server.is_running() {
+                let log = server.log.lock().unwrap();
+                assert!(log.iter().any(|l| l.contains("Stopping server")), "no clean stop: {log:?}");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        server.kill();
+        panic!("server did not stop after `stop`");
+    }
+}

@@ -28,3 +28,17 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 6. Threading/timing: integrated server thread, async chunk IO, wall-clock tick catch-up.
 7. Entity ID counters, offline UUID/name identity, static state.
 8. Packet ordering and field encodings (protocol 78).
+
+## Rust port (status per subsystem; golden data from the named jar, `tools/scripts/oracle.py`)
+
+| Subsystem | Rust | Golden suite | Status |
+|-----------|------|--------------|--------|
+| `java.util.Random` (all methods, setSeed, Gaussian cache) | `mc_jvm::JavaRandom` | `random` (23,882 calls, 12 seeds) | **identical** (debug + release) |
+| `StrictMath.log` (fdlibm, incl. NaN bits) | `mc_jvm::strict_math::log` | `strictlog` (100,021 incl. subnormals, negatives, NaN payloads) | **identical** |
+| Java float/double `%` incl. NaN bits | `mc_jvm::java_frem/java_drem` | via `wrapDegrees` | **identical** |
+| `MathHelper` (all methods) + 65,536-entry sine table | `mc_core::math_helper` | `math` (58,542), `sine` (65,536) + hash pin | **identical** |
+| `ImprovedNoise`, `PerlinNoise` (2D + 3D, huge/inf coords, cache aliasing, buffer reuse) | `mc_core::noise` | `noise` (732 records) | **identical** except NaN sign for inf/NaN inputs (D16) |
+| Everything else | — | — | not started (order: DECISIONS D13) |
+
+Java ↔ Rust numeric rules: DECISIONS D15. Hazard 1 (Random) and the MathHelper part of hazard 2 above are now
+covered by tests.

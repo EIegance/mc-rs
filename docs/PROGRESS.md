@@ -1,5 +1,36 @@
 # Progress
 
+## Session 2 — 2026-10-09: Gate R → Rust; oracle harness; first port slice; launcher
+
+### What changed
+- The human verified the `named` build plays exactly like the original and chose Rust (DECISIONS D13).
+- Project-local Rust 1.99 in `tools/rust` (`--no-modify-path`); `tools/env.sh` / `tools/env.ps1` set up a shell.
+- **Oracle harness (Phase 1 start):** `oracle/java/src/oracle/Probe.java` + `tools/scripts/oracle.py`. Suites
+  `random`, `math`, `sine`, `noise`; every capture runs twice and must be byte-identical (it is).
+- **Rust workspace:** `mc-jvm`, `mc-core`, `mc-golden`, `launcher`.
+- **First port slice, bit-identical to the original** (FIDELITY.md table): Random, StrictMath.log, MathHelper,
+  sine table, ImprovedNoise, PerlinNoise. ImprovedNoise was a "flow-only" (unproven) method in the decompiled
+  reference; the oracle now proves the port.
+- The oracle caught a real Java/Rust difference: NaN bit patterns of float `%` (D15).
+- **Launcher:** `target/release/mc-launcher.exe` (D14). Tested: GUI opens; live test starts the named server
+  through the launcher code, waits for "Done", sends `stop`, verifies clean shutdown.
+
+### Verified
+- `cargo test --workspace` and `cargo test --workspace --release`: all differential tests pass.
+- `cargo clippy --workspace --all-targets`: 0 warnings.
+- `cargo test -p launcher -- --include-ignored`: 2/2 (rules, live server start/stop).
+- Adversarial review of the slice: fixed `strict_math::log` NaN bits for negative inputs (new `strictlog` suite,
+  100,021 cases), added the reviewer's edge cases as permanent golden data, pinned the sine table by hash,
+  accepted NaN-sign deviation for inf/NaN noise inputs (D16), corrected D15.
+
+### Next 3 steps
+1. NBT reader/writer + region (Anvil) IO in Rust; oracle suite = NBT/region files written by the original
+   (round-trip byte-identical).
+2. Biome layers (`world/biome/layer`, 16 classes) → oracle suite of biome arrays per seed/area, both world types.
+3. Overworld terrain (`OverworldChunkGenerator` shape + surface, no carvers/structures yet) → oracle suite of
+   raw chunk block arrays per seed and chunk position.
+
+
 ## Session 1 — 2026-10-09: Phase 0 (environment + reference build)
 
 ### Status: Phase 0 acceptance criteria met

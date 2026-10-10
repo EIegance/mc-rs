@@ -136,3 +136,59 @@ treat every newly appearing method as a regression until explained.
    `Long2ObjectHashMap.loadFactor`) — class-init timing may differ; default constructors re-added to static-only
    classes ProGuard stripped (like D8). The runtime is JDK 8: its HashMap iteration order is part of "the oracle"
    as we run it; the 2013 game shipped against Java 6/7 runtimes.
+
+## D13. Gate R: the engine is ported to Rust — oracle-first, slice by slice
+**Date:** 2026-10-09. **Decided by:** the human ("rewrite the source code into ... Rust with 1-1 fidelity").
+**Conditions (from PROJECT_BRIEF §4, kept):** no big-bang rewrite. Each subsystem is ported from the decompiled
+reference and is "done" only when a differential test against golden data from the original bytecode passes.
+**Oracle.** `oracle/java` probes run against the *named* jar (Mojang's bytecode, deobfuscated names, proven
+instruction-identical to the original by `verify`). `tools/scripts/oracle.py` captures every suite twice and
+fails unless the output is byte-identical (determinism). Golden files are gitignored (derived from game code).
+**Crates.** `mc-jvm` = Java runtime semantics (Random, StrictMath, float remainder); `mc-core` = ported game logic;
+`mc-golden` = test-only golden reader; `launcher` = the .exe. Dev profile has overflow checks ON so an
+accidental non-wrapping `+` is caught in tests; ported code uses explicit `wrapping_*`.
+**Port order.**
+1. Foundations — **done**: `java.util.Random`, `StrictMath.log` (fdlibm), `MathHelper` + sine table, `ImprovedNoise`,
+   `PerlinNoise`.
+2. NBT + Anvil/region IO (byte-identical round trips against files written by the original).
+3. World generation: biome layers → terrain shape/surface → carvers → structures → population/decoration
+   (golden = chunk block/metadata arrays per seed and position).
+4. World simulation: blocks/fluids/redstone/scheduled ticks, lighting, entities and AI, server tick loop.
+5. Protocol 78 codec and server networking → **first playable Rust target: a dedicated server the stock 1.6.4
+   client joins** (golden = packet transcripts and saved worlds). Launcher gains the "Rust port" build then.
+6. Client: input, GUI, renderer (GL-equivalent first; Vulkan later), sound.
+**Alternatives rejected.** Port everything then test (unverifiable); generate Rust from bytecode mechanically
+(would carry javac/JVM artifacts, still needs the same oracle).
+
+## D14. Launcher: Rust + eframe/egui, single .exe
+**What.** `crates/launcher` → `target/release/mc-launcher.exe` (~8 MB, no runtime needed). Offline username,
+build selection (Original / Named / Recompiled; Rust when playable), Play, local server start/stop with live
+logs, settings in `run/launcher.json`. Servers always get `online-mode=false` (CLAUDE.md rule 5).
+**Why.** Same language as the port, one small native binary, no installer. Tauri/.NET were the brief's other
+suggestions; both add a second toolchain for no benefit here.
+**Note.** eframe 0.36 replaced `App::update(ctx)` with `App::ui(ui)` and `TopBottomPanel` with `Panel`.
+
+## D15. Java ↔ Rust numeric semantics (verified by the foundation slice)
+- `(int)`/`(long)` casts of floats: saturating, NaN → 0 — same as Rust `as`.
+- Integer arithmetic wraps in Java: use `wrapping_*` (also `/` and `%`: `i32::MIN / -1 == i32::MIN`).
+- Mixed comparisons promote the int: Java `x < i` (float x) is Rust `x < i as f32`.
+- Float/double `%`: same value as Rust `%`, but NaN bits differ. Java returns NaN operands *quieted*, and the
+  default NaN for invalid ops (`±inf % x`) carries the dividend's sign; Rust can flip it. Use
+  `mc_jvm::java_frem/java_drem`. Found by the oracle on `MathHelper.wrapDegrees(±inf)`.
+- `StrictMath` = fdlibm; port the C (done: `log`, with JVM/x86 NaN bits: NaN in → quieted NaN out, negative
+  in → `0xfff8000000000000`). `Math.*` is *not* StrictMath on JDK 8: `Math.sin/atan2/pow` are JIT intrinsics,
+  so never reuse `strict_math` for them without an oracle suite (the game calls `Math.atan2` 63×, `Math.pow` 10×).
+- The sine table uses the platform's `f64::sin`; it matches the original on this machine and is pinned by a
+  hash test (`math_helper::tests::sine_table_is_pinned`) so another platform fails loudly instead of drifting.
+- Rust never fuses multiply-add or reassociates finite float math; release and debug builds give identical
+  results (verified: the full oracle suite passes in both). **Correction (review):** the *sign of a NaN* is
+  not preserved: LLVM may rewrite negations/selects so that NaN results differ in sign (see D16).
+
+## D16. Accepted deviation: NaN *sign* in noise results with infinite/NaN inputs
+`ImprovedNoise.add` fed `±inf`/NaN coordinates produces NaN in both Java and Rust, but the NaN's sign bit can
+differ (17 of 700 adversarial cases; never a non-NaN difference). Vanilla world generation only passes finite
+coordinates, so this is unreachable in the game. The noise differential test treats NaN == NaN for exactly this
+reason; every non-NaN value must still match bit for bit. Revisit if a code path that can reach it appears.
+Source: adversarial review of the foundation slice, which also found and fixed `strict_math::log` NaN bits for
+negative inputs and led to new golden cases (huge/inf coordinates, y-cell cache aliasing at y scale ≥ 256,
+noise scale 0, reused buffers, extreme Perlin coordinates) and a `strictlog` suite.

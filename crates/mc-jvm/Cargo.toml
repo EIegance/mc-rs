@@ -1,0 +1,9 @@
+[package]
+name = "mc-jvm"
+description = "Bit-exact Java 8 runtime semantics needed by the port (java.util.Random, StrictMath)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+mc-golden = { path = "../mc-golden" }

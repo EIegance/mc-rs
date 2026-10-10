@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[profile.release]
+# Never let the optimizer change float semantics (Rust never fuses or reassociates by default; keep it that way).
+debug = 1
+overflow-checks = false
+
+[profile.dev]
+# Java integer arithmetic wraps; ported code uses explicit wrapping_* ops, and tests run with overflow checks
+# ON so an accidental plain `+` that overflows is caught instead of silently diverging.
+overflow-checks = true
+
+[profile.release.package.launcher]
+debug = 0

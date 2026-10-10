@@ -25,3 +25,11 @@ __pycache__/
 .idea/
 *.iml
 .vscode/
+
+# --- Rust ---
+/tools/rust/
+/target/
+
+# --- Oracle golden data (generated from Mojang code; regenerate with tools/scripts/oracle.py) ---
+/oracle/golden/
+/oracle/build/

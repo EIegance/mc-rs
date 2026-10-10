@@ -27,6 +27,7 @@ oracle/          harness that runs the ORIGINAL jar headlessly and records golde
 engine/          our core game logic (client+server shared)
 render-gl/       original-style OpenGL renderer backend
 render-vk/       Vulkan renderer backend
+crates/          Rust port: mc-jvm (Java semantics), mc-core (game logic), mc-golden (test reader), launcher
 modloader/       mod loader + public mod API
 launcher/        Windows launcher (instances, mods, offline profile)
 tests/           differential, format round-trip, protocol, screenshot-diff tests
@@ -49,8 +50,11 @@ All Python runs use `python -I`. Needs Python 3.10+, a Java 17+ `java` on PATH (
 - Bytecode fidelity check only: `python -I tools/scripts/setup_reference.py verify` (reports in `reference/verify/`)
 - Run server: `python -I tools/scripts/run_reference.py server --variant {original|named|recompiled} --nogui` (forces online-mode=false)
 - Run client: `python -I tools/scripts/run_reference.py client --variant {original|named|recompiled} --username NAME [--server localhost:25565]`
-- Run oracle capture: _TBD (Phase 1)_
-- Run all tests: _TBD (Phase 1)_
+- Toolchains for a shell: `. tools/env.sh` (bash) or `. .\tools\env.ps1` (PowerShell) — project-local Rust + JDK 8
+- Run oracle capture (golden data, determinism-checked): `python -I tools/scripts/oracle.py [suite ...]`
+- Run all Rust tests (differential vs golden): `cargo test --workspace` (also `--release`; both must pass)
+- Launcher tests incl. live server start/stop: `cargo test -p launcher -- --include-ignored`
+- Build the launcher: `cargo build --release -p launcher` → `target/release/mc-launcher.exe`
 
 ## Tooling notes
 - Original game targets **Java 8** and LWJGL 2.9.x. Use a JDK 8 for anything that must match the original runtime. Newer JDKs are fine for build tooling.

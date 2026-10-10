@@ -1,0 +1,6 @@
+[package]
+name = "mc-golden"
+description = "Reader for oracle golden files (oracle/golden/*.golden), used by differential tests."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
