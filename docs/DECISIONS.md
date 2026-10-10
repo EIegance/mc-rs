@@ -330,3 +330,17 @@ them in its own order. Until entities are ported, `load_nbt` refuses chunks that
 (`ChunkError::EntitiesNotPorted`) rather than writing back something vanilla would not (review finding).
 Also from review: two table values change at run time and are documented on the fields. `LEAVES.isSolidRender()`
 follows the client's graphics setting, and redstone wire's `isSignalSource()` is a mutable field.
+
+## D25. Whole-world oracle: the original dedicated server, init only
+`oracle.py worlddefault worldlarge` runs the named server jar in-process (`oracle/java/server-src/ServerProbe`),
+one JVM per world in a fresh directory. Its `server.properties` sets `online-mode=false`, `server-ip=127.0.0.1`,
+an ephemeral port, and no snooper, query or rcon, so it never touches online authentication. The probe calls
+`Stats.init()` (first statement of `MinecraftServer.main`; static-init order matters), then `init()`. That
+creates the world, finds the spawn point, and generates and populates the 625-chunk spawn area exactly as a
+first start does. It then calls `shutdown()` (save + flush). The tick loop is never entered, so the output is
+generation + population only. Every saved chunk's NBT is recorded, plus level.dat without `LastPlayed`.
+Entities are masked entirely: population picks mob species with `World.random`, which is unseeded, so they are
+nondeterministic in the original too. Everything else is deterministic, which the double capture checks.
+Findings so far: the border ring of the spawn area stays unpopulated (population needs loaded neighbours), and
+the spawn-point search can leave extra chunks loaded and saved (628 in the large-biomes world).
+This is the acceptance oracle for the world core, lighting, population and structures.

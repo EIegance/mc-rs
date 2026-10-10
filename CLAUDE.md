@@ -52,6 +52,7 @@ All Python runs use `python -I`. Needs Python 3.10+, a Java 17+ `java` on PATH (
 - Run client: `python -I tools/scripts/run_reference.py client --variant {original|named|recompiled} --username NAME [--server localhost:25565]`
 - Toolchains for a shell: `. tools/env.sh` (bash) or `. .\tools\env.ps1` (PowerShell) — project-local Rust + JDK 8
 - Run oracle capture (golden data, determinism-checked): `python -I tools/scripts/oracle.py [suite ...]`
+  - whole-world suites `worlddefault`, `worldlarge`: the original server generates + populates its spawn area (D25)
 - Run all Rust tests (differential vs golden): `cargo test --workspace` (also `--release`; both must pass)
 - Launcher tests incl. live server start/stop: `cargo test -p launcher -- --include-ignored`
 - Build the launcher: `cargo build --release -p launcher` → `target/release/mc-launcher.exe`

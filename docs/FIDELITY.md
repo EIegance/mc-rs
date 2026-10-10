@@ -52,6 +52,7 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | Overworld raw chunk generation: `buildTerrain`, `generateHeightMap`, `buildSurfaces`, caves, ravines (`getChunk` blocks + biome ids) | `mc_core::overworld` | `terrain` (210 chunks x 4 stage hashes + 63 full arrays, chunk coords up to +-1.87M), `terrainbiomes` (183 chunks centred on every biome) | **identical** (D23) |
 | Block registry: all static block data + 33 Materials (`Block.<clinit>`) | `mc_core::block` (generated table, D24) | `blocks` (163 blocks x 40 properties, 4,096 static-array slots) | **identical** |
 | Chunk sections, `populateHeightMap` (height map, sky light), Anvil chunk NBT write/load incl. damaged data | `mc_core::chunk` | `chunknbt` (24 states, 24 byte-identical writes incl. ticks, 264 loads incl. no-sky worlds and partial tick loading: 156 ok / 24 null / 84 exact exceptions) | **identical**; chunks with entities/block entities refused until entities are ported (D24) |
+| Whole world after spawn-area generation + population (original server, D25) | (acceptance target) | `worlddefault`, `worldlarge` (1,253 chunks) | biome arrays **identical**; blocks/light/population pending |
 | Everything else | — | — | not started (order: DECISIONS D13) |
 
 Java ↔ Rust numeric rules: DECISIONS D15. Hazard 1 (Random) and the MathHelper part of hazard 2 above are now

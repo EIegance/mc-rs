@@ -41,12 +41,17 @@
     are refused until entities are ported, ticks read before a failure are kept, and out-of-range block ids
     fail like Java.
 
+- Whole-world oracle (D25): the original dedicated server generates and populates its spawn area in-process
+  (`worlddefault`, `worldlarge`; deterministic, entities masked). The biome arrays of all 1,253 saved chunks
+  already match.
+
 ### Next 3 steps
 1. World core: chunk map, `World.get/setBlockWithMetadata` (`WorldChunk.setBlockWithMetadataAt`, height map
-   updates) and the light engine (`World.updateLight`, `checkLight`).
-2. A whole-world oracle: run the original server's initial spawn-area generation headlessly (no ticking) and
-   save it. That gives golden region files for generation plus population, cascading included.
-3. Population: lakes, dungeons, ores, decorators and structures, against that oracle (block behaviours as needed).
+   updates) and the light engine (`World.updateLight`, `checkLight`). Script these on a real `ServerWorld`
+   through the server harness to get golden light values.
+2. Population (lakes, dungeons, ores, decorators, snow/ice) and structures, checked against the whole-world
+   oracle chunk by chunk (blocks, then light, then tile entities and ticks).
+3. Spawn-point search (`ServerWorld` spawn creation) checked against the oracle's level.dat.
 
 ## Session 3 — 2026-10-09: save formats (NBT, compression, region files) + launcher world/NBT import
 

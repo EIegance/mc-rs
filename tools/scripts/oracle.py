@@ -25,6 +25,19 @@ SRC = ORACLE / "java" / "src"
 BUILD = ORACLE / "build"
 GOLDEN = ORACLE / "golden"
 NAMED = s.REF / "jars" / "client-named.jar"
+SERVER_NAMED = s.REF / "jars" / "server-named.jar"
+SERVER_SRC = ORACLE / "java" / "server-src"
+
+# Whole-world suites: the original dedicated server generates + populates its spawn area (no ticking), see
+# oracle/java/server-src/oracle/ServerProbe.java. Offline mode, loopback only, ephemeral port (never online auth).
+WORLDS = {
+    "worlddefault": {"level-seed": "42", "level-type": "DEFAULT"},
+    "worldlarge": {"level-seed": "-6214737271302233462", "level-type": "LARGEBIOMES"},
+}
+SERVER_PROPERTIES = {
+    "online-mode": "false", "server-ip": "127.0.0.1", "server-port": "0", "snooper-enabled": "false",
+    "enable-query": "false", "enable-rcon": "false", "generate-structures": "true",
+}
 
 
 def log(msg):
@@ -43,6 +56,32 @@ def compile_probe():
     return os.pathsep.join([str(BUILD), cp])
 
 
+def compile_server_probe():
+    if not SERVER_NAMED.exists():
+        raise SystemExit(f"{SERVER_NAMED} missing: run tools/scripts/setup_reference.py first")
+    out = BUILD / "server"
+    s.clear_dir(out)
+    out.mkdir(parents=True, exist_ok=True)
+    srcs = [str(p) for p in SERVER_SRC.rglob("*.java")]
+    subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn", "-cp", str(SERVER_NAMED),
+                    "-d", str(out), *srcs], check=True)
+    return os.pathsep.join([str(out), str(SERVER_NAMED)])
+
+
+def capture_world(cp, out_dir, suite):
+    """Runs the server probe in a fresh directory; returns the golden file's sha256."""
+    work = BUILD / "worlds" / f"{suite}-{out_dir.name}"
+    s.clear_dir(work)
+    work.mkdir(parents=True, exist_ok=True)
+    props = {**SERVER_PROPERTIES, **WORLDS[suite]}
+    (work / "server.properties").write_text("".join(f"{k}={v}" + chr(10) for k, v in props.items()), encoding="latin-1")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    golden = (out_dir / f"{suite}.golden").resolve()
+    subprocess.run([str(s.JDK8 / "bin" / "java"), "-Xmx2G", "-cp", cp, "oracle.ServerProbe", str(golden)],
+                   cwd=work, check=True, stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    return hashlib.sha256(golden.read_bytes()).hexdigest()
+
+
 def capture(cp, out_dir, suites):
     out_dir.mkdir(parents=True, exist_ok=True)
     # Replace only the suites being captured (all of them when none are named).
@@ -56,9 +95,18 @@ def capture(cp, out_dir, suites):
 
 
 def main(argv):
-    cp = compile_probe()
-    first = capture(cp, GOLDEN, argv)
-    second = capture(cp, BUILD / "rerun", argv)
+    worlds = [a for a in argv if a in WORLDS]
+    others = [a for a in argv if a not in WORLDS]
+    first, second = {}, {}
+    if others or not argv:
+        cp = compile_probe()
+        first.update(capture(cp, GOLDEN, others))
+        second.update(capture(cp, BUILD / "rerun", others))
+    if worlds or not argv:
+        scp = compile_server_probe()
+        for w in (worlds or list(WORLDS)):
+            first[f"{w}.golden"] = capture_world(scp, GOLDEN, w)
+            second[f"{w}.golden"] = capture_world(scp, BUILD / "rerun", w)
     bad = [n for n in first if first[n] != second.get(n)]
     if bad:
         raise SystemExit(f"NON-DETERMINISTIC golden output: {bad}")
