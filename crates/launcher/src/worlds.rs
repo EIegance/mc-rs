@@ -565,7 +565,7 @@ mod tests {
         level.put("xPos", Nbt::Int(0));
         level.put("zPos", Nbt::Int(0));
         level.put("Sections", Nbt::List(NbtList::new()));
-        let mut rng = mc_jvm::JavaRandom::new(1);
+        let rng = mc_jvm::JavaRandom::new(1);
         let mut noise = vec![0u8; 3000];
         rng.next_bytes(&mut noise);
         level.put("Noise", Nbt::ByteArray(noise));

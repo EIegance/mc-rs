@@ -95,8 +95,8 @@ fn biome_source_matches_oracle() {
             }
             "find" => {
                 let list = &lists[r.v(5).i() as usize];
-                let mut rnd = JavaRandom::new(r.v(6).l());
-                let got = src.find_biome(x, z, r.v(4).i(), list, &mut rnd);
+                let rnd = JavaRandom::new(r.v(6).l());
+                let got = src.find_biome(x, z, r.v(4).i(), list, &rnd);
                 let want = if r.v(7).z() { Some((r.v(8).i(), r.v(9).i())) } else { None };
                 assert_eq!(got, want, "{ctx}");
                 assert_eq!(rnd.next_long(), r.v(10).l(), "{ctx}: random consumption");

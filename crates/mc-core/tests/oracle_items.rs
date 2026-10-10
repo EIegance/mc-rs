@@ -33,13 +33,13 @@ fn items_match_oracle() {
             }
             "chest" => {
                 let seed = r.v(0).l();
-                let mut rnd = JavaRandom::new(seed);
+                let rnd = JavaRandom::new(seed);
                 let mut entries = dungeon_loot();
-                let book = enchanted_book_loot(&mut rnd);
+                let book = enchanted_book_loot(&rnd);
                 books.insert(format!("{:?}", book.item.nbt));
                 entries.push(book);
                 let mut chest = ChestBlockEntity::default();
-                add_loot(&mut rnd, &entries, ChestBlockEntity::SIZE, 8, |slot, s| chest.set_item(slot, s));
+                add_loot(&rnd, &entries, ChestBlockEntity::SIZE, 8, |slot, s| chest.set_item(slot, s));
                 let nbt = BlockEntity::Chest(chest).write_nbt(0, 0, 0);
                 let bytes = nbt::write_ref(&JString::from(""), &nbt).unwrap();
                 assert_eq!(bytes, r.bytes(1), "line {}: chest for seed {seed}", r.line);

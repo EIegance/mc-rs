@@ -77,7 +77,7 @@ pub fn dungeon_loot() -> Vec<LootEntry> {
 
 /// `WeightedPicker.pick(random, entries)`: total weight (must be > 0), `nextInt(total)`, then the first entry that
 /// takes the remainder below 0 (None if none does: null in the original).
-pub fn weighted_pick<'a>(random: &mut JavaRandom, entries: &'a [LootEntry]) -> Option<&'a LootEntry> {
+pub fn weighted_pick<'a>(random: &JavaRandom, entries: &'a [LootEntry]) -> Option<&'a LootEntry> {
     let total = entries.iter().fold(0i32, |a, e| a.wrapping_add(e.weight));
     assert!(total > 0, "IllegalArgumentException (WeightedPicker total weight {total})");
     let mut r = random.next_int_bounded(total);
@@ -94,7 +94,7 @@ pub fn weighted_pick<'a>(random: &mut JavaRandom, entries: &'a [LootEntry]) -> O
 /// min..=max (or that many single items when above the item's max stack size) into random slots, overwriting what
 /// is there (vanilla). `set_item(slot, stack)` is the inventory's `setItem`.
 pub fn add_loot(
-    random: &mut JavaRandom,
+    random: &JavaRandom,
     entries: &[LootEntry],
     inventory_size: i32,
     amount: i32,
@@ -119,7 +119,7 @@ pub fn add_loot(
 
 /// `EnchantedBookItem.createLoot(random)` = `createLoot(random, 1, 1, 1)`: a random enchantment of `Enchantment.ALL`
 /// at a random level in its range, stored in a fresh enchanted book (`StoredEnchantments`).
-pub fn enchanted_book_loot(random: &mut JavaRandom) -> LootEntry {
+pub fn enchanted_book_loot(random: &JavaRandom) -> LootEntry {
     let all = enchantments_all();
     let e = &all[random.next_int_bounded(all.len() as i32) as usize];
     let mut stack = ItemStack::new(ENCHANTED_BOOK, 1, 0);

@@ -112,7 +112,7 @@ fn hash_map_fuzz_matches_java() {
     assert_eq!(records.len(), 200);
     let mut trees = 0;
     for r in &records {
-        let mut rng = JavaRandom::new(r.v(0).l());
+        let rng = JavaRandom::new(r.v(0).l());
         let want: Vec<i64> = r.section("hashes").iter().map(|v| v.l()).collect();
         let mut m: JavaHashMap<i32> = JavaHashMap::new();
         let mut got = Vec::new();

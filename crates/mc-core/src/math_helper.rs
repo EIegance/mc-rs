@@ -116,7 +116,7 @@ pub fn floor_div(a: i32, b: i32) -> i32 {
     }
 }
 
-pub fn next_int(random: &mut JavaRandom, min: i32, max: i32) -> i32 {
+pub fn next_int(random: &JavaRandom, min: i32, max: i32) -> i32 {
     if min >= max {
         min
     } else {
@@ -124,7 +124,7 @@ pub fn next_int(random: &mut JavaRandom, min: i32, max: i32) -> i32 {
     }
 }
 
-pub fn next_double(random: &mut JavaRandom, min: f64, max: f64) -> f64 {
+pub fn next_double(random: &JavaRandom, min: f64, max: f64) -> f64 {
     if min >= max { min } else { random.next_double() * (max - min) + min }
 }
 

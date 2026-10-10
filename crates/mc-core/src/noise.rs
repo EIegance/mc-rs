@@ -14,7 +14,7 @@ pub struct ImprovedNoise {
 }
 
 impl ImprovedNoise {
-    pub fn new(random: &mut JavaRandom) -> Self {
+    pub fn new(random: &JavaRandom) -> Self {
         let offset_x = random.next_double() * 256.0;
         let offset_y = random.next_double() * 256.0;
         let offset_z = random.next_double() * 256.0;
@@ -196,7 +196,7 @@ pub struct PerlinNoise {
 }
 
 impl PerlinNoise {
-    pub fn new(random: &mut JavaRandom, levels: usize) -> Self {
+    pub fn new(random: &JavaRandom, levels: usize) -> Self {
         Self { levels: (0..levels).map(|_| ImprovedNoise::new(random)).collect() }
     }
 

@@ -20,7 +20,7 @@ fn noise_matches_oracle() {
     for r in load("noise.golden") {
         match r.op.as_str() {
             "improvedOffsets" => {
-                let n = ImprovedNoise::new(&mut JavaRandom::new(r.v(0).l()));
+                let n = ImprovedNoise::new(&JavaRandom::new(r.v(0).l()));
                 assert_eq!(
                     [n.offset_x.to_bits(), n.offset_y.to_bits(), n.offset_z.to_bits()],
                     [r.v(1).d_bits(), r.v(2).d_bits(), r.v(3).d_bits()],
@@ -29,7 +29,7 @@ fn noise_matches_oracle() {
                 );
             }
             "improvedAdd" => {
-                let n = ImprovedNoise::new(&mut JavaRandom::new(r.v(0).l()));
+                let n = ImprovedNoise::new(&JavaRandom::new(r.v(0).l()));
                 let mut values: Vec<f64> = r.section("in").iter().map(|v| v.d()).collect();
                 n.add(
                     &mut values,
@@ -47,7 +47,7 @@ fn noise_matches_oracle() {
                 assert_eq!(bits(&values), want_bits(&r.section("out")), "line {}: improvedAdd", r.line);
             }
             "perlin3" => {
-                let p = PerlinNoise::new(&mut JavaRandom::new(r.v(0).l()), r.v(1).i() as usize);
+                let p = PerlinNoise::new(&JavaRandom::new(r.v(0).l()), r.v(1).i() as usize);
                 let got = p.get_region(
                     None,
                     r.v(2).i(),
@@ -63,7 +63,7 @@ fn noise_matches_oracle() {
                 assert_eq!(bits(&got), want_bits(&r.section("out")), "line {}: perlin3", r.line);
             }
             "perlin2" => {
-                let p = PerlinNoise::new(&mut JavaRandom::new(r.v(0).l()), r.v(1).i() as usize);
+                let p = PerlinNoise::new(&JavaRandom::new(r.v(0).l()), r.v(1).i() as usize);
                 let got = p.get_region_2d(
                     None,
                     r.v(2).i(),
@@ -78,7 +78,7 @@ fn noise_matches_oracle() {
             }
             "perlin3reuse" => {
                 // Same parameters as Probe.java: getRegion(buf, 13, 7, -9, 2, 2, 2, 8.5, 4.25, 8.5)
-                let p = PerlinNoise::new(&mut JavaRandom::new(r.v(0).l()), r.v(1).i() as usize);
+                let p = PerlinNoise::new(&JavaRandom::new(r.v(0).l()), r.v(1).i() as usize);
                 let buf: Vec<f64> = r.section("in").iter().map(|v| v.d()).collect();
                 let got = p.get_region(Some(buf), 13, 7, -9, 2, 2, 2, 8.5, 4.25, 8.5);
                 assert_eq!(bits(&got), want_bits(&r.section("out")), "line {}: perlin3reuse", r.line);

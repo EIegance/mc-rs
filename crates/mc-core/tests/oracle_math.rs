@@ -49,12 +49,12 @@ fn math_helper_matches_oracle() {
             "clampI" => (Value::I(mh::clamp_i(r.v(0).i(), r.v(1).i(), r.v(2).i())), r.v(3)),
             "floorDiv" => (Value::I(mh::floor_div(r.v(0).i(), r.v(1).i())), r.v(2)),
             "nextIntRange" => {
-                let mut g = JavaRandom::new(r.v(0).l());
-                (Value::I(mh::next_int(&mut g, r.v(1).i(), r.v(2).i())), r.v(3))
+                let g = JavaRandom::new(r.v(0).l());
+                (Value::I(mh::next_int(&g, r.v(1).i(), r.v(2).i())), r.v(3))
             }
             "nextDoubleRange" => {
-                let mut g = JavaRandom::new(r.v(0).l());
-                (Value::D(mh::next_double(&mut g, r.v(1).d(), r.v(2).d()).to_bits()), r.v(3))
+                let g = JavaRandom::new(r.v(0).l());
+                (Value::D(mh::next_double(&g, r.v(1).d(), r.v(2).d()).to_bits()), r.v(3))
             }
             other => panic!("line {}: unknown op {other}", r.line),
         };

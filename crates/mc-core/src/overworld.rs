@@ -49,14 +49,14 @@ pub struct RawChunk {
 
 impl OverworldGenerator {
     pub fn new(seed: i64, generator_type: WorldGeneratorType) -> Self {
-        let mut random = JavaRandom::new(seed);
-        let min_limit = PerlinNoise::new(&mut random, 16);
-        let max_limit = PerlinNoise::new(&mut random, 16);
-        let main = PerlinNoise::new(&mut random, 8);
-        let surface = PerlinNoise::new(&mut random, 4);
-        let scale = PerlinNoise::new(&mut random, 10);
-        let depth = PerlinNoise::new(&mut random, 16);
-        let forest = PerlinNoise::new(&mut random, 8);
+        let random = JavaRandom::new(seed);
+        let min_limit = PerlinNoise::new(&random, 16);
+        let max_limit = PerlinNoise::new(&random, 16);
+        let main = PerlinNoise::new(&random, 8);
+        let surface = PerlinNoise::new(&random, 4);
+        let scale = PerlinNoise::new(&random, 10);
+        let depth = PerlinNoise::new(&random, 16);
+        let forest = PerlinNoise::new(&random, 8);
         let mut biome_weights = [0f32; 25];
         for i in -2i32..=2 {
             for j in -2i32..=2 {
@@ -422,7 +422,7 @@ impl Carver {
         let center_z = chunk_z.wrapping_mul(16).wrapping_add(8) as f64;
         let mut yaw_change = 0f32;
         let mut pitch_change = 0f32;
-        let mut rnd = JavaRandom::new(seed);
+        let rnd = JavaRandom::new(seed);
         if tunnel_count <= 0 {
             let max = self.range * 16 - 16;
             tunnel_count = max - rnd.next_int_bounded(max / 4);
@@ -561,7 +561,7 @@ impl Carver {
         mut tunnel_count: i32,
         width_height_ratio: f64,
     ) {
-        let mut rnd = JavaRandom::new(seed);
+        let rnd = JavaRandom::new(seed);
         let center_x = chunk_x.wrapping_mul(16).wrapping_add(8) as f64;
         let center_z = chunk_z.wrapping_mul(16).wrapping_add(8) as f64;
         let mut yaw_change = 0f32;

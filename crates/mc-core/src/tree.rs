@@ -50,7 +50,7 @@ impl TreeFeature {
         Self { base_height: 4, log_variant: 0, leaves_variant: 0, place_vines: false }
     }
 
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let height = random.next_int_bounded(3) + self.base_height;
         let mut clear = true;
         if !(y >= 1 && y + height + 1 <= 256) {
@@ -227,7 +227,7 @@ fn birch_like_clear(
 pub struct BirchTreeFeature;
 
 impl BirchTreeFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let height = random.next_int_bounded(3) + 5;
         if !(y >= 1 && y + height + 1 <= 256) {
             return false;
@@ -297,7 +297,7 @@ fn conifer_clear(world: &World, x: i32, y: i32, z: i32, height: i32, trunk_only:
 pub struct SpruceTreeFeature;
 
 impl SpruceTreeFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let height = random.next_int_bounded(4) + 6;
         let bare = 1 + random.next_int_bounded(2);
         let leafy = height - bare;
@@ -353,7 +353,7 @@ impl SpruceTreeFeature {
 pub struct PineTreeFeature;
 
 impl PineTreeFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let height = random.next_int_bounded(5) + 7;
         let bare = height - random.next_int_bounded(2) - 3;
         let leafy = height - bare;
@@ -402,7 +402,7 @@ impl PineTreeFeature {
 pub struct SwampTreeFeature;
 
 impl SwampTreeFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, mut y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, mut y: i32, z: i32) -> bool {
         let height = random.next_int_bounded(4) + 5;
         while world.get_material(x, y - 1, z) == Material::Water {
             y -= 1;
@@ -483,7 +483,7 @@ pub struct BushFeature {
 }
 
 impl BushFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, mut y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, mut y: i32, z: i32) -> bool {
         loop {
             let b = world.get_block(x, y, z);
             if !((b == 0 || b == LEAVES) && y > 0) {
@@ -847,7 +847,7 @@ impl LargeOakTreeFeature {
 
     /// `place`. Takes one `nextLong()` from `random` (the seed of its own `Random`), whatever happens. No height
     /// limit check: parts above y 255 are silently not placed.
-    pub fn place(&mut self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&mut self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let seed = random.next_long();
         self.random.set_seed(seed);
         self.origin = [x, y, z];
@@ -874,7 +874,7 @@ pub struct GiantTreeFeature {
 }
 
 impl GiantTreeFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let height = random.next_int_bounded(3) + self.size;
         let mut clear = true;
         if !(y >= 1 && y + height + 1 <= 256) {
@@ -989,7 +989,7 @@ impl GiantTreeFeature {
 
     /// `placeLeavesRing(world, x, y, z, radius, random)`, literally: it is called with (x, z, height), so `z` here
     /// is the height and `y` the z coordinate.
-    fn place_leaves_ring(&self, world: &mut World, x: i32, y: i32, z: i32, radius: i32, random: &mut JavaRandom) {
+    fn place_leaves_ring(&self, world: &mut World, x: i32, y: i32, z: i32, radius: i32, random: &JavaRandom) {
         let depth = 2;
         for layer in z - depth..=z {
             let dl = layer - z;
@@ -1018,7 +1018,7 @@ impl GiantTreeFeature {
 pub struct HugeMushroomFeature;
 
 impl HugeMushroomFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let variant = random.next_int_bounded(2);
         let height = random.next_int_bounded(3) + 4;
         let mut clear = true;

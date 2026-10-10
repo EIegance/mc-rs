@@ -153,7 +153,7 @@ impl World {
 
     /// `Block.BY_ID[id].tick(world, x, y, z, random)`. `random` is the caller's `Random`, or `None` for
     /// `World.random` (immediate ticks).
-    pub fn tick_block(&mut self, id: i32, x: i32, y: i32, z: i32, random: Option<&mut JavaRandom>) {
+    pub fn tick_block(&mut self, id: i32, x: i32, y: i32, z: i32, random: Option<&JavaRandom>) {
         match id {
             8 | 10 => self.flowing_liquid_tick(id, x, y, z, random),
             // LiquidSourceBlock.tick: nothing for water
@@ -333,7 +333,7 @@ impl World {
     }
 
     /// `FlowingLiquidBlock.tick`.
-    fn flowing_liquid_tick(&mut self, id: i32, x: i32, y: i32, z: i32, random: Option<&mut JavaRandom>) {
+    fn flowing_liquid_tick(&mut self, id: i32, x: i32, y: i32, z: i32, random: Option<&JavaRandom>) {
         let material = block::by_id(id).expect("registered").material;
         let k = liquid_index(material);
         let mut state = self.liquid_state(material, x, y, z);

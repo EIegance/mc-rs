@@ -28,7 +28,7 @@ impl VeinFeature {
         Self { block, size, replaceable: STONE }
     }
 
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let size = self.size;
         let angle = random.next_float() * PI_F;
         // `x + 8 + sin * size / 8.0F`: int + float is computed in float, then widened to double.
@@ -80,7 +80,7 @@ pub struct BlockPatchFeature {
 }
 
 impl BlockPatchFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         disc(world, random, x, y, z, self.size, 2, self.block, |b| b == DIRT || b == GRASS)
     }
 }
@@ -91,7 +91,7 @@ pub struct ClayPatchFeature {
 }
 
 impl ClayPatchFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         disc(world, random, x, y, z, self.size, 1, CLAY, |b| b == DIRT || b == CLAY)
     }
 }
@@ -100,7 +100,7 @@ impl ClayPatchFeature {
 #[allow(clippy::too_many_arguments)]
 fn disc(
     world: &mut World,
-    random: &mut JavaRandom,
+    random: &JavaRandom,
     x: i32,
     y: i32,
     z: i32,
@@ -134,7 +134,7 @@ use crate::block_logic::{self, CACTUS, LILY_PAD, PUMPKIN, REEDS};
 const LEAVES: i32 = 18;
 
 /// `random.nextInt(a) - random.nextInt(a)` (the triangular offsets every plant feature uses; left operand first).
-fn spread(random: &mut JavaRandom, a: i32) -> i32 {
+fn spread(random: &JavaRandom, a: i32) -> i32 {
     let p = random.next_int_bounded(a);
     p - random.next_int_bounded(a)
 }
@@ -145,7 +145,7 @@ pub struct PlantFeature {
 }
 
 impl PlantFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         for _ in 0..64 {
             let px = x + spread(random, 8);
             let py = y + spread(random, 4);
@@ -179,7 +179,7 @@ pub struct TallPlantFeature {
 }
 
 impl TallPlantFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let y = down_to_ground(world, x, y, z);
         for _ in 0..128 {
             let px = x + spread(random, 8);
@@ -199,7 +199,7 @@ pub struct DeadBushFeature {
 }
 
 impl DeadBushFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let y = down_to_ground(world, x, y, z);
         for _ in 0..4 {
             let px = x + spread(random, 8);
@@ -217,7 +217,7 @@ impl DeadBushFeature {
 pub struct SugarcaneFeature;
 
 impl SugarcaneFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         for _ in 0..20 {
             let px = x + spread(random, 4);
             let pz = z + spread(random, 4);
@@ -244,7 +244,7 @@ impl SugarcaneFeature {
 pub struct CactusFeature;
 
 impl CactusFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         for _ in 0..10 {
             let px = x + spread(random, 8);
             let py = y + spread(random, 4);
@@ -267,7 +267,7 @@ impl CactusFeature {
 pub struct PumpkinPatchFeature;
 
 impl PumpkinPatchFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         for _ in 0..64 {
             let px = x + spread(random, 8);
             let py = y + spread(random, 4);
@@ -288,7 +288,7 @@ impl PumpkinPatchFeature {
 pub struct LilyPadFeature;
 
 impl LilyPadFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         for _ in 0..10 {
             let px = x + spread(random, 8);
             let py = y + spread(random, 4);
@@ -310,7 +310,7 @@ pub struct LakeFeature {
 }
 
 impl LakeFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, mut y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, mut y: i32, z: i32) -> bool {
         let x0 = x - 8;
         let z0 = z - 8;
         while y > 5 && world.is_air(x0, y, z0) {
@@ -428,7 +428,7 @@ const NETHERRACK: i32 = 87;
 /// The liquid-fall / liquid-pocket finish: place the liquid (flag 2: its `onAdded` schedules a normal tick, since
 /// `doTicksImmediately` is still false), then tick it directly with the feature's `Random` while
 /// `doTicksImmediately` is set, so the flow it starts runs to completion at once (nested ticks get `World.random`).
-fn place_and_tick_liquid(world: &mut World, random: &mut JavaRandom, liquid: i32, x: i32, y: i32, z: i32) {
+fn place_and_tick_liquid(world: &mut World, random: &JavaRandom, liquid: i32, x: i32, y: i32, z: i32) {
     world.set_block_with_metadata(x, y, z, liquid, 0, 2);
     world.do_ticks_immediately = true;
     world.tick_block(liquid, x, y, z, Some(random));
@@ -442,7 +442,7 @@ pub struct LiquidFallFeature {
 }
 
 impl LiquidFallFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         if world.get_block(x, y + 1, z) != STONE {
             return false;
         }
@@ -493,7 +493,7 @@ pub struct LiquidPocketFeature {
 }
 
 impl LiquidPocketFeature {
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         if world.get_block(x, y + 1, z) != NETHERRACK {
             return false;
         }
@@ -554,7 +554,7 @@ pub struct DungeonFeature;
 impl DungeonFeature {
     // the two removeBlock arms are kept as in the original
     #[allow(clippy::if_same_then_else)]
-    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
         let h = 3;
         let rx = random.next_int_bounded(2) + 2;
         let rz = random.next_int_bounded(2) + 2;
@@ -654,7 +654,7 @@ impl DungeonFeature {
     }
 
     /// `pickDungeonType`: skeleton, zombie, zombie, spider.
-    fn pick_dungeon_type(random: &mut JavaRandom) -> &'static str {
+    fn pick_dungeon_type(random: &JavaRandom) -> &'static str {
         match random.next_int_bounded(4) {
             0 => "Skeleton",
             1 | 2 => "Zombie",

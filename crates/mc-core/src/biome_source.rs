@@ -80,7 +80,7 @@ impl BiomeSource {
         z: i32,
         range: i32,
         allowed: &[i32],
-        random: &mut JavaRandom,
+        random: &JavaRandom,
     ) -> Option<(i32, i32)> {
         let (x0, z0, w, ids) = self.noise_area(x, z, range);
         let mut found = None;
