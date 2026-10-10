@@ -65,6 +65,7 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | `StrictMath.sin/cos` (fdlibm) | `mc_jvm::strict_trig` | `javamath` (80,032 values) | **identical**; `Math.sin/cos` JIT variance accepted (D29) |
 | Whole world after spawn-area generation + population (original server, D25) | (acceptance target) | `worlddefault`, `worldlarge` (1,253 chunks) | biome arrays **identical**; structures pending |
 | Population driver, decorators, chunk source, server start-up (spawn search, spawn area) without structures | `mc_core::{populate, server, world}` | `worldnostruct`, `worldnostructlarge`, `worldseed9`, `worldseed4`, `decorators` | **2,680 saved chunks byte-identical** (D36) |
+| Client: window, main loop timing, title screen, font, buttons (D37) | `client`, `render-gl` | none yet (planned: screenshot diff vs the original client) | **preview for human testing**, unverified |
 | Everything else | — | — | not started (order: DECISIONS D13) |
 
 Java ↔ Rust numeric rules: DECISIONS D15. Hazard 1 (Random) and the MathHelper part of hazard 2 above are now

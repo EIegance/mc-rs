@@ -13,7 +13,7 @@ pub enum Build {
     Named,
     /// Our decompiled + patched + recompiled Java reference.
     Recompiled,
-    /// The Rust port (not playable yet).
+    /// The Rust port: the client so far shows the title screen (no server yet).
     Rust,
 }
 
@@ -136,9 +136,33 @@ impl Layout {
         Ok(parts.join(";"))
     }
 
+    /// The Rust client: `mc-client.exe` next to the launcher (or in `target/release`), reading the original
+    /// client.jar's resources.
+    fn rust_client(&self) -> Result<PathBuf, String> {
+        let mut candidates = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("mc-client.exe"));
+            }
+        }
+        candidates.push(self.root.join("target").join("release").join("mc-client.exe"));
+        candidates
+            .into_iter()
+            .find(|p| p.is_file())
+            .ok_or_else(|| "mc-client.exe not found - build it with: cargo build --release -p client".into())
+    }
+
     pub fn client_command(&self, build: Build, settings: &Settings, connect: Option<&str>) -> Result<Command, String> {
         let game_dir = self.game_dir(build, Side::Client);
         std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
+        if build == Build::Rust {
+            let mut cmd = Command::new(self.rust_client()?);
+            cmd.arg("--jar")
+                .arg(self.game().join("client.jar"))
+                .args(["--username", &settings.username])
+                .current_dir(&game_dir);
+            return Ok(cmd);
+        }
         let mut cmd = Command::new(self.java());
         cmd.arg(format!("-Xmx{}M", settings.memory_mb))
             .arg(format!("-Djava.library.path={}", self.game().join("natives").display()))

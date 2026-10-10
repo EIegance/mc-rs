@@ -160,11 +160,10 @@ impl eframe::App for App {
                 ui.label("Build");
                 egui::ComboBox::from_id_salt("build").selected_text(self.settings.build.label()).show_ui(ui, |ui| {
                     for b in Build::ALL {
-                        let enabled = b != Build::Rust;
-                        ui.add_enabled_ui(enabled, |ui| {
-                            ui.selectable_value(&mut self.settings.build, b, b.label())
-                                .on_disabled_hover_text("Not playable yet: the port is verified slice by slice first.");
-                        });
+                        let r = ui.selectable_value(&mut self.settings.build, b, b.label());
+                        if b == Build::Rust {
+                            r.on_hover_text("Work in progress: the Rust client shows the title screen so far.");
+                        }
                     }
                 });
                 ui.end_row();

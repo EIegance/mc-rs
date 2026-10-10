@@ -44,8 +44,12 @@
 
 - **Population + server start-up (D36): four whole worlds without structures, 2,680 chunks byte-identical.**
 
+- **Client preview (D37):** `mc-client.exe` shows the 1.6.4 title screen (panorama, logo, splash, buttons, font)
+  from the user's client.jar; the launcher's "Rust port" build starts it. Unverified: screenshot diffs planned.
+
 ### Next 3 steps
 1. Structures (mineshaft, village, stronghold, temple) so the default worlds (`worlddefault`, `worldlarge`) pass.
+   Client: screenshot-diff harness against the original title screen, then the options / world list screens.
 2. Population driver (`populateChunk`, decorator order, per-biome big-oak instances) + chunk provider.
 3. Whole-world acceptance against `worlddefault` / `worldlarge`.
 

@@ -1,0 +1,12 @@
+[package]
+name = "render-gl"
+description = "The original-style OpenGL renderer backend: fixed-function GL 1.x/2.1 (compatibility profile), as LWJGL 2 drove it."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+png = "0.18.1"
+
+[build-dependencies]
+gl_generator = "0.14.0"

@@ -633,3 +633,22 @@ masked). Mutants caught: the gravel-patch bug, per-biome big oaks, lily pad draw
 position, desert lakes, the extra-tree draw, forest birch chance, snow-pass order, emerald count, populate
 neighbour rule. Not exercised by these worlds: cascading generation (none in 260 scanned seeds, none in the
 original's saved chunk sets), falling blocks during population (`fallImmediately`), desert wells.
+
+## D37. The Rust client begins: window, main loop, title screen (preview for human testing)
+- **Crates:** `render-gl` (the original-style backend: GL 2.1 *compatibility* bindings generated with
+  `gl_generator`, so the fixed-function calls 1.6.4 makes through LWJGL's `GL11` - matrices, `glBegin`, blend /
+  alpha state - can be issued as-is; `Tesselator`; `Project.gluPerspective`; `TextureUtil`-style upload) and
+  `client` (`mc-client.exe`: winit + glutin window, `Minecraft.runGameLoop` order, `TickTimer`, input queued and
+  handled at tick rate like `Screen.handleInputs`, LWJGL's bottom-left mouse origin, `Window` GUI scale).
+- **Resources** are read at run time from the user's own `client.jar` (`--jar`); nothing of Mojang's is in the repo.
+- **Ported screens:** `TitleScreen` (splash with an unseeded Random and the date overrides, the never-shown splash
+  skipped by its hash, the "Minceraft" logo at `ticks < 1e-4`, the 64-pass panorama and 8 blur passes into a
+  256x256 texture, buttons, version and copyright), `GuiElement` helpers, `ButtonWidget`, `LanguageButton`,
+  `TextRenderer` (widths measured from ascii.png, `font.txt` order, unicode pages, formatting codes, shadows).
+- **Deliberately not ported:** the Realms button stays hidden (vanilla shows it only after a network check against
+  Mojang's servers, which the remake must not contact); sounds; the screens behind the buttons (they log "not
+  ported yet"). Date overrides use UTC (no time-zone database), so they can differ from vanilla near midnight.
+- **Launcher:** the "Rust port" build starts `mc-client.exe` (next to the launcher, or `target/release`).
+- **Not yet verified:** there is no differential test for rendering yet. Planned: screenshot diffs against the
+  original client at fixed window sizes (`mc-client --screenshot <png> --frames N` exists for that), with the
+  unseeded parts (splash, panorama time) pinned.

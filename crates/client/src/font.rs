@@ -1,0 +1,403 @@
+//! `TextRenderer` (the default font, `textures/font/ascii.png`), bug-for-bug: glyph widths measured from the
+//! image's alpha at load, `font.txt` order (`SharedConstants.VALID_CHAT_CHARACTERS`) mapping characters to glyphs
+//! 32.., the unicode pages (`glyph_sizes.bin`) for everything else, formatting codes, the shadow pass.
+//! Not ported: bidirectional shaping (off by default) and the anaglyph colour table.
+
+// Signatures mirror the original methods (vanilla passes many ints).
+#![allow(clippy::too_many_arguments)]
+
+use crate::resources::Resources;
+use mc_jvm::JavaRandom;
+use render_gl::{gl, Image, Tesselator, Texture};
+use std::collections::HashMap;
+
+pub struct TextRenderer {
+    character_widths: [i32; 256],
+    pub font_height: i32,
+    /// `random` (obfuscated text): unseeded in vanilla.
+    random: JavaRandom,
+    glyph_sizes: Vec<u8>,
+    colors: [i32; 32],
+    valid_chars: Vec<char>,
+    font: Texture,
+    pages: HashMap<u32, Texture>,
+    unicode: bool,
+    x: f32,
+    y: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+    obfuscated: bool,
+    bold: bool,
+    italic: bool,
+    underlined: bool,
+    strikethrough: bool,
+}
+
+impl TextRenderer {
+    pub fn new(res: &mut Resources, seed: i64) -> Result<Self, String> {
+        let image = Image::decode_png(&res.get("textures/font/ascii.png")?)?;
+        let font = Texture::upload(&image);
+        let mut colors = [0; 32];
+        for (i, c) in colors.iter_mut().enumerate() {
+            let i = i as i32;
+            let base = (i >> 3 & 1) * 85;
+            let mut r = (i >> 2 & 1) * 170 + base;
+            let mut g = (i >> 1 & 1) * 170 + base;
+            let mut b = (i & 1) * 170 + base;
+            if i == 6 {
+                r += 85;
+            }
+            if i >= 16 {
+                r /= 4;
+                g /= 4;
+                b /= 4;
+            }
+            *c = (r & 0xFF) << 16 | (g & 0xFF) << 8 | b & 0xFF;
+        }
+        // SharedConstants.getValidChatCharString: font.txt without "#" lines, concatenated
+        let text = String::from_utf8_lossy(&res.root("font.txt")?).into_owned();
+        let valid_chars: Vec<char> = text.lines().filter(|l| !l.starts_with('#')).flat_map(|l| l.chars()).collect();
+        let mut glyph_sizes = res.get("font/glyph_sizes.bin")?;
+        glyph_sizes.resize(65536, 0);
+        let mut t = Self {
+            character_widths: [0; 256],
+            font_height: 9,
+            random: JavaRandom::new(seed),
+            glyph_sizes,
+            colors,
+            valid_chars,
+            font,
+            pages: HashMap::new(),
+            unicode: false,
+            x: 0.0,
+            y: 0.0,
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+            obfuscated: false,
+            bold: false,
+            italic: false,
+            underlined: false,
+            strikethrough: false,
+        };
+        t.measure(&image);
+        Ok(t)
+    }
+
+    /// `init()`: each glyph's width from the rightmost column with any non-transparent pixel.
+    fn measure(&mut self, img: &Image) {
+        let (w, h) = (img.width as i32, img.height as i32);
+        let cell_h = h / 16;
+        let cell_w = w / 16;
+        let spacing = 1;
+        let scale = 8.0f32 / cell_w as f32;
+        for i in 0..256 {
+            let (col, row) = (i % 16, i / 16);
+            if i == 32 {
+                self.character_widths[i as usize] = 3 + spacing;
+            }
+            let mut x = cell_w - 1;
+            while x >= 0 {
+                let px = col * cell_w + x;
+                let mut empty = true;
+                let mut y = 0;
+                while y < cell_h && empty {
+                    let py = row * cell_w + y;
+                    if img.argb(px as u32, py as u32) >> 24 & 0xFF != 0 {
+                        empty = false;
+                    }
+                    y += 1;
+                }
+                if !empty {
+                    break;
+                }
+                x -= 1;
+            }
+            x += 1;
+            self.character_widths[i as usize] = (0.5 + (x as f32 * scale) as f64) as i32 + spacing;
+        }
+    }
+
+    fn index_of(&self, c: char) -> i32 {
+        self.valid_chars.iter().position(|&v| v == c).map_or(-1, |p| p as i32)
+    }
+
+    fn draw_glyph(&mut self, res: &mut Resources, index: i32, c: char, italic: bool) -> f32 {
+        if c == ' ' {
+            4.0
+        } else if index > 0 && !self.unicode {
+            self.draw_basic_glyph(index + 32, italic)
+        } else {
+            self.draw_unicode_glyph(res, c, italic)
+        }
+    }
+
+    fn draw_basic_glyph(&mut self, index: i32, italic: bool) -> f32 {
+        let u = (index % 16 * 8) as f32;
+        let v = (index / 16 * 8) as f32;
+        let slant = if italic { 1.0f32 } else { 0.0 };
+        self.font.bind();
+        let w = self.character_widths[index as usize] as f32 - 0.01;
+        unsafe {
+            gl::Begin(gl::TRIANGLE_STRIP);
+            gl::TexCoord2f(u / 128.0, v / 128.0);
+            gl::Vertex3f(self.x + slant, self.y, 0.0);
+            gl::TexCoord2f(u / 128.0, (v + 7.99) / 128.0);
+            gl::Vertex3f(self.x - slant, self.y + 7.99, 0.0);
+            gl::TexCoord2f((u + w - 1.0) / 128.0, v / 128.0);
+            gl::Vertex3f(self.x + w - 1.0 + slant, self.y, 0.0);
+            gl::TexCoord2f((u + w - 1.0) / 128.0, (v + 7.99) / 128.0);
+            gl::Vertex3f(self.x + w - 1.0 - slant, self.y + 7.99, 0.0);
+            gl::End();
+        }
+        self.character_widths[index as usize] as f32
+    }
+
+    fn draw_unicode_glyph(&mut self, res: &mut Resources, c: char, italic: bool) -> f32 {
+        let ci = c as u32;
+        if ci > 0xFFFF || self.glyph_sizes[ci as usize] == 0 {
+            return 0.0;
+        }
+        let page = ci / 256;
+        let tex = match self.pages.get(&page) {
+            Some(t) => *t,
+            None => {
+                let path = format!("textures/font/unicode_page_{page:02x}.png");
+                let t = match res.get(&path).and_then(|b| Image::decode_png(&b)) {
+                    Ok(img) => Texture::upload(&img),
+                    Err(_) => Texture::blank(256, 256),
+                };
+                self.pages.insert(page, t);
+                t
+            }
+        };
+        tex.bind();
+        let size = self.glyph_sizes[ci as usize];
+        let start = (size >> 4) as f32;
+        let end = (size & 15) as f32 + 1.0;
+        let u = (ci % 16 * 16) as f32 + start;
+        let v = ((ci & 255) / 16 * 16) as f32;
+        let w = end - start - 0.02;
+        let slant = if italic { 1.0f32 } else { 0.0 };
+        unsafe {
+            gl::Begin(gl::TRIANGLE_STRIP);
+            gl::TexCoord2f(u / 256.0, v / 256.0);
+            gl::Vertex3f(self.x + slant, self.y, 0.0);
+            gl::TexCoord2f(u / 256.0, (v + 15.98) / 256.0);
+            gl::Vertex3f(self.x - slant, self.y + 7.99, 0.0);
+            gl::TexCoord2f((u + w) / 256.0, v / 256.0);
+            gl::Vertex3f(self.x + w / 2.0 + slant, self.y, 0.0);
+            gl::TexCoord2f((u + w) / 256.0, (v + 15.98) / 256.0);
+            gl::Vertex3f(self.x + w / 2.0 - slant, self.y + 7.99, 0.0);
+            gl::End();
+        }
+        (end - start) / 2.0 + 1.0
+    }
+
+    /// `drawWithShadow(text, x, y, color)`.
+    pub fn draw_with_shadow(&mut self, res: &mut Resources, tess: &mut Tesselator, text: &str, x: i32, y: i32, color: i32) -> i32 {
+        self.draw(res, tess, text, x, y, color, true)
+    }
+
+    /// `draw(text, x, y, color, shadow)`.
+    pub fn draw(&mut self, res: &mut Resources, tess: &mut Tesselator, text: &str, x: i32, y: i32, color: i32, shadow: bool) -> i32 {
+        self.reset();
+        if shadow {
+            let w = self.draw_layer_at(res, tess, text, x + 1, y + 1, color, true);
+            w.max(self.draw_layer_at(res, tess, text, x, y, color, false))
+        } else {
+            self.draw_layer_at(res, tess, text, x, y, color, false)
+        }
+    }
+
+    fn reset(&mut self) {
+        self.obfuscated = false;
+        self.bold = false;
+        self.italic = false;
+        self.underlined = false;
+        self.strikethrough = false;
+    }
+
+    fn draw_layer_at(&mut self, res: &mut Resources, tess: &mut Tesselator, text: &str, x: i32, y: i32, mut color: i32, shadow: bool) -> i32 {
+        if color & -67108864 == 0 {
+            color |= -16777216;
+        }
+        if shadow {
+            color = (color & 16579836) >> 2 | (color & 0xFF000000u32 as i32);
+        }
+        self.r = (color >> 16 & 0xFF) as f32 / 255.0;
+        self.g = (color >> 8 & 0xFF) as f32 / 255.0;
+        self.b = (color & 0xFF) as f32 / 255.0;
+        self.a = (color >> 24 & 0xFF) as f32 / 255.0;
+        unsafe { gl::Color4f(self.r, self.g, self.b, self.a) };
+        self.x = x as f32;
+        self.y = y as f32;
+        self.draw_layer(res, tess, text, shadow);
+        self.x as i32
+    }
+
+    fn draw_layer(&mut self, res: &mut Resources, tess: &mut Tesselator, text: &str, shadow: bool) {
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '\u{a7}' && i + 1 < chars.len() {
+                let code = chars[i + 1].to_lowercase().next().unwrap_or(chars[i + 1]);
+                let mut k = "0123456789abcdefklmnor".find(code).map_or(-1, |p| p as i32);
+                if k < 16 {
+                    self.obfuscated = false;
+                    self.bold = false;
+                    self.strikethrough = false;
+                    self.underlined = false;
+                    self.italic = false;
+                    if !(0..=15).contains(&k) {
+                        k = 15;
+                    }
+                    if shadow {
+                        k += 16;
+                    }
+                    let col = self.colors[k as usize];
+                    unsafe { gl::Color4f((col >> 16) as f32 / 255.0, (col >> 8 & 0xFF) as f32 / 255.0, (col & 0xFF) as f32 / 255.0, self.a) };
+                } else if k == 16 {
+                    self.obfuscated = true;
+                } else if k == 17 {
+                    self.bold = true;
+                } else if k == 18 {
+                    self.strikethrough = true;
+                } else if k == 19 {
+                    self.underlined = true;
+                } else if k == 20 {
+                    self.italic = true;
+                } else if k == 21 {
+                    self.obfuscated = false;
+                    self.bold = false;
+                    self.strikethrough = false;
+                    self.underlined = false;
+                    self.italic = false;
+                    unsafe { gl::Color4f(self.r, self.g, self.b, self.a) };
+                }
+                i += 2;
+                continue;
+            }
+            let mut index = self.index_of(c);
+            if self.obfuscated && index > 0 {
+                let n = self.valid_chars.len() as i32;
+                loop {
+                    let k = self.random.next_int_bounded(n);
+                    if self.character_widths[(index + 32) as usize] == self.character_widths[(k + 32) as usize] {
+                        index = k;
+                        break;
+                    }
+                }
+            }
+            let shift = if self.unicode { 0.5f32 } else { 1.0 };
+            let shadow_shift = (index <= 0 || self.unicode) && shadow;
+            if shadow_shift {
+                self.x -= shift;
+                self.y -= shift;
+            }
+            let mut w = self.draw_glyph(res, index, c, self.italic);
+            if shadow_shift {
+                self.x += shift;
+                self.y += shift;
+            }
+            if self.bold {
+                self.x += shift;
+                if shadow_shift {
+                    self.x -= shift;
+                    self.y -= shift;
+                }
+                self.draw_glyph(res, index, c, self.italic);
+                self.x -= shift;
+                if shadow_shift {
+                    self.x += shift;
+                    self.y += shift;
+                }
+                w += 1.0;
+            }
+            let fh = (self.font_height / 2) as f32;
+            if self.strikethrough {
+                unsafe { gl::Disable(gl::TEXTURE_2D) };
+                tess.begin();
+                tess.vertex(self.x as f64, (self.y + fh) as f64, 0.0);
+                tess.vertex((self.x + w) as f64, (self.y + fh) as f64, 0.0);
+                tess.vertex((self.x + w) as f64, (self.y + fh - 1.0) as f64, 0.0);
+                tess.vertex(self.x as f64, (self.y + fh - 1.0) as f64, 0.0);
+                tess.end();
+                unsafe { gl::Enable(gl::TEXTURE_2D) };
+            }
+            if self.underlined {
+                let fh = self.font_height as f32;
+                unsafe { gl::Disable(gl::TEXTURE_2D) };
+                tess.begin();
+                let start = if self.underlined { -1.0f32 } else { 0.0 };
+                tess.vertex((self.x + start) as f64, (self.y + fh) as f64, 0.0);
+                tess.vertex((self.x + w) as f64, (self.y + fh) as f64, 0.0);
+                tess.vertex((self.x + w) as f64, (self.y + fh - 1.0) as f64, 0.0);
+                tess.vertex((self.x + start) as f64, (self.y + fh - 1.0) as f64, 0.0);
+                tess.end();
+                unsafe { gl::Enable(gl::TEXTURE_2D) };
+            }
+            self.x += w as i32 as f32;
+            i += 1;
+        }
+    }
+
+    /// `getWidth(text)`: formatting codes count 0; bold (`§l`) adds 1 per character until `§r`.
+    pub fn width(&self, text: &str) -> i32 {
+        let chars: Vec<char> = text.chars().collect();
+        let mut total = 0;
+        let mut bold = false;
+        let mut i = 0;
+        while i < chars.len() {
+            let mut c = chars[i];
+            let mut w = self.char_width(c);
+            if w < 0 && i < chars.len() - 1 {
+                i += 1;
+                c = chars[i];
+                if c == 'l' || c == 'L' {
+                    bold = true;
+                } else if c == 'r' || c == 'R' {
+                    bold = false;
+                }
+                w = 0;
+            }
+            total += w;
+            if bold {
+                total += 1;
+            }
+            i += 1;
+        }
+        total
+    }
+
+    /// `getWidth(char)`.
+    pub fn char_width(&self, c: char) -> i32 {
+        if c == '\u{a7}' {
+            return -1;
+        }
+        if c == ' ' {
+            return 4;
+        }
+        let i = self.index_of(c);
+        if i >= 0 && !self.unicode {
+            return self.character_widths[(i + 32) as usize];
+        }
+        let ci = c as u32;
+        if ci <= 0xFFFF && self.glyph_sizes[ci as usize] != 0 {
+            let start = (self.glyph_sizes[ci as usize] >> 4) as i32;
+            let mut end = (self.glyph_sizes[ci as usize] & 15) as i32;
+            let mut start = start;
+            if end > 7 {
+                end = 15;
+                start = 0;
+            }
+            end += 1;
+            return (end - start) / 2 + 1;
+        }
+        0
+    }
+}
