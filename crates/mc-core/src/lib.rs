@@ -2,6 +2,9 @@
 //! recorded from the original game (`oracle/`, `tools/scripts/oracle.py`); see docs/FIDELITY.md.
 
 pub mod biome;
+pub mod block;
+mod block_table;
+pub mod chunk;
 pub mod biome_layer;
 pub mod biome_source;
 pub mod compression;

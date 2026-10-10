@@ -1,0 +1,137 @@
+//! The static block registry of `net.minecraft.block.Block` after `Block.<clinit>`: per-id properties and the
+//! static arrays (`OPACITIES`, `LIGHT`, `IS_TRANSLUCENT`, ...). The table itself is generated from the original
+//! (`block_table.rs`, D24); behaviour (ticks, placement, ...) is ported per block class as needed.
+
+pub use crate::block_table::Material;
+use crate::block_table::{BLOCKS, INDEX};
+
+/// `Block.Sounds`.
+#[derive(Debug, PartialEq)]
+pub struct Sounds {
+    pub key: &'static str,
+    pub volume: f32,
+    pub pitch: f32,
+    pub break_sound: &'static str,
+    pub step_sound: &'static str,
+    pub place_sound: &'static str,
+}
+
+/// `Material` properties (`isLiquid()`, `isSolid()`, ... after the constant's chained setters).
+#[derive(Debug, PartialEq)]
+pub struct MaterialProps {
+    pub liquid: bool,
+    pub solid: bool,
+    /// `isOpaque()` (false for translucent materials: leaves, glass, ice, ...).
+    pub opaque: bool,
+    pub blocks_movement: bool,
+    pub flammable: bool,
+    pub replaceable: bool,
+    pub solid_blocking: bool,
+    pub tool_not_required: bool,
+    pub piston_move_behavior: i32,
+    pub can_be_broken_in_adventure_mode: bool,
+    /// `color.id` (`MapColor`).
+    pub map_color: i32,
+}
+
+/// One registered block's properties as left by `Block.<clinit>`.
+#[derive(Debug, PartialEq)]
+pub struct BlockProps {
+    pub id: i32,
+    /// The translation key without "tile." (`setKey`); a few technical blocks have none.
+    pub key: Option<&'static str>,
+    pub sprite_name: Option<&'static str>,
+    /// The original class's simple name (`StoneBlock`, `FlowingLiquidBlock`, ...).
+    pub class: &'static str,
+    pub material: Material,
+    /// `IS_SOLID_RENDER[id]`.
+    pub solid_render: bool,
+    /// `OPACITIES[id]`.
+    pub opacity: i32,
+    /// `IS_TRANSLUCENT[id]`.
+    pub translucent: bool,
+    /// `LIGHT[id]`.
+    pub light: i32,
+    /// `USES_NEIGHBOR_LIGHT[id]`.
+    pub uses_neighbor_light: bool,
+    pub mining_time: f32,
+    pub blast_resistance: f32,
+    pub ticks_randomly: bool,
+    pub has_block_entity: bool,
+    /// Initial `minX, minY, minZ, maxX, maxY, maxZ` (several blocks change these at run time).
+    pub shape: [f64; 6],
+    pub slipperiness: f32,
+    pub gravity: f32,
+    pub is_cube: bool,
+    pub render_type: i32,
+    pub can_ray_trace: bool,
+    /// Value after `<clinit>`; `RedstoneWireBlock` returns a mutable field (`shouldSignal`) toggled during power
+    /// calculation.
+    pub is_signal_source: bool,
+    pub piston_move_behavior: i32,
+    /// `Block.isSolid(id)`.
+    pub is_solid: bool,
+    pub has_stats: bool,
+    pub accepts_immediate_ticks: bool,
+    pub is_analog_signal_source: bool,
+    pub render_layer: i32,
+    /// `isSolidRender()` (the instance method; `solid_render` is the array, which a few blocks override).
+    /// Value after `<clinit>`: for leaves it is `!culling`, which the client changes with its graphics setting
+    /// (`WorldRenderer` calls `LEAVES.setCulling(fancy)`; client-side uses only).
+    pub is_solid_render_fn: bool,
+    pub f_12284928: bool,
+    pub sounds: Sounds,
+}
+
+/// The static arrays have 4096 slots; other ids throw `ArrayIndexOutOfBoundsException` in the original.
+fn check(id: i32) {
+    assert!((0..4096).contains(&id), "ArrayIndexOutOfBoundsException: Block array index {id}");
+}
+
+/// `Block.BY_ID[id]` (`None` where the original has null, including id 0, air). Panics outside 0..4095 like Java.
+pub fn by_id(id: i32) -> Option<&'static BlockProps> {
+    check(id);
+    let k = *INDEX.get(id as usize)?; // ids 256..4095: never registered in 1.6.4
+    if k < 0 { None } else { Some(&BLOCKS[k as usize]) }
+}
+
+/// All registered blocks in id order.
+pub fn all() -> &'static [BlockProps] {
+    &BLOCKS
+}
+
+/// `Block.OPACITIES[id]` (0 for unregistered ids).
+pub fn opacity(id: i32) -> i32 {
+    by_id(id).map_or(0, |b| b.opacity)
+}
+
+/// `Block.LIGHT[id]`.
+pub fn light(id: i32) -> i32 {
+    by_id(id).map_or(0, |b| b.light)
+}
+
+/// `Block.IS_SOLID_RENDER[id]`.
+pub fn is_solid_render(id: i32) -> bool {
+    by_id(id).is_some_and(|b| b.solid_render)
+}
+
+/// `Block.IS_TRANSLUCENT[id]`: `Block.<clinit>` ends with `IS_TRANSLUCENT[0] = true` although air is unregistered.
+pub fn is_translucent(id: i32) -> bool {
+    check(id);
+    id == 0 || by_id(id).is_some_and(|b| b.translucent)
+}
+
+/// `Block.USES_NEIGHBOR_LIGHT[id]`.
+pub fn uses_neighbor_light(id: i32) -> bool {
+    by_id(id).is_some_and(|b| b.uses_neighbor_light)
+}
+
+/// `Block.isSolid(id)`.
+pub fn is_solid(id: i32) -> bool {
+    by_id(id).is_some_and(|b| b.is_solid)
+}
+
+/// `Block.BY_ID[id] != null && Block.BY_ID[id].ticksRandomly()`.
+pub fn ticks_randomly(id: i32) -> bool {
+    by_id(id).is_some_and(|b| b.ticks_randomly)
+}

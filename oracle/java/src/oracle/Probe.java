@@ -34,7 +34,7 @@ public final class Probe {
         File dir = new File(args[0]);
         dir.mkdirs();
         String[] suites = args.length > 1 ? java.util.Arrays.copyOfRange(args, 1, args.length)
-                : new String[] {"random", "math", "sine", "strictlog", "noise", "nbt", "nbtorder", "compress", "region", "streamread", "hmfuzz", "layers", "layerhash", "biomesrc", "terrain", "terrainbiomes"};
+                : new String[] {"random", "math", "sine", "strictlog", "noise", "nbt", "nbtorder", "compress", "region", "streamread", "hmfuzz", "layers", "layerhash", "biomesrc", "terrain", "terrainbiomes", "blocks", "chunknbt"};
         for (String suite : suites) {
             File f = new File(dir, suite + ".golden");
             Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(f), "US-ASCII"), 1 << 16);
@@ -50,6 +50,8 @@ public final class Probe {
                 else if (suite.equals("biomesrc")) new TerrainProbe(w).biomeSource();
                 else if (suite.equals("terrain")) new TerrainProbe(w).terrain();
                 else if (suite.equals("terrainbiomes")) new TerrainProbe(w).terrainBiomes();
+                else if (suite.equals("blocks")) new BlockProbe(w).blocks();
+                else if (suite.equals("chunknbt")) new ChunkProbe(w).chunkNbt();
                 else if (suite.equals("nbt")) new NbtProbe(w, 11L).nbt();
                 else if (suite.equals("nbtorder")) new NbtProbe(w, 12L).nbtOrder();
                 else if (suite.equals("compress")) new NbtProbe(w, 13L).compress();

@@ -1,0 +1,296 @@
+package oracle;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.Writer;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Random;
+import java.util.TreeSet;
+
+import net.minecraft.nbt.NbtByte;
+import net.minecraft.nbt.NbtByteArray;
+import net.minecraft.nbt.NbtCompound;
+import net.minecraft.nbt.NbtInt;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtList;
+import net.minecraft.server.world.ScheduledTick;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.Logger;
+import net.minecraft.world.World;
+import net.minecraft.world.WorldData;
+import net.minecraft.world.chunk.WorldChunk;
+import net.minecraft.world.chunk.WorldChunkSection;
+import net.minecraft.world.chunk.storage.AnvilChunkStorage;
+import net.minecraft.world.gen.chunk.OverworldChunkGenerator;
+
+/**
+ * Golden data for chunk state and Anvil chunk NBT (suite chunknbt), using generated overworld chunks.
+ *
+ * chunkstate <seed> <type> <cx> <cz> <lowestHeight> heights <256 ints> sections <Y nonAir ticking>... sky <x: per
+ *            section skylight bytes>...
+ * chunknbt <seed> <type> <cx> <cz> <time> <populated> <inhabited> ticks <block x y z time priority>... nbt <x:>
+ *          (NbtIo.write of {"Level": writeChunkToNbt(...)} - uncompressed; compression is verified separately)
+ * chunkload <variant> <seed> <type> <cx> <cz> <time> in <x: input nbt> then one of:
+ *          null | err:<Class>[/<Cause>] | ok <chunkX> <chunkZ> sections <Y nonAir ticking>... nbt <x: re-written>
+ *          followed by: worldticks <block x y z time priority>... (the world's tick set after loading, TreeSet order)
+ *          variant 21 runs with dimension.noSky = true.
+ */
+final class ChunkProbe {
+
+    private final Writer out;
+
+    ChunkProbe(Writer out) {
+        this.out = out;
+    }
+
+    private void rec(String op, String... values) throws IOException {
+        out.write(op);
+        for (String v : values) {
+            out.write(' ');
+            out.write(v);
+        }
+        out.write('\n');
+    }
+
+    private static Field f(Class<?> c, String name) throws Exception {
+        Field f = c.getDeclaredField(name);
+        f.setAccessible(true);
+        return f;
+    }
+
+    private static World world(long seed, int type) throws Exception {
+        World w = TerrainProbe.world(seed, TerrainProbe.TYPES[type]);
+        f(ServerWorld.class, "scheduledTicks").set(w, new HashSet<ScheduledTick>());
+        f(ServerWorld.class, "scheduledTicksInOrder").set(w, new TreeSet<ScheduledTick>());
+        f(ServerWorld.class, "scheduledTicksThisTick").set(w, new ArrayList<ScheduledTick>());
+        Logger quiet = (Logger) Proxy.newProxyInstance(Logger.class.getClassLoader(), new Class<?>[] {Logger.class},
+                (proxy, m, args) -> null);
+        f(World.class, "logger").set(w, quiet);
+        return w;
+    }
+
+    private static void setTime(World w, long time) throws Exception {
+        f(WorldData.class, "time").set(w.data, time);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void clearTicks(World w) throws Exception {
+        ((HashSet<ScheduledTick>) f(ServerWorld.class, "scheduledTicks").get(w)).clear();
+        ((TreeSet<ScheduledTick>) f(ServerWorld.class, "scheduledTicksInOrder").get(w)).clear();
+        ((ArrayList<ScheduledTick>) f(ServerWorld.class, "scheduledTicksThisTick").get(w)).clear();
+    }
+
+    private Method writeM;
+
+    private byte[] write(WorldChunk c, World w) throws Exception {
+        if (writeM == null) {
+            writeM = AnvilChunkStorage.class.getDeclaredMethod("writeChunkToNbt", WorldChunk.class, World.class,
+                    NbtCompound.class);
+            writeM.setAccessible(true);
+        }
+        NbtCompound root = new NbtCompound();
+        NbtCompound level = new NbtCompound();
+        root.put("Level", level);
+        writeM.invoke(new AnvilChunkStorage(new File("unused")), c, w, level);
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        NbtIo.write(root, new DataOutputStream(bos));
+        return bos.toByteArray();
+    }
+
+    private static String sections(WorldChunk c) throws Exception {
+        StringBuilder sb = new StringBuilder("sections");
+        Field nonAir = f(WorldChunkSection.class, "nonAirBlockCount");
+        Field ticking = f(WorldChunkSection.class, "randomTickingBlockCount");
+        for (WorldChunkSection s : c.getSections()) {
+            if (s == null) continue;
+            sb.append(' ').append(Probe.i(s.getOffsetY() >> 4)).append(' ').append(Probe.i(nonAir.getInt(s)))
+                    .append(' ').append(Probe.i(ticking.getInt(s)));
+        }
+        return sb.toString();
+    }
+
+    private static NbtCompound read(byte[] b) throws IOException {
+        return NbtIo.read(new DataInputStream(new ByteArrayInputStream(b)));
+    }
+
+    private static NbtCompound section(NbtCompound root, int k) {
+        return (NbtCompound) root.getCompound("Level").getList("Sections").get(k);
+    }
+
+    void chunkNbt() throws Exception {
+        Random g = new Random(24L);
+        AnvilChunkStorage storage = new AnvilChunkStorage(new File("unused"));
+        for (int s = 0; s < 4; s++) {
+            long seed = g.nextLong();
+            int type = s % 2;
+            World w = world(seed, type);
+            OverworldChunkGenerator gen = new OverworldChunkGenerator(w, seed, false);
+            for (int q = 0; q < 6; q++) {
+                int range = q < 4 ? 50 : 1000000;
+                int cx = g.nextInt(2 * range) - range, cz = g.nextInt(2 * range) - range;
+                WorldChunk c = gen.getChunk(cx, cz);
+                // state right after getChunk (sections, height map, initial sky light)
+                StringBuilder heights = new StringBuilder("heights");
+                for (int h : c.heightMap) heights.append(' ').append(Probe.i(h));
+                StringBuilder sky = new StringBuilder("sky");
+                for (WorldChunkSection sec : c.getSections()) {
+                    if (sec != null) sky.append(' ').append(NbtProbe.x(sec.getSkyLightStorage().data));
+                }
+                rec("chunkstate", Probe.l(seed), Probe.i(type), Probe.i(cx), Probe.i(cz), Probe.i(c.lowestHeight),
+                        heights.toString(), sections(c), sky.toString());
+
+                // writeChunkToNbt, with world time, flags and (for some chunks) scheduled ticks
+                long time = q == 0 ? 0L : g.nextInt(3) == 0 ? g.nextLong() : g.nextInt(1000000);
+                setTime(w, time);
+                c.terrainPopulated = g.nextBoolean();
+                c.inhabitedTime = g.nextInt(4) == 0 ? g.nextLong() : g.nextInt(100000);
+                StringBuilder ticks = new StringBuilder("ticks");
+                if (q % 2 == 1) {
+                    @SuppressWarnings("unchecked")
+                    TreeSet<ScheduledTick> inOrder = (TreeSet<ScheduledTick>) f(ServerWorld.class, "scheduledTicksInOrder").get(w);
+                    @SuppressWarnings("unchecked")
+                    ArrayList<ScheduledTick> thisTick = (ArrayList<ScheduledTick>) f(ServerWorld.class, "scheduledTicksThisTick").get(w);
+                    int n = 1 + g.nextInt(8);
+                    for (int k = 0; k < n; k++) {
+                        // positions around the chunk, some outside the 2-block margin
+                        int x = cx * 16 + g.nextInt(24) - 4, z = cz * 16 + g.nextInt(24) - 4, y = g.nextInt(256);
+                        ScheduledTick t = new ScheduledTick(x, y, z, g.nextInt(4) == 0 ? 0 : 1 + g.nextInt(170));
+                        t.setTime(time + (g.nextInt(3) == 0 ? g.nextLong() : g.nextInt(200) - 20));
+                        t.setPriority(g.nextInt(5) - 2);
+                        if (g.nextInt(5) == 0) thisTick.add(t);
+                        else inOrder.add(t);
+                    }
+                    // record the world's ticks in the order getScheduledTicks visits them (TreeSet, then this-tick list)
+                    for (ScheduledTick t : inOrder) ticks.append(' ').append(tick(t));
+                    ticks.append(" thistick");
+                    for (ScheduledTick t : thisTick) ticks.append(' ').append(tick(t));
+                }
+                byte[] nbt = write(c, w);
+                rec("chunknbt", Probe.l(seed), Probe.i(type), Probe.i(cx), Probe.i(cz), Probe.l(time),
+                        Probe.z(c.terrainPopulated), Probe.l(c.inhabitedTime), ticks.toString(), "nbt", NbtProbe.x(nbt));
+                clearTicks(w);
+
+                // loading (createChunkFromNbt) of the written data and of damaged variants, then writing again
+                if (q % 2 == 1) continue; // chunks with ticks: loading them feeds the world tick list (world slice)
+                for (int v = 0; v < VARIANTS; v++) {
+                    NbtCompound root = read(nbt);
+                    if (!mutate(v, root, g, cx, cz)) continue;
+                    ByteArrayOutputStream in = new ByteArrayOutputStream();
+                    NbtIo.write(root, new DataOutputStream(in));
+                    String result;
+                    boolean noSky = v == 21;
+                    w.dimension.noSky = noSky;
+                    try {
+                        WorldChunk l = storage.loadChunk(w, cx, cz, root);
+                        if (l == null) {
+                            result = "null";
+                        } else {
+                            result = "ok " + Probe.i(l.chunkX) + " " + Probe.i(l.chunkZ) + " " + sections(l) + " nbt "
+                                    + NbtProbe.x(write(l, w));
+                        }
+                    } catch (Throwable e) {
+                        Throwable t = e instanceof InvocationTargetException ? e.getCause() : e;
+                        result = NbtProbe.err(t);
+                    }
+                    w.dimension.noSky = false;
+                    @SuppressWarnings("unchecked")
+                    TreeSet<ScheduledTick> loaded = (TreeSet<ScheduledTick>) f(ServerWorld.class, "scheduledTicksInOrder").get(w);
+                    StringBuilder lt = new StringBuilder(" worldticks");
+                    for (ScheduledTick t : loaded) lt.append(' ').append(tick(t));
+                    result += lt;
+                    clearTicks(w);
+                    rec("chunkload", Probe.i(v), Probe.l(seed), Probe.i(type), Probe.i(cx), Probe.i(cz), Probe.l(time),
+                            "in", NbtProbe.x(in.toByteArray()), "then", result);
+                }
+            }
+        }
+    }
+
+    private static String tick(ScheduledTick t) {
+        return Probe.i(t.block) + " " + Probe.i(t.x) + " " + Probe.i(t.y) + " " + Probe.i(t.z) + " " + Probe.l(t.time) + " "
+                + Probe.i(t.priority);
+    }
+
+    static final int VARIANTS = 22;
+
+    /** Applies damage variant v; returns false if it does not apply to this chunk. */
+    private static boolean mutate(int v, NbtCompound root, Random g, int cx, int cz) {
+        NbtCompound level = root.getCompound("Level");
+        NbtList secs = level.getList("Sections");
+        int n = secs.size();
+        switch (v) {
+            case 0: return true; // plain round trip
+            case 1: { // unregistered and randomly ticking block ids in Blocks
+                if (n == 0) return false;
+                for (int k = 0; k < 40; k++) {
+                    byte[] b = section(root, g.nextInt(n)).getByteArray("Blocks");
+                    int[] ids = {174, 200, 255, 2, 18, 59, 8, 10, 52, 95};
+                    b[g.nextInt(4096)] = (byte) ids[g.nextInt(ids.length)];
+                }
+                return true;
+            }
+            case 2: { // an Add array (ids above 255: all unregistered in 1.6.4)
+                if (n == 0) return false;
+                byte[] add = new byte[2048];
+                for (int k = 0; k < 30; k++) add[g.nextInt(2048)] = (byte) g.nextInt(256);
+                section(root, g.nextInt(n)).putByteArray("Add", add);
+                return true;
+            }
+            case 3: level.remove("Biomes"); return true;
+            case 4: level.putByteArray("Biomes", new byte[100]); return true;
+            case 5: { // sections in reverse order
+                NbtList r = new NbtList("Sections");
+                for (int k = n - 1; k >= 0; k--) r.addElement(secs.get(k));
+                level.put("Sections", r);
+                return true;
+            }
+            case 6: { // duplicate Y: a later section wins
+                if (n < 2) return false;
+                section(root, n - 1).putByte("Y", (byte) (section(root, 0).getByte("Y")));
+                return true;
+            }
+            case 7: if (n == 0) return false; section(root, 0).putByte("Y", (byte) 16); return true;
+            case 8: if (n == 0) return false; section(root, 0).putByteArray("Blocks", new byte[100]); return true;
+            case 9: if (n == 0) return false; section(root, 0).put("Y", new NbtInt("Y", 1)); return true;
+            case 10: level.putInt("xPos", cx + 1); return true; // relocation (the fix writes to the wrong compound)
+            case 11: root.remove("Level"); return true;
+            case 12: level.remove("Sections"); return true;
+            case 13: level.remove("HeightMap"); return true;
+            case 14: if (n == 0) return false; section(root, 0).putByteArray("SkyLight", new byte[10]); return true;
+            case 15: if (n == 0) return false; section(root, 0).remove("Blocks"); return true;
+            case 16: if (n == 0) return false; section(root, 0).putByte("Y", (byte) -1); return true;
+            case 17: if (n == 0) return false; section(root, 0).putByteArray("Add", new byte[101]); return true;
+            case 18: if (n == 0) return false; section(root, 0).putByteArray("Data", new byte[100]); return true;
+            case 19: case 20: { // TileTicks: valid entries (incl. block 0), and for 20 a broken third entry
+                NbtList ticks = new NbtList("TileTicks");
+                for (int k = 0; k < 3; k++) {
+                    NbtCompound t = new NbtCompound();
+                    t.putInt("i", k == 0 ? 0 : 1 + g.nextInt(170));
+                    t.putInt("x", cx * 16 + k * 3);
+                    t.putInt("y", 10 + k);
+                    t.putInt("z", cz * 16 + k);
+                    t.putInt("t", g.nextInt(100) - 10);
+                    t.putInt("p", g.nextInt(3) - 1);
+                    if (v == 20 && k == 2) t.putShort("y", (short) 5);
+                    ticks.addElement(t);
+                }
+                level.put("TileTicks", ticks);
+                return true;
+            }
+            case 21: return true; // loaded and re-written in a world without sky light (dimension.noSky)
+            default: throw new IllegalArgumentException();
+        }
+    }
+
+    @SuppressWarnings("unused")
+    private static final Class<?>[] KEEP = {NbtByte.class, NbtByteArray.class};
+}

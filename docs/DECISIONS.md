@@ -305,3 +305,28 @@ through `world.setRandomSeed` and draw from it, and structure starts and saved d
 structures slice must model this, because it changes later `World.random` draws.
 **BiomeCache** is not ported: it memoizes values that are independent of the window (D22), and its
 wall-clock expiry never changes a value.
+
+## D24. Block registry as a generated table; chunk NBT modelled with raw entities
+**Block table.** `Block.<clinit>` builds 163 blocks from about 110 classes with chained setters. The
+per-block *data* the game reads from static arrays and fields (opacity, light, translucency,
+`USES_NEIGHBOR_LIGHT`, strength, blast resistance, shape, material, sounds, ...) is captured from the original
+(`blocks` suite) and turned into `crates/mc-core/src/block_table.rs` by `tools/scripts/gen_block_table.py`. Floats
+are stored as raw bits. `tests/oracle_blocks.rs` parses the golden file on its own and checks every field plus all
+4,096 static-array slots, so a stale or hand-edited table fails. Block *behaviour* (ticks, placement,
+neighbour updates) is ported per class when a slice needs it. Alternative rejected: hand-porting 163
+constructor chains, which is error-prone for pure data.
+**Chunks.** `chunk.rs` ports sections, `populateHeightMap` and Anvil chunk NBT. Arrays read from files keep
+their stored length, because the original only fails when an access goes out of bounds. Loading errors
+(`ArrayIndexOutOfBounds`, `CrashException`) are returned as values; the game catches them and regenerates the
+chunk. Vanilla behaviours kept: `validateBlockCounters` erases unregistered block ids (data loss for modded
+ids), relocation writes `xPos`/`zPos` to the root and reloads with the wrong position, `getScheduledTicks`
+uses an asymmetric margin `[x*16-2, x*16+16)`, and no `TileTicks` tag is written when there are no ticks.
+Stored ticks are returned in read order *as they are read*. When loading fails part-way, the ticks before the
+failure have already reached the world and stay scheduled, although the chunk is regenerated (verified).
+`loadScheduledTick` gives block-0 ticks time 0, not delay + world time (verified).
+**Not yet modelled:** entities and block entities. The original instantiates them on load (and can throw on bad
+entity NBT), drops unknown ids, takes entity ids from a global counter (twice on relocation), and re-serializes
+them in its own order. Until entities are ported, `load_nbt` refuses chunks that have any
+(`ChunkError::EntitiesNotPorted`) rather than writing back something vanilla would not (review finding).
+Also from review: two table values change at run time and are documented on the fields. `LEAVES.isSolidRender()`
+follows the client's graphics setting, and redstone wire's `isSignalSource()` is a mutable field.

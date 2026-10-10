@@ -1,0 +1,543 @@
+//! `WorldChunk`, `WorldChunkSection`, `ChunkNibbleStorage` and the chunk NBT of `AnvilChunkStorage`, bug-for-bug.
+//!
+//! Arrays read from NBT keep whatever length the file had (the original stores them as given and only fails when
+//! an access is out of bounds), so they are `Vec`s here. Entities and block entities are not ported yet: loading a
+//! chunk that has any is refused with [`ChunkError::EntitiesNotPorted`] (the original instantiates, drops and
+//! re-serializes them, which cannot be reproduced yet; D24).
+
+use crate::block;
+use crate::nbt::{Nbt, NbtCompound, NbtList};
+
+/// `ChunkNibbleStorage` with the layout every chunk array uses (`zBitOffset` 4): index `y << 8 | z << 4 | x`.
+fn nibble_get(data: &[u8], x: i32, y: i32, z: i32) -> Option<i32> {
+    let i = (y << 8 | z << 4 | x) as usize;
+    let b = *data.get(i >> 1)? as i32;
+    Some(if i & 1 == 0 { b & 15 } else { b >> 4 & 15 })
+}
+
+fn nibble_set(data: &mut [u8], x: i32, y: i32, z: i32, value: i32) {
+    let i = (y << 8 | z << 4 | x) as usize;
+    let b = &mut data[i >> 1];
+    *b = if i & 1 == 0 { (*b as i32 & 240 | value & 15) as u8 } else { (*b as i32 & 15 | (value & 15) << 4) as u8 };
+}
+
+/// A Java exception escaping chunk loading (`ServerChunkCache` catches it, logs it and generates the chunk anew).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChunkError {
+    /// `ArrayIndexOutOfBoundsException` (short arrays, section `Y` outside 0..15).
+    ArrayIndexOutOfBounds,
+    /// `CrashException` from a typed NBT getter (`ClassCastException`: the tag has another type).
+    WrongTagType,
+    /// A raw `ClassCastException` (a list element that is not a compound).
+    ClassCast,
+    /// Not a Java outcome: the chunk has entities or block entities, which are not ported yet.
+    EntitiesNotPorted,
+}
+
+impl ChunkError {
+    pub fn java_name(self) -> &'static str {
+        match self {
+            ChunkError::ArrayIndexOutOfBounds => "ArrayIndexOutOfBoundsException",
+            ChunkError::WrongTagType => "CrashException/ClassCastException",
+            ChunkError::ClassCast => "ClassCastException",
+            ChunkError::EntitiesNotPorted => "(entities not ported)",
+        }
+    }
+}
+
+/// `WorldChunkSection`: 16x16x16 blocks.
+#[derive(Clone, Debug)]
+pub struct Section {
+    offset_y: i32,
+    non_air: i32,
+    random_ticking: i32,
+    /// `blockIdsLower` (4096 bytes when created by the game; as stored when loaded).
+    pub blocks: Vec<u8>,
+    /// `blockIdsUpper` ("Add"): high nibble of ids above 255.
+    pub add: Option<Vec<u8>>,
+    pub data: Vec<u8>,
+    pub block_light: Vec<u8>,
+    pub sky_light: Option<Vec<u8>>,
+}
+
+impl Section {
+    pub fn new(offset_y: i32, has_sky_light: bool) -> Self {
+        Self {
+            offset_y,
+            non_air: 0,
+            random_ticking: 0,
+            blocks: vec![0; 4096],
+            add: None,
+            data: vec![0; 2048],
+            block_light: vec![0; 2048],
+            sky_light: has_sky_light.then(|| vec![0; 2048]),
+        }
+    }
+
+    pub fn offset_y(&self) -> i32 {
+        self.offset_y
+    }
+
+    pub fn non_air_block_count(&self) -> i32 {
+        self.non_air
+    }
+
+    pub fn random_ticking_block_count(&self) -> i32 {
+        self.random_ticking
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.non_air == 0
+    }
+
+    fn try_get_block(&self, x: i32, y: i32, z: i32) -> Result<i32, ChunkError> {
+        let lower = *self.blocks.get((y << 8 | z << 4 | x) as usize).ok_or(ChunkError::ArrayIndexOutOfBounds)? as i32;
+        match &self.add {
+            Some(add) => Ok(nibble_get(add, x, y, z).ok_or(ChunkError::ArrayIndexOutOfBounds)? << 8 | lower),
+            None => Ok(lower),
+        }
+    }
+
+    pub fn get_block(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.try_get_block(x, y, z).expect("ArrayIndexOutOfBoundsException")
+    }
+
+    /// `setBlock`, including its random-ticking counter bookkeeping.
+    pub fn set_block(&mut self, x: i32, y: i32, z: i32, id: i32) {
+        assert!((0..4096).contains(&id), "ArrayIndexOutOfBoundsException: Block.BY_ID[{id}]");
+        let old = self.get_block(x, y, z);
+        let ticks = block::ticks_randomly;
+        if old == 0 && id != 0 {
+            self.non_air += 1;
+            if ticks(id) {
+                self.random_ticking += 1;
+            }
+        } else if old != 0 && id == 0 {
+            self.non_air -= 1;
+            if ticks(old) {
+                self.random_ticking -= 1;
+            }
+        } else if !ticks(old) || ticks(id) {
+            if !ticks(old) && ticks(id) {
+                self.random_ticking += 1;
+            }
+        } else {
+            self.random_ticking -= 1;
+        }
+        self.blocks[(y << 8 | z << 4 | x) as usize] = (id & 0xFF) as u8;
+        if id > 255 {
+            let len = self.blocks.len() >> 1; // new ChunkNibbleStorage(blockIdsLower.length, 4)
+            let add = self.add.get_or_insert_with(|| vec![0; len]);
+            nibble_set(add, x, y, z, (id & 3840) >> 8);
+        } else if let Some(add) = &mut self.add {
+            nibble_set(add, x, y, z, 0);
+        }
+    }
+
+    pub fn get_sky_light(&self, x: i32, y: i32, z: i32) -> i32 {
+        nibble_get(self.sky_light.as_ref().expect("NullPointerException"), x, y, z).expect("ArrayIndexOutOfBoundsException")
+    }
+
+    pub fn set_sky_light(&mut self, x: i32, y: i32, z: i32, light: i32) {
+        nibble_set(self.sky_light.as_mut().expect("NullPointerException"), x, y, z, light);
+    }
+
+    pub fn get_block_light(&self, x: i32, y: i32, z: i32) -> i32 {
+        nibble_get(&self.block_light, x, y, z).expect("ArrayIndexOutOfBoundsException")
+    }
+
+    pub fn get_metadata(&self, x: i32, y: i32, z: i32) -> i32 {
+        nibble_get(&self.data, x, y, z).expect("ArrayIndexOutOfBoundsException")
+    }
+
+    /// `validateBlockCounters`: recounts, and **erases unregistered block ids** (vanilla data loss for ids without
+    /// a block, e.g. from mods). Iterates x, then y, then z, like the original.
+    fn validate_block_counters(&mut self) -> Result<(), ChunkError> {
+        self.non_air = 0;
+        self.random_ticking = 0;
+        for x in 0..16 {
+            for y in 0..16 {
+                for z in 0..16 {
+                    let id = self.try_get_block(x, y, z)?;
+                    if id > 0 {
+                        match block::by_id(id) {
+                            None => {
+                                self.blocks[(y << 8 | z << 4 | x) as usize] = 0;
+                                if let Some(add) = &mut self.add {
+                                    nibble_set(add, x, y, z, 0);
+                                }
+                            }
+                            Some(b) => {
+                                self.non_air += 1;
+                                if b.ticks_randomly {
+                                    self.random_ticking += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A pending block tick as `AnvilChunkStorage` writes it (`ScheduledTick`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickEntry {
+    pub block: i32,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    /// Absolute world time.
+    pub time: i64,
+    pub priority: i32,
+}
+
+/// A `TileTicks` entry as stored (`t` relative to the world time at saving).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredTick {
+    pub block: i32,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub delay: i32,
+    pub priority: i32,
+}
+
+impl StoredTick {
+    /// The absolute time `ServerWorld.loadScheduledTick` gives it: `delay + worldTime`, but only when `block > 0`
+    /// (a tick for block 0 keeps time 0).
+    pub fn world_time(&self, world_time: i64) -> i64 {
+        if self.block > 0 { (self.delay as i64).wrapping_add(world_time) } else { 0 }
+    }
+}
+
+/// `WorldChunk` (the data part).
+#[derive(Clone, Debug)]
+pub struct Chunk {
+    pub x: i32,
+    pub z: i32,
+    pub sections: [Option<Box<Section>>; 16],
+    /// Per-column biome ids, index `z << 4 | x`; 255 = not yet computed. Length as stored when loaded.
+    pub biomes: Vec<u8>,
+    /// Index `z << 4 | x`. Length as stored when loaded.
+    pub height_map: Vec<i32>,
+    pub precipitation_height: [i32; 256],
+    pub lowest_height: i32,
+    pub terrain_populated: bool,
+    pub inhabited_time: i64,
+}
+
+impl Chunk {
+    /// `new WorldChunk(world, chunkX, chunkZ)`.
+    pub fn empty(x: i32, z: i32) -> Self {
+        Self {
+            x,
+            z,
+            sections: Default::default(),
+            biomes: vec![255; 256],
+            height_map: vec![0; 256],
+            precipitation_height: [-999; 256],
+            lowest_height: 0,
+            terrain_populated: false,
+            inhabited_time: 0,
+        }
+    }
+
+    /// `new WorldChunk(world, blocks, chunkX, chunkZ)`: blocks indexed `x << 11 | z << 7 | y`, height `len / 256`.
+    /// Ids are Java bytes (signed); ids of 128 and above would crash the original here (`BY_ID[negative]`).
+    pub fn from_blocks(blocks: &[u8], x: i32, z: i32, has_sky_light: bool) -> Self {
+        let mut c = Self::empty(x, z);
+        let height = (blocks.len() / 256) as i32;
+        for bx in 0..16 {
+            for bz in 0..16 {
+                for y in 0..height {
+                    let id = blocks[(bx << 11 | bz << 7 | y) as usize] as i8 as i32;
+                    assert!(id >= 0, "ArrayIndexOutOfBoundsException: block id {id} in a generated chunk");
+                    if id != 0 {
+                        let s = c.sections[(y >> 4) as usize]
+                            .get_or_insert_with(|| Box::new(Section::new((y >> 4) << 4, has_sky_light)));
+                        s.set_block(bx, y & 15, bz, id);
+                    }
+                }
+            }
+        }
+        c
+    }
+
+    pub fn get_block(&self, x: i32, y: i32, z: i32) -> i32 {
+        if y >> 4 >= 16 {
+            return 0;
+        }
+        self.sections[(y >> 4) as usize].as_ref().map_or(0, |s| s.get_block(x, y & 15, z))
+    }
+
+    fn highest_section_offset(&self) -> i32 {
+        self.sections.iter().rev().flatten().next().map_or(0, |s| s.offset_y)
+    }
+
+    /// `populateHeightMap`: height map, lowest height and the initial straight-down sky light. (It also marks every
+    /// column for a later gap re-check, which is world lighting and not modelled here.)
+    pub fn populate_height_map(&mut self, has_sky_light: bool) {
+        let top = self.highest_section_offset();
+        self.lowest_height = i32::MAX;
+        for x in 0..16 {
+            for z in 0..16 {
+                self.precipitation_height[(x + (z << 4)) as usize] = -999;
+                let mut y = top + 16 - 1;
+                while y > 0 {
+                    if block::opacity(self.get_block(x, y - 1, z)) != 0 {
+                        self.height_map[(z << 4 | x) as usize] = y;
+                        if y < self.lowest_height {
+                            self.lowest_height = y;
+                        }
+                        break;
+                    }
+                    y -= 1;
+                }
+                if has_sky_light {
+                    let mut light = 15;
+                    let mut y = top + 16 - 1;
+                    loop {
+                        light -= block::opacity(self.get_block(x, y, z));
+                        if light > 0 {
+                            if let Some(s) = &mut self.sections[(y >> 4) as usize] {
+                                s.set_sky_light(x, y & 15, z, light);
+                            }
+                        }
+                        y -= 1;
+                        if y <= 0 || light <= 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `AnvilChunkStorage.writeChunkToNbt` into a new `Level` compound.
+    ///
+    /// `world_ticks` are all of the world's pending ticks in the order `ServerWorld.getScheduledTicks` visits them
+    /// (the ordered set, then the current-tick list); those with x in `[chunkX*16 - 2, chunkX*16 + 16)` and the same
+    /// for z (the original's asymmetric margin) are written. No match: no `TileTicks` tag at all.
+    pub fn write_nbt(&self, world_time: i64, has_sky_light: bool, world_ticks: &[TickEntry]) -> NbtCompound {
+        let mut nbt = NbtCompound::new();
+        nbt.put("xPos", Nbt::Int(self.x));
+        nbt.put("zPos", Nbt::Int(self.z));
+        nbt.put("LastUpdate", Nbt::Long(world_time));
+        nbt.put("HeightMap", Nbt::IntArray(self.height_map.clone()));
+        nbt.put("TerrainPopulated", Nbt::Byte(self.terrain_populated as i8));
+        nbt.put("InhabitedTime", Nbt::Long(self.inhabited_time));
+        let mut sections = NbtList::new();
+        for s in self.sections.iter().flatten() {
+            let mut c = NbtCompound::new();
+            c.put("Y", Nbt::Byte((s.offset_y >> 4 & 0xFF) as u8 as i8));
+            c.put("Blocks", Nbt::ByteArray(s.blocks.clone()));
+            if let Some(add) = &s.add {
+                c.put("Add", Nbt::ByteArray(add.clone()));
+            }
+            c.put("Data", Nbt::ByteArray(s.data.clone()));
+            c.put("BlockLight", Nbt::ByteArray(s.block_light.clone()));
+            if has_sky_light {
+                c.put("SkyLight", Nbt::ByteArray(s.sky_light.clone().expect("NullPointerException")));
+            } else {
+                c.put("SkyLight", Nbt::ByteArray(vec![0; s.block_light.len()]));
+            }
+            sections.add(Nbt::Compound(c));
+        }
+        nbt.put("Sections", Nbt::List(sections));
+        nbt.put("Biomes", Nbt::ByteArray(self.biomes.clone()));
+        // No entities / block entities yet (loading refuses chunks that have them).
+        nbt.put("Entities", Nbt::List(NbtList::new()));
+        nbt.put("TileEntities", Nbt::List(NbtList::new()));
+        let x0 = (self.x << 4).wrapping_sub(2);
+        let x1 = x0.wrapping_add(16 + 2);
+        let z0 = (self.z << 4).wrapping_sub(2);
+        let z1 = z0.wrapping_add(16 + 2);
+        let mut ticks = NbtList::new();
+        let mut any = false;
+        for t in world_ticks.iter().filter(|t| t.x >= x0 && t.x < x1 && t.z >= z0 && t.z < z1) {
+            any = true;
+            let mut c = NbtCompound::new();
+            c.put("i", Nbt::Int(t.block));
+            c.put("x", Nbt::Int(t.x));
+            c.put("y", Nbt::Int(t.y));
+            c.put("z", Nbt::Int(t.z));
+            c.put("t", Nbt::Int(t.time.wrapping_sub(world_time) as i32));
+            c.put("p", Nbt::Int(t.priority));
+            ticks.add(Nbt::Compound(c));
+        }
+        if any {
+            nbt.put("TileTicks", Nbt::List(ticks));
+        }
+        nbt
+    }
+
+    /// The chunk-level part of `AnvilChunkStorage.loadChunk(world, chunkX, chunkZ, nbt)` for a chunk file's root
+    /// compound. `Ok(None)`: missing `Level` or `Sections` (logged; the game generates the chunk anew).
+    ///
+    /// `ticks` receives every entry the original hands to `world.loadScheduledTick`, in order, as it reads them:
+    /// when loading fails part-way, the entries before the failure have already reached the world (and stay
+    /// scheduled although the chunk is regenerated). The world de-duplicates them (`ScheduledTick.equals`).
+    ///
+    /// Bug kept: a chunk stored at the wrong position is "relocated" by writing `xPos`/`zPos` into the root compound
+    /// instead of `Level`, so it is loaded again with its stored (wrong) position.
+    pub fn load_nbt(
+        root: &NbtCompound,
+        chunk_x: i32,
+        chunk_z: i32,
+        has_sky_light: bool,
+        ticks: &mut Vec<StoredTick>,
+    ) -> Result<Option<Chunk>, ChunkError> {
+        if !root.contains("Level") {
+            return Ok(None);
+        }
+        let level = get_compound(root, "Level")?;
+        if !level.contains("Sections") {
+            return Ok(None);
+        }
+        let loaded = create_from_nbt(&level, has_sky_light, ticks)?;
+        if loaded.x == chunk_x && loaded.z == chunk_z {
+            return Ok(Some(loaded));
+        }
+        // nbt.putInt("xPos"/"zPos") on the root, then createChunkFromNbt(Level) again: same chunk, and its ticks are
+        // handed to the world a second time (de-duplicated there).
+        Ok(Some(create_from_nbt(&level, has_sky_light, ticks)?))
+    }
+}
+
+// Typed getters of NbtCompound: missing -> default, other tag type -> CrashException(ClassCastException).
+
+fn get_int(c: &NbtCompound, k: &str) -> Result<i32, ChunkError> {
+    match c.get(k) {
+        None => Ok(0),
+        Some(Nbt::Int(v)) => Ok(*v),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
+fn get_long(c: &NbtCompound, k: &str) -> Result<i64, ChunkError> {
+    match c.get(k) {
+        None => Ok(0),
+        Some(Nbt::Long(v)) => Ok(*v),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
+fn get_byte(c: &NbtCompound, k: &str) -> Result<i8, ChunkError> {
+    match c.get(k) {
+        None => Ok(0),
+        Some(Nbt::Byte(v)) => Ok(*v),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
+fn get_byte_array(c: &NbtCompound, k: &str) -> Result<Vec<u8>, ChunkError> {
+    match c.get(k) {
+        None => Ok(Vec::new()),
+        Some(Nbt::ByteArray(v)) => Ok(v.clone()),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
+fn get_int_array(c: &NbtCompound, k: &str) -> Result<Vec<i32>, ChunkError> {
+    match c.get(k) {
+        None => Ok(Vec::new()),
+        Some(Nbt::IntArray(v)) => Ok(v.clone()),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
+fn get_compound(c: &NbtCompound, k: &str) -> Result<NbtCompound, ChunkError> {
+    match c.get(k) {
+        None => Ok(NbtCompound::new()),
+        Some(Nbt::Compound(v)) => Ok(v.copy()),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
+fn get_list(c: &NbtCompound, k: &str) -> Result<NbtList, ChunkError> {
+    match c.get(k) {
+        None => Ok(NbtList::new()),
+        Some(Nbt::List(v)) => Ok(v.clone()),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
+/// `(NbtCompound) list.get(i)`.
+fn as_compound(e: &Nbt) -> Result<&NbtCompound, ChunkError> {
+    match e {
+        Nbt::Compound(c) => Ok(c),
+        _ => Err(ChunkError::ClassCast),
+    }
+}
+
+/// `createChunkFromNbt(world, Level)`.
+fn create_from_nbt(nbt: &NbtCompound, has_sky_light: bool, ticks: &mut Vec<StoredTick>) -> Result<Chunk, ChunkError> {
+    let mut c = Chunk::empty(get_int(nbt, "xPos")?, get_int(nbt, "zPos")?);
+    c.height_map = get_int_array(nbt, "HeightMap")?;
+    c.terrain_populated = get_byte(nbt, "TerrainPopulated")? != 0;
+    c.inhabited_time = get_long(nbt, "InhabitedTime")?;
+    let list = get_list(nbt, "Sections")?;
+    let mut sections: [Option<Box<Section>>; 16] = Default::default();
+    for e in &list.elements {
+        let s = as_compound(e)?;
+        let y = get_byte(s, "Y")? as i32;
+        let mut sec = Section::new(y << 4, has_sky_light);
+        sec.blocks = get_byte_array(s, "Blocks")?;
+        if s.contains("Add") {
+            sec.add = Some(get_byte_array(s, "Add")?);
+        }
+        sec.data = get_byte_array(s, "Data")?;
+        sec.block_light = get_byte_array(s, "BlockLight")?;
+        if has_sky_light {
+            sec.sky_light = Some(get_byte_array(s, "SkyLight")?);
+        }
+        sec.validate_block_counters()?;
+        let slot = sections.get_mut(usize::try_from(y).map_err(|_| ChunkError::ArrayIndexOutOfBounds)?);
+        *slot.ok_or(ChunkError::ArrayIndexOutOfBounds)? = Some(Box::new(sec));
+    }
+    c.sections = sections;
+    if nbt.contains("Biomes") {
+        c.biomes = get_byte_array(nbt, "Biomes")?;
+    }
+    if !get_list(nbt, "Entities")?.elements.is_empty() || !get_list(nbt, "TileEntities")?.elements.is_empty() {
+        return Err(ChunkError::EntitiesNotPorted);
+    }
+    if nbt.contains("TileTicks") {
+        for e in &get_list(nbt, "TileTicks")?.elements {
+            let t = as_compound(e)?;
+            ticks.push(StoredTick {
+                x: get_int(t, "x")?,
+                y: get_int(t, "y")?,
+                z: get_int(t, "z")?,
+                block: get_int(t, "i")?,
+                delay: get_int(t, "t")?,
+                priority: get_int(t, "p")?,
+            });
+        }
+    }
+    Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Entities are not ported: refusing is better than silently writing something vanilla would not (D24).
+    #[test]
+    fn chunks_with_entities_are_refused() {
+        let mut level = NbtCompound::new();
+        level.put("Sections", Nbt::List(NbtList::new()));
+        let mut entities = NbtList::new();
+        let mut pig = NbtCompound::new();
+        pig.put("id", Nbt::String("Pig".into()));
+        entities.add(Nbt::Compound(pig));
+        level.put("Entities", Nbt::List(entities));
+        let mut root = NbtCompound::new();
+        root.put("Level", Nbt::Compound(level));
+        let mut ticks = Vec::new();
+        assert_eq!(Chunk::load_nbt(&root, 0, 0, true, &mut ticks).unwrap_err(), ChunkError::EntitiesNotPorted);
+    }
+}

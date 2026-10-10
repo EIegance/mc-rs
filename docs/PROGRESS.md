@@ -30,11 +30,23 @@
   deviation (extreme coordinates checked for panics); the structure side effect on `World.random` is noted
   in D23.
 
+- Third slice: `mc-core::{block, block_table, chunk}`.
+  - The block registry is generated from the original (`blocks` suite, `tools/scripts/gen_block_table.py`, D24):
+    163 blocks x 40 properties, 33 materials and all 4,096 static-array slots identical.
+  - Chunk sections, `populateHeightMap` and Anvil chunk NBT (`chunknbt` suite, `ChunkProbe`): 24 generated
+    chunk states identical (height map, lowest height, counters, sky light), 24 chunks saved byte-identical
+    (incl. scheduled ticks and their margin), 264 loads of intact and damaged data with the same result and
+    exceptions (incl. worlds without sky light and partial tick loading).
+  - The review found no bug in tested behaviour. Gaps it raised are now covered or gated: chunks with entities
+    are refused until entities are ported, ticks read before a failure are kept, and out-of-range block ids
+    fail like Java.
+
 ### Next 3 steps
-1. Block property table (`Block.BY_ID` statics: opacity, light, translucency, random ticks, ...) dumped from the
-   original, then `WorldChunk` sections + `populateHeightMap` (height map, sky light) for generated chunks.
-2. Chunk NBT <-> chunk data (`AnvilChunkStorage`): a generated chunk saved byte-identically to the original.
-3. Population (lakes, dungeons, ores, decorators, structures), which needs a world with block access across chunks.
+1. World core: chunk map, `World.get/setBlockWithMetadata` (`WorldChunk.setBlockWithMetadataAt`, height map
+   updates) and the light engine (`World.updateLight`, `checkLight`).
+2. A whole-world oracle: run the original server's initial spawn-area generation headlessly (no ticking) and
+   save it. That gives golden region files for generation plus population, cascading included.
+3. Population: lakes, dungeons, ores, decorators and structures, against that oracle (block behaviours as needed).
 
 ## Session 3 — 2026-10-09: save formats (NBT, compression, region files) + launcher world/NBT import
 

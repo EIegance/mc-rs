@@ -50,6 +50,8 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | Biome layers (`Layer.init`, all 16 layers incl. Voronoi; default / largeBiomes / default_1_1) | `mc_core::biome_layer` | `layers` (210 full areas), `layerhash` (1,080 areas, 17.7M cells, every reachable id) | **identical** (D22; vanilla's cross-thread IntCache race not reproduced) |
 | Biome table (fields worldgen reads) + `BiomeSource` (temperatures, downfalls, noise/block biomes, `getBiome`, `isBiomeWithin`, `findBiome` incl. Random use) | `mc_core::{biome, biome_source}` | `biomesrc` (23 biomes, 1,344 records) | **identical** |
 | Overworld raw chunk generation: `buildTerrain`, `generateHeightMap`, `buildSurfaces`, caves, ravines (`getChunk` blocks + biome ids) | `mc_core::overworld` | `terrain` (210 chunks x 4 stage hashes + 63 full arrays, chunk coords up to +-1.87M), `terrainbiomes` (183 chunks centred on every biome) | **identical** (D23) |
+| Block registry: all static block data + 33 Materials (`Block.<clinit>`) | `mc_core::block` (generated table, D24) | `blocks` (163 blocks x 40 properties, 4,096 static-array slots) | **identical** |
+| Chunk sections, `populateHeightMap` (height map, sky light), Anvil chunk NBT write/load incl. damaged data | `mc_core::chunk` | `chunknbt` (24 states, 24 byte-identical writes incl. ticks, 264 loads incl. no-sky worlds and partial tick loading: 156 ok / 24 null / 84 exact exceptions) | **identical**; chunks with entities/block entities refused until entities are ported (D24) |
 | Everything else | — | — | not started (order: DECISIONS D13) |
 
 Java ↔ Rust numeric rules: DECISIONS D15. Hazard 1 (Random) and the MathHelper part of hazard 2 above are now
