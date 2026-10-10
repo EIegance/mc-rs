@@ -87,6 +87,7 @@ fn features_match_oracle() {
     let (mut ops, mut placed, mut sched) = (0, 0, 0);
     let mut per_kind = std::collections::BTreeMap::<String, usize>::new();
     let mut last_hash = 0;
+    let mut prepped = false;
     // the probe's three shared big-oak instances (one per biome in vanilla), and the last one used
     let mut bigs = [LargeOakTreeFeature::new(), LargeOakTreeFeature::new(), LargeOakTreeFeature::new()];
     let mut last_big: Option<LargeOakTreeFeature> = None;
@@ -108,6 +109,10 @@ fn features_match_oracle() {
             }
             "feattime" => world.time = r.v(0).l(),
             "featop" => {
+                if prepped {
+                    last_hash = hash(&world, site.0, site.1);
+                    prepped = false;
+                }
                 let kind = word(r, 1);
                 let (a, b) = (r.v(2).i(), r.v(3).i());
                 let (x, y, z, seed) = (r.v(4).i(), r.v(5).i(), r.v(6).i(), r.v(7).l());
@@ -149,6 +154,14 @@ fn features_match_oracle() {
                     }
                     "giant" => GiantTreeFeature { size: a, log_variant: 3, leaves_variant: 3 }.place(w, rnd, x, y, z),
                     "hugemushroom" => HugeMushroomFeature.place(w, rnd, x, y, z),
+                    "bigoakpreset" => {
+                        let mut f = LargeOakTreeFeature::new();
+                        f.prepare(1.0, 1.0, 1.0);
+                        f.height = a;
+                        let ok = f.place(w, rnd, x, y, z);
+                        last_big = Some(f);
+                        ok
+                    }
                     other => panic!("unknown feature {other}"),
                 };
                 let ctx = format!("line {}: op {} {kind}({a},{b}) at {x},{y},{z}", r.line, r.v(0).i());
@@ -156,6 +169,10 @@ fn features_match_oracle() {
                 let h = hash(&world, site.0, site.1);
                 assert_eq!(h, r.v(9).i(), "{ctx}: blocks/light");
                 assert_eq!(tick_hash(&area_ticks(&world, site.0, site.1)), (r.v(10).i(), r.v(11).i()), "{ctx}: ticks");
+                // how many values the feature drew: the next value of its Random (0 for setblock, no Random)
+                if kind != "setblock" {
+                    assert_eq!(rnd.next_long(), r.v(12).l(), "{ctx}: Random state after place");
+                }
                 if h != last_hash {
                     *per_kind.entry(kind.to_string()).or_default() += 1;
                 }
@@ -177,12 +194,13 @@ fn features_match_oracle() {
             }
             "featprep" => {
                 world.set_block_with_metadata(r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), 0, 2);
+                prepped = true;
             }
             "featendticks" => assert_eq!(area_ticks(&world, site.0, site.1), ticks_of(r), "final ticks"),
             other => panic!("unknown op {other}"),
         }
     }
-    assert_eq!((ops, sched), (831, 270));
+    assert_eq!((ops, sched), (879, 270));
     // coverage: vines and cocoa from jungle/swamp trees
     let (mut vines, mut cocoa, mut mushroom_blocks, mut side_logs) = (0, 0, 0, 0);
     for dx in -3..=3 {

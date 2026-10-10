@@ -559,7 +559,8 @@ impl Default for LargeOakTreeFeature {
 }
 
 impl LargeOakTreeFeature {
-    /// `new LargeOakTreeFeature(false)`. Its `Random` is unseeded in vanilla, but always reseeded before use.
+    /// `new LargeOakTreeFeature(false)` (worldgen, flag 2; saplings use the `true` form with neighbour updates,
+    /// not ported). Its `Random` is unseeded in vanilla, but always reseeded before use.
     /// (`branchDensity` = 1.0 is never read in vanilla and is omitted.)
     pub fn new() -> Self {
         Self {

@@ -446,9 +446,16 @@ owns one instance (`Biome.largeTree`, created in the constructor), and biomes ar
   later big oak of that biome has the same height, and `canPlace` lowers it for good when the trunk line is blocked
   at >= 6 blocks (blocked lower: the placement is refused and the height kept).
 - `prepare(1.0, 1.0, 1.0)` (called by the decorator before every tree) sets `foliageClusterHeight` to 5, never back.
-- Consequence: big oaks depend on what the JVM generated before, including other worlds in the same session
-  (integrated server). The whole-world oracle is reproducible because each capture is a fresh JVM, with every
-  instance's height at 0.
+- Per instance, the height can only go down after it is first set.
+- There is one instance per `Biome` *object*: Jungle and JungleHills, Forest and ForestHills etc. each have their
+  own. `JungleBiome.pickTree` also returns `this.largeTree`.
+- Consequence: big oaks depend on the order chunks were populated since the JVM started, including other worlds
+  in the same session (integrated server; a dedicated server starts fresh). The whole-world oracle is reproducible
+  because each capture is a fresh JVM, with every instance's height at 0; the Rust driver must reproduce the
+  populate order from a fresh start.
+- Not yet relevant, record when cascading generation is ported: a placement that touches an unloaded chunk
+  force-loads it, and population of a neighbour could re-enter the shared instance mid-placement (or throw the
+  decorator's "Already decorating!!"). The Rust world panics on unloaded chunks, which stays the safe stance.
 
 **Port.** `tree::LargeOakTreeFeature` is a mutable struct with the same fields; callers keep one per biome for the
 life of the generator (the population driver will own them, indexed by biome id). The internal `Random` is
@@ -462,12 +469,18 @@ path is ported but dead. Big oaks have no height-limit check: blocks above y 255
 swap is consistent inside, ported literally. Its clearance check accepts saplings. `HugeMushroomFeature` (the
 decorator's `new HugeMushroomFeature()`: random variant, no neighbour updates) keeps the dead condition
 `y >= y + h - 1`. The bonemeal constructor (`HugeMushroomFeature(variant)`) notifies neighbours and is not
-ported.
+ported. Saplings use `LargeOakTreeFeature(true)`, `GiantTreeFeature(true, ...)` and `HugeMushroomFeature(0/1)`, all
+with neighbour updates (flag 3); the Rust types are the worldgen (flag 2) forms only.
 
 **Oracle.** `FeatureProbe.treesPartB` (suite `worldfeatures`): 216 placements on the live original server. Three
 shared big-oak instances stand for three biomes and get `prepare(1, 1, 1)` before each placement; fresh instances
 without `prepare` cover the sapling settings. After each big oak the instance's `height` is recorded (read by
 reflection: it is package-private in the original). Spots are prepared or left as found, with obstacles in the
 trunk line, saplings/leaves in the giant tree's clearance, grass/dirt/mycelium soil, and 16 placements at
-y 240..255. Guard lists: saplings, mycelium, huge-mushroom blocks and cocoa (removal) have no-op callbacks
+y 240..255. **Review follow-up:** every `featop` now also records the feature's `Random.nextLong()` after
+`place`, so the number of values each feature draws is verified (for all features, including part A and the
+plants: in the decorator the same `Random` continues to the next feature). `treeBoundaries` adds 48 boundary
+cases: big-oak trunk obstacle at exactly y+5 (refused, height kept) / y+6 (height lowered to 6), giant-tree stone
+at (x+2, y) / (x+2, y+1) (base radius 1 vs 2), huge-mushroom stone at (x+2, y+3) / (x+2, y+4) (radius switch).
+Each closed gap is confirmed by a mutant that the earlier data missed. Guard lists: saplings, mycelium, huge-mushroom blocks and cocoa (removal) have no-op callbacks
 (checked with superclasses).

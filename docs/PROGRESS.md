@@ -17,6 +17,10 @@
   the big-oak instance height after each of 103 big oaks (11 distinct heights, lowered heights included).
   Debug and release; clippy clean. Mutation check: 17/18 injected bugs caught (missed: platform `sin` for
   fdlibm, the accepted D29 deviation).
+- Review: no divergence. Its coverage gaps are closed: the `Random` state after every placement is now recorded
+  and compared for all 879 placements (catches extra/missing draws), plus 48 boundary cases (big-oak trunk
+  obstacle at y+5 / y+6, giant-tree and huge-mushroom clearance radii). The five mutants that had survived are
+  now caught.
 
 ### Next 3 steps
 1. Lakes, liquid falls/pockets (liquid `onAdded` + immediate ticks), dungeons (block entities, loot), snow/ice.

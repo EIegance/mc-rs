@@ -41,12 +41,13 @@ import net.minecraft.world.gen.feature.VeinFeature;
  *                                               tick sets are then rebuilt from exactly these (HashSet.add, TreeSet.add
  *                                               in this order) so the JDK 8 HashSet layout is reproducible
  * feattime <time>                               world time set after recording (before the placements)
- * featop <i> <kind> <a> <b> <x> <y> <z> <seed> <returned> <hash> <tickcount> <tickhash>
+ * featop <i> <kind> <a> <b> <x> <y> <z> <seed> <returned> <hash> <tickcount> <tickhash> <next>
  *   kinds: vein (VeinFeature(a = block, b = size)), sandpatch (BlockPatchFeature(b = size, a = block)), clay
  *   (ClayPatchFeature(b)), plant (PlantFeature(a)), tallplant (TallPlantFeature(a, b = variant)), deadbush
  *   (DeadBushFeature(a)), sugarcane, cactus, pumpkin, lilypad (a, b unused).
  *   hash: as LightProbe over the 5x5 chunks. tickhash: h = 31*h + v over the 7x7 area's ticks in TreeSet order,
- *   v = block, x, y, z, (int)(time ^ time >>> 32), priority.
+ *   v = block, x, y, z, (int)(time ^ time >>> 32), priority. next: nextLong() of the feature's Random after
+ *   place (proves how many values the feature drew; 0 for setblock).
  * featsched <k> <x> <y> <z> <block> <delay> <priority> <tickcount> <tickhash>    ServerWorld.scheduleTick
  * featendticks ticks ...                         the area's ticks at the end, TreeSet order
  */
@@ -190,9 +191,10 @@ final class FeatureProbe {
                     desc = "clay i:" + Block.CLAY.id + " i:4";
                 }
             }
-            boolean ok = f.place(world, new Random(seed), x, y, z);
+            Random rnd = new Random(seed);
+            boolean ok = f.place(world, rnd, x, y, z);
             rec("featop i:" + op + " " + desc + " i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
-                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash());
+                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
             op++;
         }
 
@@ -228,9 +230,10 @@ final class FeatureProbe {
                 case 7: case 8: f = new PumpkinPatchFeature(); desc = "pumpkin i:0 i:0"; break;
                 default: f = new LilyPadFeature(); desc = "lilypad i:0 i:0"; break;
             }
-            boolean ok = f.place(world, new Random(seed), x, y, z);
+            Random rnd = new Random(seed);
+            boolean ok = f.place(world, rnd, x, y, z);
             rec("featop i:" + op + " " + desc + " i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
-                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash());
+                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
             op++;
         }
 
@@ -248,7 +251,7 @@ final class FeatureProbe {
             if (!unflagged) continue;
             boolean ok = world.setBlockWithMetadata(x, y, z, 0, 0, 2);
             rec("featop i:" + op + " setblock i:0 i:0 i:" + x + " i:" + y + " i:" + z + " l:0 z:" + (ok ? 1 : 0) + " i:"
-                    + chunks.hashPublic(sx, sz) + " " + tickHash());
+                    + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:0");
             op++;
             removed++;
         }
@@ -284,9 +287,10 @@ final class FeatureProbe {
                 case 5: f = new SwampTreeFeature(); desc = "swamp i:0 i:0"; break;
                 default: f = new BushFeature(3, 0); desc = "bush i:3 i:0"; break;
             }
-            boolean ok = f.place(world, new Random(seed), x, y, z);
+            Random rnd = new Random(seed);
+            boolean ok = f.place(world, rnd, x, y, z);
             rec("featop i:" + op + " " + desc + " i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
-                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash());
+                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
             op++;
         }
 
@@ -301,9 +305,10 @@ final class FeatureProbe {
                         if (world.getBlock(x + dx, yy, z + dz) != 0) prep(x + dx, yy, z + dz, 0);
             int base = 6 + g.nextInt(5);
             long seed = g.nextLong();
-            boolean ok = new TreeFeature(false, base, 3, 3, true).place(world, new Random(seed), x, y, z);
+            Random rnd = new Random(seed);
+            boolean ok = new TreeFeature(false, base, 3, 3, true).place(world, rnd, x, y, z);
             rec("featop i:" + op + " jungletree i:" + base + " i:0 i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:"
-                    + (ok ? 1 : 0) + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash());
+                    + (ok ? 1 : 0) + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
             op++;
         }
 
@@ -342,6 +347,7 @@ final class FeatureProbe {
                     + " i:0 " + tickHash());
         }
         treesPartB(g);
+        treeBoundaries(g);
         rec("featendticks " + ticks());
     }
 
@@ -406,10 +412,66 @@ final class FeatureProbe {
                 f = new HugeMushroomFeature();
                 desc = "hugemushroom i:0 i:0";
             }
-            boolean ok = f.place(world, new Random(seed), x, y, z);
+            Random rnd = new Random(seed);
+            boolean ok = f.place(world, rnd, x, y, z);
             rec("featop i:" + op + " " + desc + " i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
-                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash());
+                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
             if (kind <= 4) rec("featbigh i:" + op + " i:" + Names.field(LargeOakTreeFeature.class, "height").getInt(f));
+            op++;
+        }
+    }
+
+    /**
+     * Clearance boundaries of the part-B trees on fully prepared spots (grass, 7x7 cleared), each case twice:
+     * bigoakpreset a = height preset by reflection (0 = rolled), after prepare(1, 1, 1), stone in the trunk line at
+     * y+5 (refused) or y+6 (height lowered to 6); giant with stone at (x+2, y, z) (outside the base radius 1: placed)
+     * or (x+2, y+1, z) (refused); hugemushroom with stone at (x+2, y+3, z) (radius 0 up to y+3: placed) or
+     * (x+2, y+4, z) (refused).
+     */
+    private void treeBoundaries(Random g) throws Exception {
+        int op = 20000;
+        for (int k = 0; k < 48; k++) {
+            int kind = k % 6;
+            int x = sx * 16 + g.nextInt(40) - 12, z = sz * 16 + g.nextInt(40) - 12;
+            int y = Math.min(world.getHeight(x, z), 100);
+            int top = kind <= 1 ? 20 : kind <= 3 ? 34 : 9;
+            prep(x, y - 1, z, Block.GRASS.id);
+            for (int dx = -3; dx <= 3; dx++)
+                for (int dz = -3; dz <= 3; dz++)
+                    for (int yy = y; yy <= y + top; yy++)
+                        if (world.getBlock(x + dx, yy, z + dz) != 0) prep(x + dx, yy, z + dz, 0);
+            long seed = g.nextLong();
+            Feature f;
+            String desc;
+            switch (kind) {
+                case 0: case 1: {
+                    prep(x, y + 5 + kind, z, Block.STONE.id);
+                    int preset = g.nextInt(3) == 0 ? 0 : 7 + g.nextInt(10);
+                    LargeOakTreeFeature big = new LargeOakTreeFeature(false);
+                    big.prepare(1.0, 1.0, 1.0);
+                    Names.field(LargeOakTreeFeature.class, "height").setInt(big, preset);
+                    f = big;
+                    desc = "bigoakpreset i:" + preset + " i:0";
+                    break;
+                }
+                case 2: case 3: {
+                    prep(x + 2, y + kind - 2, z, Block.STONE.id);
+                    int size = 10 + g.nextInt(20);
+                    f = new GiantTreeFeature(false, size, 3, 3);
+                    desc = "giant i:" + size + " i:0";
+                    break;
+                }
+                default:
+                    prep(x + 2, y + kind - 1, z, Block.STONE.id);
+                    f = new HugeMushroomFeature();
+                    desc = "hugemushroom i:0 i:0";
+                    break;
+            }
+            Random rnd = new Random(seed);
+            boolean ok = f.place(world, rnd, x, y, z);
+            rec("featop i:" + op + " " + desc + " i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
+                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
+            if (kind <= 1) rec("featbigh i:" + op + " i:" + Names.field(LargeOakTreeFeature.class, "height").getInt(f));
             op++;
         }
     }
