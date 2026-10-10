@@ -14,6 +14,9 @@ import net.minecraft.util.math.Vec3i;
 import net.minecraft.world.gen.feature.BirchTreeFeature;
 import net.minecraft.world.gen.feature.BlockPatchFeature;
 import net.minecraft.world.gen.feature.BushFeature;
+import net.minecraft.world.gen.feature.GiantTreeFeature;
+import net.minecraft.world.gen.feature.HugeMushroomFeature;
+import net.minecraft.world.gen.feature.LargeOakTreeFeature;
 import net.minecraft.world.gen.feature.PineTreeFeature;
 import net.minecraft.world.gen.feature.SpruceTreeFeature;
 import net.minecraft.world.gen.feature.SwampTreeFeature;
@@ -338,7 +341,77 @@ final class FeatureProbe {
             rec("featsched i:" + (1000 + k) + " i:" + x + " i:" + y + " i:" + z + " i:" + Block.SAND.id + " i:" + delay
                     + " i:0 " + tickHash());
         }
+        treesPartB(g);
         rec("featendticks " + ticks());
+    }
+
+    /**
+     * Trees part B: big oaks, giant jungle trees and huge mushrooms, on spots prepared like the small trees (or not).
+     * Big oak: the decorator reuses each biome's ONE LargeOakTreeFeature (Biome.largeTree) and calls
+     * prepare(1, 1, 1) before every placement; its `height` is rolled only while 0, so it persists across placements
+     * (vanilla bug). Three shared instances stand for three biomes (bigoak a = instance); fresh instances without
+     * prepare (sapling settings: foliage cluster height 4) are bigoakfresh. giant a = size (10 + nextInt(20), as
+     * JungleBiome). hugemushroom: new HugeMushroomFeature() (decorator; random variant, no neighbour updates).
+     * featbigh <op> <height>: the big-oak instance's height after the placement.
+     * The last 16 placements are at y 240..255 on a soil block (big oaks have no height-limit check).
+     */
+    private void treesPartB(Random g) throws Exception {
+        LargeOakTreeFeature[] bigs = {new LargeOakTreeFeature(false), new LargeOakTreeFeature(false),
+                new LargeOakTreeFeature(false)};
+        int op = 10000;
+        for (int k = 0; k < 216; k++) {
+            int kind = g.nextInt(10); // 0-3 big oak (shared), 4 big oak fresh, 5-6 giant, 7-9 huge mushroom
+            int x = sx * 16 + g.nextInt(40) - 12, z = sz * 16 + g.nextInt(40) - 12;
+            int y = Math.min(world.getHeight(x, z), 100);
+            int mode = g.nextInt(5); // 0 as found; 1 soil only; 2-4 soil + space cleared
+            if (k >= 200) {
+                y = 240 + g.nextInt(16);
+                mode = 1;
+            }
+            int top = kind <= 4 ? 20 : kind <= 6 ? 34 : 9;
+            int r0 = kind <= 6 ? -2 : -3, r1 = kind <= 4 ? 2 : 3;
+            if (mode >= 1) {
+                int soil = Block.GRASS.id;
+                if (kind >= 7) soil = new int[] {Block.GRASS.id, Block.DIRT.id, Block.MYCELIUM.id}[g.nextInt(3)];
+                else if (g.nextInt(4) == 0) soil = Block.DIRT.id;
+                prep(x, y - 1, z, soil);
+            }
+            if (mode >= 2) {
+                for (int dx = r0; dx <= r1; dx++)
+                    for (int dz = r0; dz <= r1; dz++)
+                        for (int yy = y; yy <= y + top; yy++)
+                            if (world.getBlock(x + dx, yy, z + dz) != 0) prep(x + dx, yy, z + dz, 0);
+                // a sapling or leaves inside the giant tree's clearance check (it accepts both)
+                if (mode == 4 && kind >= 5 && kind <= 6)
+                    prep(x - 1, y + g.nextInt(3), z + 2, g.nextBoolean() ? Block.SAPLING.id : Block.LEAVES.id);
+                // an obstacle in the big oak's trunk line: canPlace lowers the height (>= 6) or refuses (< 6)
+                if (mode == 4 && kind <= 4) prep(x, y + 3 + g.nextInt(12), z, Block.STONE.id);
+            }
+            long seed = g.nextLong();
+            Feature f;
+            String desc;
+            if (kind <= 3) {
+                int inst = g.nextInt(3);
+                bigs[inst].prepare(1.0, 1.0, 1.0);
+                f = bigs[inst];
+                desc = "bigoak i:" + inst + " i:0";
+            } else if (kind == 4) {
+                f = new LargeOakTreeFeature(false);
+                desc = "bigoakfresh i:0 i:0";
+            } else if (kind <= 6) {
+                int size = 10 + g.nextInt(20);
+                f = new GiantTreeFeature(false, size, 3, 3);
+                desc = "giant i:" + size + " i:0";
+            } else {
+                f = new HugeMushroomFeature();
+                desc = "hugemushroom i:0 i:0";
+            }
+            boolean ok = f.place(world, new Random(seed), x, y, z);
+            rec("featop i:" + op + " " + desc + " i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
+                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash());
+            if (kind <= 4) rec("featbigh i:" + op + " i:" + Names.field(LargeOakTreeFeature.class, "height").getInt(f));
+            op++;
+        }
     }
 
     /** A dark cave floor: air above a solid-rendering block, well below the column top (else the last try). */

@@ -437,3 +437,37 @@ Strings are not remapped. Reflective lookups and names written to golden files g
 `RegionFile.writeChunkData`, `World.isChunkLoadedAt`, `DedicatedServer.init`) by reflection.
 Result: all 25 suites recaptured. Every suite except the tick-dependent `worldfeatures` is byte-identical to
 its named-jar capture, and the duplicate tick (D28) does not occur.
+
+## D31. Big oak: persistent per-biome feature state (vanilla bug kept); giant tree; huge mushroom
+`LargeOakTreeFeature` keeps its working state in instance fields, and vanilla never resets them. Each `Biome` object
+owns one instance (`Biome.largeTree`, created in the constructor), and biomes are static singletons
+(`Biome.BIOMES`), so an instance lives as long as the JVM:
+- `height` is rolled (`5 + nextInt(maxTrunkHeight)`) only while it is 0. After the first big oak of a biome, every
+  later big oak of that biome has the same height, and `canPlace` lowers it for good when the trunk line is blocked
+  at >= 6 blocks (blocked lower: the placement is refused and the height kept).
+- `prepare(1.0, 1.0, 1.0)` (called by the decorator before every tree) sets `foliageClusterHeight` to 5, never back.
+- Consequence: big oaks depend on what the JVM generated before, including other worlds in the same session
+  (integrated server). The whole-world oracle is reproducible because each capture is a fresh JVM, with every
+  instance's height at 0.
+
+**Port.** `tree::LargeOakTreeFeature` is a mutable struct with the same fields; callers keep one per biome for the
+life of the generator (the population driver will own them, indexed by biome id). The internal `Random` is
+reseeded from `random.nextLong()` on every call, so only that one `nextLong` touches the caller's `Random`.
+`Math.sin/cos` use fdlibm (D29); `Math.pow(x, 2.0)` is `x * x`. The bytecode was checked for every promotion
+point (e.g. `from + i + 0.5` adds as int first; `shape * shape` is a float multiply widened to double;
+`getTreeShape` compares with `(double)(float)height * 0.3`). `trunkWidth` is always 1 in vanilla; the width-2
+path is ported but dead. Big oaks have no height-limit check: blocks above y 255 are silently not placed.
+
+`GiantTreeFeature` calls `placeLeavesRing(world, x, z, y + h, ...)` against an `(x, y, z, ...)` signature; the
+swap is consistent inside, ported literally. Its clearance check accepts saplings. `HugeMushroomFeature` (the
+decorator's `new HugeMushroomFeature()`: random variant, no neighbour updates) keeps the dead condition
+`y >= y + h - 1`. The bonemeal constructor (`HugeMushroomFeature(variant)`) notifies neighbours and is not
+ported.
+
+**Oracle.** `FeatureProbe.treesPartB` (suite `worldfeatures`): 216 placements on the live original server. Three
+shared big-oak instances stand for three biomes and get `prepare(1, 1, 1)` before each placement; fresh instances
+without `prepare` cover the sapling settings. After each big oak the instance's `height` is recorded (read by
+reflection: it is package-private in the original). Spots are prepared or left as found, with obstacles in the
+trunk line, saplings/leaves in the giant tree's clearance, grass/dirt/mycelium soil, and 16 placements at
+y 240..255. Guard lists: saplings, mycelium, huge-mushroom blocks and cocoa (removal) have no-op callbacks
+(checked with superclasses).

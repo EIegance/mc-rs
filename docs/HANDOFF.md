@@ -21,7 +21,7 @@ from Mojang's original jars; see FIDELITY.md for numbers):
 | Block registry (generated table), chunk sections, height map, Anvil chunk NBT | `mc-core::{block, block_table, chunk}` | blocks, chunknbt |
 | World core: block get/set, height maps, full light engine | `mc-core::world` | worldlight (1,159 edits on the live server) |
 | Scheduled ticks (server set, exact dedup, TreeSet order) | `mc-core::world` | worldfeatures |
-| Population features: ore/dirt/gravel veins, sand/gravel/clay patches, flowers, mushrooms, tall grass, dead bush, sugar cane, cactus, pumpkins, lily pads, trees (oak, small jungle + vines + cocoa, birch, spruce, pine, swamp, jungle bush) | `mc-core::{feature, tree, block_logic}` | worldfeatures (615 placements) |
+| Population features: ore/dirt/gravel veins, sand/gravel/clay patches, flowers, mushrooms, tall grass, dead bush, sugar cane, cactus, pumpkins, lily pads, trees (oak, small jungle + vines + cocoa, birch, spruce, pine, swamp, jungle bush, big oak with its persistent per-biome state, giant jungle tree), huge mushrooms | `mc-core::{feature, tree, block_logic}` | worldfeatures (831 placements) |
 | Launcher (Windows exe): instances, offline play, world/NBT import with a 1.6.4 compatibility report | `crates/launcher` | unit tests |
 
 The whole-world oracle (`worlddefault`, `worldlarge`) holds the original server's freshly generated and
@@ -101,25 +101,10 @@ of the infrastructure (oracle harness, Java-exact primitives, file formats) is i
 
 ## 4. Next steps (in order)
 
-1. **Trees part B** (sources in `reference/src/server/net/minecraft/world/gen/feature/`):
-   - `LargeOakTreeFeature` (big oak):
-     - **Vanilla bug:** the instance fields persist across calls, because each biome object owns one shared
-       `largeTree`. `height` is only rolled when it is 0, so after the first big oak in a biome it keeps that
-       height (and `canPlace` can lower it) for the rest of the JVM's life.
-     - Model this as persistent per-biome feature state owned by the generator/decorator, and say so in
-       DECISIONS. In the probe, reuse ONE instance across placements, calling `prepare(1.0, 1.0, 1.0)` before
-       each, as the decorator does.
-     - It uses `Math.sin/cos`: use `mc_jvm::strict_trig` (D29). `Math.pow(x, 2.0)` equals `x * x` (verified).
-     - It keeps its own `Random`, seeded from `random.nextLong()`.
-     - Watch the int/float/double mixing in `makeBranches`, `getTreeShape`, `placeCluster`, `placeBranch` and
-       `tryBranch`.
-   - `GiantTreeFeature`: it calls `placeLeavesRing(world, x, z, y + h, …)` against an `(x, y, z, …)`
-     signature. The swap is consistent; port it literally. It accepts saplings (6) during its clearance check.
-   - `HugeMushroomFeature`:
-     - the dead condition `y >= y + h - 1` (always false) is kept;
-     - mushroom blocks 99/100 have no callbacks (checked);
-     - `notifyNeighbors` is false for the worldgen constructor.
-   - Extend `FeatureProbe` with these, on prepared spots. Mushrooms need dirt, grass or mycelium below.
+1. ~~**Trees part B**~~ — done in session 6 (D31): big oak (stateful, one instance per biome), giant jungle tree,
+   huge mushrooms, all verified in `worldfeatures`. The population driver must keep one `LargeOakTreeFeature`
+   per biome for the generator's lifetime and call `prepare(1.0, 1.0, 1.0)` before every tree, as the
+   decorator does.
 2. **Lakes, liquid falls/pockets, dungeons, snow and ice** (from `OverworldChunkGenerator.populateChunk` and
    `FeatureDecorator.decorate`):
    - Liquids need `LiquidBlock.onAdded` / `FlowingLiquidBlock.onAdded`, and `World.doTicksImmediately`
@@ -168,4 +153,5 @@ All documented in DECISIONS:
 - **`Math.sin/cos` JIT variance**; we use fdlibm (D29).
 - **Entities and block entities:** loading chunks with them is refused until entities are ported (D24).
 - **`lowestHeight`, `precipitationHeight`, `recheckGap`:** not yet tracked (D26).
-- **Per-biome persistent big-oak state:** must be modelled (see §4.1).
+- **Per-biome persistent big-oak state:** modelled as a stateful `LargeOakTreeFeature`; the population driver
+  must own one per biome for the generator's lifetime (D31).

@@ -3,6 +3,26 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 6 — 2026-10-10: trees part B (big oak, giant jungle tree, huge mushrooms)
+
+### What changed
+- `mc-core::tree`: `LargeOakTreeFeature` (stateful, D31: per-biome persistent `height`, `prepare`),
+  `GiantTreeFeature`, `HugeMushroomFeature`. `world.rs` guard lists: saplings, mycelium, huge-mushroom blocks,
+  cocoa removal (all verified no-op callbacks).
+- `FeatureProbe.treesPartB` (suite `worldfeatures`): 216 more placements on the original server. The earlier
+  5,669 golden records are byte-identical to the previous capture; the capture is deterministic.
+
+### Verified
+- 831 placements + 270 scheduleTick calls identical (blocks, metadata, light, heights, ticks after each), plus
+  the big-oak instance height after each of 103 big oaks (11 distinct heights, lowered heights included).
+  Debug and release; clippy clean. Mutation check: 17/18 injected bugs caught (missed: platform `sin` for
+  fdlibm, the accepted D29 deviation).
+
+### Next 3 steps
+1. Lakes, liquid falls/pockets (liquid `onAdded` + immediate ticks), dungeons (block entities, loot), snow/ice.
+2. Population driver (`populateChunk`, decorator order, per-biome big-oak instances) + chunk provider.
+3. Whole-world acceptance against `worlddefault` / `worldlarge`.
+
 ## Session 5 — 2026-10-10: world core + light engine
 
 ### What changed

@@ -39,19 +39,20 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// entity: the blocks `set_block_with_metadata` may replace. Checked class by class: Block, StoneBlock, DirtBlock,
 /// GrassBlock, TransparentBlock, OreBlock, RedstoneOreBlock, ClayBlock, PlantBlock, TallPlantBlock, DeadBushBlock,
 /// MushroomPlantBlock, CactusBlock, SugarCaneBlock, LilyPadBlock, SnowLayerBlock, FallingBlock, PumpkinBlock,
-/// VineBlock, CocoaBlock, the liquids (only `onAdded`); ported: leaves and logs (`onRemoved`, see
-/// [`World::leaves_on_removed`] / [`World::log_on_removed`]).
-const REMOVABLE: [i32; 37] = [
-    0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79, 81,
-    82, 83, 86, 89, 106, 111,
+/// VineBlock, CocoaBlock (+ HorizontalFacingBlock), SaplingBlock, MushroomBlock (huge mushroom), MyceliumBlock,
+/// the liquids (only `onAdded`); ported: leaves and logs (`onRemoved`, see [`World::leaves_on_removed`] /
+/// [`World::log_on_removed`]).
+const REMOVABLE: [i32; 42] = [
+    0, 1, 2, 3, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79,
+    81, 82, 83, 86, 89, 99, 100, 106, 110, 111, 127,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported, and which have no block entity: the blocks
 /// `set_block_with_metadata` may place. Ported: falling blocks (schedule a tick), pumpkin (golem checks).
 /// Liquids are not here (their `onAdded` mixes/schedules; not ported yet).
-const PLACEABLE: [i32; 34] = [
-    0, 1, 2, 3, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79, 81, 82, 83, 86,
-    89, 106, 111, 127,
+const PLACEABLE: [i32; 38] = [
+    0, 1, 2, 3, 6, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79, 81, 82, 83, 86,
+    89, 99, 100, 106, 110, 111, 127,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).

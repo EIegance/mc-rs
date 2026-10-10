@@ -1,6 +1,7 @@
 //! Differential test: worldgen features placed on the live server world (worldfeatures.golden, FeatureProbe):
 //! veins, sand/gravel/clay patches, flowers, mushrooms, tall grass, dead bushes, sugar cane, cactus, pumpkins,
-//! lily pads, plus direct scheduleTick calls - blocks, light and scheduled ticks after each.
+//! lily pads, small trees, big oaks (persistent per-biome instances), giant jungle trees, huge mushrooms, plus
+//! direct scheduleTick calls - blocks, light and scheduled ticks after each.
 
 use mc_core::chunk::{Chunk, TickEntry};
 use mc_core::feature::*;
@@ -86,6 +87,10 @@ fn features_match_oracle() {
     let (mut ops, mut placed, mut sched) = (0, 0, 0);
     let mut per_kind = std::collections::BTreeMap::<String, usize>::new();
     let mut last_hash = 0;
+    // the probe's three shared big-oak instances (one per biome in vanilla), and the last one used
+    let mut bigs = [LargeOakTreeFeature::new(), LargeOakTreeFeature::new(), LargeOakTreeFeature::new()];
+    let mut last_big: Option<LargeOakTreeFeature> = None;
+    let mut big_heights = std::collections::BTreeSet::new();
     for r in &records {
         match r.op.as_str() {
             "featchunk" => {
@@ -129,6 +134,21 @@ fn features_match_oracle() {
                     "pine" => PineTreeFeature.place(w, rnd, x, y, z),
                     "swamp" => SwampTreeFeature.place(w, rnd, x, y, z),
                     "bush" => BushFeature { log_variant: a, leaves_variant: b }.place(w, rnd, x, y, z),
+                    "bigoak" => {
+                        let f = &mut bigs[a as usize];
+                        f.prepare(1.0, 1.0, 1.0);
+                        let ok = f.place(w, rnd, x, y, z);
+                        last_big = Some(f.clone());
+                        ok
+                    }
+                    "bigoakfresh" => {
+                        let mut f = LargeOakTreeFeature::new();
+                        let ok = f.place(w, rnd, x, y, z);
+                        last_big = Some(f);
+                        ok
+                    }
+                    "giant" => GiantTreeFeature { size: a, log_variant: 3, leaves_variant: 3 }.place(w, rnd, x, y, z),
+                    "hugemushroom" => HugeMushroomFeature.place(w, rnd, x, y, z),
                     other => panic!("unknown feature {other}"),
                 };
                 let ctx = format!("line {}: op {} {kind}({a},{b}) at {x},{y},{z}", r.line, r.v(0).i());
@@ -150,6 +170,11 @@ fn features_match_oracle() {
                 assert_eq!(got, (r.v(7).i(), r.v(8).i()), "line {}: scheduleTick({x},{y},{z}, {b}, {delay}, {priority})", r.line);
                 sched += 1;
             }
+            "featbigh" => {
+                let h = last_big.take().expect("featbigh without a big oak").height;
+                assert_eq!(h, r.v(1).i(), "line {}: big oak height after op {}", r.line, r.v(0).i());
+                big_heights.insert(h);
+            }
             "featprep" => {
                 world.set_block_with_metadata(r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), 0, 2);
             }
@@ -157,18 +182,26 @@ fn features_match_oracle() {
             other => panic!("unknown op {other}"),
         }
     }
-    assert_eq!((ops, sched), (615, 270));
+    assert_eq!((ops, sched), (831, 270));
     // coverage: vines and cocoa from jungle/swamp trees
-    let (mut vines, mut cocoa) = (0, 0);
+    let (mut vines, mut cocoa, mut mushroom_blocks, mut side_logs) = (0, 0, 0, 0);
     for dx in -3..=3 {
         for dz in -3..=3 {
             for s in world.chunk(site.0 + dx, site.1 + dz).unwrap().sections.iter().flatten() {
                 vines += s.blocks.iter().filter(|&&b| b == 106).count();
                 cocoa += s.blocks.iter().filter(|&&b| b == 127).count();
+                mushroom_blocks += s.blocks.iter().filter(|&&b| b == 99 || b == 100).count();
+                for i in 0..4096 {
+                    if s.blocks[i] == 17 && s.get_metadata((i & 15) as i32, (i >> 8) as i32, (i >> 4 & 15) as i32) & 12 != 0 {
+                        side_logs += 1;
+                    }
+                }
             }
         }
     }
     assert!(vines > 0 && cocoa > 0, "coverage: {vines} vines, {cocoa} cocoa");
-    eprintln!("features: {vines} vine and {cocoa} cocoa blocks placed");
+    // big oaks: sideways branch logs (metadata 4 / 8), several instance heights incl. lowered ones
+    assert!(mushroom_blocks > 0 && side_logs > 0 && big_heights.len() >= 5, "coverage: {mushroom_blocks} mushroom blocks, {side_logs} side logs, heights {big_heights:?}");
+    eprintln!("features: {vines} vine, {cocoa} cocoa, {mushroom_blocks} huge-mushroom blocks, {side_logs} sideways logs; big-oak heights {big_heights:?}");
     eprintln!("features: {ops} placements ({placed} returned true; changes by kind {per_kind:?}), {sched} scheduleTick calls - identical blocks, light and ticks after each");
 }
