@@ -150,6 +150,14 @@ impl Section {
         nibble_get(&self.data, x, y, z).expect("ArrayIndexOutOfBoundsException")
     }
 
+    pub fn set_metadata(&mut self, x: i32, y: i32, z: i32, metadata: i32) {
+        nibble_set(&mut self.data, x, y, z, metadata);
+    }
+
+    pub fn set_block_light(&mut self, x: i32, y: i32, z: i32, light: i32) {
+        nibble_set(&mut self.block_light, x, y, z, light);
+    }
+
     /// `validateBlockCounters`: recounts, and **erases unregistered block ids** (vanilla data loss for ids without
     /// a block, e.g. from mods). Iterates x, then y, then z, like the original.
     fn validate_block_counters(&mut self) -> Result<(), ChunkError> {
@@ -271,6 +279,23 @@ impl Chunk {
             return 0;
         }
         self.sections[(y >> 4) as usize].as_ref().map_or(0, |s| s.get_block(x, y & 15, z))
+    }
+
+    pub fn get_metadata(&self, x: i32, y: i32, z: i32) -> i32 {
+        if y >> 4 >= 16 {
+            return 0;
+        }
+        self.sections[(y >> 4) as usize].as_ref().map_or(0, |s| s.get_metadata(x, y & 15, z))
+    }
+
+    /// `getHeight(localX, localZ)`.
+    pub fn get_height(&self, x: i32, z: i32) -> i32 {
+        self.height_map[(z << 4 | x) as usize]
+    }
+
+    /// `hasSkyAccessAt`: at or above the height map.
+    pub fn has_sky_access_at(&self, x: i32, y: i32, z: i32) -> bool {
+        y >= self.height_map[(z << 4 | x) as usize]
     }
 
     fn highest_section_offset(&self) -> i32 {

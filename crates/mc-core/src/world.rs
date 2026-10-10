@@ -1,0 +1,466 @@
+//! `net.minecraft.world.World` core: block access across chunks, `setBlockWithMetadata` (with
+//! `WorldChunk.setBlockWithMetadataAt` and its height-map bookkeeping) and the light engine (`checkLight`,
+//! `updateLight`, `findLight`), bug-for-bug.
+//!
+//! Not yet ported: block callbacks (`beforeRemoved`, `onRemoved`, `onAdded`), block entities, neighbour updates
+//! (flag 1) and the tick-time gap re-check (`lightGaps`). `set_block_with_metadata` refuses calls that would need
+//! them, so nothing silently diverges. Unloaded chunks: the server's chunk cache loads or generates them on any
+//! access (`ServerChunkCache.forceLoad` is always true), which is not modelled yet, so such accesses panic.
+
+use std::collections::HashMap;
+
+use crate::block;
+use crate::chunk::{Chunk, Section};
+
+/// `LightType`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LightType {
+    Sky,
+    Block,
+}
+
+impl LightType {
+    /// `defaultValue`: 15 for sky, 0 for block light.
+    pub fn default_value(self) -> i32 {
+        match self {
+            LightType::Sky => 15,
+            LightType::Block => 0,
+        }
+    }
+}
+
+/// `Directions.X_OFFSET` / `Y_OFFSET` / `Z_OFFSET` (down, up, north, south, west, east).
+const DX: [i32; 6] = [0, 0, 0, 0, -1, 1];
+const DY: [i32; 6] = [-1, 1, 0, 0, 0, 0];
+const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
+
+/// Blocks whose `beforeRemoved` / `onRemoved` / `onAdded` are the `Block` no-ops and which have no block entity:
+/// the only ones `set_block_with_metadata` accepts until block behaviour is ported.
+const NO_CALLBACKS: [i32; 10] = [0, 1, 2, 3, 20, 30, 35, 49, 79, 89];
+
+fn in_world(x: i32, z: i32) -> bool {
+    (-30000000..30000000).contains(&x) && (-30000000..30000000).contains(&z)
+}
+
+pub struct World {
+    chunks: HashMap<(i32, i32), Chunk>,
+    /// `!dimension.noSky`.
+    pub has_sky_light: bool,
+    /// `lightPropagation`: the shared 32768-entry queue (entries past the current count are stale, never read).
+    queue: Vec<i32>,
+}
+
+impl World {
+    pub fn new(has_sky_light: bool) -> Self {
+        Self { chunks: HashMap::new(), has_sky_light, queue: vec![0; 32768] }
+    }
+
+    pub fn insert_chunk(&mut self, chunk: Chunk) {
+        self.chunks.insert((chunk.x, chunk.z), chunk);
+    }
+
+    pub fn chunk(&self, cx: i32, cz: i32) -> Option<&Chunk> {
+        self.chunks.get(&(cx, cz))
+    }
+
+    /// `isChunkLoadedAt`.
+    pub fn is_chunk_loaded_at(&self, cx: i32, cz: i32) -> bool {
+        self.chunks.contains_key(&(cx, cz))
+    }
+
+    /// `getChunkAt` for a chunk that must be loaded (see the module docs).
+    fn loaded(&self, cx: i32, cz: i32) -> &Chunk {
+        self.chunks.get(&(cx, cz)).unwrap_or_else(|| panic!("chunk {cx},{cz} not loaded (would be loaded/generated)"))
+    }
+
+    fn loaded_mut(&mut self, cx: i32, cz: i32) -> &mut Chunk {
+        self.chunks.get_mut(&(cx, cz)).unwrap_or_else(|| panic!("chunk {cx},{cz} not loaded (would be loaded/generated)"))
+    }
+
+    /// `isAreaLoaded(x, y, z, range)`.
+    pub fn is_area_loaded(&self, x: i32, y: i32, z: i32, range: i32) -> bool {
+        self.is_area_loaded_box(
+            x.wrapping_sub(range),
+            y.wrapping_sub(range),
+            z.wrapping_sub(range),
+            x.wrapping_add(range),
+            y.wrapping_add(range),
+            z.wrapping_add(range),
+        )
+    }
+
+    /// `isAreaLoaded(minX, minY, minZ, maxX, maxY, maxZ)`.
+    pub fn is_area_loaded_box(&self, min_x: i32, min_y: i32, min_z: i32, max_x: i32, max_y: i32, max_z: i32) -> bool {
+        if max_y >= 0 && min_y < 256 {
+            for cx in (min_x >> 4)..=(max_x >> 4) {
+                for cz in (min_z >> 4)..=(max_z >> 4) {
+                    if !self.is_chunk_loaded_at(cx, cz) {
+                        return false;
+                    }
+                }
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `getBlock(x, y, z)`.
+    pub fn get_block(&self, x: i32, y: i32, z: i32) -> i32 {
+        if !in_world(x, z) || !(0..256).contains(&y) {
+            return 0;
+        }
+        self.loaded(x >> 4, z >> 4).get_block(x & 15, y, z & 15)
+    }
+
+    /// `getBlockMetadata(x, y, z)`.
+    pub fn get_block_metadata(&self, x: i32, y: i32, z: i32) -> i32 {
+        if !in_world(x, z) || !(0..256).contains(&y) {
+            return 0;
+        }
+        self.loaded(x >> 4, z >> 4).get_metadata(x & 15, y, z & 15)
+    }
+
+    /// `getHeight(x, z)`: 0 outside the world or for unloaded chunks.
+    pub fn get_height(&self, x: i32, z: i32) -> i32 {
+        if !in_world(x, z) || !self.is_chunk_loaded_at(x >> 4, z >> 4) {
+            return 0;
+        }
+        self.loaded(x >> 4, z >> 4).get_height(x & 15, z & 15)
+    }
+
+    /// `hasSkyAccess(x, y, z)` (an `EmptyChunk` would answer false; unloaded chunks are not modelled).
+    pub fn has_sky_access(&self, x: i32, y: i32, z: i32) -> bool {
+        self.loaded(x >> 4, z >> 4).has_sky_access_at(x & 15, y, z & 15)
+    }
+
+    /// `getLight(type, x, y, z)`: y is clamped to 0..255 (unlike `setLight`), unloaded chunks give the default.
+    pub fn get_light(&self, t: LightType, x: i32, y: i32, z: i32) -> i32 {
+        let y = y.clamp(0, 255);
+        if !in_world(x, z) || !self.is_chunk_loaded_at(x >> 4, z >> 4) {
+            return t.default_value();
+        }
+        let c = self.loaded(x >> 4, z >> 4);
+        let (lx, lz) = (x & 15, z & 15);
+        match &c.sections[(y >> 4) as usize] {
+            None => {
+                if c.has_sky_access_at(lx, y, lz) {
+                    t.default_value()
+                } else {
+                    0
+                }
+            }
+            Some(s) => match t {
+                LightType::Sky => {
+                    if self.has_sky_light {
+                        s.get_sky_light(lx, y & 15, lz)
+                    } else {
+                        0
+                    }
+                }
+                LightType::Block => s.get_block_light(lx, y & 15, lz),
+            },
+        }
+    }
+
+    /// `setLight(type, x, y, z, light)` -> `WorldChunk.setLightAt`, which creates a missing section and then
+    /// re-runs `populateHeightMap` for the whole chunk (vanilla).
+    pub fn set_light(&mut self, t: LightType, x: i32, y: i32, z: i32, light: i32) {
+        if !in_world(x, z) || !(0..256).contains(&y) || !self.is_chunk_loaded_at(x >> 4, z >> 4) {
+            return;
+        }
+        let has_sky = self.has_sky_light;
+        let c = self.loaded_mut(x >> 4, z >> 4);
+        if c.sections[(y >> 4) as usize].is_none() {
+            c.sections[(y >> 4) as usize] = Some(Box::new(Section::new((y >> 4) << 4, has_sky)));
+            c.populate_height_map(has_sky);
+        }
+        let s = c.sections[(y >> 4) as usize].as_mut().unwrap();
+        match t {
+            LightType::Sky => {
+                if has_sky {
+                    s.set_sky_light(x & 15, y & 15, z & 15, light);
+                }
+            }
+            LightType::Block => s.set_block_light(x & 15, y & 15, z & 15, light),
+        }
+    }
+
+    /// `setBlockWithMetadata(x, y, z, block, metadata, flags)`. Flag 1 (neighbour updates) and blocks with
+    /// callbacks are not ported yet and panic.
+    pub fn set_block_with_metadata(&mut self, x: i32, y: i32, z: i32, id: i32, metadata: i32, flags: i32) -> bool {
+        if !in_world(x, z) || !(0..256).contains(&y) {
+            return false;
+        }
+        assert!(flags & 1 == 0, "neighbour updates (flag 1) are not ported yet");
+        let changed = self.set_block_in_chunk(x >> 4, z >> 4, x & 15, y, z & 15, id, metadata);
+        self.check_light(x, y, z);
+        // flag 2: notifyBlockChanged (listeners only)
+        changed
+    }
+
+    /// `WorldChunk.setBlockWithMetadataAt(localX, y, localZ, block, metadata)`.
+    #[allow(clippy::too_many_arguments)]
+    fn set_block_in_chunk(&mut self, cx: i32, cz: i32, lx: i32, y: i32, lz: i32, id: i32, metadata: i32) -> bool {
+        let has_sky = self.has_sky_light;
+        let c = self.loaded_mut(cx, cz);
+        let col = (lz << 4 | lx) as usize;
+        if y >= c.precipitation_height[col] - 1 {
+            c.precipitation_height[col] = -999;
+        }
+        let old_height = c.height_map[col];
+        let old = c.get_block(lx, y, lz);
+        let old_meta = c.get_metadata(lx, y, lz);
+        if old == id && old_meta == metadata {
+            return false;
+        }
+        assert!(
+            NO_CALLBACKS.contains(&old) && NO_CALLBACKS.contains(&id),
+            "block callbacks not ported yet (replacing {old} with {id})"
+        );
+        let mut created = false;
+        if c.sections[(y >> 4) as usize].is_none() {
+            if id == 0 {
+                return false;
+            }
+            c.sections[(y >> 4) as usize] = Some(Box::new(Section::new((y >> 4) << 4, has_sky)));
+            created = y >= old_height;
+        }
+        let s = c.sections[(y >> 4) as usize].as_mut().unwrap();
+        s.set_block(lx, y & 15, lz, id);
+        if s.get_block(lx, y & 15, lz) != id {
+            return false;
+        }
+        s.set_metadata(lx, y & 15, lz, metadata);
+        if created {
+            c.populate_height_map(has_sky);
+        } else {
+            if block::opacity(id & 4095) > 0 {
+                if y >= old_height {
+                    self.update_height_map(cx, cz, lx, y + 1, lz);
+                }
+            } else if y == old_height - 1 {
+                self.update_height_map(cx, cz, lx, y, lz);
+            }
+            // recheckGap(localX, localZ): consumed by the tick-time lightGaps (not ported yet)
+        }
+        true
+    }
+
+    /// `WorldChunk.updateHeightMap(localX, y, localZ)`.
+    fn update_height_map(&mut self, cx: i32, cz: i32, lx: i32, y: i32, lz: i32) {
+        let has_sky = self.has_sky_light;
+        let col = (lz << 4 | lx) as usize;
+        let c = self.loaded(cx, cz);
+        let old = c.height_map[col] & 0xFF;
+        let mut h = if y > old { y } else { old };
+        while h > 0 && block::opacity(c.get_block(lx, h - 1, lz)) == 0 {
+            h -= 1;
+        }
+        if h == old {
+            return;
+        }
+        let wx = lx.wrapping_add(cx.wrapping_mul(16));
+        let wz = lz.wrapping_add(cz.wrapping_mul(16));
+        self.on_height_map_changed(wx, wz, h, old);
+        let c = self.loaded_mut(cx, cz);
+        c.height_map[col] = h;
+        if has_sky {
+            if h < old {
+                for yy in h..old {
+                    if let Some(s) = &mut c.sections[(yy >> 4) as usize] {
+                        s.set_sky_light(lx, yy & 15, lz, 15);
+                    }
+                }
+            } else {
+                for yy in old..h {
+                    if let Some(s) = &mut c.sections[(yy >> 4) as usize] {
+                        s.set_sky_light(lx, yy & 15, lz, 0);
+                    }
+                }
+            }
+            let mut light = 15;
+            let mut yy = h;
+            while yy > 0 && light > 0 {
+                yy -= 1;
+                let mut op = block::opacity(c.get_block(lx, yy, lz));
+                if op == 0 {
+                    op = 1;
+                }
+                light -= op;
+                if light < 0 {
+                    light = 0;
+                }
+                if let Some(s) = &mut c.sections[(yy >> 4) as usize] {
+                    s.set_sky_light(lx, yy & 15, lz, light);
+                }
+            }
+        }
+        let new_height = c.height_map[col];
+        let (mut lo, mut hi) = (old, new_height);
+        if hi < lo {
+            std::mem::swap(&mut lo, &mut hi);
+        }
+        if new_height < c.lowest_height {
+            c.lowest_height = new_height;
+        }
+        if has_sky {
+            self.chunk_update_sky_light(wx - 1, wz, lo, hi);
+            self.chunk_update_sky_light(wx + 1, wz, lo, hi);
+            self.chunk_update_sky_light(wx, wz - 1, lo, hi);
+            self.chunk_update_sky_light(wx, wz + 1, lo, hi);
+            self.chunk_update_sky_light(wx, wz, lo, hi);
+        }
+    }
+
+    /// `WorldChunk.updateSkyLight(x, z, minY, maxY)` (private, world coordinates).
+    fn chunk_update_sky_light(&mut self, x: i32, z: i32, min_y: i32, max_y: i32) {
+        if max_y > min_y && self.is_area_loaded(x, 0, z, 16) {
+            for y in min_y..max_y {
+                self.update_light(LightType::Sky, x, y, z);
+            }
+        }
+    }
+
+    /// `onHeightMapChanged(x, z, newHeight, oldHeight)`.
+    fn on_height_map_changed(&mut self, x: i32, z: i32, new_height: i32, old_height: i32) {
+        let (lo, hi) = if new_height > old_height { (old_height, new_height) } else { (new_height, old_height) };
+        if self.has_sky_light {
+            for y in lo..=hi {
+                self.update_light(LightType::Sky, x, y, z);
+            }
+        }
+    }
+
+    /// `checkLight(x, y, z)`.
+    pub fn check_light(&mut self, x: i32, y: i32, z: i32) {
+        if self.has_sky_light {
+            self.update_light(LightType::Sky, x, y, z);
+        }
+        self.update_light(LightType::Block, x, y, z);
+    }
+
+    /// `findLight(x, y, z, type)` (private in the original).
+    fn find_light(&self, x: i32, y: i32, z: i32, t: LightType) -> i32 {
+        if t == LightType::Sky && self.has_sky_access(x, y, z) {
+            return 15;
+        }
+        let id = self.get_block(x, y, z);
+        let mut light = if t == LightType::Sky { 0 } else { block::light(id) };
+        let mut opacity = block::opacity(id);
+        if opacity >= 15 && block::light(id) > 0 {
+            opacity = 1;
+        }
+        if opacity < 1 {
+            opacity = 1;
+        }
+        if opacity >= 15 {
+            return 0;
+        }
+        if light >= 14 {
+            return light;
+        }
+        for k in 0..6 {
+            let v = self.get_light(t, x + DX[k], y + DY[k], z + DZ[k]) - opacity;
+            if v > light {
+                light = v;
+            }
+            if light >= 14 {
+                return light;
+            }
+        }
+        light
+    }
+
+    /// `updateLight(type, x, y, z)`: the queue-based relight, with its packed relative coordinates
+    /// (`x - ox + 32 | (y - oy + 32) << 6 | (z - oz + 32) << 12 | level << 18`), the `< 17` Manhattan cut-off and the
+    /// queue-capacity checks exactly as in the original.
+    pub fn update_light(&mut self, t: LightType, x: i32, y: i32, z: i32) {
+        if !self.is_area_loaded(x, y, z, 17) {
+            return;
+        }
+        let mut head = 0usize;
+        let mut tail = 0usize;
+        let current = self.get_light(t, x, y, z);
+        let wanted = self.find_light(x, y, z, t);
+        if wanted > current {
+            self.queue[tail] = 133152;
+            tail += 1;
+        } else if wanted < current {
+            self.queue[tail] = 133152 | current << 18;
+            tail += 1;
+            while head < tail {
+                let e = self.queue[head];
+                head += 1;
+                let ex = (e & 63) - 32 + x;
+                let ey = (e >> 6 & 63) - 32 + y;
+                let ez = (e >> 12 & 63) - 32 + z;
+                let level = e >> 18 & 15;
+                let l = self.get_light(t, ex, ey, ez);
+                if l == level {
+                    self.set_light(t, ex, ey, ez, 0);
+                    if level > 0 {
+                        let d = (ex - x).abs() + (ey - y).abs() + (ez - z).abs();
+                        if d < 17 {
+                            for k in 0..6 {
+                                let nx = ex + DX[k];
+                                let ny = ey + DY[k];
+                                let nz = ez + DZ[k];
+                                let op = 1.max(block::opacity(self.get_block(nx, ny, nz)));
+                                let nl = self.get_light(t, nx, ny, nz);
+                                if nl == level - op && tail < self.queue.len() {
+                                    self.queue[tail] = (nx - x + 32) | (ny - y + 32) << 6 | (nz - z + 32) << 12 | (level - op) << 18;
+                                    tail += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            head = 0;
+        }
+        while head < tail {
+            let e = self.queue[head];
+            head += 1;
+            let ex = (e & 63) - 32 + x;
+            let ey = (e >> 6 & 63) - 32 + y;
+            let ez = (e >> 12 & 63) - 32 + z;
+            let l = self.get_light(t, ex, ey, ez);
+            let f = self.find_light(ex, ey, ez, t);
+            if f != l {
+                self.set_light(t, ex, ey, ez, f);
+                if f > l {
+                    let d = (ex - x).abs() + (ey - y).abs() + (ez - z).abs();
+                    let room = tail < self.queue.len() - 6;
+                    if d < 17 && room {
+                        let enc = |px: i32, py: i32, pz: i32| (px - x + 32) + ((py - y + 32) << 6) + ((pz - z + 32) << 12);
+                        if self.get_light(t, ex - 1, ey, ez) < f {
+                            self.queue[tail] = enc(ex - 1, ey, ez);
+                            tail += 1;
+                        }
+                        if self.get_light(t, ex + 1, ey, ez) < f {
+                            self.queue[tail] = enc(ex + 1, ey, ez);
+                            tail += 1;
+                        }
+                        if self.get_light(t, ex, ey - 1, ez) < f {
+                            self.queue[tail] = enc(ex, ey - 1, ez);
+                            tail += 1;
+                        }
+                        if self.get_light(t, ex, ey + 1, ez) < f {
+                            self.queue[tail] = enc(ex, ey + 1, ez);
+                            tail += 1;
+                        }
+                        if self.get_light(t, ex, ey, ez - 1) < f {
+                            self.queue[tail] = enc(ex, ey, ez - 1);
+                            tail += 1;
+                        }
+                        if self.get_light(t, ex, ey, ez + 1) < f {
+                            self.queue[tail] = enc(ex, ey, ez + 1);
+                            tail += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

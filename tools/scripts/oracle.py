@@ -33,6 +33,8 @@ SERVER_SRC = ORACLE / "java" / "server-src"
 WORLDS = {
     "worlddefault": {"level-seed": "42", "level-type": "DEFAULT"},
     "worldlarge": {"level-seed": "-6214737271302233462", "level-type": "LARGEBIOMES"},
+    # light engine script on the live ServerWorld after spawn generation (LightProbe)
+    "worldlight": {"level-seed": "42", "level-type": "DEFAULT", "mode": "light"},
 }
 SERVER_PROPERTIES = {
     "online-mode": "false", "server-ip": "127.0.0.1", "server-port": "0", "snooper-enabled": "false",
@@ -73,11 +75,12 @@ def capture_world(cp, out_dir, suite):
     work = BUILD / "worlds" / f"{suite}-{out_dir.name}"
     s.clear_dir(work)
     work.mkdir(parents=True, exist_ok=True)
-    props = {**SERVER_PROPERTIES, **WORLDS[suite]}
+    props = {**SERVER_PROPERTIES, **{k: v for k, v in WORLDS[suite].items() if k != "mode"}}
     (work / "server.properties").write_text("".join(f"{k}={v}" + chr(10) for k, v in props.items()), encoding="latin-1")
     out_dir.mkdir(parents=True, exist_ok=True)
     golden = (out_dir / f"{suite}.golden").resolve()
-    subprocess.run([str(s.JDK8 / "bin" / "java"), "-Xmx2G", "-cp", cp, "oracle.ServerProbe", str(golden)],
+    mode = [WORLDS[suite]["mode"]] if "mode" in WORLDS[suite] else []
+    subprocess.run([str(s.JDK8 / "bin" / "java"), "-Xmx2G", "-cp", cp, "oracle.ServerProbe", str(golden), *mode],
                    cwd=work, check=True, stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     return hashlib.sha256(golden.read_bytes()).hexdigest()
 

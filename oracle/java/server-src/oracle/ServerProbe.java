@@ -38,6 +38,12 @@ public final class ServerProbe {
         net.minecraft.stat.Stats.init(); // first statement of MinecraftServer.main (static-init order)
         DedicatedServer server = new DedicatedServer(new File("."));
         if (!server.init()) throw new IllegalStateException("server init failed");
+        if (args.length > 1 && args[1].equals("light")) {
+            try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
+                new LightProbe(w, server.worlds[0]).run();
+            }
+            System.exit(0); // no save: the edits are only recorded
+        }
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             File[] regions = new File("world/region").listFiles();
@@ -75,7 +81,7 @@ public final class ServerProbe {
         return b.toByteArray();
     }
 
-    private static String hex(byte[] b) {
+    static String hex(byte[] b) {
         StringBuilder sb = new StringBuilder(2 + b.length * 2).append("x:");
         for (byte v : b) sb.append(Character.forDigit(v >> 4 & 15, 16)).append(Character.forDigit(v & 15, 16));
         return sb.toString();

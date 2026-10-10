@@ -1,5 +1,31 @@
 # Progress
 
+## Session 5 — 2026-10-10: world core + light engine
+
+### What changed
+- `mc-core::world`: World block access, `setBlockWithMetadata` (`setBlockWithMetadataAt`, `updateHeightMap`,
+  `onHeightMapChanged`) and the light engine (`checkLight`, `findLight`, `updateLight`), ported statement by
+  statement (D26). Block callbacks, block entities, neighbour updates and loading unloaded chunks are guarded
+  (they panic) until ported.
+- `LightProbe` (suite `worldlight`) scripts the original's live `ServerWorld` after spawn generation.
+
+### Verified
+- 1,159 edits: 859 deep inside the loaded area (incl. a 15x15 roof added and removed, and y 255 / the
+  height `& 0xFF` path) and 300 at its edge. Height maps, blocks, metadata, block light and sky light of the
+  25 surrounding chunks are identical after every edit, and the 40 final chunks are byte-identical. Debug
+  and release; clippy clean.
+- Review: no divergence. It confirmed by mutation testing that the test catches injected bugs. Its coverage
+  gap (unloaded-area edges) is closed; the remaining gaps are listed in D26.
+
+### Next 3 steps
+1. Scheduled ticks (`ServerWorld.scheduleTick`, TreeSet order, dedup), then population part 1: ore/dirt/gravel
+   veins and sand/gravel/clay patches (falling blocks schedule a tick when added). Verify with a feature
+   oracle: one feature's `place()` on the live server world, chunks before and after.
+2. Remaining features (plants, trees, lakes, liquid falls, dungeons with block entities, snow/ice) and
+   neighbour updates.
+3. Whole-world acceptance: generate + populate the spawn area in Rust and compare all saved chunks with
+   `worlddefault` / `worldlarge`.
+
 ## Session 4 — 2026-10-09: Ender Dragon decompile fix (FIELDREF gate) + biome layers
 
 ### What changed
@@ -45,13 +71,7 @@
   (`worlddefault`, `worldlarge`; deterministic, entities masked). The biome arrays of all 1,253 saved chunks
   already match.
 
-### Next 3 steps
-1. World core: chunk map, `World.get/setBlockWithMetadata` (`WorldChunk.setBlockWithMetadataAt`, height map
-   updates) and the light engine (`World.updateLight`, `checkLight`). Script these on a real `ServerWorld`
-   through the server harness to get golden light values.
-2. Population (lakes, dungeons, ores, decorators, snow/ice) and structures, checked against the whole-world
-   oracle chunk by chunk (blocks, then light, then tile entities and ticks).
-3. Spawn-point search (`ServerWorld` spawn creation) checked against the oracle's level.dat.
+
 
 ## Session 3 — 2026-10-09: save formats (NBT, compression, region files) + launcher world/NBT import
 

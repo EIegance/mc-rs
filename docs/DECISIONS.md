@@ -344,3 +344,28 @@ nondeterministic in the original too. Everything else is deterministic, which th
 Findings so far: the border ring of the spawn area stays unpopulated (population needs loaded neighbours), and
 the spawn-point search can leave extra chunks loaded and saved (628 in the large-biomes world).
 This is the acceptance oracle for the world core, lighting, population and structures.
+
+## D26. World core + light engine; oracle by scripting the live ServerWorld
+`mc_core::world` ports `World` block access, `setBlockWithMetadata` (with `WorldChunk.setBlockWithMetadataAt` and
+`updateHeightMap`) and the light engine (`checkLight`, `findLight`, `updateLight`), statement by statement.
+Kept: the shared 32,768-entry queue with packed relative coordinates and its capacity checks, the Manhattan
+`< 17` cut-off, `getLight` clamping y while `setLight` ignores out-of-range y, `setLightAt` creating a section
+and then re-running `populateHeightMap` for the whole chunk, and `updateHeightMap` reading the height with
+`& 0xFF`.
+**Oracle.** `LightProbe` runs on the real `ServerWorld` right after spawn generation (server harness, D25).
+It picks a site whose 7x7 chunks have no block entities and records those chunks. It then applies 859
+`setBlockWithMetadata(..., 2)` edits: 400 random ones and a deterministic phase with a 15x15 roof, glowstone
+under it, the roof removed, and blocks at y 255. After every edit it records a hash of the height maps,
+blocks, metadata, block light and sky light of the surrounding 5x5 chunks, and at the end the 5x5 chunks'
+NBT. The edits use only blocks whose placement and removal callbacks are no-ops, on positions holding air
+or such blocks.
+**Guarded, not silently wrong:** block callbacks, block entities and neighbour updates (flag 1) panic until
+block behaviour is ported. So does access to an unloaded chunk: the server's `ServerChunkCache.forceLoad` is
+always true, so any such access loads or generates the chunk, and that becomes the chunk-provider slice. The
+tick-time `lightGaps` re-check is not ported; it is also not part of these tests, since nothing ticks.
+**Review follow-up:** a third phase edits at the edge of the loaded spawn area, where chunks beyond are
+unloaded in the original. Area-loaded checks there skip light updates, and a mutation of the `updateLight`
+radius is now caught. Still untested: queue overflow (largest queue seen: 13,531 of 32,768), worlds without
+sky light, and sections created below the height map (`created == false`, a cave spanning a whole section).
+State not yet tracked or checked: `lowestHeight` (not saved; Rust loads 0), `precipitationHeight`,
+`recheckGap`, `dirty`. These matter once `lightGaps` and weather are ported.
