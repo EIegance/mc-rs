@@ -52,7 +52,7 @@ const REMOVABLE: [i32; 48] = [
     56, 73, 78, 79, 81, 82, 83, 86, 87, 89, 99, 100, 106, 110, 111, 127,
 ];
 
-/// Blocks whose `onAdded` is a no-op or ported, and which have no block entity: the blocks
+/// Blocks whose `onAdded` is a no-op or ported (block entities: only chest and mob spawner): the blocks
 /// `set_block_with_metadata` may place. Ported: falling blocks (schedule a tick), pumpkin (golem checks), the
 /// liquids (`LiquidBlock.onAdded` incl. lava hardening; flowing liquids schedule a tick, run at once with
 /// `doTicksImmediately`). Cobblestone, mossy cobblestone, obsidian, netherrack: no callbacks. Mob spawner and chest:
@@ -158,6 +158,9 @@ pub struct World {
     /// Falling-block entities spawned by `FallingBlock.tryFall` (x, y, z, block, metadata). Entities are not
     /// ported; vanilla removes the block on the entity's first tick.
     pub spawned_falling_blocks: Vec<(i32, i32, i32, i32, i32)>,
+    /// Item stacks dropped as item entities by removed chests (x, y, z, stack). Entities are not ported; vanilla
+    /// splits each stack into entities with random counts, positions and motion (the block's unseeded Random).
+    pub dropped_items: Vec<(i32, i32, i32, crate::item::ItemStack)>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: std::collections::HashSet<(i32, i32)>,
     /// The shared state of the `FlowingLiquidBlock` objects (water 0, lava 1): `adjacentSources`, `spread`,
@@ -181,6 +184,7 @@ impl World {
             yeets_water: false,
             fall_immediately: false,
             spawned_falling_blocks: Vec::new(),
+            dropped_items: Vec::new(),
             assumed_loaded: std::collections::HashSet::new(),
             liquid_adjacent_sources: [0; 2],
             liquid_spread: [[false; 4]; 2],

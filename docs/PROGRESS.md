@@ -39,6 +39,8 @@
   placements identical; 83 block entities compared as NBT.
 
 - Snow and ice pass (D35): 24 passes identical.
+- Dungeons review: no divergence. Follow-up: dropped chest loot recorded and compared, block-entity map order
+  compared (unsorted dump), `getBlockEntity` before removal.
 
 ### Next 3 steps
 1. Population driver: `populateChunk` (seeds, lakes, dungeons, decorator order, per-biome big oaks, snow/ice) and

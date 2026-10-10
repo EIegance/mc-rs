@@ -87,8 +87,8 @@ fn count_ids(world: &World, sx: i32, sz: i32, ids: &[i32]) -> Vec<usize> {
     n
 }
 
-/// The probe's block-entity dump: every block entity in the 7x7 chunks, sorted by (x, y, z), each written as
-/// uncompressed NBT, concatenated.
+/// The probe's block-entity dump: every block entity in the 7x7 chunks in map order (chunks dx, then dz), each
+/// written as uncompressed NBT, concatenated.
 fn block_entity_dump(world: &World, sx: i32, sz: i32) -> (usize, Vec<u8>) {
     let mut all = Vec::new();
     for dx in -3..=3 {
@@ -100,7 +100,6 @@ fn block_entity_dump(world: &World, sx: i32, sz: i32) -> (usize, Vec<u8>) {
             }
         }
     }
-    all.sort_by_key(|e| e.0);
     let mut bytes = Vec::new();
     for (_, n) in &all {
         bytes.extend(nbt::write_ref(&mc_jvm::JString::from(""), n).unwrap());
@@ -129,6 +128,7 @@ fn features_match_oracle() {
     let mut lake_gain = [0usize; 4];
     let mut flow_gain = [0usize; 7];
     let mut block_entities = 0;
+    let mut dropped_kinds = 0;
     let mut snow_gain = [0usize; 2];
     // the probe's three shared big-oak instances (one per biome in vanilla), and the last one used
     let mut bigs = [LargeOakTreeFeature::new(), LargeOakTreeFeature::new(), LargeOakTreeFeature::new()];
@@ -285,8 +285,21 @@ fn features_match_oracle() {
             "featbes" => {
                 let (n, bytes) = block_entity_dump(&world, site.0, site.1);
                 assert_eq!(n as i32, r.v(1).i(), "line {}: block entity count after op {}", r.line, r.v(0).i());
-                assert!(bytes == r.bytes(2), "line {}: block entity NBT after op {}", r.line, r.v(0).i());
+                assert!(bytes == r.bytes(2), "line {}: block entity NBT (in map order) after op {}", r.line, r.v(0).i());
                 block_entities = n;
+                // dungeon-loot item entities from removed chests: totals per (item, damage) inside the 7x7 area
+                let (x0, x1, z0, z1) = ((site.0 - 3) * 16, (site.0 + 4) * 16, (site.1 - 3) * 16, (site.1 + 4) * 16);
+                let mut drops = std::collections::BTreeMap::<(i32, i32), i32>::new();
+                for (x, _, z, s) in &world.dropped_items {
+                    if (x0..x1).contains(x) && (z0..z1).contains(z) {
+                        *drops.entry((s.id, s.metadata)).or_default() += s.size;
+                    }
+                }
+                let n = r.v(3).i() as usize;
+                let want: Vec<(i32, i32, i32)> = (0..n).map(|k| (r.v(4 + 3 * k).i(), r.v(5 + 3 * k).i(), r.v(6 + 3 * k).i())).collect();
+                let got: Vec<(i32, i32, i32)> = drops.iter().map(|(&(i, d), &c)| (i, d, c)).collect();
+                assert_eq!(got, want, "line {}: dropped chest loot after op {}", r.line, r.v(0).i());
+                dropped_kinds = n;
             }
             "featfallimm" => world.fall_immediately = r.v(0).z(),
             "featprepm" => {
@@ -302,7 +315,8 @@ fn features_match_oracle() {
         }
     }
     assert_eq!((ops, sched), (1347, 270));
-    assert!(block_entities > 0, "coverage: no dungeon block entities");
+    assert!(block_entities > 0 && dropped_kinds > 0, "coverage: {block_entities} block entities, {dropped_kinds} dropped loot kinds");
+    eprintln!("features: chest loot dropped by removed chests: {dropped_kinds} item kinds, totals identical");
     assert!(snow_gain[0] > 0 && snow_gain[1] > 0, "snow/ice coverage {snow_gain:?}");
     eprintln!("features: snow passes made {} ice and {} snow layers", snow_gain[0], snow_gain[1]);
     eprintln!("features: {block_entities} block entities (dungeon chests and spawners) identical, NBT byte for byte");

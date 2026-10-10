@@ -3,7 +3,8 @@
 //! `updateState`, `ChestBlockEntity.setItem` + `markDirty`), bug-for-bug.
 //!
 //! Not modelled: the world's ticking block-entity list (`World.blockEntities`; nothing ticks here), the cached block
-//! and metadata (`clearBlockCache`), the items a removed chest drops (entities).
+//! and metadata (`clearBlockCache`). The items a removed chest drops (entities) are recorded in
+//! [`World::dropped_items`].
 
 use super::*;
 use crate::block_entity::BlockEntity;
@@ -79,10 +80,23 @@ impl World {
     /// items as entities - with the block object's own unseeded Random, not modelled - and
     /// `updateNeighborComparators` with the old block), then `BlockWithBlockEntity.onRemoved` -> `removeBlockEntity`.
     pub(super) fn block_entity_on_removed(&mut self, x: i32, y: i32, z: i32, old: i32) {
-        if old == CHEST && self.get_block_entity(x, y, z).is_some() {
-            self.update_neighbor_comparators(x, y, z, old);
+        if old == CHEST {
+            let items = match self.get_block_entity(x, y, z) {
+                None => None,
+                Some(BlockEntity::Chest(c)) => Some(c.inventory.clone()),
+                Some(other) => panic!("ClassCastException: chest block entity expected, got {other:?}"),
+            };
+            if let Some(items) = items {
+                // each non-empty stack becomes item entities (split and placed with the block's unseeded Random)
+                for s in items.into_iter().flatten() {
+                    self.dropped_items.push((x, y, z, s));
+                }
+                self.update_neighbor_comparators(x, y, z, old);
+            }
         }
-        // World.removeBlockEntity -> WorldChunk.removeBlockEntityAt (the chunk is loaded)
+        // World.removeBlockEntity: getBlockEntity first (which creates one if the new block has a block entity and
+        // none is stored), then WorldChunk.removeBlockEntityAt (the chunk is loaded)
+        self.get_block_entity(x, y, z);
         let key = BlockPos { x: x & 15, y, z: z & 15 };
         self.loaded_mut(x >> 4, z >> 4).block_entities.remove(&key);
     }

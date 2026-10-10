@@ -61,8 +61,9 @@ import net.minecraft.world.gen.feature.VeinFeature;
  * featbiome <x0> <z0> <x1> <z1> <id>          chunk biome bytes of columns x0..x1, z0..z1 set to id (lakes)
  * featprepm <x> <y> <z> <id> <meta>          as featprep, with metadata
  * featfallimm <0|1>                          FallingBlock.fallImmediately set (as during population) / cleared
- * featbes <op> <count> <nbt>                  after a dungeon: every block entity in the 7x7 area, sorted by (x, y, z),
- *                                             each BlockEntity.writeNbt as uncompressed NBT (NbtIo.write), concatenated
+ * featbes <op> <count> <nbt> <n> (<item> <damage> <total>)...   after a dungeon: every block entity in the 7x7 area in
+ *                                             map order, each writeNbt as uncompressed NBT, concatenated; then the
+ *                                             dungeon-loot item entities' totals per (item, damage)
  * featendticks ticks ...                         the area's ticks at the end, TreeSet order
  */
 final class FeatureProbe {
@@ -762,7 +763,11 @@ final class FeatureProbe {
         rec("featprepm i:" + x + " i:" + y + " i:" + z + " i:" + id + " i:" + meta);
     }
 
-    /** Every block entity in the 7x7 area, sorted by position: NbtIo.write of each writeNbt, concatenated. */
+    /**
+     * Every block entity in the 7x7 area in the chunks' map order (chunks dx, then dz; blockEntities.values()): NbtIo.write
+     * of each writeNbt, concatenated. Then the dungeon-loot item entities in the area: per (item, damage) the total
+     * count (deterministic; vanilla splits stacks with an unseeded Random), sorted.
+     */
     private String blockEntityDump() throws Exception {
         java.util.List<NbtCompound> all = new java.util.ArrayList<NbtCompound>();
         for (int ax = -3; ax <= 3; ax++)
@@ -772,20 +777,29 @@ final class FeatureProbe {
                     ((BlockEntity) o).writeNbt(n);
                     all.add(n);
                 }
-        java.util.Collections.sort(all, new java.util.Comparator<NbtCompound>() {
-            public int compare(NbtCompound a, NbtCompound b) {
-                int c = Integer.compare(a.getInt("x"), b.getInt("x"));
-                if (c == 0) c = Integer.compare(a.getInt("y"), b.getInt("y"));
-                if (c == 0) c = Integer.compare(a.getInt("z"), b.getInt("z"));
-                return c;
-            }
-        });
         java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
         java.io.DataOutputStream d = new java.io.DataOutputStream(bo);
         for (NbtCompound n : all) NbtIo.write(n, d);
         StringBuilder sb = new StringBuilder();
         for (byte b : bo.toByteArray()) sb.append(Character.forDigit(b >> 4 & 15, 16)).append(Character.forDigit(b & 15, 16));
-        return "i:" + all.size() + " x:" + sb;
+        java.util.TreeMap<Long, Integer> drops = new java.util.TreeMap<Long, Integer>();
+        java.util.Set<Integer> loot = new java.util.HashSet<Integer>(java.util.Arrays.asList(329, 265, 297, 296, 289, 287, 325,
+                322, 331, 2256, 2257, 421, 418, 417, 419, 403));
+        for (int ax = -3; ax <= 3; ax++)
+            for (int az = -3; az <= 3; az++)
+                for (Object list : world.getChunkAt(sx + ax, sz + az).entities)
+                    for (Object e : (java.util.List<?>) list)
+                        if (e instanceof net.minecraft.entity.ItemEntity) {
+                            net.minecraft.item.ItemStack st = ((net.minecraft.entity.ItemEntity) e).getItem();
+                            if (!loot.contains(st.id)) continue;
+                            long key = (long) st.id << 16 | st.getMetadata();
+                            Integer old = drops.get(key);
+                            drops.put(key, (old == null ? 0 : old) + st.size);
+                        }
+        StringBuilder ds = new StringBuilder(" i:" + drops.size());
+        for (java.util.Map.Entry<Long, Integer> de : drops.entrySet())
+            ds.append(" i:").append(de.getKey() >> 16).append(" i:").append(de.getKey() & 0xFFFF).append(" i:").append(de.getValue());
+        return "i:" + all.size() + " x:" + sb + ds;
     }
 
     /**

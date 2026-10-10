@@ -580,8 +580,15 @@ overlapping ones included, which removes spawners and mossy cobblestone), then 4
 (double chests). After each, every block entity of the 7x7 area is compared as NBT bytes (`featbes`): 83 at the end.
 Mutations of the opening limit, mossy chance, clearing order, chest rule, chest `break`, spawner types, chest facing,
 double-chest orientation, block-entity removal and slot overwriting are caught.
-**Not yet:** chunk loading with block entities (`load_nbt` still refuses them), block-entity ticking, comparators,
-other block entities.
+**Review follow-up:** chest loot dropped by a removed chest (item entities: 38 chests in the oracle) is recorded in
+`World::dropped_items` and its totals per (item, damage) are compared (positions and splits come from the block's
+unseeded Random in vanilla); the block-entity dump is no longer sorted, so the chunk maps' JDK 8 order (the save
+order of `TileEntities`) is compared too (a `BlockPos.hashCode` mutant is caught); removal calls `getBlockEntity`
+before `removeBlockEntityAt` as vanilla does (it can create, and resize the map).
+**Not yet:** chunk loading with block entities (`load_nbt` still refuses them), block-entity ticking and the world's
+block-entity lists (`World.blockEntities`, `pendingBlockEntities`, deferral while ticking block entities), the
+chunk's `loaded` flag (`removeBlockEntityAt` acts only on loaded chunks; population keeps that invariant),
+comparators, other block entities.
 
 ## D35. The snow and ice pass of `populateChunk`
 `populate::snow_and_ice` is the loop at the end of `OverworldChunkGenerator.populateChunk`: for the 16x16 columns
