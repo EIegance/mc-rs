@@ -19,11 +19,22 @@
   coordinates (new regression test), panic-safe layer state, a wrong comment in the probe. Documented the
   vanilla IntCache cross-thread race as an accepted deviation (D22).
 
+- Second slice: `mc-core::{biome, biome_source, overworld}`. Biome table, `BiomeSource`, and overworld raw
+  chunk generation (`buildTerrain`, `generateHeightMap`, `buildSurfaces`, caves, ravines). New `TerrainProbe`
+  (suites `biomesrc`, `terrain`, `terrainbiomes`) runs the real generator on a constructor-less World (D23)
+  and proves its staged replay equal to the game's `getChunk`.
+- Verified: biome table 23/23, BiomeSource 1,344/1,344 records (incl. `findBiome` Random consumption);
+  terrain 210/210 chunks, identical after every stage (terrain, surface, caves, ravines), plus 63 full block
+  arrays; 183/183 chunks centred on every overworld biome. Covers negative and far coordinates (+-1.87M
+  chunks), lava, rooms, ravines, sandstone, ice. Debug and release; clippy clean. The review found no
+  deviation (extreme coordinates checked for panics); the structure side effect on `World.random` is noted
+  in D23.
+
 ### Next 3 steps
-1. `BiomeSource` (biome lookups, `getBiomesForGeneration`, temperature/rainfall, spawn search, `areBiomesViable`)
-   + the `Biome` registry fields terrain needs (min/max height, top/filler blocks, temperature, rainfall).
-2. Overworld terrain shape + surface (`OverworldChunkGenerator`), golden chunk block arrays per seed/position.
-3. Chunk NBT <-> chunk data (`AnvilChunkStorage`) with chunks saved by the original.
+1. Block property table (`Block.BY_ID` statics: opacity, light, translucency, random ticks, ...) dumped from the
+   original, then `WorldChunk` sections + `populateHeightMap` (height map, sky light) for generated chunks.
+2. Chunk NBT <-> chunk data (`AnvilChunkStorage`): a generated chunk saved byte-identically to the original.
+3. Population (lakes, dungeons, ores, decorators, structures), which needs a world with block access across chunks.
 
 ## Session 3 — 2026-10-09: save formats (NBT, compression, region files) + launcher world/NBT import
 

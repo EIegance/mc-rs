@@ -1,0 +1,116 @@
+//! `net.minecraft.world.biome.Biome`: the fields world generation reads, for the 23 biomes of 1.6.4.
+//!
+//! Values are exactly those set by `Biome.<clinit>` (constructor defaults, subclass constructors, then the chained
+//! setters), checked against the original by the `biomesrc` suite.
+
+use crate::biome_layer::biome as id;
+
+/// Block ids used by world generation (`Block.X.id`).
+pub mod block {
+    pub const AIR: u8 = 0;
+    pub const STONE: u8 = 1;
+    pub const GRASS: u8 = 2;
+    pub const DIRT: u8 = 3;
+    pub const BEDROCK: u8 = 7;
+    pub const FLOWING_WATER: u8 = 8;
+    pub const WATER: u8 = 9;
+    pub const FLOWING_LAVA: u8 = 10;
+    pub const LAVA: u8 = 11;
+    pub const SAND: u8 = 12;
+    pub const SANDSTONE: u8 = 24;
+    pub const ICE: u8 = 79;
+    pub const MYCELIUM: u8 = 110;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Biome {
+    pub id: i32,
+    pub name: &'static str,
+    pub base_height: f32,
+    pub height_variation: f32,
+    pub temperature: f32,
+    pub downfall: f32,
+    pub surface_block: u8,
+    pub subsurface_block: u8,
+    snowy: bool,
+    rainy: bool,
+}
+
+impl Biome {
+    pub fn is_snowy(&self) -> bool {
+        self.snowy
+    }
+
+    /// `isRainy`: snowy biomes never rain.
+    pub fn is_rainy(&self) -> bool {
+        if self.snowy { false } else { self.rainy }
+    }
+
+    pub fn is_humid(&self) -> bool {
+        self.downfall > 0.85f32
+    }
+
+    pub fn scaled_temperature(&self) -> i32 {
+        (self.temperature * 65536.0f32) as i32
+    }
+
+    pub fn scaled_downfall(&self) -> i32 {
+        (self.downfall * 65536.0f32) as i32
+    }
+
+    /// `Biome.BY_ID[id]` (ids 23..255 are null in the original).
+    pub fn by_id(id: i32) -> Option<&'static Biome> {
+        BIOMES.get(usize::try_from(id).ok()?)
+    }
+
+    /// `Biome.BY_ID[id]` for ids produced by the layers (always registered).
+    pub fn get(id: i32) -> &'static Biome {
+        &BIOMES[id as usize]
+    }
+}
+
+use block::*;
+
+/// Constructor defaults: grass/dirt, height 0.1/0.3, temperature 0.5, downfall 0.5, rainy, not snowy.
+#[allow(clippy::too_many_arguments)]
+const fn b(
+    id: i32,
+    name: &'static str,
+    base_height: f32,
+    height_variation: f32,
+    temperature: f32,
+    downfall: f32,
+    surface_block: u8,
+    subsurface_block: u8,
+    snowy: bool,
+    rainy: bool,
+) -> Biome {
+    Biome { id, name, base_height, height_variation, temperature, downfall, surface_block, subsurface_block, snowy, rainy }
+}
+
+#[rustfmt::skip]
+pub static BIOMES: [Biome; 23] = [
+    b(id::OCEAN,                 "Ocean",               -1.0, 0.4, 0.5,  0.5, GRASS,    DIRT,  false, true),
+    b(id::PLAINS,                "Plains",               0.1, 0.3, 0.8,  0.4, GRASS,    DIRT,  false, true),
+    b(id::DESERT,                "Desert",               0.1, 0.2, 2.0,  0.0, SAND,     SAND,  false, false),
+    b(id::EXTREME_HILLS,         "Extreme Hills",        0.3, 1.5, 0.2,  0.3, GRASS,    DIRT,  false, true),
+    b(id::FOREST,                "Forest",               0.1, 0.3, 0.7,  0.8, GRASS,    DIRT,  false, true),
+    b(id::TAIGA,                 "Taiga",                0.1, 0.4, 0.05, 0.8, GRASS,    DIRT,  true,  true),
+    b(id::SWAMPLAND,             "Swampland",           -0.2, 0.1, 0.8,  0.9, GRASS,    DIRT,  false, true),
+    b(id::RIVER,                 "River",               -0.5, 0.0, 0.5,  0.5, GRASS,    DIRT,  false, true),
+    b(id::HELL,                  "Hell",                 0.1, 0.3, 2.0,  0.0, GRASS,    DIRT,  false, false),
+    b(id::THE_END,               "Sky",                  0.1, 0.3, 0.5,  0.5, DIRT,     DIRT,  false, false),
+    b(id::FROZEN_OCEAN,          "FrozenOcean",         -1.0, 0.5, 0.0,  0.5, GRASS,    DIRT,  true,  true),
+    b(id::FROZEN_RIVER,          "FrozenRiver",         -0.5, 0.0, 0.0,  0.5, GRASS,    DIRT,  true,  true),
+    b(id::ICE_PLAINS,            "Ice Plains",           0.1, 0.3, 0.0,  0.5, GRASS,    DIRT,  true,  true),
+    b(id::ICE_MOUNTAINS,         "Ice Mountains",        0.3, 1.3, 0.0,  0.5, GRASS,    DIRT,  true,  true),
+    b(id::MUSHROOM_ISLAND,       "MushroomIsland",       0.2, 1.0, 0.9,  1.0, MYCELIUM, DIRT,  false, true),
+    b(id::MUSHROOM_ISLAND_SHORE, "MushroomIslandShore", -1.0, 0.1, 0.9,  1.0, MYCELIUM, DIRT,  false, true),
+    b(id::BEACH,                 "Beach",                0.0, 0.1, 0.8,  0.4, SAND,     SAND,  false, true),
+    b(id::DESERT_HILLS,          "DesertHills",          0.3, 0.8, 2.0,  0.0, SAND,     SAND,  false, false),
+    b(id::FOREST_HILLS,          "ForestHills",          0.3, 0.7, 0.7,  0.8, GRASS,    DIRT,  false, true),
+    b(id::TAIGA_HILLS,           "TaigaHills",           0.3, 0.8, 0.05, 0.8, GRASS,    DIRT,  true,  true),
+    b(id::EXTREME_HILLS_EDGE,    "Extreme Hills Edge",   0.2, 0.8, 0.2,  0.3, GRASS,    DIRT,  false, true),
+    b(id::JUNGLE,                "Jungle",               0.2, 0.4, 1.2,  0.9, GRASS,    DIRT,  false, true),
+    b(id::JUNGLE_HILLS,          "JungleHills",          1.8, 0.5, 1.2,  0.9, GRASS,    DIRT,  false, true),
+];

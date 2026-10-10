@@ -1,0 +1,110 @@
+//! `net.minecraft.world.biome.source.BiomeSource` (overworld), bug-for-bug.
+//!
+//! `BiomeCache` only memoizes `getBiomes(chunk origin, 16, 16)`; layer results are independent of the queried window
+//! (see D22), so lookups compute the same values directly. Cache expiry (wall-clock based) never changes a value.
+
+use crate::biome::Biome;
+use crate::biome_layer::{Layer, WorldGeneratorType};
+use mc_jvm::JavaRandom;
+
+pub struct BiomeSource {
+    /// `Layer.init(...)[0]`: biome ids at 1/4 resolution (`noiseBiomes`).
+    noise_biomes: Layer,
+    /// `Layer.init(...)[1]`: the Voronoi-zoomed layer at block resolution (`biomes`).
+    biomes: Layer,
+}
+
+/// `BiomeSource.biomesForSpawnPoint`, in insertion order.
+pub const SPAWN_BIOMES: [i32; 7] = {
+    use crate::biome_layer::biome::*;
+    [FOREST, PLAINS, TAIGA, TAIGA_HILLS, FOREST_HILLS, JUNGLE, JUNGLE_HILLS]
+};
+
+impl BiomeSource {
+    pub fn new(seed: i64, generator_type: WorldGeneratorType) -> Self {
+        let (noise_biomes, biomes) = Layer::init(seed, generator_type);
+        Self { noise_biomes, biomes }
+    }
+
+    /// `getBiome(x, z)` (through `BiomeCache`).
+    pub fn get_biome(&mut self, x: i32, z: i32) -> &'static Biome {
+        let ids = self.biomes.get_area(x & !15, z & !15, 16, 16);
+        Biome::get(ids[((x & 15) | (z & 15) << 4) as usize])
+    }
+
+    /// `getDownfalls`: `scaledDownfall / 65536`, capped at 1.
+    pub fn get_downfalls(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<f32> {
+        self.biomes.get_area(x, z, sx, sz).iter().map(|&i| (Biome::get(i).scaled_downfall() as f32 / 65536.0f32).min_java(1.0)).collect()
+    }
+
+    /// `getTemperatures`: `scaledTemperature / 65536`, capped at 1.
+    pub fn get_temperatures(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<f32> {
+        self.biomes
+            .get_area(x, z, sx, sz)
+            .iter()
+            .map(|&i| (Biome::get(i).scaled_temperature() as f32 / 65536.0f32).min_java(1.0))
+            .collect()
+    }
+
+    /// `getNoiseBiomes(x, z, sx, sz)` (1/4 resolution coordinates).
+    pub fn get_noise_biomes(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<i32> {
+        self.noise_biomes.get_area(x, z, sx, sz)
+    }
+
+    /// `getBiomes(x, z, sx, sz[, useCache])` (block coordinates); the cache gives the same ids.
+    pub fn get_biomes(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<i32> {
+        self.biomes.get_area(x, z, sx, sz)
+    }
+
+    fn noise_area(&mut self, x: i32, z: i32, range: i32) -> (i32, i32, i32, Vec<i32>) {
+        let x0 = x.wrapping_sub(range) >> 2;
+        let z0 = z.wrapping_sub(range) >> 2;
+        let x1 = x.wrapping_add(range) >> 2;
+        let z1 = z.wrapping_add(range) >> 2;
+        let w = x1.wrapping_sub(x0).wrapping_add(1);
+        let h = z1.wrapping_sub(z0).wrapping_add(1);
+        (x0, z0, w, self.noise_biomes.get_area(x0, z0, w, h))
+    }
+
+    /// `isBiomeWithin(x, z, range, biomes)`: every 1/4-resolution cell in range is in `allowed` (ids).
+    pub fn is_biome_within(&mut self, x: i32, z: i32, range: i32, allowed: &[i32]) -> bool {
+        let (_, _, _, ids) = self.noise_area(x, z, range);
+        ids.iter().all(|i| allowed.contains(i))
+    }
+
+    /// `findBiome(x, z, range, biomes, random)`: a uniformly chosen matching cell (reservoir sampling with
+    /// `random.nextInt(n + 1)`, not called for the first match), as block coordinates `(x, z)`.
+    pub fn find_biome(
+        &mut self,
+        x: i32,
+        z: i32,
+        range: i32,
+        allowed: &[i32],
+        random: &mut JavaRandom,
+    ) -> Option<(i32, i32)> {
+        let (x0, z0, w, ids) = self.noise_area(x, z, range);
+        let mut found = None;
+        let mut count = 0;
+        for (k, id) in ids.iter().enumerate() {
+            let k = k as i32;
+            let bx = x0.wrapping_add(k % w) << 2;
+            let bz = z0.wrapping_add(k / w) << 2;
+            if allowed.contains(id) && (found.is_none() || random.next_int_bounded(count + 1) == 0) {
+                found = Some((bx, bz));
+                count += 1;
+            }
+        }
+        found
+    }
+}
+
+/// `if (v > 1.0F) v = 1.0F;` (NaN stays NaN; unlike `f32::min`).
+trait MinJava {
+    fn min_java(self, cap: f32) -> f32;
+}
+
+impl MinJava for f32 {
+    fn min_java(self, cap: f32) -> f32 {
+        if self > cap { cap } else { self }
+    }
+}

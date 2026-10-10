@@ -48,6 +48,8 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | GZIP / zlib (`GZIPOutputStream`, `DeflaterOutputStream`) | `mc_core::compression` (C zlib) | `compress` (166 streams) | **byte-identical** |
 | `RegionFile` (Anvil) incl. vanilla bugs | `mc_core::region` | `region` (13 sessions, 88 writes, 338 reads) | **identical files** (save times masked) |
 | Biome layers (`Layer.init`, all 16 layers incl. Voronoi; default / largeBiomes / default_1_1) | `mc_core::biome_layer` | `layers` (210 full areas), `layerhash` (1,080 areas, 17.7M cells, every reachable id) | **identical** (D22; vanilla's cross-thread IntCache race not reproduced) |
+| Biome table (fields worldgen reads) + `BiomeSource` (temperatures, downfalls, noise/block biomes, `getBiome`, `isBiomeWithin`, `findBiome` incl. Random use) | `mc_core::{biome, biome_source}` | `biomesrc` (23 biomes, 1,344 records) | **identical** |
+| Overworld raw chunk generation: `buildTerrain`, `generateHeightMap`, `buildSurfaces`, caves, ravines (`getChunk` blocks + biome ids) | `mc_core::overworld` | `terrain` (210 chunks x 4 stage hashes + 63 full arrays, chunk coords up to +-1.87M), `terrainbiomes` (183 chunks centred on every biome) | **identical** (D23) |
 | Everything else | — | — | not started (order: DECISIONS D13) |
 
 Java ↔ Rust numeric rules: DECISIONS D15. Hazard 1 (Random) and the MathHelper part of hazard 2 above are now

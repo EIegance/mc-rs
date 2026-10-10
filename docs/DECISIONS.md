@@ -285,3 +285,23 @@ Coordinate math uses Java int wrapping (`wrapping_add`/`wrapping_sub`), so debug
 +-2^31 (unreachable in vanilla, but the API takes any int). The layer RNG state is a field separate from
 the layer kind, so a caught panic cannot leave a layer half-swapped.
 **Alternative:** `Rc<RefCell<Layer>>` sharing, rejected as noise with no behavioural effect.
+
+## D23. Overworld terrain: oracle with a constructor-less World; carvers read the chunk's own biomes
+**Oracle.** `OverworldChunkGenerator` needs a `World` only for `getSeed()`, `getBiomeSource()` and `getBiome(x, z)`.
+`TerrainProbe` allocates a `ServerWorld` with `Unsafe.allocateInstance`, so no constructor runs (no storage, no
+threads). It then sets only `data.seed`, a dimension whose `biomeSource` is a real `BiomeSource`, a chunk source
+with no loaded chunks, and an empty listener list (`populateHeightMap` notifies listeners). `Block` must be
+initialized before `Item`, as in the game; starting from `Item` breaks the static-init cycle. The probe replays
+`getChunk` in stages (terrain, surface, caves, ravines) and hashes each stage. It also generates every chunk
+with the real `getChunk` and fails if any block or biome differs, so the replay is proven equal to the game's
+own method.
+**Carvers' `world.getBiome`.** During generation the chunk being generated is never loaded, so
+`World.getBiome` always falls through to `BiomeSource.getBiome` (through `BiomeCache`). That gives the same
+ids as the chunk's own `getBiomes(chunk origin, 16, 16)` array, which Rust uses directly.
+**Structures** (`place(..., blocks)`) only record structure starts and never write into the block array, so
+they are not part of raw generation. With structures enabled, though, `getChunk` has side effects outside the
+block array (review finding). `TempleStructure`/`VillageStructure.isFeatureChunk` reseed `World.random`
+through `world.setRandomSeed` and draw from it, and structure starts and saved data are recorded. The
+structures slice must model this, because it changes later `World.random` draws.
+**BiomeCache** is not ported: it memoizes values that are independent of the window (D22), and its
+wall-clock expiry never changes a value.
