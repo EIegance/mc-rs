@@ -162,7 +162,7 @@ impl PlantFeature {
 }
 
 /// Walks down from `y` through air and leaves (`while ((b = getBlock) == 0 || b == LEAVES) && y > 0`).
-fn down_to_ground(world: &World, x: i32, mut y: i32, z: i32) -> i32 {
+fn down_to_ground(world: &mut World, x: i32, mut y: i32, z: i32) -> i32 {
     loop {
         let b = world.get_block(x, y, z);
         if !((b == 0 || b == LEAVES) && y > 0) {
@@ -663,3 +663,120 @@ impl DungeonFeature {
         }
     }
 }
+
+const SANDSTONE: i32 = 24;
+const STONE_SLAB: i32 = 44;
+const VINE: i32 = 106;
+const SAND: i32 = 12;
+const FLOWING_WATER: i32 = 8;
+
+/// `Facings.FROM_DIR` and `Directions.OPPOSITE`.
+const FACINGS_FROM_DIR: [i32; 6] = [-1, -1, 2, 0, 1, 3];
+const DIRECTIONS_OPPOSITE: [usize; 6] = [1, 0, 3, 2, 5, 4];
+
+/// `VineBlock.canBePlaced(world, x, y, z, face)`: the block on that side (1 above, 2..5 sides) is a cube whose material
+/// blocks movement.
+fn vine_can_be_placed(world: &mut World, x: i32, y: i32, z: i32, face: usize) -> bool {
+    let b = match face {
+        1 => world.get_block(x, y + 1, z),
+        2 => world.get_block(x, y, z + 1),
+        3 => world.get_block(x, y, z - 1),
+        4 => world.get_block(x + 1, y, z),
+        5 => world.get_block(x - 1, y, z),
+        _ => return false,
+    };
+    // canGrowOn
+    if b == 0 {
+        return false;
+    }
+    let p = crate::block::by_id(b).expect("registered");
+    p.is_cube && p.material.props().blocks_movement
+}
+
+/// `VineFeature` (jungle): from y up to 127, air positions get a vine on the first side (2..5) with a cube to cling
+/// to; non-air positions move the column by up to +-3 (`nextInt(4) - nextInt(4)`) around the start.
+pub struct VineFeature;
+
+impl VineFeature {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, mut x: i32, mut y: i32, mut z: i32) -> bool {
+        let (x0, z0) = (x, z);
+        while y < 128 {
+            if world.is_air(x, y, z) {
+                for face in 2..=5usize {
+                    if vine_can_be_placed(world, x, y, z, face) {
+                        let meta = 1 << FACINGS_FROM_DIR[DIRECTIONS_OPPOSITE[face]];
+                        world.set_block_with_metadata(x, y, z, VINE, meta, 2);
+                        break;
+                    }
+                }
+            } else {
+                x = x0 + random.next_int_bounded(4) - random.next_int_bounded(4);
+                z = z0 + random.next_int_bounded(4) - random.next_int_bounded(4);
+            }
+            y += 1;
+        }
+        true
+    }
+}
+
+/// `DesertWellFeature`: on sand (after sinking through air to y 2) with no 2-deep air under the 5x5; sandstone base,
+/// flowing water (its tick is scheduled), sandstone rim with slab gaps, a pillared slab roof.
+pub struct DesertWellFeature;
+
+impl DesertWellFeature {
+    pub fn place(&self, world: &mut World, _random: &JavaRandom, x: i32, mut y: i32, z: i32) -> bool {
+        while world.is_air(x, y, z) && y > 2 {
+            y -= 1;
+        }
+        if world.get_block(x, y, z) != SAND {
+            return false;
+        }
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                if world.is_air(x + dx, y - 1, z + dz) && world.is_air(x + dx, y - 2, z + dz) {
+                    return false;
+                }
+            }
+        }
+        for dy in -1..=0 {
+            for dx in -2..=2 {
+                for dz in -2..=2 {
+                    world.set_block_with_metadata(x + dx, y + dy, z + dz, SANDSTONE, 0, 2);
+                }
+            }
+        }
+        world.set_block_with_metadata(x, y, z, FLOWING_WATER, 0, 2);
+        world.set_block_with_metadata(x - 1, y, z, FLOWING_WATER, 0, 2);
+        world.set_block_with_metadata(x + 1, y, z, FLOWING_WATER, 0, 2);
+        world.set_block_with_metadata(x, y, z - 1, FLOWING_WATER, 0, 2);
+        world.set_block_with_metadata(x, y, z + 1, FLOWING_WATER, 0, 2);
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                if dx == -2 || dx == 2 || dz == -2 || dz == 2 {
+                    world.set_block_with_metadata(x + dx, y + 1, z + dz, SANDSTONE, 0, 2);
+                }
+            }
+        }
+        world.set_block_with_metadata(x + 2, y + 1, z, STONE_SLAB, 1, 2);
+        world.set_block_with_metadata(x - 2, y + 1, z, STONE_SLAB, 1, 2);
+        world.set_block_with_metadata(x, y + 1, z + 2, STONE_SLAB, 1, 2);
+        world.set_block_with_metadata(x, y + 1, z - 2, STONE_SLAB, 1, 2);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                if dx == 0 && dz == 0 {
+                    world.set_block_with_metadata(x + dx, y + 4, z + dz, SANDSTONE, 0, 2);
+                } else {
+                    world.set_block_with_metadata(x + dx, y + 4, z + dz, STONE_SLAB, 1, 2);
+                }
+            }
+        }
+        for dy in 1..=3 {
+            world.set_block_with_metadata(x - 1, y + dy, z - 1, SANDSTONE, 0, 2);
+            world.set_block_with_metadata(x - 1, y + dy, z + 1, SANDSTONE, 0, 2);
+            world.set_block_with_metadata(x + 1, y + dy, z - 1, SANDSTONE, 0, 2);
+            world.set_block_with_metadata(x + 1, y + dy, z + 1, SANDSTONE, 0, 2);
+        }
+        true
+    }
+}
+

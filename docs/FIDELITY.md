@@ -63,7 +63,8 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | Neighbour updates, immediate ticks, liquids (`LiquidBlock`, `LiquidSourceBlock`, `FlowingLiquidBlock`), `FallingBlock.tryFall`; liquid falls and pockets | `mc_core::{world::liquid, feature}` | `worldfeatures` (80 falls incl. 30 natural springs and 40 prepared rooms, 12 pockets) | **identical**, incl. the shared `spread` array quirk; mutation-checked (D33) |
 | Big oak (persistent per-biome state, D31), giant jungle tree, huge mushrooms | `mc_core::tree` | `worldfeatures` (264 placements: 119 big oaks with the instance height after each, 66 giant trees, 79 huge mushrooms; incl. y 240..255 and the clearance boundaries) | **identical**, incl. the `Random` state after every placement (all 879 feature placements); mutation-checked (D31) |
 | `StrictMath.sin/cos` (fdlibm) | `mc_jvm::strict_trig` | `javamath` (80,032 values) | **identical**; `Math.sin/cos` JIT variance accepted (D29) |
-| Whole world after spawn-area generation + population (original server, D25) | (acceptance target) | `worlddefault`, `worldlarge` (1,253 chunks) | biome arrays **identical**; blocks/light/population pending |
+| Whole world after spawn-area generation + population (original server, D25) | (acceptance target) | `worlddefault`, `worldlarge` (1,253 chunks) | biome arrays **identical**; structures pending |
+| Population driver, decorators, chunk source, server start-up (spawn search, spawn area) without structures | `mc_core::{populate, server, world}` | `worldnostruct`, `worldnostructlarge`, `worldseed9`, `worldseed4`, `decorators` | **2,680 saved chunks byte-identical** (D36) |
 | Everything else | — | — | not started (order: DECISIONS D13) |
 
 Java ↔ Rust numeric rules: DECISIONS D15. Hazard 1 (Random) and the MathHelper part of hazard 2 above are now

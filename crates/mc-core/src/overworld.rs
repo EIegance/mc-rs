@@ -27,7 +27,8 @@ pub const CHUNK_BLOCKS: usize = 32768;
 
 pub struct OverworldGenerator {
     seed: i64,
-    random: JavaRandom,
+    /// The generator's one `Random`, shared with population (`populate`): terrain generation reseeds it.
+    pub random: std::rc::Rc<JavaRandom>,
     min_limit: PerlinNoise,
     max_limit: PerlinNoise,
     main: PerlinNoise,
@@ -49,7 +50,7 @@ pub struct RawChunk {
 
 impl OverworldGenerator {
     pub fn new(seed: i64, generator_type: WorldGeneratorType) -> Self {
-        let random = JavaRandom::new(seed);
+        let random = std::rc::Rc::new(JavaRandom::new(seed));
         let min_limit = PerlinNoise::new(&random, 16);
         let max_limit = PerlinNoise::new(&random, 16);
         let main = PerlinNoise::new(&random, 8);

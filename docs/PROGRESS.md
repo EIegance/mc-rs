@@ -42,9 +42,10 @@
 - Dungeons review: no divergence. Follow-up: dropped chest loot recorded and compared, block-entity map order
   compared (unsorted dump), `getBlockEntity` before removal.
 
+- **Population + server start-up (D36): four whole worlds without structures, 2,680 chunks byte-identical.**
+
 ### Next 3 steps
-1. Population driver: `populateChunk` (seeds, lakes, dungeons, decorator order, per-biome big oaks, snow/ice) and
-   the biome decorators.
+1. Structures (mineshaft, village, stronghold, temple) so the default worlds (`worlddefault`, `worldlarge`) pass.
 2. Population driver (`populateChunk`, decorator order, per-biome big-oak instances) + chunk provider.
 3. Whole-world acceptance against `worlddefault` / `worldlarge`.
 

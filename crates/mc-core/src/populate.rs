@@ -1,10 +1,28 @@
-//! Chunk population (`OverworldChunkGenerator.populateChunk`), bug-for-bug. Ported so far: the final snow and ice
-//! pass. The features it runs are in `feature` / `tree`.
+//! Chunk population (`OverworldChunkGenerator.populateChunk` and the biome decorators: `FeatureDecorator.decorate`,
+//! `Biome.pickTree` / `pickPlant` / `decorate` per biome class), bug-for-bug. The features are in `feature` / `tree`.
+//!
+//! Not ported: structures (the world must have `generate-structures=false`) and `NaturalSpawner.populateChunk`,
+//! which only adds entities: it picks mob species with the unseeded `World.random`, so even its use of the
+//! population Random varies between runs in vanilla, and nothing after it in `populateChunk` draws from that Random
+//! (which is reseeded for every chunk) - so it cannot change a block (D36).
 
+use crate::decorator_table::{BiomeKind, DecoratorProps, DECORATORS};
+use crate::feature::*;
+use crate::tree::*;
 use crate::world::World;
+use mc_jvm::JavaRandom;
 
 const ICE: i32 = 79;
 const SNOW_LAYER: i32 = 78;
+const WATER: i32 = 9;
+const LAVA: i32 = 11;
+const FLOWING_WATER: i32 = 8;
+const FLOWING_LAVA: i32 = 10;
+const STONE: i32 = 1;
+const EMERALD_ORE: i32 = 129;
+const MONSTER_EGG: i32 = 97;
+const DESERT: i32 = 2;
+const DESERT_HILLS: i32 = 17;
 
 /// The end of `populateChunk`: for the 16x16 columns from (chunkX * 16 + 8, chunkZ * 16 + 8) - offset by 8, so they
 /// straddle four chunks - freeze the water just below the precipitation height (`canFreeze`, without the
@@ -21,6 +39,367 @@ pub fn snow_and_ice(world: &mut World, chunk_x: i32, chunk_z: i32) {
             if world.can_snow_fall(dx + x0, top, dz + z0) {
                 world.set_block_with_metadata(dx + x0, top, dz + z0, SNOW_LAYER, 0, 2);
             }
+        }
+    }
+}
+
+/// `OverworldChunkGenerator.populateChunk(source, chunkX, chunkZ)` with the generator's shared Random.
+pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
+    world.fall_immediately = true;
+    let x = cx.wrapping_mul(16);
+    let z = cz.wrapping_mul(16);
+    let biome = world.get_biome(x + 16, z + 16).id;
+    let (random, seed, place_structures) = {
+        let s = world.source.as_ref().expect("populate needs the chunk source");
+        (s.generator.random.clone(), s.seed, s.place_structures)
+    };
+    let rnd: &JavaRandom = &random;
+    rnd.set_seed(seed);
+    let a = (rnd.next_long() / 2).wrapping_mul(2).wrapping_add(1);
+    let b = (rnd.next_long() / 2).wrapping_mul(2).wrapping_add(1);
+    rnd.set_seed((cx as i64).wrapping_mul(a).wrapping_add((cz as i64).wrapping_mul(b)) ^ seed);
+    assert!(!place_structures, "structures are not ported yet");
+    let village = false;
+    if biome != DESERT && biome != DESERT_HILLS && !village && rnd.next_int_bounded(4) == 0 {
+        let lx = x + rnd.next_int_bounded(16) + 8;
+        let ly = rnd.next_int_bounded(128);
+        let lz = z + rnd.next_int_bounded(16) + 8;
+        LakeFeature { liquid: WATER }.place(world, rnd, lx, ly, lz);
+    }
+    if !village && rnd.next_int_bounded(8) == 0 {
+        let lx = x + rnd.next_int_bounded(16) + 8;
+        let inner = rnd.next_int_bounded(120) + 8;
+        let ly = rnd.next_int_bounded(inner);
+        let lz = z + rnd.next_int_bounded(16) + 8;
+        if ly < 63 || rnd.next_int_bounded(10) == 0 {
+            LakeFeature { liquid: LAVA }.place(world, rnd, lx, ly, lz);
+        }
+    }
+    for _ in 0..8 {
+        let dx = x + rnd.next_int_bounded(16) + 8;
+        let dy = rnd.next_int_bounded(128);
+        let dz = z + rnd.next_int_bounded(16) + 8;
+        DungeonFeature.place(world, rnd, dx, dy, dz);
+    }
+    biome_decorate(world, rnd, biome, x, z);
+    // NaturalSpawner.populateChunk: entities only (see the module docs)
+    snow_and_ice(world, cx, cz);
+    world.fall_immediately = false;
+}
+
+fn decorator(biome: i32) -> &'static DecoratorProps {
+    DECORATORS.iter().find(|d| d.biome == biome).unwrap_or_else(|| panic!("no decorator for biome {biome}"))
+}
+
+/// `Biome.decorate` per biome class: the decorator, then the class's extras.
+fn biome_decorate(world: &mut World, rnd: &JavaRandom, biome: i32, x: i32, z: i32) {
+    let d = decorator(biome);
+    // FeatureDecorator.decorate(world, random, x, z): throws if this biome's decorator is already decorating
+    let fresh = world.source.as_mut().unwrap().decorating.insert(biome);
+    assert!(fresh, "RuntimeException: Already decorating!! (biome {biome})");
+    decorate(world, rnd, d, x, z);
+    world.source.as_mut().unwrap().decorating.remove(&biome);
+    match d.kind {
+        BiomeKind::Desert => {
+            if rnd.next_int_bounded(1000) == 0 {
+                let wx = x + rnd.next_int_bounded(16) + 8;
+                let wz = z + rnd.next_int_bounded(16) + 8;
+                let wy = world.get_height(wx, wz) + 1;
+                DesertWellFeature.place(world, rnd, wx, wy, wz);
+            }
+        }
+        BiomeKind::ExtremeHills => {
+            let n = 3 + rnd.next_int_bounded(6);
+            for _ in 0..n {
+                let ex = x + rnd.next_int_bounded(16);
+                let ey = rnd.next_int_bounded(28) + 4;
+                let ez = z + rnd.next_int_bounded(16);
+                if world.get_block(ex, ey, ez) == STONE {
+                    world.set_block_with_metadata(ex, ey, ez, EMERALD_ORE, 0, 2);
+                }
+            }
+            for _ in 0..7 {
+                let vx = x + rnd.next_int_bounded(16);
+                let vy = rnd.next_int_bounded(64);
+                let vz = z + rnd.next_int_bounded(16);
+                VeinFeature::new(MONSTER_EGG, 8).place(world, rnd, vx, vy, vz);
+            }
+        }
+        BiomeKind::Jungle => {
+            for _ in 0..50 {
+                let vx = x + rnd.next_int_bounded(16) + 8;
+                let vz = z + rnd.next_int_bounded(16) + 8;
+                VineFeature.place(world, rnd, vx, 64, vz);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A tree picked by `Biome.pickTree`.
+enum TreePick {
+    Oak,
+    BigOak,
+    Birch,
+    Swamp,
+    Pine,
+    Spruce,
+    JungleBush,
+    Giant(i32),
+    Jungle(i32),
+}
+
+/// `pickTree(random)` per biome class.
+fn pick_tree(kind: BiomeKind, rnd: &JavaRandom) -> TreePick {
+    match kind {
+        BiomeKind::Forest => {
+            if rnd.next_int_bounded(5) == 0 {
+                TreePick::Birch
+            } else if rnd.next_int_bounded(10) == 0 {
+                TreePick::BigOak
+            } else {
+                TreePick::Oak
+            }
+        }
+        BiomeKind::Jungle => {
+            if rnd.next_int_bounded(10) == 0 {
+                TreePick::BigOak
+            } else if rnd.next_int_bounded(2) == 0 {
+                TreePick::JungleBush
+            } else if rnd.next_int_bounded(3) == 0 {
+                TreePick::Giant(10 + rnd.next_int_bounded(20))
+            } else {
+                TreePick::Jungle(4 + rnd.next_int_bounded(7))
+            }
+        }
+        BiomeKind::Swamp => TreePick::Swamp,
+        BiomeKind::Taiga => {
+            if rnd.next_int_bounded(3) == 0 {
+                TreePick::Pine
+            } else {
+                TreePick::Spruce
+            }
+        }
+        _ => {
+            if rnd.next_int_bounded(10) == 0 {
+                TreePick::BigOak
+            } else {
+                TreePick::Oak
+            }
+        }
+    }
+}
+
+/// `pickTree(random)`, `prepare(1, 1, 1)` and `place` at `getHeight`. The big oak is the biome's persistent
+/// instance (taken out of the source while it places: re-entering the same biome cannot happen, the decorator
+/// would have thrown first).
+fn place_tree(world: &mut World, rnd: &JavaRandom, biome: i32, kind: BiomeKind, tx: i32, tz: i32) {
+    let pick = pick_tree(kind, rnd);
+    let ty = world.get_height(tx, tz);
+    match pick {
+        TreePick::Oak => {
+            TreeFeature::oak().place(world, rnd, tx, ty, tz);
+        }
+        TreePick::BigOak => {
+            let mut f = world.source.as_mut().unwrap().big_oaks.remove(&biome).unwrap_or_default();
+            f.prepare(1.0, 1.0, 1.0);
+            f.place(world, rnd, tx, ty, tz);
+            world.source.as_mut().unwrap().big_oaks.insert(biome, f);
+        }
+        TreePick::Birch => {
+            BirchTreeFeature.place(world, rnd, tx, ty, tz);
+        }
+        TreePick::Swamp => {
+            SwampTreeFeature.place(world, rnd, tx, ty, tz);
+        }
+        TreePick::Pine => {
+            PineTreeFeature.place(world, rnd, tx, ty, tz);
+        }
+        TreePick::Spruce => {
+            SpruceTreeFeature.place(world, rnd, tx, ty, tz);
+        }
+        TreePick::JungleBush => {
+            BushFeature { log_variant: 3, leaves_variant: 0 }.place(world, rnd, tx, ty, tz);
+        }
+        TreePick::Giant(size) => {
+            GiantTreeFeature { size, log_variant: 3, leaves_variant: 3 }.place(world, rnd, tx, ty, tz);
+        }
+        TreePick::Jungle(base) => {
+            TreeFeature { base_height: base, log_variant: 3, leaves_variant: 3, place_vines: true }.place(world, rnd, tx, ty, tz);
+        }
+    }
+}
+
+/// `pickPlant(random)`: tall grass (variant 1); in jungles a quarter are ferns (variant 2).
+fn pick_plant(kind: BiomeKind, rnd: &JavaRandom) -> TallPlantFeature {
+    let variant = if kind == BiomeKind::Jungle && rnd.next_int_bounded(4) == 0 { 2 } else { 1 };
+    TallPlantFeature { block: 31, variant }
+}
+
+/// `FeatureDecorator.placeVeinLinear`.
+#[allow(clippy::too_many_arguments)]
+fn veins_linear(world: &mut World, rnd: &JavaRandom, x: i32, z: i32, count: i32, block: i32, size: i32, min: i32, max: i32) {
+    for _ in 0..count {
+        let vx = x + rnd.next_int_bounded(16);
+        let vy = rnd.next_int_bounded(max - min) + min;
+        let vz = z + rnd.next_int_bounded(16);
+        VeinFeature::new(block, size).place(world, rnd, vx, vy, vz);
+    }
+}
+
+/// `FeatureDecorator.decorate()`, in vanilla's order.
+#[allow(clippy::too_many_arguments)]
+fn decorate(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps, x: i32, z: i32) {
+    // placeVeins
+    veins_linear(world, rnd, x, z, 20, 3, 32, 0, 128);
+    veins_linear(world, rnd, x, z, 10, 13, 32, 0, 128);
+    veins_linear(world, rnd, x, z, 20, 16, 16, 0, 128);
+    veins_linear(world, rnd, x, z, 20, 15, 8, 0, 64);
+    veins_linear(world, rnd, x, z, 2, 14, 8, 0, 32);
+    veins_linear(world, rnd, x, z, 8, 73, 7, 0, 16);
+    veins_linear(world, rnd, x, z, 1, 56, 7, 0, 16);
+    // placeVeinTriangular(1, lapis, minHeight 16, maxHeight 16)
+    {
+        let (min, max) = (16, 16);
+        let vx = x + rnd.next_int_bounded(16);
+        let vy = rnd.next_int_bounded(max) + rnd.next_int_bounded(max) + (min - max);
+        let vz = z + rnd.next_int_bounded(16);
+        VeinFeature::new(21, 6).place(world, rnd, vx, vy, vz);
+    }
+    let sand_patch = BlockPatchFeature { block: 12, size: 7 };
+    for _ in 0..d.sand_patch_attempts {
+        let px = x + rnd.next_int_bounded(16) + 8;
+        let pz = z + rnd.next_int_bounded(16) + 8;
+        let py = world.get_surface_height(px, pz);
+        sand_patch.place(world, rnd, px, py, pz);
+    }
+    for _ in 0..d.clay_patch_attempts {
+        let px = x + rnd.next_int_bounded(16) + 8;
+        let pz = z + rnd.next_int_bounded(16) + 8;
+        let py = world.get_surface_height(px, pz);
+        ClayPatchFeature { size: 4 }.place(world, rnd, px, py, pz);
+    }
+    // vanilla bug: the gravel-patch loop places the sand patch
+    for _ in 0..d.gravel_patch_attempts {
+        let px = x + rnd.next_int_bounded(16) + 8;
+        let pz = z + rnd.next_int_bounded(16) + 8;
+        let py = world.get_surface_height(px, pz);
+        sand_patch.place(world, rnd, px, py, pz);
+    }
+    let mut trees = d.tree_attempts;
+    if rnd.next_int_bounded(10) == 0 {
+        trees += 1;
+    }
+    for _ in 0..trees {
+        let tx = x + rnd.next_int_bounded(16) + 8;
+        let tz = z + rnd.next_int_bounded(16) + 8;
+        place_tree(world, rnd, d.biome, d.kind, tx, tz);
+    }
+    for _ in 0..d.huge_mushroom_attempts {
+        let mx = x + rnd.next_int_bounded(16) + 8;
+        let mz = z + rnd.next_int_bounded(16) + 8;
+        let my = world.get_height(mx, mz);
+        HugeMushroomFeature.place(world, rnd, mx, my, mz);
+    }
+    for _ in 0..d.flower_attempts {
+        let fx = x + rnd.next_int_bounded(16) + 8;
+        let fy = rnd.next_int_bounded(128);
+        let fz = z + rnd.next_int_bounded(16) + 8;
+        PlantFeature { block: 37 }.place(world, rnd, fx, fy, fz);
+        if rnd.next_int_bounded(4) == 0 {
+            let fx = x + rnd.next_int_bounded(16) + 8;
+            let fy = rnd.next_int_bounded(128);
+            let fz = z + rnd.next_int_bounded(16) + 8;
+            PlantFeature { block: 38 }.place(world, rnd, fx, fy, fz);
+        }
+    }
+    for _ in 0..d.grass_attempts {
+        let gx = x + rnd.next_int_bounded(16) + 8;
+        let gy = rnd.next_int_bounded(128);
+        let gz = z + rnd.next_int_bounded(16) + 8;
+        pick_plant(d.kind, rnd).place(world, rnd, gx, gy, gz);
+    }
+    for _ in 0..d.dead_bush_attempts {
+        let bx = x + rnd.next_int_bounded(16) + 8;
+        let by = rnd.next_int_bounded(128);
+        let bz = z + rnd.next_int_bounded(16) + 8;
+        DeadBushFeature { block: 32 }.place(world, rnd, bx, by, bz);
+    }
+    for _ in 0..d.lily_pad_attempts {
+        // (x, z, then y)
+        let lx = x + rnd.next_int_bounded(16) + 8;
+        let lz = z + rnd.next_int_bounded(16) + 8;
+        let mut ly = rnd.next_int_bounded(128);
+        while ly > 0 && world.get_block(lx, ly - 1, lz) == 0 {
+            ly -= 1;
+        }
+        LilyPadFeature.place(world, rnd, lx, ly, lz);
+    }
+    for _ in 0..d.mushroom_attempts {
+        if rnd.next_int_bounded(4) == 0 {
+            let mx = x + rnd.next_int_bounded(16) + 8;
+            let mz = z + rnd.next_int_bounded(16) + 8;
+            let my = world.get_height(mx, mz);
+            PlantFeature { block: 39 }.place(world, rnd, mx, my, mz);
+        }
+        if rnd.next_int_bounded(8) == 0 {
+            let mx = x + rnd.next_int_bounded(16) + 8;
+            let mz = z + rnd.next_int_bounded(16) + 8;
+            let my = rnd.next_int_bounded(128);
+            PlantFeature { block: 40 }.place(world, rnd, mx, my, mz);
+        }
+    }
+    if rnd.next_int_bounded(4) == 0 {
+        let mx = x + rnd.next_int_bounded(16) + 8;
+        let my = rnd.next_int_bounded(128);
+        let mz = z + rnd.next_int_bounded(16) + 8;
+        PlantFeature { block: 39 }.place(world, rnd, mx, my, mz);
+    }
+    if rnd.next_int_bounded(8) == 0 {
+        let mx = x + rnd.next_int_bounded(16) + 8;
+        let my = rnd.next_int_bounded(128);
+        let mz = z + rnd.next_int_bounded(16) + 8;
+        PlantFeature { block: 40 }.place(world, rnd, mx, my, mz);
+    }
+    for _ in 0..d.sugarcane_attempts {
+        let sx = x + rnd.next_int_bounded(16) + 8;
+        let sz = z + rnd.next_int_bounded(16) + 8;
+        let sy = rnd.next_int_bounded(128);
+        SugarcaneFeature.place(world, rnd, sx, sy, sz);
+    }
+    for _ in 0..10 {
+        let sx = x + rnd.next_int_bounded(16) + 8;
+        let sy = rnd.next_int_bounded(128);
+        let sz = z + rnd.next_int_bounded(16) + 8;
+        SugarcaneFeature.place(world, rnd, sx, sy, sz);
+    }
+    if rnd.next_int_bounded(32) == 0 {
+        let px = x + rnd.next_int_bounded(16) + 8;
+        let py = rnd.next_int_bounded(128);
+        let pz = z + rnd.next_int_bounded(16) + 8;
+        PumpkinPatchFeature.place(world, rnd, px, py, pz);
+    }
+    for _ in 0..d.cactus_attempts {
+        let cx = x + rnd.next_int_bounded(16) + 8;
+        let cy = rnd.next_int_bounded(128);
+        let cz = z + rnd.next_int_bounded(16) + 8;
+        CactusFeature.place(world, rnd, cx, cy, cz);
+    }
+    if d.place_lakes {
+        for _ in 0..50 {
+            let fx = x + rnd.next_int_bounded(16) + 8;
+            let inner = rnd.next_int_bounded(120) + 8;
+            let fy = rnd.next_int_bounded(inner);
+            let fz = z + rnd.next_int_bounded(16) + 8;
+            LiquidFallFeature { liquid: FLOWING_WATER }.place(world, rnd, fx, fy, fz);
+        }
+        for _ in 0..20 {
+            let fx = x + rnd.next_int_bounded(16) + 8;
+            let a = rnd.next_int_bounded(112) + 8;
+            let b = rnd.next_int_bounded(a) + 8;
+            let fy = rnd.next_int_bounded(b);
+            let fz = z + rnd.next_int_bounded(16) + 8;
+            LiquidFallFeature { liquid: FLOWING_LAVA }.place(world, rnd, fx, fy, fz);
         }
     }
 }

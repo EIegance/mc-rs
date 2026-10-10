@@ -603,3 +603,33 @@ an existing snow layer and stacking never happens in this pass; leaves pass eith
 chunks around the site under painted biomes (ice plains, taiga, extreme hills at 0.2 - first, on unsnowed chunks -,
 plains), with prepared glowstone, leaves, snow stacks, ice and chests at the surface: 50 ice and 1,268 snow layers,
 identical. The real call inside `populateChunk` is verified by the whole-world test.
+
+## D36. Population driver, chunk source and the server start-up; whole-world acceptance
+- **`populate::populate_chunk`** ports `OverworldChunkGenerator.populateChunk`: seed mixing, water lakes (not in
+  deserts), lava lakes, 8 dungeons, the biome's decorate, the snow/ice pass, with `FallingBlock.fallImmediately`.
+  The decorator (`FeatureDecorator.decorate`, vanilla order incl. the gravel-patch bug and the lily pad's x, z, y
+  draw order), `pickTree` / `pickPlant` / `decorate` per biome class, `DesertWellFeature`, `VineFeature`, emerald
+  ore and monster-egg veins. Biome classes and decorator settings are generated from the new `decorators` suite.
+- **One shared Random:** the generator's `Random` (now `Rc<JavaRandom>` with `Cell` state) is reseeded by terrain
+  generation, so a chunk generated in the middle of a population (cascading generation) disturbs that population,
+  as in vanilla.
+- **Per-biome state:** each biome's big oak (D31) lives in `ChunkSource.big_oaks`; re-entering a biome's
+  decorator panics with vanilla's "Already decorating!!".
+- **Chunk source:** `World::chunk_at` generates missing chunks (the server's `forceLoad`), `load_chunk` +
+  `WorldChunk.populate` (its two duplicated checks are harmless: the chunk they leave out is the current one),
+  `getBiome` falls back to the biome source. Reads that load chunks in vanilla take `&mut World`.
+- **Start-up** (`server::start`): `initSpawnPoint` (`findBiome` + grass search, every probe loads chunks) and
+  `prepareWorlds` (25x25 chunks, x outer).
+- **`NaturalSpawner.populateChunk` is skipped:** it only adds entities; its species come from the unseeded
+  `World.random`, so even its use of the population Random varies between runs in vanilla, and nothing after it
+  draws from that Random, which is reseeded for every chunk.
+- **Structures are not ported:** the acceptance worlds use `generate-structures=false`; with structures on,
+  `load_chunk` panics.
+**Acceptance:** four worlds captured from the original server without structures (`worldnostruct` seed 42,
+`worldnostructlarge`, `worldseed9`, `worldseed4`; seeds 9 and 4 found with `examples/worldgen_scan.rs` for
+desert / extreme hills / jungle / mushroom islands / oceans and an 802-chunk spawn search): **all 2,680 saved
+chunks are byte-identical** (NBT incl. blocks, light, height maps, biomes, block entities, pending ticks; entities
+masked). Mutants caught: the gravel-patch bug, per-biome big oaks, lily pad draw order, the populate biome
+position, desert lakes, the extra-tree draw, forest birch chance, snow-pass order, emerald count, populate
+neighbour rule. Not exercised by these worlds: cascading generation (none in 260 scanned seeds, none in the
+original's saved chunk sets), falling blocks during population (`fallImmediately`), desert wells.

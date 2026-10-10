@@ -114,7 +114,7 @@ of the infrastructure (oracle harness, Java-exact primitives, file formats) is i
    - Dungeons need block entities: chest with loot via `WeightedPicker` + `LootEntry`, and a mob spawner with
      an entity id. Port block entities as data with their NBT.
    - Snow and ice need `canFreeze` / `canSnowFall` (light + temperature + `getPrecipitationHeight`).
-3. **Population driver + chunk provider:**
+3. ~~**Population driver + chunk provider**~~ done (D36: four structure-free worlds byte-identical):
    - Port `populateChunk` (seed mixing `random.nextLong()/2*2+1`, the per-biome decorator settings, the
      decorator order including the gravel-patch bug) and `NaturalSpawner.populateChunk`. Its mob species come
      from the unseeded `World.random`, so only its consumption of the generator `Random` matters for blocks.

@@ -25,7 +25,7 @@ const SNOW_LAYER: i32 = 78;
 const LEAVES: i32 = 18;
 
 /// `Block.canBePlaced` (base): the position is air or replaceable.
-fn block_can_be_placed(world: &World, x: i32, y: i32, z: i32) -> bool {
+fn block_can_be_placed(world: &mut World, x: i32, y: i32, z: i32) -> bool {
     let id = world.get_block(x, y, z);
     id == 0 || block::by_id(id).expect("registered").material.props().replaceable
 }
@@ -41,7 +41,7 @@ fn plant_soil(id: i32, below: i32) -> bool {
 }
 
 /// `Block.BY_ID[id].canSurvive(world, x, y, z)`.
-pub fn can_survive(world: &World, id: i32, x: i32, y: i32, z: i32) -> bool {
+pub fn can_survive(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
     match id {
         // PlantBlock (flowers, tall grass, dead bush): enough light or sky access, and the right soil
         YELLOW_FLOWER | RED_FLOWER | TALLGRASS | DEADBUSH => {
@@ -80,7 +80,7 @@ pub fn can_survive(world: &World, id: i32, x: i32, y: i32, z: i32) -> bool {
 }
 
 /// `Block.BY_ID[id].canBePlaced(world, x, y, z)`.
-pub fn can_be_placed(world: &World, id: i32, x: i32, y: i32, z: i32) -> bool {
+pub fn can_be_placed(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
     match id {
         // PlantBlock.canBePlaced: base check and soil (mushrooms add canSurvive)
         YELLOW_FLOWER | RED_FLOWER | TALLGRASS | DEADBUSH | LILY_PAD => {

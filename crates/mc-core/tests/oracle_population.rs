@@ -1,0 +1,159 @@
+//! Whole-world acceptance test (D36): a Rust dedicated-server start (spawn search, spawn area generated and
+//! populated, cascading generation included) against the original server's saved world without structures
+//! (worldnostruct*.golden, ServerProbe). Every saved chunk is compared as NBT, byte for byte (entities are masked
+//! in the golden data), with a per-part diagnosis of the first difference.
+
+use mc_core::biome_layer::WorldGeneratorType;
+use mc_core::chunk::Chunk;
+use mc_core::nbt::{self, Nbt, NbtCompound};
+use mc_core::server;
+use mc_golden::load;
+use mc_jvm::JString;
+
+fn byte_array<'a>(c: &'a NbtCompound, k: &str) -> &'a [u8] {
+    match c.get(k) {
+        Some(Nbt::ByteArray(b)) => b,
+        other => panic!("{k}: {other:?}"),
+    }
+}
+
+/// Where a chunk differs (the golden Level compound against ours): the first differing part, with counts.
+fn diagnose(gold: &NbtCompound, ours: &NbtCompound, chunk: &Chunk) -> String {
+    let mut out = Vec::new();
+    let hm = |c: &NbtCompound| match c.get("HeightMap") {
+        Some(Nbt::IntArray(v)) => v.clone(),
+        _ => vec![],
+    };
+    if hm(gold) != hm(ours) {
+        out.push("HeightMap".to_string());
+    }
+    for key in ["TerrainPopulated", "Biomes", "TileEntities", "TileTicks"] {
+        let g = gold.get(key).map(|v| format!("{v:?}"));
+        let o = ours.get(key).map(|v| format!("{v:?}"));
+        if g != o {
+            out.push(format!("{key} (golden {} chars, ours {})", g.map_or(0, |s| s.len()), o.map_or(0, |s| s.len())));
+        }
+    }
+    let sections = |c: &NbtCompound| match c.get("Sections") {
+        Some(Nbt::List(l)) => l
+            .elements
+            .iter()
+            .map(|e| match e {
+                Nbt::Compound(s) => s.clone(),
+                _ => panic!(),
+            })
+            .collect::<Vec<_>>(),
+        _ => vec![],
+    };
+    let (gs, os) = (sections(gold), sections(ours));
+    if gs.len() != os.len() {
+        out.push(format!("section count {} vs {}", gs.len(), os.len()));
+    }
+    for (g, o) in gs.iter().zip(os.iter()) {
+        let y = match g.get("Y") {
+            Some(Nbt::Byte(b)) => *b,
+            _ => -1,
+        };
+        for key in ["Blocks", "Data", "BlockLight", "SkyLight"] {
+            let (a, b) = (byte_array(g, key), byte_array(o, key));
+            let n = a.iter().zip(b.iter()).filter(|(p, q)| p != q).count();
+            if n > 0 {
+                let i = a.iter().zip(b.iter()).position(|(p, q)| p != q).unwrap();
+                let (lx, ly, lz) = (i & 15, i >> 8, (i >> 4) & 15);
+                out.push(format!(
+                    "section {y} {key}: {n} differ; first at local ({lx},{},{lz}) golden {} ours {}",
+                    ly + 16 * y as usize,
+                    a[i],
+                    b[i]
+                ));
+            }
+        }
+    }
+    let _ = chunk;
+    out.join("; ")
+}
+
+fn check_world(file: &str, seed: i64, generator_type: WorldGeneratorType) -> usize {
+    let records = load(file);
+    let golden: Vec<_> = records.iter().filter(|r| r.op == "worldchunk").collect();
+    let started = server::start(seed, generator_type);
+    let world = started.world;
+    let order = world.source.as_ref().unwrap().load_order.len();
+    eprintln!("{file}: spawn {:?}, {order} chunks generated", started.spawn);
+    // the saved chunk set: everything the server had loaded
+    let mut gold_set: Vec<(i32, i32)> = golden.iter().map(|r| (r.v(0).i(), r.v(1).i())).collect();
+    gold_set.sort();
+    let mut ours_set: Vec<(i32, i32)> = world.source.as_ref().unwrap().load_order.clone();
+    ours_set.sort();
+    assert_eq!(ours_set, gold_set, "{file}: the set of loaded chunks");
+    let ticks: Vec<_> = world.scheduled_ticks().copied().collect();
+    let mut bad = Vec::new();
+    for r in &golden {
+        let (cx, cz) = (r.v(0).i(), r.v(1).i());
+        let root = nbt::read(r.bytes(2)).expect("chunk nbt").compound;
+        let level = root.get_compound("Level").expect("Level");
+        let time = level.get_long("LastUpdate").unwrap();
+        let chunk = world.chunk(cx, cz).unwrap();
+        let ours = chunk.write_nbt(time, true, &ticks);
+        let mut ours_root = NbtCompound::new();
+        ours_root.put("Level", Nbt::Compound(ours.clone()));
+        let bytes = nbt::write_ref(&JString::from(""), &ours_root).unwrap();
+        if bytes != r.bytes(2) {
+            bad.push(format!("chunk {cx},{cz}: {}", diagnose(level, &ours, chunk)));
+        }
+    }
+    // coverage: what the compared chunks contain
+    let ids = [17, 18, 106, 31, 37, 39, 99, 100, 81, 83, 9, 11, 49, 79, 78, 52, 54, 48, 97, 129, 24];
+    let mut counts = vec![0usize; ids.len()];
+    let (mut populated, mut block_entities, mut biomes) = (0, 0, std::collections::BTreeSet::new());
+    for r in &golden {
+        let c = world.chunk(r.v(0).i(), r.v(1).i()).unwrap();
+        populated += c.terrain_populated as usize;
+        block_entities += c.block_entities.iter().count();
+        biomes.extend(c.biomes.iter().copied());
+        for s in c.sections.iter().flatten() {
+            for &b in s.blocks.iter() {
+                if let Some(i) = ids.iter().position(|&id| id == b as i32) {
+                    counts[i] += 1;
+                }
+            }
+        }
+    }
+    let cascades = world.source.as_ref().unwrap().cascades.clone();
+    eprintln!(
+        "{file}: {populated} populated, {block_entities} block entities, {} pending ticks, biomes {biomes:?}, {} cascaded chunk loads {:?}",
+        ticks.len(),
+        cascades.len(),
+        &cascades[..cascades.len().min(8)]
+    );
+    eprintln!("{file}: block counts {:?}", ids.iter().zip(counts.iter()).collect::<Vec<_>>());
+    if !bad.is_empty() {
+        let shown: Vec<_> = bad.iter().take(12).cloned().collect();
+        panic!("{file}: {} of {} chunks differ:\n{}", bad.len(), golden.len(), shown.join("\n"));
+    }
+    golden.len()
+}
+
+#[test]
+fn population_matches_oracle_default() {
+    let n = check_world("worldnostruct.golden", 42, WorldGeneratorType::Default);
+    eprintln!("population: {n} saved chunks identical (default, seed 42, no structures)");
+}
+
+#[test]
+fn population_matches_oracle_large_biomes() {
+    let n = check_world("worldnostructlarge.golden", -6214737271302233462, WorldGeneratorType::LargeBiomes);
+    eprintln!("population: {n} saved chunks identical (large biomes, no structures)");
+}
+
+#[test]
+fn population_matches_oracle_seed9() {
+    let n = check_world("worldseed9.golden", 9, WorldGeneratorType::Default);
+    eprintln!("population: {n} saved chunks identical (seed 9: desert, extreme hills, forest, jungle, no structures)");
+}
+
+#[test]
+fn population_matches_oracle_seed4() {
+    let n = check_world("worldseed4.golden", 4, WorldGeneratorType::Default);
+    eprintln!("population: {n} saved chunks identical (seed 4: mushroom island, desert, ocean, no structures)");
+}

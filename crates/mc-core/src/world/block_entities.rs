@@ -25,7 +25,7 @@ impl World {
             return None;
         }
         let key = BlockPos { x: x & 15, y, z: z & 15 };
-        if self.loaded(x >> 4, z >> 4).block_entities.get(&key).is_none() {
+        if self.chunk_at(x >> 4, z >> 4).block_entities.get(&key).is_none() {
             let id = self.get_block(x, y, z);
             if id <= 0 || !block::by_id(id).is_some_and(|b| b.has_block_entity) {
                 return None;
@@ -33,7 +33,7 @@ impl World {
             let be = BlockEntity::create(id).unwrap_or_else(|| panic!("block entity of block {id} not ported yet"));
             self.set_block_entity(x, y, z, be);
         }
-        self.loaded_mut(x >> 4, z >> 4).block_entities.get_mut(&key)
+        self.chunk_at(x >> 4, z >> 4).block_entities.get_mut(&key)
     }
 
     /// `World.setBlockEntity(x, y, z, be)` -> `WorldChunk.setBlockEntityAt`: stored only if the block there has a

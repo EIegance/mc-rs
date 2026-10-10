@@ -75,6 +75,12 @@ impl World {
                     self.set_block_with_metadata(x, y, z, 0, 0, 3);
                 }
             }
+            // VineBlock.neighborChanged: without connections, dropItems (entities) + removeBlock
+            106 => {
+                if !self.vine_has_connections(x, y, z) {
+                    self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                }
+            }
             // ChestBlock.neighborChanged: getBlockEntity (creates a missing one) + clearBlockCache (not modelled)
             54 => {
                 self.get_block_entity(x, y, z);
@@ -89,6 +95,42 @@ impl World {
             }
             other => panic!("neighborChanged of block {other} not ported yet"),
         }
+    }
+
+    /// `VineBlock.canGrowOn(block)`: a cube whose material blocks movement.
+    fn vine_can_grow_on(id: i32) -> bool {
+        if id == 0 {
+            return false;
+        }
+        let p = block::by_id(id).expect("registered");
+        p.is_cube && p.material.props().blocks_movement
+    }
+
+    /// `VineBlock.hasConnections`: drops the sides (bits of S, W, N, E) with nothing to cling to and no vine above
+    /// carrying that side (`setBlockMetadata`, flag 2); false when no side is left and the block above is no support.
+    fn vine_has_connections(&mut self, x: i32, y: i32, z: i32) -> bool {
+        const FX: [i32; 4] = [0, -1, 0, 1];
+        const FZ: [i32; 4] = [1, 0, -1, 0];
+        let meta = self.get_block_metadata(x, y, z);
+        let mut left = meta;
+        if left > 0 {
+            for f in 0..4 {
+                let bit = 1 << f;
+                if (meta & bit) != 0
+                    && !Self::vine_can_grow_on(self.get_block(x + FX[f], y, z + FZ[f]))
+                    && (self.get_block(x, y + 1, z) != 106 || (self.get_block_metadata(x, y + 1, z) & bit) == 0)
+                {
+                    left &= !bit;
+                }
+            }
+        }
+        if left == 0 && !Self::vine_can_grow_on(self.get_block(x, y + 1, z)) {
+            return false;
+        }
+        if left != meta {
+            self.set_block_metadata(x, y, z, left, 2);
+        }
+        true
     }
 
     /// `LiquidBlock.getTickRate`: water 5, lava 30 (10 without sky).
@@ -188,7 +230,7 @@ impl World {
     }
 
     /// `FallingBlock.canFallThrough`: air, fire, water or lava.
-    fn falling_can_fall_through(&self, x: i32, y: i32, z: i32) -> bool {
+    fn falling_can_fall_through(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
         if id == 0 || id == 51 {
             return true;
@@ -198,7 +240,7 @@ impl World {
     }
 
     /// `LiquidBlock.getLiquidState`: the metadata if the material is this liquid's, else -1.
-    fn liquid_state(&self, material: Material, x: i32, y: i32, z: i32) -> i32 {
+    fn liquid_state(&mut self, material: Material, x: i32, y: i32, z: i32) -> i32 {
         if self.get_material(x, y, z) == material {
             self.get_block_metadata(x, y, z)
         } else {
@@ -223,7 +265,7 @@ impl World {
 
     /// `FlowingLiquidBlock.isLiquidBlocking`: doors, signs, ladders, sugar cane, portals, or a material that blocks
     /// movement.
-    fn liquid_blocking(&self, x: i32, y: i32, z: i32) -> bool {
+    fn liquid_blocking(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
         if id == 64 || id == 71 || id == 63 || id == 65 || id == 83 {
             return true;
@@ -236,7 +278,7 @@ impl World {
     }
 
     /// `FlowingLiquidBlock.canSpreadTo`.
-    fn liquid_can_spread_to(&self, material: Material, x: i32, y: i32, z: i32) -> bool {
+    fn liquid_can_spread_to(&mut self, material: Material, x: i32, y: i32, z: i32) -> bool {
         let m = self.get_material(x, y, z);
         if m == material {
             false
@@ -257,7 +299,7 @@ impl World {
     }
 
     /// `FlowingLiquidBlock.getDistanceToGap`.
-    fn liquid_distance_to_gap(&self, material: Material, x: i32, y: i32, z: i32, distance: i32, from: i32) -> i32 {
+    fn liquid_distance_to_gap(&mut self, material: Material, x: i32, y: i32, z: i32, distance: i32, from: i32) -> i32 {
         let mut best = 1000;
         for d in 0..4 {
             if (d != 0 || from != 1) && (d != 1 || from != 0) && (d != 2 || from != 3) && (d != 3 || from != 2) {

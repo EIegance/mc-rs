@@ -40,6 +40,13 @@ NESTED_TINY = s.REF / "jars" / "feather-nested.tiny"
 WORLDS = {
     "worlddefault": {"level-seed": "42", "level-type": "DEFAULT"},
     "worldlarge": {"level-seed": "-6214737271302233462", "level-type": "LARGEBIOMES"},
+    # the same worlds without structures: population acceptance before structures are ported (D36)
+    "worldnostruct": {"level-seed": "42", "level-type": "DEFAULT", "generate-structures": "false"},
+    "worldnostructlarge": {"level-seed": "-6214737271302233462", "level-type": "LARGEBIOMES", "generate-structures": "false"},
+    # seed 9: desert, extreme hills, forest, taiga, swamp, jungle; seed 4: mushroom island, desert, ocean, beach and a
+    # spawn search that loads 802 chunks (found with crates/mc-core/examples/worldgen_scan.rs)
+    "worldseed9": {"level-seed": "9", "level-type": "DEFAULT", "generate-structures": "false"},
+    "worldseed4": {"level-seed": "4", "level-type": "DEFAULT", "generate-structures": "false"},
     # light engine script on the live ServerWorld after spawn generation (LightProbe)
     "worldlight": {"level-seed": "42", "level-type": "DEFAULT", "mode": "light"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)

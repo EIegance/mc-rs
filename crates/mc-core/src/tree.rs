@@ -185,7 +185,7 @@ fn hanging_vines(world: &mut World, x: i32, y: i32, z: i32, meta: i32) {
 /// The clearance check of the birch and swamp trees (`r` 0 at the base, 1, then `top_r` for the top two layers),
 /// with the trees' different "acceptable block" rules and the outer loop not checking `clear`.
 fn birch_like_clear(
-    world: &World,
+    world: &mut World,
     x: i32,
     y: i32,
     z: i32,
@@ -267,7 +267,7 @@ impl BirchTreeFeature {
 }
 
 /// The spruce/pine clearance check: radius 0 below `trunk_only`, else `r`; both loops stop when blocked.
-fn conifer_clear(world: &World, x: i32, y: i32, z: i32, height: i32, trunk_only: i32, r: i32, max_y: i32) -> bool {
+fn conifer_clear(world: &mut World, x: i32, y: i32, z: i32, height: i32, trunk_only: i32, r: i32, max_y: i32) -> bool {
     let mut clear = true;
     let mut yy = y;
     while yy <= y + 1 + height && clear {
@@ -589,7 +589,7 @@ impl LargeOakTreeFeature {
         self.foliage_density = d2;
     }
 
-    fn make_branches(&mut self, world: &World) {
+    fn make_branches(&mut self, world: &mut World) {
         self.trunk_height = (self.height as f64 * self.trunk_scale) as i32;
         if self.trunk_height >= self.height {
             self.trunk_height = self.height - 1;
@@ -794,7 +794,7 @@ impl LargeOakTreeFeature {
 
     /// `tryBranch(from, to)`: -1 if the line (no +0.5 rounding, unlike `placeBranch`) is all air/leaves, else the
     /// distance along the major axis to the first obstacle.
-    fn try_branch(&self, world: &World, from: [i32; 3], to: [i32; 3]) -> i32 {
+    fn try_branch(&self, world: &mut World, from: [i32; 3], to: [i32; 3]) -> i32 {
         let mut d = [0, 0, 0];
         let mut major = 0usize;
         for i in 0..3 {
@@ -827,7 +827,7 @@ impl LargeOakTreeFeature {
         if i == end { -1 } else { iabs(i) }
     }
 
-    fn can_place(&mut self, world: &World) -> bool {
+    fn can_place(&mut self, world: &mut World) -> bool {
         let from = self.origin;
         let to = [self.origin[0], self.origin[1] + self.height - 1, self.origin[2]];
         let below = world.get_block(self.origin[0], self.origin[1] - 1, self.origin[2]);

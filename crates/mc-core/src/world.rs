@@ -13,6 +13,8 @@ use std::collections::{BTreeSet, HashMap};
 use crate::biome::Biome;
 use crate::block::{self, Material};
 use crate::chunk::{Chunk, Section, TickEntry};
+use crate::overworld::OverworldGenerator;
+use crate::tree::LargeOakTreeFeature;
 use mc_jvm::JavaRandom;
 
 mod block_entities;
@@ -45,11 +47,11 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// GrassBlock, TransparentBlock, OreBlock, RedstoneOreBlock, ClayBlock, PlantBlock, TallPlantBlock, DeadBushBlock,
 /// MushroomPlantBlock, CactusBlock, SugarCaneBlock, LilyPadBlock, SnowLayerBlock, FallingBlock, PumpkinBlock,
 /// VineBlock, CocoaBlock (+ HorizontalFacingBlock), SaplingBlock, MushroomBlock (huge mushroom), MyceliumBlock,
-/// the liquids (only `onAdded`); ported: leaves and logs (`onRemoved`, see [`World::leaves_on_removed`] /
+/// SandstoneBlock, StoneSlabBlock (+ SlabBlock), InfestedBlock, emerald OreBlock, the liquids (only `onAdded`); ported: leaves and logs (`onRemoved`, see [`World::leaves_on_removed`] /
 /// [`World::log_on_removed`]); chest and mob spawner (`World::block_entity_on_removed`).
-const REMOVABLE: [i32; 48] = [
-    0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 48, 49, 52, 54,
-    56, 73, 78, 79, 81, 82, 83, 86, 87, 89, 99, 100, 106, 110, 111, 127,
+const REMOVABLE: [i32; 52] = [
+    0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 24, 30, 31, 32, 35, 37, 38, 39, 40, 44, 48, 49,
+    52, 54, 56, 73, 78, 79, 81, 82, 83, 86, 87, 89, 97, 99, 100, 106, 110, 111, 127, 129,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported (block entities: only chest and mob spawner): the blocks
@@ -57,9 +59,9 @@ const REMOVABLE: [i32; 48] = [
 /// liquids (`LiquidBlock.onAdded` incl. lava hardening; flowing liquids schedule a tick, run at once with
 /// `doTicksImmediately`). Cobblestone, mossy cobblestone, obsidian, netherrack: no callbacks. Mob spawner and chest:
 /// their block entity is created (`BlockWithBlockEntity.onAdded` is a no-op; `ChestBlock.onAdded` is ported).
-const PLACEABLE: [i32; 47] = [
-    0, 1, 2, 3, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 48, 49, 52, 54, 56,
-    73, 78, 79, 81, 82, 83, 86, 87, 89, 99, 100, 106, 110, 111, 127,
+const PLACEABLE: [i32; 51] = [
+    0, 1, 2, 3, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 24, 30, 31, 32, 35, 37, 38, 39, 40, 44, 48, 49, 52,
+    54, 56, 73, 78, 79, 81, 82, 83, 86, 87, 89, 97, 99, 100, 106, 110, 111, 127, 129,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -161,6 +163,9 @@ pub struct World {
     /// Item stacks dropped as item entities by removed chests (x, y, z, stack). Entities are not ported; vanilla
     /// splits each stack into entities with random counts, positions and motion (the block's unseeded Random).
     pub dropped_items: Vec<(i32, i32, i32, crate::item::ItemStack)>,
+    /// The server's chunk source (`ServerChunkCache` + `OverworldChunkGenerator`): with it, accessing a missing chunk
+    /// generates it, like the server's `forceLoad`. None: missing chunks panic.
+    pub source: Option<Box<ChunkSource>>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: std::collections::HashSet<(i32, i32)>,
     /// The shared state of the `FlowingLiquidBlock` objects (water 0, lava 1): `adjacentSources`, `spread`,
@@ -186,6 +191,7 @@ impl World {
             spawned_falling_blocks: Vec::new(),
             dropped_items: Vec::new(),
             assumed_loaded: std::collections::HashSet::new(),
+            source: None,
             liquid_adjacent_sources: [0; 2],
             liquid_spread: [[false; 4]; 2],
             liquid_distance: [[0; 4]; 2],
@@ -269,35 +275,36 @@ impl World {
     }
 
     /// `isAir(x, y, z)`.
-    pub fn is_air(&self, x: i32, y: i32, z: i32) -> bool {
+    pub fn is_air(&mut self, x: i32, y: i32, z: i32) -> bool {
         self.get_block(x, y, z) == 0
     }
 
     /// `getActualLight(x, y, z)`: `WorldChunk.getActualLightAt(x, y, z, 0)` = max(sky, block); a missing section
     /// counts as full sky light (15) in a world with sky.
-    pub fn get_actual_light(&self, x: i32, y: i32, z: i32) -> i32 {
+    pub fn get_actual_light(&mut self, x: i32, y: i32, z: i32) -> i32 {
         if y < 0 {
             return 0;
         }
         let y = y.min(255);
-        let c = self.loaded(x >> 4, z >> 4);
+        let has_sky_light = self.has_sky_light;
+        let c = self.chunk_at(x >> 4, z >> 4);
         match &c.sections[(y >> 4) as usize] {
             None => {
-                if self.has_sky_light {
+                if has_sky_light {
                     15
                 } else {
                     0
                 }
             }
             Some(s) => {
-                let sky = if self.has_sky_light { s.get_sky_light(x & 15, y & 15, z & 15) } else { 0 };
+                let sky = if has_sky_light { s.get_sky_light(x & 15, y & 15, z & 15) } else { 0 };
                 sky.max(s.get_block_light(x & 15, y & 15, z & 15))
             }
         }
     }
 
     /// `hasSolidTop(x, y, z)`: solid-blocking full cubes, upside-down stairs, top slabs, hoppers, full snow layers.
-    pub fn has_solid_top(&self, x: i32, y: i32, z: i32) -> bool {
+    pub fn has_solid_top(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
         let Some(b) = block::by_id(id) else { return false };
         let meta = self.get_block_metadata(x, y, z);
@@ -316,16 +323,27 @@ impl World {
         }
     }
 
-    /// `getBiome(x, z)`: the loaded chunk's biome byte (`WorldChunk.getBiomeAt`; unregistered ids give PLAINS).
-    /// The fallbacks to the `BiomeSource` (unloaded chunk, or a byte of 255 that is then computed and stored) are
-    /// not wired into `World` yet and panic.
-    pub fn get_biome(&self, x: i32, z: i32) -> &'static Biome {
-        // isChunkLoaded(x, 0, z)
-        assert!(in_world(x, z) && self.is_chunk_loaded_at(x >> 4, z >> 4), "getBiome of an unloaded chunk (BiomeSource) not wired");
-        let c = self.loaded(x >> 4, z >> 4);
-        let id = c.biomes[((z & 15) << 4 | (x & 15)) as usize] as i32;
-        assert!(id != 255, "getBiomeAt with an uncomputed biome (BiomeSource) not wired");
-        Biome::by_id(id).unwrap_or_else(|| Biome::get(1))
+    /// `getBiome(x, z)`: the loaded chunk's biome byte (`WorldChunk.getBiomeAt`; unregistered ids give PLAINS; a byte
+    /// of 255 is computed by the biome source and stored), else the biome source (no chunk is loaded). Without a
+    /// chunk source the biome-source fallbacks panic.
+    pub fn get_biome(&mut self, x: i32, z: i32) -> &'static Biome {
+        // isChunkLoaded(x, 0, z): y 0 is in range
+        if in_world(x, z) && self.is_chunk_loaded_at(x >> 4, z >> 4) {
+            let col = ((z & 15) << 4 | (x & 15)) as usize;
+            let mut id = self.loaded(x >> 4, z >> 4).biomes[col] as i32;
+            if id == 255 {
+                let (cx, cz) = (x >> 4, z >> 4);
+                let b = self.biome_source_mut().get_biome((cx << 4) + (x & 15), (cz << 4) + (z & 15));
+                id = b.id;
+                self.loaded_mut(cx, cz).biomes[col] = (id & 0xFF) as u8;
+            }
+            return Biome::by_id(id).unwrap_or_else(|| Biome::get(1));
+        }
+        self.biome_source_mut().get_biome(x, z)
+    }
+
+    fn biome_source_mut(&mut self) -> &mut crate::biome_source::BiomeSource {
+        &mut self.source.as_mut().expect("getBiome needs the biome source (no chunk source)").generator.biome_source
     }
 
     /// `getPrecipitationHeight(x, z)` -> `WorldChunk.getPrecipitationHeightAt`: computed lazily (cached until a
@@ -355,7 +373,7 @@ impl World {
 
     /// `canFreeze(x, y, z, needsAdjacentNonWaterBlock)`: cold biome (temperature <= 0.15), block light < 10, and
     /// still or flowing water with metadata 0 (with the flag: also a non-water block next to it).
-    pub fn can_freeze(&self, x: i32, y: i32, z: i32, needs_adjacent_non_water: bool) -> bool {
+    pub fn can_freeze(&mut self, x: i32, y: i32, z: i32, needs_adjacent_non_water: bool) -> bool {
         let temperature = self.get_biome(x, z).temperature;
         if temperature > 0.15 {
             return false;
@@ -389,7 +407,7 @@ impl World {
 
     /// `canSnowFall(x, y, z)`: cold biome (temperature <= 0.15), block light < 10, air here, a snow layer could be
     /// placed, and the block below is neither air nor ice and blocks movement.
-    pub fn can_snow_fall(&self, x: i32, y: i32, z: i32) -> bool {
+    pub fn can_snow_fall(&mut self, x: i32, y: i32, z: i32) -> bool {
         if self.get_biome(x, z).temperature > 0.15 {
             return false;
         }
@@ -409,15 +427,15 @@ impl World {
     }
 
     /// `getMaterial(x, y, z)`.
-    pub fn get_material(&self, x: i32, y: i32, z: i32) -> Material {
+    pub fn get_material(&mut self, x: i32, y: i32, z: i32) -> Material {
         let id = self.get_block(x, y, z);
         if id == 0 { Material::Air } else { block::by_id(id).expect("registered").material }
     }
 
     /// `getSurfaceHeight(x, z)`: one above the highest block that blocks movement and is not leaves, scanning down
     /// from the top of the highest section; -1 if none.
-    pub fn get_surface_height(&self, x: i32, z: i32) -> i32 {
-        let c = self.loaded(x >> 4, z >> 4);
+    pub fn get_surface_height(&mut self, x: i32, z: i32) -> i32 {
+        let c = self.chunk_at(x >> 4, z >> 4);
         let mut y = c.highest_section_offset() + 15;
         while y > 0 {
             let id = c.get_block(x & 15, y, z & 15);
@@ -463,6 +481,89 @@ impl World {
         panic!("chunk {cx},{cz} not loaded (would be loaded/generated)")
     }
 
+    /// `getChunkAt` / `ServerChunkCache.getChunk`: the chunk, loaded or generated if missing (the server's
+    /// `forceLoad` is always true). Without a chunk source, a missing chunk panics.
+    pub(crate) fn chunk_at(&mut self, cx: i32, cz: i32) -> &mut Chunk {
+        if !self.chunks.contains_key(&(cx, cz)) && self.source.is_some() {
+            self.load_chunk(cx, cz);
+        }
+        self.loaded_mut(cx, cz)
+    }
+
+    /// `ServerChunkCache.hasChunk(x, z)`.
+    pub fn has_chunk(&self, cx: i32, cz: i32) -> bool {
+        self.chunks.contains_key(&(cx, cz))
+    }
+
+    /// `ServerChunkCache.loadChunk(x, z)` for a world without saved chunks: generate (`getChunk`: terrain, surface,
+    /// caves, ravines, biome bytes, `populateHeightMap`), store, then `WorldChunk.populate` (which may populate this
+    /// chunk and up to three neighbours, and so generate more chunks).
+    pub fn load_chunk(&mut self, cx: i32, cz: i32) {
+        if self.chunks.contains_key(&(cx, cz)) {
+            return;
+        }
+        let has_sky = self.has_sky_light;
+        let source = self.source.as_mut().expect("no chunk source");
+        assert!(!source.place_structures, "structures are not ported yet (generate-structures must be false)");
+        let raw = source.generator.generate(cx, cz);
+        source.load_order.push((cx, cz));
+        if source.populating > 0 {
+            source.cascades.push((cx, cz));
+        }
+        let mut c = Chunk::from_blocks(&raw.blocks, cx, cz, has_sky);
+        c.biomes = raw.biomes.to_vec();
+        c.populate_height_map(has_sky);
+        self.chunks.insert((cx, cz), c);
+        // chunk.load(): adds its entities / block entities to the world (none when generated)
+        self.populate_neighbors(cx, cz);
+    }
+
+    /// `WorldChunk.populate(source, source, x, z)`: this chunk and its -x / -z / -x-z neighbours are populated once
+    /// their +x, +z and +x+z neighbours are loaded. Vanilla's second and third conditions each test one chunk twice;
+    /// the chunk they leave out is this one, which is loaded, so the slips are harmless (kept literally).
+    fn populate_neighbors(&mut self, cx: i32, cz: i32) {
+        let has = |w: &World, x: i32, z: i32| w.has_chunk(x, z);
+        let populated = |w: &World, x: i32, z: i32| w.chunks[&(x, z)].terrain_populated;
+        if !populated(self, cx, cz) && has(self, cx + 1, cz + 1) && has(self, cx, cz + 1) && has(self, cx + 1, cz) {
+            self.populate_chunk_at(cx, cz);
+        }
+        if has(self, cx - 1, cz)
+            && !populated(self, cx - 1, cz)
+            && has(self, cx - 1, cz + 1)
+            && has(self, cx, cz + 1)
+            && has(self, cx - 1, cz + 1)
+        {
+            self.populate_chunk_at(cx - 1, cz);
+        }
+        if has(self, cx, cz - 1)
+            && !populated(self, cx, cz - 1)
+            && has(self, cx + 1, cz - 1)
+            && has(self, cx + 1, cz - 1)
+            && has(self, cx + 1, cz)
+        {
+            self.populate_chunk_at(cx, cz - 1);
+        }
+        if has(self, cx - 1, cz - 1) && !populated(self, cx - 1, cz - 1) && has(self, cx, cz - 1) && has(self, cx - 1, cz) {
+            self.populate_chunk_at(cx - 1, cz - 1);
+        }
+    }
+
+    /// `ServerChunkCache.populateChunk(source, x, z)`: get the chunk (loading it if needed); unless already
+    /// populated, mark it and run the generator's `populateChunk`.
+    pub fn populate_chunk_at(&mut self, cx: i32, cz: i32) {
+        let c = self.chunk_at(cx, cz);
+        if !c.terrain_populated {
+            c.terrain_populated = true;
+            if let Some(s) = self.source.as_mut() {
+                s.populating += 1;
+            }
+            crate::populate::populate_chunk(self, cx, cz);
+            if let Some(s) = self.source.as_mut() {
+                s.populating -= 1;
+            }
+        }
+    }
+
     fn loaded(&self, cx: i32, cz: i32) -> &Chunk {
         self.chunks.get(&(cx, cz)).unwrap_or_else(|| self.missing_chunk(cx, cz))
     }
@@ -503,19 +604,19 @@ impl World {
     }
 
     /// `getBlock(x, y, z)`.
-    pub fn get_block(&self, x: i32, y: i32, z: i32) -> i32 {
+    pub fn get_block(&mut self, x: i32, y: i32, z: i32) -> i32 {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return 0;
         }
-        self.loaded(x >> 4, z >> 4).get_block(x & 15, y, z & 15)
+        self.chunk_at(x >> 4, z >> 4).get_block(x & 15, y, z & 15)
     }
 
     /// `getBlockMetadata(x, y, z)`.
-    pub fn get_block_metadata(&self, x: i32, y: i32, z: i32) -> i32 {
+    pub fn get_block_metadata(&mut self, x: i32, y: i32, z: i32) -> i32 {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return 0;
         }
-        self.loaded(x >> 4, z >> 4).get_metadata(x & 15, y, z & 15)
+        self.chunk_at(x >> 4, z >> 4).get_metadata(x & 15, y, z & 15)
     }
 
     /// `getHeight(x, z)`: 0 outside the world or for unloaded chunks.
@@ -527,8 +628,8 @@ impl World {
     }
 
     /// `hasSkyAccess(x, y, z)` (an `EmptyChunk` would answer false; unloaded chunks are not modelled).
-    pub fn has_sky_access(&self, x: i32, y: i32, z: i32) -> bool {
-        self.loaded(x >> 4, z >> 4).has_sky_access_at(x & 15, y, z & 15)
+    pub fn has_sky_access(&mut self, x: i32, y: i32, z: i32) -> bool {
+        self.chunk_at(x >> 4, z >> 4).has_sky_access_at(x & 15, y, z & 15)
     }
 
     /// `getLight(type, x, y, z)`: y is clamped to 0..255 (unlike `setLight`), unloaded chunks give the default.
@@ -590,7 +691,7 @@ impl World {
             return false;
         }
         // vanilla reads the old block only with flag 1, and passes it (not the new one) to the neighbours
-        let old = if flags & 1 != 0 { self.loaded(x >> 4, z >> 4).get_block(x & 15, y, z & 15) } else { 0 };
+        let old = if flags & 1 != 0 { self.chunk_at(x >> 4, z >> 4).get_block(x & 15, y, z & 15) } else { 0 };
         let changed = self.set_block_in_chunk(x >> 4, z >> 4, x & 15, y, z & 15, id, metadata);
         self.check_light(x, y, z);
         // flag 2: notifyBlockChanged (listeners only)
@@ -843,7 +944,7 @@ impl World {
     }
 
     /// `findLight(x, y, z, type)` (private in the original).
-    fn find_light(&self, x: i32, y: i32, z: i32, t: LightType) -> i32 {
+    fn find_light(&mut self, x: i32, y: i32, z: i32, t: LightType) -> i32 {
         if t == LightType::Sky && self.has_sky_access(x, y, z) {
             return 15;
         }
@@ -966,3 +1067,38 @@ impl World {
         }
     }
 }
+
+/// The server's chunk source for a fresh world: the overworld generator and the population state that vanilla keeps
+/// in long-lived objects.
+pub struct ChunkSource {
+    pub generator: OverworldGenerator,
+    pub seed: i64,
+    /// `placeStructures` (server.properties `generate-structures`); structures are not ported, so it must be false.
+    pub place_structures: bool,
+    /// Each biome object's `largeTree` (`Biome.largeTree`): persistent state, see `LargeOakTreeFeature` (D31).
+    pub(crate) big_oaks: HashMap<i32, LargeOakTreeFeature>,
+    /// Biomes whose `FeatureDecorator` is decorating (its `world` field is set): re-entering throws "Already
+    /// decorating!!" in vanilla.
+    pub(crate) decorating: std::collections::HashSet<i32>,
+    /// Chunks in generation order (diagnostics).
+    pub load_order: Vec<(i32, i32)>,
+    /// Populations in progress (nesting depth), and chunks generated while one was (cascading generation).
+    pub(crate) populating: usize,
+    pub cascades: Vec<(i32, i32)>,
+}
+
+impl ChunkSource {
+    pub fn new(seed: i64, generator_type: crate::biome_layer::WorldGeneratorType, place_structures: bool) -> Self {
+        Self {
+            generator: OverworldGenerator::new(seed, generator_type),
+            seed,
+            place_structures,
+            big_oaks: HashMap::new(),
+            decorating: std::collections::HashSet::new(),
+            load_order: Vec::new(),
+            populating: 0,
+            cascades: Vec::new(),
+        }
+    }
+}
+
