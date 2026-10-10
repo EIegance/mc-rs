@@ -582,3 +582,17 @@ Mutations of the opening limit, mossy chance, clearing order, chest rule, chest 
 double-chest orientation, block-entity removal and slot overwriting are caught.
 **Not yet:** chunk loading with block entities (`load_nbt` still refuses them), block-entity ticking, comparators,
 other block entities.
+
+## D35. The snow and ice pass of `populateChunk`
+`populate::snow_and_ice` is the loop at the end of `OverworldChunkGenerator.populateChunk`: for the 16x16 columns
+from (chunkX * 16 + 8, chunkZ * 16 + 8) - straddling four chunks - ice at `getPrecipitationHeight - 1` where
+`canFreeze` (no neighbour requirement), then a snow layer at the precipitation height where `canSnowFall`.
+`World::can_snow_fall` and `SnowLayerBlock.canBePlaced` (and its `neighborChanged`) are ported. Vanilla details
+that make some checks redundant (equivalent mutants, documented rather than tested): ice is not solid-render, so
+`canSnowFall`'s `below != ICE` never decides; snow layers do not block movement, so the precipitation height is at
+an existing snow layer and stacking never happens in this pass; leaves pass either way while their
+`isSolidRender()` is true (the server never changes the leaves' culling).
+**Oracle** (`worldfeatures`, `FeatureProbe.snowAndIce`): the same loop on the live server world, 24 passes over the
+chunks around the site under painted biomes (ice plains, taiga, extreme hills at 0.2 - first, on unsnowed chunks -,
+plains), with prepared glowstone, leaves, snow stacks, ice and chests at the surface: 50 ice and 1,268 snow layers,
+identical. The real call inside `populateChunk` is verified by the whole-world test.

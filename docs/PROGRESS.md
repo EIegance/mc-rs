@@ -38,8 +38,11 @@
   chest / mob spawner block entities in the chunk's Java-ordered map, chest callbacks, `DungeonFeature`. 1,323
   placements identical; 83 block entities compared as NBT.
 
+- Snow and ice pass (D35): 24 passes identical.
+
 ### Next 3 steps
-1. The snow/ice pass of `populateChunk` (`canSnowFall`, snow layer `canBePlaced`, `getPrecipitationHeight`).
+1. Population driver: `populateChunk` (seeds, lakes, dungeons, decorator order, per-biome big oaks, snow/ice) and
+   the biome decorators.
 2. Population driver (`populateChunk`, decorator order, per-biome big-oak instances) + chunk provider.
 3. Whole-world acceptance against `worlddefault` / `worldlarge`.
 

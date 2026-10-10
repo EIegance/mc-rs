@@ -18,6 +18,7 @@ pub mod math_helper;
 pub mod nbt;
 pub mod noise;
 pub mod overworld;
+pub mod populate;
 pub mod region;
 pub mod tree;
 pub mod world;

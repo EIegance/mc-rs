@@ -69,6 +69,12 @@ impl World {
                     self.schedule_tick(x, y, z, id - 1, rate, 0);
                 }
             }
+            // SnowLayerBlock.neighborChanged -> canBePlacedOrBreak: dropItems (entities), removeBlock
+            78 => {
+                if !crate::block_logic::can_be_placed(self, 78, x, y, z) {
+                    self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                }
+            }
             // ChestBlock.neighborChanged: getBlockEntity (creates a missing one) + clearBlockCache (not modelled)
             54 => {
                 self.get_block_entity(x, y, z);

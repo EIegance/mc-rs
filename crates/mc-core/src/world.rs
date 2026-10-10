@@ -383,6 +383,27 @@ impl World {
         false
     }
 
+    /// `canSnowFall(x, y, z)`: cold biome (temperature <= 0.15), block light < 10, air here, a snow layer could be
+    /// placed, and the block below is neither air nor ice and blocks movement.
+    pub fn can_snow_fall(&self, x: i32, y: i32, z: i32) -> bool {
+        if self.get_biome(x, z).temperature > 0.15 {
+            return false;
+        }
+        if (0..256).contains(&y) && self.get_light(LightType::Block, x, y, z) < 10 {
+            let below = self.get_block(x, y - 1, z);
+            let here = self.get_block(x, y, z);
+            if here == 0
+                && crate::block_logic::can_be_placed(self, 78, x, y, z)
+                && below != 0
+                && below != 79
+                && block::by_id(below).expect("registered").material.props().blocks_movement
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// `getMaterial(x, y, z)`.
     pub fn get_material(&self, x: i32, y: i32, z: i32) -> Material {
         let id = self.get_block(x, y, z);

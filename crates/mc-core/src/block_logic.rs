@@ -21,6 +21,8 @@ const WATER: i32 = 9;
 const SAND: i32 = 12;
 const FARMLAND: i32 = 60;
 const MYCELIUM: i32 = 110;
+const SNOW_LAYER: i32 = 78;
+const LEAVES: i32 = 18;
 
 /// `Block.canBePlaced` (base): the position is air or replaceable.
 fn block_can_be_placed(world: &World, x: i32, y: i32, z: i32) -> bool {
@@ -109,6 +111,20 @@ pub fn can_be_placed(world: &World, id: i32, x: i32, y: i32, z: i32) -> bool {
             let here = world.get_block(x, y, z);
             (here == 0 || block::by_id(here).expect("registered").material.props().replaceable)
                 && world.has_solid_top(x, y - 1, z)
+        }
+        // SnowLayerBlock: on a full snow layer stack (metadata & 7 == 7), else on leaves or a solid-rendering block
+        // (the instance method) whose material blocks movement
+        SNOW_LAYER => {
+            let below = world.get_block(x, y - 1, z);
+            if below == 0 {
+                false
+            } else if below == SNOW_LAYER && (world.get_block_metadata(x, y - 1, z) & 7) == 7 {
+                true
+            } else if below != LEAVES && !block::by_id(below).expect("registered").is_solid_render_fn {
+                false
+            } else {
+                world.get_material(x, y - 1, z).props().blocks_movement
+            }
         }
         other => panic!("canBePlaced of block {other} not ported yet"),
     }

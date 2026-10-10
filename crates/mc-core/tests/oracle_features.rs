@@ -129,6 +129,7 @@ fn features_match_oracle() {
     let mut lake_gain = [0usize; 4];
     let mut flow_gain = [0usize; 7];
     let mut block_entities = 0;
+    let mut snow_gain = [0usize; 2];
     // the probe's three shared big-oak instances (one per biome in vanilla), and the last one used
     let mut bigs = [LargeOakTreeFeature::new(), LargeOakTreeFeature::new(), LargeOakTreeFeature::new()];
     let mut last_big: Option<LargeOakTreeFeature> = None;
@@ -162,6 +163,7 @@ fn features_match_oracle() {
                 let before = if kind == "lake" { count_ids(&world, site.0, site.1, &LAKE_IDS) } else { Vec::new() };
                 // falls / pockets / lakes: flowing and still liquids, obsidian, cobblestone, stone
                 const FLOW_IDS: [i32; 7] = [8, 9, 10, 11, 49, 4, 1];
+                let snow_before = if kind == "snowpass" { count_ids(&world, site.0, site.1, &[79, 78]) } else { Vec::new() };
                 let liquid_op = matches!(kind, "fall" | "pocket" | "lake");
                 let flow_before = if liquid_op { count_ids(&world, site.0, site.1, &FLOW_IDS) } else { Vec::new() };
                 let w = &mut world;
@@ -206,6 +208,10 @@ fn features_match_oracle() {
                     "fall" => LiquidFallFeature { liquid: a }.place(w, rnd, x, y, z),
                     "pocket" => LiquidPocketFeature { liquid: a, avoid_air: b != 0 }.place(w, rnd, x, y, z),
                     "dungeon" => DungeonFeature.place(w, rnd, x, y, z),
+                    "snowpass" => {
+                        mc_core::populate::snow_and_ice(w, a, b);
+                        true
+                    }
                     "bigoakpreset" => {
                         let mut f = LargeOakTreeFeature::new();
                         f.prepare(1.0, 1.0, 1.0);
@@ -222,8 +228,13 @@ fn features_match_oracle() {
                 assert_eq!(h, r.v(9).i(), "{ctx}: blocks/light");
                 assert_eq!(tick_hash(&area_ticks(&world, site.0, site.1)), (r.v(10).i(), r.v(11).i()), "{ctx}: ticks");
                 // how many values the feature drew: the next value of its Random (0 for setblock, no Random)
-                if kind != "setblock" {
+                if kind != "setblock" && kind != "snowpass" {
                     assert_eq!(rnd.next_long(), r.v(12).l(), "{ctx}: Random state after place");
+                }
+                if kind == "snowpass" {
+                    let after = count_ids(&world, site.0, site.1, &[79, 78]);
+                    snow_gain[0] += after[0].saturating_sub(snow_before[0]);
+                    snow_gain[1] += after[1].saturating_sub(snow_before[1]);
                 }
                 if liquid_op {
                     let after = count_ids(&world, site.0, site.1, &FLOW_IDS);
@@ -290,8 +301,10 @@ fn features_match_oracle() {
             other => panic!("unknown op {other}"),
         }
     }
-    assert_eq!((ops, sched), (1323, 270));
+    assert_eq!((ops, sched), (1347, 270));
     assert!(block_entities > 0, "coverage: no dungeon block entities");
+    assert!(snow_gain[0] > 0 && snow_gain[1] > 0, "snow/ice coverage {snow_gain:?}");
+    eprintln!("features: snow passes made {} ice and {} snow layers", snow_gain[0], snow_gain[1]);
     eprintln!("features: {block_entities} block entities (dungeon chests and spawners) identical, NBT byte for byte");
     // coverage: vines and cocoa from jungle/swamp trees
     let (mut vines, mut cocoa, mut mushroom_blocks, mut side_logs) = (0, 0, 0, 0);

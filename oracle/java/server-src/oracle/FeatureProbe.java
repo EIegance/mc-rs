@@ -376,6 +376,7 @@ final class FeatureProbe {
         liquidPockets(g);
         dungeons(g);
         chestPairs(g);
+        snowAndIce(g);
         rec("featendticks " + ticks());
     }
 
@@ -866,6 +867,53 @@ final class FeatureProbe {
         rec("featop i:" + op + " dungeon i:0 i:0 i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
                 + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
         rec("featbes i:" + op + " " + blockEntityDump());
+    }
+
+    /**
+     * The snow and ice pass at the end of OverworldChunkGenerator.populateChunk (inline there, so this is the same loop
+     * on the live world): featop snowpass a = chunkX, b = chunkZ. 24 passes over chunks around the site, the
+     * columns' biome bytes painted ice plains / taiga / extreme hills (0.2: none) / plains, some surface columns
+     * prepared with glowstone (block light), leaves, a full or partial snow layer stack, ice, or a chest.
+     */
+    private void snowAndIce(Random g) throws Exception {
+        int op = 52000;
+        int[] biomes = {12, 12, 5, 3, 1, 12};
+        for (int k = 0; k < 24; k++) {
+            int cx = sx - 1 + g.nextInt(3), cz = sz - 1 + g.nextInt(3);
+            if (k < 2) { cx = sx - 1 + 2 * k; cz = sz - 1; }
+            int x0 = cx * 16 + 8, z0 = cz * 16 + 8;
+            int id = biomes[g.nextInt(biomes.length)];
+            if (k < 2) id = 3; // extreme hills (0.2, just above the limit) first, on chunks no pass has snowed yet
+            for (int bx = x0 - 1; bx < x0 + 17; bx++)
+                for (int bz = z0 - 1; bz < z0 + 17; bz++)
+                    world.getChunkAt(bx >> 4, bz >> 4).getBiomes()[(bz & 15) << 4 | (bx & 15)] = (byte) id;
+            rec("featbiome i:" + (x0 - 1) + " i:" + (z0 - 1) + " i:" + (x0 + 16) + " i:" + (z0 + 16) + " i:" + id);
+            int items = g.nextInt(12);
+            for (int n = 0; n < items; n++) {
+                int x = x0 + g.nextInt(16), z = z0 + g.nextInt(16);
+                int y = world.getHeight(x, z);
+                switch (g.nextInt(6)) {
+                    case 0: prep(x, y, z, Block.GLOWSTONE.id); break;
+                    case 1: prep(x, y, z, Block.LEAVES.id); break;
+                    case 2: prepm(x, y, z, Block.SNOW_LAYER.id, 7); break;
+                    case 3: prepm(x, y, z, Block.SNOW_LAYER.id, g.nextInt(7)); break;
+                    case 4: prep(x, y, z, Block.ICE.id); break;
+                    default: prep(x, y, z, Block.CHEST.id); break;
+                }
+            }
+            for (int dx = 0; dx < 16; dx++)
+                for (int dz = 0; dz < 16; dz++) {
+                    int top = world.getPrecipitationHeight(x0 + dx, z0 + dz);
+                    if (world.canFreeze(dx + x0, top - 1, dz + z0))
+                        world.setBlockWithMetadata(dx + x0, top - 1, dz + z0, Block.ICE.id, 0, 2);
+                    if (world.canSnowFall(dx + x0, top, dz + z0))
+                        world.setBlockWithMetadata(dx + x0, top, dz + z0, Block.SNOW_LAYER.id, 0, 2);
+                }
+            rec("featop i:" + op + " snowpass i:" + cx + " i:" + cz + " i:0 i:0 i:0 l:0 z:1 i:" + chunks.hashPublic(sx, sz) + " "
+                    + tickHash() + " l:0");
+            rec("featbes i:" + op + " " + blockEntityDump());
+            op++;
+        }
     }
 
     /** A dark cave floor: air above a solid-rendering block, well below the column top (else the last try). */
