@@ -369,3 +369,18 @@ radius is now caught. Still untested: queue overflow (largest queue seen: 13,531
 sky light, and sections created below the height map (`created == false`, a cave spanning a whole section).
 State not yet tracked or checked: `lowestHeight` (not saved; Rust loads 0), `precipitationHeight`,
 `recheckGap`, `dirty`. These matter once `lightGaps` and weather are ported.
+
+## D27. Scheduled ticks and population features, verified feature by feature
+`World` now holds the server's pending-tick set: `ServerWorld.scheduleTick` / `loadScheduledTick`,
+`ScheduledTick.compareTo` (time, then the sign of `priority - other.priority`, then a creation id taken even
+for ticks that are not added) and the `contains` dedup (`new.equals(existing)`: same position and
+`Block.areEqual`, where lit/unlit redstone torches, repeaters and comparators are one block).
+`FallingBlock.onAdded` (sand, gravel) is the first ported block callback. Other blocks stay behind an explicit
+list of classes verified to have no-op callbacks; anything else panics.
+**Feature oracle.** `FeatureProbe` (suite `worldfeatures`) places real features with seeded `Random`s on the live
+`ServerWorld` after spawn generation, at a site with surface water and no block entities. After each placement
+it records the area hash (blocks, metadata, light, heights) and the area's pending ticks in TreeSet order.
+After review, the world time is non-zero and 150 direct `scheduleTick` calls cover priorities, duplicates and
+the paired blocks. Population is ported and verified feature by feature like this, then accepted as a whole
+against the whole-world oracle (D25). Vanilla bug noted for the decorator: its gravel-patch loop places
+`sandPatch`.

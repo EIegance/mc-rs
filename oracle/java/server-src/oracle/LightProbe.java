@@ -209,6 +209,14 @@ final class LightProbe {
                     rec("lightedgefinal i:" + (ex + ax) + " i:" + (ez + az) + " " + chunkNbt(ex + ax, ez + az));
     }
 
+    String chunkNbtPublic(int cx, int cz) throws Exception {
+        return chunkNbt(cx, cz);
+    }
+
+    int hashPublic(int sx, int sz) {
+        return hash(sx, sz);
+    }
+
     private void rec(String line) throws IOException {
         out.write(line);
         out.write('\n');

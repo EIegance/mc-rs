@@ -38,9 +38,10 @@ public final class ServerProbe {
         net.minecraft.stat.Stats.init(); // first statement of MinecraftServer.main (static-init order)
         DedicatedServer server = new DedicatedServer(new File("."));
         if (!server.init()) throw new IllegalStateException("server init failed");
-        if (args.length > 1 && args[1].equals("light")) {
+        if (args.length > 1 && (args[1].equals("light") || args[1].equals("features"))) {
             try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
-                new LightProbe(w, server.worlds[0]).run();
+                if (args[1].equals("light")) new LightProbe(w, server.worlds[0]).run();
+                else new FeatureProbe(w, server.worlds[0]).run();
             }
             System.exit(0); // no save: the edits are only recorded
         }

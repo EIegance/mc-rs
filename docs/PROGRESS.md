@@ -17,14 +17,17 @@
 - Review: no divergence. It confirmed by mutation testing that the test catches injected bugs. Its coverage
   gap (unloaded-area edges) is closed; the remaining gaps are listed in D26.
 
+- Scheduled ticks + population part 1 (D27): `VeinFeature`, `BlockPatchFeature`, `ClayPatchFeature`,
+  `FallingBlock.onAdded`. `FeatureProbe` (`worldfeatures`): 160 placements and 150 direct `scheduleTick`
+  calls with identical blocks, light and pending ticks after each. The review found no divergence; its test
+  gaps (world time 0, priorities, dedup) are closed.
+
 ### Next 3 steps
-1. Scheduled ticks (`ServerWorld.scheduleTick`, TreeSet order, dedup), then population part 1: ore/dirt/gravel
-   veins and sand/gravel/clay patches (falling blocks schedule a tick when added). Verify with a feature
-   oracle: one feature's `place()` on the live server world, chunks before and after.
-2. Remaining features (plants, trees, lakes, liquid falls, dungeons with block entities, snow/ice) and
-   neighbour updates.
-3. Whole-world acceptance: generate + populate the spawn area in Rust and compare all saved chunks with
-   `worlddefault` / `worldlarge`.
+1. Plant features (flowers, mushrooms, tall grass, dead bush, sugar cane, cactus, pumpkins, lily pads) with
+   their blocks' survival rules, `getActualLight` and `hasSolidTop`, verified in `worldfeatures`.
+2. Trees (oak, birch, spruce, pine, jungle, swamp, big oak, huge mushrooms; leaves callbacks), lakes, liquid
+   falls (`doTicksImmediately`), dungeons (spawner and chest block entities, loot), snow and ice.
+3. `populateChunk` + the decorator order, then whole-world acceptance against `worlddefault` / `worldlarge`.
 
 ## Session 4 — 2026-10-09: Ender Dragon decompile fix (FIELDREF gate) + biome layers
 

@@ -298,7 +298,8 @@ impl Chunk {
         y >= self.height_map[(z << 4 | x) as usize]
     }
 
-    fn highest_section_offset(&self) -> i32 {
+    /// `getHighestSectionOffset`.
+    pub fn highest_section_offset(&self) -> i32 {
         self.sections.iter().rev().flatten().next().map_or(0, |s| s.offset_y)
     }
 

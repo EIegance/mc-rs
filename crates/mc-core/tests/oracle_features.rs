@@ -1,0 +1,124 @@
+//! Differential test: worldgen features placed on the live server world (worldfeatures.golden, FeatureProbe):
+//! ore/dirt/gravel veins, sand/gravel patches, clay patches - blocks, light and scheduled ticks after each.
+
+use mc_core::chunk::{Chunk, TickEntry};
+use mc_core::feature::{BlockPatchFeature, ClayPatchFeature, VeinFeature};
+use mc_core::nbt;
+use mc_core::world::World;
+use mc_golden::{load, Record, Token, Value};
+use mc_jvm::JavaRandom;
+
+fn hash(world: &World, sx: i32, sz: i32) -> i32 {
+    let mut h = 1i32;
+    let mut add = |v: i32| h = h.wrapping_mul(31).wrapping_add(v);
+    for dx in -2..=2 {
+        for dz in -2..=2 {
+            let Some(c) = world.chunk(sx + dx, sz + dz) else {
+                add(-2);
+                continue;
+            };
+            for &v in &c.height_map {
+                add(v);
+            }
+            for s in &c.sections {
+                match s {
+                    None => add(-1),
+                    Some(s) => {
+                        for arr in [&s.blocks, &s.data, &s.block_light, s.sky_light.as_ref().unwrap()] {
+                            for &b in arr.iter() {
+                                add(b as i8 as i32);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    h
+}
+
+fn ticks_of(r: &Record) -> Vec<TickEntry> {
+    let vals: Vec<Value> = r
+        .tokens_between("ticks", None)
+        .iter()
+        .map(|t| match t {
+            Token::Val(v) => *v,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    vals.chunks(6)
+        .map(|t| TickEntry { block: t[0].i(), x: t[1].i(), y: t[2].i(), z: t[3].i(), time: t[4].l(), priority: t[5].i() })
+        .collect()
+}
+
+fn area_ticks(world: &World, sx: i32, sz: i32) -> Vec<TickEntry> {
+    let (x0, x1, z0, z1) = ((sx - 3) * 16, (sx + 4) * 16, (sz - 3) * 16, (sz + 4) * 16);
+    world.scheduled_ticks().filter(|t| t.x >= x0 && t.x < x1 && t.z >= z0 && t.z < z1).copied().collect()
+}
+
+#[test]
+fn features_match_oracle() {
+    let records = load("worldfeatures.golden");
+    let mut world = World::new(true);
+    let chunks: Vec<(i32, i32)> =
+        records.iter().filter(|r| r.op == "featchunk").map(|r| (r.v(0).i(), r.v(1).i())).collect();
+    let site = (chunks.iter().map(|c| c.0).min().unwrap() + 3, chunks.iter().map(|c| c.1).min().unwrap() + 3);
+    let mut ops = 0;
+    let mut placed = 0;
+    let mut sched = 0;
+    for r in &records {
+        match r.op.as_str() {
+            "featchunk" => {
+                let root = nbt::read(r.bytes(2)).unwrap().compound;
+                world.time = root.get_compound("Level").unwrap().get_long("LastUpdate").unwrap();
+                let mut stored = Vec::new();
+                world.insert_chunk(Chunk::load_nbt(&root, r.v(0).i(), r.v(1).i(), true, &mut stored).unwrap().unwrap());
+            }
+            "featticks" => {
+                for t in ticks_of(r) {
+                    world.add_scheduled_tick(t);
+                }
+                assert_eq!(area_ticks(&world, site.0, site.1), ticks_of(r), "initial ticks");
+            }
+            "feattime" => world.time = r.v(0).l(),
+            "featsched" => {
+                let (x, y, z, b, delay, priority) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i());
+                world.schedule_tick(x, y, z, b, delay, priority);
+                assert_eq!(
+                    area_ticks(&world, site.0, site.1),
+                    ticks_of(r),
+                    "line {}: scheduleTick({x},{y},{z}, {b}, {delay}, {priority})",
+                    r.line
+                );
+                sched += 1;
+            }
+            "featop" => {
+                let kind = match &r.tokens[1] {
+                    Token::Word(w) => w.as_str(),
+                    other => panic!("{other:?}"),
+                };
+                let (a, b) = (r.v(2).i(), r.v(3).i());
+                let (x, y, z, seed) = (r.v(4).i(), r.v(5).i(), r.v(6).i(), r.v(7).l());
+                let mut random = JavaRandom::new(seed);
+                let ok = match kind {
+                    "vein" => VeinFeature::new(a, b).place(&mut world, &mut random, x, y, z),
+                    "sandpatch" => BlockPatchFeature { block: a, size: b }.place(&mut world, &mut random, x, y, z),
+                    "clay" => ClayPatchFeature { size: b }.place(&mut world, &mut random, x, y, z),
+                    other => panic!("unknown feature {other}"),
+                };
+                let ctx = format!("line {}: op {} {kind}({a},{b}) at {x},{y},{z}", r.line, r.v(0).i());
+                assert_eq!(ok, r.v(8).z(), "{ctx}: returned");
+                assert_eq!(hash(&world, site.0, site.1), r.v(9).i(), "{ctx}: blocks/light");
+                assert_eq!(area_ticks(&world, site.0, site.1), ticks_of(r), "{ctx}: scheduled ticks");
+                ops += 1;
+                placed += ok as usize;
+            }
+            other => panic!("unknown op {other}"),
+        }
+    }
+    assert_eq!((ops, sched), (160, 150));
+    eprintln!(
+        "features: {ops} placements ({placed} placed) with identical blocks, light and scheduled ticks after each; \
+         {sched} direct scheduleTick calls with identical tick sets"
+    );
+}

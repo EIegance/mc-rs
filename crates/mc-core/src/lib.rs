@@ -7,6 +7,7 @@ mod block_table;
 pub mod chunk;
 pub mod biome_layer;
 pub mod biome_source;
+pub mod feature;
 pub mod compression;
 pub mod level;
 pub mod math_helper;

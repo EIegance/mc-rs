@@ -7,10 +7,11 @@
 //! them, so nothing silently diverges. Unloaded chunks: the server's chunk cache loads or generates them on any
 //! access (`ServerChunkCache.forceLoad` is always true), which is not modelled yet, so such accesses panic.
 
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap};
 
-use crate::block;
-use crate::chunk::{Chunk, Section};
+use crate::block::{self, Material};
+use crate::chunk::{Chunk, Section, TickEntry};
 
 /// `LightType`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,9 +35,72 @@ const DX: [i32; 6] = [0, 0, 0, 0, -1, 1];
 const DY: [i32; 6] = [-1, 1, 0, 0, 0, 0];
 const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 
-/// Blocks whose `beforeRemoved` / `onRemoved` / `onAdded` are the `Block` no-ops and which have no block entity:
-/// the only ones `set_block_with_metadata` accepts until block behaviour is ported.
-const NO_CALLBACKS: [i32; 10] = [0, 1, 2, 3, 20, 30, 35, 49, 79, 89];
+/// Blocks whose `beforeRemoved` / `onRemoved` / `onAdded` are the `Block` no-ops and which have no block entity
+/// (checked against their classes: Block, StoneBlock, DirtBlock, GrassBlock, TransparentBlock, OreBlock,
+/// RedstoneOreBlock, ClayBlock), plus the falling blocks sand and gravel, whose only callback is `onAdded`
+/// (scheduling a tick). The only ones `set_block_with_metadata` accepts until more block behaviour is ported.
+const PORTED_CALLBACKS: [i32; 19] = [0, 1, 2, 3, 12, 13, 14, 15, 16, 20, 21, 30, 35, 49, 56, 73, 79, 82, 89];
+
+/// `FallingBlock` (sand, gravel; the anvil has its own class).
+fn is_falling_block(id: i32) -> bool {
+    id == 12 || id == 13
+}
+
+/// `Block.areEqual(a, b)`: `a == b`, or both registered and `BY_ID[a].is(b)`. Only redstone torches (75/76),
+/// repeaters (93/94) and comparators (149/150) override `is`, counting their lit/unlit forms as one block.
+pub fn blocks_equal(a: i32, b: i32) -> bool {
+    if a == b {
+        return true;
+    }
+    if a == 0 || b == 0 {
+        return false;
+    }
+    // BY_ID[a], BY_ID[b]: ArrayIndexOutOfBoundsException outside 0..4095 (crafted save data only)
+    if block::by_id(a).is_none() || block::by_id(b).is_none() {
+        return false;
+    }
+    let pair = |id: i32| match id {
+        75 | 76 => Some(75),
+        93 | 94 => Some(93),
+        149 | 150 => Some(149),
+        _ => None,
+    };
+    match pair(a) {
+        Some(p) => pair(b) == Some(p),
+        None => false,
+    }
+}
+
+/// A `ScheduledTick` in the server's ordered set: `compareTo` = time, then `priority - other.priority` (int
+/// subtraction), then the global creation id.
+#[derive(Clone, Copy, Debug)]
+struct OrderedTick(TickEntry, u64);
+
+impl PartialEq for OrderedTick {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o) == Ordering::Equal
+    }
+}
+impl Eq for OrderedTick {}
+impl PartialOrd for OrderedTick {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for OrderedTick {
+    fn cmp(&self, o: &Self) -> Ordering {
+        let (a, b) = (&self.0, &o.0);
+        if a.time < b.time {
+            Ordering::Less
+        } else if a.time > b.time {
+            Ordering::Greater
+        } else if a.priority != b.priority {
+            a.priority.wrapping_sub(b.priority).cmp(&0)
+        } else {
+            self.1.cmp(&o.1)
+        }
+    }
+}
 
 fn in_world(x: i32, z: i32) -> bool {
     (-30000000..30000000).contains(&x) && (-30000000..30000000).contains(&z)
@@ -48,11 +112,99 @@ pub struct World {
     pub has_sky_light: bool,
     /// `lightPropagation`: the shared 32768-entry queue (entries past the current count are stale, never read).
     queue: Vec<i32>,
+    /// `WorldData.time`.
+    pub time: i64,
+    /// `scheduledTicksInOrder` (the `scheduledTicks` hash set holds the same ticks; see [`World::schedule_tick`]).
+    ticks: BTreeSet<OrderedTick>,
+    /// Pending ticks by position, for the `scheduledTicks.contains` check.
+    ticks_at: HashMap<(i32, i32, i32), Vec<i32>>,
+    /// `ScheduledTick.idCounter` (global in the original; only the relative order within a world matters).
+    next_tick_id: u64,
 }
 
 impl World {
     pub fn new(has_sky_light: bool) -> Self {
-        Self { chunks: HashMap::new(), has_sky_light, queue: vec![0; 32768] }
+        Self {
+            chunks: HashMap::new(),
+            has_sky_light,
+            queue: vec![0; 32768],
+            time: 0,
+            ticks: BTreeSet::new(),
+            ticks_at: HashMap::new(),
+            next_tick_id: 0,
+        }
+    }
+
+    /// The pending ticks in the order the server iterates them.
+    pub fn scheduled_ticks(&self) -> impl Iterator<Item = &TickEntry> {
+        self.ticks.iter().map(|t| &t.0)
+    }
+
+    /// Adds an existing pending tick (e.g. from a save) behind all current ones with equal time and priority, as a
+    /// newly created `ScheduledTick` would be; de-duplicated like `ScheduledTick.equals`.
+    pub fn add_scheduled_tick(&mut self, t: TickEntry) {
+        let id = self.next_tick_id;
+        self.next_tick_id += 1;
+        self.insert_tick(t, id);
+    }
+
+    /// `ServerWorld.loadScheduledTick(x, y, z, block, delay, priority)` (ticks from a chunk's `TileTicks`): priority
+    /// always set, time `delay + worldTime` only when block > 0, no loaded-area check.
+    pub fn load_scheduled_tick(&mut self, t: &crate::chunk::StoredTick) {
+        let id = self.next_tick_id;
+        self.next_tick_id += 1;
+        let time = t.world_time(self.time);
+        self.insert_tick(TickEntry { block: t.block, x: t.x, y: t.y, z: t.z, time, priority: t.priority }, id);
+    }
+
+    /// `if (!scheduledTicks.contains(t)) { scheduledTicks.add(t); scheduledTicksInOrder.add(t); }` where
+    /// `contains` is `t.equals(existing)`: same position and `Block.areEqual(t.block, existing.block)`.
+    fn insert_tick(&mut self, t: TickEntry, id: u64) {
+        let at = self.ticks_at.entry((t.x, t.y, t.z)).or_default();
+        if at.iter().any(|&b| blocks_equal(t.block, b)) {
+            return;
+        }
+        at.push(t.block);
+        self.ticks.insert(OrderedTick(t, id));
+    }
+
+    /// `ServerWorld.scheduleTick(x, y, z, block, delay, priority)` (`doTicksImmediately` false: it is only set by
+    /// the liquid-fall and liquid-pocket features and nether fortresses, which are not ported yet).
+    pub fn schedule_tick(&mut self, x: i32, y: i32, z: i32, id: i32, delay: i32, priority: i32) {
+        let tick_id = self.next_tick_id; // new ScheduledTick(...) takes an id even if it is not added
+        self.next_tick_id += 1;
+        if self.is_area_loaded_box(x, y, z, x, y, z) {
+            let mut t = TickEntry { block: id, x, y, z, time: 0, priority: 0 };
+            if id > 0 {
+                t.time = (delay as i64).wrapping_add(self.time);
+                t.priority = priority;
+            }
+            self.insert_tick(t, tick_id);
+        }
+    }
+
+    /// `getMaterial(x, y, z)`.
+    pub fn get_material(&self, x: i32, y: i32, z: i32) -> Material {
+        let id = self.get_block(x, y, z);
+        if id == 0 { Material::Air } else { block::by_id(id).expect("registered").material }
+    }
+
+    /// `getSurfaceHeight(x, z)`: one above the highest block that blocks movement and is not leaves, scanning down
+    /// from the top of the highest section; -1 if none.
+    pub fn get_surface_height(&self, x: i32, z: i32) -> i32 {
+        let c = self.loaded(x >> 4, z >> 4);
+        let mut y = c.highest_section_offset() + 15;
+        while y > 0 {
+            let id = c.get_block(x & 15, y, z & 15);
+            if id != 0 {
+                let m = block::by_id(id).expect("registered").material;
+                if m.props().blocks_movement && m != Material::Leaves {
+                    return y + 1;
+                }
+            }
+            y -= 1;
+        }
+        -1
     }
 
     pub fn insert_chunk(&mut self, chunk: Chunk) {
@@ -215,7 +367,7 @@ impl World {
             return false;
         }
         assert!(
-            NO_CALLBACKS.contains(&old) && NO_CALLBACKS.contains(&id),
+            PORTED_CALLBACKS.contains(&old) && PORTED_CALLBACKS.contains(&id),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         let mut created = false;
@@ -243,6 +395,10 @@ impl World {
                 self.update_height_map(cx, cz, lx, y, lz);
             }
             // recheckGap(localX, localZ): consumed by the tick-time lightGaps (not ported yet)
+        }
+        if id != 0 && is_falling_block(id) {
+            // FallingBlock.onAdded: world.scheduleTick(x, y, z, id, getTickRate() = 2)
+            self.schedule_tick(cx.wrapping_mul(16).wrapping_add(lx), y, cz.wrapping_mul(16).wrapping_add(lz), id, 2, 0);
         }
         true
     }

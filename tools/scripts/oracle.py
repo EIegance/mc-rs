@@ -35,6 +35,8 @@ WORLDS = {
     "worldlarge": {"level-seed": "-6214737271302233462", "level-type": "LARGEBIOMES"},
     # light engine script on the live ServerWorld after spawn generation (LightProbe)
     "worldlight": {"level-seed": "42", "level-type": "DEFAULT", "mode": "light"},
+    # single worldgen features placed on the live ServerWorld (FeatureProbe)
+    "worldfeatures": {"level-seed": "42", "level-type": "DEFAULT", "mode": "features"},
 }
 SERVER_PROPERTIES = {
     "online-mode": "false", "server-ip": "127.0.0.1", "server-port": "0", "snooper-enabled": "false",
