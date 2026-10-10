@@ -1,5 +1,8 @@
 # Progress
 
+> **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
+> conventions, and the detailed next steps.
+
 ## Session 5 — 2026-10-10: world core + light engine
 
 ### What changed

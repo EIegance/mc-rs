@@ -1,6 +1,6 @@
 # CLAUDE.md — Minecraft Java 1.6.4 Remake
 
-Read this file first every session. Then read `docs/PROJECT_BRIEF.md` (full spec + roadmap) and `docs/PROGRESS.md` (where we left off).
+Read this file first every session. Then read `docs/HANDOFF.md` (current state, oracle workflow, next steps), `docs/PROGRESS.md` (session log) and `docs/PROJECT_BRIEF.md` (full spec + roadmap).
 
 ## Mission
 Build our own source-code version of Minecraft Java Edition **1.6.4** that is **behaviorally identical to the original, bugs included**, and then make it extensible:
