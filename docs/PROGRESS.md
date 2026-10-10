@@ -47,8 +47,13 @@
 - **Client preview (D37):** `mc-client.exe` shows the 1.6.4 title screen (panorama, logo, splash, buttons, font)
   from the user's client.jar; the launcher's "Rust port" build starts it. Unverified: screenshot diffs planned.
 
+- **Structures part 1 (D38):** framework + mineshafts + rails/torches/signals. Layout oracle (69 mineshafts
+  identical), post-processing probe, and **the default worlds with structures (`worlddefault`, `worldlarge`) are
+  byte-identical**.
+
 ### Next 3 steps
-1. Structures (mineshaft, village, stronghold, temple) so the default worlds (`worlddefault`, `worldlarge`) pass.
+1. Strongholds, villages, temples (layouts are ready in the golden data), then redstone (jungle temples need wire,
+   tripwire, pistons, dispensers).
    Client: screenshot-diff harness against the original title screen, then the options / world list screens.
 2. Population driver (`populateChunk`, decorator order, per-biome big-oak instances) + chunk provider.
 3. Whole-world acceptance against `worlddefault` / `worldlarge`.

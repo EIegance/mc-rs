@@ -37,6 +37,19 @@ impl JavaKey for JString {
     }
 }
 
+/// `java.lang.Long`: `hashCode() = (int)(v ^ (v >>> 32))`, `Comparable<Long>` (tree bins order by value).
+impl JavaKey for i64 {
+    fn hash_code(&self) -> i32 {
+        (*self ^ ((*self as u64) >> 32) as i64) as i32
+    }
+    fn java_equals(&self, other: &Self) -> bool {
+        self == other
+    }
+    fn compare_to(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// `tieBreakOrder(a, b)`: class name, then `System.identityHashCode` - not reproducible, so it must not be reached.
 fn tie_break() -> Ordering {
     panic!("HashMap.tieBreakOrder (identity hash codes) is not reproducible")

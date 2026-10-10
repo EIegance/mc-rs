@@ -81,6 +81,8 @@ impl World {
                     self.set_block_with_metadata(x, y, z, 0, 0, 3);
                 }
             }
+            50 => self.torch_neighbor_changed(x, y, z),
+            66 => self.rail_neighbor_changed(x, y, z, _neighbor),
             // ChestBlock.neighborChanged: getBlockEntity (creates a missing one) + clearBlockCache (not modelled)
             54 => {
                 self.get_block_entity(x, y, z);

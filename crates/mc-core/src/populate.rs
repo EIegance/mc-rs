@@ -1,7 +1,8 @@
 //! Chunk population (`OverworldChunkGenerator.populateChunk` and the biome decorators: `FeatureDecorator.decorate`,
 //! `Biome.pickTree` / `pickPlant` / `decorate` per biome class), bug-for-bug. The features are in `feature` / `tree`.
 //!
-//! Not ported: structures (the world must have `generate-structures=false`) and `NaturalSpawner.populateChunk`,
+//! Structures are placed through `structure` (only mineshafts are ported: other starts panic when created).
+//! Not ported: `NaturalSpawner.populateChunk`,
 //! which only adds entities: it picks mob species with the unseeded `World.random`, so even its use of the
 //! population Random varies between runs in vanilla, and nothing after it in `populateChunk` draws from that Random
 //! (which is reseeded for every chunk) - so it cannot change a block (D36).
@@ -58,8 +59,18 @@ pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
     let a = (rnd.next_long() / 2).wrapping_mul(2).wrapping_add(1);
     let b = (rnd.next_long() / 2).wrapping_mul(2).wrapping_add(1);
     rnd.set_seed((cx as i64).wrapping_mul(a).wrapping_add((cz as i64).wrapping_mul(b)) ^ seed);
-    assert!(!place_structures, "structures are not ported yet");
-    let village = false;
+    let mut village = false;
+    if place_structures {
+        // mineshaft, village (its result suppresses lakes), stronghold, temple
+        for i in 0..4 {
+            let mut f = world.source.as_mut().unwrap().structures[i].take().expect("structure feature re-entered");
+            let placed = f.place_in_chunk(world, rnd, cx, cz);
+            world.source.as_mut().unwrap().structures[i] = Some(f);
+            if i == 1 {
+                village = placed;
+            }
+        }
+    }
     if biome != DESERT && biome != DESERT_HILLS && !village && rnd.next_int_bounded(4) == 0 {
         let lx = x + rnd.next_int_bounded(16) + 8;
         let ly = rnd.next_int_bounded(128);

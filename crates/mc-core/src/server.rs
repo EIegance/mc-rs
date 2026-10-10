@@ -62,8 +62,13 @@ pub fn prepare_spawn_area(world: &mut World, spawn: (i32, i32, i32)) {
 /// A dedicated server's first start of a world with `generate-structures=false`: the spawn search, then the spawn
 /// area (generated and populated), as saved on shutdown.
 pub fn start(seed: i64, generator_type: WorldGeneratorType) -> StartedWorld {
+    start_with(seed, generator_type, false)
+}
+
+/// [`start`] with `generate-structures` given.
+pub fn start_with(seed: i64, generator_type: WorldGeneratorType, structures: bool) -> StartedWorld {
     let mut world = World::new(true);
-    world.source = Some(Box::new(ChunkSource::new(seed, generator_type, false)));
+    world.source = Some(Box::new(ChunkSource::new(seed, generator_type, structures)));
     let spawn = init_spawn_point(&mut world, seed);
     prepare_spawn_area(&mut world, spawn);
     StartedWorld { world, spawn }

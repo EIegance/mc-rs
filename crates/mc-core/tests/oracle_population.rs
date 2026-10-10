@@ -74,9 +74,13 @@ fn diagnose(gold: &NbtCompound, ours: &NbtCompound, chunk: &Chunk) -> String {
 }
 
 fn check_world(file: &str, seed: i64, generator_type: WorldGeneratorType) -> usize {
+    check_world_with(file, seed, generator_type, false)
+}
+
+fn check_world_with(file: &str, seed: i64, generator_type: WorldGeneratorType, structures: bool) -> usize {
     let records = load(file);
     let golden: Vec<_> = records.iter().filter(|r| r.op == "worldchunk").collect();
-    let started = server::start(seed, generator_type);
+    let started = server::start_with(seed, generator_type, structures);
     let world = started.world;
     let order = world.source.as_ref().unwrap().load_order.len();
     eprintln!("{file}: spawn {:?}, {order} chunks generated", started.spawn);
@@ -156,4 +160,17 @@ fn population_matches_oracle_seed9() {
 fn population_matches_oracle_seed4() {
     let n = check_world("worldseed4.golden", 4, WorldGeneratorType::Default);
     eprintln!("population: {n} saved chunks identical (seed 4: mushroom island, desert, ocean, no structures)");
+}
+
+/// The default worlds with structures (seed 42 and the large-biomes seed): only mineshafts reach their spawn areas.
+#[test]
+fn population_with_structures_matches_oracle_default() {
+    let n = check_world_with("worlddefault.golden", 42, WorldGeneratorType::Default, true);
+    eprintln!("population: {n} saved chunks identical (default, seed 42, with structures)");
+}
+
+#[test]
+fn population_with_structures_matches_oracle_large_biomes() {
+    let n = check_world_with("worldlarge.golden", -6214737271302233462, WorldGeneratorType::LargeBiomes, true);
+    eprintln!("population: {n} saved chunks identical (large biomes, with structures)");
 }

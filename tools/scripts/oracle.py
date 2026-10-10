@@ -49,6 +49,9 @@ WORLDS = {
     "worldseed4": {"level-seed": "4", "level-type": "DEFAULT", "generate-structures": "false"},
     # light engine script on the live ServerWorld after spawn generation (LightProbe)
     "worldlight": {"level-seed": "42", "level-type": "DEFAULT", "mode": "light"},
+    # structure layout (starts + pieces as created, map order) over 81x81 chunks around spawn (StructureProbe)
+    "structdefault": {"level-seed": "42", "level-type": "DEFAULT", "mode": "structures"},
+    "structlarge": {"level-seed": "-6214737271302233462", "level-type": "LARGEBIOMES", "mode": "structures"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)
     "worldfeatures": {"level-seed": "42", "level-type": "DEFAULT", "mode": "features"},
 }

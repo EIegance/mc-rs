@@ -130,6 +130,8 @@ fn features_match_oracle() {
     let mut block_entities = 0;
     let mut dropped_kinds = 0;
     let mut snow_gain = [0usize; 2];
+    let mut pending_second: Option<(i32, i32, i64)> = None;
+    let (mut mineshafts, mut overlapping) = (0, 0);
     // the probe's three shared big-oak instances (one per biome in vanilla), and the last one used
     let mut bigs = [LargeOakTreeFeature::new(), LargeOakTreeFeature::new(), LargeOakTreeFeature::new()];
     let mut last_big: Option<LargeOakTreeFeature> = None;
@@ -150,6 +152,9 @@ fn features_match_oracle() {
                 last_hash = hash(&world, site.0, site.1);
             }
             "feattime" => world.time = r.v(0).l(),
+            "featop" if word(r, 1) == "mineshaft2" => {
+                pending_second = Some((r.v(2).i(), r.v(3).i(), r.v(7).l()));
+            }
             "featop" => {
                 if prepped {
                     last_hash = hash(&world, site.0, site.1);
@@ -208,6 +213,34 @@ fn features_match_oracle() {
                     "fall" => LiquidFallFeature { liquid: a }.place(w, rnd, x, y, z),
                     "pocket" => LiquidPocketFeature { liquid: a, avoid_air: b != 0 }.place(w, rnd, x, y, z),
                     "dungeon" => DungeonFeature.place(w, rnd, x, y, z),
+                    "mineshaft" => {
+                        let mut first = mc_core::structure::mineshaft::create_start(rnd, a, b);
+                        let mut second = pending_second.take().map(|(cx, cz, s2)| {
+                            let r2 = JavaRandom::new(s2);
+                            let st = mc_core::structure::mineshaft::create_start(&r2, cx, cz);
+                            (st, r2)
+                        });
+                        for px in site.0 - 1..=site.0 + 1 {
+                            for pz in site.1 - 1..=site.1 + 1 {
+                                let (x0, z0) = (px * 16 + 8, pz * 16 + 8);
+                                let clip = mc_core::structure::StructureBox::columns(x0, z0, x0 + 15, z0 + 15);
+                                if first.bounds.intersects_xz(x0, z0, x0 + 15, z0 + 15) {
+                                    first.post_process(w, rnd, &clip);
+                                }
+                                if let Some((st, r2)) = second.as_mut() {
+                                    if st.bounds.intersects_xz(x0, z0, x0 + 15, z0 + 15) {
+                                        st.post_process(w, r2, &clip);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some((_, r2)) = &second {
+                            assert_eq!(r2.next_long(), r.v(13).l(), "line {}: second mineshaft Random state", r.line);
+                            overlapping += 1;
+                        }
+                        mineshafts += 1;
+                        true
+                    }
                     "snowpass" => {
                         mc_core::populate::snow_and_ice(w, a, b);
                         true
@@ -314,10 +347,12 @@ fn features_match_oracle() {
             other => panic!("unknown op {other}"),
         }
     }
-    assert_eq!((ops, sched), (1347, 270));
+    assert_eq!((ops, sched), (1365, 270));
     assert!(block_entities > 0 && dropped_kinds > 0, "coverage: {block_entities} block entities, {dropped_kinds} dropped loot kinds");
     eprintln!("features: chest loot dropped by removed chests: {dropped_kinds} item kinds, totals identical");
     assert!(snow_gain[0] > 0 && snow_gain[1] > 0, "snow/ice coverage {snow_gain:?}");
+    assert!(mineshafts > 0 && overlapping > 0, "mineshaft coverage {mineshafts} / {overlapping}");
+    eprintln!("features: {mineshafts} mineshafts post-processed ({overlapping} with an overlapping second start)");
     eprintln!("features: snow passes made {} ice and {} snow layers", snow_gain[0], snow_gain[1]);
     eprintln!("features: {block_entities} block entities (dungeon chests and spawners) identical, NBT byte for byte");
     // coverage: vines and cocoa from jungle/swamp trees

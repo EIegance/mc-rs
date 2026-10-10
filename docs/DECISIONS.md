@@ -652,3 +652,32 @@ original's saved chunk sets), falling blocks during population (`fallImmediately
 - **Not yet verified:** there is no differential test for rendering yet. Planned: screenshot diffs against the
   original client at fixed window sizes (`mc-client --screenshot <png> --frames N` exists for that), with the
   unseeded parts (splash, panorama time) pinned.
+
+## D38. Structures, part 1: the framework, mineshafts, rails, torches, signals
+- **Framework** (`structure`): `StructureBox`, `StructurePiece` helpers (orientation transforms, fills, the
+  hemisphere, `bordersOnLiquids`, `setBlockWithThreshold` by the positional meaning of its scrambled parameters),
+  `StructureStart` (`findBounds`, `moveBelowSeaLevel`, post-processing that drops failed pieces), start/piece NBT as
+  `StructureManager` writes it, and `StructureFeature`: the carver scan in `getChunk` (17x17 start chunks, own
+  Random) and the start map, a JDK 8 `HashMap<Long, StructureStart>` (`Long` key added to `JavaHashMap`) whose
+  iteration order is the post-processing order during population.
+- **Start checks** for all four overworld types: mineshaft, village / temple (`World.setRandomSeed` grid; the world's
+  Random is otherwise unseeded and not modelled - a stand-in takes the reseed), stronghold (3 positions on a ring,
+  `findBiome`, fdlibm trig, JDK 8 `Math.round`). Village, stronghold and temple starts panic when created until
+  their pieces are ported.
+- **Mineshafts** (`structure::mineshaft`): every piece type. Vanilla behaviour kept: a room's entrance boxes are not
+  moved by `moveBelowSeaLevel` (the holes are cut at the old height); corridor chests are chest minecarts (entities,
+  recorded in `World::spawned_chest_minecarts`) whose loot is still drawn from the Random.
+- **Blocks they need:** torches (`TorchBlock.onAdded` / `neighborChanged`, `World.isSolidBlockingCube` which loads
+  chunks), rails (`AbstractRailBlock` + `RailNode`, `RailBlock.updateState`; vanilla's `canConnectTo` returns true
+  for fewer than two connections either way), and the signal queries (`getSignal`, `getDirectSignal`,
+  `hasNeighborSignal`): blocks that are not signal sources give 0; signal sources panic until redstone is ported.
+**Oracles.** (1) Layout (`structdefault`, `structlarge`, `StructureProbe`): fresh features over 81x81 chunks around
+spawn on the original server, every start's NBT in map order - 69 mineshafts identical (one has 159 pieces); the
+first village / stronghold / temple start chunk of each world identical. The probe gives each fresh feature its
+own empty `SavedFeatureData`: otherwise it loads the starts the server already made and post-processed. (2) Post-
+processing (`worldfeatures`, 18 mineshafts created and post-processed into prepared terrain with water / lava
+pockets and air under rooms, 6 with an overlapping second start). (3) **Whole worlds with structures:**
+`worlddefault` (625 chunks) and `worldlarge` (628) are byte-identical; only mineshafts reach their spawn areas.
+Mutants caught: rail threshold, room floor rule, unmoved entrances, the liquid check, minecart loot draws, spider
+spawner flag, plank floors, hemisphere limit. Not exercised: overlapping starts during world generation, rail curve
+tie-breaks, powered rails.

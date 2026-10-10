@@ -8,6 +8,9 @@ import java.util.TreeSet;
 
 import net.minecraft.block.Block;
 import net.minecraft.block.FallingBlock;
+import net.minecraft.world.gen.structure.MineshaftStart;
+import net.minecraft.world.gen.structure.StructureBox;
+import net.minecraft.world.gen.structure.StructureStart;
 import net.minecraft.block.material.Material;
 import net.minecraft.server.world.ScheduledTick;
 import net.minecraft.server.world.ServerWorld;
@@ -378,6 +381,7 @@ final class FeatureProbe {
         dungeons(g);
         chestPairs(g);
         snowAndIce(g);
+        mineshafts(g);
         rec("featendticks " + ticks());
     }
 
@@ -925,6 +929,61 @@ final class FeatureProbe {
                 }
             rec("featop i:" + op + " snowpass i:" + cx + " i:" + cz + " i:0 i:0 i:0 l:0 z:1 i:" + chunks.hashPublic(sx, sz) + " "
                     + tickHash() + " l:0");
+            rec("featbes i:" + op + " " + blockEntityDump());
+            op++;
+        }
+    }
+
+    /**
+     * Mineshafts post-processed into the live world (D38): new MineshaftStart(world, random, cx, cz) for a start chunk
+     * near the site (featop mineshaft a = cx, b = cz; the start is created with the op's Random, which then also
+     * post-processes), then StructureStart.postProcess for each chunk box of the central 3x3 chunks (columns chunk*16+8 ..
+     * +23, as populateChunk passes them), chunks x outer. Before some, water pockets and air under the room are
+     * prepared; every third op places a second start (featop mineshaft2, its own Random) whose chunk boxes are
+     * processed interleaved after the first's, as overlapping starts are in a population.
+     */
+    private void mineshafts(Random g) throws Exception {
+        int op = 53000;
+        for (int k = 0; k < 18; k++) {
+            int cx = sx - 1 + g.nextInt(3), cz = sz - 1 + g.nextInt(3);
+            int pockets = g.nextInt(3) == 0 ? 0 : g.nextInt(20);
+            for (int n = 0; n < pockets; n++) {
+                int x = sx * 16 + g.nextInt(48) - 16, z = sz * 16 + g.nextInt(48) - 16, y = 8 + g.nextInt(50);
+                prep(x, y, z, g.nextBoolean() ? Block.WATER.id : Block.LAVA.id);
+            }
+            if (g.nextBoolean()) {
+                // air under where rooms start (x, z = chunk * 16 + 2, rooms are 8..13 wide)
+                int rx = cx * 16 + 2, rz = cz * 16 + 2, ry = 10 + g.nextInt(40);
+                for (int x = rx; x < rx + 13; x++)
+                    for (int z = rz; z < rz + 13; z++)
+                        if (g.nextInt(3) == 0 && !world.isAir(x, ry, z)) prep(x, ry, z, 0);
+            }
+            long seed = g.nextLong();
+            Random rnd = new Random(seed);
+            StructureStart a = new MineshaftStart(world, rnd, cx, cz);
+            StructureStart b = null;
+            Random rnd2 = null;
+            long seed2 = 0;
+            int cx2 = 0, cz2 = 0;
+            if (k % 3 == 2) {
+                cx2 = sx - 1 + g.nextInt(3);
+                cz2 = sz - 1 + g.nextInt(3);
+                seed2 = g.nextLong();
+                rnd2 = new Random(seed2);
+                b = new MineshaftStart(world, rnd2, cx2, cz2);
+            }
+            // the 3x3 central chunk boxes: their light updates stay inside the captured 7x7 chunks
+            for (int px = sx - 1; px <= sx + 1; px++)
+                for (int pz = sz - 1; pz <= sz + 1; pz++) {
+                    int x0 = px * 16 + 8, z0 = pz * 16 + 8;
+                    if (a.getBounds().intersects(x0, z0, x0 + 15, z0 + 15)) a.postProcess(world, rnd, new StructureBox(x0, z0, x0 + 15, z0 + 15));
+                    if (b != null && b.getBounds().intersects(x0, z0, x0 + 15, z0 + 15)) b.postProcess(world, rnd2, new StructureBox(x0, z0, x0 + 15, z0 + 15));
+                }
+            if (b != null) {
+                rec("featop i:" + op + " mineshaft2 i:" + cx2 + " i:" + cz2 + " i:0 i:0 i:0 l:" + seed2 + " z:1 i:0 i:0 i:0 l:0");
+            }
+            rec("featop i:" + op + " mineshaft i:" + cx + " i:" + cz + " i:0 i:0 i:0 l:" + seed + " z:1 i:" + chunks.hashPublic(sx, sz) + " "
+                    + tickHash() + " l:" + rnd.nextLong() + (rnd2 != null ? " l:" + rnd2.nextLong() : ""));
             rec("featbes i:" + op + " " + blockEntityDump());
             op++;
         }

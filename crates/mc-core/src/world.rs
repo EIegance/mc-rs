@@ -19,6 +19,7 @@ use mc_jvm::JavaRandom;
 
 mod block_entities;
 mod liquid;
+mod rails;
 
 /// `LightType`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,9 +50,9 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// VineBlock, CocoaBlock (+ HorizontalFacingBlock), SaplingBlock, MushroomBlock (huge mushroom), MyceliumBlock,
 /// SandstoneBlock, StoneSlabBlock (+ SlabBlock), InfestedBlock, emerald OreBlock, the liquids (only `onAdded`); ported: leaves and logs (`onRemoved`, see [`World::leaves_on_removed`] /
 /// [`World::log_on_removed`]); chest and mob spawner (`World::block_entity_on_removed`).
-const REMOVABLE: [i32; 52] = [
-    0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 24, 30, 31, 32, 35, 37, 38, 39, 40, 44, 48, 49,
-    52, 54, 56, 73, 78, 79, 81, 82, 83, 86, 87, 89, 97, 99, 100, 106, 110, 111, 127, 129,
+const REMOVABLE: [i32; 56] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 24, 30, 31, 32, 35, 37, 38, 39, 40, 44,
+    48, 49, 50, 52, 54, 56, 66, 73, 78, 79, 81, 82, 83, 85, 86, 87, 89, 97, 99, 100, 106, 110, 111, 127, 129,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported (block entities: only chest and mob spawner): the blocks
@@ -59,9 +60,9 @@ const REMOVABLE: [i32; 52] = [
 /// liquids (`LiquidBlock.onAdded` incl. lava hardening; flowing liquids schedule a tick, run at once with
 /// `doTicksImmediately`). Cobblestone, mossy cobblestone, obsidian, netherrack: no callbacks. Mob spawner and chest:
 /// their block entity is created (`BlockWithBlockEntity.onAdded` is a no-op; `ChestBlock.onAdded` is ported).
-const PLACEABLE: [i32; 51] = [
-    0, 1, 2, 3, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 24, 30, 31, 32, 35, 37, 38, 39, 40, 44, 48, 49, 52,
-    54, 56, 73, 78, 79, 81, 82, 83, 86, 87, 89, 97, 99, 100, 106, 110, 111, 127, 129,
+const PLACEABLE: [i32; 55] = [
+    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 24, 30, 31, 32, 35, 37, 38, 39, 40, 44, 48,
+    49, 50, 52, 54, 56, 66, 73, 78, 79, 81, 82, 83, 85, 86, 87, 89, 97, 99, 100, 106, 110, 111, 127, 129,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -160,6 +161,9 @@ pub struct World {
     /// Falling-block entities spawned by `FallingBlock.tryFall` (x, y, z, block, metadata). Entities are not
     /// ported; vanilla removes the block on the entity's first tick.
     pub spawned_falling_blocks: Vec<(i32, i32, i32, i32, i32)>,
+    /// Chest minecarts placed by mineshaft corridors (x, y, z of the rail). Entities are not ported; their loot is
+    /// drawn from the population Random all the same.
+    pub spawned_chest_minecarts: Vec<(i32, i32, i32)>,
     /// Item stacks dropped as item entities by removed chests (x, y, z, stack). Entities are not ported; vanilla
     /// splits each stack into entities with random counts, positions and motion (the block's unseeded Random).
     pub dropped_items: Vec<(i32, i32, i32, crate::item::ItemStack)>,
@@ -189,6 +193,7 @@ impl World {
             yeets_water: false,
             fall_immediately: false,
             spawned_falling_blocks: Vec::new(),
+            spawned_chest_minecarts: Vec::new(),
             dropped_items: Vec::new(),
             assumed_loaded: std::collections::HashSet::new(),
             source: None,
@@ -504,8 +509,20 @@ impl World {
         }
         let has_sky = self.has_sky_light;
         let source = self.source.as_mut().expect("no chunk source");
-        assert!(!source.place_structures, "structures are not ported yet (generate-structures must be false)");
         let raw = source.generator.generate(cx, cz);
+        if source.place_structures {
+            // getChunk: mineshaft, village, stronghold, temple scans (their starts are created here)
+            let seed = source.seed;
+            for f in source.structures.iter_mut() {
+                let f = f.as_mut().expect("a chunk was generated while this structure type was placing (vanilla: ConcurrentModificationException)");
+                let mut ctx = crate::structure::StartContext {
+                    seed,
+                    biome_source: &mut source.generator.biome_source,
+                    world_random: &source.world_random,
+                };
+                f.generate(seed, cx, cz, &mut ctx);
+            }
+        }
         source.load_order.push((cx, cz));
         if source.populating > 0 {
             source.cascades.push((cx, cz));
@@ -803,6 +820,8 @@ impl World {
             self.log_on_removed(wx, y, wz);
         } else if old == 52 || old == 54 {
             self.block_entity_on_removed(wx, y, wz, old);
+        } else if old == 66 {
+            self.rail_on_removed(wx, y, wz, old, old_meta);
         }
         let c = self.loaded_mut(cx, cz);
         let s = c.sections[(y >> 4) as usize].as_mut().unwrap();
@@ -831,6 +850,12 @@ impl World {
         }
         if id == 54 {
             self.chest_on_added(wx, y, wz);
+        }
+        if id == 50 {
+            self.torch_on_added(wx, y, wz);
+        }
+        if id == 66 {
+            self.rail_on_added(wx, y, wz, id);
         }
         if id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
             // getBlockEntityAt: create the block entity if missing (clearBlockCache: not modelled)
@@ -1082,6 +1107,10 @@ pub struct ChunkSource {
     pub(crate) decorating: std::collections::HashSet<i32>,
     /// Chunks in generation order (diagnostics).
     pub load_order: Vec<(i32, i32)>,
+    /// The structure features (mineshaft, village, stronghold, temple), each `None` while it places.
+    pub(crate) structures: Vec<Option<crate::structure::StructureFeature>>,
+    /// Stands in for `World.random` while structure start checks reseed it (`World.setRandomSeed`).
+    pub(crate) world_random: mc_jvm::JavaRandom,
     /// Populations in progress (nesting depth), and chunks generated while one was (cascading generation).
     pub(crate) populating: usize,
     pub cascades: Vec<(i32, i32)>,
@@ -1096,6 +1125,16 @@ impl ChunkSource {
             big_oaks: HashMap::new(),
             decorating: std::collections::HashSet::new(),
             load_order: Vec::new(),
+            structures: [
+                crate::structure::StartKind::Mineshaft,
+                crate::structure::StartKind::Village,
+                crate::structure::StartKind::Stronghold,
+                crate::structure::StartKind::Temple,
+            ]
+            .into_iter()
+            .map(|k| Some(crate::structure::StructureFeature::new(k)))
+            .collect(),
+            world_random: mc_jvm::JavaRandom::new(0),
             populating: 0,
             cascades: Vec::new(),
         }

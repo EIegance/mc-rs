@@ -22,5 +22,6 @@ pub mod overworld;
 pub mod populate;
 pub mod region;
 pub mod server;
+pub mod structure;
 pub mod tree;
 pub mod world;

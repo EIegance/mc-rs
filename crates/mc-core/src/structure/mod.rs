@@ -1,0 +1,691 @@
+//! Structures (`net.minecraft.world.gen.structure`), bug-for-bug: `StructureBox`, `StructurePiece` helpers,
+//! `StructureStart`, `StructureFeature` (the per-type start map, created during `getChunk`, placed during
+//! population), and the piece types (`mineshaft`, ...). Piece and start NBT as `StructureManager` writes it.
+
+pub mod mineshaft;
+
+// Conditions kept in the original's form (`!(nextFloat() > threshold)`, NaN-safe as in Java).
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use crate::nbt::{Nbt, NbtCompound, NbtList};
+use crate::world::World;
+use mc_jvm::{JString, JavaHashMap, JavaRandom};
+
+/// `StructureBox`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StructureBox {
+    pub min_x: i32,
+    pub min_y: i32,
+    pub min_z: i32,
+    pub max_x: i32,
+    pub max_y: i32,
+    pub max_z: i32,
+}
+
+impl StructureBox {
+    pub fn new(min_x: i32, min_y: i32, min_z: i32, max_x: i32, max_y: i32, max_z: i32) -> Self {
+        Self { min_x, min_y, min_z, max_x, max_y, max_z }
+    }
+
+    /// `StructureBox(minX, minZ, maxX, maxZ)`: y 1..512.
+    pub fn columns(min_x: i32, min_z: i32, max_x: i32, max_z: i32) -> Self {
+        Self::new(min_x, 1, min_z, max_x, 512, max_z)
+    }
+
+    /// `infinite()`: inverted extremes, ready for `union`.
+    pub fn infinite() -> Self {
+        Self::new(i32::MAX, i32::MAX, i32::MAX, i32::MIN, i32::MIN, i32::MIN)
+    }
+
+    /// `orient(x, y, z, offsetX, offsetY, offsetZ, sizeX, sizeY, sizeZ, dir)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn orient(x: i32, y: i32, z: i32, ox: i32, oy: i32, oz: i32, sx: i32, sy: i32, sz: i32, dir: i32) -> Self {
+        match dir {
+            1 => Self::new(x - sz + 1 + oz, y + oy, z + ox, x + oz, y + sy - 1 + oy, z + sx - 1 + ox),
+            2 => Self::new(x + ox, y + oy, z - sz + 1 + oz, x + sx - 1 + ox, y + sy - 1 + oy, z + oz),
+            3 => Self::new(x + oz, y + oy, z + ox, x + sz - 1 + oz, y + sy - 1 + oy, z + sx - 1 + ox),
+            _ => Self::new(x + ox, y + oy, z + oz, x + sx - 1 + ox, y + sy - 1 + oy, z + sz - 1 + oz),
+        }
+    }
+
+    pub fn intersects(&self, b: &StructureBox) -> bool {
+        self.max_x >= b.min_x
+            && self.min_x <= b.max_x
+            && self.max_z >= b.min_z
+            && self.min_z <= b.max_z
+            && self.max_y >= b.min_y
+            && self.min_y <= b.max_y
+    }
+
+    /// `intersects(minX, minZ, maxX, maxZ)` (columns only).
+    pub fn intersects_xz(&self, min_x: i32, min_z: i32, max_x: i32, max_z: i32) -> bool {
+        self.max_x >= min_x && self.min_x <= max_x && self.max_z >= min_z && self.min_z <= max_z
+    }
+
+    pub fn union(&mut self, b: &StructureBox) {
+        self.min_x = self.min_x.min(b.min_x);
+        self.min_y = self.min_y.min(b.min_y);
+        self.min_z = self.min_z.min(b.min_z);
+        self.max_x = self.max_x.max(b.max_x);
+        self.max_y = self.max_y.max(b.max_y);
+        self.max_z = self.max_z.max(b.max_z);
+    }
+
+    pub fn shift(&mut self, dx: i32, dy: i32, dz: i32) {
+        self.min_x += dx;
+        self.min_y += dy;
+        self.min_z += dz;
+        self.max_x += dx;
+        self.max_y += dy;
+        self.max_z += dz;
+    }
+
+    pub fn contains(&self, x: i32, y: i32, z: i32) -> bool {
+        x >= self.min_x && x <= self.max_x && z >= self.min_z && z <= self.max_z && y >= self.min_y && y <= self.max_y
+    }
+
+    pub fn span_x(&self) -> i32 {
+        self.max_x - self.min_x + 1
+    }
+
+    pub fn span_y(&self) -> i32 {
+        self.max_y - self.min_y + 1
+    }
+
+    pub fn span_z(&self) -> i32 {
+        self.max_z - self.min_z + 1
+    }
+
+    pub fn center_x(&self) -> i32 {
+        self.min_x + (self.max_x - self.min_x + 1) / 2
+    }
+
+    pub fn center_y(&self) -> i32 {
+        self.min_y + (self.max_y - self.min_y + 1) / 2
+    }
+
+    pub fn center_z(&self) -> i32 {
+        self.min_z + (self.max_z - self.min_z + 1) / 2
+    }
+
+    /// `toNbt(name)`: an int array [minX, minY, minZ, maxX, maxY, maxZ].
+    pub fn to_nbt(&self) -> Nbt {
+        Nbt::IntArray(vec![self.min_x, self.min_y, self.min_z, self.max_x, self.max_y, self.max_z])
+    }
+}
+
+/// The part every `StructurePiece` has.
+#[derive(Clone, Debug)]
+pub struct PieceBase {
+    pub bounds: StructureBox,
+    /// `facing` (orientation; -1 = absolute coordinates).
+    pub facing: i32,
+    pub depth: i32,
+}
+
+impl PieceBase {
+    /// `StructurePiece(generationDepth)`: facing -1, bounds set by the subclass.
+    pub fn new(depth: i32, bounds: StructureBox) -> Self {
+        Self { bounds, facing: -1, depth }
+    }
+
+    pub fn transform_x(&self, x: i32, z: i32) -> i32 {
+        match self.facing {
+            0 | 2 => self.bounds.min_x + x,
+            1 => self.bounds.max_x - z,
+            3 => self.bounds.min_x + z,
+            _ => x,
+        }
+    }
+
+    pub fn transform_y(&self, y: i32) -> i32 {
+        if self.facing == -1 { y } else { y + self.bounds.min_y }
+    }
+
+    pub fn transform_z(&self, x: i32, z: i32) -> i32 {
+        match self.facing {
+            0 => self.bounds.min_z + z,
+            1 | 3 => self.bounds.min_z + x,
+            2 => self.bounds.max_z - z,
+            _ => z,
+        }
+    }
+
+    /// `setBlockWithMetadata(world, block, metadata, x, y, z, bounds)` (local coordinates, clipped, flags 2).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set(&self, world: &mut World, block: i32, meta: i32, x: i32, y: i32, z: i32, clip: &StructureBox) {
+        let (wx, wy, wz) = (self.transform_x(x, z), self.transform_y(y), self.transform_z(x, z));
+        if clip.contains(wx, wy, wz) {
+            world.set_block_with_metadata(wx, wy, wz, block, meta, 2);
+        }
+    }
+
+    /// `getBlock(world, x, y, z, bounds)`: 0 outside the clip box.
+    pub fn get(&self, world: &mut World, x: i32, y: i32, z: i32, clip: &StructureBox) -> i32 {
+        let (wx, wy, wz) = (self.transform_x(x, z), self.transform_y(y), self.transform_z(x, z));
+        if !clip.contains(wx, wy, wz) { 0 } else { world.get_block(wx, wy, wz) }
+    }
+
+    /// `fillWithOutline(world, bounds, minX..maxZ, edge, filler, avoidAir)` (metadata 0).
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_outline(
+        &self,
+        world: &mut World,
+        clip: &StructureBox,
+        x0: i32,
+        y0: i32,
+        z0: i32,
+        x1: i32,
+        y1: i32,
+        z1: i32,
+        edge: i32,
+        filler: i32,
+        avoid_air: bool,
+    ) {
+        self.fill_outline_meta(world, clip, x0, y0, z0, x1, y1, z1, edge, 0, filler, 0, avoid_air);
+    }
+
+    /// `fillWithOutline` with metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_outline_meta(
+        &self,
+        world: &mut World,
+        clip: &StructureBox,
+        x0: i32,
+        y0: i32,
+        z0: i32,
+        x1: i32,
+        y1: i32,
+        z1: i32,
+        edge: i32,
+        edge_meta: i32,
+        filler: i32,
+        filler_meta: i32,
+        avoid_air: bool,
+    ) {
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for z in z0..=z1 {
+                    if !avoid_air || self.get(world, x, y, z, clip) != 0 {
+                        if y != y0 && y != y1 && x != x0 && x != x1 && z != z0 && z != z1 {
+                            self.set(world, filler, filler_meta, x, y, z, clip);
+                        } else {
+                            self.set(world, edge, edge_meta, x, y, z, clip);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `fillRandomlyWithOutline(world, bounds, random, threshold, ...)`: each position only if
+    /// `!(nextFloat() > threshold)` (drawn first, for every position).
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_random_outline(
+        &self,
+        world: &mut World,
+        clip: &StructureBox,
+        random: &JavaRandom,
+        threshold: f32,
+        x0: i32,
+        y0: i32,
+        z0: i32,
+        x1: i32,
+        y1: i32,
+        z1: i32,
+        edge: i32,
+        filler: i32,
+        avoid_air: bool,
+    ) {
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for z in z0..=z1 {
+                    if !(random.next_float() > threshold) && (!avoid_air || self.get(world, x, y, z, clip) != 0) {
+                        if y != y0 && y != y1 && x != x0 && x != x1 && z != z0 && z != z1 {
+                            self.set(world, filler, 0, x, y, z, clip);
+                        } else {
+                            self.set(world, edge, 0, x, y, z, clip);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `setBlockWithThreshold(world, bounds, random, threshold, x, y, z, block, metadata)` (vanilla's parameter
+    /// names are scrambled; this is the positional meaning of its calls).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_with_threshold(
+        &self,
+        world: &mut World,
+        clip: &StructureBox,
+        random: &JavaRandom,
+        threshold: f32,
+        x: i32,
+        y: i32,
+        z: i32,
+        block: i32,
+        meta: i32,
+    ) {
+        if random.next_float() < threshold {
+            self.set(world, block, meta, x, y, z, clip);
+        }
+    }
+
+    /// `placeUpperHemisphere(world, bounds, minX..maxZ, block, avoidAir)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upper_hemisphere(
+        &self,
+        world: &mut World,
+        clip: &StructureBox,
+        x0: i32,
+        y0: i32,
+        z0: i32,
+        x1: i32,
+        y1: i32,
+        z1: i32,
+        block: i32,
+        avoid_air: bool,
+    ) {
+        let sx = (x1 - x0 + 1) as f32;
+        let sy = (y1 - y0 + 1) as f32;
+        let sz = (z1 - z0 + 1) as f32;
+        let cx = x0 as f32 + sx / 2.0;
+        let cz = z0 as f32 + sz / 2.0;
+        for y in y0..=y1 {
+            let fy = (y - y0) as f32 / sy;
+            for x in x0..=x1 {
+                let fx = (x as f32 - cx) / (sx * 0.5);
+                for z in z0..=z1 {
+                    let fz = (z as f32 - cz) / (sz * 0.5);
+                    if !avoid_air || self.get(world, x, y, z, clip) != 0 {
+                        let d = fx * fx + fy * fy + fz * fz;
+                        if d <= 1.05 {
+                            self.set(world, block, 0, x, y, z, clip);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `bordersOnLiquids(world, bounds)`: any liquid on the faces of the piece's box grown by 1, clipped.
+    pub fn borders_on_liquids(&self, world: &mut World, clip: &StructureBox) -> bool {
+        let b = &self.bounds;
+        let x0 = (b.min_x - 1).max(clip.min_x);
+        let y0 = (b.min_y - 1).max(clip.min_y);
+        let z0 = (b.min_z - 1).max(clip.min_z);
+        let x1 = (b.max_x + 1).min(clip.max_x);
+        let y1 = (b.max_y + 1).min(clip.max_y);
+        let z1 = (b.max_z + 1).min(clip.max_z);
+        let liquid = |world: &mut World, x: i32, y: i32, z: i32| {
+            let id = world.get_block(x, y, z);
+            id > 0 && crate::block::by_id(id).expect("registered").material.props().liquid
+        };
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                if liquid(world, x, y0, z) || liquid(world, x, y1, z) {
+                    return true;
+                }
+            }
+        }
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                if liquid(world, x, y, z0) || liquid(world, x, y, z1) {
+                    return true;
+                }
+            }
+        }
+        for z in z0..=z1 {
+            for y in y0..=y1 {
+                if liquid(world, x0, y, z) || liquid(world, x1, y, z) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// `postProcessBlockMetadata(block, metadata)` for the blocks the ported structures use (rails so far; others
+    /// panic until their structure is ported).
+    pub fn post_process_meta(&self, block: i32, meta: i32) -> i32 {
+        match block {
+            66 => {
+                if self.facing == 1 || self.facing == 3 {
+                    if meta == 1 { 0 } else { 1 }
+                } else {
+                    meta
+                }
+            }
+            other => panic!("postProcessBlockMetadata of block {other} not ported yet"),
+        }
+    }
+
+    /// The `StructurePiece.toNbt` fields before the subclass's: id, BB, O, GD.
+    pub fn nbt_header(&self, id: &str) -> NbtCompound {
+        let mut c = NbtCompound::new();
+        c.put("id", Nbt::String(JString::from(id)));
+        c.put("BB", self.bounds.to_nbt());
+        c.put("O", Nbt::Int(self.facing));
+        c.put("GD", Nbt::Int(self.depth));
+        c
+    }
+}
+
+/// `getIntersectingPiece(pieces, box)`: whether any piece's bounds intersect.
+pub fn intersects_any(bounds: &[StructureBox], b: &StructureBox) -> bool {
+    bounds.iter().any(|p| p.intersects(b))
+}
+
+/// A structure piece of any type.
+#[derive(Clone, Debug)]
+pub enum Piece {
+    Mineshaft(mineshaft::MineshaftPiece),
+}
+
+impl Piece {
+    pub fn base(&self) -> &PieceBase {
+        match self {
+            Piece::Mineshaft(p) => p.base(),
+        }
+    }
+
+    pub fn base_mut(&mut self) -> &mut PieceBase {
+        match self {
+            Piece::Mineshaft(p) => p.base_mut(),
+        }
+    }
+
+    /// `postProcess(world, random, bounds)`: false removes the piece from its start.
+    pub fn post_process(&mut self, world: &mut World, random: &JavaRandom, clip: &StructureBox) -> bool {
+        match self {
+            Piece::Mineshaft(p) => p.post_process(world, random, clip),
+        }
+    }
+
+    /// `toNbt()`.
+    pub fn to_nbt(&self) -> NbtCompound {
+        match self {
+            Piece::Mineshaft(p) => p.to_nbt(),
+        }
+    }
+}
+
+/// The kinds of `StructureStart`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartKind {
+    Mineshaft,
+    Village,
+    Stronghold,
+    Temple,
+}
+
+impl StartKind {
+    fn id(self) -> &'static str {
+        match self {
+            StartKind::Mineshaft => "Mineshaft",
+            StartKind::Village => "Village",
+            StartKind::Stronghold => "Stronghold",
+            StartKind::Temple => "Temple",
+        }
+    }
+}
+
+/// `StructureStart`: its pieces (a `LinkedList` in order of creation) and their bounding union.
+#[derive(Clone, Debug)]
+pub struct StructureStart {
+    pub kind: StartKind,
+    pub chunk_x: i32,
+    pub chunk_z: i32,
+    pub pieces: Vec<Piece>,
+    pub bounds: StructureBox,
+}
+
+impl StructureStart {
+    /// `findBounds()`.
+    pub fn find_bounds(&mut self) {
+        let mut b = StructureBox::infinite();
+        for p in &self.pieces {
+            b.union(&p.base().bounds);
+        }
+        self.bounds = b;
+    }
+
+    /// `moveBelowSeaLevel(world, random, amount)`: draws `nextInt` only when the structure is lower than the room.
+    pub fn move_below_sea_level(&mut self, random: &JavaRandom, amount: i32) {
+        let top = 63 - amount;
+        let mut y = self.bounds.span_y() + 1;
+        if y < top {
+            y += random.next_int_bounded(top - y);
+        }
+        let dy = y - self.bounds.max_y;
+        self.bounds.shift(0, dy, 0);
+        for p in self.pieces.iter_mut() {
+            p.base_mut().bounds.shift(0, dy, 0);
+        }
+    }
+
+    /// `isValid()` (villages override it).
+    pub fn is_valid(&self) -> bool {
+        true
+    }
+
+    /// `postProcess(world, random, chunkBounds)`: every intersecting piece in order; failures are removed.
+    pub fn post_process(&mut self, world: &mut World, random: &JavaRandom, clip: &StructureBox) {
+        let mut i = 0;
+        while i < self.pieces.len() {
+            if self.pieces[i].base().bounds.intersects(clip) && !self.pieces[i].post_process(world, random, clip) {
+                self.pieces.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// `toNbt(chunkX, chunkZ)`.
+    pub fn to_nbt(&self, chunk_x: i32, chunk_z: i32) -> NbtCompound {
+        let mut c = NbtCompound::new();
+        c.put("id", Nbt::String(JString::from(self.kind.id())));
+        c.put("ChunkX", Nbt::Int(chunk_x));
+        c.put("ChunkZ", Nbt::Int(chunk_z));
+        c.put("BB", self.bounds.to_nbt());
+        let mut children = NbtList::new();
+        for p in &self.pieces {
+            children.add(Nbt::Compound(p.to_nbt()));
+        }
+        c.put("Children", Nbt::List(children));
+        c
+    }
+}
+
+/// `ChunkPos.toLong(x, z)`.
+pub fn chunk_key(x: i32, z: i32) -> i64 {
+    (x as i64 & 0xFFFF_FFFF) | (z as i64 & 0xFFFF_FFFF) << 32
+}
+
+/// A `StructureFeature`: its own carver Random and the map of starts (`HashMap<Long, StructureStart>`, in JDK 8
+/// iteration order: population visits starts in that order).
+pub struct StructureFeature {
+    pub kind: StartKind,
+    pub random: JavaRandom,
+    /// chunk key -> index into `starts`
+    map: JavaHashMap<usize, i64>,
+    pub starts: Vec<StructureStart>,
+    /// Strongholds: `positionsFound`, `positions` (3 chunks), `spread` (changed while finding them).
+    stronghold_positions: Option<Vec<(i32, i32)>>,
+    stronghold_spread: i32,
+}
+
+impl StructureFeature {
+    pub fn new(kind: StartKind) -> Self {
+        Self {
+            kind,
+            random: JavaRandom::new(0),
+            map: JavaHashMap::new(),
+            starts: Vec::new(),
+            stronghold_positions: None,
+            stronghold_spread: 3,
+        }
+    }
+
+    /// The start chunks in the map's iteration order.
+    pub fn start_chunks(&self) -> Vec<(i32, i32)> {
+        self.in_map_order().iter().map(|&i| (self.starts[i].chunk_x, self.starts[i].chunk_z)).collect()
+    }
+
+    /// The starts in the map's iteration order.
+    pub fn in_map_order(&self) -> Vec<usize> {
+        self.map.values().copied().collect()
+    }
+
+    /// `Generator.place(source, world, chunkX, chunkZ, blocks)`: the 17x17 chunks around, each with the carver
+    /// Random seeded from the world seed, then `StructureFeature.place` per start chunk.
+    pub fn generate(&mut self, seed: i64, chunk_x: i32, chunk_z: i32, ctx: &mut StartContext) {
+        let range = 8;
+        self.random.set_seed(seed);
+        let a = self.random.next_long();
+        let b = self.random.next_long();
+        for sx in chunk_x - range..=chunk_x + range {
+            for sz in chunk_z - range..=chunk_z + range {
+                let ka = (sx as i64).wrapping_mul(a);
+                let kb = (sz as i64).wrapping_mul(b);
+                self.random.set_seed(ka ^ kb ^ seed);
+                self.place_start(sx, sz, ctx);
+            }
+        }
+    }
+
+    /// `StructureFeature.place(world, startChunkX, startChunkZ, chunkX, chunkZ, blocks)`.
+    fn place_start(&mut self, sx: i32, sz: i32, ctx: &mut StartContext) {
+        let key = chunk_key(sx, sz);
+        if self.map.get(&key).is_some() {
+            return;
+        }
+        self.random.next_int();
+        if self.is_feature_chunk(sx, sz, ctx) {
+            let start = self.create_start(sx, sz, ctx);
+            self.starts.push(start);
+            self.map.insert(key, self.starts.len() - 1);
+            // saveStructure -> SavedFeatureData (data/<Name>.dat): not written yet
+        }
+    }
+
+    fn is_feature_chunk(&mut self, sx: i32, sz: i32, ctx: &mut StartContext) -> bool {
+        match self.kind {
+            StartKind::Mineshaft => mineshaft::is_feature_chunk(&self.random, sx, sz),
+            // VillageStructure: one per 32x32-chunk region at a chunk chosen with the world's Random, if the 1x1
+            // area there is plains or desert
+            StartKind::Village => {
+                let (a, b) = grid_chunk(ctx, sx, sz, 32, 8, 10387312);
+                sx == a && sz == b && ctx.biome_source.is_biome_within(sx * 16 + 8, sz * 16 + 8, 0, &[1, 2])
+            }
+            // TempleStructure: the same grid (other salt), in desert, desert hills, jungle, jungle hills, swampland
+            StartKind::Temple => {
+                let (a, b) = grid_chunk(ctx, sx, sz, 32, 8, 14357617);
+                if sx == a && sz == b {
+                    let id = ctx.biome_source.get_biome(sx * 16 + 8, sz * 16 + 8).id;
+                    [2, 17, 21, 22, 6].contains(&id)
+                } else {
+                    false
+                }
+            }
+            StartKind::Stronghold => {
+                if self.stronghold_positions.is_none() {
+                    self.stronghold_positions = Some(stronghold_positions(ctx, &mut self.stronghold_spread));
+                }
+                self.stronghold_positions.as_ref().unwrap().iter().any(|&(x, z)| x == sx && z == sz)
+            }
+        }
+    }
+
+    fn create_start(&mut self, sx: i32, sz: i32, _ctx: &mut StartContext) -> StructureStart {
+        match self.kind {
+            StartKind::Mineshaft => mineshaft::create_start(&self.random, sx, sz),
+            other => panic!("{other:?} structures are not ported yet (a start at chunk {sx},{sz})"),
+        }
+    }
+
+    /// `StructureFeature.place(world, random, chunkX, chunkZ)` (population): every valid start whose bounds meet
+    /// the 16x16 columns from (chunkX * 16 + 8, chunkZ * 16 + 8) post-processes them; true if any did.
+    pub fn place_in_chunk(&mut self, world: &mut World, random: &JavaRandom, chunk_x: i32, chunk_z: i32) -> bool {
+        let x = (chunk_x << 4) + 8;
+        let z = (chunk_z << 4) + 8;
+        let mut any = false;
+        for i in self.in_map_order() {
+            let s = &mut self.starts[i];
+            if s.is_valid() && s.bounds.intersects_xz(x, z, x + 15, z + 15) {
+                s.post_process(world, random, &StructureBox::columns(x, z, x + 15, z + 15));
+                any = true;
+                // saveStructure: not written yet
+            }
+        }
+        any
+    }
+}
+
+/// What start creation reads from the world: the seed, the biome source (temples, villages, strongholds) and the
+/// world's shared Random (`World.setRandomSeed` reseeds it; it is otherwise unseeded and not modelled - this stands
+/// in for it while it is reseeded).
+pub struct StartContext<'a> {
+    pub seed: i64,
+    pub biome_source: &'a mut crate::biome_source::BiomeSource,
+    pub world_random: &'a JavaRandom,
+}
+
+/// `World.setRandomSeed(x, z, salt)` then the grid choice of villages and temples: the chunk of the
+/// `distance`-sized region (negative coordinates shifted first) plus `nextInt(distance - minDistance)` twice.
+fn grid_chunk(ctx: &mut StartContext, x: i32, z: i32, distance: i32, min_distance: i32, salt: i32) -> (i32, i32) {
+    let (mut cx, mut cz) = (x, z);
+    if cx < 0 {
+        cx -= distance - 1;
+    }
+    if cz < 0 {
+        cz -= distance - 1;
+    }
+    let mut a = cx / distance;
+    let mut b = cz / distance;
+    let seed = (a as i64)
+        .wrapping_mul(341873128712)
+        .wrapping_add((b as i64).wrapping_mul(132897987541))
+        .wrapping_add(ctx.seed)
+        .wrapping_add(salt as i64);
+    ctx.world_random.set_seed(seed);
+    a *= distance;
+    b *= distance;
+    a += ctx.world_random.next_int_bounded(distance - min_distance);
+    b += ctx.world_random.next_int_bounded(distance - min_distance);
+    (a, b)
+}
+
+/// `Math.round(double)` (JDK 8: `floor(a + 0.5)`, with 0.49999999999999994 rounding to 0).
+fn java_round(a: f64) -> i64 {
+    if a == 0.49999999999999994 { 0 } else { (a + 0.5).floor() as i64 }
+}
+
+/// `StrongholdStructure.isFeatureChunk`'s position search: 3 strongholds on a ring at 32 chunks (scaled by 1.25 plus
+/// a random part), moved to a valid biome within 112 blocks by `findBiome`. Vanilla quirk kept: the ring grows when
+/// the stronghold index equals `spread` (never, with 3 strongholds and spread 3).
+fn stronghold_positions(ctx: &mut StartContext, spread: &mut i32) -> Vec<(i32, i32)> {
+    const VALID: [i32; 12] = [2, 4, 3, 6, 5, 12, 13, 17, 18, 20, 21, 22];
+    let random = JavaRandom::new(ctx.seed);
+    let mut angle = random.next_double() * std::f64::consts::PI * 2.0;
+    let mut ring = 1;
+    let distance = 32.0f64;
+    let mut out = Vec::new();
+    for i in 0..3 {
+        let d = (1.25 * ring as f64 + random.next_double()) * (distance * ring as f64);
+        let mut x = java_round(mc_jvm::strict_trig::cos(angle) * d) as i32;
+        let mut z = java_round(mc_jvm::strict_trig::sin(angle) * d) as i32;
+        if let Some((bx, bz)) = ctx.biome_source.find_biome((x << 4) + 8, (z << 4) + 8, 112, &VALID, &random) {
+            x = bx >> 4;
+            z = bz >> 4;
+        }
+        out.push((x, z));
+        angle += std::f64::consts::PI * 2.0 * ring as f64 / *spread as f64;
+        if i == *spread {
+            ring += 2 + random.next_int_bounded(5);
+            *spread = *spread + 1 + random.next_int_bounded(2);
+        }
+    }
+    out
+}
