@@ -247,3 +247,20 @@ every relative path is validated in both the zip reader and the importer (no `\`
 folder, names differing only in case are refused, links/junctions in source folders are refused (no loops), a
 failed import removes its (always new) folder, and folder names are ASCII (server.properties is ISO-8859-1).
 Regression tests cover each attack the reviewer demonstrated.
+
+## D21. Shadowed fields: a decompile bug class the bytecode check had accepted (found by the human)
+**Report:** the recompiled client crashed rendering the Ender Dragon (NPE in `EnderDragonRenderer.renderModel`);
+original and named builds were fine. **Cause:** 55 subclass fields carry the same deobfuscated name as a superclass
+field (they had different obfuscated names). In decompiled source `this.model` then binds to the subclass field,
+e.g. `EnderDragonModel model = (EnderDragonModel)this.model` reads itself (null) instead of the superclass's
+`model`. The ops diff had shown it, but as a "different field owner" which I had classed as benign and accepted.
+**Fix:** `super.model` in 7 methods (EnderDragon, IronGolem, SnowGolem, Villager, Witch renderers) — chosen per
+access from the original bytecode. **New check:** BytecodeDiff now resolves every field access to its declaring
+class (JVM rules) and reports per-method differences as `FIELDREF` (gated; not hidden by older baselines).
+After the fix: no access resolves to a different field. The remaining 75 client / 9 server FIELDREF entries were
+classified: inner classes reading an outer field directly where the original used a synthetic accessor (same
+field), and anonymous classes paired with a different sibling by the report tool. Also fixed while there: javac
+inlined `PotionHelper`'s string constants and `Long2ObjectHashMap.loadFactor` (the original reads them at run time;
+`Item.<clinit>` therefore initialized PotionHelper at a different moment) — now blank finals assigned in
+initializer blocks, so the reads match the original.
+**Lesson:** a "benign" category must be proven benign by a check, not by argument.

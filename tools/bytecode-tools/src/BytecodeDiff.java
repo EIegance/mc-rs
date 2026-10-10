@@ -78,7 +78,7 @@ public class BytecodeDiff {
 
         int methodsSame = 0, flowDiff = 0, opsDiff = 0, methodsMissing = 0, methodsExtra = 0;
         int syntheticDiff = 0, fieldDiff = 0, classesMissing = 0, classHeaderDiff = 0;
-        int bridgesMissing = 0, bridgesExtra = 0;
+        int bridgesMissing = 0, bridgesExtra = 0, fieldRefDiff = 0;
         StringBuilder flowReport = new StringBuilder(), opsReport = new StringBuilder();
 
         for (Map.Entry<String, ClassNode> e : expected.entrySet()) {
@@ -115,6 +115,18 @@ public class BytecodeDiff {
                     report.append("MISSING METHOD ").append(id).append('\n');
                     continue;
                 }
+                // Field resolution: which declared field each access really reaches. Differences mean the source
+                // reads/writes another field (e.g. a subclass field shadowing a superclass field with the same name).
+                List<String> ef = fieldRefs(me.getValue(), expected), af = fieldRefs(a, actual);
+                if (!ef.equals(af)) {
+                    fieldRefDiff++;
+                    List<String> missing = new ArrayList<String>(ef), extra = new ArrayList<String>(af);
+                    for (String s : af) missing.remove(s);
+                    for (String s : ef) extra.remove(s);
+                    report.append("FIELDREF ").append(id).append("\n");
+                    for (String s : missing) report.append("  - ").append(s).append('\n');
+                    for (String s : extra) report.append("  + ").append(s).append('\n');
+                }
                 String et = text(me.getValue()), at = text(a);
                 if (et.equals(at)) {
                     methodsSame++;
@@ -148,10 +160,11 @@ public class BytecodeDiff {
         String summary = String.format(
                 "classes: %d expected, %d missing, %d extra, %d header diffs, %d field diffs, %d anonymous renumbered%n"
                         + "methods: %d compared: %d identical, %d flow-only diffs, %d ops diffs; %d missing, %d extra;"
-                        + " bridges: %d missing, %d extra (other synthetic diffs ignored: %d)%n",
+                        + " bridges: %d missing, %d extra; field-resolution diffs: %d"
+                        + " (other synthetic diffs ignored: %d)%n",
                 expected.size(), classesMissing, extraClasses.size(), classHeaderDiff, fieldDiff, renames.size(),
                 total, methodsSame, flowDiff, opsDiff, methodsMissing, methodsExtra, bridgesMissing, bridgesExtra,
-                syntheticDiff);
+                fieldRefDiff, syntheticDiff);
         System.out.print(summary);
         if (args.length > 3) {
             String full = summary + "\n" + report + "\n" + opsReport + "\n" + flowReport;
@@ -159,7 +172,7 @@ public class BytecodeDiff {
         }
         boolean clean = classesMissing == 0 && extraClasses.isEmpty() && classHeaderDiff == 0 && fieldDiff == 0
                 && flowDiff == 0 && opsDiff == 0 && methodsMissing == 0 && methodsExtra == 0
-                && bridgesMissing == 0 && bridgesExtra == 0;
+                && bridgesMissing == 0 && bridgesExtra == 0 && fieldRefDiff == 0;
         System.exit(clean ? 0 : 1);
     }
 
@@ -416,6 +429,31 @@ public class BytecodeDiff {
     static boolean isBridge(MethodNode m) {
         return (m.access & Opcodes.ACC_SYNTHETIC) != 0 && (m.access & Opcodes.ACC_STATIC) == 0
                 && !m.name.startsWith("<");
+    }
+
+    /**
+     * Sorted multiset of field accesses resolved to the class that declares the field (JVM field resolution:
+     * the owner, then its superinterfaces' static fields are ignored here, then superclasses). Accesses to
+     * synthetic fields are normalized as in ops(); fields outside the compared classes keep their owner.
+     */
+    static List<String> fieldRefs(MethodNode m, Map<String, ClassNode> side) {
+        List<String> out = new ArrayList<String>();
+        for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (insn.getType() != AbstractInsnNode.FIELD_INSN) continue;
+            FieldInsnNode f = (FieldInsnNode) insn;
+            if (syntheticField(side, f.owner, f.name)) continue;
+            String decl = f.owner;
+            for (String c = f.owner; c != null && side.containsKey(c); c = side.get(c).superName) {
+                boolean found = false;
+                for (FieldNode fn : side.get(c).fields) {
+                    if (fn.name.equals(f.name) && fn.desc.equals(f.desc)) { found = true; break; }
+                }
+                if (found) { decl = c; break; }
+            }
+            out.add(insn.getOpcode() + " " + decl + "." + f.name + ":" + f.desc);
+        }
+        Collections.sort(out);
+        return out;
     }
 
     static boolean syntheticField(Map<String, ClassNode> side, String owner, String name) {

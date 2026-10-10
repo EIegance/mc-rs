@@ -589,7 +589,7 @@ def stage_verify():
 
 # Accepted recompiled-vs-original differences. Holds only deobfuscated (feather) names, kept beside the patches.
 BASELINE = VENDOR / "verify-baseline"
-GATED = ("OPS ", "MISSING ", "EXTRA ", "FIELDS ")
+GATED = ("OPS ", "MISSING ", "EXTRA ", "FIELDS ", "FIELDREF ")
 
 
 def recompiled_findings(report):

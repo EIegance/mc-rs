@@ -18,6 +18,8 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | R10 | Decompiler drops bridge/delegating overrides → wrong virtual dispatch (cave spider renderer) | Hand overrides; `verify` fails on missing/extra instance synthetics (D12.1) | `verify`: bridges 0 missing / 0 extra |
 | R11 | Inherited fields shadow captured locals in anonymous classes (anvil coordinates) | Rename parameters; review every anonymous ctor descriptor mismatch (D12.2) | `verify`: MISSING/EXTRA `<init>` gated by baseline |
 | R12 | Bytecode comparison hides reordering/operand swaps ("ops" is a multiset) | All non-identical methods count as unverified (D9 correction) | Planned: oracle tests |
+| R13 | Same-named subclass/superclass fields: source binds to the wrong one (Ender Dragon renderer NPE) | `super.` per original bytecode (D21) | `verify`: FIELDREF (field accesses resolved to declaring class) |
+| R14 | javac inlines `static final` constants the original read at run time (class-init timing) | blank finals + initializer blocks (D21) | `verify`: FIELDS / FIELDREF |
 
 ## Game-logic hazards (from PROJECT_BRIEF §3; all planned for Phase 1+)
 1. `java.util.Random` LCG, `nextInt(bound)` rejection, `nextGaussian` caching, seeding formulas.
