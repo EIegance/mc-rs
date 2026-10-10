@@ -22,8 +22,14 @@
   obstacle at y+5 / y+6, giant-tree and huge-mushroom clearance radii). The five mutants that had survived are
   now caught.
 
+- Review follow-up (commit 223099a): the `Random` state after every placement is verified; tree clearance
+  boundaries added.
+- Lakes (D32): `LakeFeature`, `World::{get_biome, can_freeze, get_precipitation_height}`, still-liquid `onAdded`
+  (lava hardening guarded). 108 lakes identical; the freezing pass turns out to be nearly dead code in vanilla.
+
 ### Next 3 steps
-1. Lakes, liquid falls/pockets (liquid `onAdded` + immediate ticks), dungeons (block entities, loot), snow/ice.
+1. Liquid falls/pockets (flowing-liquid `onAdded`, `doTicksImmediately`, flowing water/lava `tick`), dungeons
+   (block entities, loot), the snow/ice pass of `populateChunk` (`canSnowFall`, snow layer `canBePlaced`).
 2. Population driver (`populateChunk`, decorator order, per-biome big-oak instances) + chunk provider.
 3. Whole-world acceptance against `worlddefault` / `worldlarge`.
 

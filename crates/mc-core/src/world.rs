@@ -10,6 +10,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 
+use crate::biome::Biome;
 use crate::block::{self, Material};
 use crate::chunk::{Chunk, Section, TickEntry};
 
@@ -36,23 +37,24 @@ const DY: [i32; 6] = [-1, 1, 0, 0, 0, 0];
 const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 
 /// Blocks whose removal callbacks (`beforeRemoved`, `onRemoved`) are no-ops or ported, and which have no block
-/// entity: the blocks `set_block_with_metadata` may replace. Checked class by class: Block, StoneBlock, DirtBlock,
+/// entity: the blocks `set_block_with_metadata` may replace. Checked class by class: Block (incl. bedrock), StoneBlock, DirtBlock,
 /// GrassBlock, TransparentBlock, OreBlock, RedstoneOreBlock, ClayBlock, PlantBlock, TallPlantBlock, DeadBushBlock,
 /// MushroomPlantBlock, CactusBlock, SugarCaneBlock, LilyPadBlock, SnowLayerBlock, FallingBlock, PumpkinBlock,
 /// VineBlock, CocoaBlock (+ HorizontalFacingBlock), SaplingBlock, MushroomBlock (huge mushroom), MyceliumBlock,
 /// the liquids (only `onAdded`); ported: leaves and logs (`onRemoved`, see [`World::leaves_on_removed`] /
 /// [`World::log_on_removed`]).
-const REMOVABLE: [i32; 42] = [
-    0, 1, 2, 3, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79,
+const REMOVABLE: [i32; 43] = [
+    0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79,
     81, 82, 83, 86, 89, 99, 100, 106, 110, 111, 127,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported, and which have no block entity: the blocks
-/// `set_block_with_metadata` may place. Ported: falling blocks (schedule a tick), pumpkin (golem checks).
-/// Liquids are not here (their `onAdded` mixes/schedules; not ported yet).
-const PLACEABLE: [i32; 38] = [
-    0, 1, 2, 3, 6, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79, 81, 82, 83, 86,
-    89, 99, 100, 106, 110, 111, 127,
+/// `set_block_with_metadata` may place. Ported: falling blocks (schedule a tick), pumpkin (golem checks), still
+/// water and lava (`LiquidBlock.onAdded`; lava hardening guarded). Flowing liquids (8, 10) schedule a tick that
+/// `doTicksImmediately` can run at once: not yet.
+const PLACEABLE: [i32; 40] = [
+    0, 1, 2, 3, 6, 9, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 32, 35, 37, 38, 39, 40, 49, 56, 73, 78, 79, 81, 82,
+    83, 86, 89, 99, 100, 106, 110, 111, 127,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -266,6 +268,106 @@ impl World {
         }
     }
 
+    /// `getBiome(x, z)`: the loaded chunk's biome byte (`WorldChunk.getBiomeAt`; unregistered ids give PLAINS).
+    /// The fallbacks to the `BiomeSource` (unloaded chunk, or a byte of 255 that is then computed and stored) are
+    /// not wired into `World` yet and panic.
+    pub fn get_biome(&self, x: i32, z: i32) -> &'static Biome {
+        // isChunkLoaded(x, 0, z)
+        assert!(in_world(x, z) && self.is_chunk_loaded_at(x >> 4, z >> 4), "getBiome of an unloaded chunk (BiomeSource) not wired");
+        let c = self.loaded(x >> 4, z >> 4);
+        let id = c.biomes[((z & 15) << 4 | (x & 15)) as usize] as i32;
+        assert!(id != 255, "getBiomeAt with an uncomputed biome (BiomeSource) not wired");
+        Biome::by_id(id).unwrap_or_else(|| Biome::get(1))
+    }
+
+    /// `getPrecipitationHeight(x, z)` -> `WorldChunk.getPrecipitationHeightAt`: computed lazily (cached until a
+    /// block change at or above it resets it to -999): one above the highest block whose material blocks movement
+    /// or is liquid, scanning down from the top of the highest section to y 1; -1 if none.
+    pub fn get_precipitation_height(&mut self, x: i32, z: i32) -> i32 {
+        let c = self.loaded_mut(x >> 4, z >> 4);
+        let (lx, lz) = (x & 15, z & 15);
+        let col = (lx | lz << 4) as usize;
+        let mut h = c.precipitation_height[col];
+        if h == -999 {
+            let mut y = c.highest_section_offset() + 15;
+            h = -1;
+            while y > 0 && h == -1 {
+                let id = c.get_block(lx, y, lz);
+                let m = if id == 0 { Material::Air } else { block::by_id(id).expect("registered").material };
+                if !m.props().blocks_movement && !m.props().liquid {
+                    y -= 1;
+                } else {
+                    h = y + 1;
+                }
+            }
+            c.precipitation_height[col] = h;
+        }
+        h
+    }
+
+    /// `canFreeze(x, y, z, needsAdjacentNonWaterBlock)`: cold biome (temperature <= 0.15), block light < 10, and
+    /// still or flowing water with metadata 0 (with the flag: also a non-water block next to it).
+    pub fn can_freeze(&self, x: i32, y: i32, z: i32, needs_adjacent_non_water: bool) -> bool {
+        let temperature = self.get_biome(x, z).temperature;
+        if temperature > 0.15 {
+            return false;
+        }
+        if (0..256).contains(&y) && self.get_light(LightType::Block, x, y, z) < 10 {
+            let id = self.get_block(x, y, z);
+            if (id == 9 || id == 8) && self.get_block_metadata(x, y, z) == 0 {
+                if !needs_adjacent_non_water {
+                    return true;
+                }
+                let mut surrounded = true;
+                if surrounded && self.get_material(x - 1, y, z) != Material::Water {
+                    surrounded = false;
+                }
+                if surrounded && self.get_material(x + 1, y, z) != Material::Water {
+                    surrounded = false;
+                }
+                if surrounded && self.get_material(x, y, z - 1) != Material::Water {
+                    surrounded = false;
+                }
+                if surrounded && self.get_material(x, y, z + 1) != Material::Water {
+                    surrounded = false;
+                }
+                if !surrounded {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// `LiquidBlock.onAdded` -> `checkBlockCollisions` (still and flowing water/lava): lava next to water (any of
+    /// z-1, z+1, x-1, x+1, y+1) becomes obsidian / cobblestone via `setBlock` (flag 3) and fizzes (`World.random`).
+    /// Neighbour updates are not ported, so that case panics. `FlowingLiquidBlock.onAdded` also schedules a tick
+    /// (not placeable yet: `doTicksImmediately` is not ported).
+    fn liquid_on_added(&mut self, x: i32, y: i32, z: i32, id: i32) {
+        if self.get_block(x, y, z) != id {
+            return;
+        }
+        if block::by_id(id).expect("registered").material == Material::Lava {
+            let mut water = false;
+            if water || self.get_material(x, y, z - 1) == Material::Water {
+                water = true;
+            }
+            if water || self.get_material(x, y, z + 1) == Material::Water {
+                water = true;
+            }
+            if water || self.get_material(x - 1, y, z) == Material::Water {
+                water = true;
+            }
+            if water || self.get_material(x + 1, y, z) == Material::Water {
+                water = true;
+            }
+            if water || self.get_material(x, y + 1, z) == Material::Water {
+                water = true;
+            }
+            assert!(!water, "lava next to water (obsidian/cobblestone via setBlock flag 3) not ported yet");
+        }
+    }
+
     /// `getMaterial(x, y, z)`.
     pub fn get_material(&self, x: i32, y: i32, z: i32) -> Material {
         let id = self.get_block(x, y, z);
@@ -299,6 +401,10 @@ impl World {
     }
 
     /// `isChunkLoadedAt`.
+    pub fn chunk_mut(&mut self, cx: i32, cz: i32) -> Option<&mut Chunk> {
+        self.chunks.get_mut(&(cx, cz))
+    }
+
     pub fn is_chunk_loaded_at(&self, cx: i32, cz: i32) -> bool {
         self.chunks.contains_key(&(cx, cz))
     }
@@ -545,6 +651,9 @@ impl World {
         if id != 0 && is_falling_block(id) {
             // FallingBlock.onAdded: world.scheduleTick(x, y, z, id, getTickRate() = 2)
             self.schedule_tick(wx, y, wz, id, 2, 0);
+        }
+        if id == 9 || id == 11 {
+            self.liquid_on_added(wx, y, wz, id);
         }
         if id == 86 {
             // PumpkinBlock.onAdded: two snow blocks below make a snow golem; two iron blocks below with two more

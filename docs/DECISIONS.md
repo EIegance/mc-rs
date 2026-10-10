@@ -484,3 +484,27 @@ cases: big-oak trunk obstacle at exactly y+5 (refused, height kept) / y+6 (heigh
 at (x+2, y) / (x+2, y+1) (base radius 1 vs 2), huge-mushroom stone at (x+2, y+3) / (x+2, y+4) (radius switch).
 Each closed gap is confirmed by a mutant that the earlier data missed. Guard lists: saplings, mycelium, huge-mushroom blocks and cocoa (removal) have no-op callbacks
 (checked with superclasses).
+
+## D32. Lakes: `LakeFeature`, `canFreeze`, `getBiome`, still-liquid `onAdded`
+`feature::LakeFeature` is ported statement by statement (double arithmetic order checked in the bytecode). New
+`World` pieces: `getBiome` from the loaded chunk's biome bytes (PLAINS for unregistered ids), `canFreeze`
+(temperature <= 0.15, block light < 10, still/flowing water with metadata 0, optional non-water neighbour),
+`getPrecipitationHeight` (lazy per-column cache, ready for the snow/ice pass) and `LiquidBlock.onAdded` for still
+water and lava.
+**Vanilla behaviour kept:**
+- The box starts at (x - 8, y - 4, z - 8) after `y` sinks through air at the box's *corner* column, down to 5.
+- Only cells next to the shape are checked; liquid inside the shape's upper half is simply replaced by air.
+- **The freezing pass is nearly dead code:** it tests layer 4, but the lake puts liquid in layers 0-3 only and
+  clears its layers 4+. Only unrelated water at layer 4, not next to the shape, can freeze.
+- Lava lakes get a stone rim, above layer 4 only on `nextInt(2) != 0`; the rim replaces any solid block,
+  including bedrock (allowed in the guard list: plain `Block`).
+**Guarded:** lava placed next to water hardens via `setBlock` (flag 3, neighbour updates) and fizzes with the
+unseeded `World.random`; this panics until neighbour updates are ported. The `BiomeSource` fallbacks of
+`getBiome` (unloaded chunk, biome byte 255) panic until the source is wired into `World`.
+**Oracle** (`worldfeatures`, `FeatureProbe.lakes` / `preparedLakes`): 108 lakes. 80 at decorator-style heights
+or the surface (mostly refused at this beach site, which still checks the Random use of refusals), 30 on prepared
+boxes (stone / dirt / air layers, still water at the four corners of layer 4) under painted biome bytes (`featbiome`:
+plains, ice plains, taiga, mushroom island, extreme hills at 0.2 just above the freezing limit), and 4 at the
+sink limit (corner column air down to y 4). They produce ice, mycelium and grass regrowth and lava rims; the
+blocks, light and Random state after each are identical. Mutations of the freezing layer, rim condition,
+mycelium choice, sky-light test, border rule, sink limit, temperature limit and block-light limit are caught.

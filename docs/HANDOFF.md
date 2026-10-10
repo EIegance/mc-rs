@@ -105,7 +105,7 @@ of the infrastructure (oracle harness, Java-exact primitives, file formats) is i
    huge mushrooms, all verified in `worldfeatures`. The population driver must keep one `LargeOakTreeFeature`
    per biome for the generator's lifetime and call `prepare(1.0, 1.0, 1.0)` before every tree, as the
    decorator does.
-2. **Lakes, liquid falls/pockets, dungeons, snow and ice** (from `OverworldChunkGenerator.populateChunk` and
+2. **Lakes** ~~done~~ (D32). **Liquid falls/pockets, dungeons, snow and ice** (from `OverworldChunkGenerator.populateChunk` and
    `FeatureDecorator.decorate`):
    - Liquids need `LiquidBlock.onAdded` / `FlowingLiquidBlock.onAdded`, and `World.doTicksImmediately`
      (set by `LiquidFallFeature` / `LiquidPocketFeature`, which tick the block immediately: port `tick()` of

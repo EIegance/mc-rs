@@ -17,6 +17,7 @@ import net.minecraft.world.gen.feature.BushFeature;
 import net.minecraft.world.gen.feature.GiantTreeFeature;
 import net.minecraft.world.gen.feature.HugeMushroomFeature;
 import net.minecraft.world.gen.feature.LargeOakTreeFeature;
+import net.minecraft.world.gen.feature.LakeFeature;
 import net.minecraft.world.gen.feature.PineTreeFeature;
 import net.minecraft.world.gen.feature.SpruceTreeFeature;
 import net.minecraft.world.gen.feature.SwampTreeFeature;
@@ -49,6 +50,7 @@ import net.minecraft.world.gen.feature.VeinFeature;
  *   v = block, x, y, z, (int)(time ^ time >>> 32), priority. next: nextLong() of the feature's Random after
  *   place (proves how many values the feature drew; 0 for setblock).
  * featsched <k> <x> <y> <z> <block> <delay> <priority> <tickcount> <tickhash>    ServerWorld.scheduleTick
+ * featbiome <x0> <z0> <x1> <z1> <id>          chunk biome bytes of columns x0..x1, z0..z1 set to id (lakes)
  * featendticks ticks ...                         the area's ticks at the end, TreeSet order
  */
 final class FeatureProbe {
@@ -348,6 +350,8 @@ final class FeatureProbe {
         }
         treesPartB(g);
         treeBoundaries(g);
+        lakes(g);
+        preparedLakes(g);
         rec("featendticks " + ticks());
     }
 
@@ -472,6 +476,87 @@ final class FeatureProbe {
             rec("featop i:" + op + " " + desc + " i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
                     + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
             if (kind <= 1) rec("featbigh i:" + op + " i:" + Names.field(LargeOakTreeFeature.class, "height").getInt(f));
+            op++;
+        }
+    }
+
+    /**
+     * Lakes (LakeFeature(a = liquid): water 9 / lava 11), 80 placements. Heights as populateChunk picks them
+     * (water nextInt(128), lava nextInt(nextInt(120) + 8)) or at the surface (getHeight). Before a third of them the
+     * 24x24 columns around get a biome byte of ice plains / taiga / frozen river (freezing) or mushroom island
+     * (mycelium regrowth): featbiome.
+     */
+    private void lakes(Random g) throws Exception {
+        int op = 30000;
+        int[] biomes = {12, 5, 11, 14};
+        for (int k = 0; k < 80; k++) {
+            int liquid = g.nextInt(3) == 0 ? Block.LAVA.id : Block.WATER.id;
+            int x = sx * 16 + g.nextInt(40) - 12, z = sz * 16 + g.nextInt(40) - 12;
+            int y;
+            if (g.nextBoolean()) y = world.getHeight(x, z);
+            else y = liquid == Block.WATER.id ? g.nextInt(128) : g.nextInt(g.nextInt(120) + 8);
+            if (g.nextInt(3) == 0) {
+                int id = biomes[g.nextInt(biomes.length)];
+                for (int bx = x - 12; bx < x + 12; bx++)
+                    for (int bz = z - 12; bz < z + 12; bz++)
+                        world.getChunkAt(bx >> 4, bz >> 4).getBiomes()[(bz & 15) << 4 | (bx & 15)] = (byte) id;
+                rec("featbiome i:" + (x - 12) + " i:" + (z - 12) + " i:" + (x + 11) + " i:" + (z + 11) + " i:" + id);
+            }
+            long seed = g.nextLong();
+            Random rnd = new Random(seed);
+            boolean ok = new LakeFeature(liquid).place(world, rnd, x, y, z);
+            rec("featop i:" + op + " lake i:" + liquid + " i:0 i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
+                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
+            op++;
+        }
+    }
+
+    /**
+     * Lakes on prepared boxes (30 placements, a fresh biome byte each: plains, ice plains, taiga, mushroom island,
+     * extreme hills (temperature 0.2, just above the 0.15 freezing limit)).
+     * At the surface y, the 16x8x16 box from (x - 8, y - 4, z - 8) is set to stone in layers 0-2, dirt in 3-4, air
+     * in 5-7, so the boundary check passes and dirt lies under the cleared shape (grass / mycelium regrowth). Water
+     * lakes also get still water at the box's four corners in layer 4: never next to the shape, so allowed, and the
+     * only water the freezing pass (layer 4, one above the lake's liquid) can turn to ice.
+     */
+    private void preparedLakes(Random g) throws Exception {
+        int op = 31000;
+        int[] biomes = {1, 12, 5, 14, 3};
+        for (int k = 0; k < 30; k++) {
+            int liquid = k % 3 == 2 ? Block.LAVA.id : Block.WATER.id;
+            int x = sx * 16 + g.nextInt(24) - 4, z = sz * 16 + g.nextInt(24) - 4;
+            int y = Math.min(world.getHeight(x, z), 100);
+            int id = biomes[(k / 3) % 5];
+            for (int bx = x - 12; bx < x + 12; bx++)
+                for (int bz = z - 12; bz < z + 12; bz++)
+                    world.getChunkAt(bx >> 4, bz >> 4).getBiomes()[(bz & 15) << 4 | (bx & 15)] = (byte) id;
+            rec("featbiome i:" + (x - 12) + " i:" + (z - 12) + " i:" + (x + 11) + " i:" + (z + 11) + " i:" + id);
+            int x0 = x - 8, y0 = y - 4, z0 = z - 8;
+            for (int i = 0; i < 16; i++)
+                for (int kk = 0; kk < 16; kk++)
+                    for (int j = 0; j < 8; j++) {
+                        int want = j <= 2 ? Block.STONE.id : j <= 4 ? Block.DIRT.id : 0;
+                        boolean corner = (i == 0 || i == 15) && (kk == 0 || kk == 15);
+                        if (liquid == Block.WATER.id && corner && j == 4) want = Block.WATER.id;
+                        if (world.getBlock(x0 + i, y0 + j, z0 + kk) != want) prep(x0 + i, y0 + j, z0 + kk, want);
+                    }
+            long seed = g.nextLong();
+            Random rnd = new Random(seed);
+            boolean ok = new LakeFeature(liquid).place(world, rnd, x, y, z);
+            rec("featop i:" + op + " lake i:" + liquid + " i:0 i:" + x + " i:" + y + " i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
+                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
+            op++;
+        }
+        // The sink loop stops at y 5: corner column (x - 8, z - 8) air at y 4..6, lake asked at y 6.
+        for (int k = 0; k < 4; k++) {
+            int x = sx * 16 + g.nextInt(24) - 4, z = sz * 16 + g.nextInt(24) - 4;
+            for (int yy = 4; yy <= 6; yy++) if (!world.isAir(x - 8, yy, z - 8)) prep(x - 8, yy, z - 8, 0);
+            int liquid = k % 2 == 0 ? Block.WATER.id : Block.LAVA.id;
+            long seed = g.nextLong();
+            Random rnd = new Random(seed);
+            boolean ok = new LakeFeature(liquid).place(world, rnd, x, 6, z);
+            rec("featop i:" + op + " lake i:" + liquid + " i:0 i:" + x + " i:6 i:" + z + " l:" + seed + " z:" + (ok ? 1 : 0)
+                    + " i:" + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
             op++;
         }
     }

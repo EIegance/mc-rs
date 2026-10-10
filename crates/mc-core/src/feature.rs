@@ -3,7 +3,7 @@
 
 use crate::block::Material;
 use crate::math_helper::{floor_d, sin};
-use crate::world::World;
+use crate::world::{LightType, World};
 use mc_jvm::JavaRandom;
 
 /// `(float) Math.PI`.
@@ -13,6 +13,8 @@ const DIRT: i32 = 3;
 const GRASS: i32 = 2;
 const STONE: i32 = 1;
 const CLAY: i32 = 82;
+const MYCELIUM: i32 = 110;
+const ICE: i32 = 79;
 
 /// `VeinFeature(block, size[, replaceable = stone])`: ore, dirt and gravel veins.
 pub struct VeinFeature {
@@ -293,6 +295,128 @@ impl LilyPadFeature {
             let pz = z + spread(random, 8);
             if world.is_air(px, py, pz) && block_logic::can_be_placed(world, LILY_PAD, px, py, pz) {
                 world.set_block_with_metadata(px, py, pz, LILY_PAD, 0, 2);
+            }
+        }
+        true
+    }
+}
+
+/// `LakeFeature(liquid)`: water (9) or lava (11) lakes. The 16x8x16 box starts at (x - 8, y - 4, z - 8) after `y`
+/// sinks through air at the box's corner column (x - 8, z - 8). Vanilla details kept: the boundary check reads
+/// only cells next to the shape, the grass/mycelium regrowth uses the biome's surface block, lava lakes get a
+/// stone rim (above the liquid only on `nextInt(2) != 0`), water lakes freeze at their surface (`canFreeze`).
+pub struct LakeFeature {
+    pub liquid: i32,
+}
+
+impl LakeFeature {
+    pub fn place(&self, world: &mut World, random: &mut JavaRandom, x: i32, mut y: i32, z: i32) -> bool {
+        let x0 = x - 8;
+        let z0 = z - 8;
+        while y > 5 && world.is_air(x0, y, z0) {
+            y -= 1;
+        }
+        if y <= 4 {
+            return false;
+        }
+        let y0 = y - 4;
+        let mut shape = [false; 2048];
+        let blobs = random.next_int_bounded(4) + 4;
+        for _ in 0..blobs {
+            let sx = random.next_double() * 6.0 + 3.0;
+            let sy = random.next_double() * 4.0 + 2.0;
+            let sz = random.next_double() * 6.0 + 3.0;
+            let cx = random.next_double() * (16.0 - sx - 2.0) + 1.0 + sx / 2.0;
+            let cy = random.next_double() * (8.0 - sy - 4.0) + 2.0 + sy / 2.0;
+            let cz = random.next_double() * (16.0 - sz - 2.0) + 1.0 + sz / 2.0;
+            for i in 1..15 {
+                for k in 1..15 {
+                    for j in 1..7 {
+                        let dx = (i as f64 - cx) / (sx / 2.0);
+                        let dy = (j as f64 - cy) / (sy / 2.0);
+                        let dz = (k as f64 - cz) / (sz / 2.0);
+                        let d = dx * dx + dy * dy + dz * dz;
+                        if d < 1.0 {
+                            shape[((i * 16 + k) * 8 + j) as usize] = true;
+                        }
+                    }
+                }
+            }
+        }
+        let at = |i: i32, k: i32, j: i32| shape[((i * 16 + k) * 8 + j) as usize];
+        let border = |i: i32, k: i32, j: i32| {
+            !at(i, k, j)
+                && (i < 15 && at(i + 1, k, j)
+                    || i > 0 && at(i - 1, k, j)
+                    || k < 15 && at(i, k + 1, j)
+                    || k > 0 && at(i, k - 1, j)
+                    || j < 7 && at(i, k, j + 1)
+                    || j > 0 && at(i, k, j - 1))
+        };
+        for i in 0..16 {
+            for k in 0..16 {
+                for j in 0..8 {
+                    if border(i, k, j) {
+                        let m = world.get_material(x0 + i, y0 + j, z0 + k);
+                        if j >= 4 && m.props().liquid {
+                            return false;
+                        }
+                        if j < 4 && !m.props().solid && world.get_block(x0 + i, y0 + j, z0 + k) != self.liquid {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        for i in 0..16 {
+            for k in 0..16 {
+                for j in 0..8 {
+                    if at(i, k, j) {
+                        world.set_block_with_metadata(x0 + i, y0 + j, z0 + k, if j >= 4 { 0 } else { self.liquid }, 0, 2);
+                    }
+                }
+            }
+        }
+        for i in 0..16 {
+            for k in 0..16 {
+                for j in 4..8 {
+                    if at(i, k, j)
+                        && world.get_block(x0 + i, y0 + j - 1, z0 + k) == DIRT
+                        && world.get_light(LightType::Sky, x0 + i, y0 + j, z0 + k) > 0
+                    {
+                        let biome = world.get_biome(x0 + i, z0 + k);
+                        if biome.surface_block as i32 == MYCELIUM {
+                            world.set_block_with_metadata(x0 + i, y0 + j - 1, z0 + k, MYCELIUM, 0, 2);
+                        } else {
+                            world.set_block_with_metadata(x0 + i, y0 + j - 1, z0 + k, GRASS, 0, 2);
+                        }
+                    }
+                }
+            }
+        }
+        let material = crate::block::by_id(self.liquid).expect("registered").material;
+        if material == Material::Lava {
+            for i in 0..16 {
+                for k in 0..16 {
+                    for j in 0..8 {
+                        if border(i, k, j)
+                            && (j < 4 || random.next_int_bounded(2) != 0)
+                            && world.get_material(x0 + i, y0 + j, z0 + k).props().solid
+                        {
+                            world.set_block_with_metadata(x0 + i, y0 + j, z0 + k, STONE, 0, 2);
+                        }
+                    }
+                }
+            }
+        }
+        if material == Material::Water {
+            for i in 0..16 {
+                for k in 0..16 {
+                    let j = 4;
+                    if world.can_freeze(x0 + i, y0 + j, z0 + k, false) {
+                        world.set_block_with_metadata(x0 + i, y0 + j, z0 + k, ICE, 0, 2);
+                    }
+                }
             }
         }
         true
