@@ -23,6 +23,7 @@ mod redstone;
 mod village_blocks;
 mod tick;
 mod drops;
+mod fire;
 pub use tick::Weather;
 mod rails;
 
@@ -57,11 +58,11 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// [`World::log_on_removed`]); chest and mob spawner (`World::block_entity_on_removed`). Strongholds: double slab,
 /// bookshelf, doors, ladder, iron bars, stone bricks, end portal frame (no callbacks); stairs (`StairsBlock.onRemoved`
 /// is the base block's: cobblestone, stone bricks); the stone button unpowered (a pressed one panics).
-const REMOVABLE: [i32; 90] = [
+const REMOVABLE: [i32; 97] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39,
-    40, 43, 44, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 77, 78,
-    79, 81, 82, 83, 85, 86, 87, 89, 93, 94, 97, 98, 99, 100, 101, 102, 106, 109, 110, 111, 118, 120, 127, 128, 129,
-    131, 132, 134, 140, 141, 142,
+    40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 77,
+    78, 79, 81, 82, 83, 85, 86, 87, 89, 93, 94, 97, 98, 99, 100, 101, 102, 106, 109, 110, 111, 118, 120, 125, 126,
+    127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 173,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported (block entities: only chest and mob spawner): the blocks
@@ -71,11 +72,11 @@ const REMOVABLE: [i32; 90] = [
 /// their block entity is created (`BlockWithBlockEntity.onAdded` is a no-op; `ChestBlock.onAdded` is ported).
 /// Strongholds: double slab, bookshelf, doors, ladder, iron bars, stone bricks, end portal frame, stone button (no
 /// `onAdded`); stairs (`StairsBlock.onAdded`: its own `neighborChanged`, not overridden, then the base block's).
-const PLACEABLE: [i32; 88] = [
+const PLACEABLE: [i32; 95] = [
     0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39,
-    40, 43, 44, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 77, 78,
-    79, 81, 82, 83, 85, 86, 87, 89, 93, 97, 98, 99, 100, 101, 102, 106, 109, 110, 111, 118, 120, 127, 128, 129, 131,
-    132, 134, 140, 141, 142,
+    40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 77,
+    78, 79, 81, 82, 83, 85, 86, 87, 89, 93, 97, 98, 99, 100, 101, 102, 106, 109, 110, 111, 118, 120, 125, 126, 127,
+    128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 173,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -202,6 +203,8 @@ pub struct World {
     pub weather: Weather,
     /// `World.ambientDarkness` (`skylightSubtracted`).
     pub ambient_darkness: i32,
+    /// `World.difficulty` (the server's: 1, easy, unless server.properties says otherwise). Fire spread uses it.
+    pub difficulty: i32,
     /// `VillageSiege.state` (0 none, 1 a siege may start, 2 not tonight).
     siege_state: i32,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
@@ -240,6 +243,7 @@ impl World {
             weather: Weather::default(),
             ambient_darkness: 0,
             siege_state: 0,
+            difficulty: 1,
             liquid_adjacent_sources: [0; 2],
             liquid_spread: [[false; 4]; 2],
             liquid_distance: [[0; 4]; 2],
@@ -927,6 +931,7 @@ impl World {
             // FurnaceBlock.onAdded: the same facing rule as the dispenser
             61 => self.dispenser_on_added(wx, y, wz),
             46 => self.tnt_check(wx, y, wz),
+            51 => self.fire_on_added(wx, y, wz),
             _ => {}
         }
         if id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {

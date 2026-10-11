@@ -15,8 +15,10 @@
   all saved chunks identical at the end; all earlier suites unchanged; debug + release; clippy clean. Reviewer: one real
   bug fixed (darkness in getActualLight), two gaps closed.
 
+- Fire (D43): `world::fire`, still lava sets fire; suite `worldfire` (seed 3, 60 fires, 1200 ticks) identical.
+
 ### Next 3 steps
-1. Fire (`FireBlock`: spread, burning, its World.random use) so lava next to trees can tick.
+1. ~~Fire~~ (D43).
 2. Entities as data: population spawning (species, sheep colours - the generation-time World.random), item and
    falling-block entities, so saves contain them and World.random after generation is reproducible.
 3. Random ticks around a player (`tickChunks`, the LCG) with an oracle that places a fake player.

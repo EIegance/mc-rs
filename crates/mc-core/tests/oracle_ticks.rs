@@ -27,10 +27,39 @@ fn server_ticks_match_oracle_day_and_night() {
     check("worldticks3.golden", 3, 24100);
 }
 
+/// 60 fires lit around spawn (seed 3: trees and a village), then 1200 ticks: fire ageing, burning, spreading.
+#[test]
+fn fire_matches_oracle() {
+    check_with("worldfire.golden", 3, 1200, true);
+}
+
 fn check(file: &str, seed: i64, n: usize) {
+    check_with(file, seed, n, false)
+}
+
+fn check_with(file: &str, seed: i64, n: usize, fire: bool) {
     let records = load(file);
-    let mut world = mc_core::server::start_with(seed, WorldGeneratorType::Default, true).world;
+    let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
+    let mut world = started.world;
     world.random.set_seed(TICK_RANDOM_SEED);
+    let mut lit = 0;
+    if fire {
+        // as the probe: Random(99), 60 columns within 48 blocks of spawn, fire in the first air above the top
+        let r = mc_jvm::JavaRandom::new(99);
+        let (sx, sz) = (started.spawn.0, started.spawn.2);
+        for _ in 0..60 {
+            let x = sx - 48 + r.next_int_bounded(96);
+            let z = sz - 48 + r.next_int_bounded(96);
+            let mut y = 255;
+            while y > 0 && world.get_block(x, y - 1, z) == 0 {
+                y -= 1;
+            }
+            if world.get_block(x, y, z) == 0 {
+                world.set_block_with_metadata(x, y, z, 51, 0, 3);
+                lit += 1;
+            }
+        }
+    }
     world.init_weather_and_darkness();
     let states: Vec<_> = records.iter().filter(|r| r.op == "tickstate").collect();
     assert_eq!(states.len(), n);
@@ -65,6 +94,15 @@ fn check(file: &str, seed: i64, n: usize) {
         assert_eq!(ours, gold, "tick {}: (time, World.random, rain, thunder, raining, thundering, darkness, pending)", r.v(0).i());
     }
     let ticks: Vec<_> = world.scheduled_ticks().copied().collect();
+    if fire {
+        let fires: usize = (-12..=12)
+            .flat_map(|dx| (-12..=12).map(move |dz| (dx, dz)))
+            .filter_map(|(dx, dz)| world.chunk((started.spawn.0 >> 4) + dx, (started.spawn.2 >> 4) + dz))
+            .map(|c| c.sections.iter().flatten().map(|s| s.blocks.iter().filter(|&&b| b == 51).count()).sum::<usize>())
+            .sum();
+        eprintln!("ticks ({file}): {lit} fires lit, {fires} burning at the end");
+        assert!(lit > 0);
+    }
     let golden: Vec<_> = records.iter().filter(|r| r.op == "worldchunk").collect();
     let mut bad = Vec::new();
     for r in &golden {

@@ -92,6 +92,7 @@ impl World {
             64 | 71 => self.door_neighbor_changed(x, y, z, id, _neighbor),
             65 => self.ladder_neighbor_changed(x, y, z),
             60 => self.farmland_neighbor_changed(x, y, z),
+            51 => self.fire_neighbor_changed(x, y, z),
             23 => self.dispenser_neighbor_changed(x, y, z, id),
             46 => self.tnt_check(x, y, z),
             66 => self.rail_neighbor_changed(x, y, z, _neighbor),
@@ -225,6 +226,10 @@ impl World {
             12 | 13 => self.falling_block_try_fall(id, x, y, z),
             11 => self.lava_source_tick(x, y, z, random),
             131 => self.hook_tick(x, y, z),
+            51 => {
+                assert!(random.is_none(), "fire ticked with a feature's Random");
+                self.fire_tick(x, y, z)
+            }
             other => panic!("tick of block {other} not ported yet"),
         }
     }
@@ -332,7 +337,7 @@ impl World {
     }
 
     /// `LiquidSourceBlock.tick` (still lava): up to two steps up and around looking for air next to something
-    /// flammable to set on fire; with no step, three tries at a flammable block's top. Fire is not ported (panics).
+    /// flammable to set on fire; with no step, three tries at a flammable block's top.
     fn lava_source_tick(&mut self, mut x: i32, mut y: i32, mut z: i32, random: Option<&JavaRandom>) {
         assert!(random.is_none(), "still lava ticked with a feature's Random");
         let flammable = |w: &mut World, x: i32, y: i32, z: i32| w.get_material(x, y, z).props().flammable;
@@ -350,7 +355,8 @@ impl World {
                     || flammable(self, x, y - 1, z)
                     || flammable(self, x, y + 1, z)
                 {
-                    panic!("lava setting fire at {x},{y},{z}: fire is not ported yet");
+                    self.set_block_with_metadata(x, y, z, 51, 0, 3); // setBlock(FIRE)
+                    return;
                 }
             } else if block::by_id(b).expect("registered").material.props().blocks_movement {
                 return;
@@ -362,7 +368,7 @@ impl World {
                 x = x0 + self.random.next_int_bounded(3) - 1;
                 z = z0 + self.random.next_int_bounded(3) - 1;
                 if self.is_air(x, y + 1, z) && flammable(self, x, y, z) {
-                    panic!("lava setting fire at {x},{},{z}: fire is not ported yet", y + 1);
+                    self.set_block_with_metadata(x, y + 1, z, 51, 0, 3);
                 }
             }
         }

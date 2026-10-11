@@ -68,6 +68,8 @@ WORLDS = {
     # the village siege's midnight draw), 24100 ticks
     "worldticks53": {"level-seed": "53", "level-type": "DEFAULT", "mode": "ticks 600"},
     "worldticks3": {"level-seed": "3", "level-type": "DEFAULT", "mode": "ticks 24100"},
+    # 60 fires lit around spawn (seed 3: trees and a village), then 1200 ticks: fire spread and burning
+    "worldfire": {"level-seed": "3", "level-type": "DEFAULT", "mode": "ticks 1200 fire"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)
     "worldfeatures": {"level-seed": "42", "level-type": "DEFAULT", "mode": "features"},
 }

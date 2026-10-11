@@ -788,3 +788,15 @@ tie-breaks, powered rails.
 - **Reviewer fixes:** `getActualLight` takes no darkness (only `getRawBrightness` does - reverted); the hook sound draw;
   `initWeather` for loaded worlds. Not exercised: rain / thunder toggling (first at ~170k ticks).
 - **Fire is not ported** (still lava panics before setting fire), nor pistons moving, TNT, dispensers firing.
+
+## D43. Fire
+- **What:** `world::fire` = `FireBlock`: `onAdded` (tick delay `30 + World.random.nextInt(10)`), `neighborChanged`, `tick`
+  (ageing, `burnNeighbor` by burn chance, spreading into air by the highest neighbouring flammability, difficulty,
+  humidity, rain - vanilla's spread rain check that uses the fire's z is kept), the flammability table of
+  `FireBlock.init`; still lava now sets fire (`LiquidSourceBlock.tick`); `World.isRaining()` / `isRaining(x, y, z)`.
+- **Refused (panic):** fire igniting TNT (a primed TNT entity, then an explosion - entities and explosions are not ported),
+  fire completing a nether portal frame (`PortalBlock.create`'s checks are ported; only its success path panics).
+  `doFireTick` and the difficulty are the defaults (on, 1): neither is wired from level.dat / server.properties yet.
+- **Oracle:** `worldfire` (seed 3, a village in a forest): 60 fires lit around spawn after seeding World.random, 1200
+  ticks - identical after every tick (World.random state included) and all saved chunks identical at the end (609 fires
+  burning). Not exercised: rain, humid biomes, netherrack.

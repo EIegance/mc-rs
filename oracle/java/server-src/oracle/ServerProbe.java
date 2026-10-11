@@ -57,7 +57,8 @@ public final class ServerProbe {
             System.exit(0); // no save: the edits are only recorded
         }
         java.util.List<String> tickLines = new java.util.ArrayList<String>();
-        if (args.length > 2 && args[1].equals("ticks")) tickLines = runTicks(server.worlds[0], Integer.parseInt(args[2]));
+        if (args.length > 2 && args[1].equals("ticks"))
+            tickLines = runTicks(server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"));
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
@@ -98,11 +99,23 @@ public final class ServerProbe {
      *             z:<thundering> i:<ambientDarkness> i:<pending scheduled ticks>
      * Then the world is saved and dumped as usual (worldchunk / leveldat).
      */
-    static java.util.List<String> runTicks(net.minecraft.server.world.ServerWorld world, int n) throws Exception {
+    static java.util.List<String> runTicks(net.minecraft.server.world.ServerWorld world, int n, boolean fire) throws Exception {
         java.lang.reflect.Field rf = Names.field(net.minecraft.world.World.class, "random");
         rf.setAccessible(true);
         java.util.Random random = (java.util.Random) rf.get(world);
         random.setSeed(TICK_RANDOM_SEED);
+        if (fire) {
+            // 60 fires within 48 blocks of spawn, each in the first air above its column's top block (setBlock:
+            // FireBlock.onAdded runs, drawing World.random for its first tick)
+            java.util.Random r = new java.util.Random(99);
+            int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+            for (int k = 0; k < 60; k++) {
+                int x = sx - 48 + r.nextInt(96), z = sz - 48 + r.nextInt(96);
+                int y = 255;
+                while (y > 0 && world.getBlock(x, y - 1, z) == 0) y--;
+                if (world.getBlock(x, y, z) == 0) world.setBlock(x, y, z, net.minecraft.block.Block.FIRE.id);
+            }
+        }
         java.lang.reflect.Field seedField = java.util.Random.class.getDeclaredField("seed");
         seedField.setAccessible(true);
         java.lang.reflect.Field dark = Names.field(net.minecraft.world.World.class, "ambientDarkness");
