@@ -333,15 +333,16 @@ public final class ServerProbe {
      * air above the column's top block; every set is setBlockWithMetadata flags 3): a target at y, kind nextInt(10):
      * 0 a fence (and, if nextBoolean, a second one at +x); 1 a snow layer of metadata nextInt(8); 2 a stone slab, top
      * half if nextBoolean; 3 a cobweb at y + 1; 4 white carpet; 5 soul sand; 6 farmland; 7 a torch; 8 a water source;
-     * 9 water with a lily pad above. Then sand or gravel (nextBoolean) at y + 3 + nextInt(6): its onAdded schedules
-     * the tick that makes it fall.
+     * 9 water with a lily pad above; 10-12 a fence with stone / a pumpkin / a fence gate (metadata nextInt(8)) at +x;
+     * 13 a cactus; 14 sand at y + 3 with carpet on it (it falls; the carpet breaks). Then (all kinds) sand or gravel
+     * (nextBoolean) at y + 3 + nextInt(6): its onAdded schedules the tick that makes it fall.
      */
     static void fallSetups(net.minecraft.world.World world) {
         java.util.Random r = new java.util.Random(79);
         int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
         for (int k = 0; k < 160; k++) {
             int x = sx - 40 + r.nextInt(81), z = sz - 40 + r.nextInt(81);
-            int kind = r.nextInt(10);
+            int kind = r.nextInt(15);
             int y = top(world, x, z);
             if (y < 2 || y > 240) continue;
             int t = y;
@@ -365,10 +366,21 @@ public final class ServerProbe {
                 world.setBlockWithMetadata(x, y, z, 50, 0, 3);
             } else if (kind == 8) {
                 world.setBlockWithMetadata(x, y, z, 9, 0, 3);
-            } else {
+            } else if (kind == 9) {
                 world.setBlockWithMetadata(x, y, z, 9, 0, 3);
                 world.setBlockWithMetadata(x, y + 1, z, 111, 0, 3);
                 t = y + 1;
+            } else if (kind <= 12) {
+                world.setBlockWithMetadata(x, y, z, 85, 0, 3);
+                if (kind == 10) world.setBlockWithMetadata(x + 1, y, z, 1, 0, 3);
+                else if (kind == 11) world.setBlockWithMetadata(x + 1, y, z, 86, 0, 3);
+                else world.setBlockWithMetadata(x + 1, y, z, 107, r.nextInt(8), 3);
+            } else if (kind == 13) {
+                world.setBlockWithMetadata(x, y, z, 81, 0, 3);
+            } else {
+                world.setBlockWithMetadata(x, y + 3, z, 12, 0, 3);
+                world.setBlockWithMetadata(x, y + 4, z, 171, 0, 3);
+                t = y + 4;
             }
             int block = r.nextBoolean() ? 12 : 13;
             world.setBlockWithMetadata(x, t + 3 + r.nextInt(6), z, block, 0, 3);

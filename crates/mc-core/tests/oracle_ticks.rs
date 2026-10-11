@@ -57,14 +57,14 @@ fn falling_blocks_match_oracle_seed42() {
 }
 
 /// The probe's `fallSetups` (see ServerProbe.fallSetups): falling-block targets, Random(79).
-fn fall_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 10] {
+fn fall_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 15] {
     let r = mc_jvm::JavaRandom::new(79);
     let (sx, sz) = spawn;
-    let mut counts = [0usize; 10];
+    let mut counts = [0usize; 15];
     for _ in 0..160 {
         let x = sx - 40 + r.next_int_bounded(81);
         let z = sz - 40 + r.next_int_bounded(81);
-        let kind = r.next_int_bounded(10);
+        let kind = r.next_int_bounded(15);
         let y = top_of(world, x, z);
         if !(2..=240).contains(&y) {
             continue;
@@ -105,10 +105,29 @@ fn fall_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 
             8 => {
                 world.set_block_with_metadata(x, y, z, 9, 0, 3);
             }
-            _ => {
+            9 => {
                 world.set_block_with_metadata(x, y, z, 9, 0, 3);
                 world.set_block_with_metadata(x, y + 1, z, 111, 0, 3);
                 t = y + 1;
+            }
+            10..=12 => {
+                world.set_block_with_metadata(x, y, z, 85, 0, 3);
+                if kind == 10 {
+                    world.set_block_with_metadata(x + 1, y, z, 1, 0, 3);
+                } else if kind == 11 {
+                    world.set_block_with_metadata(x + 1, y, z, 86, 0, 3);
+                } else {
+                    let m = r.next_int_bounded(8);
+                    world.set_block_with_metadata(x + 1, y, z, 107, m, 3);
+                }
+            }
+            13 => {
+                world.set_block_with_metadata(x, y, z, 81, 0, 3);
+            }
+            _ => {
+                world.set_block_with_metadata(x, y + 3, z, 12, 0, 3);
+                world.set_block_with_metadata(x, y + 4, z, 171, 0, 3);
+                t = y + 4;
             }
         }
         let block = if r.next_boolean() { 12 } else { 13 };

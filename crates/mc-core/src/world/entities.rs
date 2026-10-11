@@ -20,16 +20,14 @@ impl World {
 
     /// `ServerWorld.tickEntities`: with no players, entities stop ticking after 1200 idle calls; else
     /// `World.tickEntities` - the entities in list order (one removed is taken out where the loop reaches it), then
-    /// block entities (only no-op ticks are reachable so far).
+    /// the block entities' ticks (checked to change nothing, see [`World::check_block_entity_ticks`]).
     pub fn tick_entities(&mut self) {
-        if self.players.is_empty() {
-            let idle = self.idle_timeout;
-            self.idle_timeout += 1;
-            if idle >= 1200 {
-                return;
-            }
-        } else {
-            self.idle_timeout = 0;
+        // with players: spawners spawn (World.random), ender chests queue block events - not ported
+        assert!(self.players.is_empty(), "ticking entities with players present is not ported");
+        let idle = self.idle_timeout;
+        self.idle_timeout += 1;
+        if idle >= 1200 {
+            return;
         }
         let mut i = 0;
         while i < self.entities.len() {
@@ -40,6 +38,33 @@ impl World {
                 self.entities.remove(i);
             } else {
                 i += 1;
+            }
+        }
+        self.check_block_entity_ticks();
+    }
+
+    /// The block entities' ticks in `World.tickEntities`, for the kinds that exist so far, with no players: a chest's
+    /// first tick (`updateShape`) reads its four neighbours - harmless where their chunks are loaded (else vanilla
+    /// would generate them: refused); spawners do nothing without a player in range; a furnace without fuel or input
+    /// does nothing; dispensers do not tick.
+    fn check_block_entity_ticks(&self) {
+        for (&(cx, cz), c) in self.chunks.iter() {
+            for (pos, be) in c.block_entities.iter() {
+                let (x, z) = (cx * 16 + pos.x, cz * 16 + pos.z);
+                match be {
+                    crate::block_entity::BlockEntity::Chest(_) => {
+                        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                            assert!(
+                                self.is_chunk_loaded_at((x + dx) >> 4, (z + dz) >> 4),
+                                "a chest's tick reading an unloaded chunk (vanilla generates it) is not ported"
+                            );
+                        }
+                    }
+                    crate::block_entity::BlockEntity::MobSpawner(_) | crate::block_entity::BlockEntity::Dispenser(_) => {}
+                    crate::block_entity::BlockEntity::Furnace(f) => {
+                        assert!(f.fuel_time == 0 && f.inventory[0].is_none(), "a burning or loaded furnace's tick is not ported");
+                    }
+                }
             }
         }
     }
@@ -296,6 +321,31 @@ impl World {
                 let s = props.shape;
                 Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], (y as f32 + 0.0f32) as f64, z as f64 + s[5]))
             }
+            // FenceGateBlock: none when open (metadata & 4), else a 1.5 high bar across its facing (float arithmetic)
+            107 => {
+                let m = self.get_block_metadata(x, y, z);
+                if m & 4 != 0 {
+                    None
+                } else if m != 2 && m != 0 {
+                    Some(Aabb::new(
+                        (x as f32 + 0.375f32) as f64,
+                        y as f64,
+                        z as f64,
+                        (x as f32 + 0.625f32) as f64,
+                        (y as f32 + 1.5f32) as f64,
+                        (z + 1) as f64,
+                    ))
+                } else {
+                    Some(Aabb::new(
+                        x as f64,
+                        y as f64,
+                        (z as f32 + 0.375f32) as f64,
+                        (x + 1) as f64,
+                        (y as f32 + 1.5f32) as f64,
+                        (z as f32 + 0.625f32) as f64,
+                    ))
+                }
+            }
             // LilyPadBlock: its bounds (it skips boats only)
             111 => Some(table(&props.shape)),
             // bounds from updateShape state (beds, chests, anvils, daylight sensors)
@@ -369,7 +419,11 @@ impl World {
             for y in y0..=y1 {
                 for z in z0..=z1 {
                     match self.get_block(x, y, z) {
-                        30 => e.in_cobweb = true, // onCobwebCollision
+                        // onCobwebCollision
+                        30 => {
+                            e.in_cobweb = true;
+                            e.fall_distance = 0.0;
+                        }
                         88 => {
                             e.velocity_x *= 0.4;
                             e.velocity_z *= 0.4;

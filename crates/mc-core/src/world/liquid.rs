@@ -89,6 +89,18 @@ impl World {
             69 => self.lever_neighbor_changed(x, y, z),
             70 | 72 => self.plate_neighbor_changed(x, y, z),
             140 => self.flower_pot_neighbor_changed(x, y, z),
+            // FenceGateBlock.neighborChanged: with a signal (or a signal source changing next to it) it opens / closes
+            107 => {
+                let m = self.get_block_metadata(x, y, z);
+                let powered = self.has_neighbor_signal(x, y, z);
+                if powered || _neighbor > 0 && block::by_id(_neighbor).is_some_and(|b| b.is_signal_source) {
+                    if powered && m & 4 == 0 {
+                        self.set_block_metadata(x, y, z, m | 4, 2);
+                    } else if !powered && m & 4 != 0 {
+                        self.set_block_metadata(x, y, z, m & -5, 2);
+                    }
+                }
+            }
             // CarpetBlock.neighborChanged -> tryBreak: drops and removeBlock over air
             171 => {
                 if self.get_block(x, y - 1, z) == 0 {

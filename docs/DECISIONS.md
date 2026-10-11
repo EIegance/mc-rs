@@ -916,4 +916,12 @@ tie-breaks, powered rails.
   tick and in all final chunks. Mutants: 12 of 15 caught; the survivors are equivalent (the landing bounce: the
   entity is removed; liquids and fire are already replaceable; the fire timer has no effect). Not exercised: the
   source block changing before the first tick.
+- **Review follow-up:** block-entity ticks are now checked, not assumed: a chest's first tick reads its four neighbours
+  (refused where a neighbour's chunk is unloaded - vanilla would generate it), a burning or loaded furnace is refused,
+  spawners and dispensers are inert with no players; ticking with players present is refused (spawners, ender
+  chests). Cobweb collision also resets the fall distance. Fence gates (collision box, signal-driven `neighborChanged`)
+  ported; set-ups add fences beside stone / pumpkin / fence gate, cactus, and carpet on falling sand (it breaks).
+  Equivalent for falling blocks (a 0.98 box falling straight down only meets its own column's post): fence
+  connections, the cactus inset, open gates, the fall distance - they will matter for items. Not ported: `inChunk`
+  bookkeeping (entities never change chunk yet).
 
