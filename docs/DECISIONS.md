@@ -841,3 +841,16 @@ tie-breaks, powered rails.
   chance, notify flags, giant search order and heights, stem side / chance / wet farmland, wart and sapling chances, the
   restored metadata) are all caught. Not exercised: stem / wart drops (none broke), bone meal (`grow` from items).
 
+## D46. Night and rain runs; the village siege starts at state -1
+- **What:** the player tick oracle gets variants set after the world's construction, as a running server would see
+  them (so the rain gradient starts at 0 and the darkness at its old value): `night` - time of day 13000; `rain` -
+  raining with rain and thunder timers of 20000 (rain does not stop, thunder does not start, so no lightning).
+- **Bug found:** `VillageSiege.state` starts at -1, not 0. Only a daylight tick resets it to 0, so a server that starts
+  at night makes no midnight `nextInt(10)` draw until it has seen a day. The port started at 0 (invisible in runs that
+  start in the morning). Fixed (`World::siege_state`).
+- **Oracle:** `worldnight` (seed 3, a player in the village, 6000 ticks from 13000 through midnight) and `worldrain`
+  (seed 24: jungle, snow; the 600 plantings; 6000 ticks of rain): per tick and all final chunks identical. Mutants
+  caught: no grass death in the dark, siege state 0, no snowfall in rain, farmland ignoring rain.
+- **Not exercised:** thunder / lightning (refused), rain filling cauldrons (refused), sieges themselves (villages
+  form from villagers' AI updates; entities are not ticked, so no village exists).
+

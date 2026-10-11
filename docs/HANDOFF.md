@@ -122,10 +122,8 @@ Nether/End are not ported.
 
 Steps 1-4 of the old list (population, structures) and the tick loop are done (D31-D44). Now:
 
-1. **Small, high-value:** saplings (`SaplingBlock.tick` -> tree growth through the ported tree features, incl. the
-   jungle 2x2 and big-oak chance), stems, nether wart - they currently panic in random ticks. Then night and rain
-   variants of the player oracle: set `WorldData` time / rain by reflection in `ServerProbe.runTicks` (and the same
-   in `oracle_ticks.rs`), which exercises grass death, farmland in rain, snow/ice, lightning (still refused).
+1. ~~Saplings, stems, nether wart (D45); night and rain runs (D46: `worldplants`, `worldnight`, `worldrain`).~~
+   Done. Lightning stays refused until entities exist.
 2. **Entities as data:** `NaturalSpawner.populateChunk` (species via `World.random`, sheep colours, horse variants),
    then item / falling-block / primed-TNT entities with their ticks. This makes `World.random` after generation
    reproducible (the tick probe would no longer need to seed it) and fills the saves' `Entities` lists (masked in the

@@ -59,7 +59,8 @@ public final class ServerProbe {
         java.util.List<String> tickLines = new java.util.ArrayList<String>();
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines = runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
-                    args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"));
+                    args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
+                    args.length > 4 ? args[4] : "");
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
@@ -101,7 +102,7 @@ public final class ServerProbe {
      * Then the world is saved and dumped as usual (worldchunk / leveldat).
      */
     static java.util.List<String> runTicks(DedicatedServer server, net.minecraft.server.world.ServerWorld world, int n, boolean fire,
-            boolean player, boolean plants) throws Exception {
+            boolean player, boolean plants, String variant) throws Exception {
         java.lang.reflect.Field rf = Names.field(net.minecraft.world.World.class, "random");
         rf.setAccessible(true);
         java.util.Random random = (java.util.Random) rf.get(world);
@@ -124,6 +125,15 @@ public final class ServerProbe {
             world.players.add(p);
         }
         if (plants) plant(world);
+        // variants (after the world's construction, as a running server would see them: the rain gradient stays 0
+        // and ramps up): "night" - time of day 13000; "rain" - raining for 20000 ticks, no thunder for 20000
+        if (variant.equals("night")) world.getData().setTimeOfDay(13000L);
+        if (variant.equals("rain")) {
+            world.getData().setRaining(true);
+            world.getData().setRainTime(20000);
+            world.getData().setThundering(false);
+            world.getData().setThunderTime(20000);
+        }
         if (fire) {
             // 60 fires within 48 blocks of spawn, each in the first air above its column's top block (setBlock:
             // FireBlock.onAdded runs, drawing World.random for its first tick)

@@ -262,7 +262,8 @@ impl World {
             day_time: 0,
             weather: Weather::default(),
             ambient_darkness: 0,
-            siege_state: 0,
+            // VillageSiege.state starts at -1: until the first daylight tick resets it to 0, no midnight draw happens
+            siege_state: -1,
             decay_region: Vec::new(),
             players: Vec::new(),
             random_tick_lcg: 0,

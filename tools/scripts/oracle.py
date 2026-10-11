@@ -80,6 +80,12 @@ WORLDS = {
     # a player at spawn in seed 3 with 200 saplings / stems / nether wart planted around it, 12000 ticks
     "worldplants": {"level-seed": "3", "level-type": "DEFAULT", "mode": "ticks 12000 plants",
                     "spawn-animals": "false", "spawn-monsters": "false"},
+    # the player suites at night (time of day 13000: grass death, darkness) and in rain (seed 24: snow; with the
+    # plantings, so stems' farmland is rained on)
+    "worldnight": {"level-seed": "3", "level-type": "DEFAULT", "mode": "ticks 6000 player night",
+                   "spawn-animals": "false", "spawn-monsters": "false"},
+    "worldrain": {"level-seed": "24", "level-type": "DEFAULT", "mode": "ticks 6000 plants rain",
+                  "spawn-animals": "false", "spawn-monsters": "false"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)
     "worldfeatures": {"level-seed": "42", "level-type": "DEFAULT", "mode": "features"},
 }

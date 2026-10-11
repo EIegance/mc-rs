@@ -112,7 +112,20 @@ fn plant(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 4] {
 }
 
 fn check_plants(file: &str, seed: i64, n: usize) {
-    check_impl(file, seed, n, false, true, true)
+    check_impl(file, seed, n, false, true, true, "")
+}
+
+/// The player in seed 3 from time of day 13000 (night) for 6000 ticks: darkness, grass dying in the dark.
+#[test]
+fn night_matches_oracle() {
+    check_impl("worldnight.golden", 3, 6000, false, true, false, "night");
+}
+
+/// The player in seed 24 (jungle, snow) with the plantings, in rain for 6000 ticks (no thunder): snow layers,
+/// farmland kept wet by rain, the rain gradient.
+#[test]
+fn rain_matches_oracle() {
+    check_impl("worldrain.golden", 24, 6000, false, true, true, "rain");
 }
 
 fn check(file: &str, seed: i64, n: usize) {
@@ -128,10 +141,10 @@ const TICK_LCG: i32 = 0x5DEECE6;
 const TICK_SOUND_COOLDOWN: i32 = 300;
 
 fn check_full(file: &str, seed: i64, n: usize, fire: bool, player: bool) {
-    check_impl(file, seed, n, fire, player, false)
+    check_impl(file, seed, n, fire, player, false, "")
 }
 
-fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants: bool) {
+fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants: bool, variant: &str) {
     let records = load(file);
     let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
     let mut world = started.world;
@@ -169,6 +182,17 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         }
     }
     world.init_weather_and_darkness();
+    // as the probe: after the world's construction (the rain gradient stays 0, the darkness is the old one)
+    match variant {
+        "night" => world.day_time = 13000,
+        "rain" => {
+            world.weather.raining = true;
+            world.weather.rain_time = 20000;
+            world.weather.thundering = false;
+            world.weather.thunder_time = 20000;
+        }
+        _ => {}
+    }
     let states: Vec<_> = records.iter().filter(|r| r.op == "tickstate").collect();
     let orders: Vec<_> = records.iter().filter(|r| r.op == "tickorder").collect();
     assert_eq!(states.len(), n);
