@@ -110,6 +110,8 @@ impl World {
         // with players: spawners spawn (World.random), ender chests queue block events - not ported
         assert!(self.players.is_empty(), "ticking entities with players present is not ported");
         self.entities_ticked = true;
+        // the global entities tick first: a lightning bolt strikes the entities around it
+        assert!(self.lightning_strikes.is_empty(), "ticking lightning bolts is not ported");
         let idle = self.idle_timeout;
         self.idle_timeout += 1;
         if idle >= 1200 {

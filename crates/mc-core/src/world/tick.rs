@@ -3,7 +3,7 @@
 //! `World.random` if its chunk is loaded, else rescheduled with delay 0) and the village siege's midnight draw.
 //!
 //! With players (only their positions are modelled), `tickChunks` runs for the 15x15 chunks around each: the light
-//! check near a random player, the cave sound, `WorldChunk.tick` (light gaps), lightning (an entity: refused), snow
+//! check near a random player, the cave sound, `WorldChunk.tick` (light gaps), lightning (recorded; see D51), snow
 //! and ice, and three random block ticks per section with random-ticking blocks, positions from `randomTickLCG`.
 //!
 //! Not modelled: mob spawning (the oracle turns it off), chunk unloading (nothing is queued), the player chunk map,
@@ -145,7 +145,12 @@ impl World {
                 let v = self.next_lcg();
                 let (x, z) = (x0 + (v & 15), z0 + (v >> 8 & 15));
                 let y = self.get_precipitation_height(x, z);
-                assert!(!self.is_raining_at(x, y, z), "lightning at {x},{y},{z}: lightning is not ported yet");
+                if self.is_raining_at(x, y, z) {
+                    // addWeatherEffect(new LightningBoltEntity(world, x, y, z)): its constructor draws only its own
+                    // Random, and sets fire only at difficulty >= 2; the bolt ticks with the global entities
+                    assert!(self.difficulty < 2, "lightning setting fire (difficulty >= 2) is not ported");
+                    self.lightning_strikes.push((x, y, z));
+                }
             }
             if self.random.next_int_bounded(16) == 0 {
                 let v = self.next_lcg();
