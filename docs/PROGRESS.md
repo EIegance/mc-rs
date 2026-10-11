@@ -3,6 +3,24 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 10 — 2026-10-10: the server tick loop and World.random (D42)
+
+### What changed
+- `world::tick` (`ServerWorld.tick` without players), `world::drops` (`dropItems` draws), `World::random`,
+  fizz draws, still-lava ticks, tripwire hook ticks; all breaking blocks drop through `break_block`.
+- Oracle: `ServerProbe` ticks mode; suites `worldticks`, `worldticks53`, `worldticks3`; test `oracle_ticks`.
+
+### Verified
+- 400 / 600 / 24,100 server ticks identical after every tick (time, World.random, weather, darkness, pending ticks) and
+  all saved chunks identical at the end; all earlier suites unchanged; debug + release; clippy clean. Reviewer: one real
+  bug fixed (darkness in getActualLight), two gaps closed.
+
+### Next 3 steps
+1. Fire (`FireBlock`: spread, burning, its World.random use) so lava next to trees can tick.
+2. Entities as data: population spawning (species, sheep colours - the generation-time World.random), item and
+   falling-block entities, so saves contain them and World.random after generation is reproducible.
+3. Random ticks around a player (`tickChunks`, the LCG) with an oracle that places a fake player.
+
 ## Session 9 — 2026-10-10: villages (D41) - all overworld structures ported
 
 ### What changed

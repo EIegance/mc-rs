@@ -56,8 +56,11 @@ public final class ServerProbe {
             }
             System.exit(0); // no save: the edits are only recorded
         }
+        java.util.List<String> tickLines = new java.util.ArrayList<String>();
+        if (args.length > 2 && args[1].equals("ticks")) tickLines = runTicks(server.worlds[0], Integer.parseInt(args[2]));
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
+            for (String l : tickLines) w.write(l + "\n");
             File[] regions = new File("world/region").listFiles();
             Arrays.sort(regions);
             for (File f : regions) {
@@ -86,6 +89,40 @@ public final class ServerProbe {
         }
         System.exit(0); // the server's console/network threads are not daemons
     }
+
+    /**
+     * Mode "ticks" (suite worldticks*): World.random is set to a known seed (its state after generation depends on
+     * entity spawning at population, which is not ported), then ServerWorld.tick() runs n times on this thread - no
+     * players, no entity ticking (MinecraftServer.tickWorlds would call tickEntities separately). After each tick:
+     *   tickstate i:<n> l:<time> l:<World.random internal seed> i:<rainTime> i:<thunderTime> z:<raining>
+     *             z:<thundering> i:<ambientDarkness> i:<pending scheduled ticks>
+     * Then the world is saved and dumped as usual (worldchunk / leveldat).
+     */
+    static java.util.List<String> runTicks(net.minecraft.server.world.ServerWorld world, int n) throws Exception {
+        java.lang.reflect.Field rf = Names.field(net.minecraft.world.World.class, "random");
+        rf.setAccessible(true);
+        java.util.Random random = (java.util.Random) rf.get(world);
+        random.setSeed(TICK_RANDOM_SEED);
+        java.lang.reflect.Field seedField = java.util.Random.class.getDeclaredField("seed");
+        seedField.setAccessible(true);
+        java.lang.reflect.Field dark = Names.field(net.minecraft.world.World.class, "ambientDarkness");
+        dark.setAccessible(true);
+        java.lang.reflect.Field pending = Names.field(net.minecraft.server.world.ServerWorld.class, "scheduledTicksInOrder");
+        pending.setAccessible(true);
+        java.util.List<String> lines = new java.util.ArrayList<String>();
+        for (int i = 1; i <= n; i++) {
+            world.tick();
+            net.minecraft.world.WorldData d = world.getData();
+            long state = ((java.util.concurrent.atomic.AtomicLong) seedField.get(random)).get();
+            lines.add("tickstate i:" + i + " l:" + d.getTime() + " l:" + state + " i:" + d.getRainTime() + " i:" + d.getThunderTime()
+                    + " z:" + (d.isRaining() ? 1 : 0) + " z:" + (d.isThundering() ? 1 : 0) + " i:" + dark.getInt(world)
+                    + " i:" + ((java.util.Set<?>) pending.get(world)).size());
+        }
+        return lines;
+    }
+
+    /** The seed World.random gets before the ticks (the Rust test uses the same). */
+    static final long TICK_RANDOM_SEED = 20131019L;
 
     private static byte[] bytes(NbtCompound c) throws IOException {
         ByteArrayOutputStream b = new ByteArrayOutputStream();

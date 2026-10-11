@@ -62,6 +62,12 @@ WORLDS = {
     # structure layout (starts + pieces as created, map order) over 81x81 chunks around spawn (StructureProbe)
     "structdefault": {"level-seed": "42", "level-type": "DEFAULT", "mode": "structures"},
     "structlarge": {"level-seed": "-6214737271302233462", "level-type": "LARGEBIOMES", "mode": "structures"},
+    # the server tick loop without players (ServerProbe ticks mode): World.random seeded, 400 x ServerWorld.tick()
+    "worldticks": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 400"},
+    # a jungle temple (tripwire hook ticks), 600 ticks; a plains village through a whole day and night (darkness,
+    # the village siege's midnight draw), 24100 ticks
+    "worldticks53": {"level-seed": "53", "level-type": "DEFAULT", "mode": "ticks 600"},
+    "worldticks3": {"level-seed": "3", "level-type": "DEFAULT", "mode": "ticks 24100"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)
     "worldfeatures": {"level-seed": "42", "level-type": "DEFAULT", "mode": "features"},
 }
@@ -162,7 +168,7 @@ def capture_world(cp, out_dir, suite):
     (work / "server.properties").write_text("".join(f"{k}={v}" + chr(10) for k, v in props.items()), encoding="latin-1")
     out_dir.mkdir(parents=True, exist_ok=True)
     golden = (out_dir / f"{suite}.golden").resolve()
-    mode = [WORLDS[suite]["mode"]] if "mode" in WORLDS[suite] else []
+    mode = WORLDS[suite]["mode"].split() if "mode" in WORLDS[suite] else []
     subprocess.run([str(s.JDK8 / "bin" / "java"), "-Xmx2G", f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
                     "oracle.ServerProbe", str(golden), *mode],
                    cwd=work, check=True, stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL)

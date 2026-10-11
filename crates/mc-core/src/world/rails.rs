@@ -116,7 +116,7 @@ impl World {
     fn torch_can_survive_or_break(&mut self, x: i32, y: i32, z: i32) -> bool {
         if !self.torch_can_be_placed(x, y, z) {
             if self.get_block(x, y, z) == TORCH {
-                self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                self.break_block(x, y, z);
             }
             false
         } else {
@@ -163,7 +163,7 @@ impl World {
                 drop = true;
             }
             if drop {
-                self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                self.break_block(x, y, z);
             }
         }
     }
@@ -451,8 +451,7 @@ impl World {
             drop = true;
         }
         if drop {
-            // dropItems (an entity) + removeBlock
-            self.set_block_with_metadata(x, y, z, 0, 0, 3);
+            self.break_block(x, y, z);
         } else if neighbor > 0 && block::by_id(neighbor).is_some_and(|b| b.is_signal_source) {
             // RailBlock.updateState: re-shape when a signal source changed next to a rail with 3 possible links
             let n = self.rail_node(x, y, z);

@@ -55,9 +55,8 @@ impl World {
                 }
             }
             if broken {
-                // dropItems with the lower half's metadata: a wooden (324) or iron (330) door item
-                let item = if id == 71 { 330 } else { 324 };
-                self.dropped_items.push((x, y, z, crate::item::ItemStack::new(item, 1, 0)));
+                // dropItems with the lower half's metadata (read before the removal)
+                self.drop_items(x, y, z, id, m);
             } else {
                 let powered = self.has_neighbor_signal(x, y, z) || self.has_neighbor_signal(x, y + 1, z);
                 let source = neighbor > 0 && block::by_id(neighbor).is_some_and(|b| b.is_signal_source);
@@ -100,7 +99,7 @@ impl World {
             || (m == 4 && self.is_solid_block(x + 1, y, z))
             || (m == 5 && self.is_solid_block(x - 1, y, z));
         if !held {
-            self.dropped_items.push((x, y, z, crate::item::ItemStack::new(65, 1, 0)));
+            self.drop_items(x, y, z, 65, m);
             self.set_block_with_metadata(x, y, z, 0, 0, 3);
         }
     }
@@ -110,20 +109,5 @@ impl World {
         if self.get_material(x, y + 1, z).props().solid {
             self.set_block_with_metadata(x, y, z, 3, 0, 3);
         }
-    }
-
-    /// The drop of a crop broken by `canSurviveOrBreak` (`WheatBlock.dropItems`): wheat when ripe (seeds otherwise,
-    /// plus extra seeds by `World.random`, not modelled), a carrot or a potato. Other plants record nothing.
-    pub(super) fn record_crop_drop(&mut self, x: i32, y: i32, z: i32, id: i32) {
-        let m = self.get_block_metadata(x, y, z);
-        let item = match id {
-            59 => {
-                if m == 7 { 296 } else { 295 }
-            }
-            141 => 391,
-            142 => 392,
-            _ => return,
-        };
-        self.dropped_items.push((x, y, z, crate::item::ItemStack::new(item, 1, 0)));
     }
 }

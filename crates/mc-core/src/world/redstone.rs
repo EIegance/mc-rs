@@ -153,41 +153,11 @@ impl World {
         p
     }
 
-    /// `dropItems(world, x, y, z, metadata, 0)` then `World.removeBlock(x, y, z)`. The drops are item entities (not
-    /// ported: recorded in [`World::dropped_items`]); for these blocks they are fixed (one item, chance 1, and the
-    /// `World.random` draws that decide them cannot change the outcome).
+    /// `dropItems(world, x, y, z, metadata, 0)` then `World.removeBlock(x, y, z)`.
     fn drop_and_remove(&mut self, x: i32, y: i32, z: i32) {
         let id = self.get_block(x, y, z);
         let meta = self.get_block_metadata(x, y, z);
-        let item = match id {
-            REDSTONE_WIRE => 331,
-            TRIPWIRE => 287,
-            REPEATER | POWERED_REPEATER => 356,
-            140 => 390,
-            // the block's own item: tripwire hook, lever, pressure plates
-            TRIPWIRE_HOOK | 69 | 70 | 72 => id,
-            _ => 0,
-        };
-        if item > 0 {
-            self.dropped_items.push((x, y, z, crate::item::ItemStack::new(item, 1, 0)));
-        }
-        if id == 140 && meta > 0 {
-            // FlowerPotBlock.dropItems: the plant too
-            let plant = match meta {
-                1 => Some((38, 0)),
-                2 => Some((37, 0)),
-                3..=6 => Some((6, meta - 3)),
-                7 => Some((40, 0)),
-                8 => Some((39, 0)),
-                9 => Some((81, 0)),
-                10 => Some((32, 0)),
-                11 => Some((31, 2)),
-                _ => None,
-            };
-            if let Some((p, d)) = plant {
-                self.dropped_items.push((x, y, z, crate::item::ItemStack::new(p, 1, d)));
-            }
-        }
+        self.drop_items(x, y, z, id, meta);
         self.set_block_with_metadata(x, y, z, 0, 0, 3);
     }
 
@@ -492,6 +462,12 @@ impl World {
         }
     }
 
+    /// `TripwireHookBlock.tick`: `updateState` with its own metadata, updating neighbours.
+    pub(super) fn hook_tick(&mut self, x: i32, y: i32, z: i32) {
+        let m = self.get_block_metadata(x, y, z);
+        self.hook_update_state(x, y, z, TRIPWIRE_HOOK, m, true, -1, 0);
+    }
+
     /// `TripwireHookBlock.onRemoved`.
     pub(super) fn hook_on_removed(&mut self, x: i32, y: i32, z: i32, meta: i32) {
         let attached = meta & 4 == 4;
@@ -567,9 +543,9 @@ impl World {
             self.set_block_metadata(ox, y, oz, of | bits, 3);
             self.update_neighbors(ox, y, oz, TRIPWIRE_HOOK);
             self.hook_update_facing_neighbor(ox, y, oz, of);
-            // playClickSound (here and below for this hook): the "detached" sound draws World.random for its
-            // pitch; World.random is not modelled (no block depends on it here)
+            self.hook_click_sound(attached, powered, was_attached, was_powered);
         }
+        self.hook_click_sound(attached, powered, was_attached, was_powered);
         if block > 0 {
             self.set_block_metadata(x, y, z, meta, 3);
             if update {
@@ -591,7 +567,17 @@ impl World {
                 }
             }
         }
-        let _ = was_powered;
+    }
+
+    /// `playClickSound(attached, turnedOn, removed, turnedOff)`: only the "detached" sound (`!attached && removed`)
+    /// draws `World.random` (its pitch).
+    fn hook_click_sound(&mut self, attached: bool, on: bool, removed: bool, off: bool) {
+        if on && !off || !on && off || attached && !removed {
+            return;
+        }
+        if !attached && removed {
+            self.random.next_float();
+        }
     }
 
     // ---- pistons

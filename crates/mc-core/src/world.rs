@@ -21,6 +21,9 @@ mod block_entities;
 mod liquid;
 mod redstone;
 mod village_blocks;
+mod tick;
+mod drops;
+pub use tick::Weather;
 mod rails;
 
 /// `LightType`.
@@ -189,6 +192,18 @@ pub struct World {
     /// The server's chunk source (`ServerChunkCache` + `OverworldChunkGenerator`): with it, accessing a missing chunk
     /// generates it, like the server's `forceLoad`. None: missing chunks panic.
     pub source: Option<Box<ChunkSource>>,
+    /// `World.random`: reseeded by structure start checks (`setRandomSeed`); drawn by weather, scheduled block
+    /// ticks, fizz sounds and dropped items. Its state after generation also depends on entity spawning at
+    /// population, which is not ported (the tick oracle sets a known seed first).
+    pub random: JavaRandom,
+    /// `WorldData.timeOfDay` (the day cycle; `time` is the total).
+    pub day_time: i64,
+    /// Weather (`WorldData` rain / thunder times and flags, `World.rain` / `thunder` gradients).
+    pub weather: Weather,
+    /// `World.ambientDarkness` (`skylightSubtracted`).
+    pub ambient_darkness: i32,
+    /// `VillageSiege.state` (0 none, 1 a siege may start, 2 not tonight).
+    siege_state: i32,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: std::collections::HashSet<(i32, i32)>,
     /// The shared state of the `FlowingLiquidBlock` objects (water 0, lava 1): `adjacentSources`, `spread`,
@@ -220,6 +235,11 @@ impl World {
             dropped_items: Vec::new(),
             assumed_loaded: std::collections::HashSet::new(),
             source: None,
+            random: JavaRandom::new(0),
+            day_time: 0,
+            weather: Weather::default(),
+            ambient_darkness: 0,
+            siege_state: 0,
             liquid_adjacent_sources: [0; 2],
             liquid_spread: [[false; 4]; 2],
             liquid_distance: [[0; 4]; 2],
@@ -531,6 +551,7 @@ impl World {
             return;
         }
         let has_sky = self.has_sky_light;
+        let world_random = &self.random;
         let source = self.source.as_mut().expect("no chunk source");
         let raw = source.generator.generate(cx, cz);
         if source.place_structures {
@@ -541,7 +562,7 @@ impl World {
                 let mut ctx = crate::structure::StartContext {
                     seed,
                     biome_source: &mut source.generator.biome_source,
-                    world_random: &source.world_random,
+                    world_random,
                 };
                 f.generate(seed, cx, cz, &mut ctx);
             }
@@ -1160,8 +1181,6 @@ pub struct ChunkSource {
     pub load_order: Vec<(i32, i32)>,
     /// The structure features (mineshaft, village, stronghold, temple), each `None` while it places.
     pub(crate) structures: Vec<Option<crate::structure::StructureFeature>>,
-    /// Stands in for `World.random` while structure start checks reseed it (`World.setRandomSeed`).
-    pub(crate) world_random: mc_jvm::JavaRandom,
     /// Populations in progress (nesting depth), and chunks generated while one was (cascading generation).
     pub(crate) populating: usize,
     pub cascades: Vec<(i32, i32)>,
@@ -1185,7 +1204,6 @@ impl ChunkSource {
             .into_iter()
             .map(|k| Some(crate::structure::StructureFeature::new(k)))
             .collect(),
-            world_random: mc_jvm::JavaRandom::new(0),
             populating: 0,
             cascades: Vec::new(),
         }

@@ -1,0 +1,140 @@
+//! `Block.dropItems(world, x, y, z, metadata, 1.0, 0)` and `dropItem`, bug-for-bug in their `World.random` draws:
+//! the drop count (`getDropCount`), one `nextFloat` per count against the chance, the item (`getDropItem`), and three
+//! `nextFloat` for the item entity's position. Item entities are not ported: drops are recorded in
+//! [`World::dropped_items`]. Blocks whose drop rules are not ported panic.
+
+use super::*;
+use crate::item::ItemStack;
+
+/// How a block drops (with fortune 0).
+enum Drop {
+    /// `getBaseDropCount` = 0 (fire, vines, snow layers, ...): no draws at all.
+    Nothing,
+    /// One `item:damage` (`getBaseDropCount` = 1, a fixed `getDropItem`).
+    Item(i32, i32),
+    /// Tall grass: count `1 + nextInt(1)`, seeds if `nextInt(8) == 0`.
+    TallGrass,
+    /// A fixed count of 1 and no item (dead bush).
+    NoItem,
+    /// Crops (`WheatBlock`): the ripe item or the seed, then when ripe three `nextInt(15) <= metadata` seed rolls;
+    /// potatoes add a `nextInt(50)` poisonous-potato roll.
+    Crop { seed: i32, plant: i32, potato: bool },
+    /// Flower pot: the pot, then its plant (no extra draws beyond the drops).
+    FlowerPot,
+}
+
+fn drop_rule(id: i32, meta: i32) -> Drop {
+    match id {
+        51 | 106 | 78 => Drop::Nothing,
+        31 => Drop::TallGrass,
+        32 => Drop::NoItem,
+        6 => Drop::Item(6, meta & 3),
+        // the block's own item: flowers, mushrooms, torch, ladder, rail, lever, plates, buttons, tripwire hook, lily
+        37 | 38 | 39 | 40 | 50 | 65 | 66 | 69 | 70 | 72 | 77 | 143 | 131 | 111 => Drop::Item(id, 0),
+        55 => Drop::Item(331, 0),
+        132 | 30 => Drop::Item(287, 0),
+        93 | 94 => Drop::Item(356, 0),
+        // doors: only the lower half drops
+        64 => {
+            if meta & 8 != 0 {
+                Drop::Item(0, 0)
+            } else {
+                Drop::Item(324, 0)
+            }
+        }
+        71 => {
+            if meta & 8 != 0 {
+                Drop::Item(0, 0)
+            } else {
+                Drop::Item(330, 0)
+            }
+        }
+        59 => Drop::Crop { seed: 295, plant: 296, potato: false },
+        141 => Drop::Crop { seed: 391, plant: 391, potato: false },
+        142 => Drop::Crop { seed: 392, plant: 392, potato: true },
+        140 => Drop::FlowerPot,
+        other => panic!("dropItems of block {other} not ported yet"),
+    }
+}
+
+/// `FlowerPotBlock.getPlant(metadata)` as (item, damage).
+fn flower_pot_plant(meta: i32) -> Option<(i32, i32)> {
+    match meta {
+        1 => Some((38, 0)),
+        2 => Some((37, 0)),
+        3..=6 => Some((6, meta - 3)),
+        7 => Some((40, 0)),
+        8 => Some((39, 0)),
+        9 => Some((81, 0)),
+        10 => Some((32, 0)),
+        11 => Some((31, 2)),
+        _ => None,
+    }
+}
+
+impl World {
+    /// `Block.dropItem(world, x, y, z, stack)`: three `nextFloat` for the position (doTileDrops is on).
+    fn drop_item(&mut self, x: i32, y: i32, z: i32, item: i32, damage: i32) {
+        self.random.next_float();
+        self.random.next_float();
+        self.random.next_float();
+        self.dropped_items.push((x, y, z, ItemStack::new(item, 1, damage)));
+    }
+
+    /// `dropItems(world, x, y, z, getBlockMetadata(x, y, z), 0)` then `removeBlock(x, y, z)` (flags 3).
+    pub(super) fn break_block(&mut self, x: i32, y: i32, z: i32) {
+        let id = self.get_block(x, y, z);
+        let meta = self.get_block_metadata(x, y, z);
+        self.drop_items(x, y, z, id, meta);
+        self.set_block_with_metadata(x, y, z, 0, 0, 3);
+    }
+
+    /// `Block.BY_ID[id].dropItems(world, x, y, z, metadata, 0)` (chance 1, fortune 0).
+    pub(super) fn drop_items(&mut self, x: i32, y: i32, z: i32, id: i32, meta: i32) {
+        match drop_rule(id, meta) {
+            Drop::Nothing => {}
+            Drop::Item(item, damage) => {
+                self.random.next_float(); // !(nextFloat() > 1.0): always passes
+                if item > 0 {
+                    self.drop_item(x, y, z, item, damage);
+                }
+            }
+            Drop::TallGrass => {
+                let count = 1 + self.random.next_int_bounded(1);
+                for _ in 0..count {
+                    self.random.next_float();
+                    if self.random.next_int_bounded(8) == 0 {
+                        self.drop_item(x, y, z, 295, 0);
+                    }
+                }
+            }
+            Drop::NoItem => {
+                self.random.next_float();
+            }
+            Drop::Crop { seed, plant, potato } => {
+                self.random.next_float();
+                let item = if meta == 7 { plant } else { seed };
+                self.drop_item(x, y, z, item, 0);
+                if meta >= 7 {
+                    for _ in 0..3 {
+                        if self.random.next_int_bounded(15) <= meta {
+                            self.drop_item(x, y, z, seed, 0);
+                        }
+                    }
+                }
+                if potato && meta >= 7 && self.random.next_int_bounded(50) == 0 {
+                    self.drop_item(x, y, z, 394, 0);
+                }
+            }
+            Drop::FlowerPot => {
+                self.random.next_float();
+                self.drop_item(x, y, z, 390, 0);
+                if meta > 0 {
+                    if let Some((p, d)) = flower_pot_plant(meta) {
+                        self.drop_item(x, y, z, p, d);
+                    }
+                }
+            }
+        }
+    }
+}

@@ -30,6 +30,11 @@ impl JavaRandom {
         self.have_next_next_gaussian.set(false);
     }
 
+    /// The internal 48-bit state (`Random.seed`'s value), for comparing with the original's.
+    pub fn internal_seed(&self) -> i64 {
+        self.seed.get()
+    }
+
     /// `next(bits)`: the LCG step. Result is `(int)(seed >>> (48 - bits))`.
     pub fn next(&self, bits: u32) -> i32 {
         let s = self.seed.get().wrapping_mul(MULTIPLIER).wrapping_add(ADDEND) & MASK;

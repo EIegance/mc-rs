@@ -765,3 +765,26 @@ tie-breaks, powered rails.
   `tests/find_temple_seed.rs::find_village_seeds` (300 seeds generated with structures, none failed).
 - **Reviewer:** no divergence; notes: drop-related `World.random` draws, size / min-spawn-y hard-coded for non-flat
   worlds (flat worlds are not ported).
+
+## D42. The server tick loop without players, and World.random
+- **What:** `World::tick_server` = `ServerWorld.tick()` with no players: weather (`tickWeather`), ambient darkness
+  (`calculateAmbientDarkness`, `getTimeOfDay` with fdlibm cos for `Math.cos`, D29), time and time of day,
+  `doScheduledTicks` (1000 per tick, the area check, `Block.areEqual`, reschedule with delay 0), the village siege's
+  midnight draw. Without players the spawner, random ticks, lightning, snow/ice, chunk unloading, villages and the
+  portal forcer do nothing. Entities are not ticked (vanilla ticks them separately; an empty server still ticks them
+  for 1200 ticks - not modelled).
+- **`World.random` is modelled** (`World::random`, moved from the chunk source's stand-in): weather, block ticks (lava
+  delay, still lava's fire search), `fizz` (two `nextFloat`), and `Block.dropItems` / `dropItem` (`world::drops`: per
+  block drop count / item / damage draws, three floats per item; blocks without a rule panic). Every break that drops
+  (torches, rails, snow, vines, plants, redstone, doors, ladders, blocks washed away by water) goes through it. The
+  tripwire hook's "detached" click sound draws it too.
+- **Why the oracle seeds it:** after generation `World.random` depends on entity spawning at population (species picks,
+  sheep colours: entities are not ported), so the tick probe sets it to a known seed (20131019) before ticking; the
+  generation-time state is a separate, later task.
+- **Oracle:** `ServerProbe` ticks mode: `worldticks` (seed 42, 400 ticks: 284k falling-block ticks drain, water and lava
+  flow), `worldticks53` (jungle temple: tripwire hook ticks, 600), `worldticks3` (village, 24,100 ticks: a full day and
+  night, darkness 0..11, the siege draw). After every tick: time, World.random's internal state, rain / thunder times
+  and flags, darkness, pending tick count; at the end every saved chunk. All identical.
+- **Reviewer fixes:** `getActualLight` takes no darkness (only `getRawBrightness` does - reverted); the hook sound draw;
+  `initWeather` for loaded worlds. Not exercised: rain / thunder toggling (first at ~170k ticks).
+- **Fire is not ported** (still lava panics before setting fire), nor pistons moving, TNT, dispensers firing.

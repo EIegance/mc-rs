@@ -3,10 +3,9 @@
 //! `neighborChanged`, `checkBlockCollisions`), `LiquidSourceBlock.neighborChanged` (back to flowing) and
 //! `FlowingLiquidBlock` (`onAdded`, `tick` with `getSpread` / `getDistanceToGap`), bug-for-bug.
 //!
-//! **`World.random` is not modelled.** Vanilla draws from the unseeded `World.random` in `fizz` (sound pitch),
-//! `dropItems` (item entities) and in immediate ticks (which get `World.random`); none of these draws changes a
-//! block: the only block-tick use, flowing lava's `nextInt(4)`, picks the next tick's delay, which immediate mode
-//! ignores. Where a draw could matter (a normal, non-immediate lava tick), the port panics.
+//! **`World.random`** ([`World::random`]) is drawn as vanilla draws it: `fizz` (the sound's pitch: two
+//! `nextFloat`), `dropItems` of blocks washed away (`World::drop_items`), and block ticks (flowing lava's delay,
+//! still lava's fire spreading).
 //! **Entities are not modelled:** `dropItems` spawns item entities only (masked in the oracle, D25).
 
 // Branches are kept in the original's form (e.g. `canSpreadTo`'s two `false` arms).
@@ -72,13 +71,13 @@ impl World {
             // SnowLayerBlock.neighborChanged -> canBePlacedOrBreak: dropItems (entities), removeBlock
             78 => {
                 if !crate::block_logic::can_be_placed(self, 78, x, y, z) {
-                    self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                    self.break_block(x, y, z);
                 }
             }
             // VineBlock.neighborChanged: without connections, dropItems (entities) + removeBlock
             106 => {
                 if !self.vine_has_connections(x, y, z) {
-                    self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                    self.break_block(x, y, z);
                 }
             }
             50 => self.torch_neighbor_changed(x, y, z),
@@ -105,7 +104,8 @@ impl World {
             // PlantBlock.neighborChanged -> canSurviveOrBreak: dropItems (entities), setBlock(0, flag 2)
             _ if PLANTS.contains(&id) => {
                 if !crate::block_logic::can_survive(self, id, x, y, z) {
-                    self.record_crop_drop(x, y, z, id);
+                    let meta = self.get_block_metadata(x, y, z);
+                    self.drop_items(x, y, z, id, meta);
                     self.set_block_with_metadata(x, y, z, 0, 0, 2);
                 }
             }
@@ -205,8 +205,14 @@ impl World {
             } else if meta <= 4 {
                 self.set_block_with_metadata(x, y, z, COBBLESTONE, 0, 3);
             }
-            // fizz: sound + particles, World.random (not modelled)
+            self.fizz();
         }
+    }
+
+    /// `LiquidBlock.fizz`: the sound's pitch draws `World.random` twice (the particles use `Math.random`).
+    pub(super) fn fizz(&mut self) {
+        self.random.next_float();
+        self.random.next_float();
     }
 
     /// `Block.BY_ID[id].tick(world, x, y, z, random)`. `random` is the caller's `Random`, or `None` for
@@ -217,6 +223,8 @@ impl World {
             // LiquidSourceBlock.tick: nothing for water
             9 => {}
             12 | 13 => self.falling_block_try_fall(id, x, y, z),
+            11 => self.lava_source_tick(x, y, z, random),
+            131 => self.hook_tick(x, y, z),
             other => panic!("tick of block {other} not ported yet"),
         }
     }
@@ -305,12 +313,58 @@ impl World {
         }
     }
 
-    /// `FlowingLiquidBlock.spreadTo`: the replaced block drops its items (entities, not modelled) or, for lava,
-    /// fizzes (`World.random`, not modelled); then `setBlockWithMetadata(id, depth, 3)`.
+    /// `FlowingLiquidBlock.spreadTo`: a replaced block drops its items (water) or fizzes (lava); then
+    /// `setBlockWithMetadata(id, depth, 3)`.
     fn liquid_spread_to(&mut self, id: i32, x: i32, y: i32, z: i32, depth: i32) {
         let material = block::by_id(id).expect("registered").material;
         if self.liquid_can_spread_to(material, x, y, z) {
+            let old = self.get_block(x, y, z);
+            if old > 0 {
+                if material == Material::Lava {
+                    self.fizz();
+                } else {
+                    let meta = self.get_block_metadata(x, y, z);
+                    self.drop_items(x, y, z, old, meta);
+                }
+            }
             self.set_block_with_metadata(x, y, z, id, depth, 3);
+        }
+    }
+
+    /// `LiquidSourceBlock.tick` (still lava): up to two steps up and around looking for air next to something
+    /// flammable to set on fire; with no step, three tries at a flammable block's top. Fire is not ported (panics).
+    fn lava_source_tick(&mut self, mut x: i32, mut y: i32, mut z: i32, random: Option<&JavaRandom>) {
+        assert!(random.is_none(), "still lava ticked with a feature's Random");
+        let flammable = |w: &mut World, x: i32, y: i32, z: i32| w.get_material(x, y, z).props().flammable;
+        let n = self.random.next_int_bounded(3);
+        for _ in 0..n {
+            x += self.random.next_int_bounded(3) - 1;
+            y += 1;
+            z += self.random.next_int_bounded(3) - 1;
+            let b = self.get_block(x, y, z);
+            if b == 0 {
+                if flammable(self, x - 1, y, z)
+                    || flammable(self, x + 1, y, z)
+                    || flammable(self, x, y, z - 1)
+                    || flammable(self, x, y, z + 1)
+                    || flammable(self, x, y - 1, z)
+                    || flammable(self, x, y + 1, z)
+                {
+                    panic!("lava setting fire at {x},{y},{z}: fire is not ported yet");
+                }
+            } else if block::by_id(b).expect("registered").material.props().blocks_movement {
+                return;
+            }
+        }
+        if n == 0 {
+            let (x0, z0) = (x, z);
+            for _ in 0..3 {
+                x = x0 + self.random.next_int_bounded(3) - 1;
+                z = z0 + self.random.next_int_bounded(3) - 1;
+                if self.is_air(x, y + 1, z) && flammable(self, x, y, z) {
+                    panic!("lava setting fire at {x},{},{z}: fire is not ported yet", y + 1);
+                }
+            }
         }
     }
 
@@ -430,11 +484,7 @@ impl World {
             if material == Material::Lava && state < 8 && new < 8 && new > state {
                 let draw = match random {
                     Some(r) => r.next_int_bounded(4),
-                    None => {
-                        // World.random: the value only sets the next tick's delay, unused by immediate ticks
-                        assert!(self.do_ticks_immediately, "lava tick with World.random outside immediate ticks");
-                        1
-                    }
+                    None => self.random.next_int_bounded(4),
                 };
                 if draw != 0 {
                     rate *= 4;
@@ -460,7 +510,7 @@ impl World {
         if self.liquid_can_spread_to(material, x, y - 1, z) {
             if material == Material::Lava && self.get_material(x, y - 1, z) == Material::Water {
                 self.set_block_with_metadata(x, y - 1, z, STONE, 0, 3);
-                // fizz (World.random, not modelled)
+                self.fizz();
                 return;
             }
             if state >= 8 {
