@@ -3,6 +3,21 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 13 — 2026-10-10: population animals, World.random after generation (D47)
+
+### What changed
+- `populate::spawn_animals` (`NaturalSpawner.populateChunk`) records the animals of new chunks; whole-world dumps now
+  hold `worldrandom` and `worldentity` lines (`ServerProbe.generationState`).
+
+### Verified
+- Nine structure worlds: 1,419 animals and World.random after generation identical. Earlier suites unchanged; debug +
+  release; clippy clean.
+
+### Next 3 steps
+1. Let the tick oracles start from the generated World.random (no reflection seeding) now that it is reproduced.
+2. Item / falling-block / primed-TNT entities with their ticks; lightning once entities tick.
+3. A player that moves (chunk loading / unloading), then the network protocol.
+
 ## Session 12 — 2026-10-10: saplings, stems, nether wart (D45); night and rain (D46)
 
 ### What changed

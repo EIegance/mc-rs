@@ -2,10 +2,11 @@
 //! `Biome.pickTree` / `pickPlant` / `decorate` per biome class), bug-for-bug. The features are in `feature` / `tree`.
 //!
 //! Structures are placed through `structure` (only mineshafts are ported: other starts panic when created).
-//! Not ported: `NaturalSpawner.populateChunk`,
-//! which only adds entities: it picks mob species with the unseeded `World.random`, so even its use of the
-//! population Random varies between runs in vanilla, and nothing after it in `populateChunk` draws from that Random
-//! (which is reseeded for every chunk) - so it cannot change a block (D36).
+//! `NaturalSpawner.populateChunk` (the animals of a new chunk) is ported as data (D47): the species are picked with
+//! `World.random` - reseeded by the village / temple start checks while chunks generate, so deterministic with
+//! structures on (without them it is unseeded in vanilla too) - and the positions and yaw with the population
+//! Random; the animals are recorded in [`World::spawned_animals`]. Nothing after it draws from the population
+//! Random, so it never changes a block.
 
 use crate::decorator_table::{BiomeKind, DecoratorProps, DECORATORS};
 use crate::feature::*;
@@ -93,9 +94,106 @@ pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
         DungeonFeature.place(world, rnd, dx, dy, dz);
     }
     biome_decorate(world, rnd, biome, x, z);
-    // NaturalSpawner.populateChunk: entities only (see the module docs)
+    spawn_animals(world, biome, x + 8, z + 8, 16, 16, rnd);
     snow_and_ice(world, cx, cz);
     world.fall_immediately = false;
+}
+
+/// The default creature list (`Biome` constructor): name, weight, min and max group size.
+const DEFAULT_CREATURES: [(&str, i32, i32, i32); 4] = [("Sheep", 12, 4, 4), ("Pig", 10, 4, 4), ("Chicken", 10, 4, 4), ("Cow", 8, 4, 4)];
+
+/// `Biome.getSpawnEntries(CREATURE)` per overworld biome, in list order: the default, plus a horse on plains
+/// (`StoneBeachBiome` in these mappings), a wolf in forests and taigas, a second chicken entry in jungles; mushroom
+/// islands only mooshrooms; none in oceans, rivers, beaches and deserts.
+fn creature_entries(biome: i32) -> Vec<(&'static str, i32, i32, i32)> {
+    let mut v = DEFAULT_CREATURES.to_vec();
+    match biome {
+        0 | 2 | 7 | 8 | 9 | 10 | 11 | 16 | 17 => v.clear(),
+        1 => v.push(("EntityHorse", 5, 2, 6)),
+        4 | 18 => v.push(("Wolf", 5, 4, 4)),
+        5 | 19 => v.push(("Wolf", 8, 4, 4)),
+        21 | 22 => v.push(("Chicken", 10, 4, 4)),
+        14 | 15 => v = vec![("MushroomCow", 8, 4, 8)],
+        3 | 6 | 12 | 13 | 20 => {}
+        other => panic!("creature spawn entries of biome {other} not ported"),
+    }
+    v
+}
+
+/// `NaturalSpawner.isValidSpawnPos(CREATURE, world, x, y, z)`: a solid top below (not bedrock), and room for the mob.
+fn creature_can_spawn(world: &mut World, x: i32, y: i32, z: i32) -> bool {
+    if !world.has_solid_top(x, y - 1, z) {
+        return false;
+    }
+    let below = world.get_block(x, y - 1, z);
+    below != 7 && !world.is_solid_block(x, y, z) && !world.get_material(x, y, z).props().liquid && !world.is_solid_block(x, y + 1, z)
+}
+
+/// `SheepEntity.pickColor(World.random)`: white mostly; black, grey, light grey, brown, and pink with 1/500.
+fn sheep_color(world: &World) -> i32 {
+    let r = world.random.next_int_bounded(100);
+    if r < 5 {
+        15
+    } else if r < 10 {
+        7
+    } else if r < 15 {
+        8
+    } else if r < 18 {
+        12
+    } else if world.random.next_int_bounded(500) == 0 {
+        6
+    } else {
+        0
+    }
+}
+
+/// `NaturalSpawner.populateChunk(world, biome, x, z, 16, 16, random)`: while `nextFloat() < 0.1`, a group of a species
+/// picked with `World.random` (`WeightedPicker`), around a random column; each member tries 4 times to stand on the
+/// surface, wandering by `nextInt(5) - nextInt(5)` and re-drawn from the group's start while outside the area (vanilla
+/// tests z against the x range: both are 16). A placed animal gets its yaw from the population Random, then
+/// `initialize`: only sheep draw `World.random` (their colour); the rest use the entity's own unseeded Random.
+#[allow(clippy::too_many_arguments)]
+fn spawn_animals(world: &mut World, biome: i32, x0: i32, z0: i32, range_x: i32, range_z: i32, random: &JavaRandom) {
+    let entries = creature_entries(biome);
+    if entries.is_empty() {
+        return;
+    }
+    let total: i32 = entries.iter().map(|e| e.1).sum();
+    while random.next_float() < 0.1f32 {
+        let mut pick = world.random.next_int_bounded(total);
+        let &(name, _, min, max) = entries
+            .iter()
+            .find(|e| {
+                pick -= e.1;
+                pick < 0
+            })
+            .expect("a picked entry");
+        let count = min + random.next_int_bounded(1 + max - min);
+        let mut x = x0 + random.next_int_bounded(range_x);
+        let mut z = z0 + random.next_int_bounded(range_z);
+        let (gx, gz) = (x, z);
+        for _ in 0..count {
+            let mut placed = false;
+            let mut tries = 0;
+            while !placed && tries < 4 {
+                let y = world.get_surface_height(x, z);
+                if creature_can_spawn(world, x, y, z) {
+                    let (fx, fy, fz) = (x as f32 + 0.5, y as f32, z as f32 + 0.5);
+                    let yaw = random.next_float() * 360.0f32;
+                    let extra = if name == "Sheep" { sheep_color(world) } else { -1 };
+                    world.spawned_animals.push((name, fx as f64, fy as f64, fz as f64, yaw, extra));
+                    placed = true;
+                }
+                x += random.next_int_bounded(5) - random.next_int_bounded(5);
+                z += random.next_int_bounded(5) - random.next_int_bounded(5);
+                while x < x0 || x >= x0 + range_x || z < z0 || z >= z0 + range_x {
+                    x = gx + random.next_int_bounded(5) - random.next_int_bounded(5);
+                    z = gz + random.next_int_bounded(5) - random.next_int_bounded(5);
+                }
+                tries += 1;
+            }
+        }
+    }
 }
 
 fn decorator(biome: i32) -> &'static DecoratorProps {

@@ -183,6 +183,9 @@ pub struct World {
     pub spawned_chest_minecarts: Vec<(i32, i32, i32)>,
     /// Villagers placed by village houses (x, y, z, profession). Entities are not ported.
     pub spawned_villagers: Vec<(i32, i32, i32, i32)>,
+    /// Animals added by `NaturalSpawner.populateChunk` in spawn order (entities are not ported, D47): registry name,
+    /// position, yaw, and the sheep colour (else -1).
+    pub spawned_animals: Vec<(&'static str, f64, f64, f64, f32, i32)>,
     /// Witches placed by witch huts (x, y, z). Entities are not ported.
     pub spawned_witches: Vec<(i32, i32, i32)>,
     /// `RedstoneWireBlock.shouldSignal` (a field of the block object, cleared while a wire measures its input).
@@ -252,6 +255,7 @@ impl World {
             spawned_chest_minecarts: Vec::new(),
             spawned_witches: Vec::new(),
             spawned_villagers: Vec::new(),
+            spawned_animals: Vec::new(),
             wire_should_signal: true,
             wire_neighbors: mc_jvm::JavaHashMap::new(),
             dropped_items: Vec::new(),

@@ -57,6 +57,7 @@ public final class ServerProbe {
             System.exit(0); // no save: the edits are only recorded
         }
         java.util.List<String> tickLines = new java.util.ArrayList<String>();
+        generationState(server.worlds[0], tickLines);
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines = runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
@@ -317,6 +318,31 @@ public final class ServerProbe {
         int y = 255;
         while (y > 0 && world.getBlock(x, y - 1, z) == 0) y--;
         return y;
+    }
+
+    /**
+     * The world right after generation (before any tick): World.random's internal state, then the animals that
+     * NaturalSpawner.populateChunk added, in World.entities order (spawn order):
+     *   worldrandom l:<seed>
+     *   worldentity <Entities.getKey> d:<x> d:<y> d:<z> f:<yaw> i:<sheep colour, else -1>
+     * (Their UUIDs, attribute modifiers and horse variants come from unseeded Randoms and are not recorded.)
+     */
+    static void generationState(net.minecraft.server.world.ServerWorld world, java.util.List<String> lines) throws Exception {
+        java.lang.reflect.Field rf = Names.field(net.minecraft.world.World.class, "random");
+        rf.setAccessible(true);
+        java.lang.reflect.Field seedField = java.util.Random.class.getDeclaredField("seed");
+        seedField.setAccessible(true);
+        long state = ((java.util.concurrent.atomic.AtomicLong) seedField.get(rf.get(world))).get();
+        lines.add("worldrandom l:" + state);
+        for (Object o : world.entities) {
+            if (!(o instanceof net.minecraft.entity.living.mob.passive.animal.AnimalEntity)) continue;
+            net.minecraft.entity.Entity e = (net.minecraft.entity.Entity) o;
+            int extra = o instanceof net.minecraft.entity.living.mob.passive.animal.SheepEntity
+                    ? ((net.minecraft.entity.living.mob.passive.animal.SheepEntity) o).getColor() : -1;
+            lines.add("worldentity " + net.minecraft.entity.Entities.getKey(e) + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.x))
+                    + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.y)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.z))
+                    + " f:" + Integer.toHexString(Float.floatToRawIntBits(e.yaw)) + " i:" + extra);
+        }
     }
 
     /** The seed World.random gets before the ticks (the Rust test uses the same). */

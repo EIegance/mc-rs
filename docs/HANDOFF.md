@@ -124,8 +124,9 @@ Steps 1-4 of the old list (population, structures) and the tick loop are done (D
 
 1. ~~Saplings, stems, nether wart (D45); night and rain runs (D46: `worldplants`, `worldnight`, `worldrain`).~~
    Done. Lightning stays refused until entities exist.
-2. **Entities as data:** `NaturalSpawner.populateChunk` (species via `World.random`, sheep colours, horse variants),
-   then item / falling-block / primed-TNT entities with their ticks. This makes `World.random` after generation
+2. **Entities as data:** ~~`NaturalSpawner.populateChunk`~~ (D47: animals recorded, World.random after generation
+   reproduced; horse variants use unseeded per-entity Randoms), then item / falling-block / primed-TNT entities with
+   their ticks. This makes `World.random` after generation
    reproducible (the tick probe would no longer need to seed it) and fills the saves' `Entities` lists (masked in the
    golden data today, D25).
 3. **A moving player:** chunk loading/unloading (`ServerChunkCache` unload queue, `PlayerChunkMap`), then the network

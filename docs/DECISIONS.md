@@ -861,3 +861,26 @@ tie-breaks, powered rails.
 - **Not exercised:** thunder / lightning (refused), rain filling cauldrons (refused), sieges themselves (villages
   form from villagers' AI updates; entities are not ticked, so no village exists).
 
+## D47. Population animals as data; World.random after generation is reproduced
+- **What:** `NaturalSpawner.populateChunk` (`populate::spawn_animals`): while `nextFloat() < 0.1` (population Random),
+  a species picked by `WeightedPicker` with `World.random` from the biome's creature list, a group size and a start
+  column (population Random), each member trying 4 times to stand on `getSurfaceHeight` where `isValidSpawnPos
+  (CREATURE)` holds, wandering by `nextInt(5) - nextInt(5)` (re-drawn from the group start while outside the area;
+  vanilla tests z against the x range, both 16). A placed animal draws its yaw (population Random), then
+  `initialize`: only sheep draw `World.random` (`pickColor`: `nextInt(100)`, pink `nextInt(500)`). Horse type /
+  variant, the "Random spawn bonus" and UUIDs come from unseeded per-entity Randoms - not reproducible in vanilla
+  either, so not modelled. The animals are recorded in `World::spawned_animals` (entities are not ported).
+- **Why it matters:** with structures on, the village and temple start checks reseed `World.random`
+  (`setRandomSeed`) for every generated chunk, so its state after generation is deterministic in vanilla (the
+  captures are byte-identical run to run) - and now in the port. D36's note (species "unseeded") holds only for
+  worlds without structures.
+- **Creature lists:** default sheep 12 / pig 10 / chicken 10 / cow 8 (groups of 4); plains + horse 5 (2-6); forests
+  + wolf 5; taigas + wolf 8; jungles + a second chicken 10; mushroom islands only mooshroom 8 (4-8); none in oceans,
+  rivers, beaches, deserts. All biomes' chance is 0.1.
+- **Oracle:** `ServerProbe.generationState` adds to every whole-world dump `worldrandom` (World.random's internal
+  state right after generation) and `worldentity` (each `AnimalEntity` in `World.entities` order: key, position and
+  yaw as raw bits, sheep colour). The nine worlds with structures (`worlddefault`, `worldlarge`, `worldseed2/53/38/3/
+  60/36/138`): 1,419 animals identical (sheep incl. 72 coloured, pigs, chickens, cows, wolves, horses) and World.random
+  identical in all nine. Not exercised: mooshrooms (no mushroom island in a structure world), jungle's second chicken
+  entry is only covered where jungle chunks populate (seed 3).
+

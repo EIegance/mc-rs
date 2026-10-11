@@ -135,7 +135,46 @@ fn check_world_with(file: &str, seed: i64, generator_type: WorldGeneratorType, s
         let shown: Vec<_> = bad.iter().take(12).cloned().collect();
         panic!("{file}: {} of {} chunks differ:\n{}", bad.len(), golden.len(), shown.join("\n"));
     }
+    if structures {
+        check_animals(file, &records, &world);
+    }
     golden.len()
+}
+
+/// With structures, World.random is reseeded while chunks generate, so the animals population spawns and the
+/// Random's state after generation are reproducible (D47): compare them (name, position, yaw, sheep colour) in
+/// spawn order, then World.random's internal state.
+fn check_animals(file: &str, records: &[mc_golden::Record], world: &mc_core::world::World) {
+    let want: Vec<(String, f64, f64, f64, f32, i32)> = records
+        .iter()
+        .filter(|r| r.op == "worldentity")
+        .map(|r| {
+            let name = match &r.tokens[0] {
+                mc_golden::Token::Word(w) => w.clone(),
+                other => panic!("entity name {other:?}"),
+            };
+            (name, r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f(), r.v(5).i())
+        })
+        .collect();
+    let ours: Vec<(String, f64, f64, f64, f32, i32)> =
+        world.spawned_animals.iter().map(|&(n, x, y, z, yaw, c)| (n.to_string(), x, y, z, yaw, c)).collect();
+    if let Some(k) = (0..want.len().max(ours.len())).find(|&k| want.get(k) != ours.get(k)) {
+        panic!(
+            "{file}: animal {k} of {} (golden {}) differs:\n ours:   {:?}\n golden: {:?}",
+            ours.len(),
+            want.len(),
+            ours.get(k),
+            want.get(k)
+        );
+    }
+    let state = records.iter().find(|r| r.op == "worldrandom").expect("worldrandom record").v(0).l();
+    assert_eq!(world.random.internal_seed(), state, "{file}: World.random after generation");
+    let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
+    for a in &world.spawned_animals {
+        *kinds.entry(a.0).or_default() += 1;
+    }
+    let colours = world.spawned_animals.iter().filter(|a| a.5 > 0).count();
+    eprintln!("{file}: {} animals identical {kinds:?} ({colours} coloured sheep); World.random after generation identical", ours.len());
 }
 
 #[test]
