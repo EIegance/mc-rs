@@ -6,6 +6,11 @@ Read this file first every session. Then read `docs/HANDOFF.md` (current state, 
 Build our own source-code version of Minecraft Java Edition **1.6.4** that is **behaviorally identical to the original, bugs included**, and then make it extensible:
 a modern mod loader, a swappable Vulkan renderer (original OpenGL renderer stays the default), full import/export compatibility with vanilla 1.6.4 files, multiplayer (offline accounts only for now), and a simple Windows launcher for instances and mods.
 
+## Git Conventions & Automation
+- Create git commits automatically after completing each logical unit of work.
+- Use conventional commit messages (e.g., "feat:", "fix:", "refactor:").
+- Do not push to the remote repository unless explicitly asked.
+
 ## Hard rules (never break these)
 1. **The original 1.6.4 jar is the oracle.** If our code and the original disagree, our code is wrong. "Bug-for-bug" is the requirement, not a nice-to-have. Never "fix" a vanilla bug in core behavior; fixes belong in optional mods.
 2. **No subsystem is "done" without a passing differential test** against the original (golden data from `oracle/`). Never claim fidelity based on reading the code. Show test output.
