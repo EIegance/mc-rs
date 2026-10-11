@@ -178,7 +178,7 @@ impl World {
     fn rail_always_straight(id: i32) -> bool {
         match id {
             RAIL => false,
-            27 | 28 | 157 => panic!("powered / detector / activator rails not ported yet"),
+            27 | 28 | 157 => true,
             other => panic!("RailNode on a non-rail block {other}"),
         }
     }
@@ -424,16 +424,148 @@ impl World {
         self.rail_update_state(&mut n, powered, force);
     }
 
-    /// `AbstractRailBlock.onAdded` (plain rails are not always straight).
+    /// `AbstractRailBlock.onAdded` (a powered, detector or activator rail is always straight and then runs
+    /// `neighborChanged`); `DetectorRailBlock.onAdded` then `updateOutputState`.
     pub(super) fn rail_on_added(&mut self, x: i32, y: i32, z: i32, id: i32) {
-        assert_eq!(id, RAIL, "powered / detector / activator rails not ported yet");
         self.rail_update_shape(x, y, z, true);
+        if id != RAIL {
+            self.rail_neighbor_changed(x, y, z, id);
+        }
+        if id == 28 {
+            let m = self.get_block_metadata(x, y, z);
+            self.detector_update_output_state(x, y, z, m);
+        }
     }
 
-    /// `AbstractRailBlock.neighborChanged` + `RailBlock.updateState`.
+    /// `DetectorRailBlock.updateOutputState`: with no minecart entities (they are not ported, so none exist) the rail
+    /// is never pressed: a pressed one is released.
+    pub(super) fn detector_update_output_state(&mut self, x: i32, y: i32, z: i32, meta: i32) {
+        if meta & 8 != 0 {
+            self.set_block_metadata(x, y, z, meta & 7, 3);
+            self.update_neighbors(x, y, z, 28);
+            self.update_neighbors(x, y - 1, z, 28);
+        }
+        self.update_neighbor_comparators(x, y, z, 28);
+    }
+
+    /// `PoweredRailBlock.isPoweredByRail`: a rail of this kind in the same direction, powered, that has a signal
+    /// beside it or is itself powered by the rails connected beyond it.
+    #[allow(clippy::too_many_arguments)] // a literal port
+    fn powered_rail_by_rail(&mut self, id: i32, x: i32, y: i32, z: i32, forward: bool, depth: i32, shape: i32) -> bool {
+        if self.get_block(x, y, z) == id {
+            let m = self.get_block_metadata(x, y, z);
+            let s = m & 7;
+            if shape == 1 && (s == 0 || s == 4 || s == 5) {
+                return false;
+            }
+            if shape == 0 && (s == 1 || s == 2 || s == 3) {
+                return false;
+            }
+            if m & 8 != 0 {
+                if self.has_neighbor_signal(x, y, z) {
+                    return true;
+                }
+                return self.powered_rail_by_connected(id, x, y, z, m, forward, depth + 1);
+            }
+        }
+        false
+    }
+
+    /// `PoweredRailBlock.isPoweredByConnectedRails` (at most 8 rails along the track).
+    #[allow(clippy::too_many_arguments)] // a literal port
+    fn powered_rail_by_connected(&mut self, id: i32, mut x: i32, mut y: i32, mut z: i32, meta: i32, forward: bool, depth: i32) -> bool {
+        if depth >= 8 {
+            return false;
+        }
+        let mut shape = meta & 7;
+        let mut level = true;
+        match shape {
+            0 => {
+                if forward {
+                    z += 1;
+                } else {
+                    z -= 1;
+                }
+            }
+            1 => {
+                if forward {
+                    x -= 1;
+                } else {
+                    x += 1;
+                }
+            }
+            2 => {
+                if forward {
+                    x -= 1;
+                } else {
+                    x += 1;
+                    y += 1;
+                    level = false;
+                }
+                shape = 1;
+            }
+            3 => {
+                if forward {
+                    x -= 1;
+                    y += 1;
+                    level = false;
+                } else {
+                    x += 1;
+                }
+                shape = 1;
+            }
+            4 => {
+                if forward {
+                    z += 1;
+                } else {
+                    z -= 1;
+                    y += 1;
+                    level = false;
+                }
+                shape = 0;
+            }
+            5 => {
+                if forward {
+                    z += 1;
+                    y += 1;
+                    level = false;
+                } else {
+                    z -= 1;
+                }
+                shape = 0;
+            }
+            _ => {}
+        }
+        self.powered_rail_by_rail(id, x, y, z, forward, depth, shape) || level && self.powered_rail_by_rail(id, x, y - 1, z, forward, depth, shape)
+    }
+
+    /// `PoweredRailBlock.updateState`: powered by a signal beside it or by the rails connected either way.
+    fn powered_rail_update_state(&mut self, id: i32, x: i32, y: i32, z: i32, meta: i32, shape: i32) {
+        let powered = self.has_neighbor_signal(x, y, z)
+            || self.powered_rail_by_connected(id, x, y, z, meta, true, 0)
+            || self.powered_rail_by_connected(id, x, y, z, meta, false, 0);
+        let mut changed = false;
+        if powered && meta & 8 == 0 {
+            self.set_block_metadata(x, y, z, shape | 8, 3);
+            changed = true;
+        } else if !powered && meta & 8 != 0 {
+            self.set_block_metadata(x, y, z, shape, 3);
+            changed = true;
+        }
+        if changed {
+            self.update_neighbors(x, y - 1, z, id);
+            if (2..=5).contains(&shape) {
+                self.update_neighbors(x, y + 1, z, id);
+            }
+        }
+    }
+
+    /// `AbstractRailBlock.neighborChanged` + `updateState` of the rail kinds.
     pub(super) fn rail_neighbor_changed(&mut self, x: i32, y: i32, z: i32, neighbor: i32) {
+        let id = self.get_block(x, y, z);
         let meta = self.get_block_metadata(x, y, z);
-        let shape = meta;
+        let straight = id != RAIL;
+        let shape = if straight { meta & 7 } else { meta };
         let mut drop = false;
         if !self.has_solid_top(x, y - 1, z) {
             drop = true;
@@ -452,20 +584,29 @@ impl World {
         }
         if drop {
             self.break_block(x, y, z);
-        } else if neighbor > 0 && block::by_id(neighbor).is_some_and(|b| b.is_signal_source) {
-            // RailBlock.updateState: re-shape when a signal source changed next to a rail with 3 possible links
-            let n = self.rail_node(x, y, z);
-            if self.rail_count_connections(&n) == 3 {
-                self.rail_update_shape(x, y, z, false);
+        } else if id == RAIL {
+            if neighbor > 0 && block::by_id(neighbor).is_some_and(|b| b.is_signal_source) {
+                // RailBlock.updateState: re-shape when a signal source changed next to a rail with 3 possible links
+                let n = self.rail_node(x, y, z);
+                if self.rail_count_connections(&n) == 3 {
+                    self.rail_update_shape(x, y, z, false);
+                }
             }
+        } else if id != 28 {
+            self.powered_rail_update_state(id, x, y, z, meta, shape);
         }
     }
 
     /// `AbstractRailBlock.onRemoved`: a sloped rail updates the blocks around the one above it.
     pub(super) fn rail_on_removed(&mut self, x: i32, y: i32, z: i32, old: i32, old_meta: i32) {
-        let shape = old_meta;
+        let straight = old != RAIL;
+        let shape = if straight { old_meta & 7 } else { old_meta };
         if shape == 2 || shape == 3 || shape == 4 || shape == 5 {
             self.update_neighbors(x, y + 1, z, old);
+        }
+        if straight {
+            self.update_neighbors(x, y, z, old);
+            self.update_neighbors(x, y - 1, z, old);
         }
     }
 }

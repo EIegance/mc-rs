@@ -130,7 +130,7 @@ impl World {
             51 => self.fire_neighbor_changed(x, y, z),
             23 => self.dispenser_neighbor_changed(x, y, z, id),
             46 => self.tnt_check(x, y, z),
-            66 => self.rail_neighbor_changed(x, y, z, _neighbor),
+            66 | 27 | 28 | 157 => self.rail_neighbor_changed(x, y, z, _neighbor),
             // ChestBlock.neighborChanged: getBlockEntity (creates a missing one) + clearBlockCache (not modelled)
             54 => {
                 self.get_block_entity(x, y, z);

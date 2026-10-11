@@ -377,6 +377,89 @@ fn piston_state(world: &mc_core::world::World) -> (i32, i64) {
     (n, h)
 }
 
+/// Powered, activator and detector rails (seed 3, a player at spawn): 40 lines with power blocks, random ticks.
+#[test]
+fn rails_match_oracle() {
+    check_impl("worldrails.golden", 3, 300, false, true, false, "rails");
+}
+
+/// The probe's `railSetups` (see ServerProbe.railSetups): Random(87). Returns the lines by power kind and the power
+/// changes {tick, x, y, z, block}.
+fn rail_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> ([usize; 3], Vec<[i32; 5]>) {
+    let r = mc_jvm::JavaRandom::new(87);
+    let (sx, sz) = spawn;
+    let kinds = [27, 27, 27, 27, 66, 157, 28, 27];
+    let mut counts = [0usize; 3];
+    let mut actions = Vec::new();
+    for _ in 0..40 {
+        let x = sx - 40 + r.next_int_bounded(81);
+        let z = sz - 40 + r.next_int_bounded(81);
+        let axis = r.next_int_bounded(2);
+        let len = 4 + r.next_int_bounded(12);
+        let slope = r.next_int_bounded(3);
+        let pure = r.next_int_bounded(3) == 0;
+        let (mut ty, mut meta) = (Vec::new(), Vec::new());
+        for _ in 0..len {
+            let mut t = kinds[r.next_int_bounded(8) as usize];
+            let pb = r.next_int_bounded(4);
+            let mut m = if pb == 0 && t != 66 { 8 } else { 0 };
+            if pure {
+                t = 27;
+                m = 0;
+            }
+            ty.push(t);
+            meta.push(m);
+        }
+        let power = r.next_int_bounded(3);
+        let side = if power == 1 { r.next_int_bounded(len) } else { 0 };
+        let change = r.next_int_bounded(3);
+        let back = r.next_boolean();
+        let y = top_of(world, x, z);
+        if !(3..=200).contains(&y) {
+            continue;
+        }
+        counts[power as usize] += 1;
+        let (mut px, mut py, mut pz) = (0, 0, 0);
+        let (mut mx, mut my, mut mz) = (0, 0, 0);
+        for i in 0..len {
+            let (cx, cz) = if axis == 0 { (x + i, z) } else { (x, z + i) };
+            let cy = y + match slope {
+                1 => i / 3,
+                2 => (len - 1 - i) / 3,
+                _ => 0,
+            };
+            if i == len / 2 {
+                (mx, my, mz) = (cx, cy, cz);
+            }
+            world.set_block_with_metadata(cx, cy - 1, cz, 4, 0, 3);
+            world.set_block_with_metadata(cx, cy, cz, ty[i as usize], meta[i as usize], 3);
+            if power == 1 && i == side {
+                (px, pz) = if axis == 0 { (cx, cz + 1) } else { (cx + 1, cz) };
+                py = cy;
+            }
+            if power == 2 && i == len - 1 {
+                (px, pz) = if axis == 0 { (cx + 1, cz) } else { (cx, cz + 1) };
+                py = cy;
+            }
+        }
+        if power != 0 {
+            world.set_block_with_metadata(px, py, pz, 152, 0, 3);
+            if change != 0 {
+                let t = if change == 1 { 3 } else { 8 };
+                actions.push([t, px, py, pz, 0]);
+                if back {
+                    actions.push([t + 5, px, py, pz, 152]);
+                } else if change == 2 {
+                    actions.push([t + 1, mx, my, mz, 0]);
+                } else {
+                    actions.push([t + 2, mx, my - 1, mz, 0]);
+                }
+            }
+        }
+    }
+    (counts, actions)
+}
+
 /// The probe's `fireTntSetups` (see ServerProbe.fireTntSetups): Random(85).
 fn fire_tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 7] {
     let r = mc_jvm::JavaRandom::new(85);
@@ -815,6 +898,13 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             }
         }
     }
+    let mut piston_actions = Vec::new();
+    if variant == "rails" {
+        let (s, actions) = rail_setups(&mut world, (started.spawn.0, started.spawn.2));
+        eprintln!("ticks ({file}): rail lines by power kind {s:?}, {} power changes", actions.len());
+        assert!(s.iter().all(|&c| c > 0));
+        piston_actions = actions;
+    }
     world.init_weather_and_darkness();
     // as the probe: after the world's construction (the rain gradient stays 0, the darkness is the old one)
     match variant {
@@ -858,7 +948,6 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     }
     let (mut max_falling, mut items_total, mut max_items) = (0, 0, 0);
     let mut max_moving = 0;
-    let mut piston_actions = Vec::new();
     let piston_states: Vec<_> = records.iter().filter(|r| r.op == "pistonstate").collect();
     if pistons {
         let (s, actions) = piston_setups(&mut world, (started.spawn.0, started.spawn.2));

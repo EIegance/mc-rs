@@ -130,6 +130,13 @@ impl World {
             74 => {
                 self.set_block_with_metadata(x, y, z, 73, 0, 3);
             }
+            // DetectorRailBlock.tick: a pressed rail re-checks for minecarts (none exist: released)
+            28 => {
+                let m = self.get_block_metadata(x, y, z);
+                if m & 8 != 0 {
+                    self.detector_update_output_state(x, y, z, m);
+                }
+            }
             // no tick of their own (Block.tick): pumpkin, jack o'lantern, cake, carpet
             86 | 91 | 92 | 171 => {}
             // TripwireBlock.tick: only a triggered wire (meta & 1) checks its entities

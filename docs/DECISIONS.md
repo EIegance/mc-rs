@@ -1052,3 +1052,22 @@ tie-breaks, powered rails.
   `Chunk` clones share moving-block state; not exercised: entities other than items, players, world-height limits,
   two moving blocks meeting at one cell. Ray tracing through pistons / heads / moving blocks and a falling block landing
   in a moving block are still refused.
+
+## D55. Powered, activator and detector rails
+- **What:** `PoweredRailBlock` (powered rail 27, activator rail 157): `updateState` (powered by a signal beside it, or by
+  the connected rails forwards or backwards, at most 8 deep, short-circuit order), `onAdded` (shape, then
+  `neighborChanged`), `onRemoved` (neighbour updates above, at and below), the always-straight `RailNode`; the detector
+  rail (28): signals, `onAdded` / `tick` -> `updateOutputState`, random ticks. `rails.rs`, dispatch in `world.rs`.
+- **Detector rails assume no minecarts:** minecart entities are not ported, so `updateOutputState` always finds none and
+  releases a pressed rail (a pressed detector rail in an imported world would be released at its first update even with
+  a minecart on it). Comparators next to a detector panic (`updateNeighborComparators`).
+- **Oracle:** ServerProbe variant `rails` (`ticks 300 player rails`, Random(87), seed 3, a player at spawn so detector
+  rails get random ticks): 40 lines of 4..15 rails (flat, rising or falling one block per 3 cells; mixed kinds with
+  metadata 0 or 8, or pure powered-rail lines), cobblestone below each, a redstone block beside a cell / past the end
+  / none, power removed at tick 3 or 8 and restored 5 ticks later, or the middle rail / the stone under it removed.
+  Suite `worldrails`: every tick identical (World.random, LCG, pending ticks) and all 625 final chunks.
+- **Mutation check:** the 8-rail depth limit, the slope-up notification, the forward/backward power search and shape
+  selection are caught; the shape-compatibility rejections in `isPoweredByRail` (perpendicular powered rails side by side)
+  and the removal-time neighbour updates survived (equivalent or unreached).
+- **Review:** no divergence found; metadata 1-7 / 9 on powered rails and plain curved rails with raw metadata are not
+  set by the probe.

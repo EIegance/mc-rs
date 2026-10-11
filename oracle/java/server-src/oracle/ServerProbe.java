@@ -158,6 +158,7 @@ public final class ServerProbe {
                 if (world.getBlock(x, y, z) == 0) world.setBlock(x, y, z, net.minecraft.block.Block.FIRE.id);
             }
         }
+        if (variant.equals("rails")) railSetups(world);
         java.lang.reflect.Field seedField = java.util.Random.class.getDeclaredField("seed");
         seedField.setAccessible(true);
         java.lang.reflect.Field dark = Names.field(net.minecraft.world.World.class, "ambientDarkness");
@@ -169,6 +170,7 @@ public final class ServerProbe {
         java.util.List<String> lines = new java.util.ArrayList<String>();
         boolean fireTnt = variant.equals("firetnt");
         boolean tnt = variant.equals("tnt") || fireTnt;
+        boolean rails = variant.equals("rails");
         boolean pistons = variant.equals("pistons");
         boolean entities = variant.equals("entities") || tnt || pistons;
         if (entities) {
@@ -192,7 +194,7 @@ public final class ServerProbe {
             }
         }
         for (int i = 1; i <= n; i++) {
-            if (pistons) applyPistonActions(world, i);
+            if (pistons || rails) applyPistonActions(world, i);
             world.tick();
             // lightning bolts added this tick (global entities; never ticked here): listed, then dropped
             if (!entities) {
@@ -493,6 +495,76 @@ public final class ServerProbe {
                 for (int d = 1; d <= 4; d++) world.setBlockWithMetadata(x + d, y, z, 46, 0, 3);
             }
             world.setBlockWithMetadata(x, y, z, 51, 0, 3);
+        }
+    }
+
+    /**
+     * Option "rails" (after "player"; arguments `ticks n player rails`): 40 rail lines (Random(87)) within 40 blocks of
+     * spawn. Per line: x, z (81 each), axis nextInt(2) (0 along x, 1 along z), length 4 + nextInt(12), nextInt(3) (0 flat, 1 rising towards +x / +z one block every 3 cells, 2 falling), nextInt(3) == 0 (a pure line: all powered rails, metadata 0 - the per-cell draws are still made), then per cell the kind nextInt(8) (0-3 and 7 powered rail, 4 rail, 5 activator rail,
+     * 6 detector rail) and nextInt(4) (0: metadata 8 on powered / activator / detector rails, else 0); the power
+     * nextInt(3) (0 none, 1 a redstone block beside cell nextInt(length), 2 one past the last cell), the power change nextInt(3)
+     * (0 never, 1 before tick 3, 2 before tick 8) and nextBoolean (power returns 5 ticks later; else the middle cell is removed 1 tick later for change 2, the stone under it 2 ticks later for change 1). The line is at y = the
+     * first air above the column's top block; every cell gets cobblestone below it (flags 3) and is set with flags 3 in order.
+     * The power block is set last. The block changes use the piston machines' action list.
+     */
+    static void railSetups(net.minecraft.world.World world) {
+        java.util.Random r = new java.util.Random(87);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        int[] kinds = {27, 27, 27, 27, 66, 157, 28, 27};
+        for (int k = 0; k < 40; k++) {
+            int x = sx - 40 + r.nextInt(81), z = sz - 40 + r.nextInt(81);
+            int axis = r.nextInt(2);
+            int len = 4 + r.nextInt(12);
+            int slope = r.nextInt(3);
+            boolean pure = r.nextInt(3) == 0;
+            int[] type = new int[len], meta = new int[len];
+            for (int i = 0; i < len; i++) {
+                type[i] = kinds[r.nextInt(8)];
+                int pb = r.nextInt(4);
+                meta[i] = pb == 0 && type[i] != 66 ? 8 : 0;
+                if (pure) {
+                    type[i] = 27;
+                    meta[i] = 0;
+                }
+            }
+            int power = r.nextInt(3);
+            int side = power == 1 ? r.nextInt(len) : 0;
+            int change = r.nextInt(3);
+            boolean back = r.nextBoolean();
+            int y = top(world, x, z);
+            if (y < 3 || y > 200) continue;
+            int px = 0, py = 0, pz = 0, mx = 0, my = 0, mz = 0;
+            for (int i = 0; i < len; i++) {
+                int cx = axis == 0 ? x + i : x, cz = axis == 0 ? z : z + i;
+                int cy = y + (slope == 1 ? i / 3 : slope == 2 ? (len - 1 - i) / 3 : 0);
+                if (i == len / 2) {
+                    mx = cx;
+                    my = cy;
+                    mz = cz;
+                }
+                world.setBlockWithMetadata(cx, cy - 1, cz, 4, 0, 3);
+                world.setBlockWithMetadata(cx, cy, cz, type[i], meta[i], 3);
+                if (power == 1 && i == side) {
+                    px = axis == 0 ? cx : cx + 1;
+                    pz = axis == 0 ? cz + 1 : cz;
+                    py = cy;
+                }
+                if (power == 2 && i == len - 1) {
+                    px = axis == 0 ? cx + 1 : cx;
+                    pz = axis == 0 ? cz : cz + 1;
+                    py = cy;
+                }
+            }
+            if (power != 0) {
+                world.setBlockWithMetadata(px, py, pz, 152, 0, 3);
+                if (change != 0) {
+                    int t = change == 1 ? 3 : 8;
+                    pistonActions.add(new int[]{t, px, py, pz, 0});
+                    if (back) pistonActions.add(new int[]{t + 5, px, py, pz, 152});
+                    else if (change == 2) pistonActions.add(new int[]{t + 1, mx, my, mz, 0});
+                    else pistonActions.add(new int[]{t + 2, mx, my - 1, mz, 0});
+                }
+            }
         }
     }
 

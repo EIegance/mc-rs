@@ -103,6 +103,13 @@ impl World {
                 let on = matches!((f, dir), (2, 2) | (0, 3) | (1, 4) | (3, 5));
                 if on { 15 } else { 0 }
             }
+            // DetectorRailBlock: pressed = 15; the direct signal only upwards
+            28 => {
+                if self.get_block_metadata(x, y, z) & 8 == 0 {
+                    return 0;
+                }
+                if direct && dir != 1 { 0 } else { 15 }
+            }
             // RedstoneBlock: getSignal 15, no direct signal
             152 => {
                 if direct { 0 } else { 15 }

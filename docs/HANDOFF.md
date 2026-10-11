@@ -1,7 +1,7 @@
 # Handoff — state of the Rust rewrite and how to continue
 
-Written 2026-10-10, last updated 2026-10-11 (session 16, through D54). Read in this order: `CLAUDE.md` (hard rules + commands),
-this file, `docs/PROGRESS.md` (session log), `docs/DECISIONS.md` (D1–D54, the why behind everything),
+Written 2026-10-10, last updated 2026-10-11 (session 17, through D55). Read in this order: `CLAUDE.md` (hard rules + commands),
+this file, `docs/PROGRESS.md` (session log), `docs/DECISIONS.md` (D1–D55, the why behind everything),
 `docs/FIDELITY.md` (what is verified and how). `docs/PROJECT_BRIEF.md` has the long-term roadmap.
 
 ## 1. Where things stand
@@ -42,18 +42,18 @@ world view are not differential-tested yet; the world view is a stand-in rendere
 - **Plants** (D45: saplings -> trees, stems, nether wart), **night and rain** (D46), **population animals as data +
   `World.random` after generation** (D47), **ticking entities** (D48: `Entity.move`, falling blocks), **item entities**
   (D49), **primed TNT + explosions + block ray tracing** (D50), **lightning** (D51: bolts added, striking refused),
-  **fire burning TNT** (D52), **pistons + block events + moving blocks** (D54; D53: more drop rules, stairs / pane collisions).
+  **fire burning TNT** (D52), **powered / activator / detector rails** (D55), **pistons + block events + moving blocks** (D54; D53: more drop rules, stairs / pane collisions).
 - **Tick oracles** (`ServerProbe` ticks mode, test `oracle_ticks`; per tick: World.random state, LCG, weather,
   darkness, pending ticks, ticking-chunk order with injected identity hashes, entity hashes; final chunks): suites
   `worldticks*`, `worldfire`, `worldfiretnt`, `worldplayer*`, `worldplants`, `worldnight`, `worldrain`,
-  `worldfalling*`, `worldtnt`, `worldthunder`, `worldpistons`. World.random after generation is now reproduced (D47), so the probe no
+  `worldfalling*`, `worldtnt`, `worldthunder`, `worldpistons`, `worldrails`. World.random after generation is now reproduced (D47), so the probe no
   longer seeds it. Unseeded per-entity Randoms (item spawn motion, TNT's `Math.random`, horses) are pinned by a world
   listener in the probe (`ItemPinner`) that the Rust side mirrors.
 
 **Not done:** mob entities beyond population (AI uses per-entity unseeded Randoms), lightning striking entities /
 setting fire (difficulty >= 2), XP orbs (the XP amount is only counted: `World::xp_dropped`), drop rules for many
-blocks (`drops.rs` panics for an unlisted block: add them when an oracle reaches one), powered rails / detector
-rails / comparators / portals / cauldron rain, ticking entities with a player present,
+blocks (`drops.rs` panics for an unlisted block: add them when an oracle reaches one), minecarts (detector rails assume none, D55),
+comparators / portals / cauldron rain, ticking entities with a player present,
 chunk loading/unloading around a moving player, networking, the real client renderer (the client's world view is a
 preview, D39), mod loader, Vulkan renderer. Flat worlds and the Nether/End are not ported.
 
@@ -131,7 +131,7 @@ Done: population, all structures, the tick loop, fire, random ticks, plants, wea
 item / falling-block / TNT entities, explosions, lightning bolts, pistons (D31-D54). Now:
 
 1. **Small, high-value:** drop rules for the blocks explosions and fire can reach (add as panics appear), lightning
-   bolts that strike (items burn, difficulty >= 2 fire), XP orbs as entities, cauldron rain, powered rails.
+   bolts that strike (items burn, difficulty >= 2 fire), XP orbs as entities, cauldron rain.
 2. **Mob entities:** spawned mobs ticking (zombies, creepers, animals): their AI/Entity Randoms are per-entity and
    unseeded, so pin them through the probe's world listener like items (D49) - then the saves' `Entities` lists
    (masked in the golden data today, D25) can be compared.

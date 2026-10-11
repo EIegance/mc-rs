@@ -3,6 +3,21 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 17 — 2026-10-11: powered / activator / detector rails (D55)
+
+### What changed
+- Powered and activator rails (connected-rail power search), detector rails (no minecarts), rail dispatch for all four
+  kinds; probe variant `rails`, suite `worldrails`; piston probe grew heavy-block pushes (kind 8).
+
+### Verified
+- `worldrails` identical every tick and in all 625 final chunks; `worldpistons` still identical; debug + release;
+  clippy clean.
+
+### Next 3 steps
+1. Drop rules as panics appear; lightning striking entities; XP orbs.
+2. Mob entities beyond population (pin their unseeded Randoms through the probe's listener).
+3. A moving player (chunk loading/unloading), then the network protocol.
+
 ## Session 16 — 2026-10-11: pistons (D54)
 
 ### What changed
