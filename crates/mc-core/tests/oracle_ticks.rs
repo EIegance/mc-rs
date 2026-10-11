@@ -238,14 +238,14 @@ fn fire_tnt_matches_oracle() {
 }
 
 /// The probe's `fireTntSetups` (see ServerProbe.fireTntSetups): Random(85).
-fn fire_tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 6] {
+fn fire_tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 7] {
     let r = mc_jvm::JavaRandom::new(85);
     let (sx, sz) = spawn;
-    let mut counts = [0usize; 6];
-    for _ in 0..24 {
+    let mut counts = [0usize; 7];
+    for _ in 0..36 {
         let x = sx - 40 + r.next_int_bounded(81);
         let z = sz - 40 + r.next_int_bounded(81);
-        let kind = r.next_int_bounded(6);
+        let kind = r.next_int_bounded(7);
         let y = top_of(world, x, z);
         if !(2..=240).contains(&y) {
             continue;
@@ -255,6 +255,15 @@ fn fire_tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usi
             world.set_block_with_metadata(x + dx, y + dy, z, id, 0, 3);
         };
         match kind {
+            6 => {
+                set(1, 0, 46);
+                let row: [(i32, i32); 13] =
+                    [(52, 0), (101, 0), (102, 0), (103, 0), (86, 0), (91, 0), (99, 14), (100, 14), (110, 0), (60, 0), (98, 2), (170, 0), (19, 0)];
+                for (i, (id, meta)) in row.iter().enumerate() {
+                    let i = i as i32;
+                    world.set_block_with_metadata(x - 2 + i % 6, y + i / 6 - 1, z + 1 + (i % 2), *id, *meta, 3);
+                }
+            }
             5 => {
                 set(1, 0, 46);
                 let row: [(i32, i32); 20] = [

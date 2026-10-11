@@ -63,11 +63,12 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// bookshelf, doors, ladder, iron bars, stone bricks, end portal frame (no callbacks); stairs (`StairsBlock.onRemoved`
 /// is the base block's: cobblestone, stone bricks); the stone button unpowered (a pressed one panics).
 /// Soul sand, melon, stems, nether wart: no `onRemoved` (Block's no-op).
-const REMOVABLE: [i32; 107] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39,
-    40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74,
-    77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 93, 94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109,
-    110, 111, 115, 118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 152, 170, 171, 173,
+const REMOVABLE: [i32; 109] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38,
+    39, 40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73,
+    74, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 93, 94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106,
+    107, 109, 110, 111, 115, 118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 152, 170,
+    171, 173,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported (block entities: only chest and mob spawner): the blocks
@@ -78,11 +79,12 @@ const REMOVABLE: [i32; 107] = [
 /// Strongholds: double slab, bookshelf, doors, ladder, iron bars, stone bricks, end portal frame, stone button (no
 /// `onAdded`); stairs (`StairsBlock.onAdded`: its own `neighborChanged`, not overridden, then the base block's).
 /// Soul sand, melon, stems, nether wart: no `onAdded` (Block's no-op).
-const PLACEABLE: [i32; 105] = [
-    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39, 40,
-    43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74, 77,
-    78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 93, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109, 110, 111,
-    115, 118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 152, 170, 171, 173,
+const PLACEABLE: [i32; 107] = [
+    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38,
+    39, 40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73,
+    74, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 93, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107,
+    109, 110, 111, 115, 118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 152, 170, 171,
+    173,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -1016,8 +1018,8 @@ impl World {
             // getBlockEntityAt: create the block entity if missing (clearBlockCache: not modelled)
             self.get_block_entity(wx, y, wz);
         }
-        if id == 86 {
-            // PumpkinBlock.onAdded: two snow blocks below make a snow golem; two iron blocks below with two more
+        if id == 86 || id == 91 {
+            // PumpkinBlock.onAdded (pumpkin and jack o'lantern): two snow blocks below make a snow golem; two iron blocks below with two more
             // across make an iron golem. Entities are not ported: refuse rather than diverge.
             let (b1, b2) = (self.get_block(wx, y - 1, wz), self.get_block(wx, y - 2, wz));
             assert!(!(b1 == 80 && b2 == 80), "snow golem creation not ported yet");

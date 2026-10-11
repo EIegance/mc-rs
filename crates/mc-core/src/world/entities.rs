@@ -398,6 +398,10 @@ impl World {
                         let id = self.get_block(x, y, z);
                         if id == 85 || id == 113 {
                             self.fence_collisions(id, x, y, z, b, &mut out);
+                        } else if block::by_id(id).is_some_and(|p| p.class == "StairsBlock") {
+                            self.stairs_collisions(x, y, z, b, &mut out);
+                        } else if id == 101 || id == 102 {
+                            self.pane_collisions(id, x, y, z, b, &mut out);
                         } else if id > 0 && block::by_id(id).is_some() {
                             if let Some(c) = self.collision_box(id, x, y, z) {
                                 if b.intersects(&c) {
@@ -494,6 +498,175 @@ impl World {
             26 | 54 | 145 | 146 | 151 => panic!("collision box of block {id} (bounds from updateShape state) not ported"),
             _ if DEFAULT_COLLISION.contains(&id) => Some(table(&props.shape)),
             other => panic!("collision box of block {other} ({}) not ported", props.class),
+        }
+    }
+
+    /// `StairsBlock.isStair(block)` at a position.
+    fn is_stair_at(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let id = self.get_block(x, y, z);
+        id > 0 && block::by_id(id).is_some_and(|p| p.class == "StairsBlock")
+    }
+
+    /// `isStairSameHalfSameFacing(x, y, z, metadata)`.
+    fn stair_same(&mut self, x: i32, y: i32, z: i32, meta: i32) -> bool {
+        self.is_stair_at(x, y, z) && self.get_block_metadata(x, y, z) == meta
+    }
+
+    /// `StairsBlock.addCollisions`: the base half slab, then the "inner stair" shape, then (for an inner stair beside a
+    /// stair that makes a corner) the step shape; each box added if it meets `b`. All shape values are floats.
+    fn stairs_collisions(&mut self, x: i32, y: i32, z: i32, b: &Aabb, out: &mut Vec<Aabb>) {
+        let meta = self.get_block_metadata(x, y, z);
+        let mut add = |s: [f32; 6]| {
+            let c = Aabb::new(
+                x as f64 + s[0] as f64,
+                y as f64 + s[1] as f64,
+                z as f64 + s[2] as f64,
+                x as f64 + s[3] as f64,
+                y as f64 + s[4] as f64,
+                z as f64 + s[5] as f64,
+            );
+            if b.intersects(&c) {
+                out.push(c);
+            }
+        };
+        // setBaseShapeForCollisions
+        add(if meta & 4 != 0 { [0.0, 0.5, 0.0, 1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0, 1.0, 0.5, 1.0] });
+        // isInnerStair
+        let dir = meta & 3;
+        let (mut y0, mut y1) = (0.5f32, 1.0f32);
+        if meta & 4 != 0 {
+            y0 = 0.0;
+            y1 = 0.5;
+        }
+        let (mut x0, mut x1, mut z0, mut z1) = (0.0f32, 1.0f32, 0.0f32, 0.5f32);
+        let mut inner = true;
+        // (neighbour offset, the facings that matter) per facing, as in the original's four branches
+        match dir {
+            0 | 1 => {
+                if dir == 0 {
+                    x0 = 0.5;
+                } else {
+                    x1 = 0.5;
+                }
+                z1 = 1.0;
+                let nx = if dir == 0 { x + 1 } else { x - 1 };
+                let nm = self.get_block_metadata(nx, y, z);
+                if self.is_stair_at(nx, y, z) && (meta & 4) == (nm & 4) {
+                    let f = nm & 3;
+                    if f == 3 && !self.stair_same(x, y, z + 1, meta) {
+                        z1 = 0.5;
+                        inner = false;
+                    } else if f == 2 && !self.stair_same(x, y, z - 1, meta) {
+                        z0 = 0.5;
+                        inner = false;
+                    }
+                }
+            }
+            _ => {
+                if dir == 2 {
+                    z0 = 0.5;
+                    z1 = 1.0;
+                }
+                let nz = if dir == 2 { z + 1 } else { z - 1 };
+                let nm = self.get_block_metadata(x, y, nz);
+                if self.is_stair_at(x, y, nz) && (meta & 4) == (nm & 4) {
+                    let f = nm & 3;
+                    if f == 1 && !self.stair_same(x + 1, y, z, meta) {
+                        x1 = 0.5;
+                        inner = false;
+                    } else if f == 0 && !self.stair_same(x - 1, y, z, meta) {
+                        x0 = 0.5;
+                        inner = false;
+                    }
+                }
+            }
+        }
+        add([x0, y0, z0, x1, y1, z1]);
+        // setStepShapeForCollisions
+        if inner {
+            let (mut sx0, mut sx1, mut sz0, mut sz1) = (0.0f32, 0.5f32, 0.5f32, 1.0f32);
+            let mut step = false;
+            match dir {
+                0 | 1 => {
+                    let nx = if dir == 0 { x - 1 } else { x + 1 };
+                    let nm = self.get_block_metadata(nx, y, z);
+                    if self.is_stair_at(nx, y, z) && (meta & 4) == (nm & 4) {
+                        if dir == 1 {
+                            sx0 = 0.5;
+                            sx1 = 1.0;
+                        }
+                        let f = nm & 3;
+                        if f == 3 && !self.stair_same(x, y, z - 1, meta) {
+                            sz0 = 0.0;
+                            sz1 = 0.5;
+                            step = true;
+                        } else if f == 2 && !self.stair_same(x, y, z + 1, meta) {
+                            sz0 = 0.5;
+                            sz1 = 1.0;
+                            step = true;
+                        }
+                    }
+                }
+                _ => {
+                    let nz = if dir == 2 { z - 1 } else { z + 1 };
+                    let nm = self.get_block_metadata(x, y, nz);
+                    if self.is_stair_at(x, y, nz) && (meta & 4) == (nm & 4) {
+                        if dir == 2 {
+                            sz0 = 0.0;
+                            sz1 = 0.5;
+                        }
+                        let f = nm & 3;
+                        if f == 1 && !self.stair_same(x - 1, y, z, meta) {
+                            step = true;
+                        } else if f == 0 && !self.stair_same(x + 1, y, z, meta) {
+                            sx0 = 0.5;
+                            sx1 = 1.0;
+                            step = true;
+                        }
+                    }
+                }
+            }
+            if step {
+                add([sx0, y0, sz0, sx1, y1, sz1]);
+            }
+        }
+    }
+
+    /// `PaneBlock.addCollisions` (iron bars, glass panes): up to two bars along x and two along z, thin (0.4375 ..
+    /// 0.5625), full height, extended towards connected sides; each added if it meets the box.
+    fn pane_collisions(&mut self, id: i32, x: i32, y: i32, z: i32, b: &Aabb, out: &mut Vec<Aabb>) {
+        // PaneBlock.shouldConnectTo: an opaque cube, the same pane, or glass
+        let connects = |w: &mut World, bx: i32, bz: i32| {
+            let o = w.get_block(bx, y, bz);
+            block::is_solid_render(o) || o == id || o == 20
+        };
+        let n = connects(self, x, z - 1);
+        let s = connects(self, x, z + 1);
+        let w = connects(self, x - 1, z);
+        let e = connects(self, x + 1, z);
+        let mut add = |x0: f32, z0: f32, x1: f32, z1: f32| {
+            let c = Aabb::new(x as f64 + x0 as f64, y as f64, z as f64 + z0 as f64, x as f64 + x1 as f64, y as f64 + 1.0, z as f64 + z1 as f64);
+            if b.intersects(&c) {
+                out.push(c);
+            }
+        };
+        if (!w || !e) && (w || e || n || s) {
+            if w && !e {
+                add(0.0, 0.4375, 0.5, 0.5625);
+            } else if !w && e {
+                add(0.5, 0.4375, 1.0, 0.5625);
+            }
+        } else {
+            add(0.0, 0.4375, 1.0, 0.5625);
+        }
+        if (!n || !s) && (w || e || n || s) {
+            if n && !s {
+                add(0.4375, 0.0, 0.5625, 0.5);
+            } else if !n && s {
+                add(0.4375, 0.5, 0.5625, 1.0);
+            }
+        } else {
+            add(0.4375, 0.0, 0.5625, 1.0);
         }
     }
 

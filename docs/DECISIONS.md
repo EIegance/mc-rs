@@ -1011,3 +1011,14 @@ tie-breaks, powered rails.
   wool / bookshelf rules are **not exercised** by the oracle yet (drops of unreached blocks still panic when a rule is
   missing: chests, spawners (XP draws), furnaces, pistons, signs, glass panes, melons / pumpkins are the next ones).
 
+## D53. Drop rules for structure and terrain blocks; stairs and pane collision boxes
+- **What:** drop rules: mob spawner (no item, `15 + nextInt(15) + nextInt(15)` XP), melon (`min(3 + nextInt(5) + nextInt(1), 9)`),
+  huge mushroom blocks (`max(nextInt(10) - 7, 0)`), glass panes (the roll, no item), iron bars, pumpkin, jack o'lantern,
+  hay, sponge, mycelium / farmland (dirt), stone bricks (damage = metadata), furnaces, dispensers, pistons, chests.
+  `PumpkinBlock.onAdded`'s golem checks now apply to jack o'lanterns too (it is the same code). Item entities falling past
+  `StairsBlock` (base slab, inner-stair shape, corner step - three boxes, all float arithmetic) and `PaneBlock`
+  (iron bars, glass panes: up to two bars per axis) now collide: `entities.rs`.
+- **Oracle:** `worldfiretnt` grew a second target row (kind 6) and 36 sites: 1,274 item entities (536 at once), up to 35
+  primed TNT, identical every tick and in all final chunks. Mutation check: the stairs base slab is caught; the pane box
+  mutant survived (its branch is not hit), and ray tracing through stairs / panes is still refused.
+

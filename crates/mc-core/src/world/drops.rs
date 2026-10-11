@@ -39,6 +39,12 @@ enum Drop {
     Ore { item: i32, damage: i32, lapis: bool, xp: Option<(i32, i32)> },
     /// Slabs (`SlabBlock`): `count` of the single slab item (2 for a double slab), damage `metadata & 7`.
     Slab(i32, i32),
+    /// Mob spawner: no item (count 0), then `15 + nextInt(15) + nextInt(15)` XP.
+    Spawner,
+    /// Melon: count `min(3 + nextInt(5) + nextInt(1), 9)` melon slices.
+    Melon,
+    /// Huge mushroom blocks: count `max(nextInt(10) - 7, 0)` of the mushroom item `item`.
+    HugeMushroom(i32),
     /// Glowstone: count `2 + nextInt(3) + nextInt(1)` clamped to 1..4, dust.
     Glowstone,
     /// Redstone ore (`RedstoneOreBlock`): count `4 + nextInt(2) + nextInt(1)`, then `1 + nextInt(5)` XP.
@@ -66,6 +72,19 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         125 => Drop::Slab(126, 2),
         58 | 85 | 53 | 67 | 108 | 109 | 128 | 134 | 135 | 136 => Drop::Item(id, 0),
         89 => Drop::Glowstone,
+        52 => Drop::Spawner,
+        // iron bars, pumpkin, jack o'lantern, hay, sponge, furnace (lit too), dispenser, pistons, chest: themselves
+        101 | 86 | 91 | 170 | 19 | 23 | 29 | 33 | 54 => Drop::Item(id, 0),
+        61 | 62 => Drop::Item(61, 0),
+        // glass panes: PaneBlock without drops (an item of 0 after the chance roll)
+        102 => Drop::Item(0, 0),
+        103 => Drop::Melon,
+        99 => Drop::HugeMushroom(39),
+        100 => Drop::HugeMushroom(40),
+        // mycelium and farmland drop what dirt drops
+        110 | 60 => Drop::Item(3, 0),
+        // StonebrickBlock: damage = metadata
+        98 => Drop::Item(98, meta),
         14 | 15 => Drop::Ore { item: id, damage: 0, lapis: false, xp: None },
         16 => Drop::Ore { item: 263, damage: 0, lapis: false, xp: Some((0, 2)) },
         21 => Drop::Ore { item: 351, damage: 4, lapis: true, xp: Some((2, 5)) },
@@ -214,6 +233,26 @@ impl World {
                 for _ in 0..n {
                     if !(self.random.next_float() > luck) {
                         self.drop_item(x, y, z, item, meta & 7);
+                    }
+                }
+            }
+            Drop::Spawner => {
+                let amount = 15 + self.random.next_int_bounded(15) + self.random.next_int_bounded(15);
+                self.drop_xp(amount);
+            }
+            Drop::Melon => {
+                let n = (3 + self.random.next_int_bounded(5) + self.random.next_int_bounded(1)).min(9);
+                for _ in 0..n {
+                    if !(self.random.next_float() > luck) {
+                        self.drop_item(x, y, z, 360, 0);
+                    }
+                }
+            }
+            Drop::HugeMushroom(item) => {
+                let n = (self.random.next_int_bounded(10) - 7).max(0);
+                for _ in 0..n {
+                    if !(self.random.next_float() > luck) {
+                        self.drop_item(x, y, z, item, 0);
                     }
                 }
             }
