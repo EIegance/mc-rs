@@ -957,3 +957,26 @@ tie-breaks, powered rails.
   in rain, the void, the 6000-tick despawn (entities stop at the 1200-tick idle timeout), push-out tie-breaks, the
   liquid surface check, the lava box's exact height.
 
+## D50. Primed TNT, explosions, block ray tracing
+- **What:** `world::explosion`: `PrimedTntEntity.tick` (falls like a falling block; at fuse 0 it is removed and
+  explodes with power 4), `ServerWorld.explode` = `Explosion.damageEntities` + `damageBlocks(false)`: 1352 rays
+  (strength `power * (0.7 + nextFloat * 0.6)` from World.random, minus `(resistance / 5 + 0.3) * 0.3` per block and
+  0.225 per 0.3 step), the reached positions in a `HashSet<BlockPos>` whose JDK iteration order is the destruction
+  order (tree bins refused: their order would come from identity hashes); entities within twice the power (the
+  `World.getEntities` section clamping) hurt (items) and pushed by `(1 - distance) * density`, density from
+  `World.getBlockDensity` (a float-stepped grid of rays, `World.rayTrace` with each block's `updateShape` /
+  `rayTrace`: snow layers, slabs, fences, torches; the default on the rest; others refused); then the sound's two
+  floats, and per block: drops with chance 1 / power, removal (flags 3), `onExploded` (TNT primes with fuse
+  `nextInt(20) + 10`). `TntBlock` ignites from a signal (`onAdded` / `neighborChanged`). The redstone block is placeable.
+- **Drops with a chance:** `drop_items_luck` (`Block.dropItems(..., luck, 0)`: each base drop only if
+  `!(nextFloat() > luck)`; leaves, cocoa and wart ignore it); new rules: stone, grass, dirt, cobblestone, sand,
+  gravel (flint `nextInt(10) == 0` after the roll), logs, clay (4 balls), redstone block.
+- **Pinned randomness:** primed TNT's x / z velocity comes from a `Math.random` angle; the oracle's listener sets it
+  for the k-th TNT from `new Random(7000 + k)`, sin / cos as `StrictMath` (so it is a value `Math.random` could give);
+  the port does the same.
+- **Oracle:** ServerProbe ticks option `tnt` (with the entity ticks) and `tntSetups` (Random(83): 16 TNT sites with
+  chains, items, sand above, double TNT, a TNT block powered by a block of redstone); suite `worldtnt` (seed 42, 400
+  ticks): primed TNT (up to 21 at once), falling blocks, 435 item entities - identical every tick (TNT, item and
+  falling-block hashes, World.random) and all 625 final chunks. Mutants 14 of 17 caught; survivors: the landing bounce
+  (equivalent: the move already zeroed the velocity), the torch's ray shape and gravel's flint roll (not reached).
+

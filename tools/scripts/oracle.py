@@ -92,6 +92,8 @@ WORLDS = {
     # sand / gravel blocks over air and water); entities tick for the first 1200 ticks only (no players: idle timeout)
     "worldfalling": {"level-seed": "3", "level-type": "DEFAULT", "mode": "ticks 1300 entities"},
     "worldfalling42": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 1300 entities"},
+    # primed TNT and explosions (seed 42: snowy taiga, no village at spawn) with the entity ticks
+    "worldtnt": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 400 tnt"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)
     "worldfeatures": {"level-seed": "42", "level-type": "DEFAULT", "mode": "features"},
 }

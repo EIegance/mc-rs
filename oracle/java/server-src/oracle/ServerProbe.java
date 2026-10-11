@@ -61,7 +61,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : (args.length > 3 && args[3].equals("entities") ? "entities" : "")));
+                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt")) ? args[3] : "")));
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
@@ -161,7 +161,8 @@ public final class ServerProbe {
         java.lang.reflect.Field ticking = Names.field(net.minecraft.world.World.class, "tickingChunks");
         ticking.setAccessible(true);
         java.util.List<String> lines = new java.util.ArrayList<String>();
-        boolean entities = variant.equals("entities");
+        boolean tnt = variant.equals("tnt");
+        boolean entities = variant.equals("entities") || tnt;
         if (entities) {
             // every entity from generation is removed first (animal AI, villagers and minecarts would tick with their
             // own unseeded Randoms): only the entities the ticks make remain - falling blocks
@@ -171,15 +172,19 @@ public final class ServerProbe {
             @SuppressWarnings("unchecked")
             java.util.List<Object> listeners = (java.util.List<Object>) Names.field(net.minecraft.world.World.class, "eventListeners").get(world);
             listeners.add(new ItemPinner());
-            fallSetups(world);
-            itemSetups(world);
+            if (tnt) {
+                tntSetups(world);
+            } else {
+                fallSetups(world);
+                itemSetups(world);
+            }
         }
         for (int i = 1; i <= n; i++) {
             world.tick();
             if (entities) {
                 world.tickEntities();
                 lines.addAll(entityState(world, i));
-                if (i == 1190) lateSand(world);
+                if (i == 1190 && !tnt) lateSand(world);
             }
             net.minecraft.world.WorldData d = world.getData();
             long state = ((java.util.concurrent.atomic.AtomicLong) seedField.get(random)).get();
@@ -392,6 +397,36 @@ public final class ServerProbe {
         }
     }
 
+    /**
+     * Option "tnt" (with the entity ticks): 16 explosion sites (Random(83)) within 40 blocks of spawn, at y = the first
+     * air above the column's top block; a primed TNT entity at (x + 0.5, y, z + 0.5) (fuse 80; its motion pinned by
+     * ItemPinner), kind nextInt(6): 0 alone; 1 a TNT block at x + 2 (set off by the blast, random fuse); 2 three
+     * cobblestone items around it; 3 sand at y + 4 above it; 4 a second TNT entity at z + 1; 5 a block of redstone at
+     * z + 3 and a TNT block at z + 4 (powered when placed: it ignites at once, fuse 80). Blocks are set with flags 3.
+     */
+    static void tntSetups(net.minecraft.world.World world) {
+        java.util.Random r = new java.util.Random(83);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        for (int k = 0; k < 16; k++) {
+            int x = sx - 40 + r.nextInt(81), z = sz - 40 + r.nextInt(81);
+            int kind = r.nextInt(6);
+            int y = top(world, x, z);
+            if (y < 2 || y > 240) continue;
+            world.addEntity(new net.minecraft.entity.PrimedTntEntity(world, x + 0.5, y, z + 0.5, null));
+            if (kind == 1) world.setBlockWithMetadata(x + 2, y, z, 46, 0, 3);
+            else if (kind == 2) {
+                item(world, x + 1.5, y + 0.5, z + 0.5, 4, 1, 0);
+                item(world, x - 0.5, y + 0.5, z + 0.5, 4, 2, 0);
+                item(world, x + 0.5, y + 0.5, z + 2.5, 4, 3, 0);
+            } else if (kind == 3) world.setBlockWithMetadata(x, y + 4, z, 12, 0, 3);
+            else if (kind == 4) world.addEntity(new net.minecraft.entity.PrimedTntEntity(world, x + 0.5, y, z + 1.5, null));
+            else if (kind == 5) {
+                world.setBlockWithMetadata(x, y, z + 3, 152, 0, 3);
+                world.setBlockWithMetadata(x, y, z + 4, 46, 0, 3);
+            }
+        }
+    }
+
     /** Five sand blocks at y 200 placed after tick 1190 (Random(80)): still falling when entities stop ticking. */
     static void lateSand(net.minecraft.world.World world) {
         java.util.Random r = new java.util.Random(80);
@@ -542,6 +577,19 @@ public final class ServerProbe {
             throw new RuntimeException(ex);
         }
         out.add("itemstate i:" + tick + " i:" + in + " l:" + ih);
+        long th = 0;
+        int tn = 0;
+        for (Object o : world.entities) {
+            if (o instanceof net.minecraft.entity.PrimedTntEntity && !((net.minecraft.entity.Entity) o).removed) {
+                net.minecraft.entity.PrimedTntEntity e = (net.minecraft.entity.PrimedTntEntity) o;
+                tn++;
+                for (double v : new double[]{e.x, e.y, e.z, e.velocityX, e.velocityY, e.velocityZ})
+                    th = th * 31 + Double.doubleToRawLongBits(v);
+                th = th * 31 + e.fuseTimer;
+                th = th * 31 + (e.onGround ? 1 : 0);
+            }
+        }
+        out.add("tntstate i:" + tick + " i:" + tn + " l:" + th);
         return out;
     }
 
@@ -557,8 +605,18 @@ public final class ServerProbe {
         static final java.util.List<String> spawned = new java.util.ArrayList<String>();
         static int serial;
 
+        static int tntSerial;
+
         @Override
         public void notifyEntityAdded(net.minecraft.entity.Entity e) {
+            if (e instanceof net.minecraft.entity.PrimedTntEntity) {
+                // the constructor's Math.random angle: from new Random(7000 + k), sin / cos as StrictMath
+                java.util.Random r = new java.util.Random(7000 + tntSerial++);
+                float a = (float) (r.nextFloat() * (float) Math.PI * 2.0);
+                e.velocityX = -((float) StrictMath.sin(a)) * 0.02F;
+                e.velocityZ = -((float) StrictMath.cos(a)) * 0.02F;
+                return;
+            }
             if (!(e instanceof net.minecraft.entity.ItemEntity)) return;
             int k = serial++;
             java.util.Random r = new java.util.Random(9000 + k);

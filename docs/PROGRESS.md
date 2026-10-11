@@ -17,9 +17,11 @@
 - Item entities (D49): drops are real entities; spawn randomness pinned by a world listener in the probe; chunk entity
   sections; identical every tick in both entity suites with targeted item set-ups; 21/24 mutants caught.
 
+- Primed TNT and explosions (D50) with block ray tracing; suite `worldtnt` identical every tick.
+
 ### Next 3 steps
-1. Primed TNT and explosions (TNT ignition by fire / redstone, `Explosion` with its rays and drops).
-2. Lightning (an entity) and thunder runs.
+1. Lightning (an entity) and thunder runs; fire igniting TNT.
+2. Mob entities as data beyond population (their AI uses per-entity unseeded Randoms: pin like items).
 3. A player that moves (chunk loading / unloading), then the network protocol.
 
 ## Session 13 — 2026-10-10: population animals, World.random after generation (D47)

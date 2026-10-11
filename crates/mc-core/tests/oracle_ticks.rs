@@ -219,6 +219,77 @@ fn top_of(world: &mut mc_core::world::World, x: i32, z: i32) -> i32 {
     y
 }
 
+/// Primed TNT and explosions (seed 42): 16 TNT sites with chains, items, sand, a powered TNT block.
+#[test]
+fn tnt_matches_oracle() {
+    check_impl("worldtnt.golden", 42, 400, false, false, false, "tnt");
+}
+
+/// The probe's `tntSetups` (see ServerProbe.tntSetups): Random(83).
+fn tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 6] {
+    use mc_core::entity::{Entity, ItemEntity, PrimedTntEntity};
+    let r = mc_jvm::JavaRandom::new(83);
+    let (sx, sz) = spawn;
+    let mut counts = [0usize; 6];
+    let item = |w: &mut mc_core::world::World, x: f64, y: f64, z: f64, count: i32| {
+        w.add_entity(Entity::Item(ItemEntity::new(x, y, z, mc_core::item::ItemStack::new(4, count, 0))));
+    };
+    for _ in 0..16 {
+        let x = sx - 40 + r.next_int_bounded(81);
+        let z = sz - 40 + r.next_int_bounded(81);
+        let kind = r.next_int_bounded(6);
+        let y = top_of(world, x, z);
+        if !(2..=240).contains(&y) {
+            continue;
+        }
+        counts[kind as usize] += 1;
+        let (fx, fy, fz) = (x as f64, y as f64, z as f64);
+        world.add_entity(Entity::PrimedTnt(PrimedTntEntity::new(fx + 0.5, fy, fz + 0.5)));
+        match kind {
+            1 => {
+                world.set_block_with_metadata(x + 2, y, z, 46, 0, 3);
+            }
+            2 => {
+                item(world, fx + 1.5, fy + 0.5, fz + 0.5, 1);
+                item(world, fx - 0.5, fy + 0.5, fz + 0.5, 2);
+                item(world, fx + 0.5, fy + 0.5, fz + 2.5, 3);
+            }
+            3 => {
+                world.set_block_with_metadata(x, y + 4, z, 12, 0, 3);
+            }
+            4 => {
+                world.add_entity(Entity::PrimedTnt(PrimedTntEntity::new(fx + 0.5, fy, fz + 1.5)));
+            }
+            5 => {
+                world.set_block_with_metadata(x, y, z + 3, 152, 0, 3);
+                world.set_block_with_metadata(x, y, z + 4, 46, 0, 3);
+            }
+            _ => {}
+        }
+    }
+    counts
+}
+
+/// The probe's TNT hash: position, velocity, fuse, onGround.
+fn tnt_state(world: &mc_core::world::World) -> (i32, i64) {
+    let mut h: i64 = 0;
+    let mut n = 0;
+    for e in world.entities() {
+        let mc_core::entity::Entity::PrimedTnt(t) = e else { continue };
+        if t.base.removed {
+            continue;
+        }
+        n += 1;
+        let b = &t.base;
+        for v in [b.x, b.y, b.z, b.velocity_x, b.velocity_y, b.velocity_z] {
+            h = h.wrapping_mul(31).wrapping_add(v.to_bits() as i64);
+        }
+        h = h.wrapping_mul(31).wrapping_add(t.fuse as i64);
+        h = h.wrapping_mul(31).wrapping_add(b.on_ground as i64);
+    }
+    (n, h)
+}
+
 /// The probe's falling-block hash (ServerProbe.entityState): x, y, z, velocityY bits, fallingTicks, onGround.
 fn falling_state(world: &mc_core::world::World) -> (i32, i64) {
     let mut h: i64 = 0;
@@ -523,7 +594,10 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         _ => {}
     }
     let states: Vec<_> = records.iter().filter(|r| r.op == "tickstate").collect();
-    let entities = variant == "entities";
+    let tnt = variant == "tnt";
+    let entities = variant == "entities" || tnt;
+    let tnt_states: Vec<_> = records.iter().filter(|r| r.op == "tntstate").collect();
+    let mut max_tnt = 0;
     let ent_states: Vec<_> = records.iter().filter(|r| r.op == "entstate").collect();
     let item_states: Vec<_> = records.iter().filter(|r| r.op == "itemstate").collect();
     let mut ent_items = std::collections::BTreeMap::<i32, Vec<(i32, i32, i32)>>::new();
@@ -537,9 +611,14 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         world.entity_sections.clear();
         world.item_spawns.clear();
         world.item_serial = 0;
+        world.tnt_serial = 0;
     }
     let (mut max_falling, mut items_total, mut max_items) = (0, 0, 0);
-    if entities {
+    if tnt {
+        let s = tnt_setups(&mut world, (started.spawn.0, started.spawn.2));
+        eprintln!("ticks ({file}): TNT sites by kind {s:?}");
+        assert!(s.iter().all(|&c| c > 0));
+    } else if entities {
         let s = fall_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): falling-block targets by kind {s:?}");
         assert!(s.iter().all(|&c| c > 0));
@@ -577,7 +656,13 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             let g = item_states[k];
             assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: item entities (count, hash of position / velocity / age / delay / health / stack / ground)");
             max_items = max_items.max(n);
-            if t == 1190 {
+            if tnt {
+                let (n, h) = tnt_state(&world);
+                let g = tnt_states[k];
+                assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: primed TNT (count, hash of position / velocity / fuse / ground)");
+                max_tnt = max_tnt.max(n);
+            }
+            if t == 1190 && !tnt {
                 late_sand(&mut world, (started.spawn.0, started.spawn.2));
             }
         }
@@ -643,7 +728,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         assert!(p.iter().all(|&c| c > 0));
     }
     if entities {
-        eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities added, up to {max_items} at once, identical every tick");
+        eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities added, up to {max_items} at once, primed TNT up to {max_tnt} at once, identical every tick");
         assert!(max_falling > 0 && items_total > 0);
     }
     let golden: Vec<_> = records.iter().filter(|r| r.op == "worldchunk").collect();

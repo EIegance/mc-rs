@@ -1,0 +1,426 @@
+//! Primed TNT and explosions (`PrimedTntEntity`, `Explosion` through `ServerWorld.explode`), block ray tracing for
+//! the blast density (`World.rayTrace`, `Block.rayTrace` with each block's `updateShape`), bug-for-bug.
+//!
+//! Not ported (panics): ray tracing through blocks whose `updateShape` / `rayTrace` overrides are not met yet (stairs,
+//! doors, rails, ...), explosion fire (`createFire`: not for TNT), tree bins in the blast's block set (their order
+//! would come from identity hashes), damage to living entities (none exist).
+
+// vanilla's chance tests are kept literally: `!(f > luck)` is not `f <= luck` for NaN
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use super::*;
+use crate::chunk::BlockPos;
+use crate::entity::{Aabb, Entity, PrimedTntEntity};
+use crate::math_helper::{floor_d, sqrt_d};
+use mc_jvm::JavaHashMap;
+
+impl World {
+    /// `PrimedTntEntity.tick`: falls like a falling block (gravity 0.04, drag 0.98, on the ground 0.7 and a -0.5
+    /// bounce); when the fuse (80) runs out it is removed and explodes with power 4 at its position.
+    pub(super) fn tnt_tick(&mut self, t: &mut PrimedTntEntity) {
+        t.base.velocity_y -= 0.04f32 as f64;
+        let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
+        // damage does nothing to it; a fizz would draw from its own (unobservable) Random
+        self.move_entity(&mut t.base, vx, vy, vz, false);
+        t.base.velocity_x *= 0.98f32 as f64;
+        t.base.velocity_y *= 0.98f32 as f64;
+        t.base.velocity_z *= 0.98f32 as f64;
+        if t.base.on_ground {
+            t.base.velocity_x *= 0.7f32 as f64;
+            t.base.velocity_z *= 0.7f32 as f64;
+            t.base.velocity_y *= -0.5;
+        }
+        let fuse = t.fuse;
+        t.fuse -= 1;
+        if fuse <= 0 {
+            t.base.removed = true;
+            let (x, y, z, id) = (t.base.x, t.base.y, t.base.z, t.base.id);
+            self.explode(Some(id), x, y, z, 4.0);
+        }
+    }
+
+    /// `TntBlock.onExploded`: a primed TNT at the block centre (float) with a fuse of `nextInt(20) + 10`.
+    fn tnt_on_exploded(&mut self, x: i32, y: i32, z: i32) {
+        let mut t = PrimedTntEntity::new((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);
+        t.fuse = self.random.next_int_bounded(t.fuse / 4) + t.fuse / 8;
+        self.add_entity(Entity::PrimedTnt(t));
+    }
+
+    /// `TntBlock.ignite` with metadata 1 (`onBroken` from a signal): a primed TNT at the block centre, fuse 80.
+    pub(super) fn tnt_ignite(&mut self, x: i32, y: i32, z: i32) {
+        let t = PrimedTntEntity::new((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);
+        self.add_entity(Entity::PrimedTnt(t));
+    }
+
+    /// `ServerWorld.explode(source, x, y, z, power, false, true)`: `damageEntities` then `damageBlocks(false)`.
+    pub fn explode(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32) {
+        let blocks = self.explosion_damage_entities(source, x, y, z, power);
+        self.explosion_damage_blocks(&blocks, power);
+    }
+
+    /// `Explosion.damageEntities`: 1352 rays from the faces of a 16^3 grid, each with strength
+    /// `power * (0.7 + nextFloat * 0.6)` (World.random) losing `(resistance / 5 + 0.3) * 0.3` per solid block and 0.225
+    /// per 0.3 step; the positions reached with strength left, as a `HashSet` (its iteration order is the blast
+    /// order). Then every entity within twice the power is hurt and pushed by `(1 - distance) * density`.
+    fn explosion_damage_entities(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32) -> Vec<BlockPos> {
+        let range = 16;
+        let mut set: JavaHashMap<(), BlockPos> = JavaHashMap::new();
+        for i in 0..range {
+            for j in 0..range {
+                for k in 0..range {
+                    if !(i == 0 || i == range - 1 || j == 0 || j == range - 1 || k == 0 || k == range - 1) {
+                        continue;
+                    }
+                    let d = |v: i32| (v as f32 / (range as f32 - 1.0f32) * 2.0f32 - 1.0f32) as f64;
+                    let (dx, dy, dz) = (d(i), d(j), d(k));
+                    let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                    let (dx, dy, dz) = (dx / len, dy / len, dz / len);
+                    let mut strength = power * (0.7f32 + self.random.next_float() * 0.6f32);
+                    let (mut px, mut py, mut pz) = (x, y, z);
+                    let step = 0.3f32;
+                    while strength > 0.0 {
+                        let (bx, by, bz) = (floor_d(px), floor_d(py), floor_d(pz));
+                        let id = self.get_block(bx, by, bz);
+                        if id > 0 {
+                            let res = block::by_id(id).expect("registered").blast_resistance / 5.0f32;
+                            strength -= (res + 0.3f32) * step;
+                        }
+                        if strength > 0.0 {
+                            set.insert(BlockPos { x: bx, y: by, z: bz }, ());
+                        }
+                        px += dx * step as f64;
+                        py += dy * step as f64;
+                        pz += dz * step as f64;
+                        strength -= step * 0.75f32;
+                    }
+                }
+            }
+        }
+        assert!(!set.has_tree_bins(), "an explosion's block set with tree bins (identity-hash order) is not ported");
+        let blocks = set.key_list();
+        let p = power * 2.0f32;
+        let b = Aabb::new(
+            floor_d(x - p as f64 - 1.0) as f64,
+            floor_d(y - p as f64 - 1.0) as f64,
+            floor_d(z - p as f64 - 1.0) as f64,
+            floor_d(x + p as f64 + 1.0) as f64,
+            floor_d(y + p as f64 + 1.0) as f64,
+            floor_d(z + p as f64 + 1.0) as f64,
+        );
+        for id in self.entities_in_box(source, &b) {
+            let Some(e) = self.entity_map.get(&id) else { continue };
+            let eb = e.base().clone();
+            let dist = sqrt_d((eb.x - x) * (eb.x - x) + (eb.y - y) * (eb.y - y) + (eb.z - z) * (eb.z - z)) as f64 / p as f64;
+            if dist > 1.0 {
+                continue;
+            }
+            let (ex, ey, ez) = (eb.x - x, eb.y + 0.0f32 as f64 - y, eb.z - z); // getEyeHeight: 0 for these entities
+            let l = sqrt_d(ex * ex + ey * ey + ez * ez) as f64;
+            if l == 0.0 {
+                continue;
+            }
+            let (nx, ny, nz) = (ex / l, ey / l, ez / l);
+            let density = self.block_density(x, y, z, &eb.shape) as f64;
+            let impact = (1.0 - dist) * density;
+            let damage = ((impact * impact + impact) / 2.0 * 8.0 * p as f64 + 1.0) as i32;
+            let e = self.entity_map.get_mut(&id).expect("entity");
+            if let Entity::Item(it) = e {
+                // ItemEntity.takeDamage (explosions spare only nether stars)
+                assert!(it.stack.id != 399, "a nether star in an explosion is not ported");
+                it.health = (it.health as f32 - damage as f32) as i32;
+                if it.health <= 0 {
+                    it.base.removed = true;
+                }
+            }
+            let b = e.base_mut();
+            b.velocity_x += nx * impact;
+            b.velocity_y += ny * impact;
+            b.velocity_z += nz * impact;
+        }
+        blocks
+    }
+
+    /// `Explosion.damageBlocks(false)`: the sound's two `nextFloat`; then each position in order: a block drops (TNT
+    /// does not) with chance `1 / power`, is removed (flags 3), and `onExploded` (TNT primes).
+    fn explosion_damage_blocks(&mut self, blocks: &[BlockPos], power: f32) {
+        self.random.next_float();
+        self.random.next_float();
+        for p in blocks {
+            let id = self.get_block(p.x, p.y, p.z);
+            if id > 0 {
+                if id != 46 {
+                    let meta = self.get_block_metadata(p.x, p.y, p.z);
+                    self.drop_items_luck(p.x, p.y, p.z, id, meta, 1.0f32 / power);
+                }
+                self.set_block_with_metadata(p.x, p.y, p.z, 0, 0, 3);
+                if id == 46 {
+                    self.tnt_on_exploded(p.x, p.y, p.z);
+                }
+            }
+        }
+    }
+
+    /// `World.getEntities(except, box)`: every entity whose box meets it, chunk by chunk over the loaded chunks within
+    /// 2 blocks, section by section (`WorldChunk.getEntities`' clamping), in list order.
+    fn entities_in_box(&self, except: Option<u64>, b: &Aabb) -> Vec<u64> {
+        let (x0, x1) = (floor_d((b.min_x - 2.0) / 16.0), floor_d((b.max_x + 2.0) / 16.0));
+        let (z0, z1) = (floor_d((b.min_z - 2.0) / 16.0), floor_d((b.max_z + 2.0) / 16.0));
+        let mut out = Vec::new();
+        for cx in x0..=x1 {
+            for cz in z0..=z1 {
+                if !self.is_chunk_loaded_at(cx, cz) {
+                    continue;
+                }
+                let Some(s) = self.entity_sections.get(&(cx, cz)) else { continue };
+                let mut y0 = floor_d((b.min_y - 2.0) / 16.0);
+                let mut y1 = floor_d((b.max_y + 2.0) / 16.0);
+                if y0 < 0 {
+                    y0 = 0;
+                    y1 = y1.max(y0);
+                }
+                if y1 >= 16 {
+                    y1 = 15;
+                    y0 = y0.min(y1);
+                }
+                for list in &s[y0 as usize..=y1 as usize] {
+                    for &id in list {
+                        if Some(id) == except {
+                            continue;
+                        }
+                        if let Some(e) = self.entity_map.get(&id) {
+                            if e.base().shape.intersects(b) {
+                                out.push(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// `World.getBlockDensity(pos, box)`: the fraction of points on a grid over the box (steps of 1 / (2 * side + 1),
+    /// float counters) with a clear ray to `pos`.
+    fn block_density(&mut self, x: f64, y: f64, z: f64, b: &Aabb) -> f32 {
+        let sx = 1.0 / ((b.max_x - b.min_x) * 2.0 + 1.0);
+        let sy = 1.0 / ((b.max_y - b.min_y) * 2.0 + 1.0);
+        let sz = 1.0 / ((b.max_z - b.min_z) * 2.0 + 1.0);
+        let (mut clear, mut total) = (0, 0);
+        let mut a = 0.0f32;
+        while a <= 1.0f32 {
+            let mut c = 0.0f32;
+            while c <= 1.0f32 {
+                let mut d = 0.0f32;
+                while d <= 1.0f32 {
+                    let px = b.min_x + (b.max_x - b.min_x) * a as f64;
+                    let py = b.min_y + (b.max_y - b.min_y) * c as f64;
+                    let pz = b.min_z + (b.max_z - b.min_z) * d as f64;
+                    if !self.ray_trace_hits((px, py, pz), (x, y, z)) {
+                        clear += 1;
+                    }
+                    total += 1;
+                    d = (d as f64 + sz) as f32;
+                }
+                c = (c as f64 + sy) as f32;
+            }
+            a = (a as f64 + sx) as f32;
+        }
+        clear as f32 / total as f32
+    }
+
+    /// `World.rayTrace(from, to, false, false) != null`: block by block from `from` (at most 201 steps after the first
+    /// block), each block that can be ray traced tested against its (updated) bounds.
+    fn ray_trace_hits(&mut self, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
+        let (mut fx, mut fy, mut fz) = from;
+        if fx.is_nan() || fy.is_nan() || fz.is_nan() || to.0.is_nan() || to.1.is_nan() || to.2.is_nan() {
+            return false;
+        }
+        let (tx, ty, tz) = (floor_d(to.0), floor_d(to.1), floor_d(to.2));
+        let (mut bx, mut by, mut bz) = (floor_d(fx), floor_d(fy), floor_d(fz));
+        if self.block_ray_hit(bx, by, bz, (fx, fy, fz), to) {
+            return true;
+        }
+        let mut n = 200;
+        loop {
+            let left = n;
+            n -= 1;
+            if left < 0 {
+                return false;
+            }
+            if fx.is_nan() || fy.is_nan() || fz.is_nan() {
+                return false;
+            }
+            if bx == tx && by == ty && bz == tz {
+                return false;
+            }
+            let (mut sx, mut sy, mut sz) = (true, true, true);
+            let (mut nx, mut ny, mut nz) = (999.0, 999.0, 999.0);
+            if tx > bx {
+                nx = bx as f64 + 1.0;
+            } else if tx < bx {
+                nx = bx as f64 + 0.0;
+            } else {
+                sx = false;
+            }
+            if ty > by {
+                ny = by as f64 + 1.0;
+            } else if ty < by {
+                ny = by as f64 + 0.0;
+            } else {
+                sy = false;
+            }
+            if tz > bz {
+                nz = bz as f64 + 1.0;
+            } else if tz < bz {
+                nz = bz as f64 + 0.0;
+            } else {
+                sz = false;
+            }
+            let (mut ax, mut ay, mut az) = (999.0, 999.0, 999.0);
+            let (dx, dy, dz) = (to.0 - fx, to.1 - fy, to.2 - fz);
+            if sx {
+                ax = (nx - fx) / dx;
+            }
+            if sy {
+                ay = (ny - fy) / dy;
+            }
+            if sz {
+                az = (nz - fz) / dz;
+            }
+            let face;
+            if ax < ay && ax < az {
+                face = if tx > bx { 4 } else { 5 };
+                fx = nx;
+                fy += dy * ax;
+                fz += dz * ax;
+            } else if ay < az {
+                face = if ty > by { 0 } else { 1 };
+                fx += dx * ay;
+                fy = ny;
+                fz += dz * ay;
+            } else {
+                face = if tz > bz { 2 } else { 3 };
+                fx += dx * az;
+                fy += dy * az;
+                fz = nz;
+            }
+            bx = floor_d(fx);
+            if face == 5 {
+                bx -= 1;
+            }
+            by = floor_d(fy);
+            if face == 1 {
+                by -= 1;
+            }
+            bz = floor_d(fz);
+            if face == 3 {
+                bz -= 1;
+            }
+            if self.block_ray_hit(bx, by, bz, (fx, fy, fz), to) {
+                return true;
+            }
+        }
+    }
+
+    /// The block at a position: `canRayTrace(metadata, false)` and its `rayTrace` (`updateShape`, then the six face
+    /// planes of its bounds).
+    fn block_ray_hit(&mut self, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
+        let id = self.get_block(x, y, z);
+        if id <= 0 {
+            return false;
+        }
+        let Some(props) = block::by_id(id) else { return false };
+        let meta = self.get_block_metadata(x, y, z);
+        // canRayTrace: liquids only with allowLiquids (false here); stairs override it (refused below)
+        if (8..=11).contains(&id) || !props.can_ray_trace {
+            return false;
+        }
+        let bounds: [f64; 6] = match id {
+            // SnowLayerBlock.updateShape: 2 * (1 + layers) / 16 high
+            78 => {
+                let h = (2 * (1 + (meta & 7))) as f32 / 16.0f32;
+                [0.0, 0.0, 0.0, 1.0, h as f64, 1.0]
+            }
+            // SlabBlock.updateShape
+            43 | 125 => [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            44 | 126 => {
+                if meta & 8 != 0 {
+                    [0.0, 0.5, 0.0, 1.0, 1.0, 1.0]
+                } else {
+                    [0.0, 0.0, 0.0, 1.0, 0.5, 1.0]
+                }
+            }
+            // FenceBlock.updateShape: the post extended to connected sides, 1 high
+            85 | 113 => {
+                let n = self.fence_connects(id, x, y, z - 1);
+                let s = self.fence_connects(id, x, y, z + 1);
+                let w = self.fence_connects(id, x - 1, y, z);
+                let e = self.fence_connects(id, x + 1, y, z);
+                [
+                    if w { 0.0 } else { 0.375 },
+                    0.0,
+                    if n { 0.0 } else { 0.375 },
+                    if e { 1.0 } else { 0.625 },
+                    1.0,
+                    if s { 1.0 } else { 0.625 },
+                ]
+            }
+            // TorchBlock.rayTrace: bounds by facing (float arithmetic), then the default
+            50 | 75 | 76 => {
+                let m = meta & 7;
+                let w = 0.15f32;
+                let f = |a: f32, b: f32, c: f32, d: f32, e: f32, g: f32| [a as f64, b as f64, c as f64, d as f64, e as f64, g as f64];
+                match m {
+                    1 => f(0.0, 0.2, 0.5 - w, w * 2.0, 0.8, 0.5 + w),
+                    2 => f(1.0 - w * 2.0, 0.2, 0.5 - w, 1.0, 0.8, 0.5 + w),
+                    3 => f(0.5 - w, 0.2, 0.0, 0.5 + w, 0.8, w * 2.0),
+                    4 => f(0.5 - w, 0.2, 1.0 - w * 2.0, 0.5 + w, 0.8, 1.0),
+                    _ => {
+                        let w = 0.1f32;
+                        f(0.5 - w, 0.0, 0.5 - w, 0.5 + w, 0.6, 0.5 + w)
+                    }
+                }
+            }
+            _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
+            other => panic!("ray tracing through block {other} ({}) is not ported", props.class),
+        };
+        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 50 | 75 | 76) {
+            self.block_bounds.insert(id, bounds);
+        }
+        ray_hits_bounds(&bounds, x, y, z, from, to)
+    }
+}
+
+/// `Block.rayTrace` after `updateShape`: the nearest of the six intersections with the bounds' face planes that lies
+/// within the face (relative to the block).
+fn ray_hits_bounds(b: &[f64; 6], x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
+    let f = (from.0 - x as f64, from.1 - y as f64, from.2 - z as f64);
+    let t = (to.0 - x as f64, to.1 - y as f64, to.2 - z as f64);
+    let lim = 1.0E-7f32 as f64;
+    let inter = |axis: usize, v: f64| -> Option<(f64, f64, f64)> {
+        let (d0, d1, d2) = (t.0 - f.0, t.1 - f.1, t.2 - f.2);
+        let (d, s) = match axis {
+            0 => (d0, f.0),
+            1 => (d1, f.1),
+            _ => (d2, f.2),
+        };
+        if d * d < lim {
+            return None;
+        }
+        let k = (v - s) / d;
+        if !(k < 0.0) && !(k > 1.0) { Some((f.0 + d0 * k, f.1 + d1 * k, f.2 + d2 * k)) } else { None }
+    };
+    let in_x = |p: &(f64, f64, f64)| p.1 >= b[1] && p.1 <= b[4] && p.2 >= b[2] && p.2 <= b[5];
+    let in_y = |p: &(f64, f64, f64)| p.0 >= b[0] && p.0 <= b[3] && p.2 >= b[2] && p.2 <= b[5];
+    let in_z = |p: &(f64, f64, f64)| p.0 >= b[0] && p.0 <= b[3] && p.1 >= b[1] && p.1 <= b[4];
+    inter(0, b[0]).is_some_and(|p| in_x(&p))
+        || inter(0, b[3]).is_some_and(|p| in_x(&p))
+        || inter(1, b[1]).is_some_and(|p| in_y(&p))
+        || inter(1, b[4]).is_some_and(|p| in_y(&p))
+        || inter(2, b[2]).is_some_and(|p| in_z(&p))
+        || inter(2, b[5]).is_some_and(|p| in_z(&p))
+}
+
+/// Blocks whose ray test is the default one on their bounds (no `updateShape` / `rayTrace` / `canRayTrace` override
+/// in their class or its superclasses; the bounds may still be mutated state, e.g. by collisions).
+const RAY_DEFAULT_SHAPE: [i32; 97] = [1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 35, 37, 38, 39, 40, 41, 42, 45, 46, 47, 48, 49, 51, 52, 55, 56, 57, 58, 59, 60, 61, 62, 73, 74, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 91, 93, 94, 95, 97, 98, 99, 100, 103, 110, 111, 112, 115, 116, 117, 118, 120, 121, 122, 123, 124, 129, 130, 133, 137, 138, 140, 141, 142, 149, 150, 152, 153, 155, 158, 159, 170, 172, 173];

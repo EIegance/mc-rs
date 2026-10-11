@@ -3,6 +3,9 @@
 //! `nextFloat` for the item entity's position. Item entities are not ported: drops are recorded in
 //! [`World::dropped_items`]. Blocks whose drop rules are not ported panic.
 
+// vanilla's chance tests are kept literally: `!(f > luck)` is not `f <= luck` for NaN
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use super::*;
 use crate::item::ItemStack;
 
@@ -31,10 +34,21 @@ enum Drop {
     Stem(i32),
     /// Nether wart (`NetherWartBlock.dropItems`): no chance roll; 1 wart, ripe (3) `2 + nextInt(3)`.
     Wart,
+    /// Gravel (`GravelBlock.getDropItem`): after the chance roll, flint with `nextInt(10) == 0`, else gravel.
+    Gravel,
 }
 
 fn drop_rule(id: i32, meta: i32) -> Drop {
     match id {
+        // StoneBlock -> cobblestone; GrassBlock -> dirt; plain blocks drop themselves (damage 0)
+        1 => Drop::Item(4, 0),
+        2 | 3 => Drop::Item(3, 0),
+        4 | 12 | 152 => Drop::Item(id, 0),
+        13 => Drop::Gravel,
+        // LogBlock: its wood type (metadata & 3)
+        17 => Drop::Item(17, meta & 3),
+        // ClayBlock: 4 clay balls
+        82 => Drop::Count(4, 337),
         51 | 106 | 78 | 79 => Drop::Nothing,
         80 => Drop::Count(4, 332),
         81 => Drop::Item(81, 0),
@@ -117,19 +131,29 @@ impl World {
 
     /// `Block.BY_ID[id].dropItems(world, x, y, z, metadata, 0)` (chance 1, fortune 0).
     pub(super) fn drop_items(&mut self, x: i32, y: i32, z: i32, id: i32, meta: i32) {
+        self.drop_items_luck(x, y, z, id, meta, 1.0);
+    }
+
+    /// `Block.dropItems(world, x, y, z, metadata, luck, 0)`: each base drop only if `!(nextFloat() > luck)` (an
+    /// explosion passes 1 / power); some classes ignore the chance (leaves, cocoa, nether wart).
+    pub(super) fn drop_items_luck(&mut self, x: i32, y: i32, z: i32, id: i32, meta: i32, luck: f32) {
         match drop_rule(id, meta) {
             Drop::Nothing => {}
             Drop::Item(item, damage) => {
-                self.random.next_float(); // !(nextFloat() > 1.0): always passes
-                if item > 0 {
+                if !(self.random.next_float() > luck) && item > 0 {
                     self.drop_item(x, y, z, item, damage);
+                }
+            }
+            Drop::Gravel => {
+                if !(self.random.next_float() > luck) {
+                    let item = if self.random.next_int_bounded(10) == 0 { 318 } else { 13 };
+                    self.drop_item(x, y, z, item, 0);
                 }
             }
             Drop::TallGrass => {
                 let count = 1 + self.random.next_int_bounded(1);
                 for _ in 0..count {
-                    self.random.next_float();
-                    if self.random.next_int_bounded(8) == 0 {
+                    if !(self.random.next_float() > luck) && self.random.next_int_bounded(8) == 0 {
                         self.drop_item(x, y, z, 295, 0);
                     }
                 }
@@ -138,9 +162,10 @@ impl World {
                 self.random.next_float();
             }
             Drop::Crop { seed, plant, potato } => {
-                self.random.next_float();
-                let item = if meta == 7 { plant } else { seed };
-                self.drop_item(x, y, z, item, 0);
+                if !(self.random.next_float() > luck) {
+                    let item = if meta == 7 { plant } else { seed };
+                    self.drop_item(x, y, z, item, 0);
+                }
                 if meta >= 7 {
                     for _ in 0..3 {
                         if self.random.next_int_bounded(15) <= meta {
@@ -154,8 +179,9 @@ impl World {
             }
             Drop::Count(n, item) => {
                 for _ in 0..n {
-                    self.random.next_float();
-                    self.drop_item(x, y, z, item, 0);
+                    if !(self.random.next_float() > luck) {
+                        self.drop_item(x, y, z, item, 0);
+                    }
                 }
             }
             Drop::Cocoa => {
@@ -174,7 +200,7 @@ impl World {
                 }
             }
             Drop::Stem(seed) => {
-                self.random.next_float();
+                self.random.next_float(); // the base drop (no item either way)
                 for _ in 0..3 {
                     if self.random.next_int_bounded(15) <= meta {
                         self.drop_item(x, y, z, seed, 0);
@@ -188,8 +214,9 @@ impl World {
                 }
             }
             Drop::FlowerPot => {
-                self.random.next_float();
-                self.drop_item(x, y, z, 390, 0);
+                if !(self.random.next_float() > luck) {
+                    self.drop_item(x, y, z, 390, 0);
+                }
                 if meta > 0 {
                     if let Some((p, d)) = flower_pot_plant(meta) {
                         self.drop_item(x, y, z, p, d);

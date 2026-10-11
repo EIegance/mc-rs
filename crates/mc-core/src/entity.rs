@@ -297,11 +297,31 @@ impl ItemEntity {
     }
 }
 
+/// `PrimedTntEntity`: 0.98 x 0.98, rising at 0.2, fuse 80; its x / z velocity (`Math.random` in vanilla) is set when
+/// added.
+#[derive(Clone, Debug)]
+pub struct PrimedTntEntity {
+    pub base: EntityBase,
+    pub fuse: i32,
+}
+
+impl PrimedTntEntity {
+    pub fn new(x: f64, y: f64, z: f64) -> Self {
+        let mut base = EntityBase::new();
+        base.set_size(0.98, 0.98);
+        base.eye_height = base.height / 2.0;
+        base.set_position(x, y, z);
+        base.velocity_y = 0.2f32 as f64;
+        Self { base, fuse: 80 }
+    }
+}
+
 /// The entities the port ticks.
 #[derive(Clone, Debug)]
 pub enum Entity {
     FallingBlock(FallingBlockEntity),
     Item(ItemEntity),
+    PrimedTnt(PrimedTntEntity),
 }
 
 impl Entity {
@@ -309,6 +329,7 @@ impl Entity {
         match self {
             Entity::FallingBlock(f) => &f.base,
             Entity::Item(i) => &i.base,
+            Entity::PrimedTnt(t) => &t.base,
         }
     }
 
@@ -316,6 +337,7 @@ impl Entity {
         match self {
             Entity::FallingBlock(f) => &mut f.base,
             Entity::Item(i) => &mut i.base,
+            Entity::PrimedTnt(t) => &mut t.base,
         }
     }
 }

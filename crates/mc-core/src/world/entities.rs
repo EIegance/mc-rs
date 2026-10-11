@@ -31,6 +31,14 @@ impl World {
         self.next_entity_id += 1;
         e.base_mut().id = self.next_entity_id;
         self.section_add(e.base_mut(), cx, cz);
+        if let Entity::PrimedTnt(t) = &mut e {
+            // the constructor's Math.random angle, pinned: new Random(7000 + k), sin / cos as StrictMath
+            let r = JavaRandom::new(7000 + self.tnt_serial);
+            self.tnt_serial += 1;
+            let a = (r.next_float() as f64 * std::f32::consts::PI as f64 * 2.0) as f32;
+            t.base.velocity_x = (-(mc_jvm::strict_trig::sin(a as f64) as f32) * 0.02f32) as f64;
+            t.base.velocity_z = (-(mc_jvm::strict_trig::cos(a as f64) as f32) * 0.02f32) as f64;
+        }
         if let Entity::Item(it) = &mut e {
             let k = self.item_serial;
             self.item_serial += 1;
@@ -169,6 +177,7 @@ impl World {
             match &mut e {
                 Entity::FallingBlock(f) => self.falling_block_tick(f),
                 Entity::Item(it) => self.item_tick(it),
+                Entity::PrimedTnt(t) => self.tnt_tick(t),
             }
         }
         let b = e.base_mut();
@@ -539,7 +548,7 @@ impl World {
 
     /// `FenceBlock.shouldConnectTo`: the same fence or a fence gate, else an opaque full cube that is not a pumpkin
     /// or melon (material PUMPKIN).
-    fn fence_connects(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+    pub(super) fn fence_connects(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
         let other = self.get_block(x, y, z);
         if other == id || other == 107 {
             return true;

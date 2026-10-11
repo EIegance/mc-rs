@@ -910,7 +910,12 @@ impl World {
     }
 
     /// `TntBlock.onAdded` / `neighborChanged`: a powered TNT is ignited (an entity) and removed - not ported.
+    /// `TntBlock.onAdded` / `neighborChanged`: with a signal it ignites (`onBroken` with metadata 1: a primed TNT, fuse
+    /// 80) and is removed (flags 3).
     pub(super) fn tnt_check(&mut self, x: i32, y: i32, z: i32) {
-        assert!(!self.has_neighbor_signal(x, y, z), "TNT ignition not ported yet");
+        if self.has_neighbor_signal(x, y, z) {
+            self.tnt_ignite(x, y, z);
+            self.set_block_with_metadata(x, y, z, 0, 0, 3);
+        }
     }
 }
