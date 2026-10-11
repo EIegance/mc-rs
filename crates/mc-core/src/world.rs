@@ -65,11 +65,11 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// bookshelf, doors, ladder, iron bars, stone bricks, end portal frame (no callbacks); stairs (`StairsBlock.onRemoved`
 /// is the base block's: cobblestone, stone bricks); the stone button unpowered (a pressed one panics).
 /// Soul sand, melon, stems, nether wart: no `onRemoved` (Block's no-op).
-const REMOVABLE: [i32; 140] = [
+const REMOVABLE: [i32; 141] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29, 30, 31, 32,
     33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
-    61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 92, 93,
-    94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109, 110, 111, 112, 113, 114, 115, 118, 120, 121, 123,
+    61, 62, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 92,
+    93, 94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109, 110, 111, 112, 113, 114, 115, 118, 120, 121, 123,
     124, 125, 126, 127, 128, 129, 131, 132, 133, 134, 135, 136, 139, 140, 141, 142, 146, 149, 150, 152, 153, 155, 156,
     157, 158, 159, 170, 171, 172, 173,
 ];
@@ -82,11 +82,11 @@ const REMOVABLE: [i32; 140] = [
 /// Strongholds: double slab, bookshelf, doors, ladder, iron bars, stone bricks, end portal frame, stone button (no
 /// `onAdded`); stairs (`StairsBlock.onAdded`: its own `neighborChanged`, not overridden, then the base block's).
 /// Soul sand, melon, stems, nether wart: no `onAdded` (Block's no-op).
-const PLACEABLE: [i32; 140] = [
+const PLACEABLE: [i32; 141] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29, 30, 31, 32,
     33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
-    61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 92, 93,
-    94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109, 110, 111, 112, 113, 114, 115, 118, 120, 121, 123,
+    61, 62, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 92,
+    93, 94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109, 110, 111, 112, 113, 114, 115, 118, 120, 121, 123,
     124, 125, 126, 127, 128, 129, 131, 132, 133, 134, 135, 136, 139, 140, 141, 142, 146, 149, 150, 152, 153, 155, 156,
     157, 158, 159, 170, 171, 172, 173,
 ];
@@ -251,6 +251,8 @@ pub struct World {
     pub torch_toggles: Vec<(i32, i32, i32, i64)>,
     /// How many times a lit redstone torch burnt out (statistics for the tests).
     pub torch_burnouts: u32,
+    /// `FurnaceBlock.ignoreBlockRemoval`: set while a furnace swaps between its lit and unlit block.
+    pub ignore_furnace_removal: bool,
     /// Where they burnt out (statistics for the tests).
     pub torch_burnout_log: Vec<(i32, i32, i32)>,
     /// `Feature.notifyNeighbors` of the tree feature placing right now (true only while a sapling grows a tree).
@@ -336,6 +338,7 @@ impl World {
             random: std::rc::Rc::new(JavaRandom::new(0)),
             torch_toggles: Vec::new(),
             torch_burnouts: 0,
+            ignore_furnace_removal: false,
             torch_burnout_log: Vec::new(),
             feature_notify: false,
             day_time: 0,
@@ -1002,7 +1005,7 @@ impl World {
             self.leaves_on_removed(wx, y, wz);
         } else if old == LOG {
             self.log_on_removed(wx, y, wz);
-        } else if old == 52 || old == 54 || old == 146 || old == 23 || old == 158 || old == 61 {
+        } else if old == 52 || old == 54 || old == 146 || old == 23 || old == 158 || old == 61 || old == 62 {
             self.block_entity_on_removed(wx, y, wz, old);
         } else if old == 76 {
             // RedstoneTorchBlock.onRemoved (lit): the six neighbours are updated
@@ -1083,7 +1086,7 @@ impl World {
             149 | 150 => self.comparator_on_added(id, wx, y, wz),
             23 | 158 => self.dispenser_on_added(wx, y, wz),
             // FurnaceBlock.onAdded: the same facing rule as the dispenser
-            61 => self.dispenser_on_added(wx, y, wz),
+            61 | 62 => self.dispenser_on_added(wx, y, wz),
             46 => self.tnt_check(wx, y, wz),
             51 => self.fire_on_added(wx, y, wz),
             123 | 124 => self.lamp_update(id, wx, y, wz),

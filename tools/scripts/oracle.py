@@ -106,6 +106,8 @@ WORLDS = {
                      "spawn-animals": "false", "spawn-monsters": "false"},
     # random redstone circuits (D59): wire, repeaters, torches, lamps, levers, redstone blocks, timed changes
     "worldcircuits": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 300 circuits"},
+    # furnaces smelting and burning with comparators and lamps (D61): recorded set-ups, 800 ticks
+    "worldfurnaces": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 800 furnaces"},
     # block shapes probed directly (ShapeProbe): rays and collision boxes against stairs, cake, walls, slabs, ...
     "worldshapes": {"level-seed": "42", "level-type": "DEFAULT", "mode": "shapes"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)

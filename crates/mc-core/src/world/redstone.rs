@@ -758,6 +758,184 @@ impl World {
     }
 
 
+
+    // ---- furnaces
+
+    /// `SmeltingManager.getResult(input)`: the recipes of 1.6.4 (by item or block id; the damage of the input is ignored).
+    fn smelting_result(input: i32) -> Option<ItemStack> {
+        let (id, size, meta) = match input {
+            15 => (265, 1, 0),
+            14 => (266, 1, 0),
+            56 => (264, 1, 0),
+            12 => (20, 1, 0),
+            319 => (320, 1, 0),
+            363 => (364, 1, 0),
+            365 => (366, 1, 0),
+            349 => (350, 1, 0),
+            4 => (1, 1, 0),
+            337 => (336, 1, 0),
+            82 => (172, 1, 0),
+            81 => (351, 1, 2),
+            17 => (263, 1, 1),
+            129 => (388, 1, 0),
+            392 => (393, 1, 0),
+            87 => (405, 1, 0),
+            16 => (263, 1, 0),
+            73 => (331, 1, 0),
+            21 => (351, 1, 4),
+            153 => (406, 1, 0),
+            _ => return None,
+        };
+        Some(ItemStack::new(id, size, meta))
+    }
+
+    /// `FurnaceBlockEntity.getFuelTime(stack)`.
+    pub fn furnace_fuel_time(item: &Option<ItemStack>) -> i32 {
+        let Some(item) = item else { return 0 };
+        let id = item.id;
+        if id < 256 {
+            if let Some(b) = block::by_id(id) {
+                if id == 126 {
+                    return 150; // WOODEN_SLAB
+                }
+                if b.material == crate::block_table::Material::Wood {
+                    return 300;
+                }
+                if id == 173 {
+                    return 16000; // COAL_BLOCK
+                }
+            }
+        }
+        match id {
+            // wooden shovel, pickaxe, axe, sword, hoe
+            268 | 269 | 270 | 271 | 290 => 200,
+            280 => 100,
+            263 => 1600,
+            327 => 20000,
+            6 => 100,
+            369 => 2400,
+            _ => 0,
+        }
+    }
+
+    /// `FurnaceBlockEntity.canCook`.
+    fn furnace_can_cook(f: &crate::block_entity::FurnaceBlockEntity) -> bool {
+        let Some(input) = &f.inventory[0] else { return false };
+        let Some(result) = Self::smelting_result(input.id) else { return false };
+        match &f.inventory[2] {
+            None => true,
+            Some(out) => {
+                if !(out.id == result.id && out.metadata == result.metadata) {
+                    false
+                } else if out.size < 64 && out.size < out.max_size() {
+                    true
+                } else {
+                    out.size < result.max_size()
+                }
+            }
+        }
+    }
+
+    /// `FurnaceBlockEntity.finishCooking`.
+    fn furnace_finish_cooking(f: &mut crate::block_entity::FurnaceBlockEntity) {
+        if Self::furnace_can_cook(f) {
+            let result = Self::smelting_result(f.inventory[0].as_ref().expect("input").id).expect("recipe");
+            match &mut f.inventory[2] {
+                None => f.inventory[2] = Some(result.copy()),
+                Some(out) if out.id == result.id => out.size += 1,
+                Some(_) => {}
+            }
+            let input = f.inventory[0].as_mut().expect("input");
+            input.size -= 1;
+            if input.size <= 0 {
+                f.inventory[0] = None;
+            }
+        }
+    }
+
+    /// `FurnaceBlockEntity.tick` (not multiplayer): burn down the fuel, take new fuel when the input can be cooked, cook
+    /// for 200 ticks, and change the block between the unlit and lit furnace (`FurnaceBlock.updateLitState`).
+    pub(super) fn furnace_tick(&mut self, x: i32, y: i32, z: i32) {
+        let mut f = match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Furnace(f)) => f.clone(),
+            _ => return,
+        };
+        let was_burning = f.fuel_time > 0;
+        let mut dirty = false;
+        if f.fuel_time > 0 {
+            f.fuel_time -= 1;
+        }
+        if f.fuel_time == 0 && Self::furnace_can_cook(&f) {
+            f.fuel_time = Self::furnace_fuel_time(&f.inventory[1]);
+            if f.fuel_time > 0 {
+                dirty = true;
+                if let Some(fuel) = &mut f.inventory[1] {
+                    fuel.size -= 1;
+                    if fuel.size == 0 {
+                        // Item.getRecipeRemainder: only the lava bucket has one (a bucket)
+                        f.inventory[1] = if fuel.id == 327 { Some(ItemStack::new(325, 1, 0)) } else { None };
+                    }
+                }
+            }
+        }
+        if f.fuel_time > 0 && Self::furnace_can_cook(&f) {
+            f.cook_time += 1;
+            if f.cook_time == 200 {
+                f.cook_time = 0;
+                Self::furnace_finish_cooking(&mut f);
+                dirty = true;
+            }
+        } else {
+            f.cook_time = 0;
+        }
+        let burning = f.fuel_time > 0;
+        if let Some(BlockEntity::Furnace(stored)) = self.get_block_entity(x, y, z) {
+            *stored = f;
+        }
+        if was_burning != burning {
+            dirty = true;
+            self.furnace_update_lit_state(burning, x, y, z);
+        }
+        if dirty {
+            // BlockEntity.markDirty: updateNeighborComparators with the block
+            let id = self.get_block(x, y, z);
+            self.update_neighbor_comparators(x, y, z, id);
+        }
+    }
+
+    /// `FurnaceBlock.updateLitState`: setBlock to the other furnace with the removal drops switched off, the metadata
+    /// put back (flags 2), the same block entity set again.
+    fn furnace_update_lit_state(&mut self, lit: bool, x: i32, y: i32, z: i32) {
+        let meta = self.get_block_metadata(x, y, z);
+        let be = self.get_block_entity(x, y, z).cloned();
+        self.ignore_furnace_removal = true;
+        self.set_block_with_metadata(x, y, z, if lit { 62 } else { 61 }, 0, 3);
+        self.ignore_furnace_removal = false;
+        self.set_block_metadata(x, y, z, meta, 2);
+        if let Some(be) = be {
+            self.set_block_entity(x, y, z, be);
+        }
+    }
+
+    /// The loaded furnaces in tick order (vanilla ticks `World.blockEntities` in insertion order, which is not modelled:
+    /// here by position).
+    pub(super) fn tick_furnaces(&mut self) {
+        let mut at = Vec::new();
+        for (&(cx, cz), c) in self.chunks.iter() {
+            for (pos, be) in c.block_entities.iter() {
+                if matches!(be, BlockEntity::Furnace(_)) {
+                    at.push((cx * 16 + pos.x, pos.y, cz * 16 + pos.z));
+                }
+            }
+        }
+        at.sort();
+        for (x, y, z) in at {
+            if self.is_chunk_loaded_at(x >> 4, z >> 4) && matches!(self.get_block(x, y, z), 61 | 62) {
+                self.furnace_tick(x, y, z);
+            }
+        }
+    }
+
     // ---- comparators (ComparatorBlock extends DiodeBlock)
 
     /// `ComparatorBlock.getSignal` (= `getDirectSignal`): the block entity's output signal towards the front.

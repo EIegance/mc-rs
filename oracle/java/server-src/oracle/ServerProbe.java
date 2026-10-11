@@ -62,7 +62,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits")) ? args[3] : "")));
+                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces")) ? args[3] : "")));
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
@@ -202,7 +202,8 @@ public final class ServerProbe {
         boolean tnt = variant.equals("tnt") || fireTnt;
         boolean rails = variant.equals("rails");
         boolean pistons = variant.equals("pistons");
-        boolean circuits = variant.equals("circuits");
+        boolean furnaces = variant.equals("furnaces");
+        boolean circuits = variant.equals("circuits") || furnaces;
         if (circuits) {
             // the scheduled ticks generation left (hundreds of thousands, at most 1000 per tick) would delay every
             // circuit by hundreds of ticks: run the world until fewer than 300 are pending, then set up
@@ -212,9 +213,10 @@ public final class ServerProbe {
                 warm++;
             }
             lines.add("circwarm i:" + warm);
-            circuitSetups(world, lines);
+            if (furnaces) furnaceSetups(world, lines);
+            else circuitSetups(world, lines);
         }
-        boolean entities = variant.equals("entities") || tnt || pistons;
+        boolean entities = variant.equals("entities") || tnt || pistons || furnaces;
         if (entities) {
             // every entity from generation is removed first (animal AI, villagers and minecarts would tick with their
             // own unseeded Randoms): only the entities the ticks make remain - falling blocks
@@ -230,6 +232,8 @@ public final class ServerProbe {
                 fireTntSetups(world);
             } else if (tnt) {
                 tntSetups(world);
+            } else if (furnaces) {
+                // set up (and recorded) before the entity part, with the circuits
             } else {
                 fallSetups(world);
                 itemSetups(world);
@@ -241,6 +245,17 @@ public final class ServerProbe {
             if (circuits) for (int[] a : circuitItems) if (a[0] == i) setItemNow(world, a[1], a[2], a[3], a[4], a[5], a[6]);
             world.tick();
             if (circuits) lines.add("circhash i:" + i + " l:" + circuitHash(world));
+            if (circuits && i == 1) {
+                // per-area hashes on the first tick (to locate a divergence)
+                java.util.List<int[]> all = new java.util.ArrayList<int[]>(circuitAreas);
+                for (int[] a : all) {
+                    circuitAreas.clear();
+                    circuitAreas.add(a);
+                    lines.add("circareahash i:" + a[0] + " i:" + a[1] + " l:" + circuitHash(world));
+                }
+                circuitAreas.clear();
+                circuitAreas.addAll(all);
+            }
             // lightning bolts added this tick (global entities; never ticked here): listed, then dropped
             if (!entities) {
                 for (Object o : world.globalEntities) {
@@ -253,7 +268,7 @@ public final class ServerProbe {
                 world.tickEntities();
                 lines.addAll(entityState(world, i));
                 if (pistons) lines.add(pistonState(world, i));
-                if (i == 1190 && !tnt && !pistons) lateSand(world);
+                if (i == 1190 && !tnt && !pistons && !furnaces) lateSand(world);
             }
             net.minecraft.world.WorldData d = world.getData();
             long state = ((java.util.concurrent.atomic.AtomicLong) seedField.get(random)).get();
@@ -786,6 +801,49 @@ public final class ServerProbe {
         }
     }
 
+    /**
+     * Option "furnaces" (with the entity ticks; set-ups recorded like "circuits"): 40 areas of 8 x 8 cells (Random(89)) with
+     * two furnaces each (x + 5, z + 3 and z + 6; the first with a comparator at x + 4 and a lamp at x + 3), random input
+     * (smeltable items, mostly 1..4, sometimes 64), fuel (planks, wooden slab, stick, coal, lava bucket, sapling, blaze rod,
+     * coal block, wooden sword, log, or a non-fuel), sometimes a pre-filled output (matching or not, up to a full stack), and
+     * two timed slot changes each within 500 ticks.
+     */
+    static void furnaceSetups(net.minecraft.world.World world, java.util.List<String> lines) {
+        java.util.Random r = new java.util.Random(89);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        final int N = 8;
+        int[] smelt = {15, 14, 56, 12, 319, 363, 4, 337, 82, 81, 17, 129, 392, 87, 16, 73, 21, 153, 349, 365};
+        int[] fuels = {5, 126, 280, 263, 327, 6, 369, 173, 268, 17, 4, 35};
+        int[] outs = {265, 1, 20, 336, 263, 266};
+        for (int k = 0; k < 40; k++) {
+            int ax = sx - 60 + 11 * (k % 10), az = sz - 40 + 11 * (k / 10);
+            circuitAreas.add(new int[]{ax, az});
+            lines.add("circarea i:" + ax + " i:" + az + " i:" + N);
+            for (int x = ax - 1; x <= ax + N; x++)
+                for (int z = az - 1; z <= az + N; z++) set(world, lines, x, 199, z, 1, 0);
+            for (int f = 0; f < 2; f++) {
+                int fx = ax + 5, fz = az + 3 + 3 * f;
+                set(world, lines, fx, 200, fz, 61, 0);
+                if (f == 0) {
+                    set(world, lines, fx - 1, 200, fz, 149, 3 | (r.nextBoolean() ? 4 : 0));
+                    set(world, lines, fx - 2, 200, fz, 123, 0);
+                }
+                if (r.nextInt(5) != 0) putItem(world, lines, 0, fx, 200, fz, 0, smelt[r.nextInt(smelt.length)], r.nextInt(6) == 0 ? 64 : 1 + r.nextInt(4));
+                int fuel = fuels[r.nextInt(fuels.length)];
+                if (r.nextInt(6) != 0) putItem(world, lines, 0, fx, 200, fz, 1, fuel, (fuel == 327 || fuel == 268) ? 1 : 1 + r.nextInt(3));
+                if (r.nextInt(4) == 0) putItem(world, lines, 0, fx, 200, fz, 2, outs[r.nextInt(outs.length)], r.nextInt(3) == 0 ? 64 : 1 + r.nextInt(30));
+                for (int j = 0; j < 2; j++) {
+                    int t = 1 + r.nextInt(500);
+                    if (r.nextBoolean()) putItem(world, lines, t, fx, 200, fz, 0, smelt[r.nextInt(smelt.length)], 1 + r.nextInt(3));
+                    else {
+                        int fu = fuels[r.nextInt(fuels.length)];
+                        putItem(world, lines, t, fx, 200, fz, 1, fu, (fu == 327 || fu == 268) ? 1 : 1 + r.nextInt(3));
+                    }
+                }
+            }
+        }
+    }
+
     /** Timed container changes of the comparator areas: {tick, x, y, z, slot, item, count}. */
     static final java.util.List<int[]> circuitItems = new java.util.ArrayList<int[]>();
 
@@ -894,6 +952,20 @@ public final class ServerProbe {
                         int bid = world.getBlock(x, y, z);
                         if (bid == 149 || bid == 150)
                             h = h * 31 + ((net.minecraft.block.entity.ComparatorBlockEntity) world.getBlockEntity(x, y, z)).getOutputSignal();
+                        if (bid == 61 || bid == 62) {
+                            net.minecraft.block.entity.FurnaceBlockEntity fe = (net.minecraft.block.entity.FurnaceBlockEntity) world.getBlockEntity(x, y, z);
+                            h = h * 31 + fe.fuelTime;
+                            h = h * 31 + fe.cookTime;
+                            for (int sl = 0; sl < 3; sl++) {
+                                net.minecraft.item.ItemStack st = fe.getItem(sl);
+                                if (st == null) h = h * 31 - 1;
+                                else {
+                                    h = h * 31 + st.id;
+                                    h = h * 31 + st.size;
+                                    h = h * 31 + st.getMetadata();
+                                }
+                            }
+                        }
                     }
         return h;
     }

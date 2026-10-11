@@ -136,6 +136,7 @@ impl World {
             }
         }
         self.check_block_entity_ticks();
+        self.tick_furnaces();
         self.tick_block_entities();
     }
 
@@ -161,9 +162,8 @@ impl World {
                     crate::block_entity::BlockEntity::BrewingStand(b) => {
                         assert!(b.timer == 0 && b.inventory[3].is_none(), "a brewing stand's tick with an ingredient is not ported");
                     }
-                    crate::block_entity::BlockEntity::Furnace(f) => {
-                        assert!(f.fuel_time == 0 && f.inventory[0].is_none(), "a burning or loaded furnace's tick is not ported");
-                    }
+                    // furnaces tick for real: see tick_furnaces
+                    crate::block_entity::BlockEntity::Furnace(_) => {}
                     // nothing happens when these tick (the ones with animation need a player nearby)
                     _ => {}
                 }

@@ -77,6 +77,19 @@ impl World {
         }
     }
 
+    /// `FurnaceBlockEntity.setItem` (no `markDirty`): the size is cut to 64.
+    pub fn furnace_set_item(&mut self, x: i32, y: i32, z: i32, slot: i32, mut stack: ItemStack) {
+        match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Furnace(f)) => {
+                if stack.size > 64 {
+                    stack.size = 64;
+                }
+                f.inventory[slot as usize] = Some(stack);
+            }
+            other => panic!("ClassCastException: not a furnace ({other:?})"),
+        }
+    }
+
     /// `DispenserBlockEntity.setItem` + `markDirty` (`updateNeighborComparators` with the dispenser).
     pub fn dispenser_set_item(&mut self, x: i32, y: i32, z: i32, slot: i32, stack: ItemStack) {
         match self.get_block_entity(x, y, z) {
@@ -93,14 +106,16 @@ impl World {
     /// items as entities - with the block object's own unseeded Random, not modelled - and
     /// `updateNeighborComparators` with the old block), then `BlockWithBlockEntity.onRemoved` -> `removeBlockEntity`.
     pub(super) fn block_entity_on_removed(&mut self, x: i32, y: i32, z: i32, old: i32) {
-        if old == CHEST || old == 146 || old == DISPENSER || old == 158 || old == 61 {
+        // FurnaceBlock.onRemoved with ignoreBlockRemoval set (a lit-state swap) drops nothing
+        let skip_drops = (old == 61 || old == 62) && self.ignore_furnace_removal;
+        if !skip_drops && (old == CHEST || old == 146 || old == DISPENSER || old == 158 || old == 61 || old == 62) {
             // DispenserBlock.onRemoved: the same (its own unseeded Random places the item entities)
             let items = match self.get_block_entity(x, y, z) {
                 None => None,
                 Some(BlockEntity::Chest(c)) if old == CHEST || old == 146 => Some(c.inventory.clone()),
                 Some(BlockEntity::Dispenser(d)) if old == DISPENSER => Some(d.inventory.clone()),
                 Some(BlockEntity::Dropper(d)) if old == 158 => Some(d.inventory.clone()),
-                Some(BlockEntity::Furnace(f)) if old == 61 => Some(f.inventory.clone()),
+                Some(BlockEntity::Furnace(f)) if old == 61 || old == 62 => Some(f.inventory.clone()),
                 Some(other) => panic!("ClassCastException: block entity of {old} expected, got {other:?}"),
             };
             if let Some(items) = items {

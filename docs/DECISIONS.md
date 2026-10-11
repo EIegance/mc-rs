@@ -1189,3 +1189,22 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
 - **Not ported:** `ComparatorBlock.use` (players), `doEvent`, `isLockedByOcelot` (no entities), jukebox records, minecart
   contents under a detector rail.
 
+## D61. Furnaces tick (smelting, fuel, lit state)
+- **What:** `FurnaceBlockEntity.tick` (`world/redstone.rs`): fuel burns down, new fuel is taken when the input can be
+  cooked (`getFuelTime`: wooden slab 150, wood-material blocks 300, coal block 16000, wooden tools / sword / hoe 200, stick
+  and sapling 100, coal 1600, lava bucket 20000 leaving a bucket, blaze rod 2400), 200 ticks per item, `canCook` with the
+  output stack rules, the `SmeltingManager` table (20 recipes), `markDirty` -> `updateNeighborComparators`, and
+  `FurnaceBlock.updateLitState` (setBlock to the other furnace with `ignoreBlockRemoval`, metadata put back, the same block
+  entity set again). The lit furnace (62) got the furnace callbacks.
+- **Order:** vanilla ticks `World.blockEntities` in insertion order; the port ticks furnaces sorted by position, before the
+  moving blocks. Only furnaces that affect each other (through comparators / redstone) could tell; none do in the oracle.
+  Track it if a suite ever needs it (model the world's block-entity list).
+- **Oracle:** `worldfurnaces` (option `furnaces`: the `circuits` machinery with entity ticks): 80 furnaces with random inputs,
+  fuels, pre-filled outputs and timed slot changes, half with a comparator and a lamp; furnace state (fuel, cook time,
+  slots) is part of the per-tick area hash. 800 ticks identical (after the warm-up), all chunks identical.
+- **Mutants:** 18 / 21 caught. Survivors: the 64-vs-max-stack output rule at 63, an output of the right id but other
+  metadata, and the metadata restore in `updateLitState` (equivalent here: `onAdded` recomputes the same facing).
+- **Probe fix found on the way:** a new entity-tick variant must also be excluded from the falling-block / item set-up
+  `else` branch, or the probe silently adds them (the per-area tick-1 hashes, `circareahash`, located it).
+- **Not ported:** XP from smelting (taken by players), hoppers feeding furnaces, furnace NBT `totalFuelTime` (not saved).
+

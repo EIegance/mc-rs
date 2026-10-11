@@ -3,6 +3,19 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 20 — 2026-10-11: furnaces (D61)
+
+### What changed
+- Furnaces tick: fuel, smelting recipes, lit / unlit swap, comparator updates. New suite `worldfurnaces`.
+
+### Verified
+- `worldfurnaces`: 800 ticks and all chunks identical; 18 of 21 mutants caught (survivors in D61). Workspace tests pass.
+
+### Next 3 steps
+1. Hoppers (item transfer between containers and item entities; their block-entity tick is still refused).
+2. A model of the world's block-entity list order (insertion order) so ticking order is exact (D61).
+3. Mobs (needs per-entity Random pinning, D49) - large; see HANDOFF.
+
 ## Session 19 — 2026-10-11: comparators (D60)
 
 ### What changed
