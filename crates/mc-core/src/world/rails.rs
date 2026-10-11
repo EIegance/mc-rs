@@ -6,7 +6,6 @@
 
 use super::*;
 
-const TORCH: i32 = 50;
 const RAIL: i32 = 66;
 const FENCE: i32 = 85;
 const NETHER_BRICK_FENCE: i32 = 113;
@@ -113,9 +112,9 @@ impl World {
     }
 
     /// `TorchBlock.canSurviveOrBreak`: drops (entities) and `removeBlock` if it cannot stay.
-    fn torch_can_survive_or_break(&mut self, x: i32, y: i32, z: i32) -> bool {
+    fn torch_can_survive_or_break(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
         if !self.torch_can_be_placed(x, y, z) {
-            if self.get_block(x, y, z) == TORCH {
+            if self.get_block(x, y, z) == id {
                 self.break_block(x, y, z);
             }
             false
@@ -125,7 +124,7 @@ impl World {
     }
 
     /// `TorchBlock.onAdded`: metadata 0 picks the first wall (x-1, x+1, z-1, z+1) or the floor.
-    pub(super) fn torch_on_added(&mut self, x: i32, y: i32, z: i32) {
+    pub(super) fn torch_on_added(&mut self, id: i32, x: i32, y: i32, z: i32) {
         if self.get_block_metadata(x, y, z) == 0 {
             if self.is_solid_blocking_cube(x - 1, y, z, true) {
                 self.set_block_metadata(x, y, z, 1, 2);
@@ -139,12 +138,17 @@ impl World {
                 self.set_block_metadata(x, y, z, 5, 2);
             }
         }
-        self.torch_can_survive_or_break(x, y, z);
+        self.torch_can_survive_or_break(id, x, y, z);
     }
 
     /// `TorchBlock.neighborChanged` -> `tryBreak`.
     pub(super) fn torch_neighbor_changed(&mut self, x: i32, y: i32, z: i32) {
-        if self.torch_can_survive_or_break(x, y, z) {
+        self.torch_try_break(50, x, y, z);
+    }
+
+    /// `TorchBlock.tryBreak`: true if the torch could not survive or was broken (it dropped and was removed).
+    pub(super) fn torch_try_break(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        if self.torch_can_survive_or_break(id, x, y, z) {
             let meta = self.get_block_metadata(x, y, z);
             let mut drop = false;
             if !self.is_solid_blocking_cube(x - 1, y, z, true) && meta == 1 {
@@ -164,7 +168,11 @@ impl World {
             }
             if drop {
                 self.break_block(x, y, z);
+                return true;
             }
+            false
+        } else {
+            true
         }
     }
 

@@ -104,6 +104,10 @@ WORLDS = {
     # a thunderstorm (rain and thunder for 20000 ticks) around the player in seed 24: lightning bolts (D51)
     "worldthunder": {"level-seed": "24", "level-type": "DEFAULT", "mode": "ticks 18000 player thunder",
                      "spawn-animals": "false", "spawn-monsters": "false"},
+    # random redstone circuits (D59): wire, repeaters, torches, lamps, levers, redstone blocks, timed changes
+    "worldcircuits": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 300 circuits"},
+    # block shapes probed directly (ShapeProbe): rays and collision boxes against stairs, cake, walls, slabs, ...
+    "worldshapes": {"level-seed": "42", "level-type": "DEFAULT", "mode": "shapes"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)
     "worldfeatures": {"level-seed": "42", "level-type": "DEFAULT", "mode": "features"},
 }

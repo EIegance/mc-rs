@@ -390,8 +390,11 @@ impl World {
             }
             this_tick.push(t);
         }
-        // scheduledTicksThisTick: only read by saving and DiodeBlock.willTickThisTick (not reachable here)
-        for t in this_tick.iter() {
+        // scheduledTicksThisTick (an ArrayList walked by an iterator that removes each element): the ticks still to run
+        // are what DiodeBlock.willTickThisTick sees
+        self.ticks_this_tick = this_tick;
+        while !self.ticks_this_tick.is_empty() {
+            let t = self.ticks_this_tick.remove(0);
             if self.is_area_loaded_box(t.x, t.y, t.z, t.x, t.y, t.z) {
                 let id = self.get_block(t.x, t.y, t.z);
                 if id > 0 && blocks_equal(id, t.block) {
@@ -402,6 +405,12 @@ impl World {
             }
         }
         !self.ticks.is_empty()
+    }
+
+    /// `ServerWorld.willTickThisTick(x, y, z, block)`: a tick for an equal block at the position is still waiting in the
+    /// list of ticks being run (false outside `doScheduledTicks`).
+    pub fn will_tick_this_tick(&self, x: i32, y: i32, z: i32, block: i32) -> bool {
+        self.ticks_this_tick.iter().any(|t| t.x == x && t.y == y && t.z == z && blocks_equal(t.block, block))
     }
 
     /// `VillageSiege.tick()`: in daylight (`isSunny`: ambient darkness below 4) it resets; at midnight it decides

@@ -1112,8 +1112,36 @@ tie-breaks, powered rails.
   drop rules for infested blocks, cake, walls and lamps. `Block.rayTrace` now returns the nearest hit point.
 - **Oracle:** `worldtnt` has 40 sites (kinds 6 and 7: stairs, walls, cake, infested blocks and lamps between the TNT and
   items, six differently-kinded items behind a shaped block) - identical every tick and in all final chunks.
-- **Weak spot:** mutants of the new shapes (cake width, wall shape, stairs octants / farthest-hit rule / leftover
-  bounds, hit-point tie order) all SURVIVE: a blast density is a coarse fraction (8 sample points per item), so small
-  shape errors rarely change it. Before trusting these shapes, add oracle probes that read the shapes more directly
-  (e.g. a probe-side call of `Block.rayTrace` / `getCollisionShape` per metadata, recorded as bounds), as the
-  `Block` registry probe does for static data.
+- **Direct shape oracle (resolves the weak spot):** `ShapeProbe` (suite `worldshapes`, test `oracle_shapes`): 314
+  set-ups on a stone platform at y 200 - every stair beside every other stair in four directions, cake bites, walls in
+  all connection patterns, slabs, fences, panes, snow layers, torches - each probed with 100 rays (`World.rayTrace`:
+  block, face and hit point as bits) and 40 collision boxes (`World.getBlockCollisions`) and the bounds vanilla leaves
+  on the shared block object (`getCollisionShape`, after the rays and after the boxes). 31,400 rays (23,071 hits),
+  12,560 collision queries and 628 bounds checks identical. The mutants that survived the blast-density oracle
+  (stairs octants / farthest-hit rule / leftover bounds / collision reset, cake and wall shapes) are all caught.
+  It found three more gaps, fixed: fence gates' ray shape, panes' `getCollisionShape` reading the mutated bounds, and
+  `PaneBlock.addCollisions` leaving its last `setShape` on the block.
+
+## D59. Redstone torches, repeater ticks, `willTickThisTick`, random redstone circuits
+- **What:** `RedstoneTorchBlock` (`world/redstone.rs`: `onAdded` / `onRemoved` neighbour updates for a lit torch, signals
+  (15 except towards its support; direct only downwards), `neighborChanged` scheduling its tick (2), `tick` with
+  `RECENT_TOGGLES` per world - toggles expire only when a torch ticks, eight at one position within 60 ticks burn it
+  out: the fizz's two `nextFloat` and five particles' three `nextDouble` each from World.random -, random ticks), the
+  repeater's `DiodeBlock.tick` (locked, power on/off with the self-rescheduling off tick at priority -1) and
+  `ServerWorld.willTickThisTick` (the ArrayList of ticks still to run in `doScheduledTicks`, which the port now keeps).
+- **Oracle:** `worldcircuits` (ServerProbe option `circuits`, test `circuits_match_oracle`): 60 areas of 8 x 8 cells on stone
+  platforms in the sky (random wire, stone, repeaters, torches, redstone blocks, lamps, levers, a second layer), every
+  6th with a repeater clock ring, some with a torch driven fast enough to burn out (a stone block powered through a
+  wire / repeater by a redstone block switched every 3 ticks) and a locked repeater with a switched side repeater, plus 8
+  random block changes per ordinary area. The set-ups, timed changes and a per-tick hash of all areas are WRITTEN in the
+  golden and replayed, so nothing is mirrored. 300 ticks identical (World.random, pending ticks, the areas every tick, all
+  final chunks); 20 torch burn-outs. Mutants: torch burn-out count / fizz draws / relight check / expiry, repeater lock /
+  reschedule / delay / priority(powered), willTickThisTick are caught; the burn-out window boundary, the side-signal of
+  east-attached torches and the "behind" repeater priority survive.
+- **Finding that matters for every tick suite:** world generation leaves ~284,000 scheduled ticks and `doScheduledTicks` runs
+  at most 1000 per tick, so anything scheduled after generation waits ~290 ticks behind the backlog. `worldcircuits`
+  therefore runs the world until fewer than 300 are pending (`circwarm`, 292 ticks) before setting up. The older suites
+  that schedule new work (`worldrails`, `worldpistons`, `worldfalling`, ...) ran partly or wholly under that backlog:
+  they stay valid (identical) but test less than their tick counts suggest. They should get the same warm-up.
+- **Not ported:** comparators (panic), analog signal sources, `RedstoneTorchBlock` in fire/lava cases beyond the above.
+

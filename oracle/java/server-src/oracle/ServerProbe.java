@@ -48,10 +48,11 @@ public final class ServerProbe {
         DedicatedServer server = new DedicatedServer(new File("."));
         // init() is protected in the original (MinecraftServer.run calls it)
         if (!(Boolean) Names.method(DedicatedServer.class, "init").invoke(server)) throw new IllegalStateException("server init failed");
-        if (args.length > 1 && (args[1].equals("light") || args[1].equals("features") || args[1].equals("structures"))) {
+        if (args.length > 1 && (args[1].equals("light") || args[1].equals("features") || args[1].equals("structures") || args[1].equals("shapes"))) {
             try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
                 if (args[1].equals("light")) new LightProbe(w, server.worlds[0]).run();
                 else if (args[1].equals("structures")) new StructureProbe(w, server.worlds[0]).run();
+                else if (args[1].equals("shapes")) new ShapeProbe(w, server.worlds[0]).run();
                 else new FeatureProbe(w, server.worlds[0]).run();
             }
             System.exit(0); // no save: the edits are only recorded
@@ -61,7 +62,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons")) ? args[3] : "")));
+                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits")) ? args[3] : "")));
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
@@ -172,6 +173,18 @@ public final class ServerProbe {
         boolean tnt = variant.equals("tnt") || fireTnt;
         boolean rails = variant.equals("rails");
         boolean pistons = variant.equals("pistons");
+        boolean circuits = variant.equals("circuits");
+        if (circuits) {
+            // the scheduled ticks generation left (hundreds of thousands, at most 1000 per tick) would delay every
+            // circuit by hundreds of ticks: run the world until fewer than 300 are pending, then set up
+            int warm = 0;
+            while (((java.util.Set<?>) pending.get(world)).size() > 300 && warm < 3000) {
+                world.tick();
+                warm++;
+            }
+            lines.add("circwarm i:" + warm);
+            circuitSetups(world, lines);
+        }
         boolean entities = variant.equals("entities") || tnt || pistons;
         if (entities) {
             // every entity from generation is removed first (animal AI, villagers and minecarts would tick with their
@@ -195,7 +208,9 @@ public final class ServerProbe {
         }
         for (int i = 1; i <= n; i++) {
             if (pistons || rails) applyTimedActions(world, i);
+            if (circuits) for (int[] a : circuitActs) if (a[0] == i) world.setBlockWithMetadata(a[1], a[2], a[3], a[4], a[5], 3);
             world.tick();
+            if (circuits) lines.add("circhash i:" + i + " l:" + circuitHash(world));
             // lightning bolts added this tick (global entities; never ticked here): listed, then dropped
             if (!entities) {
                 for (Object o : world.globalEntities) {
@@ -601,6 +616,159 @@ public final class ServerProbe {
                 }
             }
         }
+    }
+
+    /** Timed block changes of the circuit areas: {tick, x, y, z, block, metadata}, set (flags 3) before that tick runs. */
+    static final java.util.List<int[]> circuitActs = new java.util.ArrayList<int[]>();
+    /** The circuit areas' corners (x, z). */
+    static final java.util.List<int[]> circuitAreas = new java.util.ArrayList<int[]>();
+
+    /**
+     * Option "circuits" (`ticks n circuits`, no player, no entity ticks): 60 random redstone areas (Random(88)) on
+     * stone platforms at y 199, 8 x 8 cells at y 200 (and a second layer at y 201 above stone cells), spaced 11 apart
+     * (10 columns, from spawn - 60 / spawn - 40). Everything placed is written to the golden (the Rust test replays the records, nothing is
+     * mirrored): circarea x z; circset x y z id meta (flags 3, in order; the platform first: stone at y 199 over
+     * x - 1 .. x + 12, z - 1 .. z + 12); circact tick x y z id meta (8 per area, before that tick; every 6th area also a repeater clock); and after every tick
+     * circhash tick l:hash (blocks and metadata over the areas, y 199..202). Cells: air, wire, stone, repeaters (any
+     * metadata), lit / unlit redstone torches on the floor, redstone blocks, lamps, levers; the second layer wire,
+     * torches, repeaters and stone.
+     */
+    static void circuitSetups(net.minecraft.world.World world, java.util.List<String> lines) {
+        java.util.Random r = new java.util.Random(88);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        final int N = 8;
+        for (int k = 0; k < 60; k++) {
+            int ax = sx - 60 + 11 * (k % 10), az = sz - 40 + 11 * (k / 10);
+            circuitAreas.add(new int[]{ax, az});
+            lines.add("circarea i:" + ax + " i:" + az + " i:" + N);
+            for (int x = ax - 1; x <= ax + N; x++)
+                for (int z = az - 1; z <= az + N; z++) set(world, lines, x, 199, z, 1, 0);
+            int[][] l1 = new int[N * N][];
+            for (int dx = 0; dx < N; dx++)
+                for (int dz = 0; dz < N; dz++) {
+                    int p = r.nextInt(100);
+                    int id = 0, meta = 0;
+                    if (p < 20) id = 0;
+                    else if (p < 48) id = 55;
+                    else if (p < 66) id = 1;
+                    else if (p < 74) { id = 93; meta = r.nextInt(16); }
+                    else if (p < 82) { id = 76; meta = r.nextBoolean() ? 5 : 0; }
+                    else if (p < 85) { id = 75; meta = r.nextBoolean() ? 5 : 0; }
+                    else if (p < 88) id = 152;
+                    else if (p < 92) id = 123;
+                    else if (p < 96) { id = 69; meta = (r.nextBoolean() ? 5 : 6) | (r.nextBoolean() ? 8 : 0); }
+                    else id = 0;
+                    l1[dx * N + dz] = new int[]{id, meta};
+                    if (id != 0) set(world, lines, ax + dx, 200, az + dz, id, meta);
+                }
+            for (int dx = 0; dx < N; dx++)
+                for (int dz = 0; dz < N; dz++) {
+                    if (l1[dx * N + dz][0] != 1) continue;
+                    int p = r.nextInt(100);
+                    int id = 0, meta = 0;
+                    if (p < 40) id = 55;
+                    else if (p < 55) { id = 76; meta = 5; }
+                    else if (p < 65) { id = 93; meta = r.nextInt(16); }
+                    else if (p < 75) id = 1;
+                    if (id != 0) set(world, lines, ax + dx, 201, az + dz, id, meta);
+                }
+            if (k % 6 == 0) {
+                // a repeater clock: a 4 x 4 ring of corner wires and pairs of repeaters (random delays) passing a pulse
+                // clockwise, lit by a redstone block placed beside a corner at tick 2 and removed at tick 4
+                int ox = ax + 2, oz = az + 2;
+                for (int dx = 0; dx < 4; dx++)
+                    for (int dz = 0; dz < 4; dz++) {
+                        set(world, lines, ox + dx, 201, oz + dz, 0, 0);
+                        set(world, lines, ox + dx, 200, oz + dz, 0, 0);
+                    }
+                int[][] ring = {{0, 0, 55, 0}, {1, 0, 93, 1}, {2, 0, 93, 1}, {3, 0, 55, 0}, {3, 1, 93, 2}, {3, 2, 93, 2}, {3, 3, 55, 0},
+                        {2, 3, 93, 3}, {1, 3, 93, 3}, {0, 3, 55, 0}, {0, 2, 93, 0}, {0, 1, 93, 0}};
+                for (int[] c : ring) set(world, lines, ox + c[0], 200, oz + c[1], c[2], c[2] == 93 ? c[3] | (r.nextInt(4) << 2) : 0);
+                circuitActs.add(new int[]{2, ox - 1, 200, oz, 152, 0});
+                lines.add("circact i:2 i:" + (ox - 1) + " i:200 i:" + oz + " i:152 i:0");
+                circuitActs.add(new int[]{4, ox - 1, 200, oz, 0, 0});
+                lines.add("circact i:4 i:" + (ox - 1) + " i:200 i:" + oz + " i:0 i:0");
+            }
+            if (k % 6 == 1 || k % 6 == 4) {
+                // a torch driven fast enough to burn out: a torch on the west face of a stone block S; S is powered by a
+                // wire on top of it (k % 6 == 1) or by a repeater beside it (k % 6 == 4), and a redstone block next to
+                // the wire / behind the repeater is switched every 2 / 4 ticks (the torch toggles every 2 / 4 ticks;
+                // eight lit -> unlit toggles within 60 ticks burn it out)
+                int ox = ax + 2, oz = az + 2;
+                for (int dx = -1; dx <= 5; dx++)
+                    for (int dz = -1; dz <= 3; dz++) {
+                        set(world, lines, ox + dx, 201, oz + dz, 0, 0);
+                        set(world, lines, ox + dx, 200, oz + dz, 0, 0);
+                    }
+                set(world, lines, ox + 1, 200, oz + 1, 1, 0);
+                set(world, lines, ox, 200, oz + 1, 76, 0);
+                int rx, step, until;
+                if (k % 6 == 1) {
+                    set(world, lines, ox + 1, 201, oz + 1, 55, 0);
+                    rx = ox + 2;
+                    step = 3;
+                    until = 66;
+                } else {
+                    set(world, lines, ox + 2, 200, oz + 1, 93, 3);
+                    rx = ox + 3;
+                    step = 3;
+                    until = 66;
+                }
+                int ry = k % 6 == 1 ? 201 : 200;
+                for (int t = 2, on = 1; t <= until; t += step, on ^= 1) {
+                    circuitActs.add(new int[]{t, rx, ry, oz + 1, on == 1 ? 152 : 0, 0});
+                    lines.add("circact i:" + t + " i:" + rx + " i:" + ry + " i:" + (oz + 1) + " i:" + (on == 1 ? 152 : 0) + " i:0");
+                }
+            }
+            if (k % 6 == 2 || k % 6 == 5) {
+                // a locked repeater: R (east) with a powered repeater at its side (so it is locked while that is on); the
+                // input and the side power are redstone blocks switched at fixed ticks
+                int ox = ax + 2, oz = az + 2;
+                clear4(world, lines, ox, oz);
+                set(world, lines, ox + 1, 200, oz + 1, 93, 1 | (r.nextInt(4) << 2));
+                set(world, lines, ox + 1, 200, oz + 2, 93, 0 | (r.nextInt(4) << 2));
+                set(world, lines, ox + 2, 200, oz + 1, 55, 0);
+                int[][] acts = {{2, ox, oz + 1, 152}, {7, ox, oz + 1, 0}, {10, ox, oz + 1, 152}, {16, ox, oz + 1, 0}, {3, ox + 1, oz + 3, 152}, {14, ox + 1, oz + 3, 0}, {20, ox, oz + 1, 152}, {26, ox, oz + 1, 0}};
+                for (int[] a : acts) {
+                    circuitActs.add(new int[]{a[0], a[1], 200, a[2], a[3], 0});
+                    lines.add("circact i:" + a[0] + " i:" + a[1] + " i:200 i:" + a[2] + " i:" + a[3] + " i:0");
+                }
+            }
+            // (the motif areas get no random changes: they would disturb the motif)
+            for (int j = 0; j < (k % 6 == 0 || k % 6 == 3 ? 8 : 0); j++) {
+                int t = 1 + r.nextInt(150);
+                int x = ax + r.nextInt(N), z = az + r.nextInt(N);
+                int what = r.nextInt(3);
+                int id = what == 0 ? 152 : what == 1 ? 0 : 1;
+                circuitActs.add(new int[]{t, x, 200, z, id, 0});
+                lines.add("circact i:" + t + " i:" + x + " i:200 i:" + z + " i:" + id + " i:0");
+            }
+        }
+    }
+
+    private static void clear4(net.minecraft.world.World world, java.util.List<String> lines, int ox, int oz) {
+        for (int dx = 0; dx < 4; dx++)
+            for (int dz = 0; dz < 4; dz++) {
+                set(world, lines, ox + dx, 201, oz + dz, 0, 0);
+                set(world, lines, ox + dx, 200, oz + dz, 0, 0);
+            }
+    }
+
+    private static void set(net.minecraft.world.World world, java.util.List<String> lines, int x, int y, int z, int id, int meta) {
+        lines.add("circset i:" + x + " i:" + y + " i:" + z + " i:" + id + " i:" + meta);
+        world.setBlockWithMetadata(x, y, z, id, meta, 3);
+    }
+
+    static long circuitHash(net.minecraft.world.World world) {
+        long h = 0;
+        for (int[] a : circuitAreas)
+            for (int x = a[0] - 1; x <= a[0] + 8; x++)
+                for (int z = a[1] - 1; z <= a[1] + 8; z++)
+                    for (int y = 199; y <= 202; y++) {
+                        h = h * 31 + world.getBlock(x, y, z);
+                        h = h * 31 + world.getBlockMetadata(x, y, z);
+                    }
+        return h;
     }
 
     /** Timed block changes (power of the piston machines and rail lines): {tick, x, y, z, block} - the block set (flags 3) before that tick runs. */

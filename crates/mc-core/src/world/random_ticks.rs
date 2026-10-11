@@ -111,9 +111,12 @@ impl World {
             50 => {
                 // TorchBlock.tick: Block.tick (nothing), then onAdded if the metadata is 0
                 if self.get_block_metadata(x, y, z) == 0 {
-                    self.torch_on_added(x, y, z);
+                    self.torch_on_added(50, x, y, z);
                 }
             }
+            93 | 94 => self.repeater_tick(id, x, y, z),
+            // RedstoneTorchBlock.tick (random ticks and scheduled ticks alike)
+            75 | 76 => self.rstorch_tick(id, x, y, z),
             79 => {
                 // IceBlock.tick: melts in block light above 11 - opacity (3)
                 if self.get_light(LightType::Block, x, y, z) > 11 - block::opacity(79) {

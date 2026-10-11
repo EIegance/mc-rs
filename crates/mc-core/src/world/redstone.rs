@@ -34,12 +34,103 @@ fn is_diode(id: i32) -> bool {
 }
 
 impl World {
+    /// `RedstoneTorchBlock.onAdded`: a torch with metadata 0 finds its support like `TorchBlock`; a lit one updates its
+    /// six neighbours.
+    pub(super) fn rstorch_on_added(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        if self.get_block_metadata(x, y, z) == 0 {
+            self.torch_on_added(id, x, y, z);
+        }
+        if id == 76 {
+            for (dx, dy, dz) in [(0, -1, 0), (0, 1, 0), (-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1)] {
+                self.update_neighbors(x + dx, y + dy, z + dz, id);
+            }
+        }
+    }
+
+    /// `RedstoneTorchBlock.hasNeighborSignal`: the signal into the block the torch is attached to.
+    fn rstorch_has_neighbor_signal(&mut self, x: i32, y: i32, z: i32) -> bool {
+        match self.get_block_metadata(x, y, z) {
+            5 => self.get_signal(x, y - 1, z, 0) > 0,
+            3 => self.get_signal(x, y, z - 1, 2) > 0,
+            4 => self.get_signal(x, y, z + 1, 3) > 0,
+            1 => self.get_signal(x - 1, y, z, 4) > 0,
+            2 => self.get_signal(x + 1, y, z, 5) > 0,
+            _ => false,
+        }
+    }
+
+    /// `RedstoneTorchBlock.neighborChanged`: unless it broke, a lit torch with a signal or an unlit one without
+    /// schedules its tick (2).
+    pub(super) fn rstorch_neighbor_changed(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        if !self.torch_try_break(id, x, y, z) {
+            let powered = self.rstorch_has_neighbor_signal(x, y, z);
+            if (id == 76 && powered) || (id == 75 && !powered) {
+                self.schedule_tick(x, y, z, id, 2, 0);
+            }
+        }
+    }
+
+    /// `RedstoneTorchBlock.shouldBurnOut(x, y, z, logToggle)`: eight recorded toggles at this position within the
+    /// last 60 ticks.
+    fn rstorch_should_burn_out(&mut self, x: i32, y: i32, z: i32, log: bool) -> bool {
+        if log {
+            self.torch_toggles.push((x, y, z, self.time));
+        }
+        let mut n = 0;
+        for &(tx, ty, tz, _) in &self.torch_toggles {
+            if tx == x && ty == y && tz == z {
+                n += 1;
+                if n >= 8 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// `RedstoneTorchBlock.tick`: expired toggles are dropped; a lit torch with a signal goes out (flags 3) and, if it
+    /// toggled too often, fizzes (a sound's two `nextFloat`, five smoke particles' three `nextDouble` each); an unlit
+    /// one without a signal that has not burnt out lights again.
+    pub(super) fn rstorch_tick(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        let powered = self.rstorch_has_neighbor_signal(x, y, z);
+        while !self.torch_toggles.is_empty() && self.time - self.torch_toggles[0].3 > 60 {
+            self.torch_toggles.remove(0);
+        }
+        let meta = self.get_block_metadata(x, y, z);
+        if id == 76 {
+            if powered {
+                self.set_block_with_metadata(x, y, z, 75, meta, 3);
+                if self.rstorch_should_burn_out(x, y, z, true) {
+                    self.torch_burnouts += 1;
+                    self.torch_burnout_log.push((x, y, z));
+                    self.random.next_float();
+                    self.random.next_float();
+                    for _ in 0..5 {
+                        self.random.next_double();
+                        self.random.next_double();
+                        self.random.next_double();
+                    }
+                }
+            }
+        } else if !powered && !self.rstorch_should_burn_out(x, y, z, false) {
+            self.set_block_with_metadata(x, y, z, 76, meta, 3);
+        }
+    }
+
     /// `Block.BY_ID[id].getSignal(world, x, y, z, dir)` (`direct`: `getDirectSignal`) for a block that is not air.
     pub(super) fn block_signal(&mut self, id: i32, x: i32, y: i32, z: i32, dir: i32, direct: bool) -> i32 {
         match id {
             REDSTONE_WIRE => {
                 // getDirectSignal = shouldSignal ? getSignal : 0
                 if !self.wire_should_signal { 0 } else { self.wire_signal(x, y, z, dir) }
+            }
+            // RedstoneTorchBlock: lit torches power everything but the side they sit on; the direct signal only downwards
+            75 => 0,
+            76 => {
+                let m = self.get_block_metadata(x, y, z);
+                let off = matches!((m, dir), (5, 1) | (3, 3) | (4, 2) | (1, 5) | (2, 4));
+                let s = if off { 0 } else { 15 };
+                if direct && dir != 0 { 0 } else { s }
             }
             // LeverBlock
             69 => {
@@ -700,8 +791,7 @@ impl World {
         }
         let should = self.repeater_input(x, y, z, m) > 0;
         let powered = id == POWERED_REPEATER;
-        // willTickThisTick: false outside the server's tick of scheduled ticks (generation never is inside it)
-        if powered != should {
+        if powered != should && !self.will_tick_this_tick(x, y, z, id) {
             let f = m & 3;
             let mut priority = -1;
             let (bx, bz) = (x - FX[f as usize], z - FZ[f as usize]);
@@ -713,6 +803,25 @@ impl World {
             }
             let delay = [1, 2, 3, 4][((m & 12) >> 2) as usize] * 2;
             self.schedule_tick(x, y, z, id, delay, priority);
+        }
+    }
+
+    /// `DiodeBlock.tick` (repeaters): unless locked, a powered one without input turns off (flags 2); an unpowered one
+    /// turns on and, without input, schedules its own tick for the delay (priority -1) so it turns off again.
+    pub(super) fn repeater_tick(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        let m = self.get_block_metadata(x, y, z);
+        if self.repeater_locked(x, y, z, m) {
+            return;
+        }
+        let should = self.repeater_input(x, y, z, m) > 0;
+        if id == POWERED_REPEATER && !should {
+            self.set_block_with_metadata(x, y, z, REPEATER, m, 2);
+        } else if id == REPEATER {
+            self.set_block_with_metadata(x, y, z, POWERED_REPEATER, m, 2);
+            if !should {
+                let delay = [1, 2, 3, 4][((m & 12) >> 2) as usize] * 2;
+                self.schedule_tick(x, y, z, POWERED_REPEATER, delay, -1);
+            }
         }
     }
 

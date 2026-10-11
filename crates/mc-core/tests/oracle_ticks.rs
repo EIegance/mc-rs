@@ -225,6 +225,13 @@ fn thunder_matches_oracle() {
     check_impl("worldthunder.golden", 24, 18000, false, true, false, "thunder");
 }
 
+/// Random redstone circuits (seed 42, no player): 24 areas of wire, repeaters, torches, lamps, levers and redstone blocks
+/// with timed changes, replayed from the recorded set-ups; the blocks of all areas hashed after every tick.
+#[test]
+fn circuits_match_oracle() {
+    check_impl("worldcircuits.golden", 42, 300, false, false, false, "circuits");
+}
+
 /// Primed TNT and explosions (seed 42): 16 TNT sites with chains, items, sand, a powered TNT block.
 #[test]
 fn tnt_matches_oracle() {
@@ -994,7 +1001,30 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let fire_tnt = variant == "firetnt";
     let tnt = variant == "tnt" || fire_tnt;
     let pistons = variant == "pistons";
+    let circuits = variant == "circuits";
     let entities = variant == "entities" || tnt || pistons;
+    let mut circuit_areas: Vec<(i32, i32)> = Vec::new();
+    let mut circuit_acts: Vec<[i32; 6]> = Vec::new();
+    if circuits {
+        let warm = records.iter().find(|r| r.op == "circwarm").expect("circwarm").v(0).i();
+        for _ in 0..warm {
+            world.tick_server();
+        }
+        // the recorded set-ups, in order (the platform and the cells), then the timed changes and per-tick hashes
+        for r in &records {
+            match r.op.as_str() {
+                "circarea" => circuit_areas.push((r.v(0).i(), r.v(1).i())),
+                "circset" => {
+                    world.set_block_with_metadata(r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), 3);
+                }
+                "circact" => circuit_acts.push([r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i()]),
+                _ => {}
+            }
+        }
+        assert_eq!(circuit_areas.len(), 60);
+    }
+    let circuit_hashes: Vec<_> = records.iter().filter(|r| r.op == "circhash").collect();
+    let (mut circuit_changes, mut circuit_last, mut circuit_last_tick) = (0, 0i64, 0usize);
     let tnt_states: Vec<_> = records.iter().filter(|r| r.op == "tntstate").collect();
     let mut max_tnt = 0;
     let mut lightning = 0;
@@ -1054,7 +1084,31 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         for a in timed_actions.iter().filter(|a| a[0] == k as i32 + 1) {
             world.set_block_with_metadata(a[1], a[2], a[3], a[4], 0, 3);
         }
+        if circuits {
+            for a in circuit_acts.iter().filter(|a| a[0] == k as i32 + 1) {
+                world.set_block_with_metadata(a[1], a[2], a[3], a[4], a[5], 3);
+            }
+        }
         world.tick_server();
+        if circuits {
+            let mut h: i64 = 0;
+            for &(ax, az) in &circuit_areas {
+                for x in ax - 1..=ax + 8 {
+                    for z in az - 1..=az + 8 {
+                        for y in 199..=202 {
+                            h = h.wrapping_mul(31).wrapping_add(world.get_block(x, y, z) as i64);
+                            h = h.wrapping_mul(31).wrapping_add(world.get_block_metadata(x, y, z) as i64);
+                        }
+                    }
+                }
+            }
+            assert_eq!(h, circuit_hashes[k].v(1).l(), "tick {}: the circuit areas' blocks and metadata", k + 1);
+            if h != circuit_last {
+                circuit_changes += 1;
+                circuit_last = h;
+                circuit_last_tick = k + 1;
+            }
+        }
         if !entities {
             let t = r.v(0).i();
             let want: Vec<(i32, i32, i32)> =
@@ -1166,6 +1220,11 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     if entities {
         eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities added, up to {max_items} at once, primed TNT up to {max_tnt} at once, identical every tick");
         assert!(max_falling > 0 && items_total > 0);
+    }
+    if circuits {
+        eprintln!("ticks ({file}): the circuit areas changed on {circuit_changes} of {n} ticks, last at tick {circuit_last_tick}; {} torch burn-outs", world.torch_burnouts);
+        assert!(world.torch_burnouts > 0, "the torch loops should burn out at least once");
+        assert!(circuit_changes >= 50);
     }
     let golden: Vec<_> = records.iter().filter(|r| r.op == "worldchunk").collect();
     let mut bad = Vec::new();

@@ -81,6 +81,7 @@ impl World {
                 }
             }
             50 => self.torch_neighbor_changed(x, y, z),
+            75 | 76 => self.rstorch_neighbor_changed(id, x, y, z),
             55 => self.wire_neighbor_changed(x, y, z),
             132 => self.tripwire_neighbor_changed(x, y, z),
             131 => self.hook_neighbor_changed(x, y, z, _neighbor),

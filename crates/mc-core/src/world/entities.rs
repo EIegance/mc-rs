@@ -387,7 +387,7 @@ impl World {
     }
 
     /// `World.getBlockCollisions(box)`: as `getCollisions` without entities.
-    pub(super) fn get_block_collisions(&mut self, b: &Aabb) -> Vec<Aabb> {
+    pub fn get_block_collisions(&mut self, b: &Aabb) -> Vec<Aabb> {
         self.get_collisions(b)
     }
 
@@ -736,7 +736,9 @@ impl World {
         let s = connects(self, x, z + 1);
         let w = connects(self, x - 1, z);
         let e = connects(self, x + 1, z);
+        let mut last: Option<[f64; 6]> = None;
         let mut add = |x0: f32, z0: f32, x1: f32, z1: f32| {
+            last = Some([x0 as f64, 0.0, z0 as f64, x1 as f64, 1.0, z1 as f64]);
             let c = Aabb::new(x as f64 + x0 as f64, y as f64, z as f64 + z0 as f64, x as f64 + x1 as f64, y as f64 + 1.0, z as f64 + z1 as f64);
             if b.intersects(&c) {
                 out.push(c);
@@ -759,6 +761,10 @@ impl World {
             }
         } else {
             add(0.4375, 0.0, 0.5625, 1.0);
+        }
+        // the shared block object keeps the last setShape
+        if let Some(s) = last {
+            self.block_bounds.insert(id, s);
         }
     }
 
@@ -803,9 +809,9 @@ impl World {
 
     /// `Block.getCollisionShape` (not `addCollisions`): fences and slabs use their current, mutated bounds; the rest
     /// as in [`World::collision_box`].
-    pub(super) fn collision_shape(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<Aabb> {
+    pub fn collision_shape(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<Aabb> {
         match id {
-            85 | 113 | 43 | 44 | 125 | 126 | 34 => {
+            85 | 113 | 43 | 44 | 125 | 126 | 34 | 101 | 102 => {
                 let s = self.block_bounds.get(&id).copied().unwrap_or(block::by_id(id).expect("registered").shape);
                 Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]))
             }

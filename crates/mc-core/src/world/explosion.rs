@@ -14,6 +14,19 @@ use crate::entity::{Aabb, Entity, PrimedTntEntity};
 use crate::math_helper::{floor_d, sqrt_d};
 use mc_jvm::JavaHashMap;
 
+/// A face and a point.
+type Hit = (i32, (f64, f64, f64));
+
+/// `HitResult` of a block hit: the block, the face (0 down .. 5 east) and the hit point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub face: i32,
+    pub point: (f64, f64, f64),
+}
+
 impl World {
     /// `PrimedTntEntity.tick`: falls like a falling block (gravity 0.04, drag 0.98, on the ground 0.7 and a -0.5
     /// bounce); when the fuse (80) runs out it is removed and explodes with power 4 at its position.
@@ -215,7 +228,7 @@ impl World {
                     let px = b.min_x + (b.max_x - b.min_x) * a as f64;
                     let py = b.min_y + (b.max_y - b.min_y) * c as f64;
                     let pz = b.min_z + (b.max_z - b.min_z) * d as f64;
-                    if !self.ray_trace_hits((px, py, pz), (x, y, z)) {
+                    if self.ray_trace((px, py, pz), (x, y, z)).is_none() {
                         clear += 1;
                     }
                     total += 1;
@@ -230,28 +243,28 @@ impl World {
 
     /// `World.rayTrace(from, to, false, false) != null`: block by block from `from` (at most 201 steps after the first
     /// block), each block that can be ray traced tested against its (updated) bounds.
-    fn ray_trace_hits(&mut self, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
+    pub fn ray_trace(&mut self, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<RayHit> {
         let (mut fx, mut fy, mut fz) = from;
         if fx.is_nan() || fy.is_nan() || fz.is_nan() || to.0.is_nan() || to.1.is_nan() || to.2.is_nan() {
-            return false;
+            return None;
         }
         let (tx, ty, tz) = (floor_d(to.0), floor_d(to.1), floor_d(to.2));
         let (mut bx, mut by, mut bz) = (floor_d(fx), floor_d(fy), floor_d(fz));
-        if self.block_ray_hit(bx, by, bz, (fx, fy, fz), to) {
-            return true;
+        if let Some(h) = self.block_ray_hit(bx, by, bz, (fx, fy, fz), to) {
+            return Some(h);
         }
         let mut n = 200;
         loop {
             let left = n;
             n -= 1;
             if left < 0 {
-                return false;
+                return None;
             }
             if fx.is_nan() || fy.is_nan() || fz.is_nan() {
-                return false;
+                return None;
             }
             if bx == tx && by == ty && bz == tz {
-                return false;
+                return None;
             }
             let (mut sx, mut sy, mut sz) = (true, true, true);
             let (mut nx, mut ny, mut nz) = (999.0, 999.0, 999.0);
@@ -316,24 +329,24 @@ impl World {
             if face == 3 {
                 bz -= 1;
             }
-            if self.block_ray_hit(bx, by, bz, (fx, fy, fz), to) {
-                return true;
+            if let Some(h) = self.block_ray_hit(bx, by, bz, (fx, fy, fz), to) {
+                return Some(h);
             }
         }
     }
 
     /// The block at a position: `canRayTrace(metadata, false)` and its `rayTrace` (`updateShape`, then the six face
     /// planes of its bounds).
-    fn block_ray_hit(&mut self, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
+    fn block_ray_hit(&mut self, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<RayHit> {
         let id = self.get_block(x, y, z);
         if id <= 0 {
-            return false;
+            return None;
         }
-        let Some(props) = block::by_id(id) else { return false };
+        let props = block::by_id(id)?;
         let meta = self.get_block_metadata(x, y, z);
         // canRayTrace: liquids only with allowLiquids (false here); stairs override it (refused below)
         if (8..=11).contains(&id) || !props.can_ray_trace {
-            return false;
+            return None;
         }
         if props.class == "StairsBlock" {
             return self.stairs_ray_hit(id, meta, x, y, z, from, to);
@@ -344,6 +357,14 @@ impl World {
                 let i = 0.0625f32;
                 let w = (1 + meta * 2) as f32 / 16.0f32;
                 [w as f64, 0.0, i as f64, (1.0f32 - i) as f64, 0.5, (1.0f32 - i) as f64]
+            }
+            // FenceGateBlock.updateShape: a bar across its facing (meta & 3; 0 and 2 run along x)
+            107 => {
+                if meta & 3 != 2 && meta & 3 != 0 {
+                    [0.375, 0.0, 0.0, 0.625, 1.0, 1.0]
+                } else {
+                    [0.0, 0.0, 0.375, 1.0, 1.0, 0.625]
+                }
             }
             // WallBlock.updateShape (Block.rayTrace: no maxY 1.5)
             139 => self.wall_shape(x, y, z),
@@ -425,10 +446,10 @@ impl World {
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
             other => panic!("ray tracing through block {other} ({}) is not ported", props.class),
         };
-        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139) {
+        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107) {
             self.block_bounds.insert(id, bounds);
         }
-        ray_hit_point(&bounds, x, y, z, from, to).is_some()
+        ray_hit_point(&bounds, x, y, z, from, to).map(|(face, point)| RayHit { x, y, z, face, point })
     }
 
     /// `StairsBlock.rayTrace`: the eight corner octants are each ray traced as a block of their own (`updateShape` with
@@ -436,7 +457,7 @@ impl World {
     /// the hit farthest from `to` (strictly more than 0) is the result. Vanilla leaves `isCorner` set and the bounds at
     /// octant 7 (kept in `block_bounds`, where `getCollisionShape` reads it until a collision resets it).
     #[allow(clippy::too_many_arguments)]
-    fn stairs_ray_hit(&mut self, id: i32, meta: i32, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
+    fn stairs_ray_hit(&mut self, id: i32, meta: i32, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<RayHit> {
         const ROTATIONS: [[usize; 2]; 8] = [[2, 6], [3, 7], [2, 3], [6, 7], [0, 4], [1, 5], [0, 1], [4, 5]];
         let corner = |t: i32| -> [f64; 6] {
             let h = |k: i32| 0.5f32 * k as f32;
@@ -449,7 +470,7 @@ impl World {
                 (0.5f32 + h(t / 4 % 2)) as f64,
             ]
         };
-        let mut hits: [Option<(f64, f64, f64)>; 8] = [None; 8];
+        let mut hits: [Option<Hit>; 8] = [None; 8];
         for (t, hit) in hits.iter_mut().enumerate() {
             *hit = ray_hit_point(&corner(t as i32), x, y, z, from, to);
         }
@@ -459,12 +480,12 @@ impl World {
             hits[r] = None;
         }
         let mut best = 0.0f64;
-        let mut found = false;
-        for h in hits.iter().flatten() {
-            let d = (to.0 - h.0) * (to.0 - h.0) + (to.1 - h.1) * (to.1 - h.1) + (to.2 - h.2) * (to.2 - h.2);
+        let mut found = None;
+        for &(face, p) in hits.iter().flatten() {
+            let d = (to.0 - p.0) * (to.0 - p.0) + (to.1 - p.1) * (to.1 - p.1) + (to.2 - p.2) * (to.2 - p.2);
             if d > best {
                 best = d;
-                found = true;
+                found = Some(RayHit { x, y, z, face, point: p });
             }
         }
         found
@@ -473,7 +494,7 @@ impl World {
 
 /// `Block.rayTrace` after `updateShape`: the nearest of the six intersections with the bounds' face planes that lies
 /// within the face (relative to the block).
-fn ray_hit_point(b: &[f64; 6], x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<(f64, f64, f64)> {
+fn ray_hit_point(b: &[f64; 6], x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<Hit> {
     let f = (from.0 - x as f64, from.1 - y as f64, from.2 - z as f64);
     let t = (to.0 - x as f64, to.1 - y as f64, to.2 - z as f64);
     let lim = 1.0E-7f32 as f64;
@@ -503,13 +524,16 @@ fn ray_hit_point(b: &[f64; 6], x: i32, y: i32, z: i32, from: (f64, f64, f64), to
         inter(2, b[5]).filter(in_z),
     ];
     let dist = |p: &(f64, f64, f64)| (p.0 - f.0) * (p.0 - f.0) + (p.1 - f.1) * (p.1 - f.1) + (p.2 - f.2) * (p.2 - f.2);
-    let mut best: Option<(f64, f64, f64)> = None;
-    for c in cands.into_iter().flatten() {
-        if best.is_none_or(|b| dist(&c) < dist(&b)) {
-            best = Some(c);
+    // faces: x min 4, x max 5, y min 0, y max 1, z min 2, z max 3
+    const FACES: [i32; 6] = [4, 5, 0, 1, 2, 3];
+    let mut best: Option<Hit> = None;
+    for (i, c) in cands.into_iter().enumerate() {
+        let Some(c) = c else { continue };
+        if best.is_none_or(|(_, b)| dist(&c) < dist(&b)) {
+            best = Some((FACES[i], c));
         }
     }
-    best.map(|p| (p.0 + x as f64, p.1 + y as f64, p.2 + z as f64))
+    best.map(|(f, p)| (f, (p.0 + x as f64, p.1 + y as f64, p.2 + z as f64)))
 }
 
 /// Blocks whose ray test is the default one on their bounds (no `updateShape` / `rayTrace` / `canRayTrace` override
