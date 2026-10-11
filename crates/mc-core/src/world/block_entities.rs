@@ -45,17 +45,20 @@ impl World {
     }
 
     /// `World.updateNeighborComparators(x, y, z, block)`: comparators next to the block, or behind a solid block
-    /// next to it, get `neighborChanged`. Comparators are not ported (panics if one is found).
+    /// next to it, get `neighborChanged`. Comparators get the call.
     pub fn update_neighbor_comparators(&mut self, x: i32, y: i32, z: i32, _block: i32) {
         for f in 0..4 {
             let (nx, nz) = (x + FACING_X[f], z + FACING_Z[f]);
             let id = self.get_block(nx, y, nz);
             if id != 0 {
                 if id == 149 || id == 150 {
-                    panic!("comparator neighborChanged not ported yet");
+                    self.neighbor_changed(nx, y, nz, _block);
                 } else if block::is_solid(id) {
-                    let id2 = self.get_block(nx + FACING_X[f], y, nz + FACING_Z[f]);
-                    assert!(id2 != 149 && id2 != 150, "comparator neighborChanged not ported yet");
+                    let (n2x, n2z) = (nx + FACING_X[f], nz + FACING_Z[f]);
+                    let id2 = self.get_block(n2x, y, n2z);
+                    if id2 == 149 || id2 == 150 {
+                        self.neighbor_changed(n2x, y, n2z, _block);
+                    }
                 }
             }
         }
@@ -77,7 +80,7 @@ impl World {
     /// `DispenserBlockEntity.setItem` + `markDirty` (`updateNeighborComparators` with the dispenser).
     pub fn dispenser_set_item(&mut self, x: i32, y: i32, z: i32, slot: i32, stack: ItemStack) {
         match self.get_block_entity(x, y, z) {
-            Some(BlockEntity::Dispenser(d)) => d.set_item(slot, stack),
+            Some(BlockEntity::Dispenser(d)) | Some(BlockEntity::Dropper(d)) => d.set_item(slot, stack),
             other => panic!("ClassCastException: not a dispenser ({other:?})"),
         }
         let id = self.get_block(x, y, z);
@@ -90,12 +93,13 @@ impl World {
     /// items as entities - with the block object's own unseeded Random, not modelled - and
     /// `updateNeighborComparators` with the old block), then `BlockWithBlockEntity.onRemoved` -> `removeBlockEntity`.
     pub(super) fn block_entity_on_removed(&mut self, x: i32, y: i32, z: i32, old: i32) {
-        if old == CHEST || old == DISPENSER || old == 61 {
+        if old == CHEST || old == 146 || old == DISPENSER || old == 158 || old == 61 {
             // DispenserBlock.onRemoved: the same (its own unseeded Random places the item entities)
             let items = match self.get_block_entity(x, y, z) {
                 None => None,
-                Some(BlockEntity::Chest(c)) if old == CHEST => Some(c.inventory.clone()),
+                Some(BlockEntity::Chest(c)) if old == CHEST || old == 146 => Some(c.inventory.clone()),
                 Some(BlockEntity::Dispenser(d)) if old == DISPENSER => Some(d.inventory.clone()),
+                Some(BlockEntity::Dropper(d)) if old == 158 => Some(d.inventory.clone()),
                 Some(BlockEntity::Furnace(f)) if old == 61 => Some(f.inventory.clone()),
                 Some(other) => panic!("ClassCastException: block entity of {old} expected, got {other:?}"),
             };
@@ -118,42 +122,42 @@ impl World {
     }
 
     /// `ChestBlock.onAdded`: `updateState` here, then for each horizontal neighbour chest (z-1, z+1, x-1, x+1).
-    pub(super) fn chest_on_added(&mut self, x: i32, y: i32, z: i32) {
-        self.chest_update_state(x, y, z);
+    pub(super) fn chest_on_added(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        self.chest_update_state(id, x, y, z);
         let n = self.get_block(x, y, z - 1);
         let s = self.get_block(x, y, z + 1);
         let w = self.get_block(x - 1, y, z);
         let e = self.get_block(x + 1, y, z);
-        if n == CHEST {
-            self.chest_update_state(x, y, z - 1);
+        if n == id {
+            self.chest_update_state(id, x, y, z - 1);
         }
-        if s == CHEST {
-            self.chest_update_state(x, y, z + 1);
+        if s == id {
+            self.chest_update_state(id, x, y, z + 1);
         }
-        if w == CHEST {
-            self.chest_update_state(x - 1, y, z);
+        if w == id {
+            self.chest_update_state(id, x - 1, y, z);
         }
-        if e == CHEST {
-            self.chest_update_state(x + 1, y, z);
+        if e == id {
+            self.chest_update_state(id, x + 1, y, z);
         }
     }
 
     /// `ChestBlock.updateState`: the facing (metadata 2..5) from neighbouring chests and solid blocks, set with
     /// `setBlockMetadata(..., 3)`. (Vanilla's initial `var9 = 4` is never read; kept.)
     #[allow(unused_assignments)]
-    fn chest_update_state(&mut self, x: i32, y: i32, z: i32) {
+    fn chest_update_state(&mut self, id: i32, x: i32, y: i32, z: i32) {
         let solid = |id: i32| block::is_solid_render(id);
         let n = self.get_block(x, y, z - 1);
         let s = self.get_block(x, y, z + 1);
         let w = self.get_block(x - 1, y, z);
         let e = self.get_block(x + 1, y, z);
         let mut facing = 4;
-        if n == CHEST || s == CHEST {
-            let dz = if n == CHEST { z - 1 } else { z + 1 };
+        if n == id || s == id {
+            let dz = if n == id { z - 1 } else { z + 1 };
             let w2 = self.get_block(x - 1, y, dz);
             let e2 = self.get_block(x + 1, y, dz);
             facing = 5;
-            let other = if n == CHEST { self.get_block_metadata(x, y, z - 1) } else { self.get_block_metadata(x, y, z + 1) };
+            let other = if n == id { self.get_block_metadata(x, y, z - 1) } else { self.get_block_metadata(x, y, z + 1) };
             if other == 4 {
                 facing = 4;
             }
@@ -163,7 +167,7 @@ impl World {
             if (solid(e) || solid(e2)) && !solid(w) && !solid(w2) {
                 facing = 4;
             }
-        } else if w != CHEST && e != CHEST {
+        } else if w != id && e != id {
             facing = 3;
             if solid(n) && !solid(s) {
                 facing = 3;
@@ -178,11 +182,11 @@ impl World {
                 facing = 4;
             }
         } else {
-            let dx = if w == CHEST { x - 1 } else { x + 1 };
+            let dx = if w == id { x - 1 } else { x + 1 };
             let n2 = self.get_block(dx, y, z - 1);
             let s2 = self.get_block(dx, y, z + 1);
             facing = 3;
-            let other = if w == CHEST { self.get_block_metadata(x - 1, y, z) } else { self.get_block_metadata(x + 1, y, z) };
+            let other = if w == id { self.get_block_metadata(x - 1, y, z) } else { self.get_block_metadata(x + 1, y, z) };
             if other == 2 {
                 facing = 2;
             }

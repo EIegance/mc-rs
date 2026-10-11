@@ -1148,6 +1148,7 @@ tie-breaks, powered rails.
 - **Not ported:** comparators (panic), analog signal sources, `RedstoneTorchBlock` in fire/lava cases beyond the above.
 
 ## D58. The sandbox build: a ticking world with block editing in the client
+_(Numbered D58 in parallel with the stairs / shapes entry above; refer to them as "D58 shapes" and "D58 sandbox".)_
 - **What:** the client keeps the live `mc_core::world::World` (created worlds hand it over from the loading thread; saved
   worlds get a `World` built from the chunks that were read plus the chunk generator for the rest) and ticks it 20 times
   a second (`tick_server` with the camera as the only player, then `tick_entities` with none - entities refuse to tick
@@ -1167,3 +1168,24 @@ tie-breaks, powered rails.
 - **Also here:** more block models in the preview
   renderer (pistons, heads, stairs, rails, wire, torches, fire, repeaters, furnace / dispenser fronts, panes, fences as
   posts); `docs/SANDBOX.md` and `play-sandbox.bat` document and start it.
+
+## D60. Comparators and analog signal sources
+- **What:** `ComparatorBlock` (ids 149 / 150) in `world/redstone.rs`: `DiodeBlock` signal/neighbour/tick/added/removed
+  plus `ComparatorBlock` input (analog sources in front or behind one solid block), subtract mode, side inputs of signal
+  sources, `shouldBePowered`, output stored in the block entity; `World.updateNeighborComparators` now calls them; analog
+  sources: dispenser, dropper, chest, trapped chest (double chests in vanilla's slot order, blocked by a solid block
+  above), furnace, hopper, brewing stand (inventory `floor(sum(size / min(64, max)) / slots * 14) + (used > 0)`),
+  cauldron, end portal frame, command block, detector rail (no minecarts), jukebox (empty only). Trapped chests and
+  droppers got the chest / dispenser callbacks; the tick's `this.powered` is the instance the call was made on.
+- **Oracle:** `worldcircuits` now also has 48 comparator areas (two comparators each: one reading the source directly, one
+  through a stone block; repeater-or-wire behind; cauldron-driven or wire-driven side inputs; timed container changes
+  recorded as `circitem`). The comparator output signal is part of the per-tick hash. 300 ticks identical, all chunks identical.
+- **Mutants:** inventory sum / floor / used bonus, cauldron, eye, subtract mode, `>=` tie, priority, `willTickThisTick`,
+  block entity removal, solid-above, the second `updateNeighborComparators` case are caught. Survivors: double-chest
+  west / north slot order (float sum order rarely changes the floored result), reading through a solid block when the input
+  is already 15, `tick`'s flags 4 vs 3, and `this.powered` after the replacement (equivalent: the metadata has bit 8).
+- **Lesson:** a switched redstone block next to a dispenser / dropper makes it dispense with its own unseeded Random
+  (non-deterministic golden): keep power sources away from them.
+- **Not ported:** `ComparatorBlock.use` (players), `doEvent`, `isLockedByOcelot` (no entities), jukebox records, minecart
+  contents under a detector rail.
+

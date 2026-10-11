@@ -65,13 +65,13 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// bookshelf, doors, ladder, iron bars, stone bricks, end portal frame (no callbacks); stairs (`StairsBlock.onRemoved`
 /// is the base block's: cobblestone, stone bricks); the stone button unpowered (a pressed one panics).
 /// Soul sand, melon, stems, nether wart: no `onRemoved` (Block's no-op).
-const REMOVABLE: [i32; 136] = [
+const REMOVABLE: [i32; 140] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29, 30, 31, 32,
     33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
     61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 92, 93,
     94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109, 110, 111, 112, 113, 114, 115, 118, 120, 121, 123,
-    124, 125, 126, 127, 128, 129, 131, 132, 133, 134, 135, 136, 139, 140, 141, 142, 152, 153, 155, 156, 157, 159, 170,
-    171, 172, 173,
+    124, 125, 126, 127, 128, 129, 131, 132, 133, 134, 135, 136, 139, 140, 141, 142, 146, 149, 150, 152, 153, 155, 156,
+    157, 158, 159, 170, 171, 172, 173,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported (block entities: only chest and mob spawner): the blocks
@@ -82,13 +82,13 @@ const REMOVABLE: [i32; 136] = [
 /// Strongholds: double slab, bookshelf, doors, ladder, iron bars, stone bricks, end portal frame, stone button (no
 /// `onAdded`); stairs (`StairsBlock.onAdded`: its own `neighborChanged`, not overridden, then the base block's).
 /// Soul sand, melon, stems, nether wart: no `onAdded` (Block's no-op).
-const PLACEABLE: [i32; 136] = [
+const PLACEABLE: [i32; 140] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29, 30, 31, 32,
     33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
     61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 92, 93,
     94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109, 110, 111, 112, 113, 114, 115, 118, 120, 121, 123,
-    124, 125, 126, 127, 128, 129, 131, 132, 133, 134, 135, 136, 139, 140, 141, 142, 152, 153, 155, 156, 157, 159, 170,
-    171, 172, 173,
+    124, 125, 126, 127, 128, 129, 131, 132, 133, 134, 135, 136, 139, 140, 141, 142, 146, 149, 150, 152, 153, 155, 156,
+    157, 158, 159, 170, 171, 172, 173,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -1002,7 +1002,7 @@ impl World {
             self.leaves_on_removed(wx, y, wz);
         } else if old == LOG {
             self.log_on_removed(wx, y, wz);
-        } else if old == 52 || old == 54 || old == 23 || old == 61 {
+        } else if old == 52 || old == 54 || old == 146 || old == 23 || old == 158 || old == 61 {
             self.block_entity_on_removed(wx, y, wz, old);
         } else if old == 76 {
             // RedstoneTorchBlock.onRemoved (lit): the six neighbours are updated
@@ -1023,6 +1023,8 @@ impl World {
             self.plate_on_removed(wx, y, wz, old, old_meta);
         } else if old == 93 || old == 94 {
             self.repeater_on_removed(wx, y, wz, old);
+        } else if old == 149 || old == 150 {
+            self.comparator_on_removed(old, wx, y, wz);
         } else if old == 34 {
             self.piston_head_on_removed(wx, y, wz, old_meta);
         } else if old == 36 {
@@ -1059,8 +1061,8 @@ impl World {
         if (8..=11).contains(&id) {
             self.liquid_on_added(wx, y, wz, id);
         }
-        if id == 54 {
-            self.chest_on_added(wx, y, wz);
+        if id == 54 || id == 146 {
+            self.chest_on_added(id, wx, y, wz);
         }
         if id == 50 {
             self.torch_on_added(50, wx, y, wz);
@@ -1078,7 +1080,8 @@ impl World {
             132 => self.tripwire_on_added(wx, y, wz),
             29 | 33 => self.piston_on_added(wx, y, wz),
             93 | 94 => self.repeater_on_added(wx, y, wz, id),
-            23 => self.dispenser_on_added(wx, y, wz),
+            149 | 150 => self.comparator_on_added(id, wx, y, wz),
+            23 | 158 => self.dispenser_on_added(wx, y, wz),
             // FurnaceBlock.onAdded: the same facing rule as the dispenser
             61 => self.dispenser_on_added(wx, y, wz),
             46 => self.tnt_check(wx, y, wz),

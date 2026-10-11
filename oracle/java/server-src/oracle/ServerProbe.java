@@ -238,6 +238,7 @@ public final class ServerProbe {
         for (int i = 1; i <= n; i++) {
             if (pistons || rails) applyTimedActions(world, i);
             if (circuits) for (int[] a : circuitActs) if (a[0] == i) world.setBlockWithMetadata(a[1], a[2], a[3], a[4], a[5], 3);
+            if (circuits) for (int[] a : circuitItems) if (a[0] == i) setItemNow(world, a[1], a[2], a[3], a[4], a[5], a[6]);
             world.tick();
             if (circuits) lines.add("circhash i:" + i + " l:" + circuitHash(world));
             // lightning bolts added this tick (global entities; never ticked here): listed, then dropped
@@ -672,12 +673,16 @@ public final class ServerProbe {
         java.util.Random r = new java.util.Random(88);
         int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
         final int N = 8;
-        for (int k = 0; k < 60; k++) {
+        for (int k = 0; k < 108; k++) {
             int ax = sx - 60 + 11 * (k % 10), az = sz - 40 + 11 * (k / 10);
             circuitAreas.add(new int[]{ax, az});
             lines.add("circarea i:" + ax + " i:" + az + " i:" + N);
             for (int x = ax - 1; x <= ax + N; x++)
                 for (int z = az - 1; z <= az + N; z++) set(world, lines, x, 199, z, 1, 0);
+            if (k >= 60) {
+                comparatorArea(world, lines, r, ax, az);
+                continue;
+            }
             int[][] l1 = new int[N * N][];
             for (int dx = 0; dx < N; dx++)
                 for (int dz = 0; dz < N; dz++) {
@@ -781,6 +786,90 @@ public final class ServerProbe {
         }
     }
 
+    /** Timed container changes of the comparator areas: {tick, x, y, z, slot, item, count}. */
+    static final java.util.List<int[]> circuitItems = new java.util.ArrayList<int[]>();
+
+    private static void putItem(net.minecraft.world.World world, java.util.List<String> lines, int t, int x, int y, int z, int slot, int id, int count) {
+        lines.add("circitem i:" + t + " i:" + x + " i:" + y + " i:" + z + " i:" + slot + " i:" + id + " i:" + count);
+        if (t == 0) setItemNow(world, x, y, z, slot, id, count);
+        else circuitItems.add(new int[]{t, x, y, z, slot, id, count});
+    }
+
+    static void setItemNow(net.minecraft.world.World world, int x, int y, int z, int slot, int id, int count) {
+        ((net.minecraft.inventory.Inventory) world.getBlockEntity(x, y, z)).setItem(slot, new net.minecraft.item.ItemStack(id, count, 0));
+    }
+
+    /**
+     * Two comparators facing east (metadata 3, plus random bit 4 = subtract mode and bit 8 = powered; one in five is the
+     * powered block) beside a signal source: A reads the source at x + 1 directly, B through a stone block at x + 1; the
+     * output wire at x - 1 feeds a lamp at x - 2. A's side input is a wire (z - 1) next to a redstone block switched on and
+     * off. Sources: chest, trapped chest, double chest, dispenser, dropper, cauldron (level 0..3), end portal frame (eye or
+     * not); containers get items at tick 0 and three timed changes, of stone (64), snowballs (16) or a sword (1).
+     */
+    static void comparatorArea(net.minecraft.world.World world, java.util.List<String> lines, java.util.Random r, int ax, int az) {
+        int ox = ax + 2, oz = az + 1;
+        // half the areas feed A's side from a comparator reading a cauldron (equal levels test the >= rule), A reading one too
+        boolean cside = r.nextBoolean();
+        for (int row = 0; row < 2; row++) {
+            int z = row == 0 ? oz : oz + 3;
+            int sx = row == 0 ? ox + 3 : ox + 4;
+            int kind = r.nextInt(8);
+            if (cside && row == 0) kind = 5;
+            if (row == 1) set(world, lines, ox + 3, 200, z, 1, 0);
+            set(world, lines, ox, 200, z, 123, 0);
+            if (r.nextInt(3) == 0) set(world, lines, ox + 1, 200, z, 93, r.nextInt(16)); // a repeater behind: may face another way
+            else set(world, lines, ox + 1, 200, z, 55, 0);
+            int cm = 3 | (r.nextBoolean() ? 4 : 0) | (r.nextInt(4) == 0 ? 8 : 0);
+            set(world, lines, ox + 2, 200, z, r.nextInt(5) == 0 ? 150 : 149, cm);
+            int id, meta = 0;
+            switch (kind) {
+                case 0: id = 54; break;
+                case 1: id = 146; break;
+                case 2: id = 54; break;
+                case 3: id = 23; meta = r.nextInt(6); break;
+                case 4: id = 158; meta = r.nextInt(6); break;
+                case 5: id = 118; meta = r.nextInt(4); break;
+                case 6: id = 120; meta = r.nextInt(8); break;
+                default: id = 54; break;
+            }
+            set(world, lines, sx, 200, z, id, meta);
+            if (r.nextInt(4) == 0) set(world, lines, sx, 201, z, 1, 0); // a solid block above the source
+            boolean dbl = kind == 2 || kind == 7;
+            if (dbl) set(world, lines, sx, 200, z + 1, 54, 0);
+            if (id == 54 || id == 146 || id == 23 || id == 158) {
+                int slots = (id == 23 || id == 158) ? 9 : 27;
+                int[] items = {1, 332, 276};
+                int[] maxc = {64, 16, 1};
+                for (int j = 0; j < 4; j++) {
+                    int t = j == 0 ? 0 : 1 + r.nextInt(60);
+                    int w = r.nextInt(3);
+                    int cz = z;
+                    if (dbl && r.nextBoolean()) cz = z + 1;
+                    putItem(world, lines, t, sx, 200, cz, r.nextInt(slots), items[w], 1 + r.nextInt(maxc[w]));
+                }
+            }
+        }
+        if (cside) {
+            set(world, lines, ox + 2, 200, oz - 1, 149, 2);
+            set(world, lines, ox + 2, 200, oz - 2, 118, r.nextInt(4));
+            for (int j = 0; j < 6; j++) {
+                int t = 1 + r.nextInt(80);
+                boolean sideCauldron = r.nextBoolean();
+                int lvl = r.nextInt(4);
+                int px = sideCauldron ? ox + 2 : ox + 3, pz = sideCauldron ? oz - 2 : oz;
+                circuitActs.add(new int[]{t, px, 200, pz, 118, lvl});
+                lines.add("circact i:" + t + " i:" + px + " i:200 i:" + pz + " i:118 i:" + lvl);
+            }
+            return;
+        }
+        set(world, lines, ox + 2, 200, oz - 1, 55, 0);
+        for (int t = 2 + r.nextInt(8); t < 90; t += 6 + r.nextInt(20)) {
+            boolean on = ((t / 3) & 1) == 0;
+            circuitActs.add(new int[]{t, ox + 2, 200, oz - 2, on ? 152 : 0, 0});
+            lines.add("circact i:" + t + " i:" + (ox + 2) + " i:200 i:" + (oz - 2) + " i:" + (on ? 152 : 0) + " i:0");
+        }
+    }
+
     private static void clear4(net.minecraft.world.World world, java.util.List<String> lines, int ox, int oz) {
         for (int dx = 0; dx < 4; dx++)
             for (int dz = 0; dz < 4; dz++) {
@@ -802,6 +891,9 @@ public final class ServerProbe {
                     for (int y = 199; y <= 202; y++) {
                         h = h * 31 + world.getBlock(x, y, z);
                         h = h * 31 + world.getBlockMetadata(x, y, z);
+                        int bid = world.getBlock(x, y, z);
+                        if (bid == 149 || bid == 150)
+                            h = h * 31 + ((net.minecraft.block.entity.ComparatorBlockEntity) world.getBlockEntity(x, y, z)).getOutputSignal();
                     }
         return h;
     }

@@ -94,6 +94,8 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         13 => Drop::Gravel,
         // LogBlock: its wood type (metadata & 3)
         17 => Drop::Item(17, meta & 3),
+        // ComparatorBlock: the comparator item
+        149 | 150 => Drop::Item(404, 0),
         // RedstoneTorchBlock: the lit torch
         75 | 76 => Drop::Item(76, 0),
         // InfestedBlock and CakeBlock: base count 0; walls: their metadata; redstone lamps: the unlit one

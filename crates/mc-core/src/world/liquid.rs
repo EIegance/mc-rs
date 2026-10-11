@@ -89,6 +89,7 @@ impl World {
             34 => self.piston_head_neighbor_changed(x, y, z, _neighbor),
             36 => self.moving_block_neighbor_changed(x, y, z),
             93 | 94 => self.repeater_neighbor_changed(x, y, z, id),
+            149 | 150 => self.comparator_neighbor_changed(id, x, y, z),
             69 => self.lever_neighbor_changed(x, y, z),
             70 | 72 => self.plate_neighbor_changed(x, y, z),
             140 => self.flower_pot_neighbor_changed(x, y, z),
@@ -137,11 +138,11 @@ impl World {
                 }
             }
             51 => self.fire_neighbor_changed(x, y, z),
-            23 => self.dispenser_neighbor_changed(x, y, z, id),
+            23 | 158 => self.dispenser_neighbor_changed(x, y, z, id),
             46 => self.tnt_check(x, y, z),
             66 | 27 | 28 | 157 => self.rail_neighbor_changed(x, y, z, _neighbor),
             // ChestBlock.neighborChanged: getBlockEntity (creates a missing one) + clearBlockCache (not modelled)
-            54 => {
+            54 | 146 => {
                 self.get_block_entity(x, y, z);
             }
             // FallingBlock.neighborChanged: scheduleTick(getTickRate() = 2)

@@ -10,7 +10,9 @@
 //! changes no block) and dropped items (entities) are not modelled.
 
 use super::*;
+use crate::block_entity::BlockEntity;
 use crate::chunk::BlockPos;
+use crate::item::ItemStack;
 
 pub(crate) const REDSTONE_WIRE: i32 = 55;
 const GLOWSTONE: i32 = 89;
@@ -173,6 +175,7 @@ impl World {
                 }
                 self.get_block_metadata(x, y, z)
             }
+            COMPARATOR | POWERED_COMPARATOR => self.comparator_signal(id, x, y, z, dir),
             REPEATER | POWERED_REPEATER => {
                 // DiodeBlock.getSignal (direct = the same); isPowered = the block is the powered repeater
                 if id == REPEATER {
@@ -200,6 +203,11 @@ impl World {
                     return 0;
                 }
                 if direct && dir != 1 { 0 } else { 15 }
+            }
+            // ChestBlock (trapped chest): the number of players with it open (0: no players), after getBlockEntity
+            146 => {
+                self.get_block_entity(x, y, z);
+                0
             }
             // RedstoneBlock: getSignal 15, no direct signal
             152 => {
@@ -747,6 +755,262 @@ impl World {
             || self.get_signal(x, y + 1, z + 1, 3) > 0
             || self.get_signal(x - 1, y + 1, z, 4) > 0
             || self.get_signal(x + 1, y + 1, z, 5) > 0
+    }
+
+
+    // ---- comparators (ComparatorBlock extends DiodeBlock)
+
+    /// `ComparatorBlock.getSignal` (= `getDirectSignal`): the block entity's output signal towards the front.
+    pub(super) fn comparator_signal(&mut self, id: i32, x: i32, y: i32, z: i32, dir: i32) -> i32 {
+        let m = self.get_block_metadata(x, y, z);
+        // isPowered: the powered block or metadata bit 8
+        if !(id == POWERED_COMPARATOR || m & 8 != 0) {
+            return 0;
+        }
+        let out = matches!((m & 3, dir), (0, 3) | (1, 4) | (2, 2) | (3, 5));
+        if !out {
+            return 0;
+        }
+        self.comparator_output(x, y, z)
+    }
+
+    /// `getComparatorBlockEntity(..).getOutputSignal()`.
+    fn comparator_output(&mut self, x: i32, y: i32, z: i32) -> i32 {
+        match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Comparator(o)) => *o,
+            other => panic!("comparator without its block entity ({other:?})"),
+        }
+    }
+
+    /// `InventoryMenu.getAnalogSignal(inventory)`: a float sum of `size / min(64, maxStack)` over the stacks, divided
+    /// by the slot count, times 14, floored, plus one if any slot is used. `None`: no inventory.
+    fn inventory_analog_signal(slots: Option<&[Option<ItemStack>]>) -> i32 {
+        let Some(slots) = slots else { return 0 };
+        let mut used = 0;
+        let mut sum = 0.0f32;
+        for s in slots.iter().flatten() {
+            sum += s.size as f32 / 64.min(s.max_size()) as f32;
+            used += 1;
+        }
+        sum /= slots.len() as f32;
+        crate::math_helper::floor_f(sum * 14.0f32) + if used > 0 { 1 } else { 0 }
+    }
+
+    /// `ChestBlock.getInventory`: the chest's slots, or the double chest's (a neighbouring chest's slots before or
+    /// after, in vanilla's order), or none when a solid block lies above it or above a neighbouring chest.
+    fn chest_inventory(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<Vec<Option<ItemStack>>> {
+        let own = match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Chest(c)) => c.inventory.clone(),
+            None => return None,
+            other => panic!("ClassCastException: not a chest ({other:?})"),
+        };
+        if self.is_solid_block(x, y + 1, z) {
+            return None; // isLockedByOcelot: no entities
+        }
+        for (nx, nz) in [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)] {
+            if self.get_block(nx, y, nz) == id && self.is_solid_block(nx, y + 1, nz) {
+                return None;
+            }
+        }
+        let mut list = own;
+        let neighbour = |w: &mut World, nx: i32, nz: i32| -> Vec<Option<ItemStack>> {
+            match w.get_block_entity(nx, y, nz) {
+                Some(BlockEntity::Chest(c)) => c.inventory.clone(),
+                other => panic!("ClassCastException: not a chest ({other:?})"),
+            }
+        };
+        if self.get_block(x - 1, y, z) == id {
+            let mut v = neighbour(self, x - 1, z);
+            v.extend(list);
+            list = v;
+        }
+        if self.get_block(x + 1, y, z) == id {
+            list.extend(neighbour(self, x + 1, z));
+        }
+        if self.get_block(x, y, z - 1) == id {
+            let mut v = neighbour(self, x, z - 1);
+            v.extend(list);
+            list = v;
+        }
+        if self.get_block(x, y, z + 1) == id {
+            list.extend(neighbour(self, x, z + 1));
+        }
+        Some(list)
+    }
+
+    /// `Block.isAnalogSignalSource` + `getAnalogSignal` for the blocks that have one.
+    fn analog_signal(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<i32> {
+        Some(match id {
+            // DispenserBlock / DropperBlock, FurnaceBlock, HopperBlock, BrewingStandBlock: their block entity's inventory
+            23 | 158 | 61 | 62 | 154 | 117 => {
+                let items: Option<Vec<Option<ItemStack>>> = match self.get_block_entity(x, y, z) {
+                    Some(BlockEntity::Dispenser(d)) | Some(BlockEntity::Dropper(d)) => Some(d.inventory.clone()),
+                    Some(BlockEntity::Furnace(f)) => Some(f.inventory.clone()),
+                    Some(BlockEntity::Hopper(h)) => Some(h.inventory.clone()),
+                    Some(BlockEntity::BrewingStand(b)) => Some(b.inventory.clone()),
+                    None => None,
+                    other => panic!("ClassCastException: not an inventory ({other:?})"),
+                };
+                Self::inventory_analog_signal(items.as_deref())
+            }
+            54 | 146 => {
+                let items = self.chest_inventory(id, x, y, z);
+                Self::inventory_analog_signal(items.as_deref())
+            }
+            // CauldronBlock: the water level
+            118 => self.get_block_metadata(x, y, z),
+            // EndPortalFrameBlock: 15 with an eye
+            120 => {
+                if self.get_block_metadata(x, y, z) & 4 != 0 { 15 } else { 0 }
+            }
+            // CommandBlock: the success count
+            137 => match self.get_block_entity(x, y, z) {
+                Some(BlockEntity::Command { success_count, .. }) => *success_count,
+                _ => 0,
+            },
+            // DetectorRailBlock: the inventory of a minecart on it (no entities here)
+            28 => 0,
+            // JukeboxBlock: needs the record player entity
+            84 => match self.get_block_entity(x, y, z) {
+                Some(BlockEntity::RecordPlayer(None)) => 0,
+                other => panic!("jukebox analog signal not ported ({other:?})"),
+            },
+            _ => return None,
+        })
+    }
+
+    /// `ComparatorBlock.getInputSignal`: the repeater's input, replaced by an analog signal from the block in front
+    /// or, if that is a solid block still below 15, from the one behind it.
+    fn comparator_input(&mut self, x: i32, y: i32, z: i32, m: i32) -> i32 {
+        let mut s = self.repeater_input(x, y, z, m);
+        let f = (m & 3) as usize;
+        let (nx, nz) = (x + FX[f], z + FZ[f]);
+        let id = self.get_block(nx, y, nz);
+        if id > 0 {
+            if let Some(a) = self.analog_signal(id, nx, y, nz) {
+                s = a;
+            } else if s < 15 && block::is_solid(id) {
+                let (n2x, n2z) = (nx + FX[f], nz + FZ[f]);
+                let id2 = self.get_block(n2x, y, n2z);
+                if id2 > 0 {
+                    if let Some(a) = self.analog_signal(id2, n2x, y, n2z) {
+                        s = a;
+                    }
+                }
+            }
+        }
+        s
+    }
+
+    /// `DiodeBlock.getInputSignalFromSides` for a comparator: wire levels or direct signals of signal sources.
+    fn comparator_side_input(&mut self, x: i32, y: i32, z: i32, m: i32) -> i32 {
+        let side = |w: &mut World, sx: i32, sz: i32, dir: i32| -> i32 {
+            let id = w.get_block(sx, y, sz);
+            if block::by_id(id).is_some_and(|b| b.is_signal_source) {
+                if id == REDSTONE_WIRE { w.get_block_metadata(sx, y, sz) } else { w.get_direct_signal(sx, y, sz, dir) }
+            } else {
+                0
+            }
+        };
+        match m & 3 {
+            0 | 2 => side(self, x - 1, z, 4).max(side(self, x + 1, z, 5)),
+            _ => side(self, x, z + 1, 3).max(side(self, x, z - 1, 2)),
+        }
+    }
+
+    /// `ComparatorBlock.shouldBePowered`.
+    fn comparator_should_be_powered(&mut self, x: i32, y: i32, z: i32, m: i32) -> bool {
+        let i = self.comparator_input(x, y, z, m);
+        if i >= 15 {
+            return true;
+        }
+        if i == 0 {
+            return false;
+        }
+        let s = self.comparator_side_input(x, y, z, m);
+        s == 0 || i >= s
+    }
+
+    /// `ComparatorBlock.calculateOutputSignal`: the input, or in compare-mode-subtract (bit 4) minus the sides, at least 0.
+    fn comparator_calculate_output(&mut self, x: i32, y: i32, z: i32, m: i32) -> i32 {
+        let i = self.comparator_input(x, y, z, m);
+        if m & 4 != 4 { i } else { (i - self.comparator_side_input(x, y, z, m)).max(0) }
+    }
+
+    /// `DiodeBlock.shouldPrioritize`: a diode behind that does not face the same way.
+    fn diode_should_prioritize(&mut self, x: i32, y: i32, z: i32, m: i32) -> bool {
+        let f = (m & 3) as usize;
+        let (bx, bz) = (x - FX[f], z - FZ[f]);
+        is_diode(self.get_block(bx, y, bz)) && (self.get_block_metadata(bx, y, bz) & 3) as usize != f
+    }
+
+    /// `DiodeBlock.neighborChanged` for comparators: break without a solid top, else `checkOutputState`.
+    pub(super) fn comparator_neighbor_changed(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        if !self.has_solid_top(x, y - 1, z) {
+            self.drop_and_remove(x, y, z);
+            self.update_neighbors(x + 1, y, z, id);
+            self.update_neighbors(x - 1, y, z, id);
+            self.update_neighbors(x, y, z + 1, id);
+            self.update_neighbors(x, y, z - 1, id);
+            self.update_neighbors(x, y - 1, z, id);
+            self.update_neighbors(x, y + 1, z, id);
+            return;
+        }
+        if self.will_tick_this_tick(x, y, z, id) {
+            return;
+        }
+        let m = self.get_block_metadata(x, y, z);
+        let out = self.comparator_calculate_output(x, y, z, m);
+        let old = self.comparator_output(x, y, z);
+        let powered = id == POWERED_COMPARATOR || m & 8 != 0;
+        if out != old || powered != self.comparator_should_be_powered(x, y, z, m) {
+            let priority = if self.diode_should_prioritize(x, y, z, m) { -1 } else { 0 };
+            self.schedule_tick(x, y, z, id, 2, priority);
+        }
+    }
+
+    /// `ComparatorBlock.updateOutputState`.
+    fn comparator_update_output_state(&mut self, instance_powered: bool, x: i32, y: i32, z: i32) {
+        let m = self.get_block_metadata(x, y, z);
+        let out = self.comparator_calculate_output(x, y, z, m);
+        let old = self.comparator_output(x, y, z);
+        if let Some(BlockEntity::Comparator(o)) = self.get_block_entity(x, y, z) {
+            *o = out;
+        }
+        if old != out || m & 4 != 4 {
+            let should = self.comparator_should_be_powered(x, y, z, m);
+            // `this.powered` is the block the call was made on (the powered one in `tick`, whose world block was just replaced)
+            let powered = instance_powered || m & 8 != 0;
+            if powered && !should {
+                self.set_block_metadata(x, y, z, m & -9, 2);
+            } else if !powered && should {
+                self.set_block_metadata(x, y, z, m | 8, 2);
+            }
+            let id = self.get_block(x, y, z);
+            self.repeater_on_added(x, y, z, id); // DiodeBlock.updateNeighbors
+        }
+    }
+
+    /// `ComparatorBlock.tick`: a powered block turns into the unpowered one (metadata | 8, flags 4), then the output
+    /// state is updated.
+    pub(super) fn comparator_tick(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        if id == POWERED_COMPARATOR {
+            let m = self.get_block_metadata(x, y, z);
+            self.set_block_with_metadata(x, y, z, COMPARATOR, m | 8, 4);
+        }
+        self.comparator_update_output_state(id == POWERED_COMPARATOR, x, y, z);
+    }
+
+    /// `ComparatorBlock.onAdded`: the neighbour update, then a fresh block entity.
+    pub(super) fn comparator_on_added(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        self.repeater_on_added(x, y, z, id);
+        self.set_block_entity(x, y, z, BlockEntity::Comparator(0));
+    }
+
+    /// `ComparatorBlock.onRemoved`: the block entity goes, then the neighbours are updated.
+    pub(super) fn comparator_on_removed(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        self.remove_block_entity(x, y, z);
+        self.repeater_on_removed(x, y, z, id);
     }
 
     // ---- repeaters (DiodeBlock)

@@ -3,6 +3,19 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 19 — 2026-10-11: comparators (D60)
+
+### What changed
+- `ComparatorBlock` and the analog signal sources; trapped chests and droppers; `worldcircuits` grew 48 comparator areas.
+
+### Verified
+- `worldcircuits`: 300 ticks and all chunks identical; 12 of 17 mutants caught (survivors in D60). Workspace tests pass.
+
+### Next 3 steps
+1. Hoppers (transfer logic, block entity ticking) and furnaces ticking: the comparator inputs exist, the machines do not.
+2. Warm-up for `worldfalling*`, `worldtnt`, `worldplants`; the D50 / D58-D60 adversarial review.
+3. Mobs: pin per-entity Randoms through the probe's listener like items (D49).
+
 ## Session 18 — 2026-10-11: shape oracle, redstone torches / repeater ticks, circuits oracle, warm-up (D58, D59)
 
 ### What changed

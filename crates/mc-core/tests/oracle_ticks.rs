@@ -225,6 +225,16 @@ fn thunder_matches_oracle() {
     check_impl("worldthunder.golden", 24, 18000, false, true, false, "thunder");
 }
 
+/// `Inventory.setItem` on the container at a position (chest, trapped chest, dispenser, dropper), as the probe does.
+fn set_container_item(world: &mut mc_core::world::World, x: i32, y: i32, z: i32, slot: i32, id: i32, count: i32) {
+    let stack = mc_core::item::ItemStack::new(id, count, 0);
+    match world.get_block(x, y, z) {
+        54 | 146 => world.chest_set_item(x, y, z, slot, stack),
+        23 | 158 => world.dispenser_set_item(x, y, z, slot, stack),
+        other => panic!("no container ported for block {other}"),
+    }
+}
+
 /// Random redstone circuits (seed 42, no player): 24 areas of wire, repeaters, torches, lamps, levers and redstone blocks
 /// with timed changes, replayed from the recorded set-ups; the blocks of all areas hashed after every tick.
 #[test]
@@ -1026,6 +1036,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let entities = variant == "entities" || tnt || pistons;
     let mut circuit_areas: Vec<(i32, i32)> = Vec::new();
     let mut circuit_acts: Vec<[i32; 6]> = Vec::new();
+    let mut circuit_items: Vec<[i32; 7]> = Vec::new();
     if circuits {
         let warm = records.iter().find(|r| r.op == "circwarm").expect("circwarm").v(0).i();
         for _ in 0..warm {
@@ -1038,11 +1049,19 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 "circset" => {
                     world.set_block_with_metadata(r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), 3);
                 }
+                "circitem" => {
+                    let (x, y, z, slot, id, count) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i());
+                    if r.v(0).i() == 0 {
+                        set_container_item(&mut world, x, y, z, slot, id, count);
+                    } else {
+                        circuit_items.push([r.v(0).i(), x, y, z, slot, id, count]);
+                    }
+                }
                 "circact" => circuit_acts.push([r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i()]),
                 _ => {}
             }
         }
-        assert_eq!(circuit_areas.len(), 60);
+        assert_eq!(circuit_areas.len(), 108);
     }
     let circuit_hashes: Vec<_> = records.iter().filter(|r| r.op == "circhash").collect();
     let (mut circuit_changes, mut circuit_last, mut circuit_last_tick) = (0, 0i64, 0usize);
@@ -1109,6 +1128,9 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             for a in circuit_acts.iter().filter(|a| a[0] == k as i32 + 1) {
                 world.set_block_with_metadata(a[1], a[2], a[3], a[4], a[5], 3);
             }
+            for a in circuit_items.iter().filter(|a| a[0] == k as i32 + 1) {
+                set_container_item(&mut world, a[1], a[2], a[3], a[4], a[5], a[6]);
+            }
         }
         world.tick_server();
         if circuits {
@@ -1119,6 +1141,12 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                         for y in 199..=202 {
                             h = h.wrapping_mul(31).wrapping_add(world.get_block(x, y, z) as i64);
                             h = h.wrapping_mul(31).wrapping_add(world.get_block_metadata(x, y, z) as i64);
+                            let bid = world.get_block(x, y, z);
+                            if bid == 149 || bid == 150 {
+                                if let Some(mc_core::block_entity::BlockEntity::Comparator(o)) = world.get_block_entity(x, y, z) {
+                                    h = h.wrapping_mul(31).wrapping_add(*o as i64);
+                                }
+                            }
                         }
                     }
                 }
