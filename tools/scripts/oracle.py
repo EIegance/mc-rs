@@ -70,6 +70,13 @@ WORLDS = {
     "worldticks3": {"level-seed": "3", "level-type": "DEFAULT", "mode": "ticks 24100"},
     # 60 fires lit around spawn (seed 3: trees and a village), then 1200 ticks: fire spread and burning
     "worldfire": {"level-seed": "3", "level-type": "DEFAULT", "mode": "ticks 1200 fire"},
+    # a player standing at spawn (seed 3: village, forest): random ticks in the 15x15 chunks around it, light checks,
+    # light-gap rechecks, the cave sound; mob spawning off (spawn-animals / spawn-monsters false)
+    "worldplayer": {"level-seed": "3", "level-type": "DEFAULT", "mode": "ticks 600 player",
+                    "spawn-animals": "false", "spawn-monsters": "false"},
+    # a player at spawn in seed 24 (jungle with vines and cocoa, snow), 6000 ticks
+    "worldplayer24": {"level-seed": "24", "level-type": "DEFAULT", "mode": "ticks 6000 player",
+                      "spawn-animals": "false", "spawn-monsters": "false"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)
     "worldfeatures": {"level-seed": "42", "level-type": "DEFAULT", "mode": "features"},
 }

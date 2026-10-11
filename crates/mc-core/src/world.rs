@@ -24,6 +24,7 @@ mod village_blocks;
 mod tick;
 mod drops;
 mod fire;
+mod random_ticks;
 pub use tick::Weather;
 mod rails;
 
@@ -58,11 +59,11 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// [`World::log_on_removed`]); chest and mob spawner (`World::block_entity_on_removed`). Strongholds: double slab,
 /// bookshelf, doors, ladder, iron bars, stone bricks, end portal frame (no callbacks); stairs (`StairsBlock.onRemoved`
 /// is the base block's: cobblestone, stone bricks); the stone button unpowered (a pressed one panics).
-const REMOVABLE: [i32; 97] = [
+const REMOVABLE: [i32; 99] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39,
-    40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 77,
-    78, 79, 81, 82, 83, 85, 86, 87, 89, 93, 94, 97, 98, 99, 100, 101, 102, 106, 109, 110, 111, 118, 120, 125, 126,
-    127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 173,
+    40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74,
+    77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 89, 93, 94, 97, 98, 99, 100, 101, 102, 106, 109, 110, 111, 118, 120, 125,
+    126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 173,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported (block entities: only chest and mob spawner): the blocks
@@ -72,11 +73,11 @@ const REMOVABLE: [i32; 97] = [
 /// their block entity is created (`BlockWithBlockEntity.onAdded` is a no-op; `ChestBlock.onAdded` is ported).
 /// Strongholds: double slab, bookshelf, doors, ladder, iron bars, stone bricks, end portal frame, stone button (no
 /// `onAdded`); stairs (`StairsBlock.onAdded`: its own `neighborChanged`, not overridden, then the base block's).
-const PLACEABLE: [i32; 95] = [
+const PLACEABLE: [i32; 97] = [
     0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39,
-    40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 77,
-    78, 79, 81, 82, 83, 85, 86, 87, 89, 93, 97, 98, 99, 100, 101, 102, 106, 109, 110, 111, 118, 120, 125, 126, 127,
-    128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 173,
+    40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74,
+    77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 89, 93, 97, 98, 99, 100, 101, 102, 106, 109, 110, 111, 118, 120, 125,
+    126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 173,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -205,6 +206,20 @@ pub struct World {
     pub ambient_darkness: i32,
     /// `World.difficulty` (the server's: 1, easy, unless server.properties says otherwise). Fire spread uses it.
     pub difficulty: i32,
+    /// Players (their x, y, z): only their positions are modelled (`tickChunks`, the light check, the cave sound).
+    pub players: Vec<(f64, f64, f64)>,
+    /// `World.randomTickLCG` (unseeded in vanilla: `new Random().nextInt()`).
+    pub random_tick_lcg: i32,
+    /// `World.ambientSoundCooldown` (unseeded in vanilla: `random.nextInt(12000)` at construction).
+    pub ambient_sound_cooldown: i32,
+    /// `World.tickingChunks`: a `HashSet<ChunkPos>` rebuilt every tick (its table outlives `clear()`).
+    ticking_chunks: mc_jvm::JavaHashMap<(), tick::ChunkPos>,
+    /// Identity hashes for the ticking set's new `ChunkPos` objects (see [`tick::IdentityHashes`]), unless a test
+    /// supplies the original's for the next tick (by position).
+    identities: tick::IdentityHashes,
+    pub identity_override: Option<HashMap<(i32, i32), i32>>,
+    /// `LeavesBlock.decayRegion` (32^3, the block object's: kept between calls, even when stale).
+    decay_region: Vec<i32>,
     /// `VillageSiege.state` (0 none, 1 a siege may start, 2 not tonight).
     siege_state: i32,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
@@ -243,6 +258,13 @@ impl World {
             weather: Weather::default(),
             ambient_darkness: 0,
             siege_state: 0,
+            decay_region: Vec::new(),
+            players: Vec::new(),
+            random_tick_lcg: 0,
+            ambient_sound_cooldown: 0,
+            ticking_chunks: mc_jvm::JavaHashMap::new(),
+            identities: Default::default(),
+            identity_override: None,
             difficulty: 1,
             liquid_adjacent_sources: [0; 2],
             liquid_spread: [[false; 4]; 2],
@@ -902,7 +924,10 @@ impl World {
             } else if y == old_height - 1 {
                 self.update_height_map(cx, cz, lx, y, lz);
             }
-            // recheckGap(localX, localZ): consumed by the tick-time lightGaps (not ported yet)
+            // recheckGap(localX, localZ)
+            let c = self.loaded_mut(cx, cz);
+            c.recheck_gap[(lx + lz * 16) as usize] = true;
+            c.recheck_gaps = true;
         }
         if id != 0 && is_falling_block(id) {
             // FallingBlock.onAdded: world.scheduleTick(x, y, z, id, getTickRate() = 2)

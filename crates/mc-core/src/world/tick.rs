@@ -2,12 +2,66 @@
 //! `World.random`), the ambient darkness, time, `doScheduledTicks` (at most 1000 due ticks, each run with
 //! `World.random` if its chunk is loaded, else rescheduled with delay 0) and the village siege's midnight draw.
 //!
-//! Without players these are no-ops and are not modelled: mob spawning, random block ticks, lightning, snow and ice
-//! (`tickChunks` builds its chunk list around players), chunk unloading (nothing is queued), the player chunk map,
-//! villages (doors are only found around players), portal cleanup, block events (none are queued by what is
+//! With players (only their positions are modelled), `tickChunks` runs for the 15x15 chunks around each: the light
+//! check near a random player, the cave sound, `WorldChunk.tick` (light gaps), lightning (an entity: refused), snow
+//! and ice, and three random block ticks per section with random-ticking blocks, positions from `randomTickLCG`.
+//!
+//! Not modelled: mob spawning (the oracle turns it off), chunk unloading (nothing is queued), the player chunk map,
+//! villages (doors come from villagers' positions), portal cleanup, block events (none are queued by what is
 //! ported - a piston would panic first). Entities are not ticked here (vanilla ticks them separately).
 
 use super::*;
+
+/// `ChunkPos` as a hash-set key: `hashCode()` is `x ^ z`, which collides so often that the ticking set's buckets
+/// become tree bins, ordered among equal hashes by `System.identityHashCode` - carried here as `identity`.
+#[derive(Clone, Copy, Debug)]
+pub struct ChunkPos {
+    pub x: i32,
+    pub z: i32,
+    pub identity: i32,
+}
+
+impl mc_jvm::JavaKey for ChunkPos {
+    fn hash_code(&self) -> i32 {
+        self.x ^ self.z
+    }
+    fn java_equals(&self, other: &Self) -> bool {
+        self.x == other.x && self.z == other.z
+    }
+    fn compare_to(&self, _other: &Self) -> Option<std::cmp::Ordering> {
+        None
+    }
+    fn identity_hash(&self) -> Option<i32> {
+        Some(self.identity)
+    }
+}
+
+/// Identity hashes for new objects: HotSpot's xorshift (`hashCode=5`, its fixed Y, Z, W; X depends on the JVM's
+/// history - an arbitrary value here). HotSpot assigns them lazily on first use and shares the generator with every
+/// other object on the thread, so vanilla's ticking-chunk order is not reproducible run to run; this hands one to each
+/// new key at insertion. Tests supply the original's values instead.
+#[derive(Clone, Debug)]
+pub struct IdentityHashes {
+    state: [u32; 4],
+}
+
+impl Default for IdentityHashes {
+    fn default() -> Self {
+        Self { state: [0x2545_F491, 842502087, 0x8767, 273326509] }
+    }
+}
+
+impl IdentityHashes {
+    pub fn next(&mut self) -> i32 {
+        let [x, y, z, w] = self.state;
+        let mut t = x;
+        t ^= t << 11;
+        let v = (w ^ (w >> 19)) ^ (t ^ (t >> 8));
+        self.state = [y, z, w, v];
+        let h = (v & 0x7FFF_FFFF) as i32;
+        if h == 0 { 0xBAD } else { h }
+    }
+}
 
 /// `WorldData` rain / thunder state and `World.rain` / `thunder` (with their previous values).
 #[derive(Clone, Copy, Debug, Default)]
@@ -35,8 +89,193 @@ impl World {
         // gamerule doDaylightCycle (default true)
         self.day_time += 1;
         self.do_scheduled_ticks(false);
+        self.tick_chunks();
         self.village_siege_tick();
     }
+
+    /// The ticking chunks in `HashSet` iteration order (as last built).
+    pub fn ticking_chunk_order(&self) -> Vec<(i32, i32)> {
+        self.ticking_chunks.key_list().iter().map(|p| (p.x, p.z)).collect()
+    }
+
+    /// `World.isThundering()`: thunder strength (times rain) above 0.9.
+    pub fn is_thundering(&self) -> bool {
+        (self.get_thunder(1.0) as f64) > 0.9
+    }
+
+    fn next_lcg(&mut self) -> i32 {
+        self.random_tick_lcg = self.random_tick_lcg.wrapping_mul(3).wrapping_add(1013904223);
+        self.random_tick_lcg >> 2
+    }
+
+    /// `World.purgeTickingChunks` + `ServerWorld.tickChunks`.
+    fn tick_chunks(&mut self) {
+        self.ticking_chunks.clear();
+        for i in 0..self.players.len() {
+            let (px, _, pz) = self.players[i];
+            let (cx, cz) = ((px / 16.0).floor() as i32, (pz / 16.0).floor() as i32);
+            for dx in -7..=7 {
+                for dz in -7..=7 {
+                    let (x, z) = (dx + cx, dz + cz);
+                    let identity = match &self.identity_override {
+                        Some(m) => *m.get(&(x, z)).expect("identity hash of a ticking chunk"),
+                        None => self.identities.next(),
+                    };
+                    self.ticking_chunks.insert(ChunkPos { x, z, identity }, ());
+                }
+            }
+        }
+        if self.ambient_sound_cooldown > 0 {
+            self.ambient_sound_cooldown -= 1;
+        }
+        if !self.players.is_empty() {
+            let i = self.random.next_int_bounded(self.players.len() as i32) as usize;
+            let (px, py, pz) = self.players[i];
+            let x = px.floor() as i32 + self.random.next_int_bounded(11) - 5;
+            let y = py.floor() as i32 + self.random.next_int_bounded(11) - 5;
+            let z = pz.floor() as i32 + self.random.next_int_bounded(11) - 5;
+            self.check_light(x, y, z);
+        }
+        for pos in self.ticking_chunks.key_list() {
+            let (x0, z0) = (pos.x * 16, pos.z * 16);
+            self.chunk_at(pos.x, pos.z); // getChunkAt: loads or generates
+            self.tick_ambience(x0, z0, pos);
+            self.chunk_light_gaps(pos.x, pos.z);
+            if self.random.next_int_bounded(100000) == 0 && self.is_raining() && self.is_thundering() {
+                let v = self.next_lcg();
+                let (x, z) = (x0 + (v & 15), z0 + (v >> 8 & 15));
+                let y = self.get_precipitation_height(x, z);
+                assert!(!self.is_raining_at(x, y, z), "lightning at {x},{y},{z}: lightning is not ported yet");
+            }
+            if self.random.next_int_bounded(16) == 0 {
+                let v = self.next_lcg();
+                let (x, z) = (x0 + (v & 15), z0 + (v >> 8 & 15));
+                let y = self.get_precipitation_height(x, z);
+                if self.can_freeze(x, y - 1, z, true) {
+                    self.set_block_with_metadata(x, y - 1, z, 79, 0, 3);
+                }
+                if self.is_raining() && self.can_snow_fall(x, y, z) {
+                    self.set_block_with_metadata(x, y, z, 78, 0, 3);
+                }
+                if self.is_raining() && self.get_biome(x, z).is_rainy() {
+                    let b = self.get_block(x, y - 1, z);
+                    // Block.randomPrecipitationTick: only the cauldron does something (fills up)
+                    assert!(b != 118, "rain filling a cauldron is not ported yet");
+                }
+            }
+            for sy in 0..16 {
+                let ticking = self.chunk(pos.x, pos.z).unwrap().sections[sy].as_ref().is_some_and(|s| s.random_ticking_block_count() > 0);
+                if !ticking {
+                    continue;
+                }
+                for _ in 0..3 {
+                    let v = self.next_lcg();
+                    let (lx, lz, ly) = (v & 15, v >> 8 & 15, v >> 16 & 15);
+                    let s = self.chunk(pos.x, pos.z).unwrap().sections[sy].as_ref().unwrap();
+                    let id = s.get_block(lx, ly, lz);
+                    let oy = s.offset_y();
+                    if block::by_id(id).is_some_and(|b| b.ticks_randomly) {
+                        self.tick_block(id, lx + x0, ly + oy, lz + z0, None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `World.tickAmbienceAndLight`: once the cooldown is over, an LCG position; in a dark, sky-less air block with a
+    /// player within 8 (but more than 2) blocks the cave sound plays (pitch and the next cooldown draw
+    /// `World.random`).
+    fn tick_ambience(&mut self, x0: i32, z0: i32, pos: ChunkPos) {
+        if self.ambient_sound_cooldown != 0 {
+            return;
+        }
+        let v = self.next_lcg();
+        let (lx, lz, y) = (v & 15, v >> 8 & 15, v >> 16 & 127);
+        let b = self.chunk(pos.x, pos.z).unwrap().get_block(lx, y, lz);
+        let (x, z) = (lx + x0, lz + z0);
+        if b == 0 && self.get_actual_light(x, y, z) <= self.random.next_int_bounded(8) && self.get_light(LightType::Sky, x, y, z) <= 0 {
+            let (cx, cy, cz) = (x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5);
+            let mut best: Option<f64> = None;
+            for &(px, py, pz) in &self.players {
+                let d = (px - cx) * (px - cx) + (py - cy) * (py - cy) + (pz - cz) * (pz - cz);
+                if d < 64.0 && best.is_none_or(|b| d < b) {
+                    best = Some(d);
+                }
+            }
+            if best.is_some_and(|d| d > 4.0) {
+                self.random.next_float();
+                self.ambient_sound_cooldown = self.random.next_int_bounded(12000) + 6000;
+            }
+        }
+    }
+
+    /// `WorldChunk.tick` -> `lightGaps`: for every marked column (when the 33x33 area is loaded), the sky light
+    /// between the column's height and its neighbours' lowest heights is updated.
+    fn chunk_light_gaps(&mut self, cx: i32, cz: i32) {
+        if !self.chunk(cx, cz).unwrap().recheck_gaps || !self.has_sky_light {
+            return;
+        }
+        let (bx, bz) = (cx * 16 + 8, cz * 16 + 8);
+        if !self.is_area_loaded_box(bx - 16, -16, bz - 16, bx + 16, 16, bz + 16) {
+            return;
+        }
+        for x in 0..16 {
+            for z in 0..16 {
+                let i = (x + z * 16) as usize;
+                if !self.chunk(cx, cz).unwrap().recheck_gap[i] {
+                    continue;
+                }
+                self.loaded_mut(cx, cz).recheck_gap[i] = false;
+                let h = self.chunk(cx, cz).unwrap().get_height(x, z);
+                let (wx, wz) = (cx * 16 + x, cz * 16 + z);
+                let mut low = self.lowest_height_at(wx - 1, wz);
+                let e = self.lowest_height_at(wx + 1, wz);
+                let n = self.lowest_height_at(wx, wz - 1);
+                let s = self.lowest_height_at(wx, wz + 1);
+                if e < low {
+                    low = e;
+                }
+                if n < low {
+                    low = n;
+                }
+                if s < low {
+                    low = s;
+                }
+                self.light_gap(wx, wz, low);
+                self.light_gap(wx - 1, wz, h);
+                self.light_gap(wx + 1, wz, h);
+                self.light_gap(wx, wz - 1, h);
+                self.light_gap(wx, wz + 1, h);
+            }
+        }
+        self.loaded_mut(cx, cz).recheck_gaps = false;
+    }
+
+    /// `World.getLowestHeight(x, z)`: the chunk's lowest height-map value (0 when not loaded).
+    fn lowest_height_at(&self, x: i32, z: i32) -> i32 {
+        if !(-30000000..30000000).contains(&x) || !(-30000000..30000000).contains(&z) {
+            return 0;
+        }
+        self.chunk(x >> 4, z >> 4).map_or(0, |c| c.lowest_height)
+    }
+
+    /// `lightGap(x, z, y)` -> `updateSkyLight(x, z, minY, maxY)`: sky-light updates between y and the column's height.
+    fn light_gap(&mut self, x: i32, z: i32, y: i32) {
+        let h = self.get_height(x, z);
+        let (lo, hi) = if h > y {
+            (y, h + 1)
+        } else if h < y {
+            (h, y + 1)
+        } else {
+            return;
+        };
+        if hi > lo && self.is_area_loaded_box(x - 16, -16, z - 16, x + 16, 16, z + 16) {
+            for yy in lo..hi {
+                self.update_light(LightType::Sky, x, yy, z);
+            }
+        }
+    }
+
 
     /// The `World` constructor's `initWeather` and `initAmbientDarkness` for loaded level data: rain and thunder
     /// at full strength if it is raining / thundering, then the darkness for the time of day.

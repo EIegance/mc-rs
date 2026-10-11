@@ -58,7 +58,8 @@ public final class ServerProbe {
         }
         java.util.List<String> tickLines = new java.util.ArrayList<String>();
         if (args.length > 2 && args[1].equals("ticks"))
-            tickLines = runTicks(server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"));
+            tickLines = runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
+                    args.length > 3 && args[3].equals("player"));
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
@@ -99,11 +100,29 @@ public final class ServerProbe {
      *             z:<thundering> i:<ambientDarkness> i:<pending scheduled ticks>
      * Then the world is saved and dumped as usual (worldchunk / leveldat).
      */
-    static java.util.List<String> runTicks(net.minecraft.server.world.ServerWorld world, int n, boolean fire) throws Exception {
+    static java.util.List<String> runTicks(DedicatedServer server, net.minecraft.server.world.ServerWorld world, int n, boolean fire,
+            boolean player) throws Exception {
         java.lang.reflect.Field rf = Names.field(net.minecraft.world.World.class, "random");
         rf.setAccessible(true);
         java.util.Random random = (java.util.Random) rf.get(world);
         random.setSeed(TICK_RANDOM_SEED);
+        java.lang.reflect.Field lcg = Names.field(net.minecraft.world.World.class, "randomTickLCG");
+        lcg.setAccessible(true);
+        if (player) {
+            // random ticks around a player: the LCG and the cave-sound cooldown (both unseeded in vanilla) get known
+            // values, and a player (never ticked, not tracked) stands on the top block at the spawn point
+            lcg.setInt(world, TICK_LCG);
+            java.lang.reflect.Field cool = Names.field(net.minecraft.world.World.class, "ambientSoundCooldown");
+            cool.setAccessible(true);
+            cool.setInt(world, TICK_SOUND_COOLDOWN);
+            int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+            int sy = 255;
+            while (sy > 0 && world.getBlock(sx, sy - 1, sz) == 0) sy--;
+            net.minecraft.server.entity.living.player.ServerPlayerEntity p = new net.minecraft.server.entity.living.player.ServerPlayerEntity(
+                    server, world, "probe", new net.minecraft.server.ServerPlayerInteractionManager(world));
+            p.setPosition(sx + 0.5, sy, sz + 0.5);
+            world.players.add(p);
+        }
         if (fire) {
             // 60 fires within 48 blocks of spawn, each in the first air above its column's top block (setBlock:
             // FireBlock.onAdded runs, drawing World.random for its first tick)
@@ -122,6 +141,8 @@ public final class ServerProbe {
         dark.setAccessible(true);
         java.lang.reflect.Field pending = Names.field(net.minecraft.server.world.ServerWorld.class, "scheduledTicksInOrder");
         pending.setAccessible(true);
+        java.lang.reflect.Field ticking = Names.field(net.minecraft.world.World.class, "tickingChunks");
+        ticking.setAccessible(true);
         java.util.List<String> lines = new java.util.ArrayList<String>();
         for (int i = 1; i <= n; i++) {
             world.tick();
@@ -129,13 +150,26 @@ public final class ServerProbe {
             long state = ((java.util.concurrent.atomic.AtomicLong) seedField.get(random)).get();
             lines.add("tickstate i:" + i + " l:" + d.getTime() + " l:" + state + " i:" + d.getRainTime() + " i:" + d.getThunderTime()
                     + " z:" + (d.isRaining() ? 1 : 0) + " z:" + (d.isThundering() ? 1 : 0) + " i:" + dark.getInt(world)
-                    + " i:" + ((java.util.Set<?>) pending.get(world)).size());
+                    + " i:" + ((java.util.Set<?>) pending.get(world)).size() + " i:" + lcg.getInt(world));
+            if (player) {
+                // the ticking-chunk HashSet in its iteration order, with each ChunkPos's identity hash (its order among
+                // equal hashes in tree bins comes from System.identityHashCode - the port takes these values)
+                StringBuilder sb = new StringBuilder("tickorder i:" + i);
+                for (Object o : (java.util.Set<?>) ticking.get(world)) {
+                    net.minecraft.util.math.ChunkPos c = (net.minecraft.util.math.ChunkPos) o;
+                    sb.append(" i:").append(c.x).append(" i:").append(c.z).append(" i:").append(System.identityHashCode(c));
+                }
+                lines.add(sb.toString());
+            }
         }
         return lines;
     }
 
     /** The seed World.random gets before the ticks (the Rust test uses the same). */
     static final long TICK_RANDOM_SEED = 20131019L;
+    /** World.randomTickLCG and the cave-sound cooldown for the player suites. */
+    static final int TICK_LCG = 0x5DEECE6;
+    static final int TICK_SOUND_COOLDOWN = 300;
 
     private static byte[] bytes(NbtCompound c) throws IOException {
         ByteArrayOutputStream b = new ByteArrayOutputStream();

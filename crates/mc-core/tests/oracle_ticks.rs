@@ -33,16 +33,46 @@ fn fire_matches_oracle() {
     check_with("worldfire.golden", 3, 1200, true);
 }
 
+/// A player at spawn (seed 3: village, forest): random ticks around it, light checks, light gaps, the cave sound.
+#[test]
+fn random_ticks_match_oracle() {
+    check_full("worldplayer.golden", 3, 600, false, true);
+}
+
+/// A player in seed 24 (jungle: vines, cocoa; snow) for 6000 ticks.
+#[test]
+fn random_ticks_match_oracle_jungle() {
+    check_full("worldplayer24.golden", 24, 6000, false, true);
+}
+
 fn check(file: &str, seed: i64, n: usize) {
     check_with(file, seed, n, false)
 }
 
 fn check_with(file: &str, seed: i64, n: usize, fire: bool) {
+    check_full(file, seed, n, fire, false)
+}
+
+/// World.randomTickLCG and the cave-sound cooldown in the player suites (as the probe).
+const TICK_LCG: i32 = 0x5DEECE6;
+const TICK_SOUND_COOLDOWN: i32 = 300;
+
+fn check_full(file: &str, seed: i64, n: usize, fire: bool, player: bool) {
     let records = load(file);
     let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
     let mut world = started.world;
     world.random.set_seed(TICK_RANDOM_SEED);
     let mut lit = 0;
+    if player {
+        world.random_tick_lcg = TICK_LCG;
+        world.ambient_sound_cooldown = TICK_SOUND_COOLDOWN;
+        let (sx, sz) = (started.spawn.0, started.spawn.2);
+        let mut sy = 255;
+        while sy > 0 && world.get_block(sx, sy - 1, sz) == 0 {
+            sy -= 1;
+        }
+        world.players.push((sx as f64 + 0.5, sy as f64, sz as f64 + 0.5));
+    }
     if fire {
         // as the probe: Random(99), 60 columns within 48 blocks of spawn, fire in the first air above the top
         let r = mc_jvm::JavaRandom::new(99);
@@ -62,11 +92,25 @@ fn check_with(file: &str, seed: i64, n: usize, fire: bool) {
     }
     world.init_weather_and_darkness();
     let states: Vec<_> = records.iter().filter(|r| r.op == "tickstate").collect();
+    let orders: Vec<_> = records.iter().filter(|r| r.op == "tickorder").collect();
     assert_eq!(states.len(), n);
     let mut darkness = std::collections::BTreeSet::new();
     let mut max_pending = 0;
-    for r in &states {
+    for (k, r) in states.iter().enumerate() {
+        let order: Vec<(i32, i32, i32)> = if player {
+            let o = orders[k];
+            (0..(o.tokens.len() - 1) / 3).map(|j| (o.v(1 + 3 * j).i(), o.v(2 + 3 * j).i(), o.v(3 + 3 * j).i())).collect()
+        } else {
+            Vec::new()
+        };
+        if player {
+            world.identity_override = Some(order.iter().map(|&(x, z, id)| ((x, z), id)).collect());
+        }
         world.tick_server();
+        if player {
+            let want: Vec<(i32, i32)> = order.iter().map(|&(x, z, _)| (x, z)).collect();
+            assert_eq!(world.ticking_chunk_order(), want, "tick {}: ticking-chunk iteration order", r.v(0).i());
+        }
         let w = &world.weather;
         let pending = world.scheduled_ticks().count();
         max_pending = max_pending.max(pending);
@@ -91,6 +135,9 @@ fn check_with(file: &str, seed: i64, n: usize, fire: bool) {
             r.v(8).i(),
         );
         darkness.insert(world.ambient_darkness);
+        if player {
+            assert_eq!(world.random_tick_lcg, r.v(9).i(), "tick {}: randomTickLCG", r.v(0).i());
+        }
         assert_eq!(ours, gold, "tick {}: (time, World.random, rain, thunder, raining, thundering, darkness, pending)", r.v(0).i());
     }
     let ticks: Vec<_> = world.scheduled_ticks().copied().collect();

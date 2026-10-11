@@ -240,6 +240,10 @@ pub struct Chunk {
     /// `WorldChunk.blockEntities`: a `HashMap<BlockPos, BlockEntity>` keyed by local coordinates; its iteration
     /// order is the order of the saved `TileEntities`.
     pub block_entities: JavaHashMap<BlockEntity, BlockPos>,
+    /// `recheckGap[x + z * 16]` and `recheckGaps`: columns whose sky light is rechecked on the chunk's next tick near
+    /// a player (`WorldChunk.lightGaps`). Not saved.
+    pub recheck_gap: Vec<bool>,
+    pub recheck_gaps: bool,
 }
 
 /// `BlockPos` (local coordinates as a chunk's block-entity key): `hashCode() = x * 8976890 + y * 981131 + z`, not
@@ -277,6 +281,8 @@ impl Chunk {
             terrain_populated: false,
             inhabited_time: 0,
             block_entities: JavaHashMap::new(),
+            recheck_gap: vec![false; 256],
+            recheck_gaps: false,
         }
     }
 
@@ -330,8 +336,8 @@ impl Chunk {
         self.sections.iter().rev().flatten().next().map_or(0, |s| s.offset_y)
     }
 
-    /// `populateHeightMap`: height map, lowest height and the initial straight-down sky light. (It also marks every
-    /// column for a later gap re-check, which is world lighting and not modelled here.)
+    /// `populateHeightMap`: height map, lowest height and the initial straight-down sky light; every column is
+    /// marked for a light-gap recheck.
     pub fn populate_height_map(&mut self, has_sky_light: bool) {
         let top = self.highest_section_offset();
         self.lowest_height = i32::MAX;
@@ -367,6 +373,8 @@ impl Chunk {
                 }
             }
         }
+        self.recheck_gap.iter_mut().for_each(|g| *g = true);
+        self.recheck_gaps = true;
     }
 
     /// `AnvilChunkStorage.writeChunkToNbt` into a new `Level` compound.

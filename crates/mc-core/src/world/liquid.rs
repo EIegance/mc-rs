@@ -92,6 +92,21 @@ impl World {
             64 | 71 => self.door_neighbor_changed(x, y, z, id, _neighbor),
             65 => self.ladder_neighbor_changed(x, y, z),
             60 => self.farmland_neighbor_changed(x, y, z),
+            81 => self.cactus_neighbor_changed(x, y, z),
+            // CocoaBlock.neighborChanged: drops and setBlock(0, flag 2) without its jungle log
+            127 => {
+                if !self.cocoa_can_survive(x, y, z) {
+                    let m = self.get_block_metadata(x, y, z);
+                    self.drop_items(x, y, z, 127, m);
+                    self.set_block_with_metadata(x, y, z, 0, 0, 2);
+                }
+            }
+            // SugarCaneBlock.neighborChanged -> checkCanStay: drops + setBlock(0) when it cannot stay
+            83 => {
+                if !crate::block_logic::can_survive(self, 83, x, y, z) {
+                    self.break_block(x, y, z);
+                }
+            }
             51 => self.fire_neighbor_changed(x, y, z),
             23 => self.dispenser_neighbor_changed(x, y, z, id),
             46 => self.tnt_check(x, y, z),
@@ -230,7 +245,11 @@ impl World {
                 assert!(random.is_none(), "fire ticked with a feature's Random");
                 self.fire_tick(x, y, z)
             }
-            other => panic!("tick of block {other} not ported yet"),
+            other => {
+                if !self.random_tick_block(other, x, y, z) {
+                    panic!("tick of block {other} not ported yet");
+                }
+            }
         }
     }
 

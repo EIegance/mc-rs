@@ -3,6 +3,23 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 11 — 2026-10-10: fire, random ticks around a player (D43, D44)
+
+### What changed
+- Fire (`world::fire`), random ticks + light gaps + cave sound (`world::tick`, `world::random_ticks`), identity-hash
+  tie breaks in `JavaHashMap`; ServerProbe ticks mode with `fire` / `player` options.
+
+### Verified
+- `worldfire` (1200 ticks), `worldplayer` (600), `worldplayer24` (6000): per tick World.random, LCG, ticking-chunk
+  order, weather, pending ticks, and all final chunks identical. All earlier suites unchanged; debug + release; clippy.
+
+### Next 3 steps
+1. Saplings (tree growth through the ported tree features), stems, nether wart; night and rain runs of the player
+   oracle (set the time / weather by reflection).
+2. Entities as data (population spawning, item / falling-block / TNT entities) so World.random after generation and
+   the saves' Entities lists can be reproduced.
+3. A player that moves (chunk loading / unloading around it), then the network protocol.
+
 ## Session 10 — 2026-10-10: the server tick loop and World.random (D42)
 
 ### What changed

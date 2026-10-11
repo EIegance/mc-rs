@@ -800,3 +800,24 @@ tie-breaks, powered rails.
 - **Oracle:** `worldfire` (seed 3, a village in a forest): 60 fires lit around spawn after seeding World.random, 1200
   ticks - identical after every tick (World.random state included) and all saved chunks identical at the end (609 fires
   burning). Not exercised: rain, humid biomes, netherrack.
+
+## D44. Random ticks around players, light gaps, and HashMap identity hashes
+- **What:** `World::tick_chunks` = `purgeTickingChunks` + `ServerWorld.tickChunks` for the 15x15 chunks around each
+  player (only positions are modelled): the light check near a random player, the cave sound (`tickAmbienceAndLight`),
+  `WorldChunk.tick` light gaps (`recheck_gap` flags from `populateHeightMap` and block changes), lightning (refused),
+  freezing / snow, and three LCG-placed random ticks per section with random-ticking blocks. Random ticks ported:
+  leaves decay (the block object's persistent `decayRegion`, read stale when the area is not loaded), grass,
+  mycelium, plants, crops (growth speed), farmland, sugar cane, cactus, mushrooms, vines, torches, ice / snow melting,
+  lit redstone ore, cocoa; no-op ticks of pumpkins, cake, carpet and of unpowered tripwire, plates, buttons.
+  `World.getRawBrightness` (ambient darkness, neighbour light).
+- **Identity hashes:** the ticking set is a `HashSet<ChunkPos>` whose `x ^ z` hashes collide into tree bins, ordered
+  among equal hashes by `System.identityHashCode` - vanilla's tick order is therefore not reproducible run to run.
+  `JavaHashMap`'s `tieBreakOrder` now uses keys' identity hashes (JDK 8: `a <= b ? -1 : 1`); the probe records the
+  set's iteration order with each key's identity hash after every tick and the test injects them, so the port must
+  reproduce Java's exact order from the same hashes (it does). Otherwise a HotSpot-style xorshift supplies them.
+- **Oracle:** `worldplayer` (seed 3, 600 ticks) and `worldplayer24` (seed 24: jungle, snow; 6000 ticks): a player at
+  spawn, LCG and cave-sound cooldown set by reflection, mob spawning off. Per tick: World.random, the LCG, weather,
+  pending ticks, the ticking-chunk order; all saved chunks at the end. Identical. Not exercised: night (grass death),
+  rain, lightning.
+- **Refused (panic):** saplings, stems, nether wart, redstone torches, detector rails, portals, powered plates /
+  buttons / triggered tripwire, lightning, rain filling cauldrons.

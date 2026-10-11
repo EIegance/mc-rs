@@ -23,6 +23,11 @@ pub trait JavaKey: Clone {
     /// `compareComparables(comparableClassFor(this), this, other)` when the class is `Comparable<itself>`; `None`
     /// when it is not (Java then uses `tieBreakOrder`).
     fn compare_to(&self, other: &Self) -> Option<Ordering>;
+    /// `System.identityHashCode(this)`, for keys that reach `tieBreakOrder` (not comparable, equal hashes). None:
+    /// unknown - reaching the tie break then panics.
+    fn identity_hash(&self) -> Option<i32> {
+        None
+    }
 }
 
 impl JavaKey for JString {
@@ -50,16 +55,26 @@ impl JavaKey for i64 {
     }
 }
 
-/// `tieBreakOrder(a, b)`: class name, then `System.identityHashCode` - not reproducible, so it must not be reached.
-fn tie_break() -> Ordering {
-    panic!("HashMap.tieBreakOrder (identity hash codes) is not reproducible")
+/// `tieBreakOrder(a, b)`: the class names (one key class here), then `identityHashCode(a) <= identityHashCode(b) ? -1 :
+/// 1`. Identity hashes are not reproducible in general: keys must supply them, else this panics.
+fn tie_break<K: JavaKey>(a: &K, b: &K) -> Ordering {
+    match (a.identity_hash(), b.identity_hash()) {
+        (Some(x), Some(y)) => {
+            if x <= y {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }
+        }
+        _ => panic!("HashMap.tieBreakOrder (identity hash codes) is not reproducible"),
+    }
 }
 
 /// `dir` as JDK 8 computes it for equal hashes and unequal keys: `compareComparables`, or `tieBreakOrder` when the
 /// key is not comparable or compares equal.
 fn dir_of<K: JavaKey>(k: &K, pk: &K) -> Ordering {
     match k.compare_to(pk) {
-        Some(Ordering::Equal) | None => tie_break(),
+        Some(Ordering::Equal) | None => tie_break(k, pk),
         Some(o) => o,
     }
 }
@@ -467,7 +482,7 @@ impl<K: JavaKey, V> TreeBin<K, V> {
                                 return self.nodes[q].value.replace(value);
                             }
                         }
-                        tie_break().is_le()
+                        tie_break(&key, &self.nodes[p].key).is_le()
                     }
                 }
             };

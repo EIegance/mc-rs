@@ -21,11 +21,22 @@ enum Drop {
     Crop { seed: i32, plant: i32, potato: bool },
     /// Flower pot: the pot, then its plant (no extra draws beyond the drops).
     FlowerPot,
+    /// A fixed count of one item (snow block: 4 snowballs).
+    Count(i32, i32),
+    /// Cocoa (`CocoaBlock.dropItems`): no chance roll; one cocoa bean, three when ripe.
+    Cocoa,
+    /// Leaves (`LeavesBlock.dropItems`): a sapling with 1/20 (jungle 1/40), an apple with 1/200 (oak).
+    Leaves,
 }
 
 fn drop_rule(id: i32, meta: i32) -> Drop {
     match id {
-        51 | 106 | 78 => Drop::Nothing,
+        51 | 106 | 78 | 79 => Drop::Nothing,
+        80 => Drop::Count(4, 332),
+        81 => Drop::Item(81, 0),
+        83 => Drop::Item(338, 0),
+        18 => Drop::Leaves,
+        127 => Drop::Cocoa,
         31 => Drop::TallGrass,
         32 => Drop::NoItem,
         6 => Drop::Item(6, meta & 3),
@@ -124,6 +135,27 @@ impl World {
                 }
                 if potato && meta >= 7 && self.random.next_int_bounded(50) == 0 {
                     self.drop_item(x, y, z, 394, 0);
+                }
+            }
+            Drop::Count(n, item) => {
+                for _ in 0..n {
+                    self.random.next_float();
+                    self.drop_item(x, y, z, item, 0);
+                }
+            }
+            Drop::Cocoa => {
+                let n = if (meta & 12) >> 2 >= 2 { 3 } else { 1 };
+                for _ in 0..n {
+                    self.drop_item(x, y, z, 351, 3);
+                }
+            }
+            Drop::Leaves => {
+                let chance = if meta & 3 == 3 { 40 } else { 20 };
+                if self.random.next_int_bounded(chance) == 0 {
+                    self.drop_item(x, y, z, 6, meta & 3);
+                }
+                if meta & 3 == 0 && self.random.next_int_bounded(200) == 0 {
+                    self.drop_item(x, y, z, 260, 0);
                 }
             }
             Drop::FlowerPot => {
