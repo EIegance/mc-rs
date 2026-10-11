@@ -196,3 +196,15 @@ All documented in DECISIONS:
 - **`lowestHeight`, `precipitationHeight`, `recheckGap`:** not yet tracked (D26).
 - **Per-biome persistent big-oak state:** modelled as a stateful `LargeOakTreeFeature`; the population driver
   must own one per biome for the generator's lifetime (D31).
+
+## 7. Review status of the entity / explosion slices (session 14-15 notes)
+
+Adversarial reviewer subagents (CLAUDE.md working loop, step 5) reported on D45-D49 and their findings are fixed and
+committed. **D50 (primed TNT, explosions, block ray tracing, drops with luck; commit 848fda6) has NOT been reviewed:**
+its reviewer died on a usage limit before reporting. Run one before building on it. Suggested attack points: HashSet
+order of the blast block set (`BlockPos` hash, resize, tree bins are refused), `World.rayTrace` face selection and the
+persistent `block_bounds` state vs what vanilla leaves on the shared block objects, `Explosion` float/double promotion
+(ray direction, strength, density stepping with float counters), per-class `dropItems` overrides vs the `luck` roll
+(`drops.rs`), `getEntities` section clamping. Known unexercised branches from the mutation run: the torch ray shape,
+gravel's flint roll, the TNT landing bounce (equivalent). D51 (lightning) records bolts only; the same applies to the
+later slices (D52-D57) if their commit messages do not mention a reviewer.
