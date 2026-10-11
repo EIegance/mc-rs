@@ -671,11 +671,67 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
             }
             BlockEntity::Piston(m)
         }
-        // other kinds (signs, brewing stands, ...) are not ported
-        other if ["Sign", "Music", "Control", "RecordPlayer", "Cauldron", "EnchantTable", "EndPortal", "Airportal", "Beacon", "Skull", "Comparator", "Hopper", "DLDetector"]
-            .contains(&other) =>
-        {
-            return Err(ChunkError::EntitiesNotPorted)
+        "Dropper" => {
+            let inventory = read_inventory(t, 9, true)?;
+            let custom_name = if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None };
+            BlockEntity::Dropper(DispenserBlockEntity { inventory, custom_name })
+        }
+        "Sign" => {
+            let mut lines: [mc_jvm::JString; 4] = std::array::from_fn(|_| mc_jvm::JString::new());
+            for (i, l) in lines.iter_mut().enumerate() {
+                let mut s = get_string(t, &format!("Text{}", i + 1))?;
+                if s.len() > 15 {
+                    s.0.truncate(15);
+                }
+                *l = s;
+            }
+            BlockEntity::Sign(lines)
+        }
+        "Music" => BlockEntity::Note((get_byte(t, "note")?).clamp(0, 24)),
+        "Skull" => {
+            let skull_type = get_byte(t, "SkullType")? as i32;
+            let rotation = get_byte(t, "Rot")? as i32;
+            let extra_type = if t.contains("ExtraType") { get_string(t, "ExtraType")? } else { mc_jvm::JString::new() };
+            BlockEntity::Skull { skull_type, rotation, extra_type }
+        }
+        "Beacon" => BlockEntity::Beacon { primary: get_int(t, "Primary")?, secondary: get_int(t, "Secondary")?, levels: get_int(t, "Levels")? },
+        "Control" => {
+            let command = get_string(t, "Command")?;
+            let success_count = get_int(t, "SuccessCount")?;
+            let name = if t.contains("CustomName") { get_string(t, "CustomName")? } else { mc_jvm::JString::from("@") };
+            BlockEntity::Command { command, success_count, name }
+        }
+        "Comparator" => BlockEntity::Comparator(get_int(t, "OutputSignal")?),
+        "EnchantTable" => BlockEntity::EnchantTable(if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None }),
+        "EnderChest" => BlockEntity::EnderChest,
+        "DLDetector" => BlockEntity::DaylightDetector,
+        "Airportal" => BlockEntity::EndPortal,
+        "RecordPlayer" => {
+            let record = if t.contains("RecordItem") {
+                read_item_stack(&get_compound(t, "RecordItem")?)?
+            } else if get_int(t, "Record")? > 0 {
+                Some(crate::item::ItemStack::new(get_int(t, "Record")?, 1, 0))
+            } else {
+                None
+            };
+            BlockEntity::RecordPlayer(record)
+        }
+        "Hopper" => {
+            // (the custom name is read before the slots, the cooldown between: only the order of wrong-type errors)
+            let inventory = {
+                let _ = get_list(t, "Items")?;
+                let custom_name = if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None };
+                let transfer_cooldown = get_int(t, "TransferCooldown")?;
+                let inventory = read_inventory(t, 5, false)?;
+                HopperBlockEntity { inventory, transfer_cooldown, custom_name }
+            };
+            BlockEntity::Hopper(inventory)
+        }
+        "Cauldron" => {
+            let inventory = read_inventory(t, 4, false)?;
+            let timer = get_short(t, "BrewTime")? as i32;
+            let custom_name = if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None };
+            BlockEntity::BrewingStand(BrewingStandBlockEntity { inventory, timer, custom_name })
         }
         _ => return Ok(None),
     };

@@ -1088,13 +1088,18 @@ tie-breaks, powered rails.
   instead of refusing: `ItemStack.fromNbt` (unregistered item id -> empty slot), the slot ranges (chest / dispenser
   `Slot & 255`, furnace the signed byte), custom names, spawner defaults, and `WorldChunk.addBlockEntity` /
   `setBlockEntityAt` (stored only where the block has a block entity; an existing entry is replaced). Moving blocks of a
-  loaded chunk join the world's ticking list (`World::insert_chunk`). Still refused: other kinds (signs, brewing stands,
-  ...), spawners with `SpawnPotentials` / `SpawnData`, positions outside the chunk, and `Entities`.
+  loaded chunk join the world's ticking list (`World::insert_chunk`). The other kinds are data-only ports too: signs
+  (lines cut to 15 UTF-16 units), note blocks (clamped 0..24), skulls, beacons, command blocks, comparators, enchanting
+  tables, ender chests, daylight sensors, end portals, jukeboxes (`RecordItem` or the old `Record`), droppers, hoppers
+  and brewing stands ("Cauldron"); their ticks that do something (hopper, beacon, a brewing stand with an ingredient)
+  are refused in `check_block_entity_ticks`. Still refused: spawners with `SpawnPotentials` / `SpawnData`, positions
+  outside the chunk, and `Entities`.
 - **Found by the oracle:** `DispenserBlockEntity.hasCustomName` tests only for null, so an empty `CustomName` is written
   back (chests and furnaces drop it) - the writer used one rule for all three.
 - **Oracle:** `chunknbt` grew variants 22-27 (28 loads x 12 chunks): all four container kinds with items/tags/custom
   names and out-of-range slots, an entity on a non-holder block (ignored), a spawner with only `EntityId`/`Delay`, two
   furnaces at one position, an empty chest, an unregistered item, negative damage and a count of 200, a moving block with
-  a Piston entity (and one on stone). Loaded then re-written NBT is byte-identical. Not testable in the probe: an unknown
+  a Piston entity (and one on stone); variants 28-31 cover the other kinds (a sign with a wrong-typed line included).
+  Loaded then re-written NBT is byte-identical (384 loads). Not testable in the probe: an unknown
   id (vanilla logs through `MinecraftServer.getInstance()`, null there) and two chests at one position (`markRemoved`
   updates the chest's neighbours through the probe's fake world).

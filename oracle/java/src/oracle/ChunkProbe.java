@@ -362,12 +362,115 @@ final class ChunkProbe {
         return true;
     }
 
+    /**
+     * Variants 28-31: the other block entity kinds. 28 a sign (long lines, a surrogate pair at the cut), a note block with
+     * notes 30 and -3, a skull (rotation 200) and a beacon; 29 a command block (no CustomName), a comparator, two enchanting
+     * tables (name and empty name) and jukeboxes (RecordItem / only Record); 30 an ender chest, a daylight sensor, an end
+     * portal, a dropper (empty custom name), a hopper and a brewing stand (slot 4 ignored); 31 a sign whose Text2 is an int
+     * (a wrong tag type).
+     */
+    private static boolean tileEntities2(int v, NbtCompound root, Random g, int cx, int cz) {
+        NbtList secs = root.getCompound("Level").getList("Sections");
+        if (secs.size() == 0) return false;
+        NbtCompound sec = section(root, g.nextInt(secs.size()));
+        int sy = sec.getByte("Y");
+        byte[] b = sec.getByteArray("Blocks");
+        int[] ids;
+        if (v == 28) ids = new int[]{63, 25, 25, 144, 138, 68};
+        else if (v == 29) ids = new int[]{137, 149, 116, 116, 84, 84};
+        else if (v == 30) ids = new int[]{130, 151, 119, 158, 154, 117};
+        else ids = new int[]{63, 1, 1, 1, 1, 1};
+        int n = ids.length;
+        int[] x = new int[n], y = new int[n], z = new int[n];
+        for (int k = 0; k < n; k++) {
+            int lx = g.nextInt(16), ly = g.nextInt(16), lz = g.nextInt(16);
+            b[ly << 8 | lz << 4 | lx] = (byte) ids[k];
+            x[k] = cx * 16 + lx;
+            y[k] = sy * 16 + ly;
+            z[k] = cz * 16 + lz;
+        }
+        sec.putByteArray("Blocks", b);
+        NbtList list = new NbtList("TileEntities");
+        if (v == 28) {
+            NbtCompound s = te("Sign", x[0], y[0], z[0]);
+            s.putString("Text1", "Hello world, this is long");
+            s.putString("Text2", "");
+            s.putString("Text3", "0123456789abcde😀xyz");
+            s.putString("Text4", "short");
+            list.addElement(s);
+            NbtCompound n1 = te("Music", x[1], y[1], z[1]);
+            n1.putByte("note", (byte) 30);
+            list.addElement(n1);
+            NbtCompound n2 = te("Music", x[2], y[2], z[2]);
+            n2.putByte("note", (byte) -3);
+            list.addElement(n2);
+            NbtCompound sk = te("Skull", x[3], y[3], z[3]);
+            sk.putByte("SkullType", (byte) 3);
+            sk.putByte("Rot", (byte) 200);
+            sk.putString("ExtraType", "Notch");
+            list.addElement(sk);
+            NbtCompound bc = te("Beacon", x[4], y[4], z[4]);
+            bc.putInt("Primary", 1);
+            bc.putInt("Secondary", 8);
+            bc.putInt("Levels", 4);
+            list.addElement(bc);
+            NbtCompound ws = te("Sign", x[5], y[5], z[5]);
+            ws.putString("Text1", "wall");
+            list.addElement(ws);
+        } else if (v == 29) {
+            NbtCompound c = te("Control", x[0], y[0], z[0]);
+            c.putString("Command", "say hi");
+            c.putInt("SuccessCount", 3);
+            list.addElement(c);
+            NbtCompound cp = te("Comparator", x[1], y[1], z[1]);
+            cp.putInt("OutputSignal", 9);
+            list.addElement(cp);
+            NbtCompound e1 = te("EnchantTable", x[2], y[2], z[2]);
+            e1.putString("CustomName", "Tbl");
+            list.addElement(e1);
+            NbtCompound e2 = te("EnchantTable", x[3], y[3], z[3]);
+            e2.putString("CustomName", "");
+            list.addElement(e2);
+            NbtCompound j1 = te("RecordPlayer", x[4], y[4], z[4]);
+            j1.put("RecordItem", item(0, 2257, 1, 0, null));
+            j1.putInt("Record", 2257);
+            list.addElement(j1);
+            NbtCompound j2 = te("RecordPlayer", x[5], y[5], z[5]);
+            j2.putInt("Record", 2258);
+            list.addElement(j2);
+        } else if (v == 30) {
+            list.addElement(te("EnderChest", x[0], y[0], z[0]));
+            list.addElement(te("DLDetector", x[1], y[1], z[1]));
+            list.addElement(te("Airportal", x[2], y[2], z[2]));
+            NbtCompound d = te("Dropper", x[3], y[3], z[3]);
+            d.put("Items", items(item(2, 4, 3, 0, null), item(8, 5, 1, 2, null)));
+            d.putString("CustomName", "");
+            list.addElement(d);
+            NbtCompound h = te("Hopper", x[4], y[4], z[4]);
+            h.put("Items", items(item(0, 4, 1, 0, null), item(4, 264, 2, 0, null), item(5, 4, 1, 0, null)));
+            h.putInt("TransferCooldown", 7);
+            h.putString("CustomName", "Funnel");
+            list.addElement(h);
+            NbtCompound br = te("Cauldron", x[5], y[5], z[5]);
+            br.putShort("BrewTime", (short) 400);
+            br.put("Items", items(item(0, 373, 1, 0, null), item(3, 372, 1, 0, null), item(4, 4, 1, 0, null)));
+            list.addElement(br);
+        } else {
+            NbtCompound s = te("Sign", x[0], y[0], z[0]);
+            s.putString("Text1", "a");
+            s.putInt("Text2", 5);
+            list.addElement(s);
+        }
+        root.getCompound("Level").put("TileEntities", list);
+        return true;
+    }
+
     private static String tick(ScheduledTick t) {
         return Probe.i(t.block) + " " + Probe.i(t.x) + " " + Probe.i(t.y) + " " + Probe.i(t.z) + " " + Probe.l(t.time) + " "
                 + Probe.i(t.priority);
     }
 
-    static final int VARIANTS = 28;
+    static final int VARIANTS = 32;
 
     /** Applies damage variant v; returns false if it does not apply to this chunk. */
     private static boolean mutate(int v, NbtCompound root, Random g, int cx, int cz) {
@@ -435,6 +538,7 @@ final class ChunkProbe {
             }
             case 21: return true; // loaded and re-written in a world without sky light (dimension.noSky)
             case 22: case 23: case 24: case 25: case 26: case 27: return tileEntities(v, root, g, cx, cz);
+            case 28: case 29: case 30: case 31: return tileEntities2(v, root, g, cx, cz);
             default: throw new IllegalArgumentException();
         }
     }

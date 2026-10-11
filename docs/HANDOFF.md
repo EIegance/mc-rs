@@ -42,7 +42,10 @@ world view are not differential-tested yet; the world view is a stand-in rendere
 - **Plants** (D45: saplings -> trees, stems, nether wart), **night and rain** (D46), **population animals as data +
   `World.random` after generation** (D47), **ticking entities** (D48: `Entity.move`, falling blocks), **item entities**
   (D49), **primed TNT + explosions + block ray tracing** (D50), **lightning** (D51: bolts added, striking refused),
-  **fire burning TNT** (D52), **powered / activator / detector rails** (D55), **pistons + block events + moving blocks** (D54; D53: more drop rules, stairs / pane collisions).
+  **fire burning TNT** (D52), more drop rules + stairs / pane collisions (D53), **pistons + block events + moving blocks**
+  (D54: `world/pistons.rs`, the world's block-entity lists for moving blocks), **powered / activator / detector rails**
+  (D55), drop rules for mineral / brick / quartz blocks + pane ray tracing (D56), and **block entities read from chunk
+  NBT** (D57: every vanilla kind except spawner potentials; `Chunk::load_nbt` no longer refuses `TileEntities`).
 - **Tick oracles** (`ServerProbe` ticks mode, test `oracle_ticks`; per tick: World.random state, LCG, weather,
   darkness, pending ticks, ticking-chunk order with injected identity hashes, entity hashes; final chunks): suites
   `worldticks*`, `worldfire`, `worldfiretnt`, `worldplayer*`, `worldplants`, `worldnight`, `worldrain`,
@@ -50,12 +53,19 @@ world view are not differential-tested yet; the world view is a stand-in rendere
   longer seeds it. Unseeded per-entity Randoms (item spawn motion, TNT's `Math.random`, horses) are pinned by a world
   listener in the probe (`ItemPinner`) that the Rust side mirrors.
 
-**Not done:** mob entities beyond population (AI uses per-entity unseeded Randoms), lightning striking entities /
-setting fire (difficulty >= 2), XP orbs (the XP amount is only counted: `World::xp_dropped`), drop rules for many
-blocks (`drops.rs` panics for an unlisted block: add them when an oracle reaches one), minecarts (detector rails assume none, D55),
-comparators / portals / cauldron rain, ticking entities with a player present,
-chunk loading/unloading around a moving player, networking, the real client renderer (the client's world view is a
-preview, D39), mod loader, Vulkan renderer. Flat worlds and the Nether/End are not ported.
+**Not done (everything below panics or is refused rather than diverging silently):**
+- Entities: mobs beyond population (AI uses per-entity unseeded Randoms), minecarts (detector rails assume none, D55),
+  XP orbs (the amount is only counted: `World::xp_dropped`), lightning striking entities / fire at difficulty >= 2
+  (the bolt's constructor uses its own unseeded Random, so it cannot be pinned from the probe), chunks with an
+  `Entities` list (D24), entities hurt or put out while a piston moves them.
+- Blocks: drop rules for the rest (`drops.rs` panics for an unlisted block: signs, trapdoors, gates, bed, cake, portals,
+  lamps, anvil, skulls, ender chest, hopper ...; add them when an oracle reaches one), ray tracing through stairs,
+  collision boxes of walls / beds / chests / anvils, comparators, portals, cauldron rain, hoppers / beacons / brewing
+  stands ticking (refused in `check_block_entity_ticks`), spawners with `SpawnPotentials` / `SpawnData`.
+- World: ticking entities with a player present, chunk loading/unloading around a moving player, unloaded-chunk access,
+  flat worlds, the Nether/End.
+- Everything else: networking, the real client renderer (the client's world view is a preview, D39), mod loader,
+  Vulkan renderer.
 
 ## 2. How the oracle works (important — read before writing any probe)
 
@@ -128,10 +138,13 @@ preview, D39), mod loader, Vulkan renderer. Flat worlds and the Nether/End are n
 ## 4. Next steps (in order)
 
 Done: population, all structures, the tick loop, fire, random ticks, plants, weather/night, population animals,
-item / falling-block / TNT entities, explosions, lightning bolts, pistons (D31-D54). Now:
+item / falling-block / TNT entities, explosions, lightning bolts, pistons, rails, block entity NBT (D31-D57). Now:
 
-1. **Small, high-value:** drop rules for the blocks explosions and fire can reach (add as panics appear), lightning
-   bolts that strike (items burn, difficulty >= 2 fire), XP orbs as entities, cauldron rain.
+1. **Small, high-value:** drop rules for the blocks still missing (list above; add a target row to `fireTntSetups` and
+   its Rust mirror, recapture `worldfiretnt`), ray tracing through stairs (`StairsBlock.rayTrace`, 8 boxes), XP orbs as
+   entities, comparators (`ComparatorBlock` + `getAnalogSignal`; they currently panic in `update_neighbor_comparators`),
+   cauldron rain, spawner `SpawnPotentials` NBT, reading `Entities` lists as raw NBT for import (not differential-tested
+   yet). Piston gaps noted in D54 (ghost metadata 14/15 collision bounds, no tests with players / world-height limits).
 2. **Mob entities:** spawned mobs ticking (zombies, creepers, animals): their AI/Entity Randoms are per-entity and
    unseeded, so pin them through the probe's world listener like items (D49) - then the saves' `Entities` lists
    (masked in the golden data today, D25) can be compared.
@@ -156,9 +169,19 @@ oracle that reaches it prove it (the per-tick `World.random` state pinpoints the
 - **Offline accounts only.** Never touch online authentication.
 - **Practical tips on this Windows machine:**
   - Run `. tools/env.sh` in Git Bash before cargo.
-  - Inline Python heredocs containing quotes sometimes break bash parsing; write edit scripts to the
-    scratchpad and run `python -I file.py`.
+  - Inline Python heredocs containing quotes, `<` or `>` often break the Bash tool's parsing; write edit scripts to
+    the scratchpad with the Write tool and run `python -I file.py` (a Windows Python cannot see Git Bash's `/tmp`; use
+    `C:/Users/...` scratchpad paths). Source files are CRLF in the working tree: patch scripts should read with
+    `newline=''`, normalise to `
+`, and write back with the original line ending (see git history of the scratchpad
+    scripts in the session log).
+  - The full check (`cargo clippy --workspace --all-targets`, `cargo test --workspace`, `--release`) takes ~15 minutes;
+    run it in the background and wait for the notification. `oracle_ticks` alone is ~150 s in debug.
   - Long server captures can exceed a 10-minute tool timeout.
+  - Quick mutation check of a slice: copy the file, `sed` one constant/branch, run the one test, restore, expect FAILED;
+    mutants that survive must be explained (equivalent, or branch not reached) in the DECISIONS entry.
+  - A temporary `eprintln!("COV name")` per branch (removed afterwards) is the cheap way to prove which branches the
+    oracle data reaches.
   - The user may have `mc-launcher.exe` running; don't kill their processes.
 
 ## 6. Accepted deviations and open notes
@@ -167,7 +190,9 @@ All documented in DECISIONS:
 - **NaN sign** for infinite/NaN noise inputs (D16).
 - **IntCache cross-thread race** in vanilla, not reproduced (D22).
 - **`Math.sin/cos` JIT variance**; we use fdlibm (D29).
-- **Entities and block entities:** chunks with entities are refused until entities are ported (D24); block entities of the ported kinds load (D57).
+- **Entities:** chunks with an `Entities` list are refused until entities are ported (D24); block entities load (D57).
+- **Probe limits (D57):** an unknown block entity id logs through `MinecraftServer.getInstance()` (null in the probe) and
+  two chests at one position call `updateShape` through the probe's fake world, so neither is differential-tested.
 - **`lowestHeight`, `precipitationHeight`, `recheckGap`:** not yet tracked (D26).
 - **Per-biome persistent big-oak state:** modelled as a stateful `LargeOakTreeFeature`; the population driver
   must own one per biome for the generator's lifetime (D31).

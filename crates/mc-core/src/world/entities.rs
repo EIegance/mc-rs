@@ -156,12 +156,16 @@ impl World {
                             );
                         }
                     }
-                    crate::block_entity::BlockEntity::MobSpawner(_)
-                    | crate::block_entity::BlockEntity::Dispenser(_)
-                    | crate::block_entity::BlockEntity::Piston(_) => {}
+                    crate::block_entity::BlockEntity::Hopper(_) => panic!("a hopper's tick (item transfer) is not ported"),
+                    crate::block_entity::BlockEntity::Beacon { .. } => panic!("a beacon's tick (pyramid scan, effects) is not ported"),
+                    crate::block_entity::BlockEntity::BrewingStand(b) => {
+                        assert!(b.timer == 0 && b.inventory[3].is_none(), "a brewing stand's tick with an ingredient is not ported");
+                    }
                     crate::block_entity::BlockEntity::Furnace(f) => {
                         assert!(f.fuel_time == 0 && f.inventory[0].is_none(), "a burning or loaded furnace's tick is not ported");
                     }
+                    // nothing happens when these tick (the ones with animation need a player nearby)
+                    _ => {}
                 }
             }
         }

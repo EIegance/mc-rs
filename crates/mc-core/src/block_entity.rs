@@ -136,6 +136,34 @@ impl MovingBlockEntity {
     }
 }
 
+/// `HopperBlockEntity`: 5 slots (the transfer logic is not ported).
+#[derive(Clone, Debug)]
+pub struct HopperBlockEntity {
+    pub inventory: Vec<Option<ItemStack>>,
+    pub transfer_cooldown: i32,
+    pub custom_name: Option<JString>,
+}
+
+impl Default for HopperBlockEntity {
+    fn default() -> Self {
+        Self { inventory: vec![None; 5], transfer_cooldown: 0, custom_name: None }
+    }
+}
+
+/// `BrewingStandBlockEntity` ("Cauldron"): 4 slots and the brew timer (brewing is not ported).
+#[derive(Clone, Debug)]
+pub struct BrewingStandBlockEntity {
+    pub inventory: Vec<Option<ItemStack>>,
+    pub timer: i32,
+    pub custom_name: Option<JString>,
+}
+
+impl Default for BrewingStandBlockEntity {
+    fn default() -> Self {
+        Self { inventory: vec![None; 4], timer: 0, custom_name: None }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum BlockEntity {
     Chest(ChestBlockEntity),
@@ -144,6 +172,31 @@ pub enum BlockEntity {
     Furnace(FurnaceBlockEntity),
     /// `MovingBlockEntity` ("Piston").
     Piston(MovingRef),
+    /// `DropperBlockEntity` ("Dropper"): a dispenser's data.
+    Dropper(DispenserBlockEntity),
+    /// `SignBlockEntity`: four lines (cut to 15 UTF-16 units when read).
+    Sign([JString; 4]),
+    /// `NoteBlockBlockEntity` ("Music"): the note 0..24.
+    Note(i8),
+    /// `SkullBlockEntity`.
+    Skull { skull_type: i32, rotation: i32, extra_type: JString },
+    /// `BeaconBlockEntity`.
+    Beacon { levels: i32, primary: i32, secondary: i32 },
+    /// `CommandBlockBlockEntity` ("Control").
+    Command { command: JString, success_count: i32, name: JString },
+    /// `ComparatorBlockEntity`: the output signal.
+    Comparator(i32),
+    /// `EnchantingTableBlockEntity`.
+    EnchantTable(Option<JString>),
+    /// `EnderChestBlockEntity`, `DaylightDetectorBlockEntity` ("DLDetector"), `EndPortalBlockEntity` ("Airportal").
+    EnderChest,
+    DaylightDetector,
+    EndPortal,
+    /// `JukeboxBlock.JukeboxBlockEntity` ("RecordPlayer").
+    RecordPlayer(Option<ItemStack>),
+    Hopper(HopperBlockEntity),
+    /// `BrewingStandBlockEntity` ("Cauldron").
+    BrewingStand(BrewingStandBlockEntity),
 }
 
 /// The `Items` list (slot byte + stack) and the custom name, as chests and dispensers write them.
@@ -174,6 +227,22 @@ impl BlockEntity {
             52 => Some(BlockEntity::MobSpawner(MobSpawner::default())),
             23 => Some(BlockEntity::Dispenser(DispenserBlockEntity::default())),
             61 | 62 => Some(BlockEntity::Furnace(FurnaceBlockEntity::default())),
+            // a trapped chest holds a plain chest entity
+            146 => Some(BlockEntity::Chest(ChestBlockEntity::default())),
+            158 => Some(BlockEntity::Dropper(DispenserBlockEntity::default())),
+            63 | 68 => Some(BlockEntity::Sign(std::array::from_fn(|_| JString::new()))),
+            25 => Some(BlockEntity::Note(0)),
+            144 => Some(BlockEntity::Skull { skull_type: 0, rotation: 0, extra_type: JString::new() }),
+            138 => Some(BlockEntity::Beacon { levels: -1, primary: 0, secondary: 0 }),
+            137 => Some(BlockEntity::Command { command: JString::new(), success_count: 0, name: JString::from("@") }),
+            149 | 150 => Some(BlockEntity::Comparator(0)),
+            116 => Some(BlockEntity::EnchantTable(None)),
+            130 => Some(BlockEntity::EnderChest),
+            151 => Some(BlockEntity::DaylightDetector),
+            119 => Some(BlockEntity::EndPortal),
+            84 => Some(BlockEntity::RecordPlayer(None)),
+            154 => Some(BlockEntity::Hopper(HopperBlockEntity::default())),
+            117 => Some(BlockEntity::BrewingStand(BrewingStandBlockEntity::default())),
             _ => None,
         }
     }
@@ -187,6 +256,20 @@ impl BlockEntity {
             BlockEntity::Dispenser(_) => "Trap",
             BlockEntity::Furnace(_) => "Furnace",
             BlockEntity::Piston(_) => "Piston",
+            BlockEntity::Dropper(_) => "Dropper",
+            BlockEntity::Sign(_) => "Sign",
+            BlockEntity::Note(_) => "Music",
+            BlockEntity::Skull { .. } => "Skull",
+            BlockEntity::Beacon { .. } => "Beacon",
+            BlockEntity::Command { .. } => "Control",
+            BlockEntity::Comparator(_) => "Comparator",
+            BlockEntity::EnchantTable(_) => "EnchantTable",
+            BlockEntity::EnderChest => "EnderChest",
+            BlockEntity::DaylightDetector => "DLDetector",
+            BlockEntity::EndPortal => "Airportal",
+            BlockEntity::RecordPlayer(_) => "RecordPlayer",
+            BlockEntity::Hopper(_) => "Hopper",
+            BlockEntity::BrewingStand(_) => "Cauldron",
         };
         nbt.put("id", Nbt::String(JString::from(id)));
         nbt.put("x", Nbt::Int(x));
@@ -199,6 +282,53 @@ impl BlockEntity {
                 nbt.put("BurnTime", Nbt::Short(f.fuel_time as i16));
                 nbt.put("CookTime", Nbt::Short(f.cook_time as i16));
                 write_inventory(&mut nbt, &f.inventory, &f.custom_name, false);
+            }
+            BlockEntity::Dropper(d) => write_inventory(&mut nbt, &d.inventory, &d.custom_name, true),
+            BlockEntity::Sign(lines) => {
+                for (i, l) in lines.iter().enumerate() {
+                    nbt.put(JString::from(format!("Text{}", i + 1).as_str()), Nbt::String(l.clone()));
+                }
+            }
+            BlockEntity::Note(n) => nbt.put("note", Nbt::Byte(*n)),
+            BlockEntity::Skull { skull_type, rotation, extra_type } => {
+                nbt.put("SkullType", Nbt::Byte((*skull_type & 0xFF) as u8 as i8));
+                nbt.put("Rot", Nbt::Byte((*rotation & 0xFF) as u8 as i8));
+                nbt.put("ExtraType", Nbt::String(extra_type.clone()));
+            }
+            BlockEntity::Beacon { levels, primary, secondary } => {
+                nbt.put("Primary", Nbt::Int(*primary));
+                nbt.put("Secondary", Nbt::Int(*secondary));
+                nbt.put("Levels", Nbt::Int(*levels));
+            }
+            BlockEntity::Command { command, success_count, name } => {
+                nbt.put("Command", Nbt::String(command.clone()));
+                nbt.put("SuccessCount", Nbt::Int(*success_count));
+                nbt.put("CustomName", Nbt::String(name.clone()));
+            }
+            BlockEntity::Comparator(o) => nbt.put("OutputSignal", Nbt::Int(*o)),
+            BlockEntity::EnchantTable(name) => {
+                if let Some(n) = name {
+                    if !n.0.is_empty() {
+                        nbt.put("CustomName", Nbt::String(n.clone()));
+                    }
+                }
+            }
+            BlockEntity::EnderChest | BlockEntity::DaylightDetector | BlockEntity::EndPortal => {}
+            BlockEntity::RecordPlayer(record) => {
+                if let Some(r) = record {
+                    let mut item = NbtCompound::new();
+                    r.write_nbt(&mut item);
+                    nbt.put("RecordItem", Nbt::Compound(item));
+                    nbt.put("Record", Nbt::Int(r.id));
+                }
+            }
+            BlockEntity::Hopper(h) => {
+                write_inventory(&mut nbt, &h.inventory, &h.custom_name, false);
+                nbt.put("TransferCooldown", Nbt::Int(h.transfer_cooldown));
+            }
+            BlockEntity::BrewingStand(b) => {
+                nbt.put("BrewTime", Nbt::Short(b.timer as i16));
+                write_inventory(&mut nbt, &b.inventory, &b.custom_name, false);
             }
             BlockEntity::Piston(p) => {
                 let p = p.lock().unwrap();
