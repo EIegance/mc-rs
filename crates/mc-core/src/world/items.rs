@@ -1,0 +1,361 @@
+//! Item entities (`ItemEntity.tick` with `Entity.baseTick`), bug-for-bug: gravity, `pushAwayFrom` out of full
+//! cubes, `Entity.move`, lava bounces, merging with nearby stacks, ground friction from the block below, the 6000-tick
+//! despawn, water drag along the liquid's flow (`World.applyLiquidDrag`, `LiquidBlock.getFlow`), fire and lava
+//! damage. Their own `Random` (`Entity.random`) is pinned when added (see `World::add_entity`).
+//!
+//! Not ported (panics): merging stacks with NBT (`NbtCompound.equals`), portals, pickup by players / hoppers (no
+//! players: refused upstream).
+
+use super::*;
+use crate::entity::{Aabb, Entity, ItemEntity};
+use crate::math_helper::{floor_d, sqrt_d};
+
+impl World {
+    /// `ItemEntity.tick`.
+    pub(super) fn item_tick(&mut self, it: &mut ItemEntity) {
+        self.item_base_tick(it);
+        if it.pickup_delay > 0 {
+            it.pickup_delay -= 1;
+        }
+        let (lx, ly, lz) = (it.base.x, it.base.y, it.base.z);
+        it.base.velocity_y -= 0.04f32 as f64;
+        let mid_y = (it.base.shape.min_y + it.base.shape.max_y) / 2.0;
+        let (x, z) = (it.base.x, it.base.z);
+        it.base.no_clip = self.push_away_from(it, x, mid_y, z);
+        let (vx, vy, vz) = (it.base.velocity_x, it.base.velocity_y, it.base.velocity_z);
+        let (damage, fizz) = self.move_entity(&mut it.base, vx, vy, vz, false);
+        for d in damage {
+            item_take_damage(it, d);
+        }
+        if fizz {
+            it.random.next_float();
+            it.random.next_float();
+        }
+        // (int) casts truncate towards zero
+        let moved = lx as i32 != it.base.x as i32 || ly as i32 != it.base.y as i32 || lz as i32 != it.base.z as i32;
+        if moved || it.base.ticks % 25 == 0 {
+            if self.get_material(floor_d(it.base.x), floor_d(it.base.y), floor_d(it.base.z)) == Material::Lava {
+                it.base.velocity_y = 0.2f32 as f64;
+                it.base.velocity_x = ((it.random.next_float() - it.random.next_float()) * 0.2f32) as f64;
+                it.base.velocity_z = ((it.random.next_float() - it.random.next_float()) * 0.2f32) as f64;
+                it.random.next_float(); // the fizz sound's pitch
+            }
+            self.item_merge_nearby(it);
+        }
+        let mut f = 0.98f32;
+        if it.base.on_ground {
+            f = 0.58800006f32;
+            let below = self.get_block(floor_d(it.base.x), floor_d(it.base.shape.min_y) - 1, floor_d(it.base.z));
+            if below > 0 {
+                f = block::by_id(below).expect("registered").slipperiness * 0.98f32;
+            }
+        }
+        it.base.velocity_x *= f as f64;
+        it.base.velocity_y *= 0.98f32 as f64;
+        it.base.velocity_z *= f as f64;
+        if it.base.on_ground {
+            it.base.velocity_y *= -0.5;
+        }
+        it.age += 1;
+        if it.age >= 6000 {
+            it.base.removed = true;
+        }
+    }
+
+    /// `Entity.baseTick` for an item: water drag (`ItemEntity.checkWaterCollisions`: the full box, and it does not
+    /// set `inWater`), the fire timer (1 damage every 20 ticks), lava (4 damage, on fire for 15 s, fall distance
+    /// halved), the void below y -64. (Portals: not ported; no sprint particles.)
+    fn item_base_tick(&mut self, it: &mut ItemEntity) {
+        let shape = it.base.shape;
+        self.apply_liquid_drag(&shape, Material::Water, &mut it.base);
+        if it.base.on_fire_timer > 0 {
+            if it.base.on_fire_timer % 20 == 0 {
+                item_take_damage(it, 1.0);
+            }
+            it.base.on_fire_timer -= 1;
+        }
+        let lava_box = Aabb::new(
+            shape.min_x + 0.1f32 as f64,
+            shape.min_y + 0.4f32 as f64,
+            shape.min_z + 0.1f32 as f64,
+            shape.max_x - 0.1f32 as f64,
+            shape.max_y - 0.4f32 as f64,
+            shape.max_z - 0.1f32 as f64,
+        );
+        if self.contains_material(&lava_box, Material::Lava) {
+            // takeLavaDamage: takeDamage(LAVA, 4), setOnFireFor(15)
+            item_take_damage(it, 4.0);
+            if it.base.on_fire_timer < 300 {
+                it.base.on_fire_timer = 300;
+            }
+            it.base.fall_distance *= 0.5f32;
+        }
+        if it.base.y < -64.0 {
+            it.base.removed = true; // voidTick
+        }
+        it.base.first_tick = false;
+    }
+
+    /// `World.containsMaterial(box, material)` (no loaded check).
+    fn contains_material(&mut self, b: &Aabb, m: Material) -> bool {
+        let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
+        let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
+        let (z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));
+        for x in x0..x1 {
+            for y in y0..y1 {
+                for z in z0..z1 {
+                    let id = self.get_block(x, y, z);
+                    if id != 0 && block::by_id(id).is_some_and(|p| p.material == m) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// `World.applyLiquidDrag(box, material, entity)`: the flow of every block of the liquid reaching into the box
+    /// (its surface `y + 1 - heightLoss` at or under the box's top + 1), summed; normalized (float sqrt) and added to
+    /// the velocity scaled by 0.014. True if any was found.
+    fn apply_liquid_drag(&mut self, b: &Aabb, m: Material, e: &mut crate::entity::EntityBase) -> bool {
+        let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
+        let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
+        let (z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));
+        if !self.is_area_loaded_box(x0, y0, z0, x1, y1, z1) {
+            return false;
+        }
+        let mut found = false;
+        let mut v = (0.0f64, 0.0f64, 0.0f64);
+        for x in x0..x1 {
+            for y in y0..y1 {
+                for z in z0..z1 {
+                    let id = self.get_block(x, y, z);
+                    if id != 0 && block::by_id(id).is_some_and(|p| p.material == m) {
+                        let surface = (y + 1) as f64 - height_loss(self.get_block_metadata(x, y, z)) as f64;
+                        if y1 as f64 >= surface {
+                            found = true;
+                            let f = self.liquid_flow(m, x, y, z);
+                            v = (v.0 + f.0, v.1 + f.1, v.2 + f.2);
+                        }
+                    }
+                }
+            }
+        }
+        if length(v) > 0.0 {
+            let n = normalize(v);
+            let s = 0.014;
+            e.velocity_x += n.0 * s;
+            e.velocity_y += n.1 * s;
+            e.velocity_z += n.2 * s;
+        }
+        found
+    }
+
+    /// `LiquidBlock.getFlow`: towards lower neighbours (or through a gap above a lower one), and for a falling
+    /// liquid (metadata >= 8) next to a solid side, downwards by 6; normalized.
+    fn liquid_flow(&mut self, m: Material, x: i32, y: i32, z: i32) -> (f64, f64, f64) {
+        let mut v = (0.0f64, 0.0f64, 0.0f64);
+        let depth = self.liquid_depth(m, x, y, z);
+        for k in 0..4 {
+            let (mut nx, ny, mut nz) = (x, y, z);
+            if k == 0 {
+                nx -= 1;
+            }
+            if k == 1 {
+                nz -= 1;
+            }
+            if k == 2 {
+                nx += 1;
+            }
+            if k == 3 {
+                nz += 1;
+            }
+            let mut d = self.liquid_depth(m, nx, ny, nz);
+            if d < 0 {
+                if !self.get_material(nx, ny, nz).props().blocks_movement {
+                    d = self.liquid_depth(m, nx, ny - 1, nz);
+                    if d >= 0 {
+                        let w = d - (depth - 8);
+                        v = (v.0 + ((nx - x) * w) as f64, v.1 + ((ny - y) * w) as f64, v.2 + ((nz - z) * w) as f64);
+                    }
+                }
+            } else {
+                let w = d - depth;
+                v = (v.0 + ((nx - x) * w) as f64, v.1 + ((ny - y) * w) as f64, v.2 + ((nz - z) * w) as f64);
+            }
+        }
+        if self.get_block_metadata(x, y, z) >= 8 {
+            let solid = self.liquid_face_solid(m, x, y, z - 1, 2)
+                || self.liquid_face_solid(m, x, y, z + 1, 3)
+                || self.liquid_face_solid(m, x - 1, y, z, 4)
+                || self.liquid_face_solid(m, x + 1, y, z, 5)
+                || self.liquid_face_solid(m, x, y + 1, z - 1, 2)
+                || self.liquid_face_solid(m, x, y + 1, z + 1, 3)
+                || self.liquid_face_solid(m, x - 1, y + 1, z, 4)
+                || self.liquid_face_solid(m, x + 1, y + 1, z, 5);
+            if solid {
+                let n = normalize(v);
+                v = (n.0, n.1 - 6.0, n.2);
+            }
+        }
+        normalize(v)
+    }
+
+    /// `LiquidBlock.getLiquidDepth`: -1 if not this liquid, else the metadata (falling: 0).
+    fn liquid_depth(&mut self, m: Material, x: i32, y: i32, z: i32) -> i32 {
+        if self.get_material(x, y, z) != m {
+            return -1;
+        }
+        let d = self.get_block_metadata(x, y, z);
+        if d >= 8 { 0 } else { d }
+    }
+
+    /// `LiquidBlock.isFaceSolid`: not the same liquid; the top face always; ice never; else a solid material.
+    fn liquid_face_solid(&mut self, m: Material, x: i32, y: i32, z: i32, face: i32) -> bool {
+        let other = self.get_material(x, y, z);
+        if other == m {
+            false
+        } else if face == 1 {
+            true
+        } else if other == Material::Ice {
+            false
+        } else {
+            other.props().solid
+        }
+    }
+
+    /// `Entity.pushAwayFrom(x, y, z)`: inside blocks (any block collision, or a full cube where its centre is), it is
+    /// pushed towards the nearest open side (never down - vanilla computes that side but does not test it) at
+    /// `nextFloat() * 0.2 + 0.1` from its own Random; true if pushed.
+    fn push_away_from(&mut self, it: &mut ItemEntity, x: f64, y: f64, z: f64) -> bool {
+        let (bx, by, bz) = (floor_d(x), floor_d(y), floor_d(z));
+        let (fx, fy, fz) = (x - bx as f64, y - by as f64, z - bz as f64);
+        let shape = it.base.shape;
+        let boxes = self.get_block_collisions(&shape);
+        if boxes.is_empty() && !self.is_full_cube(bx, by, bz) {
+            return false;
+        }
+        let west = !self.is_full_cube(bx - 1, by, bz);
+        let east = !self.is_full_cube(bx + 1, by, bz);
+        let _down = !self.is_full_cube(bx, by - 1, bz);
+        let up = !self.is_full_cube(bx, by + 1, bz);
+        let north = !self.is_full_cube(bx, by, bz - 1);
+        let south = !self.is_full_cube(bx, by, bz + 1);
+        let mut side = 3;
+        let mut best = 9999.0;
+        if west && fx < best {
+            best = fx;
+            side = 0;
+        }
+        if east && 1.0 - fx < best {
+            best = 1.0 - fx;
+            side = 1;
+        }
+        if up && 1.0 - fy < best {
+            best = 1.0 - fy;
+            side = 3;
+        }
+        if north && fz < best {
+            best = fz;
+            side = 4;
+        }
+        if south && 1.0 - fz < best {
+            side = 5;
+        }
+        let speed = it.random.next_float() * 0.2f32 + 0.1f32;
+        match side {
+            0 => it.base.velocity_x = -speed as f64,
+            1 => it.base.velocity_x = speed as f64,
+            3 => it.base.velocity_y = speed as f64,
+            4 => it.base.velocity_z = -speed as f64,
+            5 => it.base.velocity_z = speed as f64,
+            _ => {}
+        }
+        true
+    }
+
+    /// `World.isFullCube(x, y, z)`: the block's collision shape (`getCollisionShape`) averages a side of at least 1.
+    fn is_full_cube(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let id = self.get_block(x, y, z);
+        if id == 0 || block::by_id(id).is_none() {
+            return false;
+        }
+        match self.collision_shape(id, x, y, z) {
+            Some(b) => ((b.max_x - b.min_x) + (b.max_y - b.min_y) + (b.max_z - b.min_z)) / 3.0 >= 1.0,
+            None => false,
+        }
+    }
+
+    /// `ItemEntity.mergeWithNearbyItems`: `mergeWith` each item entity in the box grown by 0.5 sideways (itself
+    /// included: that call does nothing), in query order.
+    fn item_merge_nearby(&mut self, it: &mut ItemEntity) {
+        let b = it.base.shape;
+        let query = Aabb::new(b.min_x - 0.5, b.min_y, b.min_z - 0.5, b.max_x + 0.5, b.max_y, b.max_z + 0.5);
+        for id in self.items_in_box(&query) {
+            if id == it.base.id {
+                continue;
+            }
+            let Some(Entity::Item(other)) = self.entity_map.get_mut(&id) else { continue };
+            item_merge_with(it, other);
+        }
+    }
+}
+
+/// `ItemEntity.takeDamage(source, amount)` (not invulnerable; nether stars only resist explosions): health as an int
+/// after float arithmetic; removed at 0.
+fn item_take_damage(it: &mut ItemEntity, amount: f32) {
+    it.health = (it.health as f32 - amount) as i32;
+    if it.health <= 0 {
+        it.base.removed = true;
+    }
+}
+
+/// `this.mergeWith(item)`: both alive and the same item (and NBT, and metadata for items with subtypes); the smaller
+/// stack merges into the larger (by calling it the other way round); if they fit, `item` takes the sum, the longer
+/// pickup delay and the lower age, and `this` is removed.
+fn item_merge_with(this: &mut ItemEntity, item: &mut ItemEntity) -> bool {
+    if this.base.removed || item.base.removed {
+        return false;
+    }
+    let (mine, theirs) = (&this.stack, &item.stack);
+    if theirs.id != mine.id {
+        return false;
+    }
+    if theirs.nbt.is_some() != mine.nbt.is_some() {
+        return false;
+    }
+    assert!(theirs.nbt.is_none(), "merging item stacks with NBT (NbtCompound.equals) is not ported");
+    if crate::item::by_id(theirs.id).is_some_and(|p| p.has_custom_data) && theirs.metadata != mine.metadata {
+        return false;
+    }
+    if theirs.size < mine.size {
+        return item_merge_with(item, this);
+    }
+    if theirs.size + mine.size > theirs.max_size() {
+        return false;
+    }
+    item.stack.size += this.stack.size;
+    item.pickup_delay = item.pickup_delay.max(this.pickup_delay);
+    item.age = item.age.min(this.age);
+    this.base.removed = true;
+    true
+}
+
+/// `LiquidBlock.getHeightLoss(metadata)`: (falling counts as 0) + 1 ninths.
+fn height_loss(mut state: i32) -> f32 {
+    if state >= 8 {
+        state = 0;
+    }
+    (state + 1) as f32 / 9.0f32
+}
+
+/// `Vec3d.length()` (`MathHelper.sqrt`: a float).
+fn length(v: (f64, f64, f64)) -> f64 {
+    sqrt_d(v.0 * v.0 + v.1 * v.1 + v.2 * v.2) as f64
+}
+
+/// `Vec3d.normalize()`: by the float length; zero below 1e-4.
+fn normalize(v: (f64, f64, f64)) -> (f64, f64, f64) {
+    let l = sqrt_d(v.0 * v.0 + v.1 * v.1 + v.2 * v.2) as f64;
+    if l < 1.0E-4 { (0.0, 0.0, 0.0) } else { (v.0 / l, v.1 / l, v.2 / l) }
+}

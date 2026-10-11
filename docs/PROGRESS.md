@@ -14,9 +14,11 @@
 - Both suites identical every tick (falling-block hash, item entities) and in all final chunks; mutants 12/15 caught
   (3 equivalent). Earlier suites unchanged; debug + release; clippy clean.
 
+- Item entities (D49): drops are real entities; spawn randomness pinned by a world listener in the probe; chunk entity
+  sections; identical every tick in both entity suites with targeted item set-ups; 21/24 mutants caught.
+
 ### Next 3 steps
-1. Item entities (motion from `Math.random`: the oracle must pin it, e.g. by seeding through reflection or recording
-   each spawn's motion), then primed TNT and its explosions.
+1. Primed TNT and explosions (TNT ignition by fire / redstone, `Explosion` with its rays and drops).
 2. Lightning (an entity) and thunder runs.
 3. A player that moves (chunk loading / unloading), then the network protocol.
 

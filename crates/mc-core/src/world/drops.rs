@@ -92,12 +92,19 @@ fn flower_pot_plant(meta: i32) -> Option<(i32, i32)> {
 }
 
 impl World {
-    /// `Block.dropItem(world, x, y, z, stack)`: three `nextFloat` for the position (doTileDrops is on).
+    /// `Block.dropItem(world, x, y, z, stack)`: a position 0.15..0.85 into the block from three `nextFloat` (float
+    /// products widened to double), an item entity there with a pickup delay of 10 (doTileDrops is on).
     fn drop_item(&mut self, x: i32, y: i32, z: i32, item: i32, damage: i32) {
-        self.random.next_float();
-        self.random.next_float();
-        self.random.next_float();
-        self.dropped_items.push((x, y, z, ItemStack::new(item, 1, damage)));
+        let f = 0.7f32;
+        let off = (1.0f32 - f) as f64 * 0.5;
+        let dx = (self.random.next_float() * f) as f64 + off;
+        let dy = (self.random.next_float() * f) as f64 + off;
+        let dz = (self.random.next_float() * f) as f64 + off;
+        let stack = ItemStack::new(item, 1, damage);
+        self.dropped_items.push((x, y, z, stack.clone()));
+        let mut e = crate::entity::ItemEntity::new(x as f64 + dx, y as f64 + dy, z as f64 + dz, stack);
+        e.pickup_delay = 10;
+        self.add_entity(crate::entity::Entity::Item(e));
     }
 
     /// `dropItems(world, x, y, z, getBlockMetadata(x, y, z), 0)` then `removeBlock(x, y, z)` (flags 3).

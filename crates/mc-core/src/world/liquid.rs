@@ -298,7 +298,7 @@ impl World {
                     id,
                     meta,
                 );
-                self.add_falling_block(e);
+                self.add_entity(crate::entity::Entity::FallingBlock(e));
             }
         }
     }

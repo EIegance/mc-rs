@@ -24,6 +24,7 @@ mod village_blocks;
 mod tick;
 mod drops;
 mod entities;
+mod items;
 mod fire;
 mod random_ticks;
 pub use tick::Weather;
@@ -187,12 +188,21 @@ pub struct World {
     /// Animals added by `NaturalSpawner.populateChunk` in spawn order (entities are not ported, D47): registry name,
     /// position, yaw, and the sheep colour (else -1).
     pub spawned_animals: Vec<(&'static str, f64, f64, f64, f32, i32)>,
-    /// The ticking entities (`World.entities`, in order; only the kinds ported so far - see `world::entities`).
-    pub entities: Vec<crate::entity::Entity>,
+    /// The ticking entities: `World.entities` as an order of ids plus the entities by id (only the kinds ported so
+    /// far - see `world::entities`).
+    pub entity_order: Vec<u64>,
+    pub entity_map: HashMap<u64, crate::entity::Entity>,
+    /// The chunks' entity lists (`WorldChunk.entities`, one per section) as ids.
+    pub entity_sections: HashMap<(i32, i32), Vec<Vec<u64>>>,
+    pub next_entity_id: u64,
+    /// Items added so far (the oracle pins each one's motion by this serial) and the spawns not yet taken by a test.
+    pub item_serial: i64,
+    pub item_spawns: Vec<(i32, i32, i32)>,
+    /// Block bounds that vanilla mutates on the shared block object while computing collisions (fences, slabs: their
+    /// `setShape` / `updateShape` calls), read back by `getCollisionShape`; missing = the initial bounds.
+    pub block_bounds: HashMap<i32, [f64; 6]>,
     /// `ServerWorld.idleTimeout`: with no players, entities stop ticking after 1200 calls.
     pub idle_timeout: i32,
-    /// Item entities that ticking entities dropped (position, stack); not ticked themselves.
-    pub entity_drops: Vec<(f64, f64, f64, crate::item::ItemStack)>,
     /// Witches placed by witch huts (x, y, z). Entities are not ported.
     pub spawned_witches: Vec<(i32, i32, i32)>,
     /// `RedstoneWireBlock.shouldSignal` (a field of the block object, cleared while a wire measures its input).
@@ -263,9 +273,14 @@ impl World {
             spawned_witches: Vec::new(),
             spawned_villagers: Vec::new(),
             spawned_animals: Vec::new(),
-            entities: Vec::new(),
+            entity_order: Vec::new(),
+            entity_map: HashMap::new(),
+            entity_sections: HashMap::new(),
+            next_entity_id: 0,
+            item_serial: 0,
+            item_spawns: Vec::new(),
+            block_bounds: HashMap::new(),
             idle_timeout: 0,
-            entity_drops: Vec::new(),
             wire_should_signal: true,
             wire_neighbors: mc_jvm::JavaHashMap::new(),
             dropped_items: Vec::new(),

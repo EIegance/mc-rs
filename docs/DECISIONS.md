@@ -925,3 +925,30 @@ tie-breaks, powered rails.
   connections, the cactus inset, open gates, the fall distance - they will matter for items. Not ported: `inChunk`
   bookkeeping (entities never change chunk yet).
 
+## D49. Item entities, pinned spawn randomness, chunk entity sections
+- **What:** `ItemEntity` (`world::items`): `Entity.baseTick` for items (water drag via `World.applyLiquidDrag` and
+  `LiquidBlock.getFlow` - flow towards lower neighbours, through gaps, down by 6 beside solid faces for falling
+  liquid, `Vec3d.normalize` with the float `MathHelper.sqrt` -, the burning timer, lava damage, the void), gravity,
+  `pushAwayFrom` (out of full cubes towards the nearest open side; vanilla computes "down" but never tests it),
+  `Entity.move` with cactus and fire damage, lava bounces from its own Random, merging (`mergeWithNearbyItems` over
+  the chunks' entity sections in their order; the smaller stack merges into the larger), friction from the block
+  below's slipperiness, the 6000-tick despawn. Block drops (`Block.dropItem`: position from three `World.random`
+  floats) and `Entity.dropItem` now add real item entities.
+- **Entity storage:** `World::entity_order` + `entity_map` (ids stand in for Java references) and `entity_sections`
+  (`WorldChunk.entities`, per section, as id lists): `addEntity` refuses unloaded chunks; `tickEntity` moves an
+  entity between sections like vanilla (the clamped / unclamped section comparison re-adds entities outside y 0..255
+  every tick); removal takes the first occurrence.
+- **Bounds state:** fences' `addCollisions` and slabs' `updateShape` leave the shared block object's bounds changed;
+  `getCollisionShape` (used by `isFullCube`) reads them back (`World::block_bounds`).
+- **Pinned randomness:** an item's yaw and x / z velocity come from `Math.random`, and its own `Random` is unseeded, in
+  vanilla. The oracle's `ItemPinner` (a `WorldEventListener`; `notifyEntityAdded` runs before the first tick) sets
+  them for the k-th item from `new Random(9000 + k)` and seeds its Random with k - equivalent to `Math.random` having
+  returned those values; `World::add_entity` does the same. The listener is registered before any set-up, so every
+  item from the start is pinned.
+- **Oracle:** `worldfalling` / `worldfalling42` now also hash every item every tick (position, velocity, age, pickup
+  delay, health, stack, ground) and list each added item in order; `itemSetups` (Random(81)): items on the ground, in
+  spreading water and lava, in fire, on ice, inside stone, side by side (merging), dropped onto cactus. Identical
+  every tick (up to 228 items at once, 313 added) and in all final chunks. Mutants 21 of 24 caught; not exercised:
+  the liquid surface-height check, `(int)` versus floor (negative coordinates crossing 0), slab bounds state.
+- **Not ported:** merging stacks with NBT (refused), portals, pickup (no players), hoppers.
+

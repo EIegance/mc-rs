@@ -8,14 +8,91 @@
 //! change the world (pressure plates, tripwire, wooden buttons, detector rails, portals).
 
 use super::*;
-use crate::entity::{Aabb, Entity, EntityBase, FallingBlockEntity};
+use crate::entity::{Aabb, Entity, EntityBase, FallingBlockEntity, ItemEntity};
 use crate::item::ItemStack;
 use crate::math_helper::floor_d;
+use mc_jvm::JavaRandom;
 
 impl World {
-    /// `World.addEntity` for a falling block (`FallingBlock.tryFall`): its chunk is loaded wherever this is called.
-    pub(super) fn add_falling_block(&mut self, e: FallingBlockEntity) {
-        self.entities.push(Entity::FallingBlock(e));
+    /// The entities in `World.entities` order.
+    pub fn entities(&self) -> impl Iterator<Item = &Entity> {
+        self.entity_order.iter().map(|id| &self.entity_map[id])
+    }
+
+    /// `World.addEntity`: dropped where its chunk is not loaded; else added to its chunk's section list, then the
+    /// entity list. An item entity then gets what vanilla leaves to `Math.random` and its unseeded `Random` pinned as
+    /// the oracle does (ServerProbe.ItemPinner): the k-th item's yaw and x / z velocity from `new Random(9000 + k)`,
+    /// its own Random seeded with k; the spawn is listed in [`World::item_spawns`].
+    pub fn add_entity(&mut self, mut e: Entity) -> bool {
+        let (cx, cz) = (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0));
+        if !self.is_chunk_loaded_at(cx, cz) {
+            return false;
+        }
+        self.next_entity_id += 1;
+        e.base_mut().id = self.next_entity_id;
+        self.section_add(e.base_mut(), cx, cz);
+        if let Entity::Item(it) = &mut e {
+            let k = self.item_serial;
+            self.item_serial += 1;
+            let r = JavaRandom::new(9000 + k);
+            it.base.yaw = r.next_float() * 360.0f32;
+            it.base.velocity_x = (r.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
+            it.base.velocity_z = (r.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
+            it.random.set_seed(k);
+            self.item_spawns.push((it.stack.id, it.stack.metadata, it.stack.size));
+        }
+        let id = e.base().id;
+        self.entity_order.push(id);
+        self.entity_map.insert(id, e);
+        true
+    }
+
+    /// `WorldChunk.addEntity`: the section from y (clamped to 0..15).
+    fn section_add(&mut self, b: &mut EntityBase, cx: i32, cz: i32) {
+        let cy = floor_d(b.y / 16.0).clamp(0, 15);
+        b.in_chunk = true;
+        b.chunk_x = cx;
+        b.chunk_y = cy;
+        b.chunk_z = cz;
+        self.entity_sections.entry((cx, cz)).or_insert_with(|| vec![Vec::new(); 16])[cy as usize].push(b.id);
+    }
+
+    /// `WorldChunk.removeEntity(entity, chunkY)` (`List.remove(Object)`: the first occurrence).
+    fn section_remove(&mut self, id: u64, cx: i32, cy: i32, cz: i32) {
+        if let Some(s) = self.entity_sections.get_mut(&(cx, cz)) {
+            let list = &mut s[cy.clamp(0, 15) as usize];
+            if let Some(p) = list.iter().position(|&e| e == id) {
+                list.remove(p);
+            }
+        }
+    }
+
+    /// `World.getEntitiesOfType(ItemEntity.class, box)`: the item entities whose box meets it, chunk by chunk (x outer)
+    /// over the loaded chunks within 2 blocks, section by section, in list order.
+    pub(super) fn items_in_box(&self, b: &Aabb) -> Vec<u64> {
+        let (x0, x1) = (floor_d((b.min_x - 2.0) / 16.0), floor_d((b.max_x + 2.0) / 16.0));
+        let (z0, z1) = (floor_d((b.min_z - 2.0) / 16.0), floor_d((b.max_z + 2.0) / 16.0));
+        let y0 = floor_d((b.min_y - 2.0) / 16.0).clamp(0, 15);
+        let y1 = floor_d((b.max_y + 2.0) / 16.0).clamp(0, 15);
+        let mut out = Vec::new();
+        for cx in x0..=x1 {
+            for cz in z0..=z1 {
+                if !self.is_chunk_loaded_at(cx, cz) {
+                    continue;
+                }
+                let Some(s) = self.entity_sections.get(&(cx, cz)) else { continue };
+                for list in &s[y0 as usize..=y1 as usize] {
+                    for &id in list {
+                        if let Some(Entity::Item(it)) = self.entity_map.get(&id) {
+                            if it.base.shape.intersects(b) {
+                                out.push(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// `ServerWorld.tickEntities`: with no players, entities stop ticking after 1200 idle calls; else
@@ -30,12 +107,19 @@ impl World {
             return;
         }
         let mut i = 0;
-        while i < self.entities.len() {
-            if !self.entities[i].base().removed {
-                self.tick_entity(i);
+        while i < self.entity_order.len() {
+            let id = self.entity_order[i];
+            if !self.entity_map[&id].base().removed {
+                self.tick_entity(id);
             }
-            if self.entities[i].base().removed {
-                self.entities.remove(i);
+            let b = self.entity_map[&id].base();
+            if b.removed {
+                let (in_chunk, cx, cy, cz) = (b.in_chunk, b.chunk_x, b.chunk_y, b.chunk_z);
+                if in_chunk && self.is_chunk_loaded_at(cx, cz) {
+                    self.section_remove(id, cx, cy, cz);
+                }
+                self.entity_order.remove(i);
+                self.entity_map.remove(&id);
             } else {
                 i += 1;
             }
@@ -69,20 +153,38 @@ impl World {
         }
     }
 
-    /// `World.tickEntity(entity, true)`: only where the 65x65 columns around it are loaded.
-    fn tick_entity(&mut self, i: usize) {
-        let b = self.entities[i].base();
+    /// `World.tickEntity(entity, true)`: only where the 65x65 columns around it are loaded; ticked if in a chunk;
+    /// then moved to the chunk section it is now in (vanilla compares the stored, clamped section with the unclamped
+    /// one, so below y 0 or above 255 it is re-added - to the end of its list - every tick).
+    fn tick_entity(&mut self, id: u64) {
+        let b = self.entity_map[&id].base();
         let (x, z) = (floor_d(b.x), floor_d(b.z));
         if !self.is_area_loaded_box(x - 32, 0, z - 32, x + 32, 0, z + 32) {
             return;
         }
-        let mut e = self.entities[i].clone();
-        e.base_mut().ticks += 1;
-        match &mut e {
-            Entity::FallingBlock(f) => self.falling_block_tick(f),
+        let mut e = self.entity_map[&id].clone();
+        if e.base().in_chunk {
+            e.base_mut().ticks += 1;
+            match &mut e {
+                Entity::FallingBlock(f) => self.falling_block_tick(f),
+                Entity::Item(it) => self.item_tick(it),
+            }
         }
-        assert!(!(e.base().x.is_nan() || e.base().y.is_nan() || e.base().z.is_nan()), "an entity position became NaN");
-        self.entities[i] = e;
+        let b = e.base_mut();
+        assert!(!(b.x.is_nan() || b.y.is_nan() || b.z.is_nan()), "an entity position became NaN");
+        let (cx, cy, cz) = (floor_d(b.x / 16.0), floor_d(b.y / 16.0), floor_d(b.z / 16.0));
+        if !b.in_chunk || b.chunk_x != cx || b.chunk_y != cy || b.chunk_z != cz {
+            if b.in_chunk && self.is_chunk_loaded_at(b.chunk_x, b.chunk_z) {
+                let (ox, oy, oz) = (b.chunk_x, b.chunk_y, b.chunk_z);
+                self.section_remove(id, ox, oy, oz);
+            }
+            if self.is_chunk_loaded_at(cx, cz) {
+                self.section_add(b, cx, cz);
+            } else {
+                b.in_chunk = false;
+            }
+        }
+        self.entity_map.insert(id, e);
     }
 
     /// `FallingBlockEntity.tick`: falls (gravity 0.04, drag 0.98); on its first tick the block it came from is removed
@@ -96,7 +198,7 @@ impl World {
         f.falling_ticks += 1;
         f.base.velocity_y -= 0.04f32 as f64;
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
-        self.move_entity(&mut f.base, vx, vy, vz, false);
+        self.move_entity(&mut f.base, vx, vy, vz, false); // (damage does nothing to a falling block)
         f.base.velocity_x *= 0.98f32 as f64;
         f.base.velocity_y *= 0.98f32 as f64;
         f.base.velocity_z *= 0.98f32 as f64;
@@ -125,14 +227,24 @@ impl World {
                 // FallingBlock.onTickFallingBlockEntity: nothing for sand and gravel; no block entity data
             } else if f.dropping {
                 // dropItem(new ItemStack(block, 1, getDropItemMetadata(metadata)), 0): sand and gravel drop damage 0
-                self.entity_drops.push((f.base.x, f.base.y, f.base.z, ItemStack::new(f.block, 1, 0)));
+                self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, 0), 0.0);
             }
         } else if f.falling_ticks > 100 && !(1..=256).contains(&y) || f.falling_ticks > 600 {
             if f.dropping {
-                self.entity_drops.push((f.base.x, f.base.y, f.base.z, ItemStack::new(f.block, 1, 0)));
+                self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, 0), 0.0);
             }
             f.base.removed = true;
         }
+    }
+
+    /// `Entity.dropItem(stack, offsetY)`: an item entity at the entity's position (y + offset), pickup delay 10.
+    fn entity_drop_stack(&mut self, b: &EntityBase, stack: ItemStack, offset_y: f32) {
+        if stack.size == 0 {
+            return;
+        }
+        let mut e = ItemEntity::new(b.x, b.y + offset_y as f64, b.z, stack);
+        e.pickup_delay = 10;
+        self.add_entity(Entity::Item(e));
     }
 
     /// `World.canPlace(block, x, y, z, true, 1, null, null)` for sand and gravel (collision checks skipped): the
@@ -148,13 +260,16 @@ impl World {
     /// `Entity.move(dx, dy, dz)` (no sneaking: not a player): clipped against the collision boxes along y, x, z;
     /// stepping (`stepHeight` > 0) is not reachable yet; then position, collision flags, fall distance, the velocity
     /// components that collided, block collisions, and fire.
-    pub(super) fn move_entity(&mut self, e: &mut EntityBase, mut dx: f64, mut dy: f64, mut dz: f64, makes_steps: bool) {
+    /// Returns the damage the entity took on the way, in order (cactus 1, fire 1) - `takeDamage` is the caller's - and
+    /// whether a burning entity was put out by water / rain (its fizz sound draws two `nextFloat` from its own Random).
+    pub(super) fn move_entity(&mut self, e: &mut EntityBase, mut dx: f64, mut dy: f64, mut dz: f64, makes_steps: bool) -> (Vec<f32>, bool) {
+        let mut damage = Vec::new();
         if e.no_clip {
             e.shape.move_by(dx, dy, dz);
             e.x = (e.shape.min_x + e.shape.max_x) / 2.0;
             e.y = e.shape.min_y + e.eye_height as f64 - e.eye_height_sneak_offset as f64;
             e.z = (e.shape.min_z + e.shape.max_z) / 2.0;
-            return;
+            return (damage, false);
         }
         e.eye_height_sneak_offset *= 0.4f32;
         if e.in_cobweb {
@@ -225,11 +340,13 @@ impl World {
             e.velocity_z = 0.0;
         }
         assert!(!makes_steps, "step sounds / onSteppedOn not ported");
-        self.check_block_collisions(e);
+        self.check_block_collisions(e, &mut damage);
         // fire: isInWaterOrRain (inWater is only updated by baseTick), takeFireDamage changes nothing on these
         let wet = self.is_raining_at(floor_d(e.x), floor_d(e.y), floor_d(e.z))
             || self.is_raining_at(floor_d(e.x), floor_d(e.y + e.height as f64), floor_d(e.z));
         if self.contains_fire_source(&e.shape.contract(0.001, 0.001, 0.001)) {
+            // takeFireDamage(1) (not fire-immune: nothing here is)
+            damage.push(1.0);
             if !wet {
                 e.on_fire_timer += 1;
                 if e.on_fire_timer == 0 {
@@ -242,9 +359,17 @@ impl World {
         } else if e.on_fire_timer <= 0 {
             e.on_fire_timer = -e.safe_on_fire_time;
         }
+        let mut fizz = false;
         if wet && e.on_fire_timer > 0 {
-            e.on_fire_timer = -e.safe_on_fire_time; // (and a fizz sound with the entity's own Random)
+            e.on_fire_timer = -e.safe_on_fire_time;
+            fizz = true;
         }
+        (damage, fizz)
+    }
+
+    /// `World.getBlockCollisions(box)`: as `getCollisions` without entities.
+    pub(super) fn get_block_collisions(&mut self, b: &Aabb) -> Vec<Aabb> {
+        self.get_collisions(b)
     }
 
     /// `World.getCollisions(entity, box)`: the collision boxes of the blocks in the columns the box covers (loaded
@@ -293,11 +418,16 @@ impl World {
                 let top = (y as f32 + m as f32 * 0.125f32) as f64;
                 Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], top, z as f64 + s[5]))
             }
-            // SlabBlock.addCollisions: updateShape (double: full; top half if metadata & 8), then the default
-            43 | 125 => Some(Aabb::new(x as f64, y as f64, z as f64, x as f64 + 1.0, y as f64 + 1.0, z as f64 + 1.0)),
+            // SlabBlock.addCollisions: updateShape (double: full; top half if metadata & 8; kept on the block), then
+            // the default
+            43 | 125 => {
+                self.block_bounds.insert(id, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+                Some(Aabb::new(x as f64, y as f64, z as f64, x as f64 + 1.0, y as f64 + 1.0, z as f64 + 1.0))
+            }
             44 | 126 => {
                 let top = self.get_block_metadata(x, y, z) & 8 != 0;
                 let (a, b) = if top { (0.5, 1.0) } else { (0.0, 0.5) };
+                self.block_bounds.insert(id, [0.0, a, 0.0, 1.0, b, 1.0]);
                 Some(Aabb::new(x as f64, y as f64 + a, z as f64, x as f64 + 1.0, y as f64 + b, z as f64 + 1.0))
             }
             // CactusBlock: inset 1/16 (float arithmetic)
@@ -389,6 +519,21 @@ impl World {
         if west || east || !north && !south {
             add(x0, zz0, x1, zz1);
         }
+        // the fence's bounds are left at the last setShape
+        let (fz0, fz1) = (if north { 0.0f32 } else { zz0 }, if south { 1.0f32 } else { zz1 });
+        self.block_bounds.insert(id, [x0 as f64, 0.0, fz0 as f64, x1 as f64, 1.0, fz1 as f64]);
+    }
+
+    /// `Block.getCollisionShape` (not `addCollisions`): fences and slabs use their current, mutated bounds; the rest
+    /// as in [`World::collision_box`].
+    pub(super) fn collision_shape(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<Aabb> {
+        match id {
+            85 | 113 | 43 | 44 | 125 | 126 => {
+                let s = self.block_bounds.get(&id).copied().unwrap_or(block::by_id(id).expect("registered").shape);
+                Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]))
+            }
+            _ => self.collision_box(id, x, y, z),
+        }
     }
 
     /// `FenceBlock.shouldConnectTo`: the same fence or a fence gate, else an opaque full cube that is not a pumpkin
@@ -405,7 +550,7 @@ impl World {
     }
 
     /// `Entity.checkBlockCollisions`: `onEntityCollision` of every block the box (shrunk by 0.001) touches.
-    fn check_block_collisions(&mut self, e: &mut EntityBase) {
+    fn check_block_collisions(&mut self, e: &mut EntityBase, damage: &mut Vec<f32>) {
         let x0 = floor_d(e.shape.min_x + 0.001);
         let y0 = floor_d(e.shape.min_y + 0.001);
         let z0 = floor_d(e.shape.min_z + 0.001);
@@ -432,7 +577,8 @@ impl World {
                             panic!("an entity touching block {id} (onEntityCollision) is not ported")
                         }
                         77 => {} // stone button: only wooden ones (143) react
-                        _ => {}  // Block.onEntityCollision (incl. cactus damage and TNT's arrows: no effect here)
+                        81 => damage.push(1.0), // CactusBlock: takeDamage(CACTUS, 1)
+                        _ => {}  // Block.onEntityCollision (TNT reacts to burning arrows only)
                     }
                 }
             }

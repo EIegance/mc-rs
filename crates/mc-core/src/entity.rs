@@ -143,6 +143,15 @@ impl Aabb {
 /// The `Entity` fields `move` reads and writes.
 #[derive(Clone, Debug)]
 pub struct EntityBase {
+    /// Identity in the world (stands in for the Java object reference), assigned by `World::add_entity`.
+    pub id: u64,
+    pub yaw: f32,
+    pub first_tick: bool,
+    /// `inChunk`, `chunkX`, `chunkY` (the section, clamped to 0..15 when added), `chunkZ`.
+    pub in_chunk: bool,
+    pub chunk_x: i32,
+    pub chunk_y: i32,
+    pub chunk_z: i32,
     pub x: f64,
     pub y: f64,
     pub z: f64,
@@ -176,6 +185,13 @@ impl EntityBase {
     /// `new Entity(world)`: 0.6 x 1.8 at the origin, `immovable`, `safeOnFireTime` 1.
     pub fn new() -> Self {
         let mut e = Self {
+            id: 0,
+            yaw: 0.0,
+            first_tick: true,
+            in_chunk: false,
+            chunk_x: 0,
+            chunk_y: 0,
+            chunk_z: 0,
             x: 0.0,
             y: 0.0,
             z: 0.0,
@@ -256,22 +272,50 @@ impl FallingBlockEntity {
     }
 }
 
+/// `ItemEntity`: a stack lying in the world; `health` 5; its own `Random` (`Entity.random`, unseeded in vanilla: the
+/// oracle pins it, see `World::add_entity`).
+#[derive(Clone, Debug)]
+pub struct ItemEntity {
+    pub base: EntityBase,
+    pub stack: crate::item::ItemStack,
+    pub age: i32,
+    pub pickup_delay: i32,
+    pub health: i32,
+    pub random: mc_jvm::JavaRandom,
+}
+
+impl ItemEntity {
+    /// `new ItemEntity(world, x, y, z, stack)`: 0.25 x 0.25, rising at 0.2; yaw and x / z velocity come from
+    /// `Math.random` in vanilla and are set when it is added.
+    pub fn new(x: f64, y: f64, z: f64, stack: crate::item::ItemStack) -> Self {
+        let mut base = EntityBase::new();
+        base.set_size(0.25, 0.25);
+        base.eye_height = base.height / 2.0;
+        base.set_position(x, y, z);
+        base.velocity_y = 0.2f32 as f64;
+        Self { base, stack, age: 0, pickup_delay: 0, health: 5, random: mc_jvm::JavaRandom::new(0) }
+    }
+}
+
 /// The entities the port ticks.
 #[derive(Clone, Debug)]
 pub enum Entity {
     FallingBlock(FallingBlockEntity),
+    Item(ItemEntity),
 }
 
 impl Entity {
     pub fn base(&self) -> &EntityBase {
         match self {
             Entity::FallingBlock(f) => &f.base,
+            Entity::Item(i) => &i.base,
         }
     }
 
     pub fn base_mut(&mut self) -> &mut EntityBase {
         match self {
             Entity::FallingBlock(f) => &mut f.base,
+            Entity::Item(i) => &mut i.base,
         }
     }
 }

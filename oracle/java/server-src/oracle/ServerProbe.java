@@ -167,7 +167,12 @@ public final class ServerProbe {
             // own unseeded Randoms): only the entities the ticks make remain - falling blocks
             // (the flag directly: remove() of a chest minecart would drop its contents as new entities)
             for (Object o : new java.util.ArrayList<Object>(world.entities)) ((net.minecraft.entity.Entity) o).removed = true;
+            // eventListeners and Entity.random are protected in the original
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> listeners = (java.util.List<Object>) Names.field(net.minecraft.world.World.class, "eventListeners").get(world);
+            listeners.add(new ItemPinner());
             fallSetups(world);
+            itemSetups(world);
         }
         for (int i = 1; i <= n; i++) {
             world.tick();
@@ -394,6 +399,44 @@ public final class ServerProbe {
         for (int k = 0; k < 5; k++) world.setBlockWithMetadata(sx - 20 + r.nextInt(41), 200, sz - 20 + r.nextInt(41), 12, 0, 3);
     }
 
+    /**
+     * Item targets for the "entities" option, after fallSetups (Random(81), 140 set-ups within 40 blocks of spawn; y =
+     * the first air above the column's top block; sets are setBlockWithMetadata flags 3; items are added with
+     * World.addEntity at the block centre + (0.5, 0.5 + lift, 0.5)), kind = nextInt(8): 0 an item on the ground; 1 flowing
+     * water at y and an item in it; 2 flowing lava and an item in it; 3 fire and an item on it; 4 ice under an item
+     * lifted by 1; 5 stone at y and an item inside it; 6 two items of the same stack side by side (+0.3 in x); 7 a
+     * cactus and an item lifted by 1.2 above it. Each item is cobblestone (4), count 1 + nextInt(3).
+     */
+    static void itemSetups(net.minecraft.world.World world) {
+        java.util.Random r = new java.util.Random(81);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        for (int k = 0; k < 140; k++) {
+            int x = sx - 40 + r.nextInt(81), z = sz - 40 + r.nextInt(81);
+            int kind = r.nextInt(8);
+            int count = 1 + r.nextInt(3);
+            int y = top(world, x, z);
+            if (y < 2 || y > 240) continue;
+            double lift = 0.0;
+            if (kind == 1) world.setBlockWithMetadata(x, y, z, 8, 0, 3);
+            else if (kind == 2) world.setBlockWithMetadata(x, y, z, 10, 0, 3);
+            else if (kind == 3) world.setBlockWithMetadata(x, y, z, 51, 0, 3);
+            else if (kind == 4) {
+                world.setBlockWithMetadata(x, y - 1, z, 79, 0, 3);
+                lift = 1.0;
+            } else if (kind == 5) world.setBlockWithMetadata(x, y, z, 1, 0, 3);
+            else if (kind == 7) {
+                world.setBlockWithMetadata(x, y, z, 81, 0, 3);
+                lift = 1.2;
+            }
+            item(world, x + 0.5, y + 0.5 + lift, z + 0.5, count);
+            if (kind == 6) item(world, x + 0.8, y + 0.5, z + 0.5, count);
+        }
+    }
+
+    static void item(net.minecraft.world.World world, double x, double y, double z, int count) {
+        world.addEntity(new net.minecraft.entity.ItemEntity(world, x, y, z, new net.minecraft.item.ItemStack(4, count, 0)));
+    }
+
     /** The first air above the column's top block. */
     static int top(net.minecraft.world.World world, int x, int z) {
         int y = 255;
@@ -432,8 +475,8 @@ public final class ServerProbe {
     /**
      * Option "entities" (MinecraftServer.tickWorlds: tick() then tickEntities()), after every tick:
      *   entstate i:<tick> i:<falling blocks> l:<hash of each: x, y, z, velocityY bits, fallingTicks, onGround>
-     *   entitem i:<tick> i:<item> i:<damage> i:<count>   for each item entity a falling block dropped this tick
-     * The item entities are then removed (their motion comes from Math.random): they tick once, as spawned.
+     *   entitem i:<tick> i:<item> i:<damage> i:<count>   each item entity added this tick, in order (ItemPinner)
+     *   itemstate i:<tick> i:<items> l:<hash of each: position, velocity, age, pickUpDelay, health, id, size, onGround>
      */
     static java.util.List<String> entityState(net.minecraft.server.world.ServerWorld world, int tick) {
         java.util.List<String> out = new java.util.ArrayList<String>();
@@ -452,14 +495,77 @@ public final class ServerProbe {
             }
         }
         out.add("entstate i:" + tick + " i:" + n + " l:" + h);
-        for (Object o : world.entities) {
-            if (o instanceof net.minecraft.entity.ItemEntity && !((net.minecraft.entity.Entity) o).removed) {
-                net.minecraft.item.ItemStack s = ((net.minecraft.entity.ItemEntity) o).getItem();
-                out.add("entitem i:" + tick + " i:" + s.id + " i:" + s.getDamage() + " i:" + s.size);
-                ((net.minecraft.entity.Entity) o).remove();
+        for (String s : ItemPinner.spawned) out.add("entitem i:" + tick + " " + s);
+        ItemPinner.spawned.clear();
+        long ih = 0;
+        int in = 0;
+        try {
+            java.lang.reflect.Field health = Names.field(net.minecraft.entity.ItemEntity.class, "health");
+            health.setAccessible(true);
+            for (Object o : world.entities) {
+                if (o instanceof net.minecraft.entity.ItemEntity && !((net.minecraft.entity.Entity) o).removed) {
+                    net.minecraft.entity.ItemEntity e = (net.minecraft.entity.ItemEntity) o;
+                    net.minecraft.item.ItemStack s = e.getItem();
+                    in++;
+                    for (double v : new double[]{e.x, e.y, e.z, e.velocityX, e.velocityY, e.velocityZ})
+                        ih = ih * 31 + Double.doubleToRawLongBits(v);
+                    ih = ih * 31 + e.age;
+                    ih = ih * 31 + e.pickUpDelay;
+                    ih = ih * 31 + health.getInt(e);
+                    ih = ih * 31 + s.id;
+                    ih = ih * 31 + s.size;
+                    ih = ih * 31 + (e.onGround ? 1 : 0);
+                }
             }
+        } catch (ReflectiveOperationException ex) {
+            throw new RuntimeException(ex);
         }
+        out.add("itemstate i:" + tick + " i:" + in + " l:" + ih);
         return out;
+    }
+
+    /**
+     * Pins what vanilla leaves to unseeded randomness when an item entity is added (World.addEntity ->
+     * notifyEntityAdded, before its first tick): the k-th item (from 0) gets yaw and x / z velocity from
+     * new Random(9000 + k) - yaw = nextFloat() * 360, velocity = (float) (nextDouble() * 0.2F - 0.1F), x then z, as
+     * the constructor's Math.random would - and its own Random (Entity.random) is seeded with k. The spawn is listed:
+     *   entitem i:<tick> i:<item> i:<damage> i:<count>
+     * The port does the same at spawn.
+     */
+    static final class ItemPinner implements net.minecraft.world.WorldEventListener {
+        static final java.util.List<String> spawned = new java.util.ArrayList<String>();
+        static int serial;
+
+        @Override
+        public void notifyEntityAdded(net.minecraft.entity.Entity e) {
+            if (!(e instanceof net.minecraft.entity.ItemEntity)) return;
+            int k = serial++;
+            java.util.Random r = new java.util.Random(9000 + k);
+            e.yaw = r.nextFloat() * 360.0F;
+            e.velocityX = (float) (r.nextDouble() * 0.2F - 0.1F);
+            e.velocityZ = (float) (r.nextDouble() * 0.2F - 0.1F);
+            try {
+                java.lang.reflect.Field rf = Names.field(net.minecraft.entity.Entity.class, "random");
+                rf.setAccessible(true);
+                ((java.util.Random) rf.get(e)).setSeed(k);
+            } catch (ReflectiveOperationException ex) {
+                throw new RuntimeException(ex);
+            }
+            net.minecraft.item.ItemStack s = ((net.minecraft.entity.ItemEntity) e).getItem();
+            spawned.add("i:" + s.id + " i:" + s.getDamage() + " i:" + s.size);
+        }
+
+        @Override public void notifyBlockChanged(int x, int y, int z) {}
+        @Override public void notifyLightChanged(int x, int y, int z) {}
+        @Override public void notifyRegionChanged(int a, int b, int c, int d, int e, int f) {}
+        @Override public void playSound(String n, double x, double y, double z, float v, float p) {}
+        @Override public void playSound(net.minecraft.entity.living.player.PlayerEntity s, String n, double x, double y, double z, float v, float p) {}
+        @Override public void addParticle(String t, double x, double y, double z, double a, double b, double c) {}
+        @Override public void notifyEntityRemoved(net.minecraft.entity.Entity e) {}
+        @Override public void playRecordMusic(String r, int x, int y, int z) {}
+        @Override public void doGlobalEvent(int t, int x, int y, int z, int d) {}
+        @Override public void doEvent(net.minecraft.entity.living.player.PlayerEntity s, int t, int x, int y, int z, int d) {}
+        @Override public void updateBlockMiningProgress(int id, int x, int y, int z, int p) {}
     }
 
     /** World.randomTickLCG and the cave-sound cooldown for the player suites. */
