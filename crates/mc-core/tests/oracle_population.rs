@@ -214,6 +214,13 @@ fn population_with_structures_matches_oracle_large_biomes() {
     eprintln!("population: {n} saved chunks identical (large biomes, with structures)");
 }
 
+/// Seed 4 with structures: a mushroom island (mooshrooms), desert, ocean, plains (horses).
+#[test]
+fn population_with_structures_matches_oracle_seed4() {
+    let n = check_world_with("worldseed4s.golden", 4, WorldGeneratorType::Default, true);
+    eprintln!("population: {n} saved chunks identical (seed 4, with structures)");
+}
+
 /// Worlds with temples in their spawn areas (structures on): a witch hut (seed 2), a jungle temple with its
 /// redstone (seed 53), a desert pyramid (seed 38).
 #[test]

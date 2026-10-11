@@ -47,6 +47,8 @@ WORLDS = {
     # spawn search that loads 802 chunks (found with crates/mc-core/examples/worldgen_scan.rs)
     "worldseed9": {"level-seed": "9", "level-type": "DEFAULT", "generate-structures": "false"},
     "worldseed4": {"level-seed": "4", "level-type": "DEFAULT", "generate-structures": "false"},
+    # seed 4 with structures: the mushroom island's mooshrooms in the reproduced population spawning (D47)
+    "worldseed4s": {"level-seed": "4", "level-type": "DEFAULT"},
     # worlds with structures whose spawn areas hold a temple (and no village): seed 2 a witch hut, seed 53 a jungle
     # temple, seed 38 a desert pyramid (found with crates/mc-core/tests/find_temple_seed.rs)
     "worldseed2": {"level-seed": "2", "level-type": "DEFAULT"},

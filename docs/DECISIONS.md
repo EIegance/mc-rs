@@ -881,6 +881,13 @@ tie-breaks, powered rails.
   state right after generation) and `worldentity` (each `AnimalEntity` in `World.entities` order: key, position and
   yaw as raw bits, sheep colour). The nine worlds with structures (`worlddefault`, `worldlarge`, `worldseed2/53/38/3/
   60/36/138`): 1,419 animals identical (sheep incl. 72 coloured, pigs, chickens, cows, wolves, horses) and World.random
-  identical in all nine. Not exercised: mooshrooms (no mushroom island in a structure world), jungle's second chicken
-  entry is only covered where jungle chunks populate (seed 3).
+  identical in all nine. Not exercised: jungle hills' (22) list, the bedrock / feet / head rejections of
+  `isValidSpawnPos`, a pink sheep (its `nextInt(500)` draw is made), `getSurfaceHeight` = -1.
+- **Review follow-up:** the dump is written only when the world generates structures (without them World.random is
+  never reseeded, so species and colours vary run to run in vanilla); in ticks mode it is kept (it was overwritten).
+  New suite `worldseed4s` (seed 4 with structures: mushroom island, plains) adds mooshrooms: 10 worlds, 1,460 animals.
+- **Tick oracles no longer seed World.random:** they start from the state generation leaves (checked before tick 1),
+  so all nine tick suites now verify generation and ticking end to end. The random-tick LCG, unseeded
+  (`new Random().nextInt()`) in vanilla, is set to a known value in every suite (it was recorded but unset in the
+  player-less ones, so those captures were not reproducible) and compared every tick.
 

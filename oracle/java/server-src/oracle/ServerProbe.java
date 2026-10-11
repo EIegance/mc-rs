@@ -59,9 +59,9 @@ public final class ServerProbe {
         java.util.List<String> tickLines = new java.util.ArrayList<String>();
         generationState(server.worlds[0], tickLines);
         if (args.length > 2 && args[1].equals("ticks"))
-            tickLines = runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
+            tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : "");
+                    args.length > 4 ? args[4] : ""));
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
@@ -95,8 +95,9 @@ public final class ServerProbe {
     }
 
     /**
-     * Mode "ticks" (suite worldticks*): World.random is set to a known seed (its state after generation depends on
-     * entity spawning at population, which is not ported), then ServerWorld.tick() runs n times on this thread - no
+     * Mode "ticks" (suite worldticks*): World.random keeps its state from generation (reproduced by the port since
+     * D47: structure start checks reseed it, population spawning draws it), then ServerWorld.tick() runs n times on
+     * this thread - no
      * players, no entity ticking (MinecraftServer.tickWorlds would call tickEntities separately). After each tick:
      *   tickstate i:<n> l:<time> l:<World.random internal seed> i:<rainTime> i:<thunderTime> z:<raining>
      *             z:<thundering> i:<ambientDarkness> i:<pending scheduled ticks>
@@ -107,13 +108,14 @@ public final class ServerProbe {
         java.lang.reflect.Field rf = Names.field(net.minecraft.world.World.class, "random");
         rf.setAccessible(true);
         java.util.Random random = (java.util.Random) rf.get(world);
-        random.setSeed(TICK_RANDOM_SEED);
         java.lang.reflect.Field lcg = Names.field(net.minecraft.world.World.class, "randomTickLCG");
         lcg.setAccessible(true);
+        // the random-tick LCG starts from an unseeded new Random().nextInt() in vanilla: give it a known value (it only
+        // advances with players, but it is recorded every tick)
+        lcg.setInt(world, TICK_LCG);
         if (player) {
-            // random ticks around a player: the LCG and the cave-sound cooldown (both unseeded in vanilla) get known
-            // values, and a player (never ticked, not tracked) stands on the top block at the spawn point
-            lcg.setInt(world, TICK_LCG);
+            // random ticks around a player: the cave-sound cooldown (unseeded in vanilla) gets a known value, and a
+            // player (never ticked, not tracked) stands on the top block at the spawn point
             java.lang.reflect.Field cool = Names.field(net.minecraft.world.World.class, "ambientSoundCooldown");
             cool.setAccessible(true);
             cool.setInt(world, TICK_SOUND_COOLDOWN);
@@ -326,8 +328,11 @@ public final class ServerProbe {
      *   worldrandom l:<seed>
      *   worldentity <Entities.getKey> d:<x> d:<y> d:<z> f:<yaw> i:<sheep colour, else -1>
      * (Their UUIDs, attribute modifiers and horse variants come from unseeded Randoms and are not recorded.)
+     * Only with structures on: without them nothing reseeds World.random (it starts as new Random()), so the species,
+     * colours and its state differ from run to run in vanilla.
      */
     static void generationState(net.minecraft.server.world.ServerWorld world, java.util.List<String> lines) throws Exception {
+        if (!world.getData().allowStructures()) return;
         java.lang.reflect.Field rf = Names.field(net.minecraft.world.World.class, "random");
         rf.setAccessible(true);
         java.lang.reflect.Field seedField = java.util.Random.class.getDeclaredField("seed");
@@ -345,8 +350,6 @@ public final class ServerProbe {
         }
     }
 
-    /** The seed World.random gets before the ticks (the Rust test uses the same). */
-    static final long TICK_RANDOM_SEED = 20131019L;
     /** World.randomTickLCG and the cave-sound cooldown for the player suites. */
     static final int TICK_LCG = 0x5DEECE6;
     static final int TICK_SOUND_COOLDOWN = 300;

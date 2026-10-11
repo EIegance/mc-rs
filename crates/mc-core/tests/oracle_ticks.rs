@@ -1,5 +1,5 @@
-//! The server tick loop without players (D42) against the original: seed 42 with structures, World.random set to
-//! a known seed (its state after generation depends on entities, not ported), then 400 x `ServerWorld.tick()`
+//! The server tick loop without players (D42) against the original: seed 42 with structures, World.random as
+//! generation left it (reproduced since D47), then 400 x `ServerWorld.tick()`
 //! (worldticks.golden, ServerProbe ticks mode). After every tick: time, World.random's state, weather, ambient
 //! darkness and the number of pending scheduled ticks; at the end every saved chunk byte for byte (entities masked).
 
@@ -8,7 +8,6 @@ use mc_core::nbt::{self, Nbt, NbtCompound};
 use mc_golden::load;
 use mc_jvm::JString;
 
-const TICK_RANDOM_SEED: i64 = 20131019;
 
 #[test]
 fn server_ticks_match_oracle() {
@@ -256,11 +255,14 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let records = load(file);
     let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
     let mut world = started.world;
-    world.random.set_seed(TICK_RANDOM_SEED);
+    // World.random keeps its state from generation (D47), as in the probe: check it before the first tick
+    let generated = records.iter().find(|r| r.op == "worldrandom").expect("worldrandom record").v(0).l();
+    assert_eq!(world.random.internal_seed(), generated, "{file}: World.random after generation");
     let mut lit = 0;
     let mut planted = None;
+    // as the probe: the LCG (unseeded in vanilla) gets a known value in every suite
+    world.random_tick_lcg = TICK_LCG;
     if player {
-        world.random_tick_lcg = TICK_LCG;
         world.ambient_sound_cooldown = TICK_SOUND_COOLDOWN;
         let (sx, sz) = (started.spawn.0, started.spawn.2);
         let mut sy = 255;
@@ -348,9 +350,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             r.v(8).i(),
         );
         darkness.insert(world.ambient_darkness);
-        if player {
-            assert_eq!(world.random_tick_lcg, r.v(9).i(), "tick {}: randomTickLCG", r.v(0).i());
-        }
+        assert_eq!(world.random_tick_lcg, r.v(9).i(), "tick {}: randomTickLCG", r.v(0).i());
         assert_eq!(ours, gold, "tick {}: (time, World.random, rain, thunder, raining, thundering, darkness, pending)", r.v(0).i());
     }
     let ticks: Vec<_> = world.scheduled_ticks().copied().collect();

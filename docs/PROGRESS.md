@@ -10,13 +10,15 @@
   hold `worldrandom` and `worldentity` lines (`ServerProbe.generationState`).
 
 ### Verified
-- Nine structure worlds: 1,419 animals and World.random after generation identical. Earlier suites unchanged; debug +
-  release; clippy clean.
+- Ten structure worlds (incl. new `worldseed4s` with mooshrooms): 1,460 animals and World.random after generation
+  identical. The nine tick suites now start from that generated state (no reflection seeding; the LCG pinned in all)
+  and stay identical every tick. Earlier suites unchanged; debug + release; clippy clean. Reviewer: no divergence; two
+  probe issues fixed (dump only with structures, kept in ticks mode).
 
 ### Next 3 steps
-1. Let the tick oracles start from the generated World.random (no reflection seeding) now that it is reproduced.
-2. Item / falling-block / primed-TNT entities with their ticks; lightning once entities tick.
-3. A player that moves (chunk loading / unloading), then the network protocol.
+1. Item / falling-block / primed-TNT entities with their ticks; lightning once entities tick.
+2. A player that moves (chunk loading / unloading), then the network protocol.
+3. Client: ported WorldRenderer / BlockRenderer, screenshot-diffed (replacing the D39 preview).
 
 ## Session 12 — 2026-10-10: saplings, stems, nether wart (D45); night and rain (D46)
 
