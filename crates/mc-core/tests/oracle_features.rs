@@ -11,6 +11,12 @@ use mc_core::world::World;
 use mc_golden::{load, Record, Token, Value};
 use mc_jvm::JavaRandom;
 
+/// Item ids only a chest's loot produces in these operations; the probe counts dropped item entities of exactly these
+/// (FeatureProbe.blockEntityDump: same list).
+const CHEST_ONLY_LOOT: [i32; 41] = [
+    257, 259, 260, 262, 263, 264, 265, 266, 267, 283, 287, 289, 296, 297, 306, 307, 308, 309, 315, 322, 325, 329, 331, 339, 340, 345, 352, 361, 362, 367, 368, 372, 388, 395, 403, 417, 418, 419, 421, 2256, 2257,
+];
+
 fn hash(world: &World, sx: i32, sz: i32) -> i32 {
     let mut h = 1i32;
     let mut add = |v: i32| h = h.wrapping_mul(31).wrapping_add(v);
@@ -337,18 +343,13 @@ fn features_match_oracle() {
                 let (x0, x1, z0, z1) = ((site.0 - 3) * 16, (site.0 + 4) * 16, (site.1 - 3) * 16, (site.1 + 4) * 16);
                 let mut drops = std::collections::BTreeMap::<(i32, i32), i32>::new();
                 for (x, _, z, s) in &world.dropped_items {
-                    if (x0..x1).contains(x) && (z0..z1).contains(z) {
+                    if (x0..x1).contains(x) && (z0..z1).contains(z) && CHEST_ONLY_LOOT.contains(&s.id) {
                         *drops.entry((s.id, s.metadata)).or_default() += s.size;
                     }
                 }
                 let n = r.v(3).i() as usize;
                 let want: Vec<(i32, i32, i32)> = (0..n).map(|k| (r.v(4 + 3 * k).i(), r.v(5 + 3 * k).i(), r.v(6 + 3 * k).i())).collect();
                 let got: Vec<(i32, i32, i32)> = drops.iter().map(|(&(i, d), &c)| (i, d, c)).collect();
-                if got != want {
-                    for d in &world.dropped_items {
-                        eprintln!("DEBUG drop {:?}", (d.0, d.1, d.2, d.3.id, d.3.size));
-                    }
-                }
                 assert_eq!(got, want, "line {}: dropped chest loot after op {}", r.line, r.v(0).i());
                 dropped_kinds = n;
             }
@@ -365,7 +366,7 @@ fn features_match_oracle() {
             other => panic!("unknown op {other}"),
         }
     }
-    assert_eq!((ops, sched), (1365, 270));
+    assert_eq!((ops, sched), (1405, 270));
     assert!(block_entities > 0 && dropped_kinds > 0, "coverage: {block_entities} block entities, {dropped_kinds} dropped loot kinds");
     eprintln!("features: chest loot dropped by removed chests: {dropped_kinds} item kinds, totals identical");
     assert!(snow_gain[0] > 0 && snow_gain[1] > 0, "snow/ice coverage {snow_gain:?}");

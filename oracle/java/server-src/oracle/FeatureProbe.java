@@ -791,8 +791,9 @@ final class FeatureProbe {
         StringBuilder sb = new StringBuilder();
         for (byte b : bo.toByteArray()) sb.append(Character.forDigit(b >> 4 & 15, 16)).append(Character.forDigit(b & 15, 16));
         java.util.TreeMap<Long, Integer> drops = new java.util.TreeMap<Long, Integer>();
-        java.util.Set<Integer> loot = new java.util.HashSet<Integer>(java.util.Arrays.asList(329, 265, 297, 296, 289, 287, 325,
-                322, 331, 2256, 2257, 421, 418, 417, 419, 403));
+        // item ids that only a chest's loot can produce in these operations (dungeon, mineshaft, stronghold, temple
+        // tables; not dye/cocoa, saplings or rails, which other block drops produce). Same list in oracle_features.rs.
+        java.util.Set<Integer> loot = new java.util.HashSet<Integer>(java.util.Arrays.asList(257, 259, 260, 262, 263, 264, 265, 266, 267, 283, 287, 289, 296, 297, 306, 307, 308, 309, 315, 322, 325, 329, 331, 339, 340, 345, 352, 361, 362, 367, 368, 372, 388, 395, 403, 417, 418, 419, 421, 2256, 2257));
         for (int ax = -3; ax <= 3; ax++)
             for (int az = -3; az <= 3; az++)
                 for (Object list : world.getChunkAt(sx + ax, sz + az).entities)

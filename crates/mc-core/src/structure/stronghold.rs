@@ -566,8 +566,8 @@ impl StrongholdPiece {
             return false;
         }
         b.fill_stone_bricks(world, clip, random, 0, 0, 0, 4, 4, 6, true);
-        entrance(&b, world, clip, self.entrance, 1, 1, 0);
-        entrance(&b, world, clip, Entrance::Opening, 1, 1, 6);
+        entrance(b, world, clip, self.entrance, 1, 1, 0);
+        entrance(b, world, clip, Entrance::Opening, 1, 1, 6);
         b.fill_outline(world, clip, 3, 1, 2, 3, 1, 4, 98, 98, false);
         b.set(world, 44, 5, 3, 1, 1, clip);
         b.set(world, 44, 5, 3, 1, 5, clip);
@@ -591,7 +591,7 @@ impl StrongholdPiece {
     /// `EndPortalRoom.postProcess`.
     fn post_process_end_portal_room(&mut self, b: &PieceBase, world: &mut World, random: &JavaRandom, clip: &StructureBox) -> bool {
         b.fill_stone_bricks(world, clip, random, 0, 0, 0, 10, 7, 15, false);
-        entrance(&b, world, clip, Entrance::Gates, 4, 1, 0);
+        entrance(b, world, clip, Entrance::Gates, 4, 1, 0);
         let mut var4: i32 = 6;
         b.fill_stone_bricks(world, clip, random, 1, var4, 1, 1, var4, 14, false);
         b.fill_stone_bricks(world, clip, random, 9, var4, 1, 9, var4, 14, false);
@@ -676,7 +676,7 @@ impl StrongholdPiece {
             return false;
         }
         b.fill_stone_bricks(world, clip, random, 0, 0, 0, 9, 8, 10, true);
-        entrance(&b, world, clip, self.entrance, 4, 3, 0);
+        entrance(b, world, clip, self.entrance, 4, 3, 0);
         if self.left_low {
             b.fill_outline(world, clip, 0, 3, 1, 0, 5, 3, 0, 0, false);
         }
@@ -713,7 +713,7 @@ impl StrongholdPiece {
             return false;
         }
         b.fill_stone_bricks(world, clip, random, 0, 0, 0, 4, 4, 4, true);
-        entrance(&b, world, clip, self.entrance, 1, 1, 0);
+        entrance(b, world, clip, self.entrance, 1, 1, 0);
         if b.facing != 2 && b.facing != 3 {
             b.fill_outline(world, clip, 4, 1, 1, 4, 3, 3, 0, 0, false);
         } else {
@@ -732,7 +732,7 @@ impl StrongholdPiece {
             var4 = 6;
         }
         b.fill_stone_bricks(world, clip, random, 0, 0, 0, 13, var4 - 1, 14, true);
-        entrance(&b, world, clip, self.entrance, 4, 1, 0);
+        entrance(b, world, clip, self.entrance, 4, 1, 0);
         b.fill_random_outline(world, clip, random, 0.07f32, 2, 1, 1, 11, 4, 13, 30, 30, false);
         let mut var5: bool = true;
         let mut var6: i32 = 12;
@@ -845,7 +845,7 @@ impl StrongholdPiece {
             return false;
         }
         b.fill_stone_bricks(world, clip, random, 0, 0, 0, 8, 4, 10, true);
-        entrance(&b, world, clip, self.entrance, 1, 1, 0);
+        entrance(b, world, clip, self.entrance, 1, 1, 0);
         b.fill_outline(world, clip, 1, 1, 10, 3, 3, 10, 0, 0, false);
         b.fill_stone_bricks(world, clip, random, 4, 1, 1, 4, 3, 1, false);
         b.fill_stone_bricks(world, clip, random, 4, 1, 3, 4, 3, 3, false);
@@ -868,7 +868,7 @@ impl StrongholdPiece {
             return false;
         }
         b.fill_stone_bricks(world, clip, random, 0, 0, 0, 10, 6, 10, true);
-        entrance(&b, world, clip, self.entrance, 4, 1, 0);
+        entrance(b, world, clip, self.entrance, 4, 1, 0);
         b.fill_outline(world, clip, 4, 1, 10, 6, 3, 10, 0, 0, false);
         b.fill_outline(world, clip, 0, 1, 4, 0, 3, 6, 0, 0, false);
         b.fill_outline(world, clip, 10, 1, 4, 10, 3, 6, 0, 0, false);
@@ -954,8 +954,8 @@ impl StrongholdPiece {
             return false;
         }
         b.fill_stone_bricks(world, clip, random, 0, 0, 0, 4, 10, 4, true);
-        entrance(&b, world, clip, self.entrance, 1, 7, 0);
-        entrance(&b, world, clip, Entrance::Opening, 1, 1, 4);
+        entrance(b, world, clip, self.entrance, 1, 7, 0);
+        entrance(b, world, clip, Entrance::Opening, 1, 1, 4);
         b.set(world, 98, 0, 2, 6, 1, clip);
         b.set(world, 98, 0, 1, 5, 1, clip);
         b.set(world, 44, 0, 1, 6, 1, clip);
@@ -982,8 +982,8 @@ impl StrongholdPiece {
             return false;
         }
         b.fill_stone_bricks(world, clip, random, 0, 0, 0, 4, 4, 6, true);
-        entrance(&b, world, clip, self.entrance, 1, 1, 0);
-        entrance(&b, world, clip, Entrance::Opening, 1, 1, 6);
+        entrance(b, world, clip, self.entrance, 1, 1, 0);
+        entrance(b, world, clip, Entrance::Opening, 1, 1, 6);
         b.set_with_threshold(world, clip, random, 0.1f32, 1, 2, 1, 50, 0);
         b.set_with_threshold(world, clip, random, 0.1f32, 3, 2, 1, 50, 0);
         b.set_with_threshold(world, clip, random, 0.1f32, 1, 2, 5, 50, 0);
@@ -1003,8 +1003,8 @@ impl StrongholdPiece {
             return false;
         }
         b.fill_stone_bricks(world, clip, random, 0, 0, 0, 4, 10, 7, true);
-        entrance(&b, world, clip, self.entrance, 1, 7, 0);
-        entrance(&b, world, clip, Entrance::Opening, 1, 1, 7);
+        entrance(b, world, clip, self.entrance, 1, 7, 0);
+        entrance(b, world, clip, Entrance::Opening, 1, 1, 7);
         let mut var4: i32 = b.post_process_meta(67, 2);
         for var5 in 0..6 {
             b.set(world, 67, var4, 1, 6 - var5, 1 + var5, clip);
