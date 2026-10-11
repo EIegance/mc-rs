@@ -3,6 +3,23 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 14 — 2026-10-11: ticking entities, Entity.move, falling blocks (D48)
+
+### What changed
+- `entity` module (Box, Entity.move state, FallingBlockEntity) and `world::entities` (tickEntities with the idle
+  timeout, Entity.move, block collision boxes, falling-block ticks); carpet's callbacks and drop.
+- Oracle: ticks option `entities` with falling-block targets; suites `worldfalling`, `worldfalling42`.
+
+### Verified
+- Both suites identical every tick (falling-block hash, item entities) and in all final chunks; mutants 12/15 caught
+  (3 equivalent). Earlier suites unchanged; debug + release; clippy clean.
+
+### Next 3 steps
+1. Item entities (motion from `Math.random`: the oracle must pin it, e.g. by seeding through reflection or recording
+   each spawn's motion), then primed TNT and its explosions.
+2. Lightning (an entity) and thunder runs.
+3. A player that moves (chunk loading / unloading), then the network protocol.
+
 ## Session 13 — 2026-10-10: population animals, World.random after generation (D47)
 
 ### What changed

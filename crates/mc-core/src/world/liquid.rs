@@ -89,6 +89,12 @@ impl World {
             69 => self.lever_neighbor_changed(x, y, z),
             70 | 72 => self.plate_neighbor_changed(x, y, z),
             140 => self.flower_pot_neighbor_changed(x, y, z),
+            // CarpetBlock.neighborChanged -> tryBreak: drops and removeBlock over air
+            171 => {
+                if self.get_block(x, y - 1, z) == 0 {
+                    self.break_block(x, y, z);
+                }
+            }
             64 | 71 => self.door_neighbor_changed(x, y, z, id, _neighbor),
             65 => self.ladder_neighbor_changed(x, y, z),
             60 => self.farmland_neighbor_changed(x, y, z),
@@ -269,16 +275,24 @@ impl World {
                     self.set_block_with_metadata(x, y, z, id, 0, 3); // setBlock
                 }
             } else {
-                // new FallingBlockEntity + addEntity: the block stays until the entity's first tick (entities are
-                // not ported: the spawn is recorded)
+                // new FallingBlockEntity(world, x + 0.5F, y + 0.5F, z + 0.5F, id, metadata) + addEntity: the block
+                // stays until the entity's first tick
                 let meta = self.get_block_metadata(x, y, z);
                 self.spawned_falling_blocks.push((x, y, z, id, meta));
+                let e = crate::entity::FallingBlockEntity::new(
+                    (x as f32 + 0.5f32) as f64,
+                    (y as f32 + 0.5f32) as f64,
+                    (z as f32 + 0.5f32) as f64,
+                    id,
+                    meta,
+                );
+                self.add_falling_block(e);
             }
         }
     }
 
     /// `FallingBlock.canFallThrough`: air, fire, water or lava.
-    fn falling_can_fall_through(&mut self, x: i32, y: i32, z: i32) -> bool {
+    pub(super) fn falling_can_fall_through(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
         if id == 0 || id == 51 {
             return true;

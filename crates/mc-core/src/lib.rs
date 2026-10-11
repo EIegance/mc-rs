@@ -7,6 +7,7 @@ pub mod block_entity;
 pub mod block_logic;
 mod block_table;
 pub mod chunk;
+pub mod entity;
 pub mod decorator_table;
 pub mod biome_layer;
 pub mod biome_source;

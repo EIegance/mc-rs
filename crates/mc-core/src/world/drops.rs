@@ -44,6 +44,7 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         31 => Drop::TallGrass,
         32 => Drop::NoItem,
         6 => Drop::Item(6, meta & 3),
+        171 => Drop::Item(171, meta),
         104 => Drop::Stem(361),
         105 => Drop::Stem(362),
         115 => Drop::Wart,

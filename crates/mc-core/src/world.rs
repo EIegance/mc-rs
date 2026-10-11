@@ -23,6 +23,7 @@ mod redstone;
 mod village_blocks;
 mod tick;
 mod drops;
+mod entities;
 mod fire;
 mod random_ticks;
 pub use tick::Weather;
@@ -60,11 +61,11 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// bookshelf, doors, ladder, iron bars, stone bricks, end portal frame (no callbacks); stairs (`StairsBlock.onRemoved`
 /// is the base block's: cobblestone, stone bricks); the stone button unpowered (a pressed one panics).
 /// Soul sand, melon, stems, nether wart: no `onRemoved` (Block's no-op).
-const REMOVABLE: [i32; 104] = [
+const REMOVABLE: [i32; 105] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39,
     40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74,
     77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 93, 94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 109, 110,
-    111, 115, 118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 173,
+    111, 115, 118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 171, 173,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported (block entities: only chest and mob spawner): the blocks
@@ -75,11 +76,11 @@ const REMOVABLE: [i32; 104] = [
 /// Strongholds: double slab, bookshelf, doors, ladder, iron bars, stone bricks, end portal frame, stone button (no
 /// `onAdded`); stairs (`StairsBlock.onAdded`: its own `neighborChanged`, not overridden, then the base block's).
 /// Soul sand, melon, stems, nether wart: no `onAdded` (Block's no-op).
-const PLACEABLE: [i32; 102] = [
+const PLACEABLE: [i32; 103] = [
     0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39, 40,
     43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74, 77,
     78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 93, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 109, 110, 111, 115,
-    118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 173,
+    118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 171, 173,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -186,6 +187,12 @@ pub struct World {
     /// Animals added by `NaturalSpawner.populateChunk` in spawn order (entities are not ported, D47): registry name,
     /// position, yaw, and the sheep colour (else -1).
     pub spawned_animals: Vec<(&'static str, f64, f64, f64, f32, i32)>,
+    /// The ticking entities (`World.entities`, in order; only the kinds ported so far - see `world::entities`).
+    pub entities: Vec<crate::entity::Entity>,
+    /// `ServerWorld.idleTimeout`: with no players, entities stop ticking after 1200 calls.
+    pub idle_timeout: i32,
+    /// Item entities that ticking entities dropped (position, stack); not ticked themselves.
+    pub entity_drops: Vec<(f64, f64, f64, crate::item::ItemStack)>,
     /// Witches placed by witch huts (x, y, z). Entities are not ported.
     pub spawned_witches: Vec<(i32, i32, i32)>,
     /// `RedstoneWireBlock.shouldSignal` (a field of the block object, cleared while a wire measures its input).
@@ -256,6 +263,9 @@ impl World {
             spawned_witches: Vec::new(),
             spawned_villagers: Vec::new(),
             spawned_animals: Vec::new(),
+            entities: Vec::new(),
+            idle_timeout: 0,
+            entity_drops: Vec::new(),
             wire_should_signal: true,
             wire_neighbors: mc_jvm::JavaHashMap::new(),
             dropped_items: Vec::new(),

@@ -891,3 +891,29 @@ tie-breaks, powered rails.
   (`new Random().nextInt()`) in vanilla, is set to a known value in every suite (it was recorded but unset in the
   player-less ones, so those captures were not reproducible) and compared every tick.
 
+## D48. Ticking entities: Entity.move with block collisions, falling blocks
+- **What:** `crate::entity` (`Aabb` = `Box` with `intersectX/Y/Z`, `EntityBase` = the fields `Entity.move` uses,
+  `FallingBlockEntity`) and `world::entities`: `World::tick_entities` (`ServerWorld.tickEntities` with its idle
+  timeout - no players: entities stop after 1200 calls - and `World.tickEntities`' list loop, removing an entity where
+  the loop reaches it), `tickEntity` (only with the 65x65 columns loaded), `Entity.move` (clip along y, x, z;
+  cobweb; collision flags; fall distance; block collisions; fire timer), `World.getCollisions` (columns from one
+  below, x / z / y order), the collision boxes of the classes met so far (default bounds, liquids / plants / torches /
+  rails / ... none, snow layers by metadata - a flat plane at metadata 0 -, slabs via `updateShape`, cactus and soul
+  sand in float arithmetic, farmland, carpet - a flat plane, vanilla `y + 0 * 0.0625` -, lily pads, fences with their
+  connections, 1.5 high), `onEntityCollision` (cobweb, soul sand; plates / tripwire / wooden buttons / detector rails
+  / portals refused), `FallingBlockEntity.tick` (the source block removed on the first tick, landing with `canPlace`,
+  item drops, the 100 / 600 tick timeouts). `FallingBlock.tryFall` now adds a real entity.
+- **Not modelled:** entity collision boxes (boats, minecarts - the oracle removes every generated entity first),
+  stepping (`stepHeight` is 0 for falling blocks; refused), anvils and dragon eggs landing (refused), collision boxes
+  whose bounds come from `updateShape` state (beds, chests, anvils, daylight sensors: refused). Item entities are
+  recorded (`World::entity_drops`, plus `dropped_items`), not ticked: their motion comes from `Math.random`.
+- **Oracle:** ServerProbe ticks option `entities` (`tick()` then `tickEntities()`; generated entities flagged removed
+  first, since animals tick their AI with unseeded per-entity Randoms; per tick a hash of every falling block and the
+  item entities spawned, which are then removed) plus `fallSetups` (Random(79): sand / gravel dropped onto fences,
+  snow layers, slabs, cobwebs, carpet, soul sand, farmland, torches, water, lily pads) and `lateSand` (five blocks at
+  y 200 after tick 1190, still falling when the idle timeout stops entities). Suites `worldfalling` (seed 3) and
+  `worldfalling42`: 1300 ticks, up to 2051 falling blocks at once (6522 spawned), 151 item entities - identical every
+  tick and in all final chunks. Mutants: 12 of 15 caught; the survivors are equivalent (the landing bounce: the
+  entity is removed; liquids and fire are already replaceable; the fire timer has no effect). Not exercised: the
+  source block changing before the first tick.
+

@@ -88,6 +88,10 @@ WORLDS = {
                    "spawn-animals": "false", "spawn-monsters": "false"},
     "worldrain": {"level-seed": "24", "level-type": "DEFAULT", "mode": "ticks 6000 plants rain",
                   "spawn-animals": "false", "spawn-monsters": "false"},
+    # entities ticked too (tick + tickEntities): falling blocks from the scheduled ticks generation left (seed 3: ~3000
+    # sand / gravel blocks over air and water); entities tick for the first 1200 ticks only (no players: idle timeout)
+    "worldfalling": {"level-seed": "3", "level-type": "DEFAULT", "mode": "ticks 1300 entities"},
+    "worldfalling42": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 1300 entities"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)
     "worldfeatures": {"level-seed": "42", "level-type": "DEFAULT", "mode": "features"},
 }

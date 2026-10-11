@@ -61,7 +61,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : ""));
+                    args.length > 4 ? args[4] : (args.length > 3 && args[3].equals("entities") ? "entities" : "")));
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
@@ -161,8 +161,21 @@ public final class ServerProbe {
         java.lang.reflect.Field ticking = Names.field(net.minecraft.world.World.class, "tickingChunks");
         ticking.setAccessible(true);
         java.util.List<String> lines = new java.util.ArrayList<String>();
+        boolean entities = variant.equals("entities");
+        if (entities) {
+            // every entity from generation is removed first (animal AI, villagers and minecarts would tick with their
+            // own unseeded Randoms): only the entities the ticks make remain - falling blocks
+            // (the flag directly: remove() of a chest minecart would drop its contents as new entities)
+            for (Object o : new java.util.ArrayList<Object>(world.entities)) ((net.minecraft.entity.Entity) o).removed = true;
+            fallSetups(world);
+        }
         for (int i = 1; i <= n; i++) {
             world.tick();
+            if (entities) {
+                world.tickEntities();
+                lines.addAll(entityState(world, i));
+                if (i == 1190) lateSand(world);
+            }
             net.minecraft.world.WorldData d = world.getData();
             long state = ((java.util.concurrent.atomic.AtomicLong) seedField.get(random)).get();
             lines.add("tickstate i:" + i + " l:" + d.getTime() + " l:" + state + " i:" + d.getRainTime() + " i:" + d.getThunderTime()
@@ -315,6 +328,60 @@ public final class ServerProbe {
         }
     }
 
+    /**
+     * Falling-block targets for the "entities" option (Random(79), 160 set-ups within 40 blocks of spawn; y = the first
+     * air above the column's top block; every set is setBlockWithMetadata flags 3): a target at y, kind nextInt(10):
+     * 0 a fence (and, if nextBoolean, a second one at +x); 1 a snow layer of metadata nextInt(8); 2 a stone slab, top
+     * half if nextBoolean; 3 a cobweb at y + 1; 4 white carpet; 5 soul sand; 6 farmland; 7 a torch; 8 a water source;
+     * 9 water with a lily pad above. Then sand or gravel (nextBoolean) at y + 3 + nextInt(6): its onAdded schedules
+     * the tick that makes it fall.
+     */
+    static void fallSetups(net.minecraft.world.World world) {
+        java.util.Random r = new java.util.Random(79);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        for (int k = 0; k < 160; k++) {
+            int x = sx - 40 + r.nextInt(81), z = sz - 40 + r.nextInt(81);
+            int kind = r.nextInt(10);
+            int y = top(world, x, z);
+            if (y < 2 || y > 240) continue;
+            int t = y;
+            if (kind == 0) {
+                world.setBlockWithMetadata(x, y, z, 85, 0, 3);
+                if (r.nextBoolean()) world.setBlockWithMetadata(x + 1, y, z, 85, 0, 3);
+            } else if (kind == 1) {
+                world.setBlockWithMetadata(x, y, z, 78, r.nextInt(8), 3);
+            } else if (kind == 2) {
+                world.setBlockWithMetadata(x, y, z, 44, r.nextBoolean() ? 8 : 0, 3);
+            } else if (kind == 3) {
+                world.setBlockWithMetadata(x, y + 1, z, 30, 0, 3);
+                t = y + 1;
+            } else if (kind == 4) {
+                world.setBlockWithMetadata(x, y, z, 171, 0, 3);
+            } else if (kind == 5) {
+                world.setBlockWithMetadata(x, y, z, 88, 0, 3);
+            } else if (kind == 6) {
+                world.setBlockWithMetadata(x, y, z, 60, 0, 3);
+            } else if (kind == 7) {
+                world.setBlockWithMetadata(x, y, z, 50, 0, 3);
+            } else if (kind == 8) {
+                world.setBlockWithMetadata(x, y, z, 9, 0, 3);
+            } else {
+                world.setBlockWithMetadata(x, y, z, 9, 0, 3);
+                world.setBlockWithMetadata(x, y + 1, z, 111, 0, 3);
+                t = y + 1;
+            }
+            int block = r.nextBoolean() ? 12 : 13;
+            world.setBlockWithMetadata(x, t + 3 + r.nextInt(6), z, block, 0, 3);
+        }
+    }
+
+    /** Five sand blocks at y 200 placed after tick 1190 (Random(80)): still falling when entities stop ticking. */
+    static void lateSand(net.minecraft.world.World world) {
+        java.util.Random r = new java.util.Random(80);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        for (int k = 0; k < 5; k++) world.setBlockWithMetadata(sx - 20 + r.nextInt(41), 200, sz - 20 + r.nextInt(41), 12, 0, 3);
+    }
+
     /** The first air above the column's top block. */
     static int top(net.minecraft.world.World world, int x, int z) {
         int y = 255;
@@ -348,6 +415,39 @@ public final class ServerProbe {
                     + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.y)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.z))
                     + " f:" + Integer.toHexString(Float.floatToRawIntBits(e.yaw)) + " i:" + extra);
         }
+    }
+
+    /**
+     * Option "entities" (MinecraftServer.tickWorlds: tick() then tickEntities()), after every tick:
+     *   entstate i:<tick> i:<falling blocks> l:<hash of each: x, y, z, velocityY bits, fallingTicks, onGround>
+     *   entitem i:<tick> i:<item> i:<damage> i:<count>   for each item entity a falling block dropped this tick
+     * The item entities are then removed (their motion comes from Math.random): they tick once, as spawned.
+     */
+    static java.util.List<String> entityState(net.minecraft.server.world.ServerWorld world, int tick) {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        long h = 0;
+        int n = 0;
+        for (Object o : world.entities) {
+            if (o instanceof net.minecraft.entity.FallingBlockEntity && !((net.minecraft.entity.Entity) o).removed) {
+                net.minecraft.entity.FallingBlockEntity f = (net.minecraft.entity.FallingBlockEntity) o;
+                n++;
+                h = h * 31 + Double.doubleToRawLongBits(f.x);
+                h = h * 31 + Double.doubleToRawLongBits(f.y);
+                h = h * 31 + Double.doubleToRawLongBits(f.z);
+                h = h * 31 + Double.doubleToRawLongBits(f.velocityY);
+                h = h * 31 + f.fallingTicks;
+                h = h * 31 + (f.onGround ? 1 : 0);
+            }
+        }
+        out.add("entstate i:" + tick + " i:" + n + " l:" + h);
+        for (Object o : world.entities) {
+            if (o instanceof net.minecraft.entity.ItemEntity && !((net.minecraft.entity.Entity) o).removed) {
+                net.minecraft.item.ItemStack s = ((net.minecraft.entity.ItemEntity) o).getItem();
+                out.add("entitem i:" + tick + " i:" + s.id + " i:" + s.getDamage() + " i:" + s.size);
+                ((net.minecraft.entity.Entity) o).remove();
+            }
+        }
+        return out;
     }
 
     /** World.randomTickLCG and the cave-sound cooldown for the player suites. */

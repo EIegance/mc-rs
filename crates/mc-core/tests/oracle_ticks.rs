@@ -44,6 +44,117 @@ fn random_ticks_match_oracle_jungle() {
     check_full("worldplayer24.golden", 24, 6000, false, true);
 }
 
+/// Entities ticked too (`tick` then `tickEntities`): the falling blocks the scheduled ticks left by generation spawn
+/// (seed 3: up to ~2000 at once), with `Entity.move` and block collisions; items they drop.
+#[test]
+fn falling_blocks_match_oracle() {
+    check_impl("worldfalling.golden", 3, 1300, false, false, false, "entities");
+}
+
+#[test]
+fn falling_blocks_match_oracle_seed42() {
+    check_impl("worldfalling42.golden", 42, 1300, false, false, false, "entities");
+}
+
+/// The probe's `fallSetups` (see ServerProbe.fallSetups): falling-block targets, Random(79).
+fn fall_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 10] {
+    let r = mc_jvm::JavaRandom::new(79);
+    let (sx, sz) = spawn;
+    let mut counts = [0usize; 10];
+    for _ in 0..160 {
+        let x = sx - 40 + r.next_int_bounded(81);
+        let z = sz - 40 + r.next_int_bounded(81);
+        let kind = r.next_int_bounded(10);
+        let y = top_of(world, x, z);
+        if !(2..=240).contains(&y) {
+            continue;
+        }
+        counts[kind as usize] += 1;
+        let mut t = y;
+        match kind {
+            0 => {
+                world.set_block_with_metadata(x, y, z, 85, 0, 3);
+                if r.next_boolean() {
+                    world.set_block_with_metadata(x + 1, y, z, 85, 0, 3);
+                }
+            }
+            1 => {
+                let m = r.next_int_bounded(8);
+                world.set_block_with_metadata(x, y, z, 78, m, 3);
+            }
+            2 => {
+                let m = if r.next_boolean() { 8 } else { 0 };
+                world.set_block_with_metadata(x, y, z, 44, m, 3);
+            }
+            3 => {
+                world.set_block_with_metadata(x, y + 1, z, 30, 0, 3);
+                t = y + 1;
+            }
+            4 => {
+                world.set_block_with_metadata(x, y, z, 171, 0, 3);
+            }
+            5 => {
+                world.set_block_with_metadata(x, y, z, 88, 0, 3);
+            }
+            6 => {
+                world.set_block_with_metadata(x, y, z, 60, 0, 3);
+            }
+            7 => {
+                world.set_block_with_metadata(x, y, z, 50, 0, 3);
+            }
+            8 => {
+                world.set_block_with_metadata(x, y, z, 9, 0, 3);
+            }
+            _ => {
+                world.set_block_with_metadata(x, y, z, 9, 0, 3);
+                world.set_block_with_metadata(x, y + 1, z, 111, 0, 3);
+                t = y + 1;
+            }
+        }
+        let block = if r.next_boolean() { 12 } else { 13 };
+        let h = t + 3 + r.next_int_bounded(6);
+        world.set_block_with_metadata(x, h, z, block, 0, 3);
+    }
+    counts
+}
+
+/// The probe's `lateSand`: five sand blocks at y 200 after tick 1190, Random(80).
+fn late_sand(world: &mut mc_core::world::World, spawn: (i32, i32)) {
+    let r = mc_jvm::JavaRandom::new(80);
+    for _ in 0..5 {
+        let x = spawn.0 - 20 + r.next_int_bounded(41);
+        let z = spawn.1 - 20 + r.next_int_bounded(41);
+        world.set_block_with_metadata(x, 200, z, 12, 0, 3);
+    }
+}
+
+fn top_of(world: &mut mc_core::world::World, x: i32, z: i32) -> i32 {
+    let mut y = 255;
+    while y > 0 && world.get_block(x, y - 1, z) == 0 {
+        y -= 1;
+    }
+    y
+}
+
+/// The probe's falling-block hash (ServerProbe.entityState): x, y, z, velocityY bits, fallingTicks, onGround.
+fn falling_state(world: &mc_core::world::World) -> (i32, i64) {
+    let mut h: i64 = 0;
+    let mut n = 0;
+    for e in &world.entities {
+        let mc_core::entity::Entity::FallingBlock(f) = e;
+        if f.base.removed {
+            continue;
+        }
+        n += 1;
+        for v in [f.base.x, f.base.y, f.base.z, f.base.velocity_y] {
+            h = h.wrapping_mul(31).wrapping_add(v.to_bits() as i64);
+        }
+        h = h.wrapping_mul(31).wrapping_add(f.falling_ticks as i64);
+        h = h.wrapping_mul(31).wrapping_add(f.base.on_ground as i64);
+    }
+    (n, h)
+}
+
 /// A player in seed 3 with 600 plantings of saplings, 2x2 jungle saplings, stems and nether wart planted around it, 12000 ticks:
 /// trees grow (all kinds, notifying neighbours), stems grow and place fruit, wart ripens.
 #[test]
@@ -307,6 +418,19 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         _ => {}
     }
     let states: Vec<_> = records.iter().filter(|r| r.op == "tickstate").collect();
+    let entities = variant == "entities";
+    let ent_states: Vec<_> = records.iter().filter(|r| r.op == "entstate").collect();
+    let mut ent_items = std::collections::BTreeMap::<i32, Vec<(i32, i32, i32)>>::new();
+    for r in records.iter().filter(|r| r.op == "entitem") {
+        ent_items.entry(r.v(0).i()).or_default().push((r.v(1).i(), r.v(2).i(), r.v(3).i()));
+    }
+    let (mut drops_seen, mut entity_drops_seen) = (world.dropped_items.len(), world.entity_drops.len());
+    let (mut max_falling, mut items_total) = (0, 0);
+    if entities {
+        let s = fall_setups(&mut world, (started.spawn.0, started.spawn.2));
+        eprintln!("ticks ({file}): falling-block targets by kind {s:?}");
+        assert!(s.iter().all(|&c| c > 0));
+    }
     let orders: Vec<_> = records.iter().filter(|r| r.op == "tickorder").collect();
     assert_eq!(states.len(), n);
     let mut darkness = std::collections::BTreeSet::new();
@@ -322,6 +446,29 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             world.identity_override = Some(order.iter().map(|&(x, z, id)| ((x, z), id)).collect());
         }
         world.tick_server();
+        if entities {
+            world.tick_entities();
+            let t = r.v(0).i();
+            let (n, h) = falling_state(&world);
+            let g = ent_states[k];
+            assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: falling blocks (count, hash of position / velocity / ticks / ground)");
+            max_falling = max_falling.max(n);
+            let mut ours: Vec<(i32, i32, i32)> = world.dropped_items[drops_seen..]
+                .iter()
+                .map(|d| (d.3.id, d.3.metadata, d.3.size))
+                .chain(world.entity_drops[entity_drops_seen..].iter().map(|d| (d.3.id, d.3.metadata, d.3.size)))
+                .collect();
+            drops_seen = world.dropped_items.len();
+            entity_drops_seen = world.entity_drops.len();
+            ours.sort();
+            let mut want = ent_items.remove(&t).unwrap_or_default();
+            want.sort();
+            items_total += want.len();
+            assert_eq!(ours, want, "tick {t}: item entities spawned (item, damage, count)");
+            if t == 1190 {
+                late_sand(&mut world, (started.spawn.0, started.spawn.2));
+            }
+        }
         if player {
             let want: Vec<(i32, i32)> = order.iter().map(|&(x, z, _)| (x, z)).collect();
             assert_eq!(world.ticking_chunk_order(), want, "tick {}: ticking-chunk iteration order", r.v(0).i());
@@ -382,6 +529,10 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         }
         eprintln!("ticks ({file}): planted saplings {} stems {} wart {} jungle 2x2 saplings {}; blocks of those kinds at the end: {count:?}", p[0], p[1], p[2], p[3]);
         assert!(p.iter().all(|&c| c > 0));
+    }
+    if entities {
+        eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities identical");
+        assert!(max_falling > 0 && items_total > 0);
     }
     let golden: Vec<_> = records.iter().filter(|r| r.op == "worldchunk").collect();
     let mut bad = Vec::new();
