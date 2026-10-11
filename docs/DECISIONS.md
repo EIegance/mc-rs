@@ -1142,6 +1142,8 @@ tie-breaks, powered rails.
   at most 1000 per tick, so anything scheduled after generation waits ~290 ticks behind the backlog. `worldcircuits`
   therefore runs the world until fewer than 300 are pending (`circwarm`, 292 ticks) before setting up. The older suites
   that schedule new work (`worldrails`, `worldpistons`, `worldfalling`, ...) ran partly or wholly under that backlog:
-  they stay valid (identical) but test less than their tick counts suggest. They should get the same warm-up.
+  they stay valid (identical) but test less than their tick counts suggest. `worldrails`, `worldpistons` and `worldfiretnt` now
+  get the same warm-up (recorded per tick as `warmstate`, plus `warmorder` identity hashes with a player) and are identical
+  through it; `worldfalling*` / `worldtnt` / `worldplants` still run under the backlog.
 - **Not ported:** comparators (panic), analog signal sources, `RedstoneTorchBlock` in fire/lava cases beyond the above.
 

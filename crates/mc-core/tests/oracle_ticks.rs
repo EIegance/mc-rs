@@ -973,13 +973,34 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         }
     }
     let mut timed_actions = Vec::new();
+    world.init_weather_and_darkness();
+    if matches!(variant, "rails" | "pistons" | "firetnt") {
+        // as the probe: the world runs until fewer than 300 scheduled ticks (left by generation) are pending, so what the
+        // set-ups schedule is not stuck behind the backlog
+        let warm = records.iter().find(|r| r.op == "circwarm").expect("circwarm").v(0).i();
+        let ws: Vec<_> = records.iter().filter(|r| r.op == "warmstate").collect();
+        assert_eq!(ws.len() as i32, warm);
+        let wo: Vec<_> = records.iter().filter(|r| r.op == "warmorder").collect();
+        for (i, r) in ws.iter().enumerate() {
+            if player {
+                let o = wo[i];
+                let order: Vec<(i32, i32, i32)> =
+                    (0..(o.tokens.len() - 1) / 3).map(|j| (o.v(1 + 3 * j).i(), o.v(2 + 3 * j).i(), o.v(3 + 3 * j).i())).collect();
+                world.identity_override = Some(order.iter().map(|&(x, z, id)| ((x, z), id)).collect());
+            }
+            world.tick_server();
+            assert_eq!(world.random.internal_seed(), r.v(1).l(), "warm-up tick {}: World.random", i + 1);
+            assert_eq!(world.random_tick_lcg, r.v(2).i(), "warm-up tick {}: randomTickLCG", i + 1);
+            assert_eq!(world.scheduled_ticks().count() as i32, r.v(3).i(), "warm-up tick {}: pending ticks", i + 1);
+        }
+        eprintln!("ticks ({file}): {warm} warm-up ticks identical");
+    }
     if variant == "rails" {
         let (s, actions) = rail_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): rail lines by power kind {s:?}, {} power changes", actions.len());
         assert!(s.iter().all(|&c| c > 0));
         timed_actions = actions;
     }
-    world.init_weather_and_darkness();
     // as the probe: after the world's construction (the rain gradient stays 0, the darkness is the old one)
     match variant {
         "night" => world.day_time = 13000,

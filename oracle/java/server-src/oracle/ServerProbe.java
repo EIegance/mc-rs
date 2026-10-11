@@ -159,6 +159,35 @@ public final class ServerProbe {
                 if (world.getBlock(x, y, z) == 0) world.setBlock(x, y, z, net.minecraft.block.Block.FIRE.id);
             }
         }
+        java.util.List<String> warmLines = new java.util.ArrayList<String>();
+        if (variant.equals("rails") || variant.equals("pistons") || variant.equals("firetnt")) {
+            // the scheduled ticks generation left (hundreds of thousands, at most 1000 per tick) would delay everything
+            // scheduled after: run the world until fewer than 300 are pending first (recorded as `circwarm`)
+            java.lang.reflect.Field pf = Names.field(net.minecraft.server.world.ServerWorld.class, "scheduledTicksInOrder");
+            pf.setAccessible(true);
+            int warm = 0;
+            java.lang.reflect.Field wseed = java.util.Random.class.getDeclaredField("seed");
+            wseed.setAccessible(true);
+            java.lang.reflect.Field wlcg = Names.field(net.minecraft.world.World.class, "randomTickLCG");
+            wlcg.setAccessible(true);
+            while (((java.util.Set<?>) pf.get(world)).size() > 300 && warm < 3000) {
+                world.tick();
+                warm++;
+                if (player) {
+                    java.lang.reflect.Field tk = Names.field(net.minecraft.world.World.class, "tickingChunks");
+                    tk.setAccessible(true);
+                    StringBuilder sb = new StringBuilder("warmorder i:" + warm);
+                    for (Object o : (java.util.Set<?>) tk.get(world)) {
+                        net.minecraft.util.math.ChunkPos c = (net.minecraft.util.math.ChunkPos) o;
+                        sb.append(" i:").append(c.x).append(" i:").append(c.z).append(" i:").append(System.identityHashCode(c));
+                    }
+                    warmLines.add(sb.toString());
+                }
+                warmLines.add("warmstate i:" + warm + " l:" + ((java.util.concurrent.atomic.AtomicLong) wseed.get(rf2(world))).get()
+                        + " i:" + wlcg.getInt(world) + " i:" + ((java.util.Set<?>) pf.get(world)).size());
+            }
+            warmLines.add("circwarm i:" + warm);
+        }
         if (variant.equals("rails")) railSetups(world);
         java.lang.reflect.Field seedField = java.util.Random.class.getDeclaredField("seed");
         seedField.setAccessible(true);
@@ -168,7 +197,7 @@ public final class ServerProbe {
         pending.setAccessible(true);
         java.lang.reflect.Field ticking = Names.field(net.minecraft.world.World.class, "tickingChunks");
         ticking.setAccessible(true);
-        java.util.List<String> lines = new java.util.ArrayList<String>();
+        java.util.List<String> lines = new java.util.ArrayList<String>(warmLines);
         boolean fireTnt = variant.equals("firetnt");
         boolean tnt = variant.equals("tnt") || fireTnt;
         boolean rails = variant.equals("rails");
@@ -633,6 +662,12 @@ public final class ServerProbe {
      * metadata), lit / unlit redstone torches on the floor, redstone blocks, lamps, levers; the second layer wire,
      * torches, repeaters and stone.
      */
+    static Object rf2(net.minecraft.world.World world) throws Exception {
+        java.lang.reflect.Field f = Names.field(net.minecraft.world.World.class, "random");
+        f.setAccessible(true);
+        return f.get(world);
+    }
+
     static void circuitSetups(net.minecraft.world.World world, java.util.List<String> lines) {
         java.util.Random r = new java.util.Random(88);
         int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
