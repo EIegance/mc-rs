@@ -3,6 +3,21 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 15 — 2026-10-11: fire burning TNT, ore drops (D52)
+
+### What changed
+- Committed the unfinished lightning slice (D51) after re-verifying it; fire primes TNT it burns; drop rules for ores,
+  planks, sandstone, obsidian, mossy cobblestone; probe variant `firetnt`, suite `worldfiretnt`; HANDOFF refreshed.
+
+### Verified
+- `worldfiretnt` identical every tick (up to 19 primed TNT, 302 items at once) and in all final chunks; earlier suites
+  unchanged; debug + release; clippy clean.
+
+### Next 3 steps
+1. Drop rules as panics appear; lightning striking entities; XP orbs.
+2. Mob entities beyond population (pin their unseeded Randoms through the probe's listener).
+3. A moving player (chunk loading/unloading), then the network protocol.
+
 ## Session 14 — 2026-10-11: ticking entities, Entity.move, falling blocks (D48)
 
 ### What changed
@@ -18,9 +33,10 @@
   sections; identical every tick in both entity suites with targeted item set-ups; 21/24 mutants caught.
 
 - Primed TNT and explosions (D50) with block ray tracing; suite `worldtnt` identical every tick.
+- Lightning during thunder (D51); suite `worldthunder` identical (18 bolts over 18000 ticks).
 
 ### Next 3 steps
-1. Lightning (an entity) and thunder runs; fire igniting TNT.
+1. Lightning bolts ticking (striking entities) and fire igniting TNT.
 2. Mob entities as data beyond population (their AI uses per-entity unseeded Randoms: pin like items).
 3. A player that moves (chunk loading / unloading), then the network protocol.
 

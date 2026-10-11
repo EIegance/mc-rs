@@ -94,6 +94,11 @@ WORLDS = {
     "worldfalling42": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 1300 entities"},
     # primed TNT and explosions (seed 42: snowy taiga, no village at spawn) with the entity ticks
     "worldtnt": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 400 tnt"},
+    # fire burning TNT (seed 42, entity ticks): 14 sites with TNT blocks around a fire, 600 ticks (D52)
+    "worldfiretnt": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 600 firetnt"},
+    # a thunderstorm (rain and thunder for 20000 ticks) around the player in seed 24: lightning bolts (D51)
+    "worldthunder": {"level-seed": "24", "level-type": "DEFAULT", "mode": "ticks 18000 player thunder",
+                     "spawn-animals": "false", "spawn-monsters": "false"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)
     "worldfeatures": {"level-seed": "42", "level-type": "DEFAULT", "mode": "features"},
 }

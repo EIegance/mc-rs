@@ -219,10 +219,95 @@ fn top_of(world: &mut mc_core::world::World, x: i32, z: i32) -> i32 {
     y
 }
 
+/// A thunderstorm around the player (seed 24, 18000 ticks): lightning bolts where the random tick LCG lands in rain.
+#[test]
+fn thunder_matches_oracle() {
+    check_impl("worldthunder.golden", 24, 18000, false, true, false, "thunder");
+}
+
 /// Primed TNT and explosions (seed 42): 16 TNT sites with chains, items, sand, a powered TNT block.
 #[test]
 fn tnt_matches_oracle() {
     check_impl("worldtnt.golden", 42, 400, false, false, false, "tnt");
+}
+
+/// Fire burning TNT (seed 42): 14 sites, 600 ticks, entity ticks.
+#[test]
+fn fire_tnt_matches_oracle() {
+    check_impl("worldfiretnt.golden", 42, 600, false, false, false, "firetnt");
+}
+
+/// The probe's `fireTntSetups` (see ServerProbe.fireTntSetups): Random(85).
+fn fire_tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 6] {
+    let r = mc_jvm::JavaRandom::new(85);
+    let (sx, sz) = spawn;
+    let mut counts = [0usize; 6];
+    for _ in 0..24 {
+        let x = sx - 40 + r.next_int_bounded(81);
+        let z = sz - 40 + r.next_int_bounded(81);
+        let kind = r.next_int_bounded(6);
+        let y = top_of(world, x, z);
+        if !(2..=240).contains(&y) {
+            continue;
+        }
+        counts[kind as usize] += 1;
+        let mut set = |dx: i32, dy: i32, id: i32| {
+            world.set_block_with_metadata(x + dx, y + dy, z, id, 0, 3);
+        };
+        match kind {
+            5 => {
+                set(1, 0, 46);
+                let row: [(i32, i32); 20] = [
+                    (21, 0),
+                    (16, 0),
+                    (56, 0),
+                    (73, 0),
+                    (74, 0),
+                    (15, 0),
+                    (14, 0),
+                    (129, 0),
+                    (24, 1),
+                    (24, 2),
+                    (5, 1),
+                    (5, 3),
+                    (44, 3),
+                    (43, 2),
+                    (126, 1),
+                    (35, 11),
+                    (47, 0),
+                    (89, 0),
+                    (20, 0),
+                    (53, 0),
+                ];
+                for (i, (id, meta)) in row.iter().enumerate() {
+                    let i = i as i32;
+                    world.set_block_with_metadata(x - 2 + i % 6, y + i / 6 - 1, z + 1 + (i % 2), *id, *meta, 3);
+                }
+            }
+            0 => set(1, 0, 46),
+            1 => {
+                set(1, 0, 46);
+                set(1, 1, 46);
+                set(-1, 0, 5);
+            }
+            2 => {
+                set(-1, 0, 46);
+                set(1, 0, 46);
+            }
+            3 => {
+                for d in 1..=3 {
+                    set(0, d, 46);
+                }
+            }
+            _ => {
+                for d in 1..=4 {
+                    set(d, 0, 46);
+                }
+            }
+        }
+        world.set_block_with_metadata(x, y, z, 51, 0, 3);
+    }
+    counts
 }
 
 /// The probe's `tntSetups` (see ServerProbe.tntSetups): Random(83).
@@ -591,13 +676,21 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             world.weather.thundering = false;
             world.weather.thunder_time = 20000;
         }
+        "thunder" => {
+            world.weather.raining = true;
+            world.weather.rain_time = 20000;
+            world.weather.thundering = true;
+            world.weather.thunder_time = 20000;
+        }
         _ => {}
     }
     let states: Vec<_> = records.iter().filter(|r| r.op == "tickstate").collect();
-    let tnt = variant == "tnt";
+    let fire_tnt = variant == "firetnt";
+    let tnt = variant == "tnt" || fire_tnt;
     let entities = variant == "entities" || tnt;
     let tnt_states: Vec<_> = records.iter().filter(|r| r.op == "tntstate").collect();
     let mut max_tnt = 0;
+    let mut lightning = 0;
     let ent_states: Vec<_> = records.iter().filter(|r| r.op == "entstate").collect();
     let item_states: Vec<_> = records.iter().filter(|r| r.op == "itemstate").collect();
     let mut ent_items = std::collections::BTreeMap::<i32, Vec<(i32, i32, i32)>>::new();
@@ -614,7 +707,11 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         world.tnt_serial = 0;
     }
     let (mut max_falling, mut items_total, mut max_items) = (0, 0, 0);
-    if tnt {
+    if fire_tnt {
+        let s = fire_tnt_setups(&mut world, (started.spawn.0, started.spawn.2));
+        eprintln!("ticks ({file}): fire / TNT sites by kind {s:?}");
+        assert!(s.iter().all(|&c| c > 0));
+    } else if tnt {
         let s = tnt_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): TNT sites by kind {s:?}");
         assert!(s.iter().all(|&c| c > 0));
@@ -641,6 +738,14 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             world.identity_override = Some(order.iter().map(|&(x, z, id)| ((x, z), id)).collect());
         }
         world.tick_server();
+        if !entities {
+            let t = r.v(0).i();
+            let want: Vec<(i32, i32, i32)> =
+                records.iter().filter(|g| g.op == "lightning" && g.v(0).i() == t).map(|g| (g.v(1).i(), g.v(2).i(), g.v(3).i())).collect();
+            let ours = std::mem::take(&mut world.lightning_strikes);
+            lightning += ours.len();
+            assert_eq!(ours, want, "tick {t}: lightning bolts (position)");
+        }
         if entities {
             world.tick_entities();
             let t = r.v(0).i();
@@ -726,6 +831,10 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         }
         eprintln!("ticks ({file}): planted saplings {} stems {} wart {} jungle 2x2 saplings {}; blocks of those kinds at the end: {count:?}", p[0], p[1], p[2], p[3]);
         assert!(p.iter().all(|&c| c > 0));
+    }
+    if variant == "thunder" {
+        eprintln!("ticks ({file}): {lightning} lightning bolts identical");
+        assert!(lightning > 0);
     }
     if entities {
         eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities added, up to {max_items} at once, primed TNT up to {max_tnt} at once, identical every tick");

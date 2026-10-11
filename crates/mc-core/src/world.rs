@@ -208,6 +208,8 @@ pub struct World {
     pub idle_timeout: i32,
     /// Whether entities have been ticked (container drops are refused from then on).
     pub entities_ticked: bool,
+    /// Lightning bolts added (`World.globalEntities`): position; they are not ticked.
+    pub lightning_strikes: Vec<(i32, i32, i32)>,
     /// Witches placed by witch huts (x, y, z). Entities are not ported.
     pub spawned_witches: Vec<(i32, i32, i32)>,
     /// `RedstoneWireBlock.shouldSignal` (a field of the block object, cleared while a wire measures its input).
@@ -235,6 +237,9 @@ pub struct World {
     pub ambient_darkness: i32,
     /// `World.difficulty` (the server's: 1, easy, unless server.properties says otherwise). Fire spread uses it.
     pub difficulty: i32,
+    /// Experience dropped by ores and the like (`Block.dropXp`): orbs are not modelled (their `Math.random` motion
+    /// is unobservable and they never draw `World.random`); the total is kept for the tests' coverage.
+    pub xp_dropped: i64,
     /// Players (their x, y, z): only their positions are modelled (`tickChunks`, the light check, the cave sound).
     pub players: Vec<(f64, f64, f64)>,
     /// `World.randomTickLCG` (unseeded in vanilla: `new Random().nextInt()`).
@@ -288,6 +293,7 @@ impl World {
             block_bounds: HashMap::new(),
             idle_timeout: 0,
             entities_ticked: false,
+            lightning_strikes: Vec::new(),
             wire_should_signal: true,
             wire_neighbors: mc_jvm::JavaHashMap::new(),
             dropped_items: Vec::new(),
@@ -301,6 +307,7 @@ impl World {
             // VillageSiege.state starts at -1: until the first daylight tick resets it to 0, no midnight draw happens
             siege_state: -1,
             decay_region: Vec::new(),
+            xp_dropped: 0,
             players: Vec::new(),
             random_tick_lcg: 0,
             ambient_sound_cooldown: 0,

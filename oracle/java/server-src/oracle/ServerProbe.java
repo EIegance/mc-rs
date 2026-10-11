@@ -61,7 +61,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt")) ? args[3] : "")));
+                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt")) ? args[3] : "")));
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
@@ -134,6 +134,12 @@ public final class ServerProbe {
         // variants (after the world's construction, as a running server would see them: the rain gradient stays 0
         // and ramps up): "night" - time of day 13000; "rain" - raining for 20000 ticks, no thunder for 20000
         if (variant.equals("night")) world.getData().setTimeOfDay(13000L);
+        if (variant.equals("thunder")) {
+            world.getData().setRaining(true);
+            world.getData().setRainTime(20000);
+            world.getData().setThundering(true);
+            world.getData().setThunderTime(20000);
+        }
         if (variant.equals("rain")) {
             world.getData().setRaining(true);
             world.getData().setRainTime(20000);
@@ -161,7 +167,8 @@ public final class ServerProbe {
         java.lang.reflect.Field ticking = Names.field(net.minecraft.world.World.class, "tickingChunks");
         ticking.setAccessible(true);
         java.util.List<String> lines = new java.util.ArrayList<String>();
-        boolean tnt = variant.equals("tnt");
+        boolean fireTnt = variant.equals("firetnt");
+        boolean tnt = variant.equals("tnt") || fireTnt;
         boolean entities = variant.equals("entities") || tnt;
         if (entities) {
             // every entity from generation is removed first (animal AI, villagers and minecarts would tick with their
@@ -172,7 +179,9 @@ public final class ServerProbe {
             @SuppressWarnings("unchecked")
             java.util.List<Object> listeners = (java.util.List<Object>) Names.field(net.minecraft.world.World.class, "eventListeners").get(world);
             listeners.add(new ItemPinner());
-            if (tnt) {
+            if (fireTnt) {
+                fireTntSetups(world);
+            } else if (tnt) {
                 tntSetups(world);
             } else {
                 fallSetups(world);
@@ -181,6 +190,14 @@ public final class ServerProbe {
         }
         for (int i = 1; i <= n; i++) {
             world.tick();
+            // lightning bolts added this tick (global entities; never ticked here): listed, then dropped
+            if (!entities) {
+                for (Object o : world.globalEntities) {
+                    net.minecraft.entity.Entity e = (net.minecraft.entity.Entity) o;
+                    lines.add("lightning i:" + i + " i:" + MathHelper_floor(e.x) + " i:" + MathHelper_floor(e.y) + " i:" + MathHelper_floor(e.z));
+                }
+                world.globalEntities.clear();
+            }
             if (entities) {
                 world.tickEntities();
                 lines.addAll(entityState(world, i));
@@ -427,6 +444,45 @@ public final class ServerProbe {
         }
     }
 
+    /**
+     * Option "firetnt" (with the entity ticks; the TNT state lines as for "tnt"): 24 sites (Random(85)) within 40 blocks
+     * of spawn at y = the first air above the column's top block, kind nextInt(5), all blocks set with flags 3, TNT
+     * first and the fire (FireBlock.onAdded: first tick in 30 + nextInt(10)) last: 0 TNT at x + 1; 1 TNT at x + 1 and
+     * x + 1, y + 1 with planks at x - 1; 2 TNT at x - 1 and x + 1; 3 three TNT stacked above the fire; 4 a row of four
+     * TNT at x + 1 .. x + 4. Fire burns TNT (burn chance 100 of 300): TntBlock.onBroken(1) primes it, fuse 80.
+     */
+    static void fireTntSetups(net.minecraft.world.World world) {
+        java.util.Random r = new java.util.Random(85);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        for (int k = 0; k < 24; k++) {
+            int x = sx - 40 + r.nextInt(81), z = sz - 40 + r.nextInt(81);
+            int kind = r.nextInt(6);
+            int y = top(world, x, z);
+            if (y < 2 || y > 240) continue;
+            if (kind == 5) {
+                // TNT at x + 1 and a row of drop-rule targets at z + 1 .. z + 2: ores, sandstone, planks, slabs, wool, ...
+                world.setBlockWithMetadata(x + 1, y, z, 46, 0, 3);
+                int[][] row = {{21, 0}, {16, 0}, {56, 0}, {73, 0}, {74, 0}, {15, 0}, {14, 0}, {129, 0},
+                        {24, 1}, {24, 2}, {5, 1}, {5, 3}, {44, 3}, {43, 2}, {126, 1}, {35, 11}, {47, 0}, {89, 0}, {20, 0}, {53, 0}};
+                for (int i = 0; i < row.length; i++)
+                    world.setBlockWithMetadata(x - 2 + i % 6, y + i / 6 - 1, z + 1 + (i % 2), row[i][0], row[i][1], 3);
+            } else if (kind == 0) world.setBlockWithMetadata(x + 1, y, z, 46, 0, 3);
+            else if (kind == 1) {
+                world.setBlockWithMetadata(x + 1, y, z, 46, 0, 3);
+                world.setBlockWithMetadata(x + 1, y + 1, z, 46, 0, 3);
+                world.setBlockWithMetadata(x - 1, y, z, 5, 0, 3);
+            } else if (kind == 2) {
+                world.setBlockWithMetadata(x - 1, y, z, 46, 0, 3);
+                world.setBlockWithMetadata(x + 1, y, z, 46, 0, 3);
+            } else if (kind == 3) {
+                for (int d = 1; d <= 3; d++) world.setBlockWithMetadata(x, y + d, z, 46, 0, 3);
+            } else {
+                for (int d = 1; d <= 4; d++) world.setBlockWithMetadata(x + d, y, z, 46, 0, 3);
+            }
+            world.setBlockWithMetadata(x, y, z, 51, 0, 3);
+        }
+    }
+
     /** Five sand blocks at y 200 placed after tick 1190 (Random(80)): still falling when entities stop ticking. */
     static void lateSand(net.minecraft.world.World world) {
         java.util.Random r = new java.util.Random(80);
@@ -482,6 +538,11 @@ public final class ServerProbe {
 
     static void item(net.minecraft.world.World world, double x, double y, double z, int id, int count, int damage) {
         world.addEntity(new net.minecraft.entity.ItemEntity(world, x, y, z, new net.minecraft.item.ItemStack(id, count, damage)));
+    }
+
+    static int MathHelper_floor(double v) {
+        int i = (int) v;
+        return v < i ? i - 1 : i;
     }
 
     /** The first air above the column's top block. */

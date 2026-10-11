@@ -980,3 +980,34 @@ tie-breaks, powered rails.
   falling-block hashes, World.random) and all 625 final chunks. Mutants 14 of 17 caught; survivors: the landing bounce
   (equivalent: the move already zeroed the velocity), the torch's ray shape and gravel's flint roll (not reached).
 
+## D51. Lightning during thunder
+- **What:** `tickChunks`' lightning branch (`nextInt(100000) == 0` while raining and thundering, a position from the
+  random-tick LCG, a bolt where it rains there) now adds the bolt instead of refusing: `World::lightning_strikes`.
+  `LightningBoltEntity`'s constructor draws only its own Random and sets fire only at difficulty >= 2 (refused; the
+  server default is 1). Bolts tick with the global entities in `tickEntities`, which is refused when any exist (they
+  strike entities: items burn, pigs turn into zombie pigmen, creepers charge).
+- **Oracle:** ServerProbe variant `thunder` (raining and thundering, both timers 20000, set after the world's
+  construction) lists every bolt added each tick (`World.globalEntities`, then cleared - they are never ticked in the
+  player suites); suite `worldthunder` (seed 24, a player, 18000 ticks): 18 bolts at identical positions, every tick
+  (World.random, LCG, weather, darkness 0..11) and all 625 final chunks identical.
+
+
+## D52. Fire burning TNT; drop rules for what explosions reach
+- **What:** `FireBlock.burnNeighbor` on a TNT block now primes it (`TntBlock.onBroken(.., 1)` -> a primed TNT at the block
+  centre, fuse 80) after the block was replaced by fire or removed; the refusal is gone. New drop rules (`drops.rs`):
+  planks, sandstone (damage = metadata), mossy cobblestone, obsidian, gold / iron / coal / lapis / diamond / emerald
+  ore (`OreBlock`: lapis count `4 + nextInt(5)` first, a luck roll per count, then the XP amount
+  `MathHelper.nextInt(min, max)` only when the drop is not the block itself) and redstone ore (`4 + nextInt(2) +
+  nextInt(1)`, then `1 + nextInt(5)` XP). XP orbs are not entities yet: their motion uses `Math.random` and they never
+  draw `World.random`, so only the amount is counted (`World::xp_dropped`).
+- **Oracle:** ServerProbe variant `firetnt` (with the entity ticks): 14 sites (Random(85), seed 42): a fire beside one to
+  four TNT blocks (rows, stacks, planks) or beside a row of 20 drop-rule targets (ores, lit / unlit redstone ore, sandstone
+  and planks metadata, slabs, wool, bookshelf, glowstone, glass, stairs), 24 sites, 600 ticks. Suite `worldfiretnt`: every tick identical (World.random, item
+  entities - 489 added, up to 302 at once - primed TNT up to 19 at once, falling blocks up to 1765) and all 626 final
+  chunks.
+- **Review:** no draw-order bug; follow-ups applied: orbs consume entity ids (`drop_xp` splits by `roundSize`, one id per
+  orb: vanilla's `nextNetworkId`), drop rules for glass, bookshelf, wool, slabs (a double slab drops two), glowstone,
+  stairs, crafting tables, fences. Mutation check: redstone ore's `nextInt(1)` draw is caught; glowstone's and the slab /
+  wool / bookshelf rules are **not exercised** by the oracle yet (drops of unreached blocks still panic when a rule is
+  missing: chests, spawners (XP draws), furnaces, pistons, signs, glass panes, melons / pumpkins are the next ones).
+

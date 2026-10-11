@@ -1,8 +1,8 @@
 //! `FireBlock`, bug-for-bug: `onAdded` (the tick delay draws `World.random`), `neighborChanged`, and `tick`
 //! (ageing, burning neighbours by their burn chance, spreading into air next to flammable blocks with the age-scaled
 //! chance; rain, humidity and difficulty included). Vanilla's typo is kept: one rain check of the spread uses the
-//! fire's z instead of the target's. Not ported (panics): TNT reached by fire (a primed TNT entity and its explosion),
-//! a fire completing a nether portal frame. The `doFireTick` gamerule and the difficulty are the defaults (on, 1).
+//! fire's z instead of the target's. TNT reached by fire is primed (D52). Not ported (panics): a fire completing a nether
+//! portal frame. The `doFireTick` gamerule and the difficulty are the defaults (on, 1).
 
 use super::*;
 
@@ -219,9 +219,10 @@ impl World {
             } else {
                 self.set_block_with_metadata(x, y, z, 0, 0, 3);
             }
-            // TntBlock.onBroken(world, x, y, z, 1) -> ignite: a primed TNT entity that explodes 80 ticks later
-            // (entities and explosions are not ported: refuse rather than diverge)
-            assert!(!tnt, "fire ignited TNT at {x},{y},{z}: primed TNT and explosions are not ported yet");
+            // TntBlock.onBroken(world, x, y, z, 1) -> ignite: a primed TNT entity (fuse 80) at the block centre
+            if tnt {
+                self.tnt_ignite(x, y, z);
+            }
         }
     }
 

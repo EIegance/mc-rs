@@ -34,6 +34,15 @@ enum Drop {
     Stem(i32),
     /// Nether wart (`NetherWartBlock.dropItems`): no chance roll; 1 wart, ripe (3) `2 + nextInt(3)`.
     Wart,
+    /// Ores (`OreBlock`): the count is 1 (lapis `4 + nextInt(5)`, drawn first), each rolled against the chance; a
+    /// drop that is not the block itself then draws the XP amount (`MathHelper.nextInt(random, min, max)`).
+    Ore { item: i32, damage: i32, lapis: bool, xp: Option<(i32, i32)> },
+    /// Slabs (`SlabBlock`): `count` of the single slab item (2 for a double slab), damage `metadata & 7`.
+    Slab(i32, i32),
+    /// Glowstone: count `2 + nextInt(3) + nextInt(1)` clamped to 1..4, dust.
+    Glowstone,
+    /// Redstone ore (`RedstoneOreBlock`): count `4 + nextInt(2) + nextInt(1)`, then `1 + nextInt(5)` XP.
+    RedstoneOre,
     /// Gravel (`GravelBlock.getDropItem`): after the chance roll, flint with `nextInt(10) == 0`, else gravel.
     Gravel,
 }
@@ -43,7 +52,26 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         // StoneBlock -> cobblestone; GrassBlock -> dirt; plain blocks drop themselves (damage 0)
         1 => Drop::Item(4, 0),
         2 | 3 => Drop::Item(3, 0),
-        4 | 12 | 152 => Drop::Item(id, 0),
+        4 | 12 | 152 | 48 | 49 => Drop::Item(id, 0),
+        // SandstoneBlock: damage = metadata
+        24 => Drop::Item(24, meta),
+        // glass: no drops (base count 0); bookshelf: 3 books; wool: its colour; slabs; crafting table, fences and
+        // stairs drop themselves
+        20 => Drop::Nothing,
+        47 => Drop::Count(3, 340),
+        35 => Drop::Item(35, meta),
+        44 => Drop::Slab(44, 1),
+        43 => Drop::Slab(44, 2),
+        126 => Drop::Slab(126, 1),
+        125 => Drop::Slab(126, 2),
+        58 | 85 | 53 | 67 | 108 | 109 | 128 | 134 | 135 | 136 => Drop::Item(id, 0),
+        89 => Drop::Glowstone,
+        14 | 15 => Drop::Ore { item: id, damage: 0, lapis: false, xp: None },
+        16 => Drop::Ore { item: 263, damage: 0, lapis: false, xp: Some((0, 2)) },
+        21 => Drop::Ore { item: 351, damage: 4, lapis: true, xp: Some((2, 5)) },
+        56 => Drop::Ore { item: 264, damage: 0, lapis: false, xp: Some((3, 7)) },
+        129 => Drop::Ore { item: 388, damage: 0, lapis: false, xp: Some((3, 7)) },
+        73 | 74 => Drop::RedstoneOre,
         13 => Drop::Gravel,
         // LogBlock: its wood type (metadata & 3)
         17 => Drop::Item(17, meta & 3),
@@ -59,6 +87,8 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         32 => Drop::NoItem,
         6 => Drop::Item(6, meta & 3),
         171 => Drop::Item(171, meta),
+        // PlanksBlock: itself, damage = metadata (the wood type)
+        5 => Drop::Item(5, meta),
         104 => Drop::Stem(361),
         105 => Drop::Stem(362),
         115 => Drop::Wart,
@@ -121,6 +151,29 @@ impl World {
         self.add_entity(crate::entity::Entity::Item(e));
     }
 
+    /// `Block.dropXp`: the amount is split by `ExperienceOrbEntity.roundSize`; each orb's constructor takes an entity
+    /// id (the entity itself is not modelled).
+    fn drop_xp(&mut self, mut size: i32) {
+        self.xp_dropped += size as i64;
+        while size > 0 {
+            let r = match size {
+                2477.. => 2477,
+                1237.. => 1237,
+                617.. => 617,
+                307.. => 307,
+                149.. => 149,
+                73.. => 73,
+                37.. => 37,
+                17.. => 17,
+                7.. => 7,
+                3.. => 3,
+                _ => 1,
+            };
+            size -= r;
+            self.next_entity_id += 1;
+        }
+    }
+
     /// `dropItems(world, x, y, z, getBlockMetadata(x, y, z), 0)` then `removeBlock(x, y, z)` (flags 3).
     pub(super) fn break_block(&mut self, x: i32, y: i32, z: i32) {
         let id = self.get_block(x, y, z);
@@ -143,6 +196,44 @@ impl World {
                 if !(self.random.next_float() > luck) && item > 0 {
                     self.drop_item(x, y, z, item, damage);
                 }
+            }
+            Drop::Ore { item, damage, lapis, xp } => {
+                let n = if lapis { 4 + self.random.next_int_bounded(5) } else { 1 };
+                for _ in 0..n {
+                    if !(self.random.next_float() > luck) {
+                        self.drop_item(x, y, z, item, damage);
+                    }
+                }
+                if let Some((lo, hi)) = xp {
+                    // dropXp: orbs (their Math.random motion is not modelled; they never touch World.random)
+                    let amount = if lo >= hi { lo } else { self.random.next_int_bounded(hi - lo + 1) + lo };
+                    self.drop_xp(amount);
+                }
+            }
+            Drop::Slab(item, n) => {
+                for _ in 0..n {
+                    if !(self.random.next_float() > luck) {
+                        self.drop_item(x, y, z, item, meta & 7);
+                    }
+                }
+            }
+            Drop::Glowstone => {
+                let n = (2 + self.random.next_int_bounded(3) + self.random.next_int_bounded(1)).clamp(1, 4);
+                for _ in 0..n {
+                    if !(self.random.next_float() > luck) {
+                        self.drop_item(x, y, z, 348, 0);
+                    }
+                }
+            }
+            Drop::RedstoneOre => {
+                let n = 4 + self.random.next_int_bounded(2) + self.random.next_int_bounded(1);
+                for _ in 0..n {
+                    if !(self.random.next_float() > luck) {
+                        self.drop_item(x, y, z, 331, 0);
+                    }
+                }
+                let amount = 1 + self.random.next_int_bounded(5);
+                self.drop_xp(amount);
             }
             Drop::Gravel => {
                 if !(self.random.next_float() > luck) {
