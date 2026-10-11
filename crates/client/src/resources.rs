@@ -22,6 +22,20 @@ impl Resources {
         Ok(out)
     }
 
+    /// The sprite names (without directory and `.png`) under `assets/minecraft/<dir>/`.
+    pub fn sprite_names(&self, dir: &str) -> Vec<String> {
+        let prefix = format!("assets/minecraft/{dir}/");
+        let mut v: Vec<String> = self
+            .jar
+            .file_names()
+            .filter_map(|n| n.ok())
+            .filter_map(|n| n.strip_prefix(prefix.as_str()).and_then(|r| r.strip_suffix(".png")).map(|r| r.to_string()))
+            .filter(|n| !n.contains('/'))
+            .collect();
+        v.sort();
+        v
+    }
+
     /// An `Identifier("path")` of the default (minecraft) domain.
     pub fn get(&mut self, path: &str) -> Result<Vec<u8>, String> {
         self.root(&format!("assets/minecraft/{path}"))

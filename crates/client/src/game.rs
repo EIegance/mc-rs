@@ -1,17 +1,55 @@
-//! The in-world preview: a free-flying camera over the loaded chunks (no player entity, no ticking world yet), the
-//! HUD's crosshair and hotbar frame, the F3 position lines, the loading screen and `GameMenuScreen`.
+//! The in-world sandbox: a free-flying camera over the live, ticking world (no player entity or collision), block
+//! breaking and placing from a creative hotbar, the HUD, the F3 lines, the loading screen and `GameMenuScreen`.
+//!
+//! The world is the ported server world (`mc_core::world::World`): it ticks 20 times a second (scheduled ticks,
+//! random ticks around the camera, entities), so liquids flow, fire spreads, sand falls, TNT explodes, pistons
+//! move and plants grow as far as that is ported. Anything not ported panics inside the port; the sandbox catches
+//! it, shows the reason and carries on (the world may then be in a half-updated state).
 
+use crate::creative::{Hotbar, IconSheet, SharedHotbar, Stack};
 use crate::gui::{self, Button};
 use crate::options_screens::OptionsScreen;
-use crate::render_world::WorldRenderer;
+use crate::render_world::{self, AtlasLayout, Colormaps, WorldRenderer};
 use crate::screen::{draw_background_texture, render_background, Action, Base, MessageScreen, Screen};
 use crate::world_load::LoadedWorld;
 use crate::Ctx;
+use mc_core::block;
+use mc_core::world::World;
 use render_gl::{gl, glu_perspective};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// Reach in blocks (creative).
+const REACH: f64 = 6.0;
+/// Chunks around the camera that are kept loaded (generated on demand, two per tick).
+const VIEW_CHUNKS: i32 = 8;
+/// Milliseconds per tick spent re-meshing changed sections.
+const MESH_BUDGET_MS: u128 = 12;
+
+/// `Facings` offsets by face: down, up, north (-z), south (+z), west (-x), east (+x).
+const FACE: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
+
+/// The block the crosshair is on.
+#[derive(Clone, Copy)]
+struct Hit {
+    x: i32,
+    y: i32,
+    z: i32,
+    face: usize,
+    /// How far up the block (0..1): slabs and stairs go by the clicked height.
+    fy: f32,
+}
 
 pub struct Game {
     pub name: String,
     renderer: WorldRenderer,
+    layout: AtlasLayout,
+    colors: Arc<Colormaps>,
+    fancy: bool,
+    world: Option<Box<World>>,
     pos: (f64, f64, f64),
     prev: (f64, f64, f64),
     pub yaw: f32,
@@ -20,23 +58,162 @@ pub struct Game {
     /// Ticks since the world was entered (the controls tip fades out).
     age: i32,
     pub debug: bool,
+    pub hotbar: SharedHotbar,
+    target: Option<Hit>,
+    /// A line shown above the hotbar (what could not be done, or what the port refused) and its remaining ticks.
+    message: Option<(String, i32)>,
+    /// Sections to re-mesh: those next to edited blocks first, then those of chunks that appeared.
+    urgent: HashSet<(i32, i32, i32)>,
+    pending: HashSet<(i32, i32, i32)>,
+    known: HashSet<(i32, i32)>,
+    paused: bool,
+    panics_in_row: i32,
+    hold: i32,
+    sim_ticks: u64,
+    last_sim_ms: f32,
+}
+
+/// The message of a caught panic.
+fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
+    let s = if let Some(s) = p.downcast_ref::<&str>() {
+        s.to_string()
+    } else if let Some(s) = p.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown failure".to_string()
+    };
+    s.chars().take(160).collect()
 }
 
 impl Game {
     pub fn new(ctx: &mut Ctx, w: LoadedWorld) -> Self {
         let renderer = WorldRenderer::new(&mut ctx.res, &w.layout, &w.meshes);
         let pos = (w.camera.0, w.camera.1, w.camera.2);
+        let mut notes = w.notes;
+        let mut world = w.world.map(|s| s.0);
+        let mut known = HashSet::new();
+        match world.as_mut() {
+            Some(wd) => {
+                known = wd.chunk_map().keys().copied().collect();
+                wd.dirty.clear();
+                wd.track_dirty = true;
+                notes.push("Sandbox: changes are not saved.".into());
+            }
+            None => notes.push("View only: this world cannot be simulated yet.".into()),
+        }
+        let colors = w.colors.unwrap_or_else(|| Arc::new(Colormaps::load(&mut ctx.res)));
         Self {
             name: w.name,
             renderer,
+            layout: w.layout,
+            colors,
+            fancy: w.fancy,
+            world,
             pos,
             prev: pos,
             yaw: w.camera.3,
             pitch: w.camera.4,
-            notes: w.notes,
+            notes,
             age: 0,
-            debug: false,
+            debug: std::env::var("MC_SANDBOX_DEBUG").is_ok(),
+            hotbar: Rc::new(RefCell::new(Hotbar::new())),
+            target: None,
+            message: None,
+            urgent: HashSet::new(),
+            pending: HashSet::new(),
+            known,
+            paused: false,
+            panics_in_row: 0,
+            hold: 0,
+            sim_ticks: 0,
+            last_sim_ms: 0.0,
         }
+    }
+
+    /// The icon drawers' view of the atlas (for the creative screen).
+    pub fn icon_sheet(&self) -> IconSheet {
+        IconSheet { atlas: self.renderer.atlas_id(), layout: self.layout.clone(), colors: self.colors.clone() }
+    }
+
+    /// Ticks since the world was entered.
+    pub fn age(&self) -> i32 {
+        self.age
+    }
+
+    /// A showcase in front of the camera (F7, or `MC_SANDBOX_DEMO=1` at start): a sticky piston pushing and pulling
+    /// stone off a redstone block, a TNT stack beside a fire, water and lava sources, sand over a gap, and
+    /// powered rails with a redstone block.
+    pub fn build_demo(&mut self) -> Option<(i32, i32, i32)> {
+        let w = self.world.as_mut()?;
+        let (yaw, _) = ((self.yaw as f64).to_radians(), 0);
+        let (fx, fz) = (-yaw.sin(), yaw.cos());
+        // the ground in front of the camera, 8 blocks ahead
+        let (cx, cz) = ((self.pos.0 + fx * 8.0).floor() as i32, (self.pos.2 + fz * 8.0).floor() as i32);
+        let mut gy = (self.pos.1.floor() as i32).min(250);
+        while gy > 1 && w.get_block(cx, gy, cz) == 0 {
+            gy -= 1;
+        }
+        let (bx, by, bz) = (cx, gy + 1, cz);
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            // a flat stone pad 14 x 9
+            for dx in -3..18 {
+                for dz in -9..12 {
+                    for dy in 0..14 {
+                        w.set_block_with_metadata(bx + dx, by + dy, bz + dz, 0, 0, 2);
+                    }
+                    w.set_block_with_metadata(bx + dx, by - 1, bz + dz, 1, 0, 2);
+                }
+            }
+            // sticky piston facing east with a stone in front, a lever on its back to switch it
+            w.set_block_with_metadata(bx + 1, by, bz + 1, 29, 5, 3);
+            w.set_block_with_metadata(bx + 2, by, bz + 1, 1, 0, 3);
+            w.set_block_with_metadata(bx, by, bz + 1, 152, 0, 3);
+            // a TNT stack and a fire next to it
+            for dy in 0..3 {
+                w.set_block_with_metadata(bx + 6, by + dy, bz + 1, 46, 0, 3);
+            }
+            w.set_block_with_metadata(bx + 7, by, bz + 1, 51, 0, 3);
+            // water and lava on a ledge
+            w.set_block_with_metadata(bx + 10, by + 3, bz + 1, 1, 0, 3);
+            w.set_block_with_metadata(bx + 10, by + 4, bz + 1, 8, 0, 3);
+            w.set_block_with_metadata(bx + 12, by + 3, bz + 1, 1, 0, 3);
+            w.set_block_with_metadata(bx + 12, by + 4, bz + 1, 10, 0, 3);
+            // sand above a gap
+            for dy in 0..3 {
+                w.set_block_with_metadata(bx + 3, by + 5 + dy, bz + 5, 12, 0, 3);
+            }
+            // powered rails and the redstone block that powers them
+            for dx in 0..6 {
+                w.set_block_with_metadata(bx + 5 + dx, by, bz + 7, 27, 0, 3);
+            }
+            w.set_block_with_metadata(bx + 4, by, bz + 7, 152, 0, 3);
+            // a lever to flip with the right mouse button
+            w.set_block_with_metadata(bx + 1, by - 1, bz + 3, 4, 0, 3);
+            w.set_block_with_metadata(bx + 1, by, bz + 3, 69, 5, 3);
+            w.set_block_with_metadata(bx + 2, by, bz + 3, 29, 5, 3);
+            w.set_block_with_metadata(bx + 3, by, bz + 3, 1, 0, 3);
+        }));
+        match r {
+            Ok(()) => {
+                self.say(format!("Demo built in front of you at {bx} {by} {bz}"));
+                Some((bx, by, bz))
+            }
+            Err(e) => {
+                let t = panic_text(e);
+                self.say(format!("Demo failed: {t}"));
+                None
+            }
+        }
+    }
+
+    pub fn can_edit(&self) -> bool {
+        self.world.is_some()
+    }
+
+    fn say(&mut self, text: impl Into<String>) {
+        let t = text.into();
+        eprintln!("[sandbox] {t}");
+        self.message = Some((t, 160));
     }
 
     /// Mouse look (`EntityRenderer.updateCameraAndRender`: sensitivity curve, then `Entity.setAngles`).
@@ -50,12 +227,47 @@ impl Game {
         self.pitch = self.pitch.clamp(-90.0, 90.0);
     }
 
-    /// One tick of free flight (WASD from the key bindings, jump up, sneak down; Ctrl doubles the speed).
+    /// Mouse wheel over the game: the selected hotbar slot (vanilla: `inventory.changeCurrentItem`).
+    pub fn wheel(&mut self, events: &[i32]) {
+        let mut h = self.hotbar.borrow_mut();
+        for &d in events {
+            let step = if d > 0 { -1 } else { 1 };
+            let s = (h.selected as i32 + step).rem_euclid(9) as usize;
+            h.select(s);
+        }
+    }
+
+    pub fn select_slot(&mut self, i: usize) {
+        self.hotbar.borrow_mut().select(i);
+    }
+
+    pub fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
+        self.panics_in_row = 0;
+        let t = if self.paused { "Simulation paused (P to resume)" } else { "Simulation running" };
+        self.say(t);
+    }
+
+    /// One tick of free flight (WASD from the key bindings, jump up, sneak down; Ctrl doubles the speed), the
+    /// world's tick, and the re-meshing of what changed.
     pub fn tick(&mut self, ctx: &Ctx, playing: bool) {
         self.age += 1;
         self.prev = self.pos;
+        if let Some((_, t)) = self.message.as_mut() {
+            *t -= 1;
+        }
+        if self.message.as_ref().is_some_and(|m| m.1 <= 0) {
+            self.message = None;
+        }
         if !playing {
+            self.hold = 0;
             return;
+        }
+        {
+            let mut h = self.hotbar.borrow_mut();
+            if h.label > 0 {
+                h.label -= 1;
+            }
         }
         let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
         let (mut fwd, mut strafe, mut up) = (0.0f64, 0.0f64, 0.0f64);
@@ -83,7 +295,545 @@ impl Game {
         self.pos.0 += (strafe * c - fwd * s) * speed;
         self.pos.2 += (fwd * c + strafe * s) * speed;
         self.pos.1 += up * speed;
+        self.target = self.raycast();
+        // holding the left button breaks a block every 5 ticks (creative)
+        if ctx.mouse_down {
+            self.hold += 1;
+            if self.hold > 5 && (self.hold - 1) % 5 == 0 {
+                self.break_block();
+            }
+        } else {
+            self.hold = 0;
+        }
+        if self.age == 3 && std::env::var("MC_SANDBOX_DEMO").is_ok() {
+            if let Some((bx, by, bz)) = self.build_demo() {
+                // for the screenshots: look at the pad from the side
+                self.pos = (bx as f64 + 7.0, by as f64 + 7.0, bz as f64 - 6.0);
+                self.prev = self.pos;
+                self.yaw = 0.0;
+                self.pitch = 38.0;
+            }
+        }
+        if std::env::var("MC_SANDBOX_TEST").is_ok() {
+            self.scripted_test();
+        }
+        self.simulate();
+        self.remesh();
     }
+
+    /// `MC_SANDBOX_TEST=1`: places, lights and breaks things by script (for checking the sandbox without a mouse).
+    fn scripted_test(&mut self) {
+        if matches!(self.age, 10 | 14 | 18 | 24 | 30 | 34 | 36) {
+            let t = self.raycast();
+            eprintln!("[test] tick {} target {:?}", self.age, t.map(|h| (h.x, h.y, h.z, h.face)));
+        }
+        match self.age {
+            5 => {
+                self.yaw = 0.0;
+                self.pitch = 70.0;
+                self.pos.1 -= 3.5;
+                self.prev = self.pos;
+            }
+            10 | 14 | 18 => {
+                self.target = self.raycast();
+                self.hotbar.borrow_mut().select(0);
+                self.use_item();
+            }
+            24 => {
+                self.target = self.raycast();
+                self.hotbar.borrow_mut().select(4);
+                self.use_item();
+            }
+            30 => {
+                self.target = self.raycast();
+                self.hotbar.borrow_mut().select(5);
+                self.use_item();
+            }
+            34 => {
+                self.target = self.raycast();
+                self.hotbar.borrow_mut().select(7);
+                self.use_item();
+            }
+            36 => {
+                self.target = self.raycast();
+                self.break_block();
+            }
+            _ => {}
+        }
+    }
+
+    // ---- the world
+
+    /// The 15x15 chunks around the camera are loaded (what `tickChunks` needs).
+    fn ticking_area_loaded(&self) -> bool {
+        let Some(w) = self.world.as_ref() else { return false };
+        let (cx, cz) = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
+        (cx - 7..=cx + 7).all(|x| (cz - 7..=cz + 7).all(|z| w.is_chunk_loaded_at(x, z)))
+    }
+
+    /// One server tick: the world, the entities, and generating the chunks around the camera.
+    fn simulate(&mut self) {
+        if self.world.is_none() {
+            return;
+        }
+        let (cx, cz) = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
+        // chunks around the camera, nearest first, two per tick
+        let mut loaded = 0;
+        'load: for r in 0..=VIEW_CHUNKS {
+            for dx in -r..=r {
+                for dz in -r..=r {
+                    if dx.abs().max(dz.abs()) != r {
+                        continue;
+                    }
+                    let (x, z) = (cx + dx, cz + dz);
+                    if self.world.as_ref().unwrap().is_chunk_loaded_at(x, z) {
+                        continue;
+                    }
+                    let w = self.world.as_mut().unwrap();
+                    let res = catch_unwind(AssertUnwindSafe(|| w.load_chunk(x, z)));
+                    if let Err(e) = res {
+                        let t = panic_text(e);
+                        self.say(format!("Chunk {x},{z} could not be generated: {t}"));
+                        return;
+                    }
+                    loaded += 1;
+                    if loaded == 2 {
+                        break 'load;
+                    }
+                }
+            }
+        }
+        // chunks that appeared (generated here, or by population next to them) are meshed with their neighbours
+        let now: Vec<(i32, i32)> = self.world.as_ref().unwrap().chunk_map().keys().copied().filter(|k| !self.known.contains(k)).collect();
+        for (x, z) in now {
+            self.known.insert((x, z));
+            for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                for sy in 0..16 {
+                    self.pending.insert((x + dx, sy, z + dz));
+                }
+            }
+        }
+        if self.paused {
+            return;
+        }
+        let ticking = self.ticking_area_loaded();
+        let eye = self.pos;
+        let start = std::time::Instant::now();
+        let w = self.world.as_mut().unwrap();
+        w.idle_timeout = 0;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            // random ticks need a player; entities do not tick with one (not ported), so it is only there for the tick
+            w.players = if ticking { vec![(eye.0, eye.1 - 1.62, eye.2)] } else { Vec::new() };
+            w.tick_server();
+            w.players.clear();
+            w.lightning_strikes.clear();
+            w.tick_entities();
+        }));
+        w.players.clear();
+        self.last_sim_ms = start.elapsed().as_secs_f32() * 1000.0;
+        self.sim_ticks += 1;
+        match result {
+            Ok(()) => self.panics_in_row = 0,
+            Err(e) => {
+                self.panics_in_row += 1;
+                let t = panic_text(e);
+                self.say(format!("Not ported: {t}"));
+                if self.panics_in_row >= 5 {
+                    self.paused = true;
+                    self.say(format!("Simulation paused after repeated failures (P resumes): {t}"));
+                }
+            }
+        }
+    }
+
+    /// Collects the sections of the changed blocks and re-meshes some of them.
+    fn remesh(&mut self) {
+        let Some(w) = self.world.as_mut() else { return };
+        let dirty = std::mem::take(&mut w.dirty);
+        // the section of a changed block, and the neighbours across the faces it touches (light is not followed further)
+        for (x, y, z) in dirty {
+            let (lx, ly, lz) = (x & 15, y & 15, z & 15);
+            let (cx, sy, cz) = (x >> 4, (y >> 4).clamp(0, 15), z >> 4);
+            self.urgent.insert((cx, sy, cz));
+            if lx == 0 {
+                self.urgent.insert((cx - 1, sy, cz));
+            }
+            if lx == 15 {
+                self.urgent.insert((cx + 1, sy, cz));
+            }
+            if lz == 0 {
+                self.urgent.insert((cx, sy, cz - 1));
+            }
+            if lz == 15 {
+                self.urgent.insert((cx, sy, cz + 1));
+            }
+            if ly == 0 && sy > 0 {
+                self.urgent.insert((cx, sy - 1, cz));
+            }
+            if ly == 15 && sy < 15 {
+                self.urgent.insert((cx, sy + 1, cz));
+            }
+        }
+        if self.urgent.is_empty() && self.pending.is_empty() {
+            return;
+        }
+        // as many as fit in a few milliseconds (empty sections cost nothing)
+        let start = std::time::Instant::now();
+        while start.elapsed().as_millis() < MESH_BUDGET_MS {
+            let from_urgent = !self.urgent.is_empty();
+            let queue = if from_urgent { &mut self.urgent } else { &mut self.pending };
+            let take: Vec<(i32, i32, i32)> = queue.iter().copied().take(8).collect();
+            if take.is_empty() {
+                break;
+            }
+            for k in &take {
+                queue.remove(k);
+            }
+            let w = self.world.as_ref().unwrap();
+            let meshed = render_world::mesh_sections(w.chunk_map(), &self.colors, self.fancy, &mut self.layout, &take);
+            for (key, mesh) in meshed {
+                self.renderer.replace(key, mesh.as_ref());
+            }
+        }
+    }
+
+    // ---- aiming
+
+    /// The bounds of a block for aiming (`getSelectedBoundingBox`, simplified to the table's shape).
+    fn bounds_of(id: i32, meta: i32) -> [f64; 6] {
+        match id {
+            44 | 126 => {
+                if meta & 8 != 0 {
+                    [0.0, 0.5, 0.0, 1.0, 1.0, 1.0]
+                } else {
+                    [0.0, 0.0, 0.0, 1.0, 0.5, 1.0]
+                }
+            }
+            78 => [0.0, 0.0, 0.0, 1.0, ((meta & 7) + 1) as f64 / 8.0, 1.0],
+            _ => block::by_id(id).map_or([0.0, 0.0, 0.0, 1.0, 1.0, 1.0], |p| p.shape),
+        }
+    }
+
+    /// Ray against the selectable blocks (not air, liquids, fire): voxel walk, then the block's box.
+    fn raycast(&mut self) -> Option<Hit> {
+        let w = self.world.as_mut()?;
+        let o = self.pos;
+        let d = {
+            let (yaw, pitch) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
+            (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos())
+        };
+        let (mut x, mut y, mut z) = (o.0.floor() as i32, o.1.floor() as i32, o.2.floor() as i32);
+        let step = (if d.0 > 0.0 { 1 } else { -1 }, if d.1 > 0.0 { 1 } else { -1 }, if d.2 > 0.0 { 1 } else { -1 });
+        let next = |p: f64, dd: f64, s: i32, c: i32| -> f64 {
+            if dd == 0.0 {
+                f64::INFINITY
+            } else {
+                ((if s > 0 { c as f64 + 1.0 } else { c as f64 }) - p) / dd
+            }
+        };
+        let mut t_max = (next(o.0, d.0, step.0, x), next(o.1, d.1, step.1, y), next(o.2, d.2, step.2, z));
+        let t_delta = (
+            if d.0 == 0.0 { f64::INFINITY } else { (1.0 / d.0).abs() },
+            if d.1 == 0.0 { f64::INFINITY } else { (1.0 / d.1).abs() },
+            if d.2 == 0.0 { f64::INFINITY } else { (1.0 / d.2).abs() },
+        );
+        let dbg = std::env::var("MC_SANDBOX_RAYDEBUG").is_ok();
+        loop {
+            if (0..256).contains(&y) && w.is_chunk_loaded_at(x >> 4, z >> 4) {
+                let id = w.get_block(x, y, z);
+                if dbg {
+                    eprintln!("[ray] o {:?} d {:?} voxel {x} {y} {z} id {id}", o, d);
+                }
+                if id != 0 && !(8..=11).contains(&id) && id != 51 && id != 90 {
+                    let meta = w.get_block_metadata(x, y, z);
+                    let b = Self::bounds_of(id, meta);
+                    // slab method on the block's box
+                    let (mut t0, mut t1) = (0.0f64, REACH);
+                    let mut axis = 0;
+                    let mut ok = true;
+                    for (a, (oo, dd, lo, hi, c)) in
+                        [(o.0, d.0, b[0], b[3], x), (o.1, d.1, b[1], b[4], y), (o.2, d.2, b[2], b[5], z)].into_iter().enumerate()
+                    {
+                        let (lo, hi) = (c as f64 + lo, c as f64 + hi);
+                        if dd.abs() < 1e-12 {
+                            if oo < lo || oo > hi {
+                                ok = false;
+                                break;
+                            }
+                        } else {
+                            let (mut a0, mut a1) = ((lo - oo) / dd, (hi - oo) / dd);
+                            if a0 > a1 {
+                                std::mem::swap(&mut a0, &mut a1);
+                            }
+                            if a0 > t0 {
+                                t0 = a0;
+                                axis = a;
+                            }
+                            t1 = t1.min(a1);
+                            if t0 > t1 {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok && t0 > 0.0 {
+                        let face = match axis {
+                            0 => {
+                                if d.0 > 0.0 { 4 } else { 5 }
+                            }
+                            1 => {
+                                if d.1 > 0.0 { 0 } else { 1 }
+                            }
+                            _ => {
+                                if d.2 > 0.0 { 2 } else { 3 }
+                            }
+                        };
+                        let p = (o.0 + d.0 * t0 - x as f64, o.1 + d.1 * t0 - y as f64, o.2 + d.2 * t0 - z as f64);
+                        return Some(Hit { x, y, z, face, fy: p.1 as f32 });
+                    }
+                }
+            }
+            // next voxel
+            let t = t_max.0.min(t_max.1).min(t_max.2);
+            if t > REACH {
+                return None;
+            }
+            if t_max.0 <= t_max.1 && t_max.0 <= t_max.2 {
+                x += step.0;
+                t_max.0 += t_delta.0;
+            } else if t_max.1 <= t_max.2 {
+                y += step.1;
+                t_max.1 += t_delta.1;
+            } else {
+                z += step.2;
+                t_max.2 += t_delta.2;
+            }
+        }
+    }
+
+    // ---- breaking and placing
+
+    /// Left click: the targeted block is removed (creative: no drops).
+    pub fn break_block(&mut self) {
+        let Some(h) = self.target else { return };
+        let Some(w) = self.world.as_mut() else { return };
+        let r = catch_unwind(AssertUnwindSafe(|| w.set_block_with_metadata(h.x, h.y, h.z, 0, 0, 3)));
+        if let Err(e) = r {
+            let t = panic_text(e);
+            self.say(format!("Not ported: {t}"));
+        }
+    }
+
+    /// The metadata a block gets when placed against `face` (`getPlacementMetadata` and the `onPlaced` of the
+    /// blocks that look at the player), for the ones ported to the sandbox.
+    fn placement_meta(&mut self, id: i32, item_meta: i32, face: usize, h: &Hit, t: (i32, i32, i32)) -> i32 {
+        let w = self.world.as_mut().unwrap();
+        let yaw_dir = ((self.yaw as f64 * 4.0 / 360.0 + 0.5).floor() as i32) & 3;
+        let upper = !(face != 0 && (face == 1 || h.fy <= 0.5));
+        let (x, y, z) = t;
+        match id {
+            // stairs: the half from the clicked height, then the facing from the yaw
+            53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 => {
+                let half = if upper { 4 } else { 0 };
+                (match yaw_dir {
+                    0 => 2,
+                    1 => 1,
+                    2 => 3,
+                    _ => 0,
+                }) | half
+            }
+            44 | 126 => item_meta | if upper { 8 } else { 0 },
+            17 | 170 => (if id == 17 { item_meta & 3 } else { 0 }) | [0, 0, 8, 8, 4, 4][face],
+            155 if item_meta == 2 => [2, 2, 4, 4, 3, 3][face],
+            // furnace, dispenser-like and chests face the player
+            61 | 62 | 54 | 146 => [2, 5, 3, 4][yaw_dir as usize],
+            23 | 158 | 29 | 33 => {
+                let near = (self.pos.0 - x as f64).abs() < 2.0 && (self.pos.2 - z as f64).abs() < 2.0;
+                let feet = self.pos.1 + 1.82 - 1.62;
+                if near && feet - y as f64 > 2.0 {
+                    1
+                } else if near && (y as f64 - feet) > 0.0 {
+                    0
+                } else {
+                    [2, 5, 3, 4][yaw_dir as usize]
+                }
+            }
+            86 | 91 => ((self.yaw as f64 * 4.0 / 360.0 + 2.5).floor() as i32) & 3,
+            93 => (yaw_dir + 2) % 4,
+            // torches: the clicked side when it can hold one (else onAdded picks)
+            50 | 75 | 76 => {
+                let mut m = item_meta;
+                if face == 1 && w.has_solid_top(x, y - 1, z) {
+                    m = 5;
+                }
+                if face == 2 && w.is_solid_blocking_cube(x, y, z + 1, true) {
+                    m = 4;
+                }
+                if face == 3 && w.is_solid_blocking_cube(x, y, z - 1, true) {
+                    m = 3;
+                }
+                if face == 4 && w.is_solid_blocking_cube(x + 1, y, z, true) {
+                    m = 2;
+                }
+                if face == 5 && w.is_solid_blocking_cube(x - 1, y, z, true) {
+                    m = 1;
+                }
+                m
+            }
+            // levers
+            69 => {
+                let mut m = -1;
+                if face == 0 && w.is_solid_block(x, y + 1, z) {
+                    m = if yaw_dir & 1 == 0 { 7 } else { 0 };
+                }
+                if face == 1 && w.has_solid_top(x, y - 1, z) {
+                    m = if yaw_dir & 1 == 0 { 5 } else { 6 };
+                }
+                if face == 2 && w.is_solid_block(x, y, z + 1) {
+                    m = 4;
+                }
+                if face == 3 && w.is_solid_block(x, y, z - 1) {
+                    m = 3;
+                }
+                if face == 4 && w.is_solid_block(x + 1, y, z) {
+                    m = 2;
+                }
+                if face == 5 && w.is_solid_block(x - 1, y, z) {
+                    m = 1;
+                }
+                m.max(0)
+            }
+            // ladders
+            65 => {
+                let mut m = 0;
+                if (m == 0 || face == 2) && w.is_solid_block(x, y, z + 1) {
+                    m = 2;
+                }
+                if (m == 0 || face == 3) && w.is_solid_block(x, y, z - 1) {
+                    m = 3;
+                }
+                if (m == 0 || face == 4) && w.is_solid_block(x + 1, y, z) {
+                    m = 4;
+                }
+                if (m == 0 || face == 5) && w.is_solid_block(x - 1, y, z) {
+                    m = 5;
+                }
+                m
+            }
+            // buttons
+            77 | 143 => match face {
+                2 if w.is_solid_block(x, y, z + 1) => 4,
+                3 if w.is_solid_block(x, y, z - 1) => 3,
+                4 if w.is_solid_block(x + 1, y, z) => 2,
+                5 if w.is_solid_block(x - 1, y, z) => 1,
+                _ => {
+                    if w.is_solid_block(x - 1, y, z) {
+                        1
+                    } else if w.is_solid_block(x + 1, y, z) {
+                        2
+                    } else if w.is_solid_block(x, y, z - 1) {
+                        3
+                    } else if w.is_solid_block(x, y, z + 1) {
+                        4
+                    } else {
+                        1
+                    }
+                }
+            },
+            _ => item_meta,
+        }
+    }
+
+    /// Right click: use the targeted block (levers, flint and steel on TNT), else place what the hotbar holds.
+    pub fn use_item(&mut self) {
+        let Some(h) = self.target else { return };
+        if self.world.is_none() {
+            return;
+        }
+        let held = self.hotbar.borrow().current();
+        let hit_id = self.world.as_mut().unwrap().get_block(h.x, h.y, h.z);
+        let (px, py, pz) = (h.x + FACE[h.face].0, h.y + FACE[h.face].1, h.z + FACE[h.face].2);
+        let r = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+            // a lever flips
+            if hit_id == 69 {
+                let w = self.world.as_mut().unwrap();
+                let m = w.get_block_metadata(h.x, h.y, h.z);
+                let (f, on) = (m & 7, 8 - (m & 8));
+                w.set_block_metadata(h.x, h.y, h.z, f + on, 3);
+                w.update_neighbors(h.x, h.y, h.z, 69);
+                let (dx, dy, dz) = match f {
+                    1 => (-1, 0, 0),
+                    2 => (1, 0, 0),
+                    3 => (0, 0, -1),
+                    4 => (0, 0, 1),
+                    5 | 6 => (0, -1, 0),
+                    _ => (0, 1, 0),
+                };
+                w.update_neighbors(h.x + dx, h.y + dy, h.z + dz, 69);
+                return Ok(());
+            }
+            let Some(stack) = held else { return Ok(()) };
+            match stack {
+                Stack::FlintAndSteel => {
+                    let w = self.world.as_mut().unwrap();
+                    if hit_id == 46 {
+                        w.light_tnt_block(h.x, h.y, h.z);
+                    } else if w.get_block(px, py, pz) == 0 {
+                        w.set_block_with_metadata(px, py, pz, 51, 0, 3);
+                    }
+                }
+                Stack::WaterBucket | Stack::LavaBucket => {
+                    let w = self.world.as_mut().unwrap();
+                    let liquid = if stack == Stack::WaterBucket { 8 } else { 10 };
+                    if (0..256).contains(&py) {
+                        let there = w.get_block(px, py, pz);
+                        let free = there == 0
+                            || (8..=11).contains(&there)
+                            || block::by_id(there).is_some_and(|b| b.material.props().replaceable);
+                        if free {
+                            w.set_block_with_metadata(px, py, pz, liquid, 0, 3);
+                        }
+                    }
+                }
+                Stack::Block { id, meta } => {
+                    // a replaceable block (tall grass, snow layer, a vine) is replaced; else the neighbour on the face
+                    let hit_replaceable = hit_id != 0
+                        && !(8..=11).contains(&hit_id)
+                        && block::by_id(hit_id).is_some_and(|b| b.material.props().replaceable)
+                        && hit_id != 51;
+                    let (tx, ty, tz) = if hit_replaceable { (h.x, h.y, h.z) } else { (px, py, pz) };
+                    if !(0..256).contains(&ty) {
+                        return Err("Out of the world".into());
+                    }
+                    let there = self.world.as_mut().unwrap().get_block(tx, ty, tz);
+                    let free = there == 0
+                        || (8..=11).contains(&there)
+                        || block::by_id(there).is_some_and(|b| b.material.props().replaceable);
+                    if !free {
+                        return Ok(());
+                    }
+                    let m = self.placement_meta(id, meta, h.face, &h, (tx, ty, tz));
+                    let w = self.world.as_mut().unwrap();
+                    w.set_block_with_metadata(tx, ty, tz, id, m, 3);
+                    // onPlaced runs after onAdded: the facing the player gives wins over the default one
+                    if matches!(id, 23 | 158 | 61 | 62 | 54 | 146 | 86 | 91 | 93) {
+                        w.set_block_metadata(tx, ty, tz, m, 2);
+                    }
+                }
+            }
+            Ok(())
+        }));
+        match r {
+            Ok(Ok(())) => {}
+            Ok(Err(t)) => self.say(t),
+            Err(e) => {
+                let t = panic_text(e);
+                self.say(format!("Not ported: {t}"));
+            }
+        }
+    }
+
+    // ---- drawing
 
     fn camera(&self, partial: f32) -> (f64, f64, f64) {
         let p = partial as f64;
@@ -94,7 +844,7 @@ impl Game {
         )
     }
 
-    /// The 3D view: sky colour, fog by render distance, the terrain.
+    /// The 3D view: sky colour, fog by render distance, the terrain, the entities and the target's outline.
     pub fn render_world(&self, ctx: &Ctx, partial: f32) {
         let far = (256 >> ctx.options.view_distance) as f64;
         let cam = self.camera(partial);
@@ -137,48 +887,158 @@ impl Game {
             gl::AlphaFunc(gl::GREATER, 0.1);
         }
         self.renderer.render(cam, far);
+        self.render_entities(cam, partial);
+        if let Some(h) = self.target {
+            unsafe {
+                gl::Enable(gl::BLEND);
+                gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+                gl::PushMatrix();
+                gl::Translated(h.x as f64 - cam.0, h.y as f64 - cam.1, h.z as f64 - cam.2);
+            }
+            // the selection box follows the block's own shape (the table's, slabs by metadata)
+            let b = self.bounds_of_target(h);
+            render_world::draw_outline(b.map(|v| v as f32));
+            unsafe {
+                gl::PopMatrix();
+                gl::Disable(gl::BLEND);
+                gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            }
+        }
         unsafe {
             gl::Disable(gl::FOG);
             gl::ClearColor(0.0, 0.0, 0.0, 1.0);
         }
     }
 
-    /// The HUD (`GameGui.render`, the parts that exist without a player): crosshair, hotbar frame, F3 lines, and
-    /// the preview's notes.
+    fn bounds_of_target(&self, h: Hit) -> [f64; 6] {
+        // the world is borrowed immutably while drawing: read the block from the chunk directly
+        let (id, meta) = self
+            .world
+            .as_ref()
+            .and_then(|w| w.chunk(h.x >> 4, h.z >> 4))
+            .map_or((1, 0), |c| (c.get_block(h.x & 15, h.y, h.z & 15), c.get_metadata(h.x & 15, h.y, h.z & 15)));
+        Self::bounds_of(id, meta)
+    }
+
+    /// Items, falling blocks and primed TNT as small textured cubes at their positions.
+    fn render_entities(&self, cam: (f64, f64, f64), partial: f32) {
+        use mc_core::entity::Entity;
+        let Some(w) = self.world.as_ref() else { return };
+        unsafe { gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id()) };
+        for e in w.entities() {
+            let b = e.base();
+            if b.removed {
+                continue;
+            }
+            let (x, y, z) = (
+                b.x + b.velocity_x * partial as f64 - cam.0,
+                b.y + b.velocity_y * partial as f64 - cam.1,
+                b.z + b.velocity_z * partial as f64 - cam.2,
+            );
+            unsafe {
+                gl::PushMatrix();
+                gl::Translated(x, y, z);
+            }
+            match e {
+                Entity::FallingBlock(f) => render_world::draw_block_cube(&self.layout, &self.colors, f.block, f.metadata, 0.98, false),
+                Entity::PrimedTnt(t) => {
+                    let flash = (t.fuse / 5) % 2 == 0;
+                    let size = 0.98 * (1.0 + if t.fuse < 10 { (10 - t.fuse) as f32 * 0.02 } else { 0.0 });
+                    render_world::draw_block_cube(&self.layout, &self.colors, 46, 0, size, flash);
+                }
+                Entity::Item(it) => {
+                    let spin = (it.age as f32 + partial) * 4.0;
+                    unsafe { gl::Rotatef(spin, 0.0, 1.0, 0.0) };
+                    if it.stack.id < 256 && block::by_id(it.stack.id).is_some() {
+                        render_world::draw_block_cube(&self.layout, &self.colors, it.stack.id, it.stack.metadata, 0.3, false);
+                    } else {
+                        let h = (it.stack.id as u32).wrapping_mul(2654435761);
+                        let c = [(h >> 8 & 255) as f32 / 255.0, (h >> 16 & 255) as f32 / 255.0, (h >> 24 & 255) as f32 / 255.0];
+                        render_world::draw_plain_cube(0.2, [0.4 + c[0] * 0.6, 0.4 + c[1] * 0.6, 0.4 + c[2] * 0.6]);
+                        unsafe { gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id()) };
+                    }
+                }
+            }
+            unsafe { gl::PopMatrix() };
+        }
+        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+    }
+
+    /// The HUD (`GameGui.render`, the parts that exist without a player): crosshair, hotbar with its items, the
+    /// selected item's name, F3 lines and the sandbox's messages.
     pub fn render_hud(&self, ctx: &mut Ctx, width: i32, height: i32, partial: f32, show_crosshair: bool) {
         unsafe {
             gl::Enable(gl::BLEND);
             gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
+        let (selected, slots, label) = {
+            let h = self.hotbar.borrow();
+            (h.selected as i32, h.slots, h.label)
+        };
         ctx.bind("textures/gui/widgets.png");
         gui::draw_texture(&mut ctx.tess, -90.0, width / 2 - 91, height - 22, 0, 0, 182, 22);
-        gui::draw_texture(&mut ctx.tess, -90.0, width / 2 - 91 - 1, height - 22 - 1, 0, 22, 24, 22);
+        gui::draw_texture(&mut ctx.tess, -90.0, width / 2 - 91 - 1 + selected * 20, height - 22 - 1, 0, 22, 24, 22);
         if show_crosshair {
             ctx.bind("textures/gui/icons.png");
             unsafe { gl::BlendFunc(gl::ONE_MINUS_DST_COLOR, gl::ONE_MINUS_SRC_COLOR) };
             gui::draw_texture(&mut ctx.tess, -90.0, width / 2 - 7, height / 2 - 7, 0, 0, 16, 16);
             unsafe { gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA) };
         }
+        let sheet = self.icon_sheet();
+        for (i, slot) in slots.iter().enumerate() {
+            if let Some(stack) = slot {
+                sheet.draw(ctx, *stack, width / 2 - 90 + i as i32 * 20, height - 19);
+            }
+        }
         unsafe { gl::Disable(gl::BLEND) };
+        if label > 0 {
+            if let Some(stack) = slots[selected as usize] {
+                let text = stack.name(ctx);
+                gui::draw_centered_string(ctx, &text, width / 2, height - 48, 16777215);
+            }
+        }
+        if let Some((m, _)) = &self.message {
+            gui::draw_centered_string(ctx, m, width / 2, height - 62, 0xFF8080);
+        }
         let cam = self.camera(partial);
         if self.debug {
             let feet = cam.1 - 1.62;
             let facing = ((self.yaw * 4.0 / 360.0) as f64 + 0.5).floor() as i32 & 3;
-            let lines = [
-                "Minecraft 1.6.4 (Rust port preview)".to_string(),
+            let mut lines = vec![
+                "Minecraft 1.6.4 (Rust port, sandbox build)".to_string(),
                 format!("x: {:.5} ({}) // c: {} ({})", cam.0, cam.0.floor() as i32, cam.0.floor() as i32 >> 4, cam.0.floor() as i32 & 15),
                 format!("y: {:.3} (feet pos, {:.3} eyes pos)", feet, cam.1),
                 format!("z: {:.5} ({}) // c: {} ({})", cam.2, cam.2.floor() as i32, cam.2.floor() as i32 >> 4, cam.2.floor() as i32 & 15),
                 format!("f: {} ({}) / {}", facing, ["SOUTH", "WEST", "NORTH", "EAST"][facing as usize], self.yaw.rem_euclid(360.0)),
             ];
+            if let Some(w) = self.world.as_ref() {
+                lines.push(format!(
+                    "chunks: {}  entities: {}  scheduled ticks: {}  sim: {:.1} ms{}",
+                    w.chunk_map().len(),
+                    w.entities().count(),
+                    w.scheduled_ticks().count(),
+                    self.last_sim_ms,
+                    if self.paused { "  PAUSED" } else { "" }
+                ));
+                lines.push(format!("time: {}  moving blocks: {}  meshes queued: {}", w.time, w.moving_list.len(), self.pending.len() + self.urgent.len()));
+            }
+            if let Some(h) = self.target {
+                let (id, meta) = self
+                    .world
+                    .as_ref()
+                    .and_then(|w| w.chunk(h.x >> 4, h.z >> 4))
+                    .map_or((0, 0), |c| (c.get_block(h.x & 15, h.y, h.z & 15), c.get_metadata(h.x & 15, h.y, h.z & 15)));
+                lines.push(format!("looking at: {} {} {}  block {id}:{meta}  face {}", h.x, h.y, h.z, h.face));
+            }
             for (i, l) in lines.iter().enumerate() {
                 gui::draw_string(ctx, l, 2, 2 + 10 * i as i32, 14737632);
             }
-        } else if self.age < 200 {
+        } else if self.age < 300 {
             let mut lines = vec![
-                format!("{} - free camera preview (no player yet)", self.name),
-                "WASD move, Space up, Shift down, Ctrl faster, F3 position, Esc menu".to_string(),
+                format!("{} - sandbox build (free camera, no player)", self.name),
+                "WASD/Space/Shift fly (Ctrl faster)  Left click: break  Right click: place / use lever / light TNT".to_string(),
+                "E: creative inventory  1-9 or wheel: hotbar  P: pause simulation  F3: info  Esc: menu".to_string(),
             ];
             lines.extend(self.notes.iter().cloned());
             for (i, l) in lines.iter().enumerate() {

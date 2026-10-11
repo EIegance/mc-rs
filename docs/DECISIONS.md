@@ -1147,3 +1147,23 @@ tie-breaks, powered rails.
   through it; `worldfalling*` / `worldtnt` / `worldplants` still run under the backlog.
 - **Not ported:** comparators (panic), analog signal sources, `RedstoneTorchBlock` in fire/lava cases beyond the above.
 
+## D58. The sandbox build: a ticking world with block editing in the client
+- **What:** the client keeps the live `mc_core::world::World` (created worlds hand it over from the loading thread; saved
+  worlds get a `World` built from the chunks that were read plus the chunk generator for the rest) and ticks it 20 times
+  a second (`tick_server` with the camera as the only player, then `tick_entities` with none - entities refuse to tick
+  with a player). Left click removes the targeted block, right click places the hotbar's block (with the metadata rules of
+  stairs, slabs, logs, torches, levers, ladders, buttons, furnaces, chests, dispensers, pistons, pumpkins, repeaters),
+  flips a lever, lights TNT with flint and steel, or pours a bucket. A creative inventory (`creative.rs`) lists the
+  placeable blocks (`World::can_place_id`, i.e. `PLACEABLE`) with their subtypes. Changed blocks are logged by the port
+  (`World::dirty`, off unless `track_dirty`) and the touched sections are re-meshed within a time budget; items,
+  falling blocks and primed TNT are drawn as cubes. Chunks within 8 of the camera are generated on demand.
+- **Why:** to let the user try the ported behaviour by hand. It is a testing tool, not the verified client: nothing in it
+  is differential-tested, the placing rules are lenient (no `canBePlaced`), and the renderer is the preview one (D39).
+- **Panics are caught** (`catch_unwind` around every world call) and shown as "Not ported: ..." instead of crashing: the
+  port refuses unported behaviour by panicking (D-rule "panic instead of guessing"). After a refusal the world may be in
+  a half-updated state; after five in a row the simulation pauses. `SendWorld` (an `unsafe impl Send` wrapper) moves the
+  world from the loading thread: `World.random` is an `Rc`, but the world is created, then moved whole, with no clone
+  left behind.
+- **Also here:** more block models in the preview
+  renderer (pistons, heads, stairs, rails, wire, torches, fire, repeaters, furnace / dispenser fronts, panes, fences as
+  posts); `docs/SANDBOX.md` and `play-sandbox.bat` document and start it.

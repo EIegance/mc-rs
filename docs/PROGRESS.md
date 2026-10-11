@@ -32,6 +32,24 @@
 2. Warm-up for the remaining tick suites; kill the three surviving mutants with targeted motifs.
 3. Run the unreviewed adversarial review of D50 and D58-D59.
 
+## Session 18 — 2026-10-11: the sandbox build (D58)
+
+### What changed
+- The client runs the live world: block breaking / placing, a creative inventory, a ticking simulation (liquids, fire,
+  TNT, pistons, rails, plants ...), on-demand chunk generation, entities as cubes, more block models, F7 showcase.
+  `docs/SANDBOX.md`, `play-sandbox.bat`. mc-core only gained a dirty-block log (`World::dirty`) and two helpers.
+
+### Verified
+- Not differential-tested (it is a UI): checked by automated runs with screenshots (`MC_SANDBOX_DEMO`, `_TEST`,
+  `_INVENTORY`; see SANDBOX.md): the showcase builds and runs (pistons extend, TNT burns and explodes, items drop),
+  scripted place / light / break work with no refusals, saved worlds load into a live world, the inventory draws.
+  Workspace tests (debug + release) and clippy unchanged.
+
+### Next 3 steps
+1. Save the sandbox's chunks back to the region files (`Chunk::write_nbt` already exists) so edits persist.
+2. A player body with collision (`Entity.move` is ported) and survival-mode breaking, then mobs.
+3. The remaining refusals the sandbox shows in practice (stairs ray tracing, hopper / comparator behaviour, drops).
+
 ## Session 17 — 2026-10-11: powered / activator / detector rails (D55)
 
 ### What changed

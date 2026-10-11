@@ -61,6 +61,7 @@ All Python runs use `python -I`. Needs Python 3.10+, a Java 17+ `java` on PATH (
 - Run all Rust tests (differential vs golden): `cargo test --workspace` (also `--release`; both must pass)
 - Launcher tests incl. live server start/stop: `cargo test -p launcher -- --include-ignored`
 - Build the launcher: `cargo build --release -p launcher` → `target/release/mc-launcher.exe`
+- Hands-on sandbox build (fly, break / place blocks, creative inventory, live ticking world; D58): `play-sandbox.bat` (needs the release client below), see `docs/SANDBOX.md`
 - Build the Rust client: `cargo build --release -p client` → `target/release/mc-client.exe` (`--jar vendor-private/1.6.4/client.jar`; `--screenshot out.png --frames N` saves a frame and exits); the launcher's "Rust port" build starts it
 
 ## Tooling notes

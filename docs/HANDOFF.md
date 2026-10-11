@@ -27,6 +27,10 @@ from Mojang's original jars; see FIDELITY.md for numbers):
 The whole-world oracle (`worlddefault`, `worldlarge`) holds the original server's freshly generated and
 populated spawn area. So far only the biome arrays are compared against it (all 1,253 chunks identical).
 
+**Sandbox build (D58, `docs/SANDBOX.md`):** the client also runs the live world: fly, break / place blocks, a creative
+inventory, the verified simulation ticking. `play-sandbox.bat` starts it. Nothing in it is differential-tested; use it to
+look at what the port does and to find the next refusal ("Not ported: ...").
+
 **Client (preview, D37 + D39):** `mc-client` has the whole main menu (singleplayer / multiplayer / options with
 options.txt), creates worlds with the verified server start-up and saves them as vanilla saves (the original
 server loads them; chunks equal after its re-save), and shows worlds in a free-camera preview. The GUI and the

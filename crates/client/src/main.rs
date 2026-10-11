@@ -7,6 +7,7 @@
 //!
 //! Usage: `mc-client --jar <client.jar> [--gameDir DIR] [--username NAME] [--width 854] [--height 480]`
 
+mod creative;
 mod font;
 mod game;
 mod gui;
@@ -284,7 +285,8 @@ impl App {
                     worlds::WorldStart::Load { .. } => ctx.lang.translate("menu.loadingLevel"),
                 };
                 let saves = worlds::saves_dir(ctx);
-                self.loading = Some(world_load::start(saves, what, colors, ctx.options.fancy_graphics));
+                let sprites = ctx.res.sprite_names("textures/blocks");
+                self.loading = Some(world_load::start(saves, what, colors, ctx.options.fancy_graphics, sprites));
                 self.stack.clear();
                 self.stack.push(Box::new(game::LoadingScreen::new(title)));
                 self.init_top();
@@ -334,6 +336,13 @@ impl App {
                 ctx.world_hardcore = w.hardcore;
                 self.game = Some(game::Game::new(ctx, w));
                 self.resume();
+                // MC_SANDBOX_INVENTORY=1: open the creative inventory at once (for screenshots)
+                if std::env::var("MC_SANDBOX_INVENTORY").is_ok() {
+                    if let Some(g) = self.game.as_ref() {
+                        let screen = creative::CreativeScreen::new(g.hotbar.clone(), g.icon_sheet());
+                        self.handle(Action::Open(Box::new(screen)), event_loop);
+                    }
+                }
             }
             Err(e) => {
                 eprintln!("[client] {e}");
@@ -420,6 +429,15 @@ impl App {
                     }
                 };
                 self.handle(action, event_loop);
+            } else if let Input::Button { button, pressed: true, .. } = input {
+                // in the game: left breaks, right places / uses
+                if let Some(g) = self.game.as_mut() {
+                    match button {
+                        0 => g.break_block(),
+                        1 => g.use_item(),
+                        _ => {}
+                    }
+                }
             } else if let Input::Key { code, .. } = input {
                 // in the game
                 match code {
@@ -432,12 +450,46 @@ impl App {
                             g.debug = !g.debug;
                         }
                     }
+                    // E: the creative inventory
+                    18 => {
+                        if let Some(g) = self.game.as_ref() {
+                            if g.can_edit() {
+                                let screen = creative::CreativeScreen::new(g.hotbar.clone(), g.icon_sheet());
+                                self.set_grab(false);
+                                self.handle(Action::Open(Box::new(screen)), event_loop);
+                            }
+                        }
+                    }
+                    // F7: build the showcase in front of the camera
+                    65 => {
+                        if let Some(g) = self.game.as_mut() {
+                            g.build_demo();
+                        }
+                    }
+                    // P: pause / resume the simulation
+                    25 => {
+                        if let Some(g) = self.game.as_mut() {
+                            g.toggle_pause();
+                        }
+                    }
+                    // 1-9: the hotbar slot
+                    2..=10 => {
+                        if let Some(g) = self.game.as_mut() {
+                            g.select_slot((code - 2) as usize);
+                        }
+                    }
                     _ => {}
                 }
             }
         }
         let ctx = self.ctx.as_mut().unwrap();
-        // the tick drains LWJGL's mouse queue: wheel turns not taken by a list since the last render are lost
+        // in the game the wheel picks the hotbar slot; otherwise the tick drains LWJGL's mouse queue: wheel turns
+        // not taken by a list since the last render are lost
+        if self.stack.is_empty() {
+            if let Some(g) = self.game.as_mut() {
+                g.wheel(&ctx.wheel);
+            }
+        }
         ctx.wheel.clear();
         if let Some(s) = self.stack.last_mut() {
             s.tick(ctx);
@@ -507,7 +559,11 @@ impl App {
         self.frames += 1;
         if let Some((path, after)) = self.screenshot.clone() {
             // with --open create: create the world once the screen is up, capture the world after loading
-            if self.frames >= after && self.loading.is_none() {
+            let ready = match self.game.as_ref() {
+                Some(g) => g.age() as u32 * 3 >= after,
+                None => self.frames >= after,
+            };
+            if ready && self.loading.is_none() {
                 save_screenshot(&path, dw, dh);
                 event_loop.exit();
                 return;

@@ -12,6 +12,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
+/// A live world handed from the loading thread to the main thread.
+///
+/// `World` is not `Send` because `World.random` is an `Rc` shared inside the world (D45). The world is created
+/// entirely on the loading thread, is moved here as a whole and the thread drops its end before the hand-over, so no
+/// `Rc` clone stays behind on the other thread and nothing is ever accessed from two threads.
+pub struct SendWorld(pub Box<mc_core::world::World>);
+
+// SAFETY: see the type's documentation.
+unsafe impl Send for SendWorld {}
+
 /// A world ready to be shown.
 pub struct LoadedWorld {
     pub name: String,
@@ -23,6 +33,11 @@ pub struct LoadedWorld {
     pub notes: Vec<String>,
     pub meshes: Vec<crate::render_world::SectionMesh>,
     pub layout: crate::render_world::AtlasLayout,
+    /// The live world (the sandbox ticks and edits it); None where the generator is not ported (superflat).
+    pub world: Option<SendWorld>,
+    pub colors: Option<std::sync::Arc<crate::render_world::Colormaps>>,
+    /// `fancy graphics` as the meshes were built.
+    pub fancy: bool,
 }
 
 pub enum Progress {
@@ -36,6 +51,7 @@ pub fn start(
     what: WorldStart,
     colors: std::sync::Arc<crate::render_world::Colormaps>,
     fancy: bool,
+    sprites: Vec<String>,
 ) -> mpsc::Receiver<Progress> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -48,9 +64,15 @@ pub fn start(
             };
             if let Ok(w) = &mut result {
                 stage(&tx, "Preparing terrain");
-                let (meshes, layout) = crate::render_world::mesh_all(&w.chunks, &colors, fancy);
+                let layout = crate::render_world::AtlasLayout::seeded(&sprites);
+                let (meshes, layout) = match &w.world {
+                    Some(world) => crate::render_world::mesh_all(world.0.chunk_map(), &colors, fancy, layout),
+                    None => crate::render_world::mesh_all(&w.chunks, &colors, fancy, layout),
+                };
                 w.meshes = meshes;
                 w.layout = layout;
+                w.colors = Some(colors.clone());
+                w.fancy = fancy;
             }
             let _ = tx.send(Progress::Done(Box::new(result)));
         })
@@ -154,12 +176,15 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     let feet = ground(&chunks, sx, sz);
     Ok(LoadedWorld {
         name: s.name.clone(),
-        chunks,
+        chunks: HashMap::new(),
         camera: (sx as f64 + 0.5, feet as f64 + 1.62, sz as f64 + 0.5, 0.0, 0.0),
         hardcore: s.hardcore,
         notes,
         meshes: Vec::new(),
         layout: Default::default(),
+        world: Some(SendWorld(Box::new(started.world))),
+        colors: None,
+        fancy: true,
     })
 }
 
@@ -224,6 +249,30 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>) -> Result<LoadedWor
     if camera.1.is_nan() {
         camera.1 = ground(&chunks, d.spawn.0, d.spawn.2) as f64 + 1.62;
     }
+    // a live world for the sandbox: the chunks that were read, and the generator for the rest
+    let gen_name = d.generator_name.as_ref().map(|n| n.to_string_lossy()).unwrap_or_else(|| "default".into());
+    let gen_type = match gen_name.to_ascii_lowercase().as_str() {
+        "default" => Some(WorldGeneratorType::Default),
+        "largebiomes" => Some(WorldGeneratorType::LargeBiomes),
+        "default_1_1" => Some(WorldGeneratorType::Default11),
+        _ => None,
+    };
+    let world = match (gen_type, d.dimension) {
+        (Some(t), 0) => {
+            let mut w = mc_core::world::World::new(true);
+            w.source = Some(Box::new(mc_core::world::ChunkSource::new(d.seed, t, d.map_features)));
+            w.time = d.time;
+            w.day_time = d.day_time;
+            for (_, c) in std::mem::take(&mut chunks) {
+                w.insert_chunk(c);
+            }
+            Some(SendWorld(Box::new(w)))
+        }
+        _ => {
+            notes.push("This world cannot be edited here yet (superflat or another dimension): view only.".into());
+            None
+        }
+    };
     Ok(LoadedWorld {
         name: name.into(),
         chunks,
@@ -232,5 +281,8 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>) -> Result<LoadedWor
         notes,
         meshes: Vec::new(),
         layout: Default::default(),
+        world,
+        colors: None,
+        fancy: true,
     })
 }

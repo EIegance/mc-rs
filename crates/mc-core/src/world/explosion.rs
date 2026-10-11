@@ -59,6 +59,12 @@ impl World {
         self.add_entity(Entity::PrimedTnt(t));
     }
 
+    /// `TntBlock.use` with flint and steel: the block is primed (`ignite(.., 1)`) and removed (`removeBlock`).
+    pub fn light_tnt_block(&mut self, x: i32, y: i32, z: i32) {
+        self.tnt_ignite(x, y, z);
+        self.set_block_with_metadata(x, y, z, 0, 0, 3);
+    }
+
     /// `TntBlock.ignite` with metadata 1 (`onBroken` from a signal): a primed TNT at the block centre, fuse 80.
     pub(super) fn tnt_ignite(&mut self, x: i32, y: i32, z: i32) {
         let t = PrimedTntEntity::new((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);

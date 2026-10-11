@@ -216,6 +216,10 @@ pub struct World {
     pub idle_timeout: i32,
     /// Whether entities have been ticked (container drops are refused from then on).
     pub entities_ticked: bool,
+    /// A log of the positions whose block or metadata changed, kept only while `track_dirty` is set (the client uses
+    /// it to rebuild the meshes of the changed sections; nothing in the port reads it).
+    pub dirty: Vec<(i32, i32, i32)>,
+    pub track_dirty: bool,
     /// `ServerWorld.blockEvents` (two queues) and `nextBlockEventQueueIndex`.
     pub block_events: [Vec<pistons::BlockEvent>; 2],
     pub block_event_index: usize,
@@ -316,6 +320,8 @@ impl World {
             block_bounds: HashMap::new(),
             idle_timeout: 0,
             entities_ticked: false,
+            dirty: Vec::new(),
+            track_dirty: false,
             block_events: [Vec::new(), Vec::new()],
             block_event_index: 0,
             ticking_block_entities: false,
@@ -617,6 +623,16 @@ impl World {
             self.moving_list.extend(moving);
         }
         self.chunks.insert((chunk.x, chunk.z), chunk);
+    }
+
+    /// Every chunk in memory, by chunk position.
+    pub fn chunk_map(&self) -> &HashMap<(i32, i32), Chunk> {
+        &self.chunks
+    }
+
+    /// Whether `set_block_with_metadata` can place this block id (its callbacks are ported or verified no-ops).
+    pub fn can_place_id(id: i32) -> bool {
+        PLACEABLE.contains(&id)
     }
 
     pub fn chunk(&self, cx: i32, cz: i32) -> Option<&Chunk> {
@@ -937,6 +953,9 @@ impl World {
         }
         s.set_metadata(lx, y & 15, lz, metadata);
         let id = s.get_block(lx, y & 15, lz);
+        if self.track_dirty {
+            self.dirty.push((x, y, z));
+        }
         if id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
             // getBlockEntityAt creates a missing block entity; clearBlockCache / the cached metadata are not modelled
             self.get_block_entity(x, y, z);
@@ -1070,6 +1089,9 @@ impl World {
         if id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
             // getBlockEntityAt: create the block entity if missing (clearBlockCache: not modelled)
             self.get_block_entity(wx, y, wz);
+        }
+        if self.track_dirty {
+            self.dirty.push((wx, y, wz));
         }
         if id == 86 || id == 91 {
             // PumpkinBlock.onAdded (pumpkin and jack o'lantern): two snow blocks below make a snow golem; two iron blocks below with two more

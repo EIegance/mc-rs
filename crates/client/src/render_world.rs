@@ -14,14 +14,28 @@ use std::collections::HashMap;
 const ATLAS_SLOTS: u32 = 32;
 
 /// The atlas layout built while meshing (name -> slot); the images are loaded on the GL thread.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct AtlasLayout {
     pub names: Vec<String>,
     index: HashMap<String, u32>,
 }
 
 impl AtlasLayout {
-    fn slot(&mut self, name: &str) -> u32 {
+    /// A layout with these sprite names already in it (so that sections meshed later never need a new slot).
+    pub fn seeded(names: &[String]) -> Self {
+        let mut l = Self::default();
+        for n in names {
+            l.slot(n);
+        }
+        l
+    }
+
+    /// The slot of a sprite, if it is in the atlas.
+    pub fn lookup(&self, name: &str) -> Option<u32> {
+        self.index.get(name).copied()
+    }
+
+    pub fn slot(&mut self, name: &str) -> u32 {
         if let Some(&i) = self.index.get(name) {
             return i;
         }
@@ -32,7 +46,7 @@ impl AtlasLayout {
     }
 
     /// (u0, v0, u1, v1) of a slot.
-    fn uv(slot: u32) -> (f32, f32, f32, f32) {
+    pub fn uv(slot: u32) -> (f32, f32, f32, f32) {
         let s = 1.0 / ATLAS_SLOTS as f32;
         let (x, y) = ((slot % ATLAS_SLOTS) as f32, (slot / ATLAS_SLOTS) as f32);
         // half-texel inset against bleeding with nearest filtering
@@ -61,7 +75,7 @@ impl Colormaps {
     }
 
     /// `ColorizerGrass/Foliage.getColor(temperature, rainfall)`.
-    fn lookup(map: &[u32], temperature: f32, rainfall: f32) -> u32 {
+    pub fn lookup(map: &[u32], temperature: f32, rainfall: f32) -> u32 {
         let t = temperature.clamp(0.0, 1.0) as f64;
         let r = rainfall.clamp(0.0, 1.0) as f64 * t;
         let i = ((1.0 - t) * 255.0) as usize;
@@ -208,6 +222,8 @@ fn brightness(level: i32) -> f32 {
 
 enum Model {
     Cube { tex: [&'static str; 6], tint: [Tint; 6], shape: [f32; 6] },
+    /// Several boxes (stairs, a piston head, thin blocks), each with its six textures (down, up, north, south, west, east).
+    Boxes(Vec<([&'static str; 6], [f32; 6])>),
     Cross { tex: &'static str, tint: Tint },
     Flat { tex: &'static str, tint: Tint },
     Liquid { tex: &'static str, tint: Tint },
@@ -328,7 +344,6 @@ fn model(id: i32, meta: i32, fancy: bool) -> Option<Model> {
             tint: [Tint::None; 6],
             shape: [0.0, 0.0, 0.0, 1.0, 0.9375, 1.0],
         },
-        61 | 62 => pillar("furnace_top", "furnace_top", "furnace_side"),
         66 => Model::Flat { tex: if meta >= 6 { "rail_normal_turned" } else { "rail_normal" }, tint: Tint::None },
         73 | 74 => cube("redstone_ore"),
         78 => Model::Cube {
@@ -370,6 +385,96 @@ fn model(id: i32, meta: i32, fancy: bool) -> Option<Model> {
         170 => pillar("hay_block_top", "hay_block_top", "hay_block_side"),
         172 => cube("hardened_clay"),
         173 => cube("coal_block"),
+        // pistons: the piston face towards the facing, the plate (or the inner face when extended) shows
+        29 | 33 => {
+            let f = (meta & 7) as usize;
+            let top = if id == 29 { "piston_top_sticky" } else { "piston_top_normal" };
+            let mut tex = ["piston_side"; 6];
+            tex[f.min(5)] = if meta & 8 != 0 { "piston_inner" } else { top };
+            tex[[1, 0, 3, 2, 5, 4][f.min(5)]] = "piston_bottom";
+            let mut shape = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+            if meta & 8 != 0 {
+                match f {
+                    0 => shape[1] = 0.25,
+                    1 => shape[4] = 0.75,
+                    2 => shape[2] = 0.25,
+                    3 => shape[5] = 0.75,
+                    4 => shape[0] = 0.25,
+                    _ => shape[3] = 0.75,
+                }
+            }
+            Model::Cube { tex, tint: [Tint::None; 6], shape }
+        }
+        34 => {
+            let f = (meta & 7) as usize;
+            let top = if meta & 8 != 0 { "piston_top_sticky" } else { "piston_top_normal" };
+            let (plate, rod): ([f32; 6], [f32; 6]) = match f {
+                0 => ([0.0, 0.0, 0.0, 1.0, 0.25, 1.0], [0.375, 0.25, 0.375, 0.625, 1.0, 0.625]),
+                1 => ([0.0, 0.75, 0.0, 1.0, 1.0, 1.0], [0.375, 0.0, 0.375, 0.625, 0.75, 0.625]),
+                2 => ([0.0, 0.0, 0.0, 1.0, 1.0, 0.25], [0.25, 0.375, 0.25, 0.75, 0.625, 1.0]),
+                3 => ([0.0, 0.0, 0.75, 1.0, 1.0, 1.0], [0.25, 0.375, 0.0, 0.75, 0.625, 0.75]),
+                4 => ([0.0, 0.0, 0.0, 0.25, 1.0, 1.0], [0.375, 0.25, 0.25, 0.625, 0.75, 1.0]),
+                _ => ([0.75, 0.0, 0.0, 1.0, 1.0, 1.0], [0.0, 0.375, 0.25, 0.75, 0.625, 0.75]),
+            };
+            let mut p = ["piston_side"; 6];
+            p[f.min(5)] = top;
+            p[[1, 0, 3, 2, 5, 4][f.min(5)]] = "piston_inner";
+            Model::Boxes(vec![(p, plate), (["piston_side"; 6], rod)])
+        }
+        // a block in transit is not drawn (it lasts two ticks)
+        36 => return None,
+        // stairs
+        53 => stairs("planks_oak", meta),
+        67 => stairs("cobblestone", meta),
+        108 => stairs("brick", meta),
+        109 => stairs("stonebrick", meta),
+        114 => stairs("nether_brick", meta),
+        128 => stairs("sandstone_normal", meta),
+        134 => stairs("planks_spruce", meta),
+        135 => stairs("planks_birch", meta),
+        136 => stairs("planks_jungle", meta),
+        156 => stairs("quartz_block_side", meta),
+        85 => Model::Boxes(vec![(["planks_oak"; 6], [0.375, 0.0, 0.375, 0.625, 1.0, 0.625])]),
+        113 => Model::Boxes(vec![(["nether_brick"; 6], [0.375, 0.0, 0.375, 0.625, 1.0, 0.625])]),
+        75 => Model::Cross { tex: "redstone_torch_off", tint: Tint::None },
+        76 => Model::Cross { tex: "redstone_torch_on", tint: Tint::None },
+        69 => Model::Cross { tex: "lever", tint: Tint::None },
+        51 => Model::Cross { tex: "fire_layer_0", tint: Tint::None },
+        55 => Model::Flat { tex: "redstone_dust_line", tint: Tint::Fixed(if meta > 0 { 0xFF3030 } else { 0x800000 }) },
+        27 => Model::Flat { tex: if meta & 8 != 0 { "rail_golden_powered" } else { "rail_golden" }, tint: Tint::None },
+        28 => Model::Flat { tex: if meta & 8 != 0 { "rail_detector_powered" } else { "rail_detector" }, tint: Tint::None },
+        157 => Model::Flat { tex: if meta & 8 != 0 { "rail_activator_powered" } else { "rail_activator" }, tint: Tint::None },
+        93 | 94 => {
+            let t = if id == 94 { "repeater_on" } else { "repeater_off" };
+            Model::Boxes(vec![(["stone_slab_top", t, "stone_slab_side", "stone_slab_side", "stone_slab_side", "stone_slab_side"], [0.0, 0.0, 0.0, 1.0, 0.125, 1.0])])
+        }
+        23 | 158 | 61 | 62 => {
+            let f = (meta & 7) as usize;
+            let front = match id {
+                23 => "dispenser_front_horizontal",
+                158 => "dropper_front_horizontal",
+                61 => "furnace_front_off",
+                _ => "furnace_front_on",
+            };
+            let mut tex = ["furnace_side"; 6];
+            tex[0] = "furnace_top";
+            tex[1] = "furnace_top";
+            if (2..=5).contains(&f) {
+                tex[f] = front;
+            }
+            Model::Cube { tex, tint: [Tint::None; 6], shape: full() }
+        }
+        91 => {
+            let mut tex = ["pumpkin_side"; 6];
+            tex[0] = "pumpkin_top";
+            tex[1] = "pumpkin_top";
+            tex[[3, 4, 2, 5][(meta & 3) as usize]] = "pumpkin_face_on";
+            Model::Cube { tex, tint: [Tint::None; 6], shape: full() }
+        }
+        101 => Model::Boxes(vec![(["iron_bars"; 6], [0.4375, 0.0, 0.0, 0.5625, 1.0, 1.0]), (["iron_bars"; 6], [0.0, 0.0, 0.4375, 1.0, 1.0, 0.5625])]),
+        102 => Model::Boxes(vec![(["glass"; 6], [0.4375, 0.0, 0.0, 0.5625, 1.0, 1.0]), (["glass"; 6], [0.0, 0.0, 0.4375, 1.0, 1.0, 0.5625])]),
+        151 => Model::Boxes(vec![(["daylight_detector_side", "daylight_detector_top", "daylight_detector_side", "daylight_detector_side", "daylight_detector_side", "daylight_detector_side"], [0.0, 0.0, 0.0, 1.0, 0.375, 1.0])]),
+        116 => Model::Boxes(vec![(["enchanting_table_bottom", "enchanting_table_top", "enchanting_table_side", "enchanting_table_side", "enchanting_table_side", "enchanting_table_side"], [0.0, 0.0, 0.0, 1.0, 0.75, 1.0])]),
         _ => {
             // other blocks: their sprite as a cube when they render as one, else skipped
             let p = block::by_id(id)?;
@@ -386,6 +491,19 @@ fn model(id: i32, meta: i32, fancy: bool) -> Option<Model> {
         }
     };
     Some(m)
+}
+
+/// A stairs block: a half slab and the half step on the high side (`meta & 3`: east, west, south, north; `& 4` upside down).
+fn stairs(tex: &'static str, meta: i32) -> Model {
+    let up = meta & 4 != 0;
+    let (y0, y1, s0, s1) = if up { (0.5, 1.0, 0.0, 0.5) } else { (0.0, 0.5, 0.5, 1.0) };
+    let step = match meta & 3 {
+        0 => [0.5, s0, 0.0, 1.0, s1, 1.0],
+        1 => [0.0, s0, 0.0, 0.5, s1, 1.0],
+        2 => [0.0, s0, 0.5, 1.0, s1, 1.0],
+        _ => [0.0, s0, 0.0, 1.0, s1, 0.5],
+    };
+    Model::Boxes(vec![([tex; 6], [0.0, y0, 0.0, 1.0, y1, 1.0]), ([tex; 6], step)])
 }
 
 fn full() -> [f32; 6] {
@@ -440,6 +558,48 @@ fn rgb(c: u32, f: f32) -> [f32; 3] {
     [(c >> 16 & 255) as f32 / 255.0 * f, (c >> 8 & 255) as f32 / 255.0 * f, (c & 255) as f32 / 255.0 * f]
 }
 
+
+/// The faces of one box of a block (`BlockRenderer.renderStandardBlock` for a box): culled against opaque neighbours
+/// where the box reaches the block's edge, lit from the neighbour (or the block itself inside).
+#[allow(clippy::too_many_arguments)]
+fn emit_cube(
+    out: &mut Out,
+    view: &View,
+    id: i32,
+    tex: [&'static str; 6],
+    tint: [Tint; 6],
+    shape: [f32; 6],
+    origin: [f32; 3],
+    (x, y, z): (i32, i32, i32),
+    pass: usize,
+    translucent: bool,
+) {
+    for (d, &(dx, dy, dz)) in DIRS.iter().enumerate() {
+        let at_edge = match d {
+            0 => shape[1] <= 0.0,
+            1 => shape[4] >= 1.0,
+            2 => shape[2] <= 0.0,
+            3 => shape[5] >= 1.0,
+            4 => shape[0] <= 0.0,
+            _ => shape[3] >= 1.0,
+        };
+        let nb = view.block(x + dx, y + dy, z + dz);
+        if at_edge && view.hides(id, nb) {
+            continue;
+        }
+        let light = if at_edge { view.light(x + dx, y + dy, z + dz) } else { view.light(x, y, z) };
+        let f = SHADE[d] * brightness(light);
+        let tc = view.tint(tint[d], x, z);
+        let corners = face_quad(d, shape);
+        let uvs = corners.map(|p| face_uv(d, p));
+        out.quad(pass, tex[d], corners, uvs, origin, rgb(tc, f), if translucent { 200 } else { 255 });
+        if id == 2 && d >= 2 && view.fancy {
+            let g = view.tint(Tint::Grass, x, z);
+            out.quad(0, "grass_side_overlay", corners, uvs, origin, rgb(g, f), 255);
+        }
+    }
+}
+
 /// Meshes one 16x16x16 section; None when it draws nothing.
 fn mesh_section(view: &View, layout: &mut AtlasLayout, cx: i32, sy: i32, cz: i32) -> Option<SectionMesh> {
     let chunk = view.chunks.get(&(cx, cz))?;
@@ -460,29 +620,11 @@ fn mesh_section(view: &View, layout: &mut AtlasLayout, cx: i32, sy: i32, cz: i32
                 let pass = translucent as usize;
                 match m {
                     Model::Cube { tex, tint, shape } => {
-                        for (d, &(dx, dy, dz)) in DIRS.iter().enumerate() {
-                            let at_edge = match d {
-                                0 => shape[1] <= 0.0,
-                                1 => shape[4] >= 1.0,
-                                2 => shape[2] <= 0.0,
-                                3 => shape[5] >= 1.0,
-                                4 => shape[0] <= 0.0,
-                                _ => shape[3] >= 1.0,
-                            };
-                            let nb = view.block(x + dx, y + dy, z + dz);
-                            if at_edge && view.hides(id, nb) {
-                                continue;
-                            }
-                            let light = if at_edge { view.light(x + dx, y + dy, z + dz) } else { view.light(x, y, z) };
-                            let f = SHADE[d] * brightness(light);
-                            let tc = view.tint(tint[d], x, z);
-                            let corners = face_quad(d, shape);
-                            let uvs = corners.map(|p| face_uv(d, p));
-                            out.quad(pass, tex[d], corners, uvs, origin, rgb(tc, f), if translucent { 200 } else { 255 });
-                            if id == 2 && d >= 2 && view.fancy {
-                                let g = view.tint(Tint::Grass, x, z);
-                                out.quad(0, "grass_side_overlay", corners, uvs, origin, rgb(g, f), 255);
-                            }
+                        emit_cube(&mut out, view, id, tex, tint, shape, origin, (x, y, z), pass, translucent);
+                    }
+                    Model::Boxes(parts) => {
+                        for (tex, shape) in parts {
+                            emit_cube(&mut out, view, id, tex, [Tint::None; 6], shape, origin, (x, y, z), pass, translucent);
                         }
                     }
                     Model::Cross { tex, tint } => {
@@ -542,10 +684,21 @@ fn mesh_section(view: &View, layout: &mut AtlasLayout, cx: i32, sy: i32, cz: i32
     Some(SectionMesh { cx, sy, cz, passes: out.passes })
 }
 
-/// Meshes every section of the loaded chunks.
-pub fn mesh_all(chunks: &HashMap<(i32, i32), Chunk>, colors: &Colormaps, fancy: bool) -> (Vec<SectionMesh>, AtlasLayout) {
+/// Meshes the given sections (chunk x, section y, chunk z); None where a section draws nothing.
+pub fn mesh_sections(
+    chunks: &HashMap<(i32, i32), Chunk>,
+    colors: &Colormaps,
+    fancy: bool,
+    layout: &mut AtlasLayout,
+    keys: &[(i32, i32, i32)],
+) -> Vec<((i32, i32, i32), Option<SectionMesh>)> {
     let view = View { chunks, colors, fancy };
-    let mut layout = AtlasLayout::default();
+    keys.iter().map(|&(cx, sy, cz)| ((cx, sy, cz), mesh_section(&view, layout, cx, sy, cz))).collect()
+}
+
+/// Meshes every section of the loaded chunks.
+pub fn mesh_all(chunks: &HashMap<(i32, i32), Chunk>, colors: &Colormaps, fancy: bool, mut layout: AtlasLayout) -> (Vec<SectionMesh>, AtlasLayout) {
+    let view = View { chunks, colors, fancy };
     let mut keys: Vec<_> = chunks.keys().copied().collect();
     keys.sort();
     let mut meshes = Vec::new();
@@ -562,7 +715,31 @@ pub fn mesh_all(chunks: &HashMap<(i32, i32), Chunk>, colors: &Colormaps, fancy: 
 /// The compiled world: the atlas texture and two display lists per section.
 pub struct WorldRenderer {
     atlas: Texture,
-    sections: Vec<(i32, i32, i32, [u32; 2])>,
+    sections: HashMap<(i32, i32, i32), [u32; 2]>,
+}
+
+/// Compiles the passes of a section mesh into display lists (0: none).
+fn compile(m: &SectionMesh) -> [u32; 2] {
+    let mut lists = [0u32; 2];
+    for (p, verts) in m.passes.iter().enumerate() {
+        if verts.is_empty() {
+            continue;
+        }
+        unsafe {
+            let id = gl::GenLists(1);
+            gl::NewList(id, gl::COMPILE);
+            gl::Begin(gl::QUADS);
+            for v in verts {
+                gl::Color4ub(v.color[0], v.color[1], v.color[2], v.color[3]);
+                gl::TexCoord2f(v.uv[0], v.uv[1]);
+                gl::Vertex3f(v.pos[0], v.pos[1], v.pos[2]);
+            }
+            gl::End();
+            gl::EndList();
+            lists[p] = id;
+        }
+    }
+    lists
 }
 
 impl WorldRenderer {
@@ -596,30 +773,30 @@ impl WorldRenderer {
             }
         }
         let atlas = Texture::upload(&Image { width: size, height: size, rgba });
-        let mut sections = Vec::with_capacity(meshes.len());
+        let mut sections = HashMap::with_capacity(meshes.len());
         for m in meshes {
-            let mut lists = [0u32; 2];
-            for (p, verts) in m.passes.iter().enumerate() {
-                if verts.is_empty() {
-                    continue;
-                }
-                unsafe {
-                    let id = gl::GenLists(1);
-                    gl::NewList(id, gl::COMPILE);
-                    gl::Begin(gl::QUADS);
-                    for v in verts {
-                        gl::Color4ub(v.color[0], v.color[1], v.color[2], v.color[3]);
-                        gl::TexCoord2f(v.uv[0], v.uv[1]);
-                        gl::Vertex3f(v.pos[0], v.pos[1], v.pos[2]);
-                    }
-                    gl::End();
-                    gl::EndList();
-                    lists[p] = id;
-                }
-            }
-            sections.push((m.cx, m.sy, m.cz, lists));
+            sections.insert((m.cx, m.sy, m.cz), compile(m));
         }
         Self { atlas, sections }
+    }
+
+    /// Replaces (or removes) the compiled lists of one section.
+    pub fn replace(&mut self, key: (i32, i32, i32), mesh: Option<&SectionMesh>) {
+        if let Some(old) = self.sections.remove(&key) {
+            for l in old {
+                if l != 0 {
+                    unsafe { gl::DeleteLists(l, 1) };
+                }
+            }
+        }
+        if let Some(m) = mesh {
+            self.sections.insert(key, compile(m));
+        }
+    }
+
+    /// The GL name of the atlas (icons and entities are drawn from it).
+    pub fn atlas_id(&self) -> u32 {
+        self.atlas.0
     }
 
     /// Draws the sections within `far` blocks of the camera (pass 0 with alpha test, then pass 1 blended).
@@ -633,7 +810,7 @@ impl WorldRenderer {
                     gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
                 }
             }
-            for &(cx, sy, cz, lists) in &self.sections {
+            for (&(cx, sy, cz), lists) in &self.sections {
                 if lists[pass] == 0 {
                     continue;
                 }
@@ -657,8 +834,8 @@ impl WorldRenderer {
 impl Drop for WorldRenderer {
     fn drop(&mut self) {
         unsafe {
-            for &(_, _, _, lists) in &self.sections {
-                for l in lists {
+            for lists in self.sections.values() {
+                for &l in lists {
                     if l != 0 {
                         gl::DeleteLists(l, 1);
                     }
@@ -666,5 +843,157 @@ impl Drop for WorldRenderer {
             }
             gl::DeleteTextures(1, &self.atlas.0);
         }
+    }
+}
+
+// ---- icons and entities (immediate mode, from the atlas)
+
+/// The colour a tint stands for when no biome is at hand (plains).
+fn tint_color(tint: Tint, colors: &Colormaps) -> u32 {
+    match tint {
+        Tint::Grass => Colormaps::lookup(&colors.grass, 0.8, 0.4) & 0xFFFFFF,
+        Tint::Foliage => Colormaps::lookup(&colors.foliage, 0.8, 0.4) & 0xFFFFFF,
+        Tint::Fixed(c) => c,
+        Tint::None | Tint::Water => 0xFFFFFF,
+    }
+}
+
+/// How a block looks as an inventory icon: an isometric cube (top, left and right faces) or a flat sprite.
+pub enum Icon {
+    Cube { top: (&'static str, u32), left: (&'static str, u32), right: (&'static str, u32) },
+    Sprite { tex: &'static str, color: u32 },
+}
+
+/// The icon of a block, None when the preview does not draw the block.
+pub fn icon_of(id: i32, meta: i32, colors: &Colormaps) -> Option<Icon> {
+    let meta = if matches!(id, 29 | 33) { 1 } else { meta };
+    Some(match model(id, meta, true)? {
+        Model::Boxes(parts) => {
+            let t = parts[0].0;
+            Icon::Cube { top: (t[1], 0xFFFFFF), left: (t[3], 0xFFFFFF), right: (t[5], 0xFFFFFF) }
+        }
+        Model::Cube { tex, tint, .. } => Icon::Cube {
+            top: (tex[1], tint_color(tint[1], colors)),
+            left: (tex[3], tint_color(tint[3], colors)),
+            right: (tex[5], tint_color(tint[5], colors)),
+        },
+        Model::Cross { tex, tint } | Model::Flat { tex, tint } | Model::Liquid { tex, tint } => {
+            Icon::Sprite { tex, color: tint_color(tint, colors) }
+        }
+    })
+}
+
+fn sprite_uv(layout: &AtlasLayout, tex: &str) -> (f32, f32, f32, f32) {
+    AtlasLayout::uv(layout.lookup(tex).unwrap_or(0))
+}
+
+/// Draws an icon at (x, y) in GUI coordinates, `size` pixels wide; the atlas must be bound.
+pub fn draw_icon(layout: &AtlasLayout, icon: &Icon, x: f32, y: f32, size: f32) {
+    let s = size;
+    unsafe {
+        gl::Begin(gl::QUADS);
+        match icon {
+            Icon::Sprite { tex, color } => {
+                let (u0, v0, u1, v1) = sprite_uv(layout, tex);
+                let c = rgb(*color, 1.0);
+                gl::Color3f(c[0], c[1], c[2]);
+                gl::TexCoord2f(u0, v0);
+                gl::Vertex2f(x, y);
+                gl::TexCoord2f(u0, v1);
+                gl::Vertex2f(x, y + s);
+                gl::TexCoord2f(u1, v1);
+                gl::Vertex2f(x + s, y + s);
+                gl::TexCoord2f(u1, v0);
+                gl::Vertex2f(x + s, y);
+            }
+            Icon::Cube { top, left, right } => {
+                let cx = x + s / 2.0;
+                // (tex, shade, the four corners as (px, py, u, v))
+                type Corner = (f32, f32, f32, f32);
+                let faces: [(&(&str, u32), f32, [Corner; 4]); 3] = [
+                    (top, 1.0, [(cx, y, 0.0, 0.0), (x + s, y + s * 0.25, 1.0, 0.0), (cx, y + s * 0.5, 1.0, 1.0), (x, y + s * 0.25, 0.0, 1.0)]),
+                    (left, 0.8, [(x, y + s * 0.25, 0.0, 0.0), (cx, y + s * 0.5, 1.0, 0.0), (cx, y + s, 1.0, 1.0), (x, y + s * 0.75, 0.0, 1.0)]),
+                    (right, 0.6, [(cx, y + s * 0.5, 0.0, 0.0), (x + s, y + s * 0.25, 1.0, 0.0), (x + s, y + s * 0.75, 1.0, 1.0), (cx, y + s, 0.0, 1.0)]),
+                ];
+                for (t, shade, pts) in faces {
+                    let (u0, v0, u1, v1) = sprite_uv(layout, t.0);
+                    let c = rgb(t.1, shade);
+                    gl::Color3f(c[0], c[1], c[2]);
+                    for (px, py, u, v) in pts {
+                        gl::TexCoord2f(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v);
+                        gl::Vertex2f(px, py);
+                    }
+                }
+            }
+        }
+        gl::End();
+    }
+}
+
+/// Draws a block as a cube of edge `size` centred on the origin of the current matrix (an entity); the atlas must
+/// be bound. `flash` draws it unshaded (a primed TNT's white flash).
+pub fn draw_block_cube(layout: &AtlasLayout, colors: &Colormaps, id: i32, meta: i32, size: f32, flash: bool) {
+    let (tex, tint, shape): ([&str; 6], [Tint; 6], [f32; 6]) = match model(id, meta, true) {
+        Some(Model::Cube { tex, tint, shape }) => (tex, tint, shape),
+        Some(Model::Boxes(parts)) => (parts[0].0, [Tint::None; 6], parts[0].1),
+        Some(Model::Cross { tex, .. } | Model::Flat { tex, .. } | Model::Liquid { tex, .. }) => ([tex; 6], [Tint::None; 6], full()),
+        None => (["stone"; 6], [Tint::None; 6], full()),
+    };
+    let _ = shape;
+    unsafe {
+        gl::Begin(gl::QUADS);
+        for (d, &shade_d) in SHADE.iter().enumerate() {
+            let (u0, v0, u1, v1) = sprite_uv(layout, tex[d]);
+            let shade = if flash { 1.0 } else { shade_d };
+            let c = rgb(tint_color(tint[d], colors), shade);
+            gl::Color3f(c[0], c[1], c[2]);
+            let quad = face_quad(d, full());
+            for p in quad {
+                let (u, v) = face_uv(d, p);
+                gl::TexCoord2f(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v);
+                gl::Vertex3f((p[0] - 0.5) * size, (p[1] - 0.5) * size, (p[2] - 0.5) * size);
+            }
+        }
+        gl::End();
+    }
+}
+
+/// A small untextured cube (an item that is not a block).
+pub fn draw_plain_cube(size: f32, color: [f32; 3]) {
+    unsafe {
+        gl::Disable(gl::TEXTURE_2D);
+        gl::Begin(gl::QUADS);
+        for (d, &shade) in SHADE.iter().enumerate() {
+            gl::Color3f(color[0] * shade, color[1] * shade, color[2] * shade);
+            for p in face_quad(d, full()) {
+                gl::Vertex3f((p[0] - 0.5) * size, (p[1] - 0.5) * size, (p[2] - 0.5) * size);
+            }
+        }
+        gl::End();
+        gl::Enable(gl::TEXTURE_2D);
+    }
+}
+
+/// The wire frame of the targeted block (slightly larger than the block).
+pub fn draw_outline(bounds: [f32; 6]) {
+    let e = 0.002;
+    let [x0, y0, z0, x1, y1, z1] = bounds;
+    let (x0, y0, z0, x1, y1, z1) = (x0 - e, y0 - e, z0 - e, x1 + e, y1 + e, z1 + e);
+    unsafe {
+        gl::Disable(gl::TEXTURE_2D);
+        gl::LineWidth(2.0);
+        gl::Color4f(0.0, 0.0, 0.0, 0.4);
+        gl::Begin(gl::LINES);
+        let edges = [
+            ([x0, y0, z0], [x1, y0, z0]), ([x0, y1, z0], [x1, y1, z0]), ([x0, y0, z1], [x1, y0, z1]), ([x0, y1, z1], [x1, y1, z1]),
+            ([x0, y0, z0], [x0, y1, z0]), ([x1, y0, z0], [x1, y1, z0]), ([x0, y0, z1], [x0, y1, z1]), ([x1, y0, z1], [x1, y1, z1]),
+            ([x0, y0, z0], [x0, y0, z1]), ([x1, y0, z0], [x1, y0, z1]), ([x0, y1, z0], [x0, y1, z1]), ([x1, y1, z0], [x1, y1, z1]),
+        ];
+        for (a, b) in edges {
+            gl::Vertex3f(a[0], a[1], a[2]);
+            gl::Vertex3f(b[0], b[1], b[2]);
+        }
+        gl::End();
+        gl::Enable(gl::TEXTURE_2D);
     }
 }
