@@ -203,6 +203,8 @@ pub struct World {
     pub block_bounds: HashMap<i32, [f64; 6]>,
     /// `ServerWorld.idleTimeout`: with no players, entities stop ticking after 1200 calls.
     pub idle_timeout: i32,
+    /// Whether entities have been ticked (container drops are refused from then on).
+    pub entities_ticked: bool,
     /// Witches placed by witch huts (x, y, z). Entities are not ported.
     pub spawned_witches: Vec<(i32, i32, i32)>,
     /// `RedstoneWireBlock.shouldSignal` (a field of the block object, cleared while a wire measures its input).
@@ -281,6 +283,7 @@ impl World {
             item_spawns: Vec::new(),
             block_bounds: HashMap::new(),
             idle_timeout: 0,
+            entities_ticked: false,
             wire_should_signal: true,
             wire_neighbors: mc_jvm::JavaHashMap::new(),
             dropped_items: Vec::new(),

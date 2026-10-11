@@ -138,18 +138,18 @@ fn fall_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 
 }
 
 /// The probe's `itemSetups` (see ServerProbe.itemSetups): item targets, Random(81).
-fn item_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 8] {
+fn item_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 11] {
     let r = mc_jvm::JavaRandom::new(81);
     let (sx, sz) = spawn;
-    let mut counts = [0usize; 8];
-    let item = |w: &mut mc_core::world::World, x: f64, y: f64, z: f64, count: i32| {
-        let e = mc_core::entity::ItemEntity::new(x, y, z, mc_core::item::ItemStack::new(4, count, 0));
+    let mut counts = [0usize; 11];
+    let item = |w: &mut mc_core::world::World, x: f64, y: f64, z: f64, id: i32, count: i32, damage: i32| {
+        let e = mc_core::entity::ItemEntity::new(x, y, z, mc_core::item::ItemStack::new(id, count, damage));
         w.add_entity(mc_core::entity::Entity::Item(e));
     };
     for _ in 0..140 {
         let x = sx - 40 + r.next_int_bounded(81);
         let z = sz - 40 + r.next_int_bounded(81);
-        let kind = r.next_int_bounded(8);
+        let kind = r.next_int_bounded(11);
         let count = 1 + r.next_int_bounded(3);
         let y = top_of(world, x, z);
         if !(2..=240).contains(&y) {
@@ -180,9 +180,22 @@ fn item_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 
             }
             _ => {}
         }
-        item(world, x as f64 + 0.5, y as f64 + 0.5 + lift, z as f64 + 0.5, count);
-        if kind == 6 {
-            item(world, x as f64 + 0.8, y as f64 + 0.5, z as f64 + 0.5, count);
+        let (fx, fy, fz) = (x as f64, y as f64, z as f64);
+        if kind == 8 {
+            item(world, fx + 0.5, fy + 0.5, fz + 0.5, 4, 40, 0);
+            item(world, fx + 0.8, fy + 0.5, fz + 0.5, 4, 40, 0);
+        } else if kind == 9 {
+            item(world, fx + 0.5, fy + 0.5, fz + 0.5, 35, count, 0);
+            item(world, fx + 0.8, fy + 0.5, fz + 0.5, 35, count, 1);
+            item(world, fx + 0.5, fy + 0.5, fz + 0.8, 35, 1, 0);
+        } else {
+            item(world, fx + 0.5, fy + 0.5 + lift, fz + 0.5, 4, count, 0);
+            if kind == 6 || kind == 10 {
+                item(world, fx + 0.8, fy + 0.5, fz + 0.5, 4, count, 0);
+            }
+            if kind == 10 {
+                item(world, fx + 1.1, fy + 0.5, fz + 0.5, 4, 1, 0);
+            }
         }
     }
     counts
@@ -239,9 +252,10 @@ fn item_state(world: &mc_core::world::World) -> (i32, i64) {
         for v in [b.x, b.y, b.z, b.velocity_x, b.velocity_y, b.velocity_z] {
             h = h.wrapping_mul(31).wrapping_add(v.to_bits() as i64);
         }
-        for v in [it.age, it.pickup_delay, it.health, it.stack.id, it.stack.size, b.on_ground as i32] {
+        for v in [it.age, it.pickup_delay, it.health, it.stack.id, it.stack.size, b.on_ground as i32, b.on_fire_timer] {
             h = h.wrapping_mul(31).wrapping_add(v as i64);
         }
+        h = h.wrapping_mul(31).wrapping_add(it.random.internal_seed());
     }
     (n, h)
 }

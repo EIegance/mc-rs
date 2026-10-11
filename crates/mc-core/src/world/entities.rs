@@ -101,6 +101,7 @@ impl World {
     pub fn tick_entities(&mut self) {
         // with players: spawners spawn (World.random), ender chests queue block events - not ported
         assert!(self.players.is_empty(), "ticking entities with players present is not ported");
+        self.entities_ticked = true;
         let idle = self.idle_timeout;
         self.idle_timeout += 1;
         if idle >= 1200 {

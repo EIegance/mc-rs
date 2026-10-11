@@ -951,4 +951,9 @@ tie-breaks, powered rails.
   every tick (up to 228 items at once, 313 added) and in all final chunks. Mutants 21 of 24 caught; not exercised:
   the liquid surface-height check, `(int)` versus floor (negative coordinates crossing 0), slab bounds state.
 - **Not ported:** merging stacks with NBT (refused), portals, pickup (no players), hoppers.
+- **Review follow-up:** containers' contents dropped while entities tick are refused (vanilla scatters them with the
+  block's unseeded Random); the item hash now also covers each item's fire timer and Random state; set-ups add merges
+  that do not fit (40 + 40), differing metadata (wool), and chains of three. Not exercised: the fizz of a burning item
+  in rain, the void, the 6000-tick despawn (entities stop at the 1200-tick idle timeout), push-out tie-breaks, the
+  liquid surface check, the lava box's exact height.
 

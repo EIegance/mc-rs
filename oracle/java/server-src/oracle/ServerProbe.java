@@ -405,14 +405,16 @@ public final class ServerProbe {
      * World.addEntity at the block centre + (0.5, 0.5 + lift, 0.5)), kind = nextInt(8): 0 an item on the ground; 1 flowing
      * water at y and an item in it; 2 flowing lava and an item in it; 3 fire and an item on it; 4 ice under an item
      * lifted by 1; 5 stone at y and an item inside it; 6 two items of the same stack side by side (+0.3 in x); 7 a
-     * cactus and an item lifted by 1.2 above it. Each item is cobblestone (4), count 1 + nextInt(3).
+     * cactus and an item lifted by 1.2 above it; 8 two stacks of 40 side by side (too many to merge); 9 white and orange
+     * wool side by side (metadata differs: no merge) plus a second white one; 10 three stacks in a row (+0.3, +0.6).
+     * Items are cobblestone (4), count 1 + nextInt(3), unless stated.
      */
     static void itemSetups(net.minecraft.world.World world) {
         java.util.Random r = new java.util.Random(81);
         int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
         for (int k = 0; k < 140; k++) {
             int x = sx - 40 + r.nextInt(81), z = sz - 40 + r.nextInt(81);
-            int kind = r.nextInt(8);
+            int kind = r.nextInt(11);
             int count = 1 + r.nextInt(3);
             int y = top(world, x, z);
             if (y < 2 || y > 240) continue;
@@ -428,13 +430,23 @@ public final class ServerProbe {
                 world.setBlockWithMetadata(x, y, z, 81, 0, 3);
                 lift = 1.2;
             }
-            item(world, x + 0.5, y + 0.5 + lift, z + 0.5, count);
-            if (kind == 6) item(world, x + 0.8, y + 0.5, z + 0.5, count);
+            if (kind == 8) {
+                item(world, x + 0.5, y + 0.5, z + 0.5, 4, 40, 0);
+                item(world, x + 0.8, y + 0.5, z + 0.5, 4, 40, 0);
+            } else if (kind == 9) {
+                item(world, x + 0.5, y + 0.5, z + 0.5, 35, count, 0);
+                item(world, x + 0.8, y + 0.5, z + 0.5, 35, count, 1);
+                item(world, x + 0.5, y + 0.5, z + 0.8, 35, 1, 0);
+            } else {
+                item(world, x + 0.5, y + 0.5 + lift, z + 0.5, 4, count, 0);
+                if (kind == 6 || kind == 10) item(world, x + 0.8, y + 0.5, z + 0.5, 4, count, 0);
+                if (kind == 10) item(world, x + 1.1, y + 0.5, z + 0.5, 4, 1, 0);
+            }
         }
     }
 
-    static void item(net.minecraft.world.World world, double x, double y, double z, int count) {
-        world.addEntity(new net.minecraft.entity.ItemEntity(world, x, y, z, new net.minecraft.item.ItemStack(4, count, 0)));
+    static void item(net.minecraft.world.World world, double x, double y, double z, int id, int count, int damage) {
+        world.addEntity(new net.minecraft.entity.ItemEntity(world, x, y, z, new net.minecraft.item.ItemStack(id, count, damage)));
     }
 
     /** The first air above the column's top block. */
@@ -476,7 +488,8 @@ public final class ServerProbe {
      * Option "entities" (MinecraftServer.tickWorlds: tick() then tickEntities()), after every tick:
      *   entstate i:<tick> i:<falling blocks> l:<hash of each: x, y, z, velocityY bits, fallingTicks, onGround>
      *   entitem i:<tick> i:<item> i:<damage> i:<count>   each item entity added this tick, in order (ItemPinner)
-     *   itemstate i:<tick> i:<items> l:<hash of each: position, velocity, age, pickUpDelay, health, id, size, onGround>
+     *   itemstate i:<tick> i:<items> l:<hash of each: position, velocity, age, pickUpDelay, health, id, size, onGround,
+     *             onFireTimer, its Random's state>
      */
     static java.util.List<String> entityState(net.minecraft.server.world.ServerWorld world, int tick) {
         java.util.List<String> out = new java.util.ArrayList<String>();
@@ -502,6 +515,12 @@ public final class ServerProbe {
         try {
             java.lang.reflect.Field health = Names.field(net.minecraft.entity.ItemEntity.class, "health");
             health.setAccessible(true);
+            java.lang.reflect.Field rf = Names.field(net.minecraft.entity.Entity.class, "random");
+            rf.setAccessible(true);
+            java.lang.reflect.Field fire = Names.field(net.minecraft.entity.Entity.class, "onFireTimer");
+            fire.setAccessible(true);
+            java.lang.reflect.Field seed = java.util.Random.class.getDeclaredField("seed");
+            seed.setAccessible(true);
             for (Object o : world.entities) {
                 if (o instanceof net.minecraft.entity.ItemEntity && !((net.minecraft.entity.Entity) o).removed) {
                     net.minecraft.entity.ItemEntity e = (net.minecraft.entity.ItemEntity) o;
@@ -515,6 +534,8 @@ public final class ServerProbe {
                     ih = ih * 31 + s.id;
                     ih = ih * 31 + s.size;
                     ih = ih * 31 + (e.onGround ? 1 : 0);
+                    ih = ih * 31 + fire.getInt(e);
+                    ih = ih * 31 + ((java.util.concurrent.atomic.AtomicLong) seed.get(rf.get(e))).get();
                 }
             }
         } catch (ReflectiveOperationException ex) {

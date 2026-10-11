@@ -103,7 +103,12 @@ impl World {
                 Some(other) => panic!("ClassCastException: block entity of {old} expected, got {other:?}"),
             };
             if let Some(items) = items {
-                // each non-empty stack becomes item entities (split and placed with the block's unseeded Random)
+                // each non-empty stack becomes item entities (split and placed with the block's unseeded Random: not
+                // reproducible, so refused once entities tick - before that they are recorded only)
+                assert!(
+                    !(self.entities_ticked && items.iter().any(|s| s.is_some())),
+                    "a container's contents dropped while entities tick (the block's unseeded Random) is not ported"
+                );
                 for s in items.into_iter().flatten() {
                     self.dropped_items.push((x, y, z, s));
                 }
