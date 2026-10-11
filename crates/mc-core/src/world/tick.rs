@@ -7,8 +7,8 @@
 //! and ice, and three random block ticks per section with random-ticking blocks, positions from `randomTickLCG`.
 //!
 //! Not modelled: mob spawning (the oracle turns it off), chunk unloading (nothing is queued), the player chunk map,
-//! villages (doors come from villagers' positions), portal cleanup, block events (none are queued by what is
-//! ported - a piston would panic first). Entities are not ticked here (vanilla ticks them separately).
+//! villages (doors come from villagers' positions), portal cleanup. Block events (pistons) run at the end of the
+//! tick (`world::pistons`). Entities are not ticked here (vanilla ticks them separately).
 
 use super::*;
 
@@ -91,6 +91,7 @@ impl World {
         self.do_scheduled_ticks(false);
         self.tick_chunks();
         self.village_siege_tick();
+        self.do_block_events();
     }
 
     /// The ticking chunks in `HashSet` iteration order (as last built).

@@ -1,0 +1,632 @@
+//! Pistons, bug-for-bug: the server's block events (`ServerWorld.addBlockEvent` / `doBlockEvents`), the piston base's
+//! `checkExtended` / `doEvent` / push (`PistonBaseBlock`), the piston head (`PistonHeadBlock`), the moving block
+//! (`MovingBlock`) and its block entity (`MovingBlockEntity`) with the world's block-entity bookkeeping it needs:
+//! `World.getBlockEntity` / `setBlockEntity` / `removeBlockEntity` with the ticking list, the pending list and the
+//! removed flags, and the block-entity phase of `World.tickEntities`.
+//!
+//! Only moving blocks are kept in the world's ticking lists: the other block entities do nothing when ticked (see
+//! `World::check_block_entity_ticks`) and nothing sets or removes them while block entities tick (refused).
+//!
+//! Not ported (panics): entities hurt or put out on the way when a piston pushes them (`Entity.move`'s damage), stairs,
+//! panes and fences being moved (their collision boxes are several), `Block.dropItems` of a moving block whose
+//! block has no drop rule.
+
+use super::*;
+use crate::block_entity::{BlockEntity, MovingBlockEntity, MovingRef};
+use crate::chunk::BlockPos;
+use crate::entity::Aabb;
+use std::sync::Arc;
+
+/// `Directions.X_OFFSET`, `Y_OFFSET`, `Z_OFFSET` (down, up, north, south, west, east) and `OPPOSITE`.
+pub(super) const DX: [i32; 6] = [0, 0, 0, 0, -1, 1];
+pub(super) const DY: [i32; 6] = [-1, 1, 0, 0, 0, 0];
+pub(super) const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
+const OPPOSITE: [i32; 6] = [1, 0, 3, 2, 5, 4];
+
+const STICKY_PISTON: i32 = 29;
+const PISTON: i32 = 33;
+const PISTON_HEAD: i32 = 34;
+const MOVING_BLOCK: i32 = 36;
+
+/// `BlockEvent` (equal when every field is).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockEvent {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub block: i32,
+    pub kind: i32,
+    pub data: i32,
+}
+
+/// What `World.getBlockEntity` found.
+pub(super) enum Found {
+    None,
+    Moving(MovingRef),
+    /// A chest, spawner, dispenser or furnace (in the chunk's map).
+    Other,
+}
+
+fn at(m: &MovingRef, x: i32, y: i32, z: i32) -> bool {
+    let b = m.lock().unwrap();
+    !b.removed && b.x == x && b.y == y && b.z == z
+}
+
+impl World {
+    // ---- block events
+
+    /// `ServerWorld.addBlockEvent`: queued on the next queue unless an equal event is already there.
+    pub fn add_block_event(&mut self, x: i32, y: i32, z: i32, block: i32, kind: i32, data: i32) {
+        let e = BlockEvent { x, y, z, block, kind, data };
+        let q = &mut self.block_events[self.block_event_index];
+        if q.contains(&e) {
+            return;
+        }
+        q.push(e);
+    }
+
+    /// `ServerWorld.doBlockEvents`: while the current queue has events, switch queues and run them in order (their
+    /// own events go to the other queue, run next round).
+    pub(super) fn do_block_events(&mut self) {
+        while !self.block_events[self.block_event_index].is_empty() {
+            let i = self.block_event_index;
+            self.block_event_index ^= 1;
+            let list = std::mem::take(&mut self.block_events[i]);
+            for e in list {
+                // (the BlockEventPacket for nearby players is not modelled)
+                self.do_block_event(e);
+            }
+        }
+    }
+
+    /// `ServerWorld.doBlockEvent`: only if the block is still there; `Block.doEvent` (pistons only so far).
+    fn do_block_event(&mut self, e: BlockEvent) -> bool {
+        if self.get_block(e.x, e.y, e.z) != e.block {
+            return false;
+        }
+        match e.block {
+            STICKY_PISTON | PISTON => self.piston_do_event(e.block, e.x, e.y, e.z, e.kind, e.data),
+            other => panic!("Block.doEvent of block {other} not ported yet"),
+        }
+    }
+
+    // ---- the piston base
+
+    /// `PistonBaseBlock.onAdded`: with no block entity there, `checkExtended`.
+    pub(super) fn piston_on_added(&mut self, x: i32, y: i32, z: i32) {
+        if matches!(self.lookup_block_entity(x, y, z), Found::None) {
+            self.piston_check_extended(x, y, z);
+        }
+    }
+
+    /// `PistonBaseBlock.checkExtended`: a piston that should extend (and can) or retract queues a block event.
+    pub(super) fn piston_check_extended(&mut self, x: i32, y: i32, z: i32) {
+        let id = self.get_block(x, y, z);
+        let m = self.get_block_metadata(x, y, z);
+        let f = m & 7;
+        if f == 7 {
+            return;
+        }
+        let should = self.piston_should_extend(x, y, z, f);
+        let extended = m & 8 != 0;
+        if should && !extended {
+            if self.piston_can_extend(x, y, z, f) {
+                self.add_block_event(x, y, z, id, 0, f);
+            }
+        } else if !should && extended {
+            self.set_block_metadata(x, y, z, f, 2);
+            self.add_block_event(x, y, z, id, 1, f);
+        }
+    }
+
+    /// `PistonBaseBlock.doEvent(world, x, y, z, type, data)`: type 0 extends (pushing), 1 retracts (a sticky
+    /// piston pulls the block two away). Returns whether the event is sent on to clients.
+    fn piston_do_event(&mut self, id: i32, x: i32, y: i32, z: i32, kind: i32, data: i32) -> bool {
+        let should = self.piston_should_extend(x, y, z, data);
+        if should && kind == 1 {
+            self.set_block_metadata(x, y, z, data | 8, 2);
+            return false;
+        }
+        if !should && kind == 0 {
+            return false;
+        }
+        let d = data as usize;
+        if kind == 0 {
+            if !self.piston_push(id, x, y, z, data) {
+                return false;
+            }
+            self.set_block_metadata(x, y, z, data | 8, 2);
+            // playSound(..., "tile.piston.out", 0.5F, random.nextFloat() * 0.25F + 0.6F)
+            self.random.next_float();
+        } else if kind == 1 {
+            let (fx, fy, fz) = (x + DX[d], y + DY[d], z + DZ[d]);
+            if let Found::Moving(m) = self.lookup_block_entity(fx, fy, fz) {
+                self.moving_finish(&m);
+            }
+            self.set_block_with_metadata(x, y, z, MOVING_BLOCK, data, 3);
+            self.set_moving_block_entity(x, y, z, MovingBlockEntity::create(id, data, data, false, true));
+            if id == STICKY_PISTON {
+                let (x2, y2, z2) = (x + DX[d] * 2, y + DY[d] * 2, z + DZ[d] * 2);
+                let mut b = self.get_block(x2, y2, z2);
+                let mut meta = self.get_block_metadata(x2, y2, z2);
+                let mut finished = false;
+                if b == MOVING_BLOCK {
+                    if let Found::Moving(m) = self.lookup_block_entity(x2, y2, z2) {
+                        let (facing, extending) = {
+                            let mb = m.lock().unwrap();
+                            (mb.facing, mb.extending)
+                        };
+                        if facing == data && extending {
+                            self.moving_finish(&m);
+                            let mb = m.lock().unwrap();
+                            b = mb.moved_block;
+                            meta = mb.moved_metadata;
+                            finished = true;
+                        }
+                    }
+                }
+                let keep = finished
+                    || b <= 0
+                    || !self.piston_can_move(b, x2, y2, z2, false)
+                    || block::by_id(b).expect("registered").piston_move_behavior != 0 && b != PISTON && b != STICKY_PISTON;
+                if keep {
+                    if !finished {
+                        self.set_block_with_metadata(fx, fy, fz, 0, 0, 3);
+                    }
+                } else {
+                    self.set_block_with_metadata(fx, fy, fz, MOVING_BLOCK, meta, 3);
+                    self.set_moving_block_entity(fx, fy, fz, MovingBlockEntity::create(b, meta, data, false, false));
+                    self.set_block_with_metadata(x2, y2, z2, 0, 0, 3);
+                }
+            } else {
+                self.set_block_with_metadata(fx, fy, fz, 0, 0, 3);
+            }
+            // playSound(..., "tile.piston.in", 0.5F, random.nextFloat() * 0.15F + 0.6F)
+            self.random.next_float();
+        }
+        true
+    }
+
+    /// `PistonBaseBlock.push`: finds the end of the line of up to 12 movable blocks (breaking a breakable one at the
+    /// end), then turns each, from the far end back to the piston, into a moving block (the piston itself becomes
+    /// the head), then updates the neighbours of each vacated position.
+    fn piston_push(&mut self, id: i32, x: i32, y: i32, z: i32, dir: i32) -> bool {
+        let d = dir as usize;
+        let sticky = id == STICKY_PISTON;
+        let (mut ax, mut ay, mut az) = (x + DX[d], y + DY[d], z + DZ[d]);
+        let mut n = 0;
+        while n < 13 {
+            if ay <= 0 || ay >= 255 {
+                return false;
+            }
+            let b = self.get_block(ax, ay, az);
+            if b == 0 {
+                break;
+            }
+            if !self.piston_can_move(b, ax, ay, az, true) {
+                return false;
+            }
+            if block::by_id(b).expect("registered").piston_move_behavior != 1 {
+                if n == 12 {
+                    return false;
+                }
+                ax += DX[d];
+                ay += DY[d];
+                az += DZ[d];
+                n += 1;
+            } else {
+                let meta = self.get_block_metadata(ax, ay, az);
+                self.drop_items(ax, ay, az, b, meta);
+                self.set_block_with_metadata(ax, ay, az, 0, 0, 3);
+                break;
+            }
+        }
+        let (ex, ey, ez) = (ax, ay, az);
+        let mut blocks = [0i32; 13];
+        let mut count = 0;
+        while (ax, ay, az) != (x, y, z) {
+            let (px, py, pz) = (ax - DX[d], ay - DY[d], az - DZ[d]);
+            let pid = self.get_block(px, py, pz);
+            let pmeta = self.get_block_metadata(px, py, pz);
+            if pid == id && (px, py, pz) == (x, y, z) {
+                let m = dir | if sticky { 8 } else { 0 };
+                self.set_block_with_metadata(ax, ay, az, MOVING_BLOCK, m, 4);
+                self.set_moving_block_entity(ax, ay, az, MovingBlockEntity::create(PISTON_HEAD, m, dir, true, false));
+            } else {
+                self.set_block_with_metadata(ax, ay, az, MOVING_BLOCK, pmeta, 4);
+                self.set_moving_block_entity(ax, ay, az, MovingBlockEntity::create(pid, pmeta, dir, true, false));
+            }
+            blocks[count] = pid;
+            count += 1;
+            (ax, ay, az) = (px, py, pz);
+        }
+        let (mut cx, mut cy, mut cz) = (ex, ey, ez);
+        let mut k = 0;
+        while (cx, cy, cz) != (x, y, z) {
+            let (px, py, pz) = (cx - DX[d], cy - DY[d], cz - DZ[d]);
+            self.update_neighbors(px, py, pz, blocks[k]);
+            k += 1;
+            (cx, cy, cz) = (px, py, pz);
+        }
+        true
+    }
+
+    // ---- the piston head
+
+    /// `PistonHeadBlock.neighborChanged`: without its piston behind it the head is removed, else the piston is told.
+    pub(super) fn piston_head_neighbor_changed(&mut self, x: i32, y: i32, z: i32, neighbor: i32) {
+        let f = (self.get_block_metadata(x, y, z) & 7) as usize;
+        let (bx, by, bz) = (x - DX[f], y - DY[f], z - DZ[f]);
+        let b = self.get_block(bx, by, bz);
+        if b != PISTON && b != STICKY_PISTON {
+            self.set_block_with_metadata(x, y, z, 0, 0, 3);
+        } else {
+            let _ = neighbor;
+            self.piston_check_extended(bx, by, bz);
+        }
+    }
+
+    /// `PistonHeadBlock.onRemoved`: an extended piston behind the head drops and is removed.
+    pub(super) fn piston_head_on_removed(&mut self, x: i32, y: i32, z: i32, meta: i32) {
+        let o = OPPOSITE[(meta & 7) as usize] as usize;
+        let (bx, by, bz) = (x + DX[o], y + DY[o], z + DZ[o]);
+        let b = self.get_block(bx, by, bz);
+        if b == PISTON || b == STICKY_PISTON {
+            let m = self.get_block_metadata(bx, by, bz);
+            if m & 8 != 0 {
+                self.drop_items(bx, by, bz, b, m);
+                self.set_block_with_metadata(bx, by, bz, 0, 0, 3);
+            }
+        }
+    }
+
+    /// `PistonHeadBlock.addCollisions`: two boxes by facing (each added if it meets `b`); the bounds end as a full cube.
+    pub(super) fn head_collisions(&mut self, x: i32, y: i32, z: i32, b: &Aabb, out: &mut Vec<Aabb>) {
+        let meta = self.get_block_metadata(x, y, z);
+        let shapes: [[f64; 6]; 2] = match meta & 7 {
+            0 => [[0.0, 0.0, 0.0, 1.0, 0.25, 1.0], [0.375, 0.25, 0.375, 0.625, 1.0, 0.625]],
+            1 => [[0.0, 0.75, 0.0, 1.0, 1.0, 1.0], [0.375, 0.0, 0.375, 0.625, 0.75, 0.625]],
+            2 => [[0.0, 0.0, 0.0, 1.0, 1.0, 0.25], [0.25, 0.375, 0.25, 0.75, 0.625, 1.0]],
+            3 => [[0.0, 0.0, 0.75, 1.0, 1.0, 1.0], [0.25, 0.375, 0.0, 0.75, 0.625, 0.75]],
+            4 => [[0.0, 0.0, 0.0, 0.25, 1.0, 1.0], [0.375, 0.25, 0.25, 0.625, 0.75, 1.0]],
+            5 => [[0.75, 0.0, 0.0, 1.0, 1.0, 1.0], [0.0, 0.375, 0.25, 0.75, 0.625, 0.75]],
+            _ => {
+                self.block_bounds.insert(PISTON_HEAD, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+                return;
+            }
+        };
+        for s in shapes {
+            let c = Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]);
+            if b.intersects(&c) {
+                out.push(c);
+            }
+        }
+        self.block_bounds.insert(PISTON_HEAD, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    }
+
+    // ---- the moving block
+
+    /// `MovingBlock.neighborChanged`: `getBlockEntity` (nothing else).
+    pub(super) fn moving_block_neighbor_changed(&mut self, x: i32, y: i32, z: i32) {
+        self.lookup_block_entity(x, y, z);
+    }
+
+    /// `MovingBlock.onRemoved`: a moving block entity there is finished; else `BlockWithBlockEntity.onRemoved`.
+    pub(super) fn moving_block_on_removed(&mut self, x: i32, y: i32, z: i32) {
+        match self.lookup_block_entity(x, y, z) {
+            Found::Moving(m) => self.moving_finish(&m),
+            _ => self.remove_block_entity(x, y, z),
+        }
+    }
+
+    /// `MovingBlock.dropItems`: the moved block drops its items (chance 1), if there is a moving block entity.
+    pub(super) fn moving_block_drop_items(&mut self, x: i32, y: i32, z: i32) {
+        if let Found::Moving(m) = self.lookup_block_entity(x, y, z) {
+            let (b, meta) = {
+                let mb = m.lock().unwrap();
+                (mb.moved_block, mb.moved_metadata)
+            };
+            self.drop_items(x, y, z, b, meta);
+        }
+    }
+
+    /// `MovingBlock.getCollisionShape(world, x, y, z)`: by the entity's progress; none without one.
+    pub(super) fn moving_collision_box(&mut self, x: i32, y: i32, z: i32) -> Option<Aabb> {
+        let Found::Moving(m) = self.lookup_block_entity(x, y, z) else { return None };
+        let (mut progress, extending, moved, facing) = {
+            let mb = m.lock().unwrap();
+            (mb.get_progress(0.0), mb.extending, mb.moved_block, mb.facing)
+        };
+        if extending {
+            progress = 1.0f32 - progress;
+        }
+        self.moving_shape(x, y, z, moved, progress, facing)
+    }
+
+    /// `MovingBlock.getCollisionShape(world, x, y, z, movedBlock, progress, facing)`: the moved block's shape with the
+    /// far side pulled back by the progress (float arithmetic).
+    fn moving_shape(&mut self, x: i32, y: i32, z: i32, moved: i32, progress: f32, facing: i32) -> Option<Aabb> {
+        if moved == 0 || moved == MOVING_BLOCK {
+            return None;
+        }
+        let mut b = self.collision_shape(moved, x, y, z)?;
+        let f = facing as usize;
+        let off = |o: i32| (o as f32 * progress) as f64;
+        if DX[f] < 0 {
+            b.min_x -= off(DX[f]);
+        } else {
+            b.max_x -= off(DX[f]);
+        }
+        if DY[f] < 0 {
+            b.min_y -= off(DY[f]);
+        } else {
+            b.max_y -= off(DY[f]);
+        }
+        if DZ[f] < 0 {
+            b.min_z -= off(DZ[f]);
+        } else {
+            b.max_z -= off(DZ[f]);
+        }
+        Some(b)
+    }
+
+    // ---- the moving block entity
+
+    /// `MovingBlockEntity.moveEntities(progress, amount)`: the entities in the moving block's box are moved along.
+    fn moving_move_entities(&mut self, m: &MovingRef, mut progress: f32, amount: f32) {
+        let (extending, moved, facing, x, y, z) = {
+            let mb = m.lock().unwrap();
+            (mb.extending, mb.moved_block, mb.facing, mb.x, mb.y, mb.z)
+        };
+        if extending {
+            progress = 1.0f32 - progress;
+        } else {
+            progress -= 1.0;
+        }
+        let Some(shape) = self.moving_shape(x, y, z, moved, progress, facing) else { return };
+        let list = self.entities_in_box(None, &shape);
+        let f = facing as usize;
+        for id in list {
+            let mut e = self.entity_map[&id].clone();
+            let (dx, dy, dz) = ((amount * DX[f] as f32) as f64, (amount * DY[f] as f32) as f64, (amount * DZ[f] as f32) as f64);
+            let (damage, fizz) = self.move_entity(e.base_mut(), dx, dy, dz, false);
+            assert!(damage.is_empty() && !fizz, "an entity hurt or put out while a piston moves it is not ported");
+            self.entity_map.insert(id, e);
+        }
+    }
+
+    /// `MovingBlockEntity.finish`: done at once - the block entity is removed and the block put in place.
+    pub(super) fn moving_finish(&mut self, m: &MovingRef) {
+        let (go, x, y, z, moved, meta) = {
+            let mb = m.lock().unwrap();
+            (mb.last_progress < 1.0 && mb.has_world, mb.x, mb.y, mb.z, mb.moved_block, mb.moved_metadata)
+        };
+        if go {
+            {
+                let mut mb = m.lock().unwrap();
+                mb.progress = 1.0;
+                mb.last_progress = 1.0;
+            }
+            self.remove_block_entity(x, y, z);
+            m.lock().unwrap().removed = true;
+            if self.get_block(x, y, z) == MOVING_BLOCK {
+                self.set_block_with_metadata(x, y, z, moved, meta, 3);
+                self.neighbor_changed(x, y, z, moved);
+            }
+        }
+    }
+
+    /// `MovingBlockEntity.tick`: progress by half a block per tick; done a tick after reaching 1.
+    fn moving_tick(&mut self, m: &MovingRef) {
+        let (last, x, y, z, moved, meta) = {
+            let mut mb = m.lock().unwrap();
+            mb.last_progress = mb.progress;
+            (mb.last_progress, mb.x, mb.y, mb.z, mb.moved_block, mb.moved_metadata)
+        };
+        if last >= 1.0 {
+            self.moving_move_entities(m, 1.0, 0.25);
+            self.remove_block_entity(x, y, z);
+            m.lock().unwrap().removed = true;
+            if self.get_block(x, y, z) == MOVING_BLOCK {
+                self.set_block_with_metadata(x, y, z, moved, meta, 3);
+                self.neighbor_changed(x, y, z, moved);
+            }
+        } else {
+            let (progress, extending) = {
+                let mut mb = m.lock().unwrap();
+                mb.progress += 0.5;
+                if mb.progress >= 1.0 {
+                    mb.progress = 1.0;
+                }
+                (mb.progress, mb.extending)
+            };
+            if extending {
+                self.moving_move_entities(m, progress, progress - last + 0.0625f32);
+            }
+        }
+    }
+
+    // ---- block entities in the world
+
+    /// `WorldChunk.getBlockEntityAt` for the chunk's map (creating the block entity of a block that has one and none
+    /// stored; a moving block has none to create): a removed moving entity is dropped from the map.
+    fn chunk_block_entity(&mut self, x: i32, y: i32, z: i32) -> Found {
+        let key = BlockPos { x: x & 15, y, z: z & 15 };
+        if self.chunk_at(x >> 4, z >> 4).block_entities.get(&key).is_none() {
+            let id = self.get_block(x, y, z);
+            if id <= 0 || !block::by_id(id).is_some_and(|b| b.has_block_entity) {
+                return Found::None;
+            }
+            if id != MOVING_BLOCK {
+                let be = BlockEntity::create(id).unwrap_or_else(|| panic!("block entity of block {id} not ported yet"));
+                self.set_block_entity(x, y, z, be);
+            }
+        }
+        match self.chunk_at(x >> 4, z >> 4).block_entities.get(&key) {
+            None => Found::None,
+            Some(BlockEntity::Piston(m)) => {
+                if m.lock().unwrap().removed {
+                    self.chunk_at(x >> 4, z >> 4).block_entities.remove(&key);
+                    Found::None
+                } else {
+                    Found::Moving(m.clone())
+                }
+            }
+            Some(_) => Found::Other,
+        }
+    }
+
+    /// `World.getBlockEntity(x, y, z)`: the pending list while block entities tick, then the chunk, then the pending
+    /// list again.
+    pub(super) fn lookup_block_entity(&mut self, x: i32, y: i32, z: i32) -> Found {
+        if !(0..256).contains(&y) {
+            return Found::None;
+        }
+        if self.ticking_block_entities {
+            if let Some(m) = self.moving_pending.iter().find(|m| at(m, x, y, z)) {
+                return Found::Moving(m.clone());
+            }
+        }
+        let found = self.chunk_block_entity(x, y, z);
+        if !matches!(found, Found::None) {
+            return found;
+        }
+        match self.moving_pending.iter().find(|m| at(m, x, y, z)) {
+            Some(m) => Found::Moving(m.clone()),
+            None => Found::None,
+        }
+    }
+
+    /// `WorldChunk.setBlockEntityAt` for a moving block entity: it gets the world and position; if the block there
+    /// has a block entity it replaces (and marks removed) the stored one.
+    fn chunk_set_moving(&mut self, x: i32, y: i32, z: i32, m: &MovingRef) {
+        {
+            let mut mb = m.lock().unwrap();
+            mb.has_world = true;
+            mb.x = x;
+            mb.y = y;
+            mb.z = z;
+        }
+        let id = self.get_block(x, y, z);
+        if id != 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
+            let key = BlockPos { x: x & 15, y, z: z & 15 };
+            if let Some(BlockEntity::Piston(old)) = self.chunk_at(x >> 4, z >> 4).block_entities.get(&key) {
+                old.lock().unwrap().removed = true;
+            }
+            m.lock().unwrap().removed = false;
+            self.chunk_at(x >> 4, z >> 4).block_entities.insert(key, BlockEntity::Piston(m.clone()));
+        }
+    }
+
+    /// `World.setBlockEntity(x, y, z, blockEntity)` for a moving block entity: while block entities tick it waits in
+    /// the pending list (replacing one there for the position); else it joins the list and the chunk at once.
+    pub(super) fn set_moving_block_entity(&mut self, x: i32, y: i32, z: i32, m: MovingRef) {
+        if m.lock().unwrap().removed {
+            return;
+        }
+        if self.ticking_block_entities {
+            {
+                let mut mb = m.lock().unwrap();
+                mb.x = x;
+                mb.y = y;
+                mb.z = z;
+            }
+            self.moving_pending.retain(|p| {
+                let hit = {
+                    let b = p.lock().unwrap();
+                    b.x == x && b.y == y && b.z == z
+                };
+                if hit {
+                    p.lock().unwrap().removed = true;
+                }
+                !hit
+            });
+            self.moving_pending.push(m);
+        } else {
+            self.moving_list.push(m.clone());
+            self.chunk_set_moving(x, y, z, &m);
+        }
+    }
+
+    /// `World.removeBlockEntity(x, y, z)`: while block entities tick the one found is only marked removed (and taken
+    /// off the pending list); else it leaves the lists and the chunk's map.
+    pub(super) fn remove_block_entity(&mut self, x: i32, y: i32, z: i32) {
+        let found = self.lookup_block_entity(x, y, z);
+        let ticking = self.ticking_block_entities;
+        match found {
+            Found::Moving(m) => {
+                if ticking {
+                    m.lock().unwrap().removed = true;
+                    self.pending_remove(&m);
+                    return;
+                }
+                self.pending_remove(&m);
+                if let Some(i) = self.moving_list.iter().position(|p| Arc::ptr_eq(p, &m)) {
+                    self.moving_list.remove(i);
+                }
+            }
+            Found::Other => assert!(!ticking, "removing a block entity while block entities tick is not ported"),
+            Found::None => {}
+        }
+        self.chunk_remove_block_entity(x, y, z);
+    }
+
+    fn pending_remove(&mut self, m: &MovingRef) {
+        if let Some(i) = self.moving_pending.iter().position(|p| Arc::ptr_eq(p, m)) {
+            self.moving_pending.remove(i);
+        }
+    }
+
+    /// `WorldChunk.removeBlockEntityAt`: the stored entity leaves the map and is marked removed.
+    pub(super) fn chunk_remove_block_entity(&mut self, x: i32, y: i32, z: i32) {
+        let key = BlockPos { x: x & 15, y, z: z & 15 };
+        if let Some(BlockEntity::Piston(m)) = self.chunk_at(x >> 4, z >> 4).block_entities.remove(&key) {
+            m.lock().unwrap().removed = true;
+        }
+    }
+
+    /// The block-entity phase of `World.tickEntities`: the ticking list in order (a removed entity leaves it and the
+    /// chunk's map), then the pending list joins.
+    pub(super) fn tick_block_entities(&mut self) {
+        self.ticking_block_entities = true;
+        let mut i = 0;
+        while i < self.moving_list.len() {
+            let m = self.moving_list[i].clone();
+            let (removed, has_world, x, y, z) = {
+                let b = m.lock().unwrap();
+                (b.removed, b.has_world, b.x, b.y, b.z)
+            };
+            if !removed && has_world && (0..256).contains(&y) && self.is_chunk_loaded_at(x >> 4, z >> 4) {
+                self.moving_tick(&m);
+            }
+            let (removed, x, y, z) = {
+                let b = m.lock().unwrap();
+                (b.removed, b.x, b.y, b.z)
+            };
+            if removed {
+                self.moving_list.remove(i);
+                if self.is_chunk_loaded_at(x >> 4, z >> 4) {
+                    self.chunk_remove_block_entity(x, y, z);
+                }
+            } else {
+                i += 1;
+            }
+        }
+        self.ticking_block_entities = false;
+        let pending = std::mem::take(&mut self.moving_pending);
+        for m in pending {
+            let (removed, x, y, z) = {
+                let b = m.lock().unwrap();
+                (b.removed, b.x, b.y, b.z)
+            };
+            if !removed {
+                if !self.moving_list.iter().any(|p| Arc::ptr_eq(p, &m)) {
+                    self.moving_list.push(m.clone());
+                }
+                if self.is_chunk_loaded_at(x >> 4, z >> 4) {
+                    self.chunk_set_moving(x, y, z, &m);
+                }
+            }
+        }
+    }
+}

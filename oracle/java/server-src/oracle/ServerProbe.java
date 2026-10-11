@@ -61,7 +61,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt")) ? args[3] : "")));
+                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons")) ? args[3] : "")));
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
@@ -169,7 +169,8 @@ public final class ServerProbe {
         java.util.List<String> lines = new java.util.ArrayList<String>();
         boolean fireTnt = variant.equals("firetnt");
         boolean tnt = variant.equals("tnt") || fireTnt;
-        boolean entities = variant.equals("entities") || tnt;
+        boolean pistons = variant.equals("pistons");
+        boolean entities = variant.equals("entities") || tnt || pistons;
         if (entities) {
             // every entity from generation is removed first (animal AI, villagers and minecarts would tick with their
             // own unseeded Randoms): only the entities the ticks make remain - falling blocks
@@ -179,7 +180,9 @@ public final class ServerProbe {
             @SuppressWarnings("unchecked")
             java.util.List<Object> listeners = (java.util.List<Object>) Names.field(net.minecraft.world.World.class, "eventListeners").get(world);
             listeners.add(new ItemPinner());
-            if (fireTnt) {
+            if (pistons) {
+                pistonSetups(world);
+            } else if (fireTnt) {
                 fireTntSetups(world);
             } else if (tnt) {
                 tntSetups(world);
@@ -189,6 +192,7 @@ public final class ServerProbe {
             }
         }
         for (int i = 1; i <= n; i++) {
+            if (pistons) applyPistonActions(world, i);
             world.tick();
             // lightning bolts added this tick (global entities; never ticked here): listed, then dropped
             if (!entities) {
@@ -201,7 +205,8 @@ public final class ServerProbe {
             if (entities) {
                 world.tickEntities();
                 lines.addAll(entityState(world, i));
-                if (i == 1190 && !tnt) lateSand(world);
+                if (pistons) lines.add(pistonState(world, i));
+                if (i == 1190 && !tnt && !pistons) lateSand(world);
             }
             net.minecraft.world.WorldData d = world.getData();
             long state = ((java.util.concurrent.atomic.AtomicLong) seedField.get(random)).get();
@@ -488,6 +493,147 @@ public final class ServerProbe {
                 for (int d = 1; d <= 4; d++) world.setBlockWithMetadata(x + d, y, z, 46, 0, 3);
             }
             world.setBlockWithMetadata(x, y, z, 51, 0, 3);
+        }
+    }
+
+    /** Power changes of the piston machines: {tick, x, y, z, block} - the block set (flags 3) before that tick runs. */
+    static final java.util.List<int[]> pistonActions = new java.util.ArrayList<int[]>();
+
+    static void applyPistonActions(net.minecraft.world.World world, int tick) {
+        for (int[] a : pistonActions) if (a[0] == tick) world.setBlockWithMetadata(a[1], a[2], a[3], a[4], 0, 3);
+    }
+
+    /**
+     * Option "pistons" (with the entity ticks; the item lines as for "entities"): 40 machines (Random(86)) within 40
+     * blocks of spawn. Per machine, in this order: x, z (81 each), kind nextInt(8), facing 2 + nextInt(4) (north, south,
+     * west, east), the power change nextInt(4) (0 never, 1 before tick 2, 2 before tick 3, 3 before tick 12), whether the
+     * power returns 9 ticks later (nextBoolean), and the kind's extras: kind 0 nextInt(2) (an item at the front cell
+     * centre), 1 1 + nextInt(5) (pushed blocks), 2 and 6 nextInt(8) (the pushed block), 3 12 + nextInt(2) (stones),
+     * 4 and 5 nextInt(4) (the plant / the obstruction), 7 nextInt(2) (up / down) and 1 + nextInt(4) (pushed blocks).
+     * The piston P is at y = the first air above the column's top block + 2 (+ 6 facing down); the cells P - D .. P + 15 D
+     * (D = the facing) are first cleared (flags 2). The power is a redstone block at P - D (kind 7: at x + 1), set last
+     * (flags 3). Pushed blocks are {stone, dirt, cobblestone, planks, glass, wool, log, clay}. Kinds: 0 a piston (and
+     * maybe an item); 1 a piston and pushed blocks; 2 a sticky piston and one block; 3 a piston and stones (12 or 13);
+     * 4 a piston and a breakable plant {dandelion, rose, tall grass, sapling} on dirt; 5 a piston and an obstruction
+     * {obsidian, bedrock, chest, furnace}; 6 a piston, a sticky piston and a block in a row; 7 a vertical piston;
+     * 8 a piston, one of {sand, gravel, leaves, snow layer (metadata 3), TNT, cactus, pumpkin} (nextInt(7)) and sand behind it.
+     */
+    static void pistonSetups(net.minecraft.world.World world) {
+        java.util.Random r = new java.util.Random(86);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        int[] DXS = {0, 0, 0, 0, -1, 1}, DYS = {-1, 1, 0, 0, 0, 0}, DZS = {0, 0, -1, 1, 0, 0};
+        int[] pushed = {1, 3, 4, 5, 20, 35, 17, 82};
+        int[] plants = {37, 38, 31, 6};
+        int[] blockers = {49, 7, 54, 61};
+        int[] heavy = {12, 13, 18, 78, 46, 81, 86};
+        for (int k = 0; k < 40; k++) {
+            int x = sx - 40 + r.nextInt(81), z = sz - 40 + r.nextInt(81);
+            int kind = r.nextInt(9);
+            int f = 2 + r.nextInt(4);
+            int unpower = r.nextInt(4);
+            boolean repower = r.nextBoolean();
+            int extra = 0, extra2 = 0;
+            if (kind == 0) extra = r.nextInt(2);
+            else if (kind == 1) extra = 1 + r.nextInt(5);
+            else if (kind == 2 || kind == 6) extra = r.nextInt(8);
+            else if (kind == 3) extra = 12 + r.nextInt(2);
+            else if (kind == 4 || kind == 5) extra = r.nextInt(4);
+            else if (kind == 8) extra = r.nextInt(7);
+            else {
+                extra = r.nextInt(2);
+                extra2 = 1 + r.nextInt(4);
+            }
+            int y = top(world, x, z) + 2;
+            if (y < 4 || y > 200) continue;
+            if (kind == 7) {
+                f = extra == 0 ? 1 : 0;
+                if (f == 0) y += 6;
+            }
+            int d = f;
+            for (int i = -1; i <= 15; i++) {
+                int cx = x + DXS[d] * i, cy = y + DYS[d] * i, cz = z + DZS[d] * i;
+                if (cy >= 1 && cy < 255 && world.getBlock(cx, cy, cz) != 0) world.setBlockWithMetadata(cx, cy, cz, 0, 0, 2);
+            }
+            int px = x - DXS[d], py = y - DYS[d], pz = z - DZS[d];
+            if (kind == 7) {
+                px = x + 1;
+                py = y;
+                pz = z;
+                if (world.getBlock(px, py, pz) != 0) world.setBlockWithMetadata(px, py, pz, 0, 0, 2);
+            }
+            int fx = x + DXS[d], fy = y + DYS[d], fz = z + DZS[d];
+            if (kind == 2) {
+                world.setBlockWithMetadata(x, y, z, 29, f, 3);
+                world.setBlockWithMetadata(fx, fy, fz, pushed[extra], 0, 3);
+            } else if (kind == 6) {
+                world.setBlockWithMetadata(x, y, z, 33, f, 3);
+                world.setBlockWithMetadata(fx, fy, fz, 29, f, 3);
+                world.setBlockWithMetadata(fx + DXS[d], fy + DYS[d], fz + DZS[d], pushed[extra], 0, 3);
+            } else {
+                world.setBlockWithMetadata(x, y, z, 33, f, 3);
+                if (kind == 0) {
+                    if (extra == 1) item(world, fx + 0.5, fy + 0.5, fz + 0.5, 4, 1 + (k % 3), 0);
+                } else if (kind == 1 || kind == 3 || kind == 7) {
+                    int n = kind == 7 ? extra2 : extra;
+                    for (int i = 1; i <= n; i++)
+                        world.setBlockWithMetadata(x + DXS[d] * i, y + DYS[d] * i, z + DZS[d] * i, kind == 3 ? 1 : pushed[(extra * 3 + i + k) & 7], 0, 3);
+                } else if (kind == 4) {
+                    world.setBlockWithMetadata(fx, fy - 1, fz, 3, 0, 3);
+                    world.setBlockWithMetadata(fx, fy, fz, plants[extra], plants[extra] == 31 ? 1 : 0, 3);
+                } else if (kind == 5) {
+                    world.setBlockWithMetadata(fx, fy, fz, blockers[extra], 0, 3);
+                } else if (kind == 8) {
+                    world.setBlockWithMetadata(fx, fy, fz, heavy[extra], heavy[extra] == 78 ? 3 : 0, 3);
+                    world.setBlockWithMetadata(fx + DXS[d], fy + DYS[d], fz + DZS[d], 12, 0, 3);
+                }
+            }
+            world.setBlockWithMetadata(px, py, pz, 152, 0, 3);
+            // sticky machines of even index lose their power before tick 2 (the extension is still moving); every 7th
+            // (index 3) before tick 1 (the queued extension is cancelled); every 5th that regains power does so in the
+            // same tick (the retraction and the extension are both queued)
+            if ((kind == 2 || kind == 6) && k % 2 == 0) unpower = 1;
+            if (k % 7 == 3) unpower = 4;
+            if (unpower != 0) {
+                int t = unpower == 1 ? 2 : unpower == 2 ? 3 : unpower == 4 ? 1 : 12;
+                pistonActions.add(new int[]{t, px, py, pz, 0});
+                if (repower) pistonActions.add(new int[]{k % 5 == 0 ? t : t + 9, px, py, pz, 152});
+            }
+        }
+    }
+
+    /**
+     * Option "pistons", after every tick (and its entity lines):
+     *   pistonstate i:<tick> i:<moving block entities in World.blockEntities> l:<hash of each, in list order: position, moved
+     *               block and metadata, facing, extending, progress, lastProgress, removed>
+     */
+    static String pistonState(net.minecraft.server.world.ServerWorld world, int tick) {
+        try {
+            java.lang.reflect.Field list = Names.field(net.minecraft.world.World.class, "blockEntities");
+            list.setAccessible(true);
+            java.lang.reflect.Field progress = Names.field(net.minecraft.block.entity.MovingBlockEntity.class, "progress");
+            progress.setAccessible(true);
+            java.lang.reflect.Field last = Names.field(net.minecraft.block.entity.MovingBlockEntity.class, "lastProgress");
+            last.setAccessible(true);
+            long h = 0;
+            int n = 0;
+            for (Object o : (java.util.List<?>) list.get(world)) {
+                if (!(o instanceof net.minecraft.block.entity.MovingBlockEntity)) continue;
+                net.minecraft.block.entity.MovingBlockEntity m = (net.minecraft.block.entity.MovingBlockEntity) o;
+                n++;
+                h = h * 31 + m.x;
+                h = h * 31 + m.y;
+                h = h * 31 + m.z;
+                h = h * 31 + m.getMovedBlock();
+                h = h * 31 + m.getBlockMetadata();
+                h = h * 31 + m.getFacing();
+                h = h * 31 + (m.isExtending() ? 1 : 0);
+                h = h * 31 + Float.floatToRawIntBits(progress.getFloat(m));
+                h = h * 31 + Float.floatToRawIntBits(last.getFloat(m));
+                h = h * 31 + (m.isRemoved() ? 1 : 0);
+            }
+            return "pistonstate i:" + tick + " i:" + n + " l:" + h;
+        } catch (ReflectiveOperationException ex) {
+            throw new RuntimeException(ex);
         }
     }
 

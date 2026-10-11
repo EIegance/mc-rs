@@ -4,6 +4,7 @@
 use crate::item::ItemStack;
 use crate::nbt::{Nbt, NbtCompound, NbtList};
 use mc_jvm::JString;
+use std::sync::{Arc, Mutex};
 
 /// `ChestBlockEntity`: 27 slots, max stack size 64.
 #[derive(Clone, Debug)]
@@ -99,12 +100,50 @@ impl Default for FurnaceBlockEntity {
     }
 }
 
+/// `MovingBlockEntity` (a block a piston is moving) with the `BlockEntity` base state it needs: position, the
+/// removed flag (`markRemoved` / `cancelRemoval`) and whether it has a world (`setWorld`, done when a chunk stores it).
+/// Shared by reference like the original's object: the chunk's map, the world's lists and the piston code see one.
+#[derive(Clone, Debug, Default)]
+pub struct MovingBlockEntity {
+    pub moved_block: i32,
+    pub moved_metadata: i32,
+    pub facing: i32,
+    pub extending: bool,
+    pub source: bool,
+    pub progress: f32,
+    pub last_progress: f32,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub removed: bool,
+    pub has_world: bool,
+}
+
+pub type MovingRef = Arc<Mutex<MovingBlockEntity>>;
+
+impl MovingBlockEntity {
+    /// `MovingBlock.createMovingBlockEntity(movedBlock, movedMetadata, facing, extending, source)`.
+    pub fn create(moved_block: i32, moved_metadata: i32, facing: i32, extending: bool, source: bool) -> MovingRef {
+        Arc::new(Mutex::new(Self { moved_block, moved_metadata, facing, extending, source, ..Default::default() }))
+    }
+
+    /// `getProgress(tickDelta)`.
+    pub fn get_progress(&self, mut tick_delta: f32) -> f32 {
+        if tick_delta > 1.0 {
+            tick_delta = 1.0;
+        }
+        self.last_progress + (self.progress - self.last_progress) * tick_delta
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum BlockEntity {
     Chest(ChestBlockEntity),
     MobSpawner(MobSpawner),
     Dispenser(DispenserBlockEntity),
     Furnace(FurnaceBlockEntity),
+    /// `MovingBlockEntity` ("Piston").
+    Piston(MovingRef),
 }
 
 /// The `Items` list (slot byte + stack) and the custom name, as chests and dispensers write them.
@@ -146,6 +185,7 @@ impl BlockEntity {
             BlockEntity::MobSpawner(_) => "MobSpawner",
             BlockEntity::Dispenser(_) => "Trap",
             BlockEntity::Furnace(_) => "Furnace",
+            BlockEntity::Piston(_) => "Piston",
         };
         nbt.put("id", Nbt::String(JString::from(id)));
         nbt.put("x", Nbt::Int(x));
@@ -158,6 +198,14 @@ impl BlockEntity {
                 nbt.put("BurnTime", Nbt::Short(f.fuel_time as i16));
                 nbt.put("CookTime", Nbt::Short(f.cook_time as i16));
                 write_inventory(&mut nbt, &f.inventory, &f.custom_name);
+            }
+            BlockEntity::Piston(p) => {
+                let p = p.lock().unwrap();
+                nbt.put("blockId", Nbt::Int(p.moved_block));
+                nbt.put("blockData", Nbt::Int(p.moved_metadata));
+                nbt.put("facing", Nbt::Int(p.facing));
+                nbt.put("progress", Nbt::Float(p.last_progress));
+                nbt.put("extending", Nbt::Byte(p.extending as i8));
             }
             BlockEntity::MobSpawner(s) => {
                 // getType(): with no next entry, "Minecart" becomes "MinecartRideable" (stored back)

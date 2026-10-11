@@ -3,6 +3,21 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 16 — 2026-10-11: pistons (D54)
+
+### What changed
+- Block events, piston base / head / moving block, `MovingBlockEntity` with the world's block-entity lists (moving blocks
+  only), piston collision boxes, drops for the head and moving block; probe variant `pistons`, suite `worldpistons`.
+
+### Verified
+- `worldpistons` identical every tick (World.random, items, falling blocks, moving block entities) and in all 626 final
+  chunks; 4 of 5 mutants caught; earlier suites unchanged; debug + release; clippy clean.
+
+### Next 3 steps
+1. Drop rules as panics appear; lightning striking entities; XP orbs; powered / detector rails.
+2. Mob entities beyond population (pin their unseeded Randoms through the probe's listener).
+3. A moving player (chunk loading/unloading), then the network protocol.
+
 ## Session 15 — 2026-10-11: fire burning TNT, ore drops (D52)
 
 ### What changed

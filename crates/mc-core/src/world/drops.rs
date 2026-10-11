@@ -96,7 +96,8 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         17 => Drop::Item(17, meta & 3),
         // ClayBlock: 4 clay balls
         82 => Drop::Count(4, 337),
-        51 | 106 | 78 | 79 => Drop::Nothing,
+        // fire, vines, snow layer, ice and the piston head (base drop count 0)
+        51 | 106 | 78 | 79 | 34 => Drop::Nothing,
         80 => Drop::Count(4, 332),
         81 => Drop::Item(81, 0),
         83 => Drop::Item(338, 0),
@@ -209,6 +210,11 @@ impl World {
     /// `Block.dropItems(world, x, y, z, metadata, luck, 0)`: each base drop only if `!(nextFloat() > luck)` (an
     /// explosion passes 1 / power); some classes ignore the chance (leaves, cocoa, nether wart).
     pub(super) fn drop_items_luck(&mut self, x: i32, y: i32, z: i32, id: i32, meta: i32, luck: f32) {
+        if id == 36 {
+            // MovingBlock.dropItems: the moved block drops its items (chance 1, whatever the luck)
+            self.moving_block_drop_items(x, y, z);
+            return;
+        }
         match drop_rule(id, meta) {
             Drop::Nothing => {}
             Drop::Item(item, damage) => {

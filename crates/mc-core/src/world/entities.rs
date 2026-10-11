@@ -136,6 +136,7 @@ impl World {
             }
         }
         self.check_block_entity_ticks();
+        self.tick_block_entities();
     }
 
     /// The block entities' ticks in `World.tickEntities`, for the kinds that exist so far, with no players: a chest's
@@ -155,7 +156,9 @@ impl World {
                             );
                         }
                     }
-                    crate::block_entity::BlockEntity::MobSpawner(_) | crate::block_entity::BlockEntity::Dispenser(_) => {}
+                    crate::block_entity::BlockEntity::MobSpawner(_)
+                    | crate::block_entity::BlockEntity::Dispenser(_)
+                    | crate::block_entity::BlockEntity::Piston(_) => {}
                     crate::block_entity::BlockEntity::Furnace(f) => {
                         assert!(f.fuel_time == 0 && f.inventory[0].is_none(), "a burning or loaded furnace's tick is not ported");
                     }
@@ -402,6 +405,8 @@ impl World {
                             self.stairs_collisions(x, y, z, b, &mut out);
                         } else if id == 101 || id == 102 {
                             self.pane_collisions(id, x, y, z, b, &mut out);
+                        } else if id == 34 {
+                            self.head_collisions(x, y, z, b, &mut out);
                         } else if id > 0 && block::by_id(id).is_some() {
                             if let Some(c) = self.collision_box(id, x, y, z) {
                                 if b.intersects(&c) {
@@ -427,6 +432,33 @@ impl World {
             // tripwire and hooks, signs, portals
             8 | 9 | 10 | 11 | 6 | 31 | 32 | 37 | 38 | 39 | 40 | 59 | 104 | 105 | 115 | 141 | 142 | 27 | 28 | 66 | 157 | 50
             | 75 | 76 | 51 | 106 | 30 | 83 | 55 | 69 | 77 | 143 | 70 | 72 | 147 | 148 | 131 | 132 | 63 | 68 | 90 | 119 => None,
+            // PistonBaseBlock.getCollisionShape: updateShape first (the base is shortened by a quarter on the side of
+            // its head when extended; the bounds stay as set), then the default
+            29 | 33 => {
+                let m = self.get_block_metadata(x, y, z);
+                let s: [f64; 6] = if m & 8 != 0 {
+                    match m & 7 {
+                        0 => [0.0, 0.25, 0.0, 1.0, 1.0, 1.0],
+                        1 => [0.0, 0.0, 0.0, 1.0, 0.75, 1.0],
+                        2 => [0.0, 0.0, 0.25, 1.0, 1.0, 1.0],
+                        3 => [0.0, 0.0, 0.0, 1.0, 1.0, 0.75],
+                        4 => [0.25, 0.0, 0.0, 1.0, 1.0, 1.0],
+                        5 => [0.0, 0.0, 0.0, 0.75, 1.0, 1.0],
+                        _ => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
+                    }
+                } else {
+                    [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+                };
+                self.block_bounds.insert(id, s);
+                Some(table(&s))
+            }
+            // PistonHeadBlock: the bounds as last set (addCollisions leaves a full cube)
+            34 => {
+                let s = self.block_bounds.get(&id).copied().unwrap_or(props.shape);
+                Some(table(&s))
+            }
+            // MovingBlock: by its block entity
+            36 => self.moving_collision_box(x, y, z),
             // SnowLayerBlock: (metadata & 7) * 0.125 high (float); a layer of metadata 0 is a flat plane
             78 => {
                 let m = self.get_block_metadata(x, y, z) & 7;
@@ -713,7 +745,7 @@ impl World {
     /// as in [`World::collision_box`].
     pub(super) fn collision_shape(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<Aabb> {
         match id {
-            85 | 113 | 43 | 44 | 125 | 126 => {
+            85 | 113 | 43 | 44 | 125 | 126 | 34 => {
                 let s = self.block_bounds.get(&id).copied().unwrap_or(block::by_id(id).expect("registered").shape);
                 Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]))
             }

@@ -27,6 +27,7 @@ mod entities;
 mod explosion;
 mod items;
 mod fire;
+pub mod pistons;
 mod random_ticks;
 pub use tick::Weather;
 mod rails;
@@ -63,12 +64,12 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// bookshelf, doors, ladder, iron bars, stone bricks, end portal frame (no callbacks); stairs (`StairsBlock.onRemoved`
 /// is the base block's: cobblestone, stone bricks); the stone button unpowered (a pressed one panics).
 /// Soul sand, melon, stems, nether wart: no `onRemoved` (Block's no-op).
-const REMOVABLE: [i32; 109] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38,
-    39, 40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73,
-    74, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 93, 94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106,
-    107, 109, 110, 111, 115, 118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 152, 170,
-    171, 173,
+const REMOVABLE: [i32; 112] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 29, 30, 31, 32, 33, 34, 35,
+    36, 37, 38, 39, 40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70,
+    71, 72, 73, 74, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 93, 94, 97, 98, 99, 100, 101, 102, 103, 104,
+    105, 106, 107, 109, 110, 111, 115, 118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 152,
+    170, 171, 173,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported (block entities: only chest and mob spawner): the blocks
@@ -79,12 +80,12 @@ const REMOVABLE: [i32; 109] = [
 /// Strongholds: double slab, bookshelf, doors, ladder, iron bars, stone bricks, end portal frame, stone button (no
 /// `onAdded`); stairs (`StairsBlock.onAdded`: its own `neighborChanged`, not overridden, then the base block's).
 /// Soul sand, melon, stems, nether wart: no `onAdded` (Block's no-op).
-const PLACEABLE: [i32; 107] = [
-    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38,
-    39, 40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73,
-    74, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 93, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107,
-    109, 110, 111, 115, 118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 152, 170, 171,
-    173,
+const PLACEABLE: [i32; 111] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 29, 30, 31, 32, 33, 34, 35,
+    36, 37, 38, 39, 40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70,
+    71, 72, 73, 74, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 93, 97, 98, 99, 100, 101, 102, 103, 104, 105,
+    106, 107, 109, 110, 111, 115, 118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 152, 170,
+    171, 173,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -210,6 +211,14 @@ pub struct World {
     pub idle_timeout: i32,
     /// Whether entities have been ticked (container drops are refused from then on).
     pub entities_ticked: bool,
+    /// `ServerWorld.blockEvents` (two queues) and `nextBlockEventQueueIndex`.
+    pub block_events: [Vec<pistons::BlockEvent>; 2],
+    pub block_event_index: usize,
+    /// `World.isTickingBlockEntities`, and the moving block entities of `World.blockEntities` (the ticking list; the
+    /// other kinds do nothing when ticked, see `check_block_entity_ticks`) and `pendingBlockEntities`.
+    pub ticking_block_entities: bool,
+    pub moving_list: Vec<crate::block_entity::MovingRef>,
+    pub moving_pending: Vec<crate::block_entity::MovingRef>,
     /// Lightning bolts added (`World.globalEntities`): position; they are not ticked.
     pub lightning_strikes: Vec<(i32, i32, i32)>,
     /// Witches placed by witch huts (x, y, z). Entities are not ported.
@@ -295,6 +304,11 @@ impl World {
             block_bounds: HashMap::new(),
             idle_timeout: 0,
             entities_ticked: false,
+            block_events: [Vec::new(), Vec::new()],
+            block_event_index: 0,
+            ticking_block_entities: false,
+            moving_list: Vec::new(),
+            moving_pending: Vec::new(),
             lightning_strikes: Vec::new(),
             wire_should_signal: true,
             wire_neighbors: mc_jvm::JavaHashMap::new(),
@@ -959,6 +973,10 @@ impl World {
             self.plate_on_removed(wx, y, wz, old, old_meta);
         } else if old == 93 || old == 94 {
             self.repeater_on_removed(wx, y, wz, old);
+        } else if old == 34 {
+            self.piston_head_on_removed(wx, y, wz, old_meta);
+        } else if old == 36 {
+            self.moving_block_on_removed(wx, y, wz);
         } else if old == 77 {
             // ButtonBlock.onRemoved: a pressed button (metadata & 8) updates its neighbours (redstone: not ported)
             assert!(old_meta & 8 == 0, "removing a pressed button is not ported yet");
@@ -1005,7 +1023,7 @@ impl World {
             // DispenserBlock (BlockWithBlockEntity.onAdded is a no-op), TntBlock
             55 => self.wire_on_added(wx, y, wz),
             132 => self.tripwire_on_added(wx, y, wz),
-            29 | 33 => self.piston_check_extended(wx, y, wz),
+            29 | 33 => self.piston_on_added(wx, y, wz),
             93 | 94 => self.repeater_on_added(wx, y, wz, id),
             23 => self.dispenser_on_added(wx, y, wz),
             // FurnaceBlock.onAdded: the same facing rule as the dispenser

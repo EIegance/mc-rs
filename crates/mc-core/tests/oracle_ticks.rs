@@ -237,6 +237,146 @@ fn fire_tnt_matches_oracle() {
     check_impl("worldfiretnt.golden", 42, 600, false, false, false, "firetnt");
 }
 
+/// Pistons (seed 42): 40 machines with block events, moving blocks and pushed items, 600 ticks, entity ticks.
+#[test]
+fn pistons_match_oracle() {
+    check_impl("worldpistons.golden", 42, 600, false, false, false, "pistons");
+}
+
+/// The probe's `pistonSetups` (see ServerProbe.pistonSetups): Random(86). Returns the machines by kind and the power
+/// changes {tick, x, y, z, block}.
+fn piston_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> ([usize; 9], Vec<[i32; 5]>) {
+    use mc_core::entity::{Entity, ItemEntity};
+    let r = mc_jvm::JavaRandom::new(86);
+    let (sx, sz) = spawn;
+    let (dxs, dys, dzs) = ([0, 0, 0, 0, -1, 1], [-1, 1, 0, 0, 0, 0], [0, 0, -1, 1, 0, 0]);
+    let pushed = [1, 3, 4, 5, 20, 35, 17, 82];
+    let plants = [37, 38, 31, 6];
+    let blockers = [49, 7, 54, 61];
+    let heavy = [12, 13, 18, 78, 46, 81, 86];
+    let mut counts = [0usize; 9];
+    let mut actions = Vec::new();
+    for k in 0..40 {
+        let x = sx - 40 + r.next_int_bounded(81);
+        let z = sz - 40 + r.next_int_bounded(81);
+        let kind = r.next_int_bounded(9);
+        let mut f = 2 + r.next_int_bounded(4);
+        let unpower = r.next_int_bounded(4);
+        let repower = r.next_boolean();
+        let extra: i32;
+        let mut extra2 = 0;
+        match kind {
+            0 => extra = r.next_int_bounded(2),
+            1 => extra = 1 + r.next_int_bounded(5),
+            2 | 6 => extra = r.next_int_bounded(8),
+            3 => extra = 12 + r.next_int_bounded(2),
+            4 | 5 => extra = r.next_int_bounded(4),
+            8 => extra = r.next_int_bounded(7),
+            _ => {
+                extra = r.next_int_bounded(2);
+                extra2 = 1 + r.next_int_bounded(4);
+            }
+        }
+        let mut y = top_of(world, x, z) + 2;
+        if !(4..=200).contains(&y) {
+            continue;
+        }
+        counts[kind as usize] += 1;
+        if kind == 7 {
+            f = if extra == 0 { 1 } else { 0 };
+            if f == 0 {
+                y += 6;
+            }
+        }
+        let d = f as usize;
+        for i in -1..=15 {
+            let (cx, cy, cz) = (x + dxs[d] * i, y + dys[d] * i, z + dzs[d] * i);
+            if (1..255).contains(&cy) && world.get_block(cx, cy, cz) != 0 {
+                world.set_block_with_metadata(cx, cy, cz, 0, 0, 2);
+            }
+        }
+        let (mut px, mut py, mut pz) = (x - dxs[d], y - dys[d], z - dzs[d]);
+        if kind == 7 {
+            (px, py, pz) = (x + 1, y, z);
+            if world.get_block(px, py, pz) != 0 {
+                world.set_block_with_metadata(px, py, pz, 0, 0, 2);
+            }
+        }
+        let (fx, fy, fz) = (x + dxs[d], y + dys[d], z + dzs[d]);
+        if kind == 2 {
+            world.set_block_with_metadata(x, y, z, 29, f, 3);
+            world.set_block_with_metadata(fx, fy, fz, pushed[extra as usize], 0, 3);
+        } else if kind == 6 {
+            world.set_block_with_metadata(x, y, z, 33, f, 3);
+            world.set_block_with_metadata(fx, fy, fz, 29, f, 3);
+            world.set_block_with_metadata(fx + dxs[d], fy + dys[d], fz + dzs[d], pushed[extra as usize], 0, 3);
+        } else {
+            world.set_block_with_metadata(x, y, z, 33, f, 3);
+            if kind == 0 {
+                if extra == 1 {
+                    let stack = mc_core::item::ItemStack::new(4, 1 + (k % 3), 0);
+                    world.add_entity(Entity::Item(ItemEntity::new(fx as f64 + 0.5, fy as f64 + 0.5, fz as f64 + 0.5, stack)));
+                }
+            } else if kind == 1 || kind == 3 || kind == 7 {
+                let n = if kind == 7 { extra2 } else { extra };
+                for i in 1..=n {
+                    let id = if kind == 3 { 1 } else { pushed[((extra * 3 + i + k) & 7) as usize] };
+                    world.set_block_with_metadata(x + dxs[d] * i, y + dys[d] * i, z + dzs[d] * i, id, 0, 3);
+                }
+            } else if kind == 4 {
+                world.set_block_with_metadata(fx, fy - 1, fz, 3, 0, 3);
+                let p = plants[extra as usize];
+                world.set_block_with_metadata(fx, fy, fz, p, if p == 31 { 1 } else { 0 }, 3);
+            } else if kind == 5 {
+                world.set_block_with_metadata(fx, fy, fz, blockers[extra as usize], 0, 3);
+            } else if kind == 8 {
+                let h = heavy[extra as usize];
+                world.set_block_with_metadata(fx, fy, fz, h, if h == 78 { 3 } else { 0 }, 3);
+                world.set_block_with_metadata(fx + dxs[d], fy + dys[d], fz + dzs[d], 12, 0, 3);
+            }
+        }
+        world.set_block_with_metadata(px, py, pz, 152, 0, 3);
+        let mut unpower = unpower;
+        if (kind == 2 || kind == 6) && k % 2 == 0 {
+            unpower = 1;
+        }
+        if k % 7 == 3 {
+            unpower = 4;
+        }
+        if unpower != 0 {
+            let t = match unpower {
+                1 => 2,
+                2 => 3,
+                4 => 1,
+                _ => 12,
+            };
+            actions.push([t, px, py, pz, 0]);
+            if repower {
+                actions.push([if k % 5 == 0 { t } else { t + 9 }, px, py, pz, 152]);
+            }
+        }
+    }
+    (counts, actions)
+}
+
+/// The probe's `pistonState`: the moving block entities in the world's list, in order.
+fn piston_state(world: &mc_core::world::World) -> (i32, i64) {
+    let mut h: i64 = 0;
+    let mut n = 0;
+    for m in world.moving_list.iter() {
+        let m = m.lock().unwrap();
+        n += 1;
+        for v in [m.x, m.y, m.z, m.moved_block, m.moved_metadata, m.facing, m.extending as i32] {
+            h = h.wrapping_mul(31).wrapping_add(v as i64);
+        }
+        for v in [m.progress, m.last_progress] {
+            h = h.wrapping_mul(31).wrapping_add(v.to_bits() as i32 as i64);
+        }
+        h = h.wrapping_mul(31).wrapping_add(m.removed as i64);
+    }
+    (n, h)
+}
+
 /// The probe's `fireTntSetups` (see ServerProbe.fireTntSetups): Random(85).
 fn fire_tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 7] {
     let r = mc_jvm::JavaRandom::new(85);
@@ -696,7 +836,8 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let states: Vec<_> = records.iter().filter(|r| r.op == "tickstate").collect();
     let fire_tnt = variant == "firetnt";
     let tnt = variant == "tnt" || fire_tnt;
-    let entities = variant == "entities" || tnt;
+    let pistons = variant == "pistons";
+    let entities = variant == "entities" || tnt || pistons;
     let tnt_states: Vec<_> = records.iter().filter(|r| r.op == "tntstate").collect();
     let mut max_tnt = 0;
     let mut lightning = 0;
@@ -716,7 +857,15 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         world.tnt_serial = 0;
     }
     let (mut max_falling, mut items_total, mut max_items) = (0, 0, 0);
-    if fire_tnt {
+    let mut max_moving = 0;
+    let mut piston_actions = Vec::new();
+    let piston_states: Vec<_> = records.iter().filter(|r| r.op == "pistonstate").collect();
+    if pistons {
+        let (s, actions) = piston_setups(&mut world, (started.spawn.0, started.spawn.2));
+        eprintln!("ticks ({file}): piston machines by kind {s:?}, {} power changes", actions.len());
+        assert!(s.iter().all(|&c| c > 0));
+        piston_actions = actions;
+    } else if fire_tnt {
         let s = fire_tnt_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): fire / TNT sites by kind {s:?}");
         assert!(s.iter().all(|&c| c > 0));
@@ -746,6 +895,9 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         if player {
             world.identity_override = Some(order.iter().map(|&(x, z, id)| ((x, z), id)).collect());
         }
+        for a in piston_actions.iter().filter(|a| a[0] == k as i32 + 1) {
+            world.set_block_with_metadata(a[1], a[2], a[3], a[4], 0, 3);
+        }
         world.tick_server();
         if !entities {
             let t = r.v(0).i();
@@ -770,13 +922,19 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             let g = item_states[k];
             assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: item entities (count, hash of position / velocity / age / delay / health / stack / ground)");
             max_items = max_items.max(n);
+            if pistons {
+                let (n, h) = piston_state(&world);
+                let g = piston_states[k];
+                assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: moving block entities (count, hash of state)");
+                max_moving = max_moving.max(n);
+            }
             if tnt {
                 let (n, h) = tnt_state(&world);
                 let g = tnt_states[k];
                 assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: primed TNT (count, hash of position / velocity / fuse / ground)");
                 max_tnt = max_tnt.max(n);
             }
-            if t == 1190 && !tnt {
+            if t == 1190 && !tnt && !pistons {
                 late_sand(&mut world, (started.spawn.0, started.spawn.2));
             }
         }
@@ -844,6 +1002,10 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     if variant == "thunder" {
         eprintln!("ticks ({file}): {lightning} lightning bolts identical");
         assert!(lightning > 0);
+    }
+    if pistons {
+        eprintln!("ticks ({file}): moving block entities identical every tick (up to {max_moving} at once)");
+        assert!(max_moving > 0);
     }
     if entities {
         eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities added, up to {max_items} at once, primed TNT up to {max_tnt} at once, identical every tick");

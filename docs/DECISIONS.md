@@ -1022,3 +1022,33 @@ tie-breaks, powered rails.
   primed TNT, identical every tick and in all final chunks. Mutation check: the stairs base slab is caught; the pane box
   mutant survived (its branch is not hit), and ray tracing through stairs / panes is still refused.
 
+## D54. Pistons, block events and moving blocks
+- **What:** `ServerWorld.addBlockEvent` / `doBlockEvents` (two queues, de-duplicated against the queue being filled, run at
+  the end of `tick_server`), `PistonBaseBlock` (`checkExtended`, `doEvent` types 0/1, `push` with the 13-block line,
+  sticky pull including a still-moving block two cells away, one `World.random.nextFloat` per sound), `PistonHeadBlock`
+  (neighbour check, `onRemoved` removing an extended base, two collision boxes per facing) and `MovingBlock` /
+  `MovingBlockEntity` (progress +0.5 per tick, `finish`, `moveEntities` with float arithmetic and `Entity.move`, NBT
+  "Piston"). Module `world/pistons.rs`.
+- **Block-entity bookkeeping:** the world's ticking list, pending list and removed flags are modelled for moving blocks
+  only (`World::moving_list` / `moving_pending`, `Arc<Mutex<MovingBlockEntity>>` shared like the Java object; `Arc` so
+  chunks stay `Send` for the client): `getBlockEntity`'s three-step lookup, `setBlockEntity` / `removeBlockEntity` in both
+  the ticking and the idle form, `WorldChunk.setBlockEntityAt` marking the replaced entity removed, and the
+  block-entity phase of `tickEntities`. Other kinds do nothing when ticked; setting or removing one while block entities
+  tick is refused. `getBlockEntity` of a moving block with no stored entity is null (`createBlockEntity` returns null).
+- **Oracle:** ServerProbe variant `pistons` (Random(86), seed 42, entity ticks, 600 ticks): 40 machines of 9 kinds - single
+  and sticky pistons, rows, the 12/13 limit, breakable plants (drops), obstructions (obsidian, bedrock, chest, furnace),
+  a piston pushing a sticky piston, vertical pistons, heavy blocks (sand, gravel, leaves, snow layer, TNT, cactus,
+  pumpkin) - with power removed before tick 1/2/3/12 and restored later or in the same tick. The probe lists the moving
+  block entities of `World.blockEntities` per tick (hash of position, block, facing, progress, removed). Suite
+  `worldpistons`: identical every tick (World.random, items, falling blocks, moving entities up to 76 at once) and all
+  626 final chunks. Branch coverage measured with temporary counters: re-power while extended, cancelled event,
+  retract finishing the head, sticky finishing a moving block, sticky pull, push breaking a block, `finish`, entities
+  carried (7 moves).
+- **Mutation check:** progress step, the 0.0625 entity push margin, a dropped sound draw and an inverted sticky branch are
+  caught; the piston head's upper (rod) box height survived - nothing collides with a rod in this run.
+- **Review:** no divergence in the covered paths. Known gaps, all refused or untested rather than silent: an extended
+  piston with facing 6/7 (ghost metadata) uses the stale bounds on the `addCollisions` path (vanilla resets to a full
+  cube first); no read path for a saved "Piston" block entity (loading chunks with block entities is refused anyway);
+  `Chunk` clones share moving-block state; not exercised: entities other than items, players, world-height limits,
+  two moving blocks meeting at one cell. Ray tracing through pistons / heads / moving blocks and a falling block landing
+  in a moving block are still refused.

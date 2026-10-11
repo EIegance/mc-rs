@@ -162,7 +162,7 @@ impl World {
 
     /// `World.getEntities(except, box)`: every entity whose box meets it, chunk by chunk over the loaded chunks within
     /// 2 blocks, section by section (`WorldChunk.getEntities`' clamping), in list order.
-    fn entities_in_box(&self, except: Option<u64>, b: &Aabb) -> Vec<u64> {
+    pub(super) fn entities_in_box(&self, except: Option<u64>, b: &Aabb) -> Vec<u64> {
         let (x0, x1) = (floor_d((b.min_x - 2.0) / 16.0), floor_d((b.max_x + 2.0) / 16.0));
         let (z0, z1) = (floor_d((b.min_z - 2.0) / 16.0), floor_d((b.max_z + 2.0) / 16.0));
         let mut out = Vec::new();

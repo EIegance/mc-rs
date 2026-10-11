@@ -85,6 +85,8 @@ impl World {
             132 => self.tripwire_neighbor_changed(x, y, z),
             131 => self.hook_neighbor_changed(x, y, z, _neighbor),
             29 | 33 => self.piston_check_extended(x, y, z),
+            34 => self.piston_head_neighbor_changed(x, y, z, _neighbor),
+            36 => self.moving_block_neighbor_changed(x, y, z),
             93 | 94 => self.repeater_neighbor_changed(x, y, z, id),
             69 => self.lever_neighbor_changed(x, y, z),
             70 | 72 => self.plate_neighbor_changed(x, y, z),

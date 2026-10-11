@@ -96,6 +96,8 @@ WORLDS = {
     "worldtnt": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 400 tnt"},
     # fire burning TNT (seed 42, entity ticks): 14 sites with TNT blocks around a fire, 600 ticks (D52)
     "worldfiretnt": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 600 firetnt"},
+    # pistons (seed 42, entity ticks): 40 machines with block events, moving blocks and pushed items, 600 ticks (D54)
+    "worldpistons": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 600 pistons"},
     # a thunderstorm (rain and thunder for 20000 ticks) around the player in seed 24: lightning bolts (D51)
     "worldthunder": {"level-seed": "24", "level-type": "DEFAULT", "mode": "ticks 18000 player thunder",
                      "spawn-animals": "false", "spawn-monsters": "false"},

@@ -582,27 +582,8 @@ impl World {
 
     // ---- pistons
 
-    /// `PistonBaseBlock.onAdded` (no block entity at a piston) / `neighborChanged` -> `checkExtended`: a piston
-    /// that would extend or retract queues a block event - not ported.
-    pub(super) fn piston_check_extended(&mut self, x: i32, y: i32, z: i32) {
-        let m = self.get_block_metadata(x, y, z);
-        let f = m & 7;
-        if f == 7 {
-            return;
-        }
-        let extend = self.piston_should_extend(x, y, z, f);
-        let extended = m & 8 != 0;
-        if extend && !extended {
-            // a blocked piston does nothing; otherwise world.addBlockEvent (not ported)
-            assert!(!self.piston_can_extend(x, y, z, f), "piston extension (block event) not ported yet");
-        } else if !extend && extended {
-            // setBlockMetadata(facing, 2) then world.addBlockEvent (not ported)
-            panic!("piston retraction (block event) not ported yet");
-        }
-    }
-
     /// `PistonBaseBlock.canMoveBlock(block, world, x, y, z, allowBreaking)`.
-    fn piston_can_move(&mut self, id: i32, x: i32, y: i32, z: i32, allow_breaking: bool) -> bool {
+    pub(super) fn piston_can_move(&mut self, id: i32, x: i32, y: i32, z: i32, allow_breaking: bool) -> bool {
         if id == 49 {
             return false;
         }
@@ -624,7 +605,7 @@ impl World {
     }
 
     /// `PistonBaseBlock.canExtend(world, x, y, z, dir)`: up to 12 movable blocks in front, then air or a breakable one.
-    fn piston_can_extend(&mut self, x: i32, y: i32, z: i32, dir: i32) -> bool {
+    pub(super) fn piston_can_extend(&mut self, x: i32, y: i32, z: i32, dir: i32) -> bool {
         const DX: [i32; 6] = [0, 0, 0, 0, -1, 1];
         const DY: [i32; 6] = [-1, 1, 0, 0, 0, 0];
         const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
@@ -655,7 +636,7 @@ impl World {
     }
 
     /// `PistonBaseBlock.shouldExtend`.
-    fn piston_should_extend(&mut self, x: i32, y: i32, z: i32, f: i32) -> bool {
+    pub(super) fn piston_should_extend(&mut self, x: i32, y: i32, z: i32, f: i32) -> bool {
         (f != 0 && self.get_signal(x, y - 1, z, 0) > 0)
             || (f != 1 && self.get_signal(x, y + 1, z, 1) > 0)
             || (f != 2 && self.get_signal(x, y, z - 1, 2) > 0)

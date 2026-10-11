@@ -2,8 +2,8 @@
 //! `setBlockEntityAt`), `World.updateNeighborComparators`, and the chest block (`ChestBlock.onAdded` /
 //! `updateState`, `ChestBlockEntity.setItem` + `markDirty`), bug-for-bug.
 //!
-//! Not modelled: the world's ticking block-entity list (`World.blockEntities`; nothing ticks here), the cached block
-//! and metadata (`clearBlockCache`). The items a removed chest drops (entities) are recorded in
+//! Not modelled: the world's ticking block-entity list for the kinds that do nothing when ticked (moving blocks have
+//! theirs: [`pistons`]), the cached block and metadata (`clearBlockCache`). The items a removed chest drops (entities) are recorded in
 //! [`World::dropped_items`].
 
 use super::*;
@@ -20,26 +20,23 @@ const FACING_Z: [i32; 4] = [1, 0, -1, 0];
 
 impl World {
     /// `World.getBlockEntity(x, y, z)` -> `WorldChunk.getBlockEntityAt`: the stored block entity, or for a block that
-    /// has one, a new one (`createBlockEntity` + `setBlockEntity`); None otherwise or outside y 0..255.
+    /// has one, a new one (`createBlockEntity` + `setBlockEntity`); None otherwise or outside y 0..255. A moving
+    /// block entity waiting in the pending list is only found through `lookup_block_entity`.
     pub fn get_block_entity(&mut self, x: i32, y: i32, z: i32) -> Option<&mut BlockEntity> {
         if !(0..256).contains(&y) {
             return None;
         }
-        let key = BlockPos { x: x & 15, y, z: z & 15 };
-        if self.chunk_at(x >> 4, z >> 4).block_entities.get(&key).is_none() {
-            let id = self.get_block(x, y, z);
-            if id <= 0 || !block::by_id(id).is_some_and(|b| b.has_block_entity) {
-                return None;
-            }
-            let be = BlockEntity::create(id).unwrap_or_else(|| panic!("block entity of block {id} not ported yet"));
-            self.set_block_entity(x, y, z, be);
+        if matches!(self.lookup_block_entity(x, y, z), pistons::Found::None) {
+            return None;
         }
+        let key = BlockPos { x: x & 15, y, z: z & 15 };
         self.chunk_at(x >> 4, z >> 4).block_entities.get_mut(&key)
     }
 
     /// `World.setBlockEntity(x, y, z, be)` -> `WorldChunk.setBlockEntityAt`: stored only if the block there has a
-    /// block entity (an existing one is replaced; vanilla marks it removed).
+    /// block entity (an existing one is replaced; vanilla marks it removed). Moving blocks: `set_moving_block_entity`.
     pub fn set_block_entity(&mut self, x: i32, y: i32, z: i32, be: BlockEntity) {
+        assert!(!self.ticking_block_entities, "setting a block entity while block entities tick is not ported");
         let id = self.get_block(x, y, z);
         if id != 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
             let key = BlockPos { x: x & 15, y, z: z & 15 };
@@ -117,9 +114,7 @@ impl World {
         }
         // World.removeBlockEntity: getBlockEntity first (which creates one if the new block has a block entity and
         // none is stored), then WorldChunk.removeBlockEntityAt (the chunk is loaded)
-        self.get_block_entity(x, y, z);
-        let key = BlockPos { x: x & 15, y, z: z & 15 };
-        self.loaded_mut(x >> 4, z >> 4).block_entities.remove(&key);
+        self.remove_block_entity(x, y, z);
     }
 
     /// `ChestBlock.onAdded`: `updateState` here, then for each horizontal neighbour chest (z-1, z+1, x-1, x+1).
