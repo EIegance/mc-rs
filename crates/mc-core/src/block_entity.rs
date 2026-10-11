@@ -84,11 +84,27 @@ impl DispenserBlockEntity {
     }
 }
 
+/// `FurnaceBlockEntity` (3 slots; generation leaves it empty and unlit).
+#[derive(Clone, Debug)]
+pub struct FurnaceBlockEntity {
+    pub inventory: Vec<Option<ItemStack>>,
+    pub fuel_time: i32,
+    pub cook_time: i32,
+    pub custom_name: Option<JString>,
+}
+
+impl Default for FurnaceBlockEntity {
+    fn default() -> Self {
+        Self { inventory: vec![None; 3], fuel_time: 0, cook_time: 0, custom_name: None }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum BlockEntity {
     Chest(ChestBlockEntity),
     MobSpawner(MobSpawner),
     Dispenser(DispenserBlockEntity),
+    Furnace(FurnaceBlockEntity),
 }
 
 /// The `Items` list (slot byte + stack) and the custom name, as chests and dispensers write them.
@@ -117,6 +133,7 @@ impl BlockEntity {
             54 => Some(BlockEntity::Chest(ChestBlockEntity::default())),
             52 => Some(BlockEntity::MobSpawner(MobSpawner::default())),
             23 => Some(BlockEntity::Dispenser(DispenserBlockEntity::default())),
+            61 | 62 => Some(BlockEntity::Furnace(FurnaceBlockEntity::default())),
             _ => None,
         }
     }
@@ -128,6 +145,7 @@ impl BlockEntity {
             BlockEntity::Chest(_) => "Chest",
             BlockEntity::MobSpawner(_) => "MobSpawner",
             BlockEntity::Dispenser(_) => "Trap",
+            BlockEntity::Furnace(_) => "Furnace",
         };
         nbt.put("id", Nbt::String(JString::from(id)));
         nbt.put("x", Nbt::Int(x));
@@ -136,6 +154,11 @@ impl BlockEntity {
         match self {
             BlockEntity::Chest(c) => write_inventory(&mut nbt, &c.inventory, &c.custom_name),
             BlockEntity::Dispenser(d) => write_inventory(&mut nbt, &d.inventory, &d.custom_name),
+            BlockEntity::Furnace(f) => {
+                nbt.put("BurnTime", Nbt::Short(f.fuel_time as i16));
+                nbt.put("CookTime", Nbt::Short(f.cook_time as i16));
+                write_inventory(&mut nbt, &f.inventory, &f.custom_name);
+            }
             BlockEntity::MobSpawner(s) => {
                 // getType(): with no next entry, "Minecart" becomes "MinecartRideable" (stored back)
                 if s.entity_type == "Minecart" {

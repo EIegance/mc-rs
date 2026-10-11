@@ -1,5 +1,5 @@
-//! Seed search for whole-world oracles (ignored; run by hand): default worlds whose spawn area holds a temple start
-//! and no village (villages are not ported yet).
+//! Seed search for whole-world oracles (ignored; run by hand): default worlds whose spawn area holds temple or
+//! village starts.
 
 use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::structure::StartKind;
@@ -33,4 +33,27 @@ fn find_temple_seeds() {
         }
     }
     std::panic::set_hook(hook);
+}
+
+#[test]
+#[ignore]
+fn find_village_seeds() {
+    let mut found = 0;
+    for seed in 1i64..300 {
+        let w = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
+        let (scx, scz) = (w.spawn.0 >> 4, w.spawn.2 >> 4);
+        let starts = w.world.source.as_ref().unwrap().structure_starts();
+        let v: Vec<_> = starts
+            .iter()
+            .filter(|s| s.0 == StartKind::Village && s.3 && (s.1 - scx).abs() <= 9 && (s.2 - scz).abs() <= 9)
+            .collect();
+        if !v.is_empty() {
+            let biomes: Vec<i32> = v.iter().map(|t| w.world.chunk(t.1, t.2).map_or(-1, |c| c.biomes[8 * 16 + 8] as i32)).collect();
+            eprintln!("seed {seed}: spawn {:?}, villages {v:?}, biomes {biomes:?}", w.spawn);
+            found += 1;
+            if found >= 10 {
+                break;
+            }
+        }
+    }
 }

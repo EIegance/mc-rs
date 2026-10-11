@@ -14,6 +14,9 @@ pub const CACTUS: i32 = 81;
 pub const REEDS: i32 = 83;
 pub const PUMPKIN: i32 = 86;
 pub const LILY_PAD: i32 = 111;
+pub const WHEAT: i32 = 59;
+pub const CARROTS: i32 = 141;
+pub const POTATOES: i32 = 142;
 
 const GRASS: i32 = 2;
 const DIRT: i32 = 3;
@@ -34,6 +37,8 @@ fn block_can_be_placed(world: &mut World, x: i32, y: i32, z: i32) -> bool {
 fn plant_soil(id: i32, below: i32) -> bool {
     match id {
         DEADBUSH => below == SAND,
+        // WheatBlock (and carrots, potatoes): farmland only
+        WHEAT | CARROTS | POTATOES => below == FARMLAND,
         LILY_PAD => below == WATER,
         BROWN_MUSHROOM | RED_MUSHROOM => block::is_solid_render(below),
         _ => below == GRASS || below == DIRT || below == FARMLAND,
@@ -43,8 +48,8 @@ fn plant_soil(id: i32, below: i32) -> bool {
 /// `Block.BY_ID[id].canSurvive(world, x, y, z)`.
 pub fn can_survive(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
     match id {
-        // PlantBlock (flowers, tall grass, dead bush): enough light or sky access, and the right soil
-        YELLOW_FLOWER | RED_FLOWER | TALLGRASS | DEADBUSH => {
+        // PlantBlock (flowers, tall grass, dead bush, crops): enough light or sky access, and the right soil
+        YELLOW_FLOWER | RED_FLOWER | TALLGRASS | DEADBUSH | WHEAT | CARROTS | POTATOES => {
             (world.get_actual_light(x, y, z) >= 8 || world.has_sky_access(x, y, z))
                 && plant_soil(id, world.get_block(x, y - 1, z))
         }

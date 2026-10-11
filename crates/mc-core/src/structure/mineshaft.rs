@@ -53,7 +53,7 @@ pub fn is_feature_chunk(random: &JavaRandom, x: i32, z: i32) -> bool {
 /// `new MineshaftStart(world, random, chunkX, chunkZ)`.
 pub fn create_start(random: &JavaRandom, cx: i32, cz: i32) -> StructureStart {
     let room = MineshaftPiece::room(0, random, (cx << 4) + 2, (cz << 4) + 2);
-    let mut start = StructureStart { kind: StartKind::Mineshaft, chunk_x: cx, chunk_z: cz, pieces: vec![Piece::Mineshaft(room)], bounds: StructureBox::infinite() };
+    let mut start = StructureStart { kind: StartKind::Mineshaft, chunk_x: cx, chunk_z: cz, pieces: vec![Piece::Mineshaft(room)], bounds: StructureBox::infinite(), valid: None };
     let start_bounds = start.pieces[0].base().bounds;
     add_children(&mut start.pieces, 0, &start_bounds, random);
     start.find_bounds();

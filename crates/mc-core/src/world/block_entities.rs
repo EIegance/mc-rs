@@ -93,12 +93,13 @@ impl World {
     /// items as entities - with the block object's own unseeded Random, not modelled - and
     /// `updateNeighborComparators` with the old block), then `BlockWithBlockEntity.onRemoved` -> `removeBlockEntity`.
     pub(super) fn block_entity_on_removed(&mut self, x: i32, y: i32, z: i32, old: i32) {
-        if old == CHEST || old == DISPENSER {
+        if old == CHEST || old == DISPENSER || old == 61 {
             // DispenserBlock.onRemoved: the same (its own unseeded Random places the item entities)
             let items = match self.get_block_entity(x, y, z) {
                 None => None,
                 Some(BlockEntity::Chest(c)) if old == CHEST => Some(c.inventory.clone()),
                 Some(BlockEntity::Dispenser(d)) if old == DISPENSER => Some(d.inventory.clone()),
+                Some(BlockEntity::Furnace(f)) if old == 61 => Some(f.inventory.clone()),
                 Some(other) => panic!("ClassCastException: block entity of {old} expected, got {other:?}"),
             };
             if let Some(items) = items {

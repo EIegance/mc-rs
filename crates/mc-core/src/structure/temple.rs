@@ -695,6 +695,7 @@ pub fn create_start(random: &JavaRandom, cx: i32, cz: i32, biome: i32) -> Struct
         chunk_z: cz,
         pieces: vec![Piece::Temple(piece)],
         bounds: StructureBox::infinite(),
+        valid: None,
     };
     s.find_bounds();
     s

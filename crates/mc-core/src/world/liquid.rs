@@ -29,7 +29,7 @@ const NEIGHBOR_NOOP: [i32; 86] = [
 
 /// `PlantBlock` subclasses whose `canSurvive` is ported (`block_logic::can_survive`): `neighborChanged` ->
 /// `canSurviveOrBreak`.
-const PLANTS: [i32; 8] = [6, 31, 32, 37, 38, 39, 40, 111];
+const PLANTS: [i32; 11] = [6, 31, 32, 37, 38, 39, 40, 111, 59, 141, 142];
 
 /// Index of a liquid's shared block object state (water 0, lava 1).
 fn liquid_index(material: Material) -> usize {
@@ -90,6 +90,9 @@ impl World {
             69 => self.lever_neighbor_changed(x, y, z),
             70 | 72 => self.plate_neighbor_changed(x, y, z),
             140 => self.flower_pot_neighbor_changed(x, y, z),
+            64 | 71 => self.door_neighbor_changed(x, y, z, id, _neighbor),
+            65 => self.ladder_neighbor_changed(x, y, z),
+            60 => self.farmland_neighbor_changed(x, y, z),
             23 => self.dispenser_neighbor_changed(x, y, z, id),
             46 => self.tnt_check(x, y, z),
             66 => self.rail_neighbor_changed(x, y, z, _neighbor),
@@ -102,6 +105,7 @@ impl World {
             // PlantBlock.neighborChanged -> canSurviveOrBreak: dropItems (entities), setBlock(0, flag 2)
             _ if PLANTS.contains(&id) => {
                 if !crate::block_logic::can_survive(self, id, x, y, z) {
+                    self.record_crop_drop(x, y, z, id);
                     self.set_block_with_metadata(x, y, z, 0, 0, 2);
                 }
             }

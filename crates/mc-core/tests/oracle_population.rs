@@ -107,7 +107,7 @@ fn check_world_with(file: &str, seed: i64, generator_type: WorldGeneratorType, s
         }
     }
     // coverage: what the compared chunks contain
-    let ids = [17, 18, 106, 31, 37, 39, 99, 100, 81, 83, 9, 11, 49, 79, 78, 52, 54, 48, 97, 129, 24];
+    let ids = [17, 18, 106, 31, 37, 39, 99, 100, 81, 83, 9, 11, 49, 79, 78, 52, 54, 48, 97, 129, 24, 64, 60, 61, 59, 65, 102];
     let mut counts = vec![0usize; ids.len()];
     let (mut populated, mut block_entities, mut biomes) = (0, 0, std::collections::BTreeSet::new());
     for r in &golden {
@@ -183,6 +183,20 @@ fn population_with_temples_matches_oracle() {
         ("worldseed2.golden", 2, "witch hut"),
         ("worldseed53.golden", 53, "jungle temple"),
         ("worldseed38.golden", 38, "desert pyramid"),
+    ] {
+        let n = check_world_with(file, seed, WorldGeneratorType::Default, true);
+        eprintln!("population: {n} saved chunks identical (seed {seed}, with structures: {what})");
+    }
+}
+
+/// Worlds with villages at spawn (structures on): plains villages (seeds 3, 60) and desert villages (36, 138).
+#[test]
+fn population_with_villages_matches_oracle() {
+    for (file, seed, what) in [
+        ("worldseed3.golden", 3, "plains village"),
+        ("worldseed60.golden", 60, "plains village"),
+        ("worldseed36.golden", 36, "desert village"),
+        ("worldseed138.golden", 138, "desert village"),
     ] {
         let n = check_world_with(file, seed, WorldGeneratorType::Default, true);
         eprintln!("population: {n} saved chunks identical (seed {seed}, with structures: {what})");

@@ -52,6 +52,11 @@ WORLDS = {
     "worldseed2": {"level-seed": "2", "level-type": "DEFAULT"},
     "worldseed53": {"level-seed": "53", "level-type": "DEFAULT"},
     "worldseed38": {"level-seed": "38", "level-type": "DEFAULT"},
+    # worlds with villages at spawn: plains (seeds 3, 60) and desert (seeds 36, 138) (find_temple_seed.rs)
+    "worldseed3": {"level-seed": "3", "level-type": "DEFAULT"},
+    "worldseed60": {"level-seed": "60", "level-type": "DEFAULT"},
+    "worldseed36": {"level-seed": "36", "level-type": "DEFAULT"},
+    "worldseed138": {"level-seed": "138", "level-type": "DEFAULT"},
     # light engine script on the live ServerWorld after spawn generation (LightProbe)
     "worldlight": {"level-seed": "42", "level-type": "DEFAULT", "mode": "light"},
     # structure layout (starts + pieces as created, map order) over 81x81 chunks around spawn (StructureProbe)

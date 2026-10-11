@@ -90,37 +90,13 @@ fn temple_layouts_match_oracle() {
     eprintln!("structures: {} temple starts identical (pieces, bounds, data, map order)", a + b);
 }
 
-/// Where villages start. Their pieces are not ported yet (start creation panics, naming the chunk), so this
-/// compares the first start the scan reaches with the original's.
 #[test]
-fn other_start_chunks_match_oracle() {
-    let mut checked = 0;
-    for (file, seed, ty) in [
-        ("structdefault.golden", 42i64, WorldGeneratorType::Default),
-        ("structlarge.golden", -6214737271302233462, WorldGeneratorType::LargeBiomes),
-    ] {
-        let records = load(file);
-        {
-            let (kind, name) = (StartKind::Village, "Village");
-            let is = |w: &Token| matches!(w, Token::Word(w) if w == name);
-            let want: Vec<(i32, i32)> =
-                records.iter().filter(|r| r.op == "structstart" && is(&r.tokens[0])).map(|r| (r.v(1).i(), r.v(2).i())).collect();
-            let got = std::panic::catch_unwind(|| run(file, seed, ty, kind).start_chunks());
-            match got {
-                Ok(chunks) => assert!(chunks.is_empty() && want.is_empty(), "{file}: {name}: {chunks:?} vs {want:?}"),
-                Err(e) => {
-                    let msg = e.downcast_ref::<String>().cloned().unwrap_or_default();
-                    assert!(
-                        want.iter().any(|w| msg.contains(&format!("chunk {},{})", w.0, w.1))),
-                        "{file}: {name}: {msg} is not one of the original's starts {want:?}"
-                    );
-                    checked += 1;
-                }
-            }
-        }
-    }
-    assert!(checked >= 1);
-    eprintln!("structures: {checked} village start chunks are the original's");
+fn village_layouts_match_oracle() {
+    let a = check("structdefault.golden", 42, WorldGeneratorType::Default, StartKind::Village, "Village");
+    let b = check("structlarge.golden", -6214737271302233462, WorldGeneratorType::LargeBiomes, StartKind::Village, "Village");
+    // seed 42 has none within the 81x81 chunks; the large-biomes world has three
+    assert!(a + b >= 3);
+    eprintln!("structures: {} village starts identical (pieces, bounds, data, validity, map order)", a + b);
 }
 
 /// Single starts from a seeded Random at chunks anywhere (`structlayout`): the layout as NBT bytes and the Random's

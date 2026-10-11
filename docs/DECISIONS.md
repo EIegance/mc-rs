@@ -746,3 +746,22 @@ tie-breaks, powered rails.
   saved chunks each, identical. Temple layouts in `structlarge` (3 starts) identical.
 - **Not exercised by the oracles** (ported from the source, reviewed): powered paths (wire with power, powered
   repeaters / levers / buttons / plates / hooks), weighted plates. Villages still panic.
+
+## D41. Structures, part 3: villages - every overworld structure is ported
+- **Villages** (`structure::village`): `VillageStructure.Start` (piece weights, the weighted pick with `previous`,
+  lamp-post fallback, the 112-block limit, the biome-radius checks, roads branching with their parent's depth) and all
+  eleven `VillagePieces` with the desert substitutions exactly where vanilla applies them. Vanilla behaviour kept: the
+  well is made with a null start (never desert: desert villages have a cobblestone well); small houses skip the
+  minimum-height check; buildings take their height from the first chunk box they are processed in; a village is
+  valid only with more than two non-road pieces (`StructureStart.valid`, written as "Valid"). Villagers are entities
+  (recorded in `World::spawned_villagers`, not ported).
+- **Blocks:** doors (`DoorItem.place` with its hinge rule and neighbour updates, `DoorBlock.neighborChanged` /
+  `updateOpenState`), ladders, farmland (to dirt under a solid block), crops (farmland only), furnaces (facing like
+  dispensers, `FurnaceBlockEntity`), oak stairs; drops of broken doors, ladders and crops recorded (their extra
+  `World.random` draws are not modelled).
+- **Oracle:** village layouts in `structlarge` (3 starts, validity included) identical; whole worlds with villages at
+  spawn `worldseed3`, `worldseed60` (plains), `worldseed36`, `worldseed138` (desert): 625-626 saved chunks each,
+  byte-identical (52 door blocks, 336 farmland, 210 wheat, 30 ladders, 4 furnaces among them). Found with
+  `tests/find_temple_seed.rs::find_village_seeds` (300 seeds generated with structures, none failed).
+- **Reviewer:** no divergence; notes: drop-related `World.random` draws, size / min-spawn-y hard-coded for non-flat
+  worlds (flat worlds are not ported).

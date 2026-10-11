@@ -8,6 +8,7 @@
 pub mod mineshaft;
 pub mod stronghold;
 pub mod temple;
+pub mod village;
 
 use crate::nbt::{Nbt, NbtCompound, NbtList};
 use crate::world::World;
@@ -549,6 +550,7 @@ pub enum Piece {
     Mineshaft(mineshaft::MineshaftPiece),
     Stronghold(stronghold::StrongholdPiece),
     Temple(temple::TemplePiece),
+    Village(village::VillagePiece),
 }
 
 impl Piece {
@@ -557,6 +559,7 @@ impl Piece {
             Piece::Mineshaft(p) => p.base(),
             Piece::Stronghold(p) => p.base(),
             Piece::Temple(p) => p.base(),
+            Piece::Village(p) => p.base(),
         }
     }
 
@@ -565,6 +568,7 @@ impl Piece {
             Piece::Mineshaft(p) => p.base_mut(),
             Piece::Stronghold(p) => p.base_mut(),
             Piece::Temple(p) => p.base_mut(),
+            Piece::Village(p) => p.base_mut(),
         }
     }
 
@@ -574,6 +578,7 @@ impl Piece {
             Piece::Mineshaft(p) => p.post_process(world, random, clip),
             Piece::Stronghold(p) => p.post_process(world, random, clip),
             Piece::Temple(p) => p.post_process(world, random, clip),
+            Piece::Village(p) => p.post_process(world, random, clip),
         }
     }
 
@@ -583,6 +588,7 @@ impl Piece {
             Piece::Mineshaft(p) => p.to_nbt(),
             Piece::Stronghold(p) => p.to_nbt(),
             Piece::Temple(p) => p.to_nbt(),
+            Piece::Village(p) => p.to_nbt(),
         }
     }
 }
@@ -615,6 +621,8 @@ pub struct StructureStart {
     pub chunk_z: i32,
     pub pieces: Vec<Piece>,
     pub bounds: StructureBox,
+    /// Villages: `valid` (more than two non-road pieces), written as "Valid"; None for the other kinds.
+    pub valid: Option<bool>,
 }
 
 impl StructureStart {
@@ -643,7 +651,7 @@ impl StructureStart {
 
     /// `isValid()` (villages override it).
     pub fn is_valid(&self) -> bool {
-        true
+        self.valid.unwrap_or(true)
     }
 
     /// `postProcess(world, random, chunkBounds)`: every intersecting piece in order; failures are removed.
@@ -670,6 +678,10 @@ impl StructureStart {
             children.add(Nbt::Compound(p.to_nbt()));
         }
         c.put("Children", Nbt::List(children));
+        // writeValidityNbt
+        if let Some(v) = self.valid {
+            c.put("Valid", Nbt::Byte(v as i8));
+        }
         c
     }
 }
@@ -783,7 +795,7 @@ impl StructureFeature {
                 let biome = ctx.biome_source.get_biome(sx * 16 + 8, sz * 16 + 8).id;
                 temple::create_start(&self.random, sx, sz, biome)
             }
-            other => panic!("{other:?} structures are not ported yet (a start at chunk {sx},{sz})"),
+            StartKind::Village => village::create_start(&self.random, sx, sz, ctx.biome_source),
         }
     }
 

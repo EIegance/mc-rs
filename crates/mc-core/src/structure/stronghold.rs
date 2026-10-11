@@ -541,7 +541,7 @@ fn try_start(random: &JavaRandom, cx: i32, cz: i32) -> (StructureStart, bool) {
         let index = g.children.remove(k);
         g.add_children(&mut pieces, index);
     }
-    let mut s = StructureStart { kind: StartKind::Stronghold, chunk_x: cx, chunk_z: cz, pieces, bounds: StructureBox::infinite() };
+    let mut s = StructureStart { kind: StartKind::Stronghold, chunk_x: cx, chunk_z: cz, pieces, bounds: StructureBox::infinite(), valid: None };
     s.find_bounds();
     s.move_below_sea_level(random, 10);
     (s, g.end_portal_room)

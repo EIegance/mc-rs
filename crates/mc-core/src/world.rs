@@ -20,6 +20,7 @@ use mc_jvm::JavaRandom;
 mod block_entities;
 mod liquid;
 mod redstone;
+mod village_blocks;
 mod rails;
 
 /// `LightType`.
@@ -53,10 +54,11 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// [`World::log_on_removed`]); chest and mob spawner (`World::block_entity_on_removed`). Strongholds: double slab,
 /// bookshelf, doors, ladder, iron bars, stone bricks, end portal frame (no callbacks); stairs (`StairsBlock.onRemoved`
 /// is the base block's: cobblestone, stone bricks); the stone button unpowered (a pressed one panics).
-const REMOVABLE: [i32; 83] = [
+const REMOVABLE: [i32; 90] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39,
-    40, 43, 44, 46, 47, 48, 49, 50, 52, 54, 55, 56, 58, 64, 65, 66, 67, 69, 70, 71, 72, 73, 77, 78, 79, 81, 82, 83,
-    85, 86, 87, 89, 93, 94, 97, 98, 99, 100, 101, 106, 109, 110, 111, 118, 120, 127, 128, 129, 131, 132, 134, 140,
+    40, 43, 44, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 77, 78,
+    79, 81, 82, 83, 85, 86, 87, 89, 93, 94, 97, 98, 99, 100, 101, 102, 106, 109, 110, 111, 118, 120, 127, 128, 129,
+    131, 132, 134, 140, 141, 142,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported (block entities: only chest and mob spawner): the blocks
@@ -66,10 +68,11 @@ const REMOVABLE: [i32; 83] = [
 /// their block entity is created (`BlockWithBlockEntity.onAdded` is a no-op; `ChestBlock.onAdded` is ported).
 /// Strongholds: double slab, bookshelf, doors, ladder, iron bars, stone bricks, end portal frame, stone button (no
 /// `onAdded`); stairs (`StairsBlock.onAdded`: its own `neighborChanged`, not overridden, then the base block's).
-const PLACEABLE: [i32; 80] = [
+const PLACEABLE: [i32; 88] = [
     0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39,
-    40, 43, 44, 46, 47, 48, 49, 50, 52, 54, 55, 56, 58, 64, 65, 66, 67, 69, 70, 71, 73, 77, 78, 79, 81, 82, 83, 85,
-    86, 87, 89, 93, 97, 98, 99, 100, 101, 106, 109, 110, 111, 118, 120, 127, 128, 129, 131, 132, 134, 140,
+    40, 43, 44, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 77, 78,
+    79, 81, 82, 83, 85, 86, 87, 89, 93, 97, 98, 99, 100, 101, 102, 106, 109, 110, 111, 118, 120, 127, 128, 129, 131,
+    132, 134, 140, 141, 142,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -171,6 +174,8 @@ pub struct World {
     /// Chest minecarts placed by mineshaft corridors (x, y, z of the rail). Entities are not ported; their loot is
     /// drawn from the population Random all the same.
     pub spawned_chest_minecarts: Vec<(i32, i32, i32)>,
+    /// Villagers placed by village houses (x, y, z, profession). Entities are not ported.
+    pub spawned_villagers: Vec<(i32, i32, i32, i32)>,
     /// Witches placed by witch huts (x, y, z). Entities are not ported.
     pub spawned_witches: Vec<(i32, i32, i32)>,
     /// `RedstoneWireBlock.shouldSignal` (a field of the block object, cleared while a wire measures its input).
@@ -209,6 +214,7 @@ impl World {
             spawned_falling_blocks: Vec::new(),
             spawned_chest_minecarts: Vec::new(),
             spawned_witches: Vec::new(),
+            spawned_villagers: Vec::new(),
             wire_should_signal: true,
             wire_neighbors: mc_jvm::JavaHashMap::new(),
             dropped_items: Vec::new(),
@@ -835,7 +841,7 @@ impl World {
             self.leaves_on_removed(wx, y, wz);
         } else if old == LOG {
             self.log_on_removed(wx, y, wz);
-        } else if old == 52 || old == 54 || old == 23 {
+        } else if old == 52 || old == 54 || old == 23 || old == 61 {
             self.block_entity_on_removed(wx, y, wz, old);
         } else if old == 66 {
             self.rail_on_removed(wx, y, wz, old, old_meta);
@@ -897,6 +903,8 @@ impl World {
             29 | 33 => self.piston_check_extended(wx, y, wz),
             93 | 94 => self.repeater_on_added(wx, y, wz, id),
             23 => self.dispenser_on_added(wx, y, wz),
+            // FurnaceBlock.onAdded: the same facing rule as the dispenser
+            61 => self.dispenser_on_added(wx, y, wz),
             46 => self.tnt_check(wx, y, wz),
             _ => {}
         }

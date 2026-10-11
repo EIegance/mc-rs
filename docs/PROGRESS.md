@@ -3,6 +3,24 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 9 — 2026-10-10: villages (D41) - all overworld structures ported
+
+### What changed
+- `structure::village` (layout + 11 pieces, desert variants), `world::village_blocks` (doors, ladders, farmland,
+  crop drops), furnace + `FurnaceBlockEntity`, crops' survival, `StructureStart.valid`. Client: worlds always generate
+  with structures now (the fallback stays for not-ported behaviour such as piston movement).
+- Oracle suites `worldseed3`, `worldseed60`, `worldseed36`, `worldseed138`.
+
+### Verified
+- Village layouts identical (`oracle_structures`); four village worlds byte-identical (`oracle_population`); earlier
+  suites unchanged; workspace tests debug + release pass; clippy clean. Reviewer: no divergence.
+
+### Next 3 steps
+1. Block ticks and the server tick loop (random ticks, scheduled ticks over time, light-gap rechecks) with a new
+   oracle that runs the original server for N ticks.
+2. Make the client-created-world vanilla-load check an automated oracle test.
+3. Entities as data (spawned mobs at population, villagers, witches, minecarts) so saves include them.
+
 ## Session 8 — 2026-10-10: temples and redstone placement (D40)
 
 ### What changed

@@ -129,7 +129,7 @@ of the infrastructure (oracle harness, Java-exact primitives, file formats) is i
      order as `MinecraftServer.prepareWorlds`, incl. the spawn search in `ServerWorld`) and compare every chunk
      with `worlddefault` / `worldlarge`: blocks, metadata, light, height map, TileTicks, block entities.
      Entities are masked in the golden data.
-4. **Structures**: mineshafts (D38), strongholds, temples (D40) done; **villages remain** (they still panic at start creation):
+4. **Structures**: all done - mineshafts (D38), strongholds, temples (D40), villages (D41):
    - `StructureFeature.place` reseeds and draws from `World.random` (D23 note), and keeps `SavedFeatureData`
      in `data/*.dat`.
 5. Then: the light-gap rechecks on tick (`WorldChunk.lightGaps`), block ticks, entities, the server tick loop,
