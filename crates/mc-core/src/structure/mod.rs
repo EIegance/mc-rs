@@ -512,7 +512,6 @@ impl PieceBase {
         let (wx, wy, wz) = (self.transform_x(x, z), self.transform_y(y), self.transform_z(x, z));
         if clip.contains(wx, wy, wz) && world.get_block(wx, wy, wz) != 54 {
             world.set_block_with_metadata(wx, wy, wz, 54, 0, 2);
-            eprintln!("DEBUG chest at {wx},{wy},{wz} clip {:?} facing {} bounds {:?}", clip, self.facing, self.bounds);
             if world.get_block_entity(wx, wy, wz).is_some() {
                 let size = crate::block_entity::ChestBlockEntity::SIZE;
                 let mut stacks = Vec::new();
@@ -645,7 +644,6 @@ impl StructureStart {
     pub fn post_process(&mut self, world: &mut World, random: &JavaRandom, clip: &StructureBox) {
         let mut i = 0;
         while i < self.pieces.len() {
-            if self.pieces[i].base().bounds.intersects(clip) { if let Piece::Stronghold(p) = &self.pieces[i] { eprintln!("DEBUG piece {:?} {:?} f{} clip {:?}", p.ty, p.base.bounds, p.base.facing, (clip.min_x, clip.min_z)); } }
             if self.pieces[i].base().bounds.intersects(clip) && !self.pieces[i].post_process(world, random, clip) {
                 self.pieces.remove(i);
             } else {

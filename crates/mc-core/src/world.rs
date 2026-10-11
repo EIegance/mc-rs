@@ -825,8 +825,6 @@ impl World {
         } else if old == LOG {
             self.log_on_removed(wx, y, wz);
         } else if old == 52 || old == 54 {
-            eprintln!("DEBUG remove {old} at {wx},{y},{wz} by {id}");
-            if wx == -88 && y == 30 && wz == 102 { eprintln!("DEBUG bt {}", std::backtrace::Backtrace::force_capture()); }
             self.block_entity_on_removed(wx, y, wz, old);
         } else if old == 66 {
             self.rail_on_removed(wx, y, wz, old, old_meta);
