@@ -7,6 +7,7 @@
 //! shown on Java 8), sounds (the click sound), and the screens the buttons open.
 
 use crate::gui::{self, Button};
+use crate::screen::{Action, MessageScreen, Screen};
 use crate::Ctx;
 use mc_jvm::JavaRandom;
 use render_gl::{gl, glu_perspective, Texture};
@@ -69,7 +70,7 @@ impl TitleScreen {
     }
 
     /// `init(minecraft, width, height)` -> `init()`.
-    pub fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
+    fn init_screen(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
         self.width = width;
         self.height = height;
         self.buttons.clear();
@@ -98,7 +99,7 @@ impl TitleScreen {
     }
 
     /// `tick()`.
-    pub fn tick(&mut self) {
+    fn tick_screen(&mut self) {
         self.time += 1;
     }
 
@@ -231,7 +232,7 @@ impl TitleScreen {
     }
 
     /// `render(mouseX, mouseY, tickDelta)`.
-    pub fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, tick_delta: f32) {
+    fn render_screen(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, tick_delta: f32) {
         self.draw_background(ctx, tick_delta);
         let logo_w = 274;
         let lx = self.width / 2 - logo_w / 2;
@@ -277,7 +278,7 @@ impl TitleScreen {
     }
 
     /// `Screen.mouseClicked` -> `buttonClicked`: the id of the button hit (the click sound is not ported).
-    pub fn mouse_clicked(&mut self, mouse_x: i32, mouse_y: i32, button: i32) -> Vec<i32> {
+    fn clicked_ids(&mut self, mouse_x: i32, mouse_y: i32, button: i32) -> Vec<i32> {
         let mut hit = Vec::new();
         if button == 0 {
             for b in &self.buttons {
@@ -287,6 +288,46 @@ impl TitleScreen {
             }
         }
         hit
+    }
+}
+
+impl Screen for TitleScreen {
+    fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
+        self.init_screen(ctx, width, height);
+    }
+
+    fn tick(&mut self, _ctx: &mut Ctx) {
+        self.tick_screen();
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, delta: f32) {
+        self.render_screen(ctx, mouse_x, mouse_y, delta);
+    }
+
+    /// `buttonClicked`: options (0), singleplayer (1), multiplayer (2), quit (4), language (5).
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        for id in self.clicked_ids(mouse_x, mouse_y, button) {
+            let open: Box<dyn Screen> = match id {
+                0 => Box::new(crate::options_screens::OptionsScreen::new()),
+                1 => Box::new(crate::worlds::SelectWorldScreen::new()),
+                2 => Box::new(crate::multiplayer::MultiplayerScreen::new()),
+                4 => return Action::Quit,
+                5 => Box::new(crate::options_screens::LanguageScreen::new()),
+                14 => Box::new(MessageScreen::not_ported(ctx, "menu.online", "Minecraft Realms")),
+                _ => continue,
+            };
+            return Action::Open(open);
+        }
+        Action::None
+    }
+
+    /// `TitleScreen.keyPressed` does nothing (Escape included).
+    fn key_pressed(&mut self, _ctx: &mut Ctx, _chr: char, _key: i32) -> Action {
+        Action::None
+    }
+
+    fn is_title(&self) -> bool {
+        true
     }
 }
 

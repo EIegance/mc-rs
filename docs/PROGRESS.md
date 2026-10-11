@@ -3,6 +3,46 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 7 — 2026-10-10: stronghold fix-up; client menus, world creation and a world preview
+
+### What changed
+- Stronghold slice (left mid-way by another agent) fixed and committed (d1a7960): the drop filter in
+  `oracle_features` now counts only dungeon-loot item ids, shared with `FeatureProbe` (`CHEST_ONLY_LOOT`); op count
+  and clippy fixed.
+- `mc-core::level::NewLevel`: writes a new world's level.dat (WorldData.writeNbt order, default game rules).
+  `Chunk::load_nbt_view_only` for viewers (entities / block entities dropped; never saved back).
+- Client (D39): the full main menu - Singleplayer (world list, Create New World + More World Options, Rename,
+  Delete, Re-Create), Multiplayer (servers.dat list, Add / Edit / Delete, Direct Connect), Options (Video,
+  Controls with rebinding, Language, Multiplayer settings, Snooper; sliders), options.txt in vanilla format,
+  the Game Menu. New modules: `screen`, `widgets` (text field, list), `options`, `options_screens`, `worlds`,
+  `multiplayer`, `keys` (LWJGL codes), `time`, `world_load`, `render_world`, `game`.
+- Create New World generates the spawn area with the ported server start-up on a background thread and saves a
+  vanilla save; worlds (new or existing) open in a free-camera preview (WASD / Space / Shift / Ctrl, F3, Esc menu).
+  Villages / temples: falls back to no structures (MapFeatures 0) with a note.
+- `mc-client` flags for checks: `--gameDir DIR`, `--open singleplayer|multiplayer|options|video|controls|create|
+  new:<seed>|play:<folder>` with `--screenshot out.png --frames N`.
+
+### Verified
+- `new_level_dat_matches_oracle`: level.dat bytes equal the original server's (minus LastPlayed) for the default
+  and large-biomes worlds; spawn equals the golden spawn.
+- A client-created world (seed 42) loaded in Mojang's original 1.6.4 server without regeneration; after its save
+  all 625 chunks equal ours (blocks, data, light, biomes, height map, block entities, ticks) - scratch-script check.
+- Client unit tests (options.txt round trip, Java float format, save-folder names, dates); clippy clean.
+- Reviewer subagent: 9 differences found; 7 fixed (Re-Create generator / superflat options, wheel draining,
+  options.txt charset, language fallback, U+007F, mouse buttons 4-5, key repeat), 2 accepted and recorded in D39.
+- Menus and the world view checked by screenshot (no differential test yet: the GUI and the world view are
+  previews, see FIDELITY).
+
+### Broken / not done
+- World view: not the vanilla renderer (no smooth lighting, entities, sky objects, clouds, block shapes beyond
+  cubes / crosses); no player; nothing ticks; saves are opened read-only.
+- Not ported: sounds, server ping / LAN / connect, resource packs, superflat, achievements, stats, Open to LAN.
+
+### Next 3 steps
+1. Villages and temples (structures part 2) so every world generates with structures.
+2. Screenshot-diff harness against the original client for the title and option screens (pin the unseeded parts).
+3. Make the vanilla-load check of a client-created world an automated oracle test.
+
 ## Session 6 — 2026-10-10: trees part B (big oak, giant jungle tree, huge mushrooms)
 
 ### What changed

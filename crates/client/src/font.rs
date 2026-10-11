@@ -374,6 +374,47 @@ impl TextRenderer {
         total
     }
 
+    /// `trim(text, width, inverse)`: the longest prefix (suffix when `inverse`) that fits in `width`.
+    pub fn trim(&self, text: &str, width: i32, inverse: bool) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out: std::collections::VecDeque<char> = Default::default();
+        let mut total = 0;
+        let mut code = false;
+        let mut bold = false;
+        let n = chars.len() as i32;
+        let mut i = if inverse { n - 1 } else { 0 };
+        let step = if inverse { -1 } else { 1 };
+        while i >= 0 && i < n && total < width {
+            let c = chars[i as usize];
+            let w = self.char_width(c);
+            if code {
+                code = false;
+                if c == 'l' || c == 'L' {
+                    bold = true;
+                } else if c == 'r' || c == 'R' {
+                    bold = false;
+                }
+            } else if w < 0 {
+                code = true;
+            } else {
+                total += w;
+                if bold {
+                    total += 1;
+                }
+            }
+            if total > width {
+                break;
+            }
+            if inverse {
+                out.push_front(c);
+            } else {
+                out.push_back(c);
+            }
+            i += step;
+        }
+        out.into_iter().collect()
+    }
+
     /// `getWidth(char)`.
     pub fn char_width(&self, c: char) -> i32 {
         if c == '\u{a7}' {

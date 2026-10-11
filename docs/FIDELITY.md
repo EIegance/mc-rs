@@ -67,6 +67,9 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | Structures: framework, start map order, start checks (all types), mineshafts; torches, rails, signal queries (D38) | `mc_core::{structure, world::rails}` | `structdefault`, `structlarge` (layouts), `worldfeatures` (18 post-processed), `worlddefault` + `worldlarge` with structures | **identical** (mineshafts); villages, strongholds, temples pending |
 | Population driver, decorators, chunk source, server start-up (spawn search, spawn area) without structures | `mc_core::{populate, server, world}` | `worldnostruct`, `worldnostructlarge`, `worldseed9`, `worldseed4`, `decorators` | **2,680 saved chunks byte-identical** (D36) |
 | Client: window, main loop timing, title screen, font, buttons (D37) | `client`, `render-gl` | none yet (planned: screenshot diff vs the original client) | **preview for human testing**, unverified |
+| Client menus: singleplayer / multiplayer / options screens, widgets, options.txt, servers.dat (D39) | `client` | unit tests only (options.txt round trip, folder names); screenshots | **preview**, ported from the sources but not differential-tested |
+| New-world save written by the client: level.dat + region files (D39) | `mc_core::level::NewLevel`, `client::world_load` | `worlddefault`, `worldlarge` (level.dat bytes); one-off load + re-save by the original server (625 chunks equal) | level.dat **identical**; region content **identical** after vanilla re-save (manual check) |
+| World view (free camera, simplified block renderer) (D39) | `client::{render_world, game}` | none | **preview only**, not a port of WorldRenderer |
 | Everything else | — | — | not started (order: DECISIONS D13) |
 
 Java ↔ Rust numeric rules: DECISIONS D15. Hazard 1 (Random) and the MathHelper part of hazard 2 above are now

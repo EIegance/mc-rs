@@ -432,6 +432,26 @@ impl Chunk {
         nbt
     }
 
+    /// For viewers only (the client preview): [`Chunk::load_nbt`] with the `Entities` and `TileEntities` lists
+    /// removed first, so chunks with mobs, chests or spawners can be displayed. Such a chunk must never be saved back
+    /// (its entities and block entities would be lost); vanilla-faithful loading is [`Chunk::load_nbt`].
+    pub fn load_nbt_view_only(
+        root: &NbtCompound,
+        chunk_x: i32,
+        chunk_z: i32,
+        has_sky_light: bool,
+    ) -> Result<Option<Chunk>, ChunkError> {
+        let mut root = root.copy();
+        if let Some(Nbt::Compound(level)) = root.get("Level") {
+            let mut level = level.copy();
+            level.remove("Entities");
+            level.remove("TileEntities");
+            root.put("Level", Nbt::Compound(level));
+        }
+        let mut ticks = Vec::new();
+        Self::load_nbt(&root, chunk_x, chunk_z, has_sky_light, &mut ticks)
+    }
+
     /// The chunk-level part of `AnvilChunkStorage.loadChunk(world, chunkX, chunkZ, nbt)` for a chunk file's root
     /// compound. `Ok(None)`: missing `Level` or `Sections` (logged; the game generates the chunk anew).
     ///

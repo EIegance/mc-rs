@@ -1,0 +1,733 @@
+//! Singleplayer: the save list (`AnvilWorldStorageSource`), `SelectWorldScreen`, `CreateWorldScreen` (with "More
+//! World Options"), `EditWorldScreen` (rename) and the delete confirmation.
+
+use crate::gui::{self, Button};
+use crate::screen::{render_background, Action, Base, ConfirmScreen, MessageScreen, Screen};
+use crate::widgets::{ListWidget, TextField};
+use crate::Ctx;
+use mc_core::level::LevelData;
+use mc_core::nbt::{self, Nbt};
+use std::path::{Path, PathBuf};
+
+/// `WorldSaveInfo`.
+#[derive(Clone, Debug)]
+pub struct SaveInfo {
+    pub folder: String,
+    pub name: String,
+    pub last_played: i64,
+    pub game_type: i32,
+    pub requires_conversion: bool,
+    pub hardcore: bool,
+    pub cheats: bool,
+}
+
+pub fn saves_dir(ctx: &Ctx) -> PathBuf {
+    ctx.game_dir.join("saves")
+}
+
+/// `getData(saveName)`: level.dat, else level.dat_old; None when neither reads.
+pub fn read_level(saves: &Path, folder: &str) -> Option<LevelData> {
+    let dir = saves.join(folder);
+    for file in ["level.dat", "level.dat_old"] {
+        let path = dir.join(file);
+        if !path.exists() {
+            continue;
+        }
+        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| nbt::read_compressed(&b).map_err(|e| e.java_name())) {
+            Ok(root) => {
+                let data = root.compound.get_compound("Data").cloned().unwrap_or_default();
+                match LevelData::from_nbt(&data) {
+                    Ok(d) => return Some(d),
+                    Err(e) => eprintln!("[client] {}: {e:?}", path.display()),
+                }
+            }
+            Err(e) => eprintln!("[client] {}: {e}", path.display()),
+        }
+    }
+    None
+}
+
+/// `getAll()` then `Collections.sort` (most recently played first, then by folder name).
+pub fn list_saves(saves: &Path) -> Vec<SaveInfo> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(saves) else { return out };
+    for e in entries.flatten() {
+        if !e.path().is_dir() {
+            continue;
+        }
+        let folder = e.file_name().to_string_lossy().into_owned();
+        let Some(d) = read_level(saves, &folder) else { continue };
+        if d.version != 19132 && d.version != 19133 {
+            continue;
+        }
+        let mut name = d.level_name.to_string_lossy();
+        if name.is_empty() {
+            name = folder.clone();
+        }
+        out.push(SaveInfo {
+            folder,
+            name,
+            last_played: d.last_played,
+            game_type: d.game_type,
+            requires_conversion: d.version != 19133,
+            hardcore: d.hardcore,
+            cheats: d.allow_commands,
+        });
+    }
+    // String.compareTo: UTF-16 code unit order
+    out.sort_by(|a, b| {
+        b.last_played
+            .cmp(&a.last_played)
+            .then_with(|| a.folder.encode_utf16().cmp(b.folder.encode_utf16()))
+    });
+    out
+}
+
+/// `rename(saveName, newName)`: LevelName in level.dat.
+fn rename(saves: &Path, folder: &str, new_name: &str) {
+    let path = saves.join(folder).join("level.dat");
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    let Ok(mut root) = nbt::read_compressed(&bytes) else { return };
+    let mut data = root.compound.get_compound("Data").cloned().unwrap_or_default();
+    data.put("LevelName", Nbt::String(new_name.into()));
+    root.compound.put("Data", Nbt::Compound(data));
+    if let Ok(raw) = nbt::write(&root) {
+        let _ = std::fs::write(&path, mc_core::compression::gzip_compress(&raw));
+    }
+}
+
+/// `CreateWorldScreen.getWorldSaveName`: '.', '/' and '"' replaced, reserved Windows names wrapped in '_', then '-'
+/// appended while a world of that name exists.
+fn world_save_name(saves: &Path, name: &str) -> String {
+    const ILLEGAL: [&str; 24] = [
+        "CON", "COM", "PRN", "AUX", "CLOCK$", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let mut s: String = name.chars().map(|c| if matches!(c, '.' | '/' | '"') { '_' } else { c }).collect();
+    for i in ILLEGAL {
+        if s.eq_ignore_ascii_case(i) {
+            s = format!("_{s}_");
+        }
+    }
+    while read_level(saves, &s).is_some() {
+        s.push('-');
+    }
+    s
+}
+
+/// `String.hashCode()`.
+fn java_hash(s: &str) -> i32 {
+    s.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32))
+}
+
+/// Java's `String.trim()`: strips chars <= ' ' at both ends.
+fn java_trim(s: &str) -> &str {
+    s.trim_matches(|c: char| c <= ' ')
+}
+
+/// The settings `CreateWorldScreen` starts a new world with (`WorldSettings`).
+#[derive(Clone, Debug)]
+pub struct CreateSettings {
+    pub folder: String,
+    pub name: String,
+    pub seed: i64,
+    /// 0 survival, 1 creative (hardcore is survival + the flag).
+    pub game_type: i32,
+    pub hardcore: bool,
+    pub structures: bool,
+    pub allow_commands: bool,
+    pub bonus_chest: bool,
+    /// `WorldGeneratorType` id: 0 default, 1 flat, 2 largeBiomes, 8 default_1_1.
+    pub generator: i32,
+    pub generator_options: String,
+}
+
+/// What `minecraft.startGame(folder, name, settings)` was asked to do.
+#[derive(Clone, Debug)]
+pub enum WorldStart {
+    Create(CreateSettings),
+    Load { folder: String, name: String },
+}
+
+pub struct SelectWorldScreen {
+    base: Base,
+    title: String,
+    saves: Vec<SaveInfo>,
+    selected: i32,
+    list: ListWidget,
+    deleting: bool,
+}
+
+impl SelectWorldScreen {
+    pub fn new() -> Self {
+        Self {
+            base: Base::default(),
+            title: "Select world".into(),
+            saves: Vec::new(),
+            selected: -1,
+            list: ListWidget::new(0, 0, 0, 0, 36),
+            deleting: false,
+        }
+    }
+
+    fn world_name(&self, ctx: &Ctx, i: usize) -> String {
+        let n = &self.saves[i].name;
+        if n.is_empty() {
+            format!("{} {}", ctx.lang.translate("selectWorld.world"), i + 1)
+        } else {
+            n.clone()
+        }
+    }
+
+    fn select(&mut self, i: usize) -> Action {
+        let s = &self.saves[i];
+        Action::StartWorld(WorldStart::Load { folder: s.folder.clone(), name: s.name.clone() })
+    }
+
+    fn set_selected(&mut self, i: i32) {
+        self.selected = i;
+        let valid = i >= 0 && (i as usize) < self.saves.len();
+        for id in [1, 2, 6, 7] {
+            self.base.button(id).active = valid;
+        }
+    }
+}
+
+impl Screen for SelectWorldScreen {
+    fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
+        self.base.set_size(width, height);
+        self.title = ctx.lang.translate("selectWorld.title");
+        let saves = saves_dir(ctx);
+        let _ = std::fs::create_dir_all(&saves);
+        self.saves = list_saves(&saves);
+        self.selected = -1;
+        self.list = ListWidget::new(width, height, 32, height - 64, 36);
+        let t = |k: &str| ctx.lang.translate(k);
+        let (w2, h) = (width / 2, height);
+        self.base.buttons.push(Button::sized(1, w2 - 154, h - 52, 150, 20, &t("selectWorld.select")));
+        self.base.buttons.push(Button::sized(3, w2 + 4, h - 52, 150, 20, &t("selectWorld.create")));
+        self.base.buttons.push(Button::sized(6, w2 - 154, h - 28, 72, 20, &t("selectWorld.rename")));
+        self.base.buttons.push(Button::sized(2, w2 - 76, h - 28, 72, 20, &t("selectWorld.delete")));
+        self.base.buttons.push(Button::sized(7, w2 + 4, h - 28, 72, 20, &t("selectWorld.recreate")));
+        self.base.buttons.push(Button::sized(0, w2 + 82, h - 28, 72, 20, &t("gui.cancel")));
+        for id in [1, 2, 6, 7] {
+            self.base.button(id).active = false;
+        }
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
+        let n = self.saves.len();
+        render_background(ctx, self.base.width, self.base.height);
+        if let Some((i, double)) = self.list.input(ctx, mouse_x, mouse_y, n, n as i32 * 36) {
+            self.set_selected(i as i32);
+            if double {
+                ctx.pending = Some(self.select(i));
+            }
+        }
+        let t = |k: &str| ctx.lang.translate(k);
+        let world_text = t("selectWorld.world");
+        let conversion = t("selectWorld.conversion");
+        let modes = [t("gameMode.survival"), t("gameMode.creative"), t("gameMode.adventure")];
+        let hardcore = t("gameMode.hardcore");
+        let cheats = t("selectWorld.cheats");
+        let saves = self.saves.clone();
+        let selected = if self.selected >= 0 { Some(self.selected as usize) } else { None };
+        self.list.draw(ctx, n, n as i32 * 36, selected, &mut |ctx, i, x, y, _h| {
+            let s = &saves[i];
+            let name = if s.name.is_empty() { format!("{world_text} {}", i + 1) } else { s.name.clone() };
+            let info = format!("{} ({})", s.folder, crate::time::format_date(s.last_played));
+            let mode = if s.requires_conversion {
+                format!("{conversion} ")
+            } else {
+                // GameMode.byId: unknown ids are survival
+                let mut m = modes[if (0..3).contains(&s.game_type) { s.game_type as usize } else { 0 }].clone();
+                if s.hardcore {
+                    m = format!("\u{a7}4{hardcore}\u{a7}r");
+                }
+                if s.cheats {
+                    m = format!("{m}, {cheats}");
+                }
+                m
+            };
+            gui::draw_string(ctx, &name, x + 2, y + 1, 16777215);
+            gui::draw_string(ctx, &info, x + 2, y + 12, 8421504);
+            gui::draw_string(ctx, &mode, x + 2, y + 12 + 10, 8421504);
+        });
+        gui::draw_centered_string(ctx, &self.title.clone(), self.base.width / 2, 20, 16777215);
+        self.base.render_buttons(ctx, mouse_x, mouse_y);
+    }
+
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        for id in self.base.clicked(ctx, mouse_x, mouse_y, button) {
+            let sel = self.selected;
+            match id {
+                2 => {
+                    let name = self.world_name(ctx, sel as usize);
+                    self.deleting = true;
+                    let t = |k: &str| ctx.lang.translate(k);
+                    return Action::Open(Box::new(ConfirmScreen::new(
+                        t("selectWorld.deleteQuestion"),
+                        format!("'{name}' {}", t("selectWorld.deleteWarning")),
+                        t("selectWorld.deleteButton"),
+                        t("gui.cancel"),
+                        sel,
+                    )));
+                }
+                1 => return self.select(sel as usize),
+                3 => return Action::Open(Box::new(CreateWorldScreen::new(ctx))),
+                6 => return Action::Open(Box::new(EditWorldScreen::new(self.saves[sel as usize].folder.clone()))),
+                0 => return Action::Back,
+                7 => {
+                    let mut screen = CreateWorldScreen::new(ctx);
+                    if let Some(d) = read_level(&saves_dir(ctx), &self.saves[sel as usize].folder) {
+                        screen.copy_world(ctx, &d);
+                    }
+                    return Action::Open(Box::new(screen));
+                }
+                _ => {}
+            }
+        }
+        Action::None
+    }
+
+    fn confirm_result(&mut self, ctx: &mut Ctx, result: bool, id: i32) -> Action {
+        if self.deleting {
+            self.deleting = false;
+            if result {
+                let dir = saves_dir(ctx).join(&self.saves[id as usize].folder);
+                if let Err(e) = std::fs::remove_dir_all(&dir) {
+                    eprintln!("[client] could not delete {}: {e}", dir.display());
+                }
+            }
+        }
+        Action::None
+    }
+}
+
+pub struct CreateWorldScreen {
+    base: Base,
+    name_field: TextField,
+    seed_field: TextField,
+    save_name: String,
+    game_mode: &'static str,
+    structures: bool,
+    allow_commands: bool,
+    cheats_enabled: bool,
+    bonus_chest: bool,
+    hardcore: bool,
+    creating: bool,
+    more_options: bool,
+    mode_line1: String,
+    mode_line2: String,
+    seed: String,
+    world_name: String,
+    generator: usize,
+    /// `generatorOptions` (the superflat preset; kept by Re-Create, reset when the type changes).
+    generator_options: String,
+}
+
+/// `WorldGeneratorType.BY_ID` names (index = id) and visibility.
+const GENERATORS: [Option<(&str, bool)>; 16] = [
+    Some(("default", true)),
+    Some(("flat", true)),
+    Some(("largeBiomes", true)),
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(("default_1_1", false)),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+];
+
+impl CreateWorldScreen {
+    pub fn new(ctx: &Ctx) -> Self {
+        Self {
+            base: Base::default(),
+            name_field: TextField::new(0, 0, 0, 0),
+            seed_field: TextField::new(0, 0, 0, 0),
+            save_name: String::new(),
+            game_mode: "survival",
+            structures: true,
+            allow_commands: false,
+            cheats_enabled: false,
+            bonus_chest: false,
+            hardcore: false,
+            creating: false,
+            more_options: false,
+            mode_line1: String::new(),
+            mode_line2: String::new(),
+            seed: String::new(),
+            world_name: ctx.lang.translate("selectWorld.newWorld"),
+            generator: 0,
+            generator_options: String::new(),
+        }
+    }
+
+    /// `copyWorld(data)` (Re-Create).
+    pub fn copy_world(&mut self, ctx: &Ctx, d: &LevelData) {
+        let name = d.level_name.to_string_lossy();
+        self.world_name = ctx.lang.translate_format("selectWorld.newWorld.copyOf", &[&name]);
+        self.seed = d.seed.to_string();
+        // WorldData: without a generatorName tag the type stays DEFAULT; with one, WorldGeneratorType.byKey
+        // (case-insensitive; unknown keys are DEFAULT), then getTypeForVersion
+        let mut id = 0;
+        if let Some(gen) = d.generator_name.as_ref().map(|g| g.to_string_lossy()) {
+            id = GENERATORS.iter().position(|g| g.is_some_and(|(n, _)| n.eq_ignore_ascii_case(&gen))).unwrap_or(0);
+            if id == 0 && d.generator_version == 0 {
+                id = 8;
+            }
+        }
+        self.generator = id;
+        self.generator_options = d.generator_options.as_ref().map(|g| g.to_string_lossy()).unwrap_or_default();
+        self.structures = d.map_features;
+        self.allow_commands = d.allow_commands;
+        if d.hardcore {
+            self.game_mode = "hardcore";
+        } else if d.game_type == 1 {
+            self.game_mode = "creative";
+        } else if d.game_type == 0 || !(0..3).contains(&d.game_type) {
+            self.game_mode = "survival";
+        }
+    }
+
+    fn update_save_name(&mut self, ctx: &Ctx) {
+        let mut s = java_trim(&self.name_field.text()).to_string();
+        for c in ['/', '\n', '\r', '\t', '\0', '\u{c}', '`', '?', '*', '\\', '<', '>', '|', '"', ':'] {
+            s = s.replace(c, "_");
+        }
+        if s.is_empty() {
+            s = "World".into();
+        }
+        self.save_name = world_save_name(&saves_dir(ctx), &s);
+    }
+
+    fn update_labels(&mut self, ctx: &Ctx) {
+        let t = |k: &str| ctx.lang.translate(k);
+        let on_off = |b: bool| t(if b { "options.on" } else { "options.off" });
+        let m = self.game_mode;
+        self.base.button(2).message = format!("{} {}", t("selectWorld.gameMode"), t(&format!("selectWorld.gameMode.{m}")));
+        self.mode_line1 = t(&format!("selectWorld.gameMode.{m}.line1"));
+        self.mode_line2 = t(&format!("selectWorld.gameMode.{m}.line2"));
+        self.base.button(4).message = format!("{} {}", t("selectWorld.mapFeatures"), on_off(self.structures));
+        self.base.button(7).message = format!("{} {}", t("selectWorld.bonusItems"), on_off(self.bonus_chest && !self.hardcore));
+        let gen = GENERATORS[self.generator].map_or("default", |g| g.0);
+        self.base.button(5).message = format!("{} {}", t("selectWorld.mapType"), t(&format!("generator.{gen}")));
+        self.base.button(6).message =
+            format!("{} {}", t("selectWorld.allowCommands"), on_off(self.allow_commands && !self.hardcore));
+    }
+
+    fn set_more_options(&mut self, ctx: &Ctx, open: bool) {
+        self.more_options = open;
+        self.base.button(2).visible = !open;
+        for id in [4, 7, 5, 6] {
+            self.base.button(id).visible = open;
+        }
+        self.base.button(8).visible = open && self.generator == 1;
+        self.base.button(3).message = ctx.lang.translate(if open { "gui.done" } else { "selectWorld.moreWorldOptions" });
+    }
+
+    fn button_clicked(&mut self, ctx: &mut Ctx, id: i32) -> Action {
+        if !self.base.button(id).active {
+            return Action::None;
+        }
+        match id {
+            1 => return Action::Back,
+            0 => {
+                if self.creating {
+                    return Action::None;
+                }
+                self.creating = true;
+                let mut seed = mc_jvm::JavaRandom::new(crate::clock_seed()).next_long();
+                let text = self.seed_field.text();
+                if !text.is_empty() {
+                    match text.parse::<i64>() {
+                        Ok(v) if v != 0 => seed = v,
+                        Ok(_) => {}
+                        Err(_) => seed = java_hash(&text) as i64,
+                    }
+                }
+                return Action::StartWorld(WorldStart::Create(CreateSettings {
+                    folder: self.save_name.clone(),
+                    name: java_trim(&self.name_field.text()).to_string(),
+                    seed,
+                    game_type: if self.game_mode == "creative" { 1 } else { 0 },
+                    hardcore: self.hardcore,
+                    structures: self.structures,
+                    allow_commands: self.allow_commands && !self.hardcore,
+                    bonus_chest: self.bonus_chest && !self.hardcore,
+                    generator: self.generator as i32,
+                    generator_options: self.generator_options.clone(),
+                }));
+            }
+            3 => {
+                let open = !self.more_options;
+                self.set_more_options(ctx, open);
+            }
+            2 => {
+                if self.game_mode == "survival" {
+                    if !self.cheats_enabled {
+                        self.allow_commands = false;
+                    }
+                    self.game_mode = "hardcore";
+                    self.hardcore = true;
+                    self.base.button(6).active = false;
+                    self.base.button(7).active = false;
+                } else if self.game_mode == "hardcore" {
+                    if !self.cheats_enabled {
+                        self.allow_commands = true;
+                    }
+                    self.game_mode = "creative";
+                    self.hardcore = false;
+                    self.base.button(6).active = true;
+                    self.base.button(7).active = true;
+                } else {
+                    if !self.cheats_enabled {
+                        self.allow_commands = false;
+                    }
+                    self.game_mode = "survival";
+                    self.base.button(6).active = true;
+                    self.base.button(7).active = true;
+                    self.hardcore = false;
+                }
+                self.update_labels(ctx);
+            }
+            4 => {
+                self.structures = !self.structures;
+                self.update_labels(ctx);
+            }
+            7 => {
+                self.bonus_chest = !self.bonus_chest;
+                self.update_labels(ctx);
+            }
+            5 => {
+                loop {
+                    self.generator += 1;
+                    if self.generator >= GENERATORS.len() {
+                        self.generator = 0;
+                    }
+                    if GENERATORS[self.generator].is_some_and(|g| g.1) {
+                        break;
+                    }
+                }
+                self.generator_options.clear();
+                self.update_labels(ctx);
+                let open = self.more_options;
+                self.set_more_options(ctx, open);
+            }
+            6 => {
+                self.cheats_enabled = true;
+                self.allow_commands = !self.allow_commands;
+                self.update_labels(ctx);
+            }
+            8 => {
+                return Action::Open(Box::new(MessageScreen::not_ported(ctx, "createWorld.customize.flat.title", "Superflat customization")));
+            }
+            _ => {}
+        }
+        Action::None
+    }
+}
+
+impl Screen for CreateWorldScreen {
+    fn repeat_events(&self) -> bool {
+        true
+    }
+
+    fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
+        self.base.set_size(width, height);
+        let t = |k: &str| ctx.lang.translate(k);
+        let w2 = width / 2;
+        self.base.buttons.push(Button::sized(0, w2 - 155, height - 28, 150, 20, &t("selectWorld.create")));
+        self.base.buttons.push(Button::sized(1, w2 + 5, height - 28, 150, 20, &t("gui.cancel")));
+        self.base.buttons.push(Button::sized(2, w2 - 75, 115, 150, 20, &t("selectWorld.gameMode")));
+        self.base.buttons.push(Button::sized(3, w2 - 75, 187, 150, 20, &t("selectWorld.moreWorldOptions")));
+        let hidden = |id, x, y, key: &str| {
+            let mut b = Button::sized(id, x, y, 150, 20, &t(key));
+            b.visible = false;
+            b
+        };
+        let b4 = hidden(4, w2 - 155, 100, "selectWorld.mapFeatures");
+        let b7 = hidden(7, w2 + 5, 151, "selectWorld.bonusItems");
+        let b5 = hidden(5, w2 + 5, 100, "selectWorld.mapType");
+        let b6 = hidden(6, w2 - 155, 151, "selectWorld.allowCommands");
+        let b8 = hidden(8, w2 + 5, 120, "selectWorld.customizeType");
+        self.base.buttons.extend([b4, b7, b5, b6, b8]);
+        self.name_field = TextField::new(w2 - 100, 60, 200, 20);
+        self.name_field.set_focused(true);
+        self.name_field.set_text(&ctx.font, &self.world_name.clone());
+        self.seed_field = TextField::new(w2 - 100, 60, 200, 20);
+        self.seed_field.set_text(&ctx.font, &self.seed.clone());
+        let open = self.more_options;
+        self.set_more_options(ctx, open);
+        self.update_save_name(ctx);
+        self.update_labels(ctx);
+    }
+
+    fn tick(&mut self, _ctx: &mut Ctx) {
+        self.name_field.tick();
+        self.seed_field.tick();
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
+        let (w, h) = (self.base.width, self.base.height);
+        render_background(ctx, w, h);
+        let t = |k: &str| ctx.lang.translate(k);
+        let (title, seed, seed_info, features, commands, name, folder) = (
+            t("selectWorld.create"),
+            t("selectWorld.enterSeed"),
+            t("selectWorld.seedInfo"),
+            t("selectWorld.mapFeatures.info"),
+            t("selectWorld.allowCommands.info"),
+            t("selectWorld.enterName"),
+            t("selectWorld.resultFolder"),
+        );
+        gui::draw_centered_string(ctx, &title, w / 2, 20, 16777215);
+        if self.more_options {
+            gui::draw_string(ctx, &seed, w / 2 - 100, 47, 10526880);
+            gui::draw_string(ctx, &seed_info, w / 2 - 100, 85, 10526880);
+            gui::draw_string(ctx, &features, w / 2 - 150, 122, 10526880);
+            gui::draw_string(ctx, &commands, w / 2 - 150, 172, 10526880);
+            self.seed_field.render(ctx);
+        } else {
+            gui::draw_string(ctx, &name, w / 2 - 100, 47, 10526880);
+            gui::draw_string(ctx, &format!("{folder} {}", self.save_name), w / 2 - 100, 85, 10526880);
+            self.name_field.render(ctx);
+            gui::draw_string(ctx, &self.mode_line1.clone(), w / 2 - 100, 137, 10526880);
+            gui::draw_string(ctx, &self.mode_line2.clone(), w / 2 - 100, 149, 10526880);
+        }
+        self.base.render_buttons(ctx, mouse_x, mouse_y);
+    }
+
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        let mut action = Action::None;
+        for id in self.base.clicked(ctx, mouse_x, mouse_y, button) {
+            action = self.button_clicked(ctx, id);
+            if !matches!(action, Action::None) {
+                return action;
+            }
+        }
+        if self.more_options {
+            self.seed_field.mouse_clicked(ctx, mouse_x, mouse_y, button);
+        } else {
+            self.name_field.mouse_clicked(ctx, mouse_x, mouse_y, button);
+        }
+        action
+    }
+
+    /// No Escape: the override never calls `super.keyPressed`.
+    fn key_pressed(&mut self, ctx: &mut Ctx, chr: char, key: i32) -> Action {
+        if self.name_field.is_focused() && !self.more_options {
+            self.name_field.key_pressed(ctx, chr, key);
+            self.world_name = self.name_field.text();
+        } else if self.seed_field.is_focused() && self.more_options {
+            self.seed_field.key_pressed(ctx, chr, key);
+            self.seed = self.seed_field.text();
+        }
+        let mut action = Action::None;
+        if key == crate::keys::RETURN || key == crate::keys::NUMPADENTER {
+            action = self.button_clicked(ctx, 0);
+        }
+        self.base.button(0).active = !self.name_field.text().is_empty();
+        self.update_save_name(ctx);
+        action
+    }
+}
+
+pub struct EditWorldScreen {
+    base: Base,
+    folder: String,
+    field: TextField,
+}
+
+impl EditWorldScreen {
+    pub fn new(folder: String) -> Self {
+        Self { base: Base::default(), folder, field: TextField::new(0, 0, 0, 0) }
+    }
+
+    fn button_clicked(&mut self, ctx: &mut Ctx, id: i32) -> Action {
+        if !self.base.button(id).active {
+            return Action::None;
+        }
+        match id {
+            1 => Action::Back,
+            0 => {
+                rename(&saves_dir(ctx), &self.folder, java_trim(&self.field.text()));
+                Action::Back
+            }
+            _ => Action::None,
+        }
+    }
+}
+
+impl Screen for EditWorldScreen {
+    fn repeat_events(&self) -> bool {
+        true
+    }
+
+    fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
+        self.base.set_size(width, height);
+        let t = |k: &str| ctx.lang.translate(k);
+        self.base.buttons.push(Button::new(0, width / 2 - 100, height / 4 + 96 + 12, &t("selectWorld.renameButton")));
+        self.base.buttons.push(Button::new(1, width / 2 - 100, height / 4 + 120 + 12, &t("gui.cancel")));
+        let name = read_level(&saves_dir(ctx), &self.folder).map(|d| d.level_name.to_string_lossy()).unwrap_or_default();
+        self.field = TextField::new(width / 2 - 100, 60, 200, 20);
+        self.field.set_focused(true);
+        self.field.set_text(&ctx.font, &name);
+    }
+
+    fn tick(&mut self, _ctx: &mut Ctx) {
+        self.field.tick();
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
+        let w = self.base.width;
+        render_background(ctx, w, self.base.height);
+        gui::draw_centered_string(ctx, &ctx.lang.translate("selectWorld.renameTitle"), w / 2, 20, 16777215);
+        gui::draw_string(ctx, &ctx.lang.translate("selectWorld.enterName"), w / 2 - 100, 47, 10526880);
+        self.field.render(ctx);
+        self.base.render_buttons(ctx, mouse_x, mouse_y);
+    }
+
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        for id in self.base.clicked(ctx, mouse_x, mouse_y, button) {
+            let a = self.button_clicked(ctx, id);
+            if !matches!(a, Action::None) {
+                return a;
+            }
+        }
+        self.field.mouse_clicked(ctx, mouse_x, mouse_y, button);
+        Action::None
+    }
+
+    fn key_pressed(&mut self, ctx: &mut Ctx, chr: char, key: i32) -> Action {
+        self.field.key_pressed(ctx, chr, key);
+        self.base.button(0).active = !java_trim(&self.field.text()).is_empty();
+        if key == crate::keys::RETURN || key == crate::keys::NUMPADENTER {
+            return self.button_clicked(ctx, 0);
+        }
+        Action::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_names() {
+        let dir = std::env::temp_dir().join(format!("mcr-saves-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(world_save_name(&dir, "New World"), "New World");
+        assert_eq!(world_save_name(&dir, "a.b/c\"d"), "a_b_c_d");
+        assert_eq!(world_save_name(&dir, "con"), "_con_");
+        assert_eq!(java_hash("hello"), 99162322);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

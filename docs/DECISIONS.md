@@ -681,3 +681,46 @@ pockets and air under rooms, 6 with an overlapping second start). (3) **Whole wo
 Mutants caught: rail threshold, room floor rule, unmoved entrances, the liquid check, minecart loot draws, spider
 spawner flag, plank floors, hemisphere limit. Not exercised: overlapping starts during world generation, rail curve
 tie-breaks, powered rails.
+
+## D39. Client menus, world creation and the free-camera world preview
+- **What:** the Rust client (`mc-client`) now has the whole main menu: Singleplayer (`SelectWorldScreen` with the
+  save list, `CreateWorldScreen` + "More World Options", `EditWorldScreen` rename, delete via `ConfirmScreen`,
+  Re-Create), Multiplayer (`MultiplayerScreen` with servers.dat, `AddServerScreen` add/edit, `DirectConnectScreen`),
+  Options (`OptionsScreen`, Video, Controls with key rebinding, Language, Multiplayer/chat settings, Snooper) with
+  options.txt read and written in vanilla's key order and format, and the in-game `GameMenuScreen`. Widgets:
+  `OptionSliderWidget`, `TextFieldWidget` (cursor, selection, scrolling), `ListWidget` (drag, wheel, double click,
+  scrollbar). Vanilla's single `currentScreen` + parent references are modelled as a screen stack: `Back` =
+  `openScreen(parent)` (the parent is initialised again, as vanilla does), `Close` = `openScreen(null)` (the title
+  screen without a world, the game with one), confirm results go to the parent's `confirmResult` and the parent is
+  re-initialised.
+- **Creating a world** runs the ported, oracle-verified server start-up (`server::start_with`: spawn search + 625
+  chunk spawn area) on a background thread and saves a vanilla save: level.dat (`NewLevel`, byte-identical to the
+  original's minus `LastPlayed`, test `new_level_dat_matches_oracle`), session.lock, and `region/r.X.Z.mca`.
+  Villages and desert/jungle temples are not ported yet: when the start-up meets one it panics; the client catches
+  that, generates the world again without structures, writes `MapFeatures: 0` so the save tells the truth, and
+  shows a note. Superflat and the bonus chest are not ported (creation refuses / notes it).
+- **Check:** a world created by the client (seed 42) was opened by Mojang's original 1.6.4 server, which loaded
+  it without regenerating (start in 0.6 s) and saved it again; all 625 re-saved chunks equal ours in xPos/zPos,
+  HeightMap, TerrainPopulated, Biomes, Sections (blocks, data, block + sky light), TileEntities and TileTicks.
+  (One-off check with a scratch script, not yet an automated test; the region files' sector layout may differ.)
+- **The world view is a preview, not a port:** a free-flying camera (no player entity, no world ticking) over the
+  loaded chunks, with a simplified renderer (`render_world.rs`): cubes and partial cubes, crossed plants, rails,
+  lily pads, liquids; flat lighting from the stored light values with vanilla's face shading; biome grass / foliage
+  / water colours; an atlas stitched from `textures/blocks` (first animation frame); fog by render distance and a
+  flat sky colour. It is not `WorldRenderer` / `BlockRenderer` and is not verified - it exists so the progress can
+  be seen. Existing saves open read-only around the player (`Chunk::load_nbt_view_only`: entities and block
+  entities dropped; never written back).
+- **Not ported (open a "not ported" note or show a placeholder):** sounds, clipboard, server pinging and LAN
+  discovery, connecting to servers, resource packs, superflat customisation, achievements, statistics, Open to LAN,
+  Realms, snooper data. Languages other than en_US list from pack.mcmeta but only en_US ships in client.jar.
+  `TextRenderer.split` in the snooper screen is approximated by word wrapping. Dates in the world list use the
+  current Windows time-zone offset (`GetTimeZoneInformation`), not the offset at the save's date.
+- **Review (subagent) fixed:** Re-Create's generator for saves without `generatorName` (stays DEFAULT) and its
+  superflat options; wheel events drained every tick; options.txt read / written in windows-1252 like
+  `FileReader` / `FileWriter`; the language highlight falls back to en_US; U+007F is a valid chat char; mouse buttons
+  4 and 5 reach key binding; key repeat only on the screens that enable it.
+- **Accepted deviations (tracked):** changing the GUI scale in Video Settings re-initialises vanilla's button list
+  inside `mouseClicked`'s loop, so the same click can also hit a later button of the new layout - not reproduced
+  (the port re-initialises after the click). World-list dates use today's UTC offset, not the one at that date.
+- **Alternatives:** waiting with the client until entities and the tick loop exist (rejected: the user asked to see
+  progress now); rendering through a mod-style debug viewer (rejected: the menus should be the real ones).

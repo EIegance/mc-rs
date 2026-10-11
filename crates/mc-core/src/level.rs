@@ -237,3 +237,79 @@ mod tests {
         }
     }
 }
+
+/// The world settings a new world's level.dat is written from (`WorldSettings` + what the server sets at start-up).
+#[derive(Clone, Debug)]
+pub struct NewLevel {
+    pub seed: i64,
+    /// `WorldGeneratorType.getKey()`: "default", "flat", "largeBiomes", "default_1_1".
+    pub generator_name: String,
+    pub generator_options: String,
+    /// 0 survival, 1 creative, 2 adventure.
+    pub game_type: i32,
+    pub map_features: bool,
+    pub spawn: (i32, i32, i32),
+    pub level_name: String,
+    pub hardcore: bool,
+    pub allow_commands: bool,
+    /// `MinecraftServer.getTimeMillis()` at saving.
+    pub last_played: i64,
+}
+
+/// `GameRules` defaults (a `TreeMap`: written in key order).
+const GAME_RULES: [(&str, &str); 9] = [
+    ("commandBlockOutput", "true"),
+    ("doDaylightCycle", "true"),
+    ("doFireTick", "true"),
+    ("doMobLoot", "true"),
+    ("doMobSpawning", "true"),
+    ("doTileDrops", "true"),
+    ("keepInventory", "false"),
+    ("mobGriefing", "true"),
+    ("naturalRegeneration", "true"),
+];
+
+impl NewLevel {
+    /// `WorldData.writeNbt` for a world that has just been started (spawn area prepared, nothing ticked): time 0,
+    /// no weather yet, `initialized` set, default game rules, no player data. The root compound is `{"Data": ...}`.
+    pub fn to_nbt(&self) -> NbtCompound {
+        let version = if self.generator_name == "default" { 1 } else { 0 };
+        let mut d = NbtCompound::new();
+        d.put("RandomSeed", Nbt::Long(self.seed));
+        d.put("generatorName", Nbt::String(JString::from(self.generator_name.as_str())));
+        d.put("generatorVersion", Nbt::Int(version));
+        d.put("generatorOptions", Nbt::String(JString::from(self.generator_options.as_str())));
+        d.put("GameType", Nbt::Int(self.game_type));
+        d.put("MapFeatures", Nbt::Byte(self.map_features as i8));
+        d.put("SpawnX", Nbt::Int(self.spawn.0));
+        d.put("SpawnY", Nbt::Int(self.spawn.1));
+        d.put("SpawnZ", Nbt::Int(self.spawn.2));
+        d.put("Time", Nbt::Long(0));
+        d.put("DayTime", Nbt::Long(0));
+        d.put("SizeOnDisk", Nbt::Long(0));
+        d.put("LastPlayed", Nbt::Long(self.last_played));
+        d.put("LevelName", Nbt::String(JString::from(self.level_name.as_str())));
+        d.put("version", Nbt::Int(19133));
+        d.put("rainTime", Nbt::Int(0));
+        d.put("raining", Nbt::Byte(0));
+        d.put("thunderTime", Nbt::Int(0));
+        d.put("thundering", Nbt::Byte(0));
+        d.put("hardcore", Nbt::Byte(self.hardcore as i8));
+        d.put("allowCommands", Nbt::Byte(self.allow_commands as i8));
+        d.put("initialized", Nbt::Byte(1));
+        let mut rules = NbtCompound::new();
+        for (k, v) in GAME_RULES {
+            rules.put(k, Nbt::String(JString::from(v)));
+        }
+        d.put("GameRules", Nbt::Compound(rules));
+        let mut root = NbtCompound::new();
+        root.put("Data", Nbt::Compound(d));
+        root
+    }
+
+    /// The gzip-compressed level.dat file.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let raw = nbt::write(&nbt::NamedCompound { name: JString::new(), compound: self.to_nbt() }).expect("level.dat");
+        crate::compression::gzip_compress(&raw)
+    }
+}

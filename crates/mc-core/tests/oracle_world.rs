@@ -34,3 +34,39 @@ fn world_biomes_match_oracle() {
     assert_eq!((a, b), (625, 628));
     eprintln!("world: {} saved chunks' biome arrays identical", a + b);
 }
+
+/// level.dat of a freshly started world (`WorldData.writeNbt` after the spawn area is prepared): byte-identical to
+/// the original server's, apart from `LastPlayed` (a wall-clock time the probe removes).
+#[test]
+fn new_level_dat_matches_oracle() {
+    for (file, seed, name) in [("worlddefault.golden", 42i64, "default"), ("worldlarge.golden", -6214737271302233462, "largeBiomes")] {
+        let records = load(file);
+        let gold = records.iter().find(|r| r.op == "leveldat").expect("leveldat record");
+        let golden = nbt::read(gold.bytes(0)).unwrap().compound;
+        let data = golden.get_compound("Data").unwrap();
+        let spawn = (data.get_int("SpawnX").unwrap(), data.get_int("SpawnY").unwrap(), data.get_int("SpawnZ").unwrap());
+        let level = mc_core::level::NewLevel {
+            seed,
+            generator_name: name.into(),
+            generator_options: String::new(),
+            game_type: 0,
+            map_features: true,
+            spawn,
+            level_name: "world".into(),
+            hardcore: false,
+            allow_commands: false,
+            last_played: 0,
+        };
+        let mut root = level.to_nbt();
+        let mut d = root.get_compound("Data").unwrap().copy();
+        d.remove("LastPlayed");
+        root.put("Data", Nbt::Compound(d));
+        let ours = nbt::write(&nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }).unwrap();
+        assert!(ours == gold.bytes(0), "{file}: level.dat differs");
+        // and the spawn point our server start-up computes is the one in it
+        if file == "worlddefault.golden" {
+            let started = mc_core::server::start(seed, WorldGeneratorType::Default);
+            assert_eq!(started.spawn, spawn, "spawn point");
+        }
+    }
+}

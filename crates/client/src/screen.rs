@@ -1,0 +1,226 @@
+//! The `Screen` base: the screen stack's interface, the dirt background, and the small screens every menu uses
+//! (`ConfirmScreen`, a message screen for things that are not ported yet).
+
+use crate::gui::{self, Button};
+use crate::Ctx;
+use render_gl::gl;
+
+/// What a screen asks the client to do after handling an event.
+pub enum Action {
+    None,
+    /// `minecraft.openScreen(screen)` with the current screen as its parent (pushed on the stack).
+    Open(Box<dyn Screen>),
+    /// `minecraft.openScreen(parent)`: back to the screen below (it is initialised again, as in vanilla).
+    Back,
+    /// `minecraft.openScreen(null)` (`Screen.keyPressed` on Escape): back to the game in a world, otherwise a new
+    /// title screen.
+    Close,
+    /// `init` again (a new GUI scale, a refreshed list).
+    Reinit,
+    /// Back to the title screen (clears the stack).
+    Title,
+    /// `ConfirmScreen` answered: back to the parent, which gets `confirmResult(result, id)`.
+    Confirm(bool, i32),
+    /// Start the game with this world (`minecraft.startGame`); the stack is cleared.
+    StartWorld(crate::worlds::WorldStart),
+    /// `openScreen(null)` while in a world: back to the game.
+    ResumeGame,
+    /// Leave the world (Save and Quit to Title).
+    QuitWorld,
+    Quit,
+}
+
+/// One menu screen. `init` is called on open, when returning from a child screen and on resize.
+pub trait Screen {
+    fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32);
+    fn tick(&mut self, _ctx: &mut Ctx) {}
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, delta: f32);
+    /// `mouseClicked`: by default the buttons (`buttonClicked` for each hit).
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action;
+    fn mouse_released(&mut self, _ctx: &mut Ctx, _mouse_x: i32, _mouse_y: i32, _button: i32) {}
+    /// `Screen.keyPressed(chr, key)`: Escape is `openScreen(null)`.
+    fn key_pressed(&mut self, _ctx: &mut Ctx, _chr: char, key: i32) -> Action {
+        if key == crate::keys::ESCAPE {
+            Action::Close
+        } else {
+            Action::None
+        }
+    }
+    fn confirm_result(&mut self, _ctx: &mut Ctx, _result: bool, _id: i32) -> Action {
+        Action::None
+    }
+    /// `Keyboard.enableRepeatEvents(true)` in `init` (text-entry screens).
+    fn repeat_events(&self) -> bool {
+        false
+    }
+    /// A progress line (the loading screen).
+    fn set_status(&mut self, _status: &str) {}
+    fn is_title(&self) -> bool {
+        false
+    }
+}
+
+/// The buttons every screen has, and the click dispatch of `Screen.mouseClicked` (which also remembers the button
+/// for `mouseReleased`, used by sliders).
+#[derive(Default)]
+pub struct Base {
+    pub width: i32,
+    pub height: i32,
+    pub buttons: Vec<Button>,
+    last_clicked: Option<usize>,
+}
+
+impl Base {
+    pub fn set_size(&mut self, width: i32, height: i32) {
+        self.width = width;
+        self.height = height;
+        self.buttons.clear();
+    }
+
+    pub fn button(&mut self, id: i32) -> &mut Button {
+        self.buttons.iter_mut().find(|b| b.id == id).expect("button")
+    }
+
+    /// The ids of the buttons hit by a left click, in order (`ButtonWidget.mouseClicked`).
+    pub fn clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Vec<i32> {
+        let mut ids = Vec::new();
+        if button == 0 {
+            for (i, b) in self.buttons.iter_mut().enumerate() {
+                if b.mouse_clicked(ctx, mouse_x, mouse_y) {
+                    self.last_clicked = Some(i);
+                    ids.push(b.id);
+                }
+            }
+        }
+        ids
+    }
+
+    pub fn released(&mut self, button: i32) {
+        if button == 0 {
+            if let Some(i) = self.last_clicked.take() {
+                if let Some(b) = self.buttons.get_mut(i) {
+                    b.dragging = false;
+                }
+            }
+        }
+    }
+
+    pub fn render_buttons(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) {
+        for b in self.buttons.iter_mut() {
+            b.render(ctx, mouse_x, mouse_y);
+        }
+    }
+}
+
+/// `Screen.renderBackground`: in a world a dark gradient over it, otherwise the tiled dirt texture.
+pub fn render_background(ctx: &mut Ctx, width: i32, height: i32) {
+    if ctx.in_world {
+        gui::fill_gradient(&mut ctx.tess, 0.0, 0, 0, width, height, -1072689136, -804253680);
+    } else {
+        draw_background_texture(ctx, width, height, 0);
+    }
+}
+
+/// `Screen.drawBackgroundTexture(offset)`: options_background.png tiled every 32 pixels, colour 0x404040.
+pub fn draw_background_texture(ctx: &mut Ctx, width: i32, height: i32, offset: i32) {
+    unsafe {
+        gl::Disable(gl::LIGHTING);
+        gl::Disable(gl::FOG);
+    }
+    ctx.bind("textures/gui/options_background.png");
+    unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+    let f = 32.0f32;
+    let (w, h) = (width as f64, height as f64);
+    let t = &mut ctx.tess;
+    t.begin();
+    t.color_rgb(4210752);
+    t.vertex_uv(0.0, h, 0.0, 0.0, (height as f32 / f + offset as f32) as f64);
+    t.vertex_uv(w, h, 0.0, (width as f32 / f) as f64, (height as f32 / f + offset as f32) as f64);
+    t.vertex_uv(w, 0.0, 0.0, (width as f32 / f) as f64, offset as f64);
+    t.vertex_uv(0.0, 0.0, 0.0, 0.0, offset as f64);
+    t.end();
+}
+
+/// `ConfirmScreen(listener, title, description, confirmText, abortText, id)`.
+pub struct ConfirmScreen {
+    base: Base,
+    title: String,
+    description: String,
+    confirm: String,
+    abort: String,
+    id: i32,
+}
+
+impl ConfirmScreen {
+    pub fn new(title: String, description: String, confirm: String, abort: String, id: i32) -> Self {
+        Self { base: Base::default(), title, description, confirm, abort, id }
+    }
+}
+
+impl Screen for ConfirmScreen {
+    fn init(&mut self, _ctx: &mut Ctx, width: i32, height: i32) {
+        self.base.set_size(width, height);
+        self.base.buttons.push(Button::sized(0, width / 2 - 155, height / 6 + 96, 150, 20, &self.confirm));
+        self.base.buttons.push(Button::sized(1, width / 2 - 155 + 160, height / 6 + 96, 150, 20, &self.abort));
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
+        render_background(ctx, self.base.width, self.base.height);
+        gui::draw_centered_string(ctx, &self.title.clone(), self.base.width / 2, 70, 16777215);
+        gui::draw_centered_string(ctx, &self.description.clone(), self.base.width / 2, 90, 16777215);
+        self.base.render_buttons(ctx, mouse_x, mouse_y);
+    }
+
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        match self.base.clicked(ctx, mouse_x, mouse_y, button).first() {
+            Some(&id) => Action::Confirm(id == 0, self.id),
+            None => Action::None,
+        }
+    }
+
+}
+
+/// A screen with a title, a few lines of text and a "Done" button: used where vanilla opens something that is not
+/// ported yet (so the menu can be explored without dead buttons).
+pub struct MessageScreen {
+    base: Base,
+    title: String,
+    lines: Vec<String>,
+}
+
+impl MessageScreen {
+    pub fn new(title: &str, lines: &[&str]) -> Self {
+        Self { base: Base::default(), title: title.into(), lines: lines.iter().map(|s| s.to_string()).collect() }
+    }
+
+    pub fn not_ported(ctx: &Ctx, title_key: &str, what: &str) -> Self {
+        Self::new(
+            &ctx.lang.translate(title_key),
+            &[&format!("{what} is not part of the Rust port yet."), "Use the original game for it in the meantime."],
+        )
+    }
+}
+
+impl Screen for MessageScreen {
+    fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
+        self.base.set_size(width, height);
+        self.base.buttons.push(Button::new(0, width / 2 - 100, height / 6 + 168, &ctx.lang.translate("gui.done")));
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
+        render_background(ctx, self.base.width, self.base.height);
+        gui::draw_centered_string(ctx, &self.title.clone(), self.base.width / 2, 20, 16777215);
+        for (i, l) in self.lines.clone().iter().enumerate() {
+            gui::draw_centered_string(ctx, l, self.base.width / 2, 70 + 12 * i as i32, 10526880);
+        }
+        self.base.render_buttons(ctx, mouse_x, mouse_y);
+    }
+
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        if self.base.clicked(ctx, mouse_x, mouse_y, button).is_empty() {
+            Action::None
+        } else {
+            Action::Back
+        }
+    }
+}

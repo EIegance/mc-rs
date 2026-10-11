@@ -27,6 +27,11 @@ from Mojang's original jars; see FIDELITY.md for numbers):
 The whole-world oracle (`worlddefault`, `worldlarge`) holds the original server's freshly generated and
 populated spawn area. So far only the biome arrays are compared against it (all 1,253 chunks identical).
 
+**Client (preview, D37 + D39):** `mc-client` has the whole main menu (singleplayer / multiplayer / options with
+options.txt), creates worlds with the verified server start-up and saves them as vanilla saves (the original
+server loads them; chunks equal after its re-save), and shows worlds in a free-camera preview. The GUI and the
+world view are not differential-tested yet; the world view is a stand-in renderer, not a port.
+
 **Not done:** the rest of population (see §4), structures, entities, ticking/game loop, networking, client
 (rendering, GUI, sound), mod loader, Vulkan renderer. Rough size: ~5–6% of the game logic is ported, but most
 of the infrastructure (oracle harness, Java-exact primitives, file formats) is in place.

@@ -7,7 +7,6 @@ use crate::Ctx;
 use render_gl::{gl, Tesselator};
 
 /// `GuiElement.fill(x1, y1, x2, y2, color)`.
-#[allow(dead_code)] // used by later screens
 pub fn fill(tess: &mut Tesselator, mut x1: i32, mut y1: i32, mut x2: i32, mut y2: i32, color: i32) {
     if x1 < x2 {
         std::mem::swap(&mut x1, &mut x2);
@@ -98,6 +97,9 @@ pub struct Button {
     pub visible: bool,
     pub hovered: bool,
     pub language: bool,
+    /// `OptionSliderWidget.value` (None: a plain button). The id is the option's ordinal.
+    pub slider: Option<f32>,
+    pub dragging: bool,
 }
 
 impl Button {
@@ -106,7 +108,32 @@ impl Button {
     }
 
     pub fn sized(id: i32, x: i32, y: i32, width: i32, height: i32, message: &str) -> Self {
-        Self { id, x, y, width, height, message: message.into(), active: true, visible: true, hovered: false, language: false }
+        Self {
+            id,
+            x,
+            y,
+            width,
+            height,
+            message: message.into(),
+            active: true,
+            visible: true,
+            hovered: false,
+            language: false,
+            slider: None,
+            dragging: false,
+        }
+    }
+
+    /// `OptionSliderWidget(id, x, y, option, message, value)`: 150x20.
+    pub fn slider(id: i32, x: i32, y: i32, message: &str, value: f32) -> Self {
+        let mut b = Self::sized(id, x, y, 150, 20, message);
+        b.slider = Some(value);
+        b
+    }
+
+    /// `OptionButtonWidget(id, x, y, option, message)`: 150x20.
+    pub fn option(id: i32, x: i32, y: i32, message: &str) -> Self {
+        Self::sized(id, x, y, 150, 20, message)
     }
 
     pub fn language(id: i32, x: i32, y: i32) -> Self {
@@ -116,7 +143,7 @@ impl Button {
     }
 
     fn y_image(&self, hovered: bool) -> i32 {
-        if !self.active {
+        if self.slider.is_some() || !self.active {
             0
         } else if hovered {
             2
@@ -141,6 +168,17 @@ impl Button {
         let img = self.y_image(self.hovered);
         draw_texture(&mut ctx.tess, 0.0, self.x, self.y, 0, 46 + img * 20, self.width / 2, self.height);
         draw_texture(&mut ctx.tess, 0.0, self.x + self.width / 2, self.y, 200 - self.width / 2, 46 + img * 20, self.width / 2, self.height);
+        // renderBackground: the slider knob (and dragging)
+        if let Some(mut value) = self.slider {
+            if self.dragging {
+                value = ((mouse_x - (self.x + 4)) as f32 / (self.width - 8) as f32).clamp(0.0, 1.0);
+                self.set_slider(ctx, value);
+            }
+            unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+            let kx = self.x + (value * (self.width - 8) as f32) as i32;
+            draw_texture(&mut ctx.tess, 0.0, kx, self.y, 0, 66, 4, 20);
+            draw_texture(&mut ctx.tess, 0.0, kx + 4, self.y, 196, 66, 4, 20);
+        }
         let color = if !self.active {
             -6250336
         } else if self.hovered {
@@ -149,6 +187,28 @@ impl Button {
             14737632
         };
         draw_centered_string(ctx, &self.message.clone(), self.x + self.width / 2, self.y + (self.height - 8) / 2, color);
+    }
+
+    /// The slider's new value: `options.set(option, value)` and the message from `getAsString`.
+    fn set_slider(&mut self, ctx: &mut Ctx, value: f32) {
+        self.slider = Some(value);
+        if let Some(o) = crate::options::Opt::by_id(self.id) {
+            ctx.options.set_float(o, value);
+            self.message = ctx.options.get_as_string(o, &ctx.lang);
+        }
+    }
+
+    /// `mouseClicked(minecraft, x, y)` with the slider's override (sets the value and starts dragging).
+    pub fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) -> bool {
+        if !self.clicked(mouse_x, mouse_y) {
+            return false;
+        }
+        if self.slider.is_some() {
+            let value = ((mouse_x - (self.x + 4)) as f32 / (self.width - 8) as f32).clamp(0.0, 1.0);
+            self.set_slider(ctx, value);
+            self.dragging = true;
+        }
+        true
     }
 
     /// `mouseClicked(minecraft, x, y)`: whether the click hits an active, visible button.
