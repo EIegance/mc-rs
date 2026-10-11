@@ -8,6 +8,7 @@
 ### What changed
 - Powered and activator rails (connected-rail power search), detector rails (no minecarts), rail dispatch for all four
   kinds; probe variant `rails`, suite `worldrails`; piston probe grew heavy-block pushes (kind 8).
+- D56: drop rules for mineral / brick / quartz blocks and pane ray tracing; `worldfiretnt` recaptured with 48 sites.
 
 ### Verified
 - `worldrails` identical every tick and in all 625 final chunks; `worldpistons` still identical; debug + release;

@@ -1,7 +1,7 @@
 # Handoff — state of the Rust rewrite and how to continue
 
-Written 2026-10-10, last updated 2026-10-11 (session 17, through D55). Read in this order: `CLAUDE.md` (hard rules + commands),
-this file, `docs/PROGRESS.md` (session log), `docs/DECISIONS.md` (D1–D55, the why behind everything),
+Written 2026-10-10, last updated 2026-10-11 (session 17, through D56). Read in this order: `CLAUDE.md` (hard rules + commands),
+this file, `docs/PROGRESS.md` (session log), `docs/DECISIONS.md` (D1–D56, the why behind everything),
 `docs/FIDELITY.md` (what is verified and how). `docs/PROJECT_BRIEF.md` has the long-term roadmap.
 
 ## 1. Where things stand

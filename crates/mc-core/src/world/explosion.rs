@@ -365,6 +365,36 @@ impl World {
                     if s { 1.0 } else { 0.625 },
                 ]
             }
+            // PaneBlock.updateShape (iron bars, glass panes): thin bars towards the connected sides (floats)
+            101 | 102 => {
+                let connects = |w: &mut World, bx: i32, bz: i32| {
+                    let o = w.get_block(bx, y, bz);
+                    block::is_solid_render(o) || o == id || o == 20
+                };
+                let (n, s, w, e) = (connects(self, x, z - 1), connects(self, x, z + 1), connects(self, x - 1, z), connects(self, x + 1, z));
+                let (mut x0, mut x1, mut z0, mut z1) = (0.4375f32, 0.5625f32, 0.4375f32, 0.5625f32);
+                if (!w || !e) && (w || e || n || s) {
+                    if w && !e {
+                        x0 = 0.0;
+                    } else if !w && e {
+                        x1 = 1.0;
+                    }
+                } else {
+                    x0 = 0.0;
+                    x1 = 1.0;
+                }
+                if (!n || !s) && (w || e || n || s) {
+                    if n && !s {
+                        z0 = 0.0;
+                    } else if !n && s {
+                        z1 = 1.0;
+                    }
+                } else {
+                    z0 = 0.0;
+                    z1 = 1.0;
+                }
+                [x0 as f64, 0.0, z0 as f64, x1 as f64, 1.0, z1 as f64]
+            }
             // TorchBlock.rayTrace: bounds by facing (float arithmetic), then the default
             50 | 75 | 76 => {
                 let m = meta & 7;
@@ -384,7 +414,7 @@ impl World {
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
             other => panic!("ray tracing through block {other} ({}) is not ported", props.class),
         };
-        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 50 | 75 | 76) {
+        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76) {
             self.block_bounds.insert(id, bounds);
         }
         ray_hits_bounds(&bounds, x, y, z, from, to)

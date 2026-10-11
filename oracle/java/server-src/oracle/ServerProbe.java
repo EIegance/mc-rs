@@ -452,7 +452,7 @@ public final class ServerProbe {
     }
 
     /**
-     * Option "firetnt" (with the entity ticks; the TNT state lines as for "tnt"): 36 sites (Random(85)) within 40 blocks
+     * Option "firetnt" (with the entity ticks; the TNT state lines as for "tnt"): 48 sites (Random(85)) within 40 blocks
      * of spawn at y = the first air above the column's top block, kind nextInt(5), all blocks set with flags 3, TNT
      * first and the fire (FireBlock.onAdded: first tick in 30 + nextInt(10)) last: 0 TNT at x + 1; 1 TNT at x + 1 and
      * x + 1, y + 1 with planks at x - 1; 2 TNT at x - 1 and x + 1; 3 three TNT stacked above the fire; 4 a row of four
@@ -461,12 +461,20 @@ public final class ServerProbe {
     static void fireTntSetups(net.minecraft.world.World world) {
         java.util.Random r = new java.util.Random(85);
         int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
-        for (int k = 0; k < 36; k++) {
+        for (int k = 0; k < 48; k++) {
             int x = sx - 40 + r.nextInt(81), z = sz - 40 + r.nextInt(81);
-            int kind = r.nextInt(7);
+            int kind = r.nextInt(8);
             int y = top(world, x, z);
             if (y < 2 || y > 240) continue;
-            if (kind == 6) {
+            if (kind == 7) {
+                // as kind 5 with a third row: lapis / gold / iron / diamond / emerald / coal blocks, bricks, netherrack, soul sand,
+                // nether bricks and fence, end stone, hardened clay (plain and stained), nether quartz ore, quartz blocks, stairs
+                world.setBlockWithMetadata(x + 1, y, z, 46, 0, 3);
+                int[][] row = {{22, 0}, {41, 0}, {42, 0}, {45, 0}, {57, 0}, {87, 0}, {88, 0}, {112, 0}, {121, 0}, {133, 0},
+                        {172, 0}, {173, 0}, {159, 3}, {155, 0}, {155, 3}, {155, 1}, {153, 0}, {113, 0}, {114, 0}, {156, 0}};
+                for (int i = 0; i < row.length; i++)
+                    world.setBlockWithMetadata(x - 2 + i % 6, y + i / 6 - 1, z + 1 + (i % 2), row[i][0], row[i][1], 3);
+            } else if (kind == 6) {
                 // as kind 5 with the second row: spawner, iron bars, glass pane, melon, pumpkin, jack o'lantern, huge mushrooms,
                 // mycelium, farmland, stone bricks, hay, sponge
                 world.setBlockWithMetadata(x + 1, y, z, 46, 0, 3);

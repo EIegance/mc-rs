@@ -1071,3 +1071,14 @@ tie-breaks, powered rails.
   and the removal-time neighbour updates survived (equivalent or unreached).
 - **Review:** no divergence found; metadata 1-7 / 9 on powered rails and plain curved rails with raw metadata are not
   set by the probe.
+
+## D56. Drop rules for mineral / brick / quartz blocks; ray tracing through panes
+- **What:** drop rules for lapis / gold / iron / diamond / emerald / coal blocks, bricks, netherrack, soul sand, nether
+  bricks (block, fence, stairs), end stone, hardened clay (plain, stained: colour), quartz blocks (pillar variants 3 and 4
+  drop 2), quartz stairs and nether quartz ore (`OreBlock`: quartz item 406, XP `nextInt(2..5)`). Explosion ray tracing
+  through iron bars and glass panes (`PaneBlock.updateShape`: float bars towards connected sides).
+- **Oracle:** `worldfiretnt` grew a kind-7 row of these blocks and 48 sites (was 36): 1,591 item entities (627 at once),
+  up to 39 primed TNT, identical every tick and in all 626 final chunks. The extra sites reached panes in a blast, which
+  panicked until the pane ray was ported.
+- **Mutation check:** quartz damage and stained clay damage are caught; the quartz ore XP bound (draw count identical, only the
+  uncounted orb size differs) and the pane bar extent (rarely decides a ray) survived. Ray tracing through stairs is still refused.

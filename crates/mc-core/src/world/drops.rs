@@ -136,6 +136,14 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         141 => Drop::Crop { seed: 391, plant: 391, potato: false },
         142 => Drop::Crop { seed: 392, plant: 392, potato: true },
         140 => Drop::FlowerPot,
+        // mineral blocks, bricks, netherrack, soul sand, end stone, hardened clay, coal block, nether bricks and fence,
+        // nether brick / quartz stairs: themselves
+        22 | 41 | 42 | 45 | 57 | 87 | 88 | 112 | 121 | 133 | 172 | 173 | 113 | 114 | 156 => Drop::Item(id, 0),
+        // ColoredBlock: its colour; QuartzBlock.getDropItemMetadata: the pillar variants (3, 4) drop 2
+        159 => Drop::Item(159, meta),
+        155 => Drop::Item(155, if meta == 3 || meta == 4 { 2 } else { meta }),
+        // OreBlock: nether quartz
+        153 => Drop::Ore { item: 406, damage: 0, lapis: false, xp: Some((2, 5)) },
         other => panic!("dropItems of block {other} not ported yet"),
     }
 }

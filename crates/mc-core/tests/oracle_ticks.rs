@@ -461,14 +461,14 @@ fn rail_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> ([usize;
 }
 
 /// The probe's `fireTntSetups` (see ServerProbe.fireTntSetups): Random(85).
-fn fire_tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 7] {
+fn fire_tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 8] {
     let r = mc_jvm::JavaRandom::new(85);
     let (sx, sz) = spawn;
-    let mut counts = [0usize; 7];
-    for _ in 0..36 {
+    let mut counts = [0usize; 8];
+    for _ in 0..48 {
         let x = sx - 40 + r.next_int_bounded(81);
         let z = sz - 40 + r.next_int_bounded(81);
-        let kind = r.next_int_bounded(7);
+        let kind = r.next_int_bounded(8);
         let y = top_of(world, x, z);
         if !(2..=240).contains(&y) {
             continue;
@@ -478,6 +478,35 @@ fn fire_tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usi
             world.set_block_with_metadata(x + dx, y + dy, z, id, 0, 3);
         };
         match kind {
+            7 => {
+                set(1, 0, 46);
+                let row: [(i32, i32); 20] = [
+                    (22, 0),
+                    (41, 0),
+                    (42, 0),
+                    (45, 0),
+                    (57, 0),
+                    (87, 0),
+                    (88, 0),
+                    (112, 0),
+                    (121, 0),
+                    (133, 0),
+                    (172, 0),
+                    (173, 0),
+                    (159, 3),
+                    (155, 0),
+                    (155, 3),
+                    (155, 1),
+                    (153, 0),
+                    (113, 0),
+                    (114, 0),
+                    (156, 0),
+                ];
+                for (i, (id, meta)) in row.iter().enumerate() {
+                    let i = i as i32;
+                    world.set_block_with_metadata(x - 2 + i % 6, y + i / 6 - 1, z + 1 + (i % 2), *id, *meta, 3);
+                }
+            }
             6 => {
                 set(1, 0, 46);
                 let row: [(i32, i32); 13] =
