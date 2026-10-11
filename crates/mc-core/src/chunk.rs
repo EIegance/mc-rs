@@ -268,6 +268,33 @@ impl JavaKey for BlockPos {
 }
 
 impl Chunk {
+    /// `WorldChunk.addBlockEntity` -> `setBlockEntityAt` for a chunk that is not loaded yet: the entity is stored only
+    /// if the block there has a block entity (an existing one is marked removed). Positions outside the chunk (vanilla
+    /// indexes out of its arrays or stores them at odd places) are not ported.
+    pub fn add_block_entity(&mut self, be: BlockEntity, x: i32, y: i32, z: i32) -> Result<(), ChunkError> {
+        let (lx, lz) = (x.wrapping_sub(self.x.wrapping_mul(16)), z.wrapping_sub(self.z.wrapping_mul(16)));
+        if !(0..16).contains(&lx) || !(0..16).contains(&lz) || !(0..256).contains(&y) {
+            return Err(ChunkError::EntitiesNotPorted);
+        }
+        let id = self.get_block(lx, y, lz);
+        if id != 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
+            let key = BlockPos { x: lx, y, z: lz };
+            if let Some(BlockEntity::Piston(old)) = self.block_entities.get(&key) {
+                old.lock().unwrap().removed = true;
+            }
+            if let BlockEntity::Piston(m) = &be {
+                let mut b = m.lock().unwrap();
+                b.x = x;
+                b.y = y;
+                b.z = z;
+                b.has_world = true;
+                b.removed = false;
+            }
+            self.block_entities.insert(key, be);
+        }
+        Ok(())
+    }
+
     /// `new WorldChunk(world, chunkX, chunkZ)`.
     pub fn empty(x: i32, z: i32) -> Self {
         Self {
@@ -551,6 +578,118 @@ fn get_list(c: &NbtCompound, k: &str) -> Result<NbtList, ChunkError> {
     }
 }
 
+fn get_short(c: &NbtCompound, k: &str) -> Result<i16, ChunkError> {
+    match c.get(k) {
+        None => Ok(0),
+        Some(Nbt::Short(v)) => Ok(*v),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
+fn get_string(c: &NbtCompound, k: &str) -> Result<mc_jvm::JString, ChunkError> {
+    match c.get(k) {
+        None => Ok(mc_jvm::JString::from("")),
+        Some(Nbt::String(v)) => Ok(v.clone()),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
+/// `ItemStack.fromNbt`: None for an unregistered item id.
+fn read_item_stack(t: &NbtCompound) -> Result<Option<crate::item::ItemStack>, ChunkError> {
+    let id = get_short(t, "id")? as i32;
+    let size = get_byte(t, "Count")? as i32;
+    let metadata = (get_short(t, "Damage")? as i32).max(0);
+    let nbt = if t.contains("tag") { Some(get_compound(t, "tag")?) } else { None };
+    Ok(crate::item::by_id(id).map(|_| crate::item::ItemStack { id, size, metadata, nbt }))
+}
+
+/// The `Items` list of a container (`size` slots); `mask` is whether the slot byte is `& 255`'d (chests, dispensers) or
+/// used as is (furnaces).
+fn read_inventory(t: &NbtCompound, size: usize, mask: bool) -> Result<Vec<Option<crate::item::ItemStack>>, ChunkError> {
+    let list = get_list(t, "Items")?;
+    let mut inv = vec![None; size];
+    for e in &list.elements {
+        let s = as_compound(e)?;
+        let slot = get_byte(s, "Slot")? as i32;
+        let slot = if mask { slot & 255 } else { slot };
+        if slot >= 0 && (slot as usize) < size {
+            inv[slot as usize] = read_item_stack(s)?;
+        }
+    }
+    Ok(inv)
+}
+
+/// `BlockEntity.fromNbt` for the kinds ported (an unknown id is skipped; a spawner with spawn potentials or data is
+/// not ported). Returns the block entity with its stored position.
+fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i32)>, ChunkError> {
+    use crate::block_entity::*;
+    let id = get_string(t, "id")?;
+    let be = match id.to_string().as_str() {
+        "Chest" => {
+            let inventory = read_inventory(t, 27, true)?;
+            let custom_name = if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None };
+            BlockEntity::Chest(ChestBlockEntity { inventory, custom_name })
+        }
+        "Trap" => {
+            let inventory = read_inventory(t, 9, true)?;
+            let custom_name = if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None };
+            BlockEntity::Dispenser(DispenserBlockEntity { inventory, custom_name })
+        }
+        "Furnace" => {
+            let inventory = read_inventory(t, 3, false)?;
+            let fuel_time = get_short(t, "BurnTime")? as i32;
+            let cook_time = get_short(t, "CookTime")? as i32;
+            let custom_name = if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None };
+            BlockEntity::Furnace(FurnaceBlockEntity { inventory, fuel_time, cook_time, custom_name })
+        }
+        "MobSpawner" => {
+            if t.contains("SpawnPotentials") || t.contains("SpawnData") {
+                return Err(ChunkError::EntitiesNotPorted);
+            }
+            let mut s = MobSpawner { entity_type: get_string(t, "EntityId")?.to_string(), delay: get_short(t, "Delay")? as i32, ..MobSpawner::default() };
+            if t.contains("MinSpawnDelay") {
+                s.min_spawn_delay = get_short(t, "MinSpawnDelay")? as i32;
+                s.max_spawn_delay = get_short(t, "MaxSpawnDelay")? as i32;
+                s.spawn_count = get_short(t, "SpawnCount")? as i32;
+            }
+            if t.contains("MaxNearbyEntities") {
+                s.max_nearby_entities = get_short(t, "MaxNearbyEntities")? as i32;
+                s.required_player_range = get_short(t, "RequiredPlayerRange")? as i32;
+            }
+            if t.contains("SpawnRange") {
+                s.spawn_range = get_short(t, "SpawnRange")? as i32;
+            }
+            BlockEntity::MobSpawner(s)
+        }
+        "Piston" => {
+            let m = MovingBlockEntity::create(get_int(t, "blockId")?, get_int(t, "blockData")?, get_int(t, "facing")?, false, false);
+            {
+                let mut b = m.lock().unwrap();
+                b.last_progress = get_float(t, "progress")?;
+                b.progress = b.last_progress;
+                b.extending = get_byte(t, "extending")? != 0;
+            }
+            BlockEntity::Piston(m)
+        }
+        // other kinds (signs, brewing stands, ...) are not ported
+        other if ["Sign", "Music", "Control", "RecordPlayer", "Cauldron", "EnchantTable", "EndPortal", "Airportal", "Beacon", "Skull", "Comparator", "Hopper", "DLDetector"]
+            .contains(&other) =>
+        {
+            return Err(ChunkError::EntitiesNotPorted)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some((be, get_int(t, "x")?, get_int(t, "y")?, get_int(t, "z")?)))
+}
+
+fn get_float(c: &NbtCompound, k: &str) -> Result<f32, ChunkError> {
+    match c.get(k) {
+        None => Ok(0.0),
+        Some(Nbt::Float(v)) => Ok(*v),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
 /// `(NbtCompound) list.get(i)`.
 fn as_compound(e: &Nbt) -> Result<&NbtCompound, ChunkError> {
     match e {
@@ -588,8 +727,14 @@ fn create_from_nbt(nbt: &NbtCompound, has_sky_light: bool, ticks: &mut Vec<Store
     if nbt.contains("Biomes") {
         c.biomes = get_byte_array(nbt, "Biomes")?;
     }
-    if !get_list(nbt, "Entities")?.elements.is_empty() || !get_list(nbt, "TileEntities")?.elements.is_empty() {
+    if !get_list(nbt, "Entities")?.elements.is_empty() {
         return Err(ChunkError::EntitiesNotPorted);
+    }
+    for e in &get_list(nbt, "TileEntities")?.elements {
+        let t = as_compound(e)?;
+        if let Some((be, x, y, z)) = read_block_entity(t)? {
+            c.add_block_entity(be, x, y, z)?;
+        }
     }
     if nbt.contains("TileTicks") {
         for e in &get_list(nbt, "TileTicks")?.elements {

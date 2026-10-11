@@ -927,12 +927,12 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             }
         }
     }
-    let mut piston_actions = Vec::new();
+    let mut timed_actions = Vec::new();
     if variant == "rails" {
         let (s, actions) = rail_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): rail lines by power kind {s:?}, {} power changes", actions.len());
         assert!(s.iter().all(|&c| c > 0));
-        piston_actions = actions;
+        timed_actions = actions;
     }
     world.init_weather_and_darkness();
     // as the probe: after the world's construction (the rain gradient stays 0, the darkness is the old one)
@@ -982,7 +982,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         let (s, actions) = piston_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): piston machines by kind {s:?}, {} power changes", actions.len());
         assert!(s.iter().all(|&c| c > 0));
-        piston_actions = actions;
+        timed_actions = actions;
     } else if fire_tnt {
         let s = fire_tnt_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): fire / TNT sites by kind {s:?}");
@@ -1013,7 +1013,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         if player {
             world.identity_override = Some(order.iter().map(|&(x, z, id)| ((x, z), id)).collect());
         }
-        for a in piston_actions.iter().filter(|a| a[0] == k as i32 + 1) {
+        for a in timed_actions.iter().filter(|a| a[0] == k as i32 + 1) {
             world.set_block_with_metadata(a[1], a[2], a[3], a[4], 0, 3);
         }
         world.tick_server();

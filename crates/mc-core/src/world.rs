@@ -590,6 +590,17 @@ impl World {
     }
 
     pub fn insert_chunk(&mut self, chunk: Chunk) {
+        // WorldChunk.load -> World.loadBlockEntities: the moving blocks of the chunk join the ticking (or pending) list
+        let moving: Vec<_> = chunk
+            .block_entities
+            .values()
+            .filter_map(|be| if let crate::block_entity::BlockEntity::Piston(m) = be { Some(m.clone()) } else { None })
+            .collect();
+        if self.ticking_block_entities {
+            self.moving_pending.extend(moving);
+        } else {
+            self.moving_list.extend(moving);
+        }
         self.chunks.insert((chunk.x, chunk.z), chunk);
     }
 

@@ -194,7 +194,7 @@ public final class ServerProbe {
             }
         }
         for (int i = 1; i <= n; i++) {
-            if (pistons || rails) applyPistonActions(world, i);
+            if (pistons || rails) applyTimedActions(world, i);
             world.tick();
             // lightning bolts added this tick (global entities; never ticked here): listed, then dropped
             if (!entities) {
@@ -567,20 +567,20 @@ public final class ServerProbe {
                 world.setBlockWithMetadata(px, py, pz, 152, 0, 3);
                 if (change != 0) {
                     int t = change == 1 ? 3 : 8;
-                    pistonActions.add(new int[]{t, px, py, pz, 0});
-                    if (back) pistonActions.add(new int[]{t + 5, px, py, pz, 152});
-                    else if (change == 2) pistonActions.add(new int[]{t + 1, mx, my, mz, 0});
-                    else pistonActions.add(new int[]{t + 2, mx, my - 1, mz, 0});
+                    timedActions.add(new int[]{t, px, py, pz, 0});
+                    if (back) timedActions.add(new int[]{t + 5, px, py, pz, 152});
+                    else if (change == 2) timedActions.add(new int[]{t + 1, mx, my, mz, 0});
+                    else timedActions.add(new int[]{t + 2, mx, my - 1, mz, 0});
                 }
             }
         }
     }
 
-    /** Power changes of the piston machines: {tick, x, y, z, block} - the block set (flags 3) before that tick runs. */
-    static final java.util.List<int[]> pistonActions = new java.util.ArrayList<int[]>();
+    /** Timed block changes (power of the piston machines and rail lines): {tick, x, y, z, block} - the block set (flags 3) before that tick runs. */
+    static final java.util.List<int[]> timedActions = new java.util.ArrayList<int[]>();
 
-    static void applyPistonActions(net.minecraft.world.World world, int tick) {
-        for (int[] a : pistonActions) if (a[0] == tick) world.setBlockWithMetadata(a[1], a[2], a[3], a[4], 0, 3);
+    static void applyTimedActions(net.minecraft.world.World world, int tick) {
+        for (int[] a : timedActions) if (a[0] == tick) world.setBlockWithMetadata(a[1], a[2], a[3], a[4], 0, 3);
     }
 
     /**
@@ -675,8 +675,8 @@ public final class ServerProbe {
             if (k % 7 == 3) unpower = 4;
             if (unpower != 0) {
                 int t = unpower == 1 ? 2 : unpower == 2 ? 3 : unpower == 4 ? 1 : 12;
-                pistonActions.add(new int[]{t, px, py, pz, 0});
-                if (repower) pistonActions.add(new int[]{k % 5 == 0 ? t : t + 9, px, py, pz, 152});
+                timedActions.add(new int[]{t, px, py, pz, 0});
+                if (repower) timedActions.add(new int[]{k % 5 == 0 ? t : t + 9, px, py, pz, 152});
             }
         }
     }

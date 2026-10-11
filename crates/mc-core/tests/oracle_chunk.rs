@@ -181,6 +181,6 @@ fn chunks_match_oracle() {
             other => panic!("unknown op {other}"),
         }
     }
-    assert_eq!((states, writes, loads), (24, 24, 264));
+    assert_eq!((states, writes, loads), (24, 24, 336));
     eprintln!("chunknbt: {states} chunk states, {writes} written chunks (byte-identical NBT), {loads} loads {outcomes:?}");
 }

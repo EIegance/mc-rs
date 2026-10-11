@@ -147,7 +147,8 @@ pub enum BlockEntity {
 }
 
 /// The `Items` list (slot byte + stack) and the custom name, as chests and dispensers write them.
-fn write_inventory(nbt: &mut NbtCompound, inventory: &[Option<ItemStack>], custom_name: &Option<JString>) {
+/// `allow_empty`: whether an empty custom name is still written (the dispenser tests only for null).
+fn write_inventory(nbt: &mut NbtCompound, inventory: &[Option<ItemStack>], custom_name: &Option<JString>, allow_empty: bool) {
     let mut list = NbtList::new();
     for (slot, item) in inventory.iter().enumerate() {
         if let Some(item) = item {
@@ -159,7 +160,7 @@ fn write_inventory(nbt: &mut NbtCompound, inventory: &[Option<ItemStack>], custo
     }
     nbt.put("Items", Nbt::List(list));
     if let Some(name) = custom_name {
-        if !name.0.is_empty() {
+        if allow_empty || !name.0.is_empty() {
             nbt.put("CustomName", Nbt::String(name.clone()));
         }
     }
@@ -192,12 +193,12 @@ impl BlockEntity {
         nbt.put("y", Nbt::Int(y));
         nbt.put("z", Nbt::Int(z));
         match self {
-            BlockEntity::Chest(c) => write_inventory(&mut nbt, &c.inventory, &c.custom_name),
-            BlockEntity::Dispenser(d) => write_inventory(&mut nbt, &d.inventory, &d.custom_name),
+            BlockEntity::Chest(c) => write_inventory(&mut nbt, &c.inventory, &c.custom_name, false),
+            BlockEntity::Dispenser(d) => write_inventory(&mut nbt, &d.inventory, &d.custom_name, true),
             BlockEntity::Furnace(f) => {
                 nbt.put("BurnTime", Nbt::Short(f.fuel_time as i16));
                 nbt.put("CookTime", Nbt::Short(f.cook_time as i16));
-                write_inventory(&mut nbt, &f.inventory, &f.custom_name);
+                write_inventory(&mut nbt, &f.inventory, &f.custom_name, false);
             }
             BlockEntity::Piston(p) => {
                 let p = p.lock().unwrap();

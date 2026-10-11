@@ -1082,3 +1082,19 @@ tie-breaks, powered rails.
   panicked until the pane ray was ported.
 - **Mutation check:** quartz damage and stained clay damage are caught; the quartz ore XP bound (draw count identical, only the
   uncounted orb size differs) and the pane bar extent (rarely decides a ray) survived. Ray tracing through stairs is still refused.
+
+## D57. Reading block entities from chunk NBT
+- **What:** `Chunk::load_nbt` now reads `TileEntities` (chest, dispenser "Trap", furnace, mob spawner, moving block "Piston")
+  instead of refusing: `ItemStack.fromNbt` (unregistered item id -> empty slot), the slot ranges (chest / dispenser
+  `Slot & 255`, furnace the signed byte), custom names, spawner defaults, and `WorldChunk.addBlockEntity` /
+  `setBlockEntityAt` (stored only where the block has a block entity; an existing entry is replaced). Moving blocks of a
+  loaded chunk join the world's ticking list (`World::insert_chunk`). Still refused: other kinds (signs, brewing stands,
+  ...), spawners with `SpawnPotentials` / `SpawnData`, positions outside the chunk, and `Entities`.
+- **Found by the oracle:** `DispenserBlockEntity.hasCustomName` tests only for null, so an empty `CustomName` is written
+  back (chests and furnaces drop it) - the writer used one rule for all three.
+- **Oracle:** `chunknbt` grew variants 22-27 (28 loads x 12 chunks): all four container kinds with items/tags/custom
+  names and out-of-range slots, an entity on a non-holder block (ignored), a spawner with only `EntityId`/`Delay`, two
+  furnaces at one position, an empty chest, an unregistered item, negative damage and a count of 200, a moving block with
+  a Piston entity (and one on stone). Loaded then re-written NBT is byte-identical. Not testable in the probe: an unknown
+  id (vanilla logs through `MinecraftServer.getInstance()`, null there) and two chests at one position (`markRemoved`
+  updates the chest's neighbours through the probe's fake world).

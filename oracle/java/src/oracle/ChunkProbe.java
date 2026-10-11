@@ -214,12 +214,160 @@ final class ChunkProbe {
         }
     }
 
+    private static NbtCompound item(int slot, int id, int count, int damage, NbtCompound tag) {
+        NbtCompound c = new NbtCompound();
+        c.putByte("Slot", (byte) slot);
+        c.putShort("id", (short) id);
+        c.putByte("Count", (byte) count);
+        c.putShort("Damage", (short) damage);
+        if (tag != null) c.put("tag", tag);
+        return c;
+    }
+
+    private static NbtCompound te(String id, int x, int y, int z) {
+        NbtCompound c = new NbtCompound();
+        c.putString("id", id);
+        c.putInt("x", x);
+        c.putInt("y", y);
+        c.putInt("z", z);
+        return c;
+    }
+
+    private static NbtList items(NbtCompound... stacks) {
+        NbtList l = new NbtList("Items");
+        for (NbtCompound s : stacks) l.addElement(s);
+        return l;
+    }
+
+    /**
+     * Variants 22-27: block entities in TileEntities, with the blocks that hold them put into one section. 22 a chest (items in
+     * slots 0 and 26, slots 27 and -1 ignored, a tag, a custom name), a furnace (items, BurnTime, CookTime), a dispenser
+     * (slot 8, 9 ignored) and a spawner (all fields); 23 a chest plus an entity on a stone block (not stored); 24 a chest
+     * (an unknown id would log through MinecraftServer.getInstance(), null in the probe: not tested) and a spawner with only EntityId / Delay; 25 two furnaces at one position (the later wins; a chest would update its
+     * neighbours when marked removed, which the probe's fake world cannot answer) and a chest; 26 a chest without Items, one with an unregistered item, a negative damage and a count of 200; 27 a moving block
+     * with a Piston entity (and one on a stone block), after a chest.
+     */
+    private static boolean tileEntities(int v, NbtCompound root, Random g, int cx, int cz) {
+        NbtList secs = root.getCompound("Level").getList("Sections");
+        if (secs.size() == 0) return false;
+        NbtCompound sec = section(root, g.nextInt(secs.size()));
+        int sy = sec.getByte("Y");
+        byte[] b = sec.getByteArray("Blocks");
+        int[][] p = new int[4][3];
+        for (int k = 0; k < 4; k++) {
+            p[k][0] = g.nextInt(16);
+            p[k][1] = g.nextInt(16);
+            p[k][2] = g.nextInt(16);
+        }
+        int[] ids = {54, 61, 23, 52};
+        if (v == 25) ids = new int[]{61, 61, 54, 1};
+        if (v == 27) ids = new int[]{54, 36, 1, 1};
+        if (v == 25) {
+            p[1][0] = p[0][0];
+            p[1][1] = p[0][1];
+            p[1][2] = p[0][2];
+        }
+        for (int k = 0; k < 4; k++) b[p[k][1] << 8 | p[k][2] << 4 | p[k][0]] = (byte) ids[k];
+        if (v == 25) b[p[0][1] << 8 | p[0][2] << 4 | p[0][0]] = 61;
+        sec.putByteArray("Blocks", b);
+        int[] x = new int[4], y = new int[4], z = new int[4];
+        for (int k = 0; k < 4; k++) {
+            x[k] = cx * 16 + p[k][0];
+            y[k] = sy * 16 + p[k][1];
+            z[k] = cz * 16 + p[k][2];
+        }
+        NbtList list = new NbtList("TileEntities");
+        NbtCompound tag = new NbtCompound();
+        NbtList ench = new NbtList("ench");
+        NbtCompound e1 = new NbtCompound();
+        e1.putShort("id", (short) 16);
+        e1.putShort("lvl", (short) 3);
+        ench.addElement(e1);
+        tag.put("ench", ench);
+        if (v == 22) {
+            NbtCompound chest = te("Chest", x[0], y[0], z[0]);
+            chest.put("Items", items(item(0, 4, 5, 0, null), item(26, 276, 1, 3, tag), item(27, 4, 1, 0, null), item(-1, 4, 1, 0, null)));
+            chest.putString("CustomName", "Loot");
+            list.addElement(chest);
+            NbtCompound furnace = te("Furnace", x[1], y[1], z[1]);
+            furnace.put("Items", items(item(0, 12, 8, 0, null), item(1, 263, 3, 0, null), item(2, 265, 2, 0, null), item(-1, 4, 1, 0, null)));
+            furnace.putShort("BurnTime", (short) 100);
+            furnace.putShort("CookTime", (short) 50);
+            list.addElement(furnace);
+            NbtCompound trap = te("Trap", x[2], y[2], z[2]);
+            trap.put("Items", items(item(8, 262, 12, 0, null), item(9, 4, 1, 0, null)));
+            list.addElement(trap);
+            NbtCompound sp = te("MobSpawner", x[3], y[3], z[3]);
+            sp.putString("EntityId", "Zombie");
+            sp.putShort("Delay", (short) 77);
+            sp.putShort("MinSpawnDelay", (short) 100);
+            sp.putShort("MaxSpawnDelay", (short) 300);
+            sp.putShort("SpawnCount", (short) 2);
+            sp.putShort("MaxNearbyEntities", (short) 9);
+            sp.putShort("RequiredPlayerRange", (short) 20);
+            sp.putShort("SpawnRange", (short) 3);
+            list.addElement(sp);
+        } else if (v == 23) {
+            NbtCompound chest = te("Chest", x[0], y[0], z[0]);
+            chest.put("Items", items(item(3, 280, 9, 0, null)));
+            list.addElement(chest);
+            list.addElement(te("Chest", x[2], y[2], z[2])); // the block there is not a chest holder
+            NbtCompound furnace = te("Furnace", x[1], y[1], z[1]);
+            furnace.put("Items", items());
+            list.addElement(furnace);
+        } else if (v == 24) {
+            NbtCompound chest = te("Chest", x[0], y[0], z[0]);
+            chest.put("Items", items(item(5, 17, 64, 1, null)));
+            list.addElement(chest);
+            NbtCompound sp = te("MobSpawner", x[3], y[3], z[3]);
+            sp.putString("EntityId", "Minecart");
+            sp.putShort("Delay", (short) -5);
+            list.addElement(sp);
+        } else if (v == 25) {
+            NbtCompound c1 = te("Furnace", x[0], y[0], z[0]);
+            c1.put("Items", items(item(1, 4, 1, 0, null)));
+            list.addElement(c1);
+            NbtCompound c2 = te("Furnace", x[1], y[1], z[1]);
+            c2.put("Items", items(item(2, 5, 2, 1, null)));
+            c2.putShort("BurnTime", (short) 1600);
+            list.addElement(c2);
+            NbtCompound chest = te("Chest", x[2], y[2], z[2]);
+            chest.put("Items", items(item(1, 263, 1, 0, null)));
+            list.addElement(chest);
+        } else if (v == 26) {
+            list.addElement(te("Chest", x[0], y[0], z[0]));
+            NbtCompound furnace = te("Furnace", x[1], y[1], z[1]);
+            furnace.put("Items", items(item(0, 5000, 3, 0, null), item(1, 263, 200, -5, null)));
+            list.addElement(furnace);
+            NbtCompound trap = te("Trap", x[2], y[2], z[2]);
+            trap.put("Items", items(item(0, 4, 1, 0, null), item(0, 5, 2, 0, null)));
+            trap.putString("CustomName", "");
+            list.addElement(trap);
+        } else {
+            NbtCompound chest = te("Chest", x[0], y[0], z[0]);
+            chest.put("Items", items(item(4, 4, 7, 0, null)));
+            list.addElement(chest);
+            NbtCompound pis = te("Piston", x[1], y[1], z[1]);
+            pis.putInt("blockId", 1);
+            pis.putInt("blockData", 0);
+            pis.putInt("facing", 3);
+            pis.putFloat("progress", 0.5F);
+            pis.putBoolean("extending", true);
+            list.addElement(pis);
+            NbtCompound pis2 = te("Piston", x[2], y[2], z[2]);
+            pis2.putInt("blockId", 12);
+            list.addElement(pis2);
+        }
+        root.getCompound("Level").put("TileEntities", list);
+        return true;
+    }
+
     private static String tick(ScheduledTick t) {
         return Probe.i(t.block) + " " + Probe.i(t.x) + " " + Probe.i(t.y) + " " + Probe.i(t.z) + " " + Probe.l(t.time) + " "
                 + Probe.i(t.priority);
     }
 
-    static final int VARIANTS = 22;
+    static final int VARIANTS = 28;
 
     /** Applies damage variant v; returns false if it does not apply to this chunk. */
     private static boolean mutate(int v, NbtCompound root, Random g, int cx, int cz) {
@@ -286,6 +434,7 @@ final class ChunkProbe {
                 return true;
             }
             case 21: return true; // loaded and re-written in a world without sky light (dimension.noSky)
+            case 22: case 23: case 24: case 25: case 26: case 27: return tileEntities(v, root, g, cx, cz);
             default: throw new IllegalArgumentException();
         }
     }

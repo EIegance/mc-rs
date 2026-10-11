@@ -1,7 +1,7 @@
 # Handoff — state of the Rust rewrite and how to continue
 
-Written 2026-10-10, last updated 2026-10-11 (session 17, through D56). Read in this order: `CLAUDE.md` (hard rules + commands),
-this file, `docs/PROGRESS.md` (session log), `docs/DECISIONS.md` (D1–D56, the why behind everything),
+Written 2026-10-10, last updated 2026-10-11 (session 17, through D57). Read in this order: `CLAUDE.md` (hard rules + commands),
+this file, `docs/PROGRESS.md` (session log), `docs/DECISIONS.md` (D1–D57, the why behind everything),
 `docs/FIDELITY.md` (what is verified and how). `docs/PROJECT_BRIEF.md` has the long-term roadmap.
 
 ## 1. Where things stand
@@ -167,7 +167,7 @@ All documented in DECISIONS:
 - **NaN sign** for infinite/NaN noise inputs (D16).
 - **IntCache cross-thread race** in vanilla, not reproduced (D22).
 - **`Math.sin/cos` JIT variance**; we use fdlibm (D29).
-- **Entities and block entities:** loading chunks with them is refused until entities are ported (D24).
+- **Entities and block entities:** chunks with entities are refused until entities are ported (D24); block entities of the ported kinds load (D57).
 - **`lowestHeight`, `precipitationHeight`, `recheckGap`:** not yet tracked (D26).
 - **Per-biome persistent big-oak state:** modelled as a stateful `LargeOakTreeFeature`; the population driver
   must own one per biome for the generator's lifetime (D31).
