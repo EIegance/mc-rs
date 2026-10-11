@@ -82,6 +82,16 @@ impl World {
                 }
             }
             50 => self.torch_neighbor_changed(x, y, z),
+            55 => self.wire_neighbor_changed(x, y, z),
+            132 => self.tripwire_neighbor_changed(x, y, z),
+            131 => self.hook_neighbor_changed(x, y, z, _neighbor),
+            29 | 33 => self.piston_check_extended(x, y, z),
+            93 | 94 => self.repeater_neighbor_changed(x, y, z, id),
+            69 => self.lever_neighbor_changed(x, y, z),
+            70 | 72 => self.plate_neighbor_changed(x, y, z),
+            140 => self.flower_pot_neighbor_changed(x, y, z),
+            23 => self.dispenser_neighbor_changed(x, y, z, id),
+            46 => self.tnt_check(x, y, z),
             66 => self.rail_neighbor_changed(x, y, z, _neighbor),
             // ChestBlock.neighborChanged: getBlockEntity (creates a missing one) + clearBlockCache (not modelled)
             54 => {

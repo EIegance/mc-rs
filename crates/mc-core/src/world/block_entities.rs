@@ -12,6 +12,7 @@ use crate::chunk::BlockPos;
 use crate::item::ItemStack;
 
 const CHEST: i32 = 54;
+const DISPENSER: i32 = 23;
 
 /// `Facings.X_OFFSET`, `Facings.Z_OFFSET` (south, west, north, east).
 const FACING_X: [i32; 4] = [0, -1, 0, 1];
@@ -76,15 +77,29 @@ impl World {
         }
     }
 
+    /// `DispenserBlockEntity.setItem` + `markDirty` (`updateNeighborComparators` with the dispenser).
+    pub fn dispenser_set_item(&mut self, x: i32, y: i32, z: i32, slot: i32, stack: ItemStack) {
+        match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Dispenser(d)) => d.set_item(slot, stack),
+            other => panic!("ClassCastException: not a dispenser ({other:?})"),
+        }
+        let id = self.get_block(x, y, z);
+        if block::by_id(id).is_some() {
+            self.update_neighbor_comparators(x, y, z, id);
+        }
+    }
+
     /// `onRemoved` of the blocks with a block entity: `ChestBlock.onRemoved` (if its block entity is there: drops the
     /// items as entities - with the block object's own unseeded Random, not modelled - and
     /// `updateNeighborComparators` with the old block), then `BlockWithBlockEntity.onRemoved` -> `removeBlockEntity`.
     pub(super) fn block_entity_on_removed(&mut self, x: i32, y: i32, z: i32, old: i32) {
-        if old == CHEST {
+        if old == CHEST || old == DISPENSER {
+            // DispenserBlock.onRemoved: the same (its own unseeded Random places the item entities)
             let items = match self.get_block_entity(x, y, z) {
                 None => None,
-                Some(BlockEntity::Chest(c)) => Some(c.inventory.clone()),
-                Some(other) => panic!("ClassCastException: chest block entity expected, got {other:?}"),
+                Some(BlockEntity::Chest(c)) if old == CHEST => Some(c.inventory.clone()),
+                Some(BlockEntity::Dispenser(d)) if old == DISPENSER => Some(d.inventory.clone()),
+                Some(other) => panic!("ClassCastException: block entity of {old} expected, got {other:?}"),
             };
             if let Some(items) = items {
                 // each non-empty stack becomes item entities (split and placed with the block's unseeded Random)

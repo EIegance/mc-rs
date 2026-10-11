@@ -3,6 +3,25 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 8 — 2026-10-10: temples and redstone placement (D40)
+
+### What changed
+- `structure::temple` (desert pyramid, jungle temple, witch hut), `world::redstone` (signals, wire, tripwire +
+  hooks, piston check, repeater, lever, plates, flower pot, dispenser + its block entity, TNT check), wired into the
+  block callbacks. Removed leftover DEBUG prints (478e0ba). Client: only villages make it fall back to no structures.
+- Oracle: `FeatureProbe.temples` (60 temples), new suites `worldseed2`, `worldseed53`, `worldseed38`.
+
+### Verified
+- `worldfeatures`: 1,465 placements identical incl. 60 temples (20 witches placed); `oracle_population`: the three
+  temple worlds byte-identical (625 chunks each); `oracle_structures`: temple layouts identical. Workspace tests debug +
+  release pass; clippy clean. Reviewer: no divergence on the temple paths; fixed plate-on-nether-fence, blocked pistons,
+  removal of wooden plates / powered repeaters, comments.
+
+### Next 3 steps
+1. Villages (structures part 3): the last structure; then every default world generates with structures.
+2. Make the client-created-world vanilla-load check an automated oracle test.
+3. Screenshot-diff harness for the menus.
+
 ## Session 7 — 2026-10-10: stronghold fix-up; client menus, world creation and a world preview
 
 ### What changed

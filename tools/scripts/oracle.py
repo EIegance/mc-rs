@@ -47,6 +47,11 @@ WORLDS = {
     # spawn search that loads 802 chunks (found with crates/mc-core/examples/worldgen_scan.rs)
     "worldseed9": {"level-seed": "9", "level-type": "DEFAULT", "generate-structures": "false"},
     "worldseed4": {"level-seed": "4", "level-type": "DEFAULT", "generate-structures": "false"},
+    # worlds with structures whose spawn areas hold a temple (and no village): seed 2 a witch hut, seed 53 a jungle
+    # temple, seed 38 a desert pyramid (found with crates/mc-core/tests/find_temple_seed.rs)
+    "worldseed2": {"level-seed": "2", "level-type": "DEFAULT"},
+    "worldseed53": {"level-seed": "53", "level-type": "DEFAULT"},
+    "worldseed38": {"level-seed": "38", "level-type": "DEFAULT"},
     # light engine script on the live ServerWorld after spawn generation (LightProbe)
     "worldlight": {"level-seed": "42", "level-type": "DEFAULT", "mode": "light"},
     # structure layout (starts + pieces as created, map order) over 81x81 chunks around spawn (StructureProbe)

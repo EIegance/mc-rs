@@ -19,6 +19,7 @@ use mc_jvm::JavaRandom;
 
 mod block_entities;
 mod liquid;
+mod redstone;
 mod rails;
 
 /// `LightType`.
@@ -52,10 +53,10 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// [`World::log_on_removed`]); chest and mob spawner (`World::block_entity_on_removed`). Strongholds: double slab,
 /// bookshelf, doors, ladder, iron bars, stone bricks, end portal frame (no callbacks); stairs (`StairsBlock.onRemoved`
 /// is the base block's: cobblestone, stone bricks); the stone button unpowered (a pressed one panics).
-const REMOVABLE: [i32; 67] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 24, 30, 31, 32, 35, 37, 38, 39, 40, 43,
-    44, 47, 48, 49, 50, 52, 54, 56, 64, 65, 66, 67, 71, 73, 77, 78, 79, 81, 82, 83, 85, 86, 87, 89, 97, 98, 99, 100, 101,
-    106, 109, 110, 111, 120, 127, 129,
+const REMOVABLE: [i32; 83] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39,
+    40, 43, 44, 46, 47, 48, 49, 50, 52, 54, 55, 56, 58, 64, 65, 66, 67, 69, 70, 71, 72, 73, 77, 78, 79, 81, 82, 83,
+    85, 86, 87, 89, 93, 94, 97, 98, 99, 100, 101, 106, 109, 110, 111, 118, 120, 127, 128, 129, 131, 132, 134, 140,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported (block entities: only chest and mob spawner): the blocks
@@ -65,10 +66,10 @@ const REMOVABLE: [i32; 67] = [
 /// their block entity is created (`BlockWithBlockEntity.onAdded` is a no-op; `ChestBlock.onAdded` is ported).
 /// Strongholds: double slab, bookshelf, doors, ladder, iron bars, stone bricks, end portal frame, stone button (no
 /// `onAdded`); stairs (`StairsBlock.onAdded`: its own `neighborChanged`, not overridden, then the base block's).
-const PLACEABLE: [i32; 66] = [
-    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 24, 30, 31, 32, 35, 37, 38, 39, 40, 43, 44,
-    47, 48, 49, 50, 52, 54, 56, 64, 65, 66, 67, 71, 73, 77, 78, 79, 81, 82, 83, 85, 86, 87, 89, 97, 98, 99, 100, 101,
-    106, 109, 110, 111, 120, 127, 129,
+const PLACEABLE: [i32; 80] = [
+    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39,
+    40, 43, 44, 46, 47, 48, 49, 50, 52, 54, 55, 56, 58, 64, 65, 66, 67, 69, 70, 71, 73, 77, 78, 79, 81, 82, 83, 85,
+    86, 87, 89, 93, 97, 98, 99, 100, 101, 106, 109, 110, 111, 118, 120, 127, 128, 129, 131, 132, 134, 140,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -170,6 +171,13 @@ pub struct World {
     /// Chest minecarts placed by mineshaft corridors (x, y, z of the rail). Entities are not ported; their loot is
     /// drawn from the population Random all the same.
     pub spawned_chest_minecarts: Vec<(i32, i32, i32)>,
+    /// Witches placed by witch huts (x, y, z). Entities are not ported.
+    pub spawned_witches: Vec<(i32, i32, i32)>,
+    /// `RedstoneWireBlock.shouldSignal` (a field of the block object, cleared while a wire measures its input).
+    wire_should_signal: bool,
+    /// `RedstoneWireBlock.neighborsToUpdate`: a `HashSet<BlockPos>` of the block object (its table outlives
+    /// `clear()`, so it is kept with the world).
+    wire_neighbors: mc_jvm::JavaHashMap<(), crate::chunk::BlockPos>,
     /// Item stacks dropped as item entities by removed chests (x, y, z, stack). Entities are not ported; vanilla
     /// splits each stack into entities with random counts, positions and motion (the block's unseeded Random).
     pub dropped_items: Vec<(i32, i32, i32, crate::item::ItemStack)>,
@@ -200,6 +208,9 @@ impl World {
             fall_immediately: false,
             spawned_falling_blocks: Vec::new(),
             spawned_chest_minecarts: Vec::new(),
+            spawned_witches: Vec::new(),
+            wire_should_signal: true,
+            wire_neighbors: mc_jvm::JavaHashMap::new(),
             dropped_items: Vec::new(),
             assumed_loaded: std::collections::HashSet::new(),
             source: None,
@@ -824,10 +835,22 @@ impl World {
             self.leaves_on_removed(wx, y, wz);
         } else if old == LOG {
             self.log_on_removed(wx, y, wz);
-        } else if old == 52 || old == 54 {
+        } else if old == 52 || old == 54 || old == 23 {
             self.block_entity_on_removed(wx, y, wz, old);
         } else if old == 66 {
             self.rail_on_removed(wx, y, wz, old, old_meta);
+        } else if old == 55 {
+            self.wire_on_removed(wx, y, wz);
+        } else if old == 132 {
+            self.tripwire_on_removed(wx, y, wz, old_meta);
+        } else if old == 131 {
+            self.hook_on_removed(wx, y, wz, old_meta);
+        } else if old == 69 {
+            self.lever_on_removed(wx, y, wz, old_meta);
+        } else if old == 70 || old == 72 {
+            self.plate_on_removed(wx, y, wz, old, old_meta);
+        } else if old == 93 || old == 94 {
+            self.repeater_on_removed(wx, y, wz, old);
         } else if old == 77 {
             // ButtonBlock.onRemoved: a pressed button (metadata & 8) updates its neighbours (redstone: not ported)
             assert!(old_meta & 8 == 0, "removing a pressed button is not ported yet");
@@ -865,6 +888,17 @@ impl World {
         }
         if id == 66 {
             self.rail_on_added(wx, y, wz, id);
+        }
+        match id {
+            // RedstoneWireBlock, TripwireBlock, PistonBaseBlock (no block entity at a piston), DiodeBlock,
+            // DispenserBlock (BlockWithBlockEntity.onAdded is a no-op), TntBlock
+            55 => self.wire_on_added(wx, y, wz),
+            132 => self.tripwire_on_added(wx, y, wz),
+            29 | 33 => self.piston_check_extended(wx, y, wz),
+            93 | 94 => self.repeater_on_added(wx, y, wz, id),
+            23 => self.dispenser_on_added(wx, y, wz),
+            46 => self.tnt_check(wx, y, wz),
+            _ => {}
         }
         if id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
             // getBlockEntityAt: create the block entity if missing (clearBlockCache: not modelled)
@@ -1107,7 +1141,7 @@ impl World {
 pub struct ChunkSource {
     pub generator: OverworldGenerator,
     pub seed: i64,
-    /// `placeStructures` (server.properties `generate-structures`); structures are not ported, so it must be false.
+    /// `placeStructures` (server.properties `generate-structures`).
     pub place_structures: bool,
     /// Each biome object's `largeTree` (`Biome.largeTree`): persistent state, see `LargeOakTreeFeature` (D31).
     pub(crate) big_oaks: HashMap<i32, LargeOakTreeFeature>,
@@ -1147,6 +1181,15 @@ impl ChunkSource {
             populating: 0,
             cascades: Vec::new(),
         }
+    }
+
+    /// Every structure start made so far: kind, start chunk, valid (has pieces).
+    pub fn structure_starts(&self) -> Vec<(crate::structure::StartKind, i32, i32, bool)> {
+        self.structures
+            .iter()
+            .flatten()
+            .flat_map(|f| f.starts.iter().map(|s| (s.kind, s.chunk_x, s.chunk_z, s.is_valid())))
+            .collect()
     }
 }
 

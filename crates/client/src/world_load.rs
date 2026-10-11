@@ -83,7 +83,7 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
         _ => return Err("Superflat worlds are not part of the Rust port yet.".into()),
     };
     stage(tx, "Building terrain");
-    // Villages and desert/jungle temples are not ported yet: the start-up panics when it meets one. Then the world is
+    // Villages are not ported yet: the start-up panics when it meets one. Then the world is
     // generated again without structures, and level.dat says so (MapFeatures 0), so the save stays truthful.
     let mut structures = s.structures;
     let started = if structures {
@@ -94,7 +94,7 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
         match r {
             Ok(w) => w,
             Err(_) => {
-                notes.push("Villages and temples are not ported yet: this world was created without structures.".into());
+                notes.push("Villages are not ported yet: this world was created without structures.".into());
                 structures = false;
                 stage(tx, "Building terrain (without structures)");
                 mc_core::server::start_with(s.seed, gen_type, false)

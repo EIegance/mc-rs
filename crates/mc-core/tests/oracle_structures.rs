@@ -81,8 +81,17 @@ fn stronghold_layouts_match_oracle() {
     eprintln!("structures: {} stronghold starts identical (pieces, bounds, data, map order)", a + b);
 }
 
-/// Where villages and temples start. Their pieces are not ported yet (start creation panics, naming the
-/// chunk), so this compares the first start the scan reaches with the original's.
+#[test]
+fn temple_layouts_match_oracle() {
+    let a = check("structdefault.golden", 42, WorldGeneratorType::Default, StartKind::Temple, "Temple");
+    let b = check("structlarge.golden", -6214737271302233462, WorldGeneratorType::LargeBiomes, StartKind::Temple, "Temple");
+    // seed 42 has none within the 81x81 chunks; the large-biomes world has three
+    assert!(a + b >= 3);
+    eprintln!("structures: {} temple starts identical (pieces, bounds, data, map order)", a + b);
+}
+
+/// Where villages start. Their pieces are not ported yet (start creation panics, naming the chunk), so this
+/// compares the first start the scan reaches with the original's.
 #[test]
 fn other_start_chunks_match_oracle() {
     let mut checked = 0;
@@ -91,7 +100,8 @@ fn other_start_chunks_match_oracle() {
         ("structlarge.golden", -6214737271302233462, WorldGeneratorType::LargeBiomes),
     ] {
         let records = load(file);
-        for (kind, name) in [(StartKind::Village, "Village"), (StartKind::Temple, "Temple")] {
+        {
+            let (kind, name) = (StartKind::Village, "Village");
             let is = |w: &Token| matches!(w, Token::Word(w) if w == name);
             let want: Vec<(i32, i32)> =
                 records.iter().filter(|r| r.op == "structstart" && is(&r.tokens[0])).map(|r| (r.v(1).i(), r.v(2).i())).collect();
@@ -109,8 +119,8 @@ fn other_start_chunks_match_oracle() {
             }
         }
     }
-    assert!(checked >= 2);
-    eprintln!("structures: {checked} village / temple start chunks are the original's");
+    assert!(checked >= 1);
+    eprintln!("structures: {checked} village start chunks are the original's");
 }
 
 /// Single starts from a seeded Random at chunks anywhere (`structlayout`): the layout as NBT bytes and the Random's

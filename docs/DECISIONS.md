@@ -724,3 +724,25 @@ tie-breaks, powered rails.
   (the port re-initialises after the click). World-list dates use today's UTC offset, not the one at that date.
 - **Alternatives:** waiting with the client until entities and the tick loop exist (rejected: the user asked to see
   progress now); rendering through a mod-style debug viewer (rejected: the menus should be the real ones).
+
+## D40. Structures, part 2: temples, and the redstone components they place
+- **Temples** (`structure::temple`): `TempleStructure.Start` (biome at the chunk's (8, 8): jungle temple, witch hut,
+  else desert pyramid) and the three `TemplePieces`. Vanilla behaviour kept: the pyramid stays at y 64; the jungle
+  temple and witch hut take their height from the columns of the first chunk box they are post-processed in
+  (`updateHPos`); loot (enchanted book, amount) is drawn even when the chest is outside the box; the tripwire is placed
+  with metadata 4 and `TripwireBlock.onAdded` overwrites it. Witches are entities (recorded, not ported).
+- **Redstone, unpowered placement** (`world::redstone`): signal values of wire, lever, buttons, pressure plates,
+  repeaters, tripwire hooks and the redstone block; `RedstoneWireBlock` (`onAdded` / `onRemoved` / `neighborChanged`,
+  `updatePower` with the block object's `HashSet<BlockPos>` kept in the world so its table outlives `clear()`),
+  tripwire + hooks (`updateState`, which schedules the hook's tick), `PistonBaseBlock.checkExtended` (a blocked piston
+  does nothing; movement - block events - panics), repeaters (`DiodeBlock`: neighbours in front, `isLocked`, tick
+  priorities), levers, pressure plates, flower pots, dispensers (`DispenserBlockEntity` "Trap", facing from the
+  solid-render neighbours, `onRemoved` like the chest), TNT (ignition panics). Blocks broken by `neighborChanged` record
+  their (fixed) drops in `World::dropped_items`.
+- **Oracle:** `worldfeatures` gained 60 temples post-processed on the original server (20 per kind, some witch huts
+  over water): blocks, light, pending ticks, block entities (dispensers and chests byte for byte), dropped items and
+  the post-processing Random after each - identical. New whole-world suites with structures: `worldseed2` (witch
+  hut), `worldseed53` (jungle temple), `worldseed38` (desert pyramid), found with `tests/find_temple_seed.rs`: 625
+  saved chunks each, identical. Temple layouts in `structlarge` (3 starts) identical.
+- **Not exercised by the oracles** (ported from the source, reviewed): powered paths (wire with power, powered
+  repeaters / levers / buttons / plates / hooks), weighted plates. Villages still panic.

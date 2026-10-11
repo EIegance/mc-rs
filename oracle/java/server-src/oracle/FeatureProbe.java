@@ -11,6 +11,7 @@ import net.minecraft.block.FallingBlock;
 import net.minecraft.world.gen.structure.MineshaftStart;
 import net.minecraft.world.gen.structure.StrongholdPieces;
 import net.minecraft.world.gen.structure.StrongholdStructure;
+import net.minecraft.world.gen.structure.TemplePieces;
 import net.minecraft.world.gen.structure.StructurePiece;
 import net.minecraft.world.gen.structure.StructureBox;
 import net.minecraft.world.gen.structure.StructureStart;
@@ -386,6 +387,7 @@ final class FeatureProbe {
         snowAndIce(g);
         mineshafts(g);
         strongholds(g);
+        temples(g);
         rec("featendticks " + ticks());
     }
 
@@ -1036,6 +1038,50 @@ final class FeatureProbe {
                 }
             rec("featop i:" + op + " stronghold i:" + cx + " i:" + cz + " i:0 i:0 i:0 l:" + seed + " z:1 i:" + chunks.hashPublic(sx, sz) + " "
                     + tickHash() + " l:" + rnd.nextLong());
+            rec("featbes i:" + op + " " + blockEntityDump());
+            op++;
+        }
+    }
+
+    /**
+     * Temples post-processed into the live world (featop desertpyramid / jungletemple / witchhut, a = x, b = z of the
+     * piece origin, seed): the piece is made with the op's Random (its facing), then for the 3x3 central chunk boxes
+     * (x outer) postProcess as StructureStart.postProcess does it - a piece whose postProcess returns false (no
+     * column inside the box for updateHPos) is dropped and not processed again. Witch huts sometimes get water in
+     * their columns (fillColumnDown goes through liquids); y of the record = whether the hut placed its witch.
+     */
+    private void temples(Random g) throws Exception {
+        int op = 55000;
+        Field witch = Names.field(TemplePieces.WitchHut.class, "hasWitch");
+        witch.setAccessible(true);
+        for (int k = 0; k < 60; k++) {
+            int kind = k % 3;
+            int x = sx * 16 - 6 + g.nextInt(20), z = sz * 16 - 6 + g.nextInt(20);
+            if (kind == 2 && g.nextBoolean()) {
+                int n = 5 + g.nextInt(30);
+                for (int i = 0; i < n; i++) {
+                    int wx = x - 1 + g.nextInt(11), wz = z - 1 + g.nextInt(11);
+                    int top = world.getHeight(wx, wz);
+                    prep(wx, top - 1 - g.nextInt(3), wz, Block.WATER.id);
+                }
+            }
+            long seed = g.nextLong();
+            Random rnd = new Random(seed);
+            StructurePiece piece;
+            String name;
+            if (kind == 0) { piece = new TemplePieces.DesertPyramid(rnd, x, z); name = "desertpyramid"; }
+            else if (kind == 1) { piece = new TemplePieces.JungleTemple(rnd, x, z); name = "jungletemple"; }
+            else { piece = new TemplePieces.WitchHut(rnd, x, z); name = "witchhut"; }
+            boolean alive = true;
+            for (int px = sx - 1; px <= sx + 1; px++)
+                for (int pz = sz - 1; pz <= sz + 1; pz++) {
+                    int x0 = px * 16 + 8, z0 = pz * 16 + 8;
+                    StructureBox box = new StructureBox(x0, z0, x0 + 15, z0 + 15);
+                    if (alive && piece.getBounds().intersects(box) && !piece.postProcess(world, rnd, box)) alive = false;
+                }
+            int placedWitch = kind == 2 && witch.getBoolean(piece) ? 1 : 0;
+            rec("featop i:" + op + " " + name + " i:" + x + " i:" + z + " i:0 i:" + placedWitch + " i:0 l:" + seed + " z:1 i:"
+                    + chunks.hashPublic(sx, sz) + " " + tickHash() + " l:" + rnd.nextLong());
             rec("featbes i:" + op + " " + blockEntityDump());
             op++;
         }

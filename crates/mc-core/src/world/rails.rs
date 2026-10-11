@@ -2,7 +2,7 @@
 //! rails (`AbstractRailBlock` + `RailNode`, `RailBlock`), bug-for-bug.
 //!
 //! Signals: a block contributes power only through `getSignal` / `getDirectSignal`, which only signal sources
-//! override (`Block.isSignalSource`, from the block table). Signal sources are not ported yet: asking one panics.
+//! override (`Block.isSignalSource`, from the block table); their values are in `redstone.rs`.
 
 use super::*;
 
@@ -16,14 +16,6 @@ const COBBLESTONE_WALL: i32 = 139;
 /// `isRail(block)`: rail, powered rail, detector rail, activator rail.
 fn is_rail_id(id: i32) -> bool {
     id == RAIL || id == 27 || id == 28 || id == 157
-}
-
-/// `Block.BY_ID[id].getSignal` / `getDirectSignal`: 0 unless a signal source (not ported yet).
-fn block_signal(id: i32, what: &str) -> i32 {
-    if block::by_id(id).is_some_and(|b| b.is_signal_source) {
-        panic!("{what} of block {id} (a redstone signal source) not ported yet");
-    }
-    0
 }
 
 /// A `RailNode`: the rail's position, whether it is always straight, and its connections.
@@ -50,9 +42,9 @@ impl World {
     }
 
     /// `getDirectSignal(x, y, z, dir)`.
-    pub fn get_direct_signal(&mut self, x: i32, y: i32, z: i32, _dir: i32) -> i32 {
+    pub fn get_direct_signal(&mut self, x: i32, y: i32, z: i32, dir: i32) -> i32 {
         let id = self.get_block(x, y, z);
-        if id == 0 { 0 } else { block_signal(id, "getDirectSignal") }
+        if id == 0 { 0 } else { self.block_signal(id, x, y, z, dir, true) }
     }
 
     /// `getDirectNeighborSignal(x, y, z)`: the strongest direct signal into the block, stopping at 15.
@@ -82,12 +74,12 @@ impl World {
     }
 
     /// `getSignal(x, y, z, dir)`: a solid block passes on the direct signals into it.
-    pub fn get_signal(&mut self, x: i32, y: i32, z: i32, _dir: i32) -> i32 {
+    pub fn get_signal(&mut self, x: i32, y: i32, z: i32, dir: i32) -> i32 {
         let id = self.get_block(x, y, z);
         if block::is_solid(id) {
             return self.get_direct_neighbor_signal(x, y, z);
         }
-        if id == 0 { 0 } else { block_signal(id, "getSignal") }
+        if id == 0 { 0 } else { self.block_signal(id, x, y, z, dir, false) }
     }
 
     /// `hasNeighborSignal(x, y, z)`.

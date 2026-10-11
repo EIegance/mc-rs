@@ -7,6 +7,7 @@
 
 pub mod mineshaft;
 pub mod stronghold;
+pub mod temple;
 
 use crate::nbt::{Nbt, NbtCompound, NbtList};
 use crate::world::World;
@@ -547,6 +548,7 @@ pub fn intersects_any(bounds: &[StructureBox], b: &StructureBox) -> bool {
 pub enum Piece {
     Mineshaft(mineshaft::MineshaftPiece),
     Stronghold(stronghold::StrongholdPiece),
+    Temple(temple::TemplePiece),
 }
 
 impl Piece {
@@ -554,6 +556,7 @@ impl Piece {
         match self {
             Piece::Mineshaft(p) => p.base(),
             Piece::Stronghold(p) => p.base(),
+            Piece::Temple(p) => p.base(),
         }
     }
 
@@ -561,6 +564,7 @@ impl Piece {
         match self {
             Piece::Mineshaft(p) => p.base_mut(),
             Piece::Stronghold(p) => p.base_mut(),
+            Piece::Temple(p) => p.base_mut(),
         }
     }
 
@@ -569,6 +573,7 @@ impl Piece {
         match self {
             Piece::Mineshaft(p) => p.post_process(world, random, clip),
             Piece::Stronghold(p) => p.post_process(world, random, clip),
+            Piece::Temple(p) => p.post_process(world, random, clip),
         }
     }
 
@@ -577,6 +582,7 @@ impl Piece {
         match self {
             Piece::Mineshaft(p) => p.to_nbt(),
             Piece::Stronghold(p) => p.to_nbt(),
+            Piece::Temple(p) => p.to_nbt(),
         }
     }
 }
@@ -768,10 +774,15 @@ impl StructureFeature {
         }
     }
 
-    fn create_start(&mut self, sx: i32, sz: i32, _ctx: &mut StartContext) -> StructureStart {
+    fn create_start(&mut self, sx: i32, sz: i32, ctx: &mut StartContext) -> StructureStart {
         match self.kind {
             StartKind::Mineshaft => mineshaft::create_start(&self.random, sx, sz),
             StartKind::Stronghold => stronghold::create_start(&self.random, sx, sz),
+            // world.getBiome(x, z) of the chunk being generated: the biome source's
+            StartKind::Temple => {
+                let biome = ctx.biome_source.get_biome(sx * 16 + 8, sz * 16 + 8).id;
+                temple::create_start(&self.random, sx, sz, biome)
+            }
             other => panic!("{other:?} structures are not ported yet (a start at chunk {sx},{sz})"),
         }
     }

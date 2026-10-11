@@ -174,3 +174,17 @@ fn population_with_structures_matches_oracle_large_biomes() {
     let n = check_world_with("worldlarge.golden", -6214737271302233462, WorldGeneratorType::LargeBiomes, true);
     eprintln!("population: {n} saved chunks identical (large biomes, with structures)");
 }
+
+/// Worlds with temples in their spawn areas (structures on): a witch hut (seed 2), a jungle temple with its
+/// redstone (seed 53), a desert pyramid (seed 38).
+#[test]
+fn population_with_temples_matches_oracle() {
+    for (file, seed, what) in [
+        ("worldseed2.golden", 2, "witch hut"),
+        ("worldseed53.golden", 53, "jungle temple"),
+        ("worldseed38.golden", 38, "desert pyramid"),
+    ] {
+        let n = check_world_with(file, seed, WorldGeneratorType::Default, true);
+        eprintln!("population: {n} saved chunks identical (seed {seed}, with structures: {what})");
+    }
+}

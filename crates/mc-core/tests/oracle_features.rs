@@ -138,6 +138,7 @@ fn features_match_oracle() {
     let mut snow_gain = [0usize; 2];
     let mut pending_second: Option<(i32, i32, i64)> = None;
     let (mut mineshafts, mut overlapping, mut strongholds) = (0, 0, 0);
+    let (mut temples, mut witches) = ([0; 3], 0);
     // the probe's three shared big-oak instances (one per biome in vanilla), and the last one used
     let mut bigs = [LargeOakTreeFeature::new(), LargeOakTreeFeature::new(), LargeOakTreeFeature::new()];
     let mut last_big: Option<LargeOakTreeFeature> = None;
@@ -260,6 +261,31 @@ fn features_match_oracle() {
                         strongholds += 1;
                         true
                     }
+                    "desertpyramid" | "jungletemple" | "witchhut" => {
+                        use mc_core::structure::temple::{Kind, TemplePiece};
+                        let k = match kind {
+                            "desertpyramid" => Kind::DesertPyramid,
+                            "jungletemple" => Kind::JungleTemple,
+                            _ => Kind::WitchHut,
+                        };
+                        let witches_before = w.spawned_witches.len();
+                        let mut piece = TemplePiece::new(k, rnd, a, b);
+                        let mut alive = true;
+                        for px in site.0 - 1..=site.0 + 1 {
+                            for pz in site.1 - 1..=site.1 + 1 {
+                                let (x0, z0) = (px * 16 + 8, pz * 16 + 8);
+                                let clip = mc_core::structure::StructureBox::columns(x0, z0, x0 + 15, z0 + 15);
+                                if alive && piece.base.bounds.intersects(&clip) && !piece.post_process(w, rnd, &clip) {
+                                    alive = false;
+                                }
+                            }
+                        }
+                        let witch = (w.spawned_witches.len() - witches_before) as i32;
+                        assert_eq!(witch, y, "line {}: witch placed", r.line);
+                        temples[k as usize] += 1;
+                        witches += witch;
+                        true
+                    }
                     "snowpass" => {
                         mc_core::populate::snow_and_ice(w, a, b);
                         true
@@ -366,13 +392,15 @@ fn features_match_oracle() {
             other => panic!("unknown op {other}"),
         }
     }
-    assert_eq!((ops, sched), (1405, 270));
+    assert_eq!((ops, sched), (1465, 270));
     assert!(block_entities > 0 && dropped_kinds > 0, "coverage: {block_entities} block entities, {dropped_kinds} dropped loot kinds");
     eprintln!("features: chest loot dropped by removed chests: {dropped_kinds} item kinds, totals identical");
     assert!(snow_gain[0] > 0 && snow_gain[1] > 0, "snow/ice coverage {snow_gain:?}");
     assert!(mineshafts > 0 && overlapping > 0, "mineshaft coverage {mineshafts} / {overlapping}");
     assert!(strongholds >= 40, "stronghold coverage {strongholds}");
     eprintln!("features: {strongholds} strongholds post-processed");
+    assert!(temples.iter().all(|&n| n >= 20) && witches > 0, "temple coverage {temples:?}, {witches} witches");
+    eprintln!("features: temples post-processed (pyramid, jungle, witch hut) {temples:?}, {witches} witches placed");
     eprintln!("features: {mineshafts} mineshafts post-processed ({overlapping} with an overlapping second start)");
     eprintln!("features: snow passes made {} ice and {} snow layers", snow_gain[0], snow_gain[1]);
     eprintln!("features: {block_entities} block entities (dungeon chests and spawners) identical, NBT byte for byte");

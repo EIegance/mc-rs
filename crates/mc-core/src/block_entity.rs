@@ -1,5 +1,5 @@
 //! Block entities as data, with their NBT (`BlockEntity.writeNbt` and subclasses), bug-for-bug. Ported so far:
-//! chest and mob spawner (dungeons). Their ticking (spawning mobs) is not ported.
+//! chest and mob spawner (dungeons), dispenser (jungle temples). Their ticking (spawning mobs) is not ported.
 
 use crate::item::ItemStack;
 use crate::nbt::{Nbt, NbtCompound, NbtList};
@@ -59,10 +59,55 @@ impl Default for MobSpawner {
     }
 }
 
+/// `DispenserBlockEntity`: 9 slots, max stack size 64.
+#[derive(Clone, Debug)]
+pub struct DispenserBlockEntity {
+    pub inventory: Vec<Option<ItemStack>>,
+    pub custom_name: Option<JString>,
+}
+
+impl Default for DispenserBlockEntity {
+    fn default() -> Self {
+        Self { inventory: vec![None; 9], custom_name: None }
+    }
+}
+
+impl DispenserBlockEntity {
+    pub const SIZE: i32 = 9;
+
+    /// `setItem(slot, item)` without the `markDirty`.
+    pub fn set_item(&mut self, slot: i32, mut item: ItemStack) {
+        if item.size > 64 {
+            item.size = 64;
+        }
+        self.inventory[slot as usize] = Some(item);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum BlockEntity {
     Chest(ChestBlockEntity),
     MobSpawner(MobSpawner),
+    Dispenser(DispenserBlockEntity),
+}
+
+/// The `Items` list (slot byte + stack) and the custom name, as chests and dispensers write them.
+fn write_inventory(nbt: &mut NbtCompound, inventory: &[Option<ItemStack>], custom_name: &Option<JString>) {
+    let mut list = NbtList::new();
+    for (slot, item) in inventory.iter().enumerate() {
+        if let Some(item) = item {
+            let mut e = NbtCompound::new();
+            e.put("Slot", Nbt::Byte(slot as i8));
+            item.write_nbt(&mut e);
+            list.add(Nbt::Compound(e));
+        }
+    }
+    nbt.put("Items", Nbt::List(list));
+    if let Some(name) = custom_name {
+        if !name.0.is_empty() {
+            nbt.put("CustomName", Nbt::String(name.clone()));
+        }
+    }
 }
 
 impl BlockEntity {
@@ -71,6 +116,7 @@ impl BlockEntity {
         match block {
             54 => Some(BlockEntity::Chest(ChestBlockEntity::default())),
             52 => Some(BlockEntity::MobSpawner(MobSpawner::default())),
+            23 => Some(BlockEntity::Dispenser(DispenserBlockEntity::default())),
             _ => None,
         }
     }
@@ -81,29 +127,15 @@ impl BlockEntity {
         let id = match self {
             BlockEntity::Chest(_) => "Chest",
             BlockEntity::MobSpawner(_) => "MobSpawner",
+            BlockEntity::Dispenser(_) => "Trap",
         };
         nbt.put("id", Nbt::String(JString::from(id)));
         nbt.put("x", Nbt::Int(x));
         nbt.put("y", Nbt::Int(y));
         nbt.put("z", Nbt::Int(z));
         match self {
-            BlockEntity::Chest(c) => {
-                let mut list = NbtList::new();
-                for (slot, item) in c.inventory.iter().enumerate() {
-                    if let Some(item) = item {
-                        let mut e = NbtCompound::new();
-                        e.put("Slot", Nbt::Byte(slot as i8));
-                        item.write_nbt(&mut e);
-                        list.add(Nbt::Compound(e));
-                    }
-                }
-                nbt.put("Items", Nbt::List(list));
-                if let Some(name) = &c.custom_name {
-                    if !name.0.is_empty() {
-                        nbt.put("CustomName", Nbt::String(name.clone()));
-                    }
-                }
-            }
+            BlockEntity::Chest(c) => write_inventory(&mut nbt, &c.inventory, &c.custom_name),
+            BlockEntity::Dispenser(d) => write_inventory(&mut nbt, &d.inventory, &d.custom_name),
             BlockEntity::MobSpawner(s) => {
                 // getType(): with no next entry, "Minecart" becomes "MinecartRideable" (stored back)
                 if s.entity_type == "Minecart" {
