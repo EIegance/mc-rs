@@ -124,7 +124,10 @@ public final class ServerProbe {
             p.setPosition(sx + 0.5, sy, sz + 0.5);
             world.players.add(p);
         }
-        if (plants) plant(world);
+        if (plants) {
+            plant(world);
+            setups(world);
+        }
         // variants (after the world's construction, as a running server would see them: the rain gradient stays 0
         // and ramps up): "night" - time of day 13000; "rain" - raining for 20000 ticks, no thunder for 20000
         if (variant.equals("night")) world.getData().setTimeOfDay(13000L);
@@ -220,6 +223,91 @@ public final class ServerProbe {
                                 world.setBlockWithMetadata(x + a, y - 1, z + b, 3, 0, 3);
                                 world.setBlockWithMetadata(x + a, y, z + b, 6, 3 | (grown ? 8 : 0), 3);
                             }
+            }
+        }
+    }
+
+    /**
+     * The targeted set-ups after the plantings (Random(78), 200 of them, each at a column within 40 blocks of spawn;
+     * y = the first air above the top block; every set is setBlockWithMetadata flags 3), kind = nextInt(7):
+     * 0 a 3x3 farmland patch (wet if nextBoolean per cell, air above) with ripe stems of one kind (melon if
+     *   nextBoolean) in pattern nextInt(4): centre + east, centre + south, centre + east + south, centre + north-east;
+     * 1 a ripe stem on farmland with, on each side, soil [farmland, dirt, grass, sand][nextInt(4)] under air;
+     * 2 a stem (melon if nextBoolean, metadata nextInt(8)) on dirt - it cannot survive;
+     * 3 nether wart (metadata nextInt(4)) on dirt - it cannot survive;
+     * 4 a sapling (type nextInt(4), flagged if nextBoolean) on sand - it cannot survive;
+     * 5 a 3x3 of jungle saplings on dirt: all flagged, or (if nextBoolean) only the centre flagged and the +x+z corner
+     *   left out, so the centre's 2x2 search finds (0,-1) and (-1,0) but not (0,0);
+     * 6 a flagged spruce sapling on grass with its 8 neighbours on grass holding
+     *   [tall grass (1), dandelion, rose, oak sapling][nextInt(4)].
+     */
+    static void setups(net.minecraft.world.World world) {
+        java.util.Random r = new java.util.Random(78);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        int[] soils = {60, 3, 2, 12};
+        int[] plantIds = {31, 37, 38, 6};
+        int[] plantMeta = {1, 0, 0, 0};
+        for (int k = 0; k < 200; k++) {
+            int x = sx - 40 + r.nextInt(81), z = sz - 40 + r.nextInt(81);
+            int kind = r.nextInt(7);
+            int y = top(world, x, z);
+            if (y < 2 || y > 250) continue;
+            if (kind == 0) {
+                int stem = r.nextBoolean() ? 105 : 104;
+                int pattern = r.nextInt(4);
+                for (int a = -1; a <= 1; a++)
+                    for (int b = -1; b <= 1; b++) {
+                        boolean wet = r.nextBoolean();
+                        world.setBlockWithMetadata(x + a, y, z + b, 0, 0, 3);
+                        world.setBlockWithMetadata(x + a, y - 1, z + b, 60, wet ? 7 : 0, 3);
+                    }
+                world.setBlockWithMetadata(x, y, z, stem, 7, 3);
+                if (pattern == 0 || pattern == 2) world.setBlockWithMetadata(x + 1, y, z, stem, 7, 3);
+                if (pattern == 1 || pattern == 2) world.setBlockWithMetadata(x, y, z + 1, stem, 7, 3);
+                if (pattern == 3) world.setBlockWithMetadata(x + 1, y, z - 1, stem, 7, 3);
+            } else if (kind == 1) {
+                int stem = r.nextBoolean() ? 105 : 104;
+                int[][] sides = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                for (int[] d : sides) {
+                    int soil = soils[r.nextInt(4)];
+                    world.setBlockWithMetadata(x + d[0], y, z + d[1], 0, 0, 3);
+                    world.setBlockWithMetadata(x + d[0], y - 1, z + d[1], soil, 0, 3);
+                }
+                world.setBlockWithMetadata(x, y - 1, z, 60, 7, 3);
+                world.setBlockWithMetadata(x, y, z, stem, 7, 3);
+            } else if (kind == 2) {
+                int stem = r.nextBoolean() ? 105 : 104;
+                int meta = r.nextInt(8);
+                world.setBlockWithMetadata(x, y - 1, z, 3, 0, 3);
+                world.setBlockWithMetadata(x, y, z, stem, meta, 3);
+            } else if (kind == 3) {
+                int meta = r.nextInt(4);
+                world.setBlockWithMetadata(x, y - 1, z, 3, 0, 3);
+                world.setBlockWithMetadata(x, y, z, 115, meta, 3);
+            } else if (kind == 4) {
+                int type = r.nextInt(4);
+                boolean grown = r.nextBoolean();
+                world.setBlockWithMetadata(x, y - 1, z, 12, 0, 3);
+                world.setBlockWithMetadata(x, y, z, 6, type | (grown ? 8 : 0), 3);
+            } else if (kind == 5) {
+                boolean corner = r.nextBoolean();
+                for (int a = 0; a < 3; a++)
+                    for (int b = 0; b < 3; b++) {
+                        world.setBlockWithMetadata(x + a, y, z + b, 0, 0, 3);
+                        world.setBlockWithMetadata(x + a, y - 1, z + b, 3, 0, 3);
+                        if (corner && a == 2 && b == 2) continue;
+                        boolean flagged = !corner || (a == 1 && b == 1);
+                        world.setBlockWithMetadata(x + a, y, z + b, 6, 3 | (flagged ? 8 : 0), 3);
+                    }
+            } else {
+                for (int a = -1; a <= 1; a++)
+                    for (int b = -1; b <= 1; b++) {
+                        int p = (a == 0 && b == 0) ? -1 : r.nextInt(4);
+                        world.setBlockWithMetadata(x + a, y, z + b, 0, 0, 3);
+                        world.setBlockWithMetadata(x + a, y - 1, z + b, 2, 0, 3);
+                        if (p >= 0) world.setBlockWithMetadata(x + a, y, z + b, plantIds[p], plantMeta[p], 3);
+                    }
+                world.setBlockWithMetadata(x, y, z, 6, 1 | 8, 3);
             }
         }
     }

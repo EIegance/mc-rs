@@ -249,7 +249,8 @@ impl World {
     }
 
     /// `SaplingBlock.tick`: the survival check, then with light >= 9 above, 1/7: `tryGrow` (the first try only sets
-    /// the 8 bit, flags 4; the next grows). A sapling that broke is still "grown" (vanilla: it reads air's metadata).
+    /// the 8 bit, flags 4; the next grows). A sapling that broke goes on as vanilla does: `tryGrow` reads the air's
+    /// metadata (0) and writes 8 onto the air with flags 4 (saved in the chunk's metadata), so it never grows.
     fn sapling_tick(&mut self, x: i32, y: i32, z: i32) {
         self.plant_survive_or_break(6, x, y, z);
         if self.get_raw_brightness(x, y + 1, z) >= 9 && self.random.next_int_bounded(7) == 0 {

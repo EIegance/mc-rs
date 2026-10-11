@@ -608,7 +608,11 @@ impl World {
         c.populate_height_map(has_sky);
         self.chunks.insert((cx, cz), c);
         // chunk.load(): adds its entities / block entities to the world (none when generated)
+        // population's features are their own instances with notifyNeighbors = false, even when this chunk is
+        // generated in the middle of a sapling's (notifying) tree
+        let notify = std::mem::replace(&mut self.feature_notify, false);
         self.populate_neighbors(cx, cz);
+        self.feature_notify = notify;
     }
 
     /// `WorldChunk.populate(source, source, x, z)`: this chunk and its -x / -z / -x-z neighbours are populated once

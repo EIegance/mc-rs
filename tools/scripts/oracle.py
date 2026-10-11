@@ -77,7 +77,7 @@ WORLDS = {
     # a player at spawn in seed 24 (jungle with vines and cocoa, snow), 6000 ticks
     "worldplayer24": {"level-seed": "24", "level-type": "DEFAULT", "mode": "ticks 6000 player",
                       "spawn-animals": "false", "spawn-monsters": "false"},
-    # a player at spawn in seed 3 with 200 saplings / stems / nether wart planted around it, 12000 ticks
+    # a player at spawn in seed 3 with 600 plantings of saplings / stems / nether wart around it, plus targeted set-ups, 12000 ticks
     "worldplants": {"level-seed": "3", "level-type": "DEFAULT", "mode": "ticks 12000 plants",
                     "spawn-animals": "false", "spawn-monsters": "false"},
     # the player suites at night (time of day 13000: grass death, darkness) and in rain (seed 24: snow; with the

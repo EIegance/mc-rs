@@ -111,6 +111,114 @@ fn plant(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 4] {
     counts
 }
 
+/// The probe's `setups` (see ServerProbe.setups): Random(78), 200 targeted set-ups after the plantings.
+fn setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 7] {
+    let r = mc_jvm::JavaRandom::new(78);
+    let (sx, sz) = spawn;
+    let top = |w: &mut mc_core::world::World, x: i32, z: i32| {
+        let mut y = 255;
+        while y > 0 && w.get_block(x, y - 1, z) == 0 {
+            y -= 1;
+        }
+        y
+    };
+    let soils = [60, 3, 2, 12];
+    let plant_ids = [31, 37, 38, 6];
+    let plant_meta = [1, 0, 0, 0];
+    let mut counts = [0usize; 7];
+    for _ in 0..200 {
+        let x = sx - 40 + r.next_int_bounded(81);
+        let z = sz - 40 + r.next_int_bounded(81);
+        let kind = r.next_int_bounded(7);
+        let y = top(world, x, z);
+        if !(2..=250).contains(&y) {
+            continue;
+        }
+        counts[kind as usize] += 1;
+        let set = |w: &mut mc_core::world::World, x: i32, y: i32, z: i32, id: i32, m: i32| {
+            w.set_block_with_metadata(x, y, z, id, m, 3);
+        };
+        match kind {
+            0 => {
+                let stem = if r.next_boolean() { 105 } else { 104 };
+                let pattern = r.next_int_bounded(4);
+                for a in -1..=1 {
+                    for b in -1..=1 {
+                        let wet = r.next_boolean();
+                        set(world, x + a, y, z + b, 0, 0);
+                        set(world, x + a, y - 1, z + b, 60, if wet { 7 } else { 0 });
+                    }
+                }
+                set(world, x, y, z, stem, 7);
+                if pattern == 0 || pattern == 2 {
+                    set(world, x + 1, y, z, stem, 7);
+                }
+                if pattern == 1 || pattern == 2 {
+                    set(world, x, y, z + 1, stem, 7);
+                }
+                if pattern == 3 {
+                    set(world, x + 1, y, z - 1, stem, 7);
+                }
+            }
+            1 => {
+                let stem = if r.next_boolean() { 105 } else { 104 };
+                for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    let soil = soils[r.next_int_bounded(4) as usize];
+                    set(world, x + dx, y, z + dz, 0, 0);
+                    set(world, x + dx, y - 1, z + dz, soil, 0);
+                }
+                set(world, x, y - 1, z, 60, 7);
+                set(world, x, y, z, stem, 7);
+            }
+            2 => {
+                let stem = if r.next_boolean() { 105 } else { 104 };
+                let meta = r.next_int_bounded(8);
+                set(world, x, y - 1, z, 3, 0);
+                set(world, x, y, z, stem, meta);
+            }
+            3 => {
+                let meta = r.next_int_bounded(4);
+                set(world, x, y - 1, z, 3, 0);
+                set(world, x, y, z, 115, meta);
+            }
+            4 => {
+                let ty = r.next_int_bounded(4);
+                let grown = r.next_boolean();
+                set(world, x, y - 1, z, 12, 0);
+                set(world, x, y, z, 6, ty | if grown { 8 } else { 0 });
+            }
+            5 => {
+                let corner = r.next_boolean();
+                for a in 0..3 {
+                    for b in 0..3 {
+                        set(world, x + a, y, z + b, 0, 0);
+                        set(world, x + a, y - 1, z + b, 3, 0);
+                        if corner && a == 2 && b == 2 {
+                            continue;
+                        }
+                        let flagged = !corner || (a == 1 && b == 1);
+                        set(world, x + a, y, z + b, 6, 3 | if flagged { 8 } else { 0 });
+                    }
+                }
+            }
+            _ => {
+                for a in -1..=1 {
+                    for b in -1..=1 {
+                        let p = if a == 0 && b == 0 { -1 } else { r.next_int_bounded(4) };
+                        set(world, x + a, y, z + b, 0, 0);
+                        set(world, x + a, y - 1, z + b, 2, 0);
+                        if p >= 0 {
+                            set(world, x + a, y, z + b, plant_ids[p as usize], plant_meta[p as usize]);
+                        }
+                    }
+                }
+                set(world, x, y, z, 6, 1 | 8);
+            }
+        }
+    }
+    counts
+}
+
 fn check_plants(file: &str, seed: i64, n: usize) {
     check_impl(file, seed, n, false, true, true, "")
 }
@@ -162,6 +270,9 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         world.players.push((sx as f64 + 0.5, sy as f64, sz as f64 + 0.5));
         if plants {
             planted = Some(plant(&mut world, (sx, sz)));
+            let s = setups(&mut world, (sx, sz));
+            eprintln!("ticks ({file}): targeted set-ups by kind {s:?}");
+            assert!(s.iter().all(|&c| c > 0));
         }
     }
     if fire {

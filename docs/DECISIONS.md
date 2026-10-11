@@ -839,7 +839,14 @@ tie-breaks, powered rails.
   `oracle_ticks.rs::plant`, 12,000 ticks): per tick and all final chunks identical. 317 saplings (223 in jungle 2x2
   groups), 108 stems, 63 wart planted; at the end 154 saplings left, 2 pumpkins and 2 melons grown. 11 mutants (big oak
   chance, notify flags, giant search order and heights, stem side / chance / wet farmland, wart and sapling chances, the
-  restored metadata) are all caught. Not exercised: stem / wart drops (none broke), bone meal (`grow` from items).
+  restored metadata) are all caught. Not exercised: bone meal (`grow` from items).
+- **Review follow-up:** `feature_notify` is cleared while chunks generated mid-growth are populated (population's
+  features are their own `notify = false` instances). `ServerProbe.setups` (Random(78), 200 targeted set-ups after the
+  plantings, mirrored in `oracle_ticks.rs::setups`): stem patches in row / column / both / diagonal patterns, ripe
+  stems ringed by farmland / dirt / grass / sand, stems and wart on dirt (they break: drops, growth on air), saplings
+  on sand (break, then `tryGrow` on air), 3x3 jungle patches incl. one missing its +x+z corner (the 2x2 search order),
+  spruce saplings ringed by plants. `worldplants` and `worldrain` stay identical; 21/21 mutants caught (the reviewer's
+  9 survivors included).
 
 ## D46. Night and rain runs; the village siege starts at state -1
 - **What:** the player tick oracle gets variants set after the world's construction, as a running server would see
