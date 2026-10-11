@@ -1,7 +1,7 @@
 # Handoff — state of the Rust rewrite and how to continue
 
-Written 2026-10-10 for the next agent picking this up. Read in this order: `CLAUDE.md` (hard rules + commands),
-this file, `docs/PROGRESS.md` (session log), `docs/DECISIONS.md` (D1–D30, the why behind everything),
+Written 2026-10-10, last updated at the end of session 11 (commit 6d217bf). Read in this order: `CLAUDE.md` (hard rules + commands),
+this file, `docs/PROGRESS.md` (session log), `docs/DECISIONS.md` (D1–D44, the why behind everything),
 `docs/FIDELITY.md` (what is verified and how). `docs/PROJECT_BRIEF.md` has the long-term roadmap.
 
 ## 1. Where things stand
@@ -32,9 +32,23 @@ options.txt), creates worlds with the verified server start-up and saves them as
 server loads them; chunks equal after its re-save), and shows worlds in a free-camera preview. The GUI and the
 world view are not differential-tested yet; the world view is a stand-in renderer, not a port.
 
-**Not done:** the rest of population (see §4), structures, entities, ticking/game loop, networking, client
-(rendering, GUI, sound), mod loader, Vulkan renderer. Rough size: ~5–6% of the game logic is ported, but most
-of the infrastructure (oracle harness, Java-exact primitives, file formats) is in place.
+**Also done since (all verified, see FIDELITY.md):**
+- **All overworld structures:** mineshafts (D38), strongholds, temples + the redstone parts they place (D40),
+  villages (D41). Whole worlds with each kind at spawn are byte-identical (`worldseed2/53/38` temples,
+  `worldseed3/60/36/138` villages). Default worlds now always generate with structures.
+- **Server tick loop** (D42): `World::tick_server` = `ServerWorld.tick` - weather, ambient darkness, time,
+  scheduled ticks; `World.random` is modelled (`World::random`, drops in `world::drops`, fizz, lava).
+- **Fire** (D43), **random ticks around players + light gaps** (D44), with `JavaHashMap` tie breaks by identity hash.
+- **Tick oracles** (`ServerProbe` ticks mode, test `oracle_ticks`): `worldticks`, `worldticks53`, `worldticks3`
+  (24,100 ticks, a day and night), `worldfire`, `worldplayer`, `worldplayer24` (6000 ticks with a player). The probe
+  seeds `World.random` (and the LCG / cave cooldown) by reflection, because their state after generation depends
+  on entities (not ported); the ticking-chunk order's identity hashes are recorded and injected.
+
+**Not done:** entities (mobs, items, falling blocks, TNT - the port records spawn positions only), saplings / stems /
+nether wart / redstone torches / portals / pistons moving / TNT ignition / lightning (all panic with "not ported"),
+night and rain runs of the tick oracles, chunk loading/unloading around a moving player, networking, the real
+client renderer (the client's world view is a preview, D39), mod loader, Vulkan renderer. Flat worlds and the
+Nether/End are not ported.
 
 ## 2. How the oracle works (important — read before writing any probe)
 
@@ -106,34 +120,24 @@ of the infrastructure (oracle harness, Java-exact primitives, file formats) is i
 
 ## 4. Next steps (in order)
 
-1. ~~**Trees part B**~~ — done in session 6 (D31): big oak (stateful, one instance per biome), giant jungle tree,
-   huge mushrooms, all verified in `worldfeatures`. The population driver must keep one `LargeOakTreeFeature`
-   per biome for the generator's lifetime and call `prepare(1.0, 1.0, 1.0)` before every tree, as the
-   decorator does.
-2. **Lakes** ~~done~~ (D32). **Liquid falls/pockets** ~~done~~ (D33: neighbour updates, immediate ticks, liquids).
-   **Dungeons** ~~done~~ (D34: block entities, items, loot). **Snow and ice** ~~done~~ (D35) (from `OverworldChunkGenerator.populateChunk` and
-   `FeatureDecorator.decorate`):
-   - Liquids need `LiquidBlock.onAdded` / `FlowingLiquidBlock.onAdded`, and `World.doTicksImmediately`
-     (set by `LiquidFallFeature` / `LiquidPocketFeature`, which tick the block immediately: port `tick()` of
-     flowing water and lava).
-   - Dungeons need block entities: chest with loot via `WeightedPicker` + `LootEntry`, and a mob spawner with
-     an entity id. Port block entities as data with their NBT.
-   - Snow and ice need `canFreeze` / `canSnowFall` (light + temperature + `getPrecipitationHeight`).
-3. ~~**Population driver + chunk provider**~~ done (D36: four structure-free worlds byte-identical):
-   - Port `populateChunk` (seed mixing `random.nextLong()/2*2+1`, the per-biome decorator settings, the
-     decorator order including the gravel-patch bug) and `NaturalSpawner.populateChunk`. Its mob species come
-     from the unseeded `World.random`, so only its consumption of the generator `Random` matters for blocks.
-   - Port `ServerChunkCache.loadChunk`: when a chunk is populated (needs loaded neighbours), cascading
-     generation, and `forceLoad`.
-   - Then the **whole-world acceptance test**: generate + populate the spawn area in Rust (same chunk-load
-     order as `MinecraftServer.prepareWorlds`, incl. the spawn search in `ServerWorld`) and compare every chunk
-     with `worlddefault` / `worldlarge`: blocks, metadata, light, height map, TileTicks, block entities.
-     Entities are masked in the golden data.
-4. **Structures**: all done - mineshafts (D38), strongholds, temples (D40), villages (D41):
-   - `StructureFeature.place` reseeds and draws from `World.random` (D23 note), and keeps `SavedFeatureData`
-     in `data/*.dat`.
-5. Then: the light-gap rechecks on tick (`WorldChunk.lightGaps`), block ticks, entities, the server tick loop,
-   networking (so a vanilla client can join a Rust server), and finally the client.
+Steps 1-4 of the old list (population, structures) and the tick loop are done (D31-D44). Now:
+
+1. **Small, high-value:** saplings (`SaplingBlock.tick` -> tree growth through the ported tree features, incl. the
+   jungle 2x2 and big-oak chance), stems, nether wart - they currently panic in random ticks. Then night and rain
+   variants of the player oracle: set `WorldData` time / rain by reflection in `ServerProbe.runTicks` (and the same
+   in `oracle_ticks.rs`), which exercises grass death, farmland in rain, snow/ice, lightning (still refused).
+2. **Entities as data:** `NaturalSpawner.populateChunk` (species via `World.random`, sheep colours, horse variants),
+   then item / falling-block / primed-TNT entities with their ticks. This makes `World.random` after generation
+   reproducible (the tick probe would no longer need to seed it) and fills the saves' `Entities` lists (masked in the
+   golden data today, D25).
+3. **A moving player:** chunk loading/unloading (`ServerChunkCache` unload queue, `PlayerChunkMap`), then the network
+   protocol so a vanilla client can join the Rust server (offline mode only, CLAUDE.md rule 5).
+4. Client: replace the preview world view (D39) with ported `WorldRenderer` / `BlockRenderer`, screenshot-diffed.
+
+How to add a block behaviour: find it in `reference/src/server/net/minecraft/block/`, port callbacks into the
+`world/*.rs` dispatchers (`set_block_in_chunk` onAdded/onRemoved, `neighbor_changed` in `liquid.rs`, `tick_block` /
+`random_tick_block`, drop rules in `drops.rs`), add its id to `PLACEABLE` / `REMOVABLE` in `world.rs`, then let an
+oracle that reaches it prove it (the per-tick `World.random` state pinpoints the first divergence).
 
 ## 5. Working loop and rules (from CLAUDE.md, with lessons learned)
 
