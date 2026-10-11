@@ -819,5 +819,25 @@ tie-breaks, powered rails.
   spawn, LCG and cave-sound cooldown set by reflection, mob spawning off. Per tick: World.random, the LCG, weather,
   pending ticks, the ticking-chunk order; all saved chunks at the end. Identical. Not exercised: night (grass death),
   rain, lightning.
-- **Refused (panic):** saplings, stems, nether wart, redstone torches, detector rails, portals, powered plates /
+- **Refused (panic):** ~~saplings, stems, nether wart~~ (D45), redstone torches, detector rails, portals, powered plates /
   buttons / triggered tripwire, lightning, rain filling cauldrons.
+
+## D45. Saplings, stems and nether wart; `World.random` shared through an `Rc`
+- **What:** `SaplingBlock.tick` / `tryGrow` / `grow` (spruce, birch, the jungle 2x2 search from (0,0) towards -x/-z
+  with `GiantTreeFeature(10 + nextInt(20))`, else the small jungle tree `TreeFeature(4 + nextInt(7), 3, 3, no vines)`,
+  oak with a 1/10 big oak - a fresh `LargeOakTreeFeature` each time), the saplings removed with flags 4 and put back
+  (with their type, without the 8 bit) when the tree does not fit; `StemBlock.tick` (growth chance from farmland, fruit
+  on a random side over farmland / dirt / grass, flags 3); `NetherWartBlock.tick` (grows, then the survival check);
+  their `canSurvive`, neighbour checks and drops (stem: base roll then three seed rolls; wart: 1, ripe 2 + nextInt(3)).
+- **Notify:** saplings build their trees with `notifyNeighbors = true`, so `Feature.setBlockWithMetadata` uses flags 3.
+  `World::feature_notify` carries that flag into `tree::set` while a sapling grows (population keeps 2); the giant
+  tree's dirt is a direct `world.setBlockWithMetadata(..., 2)` in vanilla and stays 2.
+- **`World.random` is now `Rc<JavaRandom>`:** the tree takes `&mut World` and the Random at once, and with flags 3 its
+  neighbour updates can drop items, which draw from the same `World.random` - a copy would lose those draws. The
+  Random is `Cell`-based, so the `Rc` shares one state. `World` is not `Clone`, so nothing else shares it.
+- **Oracle:** `worldplants` (seed 3, a player at spawn, 600 seeded plantings around it - see `ServerProbe.plant` /
+  `oracle_ticks.rs::plant`, 12,000 ticks): per tick and all final chunks identical. 317 saplings (223 in jungle 2x2
+  groups), 108 stems, 63 wart planted; at the end 154 saplings left, 2 pumpkins and 2 melons grown. 11 mutants (big oak
+  chance, notify flags, giant search order and heights, stem side / chance / wet farmland, wart and sapling chances, the
+  restored metadata) are all caught. Not exercised: stem / wart drops (none broke), bone meal (`grow` from items).
+

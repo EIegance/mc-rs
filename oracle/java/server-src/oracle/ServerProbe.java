@@ -59,7 +59,7 @@ public final class ServerProbe {
         java.util.List<String> tickLines = new java.util.ArrayList<String>();
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines = runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
-                    args.length > 3 && args[3].equals("player"));
+                    args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"));
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
@@ -101,7 +101,7 @@ public final class ServerProbe {
      * Then the world is saved and dumped as usual (worldchunk / leveldat).
      */
     static java.util.List<String> runTicks(DedicatedServer server, net.minecraft.server.world.ServerWorld world, int n, boolean fire,
-            boolean player) throws Exception {
+            boolean player, boolean plants) throws Exception {
         java.lang.reflect.Field rf = Names.field(net.minecraft.world.World.class, "random");
         rf.setAccessible(true);
         java.util.Random random = (java.util.Random) rf.get(world);
@@ -123,6 +123,7 @@ public final class ServerProbe {
             p.setPosition(sx + 0.5, sy, sz + 0.5);
             world.players.add(p);
         }
+        if (plants) plant(world);
         if (fire) {
             // 60 fires within 48 blocks of spawn, each in the first air above its column's top block (setBlock:
             // FireBlock.onAdded runs, drawing World.random for its first tick)
@@ -163,6 +164,61 @@ public final class ServerProbe {
             }
         }
         return lines;
+    }
+
+    /**
+     * Option "plants" (with the player): 600 seeded plantings within 40 blocks of spawn, each on its column's top
+     * block, with setBlockWithMetadata flags 3. Per planting, Random(77) draws dx, dz, kind (nextInt(10)) and then:
+     * 0-5 a sapling (type nextInt(4), already flagged to grow if nextBoolean) on grass or dirt; 6-7 a stem (melon if
+     * nextBoolean, metadata 4 + nextInt(4), wet farmland if nextBoolean) on farmland put in place of the top block; 8 nether
+     * wart (metadata nextInt(4)) on soul sand put in place of the top block; 9 a 2x2 of jungle saplings (flagged if
+     * nextBoolean): each of the four spots that is air at the first column's height gets dirt below and a sapling.
+     * The Rust test mirrors this exactly.
+     */
+    static void plant(net.minecraft.world.World world) {
+        java.util.Random r = new java.util.Random(77);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        for (int k = 0; k < 600; k++) {
+            int x = sx - 40 + r.nextInt(81), z = sz - 40 + r.nextInt(81);
+            int kind = r.nextInt(10);
+            int y = top(world, x, z);
+            int below = world.getBlock(x, y - 1, z);
+            if (kind <= 5) {
+                int type = r.nextInt(4);
+                boolean grown = r.nextBoolean();
+                if (below == 2 || below == 3) world.setBlockWithMetadata(x, y, z, 6, type | (grown ? 8 : 0), 3);
+            } else if (kind <= 7) {
+                boolean melon = r.nextBoolean();
+                int meta = 4 + r.nextInt(4);
+                boolean wet = r.nextBoolean();
+                if (y > 1) {
+                    world.setBlockWithMetadata(x, y - 1, z, 60, wet ? 7 : 0, 3);
+                    world.setBlockWithMetadata(x, y, z, melon ? 105 : 104, meta, 3);
+                }
+            } else if (kind == 8) {
+                int meta = r.nextInt(4);
+                if (y > 1) {
+                    world.setBlockWithMetadata(x, y - 1, z, 88, 0, 3);
+                    world.setBlockWithMetadata(x, y, z, 115, meta, 3);
+                }
+            } else {
+                boolean grown = r.nextBoolean();
+                if (y > 1)
+                    for (int a = 0; a < 2; a++)
+                        for (int b = 0; b < 2; b++)
+                            if (world.getBlock(x + a, y, z + b) == 0) {
+                                world.setBlockWithMetadata(x + a, y - 1, z + b, 3, 0, 3);
+                                world.setBlockWithMetadata(x + a, y, z + b, 6, 3 | (grown ? 8 : 0), 3);
+                            }
+            }
+        }
+    }
+
+    /** The first air above the column's top block. */
+    static int top(net.minecraft.world.World world, int x, int z) {
+        int y = 255;
+        while (y > 0 && world.getBlock(x, y - 1, z) == 0) y--;
+        return y;
     }
 
     /** The seed World.random gets before the ticks (the Rust test uses the same). */

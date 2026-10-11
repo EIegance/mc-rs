@@ -45,6 +45,76 @@ fn random_ticks_match_oracle_jungle() {
     check_full("worldplayer24.golden", 24, 6000, false, true);
 }
 
+/// A player in seed 3 with 600 plantings of saplings, 2x2 jungle saplings, stems and nether wart planted around it, 12000 ticks:
+/// trees grow (all kinds, notifying neighbours), stems grow and place fruit, wart ripens.
+#[test]
+fn plants_match_oracle() {
+    check_plants("worldplants.golden", 3, 12000);
+}
+
+/// The probe's `plant`: Random(77), 600 plantings within 40 blocks of spawn (see ServerProbe.plant).
+fn plant(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 4] {
+    let r = mc_jvm::JavaRandom::new(77);
+    let (sx, sz) = spawn;
+    let top = |w: &mut mc_core::world::World, x: i32, z: i32| {
+        let mut y = 255;
+        while y > 0 && w.get_block(x, y - 1, z) == 0 {
+            y -= 1;
+        }
+        y
+    };
+    let mut counts = [0usize; 4];
+    for _ in 0..600 {
+        let x = sx - 40 + r.next_int_bounded(81);
+        let z = sz - 40 + r.next_int_bounded(81);
+        let kind = r.next_int_bounded(10);
+        let y = top(world, x, z);
+        let below = world.get_block(x, y - 1, z);
+        if kind <= 5 {
+            let ty = r.next_int_bounded(4);
+            let grown = r.next_boolean();
+            if below == 2 || below == 3 {
+                world.set_block_with_metadata(x, y, z, 6, ty | if grown { 8 } else { 0 }, 3);
+                counts[0] += 1;
+            }
+        } else if kind <= 7 {
+            let melon = r.next_boolean();
+            let meta = 4 + r.next_int_bounded(4);
+            let wet = r.next_boolean();
+            if y > 1 {
+                world.set_block_with_metadata(x, y - 1, z, 60, if wet { 7 } else { 0 }, 3);
+                world.set_block_with_metadata(x, y, z, if melon { 105 } else { 104 }, meta, 3);
+                counts[1] += 1;
+            }
+        } else if kind == 8 {
+            let meta = r.next_int_bounded(4);
+            if y > 1 {
+                world.set_block_with_metadata(x, y - 1, z, 88, 0, 3);
+                world.set_block_with_metadata(x, y, z, 115, meta, 3);
+                counts[2] += 1;
+            }
+        } else {
+            let grown = r.next_boolean();
+            if y > 1 {
+                for a in 0..2 {
+                    for b in 0..2 {
+                        if world.get_block(x + a, y, z + b) == 0 {
+                            world.set_block_with_metadata(x + a, y - 1, z + b, 3, 0, 3);
+                            world.set_block_with_metadata(x + a, y, z + b, 6, 3 | if grown { 8 } else { 0 }, 3);
+                            counts[3] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    counts
+}
+
+fn check_plants(file: &str, seed: i64, n: usize) {
+    check_impl(file, seed, n, false, true, true)
+}
+
 fn check(file: &str, seed: i64, n: usize) {
     check_with(file, seed, n, false)
 }
@@ -58,11 +128,16 @@ const TICK_LCG: i32 = 0x5DEECE6;
 const TICK_SOUND_COOLDOWN: i32 = 300;
 
 fn check_full(file: &str, seed: i64, n: usize, fire: bool, player: bool) {
+    check_impl(file, seed, n, fire, player, false)
+}
+
+fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants: bool) {
     let records = load(file);
     let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
     let mut world = started.world;
     world.random.set_seed(TICK_RANDOM_SEED);
     let mut lit = 0;
+    let mut planted = None;
     if player {
         world.random_tick_lcg = TICK_LCG;
         world.ambient_sound_cooldown = TICK_SOUND_COOLDOWN;
@@ -72,6 +147,9 @@ fn check_full(file: &str, seed: i64, n: usize, fire: bool, player: bool) {
             sy -= 1;
         }
         world.players.push((sx as f64 + 0.5, sy as f64, sz as f64 + 0.5));
+        if plants {
+            planted = Some(plant(&mut world, (sx, sz)));
+        }
     }
     if fire {
         // as the probe: Random(99), 60 columns within 48 blocks of spawn, fire in the first air above the top
@@ -149,6 +227,26 @@ fn check_full(file: &str, seed: i64, n: usize, fire: bool, player: bool) {
             .sum();
         eprintln!("ticks ({file}): {lit} fires lit, {fires} burning at the end");
         assert!(lit > 0);
+    }
+    if let Some(p) = planted {
+        // what the plantings became: grown trees (saplings gone), fruit, ripe wart, in the chunks around spawn
+        let (cx, cz) = (started.spawn.0 >> 4, started.spawn.2 >> 4);
+        let mut count = std::collections::BTreeMap::<i32, usize>::new();
+        for dx in -4..=4 {
+            for dz in -4..=4 {
+                if let Some(c) = world.chunk(cx + dx, cz + dz) {
+                    for s in c.sections.iter().flatten() {
+                        for &b in s.blocks.iter() {
+                            if [6, 86, 103, 104, 105, 115].contains(&b) {
+                                *count.entry(b as i32).or_default() += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("ticks ({file}): planted saplings {} stems {} wart {} jungle 2x2 saplings {}; blocks of those kinds at the end: {count:?}", p[0], p[1], p[2], p[3]);
+        assert!(p.iter().all(|&c| c > 0));
     }
     let golden: Vec<_> = records.iter().filter(|r| r.op == "worldchunk").collect();
     let mut bad = Vec::new();

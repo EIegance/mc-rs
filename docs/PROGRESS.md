@@ -3,6 +3,23 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 12 — 2026-10-10: saplings, stems, nether wart (D45)
+
+### What changed
+- Sapling growth through the ported tree features with notifying sets (`World::feature_notify`), stems with fruit,
+  nether wart; their survival, neighbour checks and drops. `World.random` is an `Rc<JavaRandom>` (D45).
+- Oracle: ServerProbe ticks option `plants`, suite `worldplants`; test `plants_match_oracle`.
+
+### Verified
+- `worldplants`: 12,000 ticks identical (World.random, LCG, weather, pending ticks, chunk order per tick) and all 625
+  final chunks identical; mutation check 11/11 caught. All earlier suites unchanged; debug + release; clippy clean.
+
+### Next 3 steps
+1. Night and rain runs of the player oracle (time / weather set by reflection): grass death, farmland in rain,
+   snow / ice; lightning still refused.
+2. Entities as data (population spawning, item / falling-block / TNT entities).
+3. A player that moves (chunk loading / unloading), then the network protocol.
+
 ## Session 11 — 2026-10-10: fire, random ticks around a player (D43, D44)
 
 ### What changed

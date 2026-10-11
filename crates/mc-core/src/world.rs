@@ -59,11 +59,12 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// [`World::log_on_removed`]); chest and mob spawner (`World::block_entity_on_removed`). Strongholds: double slab,
 /// bookshelf, doors, ladder, iron bars, stone bricks, end portal frame (no callbacks); stairs (`StairsBlock.onRemoved`
 /// is the base block's: cobblestone, stone bricks); the stone button unpowered (a pressed one panics).
-const REMOVABLE: [i32; 99] = [
+/// Soul sand, melon, stems, nether wart: no `onRemoved` (Block's no-op).
+const REMOVABLE: [i32; 104] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39,
     40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74,
-    77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 89, 93, 94, 97, 98, 99, 100, 101, 102, 106, 109, 110, 111, 118, 120, 125,
-    126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 173,
+    77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 93, 94, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 109, 110,
+    111, 115, 118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 173,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported (block entities: only chest and mob spawner): the blocks
@@ -73,11 +74,12 @@ const REMOVABLE: [i32; 99] = [
 /// their block entity is created (`BlockWithBlockEntity.onAdded` is a no-op; `ChestBlock.onAdded` is ported).
 /// Strongholds: double slab, bookshelf, doors, ladder, iron bars, stone bricks, end portal frame, stone button (no
 /// `onAdded`); stairs (`StairsBlock.onAdded`: its own `neighborChanged`, not overridden, then the base block's).
-const PLACEABLE: [i32; 97] = [
-    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39,
-    40, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74,
-    77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 89, 93, 97, 98, 99, 100, 101, 102, 106, 109, 110, 111, 118, 120, 125,
-    126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 173,
+/// Soul sand, melon, stems, nether wart: no `onAdded` (Block's no-op).
+const PLACEABLE: [i32; 102] = [
+    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 23, 24, 29, 30, 31, 32, 35, 37, 38, 39, 40,
+    43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 64, 65, 66, 67, 69, 70, 71, 72, 73, 74, 77,
+    78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 93, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 109, 110, 111, 115,
+    118, 120, 125, 126, 127, 128, 129, 131, 132, 134, 135, 136, 140, 141, 142, 170, 173,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -197,7 +199,9 @@ pub struct World {
     /// `World.random`: reseeded by structure start checks (`setRandomSeed`); drawn by weather, scheduled block
     /// ticks, fizz sounds and dropped items. Its state after generation also depends on entity spawning at
     /// population, which is not ported (the tick oracle sets a known seed first).
-    pub random: JavaRandom,
+    pub random: std::rc::Rc<JavaRandom>,
+    /// `Feature.notifyNeighbors` of the tree feature placing right now (true only while a sapling grows a tree).
+    pub feature_notify: bool,
     /// `WorldData.timeOfDay` (the day cycle; `time` is the total).
     pub day_time: i64,
     /// Weather (`WorldData` rain / thunder times and flags, `World.rain` / `thunder` gradients).
@@ -253,7 +257,8 @@ impl World {
             dropped_items: Vec::new(),
             assumed_loaded: std::collections::HashSet::new(),
             source: None,
-            random: JavaRandom::new(0),
+            random: std::rc::Rc::new(JavaRandom::new(0)),
+            feature_notify: false,
             day_time: 0,
             weather: Weather::default(),
             ambient_darkness: 0,

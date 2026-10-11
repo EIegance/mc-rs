@@ -17,6 +17,11 @@ pub const LILY_PAD: i32 = 111;
 pub const WHEAT: i32 = 59;
 pub const CARROTS: i32 = 141;
 pub const POTATOES: i32 = 142;
+pub const SAPLING: i32 = 6;
+pub const PUMPKIN_STEM: i32 = 104;
+pub const MELON_STEM: i32 = 105;
+pub const NETHER_WART: i32 = 115;
+const SOUL_SAND: i32 = 88;
 
 const GRASS: i32 = 2;
 const DIRT: i32 = 3;
@@ -37,6 +42,9 @@ fn block_can_be_placed(world: &mut World, x: i32, y: i32, z: i32) -> bool {
 fn plant_soil(id: i32, below: i32) -> bool {
     match id {
         DEADBUSH => below == SAND,
+        // StemBlock: farmland; NetherWartBlock: soul sand
+        PUMPKIN_STEM | MELON_STEM => below == FARMLAND,
+        NETHER_WART => below == SOUL_SAND,
         // WheatBlock (and carrots, potatoes): farmland only
         WHEAT | CARROTS | POTATOES => below == FARMLAND,
         LILY_PAD => below == WATER,
@@ -49,7 +57,7 @@ fn plant_soil(id: i32, below: i32) -> bool {
 pub fn can_survive(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
     match id {
         // PlantBlock (flowers, tall grass, dead bush, crops): enough light or sky access, and the right soil
-        YELLOW_FLOWER | RED_FLOWER | TALLGRASS | DEADBUSH | WHEAT | CARROTS | POTATOES => {
+        YELLOW_FLOWER | RED_FLOWER | TALLGRASS | DEADBUSH | WHEAT | CARROTS | POTATOES | SAPLING | PUMPKIN_STEM | MELON_STEM => {
             (world.get_actual_light(x, y, z) >= 8 || world.has_sky_access(x, y, z))
                 && plant_soil(id, world.get_block(x, y - 1, z))
         }
@@ -71,6 +79,8 @@ pub fn can_survive(world: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
             }
         }
         REEDS => can_be_placed(world, REEDS, x, y, z),
+        // NetherWartBlock.canSurvive: the soil only (no light rule)
+        NETHER_WART => plant_soil(id, world.get_block(x, y - 1, z)),
         CACTUS => {
             for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
                 if world.get_material(x + dx, y, z + dz).props().solid {

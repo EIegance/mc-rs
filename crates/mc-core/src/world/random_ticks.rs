@@ -80,6 +80,16 @@ impl World {
             // PlantBlock.tick -> canSurviveOrBreak (flowers, tall grass, dead bush, mushrooms have their own)
             31 | 32 | 37 | 38 | 111 => self.plant_survive_or_break(id, x, y, z),
             59 | 141 | 142 => self.crop_tick(id, x, y, z),
+            6 => self.sapling_tick(x, y, z),
+            104 | 105 => self.stem_tick(id, x, y, z),
+            115 => {
+                // NetherWartBlock.tick: grows first, then PlantBlock.tick's survival check
+                let m = self.get_block_metadata(x, y, z);
+                if m < 3 && self.random.next_int_bounded(10) == 0 {
+                    self.set_block_metadata(x, y, z, m + 1, 2);
+                }
+                self.plant_survive_or_break(115, x, y, z);
+            }
             FARMLAND => self.farmland_tick(x, y, z),
             83 | 81 => self.cane_or_cactus_tick(id, x, y, z),
             39 | 40 => self.mushroom_tick(id, x, y, z),
@@ -236,6 +246,175 @@ impl World {
                 }
             }
         }
+    }
+
+    /// `SaplingBlock.tick`: the survival check, then with light >= 9 above, 1/7: `tryGrow` (the first try only sets
+    /// the 8 bit, flags 4; the next grows). A sapling that broke is still "grown" (vanilla: it reads air's metadata).
+    fn sapling_tick(&mut self, x: i32, y: i32, z: i32) {
+        self.plant_survive_or_break(6, x, y, z);
+        if self.get_raw_brightness(x, y + 1, z) >= 9 && self.random.next_int_bounded(7) == 0 {
+            let m = self.get_block_metadata(x, y, z);
+            if m & 8 == 0 {
+                self.set_block_metadata(x, y, z, m | 8, 4);
+            } else {
+                self.sapling_grow(x, y, z);
+            }
+        }
+    }
+
+    /// `SaplingBlock.grow`: the tree for the sapling type (built with `notifyNeighbors = true`), the sapling (or the
+    /// 2x2 of jungle saplings for a giant tree, searched from (0,0) towards -x/-z) removed with flags 4 first and put
+    /// back if the tree does not fit.
+    pub(crate) fn sapling_grow(&mut self, x: i32, y: i32, z: i32) {
+        use crate::tree::{BirchTreeFeature, GiantTreeFeature, LargeOakTreeFeature, SpruceTreeFeature, TreeFeature};
+        enum Tree {
+            Spruce,
+            Birch,
+            Giant(GiantTreeFeature),
+            Small(TreeFeature),
+            BigOak,
+        }
+        let ty = self.get_block_metadata(x, y, z) & 3;
+        let random = self.random.clone();
+        let is_jungle = |w: &mut World, a: i32, c: i32| w.get_block(a, y, c) == 6 && w.get_block_metadata(a, y, c) & 3 == 3;
+        let (mut dx, mut dz) = (0, 0);
+        let mut giant = false;
+        let tree = if ty == 1 {
+            Tree::Spruce
+        } else if ty == 2 {
+            Tree::Birch
+        } else if ty == 3 {
+            let mut found = None;
+            'outer: for a in [0, -1] {
+                for b in [0, -1] {
+                    if is_jungle(self, x + a, z + b)
+                        && is_jungle(self, x + a + 1, z + b)
+                        && is_jungle(self, x + a, z + b + 1)
+                        && is_jungle(self, x + a + 1, z + b + 1)
+                    {
+                        found = Some((a, b));
+                        break 'outer;
+                    }
+                }
+            }
+            match found {
+                Some((a, b)) => {
+                    dx = a;
+                    dz = b;
+                    giant = true;
+                    Tree::Giant(GiantTreeFeature { size: 10 + random.next_int_bounded(20), log_variant: 3, leaves_variant: 3 })
+                }
+                None => Tree::Small(TreeFeature {
+                    base_height: 4 + random.next_int_bounded(7),
+                    log_variant: 3,
+                    leaves_variant: 3,
+                    place_vines: false,
+                }),
+            }
+        } else if random.next_int_bounded(10) == 0 {
+            Tree::BigOak
+        } else {
+            Tree::Small(TreeFeature::oak())
+        };
+        let (px, pz) = (x + dx, z + dz);
+        let cells: &[(i32, i32)] = if giant { &[(0, 0), (1, 0), (0, 1), (1, 1)] } else { &[(0, 0)] };
+        for &(a, b) in cells {
+            self.set_block_with_metadata(px + a, y, pz + b, 0, 0, 4);
+        }
+        let was = self.feature_notify;
+        self.feature_notify = true;
+        let ok = match tree {
+            Tree::Spruce => SpruceTreeFeature.place(self, &random, px, y, pz),
+            Tree::Birch => BirchTreeFeature.place(self, &random, px, y, pz),
+            Tree::Giant(f) => f.place(self, &random, px, y, pz),
+            Tree::Small(f) => f.place(self, &random, px, y, pz),
+            Tree::BigOak => LargeOakTreeFeature::new().place(self, &random, px, y, pz),
+        };
+        self.feature_notify = was;
+        if !ok {
+            for &(a, b) in cells {
+                self.set_block_with_metadata(px + a, y, pz + b, 6, ty, 4);
+            }
+        }
+    }
+
+    /// `StemBlock.tick`: the survival check, then with light >= 9 above, `nextInt(25 / growthChance + 1) == 0`: grow,
+    /// or when ripe (7) and no fruit beside it, a fruit on a random side over farmland, dirt or grass (flags 3).
+    fn stem_tick(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        self.plant_survive_or_break(id, x, y, z);
+        if self.get_raw_brightness(x, y + 1, z) >= 9 {
+            let chance = self.stem_growth_chance(id, x, y, z);
+            if self.random.next_int_bounded((25.0f32 / chance) as i32 + 1) == 0 {
+                let m = self.get_block_metadata(x, y, z);
+                if m < 7 {
+                    self.set_block_metadata(x, y, z, m + 1, 2);
+                } else {
+                    let fruit = if id == 104 { 86 } else { 103 };
+                    if self.get_block(x - 1, y, z) == fruit
+                        || self.get_block(x + 1, y, z) == fruit
+                        || self.get_block(x, y, z - 1) == fruit
+                        || self.get_block(x, y, z + 1) == fruit
+                    {
+                        return;
+                    }
+                    let side = self.random.next_int_bounded(4);
+                    let (mut fx, mut fz) = (x, z);
+                    if side == 0 {
+                        fx -= 1;
+                    }
+                    if side == 1 {
+                        fx += 1;
+                    }
+                    if side == 2 {
+                        fz -= 1;
+                    }
+                    if side == 3 {
+                        fz += 1;
+                    }
+                    let below = self.get_block(fx, y - 1, fz);
+                    if self.get_block(fx, y, fz) == 0 && (below == FARMLAND || below == 3 || below == GRASS) {
+                        self.set_block_with_metadata(fx, y, fz, fruit, 0, 3);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `StemBlock.getGrowthChance`: 1 plus the farmland around (wet 3, dry 1; a quarter for the 8 neighbours), halved
+    /// when stems of this kind are diagonal or in both a row and a column.
+    fn stem_growth_chance(&mut self, id: i32, x: i32, y: i32, z: i32) -> f32 {
+        let mut chance = 1.0f32;
+        let n = self.get_block(x, y, z - 1);
+        let s = self.get_block(x, y, z + 1);
+        let w = self.get_block(x - 1, y, z);
+        let e = self.get_block(x + 1, y, z);
+        let nw = self.get_block(x - 1, y, z - 1);
+        let ne = self.get_block(x + 1, y, z - 1);
+        let se = self.get_block(x + 1, y, z + 1);
+        let sw = self.get_block(x - 1, y, z + 1);
+        let row = w == id || e == id;
+        let col = n == id || s == id;
+        let diagonal = nw == id || ne == id || se == id || sw == id;
+        for a in x - 1..=x + 1 {
+            for b in z - 1..=z + 1 {
+                let below = self.get_block(a, y - 1, b);
+                let mut f = 0.0f32;
+                if below == FARMLAND {
+                    f = 1.0;
+                    if self.get_block_metadata(a, y - 1, b) > 0 {
+                        f = 3.0;
+                    }
+                }
+                if a != x || b != z {
+                    f /= 4.0;
+                }
+                chance += f;
+            }
+        }
+        if diagonal || row && col {
+            chance /= 2.0;
+        }
+        chance
     }
 
     /// `WheatBlock.getGrowthSpeed`.

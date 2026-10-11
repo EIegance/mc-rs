@@ -1,5 +1,6 @@
 //! Tree features (`net.minecraft.world.gen.feature.*Tree*`, `BushFeature`, `HugeMushroomFeature`), bug-for-bug.
-//! All worldgen trees are constructed with `notifyNeighbors = false`: their `setBlock` uses flags 2.
+//! Worldgen trees are constructed with `notifyNeighbors = false`: their `setBlock` uses flags 2. Saplings construct
+//! them with `true` (flags 3); [`World::feature_notify`] carries that flag while a sapling grows.
 
 // Conditions and constants are kept in the original's form (e.g. `y + height + 1 <= 256`, `!(h < x)`, 3.14159).
 #![allow(
@@ -30,9 +31,10 @@ const FACING_X: [i32; 4] = [0, -1, 0, 1];
 const FACING_Z: [i32; 4] = [1, 0, -1, 0];
 const OPPOSITE: [usize; 4] = [2, 3, 0, 1];
 
-/// `Feature.setBlockWithMetadata` with `notifyNeighbors = false`.
+/// `Feature.setBlockWithMetadata`: flags 3 when the feature notifies neighbours (sapling growth), else 2.
 fn set(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
-    world.set_block_with_metadata(x, y, z, id, meta, 2);
+    let flags = if world.feature_notify { 3 } else { 2 };
+    world.set_block_with_metadata(x, y, z, id, meta, flags);
 }
 
 /// `TreeFeature(notify, baseHeight, logVariant, leavesVariant, placeVines)`: oak (4, 0, 0, false) and the small

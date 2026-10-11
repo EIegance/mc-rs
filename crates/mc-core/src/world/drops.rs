@@ -27,6 +27,10 @@ enum Drop {
     Cocoa,
     /// Leaves (`LeavesBlock.dropItems`): a sapling with 1/20 (jungle 1/40), an apple with 1/200 (oak).
     Leaves,
+    /// Stems (`StemBlock.dropItems`): the base drop (count 1, no item), then three `nextInt(15) <= metadata` seed rolls.
+    Stem(i32),
+    /// Nether wart (`NetherWartBlock.dropItems`): no chance roll; 1 wart, ripe (3) `2 + nextInt(3)`.
+    Wart,
 }
 
 fn drop_rule(id: i32, meta: i32) -> Drop {
@@ -40,6 +44,9 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         31 => Drop::TallGrass,
         32 => Drop::NoItem,
         6 => Drop::Item(6, meta & 3),
+        104 => Drop::Stem(361),
+        105 => Drop::Stem(362),
+        115 => Drop::Wart,
         // the block's own item: flowers, mushrooms, torch, ladder, rail, lever, plates, buttons, tripwire hook, lily
         37 | 38 | 39 | 40 | 50 | 65 | 66 | 69 | 70 | 72 | 77 | 143 | 131 | 111 => Drop::Item(id, 0),
         55 => Drop::Item(331, 0),
@@ -156,6 +163,20 @@ impl World {
                 }
                 if meta & 3 == 0 && self.random.next_int_bounded(200) == 0 {
                     self.drop_item(x, y, z, 260, 0);
+                }
+            }
+            Drop::Stem(seed) => {
+                self.random.next_float();
+                for _ in 0..3 {
+                    if self.random.next_int_bounded(15) <= meta {
+                        self.drop_item(x, y, z, seed, 0);
+                    }
+                }
+            }
+            Drop::Wart => {
+                let n = if meta >= 3 { 2 + self.random.next_int_bounded(3) } else { 1 };
+                for _ in 0..n {
+                    self.drop_item(x, y, z, 372, 0);
                 }
             }
             Drop::FlowerPot => {
