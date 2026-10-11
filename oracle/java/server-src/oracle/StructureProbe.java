@@ -5,6 +5,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.Writer;
 import java.util.Map;
+import java.util.Random;
 
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.nbt.NbtIo;
@@ -12,6 +13,7 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.Vec3i;
 import net.minecraft.world.gen.feature.SavedFeatureData;
 import net.minecraft.world.gen.structure.MineshaftStructure;
+import net.minecraft.world.gen.structure.StrongholdPieces;
 import net.minecraft.world.gen.structure.StrongholdStructure;
 import net.minecraft.world.gen.structure.StructureFeature;
 import net.minecraft.world.gen.structure.StructureStart;
@@ -29,6 +31,12 @@ import net.minecraft.world.gen.structure.VillageStructure;
  * structstart <name> <chunkX> <chunkZ> <nbt>            StructureStart.toNbt(chunkX, chunkZ), NbtIo.write
  *
  * Grid: chunks spawn-40 .. spawn+40 in x (outer) and z (inner).
+ *
+ * Then single starts made directly from a seeded Random at chunks anywhere (their layouts do not read the world):
+ *
+ * structlayout <name> <seed> <chunkX> <chunkZ> <nbt> <nextLong after>
+ *
+ * Stronghold: StrongholdStructure.createStructure's loop (new Start until it has a portal room), 300 starts.
  */
 final class StructureProbe {
 
@@ -70,5 +78,21 @@ final class StructureProbe {
                 out.write("structstart " + names[f] + " i:" + s.getChunkX() + " i:" + s.getChunkZ() + " x:" + hex(bo.toByteArray()) + "\n");
             }
         }
+        Random g = new Random(20131001L);
+        for (int k = 0; k < 300; k++) {
+            long seed = g.nextLong();
+            int cx = g.nextInt(2001) - 1000, cz = g.nextInt(2001) - 1000;
+            Random rnd = new Random(seed);
+            StructureStart s = new StrongholdStructure.Start(world, rnd, cx, cz);
+            while (s.getPieces().isEmpty() || ((StrongholdPieces.Start) s.getPieces().get(0)).endPortalRoom == null)
+                s = new StrongholdStructure.Start(world, rnd, cx, cz);
+            layout("Stronghold", seed, cx, cz, s, rnd);
+        }
+    }
+
+    private void layout(String name, long seed, int cx, int cz, StructureStart s, Random rnd) throws IOException {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        NbtIo.write(s.toNbt(cx, cz), new DataOutputStream(bo));
+        out.write("structlayout " + name + " l:" + seed + " i:" + cx + " i:" + cz + " x:" + hex(bo.toByteArray()) + " l:" + rnd.nextLong() + "\n");
     }
 }

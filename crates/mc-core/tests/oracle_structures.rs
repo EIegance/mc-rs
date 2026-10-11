@@ -73,7 +73,15 @@ fn mineshaft_layouts_match_oracle() {
     eprintln!("structures: {} mineshaft starts identical (pieces, bounds, data, map order)", a + b);
 }
 
-/// Where villages, strongholds and temples start. Their pieces are not ported yet (start creation panics, naming the
+#[test]
+fn stronghold_layouts_match_oracle() {
+    let a = check("structdefault.golden", 42, WorldGeneratorType::Default, StartKind::Stronghold, "Stronghold");
+    let b = check("structlarge.golden", -6214737271302233462, WorldGeneratorType::LargeBiomes, StartKind::Stronghold, "Stronghold");
+    assert!(a > 0 && b > 0);
+    eprintln!("structures: {} stronghold starts identical (pieces, bounds, data, map order)", a + b);
+}
+
+/// Where villages and temples start. Their pieces are not ported yet (start creation panics, naming the
 /// chunk), so this compares the first start the scan reaches with the original's.
 #[test]
 fn other_start_chunks_match_oracle() {
@@ -83,7 +91,7 @@ fn other_start_chunks_match_oracle() {
         ("structlarge.golden", -6214737271302233462, WorldGeneratorType::LargeBiomes),
     ] {
         let records = load(file);
-        for (kind, name) in [(StartKind::Village, "Village"), (StartKind::Stronghold, "Stronghold"), (StartKind::Temple, "Temple")] {
+        for (kind, name) in [(StartKind::Village, "Village"), (StartKind::Temple, "Temple")] {
             let is = |w: &Token| matches!(w, Token::Word(w) if w == name);
             let want: Vec<(i32, i32)> =
                 records.iter().filter(|r| r.op == "structstart" && is(&r.tokens[0])).map(|r| (r.v(1).i(), r.v(2).i())).collect();
@@ -101,6 +109,44 @@ fn other_start_chunks_match_oracle() {
             }
         }
     }
-    assert!(checked >= 4);
-    eprintln!("structures: {checked} village / stronghold / temple start chunks are the original's");
+    assert!(checked >= 2);
+    eprintln!("structures: {checked} village / temple start chunks are the original's");
+}
+
+/// Single starts from a seeded Random at chunks anywhere (`structlayout`): the layout as NBT bytes and the Random's
+/// state after.
+fn check_layouts(name: &str, create: impl Fn(&JavaRandom, i32, i32) -> mc_core::structure::StructureStart) -> usize {
+    let mut n = 0;
+    for file in ["structdefault.golden", "structlarge.golden"] {
+        for r in load(file).iter().filter(|r| r.op == "structlayout" && matches!(&r.tokens[0], Token::Word(w) if w == name)) {
+            let (seed, cx, cz) = (r.v(1).l(), r.v(2).i(), r.v(3).i());
+            let random = JavaRandom::new(seed);
+            let s = create(&random, cx, cz);
+            let ours = s.to_nbt(cx, cz);
+            let bytes = nbt::write_ref(&JString::from(""), &ours).unwrap();
+            if bytes != r.bytes(4) {
+                let theirs = nbt::read(r.bytes(4)).unwrap().compound;
+                let (a, b) = (children(&ours), children(&theirs));
+                let k = a.iter().zip(b.iter()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+                panic!(
+                    "{file} line {}: {name} seed {seed} at {cx},{cz}: {} vs {} pieces, first difference at piece {k}\n ours:   {}\n golden: {}",
+                    r.line,
+                    a.len(),
+                    b.len(),
+                    a.get(k).map_or("-", |v| v.as_str()),
+                    b.get(k).map_or("-", |v| v.as_str()),
+                );
+            }
+            assert_eq!(random.next_long(), r.v(5).l(), "{file} line {}: Random after the {name} start", r.line);
+            n += 1;
+        }
+    }
+    n
+}
+
+#[test]
+fn stronghold_layouts_from_seeds_match_oracle() {
+    let n = check_layouts("Stronghold", mc_core::structure::stronghold::create_start);
+    assert_eq!(n, 600);
+    eprintln!("structures: {n} seeded stronghold starts identical (pieces, data, Random after)");
 }

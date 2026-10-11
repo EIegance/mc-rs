@@ -131,7 +131,7 @@ fn features_match_oracle() {
     let mut dropped_kinds = 0;
     let mut snow_gain = [0usize; 2];
     let mut pending_second: Option<(i32, i32, i64)> = None;
-    let (mut mineshafts, mut overlapping) = (0, 0);
+    let (mut mineshafts, mut overlapping, mut strongholds) = (0, 0, 0);
     // the probe's three shared big-oak instances (one per biome in vanilla), and the last one used
     let mut bigs = [LargeOakTreeFeature::new(), LargeOakTreeFeature::new(), LargeOakTreeFeature::new()];
     let mut last_big: Option<LargeOakTreeFeature> = None;
@@ -241,6 +241,19 @@ fn features_match_oracle() {
                         mineshafts += 1;
                         true
                     }
+                    "stronghold" => {
+                        let mut st = mc_core::structure::stronghold::create_start(rnd, a, b);
+                        for px in site.0 - 1..=site.0 + 1 {
+                            for pz in site.1 - 1..=site.1 + 1 {
+                                let (x0, z0) = (px * 16 + 8, pz * 16 + 8);
+                                if st.bounds.intersects_xz(x0, z0, x0 + 15, z0 + 15) {
+                                    st.post_process(w, rnd, &mc_core::structure::StructureBox::columns(x0, z0, x0 + 15, z0 + 15));
+                                }
+                            }
+                        }
+                        strongholds += 1;
+                        true
+                    }
                     "snowpass" => {
                         mc_core::populate::snow_and_ice(w, a, b);
                         true
@@ -331,6 +344,11 @@ fn features_match_oracle() {
                 let n = r.v(3).i() as usize;
                 let want: Vec<(i32, i32, i32)> = (0..n).map(|k| (r.v(4 + 3 * k).i(), r.v(5 + 3 * k).i(), r.v(6 + 3 * k).i())).collect();
                 let got: Vec<(i32, i32, i32)> = drops.iter().map(|(&(i, d), &c)| (i, d, c)).collect();
+                if got != want {
+                    for d in &world.dropped_items {
+                        eprintln!("DEBUG drop {:?}", (d.0, d.1, d.2, d.3.id, d.3.size));
+                    }
+                }
                 assert_eq!(got, want, "line {}: dropped chest loot after op {}", r.line, r.v(0).i());
                 dropped_kinds = n;
             }
@@ -352,6 +370,8 @@ fn features_match_oracle() {
     eprintln!("features: chest loot dropped by removed chests: {dropped_kinds} item kinds, totals identical");
     assert!(snow_gain[0] > 0 && snow_gain[1] > 0, "snow/ice coverage {snow_gain:?}");
     assert!(mineshafts > 0 && overlapping > 0, "mineshaft coverage {mineshafts} / {overlapping}");
+    assert!(strongholds >= 40, "stronghold coverage {strongholds}");
+    eprintln!("features: {strongholds} strongholds post-processed");
     eprintln!("features: {mineshafts} mineshafts post-processed ({overlapping} with an overlapping second start)");
     eprintln!("features: snow passes made {} ice and {} snow layers", snow_gain[0], snow_gain[1]);
     eprintln!("features: {block_entities} block entities (dungeon chests and spawners) identical, NBT byte for byte");

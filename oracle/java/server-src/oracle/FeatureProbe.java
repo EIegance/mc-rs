@@ -9,6 +9,9 @@ import java.util.TreeSet;
 import net.minecraft.block.Block;
 import net.minecraft.block.FallingBlock;
 import net.minecraft.world.gen.structure.MineshaftStart;
+import net.minecraft.world.gen.structure.StrongholdPieces;
+import net.minecraft.world.gen.structure.StrongholdStructure;
+import net.minecraft.world.gen.structure.StructurePiece;
 import net.minecraft.world.gen.structure.StructureBox;
 import net.minecraft.world.gen.structure.StructureStart;
 import net.minecraft.block.material.Material;
@@ -382,6 +385,7 @@ final class FeatureProbe {
         chestPairs(g);
         snowAndIce(g);
         mineshafts(g);
+        strongholds(g);
         rec("featendticks " + ticks());
     }
 
@@ -984,6 +988,53 @@ final class FeatureProbe {
             }
             rec("featop i:" + op + " mineshaft i:" + cx + " i:" + cz + " i:0 i:0 i:0 l:" + seed + " z:1 i:" + chunks.hashPublic(sx, sz) + " "
                     + tickHash() + " l:" + rnd.nextLong() + (rnd2 != null ? " l:" + rnd2.nextLong() : ""));
+            rec("featbes i:" + op + " " + blockEntityDump());
+            op++;
+        }
+    }
+
+    /** StrongholdStructure.createStructure: new Starts with the same Random until one has a portal room. */
+    private StructureStart stronghold(Random rnd, int cx, int cz) {
+        StructureStart s = new StrongholdStructure.Start(world, rnd, cx, cz);
+        while (s.getPieces().isEmpty() || ((StrongholdPieces.Start) s.getPieces().get(0)).endPortalRoom == null)
+            s = new StrongholdStructure.Start(world, rnd, cx, cz);
+        return s;
+    }
+
+    /**
+     * Strongholds post-processed into the live world (featop stronghold a = start chunk x, b = z, seed): a layout
+     * is translation-invariant, so a dry run at chunk 0,0 picks a piece (the portal room, a library, a room crossing
+     * or any piece, by turn) and the real start is made at the chunk that puts that piece's centre in the site chunk.
+     * Then StructureStart.postProcess for the 3x3 central chunk boxes, as for mineshafts; liquid pockets first.
+     */
+    private void strongholds(Random g) throws Exception {
+        int op = 54000;
+        for (int k = 0; k < 40; k++) {
+            int pockets = g.nextInt(3) == 0 ? 0 : g.nextInt(25);
+            for (int n = 0; n < pockets; n++) {
+                int x = sx * 16 + g.nextInt(48) - 16, z = sz * 16 + g.nextInt(48) - 16, y = 8 + g.nextInt(50);
+                prep(x, y, z, g.nextBoolean() ? Block.WATER.id : Block.LAVA.id);
+            }
+            long seed = g.nextLong();
+            StructureStart dry = stronghold(new Random(seed), 0, 0);
+            StructurePiece pick = null;
+            for (Object o : dry.getPieces()) {
+                StructurePiece p = (StructurePiece) o;
+                if (k % 4 == 0 && p instanceof StrongholdPieces.EndPortalRoom) pick = p;
+                if (k % 4 == 1 && p instanceof StrongholdPieces.Library && pick == null) pick = p;
+                if (k % 4 == 2 && p instanceof StrongholdPieces.RoomCrossing && pick == null) pick = p;
+            }
+            if (pick == null) pick = (StructurePiece) dry.getPieces().get(g.nextInt(dry.getPieces().size()));
+            int cx = sx - (pick.getBounds().getCenterX() >> 4), cz = sz - (pick.getBounds().getCenterZ() >> 4);
+            Random rnd = new Random(seed);
+            StructureStart a = stronghold(rnd, cx, cz);
+            for (int px = sx - 1; px <= sx + 1; px++)
+                for (int pz = sz - 1; pz <= sz + 1; pz++) {
+                    int x0 = px * 16 + 8, z0 = pz * 16 + 8;
+                    if (a.getBounds().intersects(x0, z0, x0 + 15, z0 + 15)) a.postProcess(world, rnd, new StructureBox(x0, z0, x0 + 15, z0 + 15));
+                }
+            rec("featop i:" + op + " stronghold i:" + cx + " i:" + cz + " i:0 i:0 i:0 l:" + seed + " z:1 i:" + chunks.hashPublic(sx, sz) + " "
+                    + tickHash() + " l:" + rnd.nextLong());
             rec("featbes i:" + op + " " + blockEntityDump());
             op++;
         }

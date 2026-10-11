@@ -120,12 +120,17 @@ pub fn add_loot(
 /// `EnchantedBookItem.createLoot(random)` = `createLoot(random, 1, 1, 1)`: a random enchantment of `Enchantment.ALL`
 /// at a random level in its range, stored in a fresh enchanted book (`StoredEnchantments`).
 pub fn enchanted_book_loot(random: &JavaRandom) -> LootEntry {
+    enchanted_book_loot_with(random, 1, 1, 1)
+}
+
+/// `EnchantedBookItem.createLoot(random, minItemChance, maxItemChance, weight)`.
+pub fn enchanted_book_loot_with(random: &JavaRandom, min: i32, max: i32, weight: i32) -> LootEntry {
     let all = enchantments_all();
     let e = &all[random.next_int_bounded(all.len() as i32) as usize];
     let mut stack = ItemStack::new(ENCHANTED_BOOK, 1, 0);
     let level = math_helper::next_int(random, e.min_level, e.max_level);
     enchanted_book_add(&mut stack, e.id, level);
-    LootEntry { item: stack, min: 1, max: 1, weight: 1 }
+    LootEntry { item: stack, min, max, weight }
 }
 
 /// `EnchantedBookItem.addEnchantment(stack, entry)`: raises the level of a stored entry with the same id, or appends

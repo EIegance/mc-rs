@@ -49,10 +49,13 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// MushroomPlantBlock, CactusBlock, SugarCaneBlock, LilyPadBlock, SnowLayerBlock, FallingBlock, PumpkinBlock,
 /// VineBlock, CocoaBlock (+ HorizontalFacingBlock), SaplingBlock, MushroomBlock (huge mushroom), MyceliumBlock,
 /// SandstoneBlock, StoneSlabBlock (+ SlabBlock), InfestedBlock, emerald OreBlock, the liquids (only `onAdded`); ported: leaves and logs (`onRemoved`, see [`World::leaves_on_removed`] /
-/// [`World::log_on_removed`]); chest and mob spawner (`World::block_entity_on_removed`).
-const REMOVABLE: [i32; 56] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 24, 30, 31, 32, 35, 37, 38, 39, 40, 44,
-    48, 49, 50, 52, 54, 56, 66, 73, 78, 79, 81, 82, 83, 85, 86, 87, 89, 97, 99, 100, 106, 110, 111, 127, 129,
+/// [`World::log_on_removed`]); chest and mob spawner (`World::block_entity_on_removed`). Strongholds: double slab,
+/// bookshelf, doors, ladder, iron bars, stone bricks, end portal frame (no callbacks); stairs (`StairsBlock.onRemoved`
+/// is the base block's: cobblestone, stone bricks); the stone button unpowered (a pressed one panics).
+const REMOVABLE: [i32; 67] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 24, 30, 31, 32, 35, 37, 38, 39, 40, 43,
+    44, 47, 48, 49, 50, 52, 54, 56, 64, 65, 66, 67, 71, 73, 77, 78, 79, 81, 82, 83, 85, 86, 87, 89, 97, 98, 99, 100, 101,
+    106, 109, 110, 111, 120, 127, 129,
 ];
 
 /// Blocks whose `onAdded` is a no-op or ported (block entities: only chest and mob spawner): the blocks
@@ -60,9 +63,12 @@ const REMOVABLE: [i32; 56] = [
 /// liquids (`LiquidBlock.onAdded` incl. lava hardening; flowing liquids schedule a tick, run at once with
 /// `doTicksImmediately`). Cobblestone, mossy cobblestone, obsidian, netherrack: no callbacks. Mob spawner and chest:
 /// their block entity is created (`BlockWithBlockEntity.onAdded` is a no-op; `ChestBlock.onAdded` is ported).
-const PLACEABLE: [i32; 55] = [
-    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 24, 30, 31, 32, 35, 37, 38, 39, 40, 44, 48,
-    49, 50, 52, 54, 56, 66, 73, 78, 79, 81, 82, 83, 85, 86, 87, 89, 97, 99, 100, 106, 110, 111, 127, 129,
+/// Strongholds: double slab, bookshelf, doors, ladder, iron bars, stone bricks, end portal frame, stone button (no
+/// `onAdded`); stairs (`StairsBlock.onAdded`: its own `neighborChanged`, not overridden, then the base block's).
+const PLACEABLE: [i32; 66] = [
+    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 24, 30, 31, 32, 35, 37, 38, 39, 40, 43, 44,
+    47, 48, 49, 50, 52, 54, 56, 64, 65, 66, 67, 71, 73, 77, 78, 79, 81, 82, 83, 85, 86, 87, 89, 97, 98, 99, 100, 101,
+    106, 109, 110, 111, 120, 127, 129,
 ];
 
 /// `Block.LEAVES` (LeavesBlock: `onRemoved` flags nearby leaves for a decay check).
@@ -819,9 +825,14 @@ impl World {
         } else if old == LOG {
             self.log_on_removed(wx, y, wz);
         } else if old == 52 || old == 54 {
+            eprintln!("DEBUG remove {old} at {wx},{y},{wz} by {id}");
+            if wx == -88 && y == 30 && wz == 102 { eprintln!("DEBUG bt {}", std::backtrace::Backtrace::force_capture()); }
             self.block_entity_on_removed(wx, y, wz, old);
         } else if old == 66 {
             self.rail_on_removed(wx, y, wz, old, old_meta);
+        } else if old == 77 {
+            // ButtonBlock.onRemoved: a pressed button (metadata & 8) updates its neighbours (redstone: not ported)
+            assert!(old_meta & 8 == 0, "removing a pressed button is not ported yet");
         }
         let c = self.loaded_mut(cx, cz);
         let s = c.sections[(y >> 4) as usize].as_mut().unwrap();

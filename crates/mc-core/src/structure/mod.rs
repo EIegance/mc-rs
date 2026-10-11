@@ -6,6 +6,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 pub mod mineshaft;
+pub mod stronghold;
 
 use crate::nbt::{Nbt, NbtCompound, NbtList};
 use crate::world::World;
@@ -346,18 +347,183 @@ impl PieceBase {
         false
     }
 
-    /// `postProcessBlockMetadata(block, metadata)` for the blocks the ported structures use (rails so far; others
-    /// panic until their structure is ported).
+    /// `postProcessBlockMetadata(block, metadata)`: a block's metadata turned to the piece's facing (rails, doors,
+    /// stairs, ladders, buttons, tripwire hooks and horizontal-facing blocks, pistons / levers / dispensers).
     pub fn post_process_meta(&self, block: i32, meta: i32) -> i32 {
-        match block {
-            66 => {
-                if self.facing == 1 || self.facing == 3 {
-                    if meta == 1 { 0 } else { 1 }
+        const DOORS: [i32; 2] = [64, 71];
+        const STAIRS: [i32; 5] = [67, 53, 114, 109, 128];
+        // HorizontalFacingBlock subclasses: bed, pumpkin, jack o'lantern, repeaters, fence gate, cocoa, comparators
+        const HORIZONTAL: [i32; 9] = [26, 86, 91, 93, 94, 107, 127, 149, 150];
+        let f = self.facing;
+        if block == 66 {
+            if f == 1 || f == 3 {
+                return if meta == 1 { 0 } else { 1 };
+            }
+        } else if !DOORS.contains(&block) {
+            if !STAIRS.contains(&block) {
+                if block == 65 {
+                    match (f, meta) {
+                        (0, 2) => return 3,
+                        (0, 3) => return 2,
+                        (1, 2) => return 4,
+                        (1, 3) => return 5,
+                        (1, 4) => return 2,
+                        (1, 5) => return 3,
+                        (3, 2) => return 5,
+                        (3, 3) => return 4,
+                        (3, 4) => return 2,
+                        (3, 5) => return 3,
+                        _ => {}
+                    }
+                } else if block == 77 {
+                    match (f, meta) {
+                        (0, 3) => return 4,
+                        (0, 4) => return 3,
+                        (1, 3) => return 1,
+                        (1, 4) => return 2,
+                        (1, 2) => return 3,
+                        (1, 1) => return 4,
+                        (3, 3) => return 2,
+                        (3, 4) => return 1,
+                        (3, 2) => return 3,
+                        (3, 1) => return 4,
+                        _ => {}
+                    }
+                } else if block != 131 && !HORIZONTAL.contains(&block) {
+                    if [33, 29, 69, 23].contains(&block) {
+                        match (f, meta) {
+                            // Directions.OPPOSITE
+                            (0, 2) => return 3,
+                            (0, 3) => return 2,
+                            (1, 2) => return 4,
+                            (1, 3) => return 5,
+                            (1, 4) => return 2,
+                            (1, 5) => return 3,
+                            (3, 2) => return 5,
+                            (3, 3) => return 4,
+                            (3, 4) => return 2,
+                            (3, 5) => return 3,
+                            _ => {}
+                        }
+                    }
                 } else {
-                    meta
+                    match (f, meta) {
+                        // Facings.OPPOSITE
+                        (0, 0) => return 2,
+                        (0, 2) => return 0,
+                        (1, 2) => return 1,
+                        (1, 0) => return 3,
+                        (1, 1) => return 2,
+                        (1, 3) => return 0,
+                        (3, 2) => return 3,
+                        (3, 0) => return 1,
+                        (3, 1) => return 2,
+                        (3, 3) => return 0,
+                        _ => {}
+                    }
+                }
+            } else {
+                match (f, meta) {
+                    (0, 2) => return 3,
+                    (0, 3) => return 2,
+                    (1, 0) => return 2,
+                    (1, 1) => return 3,
+                    (1, 2) => return 0,
+                    (1, 3) => return 1,
+                    (3, 0) => return 2,
+                    (3, 1) => return 3,
+                    (3, 2) => return 1,
+                    (3, 3) => return 0,
+                    _ => {}
                 }
             }
-            other => panic!("postProcessBlockMetadata of block {other} not ported yet"),
+        } else if f == 0 {
+            if meta == 0 {
+                return 2;
+            }
+            if meta == 2 {
+                return 0;
+            }
+        } else if f == 1 {
+            return (meta + 1) & 3;
+        } else if f == 3 {
+            return (meta + 3) & 3;
+        }
+        meta
+    }
+
+    /// `fill(world, bounds, minX..maxZ, avoidAir, random, StrongholdPieces.STONE_BRICK_PICKER)`: the picker draws a
+    /// `nextFloat` for every edge position (stone bricks: cracked < 0.2, mossy < 0.5, silverfish < 0.55, plain);
+    /// the inside is air.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_stone_bricks(
+        &self,
+        world: &mut World,
+        clip: &StructureBox,
+        random: &JavaRandom,
+        x0: i32,
+        y0: i32,
+        z0: i32,
+        x1: i32,
+        y1: i32,
+        z1: i32,
+        avoid_air: bool,
+    ) {
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for z in z0..=z1 {
+                    if !avoid_air || self.get(world, x, y, z, clip) != 0 {
+                        let edge = y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1;
+                        let (block, meta) = if edge {
+                            let f = random.next_float();
+                            if f < 0.2 {
+                                (98, 2)
+                            } else if f < 0.5 {
+                                (98, 1)
+                            } else if f < 0.55 {
+                                (97, 2)
+                            } else {
+                                (98, 0)
+                            }
+                        } else {
+                            (0, 0)
+                        };
+                        self.set(world, block, meta, x, y, z, clip);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `placeChestWithLoot(world, bounds, random, x, y, z, entries, amount)`: a chest (unless one is there) filled
+    /// by `LootEntry.addLoot`; true if placed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_chest(
+        &self,
+        world: &mut World,
+        clip: &StructureBox,
+        random: &JavaRandom,
+        x: i32,
+        y: i32,
+        z: i32,
+        entries: &[crate::item::LootEntry],
+        amount: i32,
+    ) -> bool {
+        let (wx, wy, wz) = (self.transform_x(x, z), self.transform_y(y), self.transform_z(x, z));
+        if clip.contains(wx, wy, wz) && world.get_block(wx, wy, wz) != 54 {
+            world.set_block_with_metadata(wx, wy, wz, 54, 0, 2);
+            eprintln!("DEBUG chest at {wx},{wy},{wz} clip {:?} facing {} bounds {:?}", clip, self.facing, self.bounds);
+            if world.get_block_entity(wx, wy, wz).is_some() {
+                let size = crate::block_entity::ChestBlockEntity::SIZE;
+                let mut stacks = Vec::new();
+                crate::item::add_loot(random, entries, size, amount, |slot, s| stacks.push((slot, s)));
+                for (slot, s) in stacks {
+                    world.chest_set_item(wx, wy, wz, slot, s);
+                }
+            }
+            true
+        } else {
+            false
         }
     }
 
@@ -381,18 +547,21 @@ pub fn intersects_any(bounds: &[StructureBox], b: &StructureBox) -> bool {
 #[derive(Clone, Debug)]
 pub enum Piece {
     Mineshaft(mineshaft::MineshaftPiece),
+    Stronghold(stronghold::StrongholdPiece),
 }
 
 impl Piece {
     pub fn base(&self) -> &PieceBase {
         match self {
             Piece::Mineshaft(p) => p.base(),
+            Piece::Stronghold(p) => p.base(),
         }
     }
 
     pub fn base_mut(&mut self) -> &mut PieceBase {
         match self {
             Piece::Mineshaft(p) => p.base_mut(),
+            Piece::Stronghold(p) => p.base_mut(),
         }
     }
 
@@ -400,6 +569,7 @@ impl Piece {
     pub fn post_process(&mut self, world: &mut World, random: &JavaRandom, clip: &StructureBox) -> bool {
         match self {
             Piece::Mineshaft(p) => p.post_process(world, random, clip),
+            Piece::Stronghold(p) => p.post_process(world, random, clip),
         }
     }
 
@@ -407,6 +577,7 @@ impl Piece {
     pub fn to_nbt(&self) -> NbtCompound {
         match self {
             Piece::Mineshaft(p) => p.to_nbt(),
+            Piece::Stronghold(p) => p.to_nbt(),
         }
     }
 }
@@ -474,6 +645,7 @@ impl StructureStart {
     pub fn post_process(&mut self, world: &mut World, random: &JavaRandom, clip: &StructureBox) {
         let mut i = 0;
         while i < self.pieces.len() {
+            if self.pieces[i].base().bounds.intersects(clip) { if let Piece::Stronghold(p) = &self.pieces[i] { eprintln!("DEBUG piece {:?} {:?} f{} clip {:?}", p.ty, p.base.bounds, p.base.facing, (clip.min_x, clip.min_z)); } }
             if self.pieces[i].base().bounds.intersects(clip) && !self.pieces[i].post_process(world, random, clip) {
                 self.pieces.remove(i);
             } else {
@@ -601,6 +773,7 @@ impl StructureFeature {
     fn create_start(&mut self, sx: i32, sz: i32, _ctx: &mut StartContext) -> StructureStart {
         match self.kind {
             StartKind::Mineshaft => mineshaft::create_start(&self.random, sx, sz),
+            StartKind::Stronghold => stronghold::create_start(&self.random, sx, sz),
             other => panic!("{other:?} structures are not ported yet (a start at chunk {sx},{sz})"),
         }
     }
