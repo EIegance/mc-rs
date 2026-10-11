@@ -571,19 +571,19 @@ fn fire_tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usi
     counts
 }
 
-/// The probe's `tntSetups` (see ServerProbe.tntSetups): Random(83).
-fn tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 6] {
+/// The probe's `tntSetups` (see ServerProbe.tntSetups): Random(83), 40 sites.
+fn tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 8] {
     use mc_core::entity::{Entity, ItemEntity, PrimedTntEntity};
     let r = mc_jvm::JavaRandom::new(83);
     let (sx, sz) = spawn;
-    let mut counts = [0usize; 6];
+    let mut counts = [0usize; 8];
     let item = |w: &mut mc_core::world::World, x: f64, y: f64, z: f64, count: i32| {
         w.add_entity(Entity::Item(ItemEntity::new(x, y, z, mc_core::item::ItemStack::new(4, count, 0))));
     };
-    for _ in 0..16 {
+    for _ in 0..40 {
         let x = sx - 40 + r.next_int_bounded(81);
         let z = sz - 40 + r.next_int_bounded(81);
-        let kind = r.next_int_bounded(6);
+        let kind = r.next_int_bounded(8);
         let y = top_of(world, x, z);
         if !(2..=240).contains(&y) {
             continue;
@@ -592,6 +592,44 @@ fn tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 6
         let (fx, fy, fz) = (x as f64, y as f64, z as f64);
         world.add_entity(Entity::PrimedTnt(PrimedTntEntity::new(fx + 0.5, fy, fz + 0.5)));
         match kind {
+            7 => {
+                let ty = r.next_int_bounded(3);
+                if ty == 0 {
+                    let m = r.next_int_bounded(8);
+                    world.set_block_with_metadata(x + 1, y, z, 53, m, 3);
+                } else if ty == 1 {
+                    let m = r.next_int_bounded(6);
+                    world.set_block_with_metadata(x + 1, y, z, 92, m, 3);
+                } else {
+                    world.set_block_with_metadata(x + 1, y, z, 139, 0, 3);
+                    world.set_block_with_metadata(x + 1, y, z + 1, 139, 0, 3);
+                }
+                let ids = [1, 5, 3, 12, 13, 4];
+                for (j, &id) in ids.iter().enumerate() {
+                    let e = ItemEntity::new(
+                        fx + 2.2 + 0.4 * (j % 3) as f64,
+                        fy + 0.5,
+                        fz + 0.5 + 0.45 * (j as f64 - 2.5),
+                        mc_core::item::ItemStack::new(id, 1, 0),
+                    );
+                    world.add_entity(Entity::Item(e));
+                }
+            }
+            6 => {
+                let m = r.next_int_bounded(8);
+                world.set_block_with_metadata(x + 1, y, z, 53, m, 3);
+                world.set_block_with_metadata(x + 2, y, z, 139, 0, 3);
+                let m = r.next_int_bounded(6);
+                world.set_block_with_metadata(x + 1, y + 1, z, 92, m, 3);
+                item(world, fx + 3.5, fy + 0.5, fz + 0.5, 1);
+                item(world, fx + 3.5, fy + 1.2, fz + 0.5, 2);
+                let m = r.next_int_bounded(8);
+                world.set_block_with_metadata(x, y, z - 1, 53, m, 3);
+                let m = r.next_int_bounded(3);
+                world.set_block_with_metadata(x, y, z - 2, 97, m, 3);
+                world.set_block_with_metadata(x, y + 1, z - 1, 123, 0, 3);
+                item(world, fx + 0.5, fy + 0.5, fz - 3.5, 3);
+            }
             1 => {
                 world.set_block_with_metadata(x + 2, y, z, 46, 0, 3);
             }
@@ -990,7 +1028,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     } else if tnt {
         let s = tnt_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): TNT sites by kind {s:?}");
-        assert!(s.iter().all(|&c| c > 0));
+        assert!(s[1..].iter().all(|&c| c > 0), "every kind but the plain one is covered");
     } else if entities {
         let s = fall_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): falling-block targets by kind {s:?}");

@@ -335,7 +335,18 @@ impl World {
         if (8..=11).contains(&id) || !props.can_ray_trace {
             return false;
         }
+        if props.class == "StairsBlock" {
+            return self.stairs_ray_hit(id, meta, x, y, z, from, to);
+        }
         let bounds: [f64; 6] = match id {
+            // CakeBlock.updateShape: the bites eat into the x side (floats)
+            92 => {
+                let i = 0.0625f32;
+                let w = (1 + meta * 2) as f32 / 16.0f32;
+                [w as f64, 0.0, i as f64, (1.0f32 - i) as f64, 0.5, (1.0f32 - i) as f64]
+            }
+            // WallBlock.updateShape (Block.rayTrace: no maxY 1.5)
+            139 => self.wall_shape(x, y, z),
             // SnowLayerBlock.updateShape: 2 * (1 + layers) / 16 high
             78 => {
                 let h = (2 * (1 + (meta & 7))) as f32 / 16.0f32;
@@ -414,16 +425,55 @@ impl World {
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
             other => panic!("ray tracing through block {other} ({}) is not ported", props.class),
         };
-        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76) {
+        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139) {
             self.block_bounds.insert(id, bounds);
         }
-        ray_hits_bounds(&bounds, x, y, z, from, to)
+        ray_hit_point(&bounds, x, y, z, from, to).is_some()
+    }
+
+    /// `StairsBlock.rayTrace`: the eight corner octants are each ray traced as a block of their own (`updateShape` with
+    /// `isCorner` and `stairType`), the two octants the stair does not fill (`ROTATIONS`) are dropped, and of the rest
+    /// the hit farthest from `to` (strictly more than 0) is the result. Vanilla leaves `isCorner` set and the bounds at
+    /// octant 7 (kept in `block_bounds`, where `getCollisionShape` reads it until a collision resets it).
+    #[allow(clippy::too_many_arguments)]
+    fn stairs_ray_hit(&mut self, id: i32, meta: i32, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
+        const ROTATIONS: [[usize; 2]; 8] = [[2, 6], [3, 7], [2, 3], [6, 7], [0, 4], [1, 5], [0, 1], [4, 5]];
+        let corner = |t: i32| -> [f64; 6] {
+            let h = |k: i32| 0.5f32 * k as f32;
+            [
+                h(t % 2) as f64,
+                h(t / 2 % 2) as f64,
+                h(t / 4 % 2) as f64,
+                (0.5f32 + h(t % 2)) as f64,
+                (0.5f32 + h(t / 2 % 2)) as f64,
+                (0.5f32 + h(t / 4 % 2)) as f64,
+            ]
+        };
+        let mut hits: [Option<(f64, f64, f64)>; 8] = [None; 8];
+        for (t, hit) in hits.iter_mut().enumerate() {
+            *hit = ray_hit_point(&corner(t as i32), x, y, z, from, to);
+        }
+        self.block_bounds.insert(id, corner(7));
+        let rot = ROTATIONS[((meta & 3) + if meta & 4 == 4 { 4 } else { 0 }) as usize];
+        for r in rot {
+            hits[r] = None;
+        }
+        let mut best = 0.0f64;
+        let mut found = false;
+        for h in hits.iter().flatten() {
+            let d = (to.0 - h.0) * (to.0 - h.0) + (to.1 - h.1) * (to.1 - h.1) + (to.2 - h.2) * (to.2 - h.2);
+            if d > best {
+                best = d;
+                found = true;
+            }
+        }
+        found
     }
 }
 
 /// `Block.rayTrace` after `updateShape`: the nearest of the six intersections with the bounds' face planes that lies
 /// within the face (relative to the block).
-fn ray_hits_bounds(b: &[f64; 6], x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
+fn ray_hit_point(b: &[f64; 6], x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<(f64, f64, f64)> {
     let f = (from.0 - x as f64, from.1 - y as f64, from.2 - z as f64);
     let t = (to.0 - x as f64, to.1 - y as f64, to.2 - z as f64);
     let lim = 1.0E-7f32 as f64;
@@ -443,12 +493,23 @@ fn ray_hits_bounds(b: &[f64; 6], x: i32, y: i32, z: i32, from: (f64, f64, f64), 
     let in_x = |p: &(f64, f64, f64)| p.1 >= b[1] && p.1 <= b[4] && p.2 >= b[2] && p.2 <= b[5];
     let in_y = |p: &(f64, f64, f64)| p.0 >= b[0] && p.0 <= b[3] && p.2 >= b[2] && p.2 <= b[5];
     let in_z = |p: &(f64, f64, f64)| p.0 >= b[0] && p.0 <= b[3] && p.1 >= b[1] && p.1 <= b[4];
-    inter(0, b[0]).is_some_and(|p| in_x(&p))
-        || inter(0, b[3]).is_some_and(|p| in_x(&p))
-        || inter(1, b[1]).is_some_and(|p| in_y(&p))
-        || inter(1, b[4]).is_some_and(|p| in_y(&p))
-        || inter(2, b[2]).is_some_and(|p| in_z(&p))
-        || inter(2, b[5]).is_some_and(|p| in_z(&p))
+    // the six candidates in vanilla's order; the nearest to `from` wins, ties to the earlier (strict <)
+    let cands = [
+        inter(0, b[0]).filter(in_x),
+        inter(0, b[3]).filter(in_x),
+        inter(1, b[1]).filter(in_y),
+        inter(1, b[4]).filter(in_y),
+        inter(2, b[2]).filter(in_z),
+        inter(2, b[5]).filter(in_z),
+    ];
+    let dist = |p: &(f64, f64, f64)| (p.0 - f.0) * (p.0 - f.0) + (p.1 - f.1) * (p.1 - f.1) + (p.2 - f.2) * (p.2 - f.2);
+    let mut best: Option<(f64, f64, f64)> = None;
+    for c in cands.into_iter().flatten() {
+        if best.is_none_or(|b| dist(&c) < dist(&b)) {
+            best = Some(c);
+        }
+    }
+    best.map(|p| (p.0 + x as f64, p.1 + y as f64, p.2 + z as f64))
 }
 
 /// Blocks whose ray test is the default one on their bounds (no `updateShape` / `rayTrace` / `canRayTrace` override

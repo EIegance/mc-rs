@@ -503,6 +503,27 @@ impl World {
                 let s = props.shape;
                 Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], (y as f32 + 0.0f32) as f64, z as f64 + s[5]))
             }
+            // CakeBlock.getCollisionShape: the part left after the bites, 1/16 in from the sides and top (floats)
+            92 => {
+                let m = self.get_block_metadata(x, y, z);
+                let i = 0.0625f32;
+                let w = (1 + m * 2) as f32 / 16.0f32;
+                Some(Aabb::new(
+                    (x as f32 + w) as f64,
+                    y as f64,
+                    (z as f32 + i) as f64,
+                    ((x + 1) as f32 - i) as f64,
+                    ((y as f32 + 0.5f32) - i) as f64,
+                    ((z + 1) as f32 - i) as f64,
+                ))
+            }
+            // WallBlock.getCollisionShape: updateShape, then maxY 1.5 (left on the block)
+            139 => {
+                let mut s = self.wall_shape(x, y, z);
+                s[4] = 1.5;
+                self.block_bounds.insert(id, s);
+                Some(table(&s))
+            }
             // FenceGateBlock: none when open (metadata & 4), else a 1.5 high bar across its facing (float arithmetic)
             107 => {
                 let m = self.get_block_metadata(x, y, z);
@@ -535,6 +556,38 @@ impl World {
             _ if DEFAULT_COLLISION.contains(&id) => Some(table(&props.shape)),
             other => panic!("collision box of block {other} ({}) not ported", props.class),
         }
+    }
+
+    /// `WallBlock.updateShape`: posts 1/4 in from the sides, extended to connected sides; a straight run is narrower
+    /// and 13/16 high (float arithmetic).
+    pub(super) fn wall_shape(&mut self, x: i32, y: i32, z: i32) -> [f64; 6] {
+        let n = self.fence_connects(139, x, y, z - 1);
+        let s = self.fence_connects(139, x, y, z + 1);
+        let w = self.fence_connects(139, x - 1, y, z);
+        let e = self.fence_connects(139, x + 1, y, z);
+        let (mut x0, mut x1, mut z0, mut z1, mut h) = (0.25f32, 0.75f32, 0.25f32, 0.75f32, 1.0f32);
+        if n {
+            z0 = 0.0;
+        }
+        if s {
+            z1 = 1.0;
+        }
+        if w {
+            x0 = 0.0;
+        }
+        if e {
+            x1 = 1.0;
+        }
+        if n && s && !w && !e {
+            h = 0.8125;
+            x0 = 0.3125;
+            x1 = 0.6875;
+        } else if !n && !s && w && e {
+            h = 0.8125;
+            z0 = 0.3125;
+            z1 = 0.6875;
+        }
+        [x0 as f64, 0.0, z0 as f64, x1 as f64, h as f64, z1 as f64]
     }
 
     /// `StairsBlock.isStair(block)` at a position.
@@ -666,6 +719,9 @@ impl World {
                 add([sx0, y0, sz0, sx1, y1, sz1]);
             }
         }
+        // setShape(0, 0, 0, 1, 1, 1): the block's bounds are left a full cube
+        let id = self.get_block(x, y, z);
+        self.block_bounds.insert(id, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
     }
 
     /// `PaneBlock.addCollisions` (iron bars, glass panes): up to two bars along x and two along z, thin (0.4375 ..
@@ -753,6 +809,12 @@ impl World {
                 let s = self.block_bounds.get(&id).copied().unwrap_or(block::by_id(id).expect("registered").shape);
                 Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]))
             }
+            // stairs: their bounds as last set (addCollisions resets them to a full cube, rayTrace leaves a corner)
+            _ if block::by_id(id).is_some_and(|p| p.class == "StairsBlock") => {
+                let s = self.block_bounds.get(&id).copied().unwrap_or(block::by_id(id).expect("registered").shape);
+                Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]))
+            }
+            // walls and cake compute theirs
             _ => self.collision_box(id, x, y, z),
         }
     }

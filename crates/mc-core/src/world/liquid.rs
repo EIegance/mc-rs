@@ -20,10 +20,10 @@ const OBSIDIAN: i32 = 49;
 /// Blocks whose `neighborChanged` is `Block`'s no-op: every class in the chain up to `Block` was checked (the
 /// list is generated from the block table's class names and the reference sources).
 const NEIGHBOR_NOOP: [i32; 86] = [
-    1, 2, 3, 4, 5, 7, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 30, 35, 41, 42, 43, 44, 45, 47, 48, 49, 52, 53, 56, 57, 58,
-    61, 62, 67, 73, 74, 79, 80, 82, 84, 85, 86, 87, 88, 89, 91, 95, 97, 98, 99, 100, 101, 102, 103, 108, 109, 110, 112,
-    113, 114, 116, 117, 118, 119, 120, 121, 125, 126, 128, 129, 130, 133, 134, 135, 136, 138, 139, 144, 152, 153, 155,
-    156, 159, 170, 172, 173,
+    1, 2, 3, 4, 5, 7, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 30, 35, 41, 42, 43, 44, 45, 47, 48, 49, 52, 53, 56, 57,
+    58, 61, 62, 67, 73, 74, 79, 80, 82, 84, 85, 86, 87, 88, 89, 91, 95, 97, 98, 99, 100, 101, 102, 103, 108, 109, 110,
+    112, 113, 114, 116, 117, 118, 119, 120, 121, 125, 126, 128, 129, 130, 133, 134, 135, 136, 138, 139, 144, 152, 153,
+    155, 156, 159, 170, 172, 173,
 ];
 
 /// `PlantBlock` subclasses whose `canSurvive` is ported (`block_logic::can_survive`): `neighborChanged` ->
@@ -103,6 +103,14 @@ impl World {
                     }
                 }
             }
+            // CakeBlock.neighborChanged: removeBlock (no drops: base count 0) when the block below is not solid
+            92 => {
+                if !self.get_material(x, y - 1, z).props().solid {
+                    self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                }
+            }
+            // RedstoneLampBlock.neighborChanged
+            123 | 124 => self.lamp_update(id, x, y, z),
             // CarpetBlock.neighborChanged -> tryBreak: drops and removeBlock over air
             171 => {
                 if self.get_block(x, y - 1, z) == 0 {
@@ -261,6 +269,12 @@ impl World {
             12 | 13 => self.falling_block_try_fall(id, x, y, z),
             11 => self.lava_source_tick(x, y, z, random),
             131 => self.hook_tick(x, y, z),
+            // RedstoneLampBlock.tick: a lit lamp without a signal goes out (flags 2)
+            124 => {
+                if !self.has_neighbor_signal(x, y, z) {
+                    self.set_block_with_metadata(x, y, z, 123, 0, 2);
+                }
+            }
             51 => {
                 assert!(random.is_none(), "fire ticked with a feature's Random");
                 self.fire_tick(x, y, z)
@@ -270,6 +284,17 @@ impl World {
                     panic!("tick of block {other} not ported yet");
                 }
             }
+        }
+    }
+
+    /// `RedstoneLampBlock.onAdded` / `neighborChanged`: a lit lamp without a signal schedules its tick (4); an unlit one
+    /// with a signal lights (flags 2).
+    pub(super) fn lamp_update(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        let powered = self.has_neighbor_signal(x, y, z);
+        if id == 124 && !powered {
+            self.schedule_tick(x, y, z, id, 4, 0);
+        } else if id == 123 && powered {
+            self.set_block_with_metadata(x, y, z, 124, 0, 2);
         }
     }
 

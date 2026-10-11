@@ -94,6 +94,10 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         13 => Drop::Gravel,
         // LogBlock: its wood type (metadata & 3)
         17 => Drop::Item(17, meta & 3),
+        // InfestedBlock and CakeBlock: base count 0; walls: their metadata; redstone lamps: the unlit one
+        92 | 97 => Drop::Nothing,
+        139 => Drop::Item(139, meta),
+        123 | 124 => Drop::Item(123, 0),
         // ClayBlock: 4 clay balls
         82 => Drop::Count(4, 337),
         // fire, vines, snow layer, ice and the piston head (base drop count 0)

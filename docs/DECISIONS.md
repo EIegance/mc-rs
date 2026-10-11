@@ -1103,3 +1103,17 @@ tie-breaks, powered rails.
   Loaded then re-written NBT is byte-identical (384 loads). Not testable in the probe: an unknown
   id (vanilla logs through `MinecraftServer.getInstance()`, null there) and two chests at one position (`markRemoved`
   updates the chest's neighbours through the probe's fake world).
+
+## D58. Stairs / wall / cake ray tracing and collisions, redstone lamps (work in progress)
+- **What:** `StairsBlock.rayTrace` (eight corner octants through `updateShape`, the two unfilled ones dropped by
+  `ROTATIONS`, the hit farthest from the target wins; the bounds are left at octant 7 as in vanilla and read back by
+  `getCollisionShape` until a collision resets them), `WallBlock` (`updateShape`, collisions with `maxY` 1.5), `CakeBlock`
+  (bite-shaped ray and collision boxes, `neighborChanged`), `RedstoneLampBlock` (`onAdded` / `neighborChanged` / `tick`),
+  drop rules for infested blocks, cake, walls and lamps. `Block.rayTrace` now returns the nearest hit point.
+- **Oracle:** `worldtnt` has 40 sites (kinds 6 and 7: stairs, walls, cake, infested blocks and lamps between the TNT and
+  items, six differently-kinded items behind a shaped block) - identical every tick and in all final chunks.
+- **Weak spot:** mutants of the new shapes (cake width, wall shape, stairs octants / farthest-hit rule / leftover
+  bounds, hit-point tie order) all SURVIVE: a blast density is a coarse fraction (8 sample points per item), so small
+  shape errors rarely change it. Before trusting these shapes, add oracle probes that read the shapes more directly
+  (e.g. a probe-side call of `Block.rayTrace` / `getCollisionShape` per metadata, recorded as bounds), as the
+  `Block` registry probe does for static data.

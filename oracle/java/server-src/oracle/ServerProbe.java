@@ -422,22 +422,49 @@ public final class ServerProbe {
     }
 
     /**
-     * Option "tnt" (with the entity ticks): 16 explosion sites (Random(83)) within 40 blocks of spawn, at y = the first
+     * Option "tnt" (with the entity ticks): 40 explosion sites (Random(83)) within 40 blocks of spawn, at y = the first
      * air above the column's top block; a primed TNT entity at (x + 0.5, y, z + 0.5) (fuse 80; its motion pinned by
      * ItemPinner), kind nextInt(6): 0 alone; 1 a TNT block at x + 2 (set off by the blast, random fuse); 2 three
      * cobblestone items around it; 3 sand at y + 4 above it; 4 a second TNT entity at z + 1; 5 a block of redstone at
-     * z + 3 and a TNT block at z + 4 (powered when placed: it ignites at once, fuse 80). Blocks are set with flags 3.
+     * z + 3 and a TNT block at z + 4 (powered when placed: it ignites at once, fuse 80); 6 (kind = nextInt(7)) blocks
+     * between the TNT and cobblestone items to ray trace through: stairs (metadata nextInt(8)) at x + 1 with a wall at
+     * x + 2 and cake (metadata nextInt(6)) above the stairs, items at x + 3.5 (y + 0.5 and y + 1.2); stairs
+     * (nextInt(8)) at z - 1 with an infested block (metadata nextInt(3)) at z - 2 and a redstone lamp above the stairs,
+     * an item at z - 3.5; 7 (kind = nextInt(8)) a shaped block at x + 1 - type nextInt(3): stairs (metadata nextInt(8)),
+     * cake (nextInt(6)) or two walls (z and z + 1) - with six items of different kinds (stone, planks, dirt, sand, gravel,
+     * cobblestone: no merging) at x + 2.2 + 0.4 * (j % 3), z + 0.5 + 0.45 * (j - 2.5), whose blast densities differ
+     * with the shape. Blocks are set with flags 3.
      */
     static void tntSetups(net.minecraft.world.World world) {
         java.util.Random r = new java.util.Random(83);
         int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
-        for (int k = 0; k < 16; k++) {
+        for (int k = 0; k < 40; k++) {
             int x = sx - 40 + r.nextInt(81), z = sz - 40 + r.nextInt(81);
-            int kind = r.nextInt(6);
+            int kind = r.nextInt(8);
             int y = top(world, x, z);
             if (y < 2 || y > 240) continue;
             world.addEntity(new net.minecraft.entity.PrimedTntEntity(world, x + 0.5, y, z + 0.5, null));
-            if (kind == 1) world.setBlockWithMetadata(x + 2, y, z, 46, 0, 3);
+            if (kind == 7) {
+                int type = r.nextInt(3);
+                if (type == 0) world.setBlockWithMetadata(x + 1, y, z, 53, r.nextInt(8), 3);
+                else if (type == 1) world.setBlockWithMetadata(x + 1, y, z, 92, r.nextInt(6), 3);
+                else {
+                    world.setBlockWithMetadata(x + 1, y, z, 139, 0, 3);
+                    world.setBlockWithMetadata(x + 1, y, z + 1, 139, 0, 3);
+                }
+                int[] ids = {1, 5, 3, 12, 13, 4};
+                for (int j = 0; j < 6; j++) item(world, x + 2.2 + 0.4 * (j % 3), y + 0.5, z + 0.5 + 0.45 * (j - 2.5), ids[j], 1, 0);
+            } else if (kind == 6) {
+                world.setBlockWithMetadata(x + 1, y, z, 53, r.nextInt(8), 3);
+                world.setBlockWithMetadata(x + 2, y, z, 139, 0, 3);
+                world.setBlockWithMetadata(x + 1, y + 1, z, 92, r.nextInt(6), 3);
+                item(world, x + 3.5, y + 0.5, z + 0.5, 4, 1, 0);
+                item(world, x + 3.5, y + 1.2, z + 0.5, 4, 2, 0);
+                world.setBlockWithMetadata(x, y, z - 1, 53, r.nextInt(8), 3);
+                world.setBlockWithMetadata(x, y, z - 2, 97, r.nextInt(3), 3);
+                world.setBlockWithMetadata(x, y + 1, z - 1, 123, 0, 3);
+                item(world, x + 0.5, y + 0.5, z - 3.5, 4, 3, 0);
+            } else if (kind == 1) world.setBlockWithMetadata(x + 2, y, z, 46, 0, 3);
             else if (kind == 2) {
                 item(world, x + 1.5, y + 0.5, z + 0.5, 4, 1, 0);
                 item(world, x - 0.5, y + 0.5, z + 0.5, 4, 2, 0);
