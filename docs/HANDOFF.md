@@ -1,7 +1,7 @@
 # Handoff — state of the Rust rewrite and how to continue
 
-Written 2026-10-10, last updated 2026-10-11 (session 17, through D57). Read in this order: `CLAUDE.md` (hard rules + commands),
-this file, `docs/PROGRESS.md` (session log), `docs/DECISIONS.md` (D1–D57, the why behind everything),
+Written 2026-10-10, last updated 2026-10-11 (session 18, through D59). Read in this order: `CLAUDE.md` (hard rules + commands),
+this file, `docs/PROGRESS.md` (session log), `docs/DECISIONS.md` (D1–D59, the why behind everything),
 `docs/FIDELITY.md` (what is verified and how). `docs/PROJECT_BRIEF.md` has the long-term roadmap.
 
 ## 1. Where things stand
@@ -142,7 +142,7 @@ item / falling-block / TNT entities, explosions, lightning bolts, pistons, rails
 
 1. **Small, high-value:** drop rules for the blocks still missing (list above; add a target row to `fireTntSetups` and
    its Rust mirror, recapture `worldfiretnt`), ray tracing through stairs (`StairsBlock.rayTrace`, 8 boxes), XP orbs as
-   entities, comparators (`ComparatorBlock` + `getAnalogSignal`; they currently panic in `update_neighbor_comparators`),
+   entities, comparators (NOT STARTED, design notes below; they panic in `update_neighbor_comparators`),
    cauldron rain, spawner `SpawnPotentials` NBT, reading `Entities` lists as raw NBT for import (not differential-tested
    yet). Piston gaps noted in D54 (ghost metadata 14/15 collision bounds, no tests with players / world-height limits).
 2. **Mob entities:** spawned mobs ticking (zombies, creepers, animals): their AI/Entity Randoms are per-entity and
@@ -152,6 +152,28 @@ item / falling-block / TNT entities, explosions, lightning bolts, pistons, rails
    players present, then the network protocol so a vanilla client can join the Rust server (offline mode only,
    CLAUDE.md rule 5).
 4. Client: replace the preview world view (D39) with ported `WorldRenderer` / `BlockRenderer`, screenshot-diffed.
+
+**Comparator design notes (session 18, read from `reference/src/server/net/minecraft/block/ComparatorBlock.java` and
+`DiodeBlock.java`):** ids 149 / 150 share `DiodeBlock`'s `getSignal` (output = the block entity's `OutputSignal`, facing
+mapping as the repeater's in `redstone.rs::block_signal`), `neighborChanged` (break if no solid top, else the comparator's
+own `checkOutputState`: skip if `will_tick_this_tick`, schedule delay 2 with priority -1 if `shouldPrioritize` else 0),
+`tick` (if powered: set unpowered id with metadata | 8, flags 4; then `updateOutputState`), `onAdded` (neighbour update like
+`repeater_on_added`, then `set_block_entity(Comparator(0))`), `onRemoved` (`remove_block_entity`, then the neighbour update).
+`getInputSignal` = repeater input, overridden by an analog source in front or behind one solid block (cauldron: metadata;
+end portal frame: eye bit -> 15; command block: success count; detector rail: 0 without minecarts; chests (double chest
+slot ORDER matters for float summing), dispensers, droppers, furnaces, brewing stands, hoppers via
+`InventoryMenu.getAnalogSignal`: float sum of `size / min(64, maxStack)`, `floor(sum / slots * 14) + (n > 0)`; jukebox
+needs its block entity; `isLockedByOcelot` is false with no entities). Side inputs: `isValidSideInput` = any signal source
+(wire: its metadata, else `get_direct_signal`). Then replace the panics in `world/block_entities.rs`, add 149/150 to
+`PLACEABLE` / `REMOVABLE`, a drop rule (item 404), and extend the `circuits` probe: sources with items set by timed
+`circitem` records (`chest_set_item` / `dispenser_set_item` already call `updateNeighborComparators`), and add the
+comparator's `OutputSignal` to `circuitHash` (Java and Rust).
+
+**Oracle tips learned in session 18:** (1) a golden that records its own set-ups and timed changes (`circset`, `circact`,
+`circhash`, `shaperay`, ...) needs no Rust mirror of the probe - prefer that style; (2) always warm the world up first
+(`circwarm`), generation leaves ~284k scheduled ticks; (3) with a player, the ticking-chunk identity hashes must be injected
+for every tick including warm-up (`warmorder`); (4) run mutants (scripts are easy to rebuild: replace one expression, run the
+suite, restore) - they showed the blast-density oracle was too coarse for shapes, which is why `worldshapes` exists.
 
 How to add a block behaviour: find it in `reference/src/server/net/minecraft/block/`, port callbacks into the
 `world/*.rs` dispatchers (`set_block_in_chunk` onAdded/onRemoved, `neighbor_changed` in `liquid.rs`, `tick_block` /

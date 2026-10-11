@@ -3,6 +3,35 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 18 — 2026-10-11: shape oracle, redstone torches / repeater ticks, circuits oracle, warm-up (D58, D59)
+
+### What changed
+- D58: stairs ray tracing (8 octants, `ROTATIONS`, farthest hit), wall / cake / fence-gate shapes and collisions, redstone
+  lamps, infested / cake / wall / lamp drop rules. `World::ray_trace` now returns the hit (`RayHit`: block, face, point).
+- D58 direct oracle `worldshapes` (ShapeProbe, test `oracle_shapes`): 314 set-ups, 31,400 rays, 12,560 collision queries,
+  628 leftover-bounds checks identical; every mutant of the new shape code is caught. It found three more gaps (fence
+  gate ray shape, pane `getCollisionShape`, `PaneBlock.addCollisions` leftover bounds), fixed.
+- D59: `RedstoneTorchBlock` (burn-out with `RECENT_TOGGLES`, signals, neighbour updates), `DiodeBlock.tick` for repeaters,
+  `willTickThisTick`. Oracle `worldcircuits`: 60 random redstone areas + clock / burn-out / locked-repeater motifs, 300
+  ticks identical, 20 torch burn-outs.
+- Finding: generation leaves ~284k pending scheduled ticks (1000 run per tick). `worldcircuits`, `worldrails`,
+  `worldpistons`, `worldfiretnt` now warm up (< 300 pending) first, with per-tick `warmstate` / `warmorder` records.
+
+### Verified
+- `cargo test --workspace` debug + release pass, clippy clean at 78db708. Mutation results are in D58 / D59.
+
+### Not done / broken
+- The D50 explosion reviewer never reported (usage limit; a second attempt died with a restart): still unreviewed.
+- Comparators: investigated only, NO code written (see HANDOFF section 4, item 1, for the design notes).
+- Surviving mutants in D59: torch burn-out 60-tick window boundary, east-attached torch side signal, the "behind"
+  repeater priority.
+- `worldfalling*`, `worldtnt`, `worldplants` still run under the scheduled-tick backlog (no warm-up yet).
+
+### Next 3 steps
+1. Comparators (`ComparatorBlock`, `updateNeighborComparators`, analog signal sources) with a `circuits` extension.
+2. Warm-up for the remaining tick suites; kill the three surviving mutants with targeted motifs.
+3. Run the unreviewed adversarial review of D50 and D58-D59.
+
 ## Session 17 — 2026-10-11: powered / activator / detector rails (D55)
 
 ### What changed
