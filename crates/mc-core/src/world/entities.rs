@@ -534,7 +534,7 @@ impl World {
     /// components that collided, block collisions, and fire.
     /// Returns the damage the entity took on the way, in order (cactus 1, fire 1) - `takeDamage` is the caller's - and
     /// whether a burning entity was put out by water / rain (its fizz sound draws two `nextFloat` from its own Random).
-    pub(super) fn move_entity(&mut self, e: &mut EntityBase, dx: f64, dy: f64, dz: f64, makes_steps: bool) -> (Vec<f32>, bool) {
+    pub(super) fn move_entity(&mut self, e: &mut EntityBase, dx: f64, dy: f64, dz: f64, makes_steps: bool) -> (Vec<crate::entity::HazardOp>, bool) {
         if e.no_clip {
             Self::move_no_clip(e, dx, dy, dz);
             return (Vec::new(), false);
@@ -704,7 +704,7 @@ impl World {
     /// The end of `Entity.move`: block collisions, then fire. Returns the damage taken (cactus 1, fire 1; `takeDamage`
     /// is the caller's) and whether a burning entity was put out by water (`in_water`: the flag `baseTick` keeps) or
     /// rain (its fizz draws two floats).
-    pub(super) fn move_tail(&mut self, e: &mut EntityBase, in_water: bool) -> (Vec<f32>, bool) {
+    pub(super) fn move_tail(&mut self, e: &mut EntityBase, in_water: bool) -> (Vec<crate::entity::HazardOp>, bool) {
         let mut damage = Vec::new();
         self.check_block_collisions(e, &mut damage);
         // fire: isInWaterOrRain (inWater is only updated by baseTick), takeFireDamage changes nothing on these
@@ -713,7 +713,7 @@ impl World {
             || self.is_raining_at(floor_d(e.x), floor_d(e.y + e.height as f64), floor_d(e.z));
         if self.contains_fire_source(&e.shape.contract(0.001, 0.001, 0.001)) {
             // takeFireDamage(1) (not fire-immune: nothing here is)
-            damage.push(1.0);
+            damage.push(crate::entity::HazardOp::Fire);
             if !wet {
                 e.on_fire_timer += 1;
                 if e.on_fire_timer == 0 {
@@ -1208,7 +1208,7 @@ impl World {
     }
 
     /// `Entity.checkBlockCollisions`: `onEntityCollision` of every block the box (shrunk by 0.001) touches.
-    pub(super) fn check_block_collisions(&mut self, e: &mut EntityBase, damage: &mut Vec<f32>) {
+    pub(super) fn check_block_collisions(&mut self, e: &mut EntityBase, damage: &mut Vec<crate::entity::HazardOp>) {
         // the entity is ticked on a copy (tick_entity): the blocks it touches (plates, tripwire, buttons) look the
         // entities up in the map, so its live state goes there first - vanilla's block sees the moved entity
         if let Some(live) = self.entity_map.get_mut(&e.id) {
@@ -1245,7 +1245,7 @@ impl World {
                             panic!("an entity touching block {id} (onEntityCollision) is not ported")
                         }
                         77 => {} // stone button: only wooden ones (143) react
-                        81 => damage.push(1.0), // CactusBlock: takeDamage(CACTUS, 1)
+                        81 => damage.push(crate::entity::HazardOp::Cactus), // CactusBlock: takeDamage(CACTUS, 1)
                         _ => {}  // Block.onEntityCollision (TNT reacts to burning arrows only)
                     }
                 }

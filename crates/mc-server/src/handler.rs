@@ -362,5 +362,7 @@ impl Net {
             other => panic!("handling packet {other} is not ported"),
         };
         self.handle_player_move(world, idx, &mv);
+        // (what the move caused - damage statistics, sounds - goes out before the keep-alive that follows in the tick)
+        self.drain_entity_events(world);
     }
 }

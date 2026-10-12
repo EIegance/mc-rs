@@ -544,9 +544,12 @@ impl Net {
                     self.send(i, tick, &Stat { statId: stat, value: amount });
                 }
             }
-            EntityEvent::DeathMessage { key, player } => {
+            EntityEvent::DeathMessage { key, player, attacker } => {
                 let name = self.players.iter().find(|p| p.eid == player).map(|p| p.name.clone()).unwrap_or_default();
-                let json = crate::chat::translatable(key, None, &[&name]);
+                let json = match attacker {
+                    Some(a) => crate::chat::translatable(key, None, &[&name, a]),
+                    None => crate::chat::translatable(key, None, &[&name]),
+                };
                 let tick = self.ticks;
                 self.broadcast_chat(tick, &ChatMessage { message: js(&json), system: true });
             }

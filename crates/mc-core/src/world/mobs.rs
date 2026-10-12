@@ -195,9 +195,15 @@ impl World {
         let b = e.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);
         if self.apply_liquid_drag_pub(&b, Material::Water, e) {
             if !l.in_water && !e.first_tick {
-                // the splash: sound (2 floats), then 3 and 2 floats per particle
-                l.random.next_float();
-                l.random.next_float();
+                // the splash: the sound (volume from the velocity, the pitch's 2 floats), then 3 and 2 floats per particle
+                let mut volume = sqrt_d(e.velocity_x * e.velocity_x * 0.2f32 as f64 + e.velocity_y * e.velocity_y + e.velocity_z * e.velocity_z * 0.2f32 as f64) * 0.2f32;
+                if volume > 1.0f32 {
+                    volume = 1.0f32;
+                }
+                let pitch = 1.0f32 + (l.random.next_float() - l.random.next_float()) * 0.4f32;
+                if l.sends_sounds {
+                    self.living_sound(e, "liquid.splash", volume, pitch);
+                }
                 let n = 1.0f32 + e.width * 20.0f32;
                 let mut k = 0;
                 while (k as f32) < n {
@@ -528,7 +534,7 @@ impl World {
 
     /// `LivingEntity.tickPostDeath`: after 20 ticks the experience when a player hit it (orbs at the entity), removed,
     /// 20 particles' draws.
-    fn living_tick_post_death(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
+    pub(super) fn living_tick_post_death(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         l.death_ticks += 1;
         if l.death_ticks == 20 {
             if l.player_hit_timer > 0 && !l.baby {
@@ -572,7 +578,7 @@ impl World {
     }
 
     /// `Entity.isInWall`: any of 8 points around the eyes in a solid block.
-    fn is_in_wall(&mut self, e: &EntityBase, l: &LivingBase) -> bool {
+    pub(super) fn is_in_wall(&mut self, e: &EntityBase, l: &LivingBase) -> bool {
         for k in 0..8 {
             let ox = ((k % 2) as f32 - 0.5f32) * e.width * 0.8f32;
             let oy = (((k >> 1) % 2) as f32 - 0.5f32) * 0.1f32;
@@ -942,8 +948,16 @@ impl World {
         }
         let (damage, fizz) = self.move_tail(e, l.in_water);
         // cactus (CACTUS) and fire (IN_FIRE): armor applies
-        for d in damage {
-            Self::living_take_damage(self, e, l, d, false, false, None);
+        if let Some(ops) = l.hazard_ops.as_mut() {
+            // a player: the damage is taken by the player code (`player_drain_hazards`), in order
+            ops.extend(damage);
+            if fizz {
+                ops.push(crate::entity::HazardOp::Fizz);
+            }
+            return;
+        }
+        for _ in damage {
+            Self::living_take_damage(self, e, l, 1.0, false, false, None);
         }
         if fizz {
             let pitch = 1.6f32 + (l.random.next_float() - l.random.next_float()) * 0.4f32;
@@ -962,7 +976,7 @@ impl World {
     }
 
     /// The block under an entity's feet (`y - 0.2 - yOffset`), or the fence / wall / gate below an air block there.
-    fn block_under_feet(&mut self, e: &EntityBase) -> i32 {
+    pub(super) fn block_under_feet(&mut self, e: &EntityBase) -> i32 {
         let (x, y, z) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
         let mut id = self.get_block(x, y, z);
         if id == 0 {

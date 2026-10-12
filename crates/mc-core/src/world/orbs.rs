@@ -57,8 +57,8 @@ impl World {
         }
         let (vx, vy, vz) = (o.base.velocity_x, o.base.velocity_y, o.base.velocity_z);
         let (damage, fizz) = self.move_entity(&mut o.base, vx, vy, vz, false);
-        for d in damage {
-            super::items::small_take_damage(&mut o.base, &mut o.health, d);
+        for _ in damage {
+            super::items::small_take_damage(&mut o.base, &mut o.health, 1.0);
         }
         if fizz {
             let pitch = 1.6f32 + (o.random.next_float() - o.random.next_float()) * 0.4f32;
