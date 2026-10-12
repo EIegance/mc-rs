@@ -219,7 +219,7 @@ impl World {
                 Entity::Thrown(t) => self.thrown_tick(t),
                 Entity::Arrow(a) => self.arrow_tick(a),
                 Entity::Bat(b) => self.bat_tick(b),
-                Entity::Animal(c) => self.animal_tick(c),
+                Entity::PathMob(c) => self.animal_tick(c),
             }
         }
         let b = e.base_mut();
@@ -323,7 +323,7 @@ impl World {
         Self::entity_check_fall(e, m.dy);
         Self::move_zero_velocity(e, &m);
         assert!(!makes_steps, "step sounds / onSteppedOn not ported");
-        self.move_tail(e)
+        self.move_tail(e, false)
     }
 
     /// `Entity.move` with `noClip`: the box moved, the position from it.
@@ -467,12 +467,14 @@ impl World {
     }
 
     /// The end of `Entity.move`: block collisions, then fire. Returns the damage taken (cactus 1, fire 1; `takeDamage`
-    /// is the caller's) and whether a burning entity was put out by rain (its fizz draws two floats).
-    pub(super) fn move_tail(&mut self, e: &mut EntityBase) -> (Vec<f32>, bool) {
+    /// is the caller's) and whether a burning entity was put out by water (`in_water`: the flag `baseTick` keeps) or
+    /// rain (its fizz draws two floats).
+    pub(super) fn move_tail(&mut self, e: &mut EntityBase, in_water: bool) -> (Vec<f32>, bool) {
         let mut damage = Vec::new();
         self.check_block_collisions(e, &mut damage);
         // fire: isInWaterOrRain (inWater is only updated by baseTick), takeFireDamage changes nothing on these
-        let wet = self.is_raining_at(floor_d(e.x), floor_d(e.y), floor_d(e.z))
+        let wet = in_water
+            || self.is_raining_at(floor_d(e.x), floor_d(e.y), floor_d(e.z))
             || self.is_raining_at(floor_d(e.x), floor_d(e.y + e.height as f64), floor_d(e.z));
         if self.contains_fire_source(&e.shape.contract(0.001, 0.001, 0.001)) {
             // takeFireDamage(1) (not fire-immune: nothing here is)

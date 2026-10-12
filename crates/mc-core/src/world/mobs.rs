@@ -9,7 +9,7 @@
 #![allow(clippy::manual_clamp)]
 
 use super::*;
-use crate::entity::{AnimalEntity, AnimalKind, BatEntity, EntityBase, Goal, GoalSelector, LivingBase, Loot, MobBase};
+use crate::entity::{PathMob, MobKind, BatEntity, EntityBase, Goal, GoalSelector, LivingBase, Loot, MobBase};
 use super::ai::{LookControl, MoveControl, Navigation};
 use crate::math_helper::{cos, floor_d, sin, sqrt_d, sqrt_f, wrap_degrees_f};
 
@@ -81,7 +81,13 @@ impl World {
         l.last_yaw = e.yaw;
         // (portal: not in one; cooldown 0. Not sprinting.)
         self.living_check_water(e, l);
-        assert!(e.on_fire_timer <= 0, "a burning living entity (fire damage) is not ported");
+        if e.on_fire_timer > 0 {
+            // not immune to fire: 1 damage (ON_FIRE, bypasses armor) every 20 ticks
+            if e.on_fire_timer % 20 == 0 {
+                Self::living_take_damage(self, e, l, 1.0, true, None);
+            }
+            e.on_fire_timer -= 1;
+        }
         if self.is_in_lava(e) {
             panic!("a living entity in lava (damage) is not ported");
         }
@@ -222,7 +228,11 @@ impl World {
     /// `LivingEntity.applyDamage`: armor (bypassed), no effects; enchantment protection 0 (its static Random's
     /// `nextInt(1)` is drawn - unobservable, not modelled); absorption first, then health (clamped).
     fn living_apply_damage(l: &mut LivingBase, mut damage: f32, bypasses_armor: bool) {
-        assert!(bypasses_armor, "armor against damage is not ported");
+        if !bypasses_armor {
+            // getDamageAfterArmor: (25 - armor) / 25 (no armor items to damage)
+            let f = damage * (25 - l.armor) as f32;
+            damage = f / 25.0f32;
+        }
         if damage <= 0.0 {
             damage = 0.0;
         } else {
@@ -485,6 +495,7 @@ impl World {
             Self::move_no_clip(e, vx, vy, vz);
             return;
         }
+        assert!(l.armor >= 0);
         let (x0, y0, z0) = (e.x, e.y, e.z);
         let m = self.move_collide(e, vx, vy, vz);
         if l.checks_fall {
@@ -527,9 +538,16 @@ impl World {
                 assert!(id != 73 && id != 74, "stepping on redstone ore is not ported");
             }
         }
-        let (damage, fizz) = self.move_tail(e);
-        assert!(damage.is_empty(), "a living entity damaged while moving (cactus, fire) is not ported");
-        assert!(!fizz, "a burning living entity put out is not ported");
+        let (damage, fizz) = self.move_tail(e, l.in_water);
+        // cactus (CACTUS) and fire (IN_FIRE): armor applies
+        for d in damage {
+            Self::living_take_damage(self, e, l, d, false, None);
+        }
+        if fizz {
+            // the fizz sound's pitch
+            l.random.next_float();
+            l.random.next_float();
+        }
     }
 
     /// The block under an entity's feet (`y - 0.2 - yOffset`), or the fence / wall / gate below an air block there.
@@ -775,7 +793,7 @@ impl World {
     /// `new <Kind>Entity(world)` at a position (`setPosition`): the living constructor's `Math.random()` (D73); the
     /// kind's size, attributes and goals; a chicken's egg cooldown from the entity's Random; the navigation swims
     /// (`SwimGoal`) and, but for chickens, floats.
-    pub fn new_animal(&mut self, kind: AnimalKind, x: f64, y: f64, z: f64) -> AnimalEntity {
+    pub fn new_animal(&mut self, kind: MobKind, x: f64, y: f64, z: f64) -> PathMob {
         let mut base = EntityBase::new();
         let f1 = (self.math_random.next_double() + 1.0) as f32 * 0.01f32;
         base.set_position(base.x, base.y, base.z);
@@ -783,33 +801,41 @@ impl World {
         base.yaw = (self.math_random.next_double() * PI_F * 2.0) as f32;
         base.step_height = 0.5;
         let (health, speed, w, h) = match kind {
-            AnimalKind::Chicken => (4.0, 0.25, 0.3, 0.7),
-            AnimalKind::Pig => (10.0, 0.25, 0.9, 0.9),
-            AnimalKind::Cow => (10.0, 0.2f32 as f64, 0.9, 1.3),
-            AnimalKind::Sheep => (8.0, 0.23f32 as f64, 0.9, 1.3),
+            MobKind::Chicken => (4.0, 0.25, 0.3, 0.7),
+            MobKind::Pig => (10.0, 0.25, 0.9, 0.9),
+            MobKind::Cow => (10.0, 0.2f32 as f64, 0.9, 1.3),
+            MobKind::Sheep => (8.0, 0.23f32 as f64, 0.9, 1.3),
+            MobKind::Zombie => (20.0, 0.23f32 as f64, 0.6, 1.8),
         };
         let mut living = LivingBase::new(health, base.yaw, f1, f2, self.entity_randoms);
         living.movement_speed = speed;
-        living.ambient_interval = 120;
+        living.ambient_interval = if kind == MobKind::Zombie { 80 } else { 120 };
+        if kind == MobKind::Zombie {
+            // ZombieEntity.initAttributes (before the living constructor's Math.random): the reinforcements chance
+            living.random.next_double();
+            living.armor = 2;
+        }
         base.set_size(w, h);
         living.loot = match kind {
-            AnimalKind::Chicken => Loot::Chicken,
-            AnimalKind::Pig => Loot::Pig { saddled: false },
-            AnimalKind::Cow => Loot::Cow,
-            AnimalKind::Sheep => Loot::Sheep { sheared: false, color: 0 },
+            MobKind::Chicken => Loot::Chicken,
+            MobKind::Pig => Loot::Pig { saddled: false },
+            MobKind::Cow => Loot::Cow,
+            MobKind::Sheep => Loot::Sheep { sheared: false, color: 0 },
+            MobKind::Zombie => Loot::Zombie,
         };
-        living.fall_damage = kind != AnimalKind::Chicken;
+        living.fall_damage = kind != MobKind::Chicken;
         let mut lay_egg_cooldown = 0;
-        if kind == AnimalKind::Chicken {
+        if kind == MobKind::Chicken {
             lay_egg_cooldown = living.random.next_int_bounded(6000) + 6000;
         }
-        let mut nav = Navigation::new(16.0);
-        nav.can_float = kind != AnimalKind::Chicken;
+        let mut nav = Navigation::new(if kind == MobKind::Zombie { 40.0 } else { 16.0 });
+        nav.can_float = !matches!(kind, MobKind::Chicken | MobKind::Zombie);
+        nav.can_open_doors = kind == MobKind::Zombie;
         nav.can_swim = true;
         let wander = |speed| Goal::WanderAround { speed, target: (0.0, 0.0, 0.0) };
         let look_around = || Goal::LookAround { dx: 0.0, dz: 0.0, time: 0 };
         let goals: Vec<(i32, Goal)> = match kind {
-            AnimalKind::Chicken => vec![
+            MobKind::Chicken => vec![
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger),
                 (2, Goal::AnimalBreed),
@@ -819,7 +845,7 @@ impl World {
                 (6, Goal::LookAtPlayer),
                 (7, look_around()),
             ],
-            AnimalKind::Pig => vec![
+            MobKind::Pig => vec![
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger),
                 (2, Goal::PlayerControl),
@@ -831,7 +857,7 @@ impl World {
                 (7, Goal::LookAtPlayer),
                 (8, look_around()),
             ],
-            AnimalKind::Cow => vec![
+            MobKind::Cow => vec![
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger),
                 (2, Goal::AnimalBreed),
@@ -841,7 +867,7 @@ impl World {
                 (6, Goal::LookAtPlayer),
                 (7, look_around()),
             ],
-            AnimalKind::Sheep => vec![
+            MobKind::Sheep => vec![
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger),
                 (2, Goal::AnimalBreed),
@@ -852,9 +878,21 @@ impl World {
                 (7, Goal::LookAtPlayer),
                 (8, look_around()),
             ],
+            // (its target goals - revenge, players, villagers - never start without players or attackers)
+            MobKind::Zombie => vec![
+                (0, Goal::Swim),
+                (1, Goal::BreakDoor),
+                (2, Goal::MeleeAttack),
+                (3, Goal::MeleeAttack),
+                (4, Goal::MoveTowardsRestriction),
+                (5, Goal::WanderThroughVillageAtNight),
+                (6, wander(1.0)),
+                (7, Goal::LookAtPlayer),
+                (7, look_around()),
+            ],
         };
         base.set_position(x, y, z);
-        AnimalEntity {
+        PathMob {
             kind,
             base,
             living,
@@ -877,12 +915,12 @@ impl World {
     }
 
     /// `new ChickenEntity(world)` at a position.
-    pub fn new_chicken(&mut self, x: f64, y: f64, z: f64) -> AnimalEntity {
-        self.new_animal(AnimalKind::Chicken, x, y, z)
+    pub fn new_chicken(&mut self, x: f64, y: f64, z: f64) -> PathMob {
+        self.new_animal(MobKind::Chicken, x, y, z)
     }
 
     /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
-    pub(super) fn animal_tick(&mut self, c: &mut AnimalEntity) {
+    pub(super) fn animal_tick(&mut self, c: &mut PathMob) {
         self.living_base_tick(&mut c.base, &mut c.living, None);
         // MobEntity.baseTick: the ambient sound (each kind always has one; its pitch)
         if c.living.is_alive(&c.base) {
@@ -895,9 +933,12 @@ impl World {
             }
         }
         let kind = c.kind;
-        let AnimalEntity { base, living, mob, nav, mv, look, goals, age, in_love, eat_grass_timer, .. } = c;
+        if kind == MobKind::Zombie {
+            self.zombie_mob_tick_head(&mut c.base, &mut c.living);
+        }
+        let PathMob { base, living, mob, nav, mv, look, goals, age, in_love, eat_grass_timer, .. } = c;
         self.living_mob_tick(base, living, |w, e, l| {
-            if kind == AnimalKind::Sheep {
+            if kind == MobKind::Sheep {
                 // SheepEntity.serverTickAi: the eat-grass goal's timer first
                 *eat_grass_timer = goals.goals.iter().find_map(|(_, g)| match g {
                     Goal::EatGrass { timer } => Some(*timer),
@@ -906,6 +947,14 @@ impl World {
             }
             w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, *age, in_love);
         });
+        if kind == MobKind::Zombie {
+            self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+            // MonsterEntity.tick: peaceful removes monsters
+            if self.difficulty == 0 {
+                c.base.removed = true;
+            }
+            return;
+        }
         // PassiveEntity.mobTick: the age (0: unchanged); AnimalEntity.mobTick
         assert!(c.age == 0, "a baby or breeding animal is not ported");
         if c.in_love > 0 {
@@ -913,7 +962,7 @@ impl World {
         } else {
             c.breeding_ticks = 0;
         }
-        if c.kind == AnimalKind::Chicken {
+        if c.kind == MobKind::Chicken {
             // ChickenEntity.mobTick
             c.last_flap_progress = c.flap_progress;
             c.last_flap_speed = c.flap_speed;
@@ -976,6 +1025,12 @@ impl World {
                     drops.push(crate::item::ItemStack::new(35, 1, color));
                 }
             }
+            Loot::Zombie => {
+                let n = r.next_int_bounded(3);
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(367, 1, 0));
+                }
+            }
         }
         // (each drop is made as its kind computes it: the item entities follow the draws above, which no other
         // Random interleaves)
@@ -1030,7 +1085,7 @@ impl World {
                     Self::goal_stop(&mut g.goals[i].1);
                     g.active.remove(pos);
                 }
-                if Self::goal_can_use(g, i) && self.goal_can_start(e, l, &mut g.goals[i].1) {
+                if Self::goal_can_use(g, i) && self.goal_can_start(e, l, nav, &mut g.goals[i].1) {
                     to_start.push(i);
                     g.active.push(i);
                 }
@@ -1105,7 +1160,7 @@ impl World {
         true
     }
 
-    fn goal_can_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, goal: &mut Goal) -> bool {
+    fn goal_can_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &mut Goal) -> bool {
         match goal {
             Goal::Swim => l.in_water || self.is_in_lava(e),
             // no attacker, not burning
@@ -1129,7 +1184,14 @@ impl World {
                 if l.random.next_int_bounded(120) != 0 {
                     return false;
                 }
-                let Some((x, y, z)) = self.target_finder(e, l, 10, 7, |w, x, y, z| w.animal_pathfinding_favor(x, y, z)) else {
+                let monster = matches!(l.loot, Loot::Zombie);
+                let Some((x, y, z)) = self.target_finder(e, l, 10, 7, |w, x, y, z| {
+                    if monster {
+                        w.monster_pathfinding_favor(x, y, z)
+                    } else {
+                        w.animal_pathfinding_favor(x, y, z)
+                    }
+                }) else {
                     return false;
                 };
                 *target = (x as f64, y as f64, z as f64);
@@ -1141,6 +1203,24 @@ impl World {
                 false
             }
             Goal::LookAround { .. } => l.random.next_float() < 0.02f32,
+            // AbstractDoorInteractGoal: blocked sideways, a wooden door on the next path nodes or above the feet
+            Goal::BreakDoor => {
+                if !e.colliding_horizontally {
+                    return false;
+                }
+                let Some(p) = nav.path.as_ref().filter(|p| !p.is_done() && nav.can_open_doors) else { return false };
+                let n = (p.current + 2).min(p.length);
+                for &(x, y, z) in &p.nodes[..n] {
+                    let (dx, dz) = (x as f64 - e.x, z as f64 - e.z);
+                    if !(dx * dx + dz * dz > 2.25) && self.get_block(x, y + 1, z) == 64 {
+                        panic!("a zombie breaking a door is not ported");
+                    }
+                }
+                assert!(self.get_block(floor_d(e.x), floor_d(e.y + 1.0), floor_d(e.z)) != 64, "a zombie breaking a door is not ported");
+                false
+            }
+            // no attack target; in the (absent) village restriction; no villages
+            Goal::MeleeAttack | Goal::MoveTowardsRestriction | Goal::WanderThroughVillageAtNight => false,
             Goal::EatGrass { .. } => {
                 // not a baby: 1 in 1000
                 if l.random.next_int_bounded(1000) != 0 {
@@ -1192,6 +1272,47 @@ impl World {
                 nav.path = None;
             }
             other => unreachable!("{other:?} never starts"),
+        }
+    }
+
+    /// `MonsterEntity.getPathfindingFavor`: 0.5 - the brightness (dark places).
+    pub(super) fn monster_pathfinding_favor(&mut self, x: i32, y: i32, z: i32) -> f32 {
+        let b = self.get_raw_brightness(x, y, z);
+        0.5f32 - overworld_brightness(b)
+    }
+
+    /// `Entity.getBrightness(1.0F)`: the brightness at 0.66 of the box's height (0 in an unloaded chunk).
+    fn entity_brightness(&mut self, e: &EntityBase) -> f32 {
+        let (x, z) = (floor_d(e.x), floor_d(e.z));
+        if !self.is_chunk_loaded_at(x >> 4, z >> 4) {
+            return 0.0;
+        }
+        let h = (e.shape.max_y - e.shape.min_y) * 0.66;
+        let y = floor_d(e.y - e.eye_height as f64 + h);
+        let b = self.get_raw_brightness(x, y, z);
+        overworld_brightness(b)
+    }
+
+    /// The start of a zombie's `mobTick`: `ZombieEntity.mobTick`'s daylight burning (sunny, not a baby: brighter
+    /// than 0.5, `nextFloat() * 30 < (b - 0.4) * 2`, under the open sky, no helmet: on fire for 8 seconds), then
+    /// `MonsterEntity.mobTick`'s arm swing (none) and, brighter than 0.5, `farFromPlayerTicks += 2`.
+    fn zombie_mob_tick_head(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
+        if self.ambient_darkness < 4 {
+            let b = self.entity_brightness(e);
+            if b > 0.5f32
+                && l.random.next_float() * 30.0f32 < (b - 0.4f32) * 2.0f32
+                && self.has_sky_access(floor_d(e.x), floor_d(e.y), floor_d(e.z))
+            {
+                // setOnFireFor(8): no fire protection
+                if e.on_fire_timer < 160 {
+                    e.on_fire_timer = 160;
+                }
+            }
+        }
+        // updateArmSwing: not swinging
+        l.attack_animation_progress = 0.0;
+        if self.entity_brightness(e) > 0.5f32 {
+            l.far_from_player_ticks += 2;
         }
     }
 

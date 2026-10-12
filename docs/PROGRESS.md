@@ -3,6 +3,19 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 32 — 2026-10-11: zombies, fire damage (D78)
+
+### What changed
+- `PathMob` / `MobKind` (renamed from the animal types), the zombie; fire, cactus and fizz for living entities.
+
+### Verified
+- `worldzombies`: identical every tick for 1100 ticks; 17/17 mutants. Workspace tests and clippy clean.
+
+### Next 3 steps
+1. Skeletons (bow goal needs a target: idle), spiders (old-AI-style climbing, `aiEnabled` false), creepers (swell goal).
+2. Lava, drowning and the void for living entities; experience orbs (animals bred / killed by players later).
+3. Squid (old AI in water).
+
 ## Session 31 — 2026-10-11: pigs, cows, sheep (D76)
 
 ### What changed

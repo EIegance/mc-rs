@@ -376,7 +376,7 @@ pub enum Entity {
     Thrown(ThrownEntity),
     Arrow(ArrowEntity),
     Bat(BatEntity),
-    Animal(AnimalEntity),
+    PathMob(PathMob),
 }
 
 /// A goal of a mob's goal selector, with its own state.
@@ -392,6 +392,11 @@ pub enum Goal {
     LookAtPlayer,
     LookAround { dx: f64, dz: f64, time: i32 },
     EatGrass { timer: i32 },
+    BreakDoor,
+    MeleeAttack,
+    /// `WanderThroughVillageGoal` (move towards the restriction).
+    MoveTowardsRestriction,
+    WanderThroughVillageAtNight,
 }
 
 impl Goal {
@@ -399,10 +404,10 @@ impl Goal {
     pub fn controls(&self) -> i32 {
         match self {
             Goal::Swim => 4,
-            Goal::EscapeDanger | Goal::WanderAround { .. } => 1,
+            Goal::EscapeDanger | Goal::WanderAround { .. } | Goal::MoveTowardsRestriction | Goal::WanderThroughVillageAtNight => 1,
             Goal::PlayerControl | Goal::EatGrass { .. } => 7,
-            Goal::AnimalBreed | Goal::Tempt { .. } | Goal::LookAround { .. } => 3,
-            Goal::FollowParent => 0,
+            Goal::AnimalBreed | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack => 3,
+            Goal::FollowParent | Goal::BreakDoor => 0,
             Goal::LookAtPlayer => 2,
         }
     }
@@ -419,19 +424,20 @@ pub struct GoalSelector {
 
 /// The animals ported so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AnimalKind {
+pub enum MobKind {
     Chicken,
     Pig,
     Cow,
     Sheep,
+    Zombie,
 }
 
-/// An `AnimalEntity` (`PassiveEntity`, `PathFinderMobEntity`, `MobEntity`) of one of the kinds: chicken (0.3 x 0.7,
+/// A `PathFinderMobEntity` (`MobEntity`) of one of the kinds - animals (`AnimalEntity`, `PassiveEntity`): chicken (0.3 x 0.7,
 /// 4 health, speed 0.25, flaps, lays eggs), pig (0.9 x 0.9, 10, 0.25), cow (0.9 x 1.3, 10, 0.2F), sheep (0.9 x 1.3, 8,
-/// 0.23F, eats grass).
+/// 0.23F, eats grass) - or monsters (`MonsterEntity`): zombie (0.6 x 1.8, 20, 0.23F, armor 2, burns in daylight).
 #[derive(Clone, Debug)]
-pub struct AnimalEntity {
-    pub kind: AnimalKind,
+pub struct PathMob {
+    pub kind: MobKind,
     pub base: EntityBase,
     pub living: LivingBase,
     pub mob: MobBase,
@@ -462,6 +468,8 @@ pub enum Loot {
     Pig { saddled: bool },
     Cow,
     Sheep { sheared: bool, color: i32 },
+    /// `MobEntity.dropItems` of `getDropItem` (rotten flesh): `nextInt(3)` of them.
+    Zombie,
 }
 
 /// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.
@@ -515,6 +523,8 @@ pub struct LivingBase {
     pub loot: Loot,
     /// `takeFallDamage` hurts (not a chicken's).
     pub fall_damage: bool,
+    /// `getArmorProtection` (a zombie's natural 2).
+    pub armor: i32,
     /// Kind flags: `makesSteps`, `LivingEntity.checkFallDamage` not overridden away (bats), pushes others.
     pub makes_steps: bool,
     pub checks_fall: bool,
@@ -578,6 +588,7 @@ impl LivingBase {
             death_ticks: 0,
             loot: Loot::None,
             fall_damage: true,
+            armor: 0,
             makes_steps: true,
             checks_fall: true,
             pushes: true,
@@ -801,7 +812,7 @@ impl Entity {
             Entity::Thrown(t) => &t.base,
             Entity::Arrow(a) => &a.base,
             Entity::Bat(b) => &b.base,
-            Entity::Animal(c) => &c.base,
+            Entity::PathMob(c) => &c.base,
         }
     }
 
@@ -813,7 +824,7 @@ impl Entity {
             Entity::Thrown(t) => &mut t.base,
             Entity::Arrow(a) => &mut a.base,
             Entity::Bat(b) => &mut b.base,
-            Entity::Animal(c) => &mut c.base,
+            Entity::PathMob(c) => &mut c.base,
         }
     }
 
@@ -824,14 +835,14 @@ impl Entity {
             Entity::PrimedTnt(t) => !t.base.removed,
             Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) => false,
             Entity::Bat(b) => !b.base.removed,
-            Entity::Animal(c) => !c.base.removed,
+            Entity::PathMob(c) => !c.base.removed,
         }
     }
 
     /// `isPushable()`: living entities while alive, except bats.
     pub fn is_pushable(&self) -> bool {
         match self {
-            Entity::Animal(c) => !c.base.removed,
+            Entity::PathMob(c) => !c.base.removed,
             _ => false,
         }
     }

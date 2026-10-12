@@ -348,6 +348,12 @@ fn animals_match_oracle() {
     check_impl("worldanimals.golden", 42, 1100, false, false, false, "animals");
 }
 
+/// Zombies (seed 42, boot Random): 12 pens, half roofed, pools, cacti; in waves; burning in daylight (D78).
+#[test]
+fn zombies_match_oracle() {
+    check_impl("worldzombies.golden", 42, 1100, false, false, false, "zombies");
+}
+
 /// Primed TNT and explosions (seed 42): 16 TNT sites with chains, items, sand, a powered TNT block.
 #[test]
 fn tnt_matches_oracle() {
@@ -809,7 +815,7 @@ fn mob_fields(world: &mc_core::world::World) -> Vec<Vec<String>> {
     for id in &world.entity_order {
         let (e, l) = match &world.entity_map[id] {
             mc_core::entity::Entity::Bat(b) => (&b.base, &b.living),
-            mc_core::entity::Entity::Animal(c) => (&c.base, &c.living),
+            mc_core::entity::Entity::PathMob(c) => (&c.base, &c.living),
             _ => continue,
         };
         if e.removed {
@@ -830,7 +836,7 @@ fn mob_state(world: &mc_core::world::World) -> (i32, i64) {
     for id in &world.entity_order {
         let (e, l, roosting) = match &world.entity_map[id] {
             mc_core::entity::Entity::Bat(b) => (&b.base, &b.living, Some(b.roosting)),
-            mc_core::entity::Entity::Animal(c) => (&c.base, &c.living, None),
+            mc_core::entity::Entity::PathMob(c) => (&c.base, &c.living, None),
             _ => continue,
         };
         if e.removed {
@@ -1216,7 +1222,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let hoppers = variant == "hoppers";
     let dispensers = variant == "dispensers";
     let bats = variant == "bats";
-    let chickens = variant == "chickens" || variant == "animals";
+    let chickens = variant == "chickens" || variant == "animals" || variant == "zombies";
     let mobs = bats || chickens;
     let circuits = variant == "circuits" || furnaces || hoppers || dispensers || mobs;
     let entities = variant == "entities" || tnt || pistons || furnaces || hoppers || dispensers || mobs;
@@ -1227,10 +1233,10 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         .map(|r| [r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), if r.tokens.len() > 4 { r.v(4).i() } else { 0 }])
         .collect();
     let spawn_chicken = |w: &mut mc_core::world::World, c: &[i32; 5]| {
-        use mc_core::entity::AnimalKind as K;
-        let kind = [K::Chicken, K::Pig, K::Cow, K::Sheep][c[4] as usize];
+        use mc_core::entity::MobKind as K;
+        let kind = [K::Chicken, K::Pig, K::Cow, K::Sheep, K::Zombie][c[4] as usize];
         let e = w.new_animal(kind, c[1] as f64 + 0.5, c[2] as f64, c[3] as f64 + 0.5);
-        w.add_entity(mc_core::entity::Entity::Animal(e));
+        w.add_entity(mc_core::entity::Entity::PathMob(e));
     };
     // item entities of the hopper areas: (tick, x, y, z, item, count), dropped at (x + 0.5, y + 1.25, z + 0.5)
     let circuit_entities: Vec<[i32; 6]> = records
@@ -1442,7 +1448,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                         let want: Vec<String> = (2..15).map(|j| format!("{:?}", g.v(j))).collect();
                         let have: Vec<String> = ours.get(i).cloned().unwrap_or_default();
                         if want != have {
-                            let living: Vec<_> = world.entity_order.iter().filter(|id| matches!(&world.entity_map[*id], mc_core::entity::Entity::Bat(b) if !b.base.removed) || matches!(&world.entity_map[*id], mc_core::entity::Entity::Animal(a) if !a.base.removed)).collect();
+                            let living: Vec<_> = world.entity_order.iter().filter(|id| matches!(&world.entity_map[*id], mc_core::entity::Entity::Bat(b) if !b.base.removed) || matches!(&world.entity_map[*id], mc_core::entity::Entity::PathMob(a) if !a.base.removed)).collect();
                             eprintln!("{:#?}", world.entity_map[living[i]]);
                             panic!("tick {}: mob {i} differs
  want {want:?}

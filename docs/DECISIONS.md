@@ -1472,3 +1472,21 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
 - **Oracle:** `worldanimals` spawns a third of the animals 3 to 14 blocks up: a pig, a cow and a sheep die of the fall
   (porkchop, beef, wool); every tick identical for 1100 ticks. 6 of 6 mutants caught (threshold, the chicken's
   override, the distance reset, the pig's count, the sheep's shear check, the drops).
+
+## D78. Zombies; fire and cactus damage
+- **What:** the path-finding mob struct is now `entity::PathMob` with `MobKind` (the animals and `Zombie`). The zombie:
+  0.6 x 1.8, 20 health, speed 0.23F, follow range 40, natural armor 2, can open doors (path finding), ambient interval
+  80; `initAttributes` draws the reinforcements chance (`nextDouble`) before the living constructor's `Math.random`;
+  goals swim, break door, two melee attacks, move towards restriction, wander through the village at night, wander,
+  look at player, look around (without players, villagers, villages or doors only the swim / wander / look ones ever
+  start; the door check reads the blocks; the target goals never start and draw nothing). `mobTick`: daylight burning
+  (sunny, brighter than 0.5 at 0.66 of its height, `nextFloat() * 30 < (b - 0.4) * 2`, open sky: on fire for 8 s), then
+  `MonsterEntity`'s arm swing and `farFromPlayerTicks += 2` in the light (so wandering stops sooner); peaceful removes
+  it. Drops `nextInt(3)` rotten flesh. Pathfinding favour `0.5 - brightness`.
+- **Damage:** burning living entities take ON_FIRE 1 (bypasses armor) every 20 ticks in `baseTick`; a move's cactus /
+  fire damage (CACTUS, IN_FIRE: armor applies, `(25 - armor) / 25`) and the fizz of a burning entity put out (water
+  flag or rain: 2 floats) are applied in order.
+- **Oracle:** suite `worldzombies` (variant "zombies", boot Random, 1100 ticks): 12 walled pens, half roofed, pools,
+  cacti on sand, zombies in waves; many burn, 11 rotten flesh drop. Every tick identical. 17 of 17 mutants caught (fire
+  cadence and amount, armor, cactus through armor, the reinforcement draw, burn chance / sky / duration, the light
+  counter, drops, favour, brightness height, the fizz draws, ambient interval, speed as float, follow range).
