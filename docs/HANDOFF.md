@@ -142,7 +142,13 @@ world view are not differential-tested yet; the world view is a stand-in rendere
 
 ## 4. Next steps (in order)
 
-**Session 33 state (read first):** entities now include arrows, bats, chickens, pigs, cows, sheep, zombies, skeletons,
+**Session 36 state (read first):** the Rust server now has a networked player: crates `mc-net` (packets) and `mc-server` (join,
+chunk map, tracker, movement; see D84-D87 and `docs/PROGRESS.md` session 36). Differential tests: `cargo test -p mc-server --release`
+(needs the goldens `worldjoin`, `worldfly*`; `python -I tools/scripts/oracle.py worldjoin worldfly worldflyn worldflyw worldflys
+worldentitynbt`). The flight tests compare packets until the first entity the port does not have (the probe records every entity
+added: `entadd`); extend the port, raise the `min_ticks` in `tests/oracle_fly.rs`. Observer effect: probe code that asks for
+identity hashes changes the original's later `HashSet` orders - the goldens record what the run had (`tickorder`, `attrhash`).
+**Session 33 state:** entities now include arrows, bats, chickens, pigs, cows, sheep, zombies, skeletons,
 creepers (`world/{projectiles, mobs, ai}.rs`; suites `worlddispensers`, `worldbats`, `worldchickens`, `worldanimals`,
 `worldzombies`, `worldmonsters`, all with the oracle's boot Random and pinned `Math.random`, D69 / D73). Immediate
 to-do: the mutation re-run of D80 (the D71-D79 mutant claims are void), then spiders (old AI). On a `mobstate`

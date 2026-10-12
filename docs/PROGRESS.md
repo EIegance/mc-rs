@@ -3,6 +3,34 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 36 — 2026-10-11: players join, move and fly; the tracker; entities as NBT (D85, D86, D87)
+
+### What changed
+- New crates: `mc-net` (all 82 packet codecs, D84) and `mc-server` (D85-D87): `PlayerManager.onLogin`, `ChunkMap` (holders, 5 chunks a
+  tick, block-change packets, unload on leaving the view), `EntityMap` / `TrackedEntity` (adds, moves, velocity, data, attributes
+  by identity-hash order), keep-alives, time sync, `handlePlayerMove` and `tickPlayer`, hunger.
+- `mc-core`: `Entity::Player`, `ServerHooks` (player tick and chunk-map tick run inside `World.tickEntities` / `tick_server`),
+  logged `notifyBlockChanged` / entity events, chunk unload + save + reload (`write_nbt` / `load_nbt`), entity NBT
+  (`entity_nbt.rs`), population animals as entities, `MobEntity.checkDespawn` with players, `spawn-animals`, chest first tick,
+  `markDamaged` for fire damage.
+- Oracle: suites `packets`, `worldjoin`, `worldfly`, `worldflyn/w/s`, `worldentitynbt` (PlayerProbe, EntityNbtProbe); mobstate2
+  (the rest of each living entity's tick state) for the mob suites.
+
+### Verified
+- `oracle_packets`: 3931 records. `oracle_join`: every packet of 300 ticks after a login. `oracle_fly*`: 23 / 68 / 42 / 14 ticks of
+  flights (player state, chunk streaming, unload / reload, spawned animals, falling blocks), identical up to the first unported
+  thing. `oracle_entity_nbt`: 93 entities of 14 kinds. All workspace tests and clippy pass.
+- Mutants: the packet codec run was never completed (D84 "mutants pending"); the mob mutant triage (98 survivors of 174) is open.
+
+### Not done / known gaps
+- The flights end at the first chest minecart (mineshaft), horse, wolf or container drop with an unseeded Random; entity events, sounds
+  and world events are not packets yet; mobs do not react to players (look, tempt, attack); no second dimension.
+
+### Next 3 steps
+1. Minecarts (chest, rideable) with rails physics, then horses / wolves / villagers (village generation) so flights run longer.
+2. Player-aware AI (looking at, tempting, targeting, attacking) and the entity-event / sound / world-event packets.
+3. Block interaction (dig, place, use), inventory clicks, then natural spawning.
+
 ## Session 35 — 2026-10-11: spiders, hazards, squids notes; the protocol codec (D82, D83, D84)
 
 ### What changed
