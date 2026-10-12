@@ -349,14 +349,20 @@ impl Net {
         removed
     }
 
-    /// `ServerPlayNetworkHandler.handlePlayerHandAction(packet)` (actions 0 to 2; dropping items and releasing a used
-    /// item are not ported).
+    /// `ServerPlayNetworkHandler.handlePlayerHandAction(packet)` (actions 0 to 5; the distance and height checks are
+    /// for actions 0 to 2 only).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_hand_action(&mut self, world: &mut World, idx: usize, action: i32, x: i32, y: i32, z: i32, face: i32) {
         let eid = self.players[idx].eid;
         // (updateLastActionTime: the idle timeout is not ported)
         match action {
-            3 | 4 => panic!("dropping items is not ported"),
+            3 | 4 => {
+                // dropItem(whole: action 3, the whole selected stack; action 4, one item): the stack leaves the slot,
+                // the item entity is spawned (the slot's change reaches the client at the tick's listener update)
+                with_player(world, eid, |w, p| w.player_drop_selected_item(p, action == 3));
+                self.drain_entity_events(world);
+                return;
+            }
             5 => {
                 // ServerPlayerEntity.stopUsingItem: a bow shoots, then the item in use is cleared
                 with_player(world, eid, |w, p| w.player_stop_using_item(p));
