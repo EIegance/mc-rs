@@ -119,6 +119,8 @@ fn main() {
     let r = mc_jvm::JavaRandom::new(t);
     world.random_tick_lcg = r.next_int();
     world.ambient_sound_cooldown = r.next_int_bounded(12000);
+    // the container blocks' own Randoms (unseeded in the original)
+    world.container_seed = r.next_long();
     world.init_weather_and_darkness();
     let mut server = Server::new(world, view, max, 16);
     server.net().net_mode = true;

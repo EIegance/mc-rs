@@ -281,6 +281,9 @@ pub struct World {
     pub pending_pins: Vec<(u64, bool)>,
     /// The network id the next added entity keeps instead of its constructor's (`PlayerManager.respawn`).
     pub preset_network_id: Option<i32>,
+    /// The container blocks' own Randoms (`ChestBlock.random` ...) by block id, and the seed base they start from.
+    pub container_randoms: HashMap<i32, mc_jvm::JavaRandom>,
+    pub container_seed: i64,
     /// (network id, kind) of every entity added while `log_changes` (a debugging aid for the tests).
     pub entity_add_log: Vec<(i32, &'static str)>,
     /// The entities removed since the last drain of [`World::entity_events`] (while `log_changes`).
@@ -431,6 +434,8 @@ impl World {
             entity_events: Vec::new(),
             pending_pins: Vec::new(),
             preset_network_id: None,
+            container_randoms: HashMap::new(),
+            container_seed: 6000,
             entity_add_log: Vec::new(),
             removed_entities: HashMap::new(),
             hooks: None,

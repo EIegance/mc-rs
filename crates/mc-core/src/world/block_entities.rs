@@ -116,6 +116,39 @@ impl World {
         }
     }
 
+    /// The container block object's own Random (`ChestBlock.random` ...): one per block id, seeded 6000 + the id as the
+    /// oracle pins it (`container_seed` sets another base).
+    fn container_random(&mut self, block: i32) -> &mut mc_jvm::JavaRandom {
+        let base = self.container_seed;
+        self.container_randoms.entry(block).or_insert_with(|| mc_jvm::JavaRandom::new(base + block as i64))
+    }
+
+    /// `ChestBlock.onRemoved`'s scatter of one stack (the same in the furnace, dispenser and hopper blocks): an offset
+    /// in the block, then pieces of 10-30 thrown by Gaussians of 0.05 (+0.2 up).
+    fn container_scatter(&mut self, block: i32, x: i32, y: i32, z: i32, mut stack: ItemStack) {
+        if stack.nbt.is_some() {
+            panic!("a container's stack with tags scattering is not ported");
+        }
+        let r = self.container_random(block).clone();
+        let fx = r.next_float() * 0.8f32 + 0.1f32;
+        let fy = r.next_float() * 0.8f32 + 0.1f32;
+        let fz = r.next_float() * 0.8f32 + 0.1f32;
+        while stack.size > 0 {
+            let mut n = r.next_int_bounded(21) + 10;
+            if n > stack.size {
+                n = stack.size;
+            }
+            stack.size -= n;
+            let mut it = crate::entity::ItemEntity::new(x as f64 + fx as f64, y as f64 + fy as f64, z as f64 + fz as f64, ItemStack::new(stack.id, n, stack.metadata));
+            it.base.velocity_x = (r.next_gaussian() as f32 * 0.05f32) as f64;
+            it.base.velocity_y = (r.next_gaussian() as f32 * 0.05f32 + 0.2f32) as f64;
+            it.base.velocity_z = (r.next_gaussian() as f32 * 0.05f32) as f64;
+            it.velocity_set = true;
+            self.add_entity(crate::entity::Entity::Item(it));
+        }
+        *self.container_random(block) = r;
+    }
+
     /// `onRemoved` of the blocks with a block entity: `ChestBlock.onRemoved` (if its block entity is there: drops the
     /// items as entities - with the block object's own unseeded Random, not modelled - and
     /// `updateNeighborComparators` with the old block), then `BlockWithBlockEntity.onRemoved` -> `removeBlockEntity`.
@@ -134,14 +167,17 @@ impl World {
                 Some(other) => panic!("ClassCastException: block entity of {old} expected, got {other:?}"),
             };
             if let Some(items) = items {
-                // each non-empty stack becomes item entities (split and placed with the block's unseeded Random: not
-                // reproducible, so refused once entities tick - before that they are recorded only)
-                assert!(
-                    !(self.entities_ticked && items.iter().any(|s| s.is_some())),
-                    "a container's contents dropped while entities tick (the block's unseeded Random) is not ported"
-                );
-                for s in items.into_iter().flatten() {
-                    self.dropped_items.push((x, y, z, s));
+                if self.entities_ticked {
+                    // each non-empty stack scatters as item entities of 10-30, with the block object's own Random
+                    // (unseeded in vanilla; the oracle pins it to 6000 + the block id, see `container_random`)
+                    for s in items.into_iter().flatten() {
+                        self.container_scatter(old, x, y, z, s);
+                    }
+                } else {
+                    // (before entities tick - generation and the tests of it - the drops are recorded only)
+                    for s in items.into_iter().flatten() {
+                        self.dropped_items.push((x, y, z, s));
+                    }
                 }
                 self.update_neighbor_comparators(x, y, z, old);
             }

@@ -296,6 +296,21 @@ final class PlayerProbe {
         kr.setAccessible(true);
         ((java.util.Random) kr.get(null)).setSeed(KEEPALIVE_SEED);
 
+        // the container blocks' own Randoms (each block object makes one: where their contents scatter when broken)
+        // are pinned: 6000 + the block id
+        for (int bid : new int[]{23, 54, 61, 62, 146, 154, 158}) {
+            net.minecraft.block.Block blk = net.minecraft.block.Block.BY_ID[bid];
+            Class<?> c = blk.getClass();
+            java.lang.reflect.Field rf = null;
+            while (c != null && rf == null) {
+                for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                    if (f.getType() == java.util.Random.class && !java.lang.reflect.Modifier.isStatic(f.getModifiers())) rf = f;
+                }
+                c = c.getSuperclass();
+            }
+            rf.setAccessible(true);
+            ((java.util.Random) rf.get(blk)).setSeed(6000 + bid);
+        }
         Fake conn = new Fake(lines, tick);
         ServerPlayerEntity p = new ServerPlayerEntity(server, world, "probe", new ServerPlayerInteractionManager(world));
         lines.add("playerinfo i:" + p.networkId + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.x)) + " d:"
@@ -573,6 +588,26 @@ final class PlayerProbe {
                 cs.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
                 queue(conn, lines, 70, cs);
             }
+            if (variant.equals("breakchest") && i == 1) {
+                queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+            }
+            if (variant.equals("breakchest") && i == 2) {
+                // a filled chest 2 blocks east of the player's feet; an iron axe in the hand
+                p.inventory.items[0] = new ItemStack(258, 1, 0);
+                int cx = net.minecraft.util.math.MathHelper.floor(p.x) + 2, cy = net.minecraft.util.math.MathHelper.floor(p.y), cz = net.minecraft.util.math.MathHelper.floor(p.z);
+                world.setBlock(cx, cy, cz, 54);
+                net.minecraft.block.entity.ChestBlockEntity be = (net.minecraft.block.entity.ChestBlockEntity) world.getBlockEntity(cx, cy, cz);
+                be.setItem(0, new ItemStack(4, 40, 0));
+                be.setItem(5, new ItemStack(17, 3, 0));
+                be.setItem(13, new ItemStack(267, 1, 17));
+                tableAt = new int[]{cx, cy, cz};
+                lines.add("chestat i:" + cx + " i:" + cy + " i:" + cz);
+            }
+            if (variant.equals("breakchest")) {
+                if (i == 50) queue(conn, lines, 50, hand(0, tableAt[0], tableAt[1], tableAt[2], 1));
+                if (i >= 50 && i < 63) queue(conn, lines, i, new net.minecraft.network.packet.EntityAnimationPacket(p, 1));
+                if (i == 63) queue(conn, lines, 63, hand(2, tableAt[0], tableAt[1], tableAt[2], 1));
+            }
             if (variant.equals("table") && i == 1) {
                 queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
             }
@@ -626,7 +661,7 @@ final class PlayerProbe {
                     lines.add("clientpkt2 i:60 " + ServerProbe.hex(bo.toByteArray()));
                 }
             }
-            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death")) && i == 40) {
+            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest")) && i == 40) {
                 // a second player logs in between ticks 39 and 40 (its login packets are recorded at tick 40)
                 conn2 = new Fake(lines, tick, "sent2");
                 ServerPlayerEntity p2 = new ServerPlayerEntity(server, world, "probe2", new ServerPlayerInteractionManager(world));
