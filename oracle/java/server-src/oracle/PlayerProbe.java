@@ -551,6 +551,28 @@ final class PlayerProbe {
                     lines.add("chestgone i:75");
                 }
             }
+            if (variant.equals("death") && i == 1) {
+                queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+            }
+            if (variant.equals("death") && i == 2) {
+                p.inventory.items[0] = new ItemStack(17, 3, 0);
+                p.inventory.items[3] = new ItemStack(3, 5, 0);
+                p.inventory.armor[3] = new ItemStack(298, 1, 0);
+                lines.add("given i:2");
+            }
+            if (variant.equals("death") && i == 50) {
+                // the void takes 100: the player dies (between ticks 49 and 50)
+                boolean took = p.takeDamage(net.minecraft.entity.damage.DamageSource.OUT_OF_WORLD, 100.0F);
+                lines.add("damaged z:" + (took ? 1 : 0));
+            }
+            if (variant.equals("death") && i == 70) {
+                // the client asks to respawn
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                new DataOutputStream(bo).writeByte(1);
+                Packet cs = new net.minecraft.network.packet.ClientStatusPacket();
+                cs.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
+                queue(conn, lines, 70, cs);
+            }
             if (variant.equals("table") && i == 1) {
                 queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
             }
@@ -604,7 +626,7 @@ final class PlayerProbe {
                     lines.add("clientpkt2 i:60 " + ServerProbe.hex(bo.toByteArray()));
                 }
             }
-            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest")) && i == 40) {
+            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death")) && i == 40) {
                 // a second player logs in between ticks 39 and 40 (its login packets are recorded at tick 40)
                 conn2 = new Fake(lines, tick, "sent2");
                 ServerPlayerEntity p2 = new ServerPlayerEntity(server, world, "probe2", new ServerPlayerInteractionManager(world));

@@ -330,7 +330,7 @@ pub struct Tracked {
     riding: bool,
     pub moved: bool,
     /// The players tracking it (their network ids; a `HashSet<ServerPlayerEntity>`).
-    players: JavaHashMap<(), i32>,
+    pub(crate) players: JavaHashMap<(), i32>,
     synced: SyncedData,
     /// The item stack version the synced entry has seen.
     item_version: u32,
@@ -340,7 +340,7 @@ pub struct Tracked {
 
 /// `EntityMap`.
 pub struct EntityMap {
-    entities: JavaHashMap<Option<Tracked>, i32>,
+    pub(crate) entities: JavaHashMap<Option<Tracked>, i32>,
     view_distance: i32,
 }
 
@@ -475,6 +475,29 @@ impl Net {
         match ev {
             EntityEvent::Added(eid) => self.on_entity_added(world, eid),
             EntityEvent::Removed(eid) => self.on_entity_removed(world, eid),
+            EntityEvent::Status { entity, status } => {
+                // ServerWorld.doEntityEvent -> EntityMap.sendPacketToAll: the trackers, and a player itself
+                let pkt = mc_net::packets_gen::EntityEvent { id: entity, event: status };
+                if matches!(self.entity_map.entities.get(&entity), Some(Some(_))) {
+                    self.tracker_send(entity, &pkt);
+                }
+                if let Some(i) = self.players.iter().position(|p| p.network_id == entity) {
+                    let tick = self.ticks;
+                    self.send(i, tick, &pkt);
+                }
+            }
+            EntityEvent::Stat { player, stat, amount } => {
+                if let Some(i) = self.players.iter().position(|p| p.eid == player) {
+                    let tick = self.ticks;
+                    self.send(i, tick, &Stat { statId: stat, value: amount });
+                }
+            }
+            EntityEvent::DeathMessage { key, player } => {
+                let name = self.players.iter().find(|p| p.eid == player).map(|p| p.name.clone()).unwrap_or_default();
+                let json = crate::chat::translatable(key, None, &[&name]);
+                let tick = self.ticks;
+                self.broadcast_chat(tick, &ChatMessage { message: js(&json), system: true });
+            }
             EntityEvent::BlockEvent { x, y, z, block, kind, data } => {
                 // PlayerManager.sendPacket(x, y, z, 64, ...): to every player within 64
                 let tick = self.ticks;
@@ -580,7 +603,7 @@ impl Net {
         }
     }
 
-    fn on_entity_removed(&mut self, world: &mut World, eid: u64) {
+    pub(crate) fn on_entity_removed(&mut self, world: &mut World, eid: u64) {
         let Some(e) = world.removed_entities.get(&eid).or_else(|| world.entity_map.get(&eid)) else { return };
         let nid = e.base().network_id;
         let is_player = matches!(e, Entity::Player(_));

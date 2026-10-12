@@ -22,6 +22,7 @@ pub mod netio;
 pub mod interact;
 pub mod chat;
 pub mod menu_net;
+pub mod respawn;
 
 /// A packet a connection was sent: when, what, and a hash of its bytes (the bytes themselves when short).
 #[derive(Clone, Debug)]
@@ -45,6 +46,8 @@ pub fn fnv(b: &[u8]) -> i64 {
 /// `ServerPlayerEntity`'s connection side and `ServerPlayNetworkHandler`'s state.
 #[derive(Debug)]
 pub struct ServerPlayer {
+    /// The connection (stays the same when a respawn gives the player a new entity).
+    pub conn: u32,
     /// The entity's id in the world.
     pub eid: u64,
     /// `Entity.networkId`.
@@ -122,6 +125,8 @@ pub struct Net {
     log_tick: Option<i32>,
     /// `AlphaWorldStorage.playerDataDir` (`players/`): player files are read on login and written on leaving / saving.
     pub player_dir: Option<std::path::PathBuf>,
+    /// The next connection number.
+    pub next_conn: u32,
 }
 
 fn js(s: &str) -> JString {
@@ -171,6 +176,7 @@ impl Net {
             departed: Vec::new(),
             log_tick: None,
             player_dir: None,
+            next_conn: 1,
         }
     }
 
@@ -248,7 +254,10 @@ impl Net {
         // the entity gets its network id when it is added; the login packet carries it, so add it first (the lists are
         // joined in vanilla's order below: nothing is observable in between)
         let network_id = world.next_network_id;
+        let conn = self.next_conn;
+        self.next_conn += 1;
         self.players.push(ServerPlayer {
+            conn,
             eid: 0,
             network_id,
             name: name.clone(),
@@ -477,17 +486,23 @@ impl Net {
             });
             due
         };
-        let eid = self.players[idx].eid;
+        let conn = self.players[idx].conn;
+        let mut idx = idx;
         for b in due {
             self.handle_incoming(world, idx, &b);
-            if self.players.get(idx).map(|p| p.eid) != Some(eid) {
+            // (a respawn moves the player to the end of the list with a new entity)
+            match self.players.iter().position(|p| p.conn == conn) {
+                Some(i) => idx = i,
                 // disconnected while handling: (a closed socket reads nothing more) the handler's tick still runs to its
                 // end on the departed player
-                break;
+                None => break,
             }
         }
-        let gone = self.players.get(idx).map(|p| p.eid) != Some(eid);
-        let sp = if gone { self.departed.iter_mut().rev().find(|p| p.eid == eid).expect("the departed player") } else { &mut self.players[idx] };
+        let here = self.players.iter().position(|p| p.conn == conn);
+        let sp = match here {
+            Some(i) => &mut self.players[i],
+            None => self.departed.iter_mut().rev().find(|p| p.conn == conn).expect("the departed player"),
+        };
         let due_keepalive = sp.handler_ticks - sp.last_keepalive > 20;
         if due_keepalive {
             sp.last_keepalive = sp.handler_ticks;
@@ -498,7 +513,7 @@ impl Net {
         if due_keepalive {
             let id = self.keepalive_random.next_int();
             sp.keepalive_sent = Some((std::time::Instant::now(), id));
-            self.send_eid(eid, tick, &KeepAlive { timeMillis: id });
+            self.send_conn(conn, tick, &KeepAlive { timeMillis: id });
         }
     }
 
@@ -515,10 +530,10 @@ impl Net {
         }
     }
 
-    /// [`Net::send`] to the player with entity id `eid`, connected or departed (a handler that disconnected its player
+    /// [`Net::send`] to the player on connection `conn`, connected or departed (a handler that disconnected its player
     /// still sends until its tick ends).
-    pub(crate) fn send_eid(&mut self, eid: u64, tick: i32, packet: &dyn Packet) {
-        if let Some(i) = self.players.iter().position(|p| p.eid == eid) {
+    pub(crate) fn send_conn(&mut self, conn: u32, tick: i32, packet: &dyn Packet) {
+        if let Some(i) = self.players.iter().position(|p| p.conn == conn) {
             return self.send(i, tick, packet);
         }
         let tick = self.log_tick.unwrap_or(tick);
@@ -526,7 +541,7 @@ impl Net {
         packet.write(&mut o).expect("a server packet encodes");
         let keep = o.buf.len() <= self.keep_bytes_up_to;
         let net_mode = self.net_mode;
-        let p = self.departed.iter_mut().rev().find(|p| p.eid == eid).expect("the departed player");
+        let p = self.departed.iter_mut().rev().find(|p| p.conn == conn).expect("the departed player");
         if net_mode {
             p.outbox.push(packet.id());
             p.outbox.extend_from_slice(&o.buf);
@@ -618,6 +633,18 @@ impl Server {
         })
     }
 
+    /// The player `idx` takes damage between ticks (logged at `tick`), as `takeDamage` from outside the tick.
+    pub fn damage_player_at(&mut self, idx: usize, tick: i32, source: mc_core::world::mining::PlayerDamage, amount: f32) -> bool {
+        self.with_net(|net, world| {
+            net.log_tick = Some(tick);
+            let eid = net.players[idx].eid;
+            let r = handler::with_player(world, eid, |w, p| w.player_take_damage(p, source, amount));
+            net.drain_entity_events(world);
+            net.log_tick = None;
+            r
+        })
+    }
+
     /// `PlayerManager.saveAll()`.
     pub fn save_players(&mut self) {
         self.with_net(|net, world| net.save_all_players(world));
@@ -650,9 +677,9 @@ impl Server {
         self.with_net(|net, world| net.entity_map_tick(world));
         self.with_net(|net, world| {
             // (ConnectionListener's handler list: a player disconnected on the way leaves the list, the rest go on)
-            let eids: Vec<u64> = net.players.iter().map(|p| p.eid).collect();
-            for eid in eids {
-                if let Some(i) = net.players.iter().position(|p| p.eid == eid) {
+            let conns: Vec<u32> = net.players.iter().map(|p| p.conn).collect();
+            for conn in conns {
+                if let Some(i) = net.players.iter().position(|p| p.conn == conn) {
                     net.handler_tick(world, i);
                 }
             }

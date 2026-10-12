@@ -69,8 +69,8 @@ struct Conn {
     /// Bytes to write (already encrypted when encryption is on).
     wbuf: Vec<u8>,
     close_after_flush: bool,
-    /// The player's entity id once logged in.
-    player: Option<u64>,
+    /// The player's connection number once logged in.
+    player: Option<u32>,
     unported_seen: std::collections::BTreeSet<u8>,
 }
 
@@ -160,11 +160,11 @@ impl Listener {
             // a connection that ends while its player is in the game: onDisconnect
             if let Some(eid) = c.player.take() {
                 let net = server.net();
-                if let Some(idx) = net.players.iter().position(|p| p.eid == eid) {
+                if let Some(idx) = net.players.iter().position(|p| p.conn == eid) {
                     let t = net.ticks;
                     server.lost_connection(idx, t);
                 }
-                server.net().departed.retain(|p| p.eid != eid);
+                server.net().departed.retain(|p| p.conn != eid);
             }
         }
         conns.retain(|c| c.state != State::Closed);
@@ -228,7 +228,7 @@ impl Listener {
                 } else {
                     eprintln!("{name} [{}] logged in", c.addr);
                     let idx = server.login(&name);
-                    c.player = Some(server.net().players[idx].eid);
+                    c.player = Some(server.net().players[idx].conn);
                     c.state = State::Play;
                 }
             } else if c.ticks > 600 {
@@ -237,9 +237,9 @@ impl Listener {
         }
         if let Some(eid) = c.player {
             let net = server.net();
-            let out = if let Some(p) = net.players.iter_mut().find(|p| p.eid == eid) {
+            let out = if let Some(p) = net.players.iter_mut().find(|p| p.conn == eid) {
                 std::mem::take(&mut p.outbox)
-            } else if let Some(i) = net.departed.iter().position(|p| p.eid == eid) {
+            } else if let Some(i) = net.departed.iter().position(|p| p.conn == eid) {
                 // the server let the player go (a kick): what it was sent last, then the connection closes
                 let p = net.departed.remove(i);
                 c.player = None;
@@ -273,9 +273,9 @@ impl Listener {
     fn handle(&self, c: &mut Conn, server: &mut Server, next_tick: i32, id: u8, raw: &[u8]) {
         match c.state {
             State::Play => match id {
-                0 | 3 | 10..=16 | 18 | 19 | 101 | 102 | 106 | 204 | 250 => {
+                0 | 3 | 10..=16 | 18 | 19 | 101 | 102 | 106 | 204 | 205 | 250 => {
                     if let Some(eid) = c.player {
-                        if let Some(idx) = server.net().players.iter().position(|p| p.eid == eid) {
+                        if let Some(idx) = server.net().players.iter().position(|p| p.conn == eid) {
                             server.queue_incoming(idx, next_tick, raw.to_vec());
                         }
                     }

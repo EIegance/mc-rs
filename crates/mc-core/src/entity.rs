@@ -368,6 +368,8 @@ pub struct ItemEntity {
     pub random: mc_jvm::JavaRandom,
     /// How many times `setItem` ran (each updates and dirties the stack's synced entry).
     pub synced_version: u32,
+    /// The creator set the x / z velocity after the constructor's `Math.random` ones (a player's drop).
+    pub velocity_set: bool,
 }
 
 impl ItemEntity {
@@ -379,7 +381,7 @@ impl ItemEntity {
         base.eye_height = base.height / 2.0;
         base.set_position(x, y, z);
         base.velocity_y = 0.2f32 as f64;
-        Self { base, stack, age: 0, pickup_delay: 0, health: 5, random: mc_jvm::JavaRandom::new(0), synced_version: 1 }
+        Self { base, stack, age: 0, pickup_delay: 0, health: 5, random: mc_jvm::JavaRandom::new(0), synced_version: 1, velocity_set: false }
     }
 }
 

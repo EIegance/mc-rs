@@ -73,6 +73,10 @@ impl World {
         self.entity_randoms += 1;
         e.base_mut().network_id = self.next_network_id;
         self.next_network_id += 1;
+        // (a respawned player keeps its old id: the constructor still took the next one)
+        if let Some(id) = self.preset_network_id.take() {
+            e.base_mut().network_id = id;
+        }
         // and its constructor's Math.random() calls were made (D73): they set the values the entity has when it is
         // added (an item's yaw and, unless the creator gave it a velocity, x / z velocity; a TNT's)
         match &mut e {
@@ -81,7 +85,7 @@ impl World {
                 it.base.yaw = (self.math_random.next_double() * 360.0) as f32;
                 let vx = (self.math_random.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
                 let vz = (self.math_random.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
-                if it.base.velocity_y == 0.2f32 as f64 {
+                if it.base.velocity_y == 0.2f32 as f64 && !it.velocity_set {
                     it.base.velocity_x = vx;
                     it.base.velocity_z = vz;
                 }
@@ -188,6 +192,22 @@ impl World {
     }
 
     /// `WorldChunk.removeEntity(entity, chunkY)` (`List.remove(Object)`: the first occurrence).
+    /// `World.removeEntityNow(entity)`: removed, out of its chunk section and the list at once. (Its
+    /// `notifyEntityRemoved` comes after the caller's own `EntityMap.onEntityRemoved` - the respawn - and changes
+    /// nothing: not sent.)
+    pub fn remove_entity_now(&mut self, id: u64) -> Option<Entity> {
+        let b = self.entity_map.get_mut(&id)?.base_mut();
+        b.removed = true;
+        let (in_chunk, cx, cy, cz) = (b.in_chunk, b.chunk_x, b.chunk_y, b.chunk_z);
+        if in_chunk && self.is_chunk_loaded_at(cx, cz) {
+            self.section_remove(id, cx, cy, cz);
+        }
+        if let Some(p) = self.entity_order.iter().position(|&e| e == id) {
+            self.entity_order.remove(p);
+        }
+        self.entity_map.remove(&id)
+    }
+
     fn section_remove(&mut self, id: u64, cx: i32, cy: i32, cz: i32) {
         if let Some(s) = self.entity_sections.get_mut(&(cx, cz)) {
             let list = &mut s[cy.clamp(0, 15) as usize];

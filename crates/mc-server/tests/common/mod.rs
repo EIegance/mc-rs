@@ -14,6 +14,7 @@ pub struct Run {
     pub server: Server,
     pub idx: usize,
     pub eid: u64,
+    pub conn: u32,
 }
 
 /// Starts seed 3's world, warms it up, drops its entities, and logs "probe" in.
@@ -67,7 +68,8 @@ pub fn start(file: &str) -> Run {
         _ => unreachable!(),
     }
     assert_eq!(server.world.entity_randoms, info.v(4).i() as i64, "entity Randoms made");
-    Run { records, server, idx, eid }
+    let conn = server.net().players[idx].conn;
+    Run { records, server, idx, eid, conn }
 }
 
 type Want = (u8, usize, i64, Option<Vec<u8>>);
@@ -98,8 +100,10 @@ pub fn want_for_tag(records: &[Record], t: i32, tag: &str) -> Vec<Want> {
 
 /// Compares the packets sent to the player at tick `t` with the original's.
 pub fn compare(run: &mut Run, t: i32, ignore: &[u8]) {
-    let idx = run.idx;
-    let sent = run.server.net().players[idx].sent.clone();
+    // the first player's connection (a respawn moves it to the end of the list)
+    let conn = run.conn;
+    let net = run.server.net();
+    let sent = net.players.iter().chain(net.departed.iter()).find(|p| p.conn == conn).expect("the first player").sent.clone();
     compare_sent(&run.records, &sent, t, "sent", ignore);
 }
 

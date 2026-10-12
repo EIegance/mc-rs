@@ -347,3 +347,147 @@ impl World {
         self.add_entity(Entity::Item(it));
     }
 }
+
+
+/// A damage source the player can take (only those without an attacker are ported).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlayerDamage {
+    /// `DamageSource.OUT_OF_WORLD`: bypasses armour (no exhaustion) and invulnerability.
+    OutOfWorld,
+    /// `DamageSource.FALL`: bypasses armour.
+    Fall,
+}
+
+impl PlayerDamage {
+    fn name(self) -> &'static str {
+        match self {
+            PlayerDamage::OutOfWorld => "death.attack.outOfWorld",
+            PlayerDamage::Fall => "death.attack.fall",
+        }
+    }
+}
+
+impl World {
+    /// `ServerPlayerEntity.takeDamage` -> `PlayerEntity.takeDamage` -> `LivingEntity.takeDamage` for a source with no
+    /// attacker: spawn protection (not against the void), the invulnerability window, `applyDamage` (the damage-taken
+    /// stat), the hurt status, `markDamaged`, the hurt or death sound (to the others), `die`.
+    pub fn player_take_damage(&mut self, p: &mut PlayerEntity, source: PlayerDamage, amount: f32) -> bool {
+        // isInvulnerable (the entity flag) / abilities.invulnerable unless the source bypasses it
+        if p.base.invulnerable || p.abilities.invulnerable && source != PlayerDamage::OutOfWorld {
+            return false;
+        }
+        // ServerPlayerEntity: spawn protection (pvp and fall: not the case)
+        if p.spawn_protection_ticks > 0 && source != PlayerDamage::OutOfWorld {
+            return false;
+        }
+        let l = &mut p.living;
+        l.far_from_player_ticks = 0;
+        if l.health <= 0.0 {
+            return false;
+        }
+        if amount == 0.0 {
+            return false;
+        }
+        l.walk_animation_speed = 1.5;
+        let mut fresh = true;
+        if l.invulnerable_timer as f32 > 20.0f32 / 2.0f32 {
+            if amount <= l.last_damage_taken {
+                return false;
+            }
+            let d = amount - l.last_damage_taken;
+            self.player_apply_damage(p, d);
+            p.living.last_damage_taken = amount;
+            fresh = false;
+        } else {
+            p.living.last_damage_taken = amount;
+            p.living.prev_health = p.living.health;
+            p.living.invulnerable_timer = 20;
+            self.player_apply_damage(p, amount);
+            p.living.damaged_timer = 10;
+            p.living.damaged_time = 10;
+        }
+        p.living.damaged_swing_dir = 0.0;
+        let nid = p.base.network_id;
+        if fresh {
+            self.entity_notify(EntityEvent::Status { entity: nid, status: 2 });
+            // markDamaged: knockback resistance 0
+            p.living.random.next_double();
+            p.base.damaged = true;
+            p.living.damaged_swing_dir = ((self.math_random.next_double() * 2.0) as i32 * 180) as f32;
+        }
+        if p.living.health <= 0.0 {
+            if fresh {
+                self.player_sound(p, "damage.hit");
+            }
+            self.player_die(p, source);
+        } else if fresh {
+            self.player_sound(p, "damage.hit");
+        }
+        true
+    }
+
+    /// `PlayerEntity.playSound(name, getSoundVolume(), getSoundPitch())`: to the other players.
+    fn player_sound(&mut self, p: &mut PlayerEntity, name: &'static str) {
+        let r = &p.living.random;
+        let pitch = (r.next_float() - r.next_float()) * 0.2f32 + 1.0f32;
+        let (x, y, z, nid) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z, p.base.network_id);
+        self.entity_notify(EntityEvent::Sound { name, x, y, z, volume: 1.0f32, pitch, except: Some(nid) });
+    }
+
+    /// `PlayerEntity.applyDamage` for a source that bypasses armour: absorption first, then health, the damage tracker
+    /// (its death message) and the damage-taken statistic (tenths, rounded).
+    fn player_apply_damage(&mut self, p: &mut PlayerEntity, damage: f32) {
+        if p.abilities.invulnerable {
+            return;
+        }
+        let l = &mut p.living;
+        let rest = (damage - l.absorption).max(0.0);
+        l.absorption = (l.absorption - (damage - rest)).max(0.0);
+        if rest != 0.0 {
+            // addFatigue(source.getExhaustion()): 0 for these sources
+            let h = l.health;
+            l.health = (h - rest).clamp(0.0, l.max_health);
+            if rest < 3.4028235E37f32 {
+                let id = p.base.id;
+                self.entity_notify(EntityEvent::Stat { player: id, stat: 2021, amount: (rest * 10.0f32 + 0.5f32).floor() as i32 });
+            }
+        }
+    }
+
+    /// `ServerPlayerEntity.die(source)`: the death message, the inventory dropped (`dropAll`), the deaths statistic.
+    fn player_die(&mut self, p: &mut PlayerEntity, source: PlayerDamage) {
+        let id = p.base.id;
+        self.entity_notify(EntityEvent::DeathMessage { key: source.name(), player: id });
+        // (keepInventory is off) PlayerInventory.dropAll: the main slots, then the armour, each dropItem(stack, true)
+        for i in 0..36 {
+            if let Some(s) = p.inventory.items[i].take() {
+                self.player_drop_dead(p, s);
+            }
+        }
+        for i in 0..4 {
+            if let Some(s) = p.inventory.armor[i].take() {
+                self.player_drop_dead(p, s);
+            }
+        }
+        // (no scoreboard objectives, no attacker)
+        self.entity_notify(EntityEvent::Stat { player: id, stat: 2022, amount: 1 });
+    }
+
+    /// `PlayerEntity.dropItem(stack, true)`: scattered around the player by its Random, rising at 0.2.
+    fn player_drop_dead(&mut self, p: &mut PlayerEntity, stack: crate::item::ItemStack) {
+        if stack.size == 0 {
+            return;
+        }
+        let y = p.base.y - 0.3f32 as f64 + 1.62f32 as f64;
+        let mut it = crate::entity::ItemEntity::new(p.base.x, y, p.base.z, stack);
+        it.pickup_delay = 40;
+        let r = &p.living.random;
+        let f = r.next_float() * 0.5f32;
+        let g = r.next_float() * std::f32::consts::PI * 2.0f32;
+        it.base.velocity_x = (-crate::math_helper::sin(g) * f) as f64;
+        it.base.velocity_z = (crate::math_helper::cos(g) * f) as f64;
+        it.base.velocity_y = 0.2f32 as f64;
+        it.velocity_set = true;
+        self.add_entity(Entity::Item(it));
+    }
+}

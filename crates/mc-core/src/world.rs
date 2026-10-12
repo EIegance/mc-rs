@@ -186,6 +186,12 @@ pub enum EntityEvent {
     Equipment { entity: i32, slot: i32, id: i32, size: i32, meta: i32 },
     /// `ServerWorld.doBlockEvents`: an event that happened (`BlockEventPacket` to the players within 64).
     BlockEvent { x: i32, y: i32, z: i32, block: i32, kind: i32, data: i32 },
+    /// `World.doEntityEvent(entity, status)`: `EntityStatusPacket` to the trackers and, for a player, itself.
+    Status { entity: i32, status: i8 },
+    /// `ServerPlayerEntity.incrementStat` of a statistic that is not local (the player's entity id).
+    Stat { player: u64, stat: i32, amount: i32 },
+    /// `PlayerManager.sendSystemMessage(text)`: a player's death message (`death.attack.<source>` with its name).
+    DeathMessage { key: &'static str, player: u64 },
 }
 
 /// The server-side behaviour that hangs off entities the world ticks. A player's `ServerPlayerEntity.tick()` (the
@@ -273,6 +279,8 @@ pub struct World {
     /// Entities added while their Added event waits in [`World::entity_events`]: the oracle's pin (after the server's
     /// listener) is applied when the event has been handled (entity id, unpinned item velocity).
     pub pending_pins: Vec<(u64, bool)>,
+    /// The network id the next added entity keeps instead of its constructor's (`PlayerManager.respawn`).
+    pub preset_network_id: Option<i32>,
     /// (network id, kind) of every entity added while `log_changes` (a debugging aid for the tests).
     pub entity_add_log: Vec<(i32, &'static str)>,
     /// The entities removed since the last drain of [`World::entity_events`] (while `log_changes`).
@@ -422,6 +430,7 @@ impl World {
             changed_blocks: Vec::new(),
             entity_events: Vec::new(),
             pending_pins: Vec::new(),
+            preset_network_id: None,
             entity_add_log: Vec::new(),
             removed_entities: HashMap::new(),
             hooks: None,

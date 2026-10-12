@@ -166,6 +166,9 @@ WORLDS = {
     # a chest: opened, shift-clicks both ways, closed; made double, reopened, half removed under the open menu (D101)
     "worldchest": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 120 chest", "boot": True,
                    "spawn-animals": "false", "spawn-monsters": "false"},
+    # the player dies (void damage between ticks 49 and 50: drops, message) and respawns at 70 (D102)
+    "worlddeath": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 120 death", "boot": True,
+                   "spawn-animals": "false", "spawn-monsters": "false"},
     # entities of every ported kind, ticked 120 times, saved as NBT (D87)
     "worldentitynbt": {"level-seed": "42", "level-type": "DEFAULT", "mode": "entitynbt 120", "boot": True,
                        "spawn-animals": "true", "spawn-monsters": "true"},

@@ -295,6 +295,11 @@ impl Net {
                 return self.handle_chat(world, idx, &p.message);
             }
             101 => return self.handle_menu_close(world, idx),
+            205 => {
+                let mut p = mc_net::packets_gen::ClientStatus::default();
+                p.read(&mut r).expect("a well-formed packet");
+                return self.handle_client_status(world, idx, p.status);
+            }
             102 => {
                 let mut p = mc_net::packets_gen::InventoryMenuClickSlot::default();
                 p.read(&mut r).expect("a well-formed packet");
