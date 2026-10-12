@@ -88,7 +88,8 @@ impl World {
                 }
             }
         }
-        // (stuck arrows: none; equipment: none)
+        // (equipment: none)
+        Self::living_stuck_arrows_tick(&mut b.living);
         self.living_mob_tick(&mut b.base, &mut b.living, |w, base, living| {
             w.mob_server_tick_ai(base, living, &mut b.mob);
             w.bat_server_tick_ai(base, living, &mut b.roosting, &mut b.hang_pos);
@@ -103,6 +104,21 @@ impl World {
             b.base.y = floor_d(b.base.y) as f64 + 1.0 - b.base.height as f64;
         } else {
             b.base.velocity_y *= 0.6f32 as f64;
+        }
+    }
+
+    /// `LivingEntity.tick`'s stuck-arrow decay (after `Entity.tick`, before the equipment and `mobTick`): one arrow less
+    /// every `20 * (30 - n)` ticks.
+    pub(super) fn living_stuck_arrows_tick(l: &mut LivingBase) {
+        let n = l.stuck_arrows;
+        if n > 0 {
+            if l.arrow_despawn_timer <= 0 {
+                l.arrow_despawn_timer = 20 * (30 - n);
+            }
+            l.arrow_despawn_timer -= 1;
+            if l.arrow_despawn_timer <= 0 {
+                l.stuck_arrows = ((n - 1) as i8) as i32;
+            }
         }
     }
 
@@ -1414,6 +1430,7 @@ impl World {
                 c.living.breath = 300;
             }
         }
+        Self::living_stuck_arrows_tick(&mut c.living);
         let kind = c.kind;
         match kind {
             MobKind::Zombie | MobKind::Skeleton => self.zombie_mob_tick_head(&mut c.base, &mut c.living, true),

@@ -2,10 +2,17 @@
 //! whose box grown by 0.3 the path clips, collision, drag 0.99 or 0.8 in water, gravity 0.03, yaw / pitch eased from
 //! atan2) and the parts of `Entity.baseTick` they use (water splash with the entity's Random, fire, lava, the void).
 //!
-//! Not ported (panics): a throwable entering a nether portal, an egg hatching chickens (mobs), throwers.
+//! Also arrows (`ArrowEntity`) and the bow (`BowItem`, D116): drawing (`startUsing`), releasing (`stopUsing`: the charge,
+//! the shooter constructor, wear, sound, the arrow consumed), an arrow hitting a block or a living entity (damage, the
+//! stuck-arrow count, the hit sound) and being picked up again (`onPlayerCollision`).
+//!
+//! Not ported (panics): a throwable entering a nether portal, an egg hatching chickens (mobs), throwers; enchanted bows,
+//! an arrow hitting a player or a monster, an arrow without a shooter hitting a living entity.
 
+use super::mobs::Attacker;
 use super::*;
-use crate::entity::{Entity, ThrownEntity, ThrownKind};
+use crate::entity::{Entity, PlayerEntity, ThrownEntity, ThrownKind};
+use crate::item::ItemStack;
 
 impl World {
     /// `Entity.baseTick` for an entity that is not an item: `checkWaterCollisions` (the box lowered by 0.4 and shrunk by
@@ -231,7 +238,7 @@ impl World {
         let mut best = 0.0f64;
         for id in self.entities_in_box(Some(a.base.id), &area) {
             let e = &self.entity_map[&id];
-            if !e.has_collision() {
+            if !e.has_collision() || (Some(id) == a.shooter && a.in_air_ticks < 5) {
                 continue;
             }
             let g = 0.3f32 as f64;
@@ -243,21 +250,30 @@ impl World {
                 }
             }
         }
-        if hit_entity.is_some() {
+        if let Some(hid) = hit_entity {
             self.projectile_entity_hits += 1;
-            // takeDamage of a falling block or a primed TNT is false: the arrow bounces back
+            assert!(!matches!(self.entity_map[&hid], Entity::Player(_)), "an arrow hitting a player is not ported");
             let v = (a.base.velocity_x * a.base.velocity_x + a.base.velocity_y * a.base.velocity_y + a.base.velocity_z * a.base.velocity_z).sqrt() as f32;
-            let dmg = crate::math_helper::ceil_d(v as f64 * a.damage);
+            let mut dmg = crate::math_helper::ceil_d(v as f64 * a.damage);
             if a.critical {
-                a.random.next_int_bounded(dmg / 2 + 2);
+                dmg += a.random.next_int_bounded(dmg / 2 + 2);
             }
             assert!(a.base.on_fire_timer <= 0, "a burning arrow hitting an entity is not ported");
-            a.base.velocity_x *= -0.1f32 as f64;
-            a.base.velocity_y *= -0.1f32 as f64;
-            a.base.velocity_z *= -0.1f32 as f64;
-            a.base.yaw += 180.0f32;
-            a.last_yaw += 180.0f32;
-            a.in_air_ticks = 0;
+            if self.arrow_damage_entity(a, hid, dmg as f32) {
+                // (stuck arrows, the shooter's thorns check: done) the hit sound, then the arrow is gone
+                let pitch = 1.2f32 / (a.random.next_float() * 0.2f32 + 0.9f32);
+                let (x, y, z) = (a.base.x, a.base.y - a.base.eye_height as f64, a.base.z);
+                self.entity_notify(EntityEvent::Sound { name: "random.bowhit", x, y, z, volume: 1.0f32, pitch, except: None });
+                a.base.removed = true;
+            } else {
+                // takeDamage of a falling block or a primed TNT is false: the arrow bounces back
+                a.base.velocity_x *= -0.1f32 as f64;
+                a.base.velocity_y *= -0.1f32 as f64;
+                a.base.velocity_z *= -0.1f32 as f64;
+                a.base.yaw += 180.0f32;
+                a.last_yaw += 180.0f32;
+                a.in_air_ticks = 0;
+            }
         } else if let Some(h) = block_hit {
             a.block_x = h.x;
             a.block_y = h.y;
@@ -271,7 +287,9 @@ impl World {
             a.base.x -= a.base.velocity_x / len as f64 * 0.05f32 as f64;
             a.base.y -= a.base.velocity_y / len as f64 * 0.05f32 as f64;
             a.base.z -= a.base.velocity_z / len as f64 * 0.05f32 as f64;
-            a.random.next_float(); // the hit sound's pitch
+            let pitch = 1.2f32 / (a.random.next_float() * 0.2f32 + 0.9f32);
+            let (x, y, z) = (a.base.x, a.base.y - a.base.eye_height as f64, a.base.z);
+            self.entity_notify(EntityEvent::Sound { name: "random.bowhit", x, y, z, volume: 1.0f32, pitch, except: None });
             a.in_ground = true;
             a.shake = 7;
             a.critical = false;
@@ -330,6 +348,167 @@ impl World {
         a.in_water = t.in_water;
         a.last_pitch = t.last_pitch;
         a.last_yaw = t.last_yaw;
+    }
+
+    /// `ArrowEntity` hitting entity `hid`: `target.takeDamage(DamageSource.arrow(arrow, shooter), amount)` and, when it
+    /// took the damage, the stuck-arrow count of a living target (punch, the shooter's thorns check and the
+    /// hit-a-player packet do nothing here). False for a falling block or a primed TNT (their `takeDamage` is false).
+    fn arrow_damage_entity(&mut self, a: &crate::entity::ArrowEntity, hid: u64, amount: f32) -> bool {
+        let Some(mut t) = self.entity_map.remove(&hid) else { return false };
+        let attacker = |w: &World| match a.shooter {
+            Some(sid) => match w.entity_map.get(&sid) {
+                Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, z: sp.base.z, player: true },
+                _ => panic!("an arrow whose shooter is gone is not ported"),
+            },
+            None => panic!("an arrow without a shooter hitting a living entity is not ported"),
+        };
+        let took = match &mut t {
+            Entity::PathMob(m) => {
+                if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::Skeleton | crate::entity::MobKind::Creeper | crate::entity::MobKind::Spider) {
+                    panic!("an arrow hitting a monster is not ported");
+                }
+                if m.kind != crate::entity::MobKind::Squid {
+                    // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
+                    m.fast_movement_cooldown = 60;
+                    m.in_love = 0;
+                }
+                let at = attacker(self);
+                let took = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, Some(at));
+                if took {
+                    m.living.stuck_arrows = ((m.living.stuck_arrows + 1) as i8) as i32;
+                }
+                took
+            }
+            Entity::Bat(b) => {
+                let at = attacker(self);
+                let took = Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), Some(at));
+                if took {
+                    b.living.stuck_arrows = ((b.living.stuck_arrows + 1) as i8) as i32;
+                }
+                took
+            }
+            Entity::FallingBlock(_) | Entity::PrimedTnt(_) => false,
+            _ => unreachable!("an entity without collision"),
+        };
+        self.entity_map.insert(hid, t);
+        took
+    }
+
+    /// `ArrowEntity.onPlayerCollision(player)`: a stuck arrow that stopped shaking is taken into the inventory (pickup 1;
+    /// creative players take pickup 2 without an item): the pop sound, `sendPickup`, removed.
+    pub(super) fn arrow_on_player_collision(&mut self, id: u64, p: &mut PlayerEntity) {
+        let creative = p.abilities.creative_mode;
+        let Some(Entity::Arrow(a)) = self.entity_map.get_mut(&id) else { return };
+        if !(a.in_ground && a.shake <= 0) {
+            return;
+        }
+        let mut take = a.pickup == 1 || a.pickup == 2 && creative;
+        if a.pickup == 1 {
+            let mut st = ItemStack::new(262, 1, 0);
+            if !p.inventory.add_item(&mut st, creative) {
+                take = false;
+            }
+        }
+        if take {
+            let pitch = ((a.random.next_float() - a.random.next_float()) * 0.7f32 + 1.0f32) * 2.0f32;
+            let (x, y, z, nid) = (a.base.x, a.base.y - a.base.eye_height as f64, a.base.z, a.base.network_id);
+            self.entity_notify(EntityEvent::Sound { name: "random.pop", x, y, z, volume: 0.2f32, pitch, except: None });
+            // sendPickup (the arrow is not removed yet); the menu listener sees the inventory as it is now
+            self.entity_notify(EntityEvent::Pickup { item: nid, player: p.base.id, count: 1 });
+            self.pickup_snapshots.push(Box::new(p.clone()));
+            if let Some(Entity::Arrow(a)) = self.entity_map.get_mut(&id) {
+                a.base.removed = true;
+            }
+        }
+    }
+
+    /// `new ArrowEntity(world, shooter, speed)` for a player: at its eyes (`getEyeHeight()` 1.62 on the server) moved 0.16
+    /// aside and 0.1 down, along its yaw / pitch, pickup 1; the entity's Random takes the next seed and `dispense` draws
+    /// the spread (variation 1).
+    pub fn new_shot_arrow(&mut self, shooter: &PlayerEntity, speed: f32) -> crate::entity::ArrowEntity {
+        let mut a = crate::entity::ArrowEntity::new(0.0, 0.0, 0.0, self.entity_randoms);
+        a.shooter = Some(shooter.base.id);
+        a.shooter_network_id = shooter.base.network_id;
+        a.pickup = 1;
+        let (yaw, pitch) = (shooter.base.yaw, shooter.living.pitch);
+        a.base.yaw = yaw;
+        a.pitch = pitch;
+        let pi = std::f32::consts::PI;
+        let x = shooter.base.x - (crate::math_helper::cos(yaw / 180.0f32 * pi) * 0.16f32) as f64;
+        let y = shooter.base.y + 1.62f32 as f64 - 0.1f32 as f64;
+        let z = shooter.base.z - (crate::math_helper::sin(yaw / 180.0f32 * pi) * 0.16f32) as f64;
+        a.base.set_position(x, y, z);
+        a.base.eye_height = 0.0;
+        let vx = -crate::math_helper::sin(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi);
+        let vz = crate::math_helper::cos(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi);
+        let vy = -crate::math_helper::sin(pitch / 180.0f32 * pi);
+        a.dispense(vx as f64, vy as f64, vz as f64, speed * 1.5f32, 1.0f32);
+        a
+    }
+
+    /// `BowItem.startUsing`: `setItemInUse(stack, 72000)` for a creative player or one that carries an arrow. True if the
+    /// player is using an item afterwards (`hasItemInUse`).
+    pub fn player_start_bow(&mut self, p: &mut PlayerEntity) -> bool {
+        let sel = p.selected_slot as usize;
+        if (p.abilities.creative_mode || p.inventory.items.iter().any(|s| s.as_ref().is_some_and(|s| s.id == 262))) && p.item_in_use != Some(sel) {
+            p.item_in_use = Some(sel);
+            p.item_use_timer = 72000;
+            p.base.using_item = true;
+        }
+        p.item_in_use.is_some()
+    }
+
+    /// `PlayerEntity.stopUsingItem`: the item in use is released (`stopUsing`: a bow shoots), then `clearItemInUse`.
+    pub fn player_stop_using_item(&mut self, p: &mut PlayerEntity) {
+        if let Some(slot) = p.item_in_use {
+            let id = p.inventory.items[slot].as_ref().map(|s| s.id);
+            match id {
+                Some(261) => self.bow_stop_using(p, slot, p.item_use_timer),
+                Some(_) => {} // Item.stopUsing does nothing (food)
+                None => panic!("releasing an item that left its slot is not ported"),
+            }
+        }
+        Self::player_clear_item_in_use(p);
+    }
+
+    /// `BowItem.stopUsing(stack, world, player, remainingUseTime)`.
+    fn bow_stop_using(&mut self, p: &mut PlayerEntity, slot: usize, remaining: i32) {
+        assert!(p.inventory.items[slot].as_ref().expect("the bow").nbt.is_none(), "an enchanted bow is not ported");
+        let creative = p.abilities.creative_mode;
+        if !(creative || p.inventory.items.iter().any(|s| s.as_ref().is_some_and(|s| s.id == 262))) {
+            return;
+        }
+        let used = 72000 - remaining;
+        let f = used as f32 / 20.0f32;
+        let mut power = (f * f + f * 2.0f32) / 3.0f32;
+        if (power as f64) < 0.1 {
+            return;
+        }
+        if power > 1.0f32 {
+            power = 1.0f32;
+        }
+        let mut arrow = self.new_shot_arrow(p, power * 2.0f32);
+        if power == 1.0f32 {
+            arrow.critical = true;
+        }
+        // (power, punch and flame: no enchantments) the bow's wear, the shot's sound (to everyone, from the static Item.random)
+        if self.take_damage_and_break(p, slot, 1) {
+            self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16973824 + 261, amount: 1 });
+        }
+        let r = self.item_random.as_ref().expect("Item.random (unseeded, static) is not pinned");
+        let pitch = 1.0f32 / (r.next_float() * 0.4f32 + 1.2f32) + power * 0.5f32;
+        let (x, y, z) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z);
+        self.entity_notify(EntityEvent::Sound { name: "random.bow", x, y, z, volume: 1.0f32, pitch, except: None });
+        if creative {
+            arrow.pickup = 2;
+        } else if let Some(i) = p.inventory.items.iter().position(|s| s.as_ref().is_some_and(|s| s.id == 262)) {
+            let st = p.inventory.items[i].as_mut().unwrap();
+            st.size -= 1;
+            if st.size <= 0 {
+                p.inventory.items[i] = None;
+            }
+        }
+        self.add_entity(Entity::Arrow(arrow));
     }
 
     /// The arrow dispense behaviour: an arrow (pickup 1) at the dispense position, aimed as the throwables.

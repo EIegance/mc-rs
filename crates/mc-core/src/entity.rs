@@ -755,6 +755,9 @@ pub struct LivingBase {
     /// `attacker` (an entity id) with `lastAttackedTime`, `playerHitTimer` and `attackingPlayer`.
     pub attacker: Option<u64>,
     pub last_attacked_time: i32,
+    /// `getStuckArrows()` (synced data 9, a byte) and `arrowDespawnTimer`.
+    pub stuck_arrows: i32,
+    pub arrow_despawn_timer: i32,
     pub player_hit_timer: i32,
     pub attacking_player: Option<u64>,
     /// `getHurtSound()` / `getDeathSound()` (None: no sound, the pitch is still drawn), `getSoundVolume()`, the
@@ -870,6 +873,8 @@ impl LivingBase {
             attack_timer: 0,
             attacker: None,
             last_attacked_time: 0,
+            stuck_arrows: 0,
+            arrow_despawn_timer: 0,
             player_hit_timer: 0,
             attacking_player: None,
             hurt_sound: Some("damage.hit"),
@@ -998,6 +1003,9 @@ pub struct ArrowEntity {
     pub damage: f64,
     pub critical: bool,
     pub in_water: bool,
+    /// `shooter` (the entity's world id) and its network id (the add packet names it); None: dispensed.
+    pub shooter: Option<u64>,
+    pub shooter_network_id: i32,
     pub random: mc_jvm::JavaRandom,
 }
 
@@ -1026,6 +1034,8 @@ impl ArrowEntity {
             damage: 2.0,
             critical: false,
             in_water: false,
+            shooter: None,
+            shooter_network_id: 0,
             random: mc_jvm::JavaRandom::new(seed),
         }
     }

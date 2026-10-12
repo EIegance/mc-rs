@@ -151,7 +151,7 @@ impl Net {
     }
 
     /// `ServerPlayerEntity.onMenuChanged(menu, items)`: every slot of the current menu, then the cursor.
-    fn send_menu_contents(&mut self, world: &World, idx: usize) {
+    pub(crate) fn send_menu_contents(&mut self, world: &World, idx: usize) {
         let tick = self.ticks;
         let id = self.menu_id(idx);
         let (items, cursor) = match &world.entity_map[&self.players[idx].eid] {
