@@ -116,7 +116,7 @@ impl World {
             // voidTick (LivingEntity): OUT_OF_WORLD 4
             self.player_take_damage(p, PlayerDamage::OutOfWorld, 4.0);
         }
-        p.base.fire_flag = p.base.on_fire_timer > 0;
+        p.base.set_fire_flag(p.base.on_fire_timer > 0);
         p.base.first_tick = false;
         // LivingEntity.baseTick
         // (PlayerEntity.isInWall: not while sleeping)

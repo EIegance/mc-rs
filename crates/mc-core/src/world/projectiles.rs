@@ -73,7 +73,7 @@ impl World {
         if t.base.y < -64.0 {
             t.base.removed = true;
         }
-        t.base.fire_flag = t.base.on_fire_timer > 0;
+        t.base.set_fire_flag(t.base.on_fire_timer > 0);
         t.base.first_tick = false;
     }
 

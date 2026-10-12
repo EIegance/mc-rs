@@ -167,6 +167,11 @@ fn survival2_matches_oracle() {
                         }
                     }
                 }
+                "hrain" => {
+                    // WorldData.setRaining(on) / setRainTime(20000)
+                    run.server.world.weather.raining = r.v(1).i() != 0;
+                    run.server.world.weather.rain_time = 20000;
+                }
                 "hfire" => {
                     if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
                         // Entity.setOnFireFor(seconds)

@@ -179,7 +179,7 @@ impl World {
             // voidTick: OUT_OF_WORLD 4 (bypasses armor)
             Self::living_take_damage(self, e, l, 4.0, true, false, roosting.as_deref_mut());
         }
-        e.fire_flag = e.on_fire_timer > 0;
+        e.set_fire_flag(e.on_fire_timer > 0);
         e.first_tick = false;
         self.living_base_tick_rest(e, l, roosting);
     }

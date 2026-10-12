@@ -29,7 +29,7 @@ import net.minecraft.util.math.MathHelper;
  * Everything the probe sets is recorded: {@code hfill}, {@code hhealth}, {@code hfood}, {@code hbreath}, {@code hdiff},
  * {@code hmob}, {@code hequip}, {@code htnt}, {@code hclear} as in "survival" (hclear also removes the item entities),
  * {@code hitem i:tick i:slot i:id i:size i:meta} (slot 0..35 the main inventory, 36..39 the armour),
- * {@code hfire i:tick i:seconds}, {@code hkill i:tick} (OUT_OF_WORLD 100) and, before each tick,
+ * {@code hrain i:tick i:on} (raining for 20000 ticks or not), {@code hfire i:tick i:seconds}, {@code hkill i:tick} (OUT_OF_WORLD 100) and, before each tick,
  * {@code lstate i:tick i:hurtTime i:hurtTimer i:attackTime i:fire i:air i:invulnerable} of the current body.
  */
 final class ScenarioSurvival2 extends Scenario {
@@ -92,6 +92,12 @@ final class ScenarioSurvival2 extends Scenario {
         if (slot >= 36) p.inventory.armor[slot - 36] = st;
         else p.inventory.items[slot] = st;
         c.lines.add("hitem i:" + c.i + " i:" + slot + " i:" + id + " i:" + size + " i:" + meta);
+    }
+
+    void rain(Ctx c, boolean on) {
+        c.world.getData().setRaining(on);
+        c.world.getData().setRainTime(20000);
+        c.lines.add("hrain i:" + c.i + " i:" + (on ? 1 : 0));
     }
 
     void fire(Ctx c, ServerPlayerEntity p, int seconds) {
@@ -220,7 +226,7 @@ final class ScenarioSurvival2 extends Scenario {
                     item(c, p, 39, 298, 1, 0);
                 }
                 if (t == 41) c.world.addEntity(mob(c, 54, px + 2, py, pz));
-                if (t == 62) health(c, p, 3.0F);
+                if (t == 62) health(c, p, 2.2F);
                 if (t == 140) health(c, p, 1.0F);
                 break;
             case 1:
@@ -312,13 +318,26 @@ final class ScenarioSurvival2 extends Scenario {
                 if (t == 2) stage(c, p, 3);
                 if (t == 3) fill(c, px + 1, py, pz, px + 1, py, pz, 9, 0);
                 if (t == 62) fire(c, p, 3);
-                if (t == 135) {
+                // raining: set on fire with a move in the same tick (the move comes after the entity tick: wet, burning,
+                // the fizz)
+                if (t == 100) rain(c, true);
+                if (t == 122) {
                     fire(c, p, 10);
+                    PlayerProbe.queue(c.conn, c.lines, c.i, new PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+                }
+                // into the water (four steps), and only then on fire with a move in the same tick (the entity tick has put
+                // the fire out by then: no fizz)
+                if (t == 135) {
                     wx = p.x;
                     walking = true;
                 }
-                if (t == 147) walking = false;
-                if (t == 155) {
+                if (t == 139) walking = false;
+                if (t == 145) {
+                    fire(c, p, 10);
+                    PlayerProbe.queue(c.conn, c.lines, c.i, new PlayerMovePacket.PositionAndAngles(wx, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+                }
+                if (t == 158) rain(c, false);
+                if (t == 160) {
                     c.lines.add("hkill i:" + c.i);
                     p.takeDamage(net.minecraft.entity.damage.DamageSource.OUT_OF_WORLD, 100.0F);
                 }

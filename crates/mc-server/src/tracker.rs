@@ -566,6 +566,13 @@ impl Net {
                     }
                 }
             }
+            EntityEvent::RainChanged { begin } => {
+                // PlayerManager.sendPacket: every player, in the list's order
+                let tick = self.ticks;
+                for i in 0..self.players.len() {
+                    self.send(i, tick, &GameEvent { event: if begin { 1 } else { 2 }, data: 0 });
+                }
+            }
             EntityEvent::Equipment { entity, slot, id, size, meta } => {
                 let item = (id >= 0).then_some(NetItem { id, size, metadata: meta, nbt: None });
                 self.tracker_send_others(entity, &EntityEquipment { id: entity, slot, item });
@@ -928,10 +935,19 @@ impl Net {
     fn tracker_tick(&mut self, world: &mut World, nid: i32) {
         let eid = self.tracked_mut(nid).eid;
         let tick = self.ticks;
-        // the entity's synced data follows its state (see `current`)
+        // the entity's synced data follows its state (see `current`); a flag that changed and changed back since the last
+        // look was an `update` each time: the entry is dirty
+        let flag_history = std::mem::take(&mut world.entity_map.get_mut(&eid).expect("the tracked entity").base_mut().fire_flag_history);
         {
             let e = &world.entity_map[&eid];
             let t = self.tracked_mut(nid);
+            if !flag_history.is_empty() {
+                let b = e.base();
+                let rest = (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3 | (b.using_item as i8) << 4;
+                for burning in flag_history {
+                    t.synced.update(0, SyncedValue::Byte(burning as i8 | rest), false);
+                }
+            }
             for (id, v) in current(e) {
                 t.synced.update(id, v, false);
             }
