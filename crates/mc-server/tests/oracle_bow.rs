@@ -1,5 +1,5 @@
 //! Differential test: a player draws a bow with no arrow (nothing starts, the menu is sent again), too short (no arrow),
-//! at a pig (medium) and a cow (full: critical), into the ground at its feet (picked up again once the arrow stopped
+//! at a pig (medium) and a squid out of the water (full: critical; 19 and 20 ticks too), into the ground at its feet (picked up again once the arrow stopped
 //! shaking), far away, and has the draw dropped by a slot change; the arrows' flight, hits (damage, hurt, stuck arrows,
 //! drops), the bow's wear, the arrows used, the sounds (the static Item.random pinned), the using-item flag, with a move
 //! packet every tick, watched by a second player (joined at 40); both connections and every entity's state match the
@@ -25,7 +25,7 @@ fn bow_matches_oracle() {
     assert_eq!(ticks, 200);
     let mobs: Vec<(i32, f64, f64, f64, f32)> =
         run.records.iter().filter(|r| r.op == "mob").map(|r| (r.v(0).i(), r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f())).collect();
-    assert_eq!(mobs.len(), 2);
+    assert_eq!(mobs.len(), 3);
     let mut second: Option<(usize, u64)> = None;
     let mut total = 0usize;
     for k in 0..ticks {
@@ -43,6 +43,7 @@ fn bow_matches_oracle() {
                 let kind = match id {
                     90 => MobKind::Pig,
                     92 => MobKind::Cow,
+                    94 => MobKind::Squid,
                     _ => unreachable!(),
                 };
                 let w = &mut run.server.world;

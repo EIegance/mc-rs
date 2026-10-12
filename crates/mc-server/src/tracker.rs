@@ -701,6 +701,11 @@ impl Net {
             let teleporting = world.entity_map[&eid].base().teleporting;
             if !has && (self.in_view_of_player(world, nid, player) || teleporting) {
                 self.tracked_mut(nid).players.insert(player, ());
+                // the entity's watcher is live: what its ticks since the last tracker pass changed (the air of a squid out
+                // of the water) is in the packets (and still dirty for the next pass)
+                for (id, v) in current(&world.entity_map[&eid]) {
+                    self.tracked_mut(nid).synced.update(id, v, false);
+                }
                 let e = &world.entity_map[&eid];
                 let pkt = self.create_add_packet(world, nid, e);
                 self.send(pidx, tick, pkt.as_ref());
