@@ -65,9 +65,12 @@ impl World {
         }
     }
 
-    /// `World.breakBlock(x, y, z, true)`: the break event (no draws), drops, `setBlock(0, 0, 3)`.
+    /// `World.breakBlock(x, y, z, true)`: the break event (2001, with the block and its metadata), drops, `setBlock(0, 0, 3)`.
     pub(super) fn break_block_with_drops(&mut self, x: i32, y: i32, z: i32) {
-        if self.get_block(x, y, z) > 0 {
+        let id = self.get_block(x, y, z);
+        if id > 0 {
+            let meta = self.get_block_metadata(x, y, z);
+            self.do_event(None, 2001, x, y, z, id + (meta << 12));
             self.break_block(x, y, z);
         }
     }

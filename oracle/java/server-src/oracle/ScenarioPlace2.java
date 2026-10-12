@@ -49,6 +49,16 @@ final class ScenarioPlace2 extends Scenario {
     static final int[][] DIR = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
     static final int SLOTS = 14;
 
+    /** A closed cell: stone above and on four sides of P (no light), plus the given extras. */
+    static final int[] DARK = {0, 1, 0, 1, 0, 1, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, -1, 1, 0};
+
+    static int[] dark(int... more) {
+        int[] r = new int[DARK.length + more.length];
+        System.arraycopy(DARK, 0, r, 0, DARK.length);
+        System.arraycopy(more, 0, r, DARK.length, more.length);
+        return r;
+    }
+
     static List<E> entries() {
         List<E> l = new ArrayList<E>();
         // ---- logs, hay, quartz: the axis from the face | the variant
@@ -112,6 +122,41 @@ final class ScenarioPlace2 extends Scenario {
         l.add(e(29, 0, 1).yaw(270).ex(0, 0, 1, 152, 0));
         // ---- hoppers: the facing from the face
         l.add(e(154, 0, 1)); l.add(e(154, 0, 0)); l.add(e(154, 0, 2)); l.add(e(154, 0, 3)); l.add(e(154, 0, 4)); l.add(e(154, 0, 5));
+        // ---- plants with their own rules (part II, group 2)
+        l.add(e(81, 0, 1).ex(0, -1, 0, 12, 0)); l.add(e(81, 0, 1)); l.add(e(81, 0, 1).ex(0, -1, 0, 12, 0, 1, 0, 0, 1, 0));
+        l.add(e(81, 0, 1).ex(0, -1, 0, 81, 0));
+        l.add(e(338, 0, 1).ex(0, -1, 0, 2, 0, 1, -1, 0, 9, 0)); l.add(e(338, 0, 1).ex(0, -1, 0, 12, 0, 0, -1, 1, 9, 0)); l.add(e(338, 0, 1));
+        l.add(e(338, 0, 1).ex(0, -1, 0, 3, 0)); l.add(e(338, 0, 1).ex(0, -1, 0, 83, 0));
+        l.add(e(32, 0, 1).ex(0, -1, 0, 12, 0)); l.add(e(32, 0, 1)); l.add(e(32, 0, 1).ex(0, -1, 0, 3, 0));
+        l.add(e(39, 0, 1)); l.add(e(40, 0, 1).ex(DARK)); l.add(e(39, 0, 1).ex(DARK)); l.add(e(39, 0, 1).ex(dark(0, -1, 0, 20, 0)));
+        l.add(e(40, 0, 1).ex(0, -1, 0, 110, 0)); l.add(e(40, 0, 1).ex(dark(0, -1, 0, 110, 0)));
+        l.add(e(106, 0, 2)); l.add(e(106, 0, 3)); l.add(e(106, 0, 4)); l.add(e(106, 0, 5)); l.add(e(106, 0, 1)); l.add(e(106, 0, 1).ex(0, 1, 0, 1, 0));
+        l.add(e(106, 0, 0)); l.add(e(106, 0, 2).at(0, 0, 1).ex(0, 0, 2, 1, 0, 0, 0, 1, 106, 1).big());
+        l.add(e(78, 0, 1)); l.add(e(78, 3, 1)); l.add(e(78, 0, 1).ex(0, -1, 0, 20, 0)); l.add(e(78, 0, 1).ex(0, -1, 0, 18, 0));
+        l.add(e(78, 0, 1).ex(0, -1, 0, 78, 7)); l.add(e(78, 0, 2));
+        l.add(e(78, 0, 1).at(0, 0, 0).ex(0, 0, 0, 78, 2)); l.add(e(78, 0, 1).at(0, 0, 0).ex(0, 0, 0, 78, 7)); l.add(e(78, 0, 1).at(0, 0, 0).ex(0, 0, 0, 78, 0));
+        l.add(e(295, 0, 1).ex(0, -1, 0, 60, 0)); l.add(e(361, 0, 1).ex(0, -1, 0, 60, 0)); l.add(e(362, 0, 1).ex(0, -1, 0, 60, 0));
+        l.add(e(391, 0, 1).ex(0, -1, 0, 60, 0)); l.add(e(392, 0, 1).ex(0, -1, 0, 60, 0)); l.add(e(372, 0, 1).ex(0, -1, 0, 88, 0));
+        l.add(e(295, 0, 1)); l.add(e(295, 0, 2)); l.add(e(295, 0, 1).ex(0, -1, 0, 60, 0, 0, 0, 0, 1, 0)); l.add(e(372, 0, 1).ex(0, -1, 0, 60, 0));
+        l.add(e(351, 3, 2).ex(0, 0, 1, 17, 3)); l.add(e(351, 3, 3).ex(0, 0, -1, 17, 3)); l.add(e(351, 3, 4).ex(1, 0, 0, 17, 3));
+        l.add(e(351, 3, 5).ex(-1, 0, 0, 17, 3)); l.add(e(351, 3, 1).ex(0, -1, 0, 17, 3)); l.add(e(351, 3, 2).ex(0, 0, 1, 17, 0));
+        l.add(e(351, 1, 2).ex(0, 0, 1, 17, 3)); l.add(e(351, 3, 2).ex(0, 0, 1, 17, 3, 0, 0, 0, 1, 0));
+        l.add(e(111, 0, 1).ex(0, -1, 0, 9, 0)); l.add(e(111, 0, 1)); l.add(e(111, 0, 1).ex(0, -1, 0, 8, 0));
+        // ---- rails, redstone, repeaters (part II, group 3)
+        l.add(e(66, 0, 1)); l.add(e(27, 0, 1)); l.add(e(28, 0, 1)); l.add(e(157, 0, 1)); l.add(e(66, 0, 1).ex(0, -1, 0, 20, 0));
+        l.add(e(66, 0, 1).ex(1, 0, 0, 66, 0)); l.add(e(27, 0, 1).ex(1, 0, 0, 66, 0, -1, 0, 0, 66, 0));
+        l.add(e(331, 0, 1)); l.add(e(331, 0, 1).ex(0, -1, 0, 89, 0)); l.add(e(331, 0, 1).ex(0, -1, 0, 20, 0)); l.add(e(331, 0, 2));
+        l.add(e(331, 0, 1).ex(1, 0, 0, 55, 0)); l.add(e(331, 0, 1).ex(-1, 0, 0, 152, 0));
+        l.add(e(356, 0, 1).yaw(0)); l.add(e(356, 0, 1).yaw(90)); l.add(e(356, 0, 1).yaw(180)); l.add(e(356, 0, 1).yaw(270));
+        l.add(e(356, 0, 1).yaw(0).ex(0, 0, 1, 152, 0, 0, 0, -1, 152, 0)); l.add(e(356, 0, 1).ex(0, -1, 0, 20, 0));
+        l.add(e(404, 0, 1).yaw(0)); l.add(e(404, 0, 1).yaw(90)); l.add(e(404, 0, 1).yaw(90).ex(1, 0, 0, 152, 0, -1, 0, 0, 152, 0));
+        l.add(e(354, 0, 1)); l.add(e(287, 0, 1)); l.add(e(287, 0, 2));
+        // ---- cases the first mutants survived: a chest pair whose updateState and onPlaced facings differ, ladders on
+        // ---- the other walls, sugar cane with water on the other sides
+        l.add(e(54, 0, 1).yaw(0).big()); l.add(e(54, 0, 1).yaw(180).reuse().at(1, -1, 0));
+        l.add(e(65, 0, 1).ex(0, 0, -1, 1, 0)); l.add(e(65, 0, 1).ex(1, 0, 0, 1, 0)); l.add(e(65, 0, 1).ex(-1, 0, 0, 1, 0));
+        l.add(e(65, 0, 0).ex(0, 0, -1, 1, 0)); l.add(e(65, 0, 3).ex(1, 0, 0, 1, 0));
+        l.add(e(338, 0, 1).ex(0, -1, 0, 2, 0, -1, -1, 0, 9, 0)); l.add(e(338, 0, 1).ex(0, -1, 0, 3, 0, 0, -1, -1, 9, 0));
         return l;
     }
 
@@ -174,6 +219,9 @@ final class ScenarioPlace2 extends Scenario {
         for (int k = 0; k < es.size(); k++) {
             if (wave[k] != w || es.get(k).reuse) continue;
             int cx = cellX[k], cz = cellZ[k];
+            // the centre column first: a piston base goes before its head (a head removed over an extended base drops it,
+            // which the Rust test cannot reproduce between ticks)
+            fill(c, cx, py - 2, cz, cx, py + 3, cz, 0);
             fill(c, cx - 2, py, cz - 2, cx + 2, py + 3, cz + 2, 0);
             fill(c, cx - 2, py - 2, cz - 2, cx + 2, py - 1, cz + 2, 1);
         }

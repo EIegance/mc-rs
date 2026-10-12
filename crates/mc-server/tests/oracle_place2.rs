@@ -18,7 +18,7 @@ fn place2_match_oracle() {
     }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
-    assert_eq!(ticks, 440);
+    assert_eq!(ticks, 660);
     let mut second: Option<(usize, u64)> = None;
     let mut total = 0usize;
     for k in 0..ticks {
@@ -65,5 +65,5 @@ fn place2_match_oracle() {
         }
         total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
     }
-    eprintln!("place2: {total} packets in 440 ticks identical");
+    eprintln!("place2: {total} packets in 660 ticks identical");
 }

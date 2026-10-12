@@ -569,7 +569,10 @@ impl Net {
             }
             p.clone()
         });
-        // (getUseDuration: 0 for block items)
+        // getUseDuration() != 0 (food such as a carrot used on a block, a bow, a sword, milk): no cooldown sync
+        if pl.inventory.items[sel].as_ref().is_some_and(|s| mc_core::world::mining::food(s.id).is_some() || matches!(s.id, 261 | 267 | 268 | 272 | 276 | 283 | 335)) {
+            return;
+        }
         self.menu_update_player(&pl, idx, false);
         let cur = pl.inventory.items[sel].as_ref();
         // the slot of the current menu that shows the held item

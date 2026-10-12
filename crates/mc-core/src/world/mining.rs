@@ -380,7 +380,7 @@ pub enum BlockUse {
 /// grass (`PlantBlock.canBePlaced`: grass, dirt or farmland below) and carpets (`CarpetBlock.canBePlaced`: not air
 /// below) have their support checked in `can_place`. Not here (part II): logs, leaves, slabs, stairs, torches, the
 /// cauldron (118: its collision box is not ported, `collision_box` panics), ...
-const PLACEABLE_ITEMS: [i32; 104] = [
+const PLACEABLE_ITEMS: [i32; 115] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 24, 30, 31, 35, 37, 38, 41, 42, 45, 46, 47, 48,
     49, 56, 57, 58, 60, 73, 74, 79, 80, 82, 85, 87, 88, 89, 97, 98, 99, 100, 101, 102, 103, 110, 112, 113, 121, 122, 123,
     124, 129, 132, 133, 139, 152, 153, 159, 171, 172, 173,
@@ -388,6 +388,8 @@ const PLACEABLE_ITEMS: [i32; 104] = [
     // dispensers, droppers, pistons, hoppers
     17, 170, 155, 50, 75, 76, 65, 69, 77, 143, 53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 44, 126, 43, 125, 86, 91,
     61, 54, 146, 23, 158, 29, 33, 154,
+    // plants with their own rules, snow layers, vines, lily pads, rails
+    32, 39, 40, 81, 78, 106, 111, 27, 28, 66, 157,
 ];
 
 /// Whether `block_item_use_on` places the block item `id` (the set above).
@@ -400,7 +402,7 @@ pub fn is_placeable_item(id: i32) -> bool {
 /// the PlantBlockItem of tall grass; 0 for a plain BlockItem.
 fn item_block_meta(id: i32, damage: i32) -> i32 {
     match id {
-        5 | 6 | 24 | 31 | 35 | 97 | 98 | 139 | 159 | 171 | 17 | 155 | 43 | 44 | 125 | 126 => damage,
+        5 | 6 | 24 | 31 | 35 | 97 | 98 | 139 | 159 | 171 | 17 | 155 | 43 | 44 | 125 | 126 | 78 | 106 | 111 => damage,
         // PistonBlockItem.getBlockMetadata: 7 (no facing yet)
         29 | 33 => 7,
         _ => 0,
@@ -560,6 +562,66 @@ impl World {
                     || (face == 4 && self.is_solid_block(x + 1, y, z))
                     || (face == 5 && self.is_solid_block(x - 1, y, z))
             }
+            // DeadBushBlock.canBePlacedOn: sand
+            32 => free && below == 12,
+            // MushroomPlantBlock.canBePlaced: canSurvive (mycelium, or dark with a solid-render block below)
+            39 | 40 => free && y >= 0 && y < 256 && (below == 110 || (self.get_actual_light(x, y, z) < 13 && crate::block::is_solid_render(below))),
+            // CactusBlock.canBePlaced: canSurvive (no solid material next to it; sand or cactus below)
+            81 => {
+                free && !self.get_material(x - 1, y, z).props().solid
+                    && !self.get_material(x + 1, y, z).props().solid
+                    && !self.get_material(x, y, z - 1).props().solid
+                    && !self.get_material(x, y, z + 1).props().solid
+                    && (below == 81 || below == 12)
+            }
+            // SugarCaneBlock.canBePlaced: on a cane, or on grass / dirt / sand next to water
+            83 => {
+                if below == 83 {
+                    true
+                } else if below != 2 && below != 3 && below != 12 {
+                    false
+                } else {
+                    self.get_material(x - 1, y - 1, z) == Material::Water
+                        || self.get_material(x + 1, y - 1, z) == Material::Water
+                        || self.get_material(x, y - 1, z - 1) == Material::Water
+                        || self.get_material(x, y - 1, z + 1) == Material::Water
+                }
+            }
+            // SnowLayerBlock.canBePlaced
+            78 => {
+                if below == 0 {
+                    false
+                } else if below == 78 && (self.get_block_metadata(x, y - 1, z) & 7) == 7 {
+                    true
+                } else {
+                    (below == 18 || crate::block::is_solid_render(below)) && self.get_material(x, y - 1, z).props().blocks_movement
+                }
+            }
+            // VineBlock.canBePlaced(face): the block it grows on
+            106 => {
+                let grow_on = |w: &mut World, bx: i32, by: i32, bz: i32| {
+                    let id = w.get_block(bx, by, bz);
+                    id != 0 && crate::block::by_id(id).is_some_and(|b| b.is_cube && b.material.props().blocks_movement)
+                };
+                match face {
+                    1 => grow_on(self, x, y + 1, z),
+                    2 => grow_on(self, x, y, z + 1),
+                    3 => grow_on(self, x, y, z - 1),
+                    4 => grow_on(self, x + 1, y, z),
+                    5 => grow_on(self, x - 1, y, z),
+                    _ => false,
+                }
+            }
+            // LilyPadBlock (a PlantBlock whose canBePlacedOn is still water)
+            111 => free && below == 9,
+            // AbstractRailBlock.canBePlaced
+            27 | 28 | 66 | 157 => self.has_solid_top(x, y - 1, z),
+            // RedstoneWireBlock.canBePlaced
+            55 => self.has_solid_top(x, y - 1, z) || below == 89,
+            // DiodeBlock.canBePlaced
+            93 | 94 | 149 | 150 => self.has_solid_top(x, y - 1, z) && free,
+            // CakeBlock.canBePlaced
+            92 => free && self.get_material(x, y - 1, z).props().solid,
             // PumpkinBlock.canBePlaced
             86 | 91 => free && self.has_solid_top(x, y - 1, z),
             // ChestBlock.canBePlaced: at most one chest next to it, and that one is not a double chest already
@@ -725,6 +787,17 @@ impl World {
             44 | 126 => {
                 if dir != 0 && (dir == 1 || (dy as f64) <= 0.5) { meta } else { meta | 8 }
             }
+            // VineBlock
+            106 => {
+                let v = match dir {
+                    2 => 1,
+                    3 => 4,
+                    4 => 8,
+                    5 => 2,
+                    _ => 0,
+                };
+                if v != 0 { v } else { meta }
+            }
             // HopperBlock: the opposite of the face, never up
             154 => {
                 let opposite = [1, 0, 3, 2, 5, 4][dir as usize];
@@ -862,6 +935,14 @@ impl World {
                 self.set_block_metadata(x, y, z, f, 2);
                 self.piston_check_extended(x, y, z);
             }
+            // DiodeBlock.onPlaced: facing away from the player, scheduled if it is powered already
+            93 | 94 | 149 | 150 => {
+                let m = ((quarter & 3) + 2) % 4;
+                self.set_block_metadata(x, y, z, m, 3);
+                if self.diode_should_be_powered(block, x, y, z, m) {
+                    self.schedule_tick(x, y, z, block, 1, 0);
+                }
+            }
             // HopperBlock.onPlaced (BlockWithBlockEntity: nothing; a custom name)
             154 => assert!(stack.nbt.is_none(), "a named hopper is not ported"),
             _ => {}
@@ -880,6 +961,140 @@ impl World {
             pitch: s.pitch * 0.8f32,
             except: None,
         });
+    }
+
+    /// `SeedsItem.useOn` / `CropItem.useOn`: the plant on top of its soil.
+    fn seeds_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32) -> bool {
+        let (plant, soil) = match stack.id {
+            295 => (59, 60),
+            361 => (104, 60),
+            362 => (105, 60),
+            372 => (115, 88),
+            391 => (141, 60),
+            _ => (142, 60),
+        };
+        if face != 1 {
+            return false;
+        }
+        if !p.abilities.may_build {
+            panic!("adventure-mode placement is not ported");
+        }
+        if self.get_block(x, y, z) == soil && self.is_air(x, y + 1, z) {
+            self.set_block_with_metadata(x, y + 1, z, plant, 0, 3);
+            stack.size -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `PlaceableItem.useOn`: the item's block (sugar cane, cake, string, repeater, comparator) next to the face; true even
+    /// when it was not placed.
+    #[allow(clippy::too_many_arguments)]
+    fn placeable_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, mut face: i32, face_y: f32) -> bool {
+        let block = match stack.id {
+            338 => 83,
+            354 => 92,
+            287 => 132,
+            356 => 93,
+            _ => 149,
+        };
+        let clicked = self.get_block(x, y, z);
+        if clicked == 78 && (self.get_block_metadata(x, y, z) & 7) < 1 {
+            face = 1;
+        } else if clicked != 106 && clicked != 31 && clicked != 32 {
+            match face {
+                0 => y -= 1,
+                1 => y += 1,
+                2 => z -= 1,
+                3 => z += 1,
+                4 => x -= 1,
+                5 => x += 1,
+                _ => {}
+            }
+        }
+        if !p.abilities.may_build {
+            panic!("adventure-mode placement is not ported");
+        }
+        if stack.size == 0 {
+            return false;
+        }
+        if self.can_place(block, x, y, z, face, u64::MAX) {
+            let b = crate::block::by_id(block).expect("registered");
+            let meta = self.placement_metadata(block, x, y, z, face, face_y, 0);
+            if self.set_block_with_metadata(x, y, z, block, meta, 3) {
+                if self.get_block(x, y, z) == block {
+                    self.block_on_placed_by(block, x, y, z, p, stack);
+                }
+                self.place_sound(b, x, y, z);
+                stack.size -= 1;
+            }
+        }
+        true
+    }
+
+    /// `RedstoneItem.useOn`: redstone wire on the free cell next to the face.
+    fn redstone_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, face: i32) -> bool {
+        if self.get_block(x, y, z) != 78 {
+            match face {
+                0 => y -= 1,
+                1 => y += 1,
+                2 => z -= 1,
+                3 => z += 1,
+                4 => x -= 1,
+                5 => x += 1,
+                _ => {}
+            }
+            if !self.is_air(x, y, z) {
+                return false;
+            }
+        }
+        if !p.abilities.may_build {
+            panic!("adventure-mode placement is not ported");
+        }
+        if self.can_be_placed(55, x, y, z, face) {
+            stack.size -= 1;
+            self.set_block_with_metadata(x, y, z, 55, 0, 3);
+        }
+        true
+    }
+
+    /// `DyeItem.useOn`: cocoa beans (damage 3) on the side of a jungle log; bone meal is not ported.
+    fn dye_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, y: i32, mut z: i32, face: i32) -> bool {
+        if !p.abilities.may_build {
+            panic!("adventure-mode placement is not ported");
+        }
+        if stack.metadata == 15 {
+            panic!("bone meal is not ported");
+        } else if stack.metadata == 3 {
+            let clicked = self.get_block(x, y, z);
+            let meta = self.get_block_metadata(x, y, z);
+            if clicked == 17 && (meta & 3) == 3 {
+                if face == 0 || face == 1 {
+                    return false;
+                }
+                match face {
+                    2 => z -= 1,
+                    3 => z += 1,
+                    4 => x -= 1,
+                    5 => x += 1,
+                    _ => {}
+                }
+                if self.is_air(x, y, z) {
+                    // CocoaBlock.getPlacementMetadata: Facings.OPPOSITE[Facings.FROM_DIR[dir]]
+                    let m = match face {
+                        2 => 0,
+                        3 => 2,
+                        4 => 3,
+                        _ => 1,
+                    };
+                    self.set_block_with_metadata(x, y, z, 127, m, 2);
+                    stack.size -= 1;
+                }
+                return true;
+            }
+        }
+        false
     }
 
     /// `SlabItem.useOn` for a single slab item before `BlockItem.useOn`: merging into the clicked slab (`Some(true)`),
@@ -936,10 +1151,36 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     pub fn block_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, mut face: i32, _face_x: f32, face_y: f32, _face_z: f32) -> bool {
         let block = stack.id;
+        match block {
+            295 | 361 | 362 | 372 | 391 | 392 => return self.seeds_item_use_on(p, stack, x, y, z, face),
+            338 | 354 | 287 | 356 | 404 => return self.placeable_item_use_on(p, stack, x, y, z, face, face_y),
+            331 => return self.redstone_item_use_on(p, stack, x, y, z, face),
+            351 => return self.dye_item_use_on(p, stack, x, y, z, face),
+            _ => {}
+        }
         let b = match crate::block::by_id(block) {
             Some(b) if block < 256 && is_placeable_item(block) => b,
             _ => panic!("placing item {block} is not ported"),
         };
+        if block == 78 {
+            // SnowLayerItem.useOn: another layer on a snow layer
+            if stack.size == 0 {
+                return false;
+            }
+            if !p.abilities.may_build {
+                panic!("adventure-mode placement is not ported");
+            }
+            if self.get_block(x, y, z) == 78 {
+                let m = self.get_block_metadata(x, y, z);
+                let layers = m & 7;
+                let shape = self.collision_shape(78, x, y, z).expect("a snow layer's box");
+                if layers <= 6 && self.is_unobstructed_pub(&shape) && self.set_block_metadata(x, y, z, (layers + 1) | (m & -8), 2) {
+                    self.place_sound(b, x, y, z);
+                    stack.size -= 1;
+                    return true;
+                }
+            }
+        }
         if matches!(block, 44 | 126) {
             if let Some(r) = self.slab_item_use_on(p, stack, x, y, z, face) {
                 return r;
