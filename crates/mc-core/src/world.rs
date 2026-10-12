@@ -192,6 +192,10 @@ pub enum EntityEvent {
     Stat { player: u64, stat: i32, amount: i32 },
     /// `PlayerManager.sendSystemMessage(text)`: a player's death message (`death.attack.<source>` with its name).
     DeathMessage { key: &'static str, player: u64 },
+    /// An `EntityEventPacket` to the player itself only (the network handler's `sendPacket`).
+    SelfStatus { player: u64, status: i8 },
+    /// `EntityMap.sendPacketToAll(entity, EntityAnimationPacket)`: the trackers and the player itself.
+    Animation { entity: i32, action: i32 },
 }
 
 /// The server-side behaviour that hangs off entities the world ticks. A player's `ServerPlayerEntity.tick()` (the

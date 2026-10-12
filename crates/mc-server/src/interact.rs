@@ -378,8 +378,11 @@ impl Net {
         let mut updates = false;
         if face == 255 {
             let Some(id) = held_id else { return };
-            // interactionManager.useItem: a block item's use() changes nothing
-            if id >= 256 {
+            // interactionManager.useItem: a block item's use() changes nothing; food starts being eaten
+            if mc_core::world::mining::food(id).is_some() {
+                with_player(world, eid, |w, p| w.player_start_eating(p));
+                self.drain_entity_events(world);
+            } else if mc_core::world::mining::use_not_ported(id) {
                 panic!("using item {id} is not ported");
             }
         } else if y < 255 || face != 1 && y < 256 {

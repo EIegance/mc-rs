@@ -135,6 +135,15 @@ final class RecipeProbe {
                 }
             }
             if (item.getMaxDamage() > 0) out.write("durability i:" + it + " i:" + item.getMaxDamage() + "\n");
+            if (item instanceof net.minecraft.item.FoodItem) {
+                net.minecraft.item.FoodItem f = (net.minecraft.item.FoodItem) item;
+                java.lang.reflect.Field hp = Names.field(net.minecraft.item.FoodItem.class, "hungerPoints"), sat = Names.field(net.minecraft.item.FoodItem.class, "saturation");
+                java.lang.reflect.Field eff = Names.field(net.minecraft.item.FoodItem.class, "effect"), ch = Names.field(net.minecraft.item.FoodItem.class, "effectChance");
+                java.lang.reflect.Field al = Names.field(net.minecraft.item.FoodItem.class, "alwaysEdible");
+                for (java.lang.reflect.Field fl : new java.lang.reflect.Field[]{hp, sat, eff, ch, al}) fl.setAccessible(true);
+                out.write("food i:" + it + " i:" + hp.getInt(f) + " f:" + Integer.toHexString(Float.floatToRawIntBits(sat.getFloat(f))) + " i:" + eff.getInt(f)
+                        + " f:" + Integer.toHexString(Float.floatToRawIntBits(ch.getFloat(f))) + " z:" + (al.getBoolean(f) ? 1 : 0) + " i:" + (f.getClass() == net.minecraft.item.FoodItem.class ? 0 : 1) + "\n");
+            }
         }
         Random rnd = new Random(1234);
         // every shaped / shapeless recipe laid out in a 3x3 grid (and a 2x2 one when it fits), shifted, mirrored, perturbed

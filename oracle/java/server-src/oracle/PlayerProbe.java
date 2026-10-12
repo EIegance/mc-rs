@@ -608,6 +608,32 @@ final class PlayerProbe {
                 if (i >= 50 && i < 63) queue(conn, lines, i, new net.minecraft.network.packet.EntityAnimationPacket(p, 1));
                 if (i == 63) queue(conn, lines, 63, hand(2, tableAt[0], tableAt[1], tableAt[2], 1));
             }
+            if (variant.equals("eat")) {
+                // the client sends a move packet every tick (on the ground, as a standing client does)
+                if (i == 1) {
+                    queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+                } else {
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    new DataOutputStream(bo).writeBoolean(true);
+                    Packet mv = new net.minecraft.network.packet.PlayerMovePacket();
+                    mv.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
+                    queue(conn, lines, i, mv);
+                }
+                if (i == 2) {
+                    // hungry, with bread
+                    java.lang.reflect.Field fl = Names.field(net.minecraft.entity.living.player.HungerManager.class, "foodLevel");
+                    fl.setAccessible(true);
+                    java.lang.reflect.Field hm = Names.field(net.minecraft.entity.living.player.PlayerEntity.class, "hungerManager");
+                    hm.setAccessible(true);
+                    fl.setInt(hm.get(p), 10);
+                    p.inventory.items[0] = new ItemStack(297, 3, 0);
+                    lines.add("given i:2");
+                }
+                if (i == 50 || i == 90) queue(conn, lines, i, use(-1, 255, -1, 255, 297, p.inventory.items[0] == null ? 0 : p.inventory.items[0].size, 0, 0.0F, 0.0F, 0.0F));
+                // the second bread is not finished: the hotbar slot changes, then back
+                if (i == 100) queue(conn, lines, i, new net.minecraft.network.packet.SelectSlotPacket(1));
+                if (i == 105) queue(conn, lines, i, new net.minecraft.network.packet.SelectSlotPacket(0));
+            }
             if (variant.equals("table") && i == 1) {
                 queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
             }
@@ -661,7 +687,7 @@ final class PlayerProbe {
                     lines.add("clientpkt2 i:60 " + ServerProbe.hex(bo.toByteArray()));
                 }
             }
-            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest")) && i == 40) {
+            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat")) && i == 40) {
                 // a second player logs in between ticks 39 and 40 (its login packets are recorded at tick 40)
                 conn2 = new Fake(lines, tick, "sent2");
                 ServerPlayerEntity p2 = new ServerPlayerEntity(server, world, "probe2", new ServerPlayerInteractionManager(world));

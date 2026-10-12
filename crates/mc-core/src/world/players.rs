@@ -143,6 +143,8 @@ impl World {
             player_flags: 0,
             last_equipment: Default::default(),
             attack_mods: Vec::new(),
+            item_in_use: None,
+            item_use_timer: 0,
         }
     }
 
@@ -178,6 +180,21 @@ impl World {
 
     /// `ServerPlayerEntity.tickPlayer()`'s `super.tick()`: `PlayerEntity.tick` for a player on the server.
     pub fn player_tick_player(&mut self, p: &mut PlayerEntity) {
+        // PlayerEntity.tick: the item in use (the selected stack is still it: the slot and the item)
+        if let Some(slot) = p.item_in_use {
+            let same = p.selected_slot as usize == slot && p.inventory.items[slot].is_some();
+            if same {
+                if p.item_use_timer <= 25 && p.item_use_timer % 4 == 0 {
+                    self.player_consume(p, 5);
+                }
+                p.item_use_timer -= 1;
+                if p.item_use_timer == 0 {
+                    self.player_finish_using(p);
+                }
+            } else {
+                Self::player_clear_item_in_use(p);
+            }
+        }
         if p.xp_cooldown > 0 {
             p.xp_cooldown -= 1;
         }

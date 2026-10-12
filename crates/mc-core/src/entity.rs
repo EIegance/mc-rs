@@ -220,9 +220,10 @@ pub struct EntityBase {
     pub height: f32,
     pub eye_height: f32,
     pub eye_height_sneak_offset: f32,
-    /// The entity flags `setSneaking` (1) and `setSprinting` (3) set (players only).
+    /// The entity flags `setSneaking` (1), `setSprinting` (3) and `setUsingItem` (4) set (players only).
     pub sneaking: bool,
     pub sprinting: bool,
+    pub using_item: bool,
     pub step_height: f32,
     pub on_ground: bool,
     pub colliding_horizontally: bool,
@@ -280,6 +281,7 @@ impl EntityBase {
             eye_height_sneak_offset: 0.0,
             sneaking: false,
             sprinting: false,
+            using_item: false,
             step_height: 0.0,
             on_ground: false,
             colliding_horizontally: false,
@@ -603,6 +605,9 @@ pub struct PlayerEntity {
     /// modifiers the held tool or weapon gave.
     pub last_equipment: [Option<crate::item::ItemStack>; 5],
     pub attack_mods: Vec<AttrMod>,
+    /// `itemInUse` (as the inventory slot it is in) and `itemUseTimer`.
+    pub item_in_use: Option<usize>,
+    pub item_use_timer: i32,
 }
 
 impl PlayerEntity {

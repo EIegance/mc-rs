@@ -491,3 +491,109 @@ impl World {
         self.add_entity(Entity::Item(it));
     }
 }
+
+
+/// `FoodItem`s: (item, hunger points, saturation modifier, status effect, effect chance, always edible). Subclasses with
+/// their own behaviour on eating (stew's bowl, the golden apple) are left out.
+const FOODS: [(i32, i32, f32, i32, f32, bool); 20] = [
+    (260, 4, 0.3, 0, 0.0, false),
+    (297, 5, 0.6, 0, 0.0, false),
+    (319, 3, 0.3, 0, 0.0, false),
+    (320, 8, 0.8, 0, 0.0, false),
+    (349, 2, 0.3, 0, 0.0, false),
+    (350, 5, 0.6, 0, 0.0, false),
+    (357, 2, 0.1, 0, 0.0, false),
+    (360, 2, 0.3, 0, 0.0, false),
+    (363, 3, 0.3, 0, 0.0, false),
+    (364, 8, 0.8, 0, 0.0, false),
+    (365, 2, 0.3, 17, 0.3, false),
+    (366, 6, 0.6, 0, 0.0, false),
+    (367, 4, 0.1, 17, 0.8, false),
+    (375, 2, 0.8, 19, 1.0, false),
+    (391, 4, 0.6, 0, 0.0, false),
+    (392, 1, 0.3, 0, 0.0, false),
+    (393, 6, 0.6, 0, 0.0, false),
+    (394, 2, 0.3, 19, 0.6, false),
+    (396, 6, 1.2, 0, 0.0, false),
+    (400, 8, 0.3, 0, 0.0, false),
+];
+
+/// The food properties of an item, if it is one of [`FOODS`].
+pub fn food(id: i32) -> Option<(i32, f32, i32, f32, bool)> {
+    FOODS.iter().find(|f| f.0 == id).map(|f| (f.1, f.2, f.3, f.4, f.5))
+}
+
+/// The items `use` (right-clicking the air) does something for that are not ported.
+pub fn use_not_ported(id: i32) -> bool {
+    id >= 256 && food(id).is_none() && !matches!(id, 256..=259 | 267..=279 | 283..=286 | 290..=294 | 298..=317 | 280 | 281 | 287..=289 | 295 | 296 | 318 | 334 | 336..=341 | 344 | 348 | 351 | 352 | 353 | 359 | 369..=372 | 375 | 376 | 377 | 378 | 382 | 388 | 399 | 405 | 406)
+}
+
+impl World {
+    /// `ItemStack.startUsing` -> `FoodItem.startUsing`: a player that can eat (`canEat`: not full or always edible,
+    /// not invulnerable) starts using the stack for 32 ticks. True if it did.
+    pub fn player_start_eating(&mut self, p: &mut PlayerEntity) -> bool {
+        let sel = p.selected_slot as usize;
+        let Some(id) = p.inventory.items[sel].as_ref().map(|s| s.id) else { return false };
+        let Some((_, _, _, _, always)) = food(id) else { return false };
+        if (always || p.food_level < 20) && !p.abilities.invulnerable {
+            // setItemInUse (a new stack): the timer, the flag; ServerPlayerEntity: the eating animation to everyone
+            if p.item_in_use != Some(sel) {
+                p.item_in_use = Some(sel);
+                p.item_use_timer = 32;
+                p.base.using_item = true;
+                self.entity_notify(EntityEvent::Animation { entity: p.base.network_id, action: 5 });
+            }
+            return true;
+        }
+        false
+    }
+
+    /// `clearItemInUse`.
+    pub fn player_clear_item_in_use(p: &mut PlayerEntity) {
+        p.item_in_use = None;
+        p.item_use_timer = 0;
+        p.base.using_item = false;
+    }
+
+    /// `PlayerEntity.onConsumeItem(stack, particles)` for food: each particle's draws (the player's Random, Math.random),
+    /// then the eating sound (to the others).
+    pub(super) fn player_consume(&mut self, p: &mut PlayerEntity, particles: i32) {
+        for _ in 0..particles {
+            p.living.random.next_float();
+            self.math_random.next_double();
+            p.living.random.next_float();
+            p.living.random.next_float();
+        }
+        let r = &p.living.random;
+        let volume = 0.5f32 + 0.5f32 * r.next_int_bounded(2) as f32;
+        let pitch = (r.next_float() - r.next_float()) * 0.2f32 + 1.0f32;
+        let (x, y, z, nid) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z, p.base.network_id);
+        self.entity_notify(EntityEvent::Sound { name: "random.eat", x, y, z, volume, pitch, except: Some(nid) });
+    }
+
+    /// `ServerPlayerEntity.finishUsingItem` (status 9 to the player) -> `PlayerEntity.finishUsingItem`: the last bites,
+    /// `FoodItem.finishUsing` (one fewer, the food, the burp - `World.playSound(Entity, ...)`: to everyone - , the effect
+    /// roll), the emptied slot, `clearItemInUse`.
+    pub(super) fn player_finish_using(&mut self, p: &mut PlayerEntity) {
+        let id = p.base.id;
+        self.entity_notify(EntityEvent::SelfStatus { player: id, status: 9 });
+        self.player_consume(p, 16);
+        let sel = p.item_in_use.expect("an item in use");
+        let st = p.inventory.items[sel].as_mut().expect("the stack in use");
+        let (hunger, modifier, effect, chance, _) = food(st.id).expect("food");
+        st.size -= 1;
+        // HungerManager.eat(hunger, modifier)
+        p.food_level = (hunger + p.food_level).min(20);
+        p.saturation = (p.saturation + hunger as f32 * modifier * 2.0f32).min(p.food_level as f32);
+        let pitch = self.random.next_float() * 0.1f32 + 0.9f32;
+        let (x, y, z) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z);
+        self.entity_notify(EntityEvent::Sound { name: "random.burp", x, y, z, volume: 0.5f32, pitch, except: None });
+        if effect > 0 && self.random.next_float() < chance {
+            panic!("status effects (eating food {effect}) are not ported");
+        }
+        if p.inventory.items[sel].as_ref().is_some_and(|s| s.size == 0) {
+            p.inventory.items[sel] = None;
+        }
+        Self::player_clear_item_in_use(p);
+    }
+}

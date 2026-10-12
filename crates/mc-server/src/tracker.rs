@@ -183,8 +183,8 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
     use mc_core::entity::{Loot, MobKind as K};
     use SyncedValue::*;
     let b = e.base();
-    // the flags byte: on fire (0), sneaking (1), sprinting (3)
-    let mut v = vec![(0, Byte((b.fire_flag as i8) | (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3))];
+    // the flags byte: on fire (0), sneaking (1), sprinting (3), using an item (4)
+    let mut v = vec![(0, Byte((b.fire_flag as i8) | (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3 | (b.using_item as i8) << 4))];
     let living = |l: &mc_core::entity::LivingBase| [(1, Short(l.breath as i16)), (7, Int(0)), (8, Byte(0)), (9, Byte(0)), (6, Float(l.health))];
     let mob = [(11, Byte(0)), (10, Str(mc_net::JString::new()))];
     match e {
@@ -478,6 +478,23 @@ impl Net {
             EntityEvent::Status { entity, status } => {
                 // ServerWorld.doEntityEvent -> EntityMap.sendPacketToAll: the trackers, and a player itself
                 let pkt = mc_net::packets_gen::EntityEvent { id: entity, event: status };
+                if matches!(self.entity_map.entities.get(&entity), Some(Some(_))) {
+                    self.tracker_send(entity, &pkt);
+                }
+                if let Some(i) = self.players.iter().position(|p| p.network_id == entity) {
+                    let tick = self.ticks;
+                    self.send(i, tick, &pkt);
+                }
+            }
+            EntityEvent::SelfStatus { player, status } => {
+                if let Some(i) = self.players.iter().position(|p| p.eid == player) {
+                    let tick = self.ticks;
+                    let nid = self.players[i].network_id;
+                    self.send(i, tick, &mc_net::packets_gen::EntityEvent { id: nid, event: status });
+                }
+            }
+            EntityEvent::Animation { entity, action } => {
+                let pkt = EntityAnimation { id: entity, action };
                 if matches!(self.entity_map.entities.get(&entity), Some(Some(_))) {
                     self.tracker_send(entity, &pkt);
                 }

@@ -32,6 +32,17 @@ fn tool_table_matches_oracle() {
         assert_eq!(speed.to_bits(), r.v(2).f_bits(), "item {item} block {block}: speed");
         assert_eq!(can, r.v(3).z(), "item {item} block {block}: can mine");
     }
+    // the food items (plain FoodItems and the plantable ones; stew and the golden apple behave on their own)
+    for r in records.iter().filter(|r| r.op == "food") {
+        let id = r.v(0).i();
+        let subclass = r.v(6).i() == 1;
+        match mc_core::world::mining::food(id) {
+            Some((hunger, sat, effect, chance, always)) => {
+                assert_eq!((hunger, sat.to_bits(), effect, chance.to_bits(), always), (r.v(1).i(), r.v(2).f_bits(), r.v(3).i(), r.v(4).f_bits(), r.v(5).z()), "food {id}");
+            }
+            None => assert!(subclass && (id == 282 || id == 322), "food {id} missing"),
+        }
+    }
     // the defaults elsewhere
     assert_eq!(mc_core::tool_table::tool_for(257, 3), (1.0, false));
     for r in records.iter().filter(|r| r.op == "durability") {
