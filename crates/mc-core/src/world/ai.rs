@@ -370,15 +370,26 @@ impl World {
     /// `PathFinder.findPath(entity, x + 0.5F, y + 0.5F, z + 0.5F, range)` via `World.findPath(entity, x, y, z, range,
     /// ...)`.
     pub(super) fn find_path_to(&mut self, e: &EntityBase, in_water: bool, nav: &Navigation, x: i32, y: i32, z: i32, range: f32, safe_fall: i32) -> Option<Path> {
+        let target = ((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);
+        self.find_path(e, in_water, nav, target, (range + 8.0f32) as i32, range, safe_fall)
+    }
+
+    /// `PathFinder.findPath(entity, target, range)` via `World.findPath(entity, target, range, ...)`: to the target's x,
+    /// box bottom, z; the region reaches `range + 16` around the entity (its y + 1).
+    pub(super) fn find_path_to_entity(&mut self, e: &EntityBase, in_water: bool, nav: &Navigation, target: (f64, f64, f64), range: f32, safe_fall: i32) -> Option<Path> {
+        self.find_path(e, in_water, nav, target, (range + 16.0f32) as i32, range, safe_fall)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn find_path(&mut self, e: &EntityBase, in_water: bool, nav: &Navigation, target: (f64, f64, f64), r: i32, range: f32, safe_fall: i32) -> Option<Path> {
         // the WorldRegion: vanilla loads (generates) chunks it reaches
-        let r = (range + 8.0f32) as i32;
         let (ex, ez) = (floor_d(e.x), floor_d(e.z));
         for cx in (ex - r) >> 4..=(ex + r) >> 4 {
             for cz in (ez - r) >> 4..=(ez + r) >> 4 {
                 assert!(self.is_chunk_loaded_at(cx, cz), "path finding reaching an unloaded chunk is not ported");
             }
         }
-        let (tx, ty, tz) = ((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);
+        let (tx, ty, tz) = target;
         let mut s = Search {
             nodes: Vec::new(),
             by_hash: std::collections::HashMap::new(),
@@ -530,6 +541,36 @@ impl World {
             nav.path = None;
             return false;
         };
+        if !nav.path.as_ref().is_some_and(|p| p.same_nodes(&path)) {
+            nav.path = Some(path);
+        }
+        if nav.avoid_sunlight {
+            self.nav_trim_path(e, nav);
+        }
+        if nav.path.as_ref().expect("set").length == 0 {
+            return false;
+        }
+        nav.speed = speed;
+        let sy = self.nav_surface_y(e, l, nav);
+        nav.last_stuck_check_time = nav.ticks;
+        nav.last_stuck_check_pos = (e.x, sy as f64, e.z);
+        true
+    }
+
+    /// `PathNavigation.moveTo(entity, speed)`: `findPath(entity)`; no path changes nothing (unlike `moveTo(x, y, z)`),
+    /// else `moveAlong`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn nav_move_to_entity(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, target: (f64, f64, f64), speed: f64, safe_fall: i32) -> bool {
+        if !self.nav_can_update(e, l, nav) {
+            return false;
+        }
+        let range = nav.follow_range as f32;
+        let Some(path) = self.find_path_to_entity(e, l.in_water, nav, target, range, safe_fall) else { return false };
+        self.nav_move_along(e, l, nav, path, speed)
+    }
+
+    /// `PathNavigation.moveAlong(path, speed)` for a path that was found.
+    fn nav_move_along(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, path: Path, speed: f64) -> bool {
         if !nav.path.as_ref().is_some_and(|p| p.same_nodes(&path)) {
             nav.path = Some(path);
         }

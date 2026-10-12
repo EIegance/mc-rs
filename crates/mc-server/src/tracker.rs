@@ -788,6 +788,8 @@ impl Net {
                     Entity::Bat(bat) => &bat.living,
                     _ => unreachable!(),
                 };
+                // createAddEntityPacket remembers the head yaw it sends
+                self.tracked_mut(nid).last_head_yaw = floor_f(l.head_yaw * 256.0f32 / 360.0f32);
                 Box::new(AddMob {
                     id: b.network_id,
                     type_: mob_type_id(e),

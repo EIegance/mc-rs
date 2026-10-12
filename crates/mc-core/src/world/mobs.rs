@@ -9,7 +9,7 @@
 #![allow(clippy::manual_clamp, clippy::neg_cmp_op_on_partial_ord)]
 
 use super::*;
-use crate::entity::{PathMob, MobKind, BatEntity, EntityBase, Goal, GoalSelector, LivingBase, Loot, MobBase};
+use crate::entity::{Entity, PathMob, MobKind, BatEntity, EntityBase, Goal, GoalSelector, LivingBase, Loot, MobBase};
 use super::ai::{LookControl, MoveControl, Navigation};
 use crate::math_helper::{cos, floor_d, sin, sqrt_d, sqrt_f, wrap_degrees_f};
 
@@ -46,9 +46,10 @@ impl World {
                 b.mob.ambient_sound_delay = -b.living.ambient_interval;
                 // getAmbientSound: a roosting bat squeaks one time in four
                 if !(b.roosting && b.living.random.next_int_bounded(4) != 0) {
-                    // getSoundPitch (not a baby), times 0.95
-                    b.living.random.next_float();
-                    b.living.random.next_float();
+                    // getSoundPitch (not a baby), times 0.95; volume 0.1
+                    let pitch = ((b.living.random.next_float() - b.living.random.next_float()) * 0.2f32 + 1.0f32) * 0.95f32;
+                    let (x, y, z) = (b.base.x, b.base.y - b.base.eye_height as f64, b.base.z);
+                    self.entity_notify(EntityEvent::Sound { name: "mob.bat.idle", x, y, z, volume: 0.1f32, pitch, except: None });
                 }
             }
         }
@@ -369,6 +370,7 @@ impl World {
             } else if e.on_ground && l.jumping_cooldown == 0 {
                 // jump: no jump boost, not sprinting
                 e.velocity_y = 0.42f32 as f64;
+                e.velocity_dirty = true;
                 l.jumping_cooldown = 10;
             }
         } else {
@@ -599,11 +601,30 @@ impl World {
             if e.distance_moved > e.blocks_walked_on as f32 && id > 0 {
                 e.blocks_walked_on = e.distance_moved as i32 + 1;
                 if l.in_water {
-                    // the swim sound's pitch
-                    l.random.next_float();
-                    l.random.next_float();
+                    let mut v = sqrt_d(e.velocity_x * e.velocity_x * 0.2f32 as f64 + e.velocity_y * e.velocity_y + e.velocity_z * e.velocity_z * 0.2f32 as f64) * 0.35f32;
+                    if v > 1.0f32 {
+                        v = 1.0f32;
+                    }
+                    let pitch = 1.0f32 + (l.random.next_float() - l.random.next_float()) * 0.4f32;
+                    if l.sends_sounds {
+                        self.living_sound(e, "liquid.swim", v, pitch);
+                    }
                 }
-                // playStepSound: no random; onSteppedOn
+                // playStepSound: the kind's, or the block's (snow on top; not for liquids); onSteppedOn
+                if l.sends_sounds {
+                    match l.step_sound {
+                        Some(name) => self.living_sound(e, name, 0.15f32, 1.0f32),
+                        None => {
+                            let (x, y, z) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
+                            let b = block::by_id(id).expect("registered");
+                            let snow = self.get_block(x, y + 1, z) == 78;
+                            let s = if snow { &block::by_id(78).expect("registered").sounds } else { &b.sounds };
+                            if snow || !b.material.props().liquid {
+                                self.living_sound(e, s.step_sound, s.volume * 0.15f32, s.pitch);
+                            }
+                        }
+                    }
+                }
                 assert!(id != 73 && id != 74, "stepping on redstone ore is not ported");
             }
         }
@@ -613,10 +634,17 @@ impl World {
             Self::living_take_damage(self, e, l, d, false, false, None);
         }
         if fizz {
-            // the fizz sound's pitch
-            l.random.next_float();
-            l.random.next_float();
+            let pitch = 1.6f32 + (l.random.next_float() - l.random.next_float()) * 0.4f32;
+            if l.sends_sounds {
+                self.living_sound(e, "random.fizz", 0.7f32, pitch);
+            }
         }
+    }
+
+    /// `Entity.playSound(name, volume, pitch)` of a mob: `World.playSound(entity, ...)`, heard by every player.
+    fn living_sound(&mut self, e: &EntityBase, name: &'static str, volume: f32, pitch: f32) {
+        let (x, y, z) = (e.x, e.y - e.eye_height as f64, e.z);
+        self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except: None });
     }
 
     /// The block under an entity's feet (`y - 0.2 - yOffset`), or the fence / wall / gate below an air block there.
@@ -943,6 +971,17 @@ impl World {
             base.ignores_cobweb = true;
         }
         living.ambient_interval = if monster { 80 } else { 120 };
+        living.sends_sounds = true;
+        living.step_sound = match kind {
+            MobKind::Pig => Some("mob.pig.step"),
+            MobKind::Cow => Some("mob.cow.step"),
+            MobKind::Sheep => Some("mob.sheep.step"),
+            MobKind::Chicken => Some("mob.chicken.step"),
+            MobKind::Zombie => Some("mob.zombie.step"),
+            MobKind::Skeleton => Some("mob.skeleton.step"),
+            MobKind::Spider => Some("mob.spider.step"),
+            MobKind::Creeper | MobKind::Squid => None,
+        };
         if kind == MobKind::Creeper {
             living.creeper_fuse = Some(0);
             living.has_ambient_sound = false;
@@ -994,10 +1033,10 @@ impl World {
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger { speed: 1.4, target: (0.0, 0.0, 0.0) }),
                 (2, Goal::AnimalBreed),
-                (3, Goal::Tempt { delay: 0 }),
+                (3, Goal::Tempt { delay: 0, speed: 1.0, item: 295, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
                 (4, Goal::FollowParent),
                 (5, wander(1.0)),
-                (6, Goal::LookAtPlayer),
+                (6, Goal::LookAtPlayer { range: 6.0, target: None, look_time: 0 }),
                 (7, look_around()),
             ],
             MobKind::Pig => vec![
@@ -1005,32 +1044,32 @@ impl World {
                 (1, Goal::EscapeDanger { speed: 1.25, target: (0.0, 0.0, 0.0) }),
                 (2, Goal::PlayerControl),
                 (3, Goal::AnimalBreed),
-                (4, Goal::Tempt { delay: 0 }),
-                (4, Goal::Tempt { delay: 0 }),
+                (4, Goal::Tempt { delay: 0, speed: 1.2, item: 398, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
+                (4, Goal::Tempt { delay: 0, speed: 1.2, item: 391, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
                 (5, Goal::FollowParent),
                 (6, wander(1.0)),
-                (7, Goal::LookAtPlayer),
+                (7, Goal::LookAtPlayer { range: 6.0, target: None, look_time: 0 }),
                 (8, look_around()),
             ],
             MobKind::Cow => vec![
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger { speed: 2.0, target: (0.0, 0.0, 0.0) }),
                 (2, Goal::AnimalBreed),
-                (3, Goal::Tempt { delay: 0 }),
+                (3, Goal::Tempt { delay: 0, speed: 1.25, item: 296, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
                 (4, Goal::FollowParent),
                 (5, wander(1.0)),
-                (6, Goal::LookAtPlayer),
+                (6, Goal::LookAtPlayer { range: 6.0, target: None, look_time: 0 }),
                 (7, look_around()),
             ],
             MobKind::Sheep => vec![
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger { speed: 1.25, target: (0.0, 0.0, 0.0) }),
                 (2, Goal::AnimalBreed),
-                (3, Goal::Tempt { delay: 0 }),
+                (3, Goal::Tempt { delay: 0, speed: 1.1, item: 296, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
                 (4, Goal::FollowParent),
                 (5, Goal::EatGrass { timer: 0 }),
                 (6, wander(1.0)),
-                (7, Goal::LookAtPlayer),
+                (7, Goal::LookAtPlayer { range: 6.0, target: None, look_time: 0 }),
                 (8, look_around()),
             ],
             // the spider uses the old AI: no goals
@@ -1044,7 +1083,7 @@ impl World {
                 (4, Goal::MoveTowardsRestriction),
                 (5, Goal::WanderThroughVillageAtNight),
                 (6, wander(1.0)),
-                (7, Goal::LookAtPlayer),
+                (7, Goal::LookAtPlayer { range: 8.0, target: None, look_time: 0 }),
                 (7, look_around()),
             ],
             // updateAttackType (no bow: no initialize) appends the melee attack goal last
@@ -1053,7 +1092,7 @@ impl World {
                 (2, Goal::AvoidSunlight),
                 (3, Goal::EscapeSunlight { target: (0.0, 0.0, 0.0) }),
                 (5, wander(1.0)),
-                (6, Goal::LookAtPlayer),
+                (6, Goal::LookAtPlayer { range: 8.0, target: None, look_time: 0 }),
                 (6, look_around()),
                 (4, Goal::MeleeAttack),
             ],
@@ -1063,7 +1102,7 @@ impl World {
                 (3, Goal::FleeOcelot),
                 (4, Goal::MeleeAttack),
                 (5, wander(0.8)),
-                (6, Goal::LookAtPlayer),
+                (6, Goal::LookAtPlayer { range: 8.0, target: None, look_time: 0 }),
                 (6, look_around()),
             ],
         };
@@ -1153,8 +1192,20 @@ impl World {
             if c.living.random.next_int_bounded(1000) < delay {
                 c.mob.ambient_sound_delay = -c.living.ambient_interval;
                 if c.living.has_ambient_sound {
-                    c.living.random.next_float();
-                    c.living.random.next_float();
+                    // playAmbientSound: getSoundVolume, getSoundPitch (not a baby)
+                    let (name, volume) = match c.kind {
+                        MobKind::Pig => ("mob.pig.say", 1.0f32),
+                        MobKind::Cow => ("mob.cow.say", 0.4f32),
+                        MobKind::Sheep => ("mob.sheep.say", 1.0f32),
+                        MobKind::Chicken => ("mob.chicken.say", 1.0f32),
+                        MobKind::Zombie => ("mob.zombie.say", 1.0f32),
+                        MobKind::Skeleton => ("mob.skeleton.say", 1.0f32),
+                        MobKind::Spider => ("mob.spider.say", 1.0f32),
+                        MobKind::Creeper | MobKind::Squid => unreachable!("no ambient sound"),
+                    };
+                    let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + 1.0f32;
+                    let (x, y, z) = (c.base.x, c.base.y - c.base.eye_height as f64, c.base.z);
+                    self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except: None });
                 }
             }
         }
@@ -1540,7 +1591,7 @@ impl World {
         if t % 3 == 0 {
             for i in 0..g.goals.len() {
                 if let Some(pos) = g.active.iter().position(|&a| a == i) {
-                    if Self::goal_can_use(g, i) && self.goal_should_continue(e, l, nav, &g.goals[i].1) {
+                    if Self::goal_can_use(g, i) && self.goal_should_continue(e, l, nav, &mut g.goals[i].1) {
                         continue;
                     }
                     Self::goal_stop(&mut g.goals[i].1, nav);
@@ -1555,7 +1606,7 @@ impl World {
             let mut k = 0;
             while k < g.active.len() {
                 let i = g.active[k];
-                if !self.goal_should_continue(e, l, nav, &g.goals[i].1) {
+                if !self.goal_should_continue(e, l, nav, &mut g.goals[i].1) {
                     Self::goal_stop(&mut g.goals[i].1, nav);
                     g.active.remove(k);
                 } else {
@@ -1572,6 +1623,23 @@ impl World {
                 Goal::Swim => {
                     if l.random.next_float() < 0.8f32 {
                         m.jump_active = true;
+                    }
+                }
+                Goal::LookAtPlayer { target, look_time, .. } => {
+                    let (x, y, z, _) = self.player_state(target.expect("active with a target"));
+                    look.look_at(x, y + 1.62f32 as f64, z, 10.0, 40.0);
+                    *look_time -= 1;
+                }
+                Goal::Tempt { player, speed, .. } => {
+                    // setLookatValues(player, 30, 40): a living entity's eyes; within 2.5 the navigation stops
+                    let (x, y, z, min_y) = self.player_state(player.expect("active with a player"));
+                    look.look_at(x, y + 1.62f32 as f64, z, 30.0, 40.0);
+                    let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
+                    if dx * dx + dy * dy + dz * dz < 6.25 {
+                        nav.path = None;
+                    } else {
+                        let s = *speed;
+                        self.nav_move_to_entity(e, l, nav, (x, min_y, z), s, 3);
                     }
                 }
                 Goal::LookAround { dx, dz, time } => {
@@ -1598,6 +1666,37 @@ impl World {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// `TemptGoal.canStart`: after the delay, the nearest player within 10 holding the item.
+    fn tempt_can_start(&mut self, e: &EntityBase, goal: &mut Goal) -> bool {
+        let Goal::Tempt { delay, item, player, .. } = goal else { unreachable!() };
+        if *delay > 0 {
+            *delay -= 1;
+            return false;
+        }
+        *player = self.nearest_player(e.x, e.y, e.z, 10.0);
+        let Some(id) = *player else { return false };
+        match self.entity_map.get(&id) {
+            Some(Entity::Player(p)) => p.equipment(0).is_some_and(|s| s.id == *item),
+            _ => false,
+        }
+    }
+
+    /// A player's x, y, z and box bottom (the one in the world; the goals keep players by id).
+    fn player_state(&self, id: u64) -> (f64, f64, f64, f64) {
+        match self.entity_map.get(&id) {
+            Some(Entity::Player(p)) => (p.base.x, p.base.y, p.base.z, p.base.shape.min_y),
+            _ => panic!("a goal following a player who left the world is not ported"),
+        }
+    }
+
+    /// The player's position if it is alive (`isAlive`: not removed, health above 0).
+    fn living_player(&self, id: u64) -> Option<(f64, f64, f64)> {
+        match self.entity_map.get(&id) {
+            Some(Entity::Player(p)) if !p.base.removed && p.living.health > 0.0 => Some((p.base.x, p.base.y, p.base.z)),
+            _ => None,
         }
     }
 
@@ -1637,13 +1736,7 @@ impl World {
             }
             // no rider; not in love; an adult
             Goal::PlayerControl | Goal::AnimalBreed | Goal::FollowParent => false,
-            // no player
-            Goal::Tempt { delay } => {
-                if *delay > 0 {
-                    *delay -= 1;
-                }
-                false
-            }
+            Goal::Tempt { .. } => self.tempt_can_start(e, goal),
             Goal::WanderAround { target, .. } => {
                 if l.far_from_player_ticks >= 100 {
                     return false;
@@ -1664,10 +1757,13 @@ impl World {
                 *target = (x as f64, y as f64, z as f64);
                 true
             }
-            // the chance, then no player
-            Goal::LookAtPlayer => {
-                let _ = l.random.next_float() >= 0.02f32;
-                false
+            // the chance, then the nearest player within the range (no attack target here)
+            Goal::LookAtPlayer { range, target, .. } => {
+                if l.random.next_float() >= 0.02f32 {
+                    return false;
+                }
+                *target = self.nearest_player(e.x, e.y, e.z, *range as f64);
+                target.is_some()
             }
             Goal::LookAround { .. } => l.random.next_float() < 0.02f32,
             // AbstractDoorInteractGoal: blocked sideways, a wooden door on the next path nodes or above the feet
@@ -1726,8 +1822,18 @@ impl World {
         }
     }
 
-    fn goal_should_continue(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &Goal) -> bool {
+    fn goal_should_continue(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &mut Goal) -> bool {
         match goal {
+            // not scared by movement: canStart again
+            Goal::Tempt { .. } => self.tempt_can_start(e, goal),
+            Goal::LookAtPlayer { range, target, look_time } => {
+                let Some(t) = self.living_player(target.expect("started with a target")) else { return false };
+                let (dx, dy, dz) = (e.x - t.0, e.y - t.1, e.z - t.2);
+                if dx * dx + dy * dy + dz * dz > (*range * *range) as f64 {
+                    return false;
+                }
+                *look_time > 0
+            }
             Goal::Swim => l.in_water || self.is_in_lava(e),
             Goal::EscapeDanger { .. } => !nav.is_done(),
             Goal::WanderAround { .. } => !nav.is_done(),
@@ -1741,6 +1847,14 @@ impl World {
 
     fn goal_stop(goal: &mut Goal, nav: &mut Navigation) {
         match goal {
+            Goal::Tempt { delay, player, active, in_water, .. } => {
+                *player = None;
+                nav.path = None;
+                *delay = 100;
+                *active = false;
+                nav.can_float = *in_water;
+            }
+            Goal::LookAtPlayer { target, .. } => *target = None,
             Goal::EatGrass { timer } => *timer = 0,
             Goal::AvoidSunlight => nav.avoid_sunlight = false,
             _ => {}
@@ -1749,6 +1863,14 @@ impl World {
 
     fn goal_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, goal: &mut Goal) {
         match goal {
+            Goal::Tempt { player, target, active, in_water, .. } => {
+                let (x, y, z, _) = self.player_state(player.expect("started with a player"));
+                *target = (x, y, z);
+                *active = true;
+                *in_water = nav.can_float;
+                nav.can_float = false;
+            }
+            Goal::LookAtPlayer { look_time, .. } => *look_time = 40 + l.random.next_int_bounded(40),
             Goal::Swim => {}
             Goal::EscapeDanger { speed, target } => {
                 let ((x, y, z), s) = (*target, *speed);

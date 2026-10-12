@@ -3,6 +3,34 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 38 — 2026-10-12: damage, death, eating, furnaces, experience orbs, animals around players (D102-D107)
+
+### What changed
+- Player damage, death and respawn (D102), containers scattering their contents (D103), eating (D104), furnaces (D105).
+- Experience orbs (D106): the entity, its tick and pickup with the level arithmetic, NBT, tracking; ores and furnaces
+  drop real orbs. Per-tick entity state records (`estate`) in the orbs / tempt suites.
+- Animals around players (D107, suite `worldtempt`): look-at-player and tempt goals, paths to an entity, ambient /
+  step / swim / fizz sounds sent, two tracker fixes (jump's `velocityDirty`, `lastHeadYaw` on AddMob).
+
+### Verified
+- `oracle_death`, `oracle_breakchest`, `oracle_eat`, `oracle_furnace`, `oracle_orbs`, `oracle_tempt`: every packet on
+  both connections identical; orbs and tempt also every entity's state every tick. Workspace tests pass (release and
+  debug; 61 suites); clippy clean.
+- Mutants: orbs 17/30 killed before the scenario was strengthened (survivors: ground friction, bounce, simultaneous
+  pickups, level-math boundaries - the strengthened run is pending); menu 26/69, interact 21/63, chat 17/50 killed
+  with only their own suites as the test command (to re-run against all mc-server suites); crafting 35/60 (fireworks,
+  dyed armour, maps).
+
+### Not done / known gaps
+- Natural mob spawning (`NaturalSpawner.tick`; the probe turns `doMobSpawning` off), monsters targeting players,
+  attacks and knockback, mob deaths' experience, status effects, beds, the Nether in mc_serve, structure data.
+
+### Next 3 steps
+1. Re-run the menu / interact / chat / crafting survivors against every mc-server suite; strengthen or explain.
+2. Natural spawning (`NaturalSpawner.tick`: the chunk set as a HashMap, caps, the 400-tick creature pass, bats and
+   squid every tick) with a probe that keeps `doMobSpawning` on.
+3. Player attacks (`UseEntity`): damage, knockback, mob death drops and experience; then monsters targeting players.
+
 ## Session 37 — 2026-10-12: the real client joins; multiplayer play basics; worlds and players on disk (D88-D101)
 
 ### What changed

@@ -150,3 +150,34 @@ pub fn check_world(run: &mut Run, k: usize) {
     assert_eq!(run.server.world.scheduled_ticks().count() as i32, s.v(3).i(), "tick {t}: pending scheduled ticks");
     assert_eq!(run.server.world.random_tick_lcg, s.v(4).i(), "tick {t}: randomTickLCG");
 }
+
+/// The `estate` records of tick `t` (PlayerProbe: every non-player entity after the tick, in the world's list order):
+/// network id, position, velocity, yaw, pitch and, for living entities, the head yaw; all bit-identical.
+#[allow(dead_code)]
+pub fn compare_estates(records: &[Record], world: &mc_core::world::World, t: i32) -> usize {
+    use mc_core::entity::Entity;
+    let want: Vec<&Record> = records.iter().filter(|r| r.op == "estate" && r.v(0).i() == t).collect();
+    let have: Vec<&Entity> = world.entity_order.iter().map(|id| &world.entity_map[id]).filter(|e| !matches!(e, Entity::Player(_))).collect();
+    let ids = |v: &[&Entity]| v.iter().map(|e| e.base().network_id).collect::<Vec<_>>();
+    assert_eq!(ids(&have), want.iter().map(|r| r.v(1).i()).collect::<Vec<_>>(), "tick {t}: the entities");
+    for (r, e) in want.iter().zip(&have) {
+        let b = e.base();
+        let (pitch, head) = match e {
+            Entity::PathMob(m) => (m.living.pitch, Some(m.living.head_yaw)),
+            Entity::Bat(m) => (m.living.pitch, Some(m.living.head_yaw)),
+            Entity::Arrow(a) => (a.pitch, None),
+            Entity::Thrown(a) => (a.pitch, None),
+            _ => (0.0, None),
+        };
+        let got = [b.x, b.y, b.z, b.velocity_x, b.velocity_y, b.velocity_z];
+        for (k, v) in got.iter().enumerate() {
+            assert_eq!(v.to_bits(), r.v(2 + k).d_bits(), "tick {t}: entity {} field {k} ({v} vs {})", b.network_id, r.v(2 + k).d());
+        }
+        assert_eq!(b.yaw.to_bits(), r.v(8).f_bits(), "tick {t}: entity {} yaw ({} vs {})", b.network_id, b.yaw, r.v(8).f());
+        assert_eq!(pitch.to_bits(), r.v(9).f_bits(), "tick {t}: entity {} pitch", b.network_id);
+        if let Some(h) = head {
+            assert_eq!(h.to_bits(), r.v(10).f_bits(), "tick {t}: entity {} head yaw ({h} vs {})", b.network_id, r.v(10).f());
+        }
+    }
+    want.len()
+}

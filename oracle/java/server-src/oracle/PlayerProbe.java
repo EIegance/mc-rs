@@ -681,7 +681,7 @@ final class PlayerProbe {
                     queue(conn, lines, i, mv);
                 }
                 // experience orbs near the player (and one out of its reach), between ticks
-                double[][] orbs = {{50, 3, 1, 0, 7}, {50, -2, 2, 1, 7}, {55, 0, 4, -3, 17}, {60, 12, 1, 0, 3}, {70, 1, 0.5, 1, 1}};
+                double[][] orbs = {{50, 3, 1, 0, 7}, {50, -2, 2, 1, 7}, {55, 0, 4, -3, 17}, {60, 12, 1, 0, 3}, {70, 1, 0.5, 1, 1}, {100, 2, 0, 0, 20}, {100, 2, 0, 0, 20}, {100, 2, 0, 0, 20}};
                 for (double[] o : orbs) {
                     if ((int) o[0] != i) continue;
                     net.minecraft.entity.ExperienceOrbEntity orb = new net.minecraft.entity.ExperienceOrbEntity(world, p.x + o[1], p.y + o[2], p.z + o[3], (int) o[4]);
@@ -689,6 +689,40 @@ final class PlayerProbe {
                     lines.add("orb i:" + i + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.x + o[1])) + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.y + o[2]))
                             + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.z + o[3])) + " i:" + (int) o[4]);
                 }
+            }
+            if (variant.equals("animals")) {
+                // the client sends a move packet every tick
+                if (i == 1) {
+                    queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+                } else {
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    new DataOutputStream(bo).writeBoolean(true);
+                    Packet mv = new net.minecraft.network.packet.PlayerMovePacket();
+                    mv.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
+                    queue(conn, lines, i, mv);
+                }
+                if (i == 1) {
+                    // no natural spawning (the animals stay: spawn-animals is on)
+                    world.getGameRules().set("doMobSpawning", "false");
+                }
+                if (i == 2) {
+                    // a pig, a cow, a sheep and a chicken around the player, on the surface (not initialized)
+                    int[][] at = {{90, 3, 2}, {92, -3, 3}, {91, 2, -4}, {93, -2, -2}};
+                    int k = 0;
+                    for (int[] a : at) {
+                        int bx = net.minecraft.util.math.MathHelper.floor(p.x) + a[1], bz = net.minecraft.util.math.MathHelper.floor(p.z) + a[2];
+                        int by = world.getSurfaceHeight(bx, bz);
+                        net.minecraft.entity.living.mob.MobEntity m = (net.minecraft.entity.living.mob.MobEntity) net.minecraft.entity.Entities.create(a[0], world);
+                        float yaw = 45.0F * k++;
+                        m.setPositionAndAngles(bx + 0.5, by, bz + 0.5, yaw, 0.0F);
+                        world.addEntity(m);
+                        lines.add("mob i:" + a[0] + " d:" + Long.toHexString(Double.doubleToRawLongBits(bx + 0.5)) + " d:" + Long.toHexString(Double.doubleToRawLongBits((double) by))
+                                + " d:" + Long.toHexString(Double.doubleToRawLongBits(bz + 0.5)) + " f:" + Integer.toHexString(Float.floatToRawIntBits(yaw)));
+                    }
+                }
+                // wheat in hand from 80 (the cow and the sheep follow), gone at 140
+                if (i == 80) p.inventory.items[0] = new ItemStack(296, 1, 0);
+                if (i == 140) p.inventory.items[0] = null;
             }
             if (variant.equals("table") && i == 1) {
                 queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
@@ -743,7 +777,7 @@ final class PlayerProbe {
                     lines.add("clientpkt2 i:60 " + ServerProbe.hex(bo.toByteArray()));
                 }
             }
-            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat") || variant.equals("furnace") || variant.equals("orbs")) && i == 40) {
+            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat") || variant.equals("furnace") || variant.equals("orbs") || variant.equals("animals")) && i == 40) {
                 // a second player logs in between ticks 39 and 40 (its login packets are recorded at tick 40)
                 conn2 = new Fake(lines, tick, "sent2");
                 ServerPlayerEntity p2 = new ServerPlayerEntity(server, world, "probe2", new ServerPlayerInteractionManager(world));
@@ -801,6 +835,18 @@ final class PlayerProbe {
                 sb.append(" i:").append(c.x).append(" i:").append(c.z).append(" i:").append(System.identityHashCode(c));
             }
             lines.add(sb.toString());
+            if (variant.equals("orbs") || variant.equals("animals")) {
+                // every non-player entity's state after the tick: estate i:tick i:nid d:x y z vx vy vz f:yaw pitch [f:headYaw]
+                for (Object o : world.entities) {
+                    Entity e = (Entity) o;
+                    if (e instanceof ServerPlayerEntity) continue;
+                    StringBuilder es = new StringBuilder("estate i:" + i + " i:" + e.networkId);
+                    for (double v : new double[]{e.x, e.y, e.z, e.velocityX, e.velocityY, e.velocityZ}) es.append(" d:").append(Long.toHexString(Double.doubleToRawLongBits(v)));
+                    es.append(" f:").append(Integer.toHexString(Float.floatToRawIntBits(e.yaw))).append(" f:").append(Integer.toHexString(Float.floatToRawIntBits(e.pitch)));
+                    if (e instanceof net.minecraft.entity.living.LivingEntity) es.append(" f:").append(Integer.toHexString(Float.floatToRawIntBits(((net.minecraft.entity.living.LivingEntity) e).headYaw)));
+                    lines.add(es.toString());
+                }
+            }
             lines.add("pstate i:" + i + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.x)) + " d:"
                     + Long.toHexString(Double.doubleToRawLongBits(p.y)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.z))
                     + " f:" + Integer.toHexString(Float.floatToRawIntBits(p.yaw)) + " f:" + Integer.toHexString(Float.floatToRawIntBits(p.pitch))

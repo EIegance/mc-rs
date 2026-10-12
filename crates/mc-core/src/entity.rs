@@ -470,10 +470,13 @@ pub enum Goal {
     EscapeDanger { speed: f64, target: (f64, f64, f64) },
     PlayerControl,
     AnimalBreed,
-    Tempt { delay: i32 },
+    /// `TemptGoal(mob, speed, item, false)`: the player it follows (an entity id), where that player was when it
+    /// started, the navigation's float flag it put aside.
+    Tempt { delay: i32, speed: f64, item: i32, player: Option<u64>, target: (f64, f64, f64), active: bool, in_water: bool },
     FollowParent,
     WanderAround { speed: f64, target: (f64, f64, f64) },
-    LookAtPlayer,
+    /// `LookAtEntityGoal(mob, PlayerEntity.class, range)` (chance 0.02): the player looked at (an entity id).
+    LookAtPlayer { range: f32, target: Option<u64>, look_time: i32 },
     LookAround { dx: f64, dz: f64, time: i32 },
     EatGrass { timer: i32 },
     BreakDoor,
@@ -503,7 +506,7 @@ impl Goal {
             Goal::PlayerControl | Goal::EatGrass { .. } => 7,
             Goal::AnimalBreed | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack => 3,
             Goal::FollowParent | Goal::BreakDoor | Goal::AvoidSunlight => 0,
-            Goal::LookAtPlayer => 2,
+            Goal::LookAtPlayer { .. } => 2,
         }
     }
 }
@@ -811,6 +814,10 @@ pub struct LivingBase {
     pub has_ambient_sound: bool,
     /// Kind flags: `makesSteps`, `LivingEntity.checkFallDamage` not overridden away (bats), pushes others.
     pub makes_steps: bool,
+    /// `playStepSound`: the kind's own sound (0.15, pitch 1), or None for the block's (`Entity.playStepSound`). Only
+    /// mobs send it (`sends_sounds`); a player's moves are not ported to make sounds.
+    pub step_sound: Option<&'static str>,
+    pub sends_sounds: bool,
     pub checks_fall: bool,
     pub pushes: bool,
     /// The `MOVEMENT_SPEED` attribute (the new AI multiplies the movement control's speed by it).
@@ -893,6 +900,8 @@ impl LivingBase {
             water_mob: false,
             has_ambient_sound: true,
             makes_steps: true,
+            step_sound: None,
+            sends_sounds: false,
             checks_fall: true,
             pushes: true,
             movement_speed: 0.7,

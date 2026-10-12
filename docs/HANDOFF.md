@@ -1,6 +1,6 @@
 # Handoff — state of the Rust rewrite and how to continue
 
-Written 2026-10-10, last updated 2026-10-12 (session 37, through D98: the original client can join `mc_serve`, see PROGRESS; sections 1-4 below were last fully revised in
+Written 2026-10-10, last updated 2026-10-12 (session 38, through D107: the original client can join `mc_serve`, see PROGRESS; sections 1-4 below were last fully revised in
 session 18 - the newest state is the top of PROGRESS.md). Read in this order: `CLAUDE.md` (hard rules + commands),
 this file, `docs/PROGRESS.md` (session log), `docs/DECISIONS.md` (D1–D59, the why behind everything),
 `docs/FIDELITY.md` (what is verified and how). `docs/PROJECT_BRIEF.md` has the long-term roadmap.

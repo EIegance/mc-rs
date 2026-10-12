@@ -17,7 +17,7 @@ fn orbs_match_oracle() {
     assert_eq!(ticks, 160);
     let orbs: Vec<(i32, f64, f64, f64, i32)> =
         run.records.iter().filter(|r| r.op == "orb").map(|r| (r.v(0).i(), r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).i())).collect();
-    assert_eq!(orbs.len(), 5);
+    assert_eq!(orbs.len(), 8);
     let mut second: Option<(usize, u64)> = None;
     let mut total = 0usize;
     for k in 0..ticks {
@@ -40,6 +40,7 @@ fn orbs_match_oracle() {
         set_identities(&mut run, k);
         run.server.tick();
         check_world(&mut run, k);
+        compare_estates(&run.records, &run.server.world, t);
         compare(&mut run, t, &[]);
         if let Some((_, eid)) = second {
             let net = run.server.net();
@@ -50,7 +51,7 @@ fn orbs_match_oracle() {
     }
     let eid = run.eid;
     match &run.server.world.entity_map[&eid] {
-        mc_core::entity::Entity::Player(p) => assert_eq!((p.xp_level, p.xp, p.score), (1, 32, 32), "the experience taken"),
+        mc_core::entity::Entity::Player(p) => assert_eq!((p.xp_level, p.xp, p.score), (5, 92, 92), "the experience taken"),
         _ => unreachable!(),
     }
     eprintln!("orbs: {total} packets in 160 ticks identical");
