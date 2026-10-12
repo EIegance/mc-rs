@@ -315,6 +315,7 @@ impl Net {
         self.open_simple_container(world, idx, pos, 9, MenuKind::Hopper(pos.0, pos.1, pos.2), "container.hopper", 5);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_simple_container(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32), type_: i32, kind: MenuKind, name: &str, size: i32) {
         // (a custom name is `hasCustomName` and the displayed name)
         match world.get_block_entity(pos.0, pos.1, pos.2) {
