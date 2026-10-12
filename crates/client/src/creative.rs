@@ -1,334 +1,1000 @@
-//! The sandbox's inventory: the hotbar, the creative item list and its screen. Not a port of `GuiContainerCreative`
-//! (no tabs, search or item NBT yet): a plain grid of every block the port can place, plus a few tools.
+//! `CreativeInventoryScreen` and its `CreativePlayerMenu`: the twelve tabs (`CreativeModeTab.ALL`, their item lists
+//! from the original's registries in `item_gui_table.rs`), the search tab, the scroll bar, the hotbar row, the
+//! creative click rules (`clickSlot`), and the survival-inventory tab over the player's own menu with the bin slot.
+//! The player model of the inventory tab is not drawn (the Rust renderer has no player model yet).
+//!
+//! Vanilla's `selectedTab` and the 45-slot `INVENTORY` are static: they survive closing the screen (kept here in a
+//! thread-local, the client is single-threaded).
 
+use crate::container::{self, Container, ContainerState};
 use crate::gui;
-use crate::render_world::{self, AtlasLayout, Colormaps, Icon};
-use crate::screen::{Action, Screen};
+use crate::inventory_screen::{player_slot_allows, player_slot_inventory, player_slot_max_stack, EMPTY_ARMOR};
+use crate::item_gui_table::{TABS, SEARCH};
+use crate::item_render::{self, lighting, RESCALE_NORMAL};
+use crate::player::{same_tag, SharedPlayer};
+use crate::screen::{render_background, Action, Screen};
+use crate::widgets::TextField;
 use crate::Ctx;
-use mc_core::block;
-use mc_core::world::World;
+use mc_core::item::ItemStack;
 use render_gl::gl;
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::cell::{Cell, RefCell};
 
-/// What a hotbar slot holds.
+const SEARCH_TAB: i32 = 5;
+const INVENTORY_TAB: i32 = 11;
+
+thread_local! {
+    /// `CreativeInventoryScreen.selectedTab` (static, `BUILDING_BLOCKS` at start).
+    static SELECTED_TAB: Cell<i32> = const { Cell::new(0) };
+    /// `CreativeInventoryScreen.INVENTORY` (static `SimpleInventory("tmp", true, 45)`).
+    static INVENTORY: RefCell<Vec<Option<ItemStack>>> = RefCell::new(vec![None; 45]);
+}
+
+/// Sets the static `selectedTab` (the tab the next creative screen opens at).
+pub fn set_selected_tab(tab: i32) {
+    SELECTED_TAB.with(|t| t.set(tab.clamp(0, 11)));
+}
+
+fn selected_tab() -> i32 {
+    SELECTED_TAB.with(|t| t.get())
+}
+
+fn inv_get(k: usize) -> Option<ItemStack> {
+    INVENTORY.with(|i| i.borrow()[k].clone())
+}
+
+fn inv_set(k: usize, s: Option<ItemStack>) {
+    INVENTORY.with(|i| i.borrow_mut()[k] = s);
+}
+
+/// The slots of the menu: the item tabs' (`INVENTORY` 0..45, then the hotbar) or the inventory tab's
+/// (`CreativeInventorySlot`s over the player's menu slots, then the bin).
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Stack {
-    Block { id: i32, meta: i32 },
-    FlintAndSteel,
-    WaterBucket,
-    LavaBucket,
+enum Slot {
+    Inv(usize),
+    Hotbar(usize),
+    Player(usize),
+    Bin,
 }
 
-impl Stack {
-    /// The sprite of a tool (`textures/items/`), None for blocks.
-    pub fn tool_sprite(self) -> Option<&'static str> {
-        match self {
-            Stack::Block { .. } => None,
-            Stack::FlintAndSteel => Some("textures/items/flint_and_steel.png"),
-            Stack::WaterBucket => Some("textures/items/bucket_water.png"),
-            Stack::LavaBucket => Some("textures/items/bucket_lava.png"),
-        }
-    }
-
-    pub fn name(self, ctx: &Ctx) -> String {
-        match self {
-            Stack::FlintAndSteel => ctx.lang.translate("item.flintAndSteel.name"),
-            Stack::WaterBucket => format!("{} ({})", ctx.lang.translate("item.bucket.name"), ctx.lang.translate("tile.water.name")),
-            Stack::LavaBucket => format!("{} ({})", ctx.lang.translate("item.bucket.name"), ctx.lang.translate("tile.lava.name")),
-            Stack::Block { id, meta } => {
-                let Some(p) = block::by_id(id) else { return format!("Block {id}") };
-                let base = match p.key {
-                    Some(k) => {
-                        let name = ctx.lang.translate(&format!("tile.{k}.name"));
-                        if name.starts_with("tile.") { k.to_string() } else { name }
-                    }
-                    None => format!("Block {id}"),
-                };
-                if meta != 0 || has_variants(id) {
-                    format!("{base} [{id}:{meta}]")
-                } else {
-                    format!("{base} [{id}]")
-                }
-            }
-        }
-    }
+/// `CreativeModeTab.getColumn()` / `isTopRow()`.
+fn column(tab: i32) -> i32 {
+    tab % 6
 }
 
-/// Nine slots and the selected one.
-pub struct Hotbar {
-    pub slots: [Option<Stack>; 9],
-    pub selected: usize,
-    /// Ticks the selected item's name stays on screen.
-    pub label: i32,
+fn top_row(tab: i32) -> bool {
+    tab < 6
 }
 
-pub type SharedHotbar = Rc<RefCell<Hotbar>>;
-
-impl Hotbar {
-    pub fn new() -> Self {
-        let b = |id| Some(Stack::Block { id, meta: 0 });
-        Self {
-            slots: [b(46), b(33), b(29), b(152), Some(Stack::FlintAndSteel), Some(Stack::WaterBucket), Some(Stack::LavaBucket), b(12), b(1)],
-            selected: 0,
-            label: 40,
-        }
-    }
-
-    pub fn current(&self) -> Option<Stack> {
-        self.slots[self.selected]
-    }
-
-    pub fn select(&mut self, i: usize) {
-        self.selected = i.min(8);
-        self.label = 40;
-    }
+/// The creative tab an item belongs to (`getCreativeModeTab()`; for an enchanted book with one enchantment, the
+/// first tab with its category), as the tab lists show it.
+fn tab_of(stack: &ItemStack) -> Option<i32> {
+    let ench = item_render::book_enchantment(stack);
+    TABS.iter().find(|t| t.items.iter().any(|e| e.0 == stack.id && (stack.id != mc_core::item::ENCHANTED_BOOK || e.2 == ench))).map(|t| t.id)
 }
 
-/// Blocks with subtypes in their metadata: how many.
-fn variants(id: i32) -> i32 {
-    match id {
-        5 | 6 | 17 | 18 | 98 | 125 | 126 => 4,
-        24 => 3,
-        35 | 159 | 171 => 16,
-        43 | 44 => 8,
-        155 => 3,
-        _ => 1,
-    }
-}
-
-fn has_variants(id: i32) -> bool {
-    variants(id) > 1
-}
-
-/// Blocks that need more than a block to be placed or that make no sense as an item.
-const EXCLUDED: [i32; 24] = [8, 9, 10, 11, 26, 34, 36, 55, 60, 63, 64, 68, 71, 74, 90, 92, 94, 104, 105, 117, 118, 119, 127, 140];
-
-/// Every block the port can place and the preview can draw, with its subtypes, then the tools.
-pub fn entries(colors: &Colormaps) -> Vec<Stack> {
-    let mut v = Vec::new();
-    for id in 1..=173 {
-        if EXCLUDED.contains(&id) || !World::can_place_id(id) || render_world::icon_of(id, 0, colors).is_none() {
-            continue;
-        }
-        let (first, n) = if id == 31 { (1, 2) } else { (0, variants(id)) };
-        for meta in first..first + n {
-            v.push(Stack::Block { id, meta });
-        }
-    }
-    // redstone dust, repeaters and the like need more than a block: dust is the one that works as a plain block
-    v.push(Stack::Block { id: 55, meta: 0 });
-    v.push(Stack::FlintAndSteel);
-    v.push(Stack::WaterBucket);
-    v.push(Stack::LavaBucket);
-    v
-}
-
-/// A 16x16 sprite from a PNG, drawn at (x, y) `size` pixels wide.
-pub fn draw_sprite(ctx: &mut Ctx, path: &str, x: i32, y: i32, size: i32) {
-    ctx.bind(path);
-    let (x, y, s) = (x as f32, y as f32, size as f32);
-    unsafe {
-        gl::Color4f(1.0, 1.0, 1.0, 1.0);
-        gl::Begin(gl::QUADS);
-        gl::TexCoord2f(0.0, 0.0);
-        gl::Vertex2f(x, y);
-        gl::TexCoord2f(0.0, 1.0);
-        gl::Vertex2f(x, y + s);
-        gl::TexCoord2f(1.0, 1.0);
-        gl::Vertex2f(x + s, y + s);
-        gl::TexCoord2f(1.0, 0.0);
-        gl::Vertex2f(x + s, y);
-        gl::End();
-    }
-}
-
-/// What the icon drawers need from the running world.
-#[derive(Clone)]
-pub struct IconSheet {
-    pub atlas: u32,
-    pub layout: AtlasLayout,
-    pub colors: Arc<Colormaps>,
-}
-
-impl IconSheet {
-    /// Draws a stack as an icon at (x, y), 16 pixels wide.
-    pub fn draw(&self, ctx: &mut Ctx, stack: Stack, x: i32, y: i32) {
-        unsafe {
-            gl::Enable(gl::BLEND);
-            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
-            gl::Enable(gl::ALPHA_TEST);
-            gl::AlphaFunc(gl::GREATER, 0.1);
-            gl::Enable(gl::TEXTURE_2D);
-        }
-        match stack {
-            Stack::Block { id, meta } => {
-                if let Some(icon) = render_world::icon_of(id, meta, &self.colors) {
-                    unsafe { gl::BindTexture(gl::TEXTURE_2D, self.atlas) };
-                    let size = if matches!(icon, Icon::Cube { .. }) { 16.0 } else { 14.0 };
-                    let off = (16.0 - size) / 2.0;
-                    render_world::draw_icon(&self.layout, &icon, x as f32 + off, y as f32 + off, size);
-                }
-            }
-            tool => {
-                if let Some(path) = tool.tool_sprite() {
-                    draw_sprite(ctx, path, x, y, 16);
-                }
-            }
-        }
-        unsafe {
-            gl::Color4f(1.0, 1.0, 1.0, 1.0);
-            gl::Disable(gl::BLEND);
-        }
-    }
-}
-
-const COLS: i32 = 9;
-const ROWS: i32 = 5;
-const CELL: i32 = 18;
-
-/// The creative inventory: pick a block or tool into the selected hotbar slot.
 pub struct CreativeScreen {
-    width: i32,
-    height: i32,
-    hotbar: SharedHotbar,
-    entries: Vec<Stack>,
-    icons: IconSheet,
-    page: i32,
-    /// The cell under the mouse as an index into `entries`, from the last render.
-    hover: Option<usize>,
-    hover_slot: Option<usize>,
+    st: ContainerState,
+    player: SharedPlayer,
+    /// `CreativePlayerMenu.items`.
+    items: Vec<ItemStack>,
+    slots: Vec<Slot>,
+    /// `CreativeInventoryScreen.slots`: the item tabs' slots while the inventory tab shows.
+    saved_slots: Option<Vec<Slot>>,
+    scroll_position: f32,
+    has_scroll_bar: bool,
+    is_mouse_button_down: bool,
+    search: TextField,
+    scrolling: bool,
+    /// The creative menu's own click-drag state (`InventoryMenu.clickDragStage` / mode / slots).
+    drag_stage: i32,
+    drag_mode: i32,
+    drag_slots: Vec<usize>,
 }
 
 impl CreativeScreen {
-    pub fn new(hotbar: SharedHotbar, icons: IconSheet) -> Self {
-        let entries = entries(&icons.colors);
-        Self { width: 0, height: 0, hotbar, entries, icons, page: 0, hover: None, hover_slot: None }
+    pub fn new(player: SharedPlayer) -> Self {
+        let mut st = ContainerState::new();
+        st.background_height = 136;
+        st.background_width = 195;
+        let mut slots: Vec<Slot> = (0..45).map(Slot::Inv).collect();
+        slots.extend((0..9).map(Slot::Hotbar));
+        let mut s = Self {
+            st,
+            player,
+            items: Vec::new(),
+            slots,
+            saved_slots: None,
+            scroll_position: 0.0,
+            has_scroll_bar: false,
+            is_mouse_button_down: false,
+            search: TextField::new(0, 0, 0, 0),
+            scrolling: false,
+            drag_stage: 0,
+            drag_mode: 0,
+            drag_slots: Vec::new(),
+        };
+        s.scroll_items(0.0);
+        s
     }
 
-    fn pages(&self) -> i32 {
-        ((self.entries.len() as i32 + COLS * ROWS - 1) / (COLS * ROWS)).max(1)
-    }
-
-    fn origin(&self) -> (i32, i32) {
-        (self.width / 2 - COLS * CELL / 2, self.height / 2 - (ROWS * CELL + 66) / 2 + 14)
-    }
-
-    fn cell_at(&self, mx: i32, my: i32) -> Option<usize> {
-        let (ox, oy) = self.origin();
-        let (cx, cy) = ((mx - ox).div_euclid(CELL), (my - oy).div_euclid(CELL));
-        if (0..COLS).contains(&cx) && (0..ROWS).contains(&cy) && mx >= ox && my >= oy {
-            let i = (self.page * COLS * ROWS + cy * COLS + cx) as usize;
-            (i < self.entries.len()).then_some(i)
-        } else {
-            None
+    /// `CreativePlayerMenu.scrollItems(position)`.
+    fn scroll_items(&mut self, position: f32) {
+        let rows = self.items.len() as i32 / 9 - 5 + 1;
+        let mut first = ((position * rows as f32) as f64 + 0.5) as i32;
+        if first < 0 {
+            first = 0;
+        }
+        for row in 0..5 {
+            for col in 0..9 {
+                let k = col + (row + first) * 9;
+                let v = if k >= 0 && (k as usize) < self.items.len() { Some(self.items[k as usize].clone()) } else { None };
+                inv_set((col + row * 9) as usize, v);
+            }
         }
     }
 
-    fn slot_at(&self, mx: i32, my: i32) -> Option<usize> {
-        let (ox, oy) = self.origin();
-        let y = oy + ROWS * CELL + 14;
-        let cx = (mx - ox).div_euclid(CELL);
-        (mx >= ox && (0..COLS).contains(&cx) && (y..y + CELL).contains(&my)).then_some(cx as usize)
+    /// `isMaxTabsReached()`.
+    fn is_max_tabs_reached(&self) -> bool {
+        self.items.len() > 45
+    }
+
+    /// `hasScrollbar()`.
+    fn has_scrollbar(&self) -> bool {
+        let t = selected_tab();
+        t != INVENTORY_TAB && TABS[t as usize].scrollbar && self.is_max_tabs_reached()
+    }
+
+    /// `setSelectedTab(tab)`.
+    fn set_selected_tab(&mut self, ctx: &mut Ctx, tab: i32) {
+        let old = selected_tab();
+        SELECTED_TAB.with(|t| t.set(tab));
+        self.st.dragged_slots.clear();
+        self.items = TABS[tab as usize].items.iter().map(item_render::stack_of).collect();
+        if tab == INVENTORY_TAB {
+            if self.saved_slots.is_none() {
+                self.saved_slots = Some(self.slots.clone());
+            }
+            let mut v: Vec<Slot> = (0..45).map(Slot::Player).collect();
+            v.push(Slot::Bin);
+            self.slots = v;
+        } else if old == INVENTORY_TAB {
+            if let Some(s) = self.saved_slots.take() {
+                self.slots = s;
+            }
+        }
+        if tab == SEARCH_TAB {
+            self.search.visible = true;
+            self.search.focus_unlocked = false;
+            self.search.set_focused(true);
+            self.search.set_text(&ctx.font, "");
+            self.do_search(ctx);
+        } else {
+            self.search.visible = false;
+            self.search.focus_unlocked = true;
+            self.search.set_focused(false);
+        }
+        self.scroll_position = 0.0;
+        self.scroll_items(0.0);
+    }
+
+    /// `search()`: every item with a tab and every enchantment's books, kept when a tooltip line contains the text.
+    fn do_search(&mut self, ctx: &Ctx) {
+        let text = self.search.text().to_lowercase();
+        let advanced = ctx.options.advanced_item_tooltips;
+        self.items = SEARCH
+            .iter()
+            .map(item_render::stack_of)
+            .filter(|s| item_render::tooltip(s, advanced, &ctx.lang).iter().any(|l| l.to_lowercase().contains(&text)))
+            .collect();
+        self.scroll_position = 0.0;
+        self.scroll_items(0.0);
+    }
+
+    /// The tab's position relative to the panel (`isMouseOverTab` / `renderTabTooltipIfHovered`).
+    fn tab_origin(&self, tab: i32) -> (i32, i32) {
+        let col = column(tab);
+        let mut x = 28 * col;
+        let mut y = 0;
+        if col == 5 {
+            x = self.st.background_width - 28 + 2;
+        } else if col > 0 {
+            x += col;
+        }
+        if top_row(tab) {
+            y -= 32;
+        } else {
+            y += self.st.background_height;
+        }
+        (x, y)
+    }
+
+    /// `isMouseOverTab(tab, x, z)`.
+    fn is_mouse_over_tab(&self, tab: i32, x: i32, z: i32) -> bool {
+        let (tx, ty) = self.tab_origin(tab);
+        x >= tx && x <= tx + 28 && z >= ty && z <= ty + 32
+    }
+
+    /// `renderTabTooltipIfHovered(tab, mouseX, mouseY)`.
+    fn render_tab_tooltip_if_hovered(&mut self, ctx: &mut Ctx, tab: i32, mouse_x: i32, mouse_y: i32) -> bool {
+        let (tx, ty) = self.tab_origin(tab);
+        if self.st.is_mouse_in_region(tx + 3, ty + 3, 23, 27, mouse_x, mouse_y) {
+            let name = ctx.lang.translate(&format!("itemGroup.{}", TABS[tab as usize].name));
+            container::render_tooltip(ctx, &mut self.st, &[name], mouse_x, mouse_y);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `renderTabIcon(tab)`.
+    fn render_tab_icon(&mut self, ctx: &mut Ctx, tab: i32) {
+        let selected = tab == selected_tab();
+        let top = top_row(tab);
+        let col = column(tab);
+        let u = col * 28;
+        let mut v = 0;
+        let mut x = self.st.x + 28 * col;
+        let mut y = self.st.y;
+        let h = 32;
+        if selected {
+            v += 32;
+        }
+        if col == 5 {
+            x = self.st.x + self.st.background_width - 28;
+        } else if col > 0 {
+            x += col;
+        }
+        if top {
+            y -= 28;
+        } else {
+            v += 64;
+            y += self.st.background_height - 4;
+        }
+        unsafe { gl::Disable(gl::LIGHTING) };
+        gui::draw_texture(&mut ctx.tess, self.st.draw_offset, x, y, u, v, 28, h);
+        self.st.draw_offset = 100.0;
+        self.st.items.z_offset = 100.0;
+        x += 6;
+        y += 8 + if top { 1 } else { -1 };
+        unsafe {
+            gl::Enable(gl::LIGHTING);
+            gl::Enable(RESCALE_NORMAL);
+        }
+        let icon = ItemStack::new(TABS[tab as usize].icon, 1, 0);
+        self.st.items.render_gui_item_with_glint(ctx, Some(&icon), x, y);
+        self.st.items.render_gui_item_decoration(ctx, Some(&icon), x, y, None);
+        unsafe { gl::Disable(gl::LIGHTING) };
+        self.st.items.z_offset = 0.0;
+        self.st.draw_offset = 0.0;
+    }
+
+    fn slot_stack(&self, s: Slot) -> Option<ItemStack> {
+        match s {
+            Slot::Inv(k) => inv_get(k),
+            Slot::Hotbar(k) => self.player.borrow().inv.items[k].clone(),
+            Slot::Player(k) => self.player.borrow().menu_slot(k).cloned(),
+            Slot::Bin => inv_get(0),
+        }
+    }
+
+    fn set_slot_stack(&mut self, s: Slot, v: Option<ItemStack>) {
+        match s {
+            Slot::Inv(k) => inv_set(k, v),
+            Slot::Hotbar(k) => self.player.borrow_mut().inv.items[k] = v,
+            Slot::Player(k) => *self.player.borrow_mut().menu_slot_mut(k) = v,
+            Slot::Bin => inv_set(0, v),
+        }
+    }
+
+    /// `slot.removeItem(amount)` (`Inventory.removeStack`).
+    fn remove_item(&mut self, s: Slot, amount: i32) -> Option<ItemStack> {
+        let mut cur = self.slot_stack(s)?;
+        if cur.size <= amount {
+            self.set_slot_stack(s, None);
+            Some(cur)
+        } else {
+            let mut part = cur.copy();
+            part.size = amount;
+            cur.size -= amount;
+            self.set_slot_stack(s, Some(cur));
+            Some(part)
+        }
+    }
+
+    fn drop(&mut self, s: ItemStack) {
+        self.player.borrow_mut().drops.push(s);
+    }
+
+    fn set_cursor(&mut self, c: Option<ItemStack>) {
+        self.player.borrow_mut().inv.cursor = c;
+    }
+
+    /// `InventoryMenu.onClickSlot(id, clickData, action, player)` of the creative menu (the hotbar slots and the
+    /// drags): `quickMoveItem` clears a hotbar slot, `canClickDragInto` and `canRemoveForPickupAll` take the slots
+    /// below y 90 only.
+    fn menu_click(&mut self, id: i32, click_data: i32, action: i32) {
+        let n = self.slots.len() as i32;
+        let get = |me: &Self, i: i32| me.slots.get(i as usize).copied();
+        if action == 5 {
+            let before = self.drag_stage;
+            self.drag_stage = click_data & 3;
+            if (before != 1 || self.drag_stage != 2) && before != self.drag_stage || self.cursor().is_none() {
+                self.drop_dragging();
+            } else if self.drag_stage == 0 {
+                self.drag_mode = click_data >> 2 & 3;
+                if self.drag_mode == 0 || self.drag_mode == 1 {
+                    self.drag_stage = 1;
+                    self.drag_slots.clear();
+                } else {
+                    self.drop_dragging();
+                }
+            } else if self.drag_stage == 1 {
+                // slots.get(id) throws for -999 in the original; the screen never sends it at this stage
+                let i = id as usize;
+                let cur = self.cursor().unwrap();
+                if i < self.slots.len()
+                    && container::can_click_drag_into(self.slot_item(i).as_ref(), Some(&cur), true)
+                    && self.slot_allows(i, &cur)
+                    && cur.size > self.drag_slots.len() as i32
+                    && self.menu_can_click_drag_into(i)
+                    && !self.drag_slots.contains(&i)
+                {
+                    self.drag_slots.push(i);
+                }
+            } else if self.drag_stage == 2 {
+                if !self.drag_slots.is_empty() {
+                    let cur = self.cursor().unwrap();
+                    let template = cur.copy();
+                    let mut left = cur.size;
+                    for &i in &self.drag_slots.clone() {
+                        if container::can_click_drag_into(self.slot_item(i).as_ref(), Some(&cur), true)
+                            && self.slot_allows(i, &cur)
+                            && cur.size >= self.drag_slots.len() as i32
+                            && self.menu_can_click_drag_into(i)
+                        {
+                            let mut s = template.copy();
+                            let have = self.slot_item(i).map_or(0, |x| x.size);
+                            container::update_click_drag_stack_size(self.drag_slots.len(), self.drag_mode, &mut s, have);
+                            if s.size > s.max_size() {
+                                s.size = s.max_size();
+                            }
+                            if s.size > self.slot_max_stack(i) {
+                                s.size = self.slot_max_stack(i);
+                            }
+                            left -= s.size - have;
+                            self.set_slot_stack(self.slots[i], Some(s));
+                        }
+                    }
+                    let mut rest = template;
+                    rest.size = left;
+                    self.set_cursor(if rest.size <= 0 { None } else { Some(rest) });
+                }
+                self.drop_dragging();
+            } else {
+                self.drop_dragging();
+            }
+        } else if self.drag_stage != 0 {
+            self.drop_dragging();
+        } else if (action == 0 || action == 1) && (click_data == 0 || click_data == 1) {
+            if id == -999 {
+                if let Some(mut c) = self.cursor() {
+                    if click_data == 0 {
+                        self.drop(c);
+                        self.set_cursor(None);
+                    } else {
+                        let one = ItemStack { size: 1, ..c.copy() };
+                        c.size -= 1;
+                        self.drop(one);
+                        self.set_cursor(if c.size == 0 { None } else { Some(c) });
+                    }
+                }
+            } else if action == 1 {
+                if id < 0 {
+                    return;
+                }
+                // quickMoveItem: a hotbar slot is cleared and nothing is returned
+                if id >= n - 9 && id < n {
+                    if let Some(s) = get(self, id) {
+                        if self.slot_stack(s).is_some() {
+                            self.set_slot_stack(s, None);
+                        }
+                    }
+                }
+            } else {
+                if id < 0 {
+                    return;
+                }
+                let Some(s) = get(self, id) else { return };
+                let i = id as usize;
+                let slot_item = self.slot_stack(s);
+                let cursor = self.cursor();
+                match (slot_item, cursor) {
+                    (None, Some(mut c)) => {
+                        if self.slot_allows(i, &c) {
+                            let mut k = if click_data == 0 { c.size } else { 1 };
+                            if k > self.slot_max_stack(i) {
+                                k = self.slot_max_stack(i);
+                            }
+                            if c.size >= k {
+                                let part = ItemStack { size: k, ..c.copy() };
+                                c.size -= k;
+                                self.set_slot_stack(s, Some(part));
+                            }
+                            self.set_cursor(if c.size == 0 { None } else { Some(c) });
+                        }
+                    }
+                    (None, None) => {}
+                    (Some(item), None) => {
+                        let k = if click_data == 0 { item.size } else { (item.size + 1) / 2 };
+                        let taken = self.remove_item(s, k);
+                        self.set_cursor(taken);
+                    }
+                    (Some(mut item), Some(mut c)) => {
+                        if self.slot_allows(i, &c) {
+                            if item.id == c.id && item.metadata == c.metadata && same_tag(&item, &c) {
+                                let mut k = if click_data == 0 { c.size } else { 1 };
+                                if k > self.slot_max_stack(i) - item.size {
+                                    k = self.slot_max_stack(i) - item.size;
+                                }
+                                if k > c.max_size() - item.size {
+                                    k = c.max_size() - item.size;
+                                }
+                                c.size -= k;
+                                item.size += k;
+                                self.set_cursor(if c.size == 0 { None } else { Some(c) });
+                                self.set_slot_stack(s, Some(item));
+                            } else if c.size <= self.slot_max_stack(i) {
+                                self.set_slot_stack(s, Some(c));
+                                self.set_cursor(Some(item));
+                            }
+                        }
+                    }
+                }
+            }
+        } else if action == 2 && (0..9).contains(&click_data) {
+            let Some(s) = get(self, id) else { return };
+            let i = id as usize;
+            let other = self.player.borrow().inv.items[click_data as usize].clone();
+            let player_inv = matches!(s, Slot::Hotbar(_));
+            let mut ok = other.is_none() || player_inv && self.slot_allows(i, other.as_ref().unwrap());
+            let mut empty = -1;
+            if !ok {
+                empty = self.player.borrow().inv.empty_slot();
+                ok |= empty > -1;
+            }
+            let item = self.slot_stack(s);
+            if let (Some(it), true) = (item.clone(), ok) {
+                self.player.borrow_mut().inv.items[click_data as usize] = Some(it.copy());
+                let allowed = other.as_ref().is_some_and(|o| self.slot_allows(i, o));
+                if let (true, Some(mut o)) = (!player_inv || !allowed, other.clone()) {
+                    if empty > -1 {
+                        let creative = self.player.borrow().creative;
+                        self.player.borrow_mut().inv.add_item(&mut o, creative);
+                        self.remove_item(s, it.size);
+                        self.set_slot_stack(s, None);
+                    }
+                } else {
+                    self.remove_item(s, it.size);
+                    self.set_slot_stack(s, other);
+                }
+            } else if item.is_none() && other.as_ref().is_some_and(|o| self.slot_allows(i, o)) {
+                self.player.borrow_mut().inv.items[click_data as usize] = None;
+                self.set_slot_stack(s, other);
+            }
+        } else if action == 3 && self.player.borrow().creative && self.cursor().is_none() && id >= 0 {
+            if let Some(s) = get(self, id) {
+                if let Some(mut c) = self.slot_stack(s) {
+                    c.size = c.max_size();
+                    self.set_cursor(Some(c));
+                }
+            }
+        } else if action == 4 && self.cursor().is_none() && id >= 0 {
+            if let Some(s) = get(self, id) {
+                if let Some(item) = self.slot_stack(s) {
+                    let k = if click_data == 0 { 1 } else { item.size };
+                    if let Some(d) = self.remove_item(s, k) {
+                        self.drop(d);
+                    }
+                }
+            }
+        } else if action == 6 && id >= 0 {
+            let s = get(self, id);
+            if let Some(mut c) = self.cursor() {
+                if s.is_none_or(|s| self.slot_stack(s).is_none()) {
+                    let (start, step) = if click_data == 0 { (0i32, 1i32) } else { (n - 1, -1) };
+                    for pass in 0..2 {
+                        let mut k = start;
+                        while k >= 0 && k < n && c.size < c.max_size() {
+                            let i = k as usize;
+                            if let Some(it) = self.slot_item(i) {
+                                if container::can_click_drag_into(Some(&it), Some(&c), true)
+                                    && self.menu_can_remove_for_pickup_all(i)
+                                    && (pass != 0 || it.size != it.max_size())
+                                {
+                                    let take = (c.max_size() - c.size).min(it.size);
+                                    let got = self.remove_item(self.slots[i], take);
+                                    c.size += take;
+                                    if got.is_none_or(|g| g.size <= 0) {
+                                        self.set_slot_stack(self.slots[i], None);
+                                    }
+                                }
+                            }
+                            k += step;
+                        }
+                    }
+                    self.set_cursor(Some(c));
+                }
+            }
+        }
+    }
+
+    fn drop_dragging(&mut self) {
+        self.drag_stage = 0;
+        self.drag_slots.clear();
+    }
+}
+
+impl Container for CreativeScreen {
+    fn st(&mut self) -> &mut ContainerState {
+        &mut self.st
+    }
+    fn st_ref(&self) -> &ContainerState {
+        &self.st
+    }
+    fn player(&self) -> SharedPlayer {
+        self.player.clone()
+    }
+    fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+    fn slot_pos(&self, i: usize) -> (i32, i32) {
+        match self.slots[i] {
+            Slot::Inv(k) => (9 + (k % 9) as i32 * 18, 18 + (k / 9) as i32 * 18),
+            Slot::Hotbar(k) => (9 + k as i32 * 18, 112),
+            Slot::Player(k) => match k {
+                0..=4 => (-2000, -2000),
+                5..=8 => {
+                    let j = k as i32 - 5;
+                    (9 + j / 2 * 54, 6 + j % 2 * 27)
+                }
+                _ => {
+                    let j = k as i32 - 9;
+                    (9 + j % 9 * 18, if k >= 36 { 112 } else { 54 + j / 9 * 18 })
+                }
+            },
+            Slot::Bin => (173, 112),
+        }
+    }
+    fn slot_item(&self, i: usize) -> Option<ItemStack> {
+        self.slot_stack(self.slots[i])
+    }
+    /// `slot.index`: the menu's slot number for the item tabs; the inventory tab's slots are added to the list
+    /// directly and keep index 0.
+    fn slot_index(&self, i: usize) -> i32 {
+        if selected_tab() == INVENTORY_TAB && self.slots.len() == 46 { 0 } else { i as i32 }
+    }
+    fn slot_texture(&self, i: usize) -> Option<&'static str> {
+        match self.slots[i] {
+            Slot::Player(k) if (5..=8).contains(&k) => Some(EMPTY_ARMOR[k - 5]),
+            _ => None,
+        }
+    }
+    fn slot_max_stack(&self, i: usize) -> i32 {
+        match self.slots[i] {
+            Slot::Player(k) => player_slot_max_stack(k),
+            _ => 64,
+        }
+    }
+    fn slot_allows(&self, i: usize, s: &ItemStack) -> bool {
+        match self.slots[i] {
+            Slot::Player(k) => player_slot_allows(k, s),
+            _ => true,
+        }
+    }
+    /// `CreativePlayerMenu.canClickDragInto(slot)`: player-inventory slots, or below y 90 and left of x 163.
+    fn menu_can_click_drag_into(&self, i: usize) -> bool {
+        let (x, y) = self.slot_pos(i);
+        match self.slots[i] {
+            Slot::Hotbar(_) => true,
+            Slot::Player(k) if player_slot_inventory(k) == 2 => true,
+            _ => y > 90 && x <= 162,
+        }
+    }
+    /// `CreativePlayerMenu.canRemoveForPickupAll(item, slot)`: `slot.y > 90`.
+    fn menu_can_remove_for_pickup_all(&self, i: usize) -> bool {
+        self.slot_pos(i).1 > 90
+    }
+    fn same_inventory(&self, a: usize, b: usize) -> bool {
+        let inv = |s: Slot| match s {
+            Slot::Inv(_) | Slot::Bin => 10,
+            Slot::Hotbar(_) => 2,
+            Slot::Player(k) => player_slot_inventory(k),
+        };
+        inv(self.slots[a]) == inv(self.slots[b])
+    }
+
+    /// `CreativeInventoryScreen.clickSlot(actualSlot, slot, clickData, actionType)`.
+    fn click_slot(&mut self, slot: Option<usize>, id: i32, click_data: i32, action: i32) {
+        self.scrolling = true;
+        let shift = action == 1;
+        let action = if id == -999 && action == 0 { 4 } else { action };
+        let tab = selected_tab();
+        let actual = slot.map(|i| self.slots[i]);
+        if actual.is_none() && tab != INVENTORY_TAB && action != 5 {
+            if let Some(mut c) = self.cursor() {
+                if click_data == 0 {
+                    self.drop(c.copy());
+                    self.set_cursor(None);
+                } else if click_data == 1 {
+                    let one = ItemStack { size: 1, ..c.copy() };
+                    c.size -= 1;
+                    self.drop(one);
+                    self.set_cursor(if c.size == 0 { None } else { Some(c) });
+                }
+            }
+        } else if actual == Some(Slot::Bin) && shift {
+            // addItemToCreativeMenu(null, i) for every slot of the player's menu
+            let mut p = self.player.borrow_mut();
+            for k in 0..45 {
+                *p.menu_slot_mut(k) = None;
+            }
+        } else if tab == INVENTORY_TAB {
+            if actual == Some(Slot::Bin) {
+                self.set_cursor(None);
+            } else if action == 4 && actual.is_some() && self.slot_item(slot.unwrap()).is_some() {
+                let s = actual.unwrap();
+                let item = self.slot_stack(s).unwrap();
+                let k = if click_data == 0 { 1 } else { item.max_size() };
+                if let Some(d) = self.remove_item(s, k) {
+                    self.drop(d);
+                }
+            } else if action == 4 && self.cursor().is_some() {
+                let c = self.cursor().unwrap();
+                self.drop(c);
+                self.set_cursor(None);
+            } else {
+                let target = match actual {
+                    Some(Slot::Player(k)) => k as i32,
+                    _ => id,
+                };
+                self.player.borrow_mut().click_player_menu(target, click_data, action);
+            }
+        } else if action != 5 && matches!(actual, Some(Slot::Inv(_))) {
+            let s = actual.unwrap();
+            let cursor = self.cursor();
+            let item = self.slot_stack(s);
+            if action == 2 {
+                if let Some(it) = item {
+                    if (0..9).contains(&click_data) {
+                        let mut c = it.copy();
+                        c.size = c.max_size();
+                        self.player.borrow_mut().inv.items[click_data as usize] = Some(c);
+                    }
+                }
+                return;
+            }
+            if action == 3 {
+                if cursor.is_none() {
+                    if let Some(it) = item {
+                        let mut c = it.copy();
+                        c.size = c.max_size();
+                        self.set_cursor(Some(c));
+                    }
+                }
+                return;
+            }
+            if action == 4 {
+                if let Some(it) = item {
+                    let mut d = it.copy();
+                    d.size = if click_data == 0 { 1 } else { d.max_size() };
+                    self.drop(d);
+                }
+                return;
+            }
+            match (cursor, item) {
+                (Some(mut c), Some(it)) if c.id == it.id && c.metadata == it.metadata => {
+                    if click_data == 0 {
+                        if shift {
+                            c.size = c.max_size();
+                        } else if c.size < c.max_size() {
+                            c.size += 1;
+                        }
+                        self.set_cursor(Some(c));
+                    } else if c.size <= 1 {
+                        self.set_cursor(None);
+                    } else {
+                        c.size -= 1;
+                        self.set_cursor(Some(c));
+                    }
+                }
+                (None, Some(it)) => {
+                    let mut c = it.copy();
+                    if shift {
+                        c.size = c.max_size();
+                    }
+                    self.set_cursor(Some(c));
+                }
+                _ => self.set_cursor(None),
+            }
+        } else {
+            let target = slot.map_or(id, |i| i as i32);
+            self.menu_click(target, click_data, action);
+            // the hotbar is synced to the server (addItemToCreativeMenu): the sandbox has no server
+        }
+    }
+
+    /// `renderMenuBackground(tickDelta, mouseX, mouseY)`.
+    fn render_menu_background(&mut self, ctx: &mut Ctx, _delta: f32, _mouse_x: i32, _mouse_y: i32) {
+        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+        lighting::turn_on_gui();
+        let sel = selected_tab();
+        for tab in 0..12 {
+            ctx.bind("textures/gui/container/creative_inventory/tabs.png");
+            if tab != sel {
+                self.render_tab_icon(ctx, tab);
+            }
+        }
+        ctx.bind(&format!("textures/gui/container/creative_inventory/tab_{}", TABS[sel as usize].texture));
+        let (x, y) = (self.st.x, self.st.y);
+        gui::draw_texture(&mut ctx.tess, self.st.draw_offset, x, y, 0, 0, self.st.background_width, self.st.background_height);
+        self.search.render(ctx);
+        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+        let sx = x + 175;
+        let sy0 = y + 18;
+        let sy1 = sy0 + 112;
+        ctx.bind("textures/gui/container/creative_inventory/tabs.png");
+        if TABS[sel as usize].scrollbar {
+            let u = 232 + if self.has_scrollbar() { 0 } else { 12 };
+            let knob = ((sy1 - sy0 - 17) as f32 * self.scroll_position) as i32;
+            gui::draw_texture(&mut ctx.tess, self.st.draw_offset, sx, sy0 + knob, u, 0, 12, 15);
+        }
+        self.render_tab_icon(ctx, sel);
+        // the inventory tab's player model (SurvivalInventoryScreen.renderEntity) is not drawn
+    }
+
+    /// `renderLabels`: the tab's name.
+    fn render_labels(&mut self, ctx: &mut Ctx, _mouse_x: i32, _mouse_y: i32) {
+        let tab = &TABS[selected_tab() as usize];
+        if tab.tooltips {
+            let t = ctx.lang.translate(&format!("itemGroup.{}", tab.name));
+            ctx.font.draw(&mut ctx.res, &mut ctx.tess, &t, 8, 6, 4210752, false);
+        }
+    }
+
+    /// `renderTooltip(ItemStack, x, y)`: in the search tab with the item's tab as the second line.
+    fn render_item_tooltip(&mut self, ctx: &mut Ctx, stack: &ItemStack, x: i32, y: i32) {
+        if selected_tab() == SEARCH_TAB {
+            let mut lines = item_render::tooltip(stack, ctx.options.advanced_item_tooltips, &ctx.lang);
+            if let Some(t) = tab_of(stack) {
+                let name = ctx.lang.translate(&format!("itemGroup.{}", TABS[t as usize].name));
+                lines.insert(1, format!("\u{a7}l\u{a7}9{name}"));
+            }
+            let rarity = item_render::rarity(stack);
+            for (i, l) in lines.iter_mut().enumerate() {
+                *l = if i == 0 { format!("\u{a7}{:x}{l}", rarity) } else { format!("\u{a7}7{l}") };
+            }
+            container::render_tooltip(ctx, &mut self.st, &lines, x, y);
+        } else {
+            let lines = container::item_tooltip_lines(ctx, stack);
+            container::render_tooltip(ctx, &mut self.st, &lines, x, y);
+        }
     }
 }
 
 impl Screen for CreativeScreen {
-    fn init(&mut self, _ctx: &mut Ctx, width: i32, height: i32) {
-        self.width = width;
-        self.height = height;
+    /// `init()`: the panel, the search field, the selected tab again.
+    fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
+        self.st.init(width, height);
+        let mut f = TextField::new(self.st.x + 82, self.st.y + 6, 89, 9);
+        f.set_max_length(15);
+        f.has_border = false;
+        f.visible = false;
+        f.editable_color = 16777215;
+        self.search = f;
+        let tab = selected_tab();
+        SELECTED_TAB.with(|t| t.set(-1));
+        self.set_selected_tab(ctx, tab);
     }
 
-    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
+    fn repeat_events(&self) -> bool {
+        true
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, delta: f32) {
+        // handleMouse: the wheel scrolls the list
         for d in std::mem::take(&mut ctx.wheel) {
-            self.page = (self.page + if d < 0 { 1 } else { -1 }).clamp(0, self.pages() - 1);
-        }
-        gui::fill_gradient(&mut ctx.tess, 0.0, 0, 0, self.width, self.height, -1072689136, -804253680);
-        let (ox, oy) = self.origin();
-        let (pw, ph) = (COLS * CELL + 16, ROWS * CELL + 66);
-        gui::fill(&mut ctx.tess, ox - 8, oy - 22, ox - 8 + pw, oy - 22 + ph + 14, 0xE0C6C6C6u32 as i32);
-        gui::fill(&mut ctx.tess, ox - 6, oy - 20, ox - 8 + pw - 2, oy - 22 + ph + 12, 0xFF8B8B8Bu32 as i32);
-        let title = format!("Creative inventory   page {}/{}", self.page + 1, self.pages());
-        gui::draw_string(ctx, &title, ox - 4, oy - 17, 0x404040);
-        self.hover = self.cell_at(mouse_x, mouse_y);
-        self.hover_slot = self.slot_at(mouse_x, mouse_y);
-        // the grid
-        for row in 0..ROWS {
-            for col in 0..COLS {
-                let (x, y) = (ox + col * CELL, oy + row * CELL);
-                let i = (self.page * COLS * ROWS + row * COLS + col) as usize;
-                gui::fill(&mut ctx.tess, x, y, x + CELL - 1, y + CELL - 1, 0xFF373737u32 as i32);
-                gui::fill(&mut ctx.tess, x + 1, y + 1, x + CELL - 1, y + CELL - 1, 0xFF8B8B8Bu32 as i32);
-                if let Some(&stack) = self.entries.get(i) {
-                    self.icons.draw(ctx, stack, x + 1, y + 1);
-                }
-                if self.hover == Some(i) {
-                    gui::fill(&mut ctx.tess, x + 1, y + 1, x + CELL - 1, y + CELL - 1, 0x80FFFFFFu32 as i32);
-                }
+            if self.has_scrollbar() {
+                let rows = self.items.len() as i32 / 9 - 5 + 1;
+                let d = d.signum();
+                self.scroll_position = (self.scroll_position as f64 - d as f64 / rows as f64) as f32;
+                self.scroll_position = self.scroll_position.clamp(0.0, 1.0);
+                self.scroll_items(self.scroll_position);
             }
         }
-        // the hotbar
-        let hy = oy + ROWS * CELL + 14;
-        let (selected, slots) = {
-            let h = self.hotbar.borrow();
-            (h.selected, h.slots)
-        };
-        for (i, slot) in slots.iter().enumerate() {
-            let x = ox + i as i32 * CELL;
-            let edge = if i == selected { 0xFFFFFFFFu32 } else { 0xFF373737u32 };
-            gui::fill(&mut ctx.tess, x, hy, x + CELL - 1, hy + CELL - 1, edge as i32);
-            gui::fill(&mut ctx.tess, x + 1, hy + 1, x + CELL - 2, hy + CELL - 2, 0xFF8B8B8Bu32 as i32);
-            if let Some(stack) = slot {
-                self.icons.draw(ctx, *stack, x + 1, hy + 1);
-            }
-            if self.hover_slot == Some(i) {
-                gui::fill(&mut ctx.tess, x + 1, hy + 1, x + CELL - 2, hy + CELL - 2, 0x80FFFFFFu32 as i32);
+        let down = ctx.mouse_down;
+        let (x0, y0) = (self.st.x + 175, self.st.y + 18);
+        let (x1, y1) = (x0 + 14, y0 + 112);
+        if !self.is_mouse_button_down && down && mouse_x >= x0 && mouse_y >= y0 && mouse_x < x1 && mouse_y < y1 {
+            self.has_scroll_bar = self.has_scrollbar();
+        }
+        if !down {
+            self.has_scroll_bar = false;
+        }
+        self.is_mouse_button_down = down;
+        if self.has_scroll_bar {
+            self.scroll_position = ((mouse_y - y0) as f32 - 7.5) / ((y1 - y0) as f32 - 15.0);
+            self.scroll_position = self.scroll_position.clamp(0.0, 1.0);
+            self.scroll_items(self.scroll_position);
+        }
+        render_background(ctx, self.st.width, self.st.height);
+        self.render_container(ctx, mouse_x, mouse_y, delta);
+        for tab in 0..12 {
+            if self.render_tab_tooltip_if_hovered(ctx, tab, mouse_x, mouse_y) {
+                break;
             }
         }
-        gui::draw_string(ctx, "Click: into the selected slot   1-9: into that slot", ox - 4, hy + CELL + 4, 0x404040);
-        gui::draw_string(ctx, "Wheel / arrows: page   E or Esc: close", ox - 4, hy + CELL + 14, 0x404040);
-        // the tooltip
-        let tip = self.hover.map(|i| self.entries[i]).or_else(|| self.hover_slot.and_then(|i| slots[i]));
-        if let Some(stack) = tip {
-            let text = stack.name(ctx);
-            let w = ctx.font.width(&text);
-            gui::fill(&mut ctx.tess, mouse_x + 8, mouse_y - 16, mouse_x + 14 + w, mouse_y - 3, 0xF0100010u32 as i32);
-            gui::draw_string(ctx, &text, mouse_x + 11, mouse_y - 14, 0xFFFFFF);
+        if selected_tab() == INVENTORY_TAB && self.st.is_mouse_in_region(173, 112, 16, 16, mouse_x, mouse_y) {
+            let t = ctx.lang.translate("inventory.binSlot");
+            container::render_tooltip(ctx, &mut self.st, &[t], mouse_x, mouse_y);
+        }
+        unsafe {
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            gl::Disable(gl::LIGHTING);
         }
     }
 
-    fn mouse_clicked(&mut self, _ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
-        if let Some(i) = self.cell_at(mouse_x, mouse_y) {
-            let mut h = self.hotbar.borrow_mut();
-            let s = h.selected;
-            h.slots[s] = Some(self.entries[i]);
-        } else if let Some(i) = self.slot_at(mouse_x, mouse_y) {
-            let mut h = self.hotbar.borrow_mut();
-            if button == 1 {
-                h.slots[i] = None;
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        if button == 0 {
+            let (rx, ry) = (mouse_x - self.st.x, mouse_y - self.st.y);
+            if (0..12).any(|t| self.is_mouse_over_tab(t, rx, ry)) {
+                return Action::None;
+            }
+        }
+        self.container_mouse_clicked(ctx, mouse_x, mouse_y, button);
+        Action::None
+    }
+
+    fn mouse_released(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
+        if button == 0 {
+            let (rx, ry) = (mouse_x - self.st.x, mouse_y - self.st.y);
+            if let Some(t) = (0..12).find(|&t| self.is_mouse_over_tab(t, rx, ry)) {
+                self.set_selected_tab(ctx, t);
+                return;
+            }
+        }
+        self.container_mouse_released(ctx, mouse_x, mouse_y, button);
+    }
+
+    fn mouse_dragged(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
+        self.container_mouse_dragged(ctx, mouse_x, mouse_y, button);
+    }
+
+    /// `InventoryMenuScreen.shouldPauseGame()`: false.
+    fn pauses_game(&self) -> bool {
+        false
+    }
+
+    /// `keyPressed(chr, key)`.
+    fn key_pressed(&mut self, ctx: &mut Ctx, chr: char, key: i32) -> Action {
+        let close = if selected_tab() != SEARCH_TAB {
+            if ctx.keys_down.contains(&ctx.options.keys[10].code) {
+                self.set_selected_tab(ctx, SEARCH_TAB);
+                false
             } else {
-                h.select(i);
+                self.container_key_pressed(ctx, key)
             }
+        } else {
+            if self.scrolling {
+                self.scrolling = false;
+                self.search.set_text(&ctx.font, "");
+            }
+            if self.move_hovered_slot_to_hotbar(key) {
+                false
+            } else if self.search.key_pressed(ctx, chr, key) {
+                self.do_search(ctx);
+                false
+            } else {
+                self.container_key_pressed(ctx, key)
+            }
+        };
+        if close {
+            Action::Close
+        } else {
+            Action::None
         }
-        Action::None
     }
 
-    fn key_pressed(&mut self, _ctx: &mut Ctx, _chr: char, key: i32) -> Action {
-        match key {
-            crate::keys::ESCAPE | 18 => return Action::Close,
-            2..=10 => {
-                let slot = (key - 2) as usize;
-                let mut h = self.hotbar.borrow_mut();
-                match self.hover {
-                    Some(i) => h.slots[slot] = Some(self.entries[i]),
-                    None => h.select(slot),
-                }
+    /// `removed()` after `player.closeMenu()`.
+    fn removed(&mut self) {
+        self.player.borrow_mut().close_menu();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::container::pack_click_data;
+    use crate::player::SandboxPlayer;
+    use std::rc::Rc;
+
+    fn screen() -> CreativeScreen {
+        let player = Rc::new(RefCell::new(SandboxPlayer::new()));
+        let mut s = CreativeScreen::new(player);
+        s.items = TABS[0].items.iter().map(item_render::stack_of).collect();
+        s.scroll_items(0.0);
+        s
+    }
+
+    fn cursor(s: &CreativeScreen) -> Option<(i32, i32)> {
+        s.player.borrow().inv.cursor.as_ref().map(|c| (c.id, c.size))
+    }
+
+    fn hotbar(s: &CreativeScreen, i: usize) -> Option<(i32, i32)> {
+        s.player.borrow().inv.items[i].as_ref().map(|c| (c.id, c.size))
+    }
+
+    #[test]
+    fn list_clicks_follow_the_creative_rules() {
+        let mut s = screen();
+        s.click_slot(Some(0), 0, 0, 0);
+        assert_eq!(cursor(&s), Some((1, 1)), "a left click takes one");
+        s.click_slot(Some(0), 0, 0, 0);
+        assert_eq!(cursor(&s), Some((1, 2)), "the same item adds one");
+        s.click_slot(Some(0), 0, 1, 0);
+        assert_eq!(cursor(&s), Some((1, 1)), "a right click takes one away");
+        s.click_slot(Some(1), 1, 0, 0);
+        assert_eq!(cursor(&s), None, "another item clears the cursor");
+        s.click_slot(Some(1), 1, 0, 1);
+        assert_eq!(cursor(&s), Some((2, 64)), "a shift click takes a full stack");
+        s.click_slot(Some(45), 45, 0, 0);
+        assert_eq!((hotbar(&s, 0), cursor(&s)), (Some((2, 64)), Some((46, 64))), "swapped with the hotbar's TNT");
+        s.click_slot(None, -999, 0, 0);
+        assert_eq!(cursor(&s), None);
+        assert_eq!(s.player.borrow().drops.iter().map(|d| (d.id, d.size)).collect::<Vec<_>>(), vec![(46, 64)], "dropped outside");
+        s.click_slot(Some(2), 2, 2, 2);
+        assert_eq!(hotbar(&s, 2), Some((3, 64)), "hotbar key 3 over the list: a full stack into slot 3");
+        s.click_slot(Some(46), 46, 0, 1);
+        assert_eq!(hotbar(&s, 1), None, "a shift click on the hotbar deletes the stack");
+    }
+
+    #[test]
+    fn dragging_over_the_hotbar_splits_the_cursor() {
+        let mut s = screen();
+        {
+            let mut p = s.player.borrow_mut();
+            for i in 3..6 {
+                p.inv.items[i] = None;
             }
-            crate::keys::LEFT => self.page = (self.page - 1).max(0),
-            crate::keys::RIGHT => self.page = (self.page + 1).min(self.pages() - 1),
-            _ => {}
+            p.inv.cursor = Some(ItemStack::new(1, 64, 0));
         }
-        Action::None
+        s.click_slot(None, -999, pack_click_data(0, 0), 5);
+        for i in 48..51 {
+            s.click_slot(Some(i), i as i32, pack_click_data(1, 0), 5);
+        }
+        s.click_slot(None, -999, pack_click_data(2, 0), 5);
+        assert_eq!((3..6).map(|i| hotbar(&s, i)).collect::<Vec<_>>(), vec![Some((1, 21)); 3]);
+        assert_eq!(cursor(&s), Some((1, 1)));
+    }
+
+    #[test]
+    fn scrolling_shows_the_last_rows() {
+        let mut s = screen();
+        s.items = (0..100).map(|i| ItemStack::new(1, 1, i)).collect();
+        s.scroll_items(1.0);
+        // 100 / 9 - 5 + 1 = 7 rows to scroll: (int)(1.0 * 7 + 0.5) = 7, the first shown is item 63
+        assert_eq!(inv_get(0).map(|x| x.metadata), Some(63));
+        assert_eq!(inv_get(36).map(|x| x.metadata), Some(99));
+        assert_eq!(inv_get(37).map(|x| x.metadata), None);
+    }
+
+    #[test]
+    fn survival_shift_click_uses_the_ported_menu() {
+        let player = Rc::new(RefCell::new(SandboxPlayer::new()));
+        player.borrow_mut().creative = false;
+        let mut s = crate::inventory_screen::InventoryScreen::new(player.clone());
+        s.click_slot(Some(36), 36, 0, 1);
+        let p = player.borrow();
+        assert!(p.inv.items[0].is_none());
+        assert_eq!(p.inv.items[9].as_ref().map(|x| (x.id, x.size)), Some((46, 64)));
     }
 }

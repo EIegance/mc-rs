@@ -846,7 +846,7 @@ impl Drop for WorldRenderer {
     }
 }
 
-// ---- icons and entities (immediate mode, from the atlas)
+// ---- entities (immediate mode, from the atlas)
 
 /// The colour a tint stands for when no biome is at hand (plains).
 fn tint_color(tint: Tint, colors: &Colormaps) -> u32 {
@@ -858,76 +858,8 @@ fn tint_color(tint: Tint, colors: &Colormaps) -> u32 {
     }
 }
 
-/// How a block looks as an inventory icon: an isometric cube (top, left and right faces) or a flat sprite.
-pub enum Icon {
-    Cube { top: (&'static str, u32), left: (&'static str, u32), right: (&'static str, u32) },
-    Sprite { tex: &'static str, color: u32 },
-}
-
-/// The icon of a block, None when the preview does not draw the block.
-pub fn icon_of(id: i32, meta: i32, colors: &Colormaps) -> Option<Icon> {
-    let meta = if matches!(id, 29 | 33) { 1 } else { meta };
-    Some(match model(id, meta, true)? {
-        Model::Boxes(parts) => {
-            let t = parts[0].0;
-            Icon::Cube { top: (t[1], 0xFFFFFF), left: (t[3], 0xFFFFFF), right: (t[5], 0xFFFFFF) }
-        }
-        Model::Cube { tex, tint, .. } => Icon::Cube {
-            top: (tex[1], tint_color(tint[1], colors)),
-            left: (tex[3], tint_color(tint[3], colors)),
-            right: (tex[5], tint_color(tint[5], colors)),
-        },
-        Model::Cross { tex, tint } | Model::Flat { tex, tint } | Model::Liquid { tex, tint } => {
-            Icon::Sprite { tex, color: tint_color(tint, colors) }
-        }
-    })
-}
-
 fn sprite_uv(layout: &AtlasLayout, tex: &str) -> (f32, f32, f32, f32) {
     AtlasLayout::uv(layout.lookup(tex).unwrap_or(0))
-}
-
-/// Draws an icon at (x, y) in GUI coordinates, `size` pixels wide; the atlas must be bound.
-pub fn draw_icon(layout: &AtlasLayout, icon: &Icon, x: f32, y: f32, size: f32) {
-    let s = size;
-    unsafe {
-        gl::Begin(gl::QUADS);
-        match icon {
-            Icon::Sprite { tex, color } => {
-                let (u0, v0, u1, v1) = sprite_uv(layout, tex);
-                let c = rgb(*color, 1.0);
-                gl::Color3f(c[0], c[1], c[2]);
-                gl::TexCoord2f(u0, v0);
-                gl::Vertex2f(x, y);
-                gl::TexCoord2f(u0, v1);
-                gl::Vertex2f(x, y + s);
-                gl::TexCoord2f(u1, v1);
-                gl::Vertex2f(x + s, y + s);
-                gl::TexCoord2f(u1, v0);
-                gl::Vertex2f(x + s, y);
-            }
-            Icon::Cube { top, left, right } => {
-                let cx = x + s / 2.0;
-                // (tex, shade, the four corners as (px, py, u, v))
-                type Corner = (f32, f32, f32, f32);
-                let faces: [(&(&str, u32), f32, [Corner; 4]); 3] = [
-                    (top, 1.0, [(cx, y, 0.0, 0.0), (x + s, y + s * 0.25, 1.0, 0.0), (cx, y + s * 0.5, 1.0, 1.0), (x, y + s * 0.25, 0.0, 1.0)]),
-                    (left, 0.8, [(x, y + s * 0.25, 0.0, 0.0), (cx, y + s * 0.5, 1.0, 0.0), (cx, y + s, 1.0, 1.0), (x, y + s * 0.75, 0.0, 1.0)]),
-                    (right, 0.6, [(cx, y + s * 0.5, 0.0, 0.0), (x + s, y + s * 0.25, 1.0, 0.0), (x + s, y + s * 0.75, 1.0, 1.0), (cx, y + s, 0.0, 1.0)]),
-                ];
-                for (t, shade, pts) in faces {
-                    let (u0, v0, u1, v1) = sprite_uv(layout, t.0);
-                    let c = rgb(t.1, shade);
-                    gl::Color3f(c[0], c[1], c[2]);
-                    for (px, py, u, v) in pts {
-                        gl::TexCoord2f(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v);
-                        gl::Vertex2f(px, py);
-                    }
-                }
-            }
-        }
-        gl::End();
-    }
 }
 
 /// Draws a block as a cube of edge `size` centred on the origin of the current matrix (an entity); the atlas must

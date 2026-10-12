@@ -1,0 +1,1093 @@
+//! Items in the GUI: `ItemRenderer.renderGuiItem` / `renderGuiItemWithEnchantmentGlint` / `renderGuiItemDecoration`,
+//! `BlockRenderer.renderAsItem` (the 3D blocks: the six `tesselate*Face` functions with their UV rotations, stairs,
+//! fences, walls, gates, cactus, the dragon egg, the anvil, the beacon), the chest model
+//! (`ChestModel` / `ModelPart` / `Box` / `Polygon`, as `BlockEntityItemRenderer` draws it) and `Lighting`.
+//!
+//! What the original computes from its registries (sprite names, tints, tooltips, item-render bounds) comes from
+//! `item_gui_table.rs`, generated from the original client.jar. Sprites are bound one texture each (the original
+//! stitches an atlas; with nearest filtering the sampled texels are the same), animated sprites show their first
+//! frame (the original animates water, lava, fire, portals and the compass / clock needles).
+
+use crate::item_gui_table::{BlockGui, ItemGui, BEACON_SPRITES, BLOCKS, ITEMS};
+use crate::lang::Lang;
+use crate::Ctx;
+use mc_core::item::ItemStack;
+use mc_core::nbt::Nbt;
+use render_gl::gl;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+type Key = (i32, i32, Option<(i32, i32)>);
+
+fn item_index() -> &'static HashMap<Key, usize> {
+    static INDEX: OnceLock<HashMap<Key, usize>> = OnceLock::new();
+    INDEX.get_or_init(|| ITEMS.iter().enumerate().map(|(i, g)| ((g.id, g.meta, g.ench), i)).collect())
+}
+
+fn block_index() -> &'static HashMap<(i32, i32), usize> {
+    static INDEX: OnceLock<HashMap<(i32, i32), usize>> = OnceLock::new();
+    INDEX.get_or_init(|| BLOCKS.iter().enumerate().map(|(i, b)| ((b.id, b.meta), i)).collect())
+}
+
+/// The one stored enchantment of an enchanted book (`StoredEnchantments`), as the table keys books.
+pub fn book_enchantment(stack: &ItemStack) -> Option<(i32, i32)> {
+    if stack.id != mc_core::item::ENCHANTED_BOOK {
+        return None;
+    }
+    let list = stack.nbt.as_ref()?.get_list("StoredEnchantments")?;
+    if list.elements.len() != 1 {
+        return None;
+    }
+    let Nbt::Compound(c) = &list.elements[0] else { return None };
+    let short = |k: &str| match c.get(k) {
+        Some(Nbt::Short(v)) => Some(*v as i32),
+        _ => None,
+    };
+    Some((short("id")?, short("lvl")?))
+}
+
+/// An enchanted book with one stored enchantment (`EnchantedBookItem.addEnchantment` on a new book).
+pub fn enchanted_book(id: i32, level: i32) -> ItemStack {
+    let mut e = mc_core::nbt::NbtCompound::new();
+    e.put("id", Nbt::Short(id as i16));
+    e.put("lvl", Nbt::Short(level as i16));
+    let mut list = mc_core::nbt::NbtList::new();
+    list.add(Nbt::Compound(e));
+    let mut tag = mc_core::nbt::NbtCompound::new();
+    tag.put("StoredEnchantments", Nbt::List(list));
+    let mut s = ItemStack::new(mc_core::item::ENCHANTED_BOOK, 1, 0);
+    s.nbt = Some(tag);
+    s
+}
+
+/// A table entry as a stack of one (`new ItemStack(id, 1, meta)`).
+pub fn stack_of(e: &crate::item_gui_table::Entry) -> ItemStack {
+    match e.2 {
+        Some((id, lvl)) => enchanted_book(id, lvl),
+        None => ItemStack::new(e.0, 1, e.1),
+    }
+}
+
+/// The GUI data of a stack: the exact entry, else the item at metadata 0 (stacks the table has never seen).
+pub fn gui(stack: &ItemStack) -> Option<&'static ItemGui> {
+    let idx = item_index();
+    idx.get(&(stack.id, stack.metadata, book_enchantment(stack)))
+        .or_else(|| idx.get(&(stack.id, stack.metadata, None)))
+        .or_else(|| idx.get(&(stack.id, 0, None)))
+        .map(|&i| &ITEMS[i])
+}
+
+pub fn block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
+    let idx = block_index();
+    idx.get(&(id, meta)).or_else(|| idx.get(&(id, 0))).map(|&i| &BLOCKS[i])
+}
+
+/// Resolves the table's translation markers (U+E000 key U+E001, the captured format arguments each between U+E002
+/// and U+E003, U+E004; see tools/itemgui/ItemGuiDump.java) with the user's language: `I18n.translate(key)` or
+/// `I18n.translate(key, args)` as the original called it.
+pub fn resolve(text: &str, lang: &Lang) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    resolve_until(&chars, &mut i, None, lang)
+}
+
+fn resolve_until(c: &[char], i: &mut usize, stop: Option<char>, lang: &Lang) -> String {
+    let mut out = String::new();
+    while *i < c.len() {
+        let ch = c[*i];
+        if Some(ch) == stop {
+            break;
+        }
+        *i += 1;
+        if ch != '\u{e000}' {
+            out.push(ch);
+            continue;
+        }
+        let mut key = String::new();
+        while *i < c.len() && c[*i] != '\u{e001}' {
+            key.push(c[*i]);
+            *i += 1;
+        }
+        *i += 1;
+        let mut args = Vec::new();
+        while *i < c.len() && c[*i] == '\u{e002}' {
+            *i += 1;
+            args.push(resolve_until(c, i, Some('\u{e003}'), lang));
+            *i += 1;
+        }
+        *i += 1; // U+E004
+        let unformatted = args.iter().enumerate().all(|(n, a)| *a == format!("%{}$s", n + 1));
+        if args.is_empty() || unformatted {
+            // translate(key) of a value with arguments: the value itself (with %d / %f read as %s)
+            out.push_str(&java_format_value(&lang.translate(&key)));
+        } else {
+            let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+            out.push_str(&lang.translate_format(&key, &refs));
+        }
+    }
+    out
+}
+
+/// `Language` loads each value with `%(\d+\$)?[\d\.]*[df]` replaced by `%$1s`.
+fn java_format_value(v: &str) -> String {
+    let c: Vec<char> = v.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '%' {
+            let ds = i + 1;
+            let mut j = ds;
+            while j < c.len() && c[j].is_ascii_digit() {
+                j += 1;
+            }
+            let pos: Option<String> = (j < c.len() && c[j] == '$' && j > ds).then(|| c[ds..=j].iter().collect());
+            let mut k = if pos.is_some() { j + 1 } else { ds };
+            while k < c.len() && (c[k].is_ascii_digit() || c[k] == '.') {
+                k += 1;
+            }
+            if k < c.len() && (c[k] == 'd' || c[k] == 'f') {
+                out.push('%');
+                out.push_str(pos.as_deref().unwrap_or(""));
+                out.push('s');
+                i = k + 1;
+                continue;
+            }
+        }
+        out.push(c[i]);
+        i += 1;
+    }
+    out
+}
+
+/// `getHoverName()`.
+pub fn hover_name(stack: &ItemStack, lang: &Lang) -> String {
+    gui(stack).map_or_else(|| format!("item.{}", stack.id), |g| resolve(g.tooltip[0], lang))
+}
+
+/// `ItemStack.getTooltip(player, advanced)`.
+pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
+    let mut lines: Vec<String> = match gui(stack) {
+        Some(g) => g.tooltip.iter().map(|s| resolve(s, lang)).collect(),
+        None => vec![hover_name(stack, lang)],
+    };
+    if advanced {
+        let mut name = lines[0].clone();
+        let mut close = "";
+        if !name.is_empty() {
+            name.push_str(" (");
+            close = ")";
+        }
+        let custom = mc_core::item::by_id(stack.id).is_some_and(|p| p.has_custom_data);
+        if custom {
+            name.push_str(&format!("#{:04}/{}{close}", stack.id, stack.metadata));
+        } else {
+            name.push_str(&format!("#{:04}{close}", stack.id));
+        }
+        lines[0] = name;
+    }
+    lines
+}
+
+/// `getRarity().formatting`.
+pub fn rarity(stack: &ItemStack) -> i32 {
+    gui(stack).map_or(15, |g| g.rarity)
+}
+
+/// `Lighting`: the two GUI / item lights.
+pub mod lighting {
+    use render_gl::gl;
+
+    /// `Lighting.turnOff()`.
+    pub fn turn_off() {
+        unsafe {
+            gl::Disable(gl::LIGHTING);
+            gl::Disable(gl::LIGHT0);
+            gl::Disable(gl::LIGHT1);
+            gl::Disable(gl::COLOR_MATERIAL);
+        }
+    }
+
+    /// `Vec3d.of(x, y, z).normalize()` (`MathHelper.sqrt` is a float square root) cast to the float buffer.
+    fn light_dir(x: f64, y: f64, z: f64) -> [f32; 4] {
+        let len = (x * x + y * y + z * z).sqrt() as f32 as f64;
+        if len < 1.0e-4 {
+            return [0.0, 0.0, 0.0, 0.0];
+        }
+        [(x / len) as f32, (y / len) as f32, (z / len) as f32, 0.0]
+    }
+
+    /// `Lighting.turnOn()`.
+    pub fn turn_on() {
+        let l0 = light_dir(0.2f32 as f64, 1.0, -0.7f32 as f64);
+        let l1 = light_dir(-0.2f32 as f64, 1.0, 0.7f32 as f64);
+        let (amb, dif, spec) = (0.4f32, 0.6f32, 0.0f32);
+        unsafe {
+            gl::Enable(gl::LIGHTING);
+            gl::Enable(gl::LIGHT0);
+            gl::Enable(gl::LIGHT1);
+            gl::Enable(gl::COLOR_MATERIAL);
+            gl::ColorMaterial(gl::FRONT_AND_BACK, gl::AMBIENT_AND_DIFFUSE);
+            for (light, dir) in [(gl::LIGHT0, l0), (gl::LIGHT1, l1)] {
+                gl::Lightfv(light, gl::POSITION, dir.as_ptr());
+                gl::Lightfv(light, gl::DIFFUSE, [dif, dif, dif, 1.0].as_ptr());
+                gl::Lightfv(light, gl::AMBIENT, [0.0, 0.0, 0.0, 1.0].as_ptr());
+                gl::Lightfv(light, gl::SPECULAR, [spec, spec, spec, 1.0].as_ptr());
+            }
+            gl::ShadeModel(gl::FLAT);
+            gl::LightModelfv(gl::LIGHT_MODEL_AMBIENT, [amb, amb, amb, 1.0].as_ptr());
+        }
+    }
+
+    /// `Lighting.turnOnGui()`: the lights as seen from the GUI's angle.
+    pub fn turn_on_gui() {
+        unsafe {
+            gl::PushMatrix();
+            gl::Rotatef(-30.0, 0.0, 1.0, 0.0);
+            gl::Rotatef(165.0, 1.0, 0.0, 0.0);
+        }
+        turn_on();
+        unsafe { gl::PopMatrix() };
+    }
+}
+
+/// `GL_RESCALE_NORMAL` (32826).
+pub const RESCALE_NORMAL: u32 = 32826;
+
+fn color_of(c: i32, brightness: f32) -> [f32; 3] {
+    [
+        (c >> 16 & 0xFF) as f32 / 255.0 * brightness,
+        (c >> 8 & 0xFF) as f32 / 255.0 * brightness,
+        (c & 0xFF) as f32 / 255.0 * brightness,
+    ]
+}
+
+/// The renderer's shape state (`BlockRenderer.minX` .. `maxZ`, the face rotations, `Tesselator.addOffset`).
+#[derive(Clone, Copy, Default)]
+struct Shape {
+    min_x: f64,
+    min_y: f64,
+    min_z: f64,
+    max_x: f64,
+    max_y: f64,
+    max_z: f64,
+    bottom_rot: i32,
+    top_rot: i32,
+    north_rot: i32,
+    south_rot: i32,
+    west_rot: i32,
+    east_rot: i32,
+    offset: (f64, f64, f64),
+}
+
+/// `Sprite.getU(d)` / `getV(d)` of a whole-texture sprite: `min + (max - min) * ((float)d / 16.0F)`.
+fn uv(d: f64) -> f64 {
+    ((d as f32) / 16.0f32) as f64
+}
+
+impl Shape {
+    fn prepare(&mut self, b: [f64; 6]) {
+        self.min_x = b[0];
+        self.min_y = b[1];
+        self.min_z = b[2];
+        self.max_x = b[3];
+        self.max_y = b[4];
+        self.max_z = b[5];
+    }
+
+    fn quad(&self, normal: [f32; 3], v: [(f64, f64, f64, f64, f64); 4]) {
+        unsafe {
+            gl::Begin(gl::QUADS);
+            gl::Normal3f(normal[0], normal[1], normal[2]);
+            for (x, y, z, u, w) in v {
+                gl::TexCoord2f(u as f32, w as f32);
+                gl::Vertex3f((x + self.offset.0) as f32, (y + self.offset.1) as f32, (z + self.offset.2) as f32);
+            }
+            gl::End();
+        }
+    }
+
+    /// `tesselateBottomFace` (no ambient occlusion: the item path).
+    fn bottom(&self) {
+        let (mut u10, mut u12, mut v14, mut v16) = (uv(self.min_x * 16.0), uv(self.max_x * 16.0), uv(self.min_z * 16.0), uv(self.max_z * 16.0));
+        if self.min_x < 0.0 || self.max_x > 1.0 {
+            u10 = 0.0;
+            u12 = 1.0;
+        }
+        if self.min_z < 0.0 || self.max_z > 1.0 {
+            v14 = 0.0;
+            v16 = 1.0;
+        }
+        let (mut u18, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
+        match self.bottom_rot {
+            2 => {
+                u10 = uv(self.min_z * 16.0);
+                v14 = uv(16.0 - self.max_x * 16.0);
+                u12 = uv(self.max_z * 16.0);
+                v16 = uv(16.0 - self.min_x * 16.0);
+                v22 = v14;
+                v24 = v16;
+                u18 = u10;
+                u20 = u12;
+                v14 = v16;
+                v16 = v22;
+            }
+            1 => {
+                u10 = uv(16.0 - self.max_z * 16.0);
+                v14 = uv(self.min_x * 16.0);
+                u12 = uv(16.0 - self.min_z * 16.0);
+                v16 = uv(self.max_x * 16.0);
+                u18 = u12;
+                u20 = u10;
+                u10 = u18;
+                u12 = u20;
+                v22 = v16;
+                v24 = v14;
+            }
+            3 => {
+                u10 = uv(16.0 - self.min_x * 16.0);
+                u12 = uv(16.0 - self.max_x * 16.0);
+                v14 = uv(16.0 - self.min_z * 16.0);
+                v16 = uv(16.0 - self.max_z * 16.0);
+                u18 = u12;
+                u20 = u10;
+                v22 = v14;
+                v24 = v16;
+            }
+            _ => {}
+        }
+        let (x0, x1, y, z0, z1) = (self.min_x, self.max_x, self.min_y, self.min_z, self.max_z);
+        self.quad([0.0, -1.0, 0.0], [(x0, y, z1, u20, v24), (x0, y, z0, u10, v14), (x1, y, z0, u18, v22), (x1, y, z1, u12, v16)]);
+    }
+
+    /// `tesselateTopFace`.
+    fn top(&self) {
+        let (mut u10, mut u12, mut v14, mut v16) = (uv(self.min_x * 16.0), uv(self.max_x * 16.0), uv(self.min_z * 16.0), uv(self.max_z * 16.0));
+        if self.min_x < 0.0 || self.max_x > 1.0 {
+            u10 = 0.0;
+            u12 = 1.0;
+        }
+        if self.min_z < 0.0 || self.max_z > 1.0 {
+            v14 = 0.0;
+            v16 = 1.0;
+        }
+        let (mut u18, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
+        match self.top_rot {
+            1 => {
+                u10 = uv(self.min_z * 16.0);
+                v14 = uv(16.0 - self.max_x * 16.0);
+                u12 = uv(self.max_z * 16.0);
+                v16 = uv(16.0 - self.min_x * 16.0);
+                v22 = v14;
+                v24 = v16;
+                u18 = u10;
+                u20 = u12;
+                v14 = v16;
+                v16 = v22;
+            }
+            2 => {
+                u10 = uv(16.0 - self.max_z * 16.0);
+                v14 = uv(self.min_x * 16.0);
+                u12 = uv(16.0 - self.min_z * 16.0);
+                v16 = uv(self.max_x * 16.0);
+                u18 = u12;
+                u20 = u10;
+                u10 = u18;
+                u12 = u20;
+                v22 = v16;
+                v24 = v14;
+            }
+            3 => {
+                u10 = uv(16.0 - self.min_x * 16.0);
+                u12 = uv(16.0 - self.max_x * 16.0);
+                v14 = uv(16.0 - self.min_z * 16.0);
+                v16 = uv(16.0 - self.max_z * 16.0);
+                u18 = u12;
+                u20 = u10;
+                v22 = v14;
+                v24 = v16;
+            }
+            _ => {}
+        }
+        let (x0, x1, y, z0, z1) = (self.min_x, self.max_x, self.max_y, self.min_z, self.max_z);
+        self.quad([0.0, 1.0, 0.0], [(x1, y, z1, u12, v16), (x1, y, z0, u18, v22), (x0, y, z0, u10, v14), (x0, y, z1, u20, v24)]);
+    }
+
+    /// `tesselateNorthFace` (`renderFlipped` is false for items).
+    fn north(&self) {
+        let (mut u10, mut u12, mut v14, mut v16) =
+            (uv(self.min_x * 16.0), uv(self.max_x * 16.0), uv(16.0 - self.max_y * 16.0), uv(16.0 - self.min_y * 16.0));
+        if self.min_x < 0.0 || self.max_x > 1.0 {
+            u10 = 0.0;
+            u12 = 1.0;
+        }
+        if self.min_y < 0.0 || self.max_y > 1.0 {
+            v14 = 0.0;
+            v16 = 1.0;
+        }
+        let (mut u40, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
+        match self.north_rot {
+            2 => {
+                u10 = uv(self.min_y * 16.0);
+                v14 = uv(16.0 - self.min_x * 16.0);
+                u12 = uv(self.max_y * 16.0);
+                v16 = uv(16.0 - self.max_x * 16.0);
+                v22 = v14;
+                v24 = v16;
+                u40 = u10;
+                u20 = u12;
+                v14 = v16;
+                v16 = v22;
+            }
+            1 => {
+                u10 = uv(16.0 - self.max_y * 16.0);
+                v14 = uv(self.max_x * 16.0);
+                u12 = uv(16.0 - self.min_y * 16.0);
+                v16 = uv(self.min_x * 16.0);
+                u40 = u12;
+                u20 = u10;
+                u10 = u40;
+                u12 = u20;
+                v22 = v16;
+                v24 = v14;
+            }
+            3 => {
+                u10 = uv(16.0 - self.min_x * 16.0);
+                u12 = uv(16.0 - self.max_x * 16.0);
+                v14 = uv(self.max_y * 16.0);
+                v16 = uv(self.min_y * 16.0);
+                u40 = u12;
+                u20 = u10;
+                v22 = v14;
+                v24 = v16;
+            }
+            _ => {}
+        }
+        let (x0, x1, y0, y1, z) = (self.min_x, self.max_x, self.min_y, self.max_y, self.min_z);
+        self.quad([0.0, 0.0, -1.0], [(x0, y1, z, u40, v22), (x1, y1, z, u10, v14), (x1, y0, z, u20, v24), (x0, y0, z, u12, v16)]);
+    }
+
+    /// `tesselateSouthFace`.
+    fn south(&self) {
+        let (mut u10, mut u12, mut v14, mut v16) =
+            (uv(self.min_x * 16.0), uv(self.max_x * 16.0), uv(16.0 - self.max_y * 16.0), uv(16.0 - self.min_y * 16.0));
+        if self.min_x < 0.0 || self.max_x > 1.0 {
+            u10 = 0.0;
+            u12 = 1.0;
+        }
+        if self.min_y < 0.0 || self.max_y > 1.0 {
+            v14 = 0.0;
+            v16 = 1.0;
+        }
+        let (mut u40, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
+        match self.south_rot {
+            1 => {
+                u10 = uv(self.min_y * 16.0);
+                v16 = uv(16.0 - self.min_x * 16.0);
+                u12 = uv(self.max_y * 16.0);
+                v14 = uv(16.0 - self.max_x * 16.0);
+                v22 = v14;
+                v24 = v16;
+                u40 = u10;
+                u20 = u12;
+                v14 = v16;
+                v16 = v22;
+            }
+            2 => {
+                u10 = uv(16.0 - self.max_y * 16.0);
+                v14 = uv(self.min_x * 16.0);
+                u12 = uv(16.0 - self.min_y * 16.0);
+                v16 = uv(self.max_x * 16.0);
+                u40 = u12;
+                u20 = u10;
+                u10 = u40;
+                u12 = u20;
+                v22 = v16;
+                v24 = v14;
+            }
+            3 => {
+                u10 = uv(16.0 - self.min_x * 16.0);
+                u12 = uv(16.0 - self.max_x * 16.0);
+                v14 = uv(self.max_y * 16.0);
+                v16 = uv(self.min_y * 16.0);
+                u40 = u12;
+                u20 = u10;
+                v22 = v14;
+                v24 = v16;
+            }
+            _ => {}
+        }
+        let (x0, x1, y0, y1, z) = (self.min_x, self.max_x, self.min_y, self.max_y, self.max_z);
+        self.quad([0.0, 0.0, 1.0], [(x0, y1, z, u10, v14), (x0, y0, z, u20, v24), (x1, y0, z, u12, v16), (x1, y1, z, u40, v22)]);
+    }
+
+    /// `tesselateWestFace`.
+    fn west(&self) {
+        let (mut u10, mut u12, mut v14, mut v16) =
+            (uv(self.min_z * 16.0), uv(self.max_z * 16.0), uv(16.0 - self.max_y * 16.0), uv(16.0 - self.min_y * 16.0));
+        if self.min_z < 0.0 || self.max_z > 1.0 {
+            u10 = 0.0;
+            u12 = 1.0;
+        }
+        if self.min_y < 0.0 || self.max_y > 1.0 {
+            v14 = 0.0;
+            v16 = 1.0;
+        }
+        let (mut u40, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
+        match self.west_rot {
+            2 => {
+                u10 = uv(self.min_y * 16.0);
+                v14 = uv(16.0 - self.min_z * 16.0);
+                u12 = uv(self.max_y * 16.0);
+                v16 = uv(16.0 - self.max_z * 16.0);
+                v22 = v14;
+                v24 = v16;
+                u40 = u10;
+                u20 = u12;
+                v14 = v16;
+                v16 = v22;
+            }
+            1 => {
+                u10 = uv(16.0 - self.max_y * 16.0);
+                v14 = uv(self.max_z * 16.0);
+                u12 = uv(16.0 - self.min_y * 16.0);
+                v16 = uv(self.min_z * 16.0);
+                u40 = u12;
+                u20 = u10;
+                u10 = u40;
+                u12 = u20;
+                v22 = v16;
+                v24 = v14;
+            }
+            3 => {
+                u10 = uv(16.0 - self.min_z * 16.0);
+                u12 = uv(16.0 - self.max_z * 16.0);
+                v14 = uv(self.max_y * 16.0);
+                v16 = uv(self.min_y * 16.0);
+                u40 = u12;
+                u20 = u10;
+                v22 = v14;
+                v24 = v16;
+            }
+            _ => {}
+        }
+        let (x, y0, y1, z0, z1) = (self.min_x, self.min_y, self.max_y, self.min_z, self.max_z);
+        self.quad([-1.0, 0.0, 0.0], [(x, y1, z1, u40, v22), (x, y1, z0, u10, v14), (x, y0, z0, u20, v24), (x, y0, z1, u12, v16)]);
+    }
+
+    /// `tesselateEastFace`.
+    fn east(&self) {
+        let (mut u10, mut u12, mut v14, mut v16) =
+            (uv(self.min_z * 16.0), uv(self.max_z * 16.0), uv(16.0 - self.max_y * 16.0), uv(16.0 - self.min_y * 16.0));
+        if self.min_z < 0.0 || self.max_z > 1.0 {
+            u10 = 0.0;
+            u12 = 1.0;
+        }
+        if self.min_y < 0.0 || self.max_y > 1.0 {
+            v14 = 0.0;
+            v16 = 1.0;
+        }
+        let (mut u40, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
+        match self.east_rot {
+            1 => {
+                u10 = uv(self.min_y * 16.0);
+                v14 = uv(16.0 - self.max_z * 16.0);
+                u12 = uv(self.max_y * 16.0);
+                v16 = uv(16.0 - self.min_z * 16.0);
+                v22 = v14;
+                v24 = v16;
+                u40 = u10;
+                u20 = u12;
+                v14 = v16;
+                v16 = v22;
+            }
+            2 => {
+                u10 = uv(16.0 - self.max_y * 16.0);
+                v14 = uv(self.min_z * 16.0);
+                u12 = uv(16.0 - self.min_y * 16.0);
+                v16 = uv(self.max_z * 16.0);
+                u40 = u12;
+                u20 = u10;
+                u10 = u40;
+                u12 = u20;
+                v22 = v16;
+                v24 = v14;
+            }
+            3 => {
+                u10 = uv(16.0 - self.min_z * 16.0);
+                u12 = uv(16.0 - self.max_z * 16.0);
+                v14 = uv(self.max_y * 16.0);
+                v16 = uv(self.min_y * 16.0);
+                u40 = u12;
+                u20 = u10;
+                v22 = v14;
+                v24 = v16;
+            }
+            _ => {}
+        }
+        let (x, y0, y1, z0, z1) = (self.max_x, self.min_y, self.max_y, self.min_z, self.max_z);
+        self.quad([1.0, 0.0, 0.0], [(x, y0, z1, u20, v24), (x, y0, z0, u12, v16), (x, y1, z0, u40, v22), (x, y1, z1, u10, v14)]);
+    }
+
+    /// The six faces in renderAsItem's order (bottom, top, north, south, west, east), each with its sprite.
+    fn six(&self, ctx: &mut Ctx, sprites: [Option<&str>; 6]) {
+        for (face, s) in sprites.iter().enumerate() {
+            ctx.bind_sprite(0, *s);
+            self.face(face);
+        }
+    }
+
+    fn face(&self, face: usize) {
+        match face {
+            0 => self.bottom(),
+            1 => self.top(),
+            2 => self.north(),
+            3 => self.south(),
+            4 => self.west(),
+            _ => self.east(),
+        }
+    }
+}
+
+fn translate(x: f32, y: f32, z: f32) {
+    unsafe { gl::Translatef(x, y, z) };
+}
+
+/// `BlockRenderer.renderAsItem(block, metadata, brightness)` with `applyColorTint` (the GUI path).
+fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32) {
+    let grass = b.id == 2;
+    let base = color_of(if grass { 16777215 } else { b.color }, brightness);
+    unsafe { gl::Color4f(base[0], base[1], base[2], 1.0) };
+    let mut s = Shape::default();
+    let t = b.render_type;
+    // the boxes of the multi-part shapes (prepare(...) before each part)
+    let parts = |t: i32| -> Vec<[f64; 6]> {
+        match t {
+            10 => vec![[0.0, 0.0, 0.0, 1.0, 1.0, 0.5], [0.0, 0.0, 0.5, 1.0, 0.5, 1.0]],
+            11 => {
+                let a = 0.125f32;
+                let c = 0.0625f32;
+                vec![
+                    [(0.5f32 - a) as f64, 0.0, 0.0, (0.5f32 + a) as f64, 1.0, (a * 2.0) as f64],
+                    [(0.5f32 - a) as f64, 0.0, (1.0f32 - a * 2.0) as f64, (0.5f32 + a) as f64, 1.0, 1.0],
+                    [(0.5f32 - c) as f64, (1.0f32 - c * 3.0) as f64, (-c * 2.0) as f64, (0.5f32 + c) as f64, (1.0f32 - c) as f64, (1.0f32 + c * 2.0) as f64],
+                    [(0.5f32 - c) as f64, (0.5f32 - c * 3.0) as f64, (-c * 2.0) as f64, (0.5f32 + c) as f64, (0.5f32 - c) as f64, (1.0f32 + c * 2.0) as f64],
+                ]
+            }
+            21 => {
+                let c = 0.0625f32;
+                vec![
+                    [(0.5f32 - c) as f64, 0.3f32 as f64, 0.0, (0.5f32 + c) as f64, 1.0, (c * 2.0) as f64],
+                    [(0.5f32 - c) as f64, 0.3f32 as f64, (1.0f32 - c * 2.0) as f64, (0.5f32 + c) as f64, 1.0, 1.0],
+                    [(0.5f32 - c) as f64, 0.5, 0.0, (0.5f32 + c) as f64, (1.0f32 - c) as f64, 1.0],
+                ]
+            }
+            32 => vec![[0.0, 0.0, 0.3125, 1.0, 0.8125, 0.6875], [0.25, 0.0, 0.25, 0.75, 1.0, 0.75]],
+            34 => vec![[0.125, 0.0, 0.125, 0.875, 0.1875, 0.875], [0.1875, 0.1875, 0.1875, 0.8125, 0.875, 0.8125], [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+            _ => Vec::new(),
+        }
+    };
+    match t {
+        0 | 31 | 39 | 16 | 26 => {
+            s.prepare(b.bounds);
+            unsafe { gl::Rotatef(90.0, 0.0, 1.0, 0.0) };
+            translate(-0.5, -0.5, -0.5);
+            ctx.bind_sprite(0, b.sprites_meta[0]);
+            s.bottom();
+            if grass {
+                let c = color_of(b.color, brightness);
+                unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
+            }
+            ctx.bind_sprite(0, b.sprites_meta[1]);
+            s.top();
+            if grass {
+                unsafe { gl::Color4f(brightness, brightness, brightness, 1.0) };
+            }
+            for face in 2..6 {
+                ctx.bind_sprite(0, b.sprites_meta[face]);
+                s.face(face);
+            }
+            translate(0.5, 0.5, 0.5);
+        }
+        13 => {
+            s.prepare(b.bounds);
+            translate(-0.5, -0.5, -0.5);
+            let o = 0.0625f32 as f64;
+            let offsets = [(0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, o), (0.0, 0.0, -o), (o, 0.0, 0.0), (-o, 0.0, 0.0)];
+            for (face, off) in offsets.iter().enumerate() {
+                s.offset = *off;
+                ctx.bind_sprite(0, b.sprites[face]);
+                s.face(face);
+            }
+            translate(0.5, 0.5, 0.5);
+        }
+        22 => {
+            unsafe { gl::Rotatef(90.0, 0.0, 1.0, 0.0) };
+            translate(-0.5, -0.5, -0.5);
+            render_chest(ctx, b.id);
+            unsafe { gl::Enable(RESCALE_NORMAL) };
+        }
+        10 | 11 | 21 | 32 => {
+            for p in parts(t) {
+                s.prepare(p);
+                translate(-0.5, -0.5, -0.5);
+                s.six(ctx, if t == 32 { b.sprites_meta } else { b.sprites });
+                translate(0.5, 0.5, 0.5);
+            }
+        }
+        27 => {
+            translate(-0.5, -0.5, -0.5);
+            let mut height = 0i32;
+            for i in 0..8 {
+                let (w, h) = match i {
+                    0 => (2, 1),
+                    1 => (3, 1),
+                    2 => (4, 1),
+                    3 => (5, 2),
+                    4 => (6, 3),
+                    5 => (7, 5),
+                    6 => (6, 2),
+                    _ => (3, 1),
+                };
+                let f11 = w as f32 / 16.0f32;
+                let f12 = 1.0f32 - height as f32 / 16.0f32;
+                let f13 = 1.0f32 - (height + h) as f32 / 16.0f32;
+                height += h;
+                s.prepare([(0.5f32 - f11) as f64, f13 as f64, (0.5f32 - f11) as f64, (0.5f32 + f11) as f64, f12 as f64, (0.5f32 + f11) as f64]);
+                s.six(ctx, b.sprites);
+            }
+            translate(0.5, 0.5, 0.5);
+        }
+        35 => {
+            translate(-0.5, -0.5, -0.5);
+            // tesselateAnvil(block, 0, 0, 0, metadata << 2, true): the item orientation
+            s.west_rot = 2;
+            s.east_rot = 1;
+            s.top_rot = 3;
+            s.bottom_rot = 3;
+            let mut height = 0.0f32;
+            let top = format!("anvil_top_damaged_{}", b.meta % 3);
+            for (part, (sx, sy, sz)) in [(0.75f32, 0.25f32, 0.75f32), (0.5, 0.0625, 0.625), (0.25, 0.3125, 0.5), (0.625, 0.375, 1.0)].into_iter().enumerate() {
+                let (sx, sz) = (sx / 2.0, sz / 2.0);
+                s.prepare([(0.5f32 - sx) as f64, height as f64, (0.5f32 - sz) as f64, (0.5f32 + sx) as f64, (height + sy) as f64, (0.5f32 + sz) as f64]);
+                let mut sprites = b.sprites_meta;
+                if part == 3 {
+                    sprites[1] = Some(top.as_str());
+                }
+                s.six(ctx, sprites);
+                height += sy;
+            }
+            translate(0.5, 0.5, 0.5);
+        }
+        34 => {
+            for (i, p) in parts(34).into_iter().enumerate() {
+                s.prepare(p);
+                translate(-0.5, -0.5, -0.5);
+                s.six(ctx, [Some(BEACON_SPRITES[i]); 6]);
+                translate(0.5, 0.5, 0.5);
+            }
+        }
+        _ => panic!("renderAsItem for render type {t} is not ported"),
+    }
+}
+
+/// `ChestRenderer.isChristmas` (December 24-26 when the renderer is created).
+fn is_christmas() -> bool {
+    static XMAS: OnceLock<bool> = OnceLock::new();
+    *XMAS.get_or_init(|| {
+        let local = crate::time::now_ms() + crate::time::local_offset_minutes() * 60_000;
+        let (_, month, day, _, _) = crate::time::civil(local);
+        month == 12 && (24..=26).contains(&day)
+    })
+}
+
+/// One `Box` of a `ModelPart` (texture offset, origin, size), drawn as its six `Polygon`s.
+fn model_box(tex: (i32, i32), tex_size: (f32, f32), min: (f32, f32, f32), size: (i32, i32, i32), scale: f32) {
+    let (u, v) = tex;
+    let (sx, sy, sz) = size;
+    let (x0, y0, z0) = min;
+    let (x1, y1, z1) = (x0 + sx as f32, y0 + sy as f32, z0 + sz as f32);
+    let p = [
+        (x0, y0, z0),
+        (x1, y0, z0),
+        (x1, y1, z0),
+        (x0, y1, z0),
+        (x0, y0, z1),
+        (x1, y0, z1),
+        (x1, y1, z1),
+        (x0, y1, z1),
+    ];
+    // (vertices, u1, v1, u2, v2)
+    let faces: [([usize; 4], i32, i32, i32, i32); 6] = [
+        ([5, 1, 2, 6], u + sz + sx, v + sz, u + sz + sx + sz, v + sz + sy),
+        ([0, 4, 7, 3], u, v + sz, u + sz, v + sz + sy),
+        ([5, 4, 0, 1], u + sz, v, u + sz + sx, v + sz),
+        ([2, 3, 7, 6], u + sz + sx, v + sz, u + sz + sx + sx, v),
+        ([1, 0, 3, 2], u + sz, v + sz, u + sz + sx, v + sz + sy),
+        ([4, 5, 6, 7], u + sz + sx + sz, v + sz, u + sz + sx + sz + sx, v + sz + sy),
+    ];
+    let (w, h) = tex_size;
+    for (vi, u1, v1, u2, v2) in faces {
+        let uvs = [
+            (u2 as f32 / w, v1 as f32 / h),
+            (u1 as f32 / w, v1 as f32 / h),
+            (u1 as f32 / w, v2 as f32 / h),
+            (u2 as f32 / w, v2 as f32 / h),
+        ];
+        let q = vi.map(|i| p[i]);
+        let d = |a: (f32, f32, f32), b: (f32, f32, f32)| (b.0 as f64 - a.0 as f64, b.1 as f64 - a.1 as f64, b.2 as f64 - a.2 as f64);
+        // Polygon.compile: (v0 - v1) and (v2 - v1), crossed and normalised (MathHelper.sqrt)
+        let a = d(q[1], q[0]);
+        let c = d(q[1], q[2]);
+        let n = (c.1 * a.2 - c.2 * a.1, c.2 * a.0 - c.0 * a.2, c.0 * a.1 - c.1 * a.0);
+        let len = (n.0 * n.0 + n.1 * n.1 + n.2 * n.2).sqrt() as f32 as f64;
+        let n = if len < 1.0e-4 { (0.0, 0.0, 0.0) } else { (n.0 / len, n.1 / len, n.2 / len) };
+        unsafe {
+            gl::Begin(gl::QUADS);
+            gl::Normal3f(n.0 as f32, n.1 as f32, n.2 as f32);
+            for (k, pt) in q.iter().enumerate() {
+                gl::TexCoord2f(uvs[k].0, uvs[k].1);
+                gl::Vertex3f(pt.0 * scale, pt.1 * scale, pt.2 * scale);
+            }
+            gl::End();
+        }
+    }
+}
+
+/// `ModelPart.render(scale)` of a part without rotation at (px, py, pz).
+fn model_part(pos: (f32, f32, f32), tex: (i32, i32), min: (f32, f32, f32), size: (i32, i32, i32)) {
+    let scale = 0.0625f32;
+    translate(pos.0 * scale, pos.1 * scale, pos.2 * scale);
+    model_box(tex, (64.0, 64.0), min, size, scale);
+    translate(-pos.0 * scale, -pos.1 * scale, -pos.2 * scale);
+}
+
+/// `BlockEntityItemRenderer.render` -> `ChestRenderer` / `EnderChestRenderer.render(blockEntity, 0, 0, 0, 0)` for a block
+/// entity without a world: a closed single chest facing south.
+fn render_chest(ctx: &mut Ctx, id: i32) {
+    let tex = match id {
+        130 => "textures/entity/chest/ender.png",
+        146 => "textures/entity/chest/trapped.png",
+        _ if is_christmas() => "textures/entity/chest/christmas.png",
+        _ => "textures/entity/chest/normal.png",
+    };
+    ctx.bind(tex);
+    unsafe {
+        gl::PushMatrix();
+        gl::Enable(RESCALE_NORMAL);
+        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        gl::Translatef(0.0, 1.0, 1.0);
+        gl::Scalef(1.0, -1.0, -1.0);
+        gl::Translatef(0.5, 0.5, 0.5);
+        gl::Rotatef(0.0, 0.0, 1.0, 0.0);
+        gl::Translatef(-0.5, -0.5, -0.5);
+    }
+    // lid.rotationX = -(0 * PI / 2) = -0.0F: no rotation (`!= 0.0F` is false); renderParts: lid, lock, base
+    model_part((1.0, 7.0, 15.0), (0, 0), (0.0, -5.0, -14.0), (14, 5, 14));
+    model_part((8.0, 7.0, 15.0), (0, 0), (-1.0, -2.0, -15.0), (2, 4, 1));
+    model_part((1.0, 6.0, 1.0), (0, 19), (0.0, 0.0, 0.0), (14, 10, 14));
+    unsafe {
+        gl::Disable(RESCALE_NORMAL);
+        gl::PopMatrix();
+        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+    }
+}
+
+/// An `ItemRenderer` instance (`zOffset`; `applyColorTint` is always true in the GUI).
+#[derive(Default)]
+pub struct ItemRenderer {
+    pub z_offset: f32,
+}
+
+impl ItemRenderer {
+    /// `drawTexture(x, y, sprite, 16, 16)` over the whole bound sprite.
+    fn draw_texture(&self, x: i32, y: i32, w: i32, h: i32) {
+        let z = self.z_offset;
+        let (x0, y0, x1, y1) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
+        unsafe {
+            gl::Begin(gl::QUADS);
+            gl::TexCoord2f(0.0, 1.0);
+            gl::Vertex3f(x0, y1, z);
+            gl::TexCoord2f(1.0, 1.0);
+            gl::Vertex3f(x1, y1, z);
+            gl::TexCoord2f(1.0, 0.0);
+            gl::Vertex3f(x1, y0, z);
+            gl::TexCoord2f(0.0, 0.0);
+            gl::Vertex3f(x0, y0, z);
+            gl::End();
+        }
+    }
+
+    /// `renderGuiItem(textRenderer, textureManager, item, x, y)`.
+    pub fn render_gui_item(&self, ctx: &mut Ctx, stack: &ItemStack, x: i32, y: i32) {
+        let g = gui(stack);
+        let tint = |pass: usize| g.map_or(16777215, |g| g.tint[pass]);
+        let block = g.filter(|g| g.atlas == 0 && g.is_3d).and_then(|_| block_gui(stack.id, stack.metadata));
+        if let Some(b) = block {
+            // the current normal is not changed by the original's vertex-array normals: keep it
+            let mut normal = [0f32; 4];
+            unsafe {
+                gl::GetFloatv(gl::CURRENT_NORMAL, normal.as_mut_ptr());
+                gl::PushMatrix();
+                gl::Translatef((x - 2) as f32, (y + 3) as f32, -3.0 + self.z_offset);
+                gl::Scalef(10.0, 10.0, 10.0);
+                gl::Translatef(1.0, 0.5, 1.0);
+                gl::Scalef(1.0, 1.0, -1.0);
+                gl::Rotatef(210.0, 1.0, 0.0, 0.0);
+                gl::Rotatef(45.0, 0.0, 1.0, 0.0);
+                let c = color_of(tint(0), 1.0);
+                gl::Color4f(c[0], c[1], c[2], 1.0);
+                gl::Rotatef(-90.0, 0.0, 1.0, 0.0);
+            }
+            render_as_item(ctx, b, 1.0);
+            unsafe {
+                gl::PopMatrix();
+                gl::Normal3f(normal[0], normal[1], normal[2]);
+            }
+        } else if g.is_some_and(|g| g.layered) {
+            let g = g.unwrap();
+            unsafe { gl::Disable(gl::LIGHTING) };
+            for pass in 0..=1 {
+                ctx.bind_sprite(1, g.sprite[pass]);
+                let c = color_of(g.tint[pass], 1.0);
+                unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
+                self.draw_texture(x, y, 16, 16);
+            }
+            unsafe { gl::Enable(gl::LIGHTING) };
+        } else {
+            unsafe { gl::Disable(gl::LIGHTING) };
+            ctx.bind_sprite(g.map_or(1, |g| g.atlas), g.and_then(|g| g.sprite[0]));
+            let c = color_of(tint(0), 1.0);
+            unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
+            self.draw_texture(x, y, 16, 16);
+            unsafe { gl::Enable(gl::LIGHTING) };
+        }
+        unsafe { gl::Enable(gl::CULL_FACE) };
+    }
+
+    /// `renderGuiItemWithEnchantmentGlint`.
+    pub fn render_gui_item_with_glint(&mut self, ctx: &mut Ctx, stack: Option<&ItemStack>, x: i32, y: i32) {
+        let Some(stack) = stack else { return };
+        self.render_gui_item(ctx, stack, x, y);
+        if gui(stack).is_some_and(|g| g.glint) {
+            unsafe {
+                gl::DepthFunc(gl::GREATER);
+                gl::Disable(gl::LIGHTING);
+                gl::DepthMask(gl::FALSE);
+            }
+            ctx.bind("textures/misc/enchanted_item_glint.png");
+            self.z_offset -= 50.0;
+            unsafe {
+                gl::Enable(gl::BLEND);
+                gl::BlendFunc(gl::DST_COLOR, gl::DST_COLOR);
+                gl::Color4f(0.5, 0.25, 0.8, 1.0);
+            }
+            self.render_glint(ctx.time_ms(), x - 2, y - 2, 20, 20);
+            unsafe {
+                gl::Disable(gl::BLEND);
+                gl::DepthMask(gl::TRUE);
+            }
+            self.z_offset += 50.0;
+            unsafe {
+                gl::Enable(gl::LIGHTING);
+                gl::DepthFunc(gl::LEQUAL);
+            }
+        }
+    }
+
+    /// `renderEnchantmentGlint(seed, x, y, width, height)`.
+    fn render_glint(&self, time: i64, x: i32, y: i32, w: i32, h: i32) {
+        for i in 0..2i64 {
+            unsafe { gl::BlendFunc(gl::SRC_COLOR, gl::ONE) };
+            let s = 0.00390625f32;
+            let f9 = (time % (3000 + i * 1873)) as f32 / (3000.0f32 + (i * 1873) as f32) * 256.0f32;
+            let f10 = 0.0f32;
+            let f12 = if i == 1 { -1.0f32 } else { 4.0f32 };
+            let (wf, hf) = (w as f32, h as f32);
+            let z = self.z_offset;
+            unsafe {
+                gl::Begin(gl::QUADS);
+                gl::TexCoord2f((f9 + hf * f12) * s, (f10 + hf) * s);
+                gl::Vertex3f(x as f32, (y + h) as f32, z);
+                gl::TexCoord2f((f9 + wf + hf * f12) * s, (f10 + hf) * s);
+                gl::Vertex3f((x + w) as f32, (y + h) as f32, z);
+                gl::TexCoord2f((f9 + wf) * s, (f10 + 0.0) * s);
+                gl::Vertex3f((x + w) as f32, y as f32, z);
+                gl::TexCoord2f((f9 + 0.0) * s, (f10 + 0.0) * s);
+                gl::Vertex3f(x as f32, y as f32, z);
+                gl::End();
+            }
+        }
+    }
+
+    /// `renderGuiItemDecoration(textRenderer, textureManager, item, x, y, overlayText)`: the count and the damage bar.
+    pub fn render_gui_item_decoration(&self, ctx: &mut Ctx, stack: Option<&ItemStack>, x: i32, y: i32, overlay: Option<&str>) {
+        let Some(stack) = stack else { return };
+        if stack.size > 1 || overlay.is_some() {
+            let text = overlay.map_or_else(|| stack.size.to_string(), |s| s.to_string());
+            unsafe {
+                gl::Disable(gl::LIGHTING);
+                gl::Disable(gl::DEPTH_TEST);
+            }
+            let w = ctx.font.width(&text);
+            ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &text, x + 19 - 2 - w, y + 6 + 3, 16777215);
+            unsafe {
+                gl::Enable(gl::LIGHTING);
+                gl::Enable(gl::DEPTH_TEST);
+            }
+        }
+        let max = stack.max_damage();
+        if max > 0 && stack.metadata > 0 {
+            let damage = stack.metadata as f64;
+            // Math.round: floor(x + 0.5)
+            let bar = (13.0 - damage * 13.0 / max as f64 + 0.5).floor() as i32;
+            let c = (255.0 - damage * 255.0 / max as f64 + 0.5).floor() as i32;
+            unsafe {
+                gl::Disable(gl::LIGHTING);
+                gl::Disable(gl::DEPTH_TEST);
+                gl::Disable(gl::TEXTURE_2D);
+            }
+            let fg = (255 - c) << 16 | c << 8;
+            let bg = ((255 - c) / 4) << 16 | 16128;
+            fill_rect(ctx, x + 2, y + 13, 13, 2, 0);
+            fill_rect(ctx, x + 2, y + 13, 12, 1, bg);
+            fill_rect(ctx, x + 2, y + 13, bar, 1, fg);
+            unsafe {
+                gl::Enable(gl::TEXTURE_2D);
+                gl::Enable(gl::LIGHTING);
+                gl::Enable(gl::DEPTH_TEST);
+                gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            }
+        }
+    }
+}
+
+/// `ItemRenderer.fillRect` (`tesselator.color(color)`: opaque).
+fn fill_rect(ctx: &mut Ctx, x: i32, y: i32, w: i32, h: i32, color: i32) {
+    let t = &mut ctx.tess;
+    t.begin();
+    t.color_rgb(color);
+    t.vertex(x as f64, y as f64, 0.0);
+    t.vertex(x as f64, (y + h) as f64, 0.0);
+    t.vertex((x + w) as f64, (y + h) as f64, 0.0);
+    t.vertex((x + w) as f64, y as f64, 0.0);
+    t.end();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tooltips_resolve_with_the_language_file() {
+        let lang = Lang::load(
+            b"item.hatchetIron.name=Iron Axe\nattribute.modifier.plus.0=+%d %s\nattribute.name.generic.attackDamage=Attack Damage\n\
+              item.enchantedBook.name=Enchanted Book\nenchantment.durability=Unbreaking\nenchantment.level.3=III\n",
+        );
+        let axe = ItemStack::new(258, 1, 0);
+        assert_eq!(tooltip(&axe, false, &lang), vec!["Iron Axe", "", "\u{a7}9+5 Attack Damage"]);
+        assert_eq!(tooltip(&axe, true, &lang)[0], "Iron Axe (#0258)");
+        let book = enchanted_book(34, 3);
+        assert_eq!(tooltip(&book, false, &lang), vec!["Enchanted Book", "Unbreaking III"]);
+        assert_eq!(java_format_value("%d of %2$.1f"), "%s of %2$s");
+    }
+}

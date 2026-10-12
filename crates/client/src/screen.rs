@@ -38,6 +38,14 @@ pub trait Screen {
     /// `mouseClicked`: by default the buttons (`buttonClicked` for each hit).
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action;
     fn mouse_released(&mut self, _ctx: &mut Ctx, _mouse_x: i32, _mouse_y: i32, _button: i32) {}
+    /// `mouseDragged(mouseX, mouseY, button, duration)`: a mouse move while a button is held.
+    fn mouse_dragged(&mut self, _ctx: &mut Ctx, _mouse_x: i32, _mouse_y: i32, _button: i32) {}
+    /// `removed()`: the screen is closed (popped or the stack cleared).
+    fn removed(&mut self) {}
+    /// `shouldPauseGame()`: the world stops while the screen is open.
+    fn pauses_game(&self) -> bool {
+        true
+    }
     /// `Screen.keyPressed(chr, key)`: Escape is `openScreen(null)`.
     fn key_pressed(&mut self, _ctx: &mut Ctx, _chr: char, key: i32) -> Action {
         if key == crate::keys::ESCAPE {
