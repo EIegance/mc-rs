@@ -111,7 +111,7 @@ WORLDS = {
     # hoppers moving items between chests, furnaces, dispensers, droppers, hoppers and item entities (D62)
     "worldhoppers": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 600 hoppers"},
     # dispensers and droppers firing, their own Randoms pinned (D63)
-    "worlddispensers": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 500 dispensers"},
+    "worlddispensers": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 500 dispensers", "boot": True},
     # Nether raw chunks (terrain, surfaces, caves) from a fresh NetherChunkGenerator (D65)
     "worldnether": {"level-seed": "42", "level-type": "DEFAULT", "mode": "nether"},
     # the Nether generated and populated by the server (chunks -10..10, World.random pinned): saved chunks (D67)
@@ -211,17 +211,32 @@ def compile_server_probe():
     return os.pathsep.join([str(probe), str(s.GAME / "server.jar")])
 
 
+BOOT_SRC = ORACLE / "java" / "boot"
+
+
+def compile_boot():
+    """The oracle's clean-room java.util.Random (entity Randoms seeded by construction order, D69), for -Xbootclasspath/p."""
+    out = BUILD / "boot"
+    s.clear_dir(out)
+    out.mkdir(parents=True, exist_ok=True)
+    srcs = [str(p) for p in BOOT_SRC.rglob("*.java")]
+    subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn", "-d", str(out), *srcs], check=True)
+    return out
+
+
 def capture_world(cp, out_dir, suite):
     """Runs the server probe in a fresh directory; returns the golden file's sha256."""
     work = BUILD / "worlds" / f"{suite}-{out_dir.name}"
     s.clear_dir(work)
     work.mkdir(parents=True, exist_ok=True)
-    props = {**SERVER_PROPERTIES, **{k: v for k, v in WORLDS[suite].items() if k != "mode"}}
+    props = {**SERVER_PROPERTIES, **{k: v for k, v in WORLDS[suite].items() if k not in ("mode", "boot")}}
     (work / "server.properties").write_text("".join(f"{k}={v}" + chr(10) for k, v in props.items()), encoding="latin-1")
     out_dir.mkdir(parents=True, exist_ok=True)
     golden = (out_dir / f"{suite}.golden").resolve()
     mode = WORLDS[suite]["mode"].split() if "mode" in WORLDS[suite] else []
-    subprocess.run([str(s.JDK8 / "bin" / "java"), "-Xmx2G", f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
+    # suites with "boot": the oracle's java.util.Random (entity Randoms in construction order, D69)
+    boot = [f"-Xbootclasspath/p:{compile_boot()}"] if WORLDS[suite].get("boot") else []
+    subprocess.run([str(s.JDK8 / "bin" / "java"), "-Xmx2G", *boot, f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
                     "oracle.ServerProbe", str(golden), *mode],
                    cwd=work, check=True, stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     return hashlib.sha256(golden.read_bytes()).hexdigest()

@@ -1197,6 +1197,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         world.item_spawns.clear();
         world.item_serial = 0;
         world.tnt_serial = 0;
+        world.entity_randoms = 0; // the probe resets the oracle Random's counter here (D69)
     }
     let (mut max_falling, mut items_total, mut max_items) = (0, 0, 0);
     let mut max_moving = 0;
@@ -1296,6 +1297,9 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         }
         if entities {
             world.tick_entities();
+            if let Some(r) = records.iter().find(|r| r.op == "entrandoms" && r.v(0).i() == k as i32 + 1) {
+                assert_eq!(world.entity_randoms, r.v(1).l(), "tick {}: entities constructed (D69)", k + 1);
+            }
             let t = r.v(0).i();
             let (n, h) = falling_state(&world);
             let g = ent_states[k];

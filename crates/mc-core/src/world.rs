@@ -260,6 +260,8 @@ pub struct World {
     pub item_random: Option<JavaRandom>,
     /// The End's entities made by population (ender crystals, the dragon): name, position, yaw. Entities are not ported.
     pub end_entities: Vec<(String, f64, f64, f64, f32)>,
+    /// Entities constructed so far (the oracle's `Random.oracleEntityRandoms`, D69): the next entity's own Random seed.
+    pub entity_randoms: i64,
     /// Where they burnt out (statistics for the tests).
     pub torch_burnout_log: Vec<(i32, i32, i32)>,
     /// `Feature.notifyNeighbors` of the tree feature placing right now (true only while a sapling grows a tree).
@@ -349,6 +351,7 @@ impl World {
             be_list: Vec::new(),
             item_random: None,
             end_entities: Vec::new(),
+            entity_randoms: 0,
             torch_burnout_log: Vec::new(),
             feature_notify: false,
             day_time: 0,

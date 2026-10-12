@@ -24,6 +24,8 @@ impl World {
     /// the oracle does (ServerProbe.ItemPinner): the k-th item's yaw and x / z velocity from `new Random(9000 + k)`,
     /// its own Random seeded with k; the spawn is listed in [`World::item_spawns`].
     pub fn add_entity(&mut self, mut e: Entity) -> bool {
+        // the entity was constructed (its own Random took the next seed) whether or not adding succeeds
+        self.entity_randoms += 1;
         let (cx, cz) = (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0));
         if !self.is_chunk_loaded_at(cx, cz) {
             return false;

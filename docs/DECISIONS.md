@@ -1324,3 +1324,23 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   loaded in order: 289 saved chunks identical (6,555 obsidian blocks, 12 pillars, the dragon). 10 of 11 mutants caught;
   the survivor is the scale noise, which vanilla computes and only feeds into an unused value.
 
+## D69. Entity Randoms made reproducible in the oracle (a clean-room java.util.Random on the boot class path)
+- **Problem:** every `Entity` gets `random = new Random()` (time-seeded) in its constructor, and code uses it before the
+  entity is added - a dispenser's projectile `setVelocity` draws Gaussians from it, mobs' `initialize` draws equipment
+  chances. A world listener (D49) is too late, and Mojang's classes must stay untouched.
+- **Decision:** suites marked `"boot": True` in `oracle.py` run the probe JVM with `-Xbootclasspath/p:` and
+  `oracle/java/boot/java/util/Random.java`: a clean-room implementation of the algorithm the Random API specifies (48-bit
+  LCG, `nextInt(bound)` with its power-of-two shortcut and rejection loop, `nextLong`, `nextFloat`, `nextDouble`, polar
+  `nextGaussian` with StrictMath, `setSeed`, the private `seed` AtomicLong the probes reflect on). Seeded Randoms behave
+  exactly as the JDK's; only an unseeded `new Random()` made directly by the constructor of the class named by the
+  property `oracle.entityClass` (the game's `Entity`, set by `ServerProbe.main`) gets the seed `oracleEntityRandoms++`.
+  The probe resets the counter before an entity suite's set-ups and records it after every tick (`entrandoms`); the port
+  counts constructions in `World::entity_randoms` (incremented in `add_entity`: vanilla constructs before adding, and a
+  rejected add still constructed) and checks the count every tick.
+- **Alternatives rejected:** a bytecode agent rewriting `Entity.<init>` (needs ASM, more moving parts); seeding every
+  `new Random()` in the JVM (the port would have to mirror the server's start-up). Not done: entity constructions the port
+  does not model as `add_entity` (lightning bolts, items dropped before entities tick) will show up as count mismatches -
+  they fail loudly rather than diverge.
+- **Verified:** `worlddispensers` runs on the oracle Random: identical as before, and the counts (658 by the end) match the
+  port every tick.
+

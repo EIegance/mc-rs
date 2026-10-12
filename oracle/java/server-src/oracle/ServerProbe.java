@@ -35,6 +35,8 @@ public final class ServerProbe {
 
     public static void main(String[] args) {
         try {
+            // for the oracle's java.util.Random (boot class path, D69): which constructor's new Random() is an entity's
+            System.setProperty("oracle.entityClass", net.minecraft.entity.Entity.class.getName());
             run(args);
         } catch (Throwable t) {
             t.printStackTrace();
@@ -294,6 +296,7 @@ public final class ServerProbe {
             @SuppressWarnings("unchecked")
             java.util.List<Object> listeners = (java.util.List<Object>) Names.field(net.minecraft.world.World.class, "eventListeners").get(world);
             listeners.add(new ItemPinner());
+            resetEntityRandoms();
             if (pistons) {
                 pistonSetups(world);
             } else if (fireTnt) {
@@ -336,6 +339,7 @@ public final class ServerProbe {
             }
             if (entities) {
                 world.tickEntities();
+                if (entityRandoms() >= 0) lines.add("entrandoms i:" + i + " l:" + entityRandoms());
                 lines.addAll(entityState(world, i));
                 if (pistons) lines.add(pistonState(world, i));
                 if (i == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers) lateSand(world);
@@ -1158,6 +1162,23 @@ public final class ServerProbe {
                 if (t == 0) dropItem(world, a);
                 else circuitEntities.add(a);
             }
+        }
+    }
+
+    /** The oracle Random's entity counter (D69); -1 without the boot class path. */
+    static long entityRandoms() {
+        try {
+            return java.util.Random.class.getField("oracleEntityRandoms").getLong(null);
+        } catch (ReflectiveOperationException e) {
+            return -1;
+        }
+    }
+
+    static void resetEntityRandoms() {
+        try {
+            java.util.Random.class.getField("oracleEntityRandoms").setLong(null, 0);
+        } catch (ReflectiveOperationException e) {
+            // not the oracle Random: nothing to reset
         }
     }
 
