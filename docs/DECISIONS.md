@@ -1490,3 +1490,30 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   cacti on sand, zombies in waves; many burn, 11 rotten flesh drop. Every tick identical. 17 of 17 mutants caught (fire
   cadence and amount, armor, cactus through armor, the reinforcement draw, burn chance / sky / duration, the light
   counter, drops, favour, brightness height, the fizz draws, ambient interval, speed as float, follow range).
+
+## D79. Skeletons and creepers
+- **What:** `MobKind::Skeleton` (0.6 x 1.8, 20, 0.25; burns in daylight like the zombie; goals swim, avoid sunlight -
+  turns on `PathNavigation.trimPath`, whose `truncate(i - 1)` can make a path's length -1, so `Path::length` is now an
+  `i32` -, escape sunlight (10 tries for a shaded spot the monster favours), wander, look goals, and the melee goal
+  `updateAttackType` appends last; drops `nextInt(3)` arrows then `nextInt(3)` bones) and `MobKind::Creeper` (0.6 x 1.8,
+  20, 0.25; ignite / flee-ocelot / melee goals never start without targets or ocelots; the fuse burns down before
+  `super.tick` and fall damage feeds it, `(int) (fuse + distance * 1.5F)` capped at 25; no ambient sound, so no pitch
+  draws - a bug the oracle found; drops `nextInt(3)` gunpowder).
+- **Oracle:** suite `worldmonsters` (variant "monsters", boot Random, 1100 ticks): 12 pens, skeletons and creepers in
+  turn, roofed in pairs, pools, a third dropped from the air. Every tick identical (skeletons burn and drop arrows and
+  bones).
+- **Mutants: NOT yet valid** - see D80. First real results: the trimPath length (-1 vs 0) and disabling trimming both
+  SURVIVE (the suite does not reach a path that trimming changes). To do.
+
+## D80. Correction: the mutation results of D71-D79 were invalid
+- **What happened:** the mutation scripts written in sessions 28-32 ran `subprocess.run(["bash", ...])`. On this
+  Windows machine that is WSL's `System32\bash.exe`, which fails at once with no output, and the scripts counted
+  "no `test result: ok.`" as KILLED - so every mutant was reported killed. The earlier sessions' scripts used Git
+  Bash's full path and counted only `FAILED`, so D70 and before are unaffected. The differential tests themselves are
+  real (they caught `blocksWalkedOn` and the creeper's ambient pitch), and D73's single mutant was run by hand.
+- **Re-run so far (fixed harness: Git Bash by path, KILLED only on `test result: FAILED`):** D71 arrows: 10 killed,
+  3 SURVIVED (the pass-through ray-trace flag, the open-box containment `>` vs `>=`, the first-tick yaw / pitch), 1
+  invalid (compile error); D72 hits: the first mutant killed, the rest not yet re-run. D74-D79: not yet re-run.
+- **To do:** re-run the sets for D72-D79 (lists: the session scratchpad's `mut_*.py`, or rebuild them from the
+  D-entries), explain or close every survivor (more oracle set-ups where a branch is unreached), then replace the
+  "N of N mutants caught" claims in D71-D79 and FIDELITY.md.

@@ -223,6 +223,13 @@ impl World {
         if d > 0 {
             Self::living_take_damage(self, e, l, d as f32, true, None);
         }
+        if let Some(fuse) = l.creeper_fuse.as_mut() {
+            // CreeperEntity.takeFallDamage: the fall feeds the fuse, at most fuseTime - 5
+            *fuse = (*fuse as f32 + distance * 1.5f32) as i32;
+            if *fuse > 30 - 5 {
+                *fuse = 30 - 5;
+            }
+        }
     }
 
     /// `LivingEntity.applyDamage`: armor (bypassed), no effects; enchantment protection 0 (its static Random's
@@ -806,10 +813,15 @@ impl World {
             MobKind::Cow => (10.0, 0.2f32 as f64, 0.9, 1.3),
             MobKind::Sheep => (8.0, 0.23f32 as f64, 0.9, 1.3),
             MobKind::Zombie => (20.0, 0.23f32 as f64, 0.6, 1.8),
+            MobKind::Skeleton | MobKind::Creeper => (20.0, 0.25, 0.6, 1.8),
         };
         let mut living = LivingBase::new(health, base.yaw, f1, f2, self.entity_randoms);
         living.movement_speed = speed;
-        living.ambient_interval = if kind == MobKind::Zombie { 80 } else { 120 };
+        let monster = matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper);
+        living.ambient_interval = if monster { 80 } else { 120 };
+        if kind == MobKind::Creeper {
+            living.creeper_fuse = Some(0);
+        }
         if kind == MobKind::Zombie {
             // ZombieEntity.initAttributes (before the living constructor's Math.random): the reinforcements chance
             living.random.next_double();
@@ -822,6 +834,8 @@ impl World {
             MobKind::Cow => Loot::Cow,
             MobKind::Sheep => Loot::Sheep { sheared: false, color: 0 },
             MobKind::Zombie => Loot::Zombie,
+            MobKind::Skeleton => Loot::Skeleton,
+            MobKind::Creeper => Loot::Creeper,
         };
         living.fall_damage = kind != MobKind::Chicken;
         let mut lay_egg_cooldown = 0;
@@ -829,7 +843,7 @@ impl World {
             lay_egg_cooldown = living.random.next_int_bounded(6000) + 6000;
         }
         let mut nav = Navigation::new(if kind == MobKind::Zombie { 40.0 } else { 16.0 });
-        nav.can_float = !matches!(kind, MobKind::Chicken | MobKind::Zombie);
+        nav.can_float = !matches!(kind, MobKind::Chicken) && !monster;
         nav.can_open_doors = kind == MobKind::Zombie;
         nav.can_swim = true;
         let wander = |speed| Goal::WanderAround { speed, target: (0.0, 0.0, 0.0) };
@@ -890,6 +904,25 @@ impl World {
                 (7, Goal::LookAtPlayer),
                 (7, look_around()),
             ],
+            // updateAttackType (no bow: no initialize) appends the melee attack goal last
+            MobKind::Skeleton => vec![
+                (1, Goal::Swim),
+                (2, Goal::AvoidSunlight),
+                (3, Goal::EscapeSunlight { target: (0.0, 0.0, 0.0) }),
+                (5, wander(1.0)),
+                (6, Goal::LookAtPlayer),
+                (6, look_around()),
+                (4, Goal::MeleeAttack),
+            ],
+            MobKind::Creeper => vec![
+                (1, Goal::Swim),
+                (2, Goal::CreeperIgnite),
+                (3, Goal::FleeOcelot),
+                (4, Goal::MeleeAttack),
+                (5, wander(0.8)),
+                (6, Goal::LookAtPlayer),
+                (6, look_around()),
+            ],
         };
         base.set_position(x, y, z);
         PathMob {
@@ -921,20 +954,34 @@ impl World {
 
     /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
     pub(super) fn animal_tick(&mut self, c: &mut PathMob) {
+        if let Some(fuse) = c.living.creeper_fuse.as_mut() {
+            // CreeperEntity.tick: the fuse burns down (direction -1: no target, not ignited)
+            if c.living.health > 0.0 && !c.base.removed {
+                *fuse -= 1;
+                if *fuse < 0 {
+                    *fuse = 0;
+                }
+                assert!(*fuse < 30, "a creeper exploding is not ported");
+            }
+        }
         self.living_base_tick(&mut c.base, &mut c.living, None);
-        // MobEntity.baseTick: the ambient sound (each kind always has one; its pitch)
+        // MobEntity.baseTick: the ambient sound (its pitch is drawn only if there is one: a creeper has none)
         if c.living.is_alive(&c.base) {
             let delay = c.mob.ambient_sound_delay;
             c.mob.ambient_sound_delay += 1;
             if c.living.random.next_int_bounded(1000) < delay {
                 c.mob.ambient_sound_delay = -c.living.ambient_interval;
-                c.living.random.next_float();
-                c.living.random.next_float();
+                if c.kind != MobKind::Creeper {
+                    c.living.random.next_float();
+                    c.living.random.next_float();
+                }
             }
         }
         let kind = c.kind;
-        if kind == MobKind::Zombie {
-            self.zombie_mob_tick_head(&mut c.base, &mut c.living);
+        match kind {
+            MobKind::Zombie | MobKind::Skeleton => self.zombie_mob_tick_head(&mut c.base, &mut c.living, true),
+            MobKind::Creeper => self.zombie_mob_tick_head(&mut c.base, &mut c.living, false),
+            _ => {}
         }
         let PathMob { base, living, mob, nav, mv, look, goals, age, in_love, eat_grass_timer, .. } = c;
         self.living_mob_tick(base, living, |w, e, l| {
@@ -947,7 +994,7 @@ impl World {
             }
             w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, *age, in_love);
         });
-        if kind == MobKind::Zombie {
+        if matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper) {
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
             // MonsterEntity.tick: peaceful removes monsters
             if self.difficulty == 0 {
@@ -1031,6 +1078,22 @@ impl World {
                     drops.push(crate::item::ItemStack::new(367, 1, 0));
                 }
             }
+            Loot::Skeleton => {
+                let n = r.next_int_bounded(3);
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(262, 1, 0));
+                }
+                let n = r.next_int_bounded(3);
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(352, 1, 0));
+                }
+            }
+            Loot::Creeper => {
+                let n = r.next_int_bounded(3);
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(289, 1, 0));
+                }
+            }
         }
         // (each drop is made as its kind computes it: the item entities follow the draws above, which no other
         // Random interleaves)
@@ -1082,7 +1145,7 @@ impl World {
                     if Self::goal_can_use(g, i) && self.goal_should_continue(e, l, nav, &g.goals[i].1) {
                         continue;
                     }
-                    Self::goal_stop(&mut g.goals[i].1);
+                    Self::goal_stop(&mut g.goals[i].1, nav);
                     g.active.remove(pos);
                 }
                 if Self::goal_can_use(g, i) && self.goal_can_start(e, l, nav, &mut g.goals[i].1) {
@@ -1095,7 +1158,7 @@ impl World {
             while k < g.active.len() {
                 let i = g.active[k];
                 if !self.goal_should_continue(e, l, nav, &g.goals[i].1) {
-                    Self::goal_stop(&mut g.goals[i].1);
+                    Self::goal_stop(&mut g.goals[i].1, nav);
                     g.active.remove(k);
                 } else {
                     k += 1;
@@ -1184,7 +1247,7 @@ impl World {
                 if l.random.next_int_bounded(120) != 0 {
                     return false;
                 }
-                let monster = matches!(l.loot, Loot::Zombie);
+                let monster = matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper);
                 let Some((x, y, z)) = self.target_finder(e, l, 10, 7, |w, x, y, z| {
                     if monster {
                         w.monster_pathfinding_favor(x, y, z)
@@ -1209,7 +1272,7 @@ impl World {
                     return false;
                 }
                 let Some(p) = nav.path.as_ref().filter(|p| !p.is_done() && nav.can_open_doors) else { return false };
-                let n = (p.current + 2).min(p.length);
+                let n = (p.current + 2).min(p.len());
                 for &(x, y, z) in &p.nodes[..n] {
                     let (dx, dz) = (x as f64 - e.x, z as f64 - e.z);
                     if !(dx * dx + dz * dz > 2.25) && self.get_block(x, y + 1, z) == 64 {
@@ -1219,8 +1282,31 @@ impl World {
                 assert!(self.get_block(floor_d(e.x), floor_d(e.y + 1.0), floor_d(e.z)) != 64, "a zombie breaking a door is not ported");
                 false
             }
-            // no attack target; in the (absent) village restriction; no villages
-            Goal::MeleeAttack | Goal::MoveTowardsRestriction | Goal::WanderThroughVillageAtNight => false,
+            // no attack target; in the (absent) village restriction; no villages; fuse direction -1 and no target;
+            // no ocelots
+            Goal::MeleeAttack | Goal::MoveTowardsRestriction | Goal::WanderThroughVillageAtNight | Goal::CreeperIgnite | Goal::FleeOcelot => {
+                false
+            }
+            Goal::AvoidSunlight => self.ambient_darkness < 4,
+            // EscapeSunlightGoal: sunny, burning, under the open sky; a shaded spot the mob favours (10 tries)
+            Goal::EscapeSunlight { target } => {
+                if self.ambient_darkness >= 4 || e.on_fire_timer <= 0 {
+                    return false;
+                }
+                if !self.has_sky_access(floor_d(e.x), e.shape.min_y as i32, floor_d(e.z)) {
+                    return false;
+                }
+                for _ in 0..10 {
+                    let x = floor_d(e.x + l.random.next_int_bounded(20) as f64 - 10.0);
+                    let y = floor_d(e.shape.min_y + l.random.next_int_bounded(6) as f64 - 3.0);
+                    let z = floor_d(e.z + l.random.next_int_bounded(20) as f64 - 10.0);
+                    if !self.has_sky_access(x, y, z) && self.monster_pathfinding_favor(x, y, z) < 0.0 {
+                        *target = (x as f64, y as f64, z as f64);
+                        return true;
+                    }
+                }
+                false
+            }
             Goal::EatGrass { .. } => {
                 // not a baby: 1 in 1000
                 if l.random.next_int_bounded(1000) != 0 {
@@ -1242,13 +1328,17 @@ impl World {
             Goal::WanderAround { .. } => !nav.is_done(),
             Goal::LookAround { time, .. } => *time >= 0,
             Goal::EatGrass { timer } => *timer > 0,
+            Goal::AvoidSunlight => self.ambient_darkness < 4,
+            Goal::EscapeSunlight { .. } => !nav.is_done(),
             other => unreachable!("{other:?} is never active"),
         }
     }
 
-    fn goal_stop(goal: &mut Goal) {
-        if let Goal::EatGrass { timer } = goal {
-            *timer = 0;
+    fn goal_stop(goal: &mut Goal, nav: &mut Navigation) {
+        match goal {
+            Goal::EatGrass { timer } => *timer = 0,
+            Goal::AvoidSunlight => nav.avoid_sunlight = false,
+            _ => {}
         }
     }
 
@@ -1265,6 +1355,11 @@ impl World {
                 *dx = mc_jvm::strict_trig::cos(a);
                 *dz = mc_jvm::strict_trig::sin(a);
                 *time = 20 + l.random.next_int_bounded(20);
+            }
+            Goal::AvoidSunlight => nav.avoid_sunlight = true,
+            Goal::EscapeSunlight { target } => {
+                let (x, y, z) = *target;
+                self.nav_move_to(e, l, nav, x, y, z, 1.0, 3);
             }
             Goal::EatGrass { timer } => {
                 *timer = 40;
@@ -1293,11 +1388,11 @@ impl World {
         overworld_brightness(b)
     }
 
-    /// The start of a zombie's `mobTick`: `ZombieEntity.mobTick`'s daylight burning (sunny, not a baby: brighter
+    /// The start of a monster's `mobTick`: for zombies and skeletons (`burns`) the daylight burning (sunny, not a baby: brighter
     /// than 0.5, `nextFloat() * 30 < (b - 0.4) * 2`, under the open sky, no helmet: on fire for 8 seconds), then
     /// `MonsterEntity.mobTick`'s arm swing (none) and, brighter than 0.5, `farFromPlayerTicks += 2`.
-    fn zombie_mob_tick_head(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
-        if self.ambient_darkness < 4 {
+    fn zombie_mob_tick_head(&mut self, e: &mut EntityBase, l: &mut LivingBase, burns: bool) {
+        if burns && self.ambient_darkness < 4 {
             let b = self.entity_brightness(e);
             if b > 0.5f32
                 && l.random.next_float() * 30.0f32 < (b - 0.4f32) * 2.0f32

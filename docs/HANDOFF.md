@@ -1,6 +1,7 @@
 # Handoff — state of the Rust rewrite and how to continue
 
-Written 2026-10-10, last updated 2026-10-11 (session 18, through D59). Read in this order: `CLAUDE.md` (hard rules + commands),
+Written 2026-10-10, last updated 2026-10-11 (session 33, through D80; sections 1-4 below were last fully revised in
+session 18 - the newest state is the top of PROGRESS.md). Read in this order: `CLAUDE.md` (hard rules + commands),
 this file, `docs/PROGRESS.md` (session log), `docs/DECISIONS.md` (D1–D59, the why behind everything),
 `docs/FIDELITY.md` (what is verified and how). `docs/PROJECT_BRIEF.md` has the long-term roadmap.
 
@@ -141,6 +142,13 @@ world view are not differential-tested yet; the world view is a stand-in rendere
 
 ## 4. Next steps (in order)
 
+**Session 33 state (read first):** entities now include arrows, bats, chickens, pigs, cows, sheep, zombies, skeletons,
+creepers (`world/{projectiles, mobs, ai}.rs`; suites `worlddispensers`, `worldbats`, `worldchickens`, `worldanimals`,
+`worldzombies`, `worldmonsters`, all with the oracle's boot Random and pinned `Math.random`, D69 / D73). Immediate
+to-do: the mutation re-run of D80 (the D71-D79 mutant claims are void), then spiders (old AI). On a `mobstate`
+mismatch the test prints the first differing mob and field (`mobone` records) and dumps the port's entity; the
+scratchpad script `lcg_steps.py` (golden, tick, index, port seed) counts how many `next()` calls each side made.
+
 Done: population, all structures, the tick loop, fire, random ticks, plants, weather/night, population animals,
 item / falling-block / TNT entities, explosions, lightning bolts, pistons, rails, block entity NBT (D31-D57). Now:
 
@@ -191,6 +199,8 @@ oracle that reaches it prove it (the per-tick `World.random` state pinpoints the
   - The full check (`cargo clippy --workspace --all-targets`, `cargo test --workspace`, `--release`) takes ~15 minutes;
     run it in the background and wait for the notification. `oracle_ticks` alone is ~150 s in debug.
   - Long server captures can exceed a 10-minute tool timeout.
+  - Mutation harnesses must call Git Bash by its full path (`shutil.which("bash")`; a bare `bash` from Python is WSL
+    and fails silently) and count a kill only on `test result: FAILED` (D80).
   - Quick mutation check of a slice: copy the file, `sed` one constant/branch, run the one test, restore, expect FAILED;
     mutants that survive must be explained (equivalent, or branch not reached) in the DECISIONS entry.
   - A temporary `eprintln!("COV name")` per branch (removed afterwards) is the cheap way to prove which branches the

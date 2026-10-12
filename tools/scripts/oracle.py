@@ -116,6 +116,7 @@ WORLDS = {
     "worldchickens": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 400 chickens", "boot": True},
     "worldanimals": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 1100 animals", "boot": True},
     "worldzombies": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 1100 zombies", "boot": True},
+    "worldmonsters": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 1100 monsters", "boot": True},
     # Nether raw chunks (terrain, surfaces, caves) from a fresh NetherChunkGenerator (D65)
     "worldnether": {"level-seed": "42", "level-type": "DEFAULT", "mode": "nether"},
     # the Nether generated and populated by the server (chunks -10..10, World.random pinned): saved chunks (D67)

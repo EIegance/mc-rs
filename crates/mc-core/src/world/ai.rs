@@ -11,17 +11,23 @@ use super::*;
 use crate::entity::{EntityBase, LivingBase};
 use crate::math_helper::{floor_d, sqrt_f, wrap_degrees_f};
 
-/// A path: node positions, the current index and the length (`Path`).
+/// A path: node positions, the current index and the length (`Path`; `truncate(i - 1)` can make it -1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Path {
     pub nodes: Vec<(i32, i32, i32)>,
     pub current: usize,
-    pub length: usize,
+    pub length: i32,
 }
 
+#[allow(clippy::len_without_is_empty)]
 impl Path {
     pub fn is_done(&self) -> bool {
-        self.current >= self.length
+        self.current as i32 >= self.length
+    }
+
+    /// The length as a loop bound (nothing when negative).
+    pub fn len(&self) -> usize {
+        self.length.max(0) as usize
     }
 
     /// `Path.getPos(entity, index)`: the node's corner plus half of `(int) (width + 1)`.
@@ -49,6 +55,7 @@ pub struct Navigation {
     pub can_open_doors: bool,
     pub can_float: bool,
     pub can_swim: bool,
+    pub avoid_sunlight: bool,
     pub follow_range: f64,
 }
 
@@ -64,6 +71,7 @@ impl Navigation {
             can_open_doors: false,
             can_float: false,
             can_swim: false,
+            avoid_sunlight: false,
             follow_range,
         }
     }
@@ -477,7 +485,7 @@ impl World {
             n = s.nodes[i].prev;
         }
         nodes.reverse();
-        let length = nodes.len();
+        let length = nodes.len() as i32;
         Path { nodes, current: 0, length }
     }
 
@@ -523,6 +531,9 @@ impl World {
         if !nav.path.as_ref().is_some_and(|p| p.same_nodes(&path)) {
             nav.path = Some(path);
         }
+        if nav.avoid_sunlight {
+            self.nav_trim_path(e, nav);
+        }
         if nav.path.as_ref().expect("set").length == 0 {
             return false;
         }
@@ -531,6 +542,21 @@ impl World {
         nav.last_stuck_check_time = nav.ticks;
         nav.last_stuck_check_pos = (e.x, sy as f64, e.z);
         true
+    }
+
+    /// `PathNavigation.trimPath`: out of the sky, the path is cut before (`truncate(i - 1)`) its first node under the
+    /// open sky.
+    fn nav_trim_path(&mut self, e: &EntityBase, nav: &mut Navigation) {
+        if !self.has_sky_access(floor_d(e.x), (e.shape.min_y + 0.5) as i32, floor_d(e.z)) {
+            let p = nav.path.as_mut().expect("set");
+            for i in 0..p.len() {
+                let (x, y, z) = p.nodes[i];
+                if self.has_sky_access(x, y, z) {
+                    p.length = i as i32 - 1;
+                    return;
+                }
+            }
+        }
     }
 
     /// `PathNavigation.tick`: the path updated (on the ground or swimming), then the movement control aimed at the
@@ -559,8 +585,8 @@ impl World {
         let sy = self.nav_surface_y(e, l, nav);
         let from = (e.x, sy as f64, e.z);
         let path = nav.path.as_mut().expect("not done");
-        let mut end = path.length;
-        for i in path.current..path.length {
+        let mut end = path.len();
+        for i in path.current..path.len() {
             if path.nodes[i].1 != from.1 as i32 {
                 end = i;
                 break;

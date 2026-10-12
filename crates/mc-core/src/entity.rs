@@ -397,6 +397,11 @@ pub enum Goal {
     /// `WanderThroughVillageGoal` (move towards the restriction).
     MoveTowardsRestriction,
     WanderThroughVillageAtNight,
+    AvoidSunlight,
+    EscapeSunlight { target: (f64, f64, f64) },
+    CreeperIgnite,
+    /// `FleeEntityGoal(OcelotEntity)`.
+    FleeOcelot,
 }
 
 impl Goal {
@@ -404,10 +409,16 @@ impl Goal {
     pub fn controls(&self) -> i32 {
         match self {
             Goal::Swim => 4,
-            Goal::EscapeDanger | Goal::WanderAround { .. } | Goal::MoveTowardsRestriction | Goal::WanderThroughVillageAtNight => 1,
+            Goal::EscapeDanger
+            | Goal::WanderAround { .. }
+            | Goal::MoveTowardsRestriction
+            | Goal::WanderThroughVillageAtNight
+            | Goal::EscapeSunlight { .. }
+            | Goal::CreeperIgnite
+            | Goal::FleeOcelot => 1,
             Goal::PlayerControl | Goal::EatGrass { .. } => 7,
             Goal::AnimalBreed | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack => 3,
-            Goal::FollowParent | Goal::BreakDoor => 0,
+            Goal::FollowParent | Goal::BreakDoor | Goal::AvoidSunlight => 0,
             Goal::LookAtPlayer => 2,
         }
     }
@@ -430,11 +441,14 @@ pub enum MobKind {
     Cow,
     Sheep,
     Zombie,
+    Skeleton,
+    Creeper,
 }
 
 /// A `PathFinderMobEntity` (`MobEntity`) of one of the kinds - animals (`AnimalEntity`, `PassiveEntity`): chicken (0.3 x 0.7,
 /// 4 health, speed 0.25, flaps, lays eggs), pig (0.9 x 0.9, 10, 0.25), cow (0.9 x 1.3, 10, 0.2F), sheep (0.9 x 1.3, 8,
-/// 0.23F, eats grass) - or monsters (`MonsterEntity`): zombie (0.6 x 1.8, 20, 0.23F, armor 2, burns in daylight).
+/// 0.23F, eats grass) - or monsters (`MonsterEntity`): zombie (0.6 x 1.8, 20, 0.23F, armor 2, burns in daylight),
+/// skeleton (0.6 x 1.8, 20, 0.25, burns, avoids the sun), creeper (0.6 x 1.8, 20, 0.25, a fuse).
 #[derive(Clone, Debug)]
 pub struct PathMob {
     pub kind: MobKind,
@@ -470,6 +484,10 @@ pub enum Loot {
     Sheep { sheared: bool, color: i32 },
     /// `MobEntity.dropItems` of `getDropItem` (rotten flesh): `nextInt(3)` of them.
     Zombie,
+    /// `nextInt(3)` arrows, then `nextInt(3)` bones.
+    Skeleton,
+    /// `nextInt(3)` gunpowder.
+    Creeper,
 }
 
 /// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.
@@ -525,6 +543,8 @@ pub struct LivingBase {
     pub fall_damage: bool,
     /// `getArmorProtection` (a zombie's natural 2).
     pub armor: i32,
+    /// A creeper's `fuse` (its fall damage adds to it).
+    pub creeper_fuse: Option<i32>,
     /// Kind flags: `makesSteps`, `LivingEntity.checkFallDamage` not overridden away (bats), pushes others.
     pub makes_steps: bool,
     pub checks_fall: bool,
@@ -589,6 +609,7 @@ impl LivingBase {
             loot: Loot::None,
             fall_damage: true,
             armor: 0,
+            creeper_fuse: None,
             makes_steps: true,
             checks_fall: true,
             pushes: true,

@@ -3,6 +3,21 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 33 — 2026-10-11: skeletons, creepers; mutation harness correction (D79, D80)
+
+### What changed
+- Skeletons and creepers (`MobKind`), path trimming (signed path length), suite `worldmonsters`.
+- Found that this session's mutation harness was broken (WSL `bash`): every reported kill since D71 is void (D80).
+
+### Verified
+- `worldmonsters` identical every tick for 1100 ticks; all differential suites pass; clippy clean.
+- NOT verified: mutation coverage of D71-D79 (re-run partial: D71 has 3 survivors).
+
+### Next 3 steps
+1. Re-run the mutant sets of D72-D79 with the fixed harness; close or explain survivors (D80).
+2. Spiders (old AI: `PathFinderMobEntity.aiTick`, `MobEntity.aiTick`, old `bodyMovement`, wall climbing).
+3. Lava, drowning, the void for living entities; experience orbs.
+
 ## Session 32 — 2026-10-11: zombies, fire damage (D78)
 
 ### What changed
