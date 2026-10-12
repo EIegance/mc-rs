@@ -7,6 +7,7 @@
 
 pub mod chunk_map;
 pub mod data;
+pub mod handler;
 pub mod tracker;
 
 use mc_core::entity::{Entity, PlayerAbilities as Abilities, PlayerEntity};
@@ -56,6 +57,18 @@ pub struct ServerPlayer {
     /// Entities to tell the client about the removal of (`removedEntities`).
     pub removed_entities: Vec<i32>,
     pub sent: Vec<Sent>,
+    /// `ServerPlayNetworkHandler`: `teleported`, the teleport target, `moved`, `floatingTime`.
+    pub teleported: bool,
+    pub teleport_target: (f64, f64, f64),
+    pub moved: bool,
+    pub floating_time: i32,
+    /// `ServerPlayerEntity`: what the client was last told (`lastHealth` ...).
+    pub last_health: f32,
+    pub last_hunger: i32,
+    pub was_hungry: bool,
+    pub last_sent_xp: i32,
+    /// Packets the client sent that are still to be read by the handler: (tick to read at, bytes with the id).
+    pub incoming: Vec<(i32, Vec<u8>)>,
 }
 
 /// The server's state (see the module comment).
@@ -178,6 +191,15 @@ impl Net {
             last_keepalive: 0,
             removed_entities: Vec::new(),
             sent: Vec::new(),
+            teleported: true,
+            teleport_target: (0.0, 0.0, 0.0),
+            moved: false,
+            floating_time: 0,
+            last_health: -1.0E8f32,
+            last_hunger: -99999999,
+            was_hungry: true,
+            last_sent_xp: -99999999,
+            incoming: Vec::new(),
         });
         let login = Login {
             gameVersion: network_id,
@@ -217,6 +239,12 @@ impl Net {
         for i in 0..self.players.len() {
             let info = PlayerInfo { playerName: js(&self.players[i].name), online: true, ping: self.players[i].ping };
             self.send(idx, tick, &info);
+        }
+        {
+            // ServerPlayNetworkHandler.teleport: the client must answer with this position
+            let sp = &mut self.players[idx];
+            sp.teleported = false;
+            sp.teleport_target = (x, y, z);
         }
         self.send(idx, tick, &Self::teleport_packet(x, y, z, yaw, pitch));
         self.send(idx, tick, &Self::world_time_packet(world));
@@ -281,14 +309,37 @@ impl Net {
     }
 
     /// `ServerPlayNetworkHandler.tick()` (called by the connection listener each server tick).
-    fn handler_tick(&mut self, idx: usize) {
+    fn handler_tick(&mut self, world: &mut World, idx: usize) {
         let tick = self.ticks;
+        self.players[idx].moved = false;
         self.players[idx].handler_ticks += 1;
+        // connection.tick(): the packets the client sent are handled
+        let due: Vec<Vec<u8>> = {
+            let inc = &mut self.players[idx].incoming;
+            let mut due = Vec::new();
+            inc.retain(|(t, b)| {
+                if *t == tick {
+                    due.push(b.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            due
+        };
+        for b in due {
+            self.handle_incoming(world, idx, &b);
+        }
         if self.players[idx].handler_ticks - self.players[idx].last_keepalive > 20 {
             self.players[idx].last_keepalive = self.players[idx].handler_ticks;
             let id = self.keepalive_random.next_int();
             self.send(idx, tick, &KeepAlive { timeMillis: id });
         }
+    }
+
+    /// `PlayerManager.move(player)`: the chunk map follows the player; the world's player positions are refreshed.
+    pub(crate) fn player_manager_move(&mut self, world: &mut World, eid: u64) {
+        self.chunk_map_move_player(world, eid);
     }
 
     /// `PlayerManager.tick()`: one player's ping is re-sent every 600 ticks.
@@ -333,6 +384,11 @@ impl Server {
         r
     }
 
+    /// A packet the client sends, to be handled by the connection at the given server tick (`bytes`: the id, then the body).
+    pub fn queue_incoming(&mut self, player: usize, tick: i32, bytes: Vec<u8>) {
+        self.net().players[player].incoming.push((tick, bytes));
+    }
+
     /// `PlayerManager.onLogin(connection, new ServerPlayerEntity(...))`: returns the player's index.
     pub fn login(&mut self, name: &str) -> usize {
         self.with_net(|net, world| {
@@ -357,9 +413,9 @@ impl Server {
         self.world.tick_server();
         self.world.tick_entities();
         self.with_net(|net, world| net.entity_map_tick(world));
-        self.with_net(|net, _world| {
+        self.with_net(|net, world| {
             for i in 0..net.players.len() {
-                net.handler_tick(i);
+                net.handler_tick(world, i);
             }
             net.player_manager_tick();
         });

@@ -80,6 +80,8 @@ impl World {
     /// `ServerWorld.tick()` with no players online.
     pub fn tick_server(&mut self) {
         self.tick_weather();
+        // (the mob spawner, with spawning off, does nothing) ServerChunkCache.tick: chunks nobody needs are unloaded
+        self.chunk_cache_tick();
         // the biome cache's cleanup and canSkipNight (players) change nothing observable here
         let dark = self.calculate_ambient_darkness(1.0);
         if dark != self.ambient_darkness {

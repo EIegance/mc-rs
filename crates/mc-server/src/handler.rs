@@ -1,0 +1,232 @@
+//! `ServerPlayNetworkHandler`: the packets a client sends, handled as the original does, and
+//! `ServerPlayerEntity.tickPlayer`.
+
+use crate::Net;
+use mc_core::entity::{Entity, PlayerEntity};
+use mc_core::world::World;
+use mc_net::packets_gen::{PlayerHealth, PlayerMove, PlayerMoveAngles, PlayerMovePosition, PlayerMovePositionAndAngles, PlayerXp};
+use mc_net::{In, Packet};
+
+/// Runs `f` on the player entity of `eid` taken out of the world's map (the world functions that move or tick it take
+/// `&mut World` and the player).
+pub fn with_player<R>(world: &mut World, eid: u64, f: impl FnOnce(&mut World, &mut PlayerEntity) -> R) -> R {
+    let mut e = world.entity_map.remove(&eid).expect("the player entity");
+    let r = match &mut e {
+        Entity::Player(p) => f(world, p),
+        _ => unreachable!("not a player"),
+    };
+    world.entity_map.insert(eid, e);
+    r
+}
+
+/// `PlayerMovePacket`: the four movement packets are one class in the original (flags say which parts they carry).
+#[derive(Clone, Copy, Debug)]
+pub struct MoveIn {
+    pub x: f64,
+    pub min_y: f64,
+    pub z: f64,
+    pub y: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub on_ground: bool,
+    pub has_pos: bool,
+    pub has_angles: bool,
+}
+
+impl Net {
+    /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)`.
+    pub(crate) fn handler_teleport(&mut self, world: &mut World, idx: usize, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        let tick = self.ticks;
+        let eid = self.players[idx].eid;
+        {
+            let p = &mut self.players[idx];
+            p.teleported = false;
+            p.teleport_target = (x, y, z);
+        }
+        with_player(world, eid, |_w, pl| World::update_position_and_angles(&mut pl.base, &mut pl.living, x, y, z, yaw, pitch));
+        self.send(idx, tick, &Self::teleport_packet(x, y, z, yaw, pitch));
+    }
+
+    /// `ServerPlayerEntity.tickPlayer()`.
+    pub(crate) fn server_tick_player(&mut self, world: &mut World, idx: usize) {
+        let eid = self.players[idx].eid;
+        let tick = self.ticks;
+        with_player(world, eid, |w, p| w.player_tick_player(p));
+        let (health, food, saturation, xp, xp_progress, xp_level) = match &world.entity_map[&eid] {
+            Entity::Player(p) => (p.living.health, p.food_level, p.saturation, p.xp, p.xp_progress, p.xp_level),
+            _ => unreachable!(),
+        };
+        let sp = &mut self.players[idx];
+        if health != sp.last_health || sp.last_hunger != food || (saturation == 0.0) != sp.was_hungry {
+            sp.last_health = health;
+            sp.last_hunger = food;
+            sp.was_hungry = saturation == 0.0;
+            self.send(idx, tick, &PlayerHealth { health, hunger: food, saturation });
+        }
+        let sp = &mut self.players[idx];
+        // (the HEALTH scoreboard criterion: no objectives)
+        if xp != sp.last_sent_xp {
+            sp.last_sent_xp = xp;
+            self.send(idx, tick, &PlayerXp { levelProgress: xp_progress, xp, level: xp_level });
+        }
+    }
+
+    /// `ServerPlayNetworkHandler.handlePlayerMove(packet)` for a player that rides nothing and is awake.
+    pub(crate) fn handle_player_move(&mut self, world: &mut World, idx: usize, pk: &MoveIn) {
+        let eid = self.players[idx].eid;
+        self.players[idx].moved = true;
+        if !self.players[idx].teleported {
+            let (tx, ty, tz) = self.players[idx].teleport_target;
+            let d = pk.min_y - ty;
+            if pk.x == tx && d * d < 0.01 && pk.z == tz {
+                self.players[idx].teleported = true;
+            }
+        }
+        if !self.players[idx].teleported {
+            if self.players[idx].handler_ticks % 20 == 0 {
+                let (tx, ty, tz) = self.players[idx].teleport_target;
+                let (yaw, pitch) = match &world.entity_map[&eid] {
+                    Entity::Player(p) => (p.base.yaw, p.living.pitch),
+                    _ => unreachable!(),
+                };
+                self.handler_teleport(world, idx, tx, ty, tz, yaw, pitch);
+            }
+            return;
+        }
+        let (px0, py0, pz0, pyaw, ppitch) = match &world.entity_map[&eid] {
+            Entity::Player(p) => (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch),
+            _ => unreachable!(),
+        };
+        let start_y = py0;
+        self.players[idx].teleport_target = (px0, py0, pz0);
+        let (mut nx, mut ny, mut nz) = (px0, py0, pz0);
+        let (mut nyaw, mut npitch) = (pyaw, ppitch);
+        let mut has_pos = pk.has_pos;
+        if has_pos && pk.min_y == -999.0 && pk.y == -999.0 {
+            has_pos = false;
+        }
+        if has_pos {
+            nx = pk.x;
+            ny = pk.min_y;
+            nz = pk.z;
+            let stance = pk.y - pk.min_y;
+            if stance > 1.65 || stance < 0.1 {
+                self.disconnect(world, idx, "Illegal stance");
+                return;
+            }
+            if pk.x.abs() > 3.2E7 || pk.z.abs() > 3.2E7 {
+                self.disconnect(world, idx, "Illegal position");
+                return;
+            }
+        }
+        if pk.has_angles {
+            nyaw = pk.yaw;
+            npitch = pk.pitch;
+        }
+        self.server_tick_player(world, idx);
+        let (tx, ty, tz) = self.players[idx].teleport_target;
+        with_player(world, eid, |_w, p| {
+            p.base.eye_height_sneak_offset = 0.0;
+            World::update_position_and_angles(&mut p.base, &mut p.living, tx, ty, tz, nyaw, npitch);
+        });
+        let (dx, dy, dz, vel) = match &world.entity_map[&eid] {
+            Entity::Player(p) => (nx - p.base.x, ny - p.base.y, nz - p.base.z, (p.base.velocity_x, p.base.velocity_y, p.base.velocity_z)),
+            _ => unreachable!(),
+        };
+        let (mx, my, mz) = (dx.abs().min(vel.0.abs()), dy.abs().min(vel.1.abs()), dz.abs().min(vel.2.abs()));
+        let speed2 = mx * mx + my * my + mz * mz;
+        if speed2 > 100.0 {
+            // "moved too quickly" (this is not the owner's singleplayer game): back to where it was
+            let (yaw, pitch) = match &world.entity_map[&eid] {
+                Entity::Player(p) => (p.base.yaw, p.living.pitch),
+                _ => unreachable!(),
+            };
+            self.handler_teleport(world, idx, tx, ty, tz, yaw, pitch);
+            return;
+        }
+        let g = 0.0625f32 as f64;
+        let (free_before, was_on_ground, creative) = with_player(world, eid, |w, p| {
+            let b = p.base.shape.contract(g, g, g);
+            (w.collisions_empty(&b), p.base.on_ground, p.abilities.creative_mode)
+        });
+        with_player(world, eid, |w, p| {
+            if was_on_ground && !pk.on_ground && dy > 0.0 && !p.abilities.invulnerable {
+                // addFatigue(0.2)
+                p.exhaustion = (p.exhaustion + 0.2f32).min(40.0f32);
+            }
+            w.player_move(p, dx, dy, dz);
+            p.base.on_ground = pk.on_ground;
+            w.player_movement_stats(p, dx, dy, dz);
+        });
+        let (ex, ez) = match &world.entity_map[&eid] {
+            Entity::Player(p) => (nx - p.base.x, nz - p.base.z),
+            _ => unreachable!(),
+        };
+        // (the vertical error is zeroed: `var41 > -0.5 || var41 < 0.5` is always true)
+        let moved_wrongly = ex * ex + 0.0 * 0.0 + ez * ez > 0.0625 && !creative;
+        let free_after = with_player(world, eid, |w, p| {
+            World::update_position_and_angles(&mut p.base, &mut p.living, nx, ny, nz, nyaw, npitch);
+            let b = p.base.shape.contract(g, g, g);
+            w.collisions_empty(&b)
+        });
+        if free_before && (moved_wrongly || !free_after) {
+            self.handler_teleport(world, idx, tx, ty, tz, nyaw, npitch);
+            return;
+        }
+        let supported = with_player(world, eid, |w, p| {
+            let b = p.base.shape.grown(g, g, g).expanded(0.0, -0.55, 0.0);
+            p.abilities.creative_mode || w.contains_non_air(&b)
+        });
+        if supported {
+            self.players[idx].floating_time = 0;
+        } else if dy >= -0.03125 {
+            self.players[idx].floating_time += 1;
+            if self.players[idx].floating_time > 80 {
+                self.disconnect(world, idx, "Flying is not enabled on this server");
+                return;
+            }
+        }
+        with_player(world, eid, |_w, p| p.base.on_ground = pk.on_ground);
+        self.player_manager_move(world, eid);
+        let cur_y = match &world.entity_map[&eid] {
+            Entity::Player(p) => p.base.y,
+            _ => unreachable!(),
+        };
+        with_player(world, eid, |w, p| w.player_handle_fall(p, cur_y - start_y, pk.on_ground));
+    }
+
+    /// `ServerPlayNetworkHandler.disconnect(reason)`: not ported (the packets and the removal of the player).
+    pub(crate) fn disconnect(&mut self, _world: &mut World, _idx: usize, reason: &str) {
+        panic!("disconnecting a player ({reason}) is not ported");
+    }
+
+    /// Handles a packet a client sent (id byte first).
+    pub(crate) fn handle_incoming(&mut self, world: &mut World, idx: usize, bytes: &[u8]) {
+        let id = bytes[0];
+        let mut r = In::new(&bytes[1..]);
+        let mv = match id {
+            10 => {
+                let mut p = PlayerMove::default();
+                p.read(&mut r).expect("a well-formed packet");
+                MoveIn { x: p.x, min_y: p.minY, z: p.z, y: p.y, yaw: p.yaw, pitch: p.pitch, on_ground: p.onGround, has_pos: p.hasPos, has_angles: p.hasAngles }
+            }
+            11 => {
+                let mut p = PlayerMovePosition::default();
+                p.read(&mut r).expect("a well-formed packet");
+                MoveIn { x: p.x, min_y: p.minY, z: p.z, y: p.y, yaw: p.yaw, pitch: p.pitch, on_ground: p.onGround, has_pos: p.hasPos, has_angles: p.hasAngles }
+            }
+            12 => {
+                let mut p = PlayerMoveAngles::default();
+                p.read(&mut r).expect("a well-formed packet");
+                MoveIn { x: p.x, min_y: p.minY, z: p.z, y: p.y, yaw: p.yaw, pitch: p.pitch, on_ground: p.onGround, has_pos: p.hasPos, has_angles: p.hasAngles }
+            }
+            13 => {
+                let mut p = PlayerMovePositionAndAngles::default();
+                p.read(&mut r).expect("a well-formed packet");
+                MoveIn { x: p.x, min_y: p.minY, z: p.z, y: p.y, yaw: p.yaw, pitch: p.pitch, on_ground: p.onGround, has_pos: p.hasPos, has_angles: p.hasAngles }
+            }
+            other => panic!("handling packet {other} is not ported"),
+        };
+        self.handle_player_move(world, idx, &mv);
+    }
+}

@@ -102,7 +102,6 @@ impl Net {
 
     /// `ChunkHolder.removePlayer`: the client is told to drop the chunk; an empty holder goes away (and its chunk is
     /// queued for unloading by the chunk cache).
-    #[allow(dead_code)]
     fn holder_remove_player(&mut self, world: &mut World, key: (i32, i32), eid: u64) {
         let Some(h) = self.chunk_map.holders.get(&key) else { return };
         if !h.players.contains(&eid) {
@@ -129,8 +128,7 @@ impl Net {
                 }
             }
             // chunkCache.unloadChunk: queued (the cache unloads chunks outside the spawn area on later ticks)
-            let _ = &world;
-            panic!("chunk unloading (ServerChunkCache.unloadChunk) is not ported");
+            world.queue_chunk_unload(key.0, key.1);
         }
     }
 
@@ -238,6 +236,57 @@ impl Net {
         }
         self.chunk_map.players.push(eid);
         self.track_new_loaded_chunks(world, eid, x, z);
+    }
+
+    /// `ChunkMap.isChunkWithinView(chunkX, chunkZ, playerChunkX, playerChunkZ, view)`.
+    fn within_view(cx: i32, cz: i32, px: i32, pz: i32, v: i32) -> bool {
+        let (dx, dz) = (cx - px, cz - pz);
+        if dx < -v || dx > v {
+            false
+        } else {
+            dz >= -v && dz <= v
+        }
+    }
+
+    /// `ChunkMap.movePlayer(player)`: crossing into another chunk (after 8 blocks of drift) adds and removes holders.
+    pub(crate) fn chunk_map_move_player(&mut self, world: &mut World, eid: u64) {
+        self.drain_changes(world);
+        let idx = self.players.iter().position(|p| p.eid == eid).unwrap();
+        let (x, z) = match &world.entity_map[&eid] {
+            mc_core::entity::Entity::Player(p) => (p.base.x, p.base.z),
+            _ => unreachable!(),
+        };
+        let (cx, cz) = ((x as i32) >> 4, (z as i32) >> 4);
+        let (tx, tz) = (self.players[idx].tracked_x, self.players[idx].tracked_z);
+        let (dx, dz) = (tx - x, tz - z);
+        if !(dx * dx + dz * dz < 64.0) {
+            let (ox, oz) = ((tx as i32) >> 4, (tz as i32) >> 4);
+            let v = self.chunk_map.view_distance;
+            let (ddx, ddz) = (cx - ox, cz - oz);
+            if ddx != 0 || ddz != 0 {
+                for gx in cx - v..=cx + v {
+                    for gz in cz - v..=cz + v {
+                        if !Self::within_view(gx, gz, ox, oz, v) {
+                            self.get_holder(world, gx, gz, true);
+                            self.holder_add_player(world, (gx, gz), eid);
+                        }
+                        if !Self::within_view(gx - ddx, gz - ddz, cx, cz, v) && self.get_holder(world, gx - ddx, gz - ddz, false) {
+                            self.holder_remove_player(world, (gx - ddx, gz - ddz), eid);
+                        }
+                    }
+                }
+                self.track_new_loaded_chunks(world, eid, x, z);
+                self.players[idx].tracked_x = x;
+                self.players[idx].tracked_z = z;
+            }
+        }
+        // the world's player positions (random ticks, spawning) follow
+        let i = self.players.iter().position(|p| p.eid == eid).unwrap();
+        let (px, py, pz) = match &world.entity_map[&eid] {
+            mc_core::entity::Entity::Player(p) => (p.base.x, p.base.y, p.base.z),
+            _ => unreachable!(),
+        };
+        world.players[i] = (px, py, pz);
     }
 
     /// `ChunkMap.trackNewLoadedChunks(player)`: the player's pending chunks, re-ordered nearest first (a spiral).

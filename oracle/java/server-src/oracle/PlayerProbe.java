@@ -53,8 +53,18 @@ final class PlayerProbe {
             }
         }
 
+        /** Packets the client "sends": (tick, packet), handled by the listener when the handler ticks (connection.tick()). */
+        final List<Object[]> incoming = new ArrayList<Object[]>();
+
         @Override public void interrupt() {}
-        @Override public void tick() {}
+        @Override public void tick() {
+            for (Object[] e : new ArrayList<Object[]>(incoming)) {
+                if ((Integer) e[0] == tick[0]) {
+                    incoming.remove(e);
+                    ((Packet) e[1]).handle(listener);
+                }
+            }
+        }
         @Override public java.net.SocketAddress getAddress() { return null; }
         @Override public void close() {}
         @Override public int getBlockDataSendQueueSize() { return 0; }
@@ -109,12 +119,34 @@ final class PlayerProbe {
         lines.add("seedlogin l:" + ((java.util.concurrent.atomic.AtomicLong) seedF.get(wrF.get(world))).get());
         java.lang.reflect.Method serverTick = Names.method(net.minecraft.server.MinecraftServer.class, "tick");
         serverTick.setAccessible(true);
+        java.lang.reflect.Field hunger = Names.field(net.minecraft.entity.living.player.PlayerEntity.class, "hungerManager");
+        hunger.setAccessible(true);
+        java.lang.reflect.Field exhaustion = Names.field(net.minecraft.entity.living.player.HungerManager.class, "exhaustion");
+        exhaustion.setAccessible(true);
         java.lang.reflect.Field seedField = java.util.Random.class.getDeclaredField("seed");
         seedField.setAccessible(true);
         java.lang.reflect.Field wr = Names.field(net.minecraft.world.World.class, "random");
         wr.setAccessible(true);
         java.lang.reflect.Field ticking = Names.field(net.minecraft.world.World.class, "tickingChunks");
         ticking.setAccessible(true);
+        if (variant.equals("fly")) {
+            // the client: answers the teleport, then flies east at altitude 3 blocks per tick for 70 ticks, bobbing and turning
+            double x0 = p.x, y0 = p.y, z0 = p.z;
+            double alt = y0 + 40;
+            for (int t = 1; t <= 71; t++) {
+                double x = x0 + (t == 1 ? 0 : 3.0 * (t - 1));
+                double y = t == 1 ? y0 : alt + (t % 10 == 0 ? -1.0 : t % 10 == 5 ? 1.0 : 0.0);
+                float yaw = t == 1 ? p.yaw : ((t * 7) % 360) - 180;
+                float pitch = t == 1 ? p.pitch : ((t * 3) % 90) - 45;
+                net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles pk =
+                        new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(x, y, y + 1.62, z0, yaw, pitch, t == 1);
+                conn.incoming.add(new Object[]{t, pk});
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                bo.write(pk.getId());
+                pk.write(new DataOutputStream(bo));
+                lines.add("clientpkt i:" + t + " " + ServerProbe.hex(bo.toByteArray()));
+            }
+        }
         for (int i = 1; i <= n; i++) {
             tick[0] = i;
             serverTick.invoke(server);
@@ -131,7 +163,12 @@ final class PlayerProbe {
             lines.add("pstate i:" + i + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.x)) + " d:"
                     + Long.toHexString(Double.doubleToRawLongBits(p.y)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.z))
                     + " f:" + Integer.toHexString(Float.floatToRawIntBits(p.yaw)) + " f:" + Integer.toHexString(Float.floatToRawIntBits(p.pitch))
-                    + " i:" + p.pendingChunks.size());
+                    + " i:" + p.pendingChunks.size()
+                    + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.velocityX)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.velocityY))
+                    + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.velocityZ)) + " f:" + Integer.toHexString(Float.floatToRawIntBits(p.fallDistance))
+                    + " z:" + (p.onGround ? 1 : 0) + " f:" + Integer.toHexString(Float.floatToRawIntBits(p.getHealth()))
+                    + " i:" + ((net.minecraft.entity.living.player.HungerManager) hunger.get(p)).getFoodLevel() + " f:" + Integer.toHexString(Float.floatToRawIntBits(((net.minecraft.entity.living.player.HungerManager) hunger.get(p)).getSaturationLevel()))
+                    + " f:" + Integer.toHexString(Float.floatToRawIntBits(((Float) exhaustion.get(hunger.get(p))).floatValue())));
         }
         return lines;
     }

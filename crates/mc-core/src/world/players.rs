@@ -2,21 +2,78 @@
 //! and the spawn search), bug-for-bug.
 
 use super::*;
-use crate::entity::{EntityBase, LivingBase, PlayerAbilities, PlayerEntity};
+use crate::entity::{Entity, EntityBase, LivingBase, PlayerAbilities, PlayerEntity};
 use crate::math_helper::floor_d;
 
 const PI_F: f64 = std::f32::consts::PI as f64;
 
 impl World {
-    /// `setPositionAndAngles(x, y, z, yaw, pitch)` of a living entity: the previous positions, the angles, the box.
+    /// `setPositionAndAngles(x, y, z, yaw, pitch)` of a living entity: the previous positions, the angles, the box
+    /// (the eye height is added to y).
     pub fn set_position_and_angles(b: &mut EntityBase, l: &mut LivingBase, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        let y = y + b.eye_height as f64;
         l.last_x = x;
         l.last_y = y;
         l.last_z = z;
         b.yaw = yaw;
         l.pitch = pitch;
-        // (prevX/prevY/prevZ and lastYaw/lastPitch are the entity's own copies)
         b.set_position(x, y, z);
+    }
+
+    /// `updatePositionAndAngles(x, y, z, yaw, pitch)`: positions, angles (`setRotation`: `% 360`), the box.
+    pub fn update_position_and_angles(b: &mut EntityBase, l: &mut LivingBase, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        l.last_x = x;
+        l.last_y = y;
+        l.last_z = z;
+        l.last_yaw = yaw;
+        l.last_pitch = pitch;
+        b.eye_height_sneak_offset = 0.0;
+        let d = (l.last_yaw - yaw) as f64;
+        if d < -180.0 {
+            l.last_yaw += 360.0f32;
+        }
+        if d >= 180.0 {
+            l.last_yaw -= 360.0f32;
+        }
+        b.set_position(x, y, z);
+        b.yaw = yaw % 360.0f32;
+        l.pitch = pitch % 360.0f32;
+    }
+
+    /// `World.containsNonAir(box)`.
+    pub fn contains_non_air(&mut self, b: &crate::entity::Aabb) -> bool {
+        let (mut x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
+        let (mut y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
+        let (mut z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));
+        if b.min_x < 0.0 {
+            x0 -= 1;
+        }
+        if b.min_y < 0.0 {
+            y0 -= 1;
+        }
+        if b.min_z < 0.0 {
+            z0 -= 1;
+        }
+        for x in x0..x1 {
+            for y in y0..y1 {
+                for z in z0..z1 {
+                    if mc_block_exists(self.get_block(x, y, z)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// `Entity.move(dx, dy, dz)` of a player (`ServerPlayerEntity.checkFallDamage` does nothing).
+    pub fn player_move(&mut self, p: &mut PlayerEntity, dx: f64, dy: f64, dz: f64) {
+        self.living_move_by(&mut p.base, &mut p.living, dx, dy, dz);
+    }
+
+    /// `world.getCollisions(player, box)` is empty (blocks only: no boat or minecart boxes are modelled).
+    pub fn collisions_empty(&mut self, b: &crate::entity::Aabb) -> bool {
+        self.get_collisions(b).is_empty()
     }
 
     /// `new ServerPlayerEntity(...)` for a world whose spawn point is `spawn`: the entity's Random takes the next seed
@@ -32,6 +89,9 @@ impl World {
         base.yaw = (self.math_random.next_double() * PI_F * 2.0) as f32;
         base.step_height = 0.5;
         let mut living = LivingBase::new(20.0, base.yaw, f1, f2, self.entity_randoms);
+        living.ai_enabled = false;
+        // ServerPlayerEntity.checkFallDamage does nothing (the network handler calls handleFall)
+        living.checks_fall = false;
         // PlayerEntity: eye height 1.62, at the spawn point, rotation offset, fire safety
         base.eye_height = 1.62;
         Self::set_position_and_angles(&mut base, &mut living, spawn.0 as f64 + 0.5, (spawn.1 + 1) as f64, spawn.2 as f64 + 0.5, 0.0, 0.0);
@@ -61,10 +121,229 @@ impl World {
             game_mode,
             food_level: 20,
             saturation: 5.0,
+            exhaustion: 0.0,
+            starvation_timer: 0,
+            last_food_level: 20,
+            xp_cooldown: 0,
+            pressed_jump_twice_timer: 0,
+            bob: 0.0,
+            last_bob: 0.0,
+            arm_swinging: false,
+            arm_swinging_ticks: 0,
+            cape: [0.0; 6],
             xp_level: 0,
             xp: 0,
             xp_progress: 0.0,
             spawn_protection_ticks: 60,
         }
     }
+
+    /// `Entity.checkFallDamage(dy, onGround)` as `ServerPlayerEntity.handleFall` calls it (`PlayerEntity.takeFallDamage`
+    /// is skipped by `abilities.canFly`).
+    pub fn player_handle_fall(&mut self, p: &mut PlayerEntity, dy: f64, on_ground: bool) {
+        p.base.on_ground = on_ground;
+        if !p.abilities.allow_flying {
+            // PlayerEntity.takeFallDamage: the fall statistic (local: not sent), then LivingEntity's
+        }
+        let allow_flying = p.abilities.allow_flying;
+        self.living_check_fall_damage_player(&mut p.base, &mut p.living, dy, allow_flying);
+    }
+
+    fn living_check_fall_damage_player(&mut self, e: &mut EntityBase, l: &mut LivingBase, dy: f64, can_fly: bool) {
+        if can_fly {
+            // takeFallDamage does nothing; the distance is still reset on landing
+            let in_water = l.in_water;
+            if !in_water {
+                self.living_check_water_pub(e, l);
+            }
+            if e.on_ground {
+                if e.fall_distance > 0.0 {
+                    e.fall_distance = 0.0;
+                }
+            } else if dy < 0.0 {
+                e.fall_distance = (e.fall_distance as f64 - dy) as f32;
+            }
+        } else {
+            self.living_check_fall_damage(e, l, dy);
+        }
+    }
+
+    /// `ServerPlayerEntity.tickPlayer()`'s `super.tick()`: `PlayerEntity.tick` for a player on the server.
+    pub fn player_tick_player(&mut self, p: &mut PlayerEntity) {
+        if p.xp_cooldown > 0 {
+            p.xp_cooldown -= 1;
+        }
+        // LivingEntity.tick: Entity.tick (baseTick), then mobTick (PlayerEntity's)
+        self.living_base_tick(&mut p.base, &mut p.living, None);
+        if p.pressed_jump_twice_timer > 0 {
+            p.pressed_jump_twice_timer -= 1;
+        }
+        if self.difficulty == 0 && p.living.health < p.living.max_health && p.base.ticks % 20 * 12 == 0 {
+            // heal(1)
+            p.living.health = (p.living.health + 1.0f32).clamp(0.0, p.living.max_health);
+        }
+        p.last_bob = p.bob;
+        let (arm_swinging, arm_ticks) = (&mut p.arm_swinging, &mut p.arm_swinging_ticks);
+        self.living_mob_tick(&mut p.base, &mut p.living, |_w, e, l| {
+            // PlayerEntity.aiTick: LivingEntity.aiTick (farFromPlayerTicks++), then updateArmSwing (duration 6)
+            l.far_from_player_ticks += 1;
+            if *arm_swinging {
+                *arm_ticks += 1;
+                if *arm_ticks >= 6 {
+                    *arm_ticks = 0;
+                    *arm_swinging = false;
+                }
+            } else {
+                *arm_ticks = 0;
+            }
+            l.attack_animation_progress = *arm_ticks as f32 / 6 as f32;
+            l.head_yaw = e.yaw;
+        });
+        // the movement speed attribute follows the abilities (the base is 0.1F already: unchanged); speed in the air
+        p.living.speed_in_air = 0.02f32;
+        p.living.speed = 0.1f32;
+        let mut horizontal = crate::math_helper::sqrt_d(p.base.velocity_x * p.base.velocity_x + p.base.velocity_z * p.base.velocity_z);
+        let mut tilt = (mc_jvm::strict_trig::atan(-p.base.velocity_y * 0.2f32 as f64) as f32) * 15.0f32;
+        if horizontal > 0.1f32 {
+            horizontal = 0.1f32;
+        }
+        if !p.base.on_ground || p.living.health <= 0.0 {
+            horizontal = 0.0;
+        }
+        if p.base.on_ground || p.living.health <= 0.0 {
+            tilt = 0.0;
+        }
+        p.bob += (horizontal - p.bob) * 0.4f32;
+        p.living.tilt += (tilt - p.living.tilt) * 0.8f32;
+        if p.living.health > 0.0 {
+            // the entities in the box grown by (1, 0.5, 1) collide with the player (items are picked up)
+            let b = p.base.shape.grown(1.0, 0.5, 1.0);
+            for id in self.entities_in_box(Some(p.base.id), &b) {
+                if matches!(self.entity_map.get(&id), Some(Entity::Item(_))) {
+                    panic!("picking up an item entity is not ported");
+                }
+            }
+        }
+        // LivingEntity.tick's walk progress, body yaw and angle ranges
+        self.living_tick_rest(&mut p.base, &mut p.living, None);
+        // PlayerEntity.tick: extinguished when invulnerable; the cape; the hunger manager
+        if p.base.on_fire_timer > 0 && p.abilities.invulnerable {
+            p.base.on_fire_timer = -p.base.safe_on_fire_time;
+        }
+        let (x, y, z) = (p.base.x, p.base.y, p.base.z);
+        p.cape_tick(x, y, z);
+        self.hunger_tick(p);
+    }
+
+    /// `PlayerEntity.tickNonRidingMovementRelatedStats(x, y, z)`: the statistics are local (not sent); the fatigue they
+    /// add is what matters (`addFatigue`: not when invulnerable).
+    pub fn player_movement_stats(&mut self, p: &mut PlayerEntity, x: f64, y: f64, z: f64) {
+        let round = |v: f32| -> i32 { (v + 0.5f32).floor() as i32 };
+        let sqrt3 = crate::math_helper::sqrt_d(x * x + y * y + z * z);
+        let sqrt2 = crate::math_helper::sqrt_d(x * x + z * z);
+        let fatigue = |p: &mut PlayerEntity, amount: f32| {
+            if !p.abilities.invulnerable {
+                p.exhaustion = (p.exhaustion + amount).min(40.0f32);
+            }
+        };
+        if self.is_submerged_in_water(&p.base, &p.living) {
+            let n = round(sqrt3 * 100.0f32);
+            if n > 0 {
+                fatigue(p, 0.015f32 * n as f32 * 0.01f32);
+            }
+        } else if p.living.in_water {
+            let n = round(sqrt2 * 100.0f32);
+            if n > 0 {
+                fatigue(p, 0.015f32 * n as f32 * 0.01f32);
+            }
+        } else if self.is_climbing(&p.base, &p.living) {
+            // the climbed distance is a statistic only
+        } else if p.base.on_ground {
+            let n = round(sqrt2 * 100.0f32);
+            if n > 0 {
+                // (sprinting adds more: not modelled)
+                fatigue(p, 0.01f32 * n as f32 * 0.01f32);
+            }
+        }
+    }
+
+    /// `HungerManager.tick(player)`.
+    fn hunger_tick(&mut self, p: &mut PlayerEntity) {
+        let difficulty = self.difficulty;
+        p.last_food_level = p.food_level;
+        if p.exhaustion > 4.0f32 {
+            p.exhaustion -= 4.0f32;
+            if p.saturation > 0.0 {
+                p.saturation = (p.saturation - 1.0f32).max(0.0);
+            } else if difficulty > 0 {
+                p.food_level = (p.food_level - 1).max(0);
+            }
+        }
+        let needs_healing = p.living.health > 0.0 && p.living.health < p.living.max_health;
+        if p.food_level >= 18 && needs_healing {
+            p.starvation_timer += 1;
+            if p.starvation_timer >= 80 {
+                // heal(1), addExhaustion(3)
+                p.living.health = (p.living.health + 1.0f32).clamp(0.0, p.living.max_health);
+                p.exhaustion = (p.exhaustion + 3.0f32).min(40.0f32);
+                p.starvation_timer = 0;
+            }
+        } else if p.food_level <= 0 {
+            p.starvation_timer += 1;
+            if p.starvation_timer >= 80 {
+                if p.living.health > 10.0 || difficulty >= 3 || p.living.health > 1.0 && difficulty >= 2 {
+                    panic!("starvation damage is not ported");
+                }
+                p.starvation_timer = 0;
+            }
+        } else {
+            p.starvation_timer = 0;
+        }
+    }
+}
+
+impl PlayerEntity {
+    /// The cape's follow-through (render state; no effect on the game).
+    fn cape_tick(&mut self, x: f64, y: f64, z: f64) {
+        let c = &mut self.cape;
+        c[0] = c[3];
+        c[1] = c[4];
+        c[2] = c[5];
+        let dx = x - c[3];
+        let dy = y - c[4];
+        let dz = z - c[5];
+        let m = 10.0;
+        if dx > m {
+            c[0] = x;
+            c[3] = x;
+        }
+        if dz > m {
+            c[2] = z;
+            c[5] = z;
+        }
+        if dy > m {
+            c[1] = y;
+            c[4] = y;
+        }
+        if dx < -m {
+            c[0] = x;
+            c[3] = x;
+        }
+        if dz < -m {
+            c[2] = z;
+            c[5] = z;
+        }
+        if dy < -m {
+            c[1] = y;
+            c[4] = y;
+        }
+        c[3] += dx * 0.25;
+        c[5] += dz * 0.25;
+        c[4] += dy * 0.25;
+    }
+}
+
+/// `Block.BY_ID[id] != null`.
+fn mc_block_exists(id: i32) -> bool {
+    id > 0 && crate::block::by_id(id).is_some()
 }

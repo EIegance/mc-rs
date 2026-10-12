@@ -1,0 +1,118 @@
+//! Shared by the join / fly differential tests: the world set-up as PlayerProbe does it, and the packet comparison.
+
+use mc_core::biome_layer::WorldGeneratorType;
+use mc_golden::{load, Record};
+use mc_server::Server;
+
+pub const TICK_LCG: i32 = 0x5DEECE6;
+pub const TICK_SOUND_COOLDOWN: i32 = 300;
+pub const KEEPALIVE_SEED: i64 = 4711;
+
+#[allow(dead_code)]
+pub struct Run {
+    pub records: Vec<Record>,
+    pub server: Server,
+    pub idx: usize,
+    pub eid: u64,
+}
+
+/// Starts seed 3's world, warms it up, drops its entities, and logs "probe" in.
+pub fn start(file: &str) -> Run {
+    let records = load(file);
+    let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+    let mut world = started.world;
+    let generated = records.iter().find(|r| r.op == "worldrandom").expect("worldrandom").v(0).l();
+    assert_eq!(world.random.internal_seed(), generated, "World.random after generation");
+    world.random_tick_lcg = TICK_LCG;
+    world.ambient_sound_cooldown = TICK_SOUND_COOLDOWN;
+    world.init_weather_and_darkness();
+    let warm = records.iter().find(|r| r.op == "circwarm").expect("circwarm").v(0).i();
+    for _ in 0..warm {
+        world.tick_server();
+    }
+    assert_eq!(world.random.internal_seed(), records.iter().find(|r| r.op == "seedwarm").unwrap().v(0).l(), "World.random after the warm-up");
+    // as the probe: every entity from generation (the warm-up's drops) is gone; the entity counter and Math.random()
+    // are reset before the player is made
+    world.entity_order.clear();
+    world.entity_map.clear();
+    world.entity_sections.clear();
+    world.item_spawns.clear();
+    world.item_serial = 0;
+    world.tnt_serial = 0;
+    world.entity_randoms = 0;
+    world.math_random = mc_jvm::JavaRandom::new(4242);
+    let info = records.iter().find(|r| r.op == "playerinfo").expect("playerinfo");
+    world.next_network_id = info.v(0).i();
+    let mut server = Server::new(world, 10, 20, 16);
+    server.net().keepalive_random = mc_jvm::JavaRandom::new(KEEPALIVE_SEED);
+    let idx = server.login("probe");
+    assert_eq!(server.world.random.internal_seed(), records.iter().find(|r| r.op == "seedlogin").unwrap().v(0).l(), "World.random after the login");
+    let eid = server.net().players[idx].eid;
+    match &server.world.entity_map[&eid] {
+        mc_core::entity::Entity::Player(p) => {
+            assert_eq!(p.base.network_id, info.v(0).i(), "network id");
+            assert_eq!(p.base.x.to_bits(), info.v(1).d_bits(), "x");
+            assert_eq!(p.base.y.to_bits(), info.v(2).d_bits(), "y");
+            assert_eq!(p.base.z.to_bits(), info.v(3).d_bits(), "z");
+        }
+        _ => unreachable!(),
+    }
+    assert_eq!(server.world.entity_randoms, info.v(4).i() as i64, "entity Randoms made");
+    Run { records, server, idx, eid }
+}
+
+type Want = (u8, usize, i64, Option<Vec<u8>>);
+
+/// The packets the original sent at a tick, in order.
+pub fn want_for(records: &[Record], t: i32) -> Vec<Want> {
+    let mut out = Vec::new();
+    let mut it = records.iter().filter(|r| (r.op == "sent" || r.op == "sentx") && r.v(0).i() == t).peekable();
+    // `sent` lines come with a `sentx` line (the bytes) when short, right after
+    while let Some(r) = it.next() {
+        if r.op == "sent" {
+            let id = r.v(1).i() as u8;
+            let bytes = it.peek().filter(|n| n.op == "sentx" && n.v(1).i() == id as i32).map(|n| n.bytes(2).to_vec());
+            if bytes.is_some() {
+                it.next();
+            }
+            out.push((id, r.v(2).i() as usize, r.v(3).l(), bytes));
+        }
+    }
+    out
+}
+
+/// Compares the packets sent to the player at tick `t` with the original's.
+pub fn compare(run: &mut Run, t: i32, ignore: &[u8]) {
+    let idx = run.idx;
+    let mine: Vec<Want> =
+        run.server.net().players[idx].sent.iter().filter(|s| s.tick == t && !ignore.contains(&s.id)).map(|s| (s.id, s.len, s.hash, s.bytes.clone())).collect();
+    let want: Vec<Want> = want_for(&run.records, t).into_iter().filter(|w| !ignore.contains(&w.0)).collect();
+    if mine.len() != want.len() || mine.iter().zip(&want).any(|(a, b)| (a.0, a.1, a.2) != (b.0, b.1, b.2)) {
+        let show = |v: &[Want]| {
+            v.iter()
+                .take(40)
+                .map(|(id, len, h, b)| format!("{id}/{len}/{h}{}", b.as_ref().map(|b| format!(" {}", mc_net::hex(b))).unwrap_or_default()))
+                .collect::<Vec<_>>()
+                .join("\n  ")
+        };
+        panic!("tick {t}: packets differ\n want ({}):\n  {}\n have ({}):\n  {}", want.len(), show(&want), mine.len(), show(&mine));
+    }
+}
+
+/// Sets the ticking-chunk identity hashes the original had for the tick about to run.
+pub fn set_identities(run: &mut Run, k: usize) {
+    let orders: Vec<&Record> = run.records.iter().filter(|r| r.op == "tickorder").collect();
+    let o = orders[k];
+    run.server.world.identity_override =
+        Some((0..(o.tokens.len() - 1) / 3).map(|j| ((o.v(1 + 3 * j).i(), o.v(2 + 3 * j).i()), o.v(3 + 3 * j).i())).collect());
+}
+
+/// The world's state after a tick, from the `tickstate` record.
+pub fn check_world(run: &mut Run, k: usize) {
+    let s: Vec<&Record> = run.records.iter().filter(|r| r.op == "tickstate").collect();
+    let s = s[k];
+    let t = k + 1;
+    assert_eq!(run.server.world.random.internal_seed(), s.v(2).l(), "tick {t}: World.random");
+    assert_eq!(run.server.world.scheduled_ticks().count() as i32, s.v(3).i(), "tick {t}: pending scheduled ticks");
+    assert_eq!(run.server.world.random_tick_lcg, s.v(4).i(), "tick {t}: randomTickLCG");
+}

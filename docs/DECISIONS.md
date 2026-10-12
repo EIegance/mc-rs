@@ -1634,3 +1634,27 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
 - **Not ported yet:** mobs in the tracker (attributes: the trackable set is a identity-hashed `HashSet`, so its order needs the
   probe's identity hashes), the entity-event / sound / world-event packets, chunk unloading (`ServerChunkCache.unloadChunk`
   panics), player movement / input packets, a second dimension.
+
+## D86. Player movement, chunk unloading and reloading
+- **What:** the connection handles the client's movement packets (`handler.rs`): `ServerPlayNetworkHandler.handlePlayerMove` is
+  ported statement by statement (the teleport acknowledgement, the stance and position checks, `tickPlayer`, the "moved too
+  quickly" test - which compares `min(|delta|, |velocity|)` per axis, so any distance passes while the server-side velocity is
+  small -, `Entity.move` with collisions, the "moved wrongly" test whose vertical error is always zeroed, the floating-time
+  kick, `PlayerManager.move`, `handleFall`). The scripted client packets are queued per tick (`Server::queue_incoming`) and read
+  by the handler's tick, after the world and the tracker, as `connection.tick()` does. `ServerPlayerEntity.tickPlayer` is
+  `World::player_tick_player` (`PlayerEntity.tick`: `LivingEntity.tick` with the player's `mobTick` - arm swing, bob, tilt, the
+  hunger manager) plus the `PlayerHealth` / `PlayerXp` packets when the values changed. `ChunkMap.movePlayer` adds and
+  removes holders after 8 blocks of drift; an emptied holder queues its chunk in `ServerChunkCache.chunksToUnload` (a
+  `HashSet<Long>`: the unload order is its iteration order), 100 chunks are unloaded per tick; **an unloaded chunk is saved**
+  (`Chunk::write_nbt`, with the pending ticks within 2 blocks) and **any access to it reloads it** (`Chunk::load_nbt`, its
+  ticks, the structure scan, population of neighbours) - a scheduled tick on a chunk border does that in vanilla and did here.
+  Unloading a chunk that holds entities panics (their save / reload is not ported).
+- **Oracle:** suite `worldfly` (`PlayerProbe` variant `fly`): the same login, then 70 ticks of move packets (3 blocks east per
+  tick at 40 blocks of altitude, bobbing, turning) and 400 ticks in all; the packets are recorded (`clientpkt`) and replayed.
+  `oracle_fly.rs`: after every tick the player's position, angles, velocity, fall distance, health, food, saturation and
+  exhaustion (raw bits), the pending chunk count, `World.random`, the pending scheduled ticks, and every packet except the mob
+  tracker's: 14503 packets identical. A hundred or so new chunks were generated and populated on the way and 100+ unloaded.
+- **Found:** the chunk population's animals are **real entities** in the original (they take network ids and entity Randoms,
+  draw `Math.random()`, and are tracked and ticked): the port still only logs them (`World::spawned_animals`), so network ids
+  drift after the first population during the test (id 0xd15 vs 0xd00) and the mob tracker packets are excluded. Next slice.
+

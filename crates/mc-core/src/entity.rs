@@ -544,8 +544,21 @@ pub struct PlayerEntity {
     pub selected_slot: i32,
     /// `interactionManager.getGameMode().getId()`.
     pub game_mode: i32,
+    /// `HungerManager`: food level, saturation, exhaustion, the starvation / regeneration timer.
     pub food_level: i32,
     pub saturation: f32,
+    pub exhaustion: f32,
+    pub starvation_timer: i32,
+    pub last_food_level: i32,
+    pub xp_cooldown: i32,
+    pub pressed_jump_twice_timer: i32,
+    pub bob: f32,
+    pub last_bob: f32,
+    /// `armSwinging`, `armSwingingTicks`.
+    pub arm_swinging: bool,
+    pub arm_swinging_ticks: i32,
+    /// The cape's tracked position (render only).
+    pub cape: [f64; 6],
     pub xp_level: i32,
     pub xp: i32,
     pub xp_progress: f32,

@@ -7,6 +7,7 @@
 //! nothing silently diverges. Neighbour updates and liquids: [`liquid`]. Unloaded chunks: the server's chunk cache loads or generates them on any
 //! access (`ServerChunkCache.forceLoad` is always true), which is not modelled yet, so such accesses panic.
 
+use crate::nbt::NbtCompound;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 
@@ -25,6 +26,7 @@ mod village_blocks;
 mod tick;
 mod drops;
 mod entities;
+mod chunk_cache;
 mod players;
 mod explosion;
 mod hoppers;
@@ -186,6 +188,11 @@ pub trait ServerHooks: std::any::Any {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
 
+/// `ChunkPos.toLong(x, z)`.
+pub fn chunk_pos_to_long(x: i32, z: i32) -> i64 {
+    (x as i64 & 0xffffffff) | ((z as i64 & 0xffffffff) << 32)
+}
+
 pub struct World {
     chunks: HashMap<(i32, i32), Chunk>,
     /// `!dimension.noSky`.
@@ -258,6 +265,14 @@ pub struct World {
     pub next_network_id: i32,
     /// `WorldData`'s spawn point (x, y, z).
     pub spawn_point: (i32, i32, i32),
+    /// `ServerChunkCache.chunksToUnload` (a `HashSet<Long>` of `ChunkPos.toLong`).
+    pub chunks_to_unload: mc_jvm::JavaHashMap<(), i64>,
+    /// Chunks that were unloaded: their saved data (`AnvilChunkStorage`), a `Level` compound; a load reads it back.
+    pub saved_chunks: HashMap<(i32, i32), NbtCompound>,
+    /// `World.entitiesToRemove`.
+    pub entities_to_remove: Vec<u64>,
+    /// How many chunks were unloaded (statistics for the tests).
+    pub chunks_unloaded_total: u64,
     /// `ServerWorld.blockEvents` (two queues) and `nextBlockEventQueueIndex`.
     pub block_events: [Vec<pistons::BlockEvent>; 2],
     pub block_event_index: usize,
@@ -384,6 +399,10 @@ impl World {
             hooks: None,
             next_network_id: 0,
             spawn_point: (0, 64, 0),
+            chunks_to_unload: mc_jvm::JavaHashMap::new(),
+            saved_chunks: HashMap::new(),
+            entities_to_remove: Vec::new(),
+            chunks_unloaded_total: 0,
             block_events: [Vec::new(), Vec::new()],
             block_event_index: 0,
             ticking_block_entities: false,
@@ -759,7 +778,13 @@ impl World {
     /// caves, ravines, biome bytes, `populateHeightMap`), store, then `WorldChunk.populate` (which may populate this
     /// chunk and up to three neighbours, and so generate more chunks).
     pub fn load_chunk(&mut self, cx: i32, cz: i32) {
+        // ServerChunkCache.loadChunk: a chunk queued for unloading is kept
+        self.chunks_to_unload.remove(&chunk_pos_to_long(cx, cz));
         if self.chunks.contains_key(&(cx, cz)) {
+            return;
+        }
+        if let Some(saved) = self.saved_chunks.get(&(cx, cz)).cloned() {
+            self.reload_saved_chunk(cx, cz, saved);
             return;
         }
         let has_sky = self.has_sky_light;
@@ -777,16 +802,7 @@ impl World {
         };
         if source.place_structures {
             // getChunk: mineshaft, village, stronghold, temple scans (their starts are created here)
-            let seed = source.seed;
-            for f in source.structures.iter_mut() {
-                let f = f.as_mut().expect("a chunk was generated while this structure type was placing (vanilla: ConcurrentModificationException)");
-                let mut ctx = crate::structure::StartContext {
-                    seed,
-                    biome_source: &mut source.generator.biome_source,
-                    world_random,
-                };
-                f.generate(seed, cx, cz, &mut ctx);
-            }
+            Self::scan_structures(source, world_random, cx, cz);
         }
         source.load_order.push((cx, cz));
         if source.populating > 0 {
@@ -804,6 +820,37 @@ impl World {
         let notify = std::mem::replace(&mut self.feature_notify, false);
         self.populate_neighbors(cx, cz);
         self.feature_notify = notify;
+    }
+
+    /// The structure generators' scan for a chunk (`getChunk` / `placeStructures`): their starts are created.
+    fn scan_structures(source: &mut ChunkSource, world_random: &JavaRandom, cx: i32, cz: i32) {
+        let seed = source.seed;
+        for f in source.structures.iter_mut() {
+            let f = f.as_mut().expect("a chunk was generated while this structure type was placing (vanilla: ConcurrentModificationException)");
+            let mut ctx = crate::structure::StartContext { seed, biome_source: &mut source.generator.biome_source, world_random };
+            f.generate(seed, cx, cz, &mut ctx);
+        }
+    }
+
+    /// `ServerChunkCache.loadChunk` for a chunk in storage: read back (its scheduled ticks reach the world as it is
+    /// read), the structure scan (`placeStructures`), `WorldChunk.load()` (block entities), `populate`.
+    fn reload_saved_chunk(&mut self, cx: i32, cz: i32, level: NbtCompound) {
+        let mut root = NbtCompound::new();
+        root.put("Level", crate::nbt::Nbt::Compound(level));
+        let mut ticks = Vec::new();
+        let chunk = Chunk::load_nbt(&root, cx, cz, self.has_sky_light, &mut ticks)
+            .expect("a saved chunk reads back")
+            .expect("a saved chunk has a Level and Sections");
+        for t in &ticks {
+            self.load_scheduled_tick(t);
+        }
+        if let Some(source) = self.source.as_mut() {
+            if source.place_structures {
+                Self::scan_structures(source, &self.random, cx, cz);
+            }
+        }
+        self.insert_chunk(chunk);
+        self.populate_neighbors(cx, cz);
     }
 
     /// `WorldChunk.populate(source, source, x, z)`: this chunk and its -x / -z / -x-z neighbours are populated once

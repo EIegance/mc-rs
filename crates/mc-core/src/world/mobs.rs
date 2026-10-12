@@ -71,7 +71,7 @@ impl World {
     }
 
     /// `Entity.baseTick` and `LivingEntity.baseTick` for a living entity.
-    fn living_base_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, mut roosting: Option<&mut bool>) {
+    pub(super) fn living_base_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, mut roosting: Option<&mut bool>) {
         l.last_attack_animation_progress = l.attack_animation_progress;
         // Entity.baseTick
         l.last_x = e.x;
@@ -108,6 +108,10 @@ impl World {
     /// `Entity.checkWaterCollisions` for a living entity: in water (the box lowered by 0.4, shrunk by 0.001) it is
     /// pushed by the flow; entering it, unless on the first tick, splashes (2 floats for the sound, then 3 and 2 floats
     /// per particle); fall distance and fire are reset.
+    pub(super) fn living_check_water_pub(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
+        self.living_check_water(e, l);
+    }
+
     fn living_check_water(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         let b = e.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);
         if self.apply_liquid_drag_pub(&b, Material::Water, e) {
@@ -241,7 +245,7 @@ impl World {
 
     /// `LivingEntity.takeFallDamage(distance)`: no rider, no jump boost; `ceil(distance - 3)` damage of source FALL
     /// (bypasses armor; the fall and step sounds draw nothing).
-    fn living_take_fall_damage(&mut self, e: &mut EntityBase, l: &mut LivingBase, distance: f32) {
+    pub(super) fn living_take_fall_damage(&mut self, e: &mut EntityBase, l: &mut LivingBase, distance: f32) {
         let d = crate::math_helper::ceil_f(distance - 3.0f32 - 0.0f32);
         if d > 0 {
             Self::living_take_damage(self, e, l, d as f32, true, false, None);
@@ -316,7 +320,7 @@ impl World {
     }
 
     /// `Entity.isSubmergedIn(WATER)`: the eyes below the water surface of their block.
-    fn is_submerged_in_water(&mut self, e: &EntityBase, l: &LivingBase) -> bool {
+    pub(super) fn is_submerged_in_water(&mut self, e: &EntityBase, l: &LivingBase) -> bool {
         let eyes = e.y + l.eye_height(e) as f64;
         let (x, y, z) = (floor_d(e.x), floor_d(floor_d(eyes) as f64), floor_d(e.z));
         let id = self.get_block(x, y, z);
@@ -331,7 +335,7 @@ impl World {
 
     /// `LivingEntity.mobTick` (via `MobEntity.mobTick`: no loot pick-up): velocity cut-off, the AI (`ai`, as
     /// `serverTickAi`), jumping, travel; pushing is the caller's (bats push nothing).
-    fn living_mob_tick(
+    pub(super) fn living_mob_tick(
         &mut self,
         e: &mut EntityBase,
         l: &mut LivingBase,
@@ -453,7 +457,7 @@ impl World {
     }
 
     /// `LivingEntity.isClimbing`: a ladder or vines at the feet.
-    fn is_climbing(&mut self, e: &EntityBase, l: &LivingBase) -> bool {
+    pub(super) fn is_climbing(&mut self, e: &EntityBase, l: &LivingBase) -> bool {
         if l.climbs_walls {
             return l.climbing_wall;
         }
@@ -543,8 +547,36 @@ impl World {
     /// override: the water check, `onFallenOn`, then the entity's: fall damage - none for a chicken); step sounds for
     /// those that make steps (the swim sound's 2 floats in water, `onSteppedOn`); block collisions and fire. Damage on
     /// the way is not ported.
+    /// `LivingEntity.checkFallDamage(dy, onGround)`: water collisions when not in water, then `Entity.checkFallDamage`
+    /// (`takeFallDamage` on landing - nothing for a chicken - and the distance reset, or the distance grown).
+    pub(super) fn living_check_fall_damage(&mut self, e: &mut EntityBase, l: &mut LivingBase, dy: f64) {
+        let in_water = if l.water_mob { self.squid_is_in_water(e) } else { l.in_water };
+        if !in_water {
+            self.living_check_water(e, l);
+        }
+        if e.on_ground && e.fall_distance > 0.0 {
+            let id = self.block_under_feet(e);
+            assert!(id != 60, "a living entity falling on farmland (trampling) is not ported");
+        }
+        if e.on_ground {
+            if e.fall_distance > 0.0 {
+                if l.fall_damage {
+                    self.living_take_fall_damage(e, l, e.fall_distance);
+                }
+                e.fall_distance = 0.0;
+            }
+        } else if dy < 0.0 {
+            e.fall_distance = (e.fall_distance as f64 - dy) as f32;
+        }
+    }
+
     fn living_move(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         let (vx, vy, vz) = (e.velocity_x, e.velocity_y, e.velocity_z);
+        self.living_move_by(e, l, vx, vy, vz);
+    }
+
+    /// `Entity.move(dx, dy, dz)` of a living entity.
+    pub(super) fn living_move_by(&mut self, e: &mut EntityBase, l: &mut LivingBase, vx: f64, vy: f64, vz: f64) {
         if e.no_clip {
             Self::move_no_clip(e, vx, vy, vz);
             return;
@@ -553,25 +585,7 @@ impl World {
         let (x0, y0, z0) = (e.x, e.y, e.z);
         let m = self.move_collide(e, vx, vy, vz);
         if l.checks_fall {
-            let in_water = if l.water_mob { self.squid_is_in_water(e) } else { l.in_water };
-            if !in_water {
-                self.living_check_water(e, l);
-            }
-            if e.on_ground && e.fall_distance > 0.0 {
-                let id = self.block_under_feet(e);
-                assert!(id != 60, "a living entity falling on farmland (trampling) is not ported");
-            }
-            // Entity.checkFallDamage: takeFallDamage (nothing for a chicken), then the distance reset
-            if e.on_ground {
-                if e.fall_distance > 0.0 {
-                    if l.fall_damage {
-                        self.living_take_fall_damage(e, l, e.fall_distance);
-                    }
-                    e.fall_distance = 0.0;
-                }
-            } else if m.dy < 0.0 {
-                e.fall_distance = (e.fall_distance as f64 - m.dy) as f32;
-            }
+            self.living_check_fall_damage(e, l, m.dy);
         }
         Self::move_zero_velocity(e, &m);
         if l.makes_steps {
@@ -627,7 +641,7 @@ impl World {
 
     /// The rest of `LivingEntity.tick` after `mobTick`: walk progress, body yaw (`MobEntity.bodyMovement`: the body
     /// control, for the new AI), the angles' wrap.
-    fn living_tick_rest(&mut self, e: &mut EntityBase, l: &mut LivingBase, mob: Option<&mut MobBase>) {
+    pub(super) fn living_tick_rest(&mut self, e: &mut EntityBase, l: &mut LivingBase, mob: Option<&mut MobBase>) {
         let dx = e.x - l.last_x;
         let dz = e.z - l.last_z;
         let d = (dx * dx + dz * dz) as f32;
