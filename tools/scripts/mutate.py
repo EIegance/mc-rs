@@ -56,6 +56,7 @@ def main(argv):
             pkg, name = t.split("/")
             by_pkg.setdefault(pkg, []).append(name)
         cmd = " && ".join(f"cargo test -p {p} --release " + " ".join(f"--test {n}" for n in ns) for p, ns in by_pkg.items())
+    testpar.lower_priority()
     muts = load_mutants(a.mutants)
     env = testpar.cargo_env()
     env["CARGO_PROFILE_RELEASE_INCREMENTAL"] = "true"

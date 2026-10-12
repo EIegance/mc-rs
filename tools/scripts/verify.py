@@ -27,6 +27,7 @@ def main(argv):
     rest = [a for a in rest if a != "--no-clippy"]
     commit = worktree.rev_parse(rev)
     short = commit[:8]
+    testpar.lower_priority()
     t0 = time.time()
     d = worktree.prepare("verify", commit)
     target = worktree.WT / "target-verify"

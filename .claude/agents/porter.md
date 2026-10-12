@@ -12,9 +12,12 @@ disagree, the port is wrong. Never "fix" vanilla behaviour, never claim parity w
 - Rust: `crates/mc-core` (world, entities, mobs: `src/world/*.rs`, `src/entity.rs`), `crates/mc-server`
   (packets: `handler.rs`, `interact.rs`, `tracker.rs`, `menu_net.rs`), tests `crates/mc-server/tests/oracle_*.rs`
   (copy `oracle_breed.rs` / `oracle_attack.rs` as the template; helpers in `tests/common/mod.rs`).
-- Probe: `oracle/java/server-src/oracle/PlayerProbe.java` (variants keyed by name; copy "breed" / "attack"),
-  suites in `tools/scripts/oracle.py` (`WORLDS`). Decisions log: `docs/DECISIONS.md` (read the last few entries
-  for conventions; do not write it - the coordinator does).
+- Probe: a NEW scenario is a file of its own, `oracle/java/server-src/oracle/Scenario<Name>.java` (variant
+  `<name>`; read `Scenario.java`: its helpers `standStill`, `placeMobs`, `interact`, `selectSlot`), plus its suite
+  `oracle/suites/world<name>.json` (see `oracle/suites/README.md`). Do not add variants to `PlayerProbe.java` or
+  suites to `tools/scripts/oracle.py` (parallel slices would collide there); the old variants in PlayerProbe
+  ("breed", "attack", ...) are good examples. Decisions log: `docs/DECISIONS.md` (read the last few entries for
+  conventions; do not write it - the coordinator does).
 
 ## Commands (bash: run `. tools/env.sh` first for cargo; Python always `python -I`)
 - capture: `python -I tools/scripts/oracle.py -j 8 <suite>` (prints `deterministic` per suite)
@@ -35,6 +38,20 @@ disagree, the port is wrong. Never "fix" vanilla behaviour, never claim parity w
 - Debug a failing test from its first difference: the tick, the packet (id/len + hex) or the `estate` field; read
   the golden with `grep` (files are large text). Fix the cause, don't special-case the test.
 
+## In a worktree (when the brief says so)
+First `python -I tools/scripts/worktree.py link` (goldens, game files, reference, toolchains), then
+`git merge --ff-only main` (your branch may start at the last pushed commit; local `main` has the newest work).
+Commit there when identical (one conventional commit ending `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
+the coordinator merges. In the main checkout: do not commit.
+
+## Token and time discipline
+- Read big files in ranges: `grep -n` for the symbol, then only those lines; never print a whole 2000-line file or a
+  golden.
+- While iterating run only your test (`-k`); the regression run once, at the end.
+- Stay within the brief's scope. If a stronger scenario or a neighbouring feature looks worthwhile, list it in your
+  report instead of doing it - unless the brief says "scope: extend freely".
+
 ## Report back (concise)
 Files changed; the final test line(s) (e.g. `breed: 18241 packets in 400 ticks identical`); the regression run's
-summary line; what panics as not ported; vanilla behaviours you were unsure of. Do not commit or push.
+summary line; what panics as not ported; vanilla behaviours you were unsure of; suggestions you did not do. Never
+push; commit only in a worktree (see above).

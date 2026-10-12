@@ -477,6 +477,13 @@ final class PlayerProbe {
             }
         }
         Fake conn2 = null;
+        // a scenario in a file of its own (oracle/ScenarioFoo.java for variant "foo"), when this is not a built-in variant
+        Scenario scn = Scenario.byName(variant);
+        Scenario.Ctx sc = new Scenario.Ctx();
+        sc.server = server;
+        sc.world = world;
+        sc.conn = conn;
+        sc.lines = lines;
         for (int i = 1; i <= n; i++) {
             tick[0] = i;
             if ((variant.equals("pickup") || variant.equals("place")) && i >= 85 && i <= 99) walkToDrop(world, p, conn, lines, i);
@@ -1105,7 +1112,13 @@ final class PlayerProbe {
                     lines.add("clientpkt2 i:60 " + ServerProbe.hex(bo.toByteArray()));
                 }
             }
-            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat") || variant.equals("furnace") || variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning") || variant.equals("attack") || variant.equals("breed") || variant.equals("shear") || variant.equals("signs")) && i == 40) {
+            if (scn != null) {
+                sc.p = p;
+                sc.conn2 = conn2;
+                sc.i = i;
+                scn.before(sc);
+            }
+            if ((scn != null && scn.secondPlayer() || variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat") || variant.equals("furnace") || variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning") || variant.equals("attack") || variant.equals("breed") || variant.equals("shear") || variant.equals("signs")) && i == 40) {
                 // a second player logs in between ticks 39 and 40 (its login packets are recorded at tick 40)
                 conn2 = new Fake(lines, tick, "sent2");
                 ServerPlayerEntity p2 = new ServerPlayerEntity(server, world, "probe2", new ServerPlayerInteractionManager(world));
@@ -1176,7 +1189,7 @@ final class PlayerProbe {
                 }
                 lines.add(so.toString());
             }
-            if (variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning") || variant.equals("attack") || variant.equals("breed") || variant.equals("shear") || variant.equals("signs")) {
+            if (scn != null && scn.estates() || variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning") || variant.equals("attack") || variant.equals("breed") || variant.equals("shear") || variant.equals("signs")) {
                 // every non-player entity's state after the tick: estate i:tick i:nid d:x y z vx vy vz f:yaw pitch [f:headYaw]
                 for (Object o : world.entities) {
                     Entity e = (Entity) o;

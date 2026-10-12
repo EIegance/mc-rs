@@ -24,11 +24,14 @@
 Old mutation survivors (menus, block interaction, chat) re-run against every mc-server suite: 52 of the first 54 still
 survive - they need new scenarios, not reruns (stopped; partial log kept).
 
+Tuning after the trial (D114): profiles `/conservative /normal /aggressive`, `/handoff`, `mutgen.py`, scenario and
+suite files of their own, below-normal priority for background runs, `architect` (Opus) and `fable` agents.
+
 ### Next 3 steps
-1. Shard the slowest tests (`oracle_shapes` 98 s, the long `oracle_ticks` circuits) so a full run is ~1 min.
-2. Split `PlayerProbe.java` variants into one class each (parallel porters collide there) and keep the coordinator
-   session small (fresh session every few slices: its context is the main Opus cost).
-3. Mutation schemata (all mutants compiled in once, picked by an environment variable) to drop the per-mutant build.
+1. Start a fresh coordinator session under a profile; run two porters in parallel (worktrees): monster natural
+   spawning and targeting (architect spec first), and scenarios for the old mutation survivors (menus, digging).
+2. Shard `oracle_shapes` (98 s, the longest test) after checking each shard rebuilds the same world.
+3. Mutation schemata (one build for all mutants, picked by an environment variable).
 
 ## Session 38 — 2026-10-12: damage, death, eating, furnaces, experience orbs, animals around players, natural spawning, attacks, breeding (D102-D110)
 

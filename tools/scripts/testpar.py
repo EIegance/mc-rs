@@ -19,6 +19,7 @@ Usage:
   --no-doc        skip the doc tests
   --list          print the jobs and exit
   --fail-fast     start no new test after the first failure (mutation testing)
+  --nice          below-normal CPU priority (background runs: verify.py and mutate.py always use it)
   --report FILE   write the JSON report there (default: <target-dir>/testpar/report.json)
 
 Prints one line per finished test, failures with their output's tail, a summary, the slowest tests; exit status 0 when
@@ -67,6 +68,19 @@ class _Pmc(ctypes.Structure):
                 ("QuotaPagedPoolUsage", ctypes.c_size_t), ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
                 ("QuotaNonPagedPoolUsage", ctypes.c_size_t), ("PagefileUsage", ctypes.c_size_t),
                 ("PeakPagefileUsage", ctypes.c_size_t)]
+
+
+def lower_priority():
+    """Below-normal CPU priority for this process and everything it starts (Windows children inherit it): background
+    verification and mutation runs then yield to the foreground builds and tests of a porter."""
+    if os.name == "nt":
+        k = ctypes.windll.kernel32
+        k.SetPriorityClass(k.GetCurrentProcess(), 0x00004000)
+    else:
+        try:
+            os.nice(10)
+        except OSError:
+            pass
 
 
 def free_mb():
@@ -136,8 +150,11 @@ def main(argv):
     ap.add_argument("--no-doc", action="store_true")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--fail-fast", action="store_true")
+    ap.add_argument("--nice", action="store_true")
     ap.add_argument("--report")
     a = ap.parse_args(argv)
+    if a.nice:
+        lower_priority()
     profiles = a.profile or ["checked", "release"]
     root = Path(a.root)
     target = Path(a.target_dir) if a.target_dir else root / "target"

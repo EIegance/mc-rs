@@ -16,6 +16,7 @@ Usage:
 """
 import concurrent.futures
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -216,6 +217,13 @@ WORLDS = {
     # single worldgen features placed on the live ServerWorld (FeatureProbe)
     "worldfeatures": {"level-seed": "42", "level-type": "DEFAULT", "mode": "features"},
 }
+# New suites live in files of their own (oracle/suites/<suite>.json, one object {"world<name>": {...}}) so parallel
+# slices do not collide in this table; they are merged in here.
+for _f in sorted((ORACLE / "suites").glob("*.json")):
+    for _k, _v in json.loads(_f.read_text(encoding="utf-8")).items():
+        if _k in WORLDS:
+            raise SystemExit(f"suite {_k} of {_f.name} is already defined")
+        WORLDS[_k] = _v
 SERVER_PROPERTIES = {
     "online-mode": "false", "server-ip": "127.0.0.1", "server-port": "0", "snooper-enabled": "false",
     "enable-query": "false", "enable-rcon": "false", "generate-structures": "true",

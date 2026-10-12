@@ -46,11 +46,19 @@ Keep working slice after slice without waiting for the user; when something bloc
 5. Mutation-test the slice (`tools/scripts/mutate.py`, mutants in `tests/mutants/`: change one constant / branch, expect `test result: FAILED`); a survivor is either explained in DECISIONS.md or the oracle set-up is strengthened until it is caught. A reviewer subagent only for large slices (ordering, float/int semantics, iteration order).
 6. Commit with a message stating what was verified and how; verify the commit on a snapshot (`verify.py`, in the background) before pushing, and keep working meanwhile.
 
-## Skills and agents (`.claude/`)
-- Skills: `/slice` (the loop above, pipelined with agents), `/verify`, `/mutate`, `/capture`.
-- Agents: `porter` (Sonnet: probe + port + test from a self-contained brief), `triage` (Haiku: mutant lists, log
-  triage, sweeps). The coordinator (Opus) specs, reviews, commits; Fable only for a divergence that survived two
-  Opus attempts. Never sleep-wait on a long command: run it in the background and do the next useful thing.
+## Skills, agents and profiles (`.claude/`)
+- Profiles: `/conservative`, `/normal`, `/aggressive` set `.claude/active-profile` (default `normal`); the rules
+  (models, efforts, parallel porters, verify / mutant cadence, usage-check cadence, hand-off threshold) are in
+  `.claude/profiles.md`. Read the active profile at session start.
+- Skills: `/slice` (the loop above, pipelined with agents; brief template `.claude/skills/slice/brief.md`), `/verify`,
+  `/mutate`, `/capture`, `/handoff` (end a long coordinator session cleanly: its context is the main cost).
+- Agents: `porter` (Sonnet: probe + port + test from a self-contained brief), `triage` (Haiku: reviews of generated
+  mutants, log triage, sweeps), `architect` (Opus: specs for ordering-heavy slices, divergences a porter could not
+  fix, reviews of large diffs), `fable` (Fable: last resort after two architect attempts, or redstone / renderer
+  puzzles). The coordinator specs, reviews, merges, commits. Never sleep-wait on a long command: run it in the
+  background and do the next useful thing.
+- New probe scenarios are files of their own (`oracle/java/server-src/oracle/Scenario<Name>.java`,
+  `oracle/suites/world<name>.json`), so parallel slices do not collide.
 
 ## Commands (fill in as they are established; keep this section accurate)
 All Python runs use `python -I`. Needs Python 3.10+, a Java 17+ `java` on PATH (or `MCR_TOOL_JAVA`) for build tools; the game itself always uses `tools/jdk/zulu8` (see `docs/DECISIONS.md` D3).
@@ -66,7 +74,8 @@ All Python runs use `python -I`. Needs Python 3.10+, a Java 17+ `java` on PATH (
   - whole-world suites `worlddefault`, `worldlarge`: the original server generates + populates its spawn area (D25)
 - Run all Rust tests (differential vs golden), parallel on all cores: `python -I tools/scripts/testpar.py` (profiles `checked` - release speed with overflow checks and debug assertions, replacing the slow debug run - and `release`; both must pass before a push; ~2.5 min). While iterating: `python -I tools/scripts/testpar.py --profile release -k oracle_breed` (or `cargo test -p mc-core --release --test oracle_ticks redstone`)
 - Verify a commit on a snapshot worktree (tests both profiles + clippy, main tree stays free): `python -I tools/scripts/verify.py [REV]` → `VERIFY OK <rev>`
-- Mutation testing in parallel worktrees: `python -I tools/scripts/mutate.py tests/mutants/D110_breed.py --test mc-server/oracle_breed -n 6`
+- Mutants from a commit, mechanically: `python -I tools/scripts/mutgen.py REV -o tests/mutants/D<n>_<name>.py [--max 30]`
+- Mutation testing in parallel worktrees (below-normal priority): `python -I tools/scripts/mutate.py tests/mutants/D110_breed.py --test mc-server/oracle_breed -n 4 [--base 4]`
 - Launcher tests incl. live server start/stop: `cargo test -p launcher -- --include-ignored`
 - Build the launcher: `cargo build --release -p launcher` → `target/release/mc-launcher.exe`
 - Hands-on sandbox build (fly, break / place blocks, creative inventory, live ticking world; D58): `play-sandbox.bat` (needs the release client below), see `docs/SANDBOX.md`

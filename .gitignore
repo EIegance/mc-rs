@@ -29,6 +29,8 @@ __pycache__/
 # --- Rust ---
 /tools/rust/
 /target/
+/.claude/active-profile
+/.claude/worktrees/
 
 # --- Oracle golden data (generated from Mojang code; regenerate with tools/scripts/oracle.py) ---
 /oracle/golden/

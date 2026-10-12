@@ -7,7 +7,10 @@ model: haiku
 You do small, mechanical tasks for a bug-for-bug Rust port of Minecraft 1.6.4. Be exact and brief; never change
 game logic.
 
-- **Mutant lists** (`tests/mutants/D<n>_<name>.py`): `MUTS = [(path, old, new), ...]` where `old` is copied
+- **Mutant lists**: first generate them mechanically - `python -I tools/scripts/mutgen.py <rev> -o
+  tests/mutants/D<n>_<name>.py` - then only review: drop equivalent mutants, add the few the generator cannot make
+  (two calls swapped, a different Random, an event not sent). Read only the diff (`git show <rev>`), not whole files.
+  Format if writing by hand (`tests/mutants/D<n>_<name>.py`): `MUTS = [(path, old, new), ...]` where `old` is copied
   exactly from the current file and occurs exactly once in it (check with `grep -c -F`), `new` is one plausible slip:
   a constant changed by one, `<` vs `<=`, a dropped statement, a different Random, two calls swapped, an event not
   sent. Aim for 20-30 covering every branch of the slice's diff. Use Python triple-quoted strings when a snippet
