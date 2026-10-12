@@ -453,6 +453,11 @@ impl World {
                         d = 1;
                     }
                     st.metadata = d;
+                    // the dropped stack is the very object in the equipment slot: the damage shows there too (and the
+                    // equipment sync of the next ticks sends it)
+                    if let Some(eq) = l.equipment[slot].as_mut() {
+                        eq.metadata = d;
+                    }
                 }
                 self.entity_drop_stack(e, st, 0.0);
             }
@@ -525,6 +530,16 @@ impl World {
             if l.player_hit_timer > 0 && !l.baby {
                 let mut xp = match l.xp_drop {
                     -1 => 1 + self.random.next_int_bounded(3),
+                    // MobEntity.getXpDrop: 1 .. 3 more for every piece of equipment that is not a sure drop
+                    n if n > 0 => {
+                        let mut v = n;
+                        for slot in 0..5 {
+                            if l.equipment[slot].is_some() && l.drop_chances[slot] <= 1.0f32 {
+                                v += 1 + l.random.next_int_bounded(3);
+                            }
+                        }
+                        v
+                    }
                     n => n,
                 };
                 while xp > 0 {
