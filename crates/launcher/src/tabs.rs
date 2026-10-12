@@ -26,18 +26,38 @@ fn background<T: Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> T + Se
 
 // ------------------------------------------------------------------------------------------------ worlds
 
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+enum Dest {
+    /// The Rust port's single-player saves (`run/client-rust/saves`).
+    #[default]
+    RustPort,
+    /// The selected build's single-player saves.
+    SinglePlayer,
+    /// The selected Java build's local server.
+    Server,
+}
+
+/// What the Worlds tab asks the app to do.
+pub enum WorldsAction {
+    /// Start the Rust port on this save folder (in its saves).
+    OpenInRust(String),
+}
+
 #[derive(Default)]
 pub struct WorldsTab {
     loading: Option<Receiver<Result<(WorldFiles, WorldInfo), String>>>,
     current: Option<(WorldFiles, WorldInfo)>,
-    to_server: bool,
+    dest: Dest,
     message: Option<Result<String, String>>,
     player_target: Option<PathBuf>,
+    /// The folder name of the last world imported into the Rust port's saves (offered as "Open in Rust port").
+    rust_folder: Option<String>,
 }
 
 impl WorldsTab {
-    pub fn show(&mut self, ui: &mut egui::Ui, layout: &Layout, build: Build, username: &str) {
+    pub fn show(&mut self, ui: &mut egui::Ui, layout: &Layout, build: Build, username: &str) -> Option<WorldsAction> {
         let ctx = ui.ctx().clone();
+        let mut action = None;
         if let Some(rx) = &self.loading {
             if let Ok(result) = rx.try_recv() {
                 self.loading = None;
@@ -47,10 +67,15 @@ impl WorldsTab {
                 }
             }
         }
+        if build == Build::Rust && self.dest == Dest::Server {
+            self.dest = Dest::RustPort;
+        }
 
         ui.heading("Import a world");
-        ui.label("Worlds are inspected with the verified 1.6.4 NBT and region code, then copied byte-for-byte. \
-                  The source is never modified.");
+        ui.label(
+            "Worlds are inspected with the verified 1.6.4 NBT and region code, then copied byte-for-byte. \
+             The source is never modified.",
+        );
         ui.horizontal(|ui| {
             let busy = self.loading.is_some();
             if ui.add_enabled(!busy, egui::Button::new("Choose world folder…")).clicked() {
@@ -75,24 +100,40 @@ impl WorldsTab {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label("Import into:");
-                ui.radio_value(&mut self.to_server, false, format!("single-player saves ({})", build.label()));
-                ui.radio_value(&mut self.to_server, true, format!("local server ({})", build.label()));
+                ui.radio_value(&mut self.dest, Dest::RustPort, "Rust port saves");
+                ui.radio_value(&mut self.dest, Dest::SinglePlayer, format!("single-player saves ({})", build.label()));
+                ui.add_enabled_ui(build != Build::Rust, |ui| {
+                    ui.radio_value(&mut self.dest, Dest::Server, format!("local server ({})", build.label()));
+                });
             });
-            let can_import = info.errors.is_empty() && build != Build::Rust;
+            let can_import = info.errors.is_empty();
             let button = ui.add_enabled(can_import, egui::Button::new("Import world"));
             if !info.errors.is_empty() {
                 ui.colored_label(ERR, "This world cannot be used by 1.6.4 (see errors above).");
             }
             if button.clicked() {
-                let dest = if self.to_server {
-                    Destination::Server(layout.game_dir(build, Side::Server))
-                } else {
-                    Destination::ClientSaves(layout.game_dir(build, Side::Client))
+                let dest = match self.dest {
+                    Dest::RustPort => Destination::ClientSaves(layout.game_dir(Build::Rust, Side::Client)),
+                    Dest::SinglePlayer => Destination::ClientSaves(layout.game_dir(build, Side::Client)),
+                    Dest::Server => Destination::Server(layout.game_dir(build, Side::Server)),
                 };
+                let into_rust = dest_is_rust_saves(self.dest, build);
                 self.message = Some(worlds::import(files, &dest).map(|p| {
                     self.player_target = Some(p.clone());
+                    if into_rust {
+                        self.rust_folder = p.file_name().map(|s| s.to_string_lossy().into_owned());
+                    }
                     format!("Imported to {}", p.display())
                 }));
+            }
+            if let Some(folder) = &self.rust_folder {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(format!("Open \"{folder}\" in the Rust port"))).clicked() {
+                        action = Some(WorldsAction::OpenInRust(format!("play:{folder}")));
+                    }
+                    ui.weak("The Rust port reads the save from its own saves folder; the imported copy is what it changes.");
+                });
             }
         }
 
@@ -118,7 +159,7 @@ impl WorldsTab {
                 }
             }
         });
-        ui.weak("The username is the one set on the Play tab.");
+        ui.weak("The username is the selected profile's name (Profiles tab).");
 
         if let Some(m) = &self.message {
             ui.separator();
@@ -127,17 +168,24 @@ impl WorldsTab {
                 Err(e) => ui.colored_label(ERR, e),
             };
         }
+        action
     }
 
     fn start_loading(&mut self, ctx: &egui::Context, load: impl FnOnce() -> Result<WorldFiles, String> + Send + 'static) {
         self.current = None;
         self.message = None;
+        self.rust_folder = None;
         self.loading = Some(background(ctx, move || {
             let files = load()?;
             let info = files.inspect();
             Ok((files, info))
         }));
     }
+}
+
+/// Whether an import destination is the Rust port's saves (directly, or the selected build being the Rust port).
+fn dest_is_rust_saves(dest: Dest, build: Build) -> bool {
+    dest == Dest::RustPort || (dest == Dest::SinglePlayer && build == Build::Rust)
 }
 
 fn short(p: &Path) -> String {
@@ -148,7 +196,8 @@ fn short(p: &Path) -> String {
 /// World folders (holding level.dat) in the selected build's single-player saves and server directory.
 fn existing_worlds(layout: &Layout, build: Build) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for dir in [layout.game_dir(build, Side::Client).join("saves"), layout.game_dir(build, Side::Server)] {
+    let rust_saves = layout.game_dir(Build::Rust, Side::Client).join("saves");
+    for dir in [layout.game_dir(build, Side::Client).join("saves"), layout.game_dir(build, Side::Server), rust_saves] {
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for e in entries.flatten() {
                 if e.path().join("level.dat").is_file() {
@@ -198,6 +247,18 @@ fn show_report(ui: &mut egui::Ui, files: &WorldFiles, info: &WorldInfo) {
     }
     for e in &info.errors {
         ui.colored_label(ERR, format!("✖ {e}"));
+    }
+    let rust = info.rust.lines();
+    if !rust.is_empty() {
+        ui.add_space(4.0);
+        ui.strong("Rust port: what it can load");
+        for l in rust {
+            if l.contains("cannot") || l.contains("panics") || l.contains("dropped") {
+                ui.colored_label(WARN, format!("• {l}"));
+            } else {
+                ui.label(format!("• {l}"));
+            }
+        }
     }
     if info.warnings.is_empty() && info.errors.is_empty() {
         ui.colored_label(OK, "✔ No problems found.");

@@ -93,8 +93,13 @@ impl Layout {
         self.root.join("run").join(format!("{}-{}", side.name(), build.dir_name()))
     }
 
+    /// The launcher's data folder: settings, profiles, texture packs and the game folders.
+    pub fn run_dir(&self) -> PathBuf {
+        self.root.join("run")
+    }
+
     pub fn settings_file(&self) -> PathBuf {
-        self.root.join("run").join("launcher.json")
+        self.run_dir().join("launcher.json")
     }
 
     /// Library jars (no natives) from the version JSON, in order; same rules as setup_reference.py.
@@ -152,17 +157,53 @@ impl Layout {
             .ok_or_else(|| "mc-client.exe not found - build it with: cargo build --release -p client".into())
     }
 
-    pub fn client_command(&self, build: Build, settings: &Settings, connect: Option<&str>) -> Result<Command, String> {
+    /// The client's command line. `connect` joins a server (Java builds); `open` is a save folder to open at start
+    /// (`play:<folder>`, the Rust port). The selected profile's skin and cape and the texture pack go to the Rust client
+    /// as flags; for the Java builds the pack is copied into the game's `resourcepacks/` and selected in options.txt as
+    /// 1.6.4 expects (`skin:<file name>`). Java builds cannot show a skin or cape: 1.6.4 gets them from a skin server.
+    pub fn client_command(&self, build: Build, settings: &Settings, connect: Option<&str>, open: Option<&str>) -> Result<Command, String> {
         let game_dir = self.game_dir(build, Side::Client);
         std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
+        let run = self.root.join("run");
         if build == Build::Rust {
             let mut cmd = Command::new(self.rust_client()?);
             cmd.arg("--jar")
                 .arg(self.game().join("client.jar"))
                 .args(["--username", &settings.username])
                 .current_dir(&game_dir);
+            if let Some(p) = crate::profiles::asset_path(&run, &settings.username, crate::profiles::Asset::Skin) {
+                cmd.arg("--skin").arg(p);
+            }
+            if let Some(p) = crate::profiles::asset_path(&run, &settings.username, crate::profiles::Asset::Cape) {
+                cmd.arg("--cape").arg(p);
+            }
+            if let Some(name) = &settings.texture_pack {
+                let p = crate::packs::installed_path(&run, name);
+                if !p.exists() {
+                    return Err(format!("The texture pack {name} is missing from the launcher's folder."));
+                }
+                cmd.arg("--resourcepack").arg(p);
+            }
+            if let Some(folder) = open {
+                cmd.args(["--open", folder]);
+            }
             return Ok(cmd);
         }
+        let pack_name = match &settings.texture_pack {
+            Some(name) => {
+                let src = crate::packs::installed_path(&run, name);
+                if !src.exists() {
+                    return Err(format!("The texture pack {name} is missing from the launcher's folder."));
+                }
+                let dest = game_dir.join("resourcepacks").join(name);
+                if !dest.exists() {
+                    copy_pack(&src, &dest)?;
+                }
+                name.clone()
+            }
+            None => "Default".to_string(),
+        };
+        set_option(&game_dir, "skin", &pack_name)?;
         let mut cmd = Command::new(self.java());
         cmd.arg(format!("-Xmx{}M", settings.memory_mb))
             .arg(format!("-Djava.library.path={}", self.game().join("natives").display()))
@@ -195,6 +236,54 @@ impl Layout {
             .current_dir(&game_dir);
         Ok(cmd)
     }
+}
+
+/// Copies a texture pack (zip file or folder) into a game's `resourcepacks/`.
+fn copy_pack(src: &Path, dest: &Path) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    if src.is_dir() {
+        copy_tree(src, dest)
+    } else {
+        std::fs::copy(src, dest).map(|_| ()).map_err(|e| format!("{}: {e}", src.display()))
+    }
+}
+
+fn copy_tree(src: &Path, dest: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+        let (from, to) = (entry.path(), dest.join(entry.file_name()));
+        if from.is_dir() {
+            copy_tree(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Sets `key:value` in the game's options.txt (1.6.4's format), keeping every other line.
+fn set_option(game_dir: &Path, key: &str, value: &str) -> Result<(), String> {
+    let path = game_dir.join("options.txt");
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let prefix = format!("{key}:");
+    let mut lines: Vec<String> = Vec::new();
+    let mut seen = false;
+    for line in existing.lines() {
+        if line.starts_with(&prefix) {
+            if !seen {
+                lines.push(format!("{prefix}{value}"));
+            }
+            seen = true;
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    if !seen {
+        lines.push(format!("{prefix}{value}"));
+    }
+    std::fs::write(&path, lines.join("\n") + "\n").map_err(|e| e.to_string())
 }
 
 /// Mojang library rules for Windows (the only OS-specific rule in 1.6.4 targets OS X 10.5).
@@ -244,11 +333,23 @@ pub struct Settings {
     pub memory_mb: u32,
     pub server_port: u16,
     pub join_local_server: bool,
+    /// The selected profile's name (the username is always this name; see `profiles`).
+    pub profile: String,
+    /// The texture pack's file name in the launcher's `resourcepacks/`, or none (the default textures).
+    pub texture_pack: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { username: "Player".into(), build: Build::Named, memory_mb: 1024, server_port: 25565, join_local_server: false }
+        Self {
+            username: "Player".into(),
+            build: Build::Named,
+            memory_mb: 1024,
+            server_port: 25565,
+            join_local_server: false,
+            profile: "Player".into(),
+            texture_pack: None,
+        }
     }
 }
 
