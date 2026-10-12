@@ -179,7 +179,8 @@ pub enum BlockEntity {
     /// `SignBlockEntity`: four lines (cut to 15 UTF-16 units when read).
     Sign([JString; 4]),
     /// `NoteBlockBlockEntity` ("Music"): the note 0..24.
-    Note(i8),
+    /// `NoteBlockBlockEntity`: the note (0..24) and `powered` (not saved).
+    Note { note: i8, powered: bool },
     /// `SkullBlockEntity`.
     Skull { skull_type: i32, rotation: i32, extra_type: JString },
     /// `BeaconBlockEntity`.
@@ -233,7 +234,7 @@ impl BlockEntity {
             146 => Some(BlockEntity::Chest(ChestBlockEntity::default())),
             158 => Some(BlockEntity::Dropper(DispenserBlockEntity::default())),
             63 | 68 => Some(BlockEntity::Sign(std::array::from_fn(|_| JString::new()))),
-            25 => Some(BlockEntity::Note(0)),
+            25 => Some(BlockEntity::Note { note: 0, powered: false }),
             144 => Some(BlockEntity::Skull { skull_type: 0, rotation: 0, extra_type: JString::new() }),
             138 => Some(BlockEntity::Beacon { levels: -1, primary: 0, secondary: 0 }),
             137 => Some(BlockEntity::Command { command: JString::new(), success_count: 0, name: JString::from("@") }),
@@ -260,7 +261,7 @@ impl BlockEntity {
             BlockEntity::Piston(_) => "Piston",
             BlockEntity::Dropper(_) => "Dropper",
             BlockEntity::Sign(_) => "Sign",
-            BlockEntity::Note(_) => "Music",
+            BlockEntity::Note { .. } => "Music",
             BlockEntity::Skull { .. } => "Skull",
             BlockEntity::Beacon { .. } => "Beacon",
             BlockEntity::Command { .. } => "Control",
@@ -291,7 +292,7 @@ impl BlockEntity {
                     nbt.put(JString::from(format!("Text{}", i + 1).as_str()), Nbt::String(l.clone()));
                 }
             }
-            BlockEntity::Note(n) => nbt.put("note", Nbt::Byte(*n)),
+            BlockEntity::Note { note, .. } => nbt.put("note", Nbt::Byte(*note)),
             BlockEntity::Skull { skull_type, rotation, extra_type } => {
                 nbt.put("SkullType", Nbt::Byte((*skull_type & 0xFF) as u8 as i8));
                 nbt.put("Rot", Nbt::Byte((*rotation & 0xFF) as u8 as i8));

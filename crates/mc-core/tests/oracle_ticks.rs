@@ -253,6 +253,15 @@ fn circuit_hash(world: &mut mc_core::world::World, areas: &[(i32, i32)]) -> i64 
                             h = h.wrapping_mul(31).wrapping_add(*o as i64);
                         }
                     }
+                    if bid == 25 {
+                        match world.get_block_entity(x, y, z) {
+                            Some(mc_core::block_entity::BlockEntity::Note { note, powered }) => {
+                                h = h.wrapping_mul(31).wrapping_add(*powered as i64);
+                                h = h.wrapping_mul(31).wrapping_add(*note as i64);
+                            }
+                            other => panic!("note block without its block entity: {other:?}"),
+                        }
+                    }
                     if matches!(bid, 54 | 146 | 23 | 158 | 154) {
                         use mc_core::block_entity::BlockEntity as B;
                         let (cooldown, slots) = match world.get_block_entity(x, y, z) {
@@ -359,6 +368,14 @@ fn zombies_match_oracle() {
 #[test]
 fn monsters_match_oracle() {
     check_impl("worldmonsters.golden", 42, 1100, false, false, false, "monsters");
+}
+
+/// Redstone contraptions (seed 42, boot Random, entity ticks): 96 areas of 16 kinds - quasi-connectivity, short
+/// pulses, pulse shaping, clocks, pistons moving redstone, hopper clocks, lamps, note blocks, TNT, doors, levers and
+/// buttons used, plates and tripwire with items, daylight sensors (D81).
+#[test]
+fn redstone_matches_oracle() {
+    check_impl("worldredstone.golden", 42, 600, false, false, false, "redstone");
 }
 
 /// Primed TNT and explosions (seed 42): 16 TNT sites with chains, items, sand, a powered TNT block.
@@ -1230,7 +1247,8 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let dispensers = variant == "dispensers";
     let bats = variant == "bats";
     let chickens = matches!(variant, "chickens" | "animals" | "zombies" | "monsters");
-    let mobs = bats || chickens;
+    let redstone = variant == "redstone";
+    let mobs = bats || chickens || redstone;
     let circuits = variant == "circuits" || furnaces || hoppers || dispensers || mobs;
     let entities = variant == "entities" || tnt || pistons || furnaces || hoppers || dispensers || mobs;
     // the animals: (tick, x, y, z, kind), spawned at (x + 0.5, y, z + 0.5) (D75, D76)
@@ -1261,6 +1279,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         w.add_entity(mc_core::entity::Entity::Item(e));
     };
     let mut circuit_areas: Vec<(i32, i32)> = Vec::new();
+    let mut circuit_uses: Vec<[i32; 4]> = Vec::new();
     let mut circuit_acts: Vec<[i32; 6]> = Vec::new();
     let mut circuit_items: Vec<[i32; 8]> = Vec::new();
     if circuits {
@@ -1296,10 +1315,11 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                     }
                 }
                 "circact" => circuit_acts.push([r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i()]),
+                "circuse" => circuit_uses.push([r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i()]),
                 _ => {}
             }
         }
-        assert_eq!(circuit_areas.len(), if mobs { 0 } else if dispensers { 64 } else if furnaces || hoppers { 40 } else { 108 });
+        assert_eq!(circuit_areas.len(), if redstone { 96 } else if mobs { 0 } else if dispensers { 64 } else if furnaces || hoppers { 40 } else { 108 });
     }
     let circuit_hashes: Vec<_> = records.iter().filter(|r| r.op == "circhash").collect();
     let (mut circuit_changes, mut circuit_last, mut circuit_last_tick) = (0, 0i64, 0usize);
@@ -1400,6 +1420,9 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             for c in chicken_spawns.iter().filter(|c| c[0] == k as i32 + 1) {
                 spawn_chicken(&mut world, c);
             }
+            for a in circuit_uses.iter().filter(|a| a[0] == k as i32 + 1) {
+                world.use_block(a[1], a[2], a[3]);
+            }
         }
         world.tick_server();
         if circuits {
@@ -1421,7 +1444,20 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                                 }
                             }
                         }
-                        panic!("tick {}: area {a:?} differs; port blocks:{dump}", k + 1);
+                        // vanilla's last dump of the area (recorded whenever its hash changed)
+                        let mut want = String::new();
+                        if let Some(d) = records.iter().rfind(|d| d.op == "circareadump" && d.v(0).i() <= k as i32 + 1 && (d.v(1).i(), d.v(2).i()) == a) {
+                            want = format!(" (as of tick {})", d.v(0).i());
+                            let n = (d.tokens.len() - 3) / 6;
+                            for j in 0..n {
+                                let (x, y, z, id, m, extra) = (d.v(3 + 6 * j).i(), d.v(4 + 6 * j).i(), d.v(5 + 6 * j).i(), d.v(6 + 6 * j).i(), d.v(7 + 6 * j).i(), d.v(8 + 6 * j).i());
+                                let ours = (world.get_block(x, y, z), world.get_block_metadata(x, y, z));
+                                let mark = if ours == (id, m) { "" } else { " <-- port has {}/{}" };
+                                want.push_str(&format!(" ({x},{y},{z}):{id}/{m}{}{}", if extra >= 0 { format!("[{extra}]") } else { String::new() }, mark.replace("{}/{}", &format!("{}/{}", ours.0, ours.1))));
+                            }
+                        }
+                        panic!("tick {}: area {a:?} differs; port blocks:{dump}
+ vanilla:{want}", k + 1);
                     }
                 }
             }
@@ -1500,6 +1536,12 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: moving block entities (count, hash of state)");
                 max_moving = max_moving.max(n);
             }
+            if !piston_states.is_empty() && !pistons {
+                let (n, h) = piston_state(&world);
+                let g = piston_states[k];
+                assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: moving block entities (count, hash of state)");
+                max_moving = max_moving.max(n);
+            }
             if !tnt_states.is_empty() {
                 let (n, h) = tnt_state(&world);
                 let g = tnt_states[k];
@@ -1538,6 +1580,16 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             r.v(8).i(),
         );
         darkness.insert(world.ambient_darkness);
+        if ours.7 != gold.7 {
+            if let Some(pl) = records.iter().find(|p| p.op == "pendinglist" && p.v(0).i() == r.v(0).i()) {
+                let n = (pl.tokens.len() - 1) / 5;
+                let want: Vec<(i32, i32, i32, i32, i64)> = (0..n).map(|j| (pl.v(1 + 5 * j).i(), pl.v(2 + 5 * j).i(), pl.v(3 + 5 * j).i(), pl.v(4 + 5 * j).i(), pl.v(5 + 5 * j).l())).collect();
+                let have: Vec<(i32, i32, i32, i32, i64)> = world.scheduled_ticks().map(|t| (t.x, t.y, t.z, t.block, t.time)).collect();
+                let extra: Vec<_> = have.iter().filter(|t| !want.contains(t)).collect();
+                let missing: Vec<_> = want.iter().filter(|t| !have.contains(t)).collect();
+                panic!("tick {}: pending ticks differ: port has extra {extra:?}, is missing {missing:?}", r.v(0).i());
+            }
+        }
         assert_eq!(world.random_tick_lcg, r.v(9).i(), "tick {}: randomTickLCG", r.v(0).i());
         assert_eq!(ours, gold, "tick {}: (time, World.random, rain, thunder, raining, thundering, darkness, pending)", r.v(0).i());
     }
@@ -1611,9 +1663,9 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             assert!(math_checked > 0);
         }
     }
-    if circuits && !mobs {
+    if circuits && (!mobs || redstone) {
         eprintln!("ticks ({file}): the circuit areas changed on {circuit_changes} of {n} ticks, last at tick {circuit_last_tick}; {} torch burn-outs", world.torch_burnouts);
-        if !furnaces && !hoppers && !dispensers {
+        if !furnaces && !hoppers && !dispensers && !redstone {
             assert!(world.torch_burnouts > 0, "the torch loops should burn out at least once");
         }
         assert!(circuit_changes >= 50);

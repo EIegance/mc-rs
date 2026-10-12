@@ -687,7 +687,7 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
             }
             BlockEntity::Sign(lines)
         }
-        "Music" => BlockEntity::Note((get_byte(t, "note")?).clamp(0, 24)),
+        "Music" => BlockEntity::Note { note: (get_byte(t, "note")?).clamp(0, 24), powered: false },
         "Skull" => {
             let skull_type = get_byte(t, "SkullType")? as i32;
             let rotation = get_byte(t, "Rot")? as i32;

@@ -67,11 +67,13 @@ impl World {
             let kind = match self.chunk_at(x >> 4, z >> 4).block_entities.get(&key) {
                 Some(BlockEntity::Furnace(_)) => 1,
                 Some(BlockEntity::Hopper(_)) => 2,
+                Some(BlockEntity::DaylightDetector) => 3,
                 _ => 0,
             };
             match kind {
                 1 => self.furnace_tick(x, y, z),
                 2 => self.hopper_tick(x, y, z),
+                3 => self.daylight_tick(x, y, z),
                 _ => {}
             }
         }

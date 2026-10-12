@@ -65,7 +65,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers") || args[3].equals("bats") || args[3].equals("chickens") || args[3].equals("animals") || args[3].equals("zombies") || args[3].equals("monsters")) ? args[3] : "")));
+                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers") || args[3].equals("bats") || args[3].equals("chickens") || args[3].equals("animals") || args[3].equals("zombies") || args[3].equals("monsters") || args[3].equals("redstone")) ? args[3] : "")));
         boolean endWorld = args.length > 1 && args[1].equals("endworld");
         if (endWorld) {
             // Mode "endworld" (suite worldend): raw chunks from a fresh TheEndChunkGenerator (endraw), then the End's
@@ -273,7 +273,8 @@ public final class ServerProbe {
         boolean zombies = variant.equals("zombies");
         boolean monsters = variant.equals("monsters");
         boolean chickens = variant.equals("chickens") || animals || zombies || monsters;
-        boolean circuits = variant.equals("circuits") || furnaces || hoppers || dispensers || bats || chickens;
+        boolean redstone = variant.equals("redstone");
+        boolean circuits = variant.equals("circuits") || furnaces || hoppers || dispensers || bats || chickens || redstone;
         if (circuits) {
             // the scheduled ticks generation left (hundreds of thousands, at most 1000 per tick) would delay every
             // circuit by hundreds of ticks: run the world until fewer than 300 are pending, then set up
@@ -293,10 +294,11 @@ public final class ServerProbe {
             else if (animals) animalSetups(world, lines);
             else if (zombies) zombieSetups(world, lines);
             else if (monsters) monsterSetups(world, lines);
+            else if (redstone) redstoneSetups(world, lines);
             else if (chickens) chickenSetups(world, lines);
             else circuitSetups(world, lines);
         }
-        boolean entities = variant.equals("entities") || tnt || pistons || furnaces || hoppers || dispensers || bats || chickens;
+        boolean entities = variant.equals("entities") || tnt || pistons || furnaces || hoppers || dispensers || bats || chickens || redstone;
         if (entities) {
             // every entity from generation is removed first (animal AI, villagers and minecarts would tick with their
             // own unseeded Randoms): only the entities the ticks make remain - falling blocks
@@ -313,7 +315,7 @@ public final class ServerProbe {
                 fireTntSetups(world);
             } else if (tnt) {
                 tntSetups(world);
-            } else if (furnaces || hoppers || dispensers || bats || chickens) {
+            } else if (furnaces || hoppers || dispensers || bats || chickens || redstone) {
                 // set up (and recorded) before the entity part, with the circuits; the hoppers' item entities now
                 if (hoppers) hopperItems(world, lines);
                 for (int[] c : chickenSpawns) if (c[0] == 0) spawnChicken(world, c);
@@ -337,16 +339,39 @@ public final class ServerProbe {
             if (circuits) for (int[] a : circuitActs) if (a[0] == i) world.setBlockWithMetadata(a[1], a[2], a[3], a[4], a[5], 3);
             if (circuits) for (int[] a : circuitItems) if (a[0] == i) setItemNow(world, a[1], a[2], a[3], a[4], a[5], a[6], a.length > 7 ? a[7] : 0);
             if (circuits) for (int[] a : circuitEntities) if (a[0] == i) dropItem(world, a);
+            if (redstone) for (int[] a : circuitUses) if (a[0] == i) useBlock(world, a[1], a[2], a[3]);
             if (chickens) for (int[] c : chickenSpawns) if (c[0] == i) spawnChicken(world, c);
             world.tick();
             if (circuits) lines.add("circhash i:" + i + " l:" + circuitHash(world));
             if (circuits) {
                 // per-area hashes every tick (to locate a divergence)
                 java.util.List<int[]> all = new java.util.ArrayList<int[]>(circuitAreas);
-                for (int[] a : all) {
+                for (int ai = 0; ai < all.size(); ai++) {
+                    int[] a = all.get(ai);
                     circuitAreas.clear();
                     circuitAreas.add(a);
-                    lines.add("circareahash i:" + i + " i:" + a[0] + " i:" + a[1] + " l:" + circuitHash(world));
+                    long ah = circuitHash(world);
+                    lines.add("circareahash i:" + i + " i:" + a[0] + " i:" + a[1] + " l:" + ah);
+                    if (redstone) {
+                        // the area's cells whenever its hash changes (to show what vanilla has at a divergence)
+                        if (lastAreaHash == null) lastAreaHash = new long[all.size()];
+                        if (i == 1 || lastAreaHash[ai] != ah) {
+                            StringBuilder sb = new StringBuilder("circareadump i:" + i + " i:" + a[0] + " i:" + a[1]);
+                            for (int x = a[0] - 1; x <= a[0] + 8; x++)
+                                for (int z = a[1] - 1; z <= a[1] + 8; z++)
+                                    for (int y = 199; y <= 202; y++) {
+                                        int bid = world.getBlock(x, y, z);
+                                        if (bid != 0 && bid != 1) {
+                                            int extra = -1;
+                                            if (bid == 149 || bid == 150) extra = ((net.minecraft.block.entity.ComparatorBlockEntity) world.getBlockEntity(x, y, z)).getOutputSignal();
+                                            if (bid == 25) extra = ((net.minecraft.block.entity.NoteBlockBlockEntity) world.getBlockEntity(x, y, z)).powered ? 1 : 0;
+                                            sb.append(" i:").append(x).append(" i:").append(y).append(" i:").append(z).append(" i:").append(bid).append(" i:").append(world.getBlockMetadata(x, y, z)).append(" i:").append(extra);
+                                        }
+                                    }
+                            lines.add(sb.toString());
+                        }
+                        lastAreaHash[ai] = ah;
+                    }
                 }
                 circuitAreas.clear();
                 circuitAreas.addAll(all);
@@ -366,8 +391,17 @@ public final class ServerProbe {
                     lines.add("mathrandom i:" + i + " l:" + ((java.util.concurrent.atomic.AtomicLong) seedField.get(mathRandom())).get());
                 }
                 lines.addAll(entityState(world, i));
-                if (pistons) lines.add(pistonState(world, i));
-                if (i == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers && !bats && !chickens) lateSand(world);
+                if (pistons || redstone) lines.add(pistonState(world, i));
+                if (redstone) {
+                    // the pending scheduled ticks in tree order (to locate a divergence in their count)
+                    StringBuilder sb = new StringBuilder("pendinglist i:" + i);
+                    for (Object o : (java.util.Set<?>) pending.get(world)) {
+                        net.minecraft.server.world.ScheduledTick st = (net.minecraft.server.world.ScheduledTick) o;
+                        sb.append(" i:").append(st.x).append(" i:").append(st.y).append(" i:").append(st.z).append(" i:").append(st.block).append(" l:").append(st.time);
+                    }
+                    lines.add(sb.toString());
+                }
+                if (i == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers && !bats && !chickens && !redstone) lateSand(world);
             }
             net.minecraft.world.WorldData d = world.getData();
             long state = ((java.util.concurrent.atomic.AtomicLong) seedField.get(random)).get();
@@ -1109,6 +1143,401 @@ public final class ServerProbe {
         }
     }
 
+
+    /** Timed block uses (levers, buttons, doors, trapdoors): {tick, x, y, z} - Block.use with no player (D81). */
+    static final java.util.List<int[]> circuitUses = new java.util.ArrayList<int[]>();
+    static long[] lastAreaHash;
+
+    static void useBlock(net.minecraft.world.World world, int x, int y, int z) {
+        int id = world.getBlock(x, y, z);
+        if (id > 0) net.minecraft.block.Block.BY_ID[id].use(world, x, y, z, null, 1, 0.5F, 0.5F, 0.5F);
+    }
+
+    static void act(java.util.List<String> lines, int t, int x, int y, int z, int id, int meta) {
+        circuitActs.add(new int[]{t, x, y, z, id, meta});
+        lines.add("circact i:" + t + " i:" + x + " i:" + y + " i:" + z + " i:" + id + " i:" + meta);
+    }
+
+    static void use(java.util.List<String> lines, int t, int x, int y, int z) {
+        circuitUses.add(new int[]{t, x, y, z});
+        lines.add("circuse i:" + t + " i:" + x + " i:" + y + " i:" + z);
+    }
+
+    static void drop(java.util.List<String> lines, int t, int x, int y, int z, int id, int count) {
+        // an item entity at (x + 0.5, y + 1.25, z + 0.5) before tick t (circuitEntities / dropItem)
+        int[] a = {t, x, y, z, id, count};
+        circuitEntities.add(a);
+        lines.add("circentity i:" + t + " i:" + x + " i:" + y + " i:" + z + " i:" + id + " i:" + count);
+    }
+
+    /** A pulse on a redstone block at (x, y, z): on before tick t, off before tick t + len (set to air). */
+    static void pulse(java.util.List<String> lines, int t, int len, int x, int y, int z) {
+        act(lines, t, x, y, z, 152, 0);
+        act(lines, t + len, x, y, z, 0, 0);
+    }
+
+    /**
+     * Option "redstone" (D81; set-ups recorded like "circuits", with the entity ticks and the boot Random): 96 areas of
+     * 8 x 8 cells, 16 contraption kinds (k % 16, six variants each by k / 16 and Random(101)), on a stone floor at y 199:
+     * 0 quasi-connectivity of a piston (sources beside / into the cell above it, update-based activation by blocks placed
+     * beside it later); 1 the same for a dispenser or dropper; 2 a sticky piston given 1, 2, 3, 4 and 10 tick pulses;
+     * 3 pulse shaping (pulses of 1..8 ticks through repeaters of delay 1..4 and a torch, into lamps); 4 clocks (a
+     * two-repeater loop, a subtracting-comparator loop, a torch-repeater loop that may burn out); 5 a piston pushing a
+     * block carrying a wire / torch / lever / repeater / comparator, or a redstone block into a lamp's and another
+     * piston's reach; 6 a double piston extender (the second piston powered by quasi-connectivity); 7 an Etho hopper
+     * clock; 8 lamps on short pulses; 9 note blocks on stone / sand / glass / planks; 10 TNT ignited by redstone; 11
+     * doors, trapdoors and fence gates by redstone and by use; 12 a lever and buttons used, a dispenser shooting arrows
+     * into a wooden button; 13 pressure plates with items dropped on them; 14 tripwire with items; 15 daylight sensors.
+     */
+    static void redstoneSetups(net.minecraft.world.World world, java.util.List<String> lines) {
+        java.util.Random r = new java.util.Random(101);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        final int N = 8;
+        int pins = 0;
+        for (int k = 0; k < 96; k++) {
+            int ax = sx - 60 + 11 * (k % 10), az = sz - 40 + 11 * (k / 10);
+            circuitAreas.add(new int[]{ax, az});
+            lines.add("circarea i:" + ax + " i:" + az + " i:" + N);
+            for (int x = ax - 1; x <= ax + N; x++)
+                for (int z = az - 1; z <= az + N; z++) set(world, lines, x, 199, z, 1, 0);
+            int kind = k % 16, v = k / 16;
+            int ox = ax, oz = az;
+            switch (kind) {
+                case 0: case 1: {
+                    // the machine M at (ox + 3, 200, oz + 3) facing east; the cell above it stays air
+                    int mx = ox + 3, mz = oz + 3;
+                    boolean sticky = kind == 0 && r.nextBoolean();
+                    int id = kind == 0 ? (sticky ? 33 : 29) : (v % 2 == 0 ? 23 : 158);
+                    if (kind == 0 && r.nextBoolean()) set(world, lines, mx + 1, 200, mz, 1, 0); // something to push
+                    if (kind == 1) set(world, lines, mx + 1, 200, mz, 54, 0); // a chest to drop into
+                    set(world, lines, mx, 200, mz, id, 5);
+                    if (kind == 1) {
+                        lines.add("circmeta i:" + mx + " i:200 i:" + mz + " i:5");
+                        world.setBlockMetadata(mx, 200, mz, 5, 2);
+                        pinDispenser(world, lines, mx, 200, mz, 6000 + pins++);
+                        int[] ids = {4, 262, 332, 1};
+                        for (int j = 0; j < 3; j++) putItem(world, lines, 0, mx, 200, mz, r.nextInt(9), ids[r.nextInt(4)], 1 + r.nextInt(8));
+                    }
+                    int s = v % 4;
+                    int px, py, pz; // the power source cell (a redstone block switched)
+                    if (s == 0) {
+                        // a redstone block beside the cell above M (no update reaches M)
+                        px = mx; py = 201; pz = mz - 1;
+                    } else if (s == 1) {
+                        // a repeater on the block behind M, facing east into the cell above M
+                        set(world, lines, mx - 1, 200, mz, 1, 0);
+                        set(world, lines, mx - 2, 200, mz, 1, 0);
+                        set(world, lines, mx - 1, 201, mz, 93, 1 | (r.nextInt(4) << 2));
+                        px = mx - 2; py = 201; pz = mz;
+                    } else if (s == 2) {
+                        // a wire on the block behind M, pointing east into the cell above M
+                        set(world, lines, mx - 1, 200, mz, 1, 0);
+                        set(world, lines, mx - 2, 200, mz, 1, 0);
+                        set(world, lines, mx - 1, 201, mz, 55, 0);
+                        px = mx - 2; py = 201; pz = mz;
+                    } else {
+                        // a torch on the block behind M (lit unless that block is powered by a repeater)
+                        set(world, lines, mx - 1, 200, mz, 1, 0);
+                        set(world, lines, mx - 1, 201, mz, 76, 5);
+                        set(world, lines, mx - 2, 200, mz, 93, 1);
+                        px = mx - 3; py = 200; pz = mz;
+                    }
+                    int t0 = 2 + r.nextInt(3);
+                    act(lines, t0, px, py, pz, 152, 0);
+                    // an update beside M (a stone placed north of it) a while later, the source removed, another update
+                    act(lines, t0 + 12, mx, 200, mz - 1, 1, 0);
+                    act(lines, t0 + 30, px, py, pz, 0, 0);
+                    act(lines, t0 + 44, mx, 200, mz - 1, 0, 0);
+                    // and once more with the update first, then the power
+                    act(lines, t0 + 60, mx, 200, mz + 1, 1, 0);
+                    act(lines, t0 + 70, px, py, pz, 152, 0);
+                    act(lines, t0 + 90, px, py, pz, 0, 0);
+                    act(lines, t0 + 100, mx, 200, mz + 1, 0, 0);
+                    break;
+                }
+                case 2: {
+                    int mx = ox + 2, mz = oz + 3;
+                    boolean sticky = v < 4;
+                    set(world, lines, mx, 200, mz, sticky ? 33 : 29, 5);
+                    set(world, lines, mx + 1, 200, mz, 1, 0);
+                    if (v % 2 == 1) set(world, lines, mx + 2, 200, mz, 4, 0);
+                    int[] lens = {1, 2, 3, 4, 10, 1, 2};
+                    int t = 3;
+                    for (int len : lens) {
+                        pulse(lines, t, len, mx - 1, 200, mz);
+                        t += 14 + r.nextInt(6);
+                    }
+                    break;
+                }
+                case 3: {
+                    // lanes z = oz .. oz + 3: source, wire, repeater (delay 1..4), wire, lamp; lane oz + 5: a torch inverter
+                    for (int lane = 0; lane < 4; lane++) {
+                        int z = oz + lane;
+                        set(world, lines, ox + 1, 200, z, 55, 0);
+                        set(world, lines, ox + 2, 200, z, 93, 1 | (lane << 2));
+                        set(world, lines, ox + 3, 200, z, 55, 0);
+                        set(world, lines, ox + 4, 200, z, 123, 0);
+                    }
+                    set(world, lines, ox + 1, 200, oz + 5, 55, 0);
+                    set(world, lines, ox + 2, 200, oz + 5, 1, 0);
+                    set(world, lines, ox + 3, 200, oz + 5, 76, 1);
+                    set(world, lines, ox + 4, 200, oz + 5, 55, 0);
+                    set(world, lines, ox + 5, 200, oz + 5, 123, 0);
+                    int[] lens = {1, 2, 3, 5, 8, 1, 4};
+                    int t = 3;
+                    for (int len : lens) {
+                        for (int lane = 0; lane < 4; lane++) pulse(lines, t, len, ox, 200, oz + lane);
+                        pulse(lines, t, len, ox, 200, oz + 5);
+                        t += 16 + r.nextInt(8);
+                    }
+                    break;
+                }
+                case 4: {
+                    // a two-repeater loop (delays d1, d2) started by a short pulse
+                    int d1 = v % 2, d2 = (v / 2) % 2;
+                    set(world, lines, ox + 1, 200, oz, 55, 0);
+                    set(world, lines, ox + 1, 200, oz + 1, 55, 0);
+                    set(world, lines, ox + 2, 200, oz, 93, 1 | (d1 << 2));
+                    set(world, lines, ox + 2, 200, oz + 1, 93, 3 | (d2 << 2));
+                    set(world, lines, ox + 3, 200, oz, 55, 0);
+                    set(world, lines, ox + 3, 200, oz + 1, 55, 0);
+                    pulse(lines, 3, 1 + (v % 3), ox, 200, oz);
+                    // a subtracting comparator feeding its own side
+                    set(world, lines, ox, 200, oz + 3, 152, 0);
+                    set(world, lines, ox + 1, 200, oz + 3, 149, 1 | 4);
+                    set(world, lines, ox + 2, 200, oz + 3, 55, 0);
+                    set(world, lines, ox + 2, 200, oz + 4, 55, 0);
+                    set(world, lines, ox + 1, 200, oz + 4, 55, 0);
+                    // a torch-repeater loop: torch T on the west face of block B (ox + 7, oz + 6); its wire runs west,
+                    // north, through a repeater (delay d) east, then south into B (a dead end pointing at it); the two
+                    // runs are kept a cell apart. With a short delay the torch burns out.
+                    int d = v % 4;
+                    set(world, lines, ox + 7, 200, oz + 6, 1, 0);
+                    set(world, lines, ox + 6, 200, oz + 6, 76, 2);
+                    set(world, lines, ox + 5, 200, oz + 6, 55, 0);
+                    set(world, lines, ox + 4, 200, oz + 6, 55, 0);
+                    set(world, lines, ox + 4, 200, oz + 5, 55, 0);
+                    set(world, lines, ox + 4, 200, oz + 4, 55, 0);
+                    set(world, lines, ox + 5, 200, oz + 4, 93, 1 | (d << 2));
+                    set(world, lines, ox + 6, 200, oz + 4, 55, 0);
+                    set(world, lines, ox + 7, 200, oz + 4, 55, 0);
+                    set(world, lines, ox + 7, 200, oz + 5, 55, 0);
+                    break;
+                }
+                case 5: {
+                    int mx = ox + 1, mz = oz + 2;
+                    set(world, lines, mx, 200, mz, 29, 5);
+                    set(world, lines, mx + 1, 200, mz, 1, 0);
+                    int[][] tops = {{55, 0}, {76, 5}, {69, 5}, {93, 1}, {149, 1}, {0, 0}};
+                    int[] top = tops[v];
+                    if (top[0] != 0) set(world, lines, mx + 1, 201, mz, top[0], top[1]);
+                    if (v == 5) {
+                        // a redstone block pushed next to a lamp and a second piston
+                        set(world, lines, mx + 1, 200, mz, 152, 0);
+                        set(world, lines, mx + 3, 200, mz, 123, 0);
+                        set(world, lines, mx + 2, 200, mz + 1, 29, 3);
+                        set(world, lines, mx + 2, 200, mz + 2, 1, 0);
+                    }
+                    pulse(lines, 2, 30, mx - 1, 200, mz);
+                    pulse(lines, 50, 20, mx - 1, 200, mz);
+                    break;
+                }
+                case 6: {
+                    // a double piston extender: sticky A pushes sticky B and the stone S; B is powered through the
+                    // cell above it (quasi-connectivity, updated by A's moves), A by a redstone block behind it
+                    int mx = ox + 1, mz = oz + 3;
+                    set(world, lines, mx, 200, mz, 33, 5);
+                    set(world, lines, mx + 1, 200, mz, v % 3 == 2 ? 29 : 33, 5);
+                    set(world, lines, mx + 2, 200, mz, 1, 0);
+                    int[][] seqs = {{2, 10, 20, 30}, {2, 3, 12, 13}, {2, 2, 14, 14}, {2, 4, 6, 8}, {2, 12, 12, 30}, {2, 10, 11, 12}};
+                    int[] q = seqs[v];
+                    act(lines, q[0], mx - 1, 200, mz, 152, 0);        // A on
+                    act(lines, q[1], mx + 1, 201, mz + 1, 152, 0);    // B on (beside the cell above B)
+                    act(lines, q[2], mx + 1, 201, mz + 1, 0, 0);      // B off
+                    act(lines, q[3], mx - 1, 200, mz, 0, 0);          // A off
+                    // again, the other way round
+                    act(lines, 60, mx + 1, 201, mz + 1, 152, 0);
+                    act(lines, 70, mx - 1, 200, mz, 152, 0);
+                    act(lines, 80, mx - 1, 200, mz, 0, 0);
+                    act(lines, 90, mx + 1, 201, mz + 1, 0, 0);
+                    act(lines, 100, mx + 3, 200, mz, 1, 0);           // an update beside B's row
+                    act(lines, 110, mx + 3, 200, mz, 0, 0);
+                    break;
+                }
+                case 7: {
+                    // hoppers A (east) and B (west) into each other, comparators reading them, each output wire ending
+                    // pointing into the other hopper
+                    int ax0 = ox + 2, bz = oz + 2;
+                    set(world, lines, ax0, 200, bz, 154, 5);
+                    set(world, lines, ax0 + 1, 200, bz, 154, 4);
+                    set(world, lines, ax0, 200, bz - 1, 149, 0);
+                    int[][] wa = {{ax0, bz - 2}, {ax0 + 1, bz - 2}, {ax0 + 2, bz - 2}, {ax0 + 3, bz - 2}, {ax0 + 3, bz - 1}, {ax0 + 3, bz}, {ax0 + 2, bz}};
+                    for (int[] c : wa) set(world, lines, c[0], 200, c[1], 55, 0);
+                    set(world, lines, ax0 + 1, 200, bz + 1, 149, 2);
+                    int[][] wb = {{ax0 + 1, bz + 2}, {ax0, bz + 2}, {ax0 - 1, bz + 2}, {ax0 - 2, bz + 2}, {ax0 - 2, bz + 1}, {ax0 - 2, bz}, {ax0 - 1, bz}};
+                    for (int[] c : wb) set(world, lines, c[0], 200, c[1], 55, 0);
+                    int n = 1 + v;
+                    putItem(world, lines, 0, ax0, 200, bz, 0, 4, n);
+                    break;
+                }
+                case 8: {
+                    // lamps: lane oz: wire -> lamp; lane oz + 2: wire -> stone -> lamp (through a block); lane oz + 4:
+                    // a torch under a lamp, the torch's block powered by the wire
+                    set(world, lines, ox + 1, 200, oz, 55, 0);
+                    set(world, lines, ox + 2, 200, oz, 123, 0);
+                    set(world, lines, ox + 1, 200, oz + 2, 55, 0);
+                    set(world, lines, ox + 2, 200, oz + 2, 1, 0);
+                    set(world, lines, ox + 3, 200, oz + 2, 123, 0);
+                    set(world, lines, ox + 1, 200, oz + 4, 55, 0);
+                    set(world, lines, ox + 2, 200, oz + 4, 1, 0);
+                    set(world, lines, ox + 2, 201, oz + 4, 76, 5);
+                    set(world, lines, ox + 2, 202, oz + 4, 123, 0);
+                    int[] lens = {1, 2, 3, 6, 1, 1, 2};
+                    int t = 3;
+                    for (int len : lens) {
+                        for (int lane = 0; lane <= 4; lane += 2) pulse(lines, t, len, ox, 200, oz + lane);
+                        t += 12 + r.nextInt(4 + v);
+                    }
+                    break;
+                }
+                case 9: {
+                    int[] bases = {1, 12, 20, 5};
+                    for (int j = 0; j < 4; j++) {
+                        int z = oz + 2 * j;
+                        set(world, lines, ox + 3, 199, z, bases[(j + v) % 4], 0);
+                        set(world, lines, ox + 3, 200, z, 25, 0);
+                        set(world, lines, ox + 2, 200, z, 55, 0);
+                        set(world, lines, ox + 1, 200, z, 55, 0);
+                    }
+                    int t = 3;
+                    for (int j = 0; j < 6; j++) {
+                        pulse(lines, t, 1 + r.nextInt(4), ox, 200, oz + 2 * (j % 4));
+                        t += 5 + r.nextInt(10);
+                    }
+                    break;
+                }
+                case 10: {
+                    int tx = ox + 4, tz = oz + 4;
+                    set(world, lines, tx, 200, tz, 46, 0);
+                    if (v % 2 == 0) {
+                        set(world, lines, tx - 1, 200, tz, 55, 0);
+                        set(world, lines, tx - 2, 200, tz, 55, 0);
+                        act(lines, 4 + v, tx - 3, 200, tz, 152, 0);
+                    } else {
+                        act(lines, 4 + v, tx - 1, 200, tz, v == 1 ? 152 : 76, v == 1 ? 0 : 5);
+                    }
+                    break;
+                }
+                case 11: {
+                    // a wooden door (lower / upper) at ox + 2, an iron door at ox + 5, a trapdoor at (ox + 2, 201, oz + 5)
+                    // on the block east of it, a fence gate at (ox + 5, 200, oz + 5)
+                    set(world, lines, ox + 2, 200, oz + 2, 64, v % 4);
+                    set(world, lines, ox + 2, 201, oz + 2, 64, 8 | (v % 2));
+                    set(world, lines, ox + 5, 200, oz + 2, 71, (v + 1) % 4);
+                    set(world, lines, ox + 5, 201, oz + 2, 71, 8);
+                    set(world, lines, ox + 3, 201, oz + 5, 1, 0);
+                    set(world, lines, ox + 2, 201, oz + 5, 96, 2 | (v % 2 == 0 ? 8 : 0));
+                    set(world, lines, ox + 5, 200, oz + 5, 107, v % 4);
+                    int t = 3;
+                    pulse(lines, t, 10, ox + 1, 200, oz + 2);          // the wooden door: a redstone block beside the lower half
+                    pulse(lines, t + 15, 10, ox + 6, 201, oz + 2);     // the iron door: beside the upper half
+                    pulse(lines, t + 30, 10, ox + 1, 201, oz + 5);     // the trapdoor
+                    pulse(lines, t + 45, 10, ox + 6, 200, oz + 5);     // the gate
+                    // a torch placed and removed beside the wooden door (a signal source neighbour that is not powering)
+                    act(lines, t + 60, ox + 3, 200, oz + 2, 76, 5);
+                    act(lines, t + 70, ox + 3, 200, oz + 2, 0, 0);
+                    use(lines, t + 80, ox + 2, 200 + (v % 2), oz + 2);
+                    use(lines, t + 85, ox + 2, 201, oz + 5);
+                    use(lines, t + 90, ox + 5, 200, oz + 2);
+                    pulse(lines, t + 95, 10, ox + 1, 200, oz + 2);
+                    if (v >= 4) act(lines, t + 120, ox + 3, 201, oz + 5, 0, 0); // the trapdoor loses its block
+                    break;
+                }
+                case 12: {
+                    // a lever on the floor into a wire and a lamp; a stone button on a block, its lamp beyond; a wooden
+                    // button shot at by a dispenser from the east
+                    set(world, lines, ox + 1, 200, oz + 1, 69, 5 | (v % 2 == 0 ? 0 : 8));
+                    set(world, lines, ox + 2, 200, oz + 1, 55, 0);
+                    set(world, lines, ox + 3, 200, oz + 1, 123, 0);
+                    set(world, lines, ox + 1, 199, oz, 123, 0); // beside the floor block the lever stands on
+                    set(world, lines, ox + 3, 200, oz + 3, 1, 0);
+                    set(world, lines, ox + 2, 200, oz + 3, 77, 2);
+                    set(world, lines, ox + 4, 200, oz + 3, 123, 0);
+                    set(world, lines, ox + 3, 200, oz + 5, 1, 0);
+                    set(world, lines, ox + 4, 200, oz + 5, 143, 1);
+                    set(world, lines, ox + 2, 200, oz + 5, 123, 0);
+                    set(world, lines, ox + 7, 200, oz + 5, 23, 4);
+                    lines.add("circmeta i:" + (ox + 7) + " i:200 i:" + (oz + 5) + " i:4");
+                    world.setBlockMetadata(ox + 7, 200, oz + 5, 4, 2);
+                    pinDispenser(world, lines, ox + 7, 200, oz + 5, 6000 + pins++);
+                    putItem(world, lines, 0, ox + 7, 200, oz + 5, 4, 262, 2 + v);
+                    use(lines, 3, ox + 1, 200, oz + 1);
+                    use(lines, 20 + v, ox + 1, 200, oz + 1);
+                    use(lines, 5, ox + 2, 200, oz + 3);
+                    use(lines, 15 + v, ox + 2, 200, oz + 3);
+                    use(lines, 60, ox + 2, 200, oz + 3);
+                    pulse(lines, 8, 3, ox + 7, 201, oz + 5);
+                    pulse(lines, 70 + 5 * v, 3, ox + 7, 201, oz + 5);
+                    pulse(lines, 160, 3, ox + 7, 201, oz + 5);
+                    break;
+                }
+                case 13: {
+                    // plates power the floor block under them too: a lamp beside that block (y 199) shows it
+                    int[] plates = {70, 72, 147, 148};
+                    for (int j = 0; j < 4; j++) {
+                        int x = ox + 2 * j;
+                        set(world, lines, x, 200, oz + 2, plates[j]);
+                        set(world, lines, x, 200, oz + 3, 55, 0);
+                        set(world, lines, x, 200, oz + 4, 123, 0);
+                        set(world, lines, x, 199, oz + 1, 123, 0);
+                    }
+                    int[] counts = {1, 20, 64, 15, 150};
+                    for (int j = 0; j < 4; j++) {
+                        int x = ox + 2 * j;
+                        int t = 2 + r.nextInt(5);
+                        drop(lines, t, x, 199, oz + 2, 4, counts[(j + v) % 5]);
+                        if (r.nextInt(2) == 0) drop(lines, t + 30 + r.nextInt(40), x, 199, oz + 2, 1, counts[(j + v + 1) % 5]);
+                        // the weighted plates get two full stacks later (sums that tell the weights apart)
+                        if (j >= 2 && v % 2 == 0) {
+                            drop(lines, t + 100, x, 199, oz + 2, 4, 64);
+                            drop(lines, t + 101, x, 199, oz + 2, 1, 64);
+                        }
+                    }
+                    break;
+                }
+                case 14: {
+                    // hook A on the block at ox facing east, string ox + 2 .. ox + 5, hook B on the block at ox + 7; lamps
+                    // beside the hooks' blocks
+                    int z = oz + 3;
+                    set(world, lines, ox, 200, z, 1, 0);
+                    set(world, lines, ox + 7, 200, z, 1, 0);
+                    set(world, lines, ox, 200, z + 1, 123, 0);
+                    set(world, lines, ox + 7, 200, z + 1, 123, 0);
+                    set(world, lines, ox + 1, 200, z, 131, 3);
+                    set(world, lines, ox + 6, 200, z, 131, 1);
+                    for (int x = ox + 2; x <= ox + 5; x++) set(world, lines, x, 200, z, 132, 0);
+                    drop(lines, 4 + v, ox + 2 + r.nextInt(4), 199, z, 4, 1 + r.nextInt(3));
+                    if (v % 2 == 0) drop(lines, 60 + v, ox + 2 + r.nextInt(4), 199, z, 1, 1);
+                    if (v >= 4) act(lines, 90, ox + 3, 200, z, 0, 0); // the string cut
+                    break;
+                }
+                case 15: {
+                    set(world, lines, ox + 2, 200, oz + 2, 151, 0);
+                    set(world, lines, ox + 3, 200, oz + 2, 123, 0);
+                    set(world, lines, ox + 2, 200, oz + 3, 149, 2 | (v % 2 == 0 ? 0 : 4));
+                    set(world, lines, ox + 2, 200, oz + 4, 55, 0);
+                    set(world, lines, ox + 2, 200, oz + 5, 123, 0);
+                    if (v >= 3) act(lines, 100, ox + 2, 202, oz + 2, 1, 0); // shaded later
+                    break;
+                }
+            }
+        }
+    }
+
+    private static void set(net.minecraft.world.World world, java.util.List<String> lines, int x, int y, int z, int id) {
+        set(world, lines, x, y, z, id, 0);
+    }
+
     static void chickenSetups(net.minecraft.world.World world, java.util.List<String> lines) {
         java.util.Random r = new java.util.Random(97);
         int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
@@ -1584,6 +2013,11 @@ public final class ServerProbe {
                         int bid = world.getBlock(x, y, z);
                         if (bid == 149 || bid == 150)
                             h = h * 31 + ((net.minecraft.block.entity.ComparatorBlockEntity) world.getBlockEntity(x, y, z)).getOutputSignal();
+                        if (bid == 25) {
+                            net.minecraft.block.entity.NoteBlockBlockEntity nb = (net.minecraft.block.entity.NoteBlockBlockEntity) world.getBlockEntity(x, y, z);
+                            h = h * 31 + (nb.powered ? 1 : 0);
+                            h = h * 31 + nb.note;
+                        }
                         if (bid == 54 || bid == 146 || bid == 23 || bid == 158 || bid == 154) {
                             net.minecraft.inventory.Inventory inv = (net.minecraft.inventory.Inventory) world.getBlockEntity(x, y, z);
                             if (bid == 154) h = h * 31 + cooldownOf(inv);

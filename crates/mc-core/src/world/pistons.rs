@@ -86,6 +86,8 @@ impl World {
         }
         match e.block {
             STICKY_PISTON | PISTON => self.piston_do_event(e.block, e.x, e.y, e.z, e.kind, e.data),
+            // NoteBlock.doEvent: the sound and particle (clients only)
+            25 => true,
             other => panic!("Block.doEvent of block {other} not ported yet"),
         }
     }

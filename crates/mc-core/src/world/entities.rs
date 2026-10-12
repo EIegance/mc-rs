@@ -957,6 +957,11 @@ impl World {
 
     /// `Entity.checkBlockCollisions`: `onEntityCollision` of every block the box (shrunk by 0.001) touches.
     pub(super) fn check_block_collisions(&mut self, e: &mut EntityBase, damage: &mut Vec<f32>) {
+        // the entity is ticked on a copy (tick_entity): the blocks it touches (plates, tripwire, buttons) look the
+        // entities up in the map, so its live state goes there first - vanilla's block sees the moved entity
+        if let Some(live) = self.entity_map.get_mut(&e.id) {
+            *live.base_mut() = e.clone();
+        }
         let x0 = floor_d(e.shape.min_x + 0.001);
         let y0 = floor_d(e.shape.min_y + 0.001);
         let z0 = floor_d(e.shape.min_z + 0.001);
@@ -979,7 +984,10 @@ impl World {
                             e.velocity_x *= 0.4;
                             e.velocity_z *= 0.4;
                         }
-                        id @ (70 | 72 | 147 | 148 | 132 | 143 | 28 | 90 | 119) => {
+                        id @ (70 | 72 | 147 | 148) => self.plate_entity_collision(id, x, y, z),
+                        132 => self.tripwire_entity_collision(x, y, z),
+                        143 => self.button_entity_collision(143, x, y, z),
+                        id @ (28 | 90 | 119) => {
                             panic!("an entity touching block {id} (onEntityCollision) is not ported")
                         }
                         77 => {} // stone button: only wooden ones (143) react

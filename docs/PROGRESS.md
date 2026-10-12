@@ -3,6 +3,21 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 34 — 2026-10-11: redstone contraptions (D81)
+
+### What changed
+- `world/redstone_io.rs` (levers, buttons, plates, tripwire, note blocks, trapdoors, daylight sensors by use / entity / signal);
+  suite `worldredstone` (96 contraption areas); the live entity is visible to block collisions.
+
+### Verified
+- `worldredstone` identical every tick for 600 ticks; all differential suites pass; clippy clean.
+- Mutation re-run with the fixed harness: D81 29/41 killed (survivors classified). D71-D79 mutant claims are still void (D80).
+
+### Next 3 steps
+1. Re-run the D72-D79 mutant sets (D80), strengthening suites where a survivor is real.
+2. Spiders (old AI), then lava / drowning / void damage for living entities; experience orbs.
+3. Daylight sensor and heavy-plate coverage in the redstone suite; ray tracing through remaining shapes.
+
 ## Session 33 — 2026-10-11: skeletons, creepers; mutation harness correction (D79, D80)
 
 ### What changed

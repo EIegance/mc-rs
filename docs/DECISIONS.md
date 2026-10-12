@@ -1517,3 +1517,34 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
 - **To do:** re-run the sets for D72-D79 (lists: the session scratchpad's `mut_*.py`, or rebuild them from the
   D-entries), explain or close every survivor (more oracle set-ups where a branch is unreached), then replace the
   "N of N mutants caught" claims in D71-D79 and FIDELITY.md.
+
+## D81. Redstone inputs and outputs, and a contraption suite
+- **What:** `world/redstone_io.rs`: `use` of levers, stone / wooden buttons, wooden doors and trapdoors (no player; sound
+  events not modelled), button ticks (stone release 20, wooden 30) and arrows pressing wooden buttons, pressure plates
+  (stone: living entities; wooden: any entity; weighted gold / iron: item counts, **weights 64 and 640 in 1.6.4** - the
+  wiki's 15 / 150 are later - `ceil(min(w, n) / w * 15)`, tick rate 10, neighbours updated around and below), tripwire
+  (collision, 10-tick re-check, hooks told), note blocks (`NoteBlockBlockEntity` now holds `note` and `powered`; a block
+  event on a rising edge), trapdoors by signal (and removal when unsupported), daylight sensors (block entity ticking every
+  20th world tick; `round(light * cos(eased sun angle))` as `floor(x + 0.5)`). `Entity.checkBlockCollisions` now sees the
+  live entity (entities tick on a copy), so plates and tripwire react to entities that moved this tick. Trapdoors drop themselves.
+- **Quasi-connectivity** needed no new code: `piston_should_extend` and the dispenser check already read the cell above
+  and its neighbours (`getSignal(x, y + 1, z, ...)` two high included) exactly as `PistonBaseBlock.isGettingPower`; the
+  suite is what proves it. Block updates are sent in vanilla's order (-x, +x, -y, +y, -z, +z), scheduled ticks run before
+  block events, pistons move on events: all already in the port and now exercised by these contraptions.
+- **Oracle:** suite `worldredstone` (variant "redstone", boot Random, entity ticks, 600 ticks, `ServerProbe.redstoneSetups`):
+  96 areas of 16 kinds - quasi-connectivity of pistons and dispensers / droppers by four source types and update-based
+  activation; sticky pulses of 1..10 ticks; pulse shaping through repeaters and a torch into lamps; clocks (repeater loop,
+  subtracting comparator, torch-repeater loop); a piston moving wire / torch / lever / repeater / comparator / a redstone
+  block; a double piston extender powered by quasi-connectivity; an Etho hopper clock; lamps; note blocks on four floors;
+  TNT by redstone; doors, trapdoors and gates by signal and `use`; levers and buttons (and a dispenser shooting a wooden
+  button); plates with dropped items; tripwire with items; daylight sensors. The golden also records the pending scheduled
+  ticks (`pendinglist`) and each area's cells when its hash changes (`circareadump`), so a divergence prints vanilla's and
+  the port's blocks side by side. Every tick identical (blocks, metadata, comparator / note / container state, pending ticks,
+  World.random, Math.random, entity hashes, moving blocks). Found by it: the plate weights, the live-entity lookup, the
+  trapdoor drop.
+- **Mutants (41, fixed harness, D80):** 29 killed. Survivors: equivalent - the flags 2 vs 3 of button / door `setBlockMetadata`
+  (client notification only), the trapdoor drop / remove order (the drop uses the saved metadata), the note block's
+  instrument for sand and its block-event result (sound only), the sensor's `- ambientDarkness` (0 in this world);
+  killed by `worldcircuits` instead - locked repeaters ignoring their side input, the wire's `z + 1` update; not exercised
+  here - quasi-connectivity two blocks up and a piston's own cell, the heavy plate's weight bucket, the pressed button's
+  box depth, the sensor's 20-tick period and sun-angle easing, a sensor's direct signal.

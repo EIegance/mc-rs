@@ -209,6 +209,10 @@ impl World {
                 self.get_block_entity(x, y, z);
                 0
             }
+            // DaylightDetectorBlock: getSignal = the metadata, no direct signal
+            151 => {
+                if direct { 0 } else { self.get_block_metadata(x, y, z) }
+            }
             // RedstoneBlock: getSignal 15, no direct signal
             152 => {
                 if direct { 0 } else { 15 }
@@ -260,7 +264,7 @@ impl World {
     }
 
     /// `dropItems(world, x, y, z, metadata, 0)` then `World.removeBlock(x, y, z)`.
-    fn drop_and_remove(&mut self, x: i32, y: i32, z: i32) {
+    pub(super) fn drop_and_remove(&mut self, x: i32, y: i32, z: i32) {
         let id = self.get_block(x, y, z);
         let meta = self.get_block_metadata(x, y, z);
         self.drop_items(x, y, z, id, meta);
@@ -512,7 +516,7 @@ impl World {
 
     /// `TripwireBlock.updateTripwireHooks`: along +z then -x (`Facings` 0 and 1), up to 41 blocks of tripwire, a hook
     /// facing back gets `updateState`.
-    fn tripwire_update_hooks(&mut self, x: i32, y: i32, z: i32, meta: i32) {
+    pub(super) fn tripwire_update_hooks(&mut self, x: i32, y: i32, z: i32, meta: i32) {
         for f in 0..2usize {
             for i in 1..42 {
                 let (nx, nz) = (x + FX[f] * i, z + FZ[f] * i);

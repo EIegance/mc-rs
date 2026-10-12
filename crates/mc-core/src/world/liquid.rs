@@ -92,7 +92,7 @@ impl World {
             149 | 150 => self.comparator_neighbor_changed(id, x, y, z),
             154 => self.hopper_update_enabled(x, y, z),
             69 => self.lever_neighbor_changed(x, y, z),
-            70 | 72 => self.plate_neighbor_changed(x, y, z),
+            70 | 72 | 147 | 148 => self.plate_neighbor_changed(x, y, z),
             140 => self.flower_pot_neighbor_changed(x, y, z),
             // FenceGateBlock.neighborChanged: with a signal (or a signal source changing next to it) it opens / closes
             107 => {
@@ -114,6 +114,11 @@ impl World {
             }
             // RedstoneLampBlock.neighborChanged
             123 | 124 => self.lamp_update(id, x, y, z),
+            25 => self.note_neighbor_changed(x, y, z),
+            77 | 143 => self.button_neighbor_changed(x, y, z),
+            96 => self.trapdoor_neighbor_changed(x, y, z, _neighbor),
+            // DaylightDetectorBlock.neighborChanged: nothing
+            151 => {}
             // CarpetBlock.neighborChanged -> tryBreak: drops and removeBlock over air
             171 => {
                 if self.get_block(x, y - 1, z) == 0 {
@@ -276,6 +281,11 @@ impl World {
             12 | 13 => self.falling_block_try_fall(id, x, y, z),
             11 => self.lava_source_tick(x, y, z, random),
             131 => self.hook_tick(x, y, z),
+            132 => self.tripwire_tick(x, y, z),
+            70 | 72 | 147 | 148 => self.plate_tick(id, x, y, z),
+            77 | 143 => self.button_tick(id, x, y, z),
+            // DaylightDetectorBlock.tick: nothing
+            151 => {}
             // RedstoneLampBlock.tick: a lit lamp without a signal goes out (flags 2)
             124 => {
                 if !self.has_neighbor_signal(x, y, z) {
