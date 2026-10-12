@@ -1310,3 +1310,17 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   (77,807 nether bricks, 5 blaze spawners, 12 loot chests, nether wart) and every population feature. All identical; 12 of
   12 mutants caught.
 
+## D68. The End: generation and population
+- **What:** `mc_core::end::EndGenerator` = `TheEndChunkGenerator.getChunk`: the 3 x 33 x 3 grid with the island shape
+  `100 - sqrt(x^2 + z^2) * 8` (floats, clamped -100..80), the top faded to -3000 and the bottom to -30, interpolated over
+  8 x 4 x 8 cells to end stone; `buildSurfaces` only touches stone, which the End lacks (kept, a no-op); every biome THE_END
+  (9); `populateHeightMap` as the overworld. `ChunkSource::new_end`, `populate::populate_end`: the THE_END biome's
+  `EndIslandDecorator` with `World.random` - `placeVeins` (no stone to replace, but its draws happen; shared with the
+  overworld decorator now), a 1 in 5 obsidian pillar on end stone (height 6..37, radius 1..4, bedrock cap, an ender
+  crystal), and the ender dragon at chunk 0, 0 (its yaw drawn). The crystals and the dragon are recorded in
+  `World::end_entities` (entities are not ported; the saved chunks' entity lists are masked).
+- **Pinning:** the End's `World.random` is unseeded in vanilla: the probe seeds it (`endrandom`).
+- **Oracle:** `worldend` (ServerProbe mode `endworld`): 10 raw chunks (up to 3000, 3000) and the server's End, chunks -8..8
+  loaded in order: 289 saved chunks identical (6,555 obsidian blocks, 12 pillars, the dragon). 10 of 11 mutants caught;
+  the survivor is the scale noise, which vanilla computes and only feeds into an unused value.
+

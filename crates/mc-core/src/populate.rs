@@ -363,7 +363,13 @@ fn veins_linear(world: &mut World, rnd: &JavaRandom, x: i32, z: i32, count: i32,
 /// `FeatureDecorator.decorate()`, in vanilla's order.
 #[allow(clippy::too_many_arguments)]
 fn decorate(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps, x: i32, z: i32) {
-    // placeVeins
+    place_veins(world, rnd, x, z);
+    decorate_after_veins(world, rnd, d, x, z);
+}
+
+/// `FeatureDecorator.placeVeins()`: dirt, gravel, coal, iron, gold, redstone, diamond (linear heights), lapis
+/// (triangular), all replacing stone.
+fn place_veins(world: &mut World, rnd: &JavaRandom, x: i32, z: i32) {
     veins_linear(world, rnd, x, z, 20, 3, 32, 0, 128);
     veins_linear(world, rnd, x, z, 10, 13, 32, 0, 128);
     veins_linear(world, rnd, x, z, 20, 16, 16, 0, 128);
@@ -379,6 +385,10 @@ fn decorate(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps, x: i32, z: 
         let vz = z + rnd.next_int_bounded(16);
         VeinFeature::new(21, 6).place(world, rnd, vx, vy, vz);
     }
+}
+
+/// The rest of `FeatureDecorator.decorate()` after `placeVeins`.
+fn decorate_after_veins(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps, x: i32, z: i32) {
     let sand_patch = BlockPatchFeature { block: 12, size: 7 };
     for _ in 0..d.sand_patch_attempts {
         let px = x + rnd.next_int_bounded(16) + 8;
@@ -648,3 +658,73 @@ fn glowstone_cluster(world: &mut World, rnd: &JavaRandom, x: i32, y: i32, z: i32
         }
     }
 }
+
+/// `TheEndChunkGenerator.populateChunk`: the THE_END biome's `EndIslandDecorator.decorate` with `World.random`:
+/// `placeVeins` (they find no stone, but draw), then a 1 in 5 obsidian pillar at the surface (with an ender crystal
+/// on top: recorded, entities are not ported), and at chunk 0, 0 the ender dragon (recorded, its yaw drawn).
+pub fn populate_end(world: &mut World, cx: i32, cz: i32) {
+    world.fall_immediately = true;
+    let x = cx.wrapping_mul(16);
+    let z = cz.wrapping_mul(16);
+    let biome = world.get_biome(x + 16, z + 16).id;
+    assert_eq!(biome, 9, "the End's biome");
+    let random = world.random.clone();
+    let rnd: &JavaRandom = &random;
+    let fresh = world.source.as_mut().unwrap().decorating.insert(biome);
+    assert!(fresh, "RuntimeException: Already decorating!! (biome {biome})");
+    place_veins(world, rnd, x, z);
+    if rnd.next_int_bounded(5) == 0 {
+        let px = x + rnd.next_int_bounded(16) + 8;
+        let pz = z + rnd.next_int_bounded(16) + 8;
+        let py = world.get_surface_height(px, pz);
+        end_pillar(world, rnd, px, py, pz);
+    }
+    if x == 0 && z == 0 {
+        let yaw = rnd.next_float() * 360.0f32;
+        world.end_entities.push(("EnderDragon".to_string(), 0.0, 128.0, 0.0, yaw));
+    }
+    world.source.as_mut().unwrap().decorating.remove(&biome);
+    world.fall_immediately = false;
+}
+
+/// `EndPillarFeature(END_STONE).place`: on end stone, a pillar of obsidian (height 6..37, radius 1..4) where the whole
+/// disc below is end stone, capped by bedrock with an ender crystal.
+fn end_pillar(world: &mut World, rnd: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
+    const END_STONE: i32 = 121;
+    if !(world.get_block(x, y, z) == 0 && world.get_block(x, y - 1, z) == END_STONE) {
+        return false;
+    }
+    let height = rnd.next_int_bounded(32) + 6;
+    let r = rnd.next_int_bounded(4) + 1;
+    for bx in x - r..=x + r {
+        for bz in z - r..=z + r {
+            let (dx, dz) = (bx - x, bz - z);
+            if dx * dx + dz * dz <= r * r + 1 && world.get_block(bx, y - 1, bz) != END_STONE {
+                return false;
+            }
+        }
+    }
+    let mut by = y;
+    while by < y + height && by < 128 {
+        for bx in x - r..=x + r {
+            for bz in z - r..=z + r {
+                let (dx, dz) = (bx - x, bz - z);
+                if dx * dx + dz * dz <= r * r + 1 {
+                    world.set_block_with_metadata(bx, by, bz, 49, 0, 2);
+                }
+            }
+        }
+        by += 1;
+    }
+    let yaw = rnd.next_float() * 360.0f32;
+    world.end_entities.push((
+        "EnderCrystal".to_string(),
+        (x as f32 + 0.5f32) as f64,
+        (y + height) as f64,
+        (z as f32 + 0.5f32) as f64,
+        yaw,
+    ));
+    world.set_block_with_metadata(x, y + height, z, 7, 0, 2);
+    true
+}
+

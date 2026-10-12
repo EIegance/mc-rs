@@ -3,6 +3,20 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 26 — 2026-10-11: the End (D68)
+
+### What changed
+- `mc_core::end` (End terrain), `ChunkSource::new_end`, `populate_end` (veins, obsidian pillars, crystal and dragon
+  recorded); suite `worldend`. All three dimensions now generate and populate identically to the original.
+
+### Verified
+- 10 raw End chunks and 289 server-saved chunks identical; 10 of 11 mutants caught. Workspace tests and clippy clean.
+
+### Next 3 steps
+1. Nether / End ticking suites (lava spread in the Nether, fire on netherrack, no weather in either).
+2. The entity Random problem (an oracle agent making `Entity`'s `new Random()` deterministic) - then projectiles and mobs.
+3. Players: chunk loading around a moving player, then the network protocol (offline mode).
+
 ## Session 25 — 2026-10-11: the Nether world, fortresses (D66, D67)
 
 ### What changed

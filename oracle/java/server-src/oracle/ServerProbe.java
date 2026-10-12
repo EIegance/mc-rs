@@ -64,6 +64,33 @@ public final class ServerProbe {
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
                     args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers")) ? args[3] : "")));
+        boolean endWorld = args.length > 1 && args[1].equals("endworld");
+        if (endWorld) {
+            // Mode "endworld" (suite worldend): raw chunks from a fresh TheEndChunkGenerator (endraw), then the End's
+            // World.random (unseeded in vanilla: the End's population draws it) pinned and chunks -8..8 x (outer) / z
+            // loaded through the chunk cache; saved and dumped as endchunk records.
+            net.minecraft.server.world.ServerWorld ew = server.worlds[2];
+            net.minecraft.world.gen.chunk.TheEndChunkGenerator gen = new net.minecraft.world.gen.chunk.TheEndChunkGenerator(ew, ew.getSeed());
+            int[][] raw = {{0, 0}, {1, 0}, {0, -1}, {-3, 2}, {5, 5}, {-6, -7}, {12, 3}, {40, -40}, {-200, 31}, {3000, 3000}};
+            StringBuilder hx = new StringBuilder();
+            for (int[] c : raw) {
+                net.minecraft.world.chunk.WorldChunk ch = gen.getChunk(c[0], c[1]);
+                hx.setLength(0);
+                for (int x = 0; x < 16; x++)
+                    for (int z = 0; z < 16; z++)
+                        for (int y = 0; y < 128; y++) {
+                            int b = ch.getBlockAt(x, y, z) & 255;
+                            hx.append(Character.forDigit(b >> 4, 16)).append(Character.forDigit(b & 15, 16));
+                        }
+                tickLines.add("endraw i:" + c[0] + " i:" + c[1] + " x:" + hx);
+            }
+            java.lang.reflect.Field erf = Names.field(net.minecraft.world.World.class, "random");
+            erf.setAccessible(true);
+            ((java.util.Random) erf.get(ew)).setSeed(78L);
+            tickLines.add("endrandom l:78");
+            for (int cx = -8; cx <= 8; cx++)
+                for (int cz = -8; cz <= 8; cz++) ew.getChunkAt(cx, cz);
+        }
         boolean netherWorld = args.length > 1 && args[1].equals("netherworld");
         if (netherWorld) {
             // Mode "netherworld" (suite worldnetherpop): the Nether's World.random (unseeded in vanilla: fire placed by
@@ -80,8 +107,8 @@ public final class ServerProbe {
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
-            if (netherWorld) {
-                File[] nregions = new File("world/DIM-1/region").listFiles();
+            if (netherWorld || endWorld) {
+                File[] nregions = new File(netherWorld ? "world/DIM-1/region" : "world/DIM1/region").listFiles();
                 Arrays.sort(nregions);
                 for (File f : nregions) {
                     String[] p = f.getName().split("\\.");
@@ -95,12 +122,12 @@ public final class ServerProbe {
                             NbtCompound root = NbtIo.read(in);
                             in.close();
                             root.getCompound("Level").put("Entities", new NbtList());
-                            w.write("netherchunk i:" + (rx * 32 + x) + " i:" + (rz * 32 + z) + " " + hex(bytes(root)) + "\n");
+                            w.write((netherWorld ? "netherchunk" : "endchunk") + " i:" + (rx * 32 + x) + " i:" + (rz * 32 + z) + " " + hex(bytes(root)) + "\n");
                         }
                     r.close();
                 }
             }
-            File[] regions = netherWorld ? new File[0] : new File("world/region").listFiles();
+            File[] regions = netherWorld || endWorld ? new File[0] : new File("world/region").listFiles();
             Arrays.sort(regions);
             for (File f : regions) {
                 String[] p = f.getName().split("\\.");

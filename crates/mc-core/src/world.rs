@@ -258,6 +258,8 @@ pub struct World {
     pub be_list: Vec<(i32, i32, i32)>,
     /// The static `Item.random` (`new Random()`, unseeded): None until the oracle pins it.
     pub item_random: Option<JavaRandom>,
+    /// The End's entities made by population (ender crystals, the dragon): name, position, yaw. Entities are not ported.
+    pub end_entities: Vec<(String, f64, f64, f64, f32)>,
     /// Where they burnt out (statistics for the tests).
     pub torch_burnout_log: Vec<(i32, i32, i32)>,
     /// `Feature.notifyNeighbors` of the tree feature placing right now (true only while a sapling grows a tree).
@@ -346,6 +348,7 @@ impl World {
             ignore_furnace_removal: false,
             be_list: Vec::new(),
             item_random: None,
+            end_entities: Vec::new(),
             torch_burnout_log: Vec::new(),
             feature_notify: false,
             day_time: 0,
@@ -706,10 +709,14 @@ impl World {
         let world_random = &self.random;
         let source = self.source.as_mut().expect("no chunk source");
         let nether = source.nether.is_some();
-        let raw = match source.nether.as_mut() {
+        let raw = if let Some(n) = source.nether.as_mut() {
             // NetherChunkGenerator.getChunk: every biome is HELL; no height map pass (only the border light checks reset)
-            Some(n) => crate::overworld::RawChunk { blocks: n.generate(cx, cz), biomes: [crate::nether::HELL; 256] },
-            None => source.generator.generate(cx, cz),
+            crate::overworld::RawChunk { blocks: n.generate(cx, cz), biomes: [crate::nether::HELL; 256] }
+        } else if let Some(e) = source.end.as_mut() {
+            // TheEndChunkGenerator.getChunk: every biome is THE_END; populateHeightMap as the overworld
+            crate::overworld::RawChunk { blocks: e.generate(cx, cz), biomes: [crate::end::SKY; 256] }
+        } else {
+            source.generator.generate(cx, cz)
         };
         if source.place_structures {
             // getChunk: mineshaft, village, stronghold, temple scans (their starts are created here)
@@ -783,6 +790,8 @@ impl World {
             }
             if self.source.as_ref().is_some_and(|s| s.nether.is_some()) {
                 crate::populate::populate_nether(self, cx, cz);
+            } else if self.source.as_ref().is_some_and(|s| s.end.is_some()) {
+                crate::populate::populate_end(self, cx, cz);
             } else {
                 crate::populate::populate_chunk(self, cx, cz);
             }
@@ -1365,6 +1374,8 @@ pub struct ChunkSource {
     pub generator: OverworldGenerator,
     /// The Nether's generator (then `structures` holds only the fortress): `NetherChunkGenerator`.
     pub nether: Option<crate::nether::NetherGenerator>,
+    /// The End's generator: `TheEndChunkGenerator` (no structures).
+    pub end: Option<crate::end::EndGenerator>,
     pub seed: i64,
     /// `placeStructures` (server.properties `generate-structures`).
     pub place_structures: bool,
@@ -1387,6 +1398,7 @@ impl ChunkSource {
         Self {
             generator: OverworldGenerator::new(seed, generator_type),
             nether: None,
+            end: None,
             seed,
             place_structures,
             big_oaks: HashMap::new(),
@@ -1411,6 +1423,14 @@ impl ChunkSource {
         let mut s = Self::new(seed, crate::biome_layer::WorldGeneratorType::Default, true);
         s.nether = Some(crate::nether::NetherGenerator::new(seed));
         s.structures = vec![Some(crate::structure::StructureFeature::new(crate::structure::StartKind::Fortress))];
+        s
+    }
+
+    /// The End's chunk source: `TheEndChunkGenerator`, no structures.
+    pub fn new_end(seed: i64) -> Self {
+        let mut s = Self::new(seed, crate::biome_layer::WorldGeneratorType::Default, false);
+        s.end = Some(crate::end::EndGenerator::new(seed));
+        s.structures = Vec::new();
         s
     }
 

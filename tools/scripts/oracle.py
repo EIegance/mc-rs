@@ -116,6 +116,8 @@ WORLDS = {
     "worldnether": {"level-seed": "42", "level-type": "DEFAULT", "mode": "nether"},
     # the Nether generated and populated by the server (chunks -10..10, World.random pinned): saved chunks (D67)
     "worldnetherpop": {"level-seed": "42", "level-type": "DEFAULT", "mode": "netherworld"},
+    # the End: raw chunks and the server-generated, populated End (chunks -8..8, World.random pinned) (D68)
+    "worldend": {"level-seed": "42", "level-type": "DEFAULT", "mode": "endworld"},
     # block shapes probed directly (ShapeProbe): rays and collision boxes against stairs, cake, walls, slabs, ...
     "worldshapes": {"level-seed": "42", "level-type": "DEFAULT", "mode": "shapes"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)
