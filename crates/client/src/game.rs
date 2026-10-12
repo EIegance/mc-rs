@@ -52,8 +52,10 @@ struct Hit {
     y: i32,
     z: i32,
     face: usize,
-    /// How far up the block (0..1): slabs and stairs go by the clicked height.
+    /// Where on the face the block was hit (0..1): slabs and stairs go by the clicked height.
+    fx: f32,
     fy: f32,
+    fz: f32,
 }
 
 /// A line-up entity (`MC_SANDBOX_MOBS`): world id, place, yaw, limb swing speed, special state.
@@ -1217,7 +1219,7 @@ impl Game {
                             }
                         };
                         let p = (o.0 + d.0 * t0 - x as f64, o.1 + d.1 * t0 - y as f64, o.2 + d.2 * t0 - z as f64);
-                        return Some(Hit { x, y, z, face, fy: p.1 as f32 });
+                        return Some(Hit { x, y, z, face, fx: p.0 as f32, fy: p.1 as f32, fz: p.2 as f32 });
                     }
                 }
             }
@@ -1440,7 +1442,31 @@ impl Game {
                 w.update_neighbors(h.x + dx, h.y + dy, h.z + dz, 69);
                 return Ok(());
             }
-            let Some(stack) = held else { return Ok(()) };
+            let Some(mut stack) = held else { return Ok(()) };
+            // the server's placement (mc-core `block_item_use_on`) for every item it handles; the sandbox's own rule below
+            // only while there is no walking body to place with
+            if let Stack::Placed { block, meta } = stack {
+                if self.body.is_some() {
+                    let creative = self.player.borrow().creative;
+                    self.with_body(|w, b, _m| {
+                        let sel = b.selected_slot as usize;
+                        let Some(mut st) = b.inventory.items[sel].take() else { return };
+                        let (size, damage) = (st.size, st.metadata);
+                        w.block_item_use_on(b, &mut st, h.x, h.y, h.z, h.face as i32, h.fx, h.fy, h.fz);
+                        // creative mode keeps the stack (ServerPlayerInteractionManager.useBlock)
+                        if creative {
+                            st.size = size;
+                            st.metadata = damage;
+                        }
+                        b.inventory.items[sel] = if st.size == 0 { None } else { Some(st) };
+                    });
+                    return Ok(());
+                }
+                if block < 0 {
+                    return Err("Needs the walking body".into());
+                }
+                stack = Stack::Block { id: block, meta };
+            }
             match stack {
                 Stack::FlintAndSteel => {
                     let w = self.world.as_mut().unwrap();
@@ -1463,6 +1489,7 @@ impl Game {
                         }
                     }
                 }
+                Stack::Placed { .. } => unreachable!("handled above"),
                 Stack::Block { id, meta } => {
                     // a replaceable block (tall grass, snow layer, a vine) is replaced; else the neighbour on the face
                     let hit_replaceable = hit_id != 0

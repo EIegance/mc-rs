@@ -16,6 +16,9 @@ use std::rc::Rc;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Stack {
     Block { id: i32, meta: i32 },
+    /// An item mc-core's `block_item_use_on` handles (the server's placement, D135 / D138). `block` / `meta` are the
+    /// sandbox's own rule (`Block`), used only while there is no walking body to place with (`block` -1: none).
+    Placed { block: i32, meta: i32 },
     FlintAndSteel,
     WaterBucket,
     LavaBucket,
@@ -40,6 +43,15 @@ impl Stack {
             259 => Some(Stack::FlintAndSteel),
             326 => Some(Stack::WaterBucket),
             327 => Some(Stack::LavaBucket),
+            id if mc_core::world::mining::is_item_use_on_ported(id) => {
+                let fallback = if id < 256 && World::can_place_id(id) {
+                    Some((id, s.metadata))
+                } else {
+                    placed_block(id).filter(|&b| World::can_place_id(b)).map(|b| (b, 0))
+                };
+                let (block, meta) = fallback.unwrap_or((-1, 0));
+                Some(Stack::Placed { block, meta })
+            }
             id if id < 256 && World::can_place_id(id) => Some(Stack::Block { id, meta: s.metadata }),
             id => placed_block(id).filter(|&b| World::can_place_id(b)).map(|b| Stack::Block { id: b, meta: 0 }),
         }
