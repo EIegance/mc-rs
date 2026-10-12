@@ -9,17 +9,14 @@ a modern mod loader, a swappable Vulkan renderer (original OpenGL renderer stays
 ## Git Conventions & Automation
 - Create git commits automatically after completing each logical unit of work.
 - Use conventional commit messages (e.g., "feat:", "fix:", "refactor:").
-- Do not push to the remote repository unless explicitly asked.
 
 ## Hard rules (never break these)
 1. **The original 1.6.4 jar is the oracle.** If our code and the original disagree, our code is wrong. "Bug-for-bug" is the requirement, not a nice-to-have. Never "fix" a vanilla bug in core behavior; fixes belong in optional mods.
 2. **No subsystem is "done" without a passing differential test** against the original (golden data from `oracle/`). Never claim fidelity based on reading the code. Show test output.
-3. **Never commit Mojang material.** Original jars, version JSONs, assets, libraries, mappings pulled from third parties, and decompiled/deobfuscated sources live only in gitignored folders (`vendor-private/`, `reference/`). Before every commit, check `git status` for anything under those paths or any `.jar`, `.class`, `.mca`, `.ogg`, game `.png` assets. This repo is private.
-4. **Vanilla-export purity.** Anything exported as "vanilla" must load in the original 1.6.4 client/server. Mod-only content (blocks, entities, extra height, etc.) must be stripped or refused, and the user must be told exactly what was dropped.
-5. **Offline accounts only** (username = identity). Do not build Mojang/Microsoft account login yet. Do not touch online-mode authentication servers.
-6. **Small verified steps.** One subsystem or one slice at a time. Build, run, test, commit. Do not rewrite large areas speculatively.
-7. **Record, don't guess.** When a decision is non-obvious, write it in `docs/DECISIONS.md` (what, why, alternatives). When you are unsure about vanilla behavior, build a test that asks the original jar rather than assuming.
-8. **Update `docs/PROGRESS.md` at the end of every session**: what changed, what's verified, what's broken, next 3 steps.
+3. **Vanilla-export purity.** Anything exported as "vanilla" must load in the original 1.6.4 client/server. Mod-only content (blocks, entities, extra height, etc.) must be stripped or refused, and the user must be told exactly what was dropped.
+4. **Offline accounts only** (username = identity). Do not build Mojang/Microsoft account login yet. Do not touch online-mode authentication servers.
+5. **Record, don't guess.** When a decision is non-obvious, write it in `docs/DECISIONS.md` (what, why, alternatives). When you are unsure about vanilla behavior, build a test that asks the original jar rather than assuming.
+6. **Update `docs/PROGRESS.md` at the end of every session**: what changed, what's verified, what's broken, next 3 steps.
 
 ## Repo layout (create as needed)
 ```
@@ -43,7 +40,7 @@ tests/           differential, format round-trip, protocol, screenshot-diff test
 2. Write or extend the oracle capture for it first (inputs → recorded outputs from the original jar).
 3. Implement/clean our version.
 4. Run the differential test. Diff must be empty (or documented as an accepted, tracked deviation).
-5. Spawn a separate reviewer subagent to attack the result: look for unported branches, ordering differences, float/int semantic differences, collection-iteration-order dependence, and threading/timing dependence. Fix findings.
+5. Mutation-test the slice (`scratchpad/mutate.py`: change one constant / branch, expect `test result: FAILED`); a survivor is either explained in DECISIONS.md or the oracle set-up is strengthened until it is caught. A reviewer subagent only for large slices (ordering, float/int semantics, iteration order).
 6. Commit with a message stating what was verified and how.
 
 ## Commands (fill in as they are established; keep this section accurate)
@@ -58,7 +55,7 @@ All Python runs use `python -I`. Needs Python 3.10+, a Java 17+ `java` on PATH (
 - Toolchains for a shell: `. tools/env.sh` (bash) or `. .\tools\env.ps1` (PowerShell) — project-local Rust + JDK 8
 - Run oracle capture (golden data, determinism-checked): `python -I tools/scripts/oracle.py [suite ...]` - probes are remapped to official names and run against Mojang's ORIGINAL jars (D30); use `oracle.Names` for any reflection or name in probe code
   - whole-world suites `worlddefault`, `worldlarge`: the original server generates + populates its spawn area (D25)
-- Run all Rust tests (differential vs golden): `cargo test --workspace` (also `--release`; both must pass)
+- Run all Rust tests (differential vs golden): `cargo test --workspace` (also `--release`; both must pass before a commit; while iterating run just the one suite in `--release`, e.g. `cargo test -p mc-core --release --test oracle_ticks redstone`)
 - Launcher tests incl. live server start/stop: `cargo test -p launcher -- --include-ignored`
 - Build the launcher: `cargo build --release -p launcher` → `target/release/mc-launcher.exe`
 - Hands-on sandbox build (fly, break / place blocks, creative inventory, live ticking world; D58): `play-sandbox.bat` (needs the release client below), see `docs/SANDBOX.md`

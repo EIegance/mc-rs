@@ -2,6 +2,11 @@
 
 Put this file at `docs/PROJECT_BRIEF.md`. `CLAUDE.md` holds the short, always-on rules; this document holds the full goals, architecture, and roadmap.
 
+> **Status (2026-10-11):** the human chose the Rust port directly (`crates/`), so Gate R is passed and the Java-side
+> phases 2-3 (cleaning the decompiled source, a Java `engine/`) are superseded: the decompiled reference stays a
+> read-only oracle aid. The goals (§1), the fidelity watch list (§3), the oracle-first loop and the definition of done
+> (§8) still apply unchanged. Current state and next steps live in `docs/HANDOFF.md` / `docs/PROGRESS.md`.
+
 ---
 
 ## 1. Goals
