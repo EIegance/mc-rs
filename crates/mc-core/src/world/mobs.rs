@@ -6,7 +6,7 @@
 //! the death animation's draws). Not ported (panics): other damage (drowning, fire, lava, the void, cactus, attackers),
 //! status effects, lava movement, goals, path finding, equipment, riding, leashes, players nearby (despawning, bats
 //! waking up).
-#![allow(clippy::manual_clamp)]
+#![allow(clippy::manual_clamp, clippy::neg_cmp_op_on_partial_ord)]
 
 use super::*;
 use crate::entity::{PathMob, MobKind, BatEntity, EntityBase, Goal, GoalSelector, LivingBase, Loot, MobBase};
