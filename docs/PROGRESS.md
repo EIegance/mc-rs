@@ -3,6 +3,28 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 38d — 2026-10-12: second Aggressive wave (D119-D124, D121 client GUIs; D125 / D126 parked)
+
+- Done, verified, pushed: D119 zombie wall scenario (D117 mutants 17 -> 27/40), D120 skeletons shooting players
+  (Fable), D121 the client's HUD / survival / creative inventory screens (Opus; screenshots only, no pixel oracle yet),
+  D122 creepers (two scenarios), D123 scenarios for the D115 / D120 survivors (two real bugs fixed: dropped equipment
+  wear, experience from equipment), D124 dispenser / dropper / hopper menus. 294 tests pass (checked + release), clippy clean.
+- Parked as WIP branches (not merged, not identical yet): `wip/D125-beds` (fields and bed block logic only; the
+  porter's report lists the remaining steps in order: item / block use, trySleep + packets, the night skip, respawn,
+  the scenario) and `wip/D126-enchant` (the pure `EnchantmentHelper` port in `crates/mc-core/src/enchant.rs` with the
+  Java HashMap order of the entries; the menu, packet 108, the probe and the test remain). Resume each by
+  `git checkout -b <branch> wip/...` in a porter worktree with its report as the brief.
+- Tooling: `mutate.py` kills the process tree on a timeout (a looping mutant held a worktree an hour).
+- Agent costs this wave: Fable D120 266k / 18 min; Opus D121 538k / 55 min; Sonnet D122 331k / 35 min, D123 116k /
+  19 min, D124 175k / 11 min; parked: D125 302k / 11 min, D126 147k / 4 min.
+
+### Next 3 steps
+1. Finish D125 (beds) and D126 (enchanting) from their WIP branches (one porter each, the reports as briefs).
+2. An oracle screenshot capture of the ORIGINAL client (fixed window size and GUI scale, `--open` of the creative /
+   inventory screens) for pixel diffs against D121; then the label-colour question and a player model.
+3. Natural monster spawning (slimes, endermen still missing), explosions hurting other mobs, players killed by mobs /
+   arrows / explosions (the death messages), re-run the D122 mutants on the merged tree.
+
 ## Session 38c — 2026-10-12: first Aggressive wave (D115-D118)
 
 - Four slices in parallel worktrees (three porters + the architect's D117 spec): doors / levers / buttons (D115), bows
