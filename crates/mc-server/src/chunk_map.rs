@@ -259,7 +259,9 @@ impl Net {
         let (cx, cz) = ((x as i32) >> 4, (z as i32) >> 4);
         let (tx, tz) = (self.players[idx].tracked_x, self.players[idx].tracked_z);
         let (dx, dz) = (tx - x, tz - z);
-        if !(dx * dx + dz * dz < 64.0) {
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        let far = !(dx * dx + dz * dz < 64.0);
+        if far {
             let (ox, oz) = ((tx as i32) >> 4, (tz as i32) >> 4);
             let v = self.chunk_map.view_distance;
             let (ddx, ddz) = (cx - ox, cz - oz);

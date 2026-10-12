@@ -35,6 +35,7 @@ pub struct MoveIn {
 
 impl Net {
     /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn handler_teleport(&mut self, world: &mut World, idx: usize, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
         let tick = self.ticks;
         let eid = self.players[idx].eid;

@@ -21,6 +21,7 @@ fn fly_matches_oracle() {
     let ticks = states.len();
     assert_eq!(ticks, 400);
     let mut total = 0usize;
+    #[allow(clippy::needless_range_loop)]
     for k in 0..ticks {
         let t = k as i32 + 1;
         set_identities(&mut run, k);

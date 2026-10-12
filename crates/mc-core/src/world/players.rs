@@ -196,7 +196,7 @@ impl World {
             } else {
                 *arm_ticks = 0;
             }
-            l.attack_animation_progress = *arm_ticks as f32 / 6 as f32;
+            l.attack_animation_progress = *arm_ticks as f32 / 6.0f32;
             l.head_yaw = e.yaw;
         });
         // the movement speed attribute follows the abilities (the base is 0.1F already: unchanged); speed in the air
