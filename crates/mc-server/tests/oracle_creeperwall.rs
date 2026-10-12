@@ -27,8 +27,6 @@ fn creeperwall_matches_oracle() {
     assert_eq!(mobs.len(), 2);
     let mut total = 0usize;
     let mut explosions = 0;
-    let mut gunpowder = false;
-    let mut min_health = f32::MAX;
     #[allow(clippy::needless_range_loop)]
     for k in 0..ticks {
         let t = k as i32 + 1;
@@ -108,18 +106,14 @@ fn creeperwall_matches_oracle() {
                 for i in 0..have.len() {
                     assert_eq!(have[i], want[i], "tick {t}: the player state field {} (f32 / f64 as raw bits)", names[i]);
                 }
-                min_health = min_health.min(p.living.health);
             }
-            // kicked for flying at 143 (the hole under it): the probe's state goes on
-            _ => assert!(t >= 143, "the first player is gone at tick {t}"),
+                        _ => panic!("the first player is gone at tick {t}"),
         }
         compare(&mut run, t, &[]);
-        total += want_for(&run.records, t).len() ;
+        total += want_for(&run.records, t).len();
         explosions += want_for(&run.records, t).iter().filter(|w| w.0 == 60).count();
-        gunpowder |= run.server.world.entity_map.values().any(|e| matches!(e, Entity::Item(i) if i.stack.id == 289));
     }
     assert!(explosions >= 1, "an explosion packet was sent");
-    let _ = (gunpowder, min_health);
     let left = run.server.world.entity_map.values().filter(|e| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Creeper)).count();
-    eprintln!("creeper: {total} packets in {ticks} ticks identical ({explosions} explosion packets to the first player, {left} creepers left)");
+    eprintln!("creeperwall: {total} packets in {ticks} ticks identical ({explosions} explosion packets, {left} creepers left)");
 }
