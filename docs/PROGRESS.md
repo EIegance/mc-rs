@@ -14,9 +14,9 @@
   identical, 7 entity hits, 6/6 hit mutants. Workspace tests and clippy clean.
 
 ### Next 3 steps
-1. Item frames / paintings? No - the first mob first.
-2. The first mob (a pig or chicken) with its AI goals.
-3. Nether / End ticking suites.
+1. The first mob (a pig or chicken): LivingEntity basics, movement, AI goals, with the entity Random infrastructure.
+2. Nether / End ticking suites (lava spread, fire on netherrack, no weather).
+3. Remaining dispenser behaviours (fire charges, buckets, minecarts, boats, spawn eggs, potions, armour).
 
 ## Session 27 — 2026-10-11: entity Randoms, snowballs (D69, D70)
 
