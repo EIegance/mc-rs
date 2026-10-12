@@ -1794,3 +1794,6 @@ Ported by a porter in a worktree (`world/block_use.rs`, `mining.rs`, `redstone*.
 
 Parallel wave note (D115-D118): three porters in worktrees plus the architect ran at once; all four branches merged without a conflict (new scenarios and suites are files of their own), and the merged tree passed 134 release tests before the verify.
 
+## D119: The target selector's guards exercised (worldzombiewall)
+The D117 mutation check left the target selector mostly untested (17/40). `ScenarioZombiewall` (360 ticks): zombie A as in D117; zombie B two blocks away behind a 3 x 3 stone wall (no line of sight: it never targets on its own) hit at 60 - `RevengeGoal` without sight, the path around the wall; the player boxed in stone at 150 - both zombies lose sight, after 60 ticks without it `TrackTargetGoal.shouldContinue` drops the target and they wander - and freed at 250 - they re-acquire; A killed at 90 .. 135. Blocks set by the probe at an iteration are recorded (`wfill i:tick ...`) and the test sets them before the same tick. `oracle_zombiewall`: identical on both connections, every entity's state and the player's state, on the first run - the D117 port needed no change. The D117 mutants are re-run against this test (result below).
+
