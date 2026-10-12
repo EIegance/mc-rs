@@ -495,6 +495,8 @@ impl Net {
                 }
             }
             EntityEvent::WorldEvent { event, x, y, z, data, except } => self.world_event(world, except, event, x, y, z, data),
+            // (D125 work in progress: nothing emits these yet)
+            EntityEvent::Message { .. } | EntityEvent::Teleport { .. } | EntityEvent::Sleep { .. } => panic!("bed events are not ported"),
             EntityEvent::CritAnimation { player, target } => {
                 // EntityMap.sendPacketToAll(player, ...): the player's trackers and the player
                 let pkt = EntityAnimation { id: target, action: 6 };

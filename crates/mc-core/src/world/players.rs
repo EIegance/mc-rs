@@ -149,6 +149,10 @@ impl World {
             attack_mods: Vec::new(),
             item_in_use: None,
             item_use_timer: 0,
+            sleeping_pos: None,
+            sleeping_time: 0,
+            spawn_point: None,
+            respawn_forced: false,
         }
     }
 

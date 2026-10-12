@@ -690,6 +690,12 @@ pub struct PlayerEntity {
     /// `itemInUse` (as the inventory slot it is in) and `itemUseTimer`.
     pub item_in_use: Option<usize>,
     pub item_use_timer: i32,
+    /// `sleepingPos` (set by `trySleep`, kept after waking), `sleepingTime`.
+    pub sleeping_pos: Option<(i32, i32, i32)>,
+    pub sleeping_time: i32,
+    /// `getSpawnPoint()` (a bed) and `isRespawnForced()`.
+    pub spawn_point: Option<(i32, i32, i32)>,
+    pub respawn_forced: bool,
 }
 
 impl PlayerEntity {
@@ -874,6 +880,8 @@ pub struct LivingBase {
     pub step_sound: Option<&'static str>,
     pub sends_sounds: bool,
     pub checks_fall: bool,
+    /// `PlayerEntity.sleeping` (players only): `isDead()` for the movement input, and no suffocation.
+    pub sleeping: bool,
     pub pushes: bool,
     /// The `MOVEMENT_SPEED` attribute (the new AI multiplies the movement control's speed by it).
     pub movement_speed: f64,
@@ -971,6 +979,7 @@ impl LivingBase {
             step_sound: None,
             sends_sounds: false,
             checks_fall: true,
+            sleeping: false,
             pushes: true,
             movement_speed: 0.7f32 as f64,
             ambient_interval: 80,
