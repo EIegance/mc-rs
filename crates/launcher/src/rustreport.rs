@@ -166,3 +166,74 @@ fn scan_level(level: &NbtCompound, r: &mut RustReport, blocks: &mut [bool; 256])
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_core::nbt::{self, NamedCompound, NbtCompound, NbtList};
+    use mc_jvm::JString;
+
+    fn entity(id: &str, extra: &[(&str, Nbt)]) -> Nbt {
+        let mut c = NbtCompound::new();
+        c.put("id", Nbt::String(id.into()));
+        for (k, v) in extra {
+            c.put(*k, v.clone());
+        }
+        Nbt::Compound(c)
+    }
+
+    fn list(items: Vec<Nbt>) -> Nbt {
+        let mut l = NbtList::new();
+        for i in items {
+            l.add(i);
+        }
+        Nbt::List(l)
+    }
+
+    #[test]
+    fn the_report_names_what_the_port_cannot_load_and_what_crashes_it() {
+        let mut level = NbtCompound::new();
+        level.put("xPos", Nbt::Int(0));
+        level.put("zPos", Nbt::Int(0));
+        level.put(
+            "Entities",
+            list(vec![
+                entity("Villager", &[]),
+                entity("Zombie", &[("IsBaby", Nbt::Byte(1))]),
+                entity("Pig", &[]),
+                entity("Zombie", &[]),
+            ]),
+        );
+        level.put(
+            "TileEntities",
+            list(vec![
+                entity("Chest", &[]),
+                entity("MobSpawner", &[("SpawnData", Nbt::Compound(NbtCompound::new()))]),
+            ]),
+        );
+        let mut section = NbtCompound::new();
+        section.put("Blocks", Nbt::ByteArray(vec![0, 1, 7, 255]));
+        level.put("Sections", list(vec![Nbt::Compound(section)]));
+        let mut root = NbtCompound::new();
+        root.put("Level", Nbt::Compound(level));
+        let chunk = nbt::write(&NamedCompound { name: JString::new(), compound: root }).unwrap();
+
+        let mut region = mc_core::region::RegionFile::open(mc_core::region::MemFile::default(), Box::new(|| 7)).unwrap();
+        region.write_chunk_nbt(0, 0, &chunk).unwrap();
+        let mut files = std::collections::BTreeMap::new();
+        files.insert("region/r.0.0.mca".to_string(), region.into_inner().data);
+        let world = WorldFiles { folder: "t".into(), files };
+
+        let r = scan(&world);
+        assert_eq!(r.entities.get("Villager"), Some(&1));
+        assert_eq!(r.entities.get("Zombie"), Some(&2));
+        assert_eq!(r.crashing_entities, 1, "only the baby zombie panics");
+        assert_eq!(r.tile_entities.get("MobSpawner"), Some(&1));
+        assert_eq!(r.crashing_tile_entities, 1);
+        assert_eq!(r.block_ids, vec![0, 1, 7, 255]);
+        let lines = r.lines().join("\n");
+        assert!(lines.contains("Villager x1") && lines.contains("cannot load yet"), "{lines}");
+        assert!(lines.contains("Entities the Rust port loads: Pig x1, Zombie x2"), "{lines}");
+        assert!(lines.contains("panics on when loaded"), "{lines}");
+    }
+}
