@@ -391,6 +391,7 @@ impl World {
         self.tick_entity_with(id, Some(player_tick));
     }
 
+    #[allow(clippy::type_complexity)]
     fn tick_entity_with(&mut self, id: u64, player_tick: Option<&mut dyn FnMut(&mut World, &mut PlayerEntity)>) {
         // ServerWorld.tickEntity: without spawn-animals, animals and water mobs are removed (and still tick this once)
         if !self.spawn_animals {

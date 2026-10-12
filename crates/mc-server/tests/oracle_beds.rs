@@ -81,6 +81,7 @@ fn beds_matches_oracle() {
         compare_estates(&run.records, &run.server.world, t);
         // the first player's state: position, velocity, fall distance, health, food, saturation, exhaustion
         let s = &states[k];
+        #[allow(clippy::single_match)]
         match run.server.world.entity_map.get(&run.eid) {
             Some(Entity::Player(p)) => {
                 let have: Vec<u64> = vec![

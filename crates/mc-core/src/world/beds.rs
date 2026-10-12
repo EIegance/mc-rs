@@ -106,6 +106,7 @@ impl World {
     }
 
     /// (sleeping, sleepingPos, sleepingTime) of the player `id` (`cur`, the player being worked on, is out of the map).
+    #[allow(clippy::type_complexity)]
     fn player_sleeping_state(&self, id: u64, cur: Option<&PlayerEntity>) -> Option<(bool, Option<(i32, i32, i32)>, i32)> {
         if let Some(c) = cur {
             if c.base.id == id {

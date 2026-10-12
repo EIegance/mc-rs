@@ -5,6 +5,7 @@
 //! inputs go to `World::player_travel_input`; every tick's state must be bit-identical
 //! (oracle/golden/worldwalk.golden).
 
+#[allow(dead_code)]
 mod common;
 use common::*;
 use mc_core::entity::Entity;
