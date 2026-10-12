@@ -968,6 +968,7 @@ public final class ServerProbe {
                 for (int j = 0; j < slots; j++) {
                     int id = (!dropper && r.nextInt(6) == 0) ? 259 : ids[r.nextInt(ids.length)];
                     if (r.nextInt(3) == 0) id = 332; // snowballs: thrown by dispensers (D70), dropped by droppers
+                    else if (r.nextInt(4) == 0) id = 262; // arrows (D71)
                     putItem(world, lines, 0, x, y, z, r.nextInt(9), id, id == 259 ? 1 : 1 + r.nextInt(16));
                 }
                 // the power: a redstone block opposite the face, on and off
@@ -1651,7 +1652,8 @@ public final class ServerProbe {
             java.lang.reflect.Field seed2 = java.util.Random.class.getDeclaredField("seed");
             seed2.setAccessible(true);
             for (Object o : world.entities) {
-                if (o instanceof net.minecraft.entity.projectile.ThrownEntity && !((net.minecraft.entity.Entity) o).removed) {
+                if ((o instanceof net.minecraft.entity.projectile.ThrownEntity || o instanceof net.minecraft.entity.projectile.ArrowEntity)
+                        && !((net.minecraft.entity.Entity) o).removed) {
                     net.minecraft.entity.Entity e = (net.minecraft.entity.Entity) o;
                     sn++;
                     for (double v : new double[]{e.x, e.y, e.z, e.velocityX, e.velocityY, e.velocityZ})

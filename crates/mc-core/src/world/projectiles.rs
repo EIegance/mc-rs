@@ -173,4 +173,174 @@ impl World {
         self.add_entity(Entity::Thrown(t));
         item.size -= 1;
     }
+
+    /// `ArrowEntity.tick`.
+    pub(super) fn arrow_tick(&mut self, a: &mut crate::entity::ArrowEntity) {
+        self.arrow_base_tick(a);
+        let deg = 180.0 / (std::f64::consts::PI as f32) as f64;
+        if a.last_pitch == 0.0 && a.last_yaw == 0.0 {
+            let h = (a.base.velocity_x * a.base.velocity_x + a.base.velocity_z * a.base.velocity_z).sqrt() as f32;
+            a.base.yaw = (mc_jvm::strict_trig::atan2(a.base.velocity_x, a.base.velocity_z) * deg) as f32;
+            a.last_yaw = a.base.yaw;
+            a.pitch = (mc_jvm::strict_trig::atan2(a.base.velocity_y, h as f64) * deg) as f32;
+            a.last_pitch = a.pitch;
+        }
+        let id = self.get_block(a.block_x, a.block_y, a.block_z);
+        if id > 0 {
+            // updateShape, then getCollisionShape containing the arrow (open box)
+            if let Some(b) = self.collision_shape(id, a.block_x, a.block_y, a.block_z) {
+                let (x, y, z) = (a.base.x, a.base.y, a.base.z);
+                if x > b.min_x && x < b.max_x && y > b.min_y && y < b.max_y && z > b.min_z && z < b.max_z {
+                    a.in_ground = true;
+                }
+            }
+        }
+        if a.shake > 0 {
+            a.shake -= 1;
+        }
+        if a.in_ground {
+            let b = self.get_block(a.block_x, a.block_y, a.block_z);
+            let m = self.get_block_metadata(a.block_x, a.block_y, a.block_z);
+            if b == a.block && m == a.block_data {
+                a.in_block_ticks += 1;
+                if a.in_block_ticks == 1200 {
+                    a.base.removed = true;
+                }
+            } else {
+                a.in_ground = false;
+                a.base.velocity_x *= (a.random.next_float() * 0.2f32) as f64;
+                a.base.velocity_y *= (a.random.next_float() * 0.2f32) as f64;
+                a.base.velocity_z *= (a.random.next_float() * 0.2f32) as f64;
+                a.in_block_ticks = 0;
+                a.in_air_ticks = 0;
+            }
+            return;
+        }
+        a.in_air_ticks += 1;
+        let from = (a.base.x, a.base.y, a.base.z);
+        let mut to = (a.base.x + a.base.velocity_x, a.base.y + a.base.velocity_y, a.base.z + a.base.velocity_z);
+        let block_hit = self.ray_trace_ext(from, to, true);
+        if let Some(h) = &block_hit {
+            to = h.point;
+        }
+        let area = a.base.shape.expanded(a.base.velocity_x, a.base.velocity_y, a.base.velocity_z).grown(1.0, 1.0, 1.0);
+        let mut hit_entity = None;
+        let mut best = 0.0f64;
+        for id in self.entities_in_box(Some(a.base.id), &area) {
+            let e = &self.entity_map[&id];
+            if !e.has_collision() {
+                continue;
+            }
+            let g = 0.3f32 as f64;
+            if let Some(p) = e.base().shape.grown(g, g, g).clip(from, to) {
+                let d = ((p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2)).sqrt();
+                if d < best || best == 0.0 {
+                    hit_entity = Some(id);
+                    best = d;
+                }
+            }
+        }
+        if hit_entity.is_some() {
+            // takeDamage of a falling block or a primed TNT is false: the arrow bounces back
+            let v = (a.base.velocity_x * a.base.velocity_x + a.base.velocity_y * a.base.velocity_y + a.base.velocity_z * a.base.velocity_z).sqrt() as f32;
+            let dmg = crate::math_helper::ceil_d(v as f64 * a.damage);
+            if a.critical {
+                a.random.next_int_bounded(dmg / 2 + 2);
+            }
+            assert!(a.base.on_fire_timer <= 0, "a burning arrow hitting an entity is not ported");
+            a.base.velocity_x *= -0.1f32 as f64;
+            a.base.velocity_y *= -0.1f32 as f64;
+            a.base.velocity_z *= -0.1f32 as f64;
+            a.base.yaw += 180.0f32;
+            a.last_yaw += 180.0f32;
+            a.in_air_ticks = 0;
+        } else if let Some(h) = block_hit {
+            a.block_x = h.x;
+            a.block_y = h.y;
+            a.block_z = h.z;
+            a.block = self.get_block(h.x, h.y, h.z);
+            a.block_data = self.get_block_metadata(h.x, h.y, h.z);
+            a.base.velocity_x = (h.point.0 - a.base.x) as f32 as f64;
+            a.base.velocity_y = (h.point.1 - a.base.y) as f32 as f64;
+            a.base.velocity_z = (h.point.2 - a.base.z) as f32 as f64;
+            let len = (a.base.velocity_x * a.base.velocity_x + a.base.velocity_y * a.base.velocity_y + a.base.velocity_z * a.base.velocity_z).sqrt() as f32;
+            a.base.x -= a.base.velocity_x / len as f64 * 0.05f32 as f64;
+            a.base.y -= a.base.velocity_y / len as f64 * 0.05f32 as f64;
+            a.base.z -= a.base.velocity_z / len as f64 * 0.05f32 as f64;
+            a.random.next_float(); // the hit sound's pitch
+            a.in_ground = true;
+            a.shake = 7;
+            a.critical = false;
+            if a.block != 0 {
+                assert!(
+                    !matches!(a.block, 70 | 72 | 147 | 148 | 132 | 143 | 28 | 90 | 119 | 46 | 30),
+                    "an arrow hitting block {} (onEntityCollision) is not ported",
+                    a.block
+                );
+            }
+        }
+        a.base.x += a.base.velocity_x;
+        a.base.y += a.base.velocity_y;
+        a.base.z += a.base.velocity_z;
+        let h = (a.base.velocity_x * a.base.velocity_x + a.base.velocity_z * a.base.velocity_z).sqrt() as f32;
+        a.base.yaw = (mc_jvm::strict_trig::atan2(a.base.velocity_x, a.base.velocity_z) * deg) as f32;
+        a.pitch = (mc_jvm::strict_trig::atan2(a.base.velocity_y, h as f64) * deg) as f32;
+        while a.pitch - a.last_pitch < -180.0f32 {
+            a.last_pitch -= 360.0f32;
+        }
+        while a.pitch - a.last_pitch >= 180.0f32 {
+            a.last_pitch += 360.0f32;
+        }
+        while a.base.yaw - a.last_yaw < -180.0f32 {
+            a.last_yaw -= 360.0f32;
+        }
+        while a.base.yaw - a.last_yaw >= 180.0f32 {
+            a.last_yaw += 360.0f32;
+        }
+        a.pitch = a.last_pitch + (a.pitch - a.last_pitch) * 0.2f32;
+        a.base.yaw = a.last_yaw + (a.base.yaw - a.last_yaw) * 0.2f32;
+        let mut drag = 0.99f32;
+        if a.in_water {
+            drag = 0.8f32;
+        }
+        a.base.velocity_x *= drag as f64;
+        a.base.velocity_y *= drag as f64;
+        a.base.velocity_z *= drag as f64;
+        a.base.velocity_y -= 0.05f32 as f64;
+        let (x, y, z) = (a.base.x, a.base.y, a.base.z);
+        a.base.set_position(x, y, z);
+        let mut damage = Vec::new();
+        self.check_block_collisions(&mut a.base, &mut damage); // damage does nothing to an arrow
+    }
+
+    /// `Entity.baseTick` for an arrow (as for throwables).
+    fn arrow_base_tick(&mut self, a: &mut crate::entity::ArrowEntity) {
+        let mut t = ThrownEntity::new(ThrownKind::Snowball, 0.0, 0.0, 0.0, 0);
+        std::mem::swap(&mut t.base, &mut a.base);
+        std::mem::swap(&mut t.random, &mut a.random);
+        t.in_water = a.in_water;
+        t.pitch = a.pitch;
+        self.thrown_base_tick(&mut t);
+        std::mem::swap(&mut t.base, &mut a.base);
+        std::mem::swap(&mut t.random, &mut a.random);
+        a.in_water = t.in_water;
+        a.last_pitch = t.last_pitch;
+        a.last_yaw = t.last_yaw;
+    }
+
+    /// The arrow dispense behaviour: an arrow (pickup 1) at the dispense position, aimed as the throwables.
+    pub(super) fn dispense_arrow(&mut self, x: i32, y: i32, z: i32, item: &mut crate::item::ItemStack) {
+        let f = ((self.get_block_metadata(x, y, z) & 7) % 6) as usize;
+        const DX: [i32; 6] = [0, 0, 0, 0, -1, 1];
+        const DY: [i32; 6] = [-1, 1, 0, 0, 0, 0];
+        const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
+        let px = x as f64 + 0.5 + 0.7 * DX[f] as f64;
+        let py = y as f64 + 0.5 + 0.7 * DY[f] as f64;
+        let pz = z as f64 + 0.5 + 0.7 * DZ[f] as f64;
+        let mut a = crate::entity::ArrowEntity::new(px, py, pz, self.entity_randoms);
+        a.pickup = 1;
+        a.dispense(DX[f] as f64, (DY[f] as f32 + 0.1f32) as f64, DZ[f] as f64, 1.1f32, 6.0f32);
+        self.add_entity(Entity::Arrow(a));
+        item.size -= 1;
+    }
 }

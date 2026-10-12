@@ -361,6 +361,90 @@ pub enum Entity {
     Item(ItemEntity),
     PrimedTnt(PrimedTntEntity),
     Thrown(ThrownEntity),
+    Arrow(ArrowEntity),
+}
+
+/// `ArrowEntity`: 0.5 x 0.5, gravity 0.05, sticks in blocks, damage 2; its own Random (D69).
+#[derive(Clone, Debug)]
+pub struct ArrowEntity {
+    pub base: EntityBase,
+    pub pitch: f32,
+    pub last_yaw: f32,
+    pub last_pitch: f32,
+    pub block_x: i32,
+    pub block_y: i32,
+    pub block_z: i32,
+    pub block: i32,
+    pub block_data: i32,
+    pub in_ground: bool,
+    pub pickup: i32,
+    pub shake: i32,
+    pub in_block_ticks: i32,
+    pub in_air_ticks: i32,
+    pub damage: f64,
+    pub critical: bool,
+    pub in_water: bool,
+    pub random: mc_jvm::JavaRandom,
+}
+
+impl ArrowEntity {
+    /// `new ArrowEntity(world, x, y, z)` with the entity's Random seed.
+    pub fn new(x: f64, y: f64, z: f64, seed: i64) -> Self {
+        let mut base = EntityBase::new();
+        base.set_size(0.5, 0.5);
+        base.set_position(x, y, z);
+        base.eye_height = 0.0;
+        Self {
+            base,
+            pitch: 0.0,
+            last_yaw: 0.0,
+            last_pitch: 0.0,
+            block_x: -1,
+            block_y: -1,
+            block_z: -1,
+            block: 0,
+            block_data: 0,
+            in_ground: false,
+            pickup: 0,
+            shake: 0,
+            in_block_ticks: 0,
+            in_air_ticks: 0,
+            damage: 2.0,
+            critical: false,
+            in_water: false,
+            random: mc_jvm::JavaRandom::new(seed),
+        }
+    }
+
+    /// `ArrowEntity.dispense(vx, vy, vz, force, variation)`: as the throwables', but each Gaussian gets a random sign
+    /// (`nextGaussian() * (nextBoolean() ? -1 : 1)`).
+    pub fn dispense(&mut self, mut vx: f64, mut vy: f64, mut vz: f64, force: f32, variation: f32) {
+        let len = (vx * vx + vy * vy + vz * vz).sqrt() as f32;
+        vx /= len as f64;
+        vy /= len as f64;
+        vz /= len as f64;
+        let spread = |r: &mc_jvm::JavaRandom| {
+            let g = r.next_gaussian();
+            let sign = if r.next_boolean() { -1.0 } else { 1.0 };
+            g * sign * 0.0075f32 as f64 * variation as f64
+        };
+        vx += spread(&self.random);
+        vy += spread(&self.random);
+        vz += spread(&self.random);
+        vx *= force as f64;
+        vy *= force as f64;
+        vz *= force as f64;
+        self.base.velocity_x = vx;
+        self.base.velocity_y = vy;
+        self.base.velocity_z = vz;
+        let h = (vx * vx + vz * vz).sqrt() as f32;
+        let deg = 180.0 / (std::f64::consts::PI as f32) as f64;
+        self.base.yaw = (mc_jvm::strict_trig::atan2(vx, vz) * deg) as f32;
+        self.last_yaw = self.base.yaw;
+        self.pitch = (mc_jvm::strict_trig::atan2(vy, h as f64) * deg) as f32;
+        self.last_pitch = self.pitch;
+        self.in_block_ticks = 0;
+    }
 }
 
 /// The `ThrownEntity` classes ported.
@@ -451,6 +535,7 @@ impl Entity {
             Entity::Item(i) => &i.base,
             Entity::PrimedTnt(t) => &t.base,
             Entity::Thrown(t) => &t.base,
+            Entity::Arrow(a) => &a.base,
         }
     }
 
@@ -460,6 +545,7 @@ impl Entity {
             Entity::Item(i) => &mut i.base,
             Entity::PrimedTnt(t) => &mut t.base,
             Entity::Thrown(t) => &mut t.base,
+            Entity::Arrow(a) => &mut a.base,
         }
     }
 
@@ -468,7 +554,7 @@ impl Entity {
         match self {
             Entity::FallingBlock(f) => !f.base.removed,
             Entity::PrimedTnt(t) => !t.base.removed,
-            Entity::Item(_) | Entity::Thrown(_) => false,
+            Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) => false,
         }
     }
 }

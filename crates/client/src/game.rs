@@ -947,6 +947,7 @@ impl Game {
                     render_world::draw_block_cube(&self.layout, &self.colors, 46, 0, size, flash);
                 }
                 Entity::Thrown(_) => render_world::draw_plain_cube(0.25, [0.95, 0.95, 0.95]),
+                Entity::Arrow(_) => render_world::draw_plain_cube(0.15, [0.55, 0.4, 0.25]),
                 Entity::Item(it) => {
                     let spin = (it.age as f32 + partial) * 4.0;
                     unsafe { gl::Rotatef(spin, 0.0, 1.0, 0.0) };

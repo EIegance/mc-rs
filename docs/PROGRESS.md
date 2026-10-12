@@ -3,6 +3,20 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 28 — 2026-10-11: arrows (D71)
+
+### What changed
+- `ArrowEntity` and its tick, `World::ray_trace_ext` (pass through blocks without a collision box), dispensers shoot
+  arrows.
+
+### Verified
+- `worlddispensers` with arrows: identical every tick (85 arrows at once); 14/14 mutants; workspace tests and clippy clean.
+
+### Next 3 steps
+1. Exercise entity hits: arrows and snowballs into falling sand / primed TNT.
+2. The first mob (a pig or chicken) with its AI goals.
+3. Nether / End ticking suites.
+
 ## Session 27 — 2026-10-11: entity Randoms, snowballs (D69, D70)
 
 ### What changed

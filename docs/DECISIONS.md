@@ -1360,3 +1360,19 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   wrap survive (equivalent for straight shots), entity hits are not exercised yet (refused paths: eggs hatching chickens,
   portals).
 
+## D71. Arrows from dispensers
+- **What:** `ArrowEntity` (`entity.rs`, `world/projectiles.rs`): `dispense` (as the throwables, but every Gaussian gets a
+  random sign: `nextGaussian() * (nextBoolean() ? -1 : 1)`), the tick (first-tick yaw / pitch, stuck when the stored
+  block's collision box strictly contains the position, 1200 ticks in the ground, leaving the ground scales the velocity
+  by `nextFloat() * 0.2F` per axis; in the air a ray trace that passes through blocks without a collision box
+  (`World::ray_trace_ext`, `rayTrace(from, to, false, true)`), a block hit stores block and metadata, sets the velocity
+  to the float hit offset and backs off by `v / |v| * 0.05F`, one float for the sound; drag 0.99 / 0.8 in water,
+  gravity 0.05; `checkBlockCollisions`). Dispensers shoot item 262 with pickup 1 (force 1.1, variation 6).
+- **Entity hits:** an entity whose `damage` returns false (falling blocks, primed TNT: the only colliding entities so
+  far) bounces the arrow (velocity * -0.1F, yaw and last yaw + 180, air ticks 0). Ported, not yet exercised.
+  Refused (panics): a burning arrow hitting an entity, an arrow hitting a block with `onEntityCollision` effects
+  (plates, buttons, tripwire, portals, TNT, cobweb, detector rails).
+- **Oracle:** `worlddispensers` slots now also hold arrows; the `thrownstate` hash covers thrown entities and arrows in
+  entity order. Identical every tick (up to 92 projectiles, 85 arrows at once, arrows stay in the ground past 300
+  ticks). 14 of 14 mutants caught (pass-through flag, back-off, sound draw, lifetime, gravity, open box, release
+  scale, float hit offset, variation, Gaussian sign, first-tick angles, pitch easing, water drag, block collisions).

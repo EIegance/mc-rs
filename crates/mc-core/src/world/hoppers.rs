@@ -443,7 +443,11 @@ impl World {
                 self.dispense_thrown(crate::entity::ThrownKind::Egg, x, y, z, &mut item);
                 item
             }
-            262 | 384 | 373 | 383 | 401 | 385 | 333 | 325 | 326 | 327 | 298..=317 | 328 | 342 | 343 | 407
+            262 => {
+                self.dispense_arrow(x, y, z, &mut item);
+                item
+            }
+            384 | 373 | 383 | 401 | 385 | 333 | 325 | 326 | 327 | 298..=317 | 328 | 342 | 343 | 407
             | 408 => panic!("dispensing item {} is not ported", item.id),
             _ => self.dispense_default(x, y, z, item),
         }

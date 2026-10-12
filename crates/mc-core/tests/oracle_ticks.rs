@@ -762,17 +762,21 @@ fn thrown_state(world: &mc_core::world::World) -> (i32, i64) {
     let (mut n, mut h) = (0i32, 0i64);
     for id in &world.entity_order {
         let e = &world.entity_map[id];
-        let mc_core::entity::Entity::Thrown(t) = e else { continue };
-        if t.base.removed {
+        let (b, pitch, random) = match e {
+            mc_core::entity::Entity::Thrown(t) => (&t.base, t.pitch, &t.random),
+            mc_core::entity::Entity::Arrow(a) => (&a.base, a.pitch, &a.random),
+            _ => continue,
+        };
+        if b.removed {
             continue;
         }
         n += 1;
-        for v in [t.base.x, t.base.y, t.base.z, t.base.velocity_x, t.base.velocity_y, t.base.velocity_z] {
+        for v in [b.x, b.y, b.z, b.velocity_x, b.velocity_y, b.velocity_z] {
             h = h.wrapping_mul(31).wrapping_add(v.to_bits() as i64);
         }
-        h = h.wrapping_mul(31).wrapping_add(t.base.yaw.to_bits() as i32 as i64);
-        h = h.wrapping_mul(31).wrapping_add(t.pitch.to_bits() as i32 as i64);
-        h = h.wrapping_mul(31).wrapping_add(t.random.internal_seed());
+        h = h.wrapping_mul(31).wrapping_add(b.yaw.to_bits() as i32 as i64);
+        h = h.wrapping_mul(31).wrapping_add(pitch.to_bits() as i32 as i64);
+        h = h.wrapping_mul(31).wrapping_add(random.internal_seed());
     }
     (n, h)
 }
@@ -1203,6 +1207,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let tnt_states: Vec<_> = records.iter().filter(|r| r.op == "tntstate").collect();
     let mut max_tnt = 0;
     let mut max_thrown = 0;
+    let mut max_arrows = 0;
     let mut lightning = 0;
     let ent_states: Vec<_> = records.iter().filter(|r| r.op == "entstate").collect();
     let item_states: Vec<_> = records.iter().filter(|r| r.op == "itemstate").collect();
@@ -1325,6 +1330,8 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 let (n, h) = thrown_state(&world);
                 assert_eq!((n, h), (r.v(1).i(), r.v(2).l()), "tick {}: thrown entities (count, hash)", k + 1);
                 max_thrown = max_thrown.max(n);
+                let arrows = world.entity_map.values().filter(|e| matches!(e, mc_core::entity::Entity::Arrow(a) if !a.base.removed)).count();
+                max_arrows = max_arrows.max(arrows);
             }
             let t = r.v(0).i();
             let (n, h) = falling_state(&world);
@@ -1428,8 +1435,8 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities added, up to {max_items} at once, primed TNT up to {max_tnt} at once, identical every tick");
         assert!(furnaces || hoppers || dispensers || (max_falling > 0 && items_total > 0));
         if dispensers {
-            eprintln!("ticks ({file}): snowballs identical every tick (up to {max_thrown} at once)");
-            assert!(max_thrown > 0);
+            eprintln!("ticks ({file}): snowballs and arrows identical every tick (up to {max_thrown} at once, {max_arrows} arrows)");
+            assert!(max_thrown > 0 && max_arrows > 0);
         }
     }
     if circuits {

@@ -197,6 +197,7 @@ impl World {
                 Entity::Item(it) => self.item_tick(it),
                 Entity::PrimedTnt(t) => self.tnt_tick(t),
                 Entity::Thrown(t) => self.thrown_tick(t),
+                Entity::Arrow(a) => self.arrow_tick(a),
             }
         }
         let b = e.base_mut();
@@ -853,7 +854,7 @@ impl World {
     }
 
     /// `Entity.checkBlockCollisions`: `onEntityCollision` of every block the box (shrunk by 0.001) touches.
-    fn check_block_collisions(&mut self, e: &mut EntityBase, damage: &mut Vec<f32>) {
+    pub(super) fn check_block_collisions(&mut self, e: &mut EntityBase, damage: &mut Vec<f32>) {
         let x0 = floor_d(e.shape.min_x + 0.001);
         let y0 = floor_d(e.shape.min_y + 0.001);
         let z0 = floor_d(e.shape.min_z + 0.001);

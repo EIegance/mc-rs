@@ -250,13 +250,19 @@ impl World {
     /// `World.rayTrace(from, to, false, false) != null`: block by block from `from` (at most 201 steps after the first
     /// block), each block that can be ray traced tested against its (updated) bounds.
     pub fn ray_trace(&mut self, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<RayHit> {
+        self.ray_trace_ext(from, to, false)
+    }
+
+    /// `World.rayTrace(from, to, false, ignoreBlocksWithoutCollision)`: with the flag, a block whose
+    /// `getCollisionShape` is null (asked first: it may update the block's bounds) is passed through.
+    pub fn ray_trace_ext(&mut self, from: (f64, f64, f64), to: (f64, f64, f64), ignore_no_collision: bool) -> Option<RayHit> {
         let (mut fx, mut fy, mut fz) = from;
         if fx.is_nan() || fy.is_nan() || fz.is_nan() || to.0.is_nan() || to.1.is_nan() || to.2.is_nan() {
             return None;
         }
         let (tx, ty, tz) = (floor_d(to.0), floor_d(to.1), floor_d(to.2));
         let (mut bx, mut by, mut bz) = (floor_d(fx), floor_d(fy), floor_d(fz));
-        if let Some(h) = self.block_ray_hit(bx, by, bz, (fx, fy, fz), to) {
+        if let Some(h) = self.block_ray_hit_if(bx, by, bz, (fx, fy, fz), to, ignore_no_collision) {
             return Some(h);
         }
         let mut n = 200;
@@ -335,10 +341,20 @@ impl World {
             if face == 3 {
                 bz -= 1;
             }
-            if let Some(h) = self.block_ray_hit(bx, by, bz, (fx, fy, fz), to) {
+            if let Some(h) = self.block_ray_hit_if(bx, by, bz, (fx, fy, fz), to, ignore_no_collision) {
                 return Some(h);
             }
         }
+    }
+
+    fn block_ray_hit_if(&mut self, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64), ignore: bool) -> Option<RayHit> {
+        if ignore {
+            let id = self.get_block(x, y, z);
+            if id > 0 && block::by_id(id).is_some() && self.collision_shape(id, x, y, z).is_none() {
+                return None;
+            }
+        }
+        self.block_ray_hit(x, y, z, from, to)
     }
 
     /// The block at a position: `canRayTrace(metadata, false)` and its `rayTrace` (`updateShape`, then the six face
