@@ -83,6 +83,7 @@ final class PlayerProbe {
 
     static int[] digAt;
     static int[] tableAt;
+    static int[] attackIds;
     static double[] startPos;
 
     static short interaction = 0;
@@ -704,6 +705,58 @@ final class PlayerProbe {
                     queue(conn, lines, i, mv);
                 }
             }
+            if (variant.equals("attack")) {
+                // the client sends a move packet every tick
+                if (i == 1) {
+                    queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+                    world.getGameRules().set("doMobSpawning", "false");
+                } else {
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    new DataOutputStream(bo).writeBoolean(true);
+                    Packet mv = new net.minecraft.network.packet.PlayerMovePacket();
+                    mv.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
+                    queue(conn, lines, i, mv);
+                }
+                if (i == 2) {
+                    // a pig, a cow and a chicken next to the player, on the first spots around it level with its feet
+                    // (not initialized)
+                    int[] kinds = {90, 92, 93};
+                    int[][] spots = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}, {2, 0}, {0, 2}, {-2, 0}, {0, -2}};
+                    java.util.List<int[]> at = new java.util.ArrayList<int[]>();
+                    int fy = net.minecraft.util.math.MathHelper.floor(p.y);
+                    for (int[] o : spots) {
+                        if (at.size() == kinds.length) break;
+                        int bx = net.minecraft.util.math.MathHelper.floor(p.x) + o[0], bz = net.minecraft.util.math.MathHelper.floor(p.z) + o[1];
+                        if (world.getSurfaceHeight(bx, bz) == fy) at.add(new int[]{kinds[at.size()], o[0], o[1]});
+                    }
+                    attackIds = new int[at.size()];
+                    int k = 0;
+                    for (int[] a : at) {
+                        int bx = net.minecraft.util.math.MathHelper.floor(p.x) + a[1], bz = net.minecraft.util.math.MathHelper.floor(p.z) + a[2];
+                        int by = world.getSurfaceHeight(bx, bz);
+                        net.minecraft.entity.living.mob.MobEntity m = (net.minecraft.entity.living.mob.MobEntity) net.minecraft.entity.Entities.create(a[0], world);
+                        float yaw = 90.0F * k;
+                        m.setPositionAndAngles(bx + 0.5, by, bz + 0.5, yaw, 0.0F);
+                        world.addEntity(m);
+                        attackIds[k++] = m.networkId;
+                        lines.add("mob i:" + a[0] + " d:" + Long.toHexString(Double.doubleToRawLongBits(bx + 0.5)) + " d:" + Long.toHexString(Double.doubleToRawLongBits((double) by))
+                                + " d:" + Long.toHexString(Double.doubleToRawLongBits(bz + 0.5)) + " f:" + Integer.toHexString(Float.floatToRawIntBits(yaw)));
+                    }
+                }
+                if (i == 60) p.inventory.items[0] = new ItemStack(267, 1, 0);
+                // {tick, target (0 pig, 1 cow, 2 chicken)}: punches (the second within the invulnerability window), then the sword
+                int[][] hits = {{20, 0}, {22, 0}, {25, 1}, {35, 1}, {62, 0}, {64, 2}, {75, 0}, {80, 1}, {100, 1}, {120, 1}};
+                for (int[] h : hits) {
+                    if (h[0] != i) continue;
+                    // the client swings, then sends the attack
+                    queue(conn, lines, i, new net.minecraft.network.packet.EntityAnimationPacket(p, 1));
+                    net.minecraft.network.packet.PlayerInteractEntityPacket pie = new net.minecraft.network.packet.PlayerInteractEntityPacket();
+                    pie.playerId = p.networkId;
+                    pie.targetId = attackIds[h[1]];
+                    pie.action = 1;
+                    queue(conn, lines, i, pie);
+                }
+            }
             if (variant.equals("animals")) {
                 // the client sends a move packet every tick
                 if (i == 1) {
@@ -791,7 +844,7 @@ final class PlayerProbe {
                     lines.add("clientpkt2 i:60 " + ServerProbe.hex(bo.toByteArray()));
                 }
             }
-            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat") || variant.equals("furnace") || variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning")) && i == 40) {
+            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat") || variant.equals("furnace") || variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning") || variant.equals("attack")) && i == 40) {
                 // a second player logs in between ticks 39 and 40 (its login packets are recorded at tick 40)
                 conn2 = new Fake(lines, tick, "sent2");
                 ServerPlayerEntity p2 = new ServerPlayerEntity(server, world, "probe2", new ServerPlayerInteractionManager(world));
@@ -862,7 +915,7 @@ final class PlayerProbe {
                 }
                 lines.add(so.toString());
             }
-            if (variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning")) {
+            if (variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning") || variant.equals("attack")) {
                 // every non-player entity's state after the tick: estate i:tick i:nid d:x y z vx vy vz f:yaw pitch [f:headYaw]
                 for (Object o : world.entities) {
                     Entity e = (Entity) o;

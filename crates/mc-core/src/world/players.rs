@@ -321,15 +321,24 @@ impl World {
         if it.pickup_delay != 0 || !p.inventory.add_item(&mut it.stack, creative) {
             return;
         }
-        if matches!(it.stack.id, 17 | 334 | 264 | 369) {
-            panic!("the pickup achievements are not ported");
-        }
+        // the pickup achievements: mineWood, killCow, diamonds, blazeRod (after the item went in)
+        let achievement = match it.stack.id {
+            17 => Some(1),
+            334 => Some(14),
+            264 => Some(17),
+            369 => Some(20),
+            _ => None,
+        };
         let pitch = ((it.random.next_float() - it.random.next_float()) * 0.7f32 + 1.0f32) * 2.0f32;
         let (x, y, z, nid, eye) = (it.base.x, it.base.y, it.base.z, it.base.network_id, it.base.eye_height);
         let gone = it.stack.size <= 0;
+        if let Some(a) = achievement {
+            self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 5242880 + a, amount: 1 });
+        }
         self.entity_notify(EntityEvent::Sound { name: "random.pop", x, y: y - eye as f64, z, volume: 0.2f32, pitch, except: None });
         // sendPickup: the item is not removed yet
         self.entity_notify(EntityEvent::Pickup { item: nid, player: p.base.id, count });
+        self.pickup_snapshots.push(Box::new(p.clone()));
         if gone {
             if let Some(Entity::Item(it)) = self.entity_map.get_mut(&id) {
                 it.base.removed = true;

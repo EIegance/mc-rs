@@ -124,6 +124,50 @@ impl Net {
         }
     }
 
+    /// `handleInteractEntity`: the target by network id; within 6 if the player sees it (a ray from its eyes to the
+    /// target's), else 3; action 0 interacts (an empty hand does nothing on the ported mobs), 1 attacks (items, orbs,
+    /// arrows and the player itself get the player kicked).
+    pub(crate) fn handle_interact_entity(&mut self, world: &mut World, idx: usize, target: i32, action: i32) {
+        let eid = self.players[idx].eid;
+        let Some(tid) = world.entity_order.iter().copied().find(|id| world.entity_map.get(id).is_some_and(|e| e.base().network_id == target)) else { return };
+        let (px, py, pz) = Self::player_pos(world, eid);
+        let t = &world.entity_map[&tid];
+        let b = t.base();
+        let eye = match t {
+            Entity::PathMob(m) => m.living.eye_height(b),
+            Entity::Bat(m) => m.living.eye_height(b),
+            Entity::Player(_) => 1.62f32,
+            _ => 0.0,
+        };
+        let (tx, ty, tz) = (b.x, b.y, b.z);
+        let invalid = matches!(t, Entity::Item(_) | Entity::XpOrb(_) | Entity::Arrow(_)) || tid == eid;
+        let sees = world.ray_trace((px, py + 1.62f32 as f64, pz), (tx, ty + eye as f64, tz)).is_none();
+        let range = if sees { 36.0 } else { 9.0 };
+        let (dx, dy, dz) = (px - tx, py - ty, pz - tz);
+        if dx * dx + dy * dy + dz * dz >= range {
+            return;
+        }
+        match action {
+            0 => {
+                let held = match &world.entity_map[&eid] {
+                    Entity::Player(p) => p.equipment(0).map(|s| s.id),
+                    _ => unreachable!(),
+                };
+                assert!(held.is_none(), "interacting with an entity while holding an item is not ported");
+            }
+            1 => {
+                if invalid {
+                    let tick = self.ticks;
+                    let _ = tick;
+                    return self.disconnect(world, idx, "Attempting to attack an invalid entity");
+                }
+                with_player(world, eid, |w, p| w.player_attack(p, tid));
+                self.drain_entity_events(world);
+            }
+            _ => {}
+        }
+    }
+
     /// `ServerPlayerInteractionManager.tick()`.
     pub(crate) fn interaction_tick(&mut self, world: &mut World, idx: usize) {
         let eid = self.players[idx].eid;

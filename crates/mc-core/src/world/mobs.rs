@@ -11,6 +11,16 @@
 use super::*;
 use crate::entity::{Entity, PathMob, MobKind, BatEntity, EntityBase, Goal, GoalSelector, LivingBase, Loot, MobBase};
 use super::ai::{LookControl, MoveControl, Navigation};
+
+/// `source.getAttacker()` of a damage source: the entity id, its position (the knockback points away from it), whether
+/// it is a player.
+#[derive(Clone, Copy, Debug)]
+pub struct Attacker {
+    pub id: u64,
+    pub x: f64,
+    pub z: f64,
+    pub player: bool,
+}
 use crate::math_helper::{cos, floor_d, sin, sqrt_d, sqrt_f, wrap_degrees_f};
 
 const PI_F: f64 = std::f32::consts::PI as f64;
@@ -29,6 +39,11 @@ impl World {
         living.makes_steps = false;
         living.checks_fall = false;
         living.pushes = false;
+        living.sends_sounds = true;
+        living.hurt_sound = Some("mob.bat.hurt");
+        living.death_sound = Some("mob.bat.death");
+        living.sound_volume = 0.1;
+        living.sound_pitch_factor = 0.95;
         base.set_size(0.5, 0.9);
         base.set_position(x, y, z);
         BatEntity { base, living, mob: MobBase::default(), roosting: true, hang_pos: None }
@@ -179,9 +194,20 @@ impl World {
             l.invulnerable_timer -= 1;
         }
         if l.health <= 0.0 {
-            Self::living_tick_post_death(e, l);
+            self.living_tick_post_death(e, l);
         }
-        // (no attacker, no status effects: their synced data only)
+        if l.player_hit_timer > 0 {
+            l.player_hit_timer -= 1;
+        } else {
+            l.attacking_player = None;
+        }
+        if let Some(a) = l.attacker {
+            if !self.entity_alive(a) {
+                l.attacker = None;
+                l.last_attacked_time = e.ticks;
+            }
+        }
+        // (no status effects: their synced data only)
         l.last_total_walk_distance = l.total_walk_distance;
         l.last_body_yaw = l.body_yaw;
         l.last_head_yaw = l.head_yaw;
@@ -194,6 +220,14 @@ impl World {
     /// damage (`bypasses_armor`, else not ported), `markDamaged` (`nextDouble`), the swing direction from
     /// `Math.random()`, the hurt or death sound's pitch (2 floats), `die`. False if nothing was taken.
     fn living_take_damage(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>) -> bool {
+        Self::living_take_damage_from(w, e, l, amount, bypasses_armor, drown, roosting, None)
+    }
+
+    /// [`World::living_take_damage`] with an attacker (`source.getAttacker()`: a player here): `setAttacker`, the
+    /// player hit timer, the knockback away from it (`Math.random` while it stands on the spot), the swing direction
+    /// towards it; on death the kill is the player's (`takeKillScore`: the mobs-killed stat; `onKill`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn living_take_damage_from(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>, attacker: Option<Attacker>) -> bool {
         if let Some(r) = roosting {
             *r = false;
         }
@@ -220,36 +254,129 @@ impl World {
             l.damaged_time = 10;
         }
         l.damaged_swing_dir = 0.0;
-        if fresh {
-            // (entity event 2) markDamaged (not for drowning): knockback resistance 0
-            if !drown {
-                l.random.next_double();
+        if let Some(a) = attacker {
+            // setAttacker; a player: playerHitTimer 100, attackingPlayer
+            l.attacker = Some(a.id);
+            l.last_attacked_time = e.ticks;
+            if a.player {
+                l.player_hit_timer = 100;
+                l.attacking_player = Some(a.id);
             }
-            l.damaged_swing_dir = ((w.math_random.next_double() * 2.0) as i32 * 180) as f32;
+        }
+        if fresh {
+            w.entity_notify(EntityEvent::Status { entity: e.network_id, status: 2 });
+            // markDamaged (not for drowning): knockback resistance 0
+            if !drown {
+                e.damaged = l.random.next_double() >= 0.0;
+            }
+            match attacker {
+                Some(a) => {
+                    let mut dx = a.x - e.x;
+                    let mut dz = a.z - e.z;
+                    while dx * dx + dz * dz < 1.0E-4 {
+                        dx = (w.math_random.next_double() - w.math_random.next_double()) * 0.01;
+                        dz = (w.math_random.next_double() - w.math_random.next_double()) * 0.01;
+                    }
+                    l.damaged_swing_dir = (mc_jvm::strict_trig::atan2(dz, dx) * 180.0 / std::f32::consts::PI as f64) as f32 - e.yaw;
+                    Self::living_knockback(e, l, dx, dz);
+                }
+                None => l.damaged_swing_dir = ((w.math_random.next_double() * 2.0) as i32 * 180) as f32,
+            }
         }
         if l.health <= 0.0 {
             if fresh {
-                // the death sound's pitch
-                l.random.next_float();
-                l.random.next_float();
+                let pitch = Self::living_sound_pitch(l);
+                if let (Some(name), true) = (l.death_sound, l.sends_sounds) {
+                    let v = l.sound_volume;
+                    w.living_sound(e, name, v, pitch);
+                }
             }
-            // die: no attacker (no score, no looting), the drops (not a baby, doMobLoot), entity event 3
-            l.dead = true;
-            w.living_drops(e, l);
+            w.living_die(e, l, attacker);
         } else if fresh {
-            // the hurt sound's pitch
-            l.random.next_float();
-            l.random.next_float();
+            let pitch = Self::living_sound_pitch(l);
+            if let (Some(name), true) = (l.hurt_sound, l.sends_sounds) {
+                let v = l.sound_volume;
+                w.living_sound(e, name, v, pitch);
+            }
         }
         true
     }
 
+    /// `getSoundPitch()` (not a baby), times the kind's factor.
+    fn living_sound_pitch(l: &mut LivingBase) -> f32 {
+        ((l.random.next_float() - l.random.next_float()) * 0.2f32 + 1.0f32) * l.sound_pitch_factor
+    }
+
+    /// `LivingEntity.applyKnockback(attacker, amount, dx, dz)`: knockback resistance 0 (its `nextDouble` drawn), the
+    /// velocity halved and pushed 0.4 away (float length), up by 0.4 at most.
+    fn living_knockback(e: &mut EntityBase, l: &mut LivingBase, dx: f64, dz: f64) {
+        if l.random.next_double() < 0.0 {
+            return;
+        }
+        e.velocity_dirty = true;
+        let len = crate::math_helper::sqrt_d(dx * dx + dz * dz);
+        let f = 0.4f32;
+        e.velocity_x /= 2.0;
+        e.velocity_y /= 2.0;
+        e.velocity_z /= 2.0;
+        e.velocity_x -= dx / len as f64 * f as f64;
+        e.velocity_y += f as f64;
+        e.velocity_z -= dz / len as f64 * f as f64;
+        if e.velocity_y > 0.4f32 as f64 {
+            e.velocity_y = 0.4f32 as f64;
+        }
+    }
+
+    /// `LivingEntity.die(source)`: the killer's score and stat (`takeKillScore`: score 0, mobs killed), `onKill` (a
+    /// monster: the killEnemy achievement - not ported), the drops (looting 0) and, when a player hit it, the rare drop's
+    /// roll; entity event 3.
+    fn living_die(&mut self, e: &EntityBase, l: &mut LivingBase, attacker: Option<Attacker>) {
+        let killer = l.attacking_player.or(l.attacker);
+        if let Some(k) = killer {
+            if matches!(self.entity_map.get(&k), Some(Entity::Player(_))) || attacker.is_some_and(|a| a.player && a.id == k) {
+                self.entity_notify(EntityEvent::Stat { player: k, stat: 2023, amount: 1 });
+            }
+        }
+        if attacker.is_some() && matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper | Loot::Spider) {
+            panic!("killing a monster (the killEnemy achievement) is not ported");
+        }
+        l.dead = true;
+        self.living_drops(e, l);
+        if l.player_hit_timer > 0 {
+            let r = l.random.next_int_bounded(200);
+            if r < 5 && matches!(l.loot, Loot::Zombie | Loot::Skeleton) {
+                panic!("a monster's rare drop is not ported");
+            }
+        }
+        self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 3 });
+    }
+
+    /// Whether the entity is alive (`isAlive`: in the world, not removed, health above 0 for living ones).
+    fn entity_alive(&self, id: u64) -> bool {
+        match self.entity_map.get(&id) {
+            Some(Entity::Player(p)) => !p.base.removed && p.living.health > 0.0,
+            Some(Entity::PathMob(m)) => !m.base.removed && m.living.health > 0.0,
+            Some(Entity::Bat(b)) => !b.base.removed && b.living.health > 0.0,
+            Some(other) => !other.base().removed,
+            None => false,
+        }
+    }
+
     /// `LivingEntity.takeFallDamage(distance)`: no rider, no jump boost; `ceil(distance - 3)` damage of source FALL
-    /// (bypasses armor; the fall and step sounds draw nothing).
+    /// (bypasses armor); the fall sound before, the landing block's step sound after.
     pub(super) fn living_take_fall_damage(&mut self, e: &mut EntityBase, l: &mut LivingBase, distance: f32) {
         let d = crate::math_helper::ceil_f(distance - 3.0f32 - 0.0f32);
         if d > 0 {
+            if l.sends_sounds {
+                self.living_sound(e, if d > 4 { "damage.fallbig" } else { "damage.fallsmall" }, 1.0f32, 1.0f32);
+            }
             Self::living_take_damage(self, e, l, d as f32, true, false, None);
+            // the landing block's step sound (half volume, 0.75 pitch)
+            let id = self.get_block(floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
+            if id > 0 && l.sends_sounds {
+                let s = &block::by_id(id).expect("registered").sounds;
+                self.living_sound(e, s.step_sound, s.volume * 0.5f32, s.pitch * 0.75f32);
+            }
         }
         if let Some(fuse) = l.creeper_fuse.as_mut() {
             // CreeperEntity.takeFallDamage: the fall feeds the fuse, at most fuseTime - 5
@@ -282,10 +409,23 @@ impl World {
         }
     }
 
-    /// `LivingEntity.tickPostDeath`: after 20 ticks removed (no experience: no player hit it), 20 particles' draws.
-    fn living_tick_post_death(e: &mut EntityBase, l: &mut LivingBase) {
+    /// `LivingEntity.tickPostDeath`: after 20 ticks the experience when a player hit it (orbs at the entity), removed,
+    /// 20 particles' draws.
+    fn living_tick_post_death(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         l.death_ticks += 1;
         if l.death_ticks == 20 {
+            if l.player_hit_timer > 0 {
+                let mut xp = match l.xp_drop {
+                    -1 => 1 + self.random.next_int_bounded(3),
+                    n => n,
+                };
+                while xp > 0 {
+                    let r = crate::entity::XpOrbEntity::round_size(xp);
+                    xp -= r;
+                    let o = crate::entity::XpOrbEntity::new(e.x, e.y, e.z, r, self.entity_randoms);
+                    self.add_entity(Entity::XpOrb(o));
+                }
+            }
             e.removed = true;
             for _ in 0..20 {
                 l.random.next_gaussian();
@@ -985,6 +1125,22 @@ impl World {
         }
         living.ambient_interval = if monster { 80 } else { 120 };
         living.sends_sounds = true;
+        let (hurt, death, volume) = match kind {
+            MobKind::Pig => (Some("mob.pig.say"), Some("mob.pig.death"), 1.0f32),
+            MobKind::Cow => (Some("mob.cow.hurt"), Some("mob.cow.hurt"), 0.4f32),
+            MobKind::Sheep => (Some("mob.sheep.say"), Some("mob.sheep.say"), 1.0f32),
+            MobKind::Chicken => (Some("mob.chicken.hurt"), Some("mob.chicken.hurt"), 1.0f32),
+            MobKind::Zombie => (Some("mob.zombie.hurt"), Some("mob.zombie.death"), 1.0f32),
+            MobKind::Skeleton => (Some("mob.skeleton.hurt"), Some("mob.skeleton.death"), 1.0f32),
+            MobKind::Spider => (Some("mob.spider.say"), Some("mob.spider.death"), 1.0f32),
+            MobKind::Creeper => (Some("mob.creeper.say"), Some("mob.creeper.death"), 1.0f32),
+            MobKind::Squid => (None, None, 0.4f32),
+        };
+        living.hurt_sound = hurt;
+        living.death_sound = death;
+        living.sound_volume = volume;
+        // getXpDrop: animals and squid 1 + nextInt(3) (World.random), monsters 5
+        living.xp_drop = if monster { 5 } else { -1 };
         living.step_sound = match kind {
             MobKind::Pig => Some("mob.pig.step"),
             MobKind::Cow => Some("mob.cow.step"),
@@ -1739,7 +1895,7 @@ impl World {
             Goal::Swim => l.in_water || self.is_in_lava(e),
             // no attacker (damage never has one here); burning: a spot within 5 x 4 favoured by the kind
             Goal::EscapeDanger { target, .. } => {
-                if e.on_fire_timer <= 0 {
+                if l.attacker.is_none() && e.on_fire_timer <= 0 {
                     return false;
                 }
                 let Some((x, y, z)) = self.target_finder(e, l, 5, 4, |w, x, y, z| w.animal_pathfinding_favor(x, y, z)) else {

@@ -127,6 +127,7 @@ impl World {
         let (x, y, z, nid, xp) = (o.base.x, o.base.y - o.base.eye_height as f64, o.base.z, o.base.network_id, o.xp);
         self.entity_notify(EntityEvent::Sound { name: "random.orb", x, y, z, volume: 0.1f32, pitch, except: None });
         self.entity_notify(EntityEvent::Pickup { item: nid, player: p.base.id, count: 1 });
+        self.pickup_snapshots.push(Box::new(p.clone()));
         self.player_increase_xp(p, xp);
         if let Some(Entity::XpOrb(o)) = self.entity_map.get_mut(&id) {
             o.base.removed = true;

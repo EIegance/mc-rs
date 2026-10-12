@@ -187,6 +187,9 @@ WORLDS = {
     # natural spawning around a player: bats and squid every tick, animals at time 400 (D108)
     "worldspawning": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 220 spawning", "boot": True,
                       "spawn-animals": "true", "spawn-monsters": "false"},
+    # a player punches and then kills animals with a sword: damage, knockback, fleeing, drops, experience (D109)
+    "worldattack": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 200 attack", "boot": True,
+                    "spawn-animals": "true", "spawn-monsters": "false"},
     # entities of every ported kind, ticked 120 times, saved as NBT (D87)
     "worldentitynbt": {"level-seed": "42", "level-type": "DEFAULT", "mode": "entitynbt 120", "boot": True,
                        "spawn-animals": "true", "spawn-monsters": "true"},

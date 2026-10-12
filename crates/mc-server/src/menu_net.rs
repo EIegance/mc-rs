@@ -51,8 +51,8 @@ fn achievement_id(name: &str) -> i32 {
             "bakeCake" => 8,
             "buildBetterPickaxe" => 9,
             "buildSword" => 12,
-            "enchantments" => 25,
-            "bookcase" => 27,
+            "enchantments" => 24,
+            "bookcase" => 26,
             other => panic!("achievement {other}"),
         }
 }

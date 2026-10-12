@@ -40,6 +40,7 @@ pub use explosion::RayHit;
 mod items;
 mod orbs;
 mod spawner;
+mod combat;
 mod fire;
 pub mod pistons;
 mod random_ticks;
@@ -198,6 +199,8 @@ pub enum EntityEvent {
     SelfStatus { player: u64, status: i8 },
     /// `EntityMap.sendPacketToAll(entity, EntityAnimationPacket)`: the trackers and the player itself.
     Animation { entity: i32, action: i32 },
+    /// `ServerPlayerEntity.addCritParticles(target)`: animation 6 of the target, to the player's trackers and itself.
+    CritAnimation { player: u64, target: i32 },
     /// `World.doEvent(null, event, x, y, z, data)`: to the players within 64.
     WorldEvent { event: i32, x: i32, y: i32, z: i32, data: i32 },
 }
@@ -395,6 +398,9 @@ pub struct World {
     pub players: Vec<(f64, f64, f64)>,
     /// The players' entity ids, in the same order (`World.players`: `getNearestPlayer`).
     pub player_ids: Vec<u64>,
+    /// The player as it was at each `sendPickup` still queued (its `updateListeners` runs at once in vanilla: a later
+    /// pickup in the same tick is not in it yet).
+    pub pickup_snapshots: Vec<Box<crate::entity::PlayerEntity>>,
     /// `World.randomTickLCG` (unseeded in vanilla: `new Random().nextInt()`).
     pub random_tick_lcg: i32,
     /// `World.ambientSoundCooldown` (unseeded in vanilla: `random.nextInt(12000)` at construction).
@@ -508,6 +514,7 @@ impl World {
             xp_dropped: 0,
             players: Vec::new(),
             player_ids: Vec::new(),
+            pickup_snapshots: Vec::new(),
             random_tick_lcg: 0,
             ambient_sound_cooldown: 0,
             ticking_chunks: mc_jvm::JavaHashMap::new(),

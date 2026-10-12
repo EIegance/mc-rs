@@ -1,0 +1,104 @@
+//! A player hitting an entity (`PlayerEntity.attack`, D109), bug-for-bug: the attack damage attribute (1 plus the held
+//! tool's modifier), the critical hit while falling (x1.5), `takeDamage` with the player as the source (an animal first
+//! resets its flee cooldown and love), the sprint knockback, the overkill achievement, the held item's wear and stats
+//! (`ItemStack.attack`: swords 1, tools 2), the damage-dealt stat, the fatigue.
+//!
+//! Not ported (panics): hitting a player, a monster (it would target the player), enchantments (none exist yet).
+
+use super::*;
+use super::mobs::Attacker;
+use crate::entity::{Entity, MobKind, PlayerEntity};
+
+impl World {
+    /// `PlayerEntity.attack(target)` for the entity with id `target` (the server already refused items, orbs, arrows
+    /// and the player itself).
+    pub fn player_attack(&mut self, p: &mut PlayerEntity, target: u64) {
+        let Some(mut t) = self.entity_map.remove(&target) else { return };
+        // canBePunched: living entities (minecarts and boats are not ported); onPunched: false
+        let living = matches!(t, Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_));
+        if !living {
+            self.entity_map.insert(target, t);
+            return;
+        }
+        // the ATTACK_DAMAGE attribute: base 1, the held item's modifiers (operation 0: added)
+        let mut dmg = 1.0f64;
+        for m in &p.attack_mods {
+            assert!(m.operation == 0, "an attack damage modifier of operation {} is not ported", m.operation);
+            dmg += m.amount;
+        }
+        let mut dmg = dmg as f32;
+        // no enchantments: no extra damage, knockback from sprinting only
+        let knockback = if p.base.sprinting { 1 } else { 0 };
+        if dmg > 0.0 {
+            let crit = p.base.fall_distance > 0.0 && !p.base.on_ground && !self.is_climbing(&p.base, &p.living) && !p.living.in_water;
+            if crit {
+                dmg *= 1.5f32;
+            }
+            let total = dmg;
+            let attacker = Attacker { id: p.base.id, x: p.base.x, z: p.base.z, player: true };
+            let hit = match &mut t {
+                Entity::PathMob(m) => {
+                    if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider) {
+                        panic!("a player attacking a monster is not ported");
+                    }
+                    if m.kind != MobKind::Squid {
+                        // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
+                        m.fast_movement_cooldown = 60;
+                        m.in_love = 0;
+                    }
+                    Self::living_take_damage_from(self, &mut m.base, &mut m.living, total, false, false, None, Some(attacker))
+                }
+                Entity::Bat(b) => Self::living_take_damage_from(self, &mut b.base, &mut b.living, total, false, false, Some(&mut b.roosting), Some(attacker)),
+                Entity::Player(_) => panic!("a player attacking a player is not ported"),
+                _ => unreachable!(),
+            };
+            let tid = t.base().network_id;
+            if hit {
+                if knockback > 0 {
+                    let a = p.base.yaw * std::f32::consts::PI / 180.0f32;
+                    let b = t.base_mut();
+                    b.velocity_x += (-crate::math_helper::sin(a) * knockback as f32 * 0.5f32) as f64;
+                    b.velocity_y += 0.1;
+                    b.velocity_z += (crate::math_helper::cos(a) * knockback as f32 * 0.5f32) as f64;
+                    b.velocity_dirty = true;
+                    p.base.velocity_x *= 0.6;
+                    p.base.velocity_z *= 0.6;
+                    Self::player_set_sprinting(p, false);
+                }
+                if crit {
+                    // addCritParticles: animation 6 of the target, to the player's trackers and the player
+                    self.entity_notify(EntityEvent::CritAnimation { player: p.base.id, target: tid });
+                }
+                if total >= 18.0f32 {
+                    // the overkill achievement
+                    self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 5242880 + 25, amount: 1 });
+                }
+            }
+            // ItemStack.attack: swords wear by 1, tools by 2; the used-item stat
+            let sel = p.selected_slot as usize;
+            if let Some(id) = p.inventory.items[sel].as_ref().map(|s| s.id) {
+                let wear = match id {
+                    267 | 268 | 272 | 276 | 283 => 1,
+                    256..=258 | 269..=271 | 273..=275 | 277..=279 | 284..=286 => 2,
+                    _ => 0,
+                };
+                if wear > 0 {
+                    if self.take_damage_and_break(p, sel, wear) {
+                        self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16973824 + id, amount: 1 });
+                    }
+                    self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16908288 + id, amount: 1 });
+                    if p.inventory.items[sel].as_ref().is_some_and(|s| s.size <= 0) {
+                        p.inventory.items[sel] = None;
+                    }
+                }
+            }
+            // the damage-dealt stat (tenths, Math.round), the fatigue
+            let tenths = crate::math_helper::floor_f(total * 10.0f32 + 0.5f32);
+            self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 2020, amount: tenths });
+            if !p.abilities.invulnerable {
+                p.exhaustion = (p.exhaustion + 0.3f32).min(40.0f32);
+            }
+        }
+        self.entity_map.insert(target, t);
+    }
+}

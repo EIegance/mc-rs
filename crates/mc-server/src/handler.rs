@@ -320,6 +320,11 @@ impl Net {
                 p.read(&mut r).expect("a well-formed packet");
                 return self.handle_animation(world, idx, p.action);
             }
+            7 => {
+                let mut p = mc_net::packets_gen::PlayerInteractEntity::default();
+                p.read(&mut r).expect("a well-formed packet");
+                return self.handle_interact_entity(world, idx, p.targetId, p.action);
+            }
             other => panic!("handling packet {other} is not ported"),
         };
         self.handle_player_move(world, idx, &mv);

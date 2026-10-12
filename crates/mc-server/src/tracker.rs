@@ -495,6 +495,17 @@ impl Net {
                 }
             }
             EntityEvent::WorldEvent { event, x, y, z, data } => self.world_event(world, None, event, x, y, z, data),
+            EntityEvent::CritAnimation { player, target } => {
+                // EntityMap.sendPacketToAll(player, ...): the player's trackers and the player
+                let pkt = EntityAnimation { id: target, action: 6 };
+                let idx = self.player_index(player);
+                let nid = self.players[idx].network_id;
+                if matches!(self.entity_map.entities.get(&nid), Some(Some(_))) {
+                    self.tracker_send(nid, &pkt);
+                }
+                let tick = self.ticks;
+                self.send(idx, tick, &pkt);
+            }
             EntityEvent::Animation { entity, action } => {
                 let pkt = EntityAnimation { id: entity, action };
                 if matches!(self.entity_map.entities.get(&entity), Some(Some(_))) {
@@ -543,7 +554,14 @@ impl Net {
                 };
                 self.tracker_send_others(item, &mc_net::packets_gen::EntityPickup { id: item, collectorId: nid });
                 let idx = self.player_index(player);
-                self.menu_update_listeners(world, idx);
+                // the player as it was then (a later pickup of the same tick is not in its inventory yet)
+                match world.pickup_snapshots.iter().position(|p| p.base.id == player) {
+                    Some(i) => {
+                        let snap = world.pickup_snapshots.remove(i);
+                        self.menu_update_player(&snap, idx, true);
+                    }
+                    None => self.menu_update_listeners(world, idx),
+                }
             }
         }
     }
