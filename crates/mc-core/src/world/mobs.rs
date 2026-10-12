@@ -91,8 +91,8 @@ impl World {
                 }
             }
         }
-        // (equipment: none)
         Self::living_stuck_arrows_tick(&mut b.living);
+        self.living_sync_equipment(&b.base, &mut b.living);
         self.living_mob_tick(&mut b.base, &mut b.living, |w, base, living| {
             w.mob_server_tick_ai(base, living, &mut b.mob);
             w.bat_server_tick_ai(base, living, &mut b.roosting, &mut b.hang_pos);
@@ -107,6 +107,30 @@ impl World {
             b.base.y = floor_d(b.base.y) as f64 + 1.0 - b.base.height as f64;
         } else {
             b.base.velocity_y *= 0.6f32 as f64;
+        }
+    }
+
+    /// `LivingEntity.tick`'s equipment sync of a mob (after the stuck arrows, before `mobTick`): every slot whose stack
+    /// no longer matches what the trackers saw (`ItemStack.matches`) is sent to them (and its attribute modifiers
+    /// swapped: none of a mob's equipment has any yet).
+    pub(super) fn living_sync_equipment(&mut self, e: &EntityBase, l: &mut LivingBase) {
+        for slot in 0..5 {
+            let cur = l.equipment[slot].clone();
+            let prev = &l.last_equipment[slot];
+            let same = match (&cur, prev) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.size == b.size && a.id == b.id && a.metadata == b.metadata && a.nbt.is_none() && b.nbt.is_none(),
+                _ => false,
+            };
+            if !same {
+                if cur.as_ref().is_some_and(|c| c.nbt.is_some()) {
+                    panic!("a mob's equipment with tags is not ported");
+                }
+                assert!(cur.as_ref().is_none_or(|c| crate::entity::item_attack_modifier(c.id).is_none()), "a mob's equipment with attribute modifiers is not ported");
+                let (id, size, meta) = cur.as_ref().map_or((-1, 0, 0), |c| (c.id, c.size, c.metadata));
+                self.entity_notify(EntityEvent::Equipment { entity: e.network_id, slot: slot as i32, id, size, meta });
+                l.last_equipment[slot] = cur.map(|c| c.copy());
+            }
         }
     }
 
@@ -378,17 +402,18 @@ impl World {
         }
         if let Some(a) = attacker {
             // Entity.onKill of the attacker: PlayerEntity.onKill - a monster victim earns the killEnemy achievement
-            // (statistic 5242880 + 13); a skeleton / creeper / spider is not attacked yet
-            if matches!(l.loot, Loot::Skeleton | Loot::Creeper | Loot::Spider) {
-                panic!("killing a skeleton / creeper / spider is not ported");
+            // (statistic 5242880 + 13); a creeper / spider is not attacked yet
+            if matches!(l.loot, Loot::Creeper | Loot::Spider) {
+                panic!("killing a creeper / spider is not ported");
             }
-            if matches!(l.loot, Loot::Zombie) && a.player {
+            if matches!(l.loot, Loot::Zombie | Loot::Skeleton) && a.player {
                 self.entity_notify(EntityEvent::Stat { player: a.id, stat: 5242880 + 13, amount: 1 });
             }
         }
         l.dead = true;
         if !l.baby {
             self.living_drops(e, l);
+            self.living_drop_equipment(e, l, l.player_hit_timer > 0);
             if l.player_hit_timer > 0 {
                 let r = l.random.next_int_bounded(200);
                 if r < 5 {
@@ -398,13 +423,40 @@ impl World {
                             let id = [265, 391, 392][l.random.next_int_bounded(3) as usize];
                             self.entity_drop_stack(e, crate::item::ItemStack::new(id, 1, 0), 0.0);
                         }
-                        Loot::Skeleton => panic!("a skeleton's rare drop is not ported"),
+                        // SkeletonEntity.dropRareItem: a skull for a wither skeleton only (none exists)
+                        Loot::Skeleton => {}
                         _ => {}
                     }
                 }
             }
         }
         self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 3 });
+    }
+
+    /// `MobEntity.dropEquipment(hitByPlayer, lootingLevel 0)`: each piece of equipment, when a player hit the mob (no
+    /// drop chance above 1), with `nextFloat() - 0 < chance` (0.085 by default) is dropped (`dropItem(stack, 0.0F)`), a
+    /// damageable one worn down first: `maxDamage - nextInt(nextInt(max(maxDamage - 25, 1)) + 1)`, clamped to
+    /// 1 .. maxDamage - 25.
+    fn living_drop_equipment(&mut self, e: &EntityBase, l: &mut LivingBase, hit_by_player: bool) {
+        for slot in 0..5 {
+            let Some(mut st) = l.equipment[slot].clone() else { continue };
+            let chance = l.drop_chances[slot];
+            let fixed = chance > 1.0f32;
+            if (hit_by_player || fixed) && l.random.next_float() - 0.0f32 < chance {
+                if !fixed && st.max_damage() > 0 {
+                    let hi = (st.max_damage() - 25).max(1);
+                    let mut d = st.max_damage() - l.random.next_int_bounded(l.random.next_int_bounded(hi) + 1);
+                    if d > hi {
+                        d = hi;
+                    }
+                    if d < 1 {
+                        d = 1;
+                    }
+                    st.metadata = d;
+                }
+                self.entity_drop_stack(e, st, 0.0);
+            }
+        }
     }
 
     /// Whether the entity is alive (`isAlive`: in the world, not removed, health above 0 for living ones).
@@ -1321,7 +1373,8 @@ impl World {
                 (7, Goal::LookAtPlayer { range: 8.0, target: None, look_time: 0 }),
                 (7, look_around()),
             ],
-            // updateAttackType (no bow: no initialize) appends the melee attack goal last
+            // the constructor's updateAttackType (nothing in hand) appends the melee attack goal last; a bow given
+            // with `mob_set_equipment` swaps it for the projectile attack goal
             MobKind::Skeleton => vec![
                 (1, Goal::Swim),
                 (2, Goal::AvoidSunlight),
@@ -1382,6 +1435,24 @@ impl World {
             zombie_baby: false,
             zombie_villager: false,
             zombie_conversion: -1,
+        }
+    }
+
+    /// `MobEntity.setEquipment(slot, item)`; a skeleton's held item (`SkeletonEntity.setEquipment`) then runs
+    /// `updateAttackType`: the melee and projectile attack goals are removed and the one for the item in hand (a bow:
+    /// `ProjectileAttackGoal(this, 1.0, 20, 60, 15.0F)`, else `MeleeAttackGoal(this, PlayerEntity.class, 1.2, false)`)
+    /// is added at priority 4, last in the list.
+    pub fn mob_set_equipment(m: &mut PathMob, slot: usize, item: Option<crate::item::ItemStack>) {
+        m.living.equipment[slot] = item;
+        if m.kind == MobKind::Skeleton && slot == 0 {
+            let g = &mut m.goals;
+            assert!(g.active.is_empty(), "a skeleton changing its weapon while its goals run is not ported");
+            g.goals.retain(|(_, goal)| !matches!(goal, Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. }));
+            if m.living.equipment[0].as_ref().is_some_and(|s| s.id == 261) {
+                g.goals.push((4, Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: 1.0, seen_target_ticks: 0, min_cooldown: 20, max_cooldown: 60, attack_range: 15.0 }));
+            } else {
+                g.goals.push((4, Goal::MeleeAttack { target_type: Some(TargetKind::Player), speed: 1.2, pause_when_idle: false, attack_cooldown: 0, update_countdown: 0, path: None }));
+            }
         }
     }
 
@@ -1468,6 +1539,7 @@ impl World {
             }
         }
         Self::living_stuck_arrows_tick(&mut c.living);
+        self.living_sync_equipment(&c.base, &mut c.living);
         let kind = c.kind;
         match kind {
             MobKind::Zombie | MobKind::Skeleton => self.zombie_mob_tick_head(&mut c.base, &mut c.living, true),
@@ -1963,6 +2035,39 @@ impl World {
                         self.monster_try_damage(e, l, ax.kind, t);
                     }
                 }
+                Goal::ProjectileAttack { target, ticks_until_next_attack, speed, seen_target_ticks, min_cooldown, max_cooldown, attack_range } => {
+                    let t = target.expect("active with a target");
+                    let (tx, ty, tz, eye, min_y, _) = self.target_body(t).expect("a ranged attack's target that left the world is not ported");
+                    let (dx, dy, dz) = (e.x - tx, e.y - min_y, e.z - tz);
+                    let d = dx * dx + dy * dy + dz * dz;
+                    let sees = self.mob_can_see(e, l, t);
+                    if sees {
+                        *seen_target_ticks += 1;
+                    } else {
+                        *seen_target_ticks = 0;
+                    }
+                    let range_sq = (*attack_range * *attack_range) as f64;
+                    if !(d > range_sq) && *seen_target_ticks >= 20 {
+                        nav.path = None;
+                    } else {
+                        let s = *speed;
+                        self.nav_move_to_entity(e, l, nav, (tx, min_y, tz), s, ax.safe_fall);
+                    }
+                    look.look_at(tx, ty + eye as f64, tz, 30.0, 30.0);
+                    *ticks_until_next_attack -= 1;
+                    if *ticks_until_next_attack == 0 {
+                        if d > range_sq || !sees {
+                            continue;
+                        }
+                        let f = sqrt_d(d) / *attack_range;
+                        let power = f.max(0.1f32).min(1.0f32);
+                        self.skeleton_ranged_attack(e, l, t, power);
+                        *ticks_until_next_attack = crate::math_helper::floor_f(f * (*max_cooldown - *min_cooldown) as f32 + *min_cooldown as f32);
+                    } else if *ticks_until_next_attack < 0 {
+                        let f = sqrt_d(d) / *attack_range;
+                        *ticks_until_next_attack = crate::math_helper::floor_f(f * (*max_cooldown - *min_cooldown) as f32 + *min_cooldown as f32);
+                    }
+                }
                 Goal::LookAround { dx, dz, time } => {
                     *time -= 1;
                     let eye = l.eye_height(e) as f64;
@@ -2248,6 +2353,12 @@ impl World {
                 *path = self.nav_find_path_entity(e, l, nav, (tx, min_y, tz), ax.safe_fall);
                 path.is_some()
             }
+            // ProjectileAttackGoal.canStart: the attack target, kept as the goal's own
+            Goal::ProjectileAttack { target, .. } => {
+                let Some(t) = ax.attack_target else { return false };
+                *target = Some(t);
+                true
+            }
             // in the (absent) village restriction; no villages; fuse direction -1 and no target; no ocelots
             Goal::MoveTowardsRestriction | Goal::WanderThroughVillageAtNight | Goal::CreeperIgnite | Goal::FleeOcelot => {
                 false
@@ -2297,6 +2408,14 @@ impl World {
                     return false;
                 }
                 !*pause_when_idle && !nav.is_done() || *pause_when_idle
+            }
+            // ProjectileAttackGoal.shouldContinue: canStart() (taking a new attack target) or the navigation runs on
+            Goal::ProjectileAttack { target, .. } => {
+                if let Some(t) = ax.attack_target {
+                    *target = Some(t);
+                    return true;
+                }
+                !nav.is_done()
             }
             Goal::AnimalBreed { mate, timer, .. } => {
                 let m = mate.expect("started with a mate");
@@ -2351,6 +2470,11 @@ impl World {
             Goal::EatGrass { timer } => *timer = 0,
             Goal::AvoidSunlight => nav.avoid_sunlight = false,
             Goal::MeleeAttack { .. } => nav.path = None,
+            Goal::ProjectileAttack { target, ticks_until_next_attack, seen_target_ticks, .. } => {
+                *target = None;
+                *seen_target_ticks = 0;
+                *ticks_until_next_attack = -1;
+            }
             _ => {}
         }
     }
@@ -2390,6 +2514,7 @@ impl World {
                 self.nav_move_along(e, l, nav, p, s);
                 *update_countdown = 0;
             }
+            Goal::ProjectileAttack { .. } => {}
             Goal::EscapeSunlight { target } => {
                 let (x, y, z) = *target;
                 self.nav_move_to(e, l, nav, x, y, z, 1.0, ax.safe_fall);

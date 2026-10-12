@@ -6,8 +6,8 @@
 //! The visibility cache (`MobVisibilityCache`, cleared at the start of each `serverTickAi`) only memoises `canSee` within
 //! a tick, in which neither the mob nor its target moves: it is not modelled, every query traces the ray.
 //!
-//! Not ported (panics): a skeleton or creeper acquiring a target (their attack, ignition and arrows), a target
-//! goal with `checkCanNavigate` (none exists).
+//! Not ported (panics): a creeper acquiring a target (its ignition), a target goal with `checkCanNavigate` (none
+//! exists).
 
 use super::*;
 use super::ai::Navigation;
@@ -158,7 +158,7 @@ impl World {
 
     /// `RevengeGoal.start` / `ActiveTargetGoal.start`, then `TrackTargetGoal.start`.
     fn target_goal_start(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, nav: &Navigation, kind: MobKind, goal: &mut TargetGoal) {
-        assert!(!matches!(kind, MobKind::Skeleton | MobKind::Creeper), "a skeleton / creeper targeting a player is not ported");
+        assert!(kind != MobKind::Creeper, "a creeper targeting a player is not ported");
         match goal {
             TargetGoal::Revenge { call_others, last_attacked_time, time_without_visibility } => {
                 m.attack_target = l.attacker;

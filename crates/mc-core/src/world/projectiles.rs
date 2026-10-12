@@ -6,12 +6,15 @@
 //! the shooter constructor, wear, sound, the arrow consumed), an arrow hitting a block or a living entity (damage, the
 //! stuck-arrow count, the hit sound) and being picked up again (`onPlayerCollision`).
 //!
+//! A skeleton's shot (D120): the aiming constructor and `SkeletonEntity.doRangedAttack`; its arrow hitting a player
+//! (`PlayerDamage::Arrow`, the stuck arrows).
+//!
 //! Not ported (panics): a throwable entering a nether portal, an egg hatching chickens (mobs), throwers; enchanted bows,
-//! an arrow hitting a player or a monster, an arrow without a shooter hitting a living entity.
+//! an arrow hitting a monster, an arrow without a shooter hitting a living entity, a player's arrow hitting a player.
 
 use super::mobs::Attacker;
 use super::*;
-use crate::entity::{Entity, PlayerEntity, ThrownEntity, ThrownKind};
+use crate::entity::{Entity, EntityBase, LivingBase, PlayerEntity, ThrownEntity, ThrownKind};
 use crate::item::ItemStack;
 
 impl World {
@@ -250,9 +253,19 @@ impl World {
                 }
             }
         }
+        // a player that cannot be hurt (abilities.invulnerable; a shooter that may not attack it: no teams) is no hit
+        // at all - the block hit of that tick is dropped with it
+        let mut block_hit = block_hit;
+        if let Some(hid) = hit_entity {
+            if let Entity::Player(p) = &self.entity_map[&hid] {
+                if p.abilities.invulnerable {
+                    hit_entity = None;
+                    block_hit = None;
+                }
+            }
+        }
         if let Some(hid) = hit_entity {
             self.projectile_entity_hits += 1;
-            assert!(!matches!(self.entity_map[&hid], Entity::Player(_)), "an arrow hitting a player is not ported");
             let v = (a.base.velocity_x * a.base.velocity_x + a.base.velocity_y * a.base.velocity_y + a.base.velocity_z * a.base.velocity_z).sqrt() as f32;
             let mut dmg = crate::math_helper::ceil_d(v as f64 * a.damage);
             if a.critical {
@@ -353,16 +366,28 @@ impl World {
     /// `ArrowEntity` hitting entity `hid`: `target.takeDamage(DamageSource.arrow(arrow, shooter), amount)` and, when it
     /// took the damage, the stuck-arrow count of a living target (punch, the shooter's thorns check and the
     /// hit-a-player packet do nothing here). False for a falling block or a primed TNT (their `takeDamage` is false).
+    /// The source's attacker is the shooter: a player target takes it as `PlayerDamage::Arrow` (not scaled with the
+    /// difficulty - the source entity is the arrow - , knocked back away from the shooter).
     fn arrow_damage_entity(&mut self, a: &crate::entity::ArrowEntity, hid: u64, amount: f32) -> bool {
         let Some(mut t) = self.entity_map.remove(&hid) else { return false };
         let attacker = |w: &World| match a.shooter {
             Some(sid) => match w.entity_map.get(&sid) {
                 Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, z: sp.base.z, player: true },
+                Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, z: sm.base.z, player: false },
                 _ => panic!("an arrow whose shooter is gone is not ported"),
             },
             None => panic!("an arrow without a shooter hitting a living entity is not ported"),
         };
         let took = match &mut t {
+            Entity::Player(p) => {
+                let at = attacker(self);
+                assert!(!at.player, "an arrow shot by a player hitting a player is not ported");
+                let took = self.player_take_damage(p, super::mining::PlayerDamage::Arrow { shooter: at.id, x: at.x, z: at.z }, amount);
+                if took {
+                    p.living.stuck_arrows = ((p.living.stuck_arrows + 1) as i8) as i32;
+                }
+                took
+            }
             Entity::PathMob(m) => {
                 if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::Skeleton | crate::entity::MobKind::Creeper | crate::entity::MobKind::Spider) {
                     panic!("an arrow hitting a monster is not ported");
@@ -444,6 +469,56 @@ impl World {
         let vy = -crate::math_helper::sin(pitch / 180.0f32 * pi);
         a.dispense(vx as f64, vy as f64, vz as f64, speed * 1.5f32, 1.0f32);
         a
+    }
+
+    /// `new ArrowEntity(world, shooter, target, speed, divergence)` (a mob's shot): the arrow keeps the entity default
+    /// size (0.6 x 1.8: this constructor never calls `setSize`), starts 0.1 below the shooter's eyes, one block towards
+    /// the target (`setPositionAndAngles` with the angles to it), aimed at a third of the target's height above its box
+    /// bottom plus 0.2 per block of distance; `dispense` draws the spread from the arrow's own Random. Less than 1e-7
+    /// away horizontally it is left where it is.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    fn new_aimed_arrow(&mut self, shooter: &EntityBase, eye: f32, target: u64, speed: f32, divergence: f32) -> crate::entity::ArrowEntity {
+        let mut a = crate::entity::ArrowEntity::new_unsized(self.entity_randoms);
+        a.shooter = Some(shooter.id);
+        a.shooter_network_id = shooter.network_id;
+        let (tx, _, tz, _, tmin_y, _) = self.target_body(target).expect("a living target");
+        let th = self.entity_map[&target].base().height;
+        a.base.y = shooter.y + eye as f64 - 0.1f32 as f64;
+        let dx = tx - shooter.x;
+        let dy = tmin_y + (th / 3.0f32) as f64 - a.base.y;
+        let dz = tz - shooter.z;
+        let dist = crate::math_helper::sqrt_d(dx * dx + dz * dz) as f64;
+        if !(dist < 1.0E-7) {
+            let pi_f = (std::f64::consts::PI as f32) as f64;
+            let yaw = (mc_jvm::strict_trig::atan2(dz, dx) * 180.0 / pi_f) as f32 - 90.0f32;
+            let pitch = (-(mc_jvm::strict_trig::atan2(dy, dist) * 180.0 / pi_f)) as f32;
+            let (ox, oz) = (dx / dist, dz / dist);
+            // setPositionAndAngles (the eye height is 0)
+            let y = a.base.y;
+            a.base.yaw = yaw;
+            a.pitch = pitch;
+            a.base.set_position(shooter.x + ox, y, shooter.z + oz);
+            a.base.eye_height = 0.0;
+            let lead = dist as f32 * 0.2f32;
+            a.dispense(dx, dy + lead as f64, dz, speed, divergence);
+        }
+        a
+    }
+
+    /// `SkeletonEntity.doRangedAttack(target, range)`: the aimed arrow (speed 1.6, divergence `14 - difficulty * 4`),
+    /// its damage `range * 2 + (nextGaussian() * 0.25 + difficulty * 0.11F)` from the skeleton's Random (no power or
+    /// punch enchantment on the bow; no flame, not a wither skeleton: not burning), the bow sound with the pitch from
+    /// the skeleton's Random, the arrow added.
+    pub(super) fn skeleton_ranged_attack(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64, range: f32) {
+        let eye = l.eye_height(e);
+        let divergence = (14 - self.difficulty * 4) as f32;
+        let mut a = self.new_aimed_arrow(e, eye, target, 1.6f32, divergence);
+        assert!(l.equipment[0].as_ref().is_none_or(|s| s.nbt.is_none()), "a skeleton with an enchanted bow is not ported");
+        let g = l.random.next_gaussian();
+        a.damage = (range * 2.0f32) as f64 + (g * 0.25 + (self.difficulty as f32 * 0.11f32) as f64);
+        let pitch = 1.0f32 / (l.random.next_float() * 0.4f32 + 0.8f32);
+        self.living_sound(e, "random.bow", 1.0f32, pitch);
+        self.add_entity(Entity::Arrow(a));
     }
 
     /// `BowItem.startUsing`: `setItemInUse(stack, 72000)` for a creative player or one that carries an arrow. True if the

@@ -485,6 +485,10 @@ pub enum Goal {
     /// `MeleeAttackGoal(mob, targetType, speed, pauseWhenMobIdle)`: the target class it accepts (None: any), the
     /// attack cooldown (not reset by start / stop), the path-update countdown and the path found by `canStart`.
     MeleeAttack { target_type: Option<TargetKind>, speed: f64, pause_when_idle: bool, attack_cooldown: i32, update_countdown: i32, path: Option<crate::world::ai::Path> },
+    /// `ProjectileAttackGoal(mob, speed, minCooldown, maxCooldown, attackRange)`: the target it took in `canStart`
+    /// (kept while the navigation runs on, even once the mob's attack target is gone), `ticksUntilNextAttack` (-1
+    /// between runs) and `seenTargetTicks`.
+    ProjectileAttack { target: Option<u64>, ticks_until_next_attack: i32, speed: f64, seen_target_ticks: i32, min_cooldown: i32, max_cooldown: i32, attack_range: f32 },
     /// `WanderThroughVillageGoal` (move towards the restriction).
     MoveTowardsRestriction,
     WanderThroughVillageAtNight,
@@ -508,7 +512,7 @@ impl Goal {
             | Goal::CreeperIgnite
             | Goal::FleeOcelot => 1,
             Goal::PlayerControl | Goal::EatGrass { .. } => 7,
-            Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack { .. } => 3,
+            Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. } => 3,
             Goal::FollowParent { .. } | Goal::BreakDoor | Goal::AvoidSunlight => 0,
             Goal::LookAtPlayer { .. } => 2,
         }
@@ -848,6 +852,9 @@ pub struct LivingBase {
     pub custom_name: mc_jvm::JString,
     pub custom_name_visible: bool,
     pub equipment: [Option<crate::item::ItemStack>; 5],
+    /// `LivingEntity.itemsInHands` of a mob: the equipment as the trackers last saw it (players keep theirs in
+    /// `PlayerEntity.last_equipment`, with the attack modifiers).
+    pub last_equipment: [Option<crate::item::ItemStack>; 5],
     pub drop_chances: [f32; 5],
     /// `canDespawn()` (animals never, monsters and water mobs yes) and `persistent`.
     pub can_despawn: bool,
@@ -952,6 +959,7 @@ impl LivingBase {
             custom_name: mc_jvm::JString::new(),
             custom_name_visible: false,
             equipment: [None, None, None, None, None],
+            last_equipment: [None, None, None, None, None],
             drop_chances: [0.085f32; 5],
             can_despawn: true,
             persistent: false,
@@ -1069,6 +1077,13 @@ impl ArrowEntity {
             shooter_network_id: 0,
             random: mc_jvm::JavaRandom::new(seed),
         }
+    }
+
+    /// The aiming constructor's base: an arrow of the entity default size (0.6 x 1.8, no `setSize`) at the origin.
+    pub fn new_unsized(seed: i64) -> Self {
+        let mut a = Self::new(0.0, 0.0, 0.0, seed);
+        a.base = EntityBase::new();
+        a
     }
 
     /// `ArrowEntity.dispense(vx, vy, vz, force, variation)`: as the throwables', but each Gaussian gets a random sign

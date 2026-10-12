@@ -421,6 +421,10 @@ pub enum PlayerDamage {
     /// `DamageSource.mob(mob)`: an entity damage source scaled with the difficulty, exhaustion 0.3; the attacker's id and
     /// position (the knockback points away from it).
     Mob { id: u64, x: f64, z: f64 },
+    /// `DamageSource.arrow(arrow, shooter)` from a mob: a projectile source whose attacker is the shooter (set as the
+    /// player's attacker, the knockback points away from it) but whose source entity is the arrow, so it is not scaled
+    /// with the difficulty; exhaustion 0.3.
+    Arrow { shooter: u64, x: f64, z: f64 },
     /// `DamageSource.OUT_OF_WORLD`: bypasses armour (no exhaustion) and invulnerability.
     OutOfWorld,
     /// `DamageSource.FALL`: bypasses armour.
@@ -433,6 +437,7 @@ impl PlayerDamage {
             PlayerDamage::OutOfWorld => "death.attack.outOfWorld",
             PlayerDamage::Fall => "death.attack.fall",
             PlayerDamage::Mob { .. } => panic!("a player killed by a mob is not ported"),
+            PlayerDamage::Arrow { .. } => panic!("a player killed by an arrow is not ported"),
         }
     }
 }
@@ -495,8 +500,8 @@ impl World {
             p.living.damaged_time = 10;
         }
         p.living.damaged_swing_dir = 0.0;
-        // setAttacker(the attacking mob): a mob is not a player (no hit timer)
-        if let PlayerDamage::Mob { id: a, .. } = source {
+        // setAttacker(the attacking mob, or an arrow's shooter): a mob is not a player (no hit timer)
+        if let PlayerDamage::Mob { id: a, .. } | PlayerDamage::Arrow { shooter: a, .. } = source {
             p.living.attacker = Some(a);
             p.living.last_attacked_time = p.base.ticks;
         }
@@ -506,7 +511,7 @@ impl World {
             // markDamaged: knockback resistance 0
             p.base.damaged = p.living.random.next_double() >= 0.0;
             match source {
-                PlayerDamage::Mob { x, z, .. } => {
+                PlayerDamage::Mob { x, z, .. } | PlayerDamage::Arrow { x, z, .. } => {
                     let mut dx = x - p.base.x;
                     let mut dz = z - p.base.z;
                     while dx * dx + dz * dz < 1.0E-4 {
@@ -545,8 +550,8 @@ impl World {
             return;
         }
         let mut exhaustion = 0.0f32;
-        if let PlayerDamage::Mob { .. } = source {
-            // DamageSource.mob: bypassesArmor false, exhaustion 0.3F
+        if let PlayerDamage::Mob { .. } | PlayerDamage::Arrow { .. } = source {
+            // DamageSource.mob / arrow: bypassesArmor false, exhaustion 0.3F
             exhaustion = 0.3f32;
             if let Some(slot) = p.item_in_use {
                 if p.inventory.items[slot].as_ref().is_some_and(|s| matches!(s.id, 267 | 268 | 272 | 276 | 283)) {

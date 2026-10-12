@@ -721,12 +721,13 @@ impl Net {
                         self.send(pidx, tick, &EntityAttributes { id: nid, entries });
                     }
                 }
-                // the equipment of a living entity (players: the held item and the armour)
-                if let Entity::Player(pl) = &world.entity_map[&eid] {
-                    let eq: Vec<(usize, NetItem)> = (0..5).filter_map(|i| pl.equipment(i).map(|s| (i, net_item(s)))).collect();
-                    for (i, item) in eq {
-                        self.send(pidx, tick, &EntityEquipment { id: nid, slot: i as i32, item: Some(item) });
-                    }
+                // the equipment of a living entity (players: the held item and the armour; mobs: what they hold and wear)
+                let eq: Vec<(usize, NetItem)> = match &world.entity_map[&eid] {
+                    Entity::Player(pl) => (0..5).filter_map(|i| pl.equipment(i).map(|s| (i, net_item(s)))).collect(),
+                    other => living_of(other).map_or(Vec::new(), |l| (0..5).filter_map(|i| l.equipment[i].as_ref().map(|s| (i, net_item(s)))).collect()),
+                };
+                for (i, item) in eq {
+                    self.send(pidx, tick, &EntityEquipment { id: nid, slot: i as i32, item: Some(item) });
                 }
                 let (vx, vy, vz) = {
                     let b = e.base();
