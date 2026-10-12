@@ -19,4 +19,7 @@ MUTS = [
     ('crates/mc-server/src/tracker.rs', 'Byte(c.living.creeper_dir as i8)', 'Byte(-1)'),
     ('crates/mc-core/src/world/combat.rs', '            // CreeperEntity.tryDamage: true, no damage (the explosion is its attack)\n            return true;', '            // CreeperEntity.tryDamage: true, no damage (the explosion is its attack)\n            return false;'),
     ('crates/mc-core/src/world/mobs.rs', 'Loot::Zombie | Loot::Skeleton | Loot::Creeper) && a.player', 'Loot::Zombie | Loot::Skeleton) && a.player'),
+    ('crates/mc-core/src/world/explosion.rs', 'damage as f32, false, false, None, who);', 'damage as f32 + 1.0, false, false, None, who);'),
+    ('crates/mc-core/src/world/explosion.rs', '                    let who = attacker.map(|(aid, ax, az)| Attacker { id: aid, x: ax, z: az, player: false });', '                    let who = None;'),
+    ('crates/mc-core/src/world/explosion.rs', '                            m.mob.walk_target = Some(a.id);', '                            let _ = a;'),
 ]

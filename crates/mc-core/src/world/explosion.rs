@@ -3,14 +3,15 @@
 //!
 //! Not ported (panics): ray tracing through blocks whose `updateShape` / `rayTrace` overrides are not met yet (stairs,
 //! doors, rails, ...), explosion fire (`createFire`: not for TNT), tree bins in the blast's block set (their order
-//! would come from identity hashes), damage to mobs and bats (players, items and orbs are hurt).
+//! would come from identity hashes), damage to bats and to mobs but creepers (players, items and orbs are hurt).
 
 // vanilla's chance tests are kept literally: `!(f > luck)` is not `f <= luck` for NaN
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use super::*;
 use crate::chunk::BlockPos;
-use crate::entity::{Aabb, Entity, PrimedTntEntity};
+use super::mobs::Attacker;
+use crate::entity::{Aabb, Entity, MobKind, PrimedTntEntity};
 use crate::math_helper::{floor_d, sqrt_d};
 use mc_jvm::JavaHashMap;
 
@@ -191,7 +192,20 @@ impl World {
                     self.entity_map.insert(id, Entity::Player(p));
                     hurt_players.push((id, (nx * impact, ny * impact, nz * impact)));
                 }
-                Entity::PathMob(_) | Entity::Bat(_) => panic!("an explosion hurting a mob is not ported"),
+                // a monster (MonsterEntity.takeDamage: the walk target becomes the attacker) hurt by the explosion of a
+                // creeper: LivingEntity.takeDamage with a living, non-player attacker
+                Entity::PathMob(m) if m.kind == MobKind::Creeper => {
+                    let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
+                    let who = attacker.map(|(aid, ax, az)| Attacker { id: aid, x: ax, z: az, player: false });
+                    let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, damage as f32, false, false, None, who);
+                    if hit {
+                        if let Some(a) = who {
+                            m.mob.walk_target = Some(a.id);
+                        }
+                    }
+                    self.entity_map.insert(id, Entity::PathMob(m));
+                }
+                Entity::PathMob(_) | Entity::Bat(_) => panic!("an explosion hurting a mob but a creeper is not ported"),
                 // Entity.takeDamage: markDamaged
                 _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,
             }
