@@ -23,6 +23,7 @@ fn mining_match_oracle() {
     assert_eq!(states.len(), 380);
     let mut second: Option<(usize, u64)> = None;
     let mut total = 0usize;
+    #[allow(clippy::needless_range_loop)]
     for k in 0..ticks {
         let t = k as i32 + 1;
         if t == 40 {
