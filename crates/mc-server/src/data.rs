@@ -149,7 +149,7 @@ pub fn block_entities_in(world: &World, min_x: i32, min_y: i32, min_z: i32, max_
 pub fn block_entity_packet(world: &mut World, x: i32, y: i32, z: i32) -> Option<Box<dyn Packet>> {
     let be = world.get_block_entity(x, y, z)?;
     match be {
-        BlockEntity::Sign(lines) => {
+        BlockEntity::Sign { lines, .. } => {
             Some(Box::new(SignUpdate { x, y, z, lines: Some(lines.to_vec()) }))
         }
         BlockEntity::MobSpawner(_) => {

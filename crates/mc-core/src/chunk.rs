@@ -707,7 +707,8 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
                 }
                 *l = s;
             }
-            BlockEntity::Sign(lines)
+            // (readNbt: editable = false)
+            BlockEntity::Sign { lines, editable: false, player: None }
         }
         "Music" => BlockEntity::Note { note: (get_byte(t, "note")?).clamp(0, 24), powered: false },
         "Skull" => {

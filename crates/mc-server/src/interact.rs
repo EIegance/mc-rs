@@ -407,6 +407,14 @@ impl Net {
         }
     }
 
+    /// `ServerPlayNetworkHandler.handleSignBlockEntityUpdate(packet)`: the text a player typed into the sign it edits.
+    pub(crate) fn handle_sign_update(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets::SignUpdate) {
+        let eid = self.players[idx].eid;
+        // (updateLastActionTime: the idle timeout is not ported)
+        let mut lines = pk.lines.clone().expect("four lines");
+        world.sign_update(eid, pk.x, pk.y, pk.z, &mut lines);
+    }
+
     /// `ServerPlayNetworkHandler.handlePlayerUse(packet)`: right-clicking a block (or the air: face 255).
     pub(crate) fn handle_player_use(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets::PlayerUse) {
         let eid = self.players[idx].eid;
@@ -445,13 +453,18 @@ impl Net {
                     if self.is_creative(world, idx) {
                         panic!("creative placement is not ported");
                     }
-                    let used = with_player(world, eid, |w, p| {
+                    let (used, editing) = with_player(world, eid, |w, p| {
                         let mut st = p.inventory.items[sel].take().expect("the held stack");
-                        let used = w.block_item_use_on(p, &mut st, x, y, z, face);
+                        // SignItem.useOn (the sign editor is opened for the player), else BlockItem.useOn
+                        let (used, editing) = if st.id == 323 { w.sign_item_use_on(p, &mut st, x, y, z, face) } else { (w.block_item_use_on(p, &mut st, x, y, z, face), None) };
                         p.inventory.items[sel] = Some(st);
-                        used.then_some(sel)
+                        (used.then_some(sel), editing)
                     });
                     self.drain_entity_events(world);
+                    // ServerPlayerEntity.openSignEditor: OpenSignEditorPacket(0, x, y, z) (before the item-used statistic)
+                    if let Some((ex, ey, ez)) = editing {
+                        self.send(idx, tick, &mc_net::packets_gen::OpenSignEditor { action: 0, x: ex, y: ey, z: ez });
+                    }
                     // ItemStack.useOn: the used-item stat (the stack's id)
                     if let Some(id) = held_id {
                         if self.players[idx].teleported && used.is_some() {

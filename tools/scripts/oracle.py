@@ -193,6 +193,9 @@ WORLDS = {
     # a player feeds two cows and two sheep: love, mating, babies with their age, following the parents (D110)
     "worldbreed": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 400 breed", "boot": True,
                    "spawn-animals": "true", "spawn-monsters": "false"},
+    # a player places signs (standing, wall, on a sign) and edits their text; another player's edits are refused (D113)
+    "worldsigns": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 160 signs", "boot": True,
+                   "spawn-animals": "true", "spawn-monsters": "false"},
     # entities of every ported kind, ticked 120 times, saved as NBT (D87)
     "worldentitynbt": {"level-seed": "42", "level-type": "DEFAULT", "mode": "entitynbt 120", "boot": True,
                        "spawn-animals": "true", "spawn-monsters": "true"},
