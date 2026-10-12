@@ -1,0 +1,28 @@
+M = 'crates/mc-core/src/world/mobs.rs'
+C = 'crates/mc-core/src/world/combat.rs'
+MUTS = [
+    (C, '            m.in_love = 600;', '            m.in_love = 599;'),
+    (C, '        if breeding && m.age == 0 && m.in_love <= 0 {', '        if breeding && m.age == 0 {'),
+    (C, '                st.size -= 1;', '                st.size -= 0;'),
+    (C, '            self.entity_notify(EntityEvent::Status { entity: nid, status: 18 });', ''),
+    (M, '                if ax.in_love <= 0 {\n                    return false;\n                }\n                *mate = self.find_mate(e, ax.kind);', '                if ax.in_love < 0 {\n                    return false;\n                }\n                *mate = self.find_mate(e, ax.kind);'),
+    (M, '        let b = e.shape.grown(8.0, 8.0, 8.0);', '        let b = e.shape.grown(7.0, 8.0, 7.0);'),
+    (M, '            if d < best {\n                best = d;\n                found = Some(id);', '            if d <= best {\n                best = d;\n                found = Some(id);'),
+    (M, '                    if *timer >= 60 && dx * dx + dy * dy + dz * dz < 9.0 {', '                    if *timer >= 59 && dx * dx + dy * dy + dz * dz < 9.0 {'),
+    (M, '                    look.look_at(x, y + eye as f64, z, 10.0, 40.0);\n                    let s = *speed;', '                    look.look_at(x, y + eye as f64, z, 30.0, 40.0);\n                    let s = *speed;'),
+    (M, '        ax.age = 6000;', '        ax.age = 5000;'),
+    (M, '        self.set_breeding_age(base, living, k, age, -24000);', '        self.set_breeding_age(base, living, k, age, -23000);'),
+    (M, '        let xp = l.random.next_int_bounded(7) + 1;', '        let xp = l.random.next_int_bounded(7) + 2;'),
+    (M, '        for _ in 0..7 {\n            l.random.next_gaussian();', '        for _ in 0..6 {\n            l.random.next_gaussian();'),
+    (M, '        let scale = if l.baby { 0.5f32 } else { 1.0f32 };', '        let scale = if l.baby { 0.6f32 } else { 1.0f32 };'),
+    (M, '            if c.in_love % 10 == 0 {', '            if c.in_love % 9 == 0 {'),
+    (M, '            let a = if c.age < 0 { c.age + 1 } else { c.age - 1 };', '            let a = if c.age < 0 { c.age + 2 } else { c.age - 1 };'),
+    (M, '                if found.is_none() || best < 9.0 {', '                if found.is_none() || best < 4.0 {'),
+    (M, '                    if !(d > best) {\n                        best = d;\n                        found = Some(id);', '                    if d < best {\n                        best = d;\n                        found = Some(id);'),
+    (M, '                !(d < 9.0) && !(d > 256.0)', '                !(d < 9.0) && !(d > 100.0)'),
+    (M, '                        *delay = 10;', '                        *delay = 9;'),
+    (M, '                    if self.random.next_boolean() {\n                        mine', '                    if !self.random.next_boolean() {\n                        mine'),
+    (M, '        ((l.random.next_float() - l.random.next_float()) * 0.2f32 + if l.baby { 1.5f32 } else { 1.0f32 }) * l.sound_pitch_factor', '        ((l.random.next_float() - l.random.next_float()) * 0.2f32 + 1.0f32) * l.sound_pitch_factor'),
+    (M, '                    let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + if c.living.baby { 1.5f32 } else { 1.0f32 };', '                    let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + 1.0f32;'),
+    (M, '        let except = self.player_ids.contains(&e.id).then_some(e.network_id);', '        let except = None;'),
+]

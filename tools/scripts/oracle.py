@@ -11,7 +11,10 @@ Golden files go to the gitignored oracle/golden/ together with a manifest of SHA
 Usage:
   python -I tools/scripts/oracle.py                 capture all suites, twice, and require identical output
   python -I tools/scripts/oracle.py random noise    only these suites
+  python -I tools/scripts/oracle.py -j 8 worldtempt worldbreed
+                                                    world suites (and their reruns) N at a time (default 6)
 """
+import concurrent.futures
 import hashlib
 import os
 import shutil
@@ -298,13 +301,20 @@ def compile_server_probe():
 BOOT_SRC = ORACLE / "java" / "boot"
 
 
+_BOOT = []
+
+
 def compile_boot():
-    """The oracle's clean-room java.util.Random (entity Randoms seeded by construction order, D69), for -Xbootclasspath/p."""
+    """The oracle's clean-room java.util.Random (entity Randoms seeded by construction order, D69), for -Xbootclasspath/p
+    (compiled once per run: the parallel captures share it)."""
     out = BUILD / "boot"
+    if _BOOT:
+        return out
     s.clear_dir(out)
     out.mkdir(parents=True, exist_ok=True)
     srcs = [str(p) for p in BOOT_SRC.rglob("*.java")]
     subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn", "-d", str(out), *srcs], check=True)
+    _BOOT.append(out)
     return out
 
 
@@ -340,6 +350,14 @@ def capture(cp, out_dir, suites):
 
 
 def main(argv):
+    jobs = 6
+    if "-j" in argv:
+        i = argv.index("-j")
+        jobs = int(argv[i + 1])
+        argv = argv[:i] + argv[i + 2:]
+    unknown = [a for a in argv if a not in WORLDS and not a.isidentifier()]
+    if unknown:
+        raise SystemExit(f"unknown arguments {unknown}")
     worlds = [a for a in argv if a in WORLDS]
     others = [a for a in argv if a not in WORLDS]
     first, second = {}, {}
@@ -349,9 +367,15 @@ def main(argv):
         second.update(capture(cp, BUILD / "rerun", others))
     if worlds or not argv:
         scp = compile_server_probe()
-        for w in (worlds or list(WORLDS)):
-            first[f"{w}.golden"] = capture_world(scp, GOLDEN, w)
-            second[f"{w}.golden"] = capture_world(scp, BUILD / "rerun", w)
+        todo = worlds or list(WORLDS)
+        if any(WORLDS[w].get("boot") for w in todo):
+            compile_boot()
+        # each suite and its rerun are independent processes (own directories, ephemeral loopback ports)
+        with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
+            futs = {(w, which): ex.submit(capture_world, scp, GOLDEN if which == 0 else BUILD / "rerun", w)
+                    for w in todo for which in (0, 1)}
+        for (w, which), f in futs.items():
+            (first if which == 0 else second)[f"{w}.golden"] = f.result()
     bad = [n for n in first if first[n] != second.get(n)]
     if bad:
         raise SystemExit(f"NON-DETERMINISTIC golden output: {bad}")

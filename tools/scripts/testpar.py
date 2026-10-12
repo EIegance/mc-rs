@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""
+testpar.py - the workspace's tests, built once per profile and run in parallel.
+
+`cargo test` runs its test binaries one after another, and most of ours hold a single long oracle test, so it uses a
+few threads of the machine. This builds each profile's test binaries (`cargo test --no-run`), lists every test in them,
+and runs each test as its own process (`--exact NAME --test-threads 1`) on a pool: the longest first (timings from the
+previous run), never starting one while the free memory is below a reserve. Doc tests run as one more job.
+
+Usage:
+  python -I tools/scripts/testpar.py                         profiles checked and release, every test
+  python -I tools/scripts/testpar.py --profile release -k oracle_tempt -k oracle_breed
+  python -I tools/scripts/testpar.py --root U:/mcwt/verify --target-dir U:/mcwt/target-verify
+
+  --profile P     a cargo profile (repeatable; default: checked, release)
+  -j N            concurrent test processes (default: cores - 2)
+  -k SUBSTR       only tests whose "binary::test" name contains it (repeatable)
+  -p PACKAGE      only these packages (repeatable; default: the workspace)
+  --no-doc        skip the doc tests
+  --list          print the jobs and exit
+  --report FILE   write the JSON report there (default: <target-dir>/testpar/report.json)
+
+Prints one line per finished test, failures with their output's tail, a summary, the slowest tests; exit status 0 when
+everything passed. Outputs of every test go to <target-dir>/testpar/<profile>/.
+"""
+import argparse
+import concurrent.futures
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+RESERVE_MB = 3000  # free physical memory kept before starting another test
+
+
+def cargo_env():
+    env = dict(os.environ)
+    env["RUSTUP_HOME"] = str(ROOT / "tools" / "rust" / "rustup")
+    env["CARGO_HOME"] = str(ROOT / "tools" / "rust" / "cargo")
+    env["JAVA_HOME"] = str(ROOT / "tools" / "jdk" / "zulu8")
+    env["PATH"] = os.pathsep.join([env["CARGO_HOME"] + "/bin", env["JAVA_HOME"] + "/bin", env.get("PATH", "")])
+    return env
+
+
+def cargo_exe(env):
+    p = Path(env["CARGO_HOME"]) / "bin" / ("cargo.exe" if os.name == "nt" else "cargo")
+    return str(p) if p.exists() else "cargo"
+
+
+# --- memory (Windows: psapi / kernel32; elsewhere unknown) ---
+class _MemStatus(ctypes.Structure):
+    _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong), ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong), ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong), ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+
+class _Pmc(ctypes.Structure):
+    _fields_ = [("cb", ctypes.c_ulong), ("PageFaultCount", ctypes.c_ulong), ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t), ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t), ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t), ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t)]
+
+
+def free_mb():
+    if os.name != "nt":
+        return 1 << 30
+    m = _MemStatus()
+    m.dwLength = ctypes.sizeof(m)
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+    return m.ullAvailPhys // (1 << 20)
+
+
+def peak_mb(proc):
+    if os.name != "nt":
+        return 0
+    c = _Pmc()
+    c.cb = ctypes.sizeof(c)
+    if ctypes.windll.psapi.GetProcessMemoryInfo(ctypes.c_void_p(int(proc._handle)), ctypes.byref(c), c.cb):
+        return c.PeakWorkingSetSize // (1 << 20)
+    return 0
+
+
+def build(profile, root, target_dir, packages, env):
+    """`cargo test --no-run` for the profile: the test executables (package, target, kind, exe, manifest dir)."""
+    cmd = [cargo_exe(env), "test", "--profile", profile, "--no-run", "--message-format=json-render-diagnostics"]
+    cmd += [x for p in packages for x in ("-p", p)] if packages else ["--workspace"]
+    if target_dir:
+        cmd += ["--target-dir", str(target_dir)]
+    t0 = time.time()
+    proc = subprocess.run(cmd, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          encoding="utf-8", errors="replace")
+    exes = []
+    for line in proc.stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        m = json.loads(line)
+        if m.get("reason") == "compiler-artifact" and m.get("executable") and m.get("profile", {}).get("test"):
+            pid = m["package_id"]
+            # "path+file:///.../mc-core#0.1.0" (new cargo) or "mc-core 0.1.0 (path+file:///...)" (old)
+            pkg = pid.split(" ")[0] if " " in pid else pid.split("#")[0].rsplit("/", 1)[-1].split("@")[0]
+            exes.append({"package": pkg, "target": m["target"]["name"], "kind": m["target"]["kind"][0],
+                         "exe": m["executable"], "dir": str(Path(m["manifest_path"]).parent)})
+        elif m.get("reason") == "compiler-message":
+            rendered = m.get("message", {}).get("rendered")
+            if rendered and m["message"].get("level") == "error":
+                sys.stderr.write(rendered)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr[-4000:])
+        raise SystemExit(f"[testpar] build of profile {profile} failed")
+    print(f"[testpar] built {profile}: {len(exes)} test binaries in {time.time() - t0:.0f}s", flush=True)
+    return exes
+
+
+def list_tests(exe, env):
+    out = subprocess.run([exe["exe"], "--list", "--format", "terse"], cwd=exe["dir"], env=env, capture_output=True,
+                         text=True, encoding="utf-8", errors="replace").stdout
+    return [l[: -len(": test")] for l in out.splitlines() if l.endswith(": test")]
+
+
+def main(argv):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--profile", action="append")
+    ap.add_argument("-j", type=int, default=max(1, (os.cpu_count() or 4) - 2))
+    ap.add_argument("-k", action="append", default=[])
+    ap.add_argument("-p", action="append", default=[])
+    ap.add_argument("--root", default=str(ROOT))
+    ap.add_argument("--target-dir")
+    ap.add_argument("--no-doc", action="store_true")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("--report")
+    a = ap.parse_args(argv)
+    profiles = a.profile or ["checked", "release"]
+    root = Path(a.root)
+    target = Path(a.target_dir) if a.target_dir else root / "target"
+    env = cargo_env()
+    out_root = target / "testpar"
+    out_root.mkdir(parents=True, exist_ok=True)
+    timing_file = out_root / "timings.json"
+    try:
+        timings = json.loads(timing_file.read_text())
+    except (OSError, ValueError):
+        timings = {}
+
+    t_start = time.time()
+    jobs = []
+    for prof in profiles:
+        exes = build(prof, root, a.target_dir, a.p, env)
+        (out_root / prof).mkdir(parents=True, exist_ok=True)
+        for exe in exes:
+            for name in list_tests(exe, env):
+                full = f"{exe['package']}/{exe['target']}::{name}"
+                if a.k and not any(k in full for k in a.k):
+                    continue
+                jobs.append({"profile": prof, "name": full, "exe": exe, "test": name})
+        if not a.no_doc and not a.k:
+            jobs.append({"profile": prof, "name": f"doctests ({prof})", "doc": True})
+    t_built = time.time()
+    key = lambda j: f"{j['profile']}:{j['name']}"  # noqa: E731
+    # longest first (unknown ones count as long: they may be new oracle tests)
+    jobs.sort(key=lambda j: -timings.get(key(j), {}).get("secs", 60.0))
+    if a.list:
+        for j in jobs:
+            print(j["profile"], j["name"], timings.get(key(j), {}).get("secs", "?"))
+        return 0
+    print(f"[testpar] {len(jobs)} jobs on {a.j} workers", flush=True)
+
+    lock = threading.Lock()
+    results = []
+
+    def run(j):
+        # memory: wait while the machine is short, for at most a minute
+        need = timings.get(key(j), {}).get("peak_mb", 500)
+        for _ in range(120):
+            if free_mb() > RESERVE_MB + need:
+                break
+            time.sleep(0.5)
+        log = out_root / j["profile"] / (j["name"].replace("/", "_").replace("::", "__").replace(" ", "_") + ".log")
+        t0 = time.time()
+        with open(log, "w", encoding="utf-8", errors="replace") as f:
+            if j.get("doc"):
+                cmd = [cargo_exe(env), "test", "--profile", j["profile"], "--doc"]
+                cmd += [x for p in a.p for x in ("-p", p)] if a.p else ["--workspace"]
+                if a.target_dir:
+                    cmd += ["--target-dir", a.target_dir]
+                proc = subprocess.Popen(cmd, cwd=root, env=env, stdout=f, stderr=subprocess.STDOUT)
+            else:
+                proc = subprocess.Popen([j["exe"]["exe"], "--exact", j["test"], "--test-threads", "1", "--nocapture"],
+                                        cwd=j["exe"]["dir"], env=env, stdout=f, stderr=subprocess.STDOUT)
+            rc = proc.wait()
+            peak = peak_mb(proc)
+        secs = time.time() - t0
+        ok = rc == 0
+        r = {"profile": j["profile"], "name": j["name"], "ok": ok, "secs": round(secs, 2), "peak_mb": peak, "log": str(log)}
+        with lock:
+            results.append(r)
+            print(f"[testpar] {'ok  ' if ok else 'FAIL'} {secs:7.1f}s {peak:6d}MB  {j['profile']:8} {j['name']}", flush=True)
+        return r
+
+    with concurrent.futures.ThreadPoolExecutor(a.j) as ex:
+        list(ex.map(run, jobs))
+    t_end = time.time()
+
+    for r in results:
+        timings[f"{r['profile']}:{r['name']}"] = {"secs": r["secs"], "peak_mb": r["peak_mb"]}
+    timing_file.write_text(json.dumps(timings, indent=1, sort_keys=True))
+    failed = [r for r in results if not r["ok"]]
+    for r in failed:
+        tail = Path(r["log"]).read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
+        print(f"\n=== FAILED {r['profile']} {r['name']} ({r['log']})")
+        print("\n".join(tail))
+    report = {"profiles": profiles, "passed": len(results) - len(failed), "failed": len(failed),
+              "build_secs": round(t_built - t_start), "test_secs": round(t_end - t_built),
+              "cpu_secs": round(sum(r["secs"] for r in results)), "failures": [r["name"] for r in failed],
+              "results": sorted(results, key=lambda r: -r["secs"])}
+    rp = Path(a.report) if a.report else out_root / "report.json"
+    rp.write_text(json.dumps(report, indent=1))
+    print("\n[testpar] slowest:")
+    for r in report["results"][:8]:
+        print(f"    {r['secs']:7.1f}s {r['peak_mb']:6d}MB  {r['profile']:8} {r['name']}")
+    print(f"[testpar] {report['passed']} passed, {report['failed']} failed; build {report['build_secs']}s, tests "
+          f"{report['test_secs']}s wall / {report['cpu_secs']}s summed; report {rp}")
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

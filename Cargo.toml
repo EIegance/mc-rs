@@ -17,5 +17,12 @@ overflow-checks = false
 # ON so an accidental plain `+` that overflows is caught instead of silently diverging.
 overflow-checks = true
 
+[profile.checked]
+# What the debug run was for - overflow checks and debug assertions on - at release speed (D111): the overflow
+# checks are a property of the operations, not of the optimisation level. Tests: tools/scripts/testpar.py.
+inherits = "release"
+overflow-checks = true
+debug-assertions = true
+
 [profile.release.package.launcher]
 debug = 0
