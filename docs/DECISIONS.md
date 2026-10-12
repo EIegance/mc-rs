@@ -1565,3 +1565,16 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   ticks) and `worldhazards` (roofed deep pools, lava pools, mobs below the world; chickens, pigs, sheep, zombies, skeletons,
   spiders; 1100 ticks: deaths with feathers, wool, porkchops, cooked meat, flesh, bones, arrows, string, gunpowder
   absent): both identical every tick on the first run.
+
+## D83. Squids
+- **What:** `MobKind::Squid` (0.95 x 0.95, 10 health, old AI, no steps, no ambient / hurt / death sound): `SquidEntity`'s
+  `isInWater()` is a **liquid-drag query** (`applyLiquidDrag(shape.grown(0, -0.6F, 0), WATER, this)`) with the side effect
+  of adding the flow to the velocity; it is called from `WaterMobEntity.baseTick` (out of water the air runs down from the
+  value before the tick, DROWN 2 at -20 - the stale value is vanilla's), from the squid's `mobTick`, and from
+  `Entity.checkFallDamage` inside every move, so the port calls the same query at the same points. `moveRelative` is just
+  `move(velocity)`; `aiTick` has no super call (random heading on 1 tick in 50, when out of water or without a target; zero
+  target after 100 ticks away from players); `mobTick` runs the tentacle cycle and sets the velocity to target x pulse
+  speed, the body yaw / pitch / roll from `atan2` (float casts as written). Ink sac drops `nextInt(3) + 1`. Creepers and
+  squids share the `has_ambient_sound = false` flag (no pitch draws).
+- **Oracle:** suite `worldsquids` (flooded 3 deep, half flooded with the water spreading over the dry side, dry pens; some
+  dropped from the air; 1100 ticks): identical every tick on the first run, 29 ink sacs from squids that suffocated.

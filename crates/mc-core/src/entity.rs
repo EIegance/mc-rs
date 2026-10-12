@@ -448,6 +448,22 @@ pub enum MobKind {
     Skeleton,
     Creeper,
     Spider,
+    Squid,
+}
+
+/// The squid's own state (`SquidEntity`): tentacle animation and the swim target.
+#[derive(Clone, Debug, Default)]
+pub struct SquidState {
+    pub body_pitch: f32,
+    pub body_roll: f32,
+    pub tentacle_movement: f32,
+    pub tentacle_rotation: f32,
+    pub speed: f32,
+    pub tentacle_speed: f32,
+    pub rotation_speed: f32,
+    pub target_x: f32,
+    pub target_y: f32,
+    pub target_z: f32,
 }
 
 /// A `PathFinderMobEntity` (`MobEntity`) of one of the kinds - animals (`AnimalEntity`, `PassiveEntity`): chicken (0.3 x 0.7,
@@ -479,6 +495,7 @@ pub struct PathMob {
     /// The old AI's `PathFinderMobEntity.path` (spiders) and `fastMovementCooldown`.
     pub old_path: Option<crate::world::ai::Path>,
     pub fast_movement_cooldown: i32,
+    pub squid: SquidState,
 }
 
 /// What a living entity drops when it dies (`dropItems`), with the state it depends on.
@@ -498,6 +515,8 @@ pub enum Loot {
     Creeper,
     /// `nextInt(3)` string (a player kill adds spider eyes: not reachable).
     Spider,
+    /// `nextInt(3) + 1` ink sacs.
+    Squid,
 }
 
 /// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.
@@ -560,6 +579,11 @@ pub struct LivingBase {
     /// Spiders: `isClimbing()` is the climbing-wall flag (set from `collidingHorizontally` after each tick).
     pub climbs_walls: bool,
     pub climbing_wall: bool,
+    /// `WaterMobEntity`/`SquidEntity`: breathes under water, drowns out of it, `isInWater()` is a liquid-drag query, moves
+    /// by its own velocity.
+    pub water_mob: bool,
+    /// `getAmbientSound()` is not null (creepers and squids have none: no pitch draws).
+    pub has_ambient_sound: bool,
     /// Kind flags: `makesSteps`, `LivingEntity.checkFallDamage` not overridden away (bats), pushes others.
     pub makes_steps: bool,
     pub checks_fall: bool,
@@ -628,6 +652,8 @@ impl LivingBase {
             ai_enabled: true,
             climbs_walls: false,
             climbing_wall: false,
+            water_mob: false,
+            has_ambient_sound: true,
             makes_steps: true,
             checks_fall: true,
             pushes: true,

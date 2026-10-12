@@ -65,7 +65,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers") || args[3].equals("bats") || args[3].equals("chickens") || args[3].equals("animals") || args[3].equals("zombies") || args[3].equals("monsters") || args[3].equals("redstone") || args[3].equals("spiders") || args[3].equals("hazards")) ? args[3] : "")));
+                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers") || args[3].equals("bats") || args[3].equals("chickens") || args[3].equals("animals") || args[3].equals("zombies") || args[3].equals("monsters") || args[3].equals("redstone") || args[3].equals("spiders") || args[3].equals("hazards") || args[3].equals("squids")) ? args[3] : "")));
         boolean endWorld = args.length > 1 && args[1].equals("endworld");
         if (endWorld) {
             // Mode "endworld" (suite worldend): raw chunks from a fresh TheEndChunkGenerator (endraw), then the End's
@@ -272,10 +272,11 @@ public final class ServerProbe {
         boolean animals = variant.equals("animals");
         boolean zombies = variant.equals("zombies");
         boolean monsters = variant.equals("monsters");
-        boolean chickens = variant.equals("chickens") || animals || zombies || monsters || variant.equals("spiders") || variant.equals("hazards");
+        boolean chickens = variant.equals("chickens") || animals || zombies || monsters || variant.equals("spiders") || variant.equals("hazards") || variant.equals("squids");
         boolean redstone = variant.equals("redstone");
         boolean spiders = variant.equals("spiders");
         boolean hazards = variant.equals("hazards");
+        boolean squids = variant.equals("squids");
         boolean circuits = variant.equals("circuits") || furnaces || hoppers || dispensers || bats || chickens || redstone;
         if (circuits) {
             // the scheduled ticks generation left (hundreds of thousands, at most 1000 per tick) would delay every
@@ -299,6 +300,7 @@ public final class ServerProbe {
             else if (redstone) redstoneSetups(world, lines);
             else if (spiders) spiderSetups(world, lines);
             else if (hazards) hazardSetups(world, lines);
+            else if (squids) squidSetups(world, lines);
             else if (chickens) chickenSetups(world, lines);
             else circuitSetups(world, lines);
         }
@@ -1012,6 +1014,7 @@ public final class ServerProbe {
                 : kind == 4 ? new net.minecraft.entity.living.mob.monster.ZombieEntity(world)
                 : kind == 5 ? new net.minecraft.entity.living.mob.monster.SkeletonEntity(world)
                 : kind == 7 ? new net.minecraft.entity.living.mob.monster.SpiderEntity(world)
+                : kind == 8 ? new net.minecraft.entity.living.mob.water.SquidEntity(world)
                 : new net.minecraft.entity.living.mob.monster.CreeperEntity(world);
         e.setPosition(c[1] + 0.5, c[2], c[3] + 0.5);
         world.addEntity(e);
@@ -1644,6 +1647,36 @@ public final class ServerProbe {
                 if (j == 0 && k % 2 == 0) y = -70; // the void
                 chickenSpawns.add(new int[]{t, x, y, z, kind});
                 lines.add("circchicken i:" + t + " i:" + x + " i:" + y + " i:" + z + " i:" + kind);
+            }
+        }
+    }
+
+    /**
+     * The squid pens of option "squids" (Random(104)): 12 walled pens, k % 3 == 0 flooded 3 deep, k % 3 == 1 half flooded
+     * (the water spreads onto the dry side), k % 3 == 2 dry; 2 to 5 squids each, in waves up to tick 900, some dropped from
+     * the air into the pen (D83).
+     */
+    static void squidSetups(net.minecraft.world.World world, java.util.List<String> lines) {
+        java.util.Random r = new java.util.Random(104);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        for (int k = 80; k < 92; k++) {
+            int ax = sx - 60 + 11 * (k % 10), az = sz - 40 + 11 * (k / 10);
+            int type = k % 3;
+            for (int x = ax; x <= ax + 8; x++)
+                for (int z = az; z <= az + 8; z++) {
+                    boolean wall = x == ax || x == ax + 8 || z == az || z == az + 8;
+                    set(world, lines, x, 199, z, 1, 0);
+                    if (wall) for (int y = 200; y <= 204; y++) set(world, lines, x, y, z, 1, 0);
+                    else if (type == 0 || type == 1 && x <= ax + 4) for (int y = 200; y <= 202; y++) set(world, lines, x, y, z, 9, 0);
+                    else set(world, lines, x, 200, z, r.nextInt(4) == 0 ? 1 : 2, 0);
+                }
+            int n = 2 + r.nextInt(4);
+            for (int j = 0; j < n; j++) {
+                int t = 150 * r.nextInt(7);
+                int x = ax + 2 + r.nextInt(5), z = az + 2 + r.nextInt(5);
+                int y = (type == 2 || r.nextInt(3) == 0) ? 201 + r.nextInt(6) : 200 + r.nextInt(3);
+                chickenSpawns.add(new int[]{t, x, y, z, 8});
+                lines.add("circchicken i:" + t + " i:" + x + " i:" + y + " i:" + z + " i:8");
             }
         }
     }

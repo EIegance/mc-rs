@@ -120,6 +120,7 @@ WORLDS = {
     "worldredstone": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 600 redstone", "boot": True},
     "worldspiders": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 1100 spiders", "boot": True},
     "worldhazards": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 1100 hazards", "boot": True},
+    "worldsquids": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 1100 squids", "boot": True},
     # Nether raw chunks (terrain, surfaces, caves) from a fresh NetherChunkGenerator (D65)
     "worldnether": {"level-seed": "42", "level-type": "DEFAULT", "mode": "nether"},
     # the Nether generated and populated by the server (chunks -10..10, World.random pinned): saved chunks (D67)

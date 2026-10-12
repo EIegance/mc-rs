@@ -145,8 +145,10 @@ impl World {
         if l.is_alive(e) && self.is_submerged_in_water(e, l) {
             // updateBreathUnderwater (no respiration, no water breathing): one less per tick; at -20 the air is
             // reset, 8 bubbles' positions are drawn (3 float differences each) and DROWN 2 hurts
-            l.breath -= 1;
-            if l.breath == -20 {
+            if !l.water_mob {
+                l.breath -= 1;
+            }
+            if !l.water_mob && l.breath == -20 {
                 l.breath = 0;
                 for _ in 0..8 {
                     for _ in 0..3 {
@@ -371,7 +373,12 @@ impl World {
         l.forward_speed *= 0.98f32;
         l.rotation_speed *= 0.9f32;
         let (s, f) = (l.sideways_speed, l.forward_speed);
-        self.living_travel(e, l, s, f);
+        if l.water_mob {
+            // SquidEntity.moveRelative: just move
+            self.living_move(e, l);
+        } else {
+            self.living_travel(e, l, s, f);
+        }
         if l.pushes {
             self.push_away_colliding(e);
         }
@@ -545,7 +552,8 @@ impl World {
         let (x0, y0, z0) = (e.x, e.y, e.z);
         let m = self.move_collide(e, vx, vy, vz);
         if l.checks_fall {
-            if !l.in_water {
+            let in_water = if l.water_mob { self.squid_is_in_water(e) } else { l.in_water };
+            if !in_water {
                 self.living_check_water(e, l);
             }
             if e.on_ground && e.fall_distance > 0.0 {
@@ -873,10 +881,17 @@ impl World {
             MobKind::Zombie => (20.0, 0.23f32 as f64, 0.6, 1.8),
             MobKind::Skeleton | MobKind::Creeper => (20.0, 0.25, 0.6, 1.8),
             MobKind::Spider => (16.0, 0.8f32 as f64, 1.4, 0.9),
+            MobKind::Squid => (10.0, 0.1f32 as f64, 0.95, 0.95),
         };
         let mut living = LivingBase::new(health, base.yaw, f1, f2, self.entity_randoms);
         living.movement_speed = speed;
         let monster = matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider);
+        if kind == MobKind::Squid {
+            living.ai_enabled = false;
+            living.water_mob = true;
+            living.has_ambient_sound = false;
+            living.makes_steps = false;
+        }
         if kind == MobKind::Spider {
             living.ai_enabled = false;
             living.climbs_walls = true;
@@ -885,6 +900,7 @@ impl World {
         living.ambient_interval = if monster { 80 } else { 120 };
         if kind == MobKind::Creeper {
             living.creeper_fuse = Some(0);
+            living.has_ambient_sound = false;
         }
         if kind == MobKind::Zombie {
             // ZombieEntity.initAttributes (before the living constructor's Math.random): the reinforcements chance
@@ -901,11 +917,17 @@ impl World {
             MobKind::Skeleton => Loot::Skeleton,
             MobKind::Creeper => Loot::Creeper,
             MobKind::Spider => Loot::Spider,
+            MobKind::Squid => Loot::Squid,
         };
         living.fall_damage = kind != MobKind::Chicken;
         let mut lay_egg_cooldown = 0;
         if kind == MobKind::Chicken {
             lay_egg_cooldown = living.random.next_int_bounded(6000) + 6000;
+        }
+        let mut squid = crate::entity::SquidState::default();
+        if kind == MobKind::Squid {
+            // SquidEntity(): tentacleSpeed = 1.0F / (nextFloat() + 1.0F) * 0.2F
+            squid.tentacle_speed = 1.0f32 / (living.random.next_float() + 1.0f32) * 0.2f32;
         }
         let mut nav = Navigation::new(if kind == MobKind::Zombie { 40.0 } else { 16.0 });
         nav.can_float = !matches!(kind, MobKind::Chicken) && !monster;
@@ -958,7 +980,7 @@ impl World {
                 (8, look_around()),
             ],
             // the spider uses the old AI: no goals
-            MobKind::Spider => Vec::new(),
+            MobKind::Spider | MobKind::Squid => Vec::new(),
             // (its target goals - revenge, players, villagers - never start without players or attackers)
             MobKind::Zombie => vec![
                 (0, Goal::Swim),
@@ -1013,6 +1035,7 @@ impl World {
             eat_grass_timer: 0,
             old_path: None,
             fast_movement_cooldown: 0,
+            squid,
         }
     }
 
@@ -1033,6 +1056,7 @@ impl World {
                 assert!(*fuse < 30, "a creeper exploding is not ported");
             }
         }
+        let breath_before = c.living.breath;
         self.living_base_tick(&mut c.base, &mut c.living, None);
         // MobEntity.baseTick: the ambient sound (its pitch is drawn only if there is one: a creeper has none)
         if c.living.is_alive(&c.base) {
@@ -1040,10 +1064,22 @@ impl World {
             c.mob.ambient_sound_delay += 1;
             if c.living.random.next_int_bounded(1000) < delay {
                 c.mob.ambient_sound_delay = -c.living.ambient_interval;
-                if c.kind != MobKind::Creeper {
+                if c.living.has_ambient_sound {
                     c.living.random.next_float();
                     c.living.random.next_float();
                 }
+            }
+        }
+        if c.living.water_mob {
+            // WaterMobEntity.baseTick: out of water the air runs down from the value before the tick
+            if c.living.is_alive(&c.base) && !self.squid_is_in_water(&mut c.base) {
+                c.living.breath = breath_before - 1;
+                if c.living.breath == -20 {
+                    c.living.breath = 0;
+                    Self::living_take_damage(self, &mut c.base, &mut c.living, 2.0, true, true, None);
+                }
+            } else {
+                c.living.breath = 300;
             }
         }
         let kind = c.kind;
@@ -1052,8 +1088,14 @@ impl World {
             MobKind::Creeper | MobKind::Spider => self.zombie_mob_tick_head(&mut c.base, &mut c.living, false),
             _ => {}
         }
-        let PathMob { base, living, mob, nav, mv, look, goals, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, .. } = c;
+        let PathMob { base, living, mob, nav, mv, look, goals, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, .. } = c;
         self.living_mob_tick(base, living, |w, e, l| {
+            if l.water_mob {
+                // SquidEntity.aiTick, then headYaw = yaw
+                Self::squid_ai_tick(l, squid);
+                l.head_yaw = e.yaw;
+                return;
+            }
             if !l.ai_enabled {
                 // LivingEntity.mobTick's old AI: aiTick(), then headYaw = yaw
                 w.old_ai_tick(e, l, old_path, fast_movement_cooldown);
@@ -1069,6 +1111,11 @@ impl World {
             }
             w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, *age, in_love);
         });
+        if kind == MobKind::Squid {
+            self.squid_mob_tick(&mut c.base, &mut c.living, &mut c.squid);
+            self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+            return;
+        }
         if matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider) {
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
             // MonsterEntity.tick: peaceful removes monsters
@@ -1173,6 +1220,12 @@ impl World {
                     drops.push(crate::item::ItemStack::new(289, 1, 0));
                 }
             }
+            Loot::Squid => {
+                let n = r.next_int_bounded(3) + 1;
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(351, 1, 0));
+                }
+            }
             Loot::Spider => {
                 let n = r.next_int_bounded(3);
                 for _ in 0..n {
@@ -1184,6 +1237,73 @@ impl World {
         // Random interleaves)
         for d in drops {
             self.entity_drop_stack(e, d, 0.0);
+        }
+    }
+
+    /// `SquidEntity.isInWater()`: a liquid-drag query on the box grown by -0.6 below (it pushes the squid with the flow).
+    fn squid_is_in_water(&mut self, e: &mut EntityBase) -> bool {
+        let b = e.shape.grown(0.0, -0.6f32 as f64, 0.0);
+        self.apply_liquid_drag_pub(&b, Material::Water, e)
+    }
+
+    /// `SquidEntity.aiTick` (no super call): the counter; far from players the target is zero, else a new random
+    /// heading on 1 tick in 50, when out of water or without a target.
+    fn squid_ai_tick(l: &mut LivingBase, s: &mut crate::entity::SquidState) {
+        l.far_from_player_ticks += 1;
+        if l.far_from_player_ticks > 100 {
+            s.target_x = 0.0;
+            s.target_y = 0.0;
+            s.target_z = 0.0;
+        } else if l.random.next_int_bounded(50) == 0 || !l.in_water || s.target_x == 0.0 && s.target_y == 0.0 && s.target_z == 0.0 {
+            let a = l.random.next_float() * std::f32::consts::PI * 2.0f32;
+            s.target_x = cos(a) * 0.2f32;
+            s.target_y = -0.1f32 + l.random.next_float() * 0.2f32;
+            s.target_z = sin(a) * 0.2f32;
+        }
+    }
+
+    /// `SquidEntity.mobTick` after `super.mobTick()`: the tentacle cycle, then in water the velocity is the target times
+    /// the pulse speed and the body turns after it, else the squid sinks.
+    fn squid_mob_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, s: &mut crate::entity::SquidState) {
+        const PI32: f32 = std::f32::consts::PI;
+        const TAU32: f32 = (std::f64::consts::PI * 2.0) as f32;
+        s.tentacle_movement += s.tentacle_speed;
+        if s.tentacle_movement > TAU32 {
+            s.tentacle_movement -= TAU32;
+            if l.random.next_int_bounded(10) == 0 {
+                s.tentacle_speed = 1.0f32 / (l.random.next_float() + 1.0f32) * 0.2f32;
+            }
+        }
+        if self.squid_is_in_water(e) {
+            if s.tentacle_movement < PI32 {
+                let f = s.tentacle_movement / PI32;
+                s.tentacle_rotation = sin(f * f * PI32) * PI32 * 0.25f32;
+                if f as f64 > 0.75 {
+                    s.speed = 1.0;
+                    s.rotation_speed = 1.0;
+                } else {
+                    s.rotation_speed *= 0.8f32;
+                }
+            } else {
+                s.tentacle_rotation = 0.0;
+                s.speed *= 0.9f32;
+                s.rotation_speed *= 0.99f32;
+            }
+            e.velocity_x = (s.target_x * s.speed) as f64;
+            e.velocity_y = (s.target_y * s.speed) as f64;
+            e.velocity_z = (s.target_z * s.speed) as f64;
+            let h = sqrt_d(e.velocity_x * e.velocity_x + e.velocity_z * e.velocity_z);
+            l.body_yaw += (-(mc_jvm::strict_trig::atan2(e.velocity_x, e.velocity_z) as f32) * 180.0f32 / PI32 - l.body_yaw) * 0.1f32;
+            e.yaw = l.body_yaw;
+            s.body_roll += PI32 * s.rotation_speed * 1.5f32;
+            s.body_pitch += (-(mc_jvm::strict_trig::atan2(h as f64, e.velocity_y) as f32) * 180.0f32 / PI32 - s.body_pitch) * 0.1f32;
+        } else {
+            s.tentacle_rotation = crate::math_helper::abs_f(sin(s.tentacle_movement)) * PI32 * 0.25f32;
+            e.velocity_x = 0.0;
+            e.velocity_y -= 0.08;
+            e.velocity_y *= 0.98f32 as f64;
+            e.velocity_z = 0.0;
+            s.body_pitch = (s.body_pitch as f64 + (-90.0f32 - s.body_pitch) as f64 * 0.02) as f32;
         }
     }
 

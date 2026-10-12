@@ -390,6 +390,12 @@ fn hazards_match_oracle() {
     check_impl("worldhazards.golden", 42, 1100, false, false, false, "hazards");
 }
 
+/// Squids (seed 42, boot Random): flooded, half flooded and dry pens (D83).
+#[test]
+fn squids_match_oracle() {
+    check_impl("worldsquids.golden", 42, 1100, false, false, false, "squids");
+}
+
 /// Primed TNT and explosions (seed 42): 16 TNT sites with chains, items, sand, a powered TNT block.
 #[test]
 fn tnt_matches_oracle() {
@@ -1258,7 +1264,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let hoppers = variant == "hoppers";
     let dispensers = variant == "dispensers";
     let bats = variant == "bats";
-    let chickens = matches!(variant, "chickens" | "animals" | "zombies" | "monsters" | "spiders" | "hazards");
+    let chickens = matches!(variant, "chickens" | "animals" | "zombies" | "monsters" | "spiders" | "hazards" | "squids");
     let redstone = variant == "redstone";
     let mobs = bats || chickens || redstone;
     let circuits = variant == "circuits" || furnaces || hoppers || dispensers || mobs;
@@ -1271,7 +1277,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         .collect();
     let spawn_chicken = |w: &mut mc_core::world::World, c: &[i32; 5]| {
         use mc_core::entity::MobKind as K;
-        let kind = [K::Chicken, K::Pig, K::Cow, K::Sheep, K::Zombie, K::Skeleton, K::Creeper, K::Spider][c[4] as usize];
+        let kind = [K::Chicken, K::Pig, K::Cow, K::Sheep, K::Zombie, K::Skeleton, K::Creeper, K::Spider, K::Squid][c[4] as usize];
         let e = w.new_animal(kind, c[1] as f64 + 0.5, c[2] as f64, c[3] as f64 + 0.5);
         w.add_entity(mc_core::entity::Entity::PathMob(e));
     };
