@@ -48,6 +48,11 @@ impl Aabb {
     }
 
     /// `grown(dx, dy, dz)` (`expand`): grown on every side.
+    /// `Box.moved(dx, dy, dz)`: a copy offset.
+    pub fn moved(&self, dx: f64, dy: f64, dz: f64) -> Self {
+        Self::new(self.min_x + dx, self.min_y + dy, self.min_z + dz, self.max_x + dx, self.max_y + dy, self.max_z + dz)
+    }
+
     pub fn grown(&self, dx: f64, dy: f64, dz: f64) -> Self {
         Self::new(self.min_x - dx, self.min_y - dy, self.min_z - dz, self.max_x + dx, self.max_y + dy, self.max_z + dz)
     }
@@ -362,6 +367,153 @@ pub enum Entity {
     PrimedTnt(PrimedTntEntity),
     Thrown(ThrownEntity),
     Arrow(ArrowEntity),
+    Bat(BatEntity),
+}
+
+/// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.
+#[derive(Clone, Debug)]
+pub struct LivingBase {
+    pub health: f32,
+    pub max_health: f32,
+    pub pitch: f32,
+    pub last_pitch: f32,
+    pub last_yaw: f32,
+    pub head_yaw: f32,
+    pub last_head_yaw: f32,
+    pub body_yaw: f32,
+    pub last_body_yaw: f32,
+    /// `Entity.lastX` .. (set by `baseTick`).
+    pub last_x: f64,
+    pub last_y: f64,
+    pub last_z: f64,
+    pub in_water: bool,
+    pub breath: i32,
+    pub tilt: f32,
+    pub last_tilt: f32,
+    pub attack_timer: i32,
+    pub damaged_timer: i32,
+    pub invulnerable_timer: i32,
+    pub attack_animation_progress: f32,
+    pub last_attack_animation_progress: f32,
+    pub walk_animation_speed: f32,
+    pub last_walk_animation_speed: f32,
+    pub walk_animation_progress: f32,
+    pub walk_progress: f32,
+    pub last_walk_progress: f32,
+    pub total_walk_distance: f32,
+    pub last_total_walk_distance: f32,
+    pub jumping: bool,
+    pub jumping_cooldown: i32,
+    pub sideways_speed: f32,
+    pub forward_speed: f32,
+    pub rotation_speed: f32,
+    /// `speed` (the AI's movement speed; 0 until a movement control sets it).
+    pub speed: f32,
+    pub speed_in_air: f32,
+    pub far_from_player_ticks: i32,
+    pub last_damage_taken: f32,
+    pub prev_health: f32,
+    pub damaged_time: i32,
+    pub damaged_swing_dir: f32,
+    pub absorption: f32,
+    pub dead: bool,
+    pub death_ticks: i32,
+    /// The constructor's two `Math.random()` fields (render only).
+    pub math_field_1: f32,
+    pub math_field_2: f32,
+    pub random: mc_jvm::JavaRandom,
+}
+
+impl LivingBase {
+    /// The fields after `new LivingEntity(world)`: full health, the yaw (also the head's) from `Math.random()`.
+    pub fn new(max_health: f32, yaw: f32, math_field_1: f32, math_field_2: f32, seed: i64) -> Self {
+        Self {
+            health: max_health,
+            max_health,
+            pitch: 0.0,
+            last_pitch: 0.0,
+            last_yaw: 0.0,
+            head_yaw: yaw,
+            last_head_yaw: 0.0,
+            body_yaw: 0.0,
+            last_body_yaw: 0.0,
+            last_x: 0.0,
+            last_y: 0.0,
+            last_z: 0.0,
+            in_water: false,
+            breath: 300,
+            tilt: 0.0,
+            last_tilt: 0.0,
+            attack_timer: 0,
+            damaged_timer: 0,
+            invulnerable_timer: 0,
+            attack_animation_progress: 0.0,
+            last_attack_animation_progress: 0.0,
+            walk_animation_speed: 0.0,
+            last_walk_animation_speed: 0.0,
+            walk_animation_progress: 0.0,
+            walk_progress: 0.0,
+            last_walk_progress: 0.0,
+            total_walk_distance: 0.0,
+            last_total_walk_distance: 0.0,
+            jumping: false,
+            jumping_cooldown: 0,
+            sideways_speed: 0.0,
+            forward_speed: 0.0,
+            rotation_speed: 0.0,
+            speed: 0.0,
+            speed_in_air: 0.02,
+            far_from_player_ticks: 0,
+            last_damage_taken: 0.0,
+            prev_health: 0.0,
+            damaged_time: 0,
+            damaged_swing_dir: 0.0,
+            absorption: 0.0,
+            dead: false,
+            death_ticks: 0,
+            math_field_1,
+            math_field_2,
+            random: mc_jvm::JavaRandom::new(seed),
+        }
+    }
+
+    /// `isAlive()`: not removed, health above 0.
+    pub fn is_alive(&self, e: &EntityBase) -> bool {
+        !e.removed && self.health > 0.0
+    }
+
+    /// `LivingEntity.getEyeHeight()`: 0.85 of the height.
+    pub fn eye_height(&self, e: &EntityBase) -> f32 {
+        e.height * 0.85f32
+    }
+}
+
+/// The `MobEntity` state a mob without goals uses: the ambient sound delay, the selectors' and navigation's tick
+/// counters, the controls.
+#[derive(Clone, Debug, Default)]
+pub struct MobBase {
+    pub ambient_sound_delay: i32,
+    pub goal_selector_ticks: i32,
+    pub target_selector_ticks: i32,
+    pub navigation_ticks: i32,
+    /// `MovementControl.moving`, `LookControl.active`, `JumpControl.active`.
+    pub moving: bool,
+    pub looking: bool,
+    pub jump_active: bool,
+    /// `BodyControl.lastHeadYaw`, `activeTicks`.
+    pub body_last_head_yaw: f32,
+    pub body_active_ticks: i32,
+}
+
+/// `BatEntity`: 0.5 x 0.9, 6 health; roosts under a solid block, else flies at a random hang position.
+#[derive(Clone, Debug)]
+pub struct BatEntity {
+    pub base: EntityBase,
+    pub living: LivingBase,
+    pub mob: MobBase,
+    /// Bit 1 of synced data 16.
+    pub roosting: bool,
+    pub hang_pos: Option<(i32, i32, i32)>,
 }
 
 /// `ArrowEntity`: 0.5 x 0.5, gravity 0.05, sticks in blocks, damage 2; its own Random (D69).
@@ -438,10 +590,10 @@ impl ArrowEntity {
         self.base.velocity_y = vy;
         self.base.velocity_z = vz;
         let h = (vx * vx + vz * vz).sqrt() as f32;
-        let deg = 180.0 / (std::f64::consts::PI as f32) as f64;
-        self.base.yaw = (mc_jvm::strict_trig::atan2(vx, vz) * deg) as f32;
+        let pi_f = (std::f64::consts::PI as f32) as f64; // Java: atan2(..) * 180.0 / (float) Math.PI, left to right
+        self.base.yaw = (mc_jvm::strict_trig::atan2(vx, vz) * 180.0 / pi_f) as f32;
         self.last_yaw = self.base.yaw;
-        self.pitch = (mc_jvm::strict_trig::atan2(vy, h as f64) * deg) as f32;
+        self.pitch = (mc_jvm::strict_trig::atan2(vy, h as f64) * 180.0 / pi_f) as f32;
         self.last_pitch = self.pitch;
         self.in_block_ticks = 0;
     }
@@ -519,10 +671,10 @@ impl ThrownEntity {
         self.base.velocity_y = vy;
         self.base.velocity_z = vz;
         let h = (vx * vx + vz * vz).sqrt() as f32;
-        let deg = 180.0 / (std::f64::consts::PI as f32) as f64;
-        self.base.yaw = (mc_jvm::strict_trig::atan2(vx, vz) * deg) as f32;
+        let pi_f = (std::f64::consts::PI as f32) as f64; // Java: atan2(..) * 180.0 / (float) Math.PI, left to right
+        self.base.yaw = (mc_jvm::strict_trig::atan2(vx, vz) * 180.0 / pi_f) as f32;
         self.last_yaw = self.base.yaw;
-        self.pitch = (mc_jvm::strict_trig::atan2(vy, h as f64) * deg) as f32;
+        self.pitch = (mc_jvm::strict_trig::atan2(vy, h as f64) * 180.0 / pi_f) as f32;
         self.last_pitch = self.pitch;
         self.ticks_in_block = 0;
     }
@@ -536,6 +688,7 @@ impl Entity {
             Entity::PrimedTnt(t) => &t.base,
             Entity::Thrown(t) => &t.base,
             Entity::Arrow(a) => &a.base,
+            Entity::Bat(b) => &b.base,
         }
     }
 
@@ -546,6 +699,7 @@ impl Entity {
             Entity::PrimedTnt(t) => &mut t.base,
             Entity::Thrown(t) => &mut t.base,
             Entity::Arrow(a) => &mut a.base,
+            Entity::Bat(b) => &mut b.base,
         }
     }
 
@@ -555,6 +709,7 @@ impl Entity {
             Entity::FallingBlock(f) => !f.base.removed,
             Entity::PrimedTnt(t) => !t.base.removed,
             Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) => false,
+            Entity::Bat(b) => !b.base.removed,
         }
     }
 }

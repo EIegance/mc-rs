@@ -65,7 +65,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers")) ? args[3] : "")));
+                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers") || args[3].equals("bats")) ? args[3] : "")));
         boolean endWorld = args.length > 1 && args[1].equals("endworld");
         if (endWorld) {
             // Mode "endworld" (suite worldend): raw chunks from a fresh TheEndChunkGenerator (endraw), then the End's
@@ -268,7 +268,8 @@ public final class ServerProbe {
         boolean furnaces = variant.equals("furnaces");
         boolean hoppers = variant.equals("hoppers");
         boolean dispensers = variant.equals("dispensers");
-        boolean circuits = variant.equals("circuits") || furnaces || hoppers || dispensers;
+        boolean bats = variant.equals("bats");
+        boolean circuits = variant.equals("circuits") || furnaces || hoppers || dispensers || bats;
         if (circuits) {
             // the scheduled ticks generation left (hundreds of thousands, at most 1000 per tick) would delay every
             // circuit by hundreds of ticks: run the world until fewer than 300 are pending, then set up
@@ -284,9 +285,10 @@ public final class ServerProbe {
                 dispenserSetups(world, lines);
                 boneMealSetups(world, lines);
             }
+            else if (bats) batSetups(world, lines);
             else circuitSetups(world, lines);
         }
-        boolean entities = variant.equals("entities") || tnt || pistons || furnaces || hoppers || dispensers;
+        boolean entities = variant.equals("entities") || tnt || pistons || furnaces || hoppers || dispensers || bats;
         if (entities) {
             // every entity from generation is removed first (animal AI, villagers and minecarts would tick with their
             // own unseeded Randoms): only the entities the ticks make remain - falling blocks
@@ -303,9 +305,14 @@ public final class ServerProbe {
                 fireTntSetups(world);
             } else if (tnt) {
                 tntSetups(world);
-            } else if (furnaces || hoppers || dispensers) {
+            } else if (furnaces || hoppers || dispensers || bats) {
                 // set up (and recorded) before the entity part, with the circuits; the hoppers' item entities now
                 if (hoppers) hopperItems(world, lines);
+                for (int[] b : batSpawns) {
+                    net.minecraft.entity.living.mob.ambient.BatEntity e = new net.minecraft.entity.living.mob.ambient.BatEntity(world);
+                    e.setPosition(b[0] + 0.5, b[1] + 0.1, b[2] + 0.5);
+                    world.addEntity(e);
+                }
                 for (int[] t : dispenserTargets) {
                     net.minecraft.entity.PrimedTntEntity e = new net.minecraft.entity.PrimedTntEntity(world, t[0] + 0.5, t[1], t[2] + 0.5, null);
                     e.fuseTimer = t[3];
@@ -350,7 +357,7 @@ public final class ServerProbe {
                 }
                 lines.addAll(entityState(world, i));
                 if (pistons) lines.add(pistonState(world, i));
-                if (i == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers) lateSand(world);
+                if (i == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers && !bats) lateSand(world);
             }
             net.minecraft.world.WorldData d = world.getData();
             long state = ((java.util.concurrent.atomic.AtomicLong) seedField.get(random)).get();
@@ -945,6 +952,43 @@ public final class ServerProbe {
      * block placed and removed at random ticks on the side away from the face. Droppers face a chest, a hopper or air.
      */
     static final java.util.List<int[]> dispenserTargets = new java.util.ArrayList<int[]>();
+    static final java.util.List<int[]> batSpawns = new java.util.ArrayList<int[]>();
+
+    /**
+     * The bat boxes of option "bats" (Random(96)): 16 closed stone boxes (7 x 6 x 7 inside, floor at y 200), some with
+     * a water floor, some with a hole in the ceiling; 1 to 4 bats each, roosting under the ceiling or in mid-air
+     * (spawned with the entities); some ceiling blocks above roosting bats removed for a while (D74).
+     */
+    static void batSetups(net.minecraft.world.World world, java.util.List<String> lines) {
+        java.util.Random r = new java.util.Random(96);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        for (int k = 64; k < 80; k++) {
+            int ax = sx - 60 + 11 * (k % 10), az = sz - 40 + 11 * (k / 10);
+            for (int x = ax; x <= ax + 8; x++)
+                for (int y = 200; y <= 207; y++)
+                    for (int z = az; z <= az + 8; z++)
+                        if (x == ax || x == ax + 8 || y == 200 || y == 207 || z == az || z == az + 8) set(world, lines, x, y, z, 1, 0);
+            if (r.nextInt(3) == 0)
+                for (int x = ax + 1; x <= ax + 7; x++)
+                    for (int z = az + 1; z <= az + 7; z++) set(world, lines, x, 201, z, 9, 0);
+            if (r.nextInt(2) == 0) set(world, lines, ax + 1 + r.nextInt(7), 207, az + 1 + r.nextInt(7), 0, 0);
+            int n = 1 + r.nextInt(4);
+            for (int j = 0; j < n; j++) {
+                int x = ax + 1 + r.nextInt(7), z = az + 1 + r.nextInt(7);
+                boolean roost = r.nextBoolean();
+                int y = roost ? 206 : 202 + r.nextInt(3);
+                batSpawns.add(new int[]{x, y, z});
+                lines.add("circbat i:" + x + " i:" + y + " i:" + z);
+                if (roost && r.nextInt(2) == 0) {
+                    int t = 20 + r.nextInt(200), t2 = t + 10 + r.nextInt(100);
+                    circuitActs.add(new int[]{t, x, 207, z, 0, 0});
+                    lines.add("circact i:" + t + " i:" + x + " i:207 i:" + z + " i:0 i:0");
+                    circuitActs.add(new int[]{t2, x, 207, z, 1, 0});
+                    lines.add("circact i:" + t2 + " i:" + x + " i:207 i:" + z + " i:1 i:0");
+                }
+            }
+        }
+    }
 
     static void dispenserSetups(net.minecraft.world.World world, java.util.List<String> lines) {
         java.util.Random r = new java.util.Random(92);
@@ -1699,6 +1743,32 @@ public final class ServerProbe {
             throw new RuntimeException(ex);
         }
         out.add("thrownstate i:" + tick + " i:" + sn + " l:" + sh);
+        // living entities (bats): position, velocity, yaw, pitch, head and body yaw, health, their Random, ground, roosting (D74)
+        long mh = 0;
+        int mn = 0;
+        try {
+            java.lang.reflect.Field rf3 = Names.field(net.minecraft.entity.Entity.class, "random");
+            rf3.setAccessible(true);
+            java.lang.reflect.Field seed3 = java.util.Random.class.getDeclaredField("seed");
+            seed3.setAccessible(true);
+            for (Object o : world.entities) {
+                if (o instanceof net.minecraft.entity.living.LivingEntity && !((net.minecraft.entity.Entity) o).removed) {
+                    net.minecraft.entity.living.LivingEntity e = (net.minecraft.entity.living.LivingEntity) o;
+                    mn++;
+                    for (double v : new double[]{e.x, e.y, e.z, e.velocityX, e.velocityY, e.velocityZ})
+                        mh = mh * 31 + Double.doubleToRawLongBits(v);
+                    for (float v : new float[]{e.yaw, e.pitch, e.headYaw, e.bodyYaw, e.getHealth()})
+                        mh = mh * 31 + Float.floatToRawIntBits(v);
+                    mh = mh * 31 + ((java.util.concurrent.atomic.AtomicLong) seed3.get(rf3.get(e))).get();
+                    mh = mh * 31 + (e.onGround ? 1 : 0);
+                    if (e instanceof net.minecraft.entity.living.mob.ambient.BatEntity)
+                        mh = mh * 31 + (((net.minecraft.entity.living.mob.ambient.BatEntity) e).isRoosting() ? 1 : 0);
+                }
+            }
+        } catch (ReflectiveOperationException ex) {
+            throw new RuntimeException(ex);
+        }
+        out.add("mobstate i:" + tick + " i:" + mn + " l:" + mh);
         long th = 0;
         int tn = 0;
         for (Object o : world.entities) {

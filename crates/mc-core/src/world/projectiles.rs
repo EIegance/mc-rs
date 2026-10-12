@@ -130,9 +130,9 @@ impl World {
         t.base.y += t.base.velocity_y;
         t.base.z += t.base.velocity_z;
         let h = (t.base.velocity_x * t.base.velocity_x + t.base.velocity_z * t.base.velocity_z).sqrt() as f32;
-        let deg = 180.0 / (std::f64::consts::PI as f32) as f64;
-        t.base.yaw = (mc_jvm::strict_trig::atan2(t.base.velocity_x, t.base.velocity_z) * deg) as f32;
-        t.pitch = (mc_jvm::strict_trig::atan2(t.base.velocity_y, h as f64) * deg) as f32;
+        let pi_f = (std::f64::consts::PI as f32) as f64; // Java: atan2(..) * 180.0 / (float) Math.PI, left to right
+        t.base.yaw = (mc_jvm::strict_trig::atan2(t.base.velocity_x, t.base.velocity_z) * 180.0 / pi_f) as f32;
+        t.pitch = (mc_jvm::strict_trig::atan2(t.base.velocity_y, h as f64) * 180.0 / pi_f) as f32;
         while t.pitch - t.last_pitch < -180.0f32 {
             t.last_pitch -= 360.0f32;
         }
@@ -179,12 +179,12 @@ impl World {
     /// `ArrowEntity.tick`.
     pub(super) fn arrow_tick(&mut self, a: &mut crate::entity::ArrowEntity) {
         self.arrow_base_tick(a);
-        let deg = 180.0 / (std::f64::consts::PI as f32) as f64;
+        let pi_f = (std::f64::consts::PI as f32) as f64; // Java: atan2(..) * 180.0 / (float) Math.PI, left to right
         if a.last_pitch == 0.0 && a.last_yaw == 0.0 {
             let h = (a.base.velocity_x * a.base.velocity_x + a.base.velocity_z * a.base.velocity_z).sqrt() as f32;
-            a.base.yaw = (mc_jvm::strict_trig::atan2(a.base.velocity_x, a.base.velocity_z) * deg) as f32;
+            a.base.yaw = (mc_jvm::strict_trig::atan2(a.base.velocity_x, a.base.velocity_z) * 180.0 / pi_f) as f32;
             a.last_yaw = a.base.yaw;
-            a.pitch = (mc_jvm::strict_trig::atan2(a.base.velocity_y, h as f64) * deg) as f32;
+            a.pitch = (mc_jvm::strict_trig::atan2(a.base.velocity_y, h as f64) * 180.0 / pi_f) as f32;
             a.last_pitch = a.pitch;
         }
         let id = self.get_block(a.block_x, a.block_y, a.block_z);
@@ -286,8 +286,8 @@ impl World {
         a.base.y += a.base.velocity_y;
         a.base.z += a.base.velocity_z;
         let h = (a.base.velocity_x * a.base.velocity_x + a.base.velocity_z * a.base.velocity_z).sqrt() as f32;
-        a.base.yaw = (mc_jvm::strict_trig::atan2(a.base.velocity_x, a.base.velocity_z) * deg) as f32;
-        a.pitch = (mc_jvm::strict_trig::atan2(a.base.velocity_y, h as f64) * deg) as f32;
+        a.base.yaw = (mc_jvm::strict_trig::atan2(a.base.velocity_x, a.base.velocity_z) * 180.0 / pi_f) as f32;
+        a.pitch = (mc_jvm::strict_trig::atan2(a.base.velocity_y, h as f64) * 180.0 / pi_f) as f32;
         while a.pitch - a.last_pitch < -180.0f32 {
             a.last_pitch -= 360.0f32;
         }

@@ -3,6 +3,21 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 29 — 2026-10-11: Math.random pinned, bats (D73, D74)
+
+### What changed
+- The boot Random keeps Math.random()'s instance; boot suites reseed it, the port draws `World::math_random`.
+- `world/mobs.rs`: LivingEntity / MobEntity basics and the bat; `Entity.move` stepping; suffocation damage and death.
+- Suite `worldbats`.
+
+### Verified
+- `worldbats`: 41 bats identical every tick for 400 ticks; 30/30 mutants. Workspace tests and clippy clean.
+
+### Next 3 steps
+1. A mob with goals and path finding (a chicken or pig: wander, look around, panic, swim; PathFinder / PathNavigation).
+2. Fall damage and more damage sources (fire, lava, drowning, cactus) for living entities.
+3. Nether / End ticking suites.
+
 ## Session 28 — 2026-10-11: arrows (D71)
 
 ### What changed

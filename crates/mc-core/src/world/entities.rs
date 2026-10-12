@@ -207,6 +207,7 @@ impl World {
                 Entity::PrimedTnt(t) => self.tnt_tick(t),
                 Entity::Thrown(t) => self.thrown_tick(t),
                 Entity::Arrow(a) => self.arrow_tick(a),
+                Entity::Bat(b) => self.bat_tick(b),
             }
         }
         let b = e.base_mut();
@@ -321,7 +322,8 @@ impl World {
             e.velocity_z = 0.0;
         }
         let (dx0, dy0, dz0) = (dx, dy, dz);
-        let boxes = self.get_collisions(&e.shape.expanded(dx, dy, dz));
+        let shape0 = e.shape;
+        let mut boxes = self.get_collisions(&e.shape.expanded(dx, dy, dz));
         for b in &boxes {
             dy = b.intersect_y(&e.shape, dy);
         }
@@ -350,10 +352,60 @@ impl World {
             dy = 0.0;
             dz = 0.0;
         }
-        assert!(
-            !(e.step_height > 0.0 && was_on_ground && e.eye_height_sneak_offset < 0.05 && (dx0 != dx || dz0 != dz)),
-            "Entity.move stepping not ported"
-        );
+        if e.step_height > 0.0 && was_on_ground && e.eye_height_sneak_offset < 0.05f32 && (dx0 != dx || dz0 != dz) {
+            // step up: the move again from the old box, first up by stepHeight, then back down
+            let (sx, sy, sz) = (dx, dy, dz);
+            dx = dx0;
+            let mut up = e.step_height as f64;
+            dz = dz0;
+            let stepped_from = e.shape;
+            e.shape = shape0;
+            boxes = self.get_collisions(&e.shape.expanded(dx, up, dz));
+            for b in &boxes {
+                up = b.intersect_y(&e.shape, up);
+            }
+            e.shape.move_by(0.0, up, 0.0);
+            if !e.immovable && dy0 != up {
+                dz = 0.0;
+                up = 0.0;
+                dx = 0.0;
+            }
+            for b in &boxes {
+                dx = b.intersect_x(&e.shape, dx);
+            }
+            e.shape.move_by(dx, 0.0, 0.0);
+            if !e.immovable && dx0 != dx {
+                dz = 0.0;
+                up = 0.0;
+                dx = 0.0;
+            }
+            for b in &boxes {
+                dz = b.intersect_z(&e.shape, dz);
+            }
+            e.shape.move_by(0.0, 0.0, dz);
+            if !e.immovable && dz0 != dz {
+                dz = 0.0;
+                up = 0.0;
+                dx = 0.0;
+            }
+            if !e.immovable && dy0 != up {
+                dz = 0.0;
+                dy = 0.0;
+                dx = 0.0;
+            } else {
+                dy = -(e.step_height as f64);
+                for b in &boxes {
+                    dy = b.intersect_y(&e.shape, dy);
+                }
+                e.shape.move_by(0.0, dy, 0.0);
+            }
+            if sx * sx + sz * sz >= dx * dx + dz * dz {
+                dx = sx;
+                dy = sy;
+                dz = sz;
+                e.shape = stepped_from;
+            }
+        }
         e.x = (e.shape.min_x + e.shape.max_x) / 2.0;
         e.y = e.shape.min_y + e.eye_height as f64 - e.eye_height_sneak_offset as f64;
         e.z = (e.shape.min_z + e.shape.max_z) / 2.0;
@@ -413,7 +465,7 @@ impl World {
 
     /// `World.getCollisions(entity, box)`: the collision boxes of the blocks in the columns the box covers (loaded
     /// chunks, from one below), x outer, z, y; then other entities' boxes (none here: no boats or minecarts).
-    fn get_collisions(&mut self, b: &Aabb) -> Vec<Aabb> {
+    pub(super) fn get_collisions(&mut self, b: &Aabb) -> Vec<Aabb> {
         let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
         let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
         let (z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));

@@ -350,7 +350,7 @@ fn item_merge_with(this: &mut ItemEntity, item: &mut ItemEntity) -> bool {
 }
 
 /// `LiquidBlock.getHeightLoss(metadata)`: (falling counts as 0) + 1 ninths.
-fn height_loss(mut state: i32) -> f32 {
+pub(super) fn height_loss(mut state: i32) -> f32 {
     if state >= 8 {
         state = 0;
     }

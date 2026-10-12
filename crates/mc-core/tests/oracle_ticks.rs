@@ -327,6 +327,13 @@ fn dispensers_match_oracle() {
     check_impl("worlddispensers.golden", 42, 500, false, false, false, "dispensers");
 }
 
+/// Bats (seed 42, boot Random): 41 in 16 closed stone boxes, roosting or flying, water floors, ceiling holes, ceiling
+/// blocks removed for a while (D74).
+#[test]
+fn bats_match_oracle() {
+    check_impl("worldbats.golden", 42, 400, false, false, false, "bats");
+}
+
 /// Primed TNT and explosions (seed 42): 16 TNT sites with chains, items, sand, a powered TNT block.
 #[test]
 fn tnt_matches_oracle() {
@@ -781,6 +788,29 @@ fn thrown_state(world: &mc_core::world::World) -> (i32, i64) {
     (n, h)
 }
 
+/// The probe's `mobstate` hash: living entities in entity order (D74).
+fn mob_state(world: &mc_core::world::World) -> (i32, i64) {
+    let (mut n, mut h) = (0i32, 0i64);
+    for id in &world.entity_order {
+        let mc_core::entity::Entity::Bat(b) = &world.entity_map[id] else { continue };
+        if b.base.removed {
+            continue;
+        }
+        n += 1;
+        let e = &b.base;
+        for v in [e.x, e.y, e.z, e.velocity_x, e.velocity_y, e.velocity_z] {
+            h = h.wrapping_mul(31).wrapping_add(v.to_bits() as i64);
+        }
+        for v in [e.yaw, b.living.pitch, b.living.head_yaw, b.living.body_yaw, b.living.health] {
+            h = h.wrapping_mul(31).wrapping_add(v.to_bits() as i32 as i64);
+        }
+        h = h.wrapping_mul(31).wrapping_add(b.living.random.internal_seed());
+        h = h.wrapping_mul(31).wrapping_add(e.on_ground as i64);
+        h = h.wrapping_mul(31).wrapping_add(b.roosting as i64);
+    }
+    (n, h)
+}
+
 fn tnt_state(world: &mc_core::world::World) -> (i32, i64) {
     let mut h: i64 = 0;
     let mut n = 0;
@@ -1144,8 +1174,9 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let furnaces = variant == "furnaces";
     let hoppers = variant == "hoppers";
     let dispensers = variant == "dispensers";
-    let circuits = variant == "circuits" || furnaces || hoppers || dispensers;
-    let entities = variant == "entities" || tnt || pistons || furnaces || hoppers || dispensers;
+    let bats = variant == "bats";
+    let circuits = variant == "circuits" || furnaces || hoppers || dispensers || bats;
+    let entities = variant == "entities" || tnt || pistons || furnaces || hoppers || dispensers || bats;
     // item entities of the hopper areas: (tick, x, y, z, item, count), dropped at (x + 0.5, y + 1.25, z + 0.5)
     let circuit_entities: Vec<[i32; 6]> = records
         .iter()
@@ -1200,7 +1231,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 _ => {}
             }
         }
-        assert_eq!(circuit_areas.len(), if dispensers { 64 } else if furnaces || hoppers { 40 } else { 108 });
+        assert_eq!(circuit_areas.len(), if bats { 0 } else if dispensers { 64 } else if furnaces || hoppers { 40 } else { 108 });
     }
     let circuit_hashes: Vec<_> = records.iter().filter(|r| r.op == "circhash").collect();
     let (mut circuit_changes, mut circuit_last, mut circuit_last_tick) = (0, 0i64, 0usize);
@@ -1208,6 +1239,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let mut max_tnt = 0;
     let mut max_thrown = 0;
     let mut math_checked = 0;
+    let (mut max_mobs, mut mob_ticks, mut hurt_bats) = (0, 0, 0);
     let mut max_arrows = 0;
     let mut lightning = 0;
     let ent_states: Vec<_> = records.iter().filter(|r| r.op == "entstate").collect();
@@ -1239,10 +1271,15 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         let s = fire_tnt_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): fire / TNT sites by kind {s:?}");
         assert!(s.iter().all(|&c| c > 0));
-    } else if furnaces || hoppers || dispensers {
+    } else if furnaces || hoppers || dispensers || bats {
         // the recorded set-ups were replayed above; the hoppers' item entities now
         for a in circuit_entities.iter().filter(|a| a[0] == 0) {
             drop_item(&mut world, a);
+        }
+        // the bats (D74)
+        for r in records.iter().filter(|r| r.op == "circbat") {
+            let b = world.new_bat(r.v(0).i() as f64 + 0.5, r.v(1).i() as f64 + 0.1, r.v(2).i() as f64 + 0.5);
+            world.add_entity(mc_core::entity::Entity::Bat(b));
         }
         // the dispensers' targets: primed TNT with a long fuse (D72)
         for r in records.iter().filter(|r| r.op == "circtnt") {
@@ -1334,6 +1371,15 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             if let Some(r) = records.iter().find(|r| r.op == "entrandoms" && r.v(0).i() == k as i32 + 1) {
                 assert_eq!(world.entity_randoms, r.v(1).l(), "tick {}: entities constructed (D69)", k + 1);
             }
+            if let Some(r) = records.iter().find(|r| r.op == "mobstate" && r.v(0).i() == k as i32 + 1) {
+                let (n, h) = mob_state(&world);
+                assert_eq!((n, h), (r.v(1).i(), r.v(2).l()), "tick {}: living entities (count, hash)", k + 1);
+                max_mobs = max_mobs.max(n);
+                mob_ticks += 1;
+                hurt_bats = hurt_bats.max(
+                    world.entity_map.values().filter(|e| matches!(e, mc_core::entity::Entity::Bat(b) if b.living.health < b.living.max_health)).count(),
+                );
+            }
             if let Some(r) = records.iter().find(|r| r.op == "mathrandom" && r.v(0).i() == k as i32 + 1) {
                 assert_eq!(world.math_random.internal_seed(), r.v(1).l(), "tick {}: Math.random() draws (D73)", k + 1);
                 math_checked += 1;
@@ -1370,7 +1416,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: primed TNT (count, hash of position / velocity / fuse / ground)");
                 max_tnt = max_tnt.max(n);
             }
-            if t == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers {
+            if t == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers && !bats {
                 late_sand(&mut world, (started.spawn.0, started.spawn.2));
             }
         }
@@ -1445,7 +1491,19 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     }
     if entities {
         eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities added, up to {max_items} at once, primed TNT up to {max_tnt} at once, identical every tick");
-        assert!(furnaces || hoppers || dispensers || (max_falling > 0 && items_total > 0));
+        assert!(furnaces || hoppers || dispensers || bats || (max_falling > 0 && items_total > 0));
+        if bats {
+            let roosting = world
+                .entity_map
+                .values()
+                .filter(|e| matches!(e, mc_core::entity::Entity::Bat(b) if b.roosting))
+                .count();
+            eprintln!(
+                "ticks ({file}): bats identical on {mob_ticks} ticks (up to {max_mobs}; {roosting} roosting at the end, up to {hurt_bats} hurt at once, {} left); Math.random() on {math_checked} ticks",
+                world.entity_map.len()
+            );
+            assert!(mob_ticks > 0 && max_mobs > 0 && math_checked > 0);
+        }
         if dispensers {
             eprintln!(
                 "ticks ({file}): snowballs and arrows identical every tick (up to {max_thrown} at once, {max_arrows} arrows); {} entity hits",
@@ -1456,7 +1514,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             assert!(math_checked > 0);
         }
     }
-    if circuits {
+    if circuits && !bats {
         eprintln!("ticks ({file}): the circuit areas changed on {circuit_changes} of {n} ticks, last at tick {circuit_last_tick}; {} torch burn-outs", world.torch_burnouts);
         if !furnaces && !hoppers && !dispensers {
             assert!(world.torch_burnouts > 0, "the torch loops should burn out at least once");

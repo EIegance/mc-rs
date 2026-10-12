@@ -1398,3 +1398,27 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
 - **Oracle:** `worlddispensers`: identical on all 500 ticks; an item drawing 3 instead of 4 is caught at tick 5. Fizz
   draws are not exercised by a boot suite yet. The existing pinners stay (they overwrite the values; the draws happen).
 - **Alternative:** recording each `Math.random()` value per call site - more probe code per entity kind, no gain.
+
+## D74. The first mob: bats (LivingEntity, MobEntity, stepping, suffocation)
+- **What:** `world/mobs.rs` with `entity::{LivingBase, MobBase, BatEntity}`: the living constructor (three
+  `Math.random()`, D73: two render fields and the yaw - in radians, a vanilla bug kept), `Entity.baseTick` +
+  `LivingEntity.baseTick` (water splash, in-wall check, breath, timers, death ticks), `MobEntity.baseTick` (ambient
+  sound: `nextInt(1000) < delay++`, the bat's squeak chance and pitch), `mobTick` (velocity cut-off, AI, jump, travel:
+  slipperiness, `0.16277136 / f^3`, air speed 0.02, climbing, gravity 0.08 * 0.98, water travel 0.04 / 0.8),
+  `MobEntity.serverTickAi` with empty selectors (counters only), the move / look / jump / body controls, and
+  `BatEntity` (roosting under a solid block at `(int) y + 1`, the box-less `y` snap, the random hang position, signum
+  velocity easing, yaw from atan2, `velocityY *= 0.6`). `Entity.move` stepping (step height 0.5) is ported.
+- **Damage:** `takeDamage` for sources without an attacker (suffocation reaches it): the half-window of 20
+  invulnerable ticks, absorption, `markDamaged`'s `nextDouble`, the swing direction from `Math.random()`, the sound
+  pitch draws, death (`tickPostDeath`: removed after 20 ticks, 20 x (3 Gaussians + 3 floats)). Armor and enchantment
+  protection are not ported; `EnchantmentHelper.RANDOM.nextInt(1)` is drawn by vanilla (always 0, static and
+  unseeded): not modelled, unobservable so far.
+- **Oracle:** suite `worldbats` (variant "bats", boot Random): 16 closed stone boxes, water floors, ceiling holes,
+  41 bats roosting or flying, ceiling blocks above roosting bats removed and put back (one bat suffocates in the
+  restored block). `mobstate` hashes position, velocity, yaw, pitch, head / body yaw, health, the Random, ground and
+  roosting every tick: identical for 400 ticks (up to 3 hurt at once), Math.random() too. 30 of 30 mutants caught
+  (ambient sound, roost snap, hang position, easing, forward speed, roost / head-turn chances, air speed, gravity
+  damping, look / body controls, damage amount / window / draws, the waking, the yaw draw, water travel, stepping,
+  breath).
+- **Also:** projectile yaw / pitch now evaluate `atan2(..) * 180.0 / (float) PI` left to right (was `* (180 / PI)`,
+  which can round differently); the dispenser suite is unchanged.
