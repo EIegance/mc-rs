@@ -97,6 +97,8 @@ pub struct ServerPlayer {
     pub menu_counter: i32,
     pub open_id: i32,
     pub open_tracked: Vec<Option<mc_core::item::ItemStack>>,
+    /// An open furnace menu's last sent properties (cook, fuel, total fuel time).
+    pub furnace_props: [i32; 3],
 }
 
 /// The server's state (see the module comment).
@@ -290,6 +292,7 @@ impl Net {
             menu_counter: 0,
             open_id: 0,
             open_tracked: Vec::new(),
+            furnace_props: [0; 3],
         });
         let login = Login {
             gameVersion: network_id,
@@ -429,6 +432,7 @@ impl Net {
         // menu that is no longer valid is closed (on the world's copy of the player, then the copy follows)
         Self::refresh_container(world, p);
         self.menu_update_player(p, idx, true);
+        self.furnace_properties(world, idx, p, false);
         if !self.check_open_menu(world, p) {
             world.entity_map.insert(eid, Entity::Player(Box::new(p.clone())));
             self.close_menu(world, idx);

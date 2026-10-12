@@ -182,11 +182,11 @@ impl World {
 }
 
 /// The classes that override `Block.use` (right-clicking them does something).
-const USABLE: [&str; 34] = [
+const USABLE: [&str; 33] = [
     "AnvilBlock", "BeaconBlock", "BedBlock", "BrewingStandBlock", "ButtonBlock", "StoneButtonBlock", "WoodenButtonBlock",
     "CakeBlock", "CauldronBlock", "CommandBlock", "ComparatorBlock", "DispenserBlock",
     "DropperBlock", "DoorBlock", "DragonEggBlock", "EnchantingTableBlock", "EnderChestBlock", "FenceBlock",
-    "FenceGateBlock", "FlowerPotBlock", "FurnaceBlock", "HopperBlock", "JukeboxBlock", "LeverBlock", "MovingBlock",
+    "FenceGateBlock", "FlowerPotBlock", "HopperBlock", "JukeboxBlock", "LeverBlock", "MovingBlock",
     "NoteBlock", "PistonBaseBlock", "RedstoneOreBlock", "RepeaterBlock", "StairsBlock", "TntBlock", "TrapdoorBlock",
     "DaylightDetectorBlock", "TrappedChestBlock",
 ];
@@ -202,6 +202,8 @@ pub enum BlockUse {
     OpenCraftingTable,
     /// `ChestBlock.use`: true, `openChestMenu` over these chests.
     OpenChest(super::chests::ChestInventory),
+    /// `FurnaceBlock.use`: true, `openFurnaceMenu` over its block entity.
+    OpenFurnace(i32, i32, i32),
 }
 
 /// Plain block classes whose `BlockItem` placement has no overrides (`getPlacementMetadata`, `onPlaced`,
@@ -217,6 +219,10 @@ impl World {
             let b = crate::block::by_id(id).expect("a registered block");
             if b.class == "CraftingTableBlock" {
                 return BlockUse::OpenCraftingTable;
+            }
+            if b.class == "FurnaceBlock" {
+                // FurnaceBlock.use: true; the menu opens over its block entity
+                return if self.has_block_entity_at(x, y, z) || self.get_block_entity(x, y, z).is_some() { BlockUse::OpenFurnace(x, y, z) } else { BlockUse::Used };
             }
             if b.class == "ChestBlock" {
                 // ChestBlock.use: true; the menu opens if getInventory finds one

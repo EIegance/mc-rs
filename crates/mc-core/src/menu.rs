@@ -16,6 +16,8 @@ pub enum MenuKind {
     Player,
     CraftingTable(i32, i32, i32),
     Chest(crate::world::chests::ChestInventory),
+    /// `FurnaceMenu` over the furnace at a block (input, fuel, result: kept in `grid` while a click runs).
+    Furnace(i32, i32, i32),
 }
 
 /// A menu's own state (the grid and result inventories, dragging, `CraftingResultSlot.removeAmount`).
@@ -42,6 +44,7 @@ impl PlayerMenu {
             MenuKind::Player => 4,
             MenuKind::CraftingTable(..) => 9,
             MenuKind::Chest(inv) => 27 * inv.parts.len(),
+            MenuKind::Furnace(..) => 3,
         };
         Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0 }
     }
@@ -61,13 +64,18 @@ impl PlayerMenu {
         match &self.kind {
             MenuKind::Player => 9,
             MenuKind::CraftingTable(..) => 10,
-            MenuKind::Chest(_) => self.grid.len(),
+            MenuKind::Chest(_) | MenuKind::Furnace(..) => self.grid.len(),
         }
     }
 
     /// Slot 0 is a crafting result.
     pub fn has_result(&self) -> bool {
-        !matches!(self.kind, MenuKind::Chest(_))
+        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..))
+    }
+
+    /// Slot 2 of a furnace menu (`FurnaceResultSlot`).
+    pub fn is_furnace_result(&self, slot: usize) -> bool {
+        matches!(self.kind, MenuKind::Furnace(..)) && slot == 2
     }
 
     /// The menu slot of container slot `i` (for a chest menu the container's slots come first).
@@ -93,6 +101,9 @@ pub enum MenuEvent {
     Drop(ItemStack),
     /// `updateListeners()` inside the click (the double-click collection): the changed slots are sent.
     UpdateListeners,
+    /// `FurnaceResultSlot.checkAchievements`: the experience for `amount` smelted `item`s (`Math.random` rounds it;
+    /// orbs are spawned at the player).
+    SmeltXp { item: i32, amount: i32 },
 }
 
 
@@ -213,6 +224,12 @@ impl Menu<'_> {
 
     /// `slot.removeItem(amount)` with each inventory's rules.
     fn remove(&mut self, slot: usize, amount: i32) -> Option<ItemStack> {
+        if self.menu.is_furnace_result(slot) {
+            // FurnaceResultSlot.removeItem counts, then the furnace splits as an inventory does
+            if let Some(r) = &self.menu.grid[2] {
+                self.menu.remove_amount += amount.min(r.size);
+            }
+        }
         if self.is_result(slot) {
             // CraftingResultSlot.removeItem counts, then ResultInventory hands over the whole stack
             if let Some(r) = &self.menu.result {
@@ -250,12 +267,26 @@ impl Menu<'_> {
     fn allowed(&self, slot: usize, item: &ItemStack) -> bool {
         match slot {
             0 if self.menu.has_result() => false,
+            2 if self.menu.is_furnace_result(2) => false,
             5..=8 if self.menu.kind == MenuKind::Player => match armor_slot(item.id) {
                 Some(a) => a == slot - 5,
                 // a pumpkin or a skull goes on the head
                 None => (item.id == 86 || item.id == 397) && slot == 5,
             },
             _ => true,
+        }
+    }
+
+    /// `FurnaceResultSlot.checkAchievements(item)`: the crafted stat, the experience, the iron and fish achievements.
+    fn furnace_check_achievements(&mut self, id: i32) {
+        self.events.push(MenuEvent::Crafted { item: id, amount: self.menu.remove_amount });
+        self.events.push(MenuEvent::SmeltXp { item: id, amount: self.menu.remove_amount });
+        self.menu.remove_amount = 0;
+        if id == 265 {
+            self.events.push(MenuEvent::Achievement("acquireIron"));
+        }
+        if id == 350 {
+            self.events.push(MenuEvent::Achievement("cookFish"));
         }
     }
 
@@ -271,6 +302,10 @@ impl Menu<'_> {
 
     /// `slot.onItemRemoved(player, item)`: for the result, the craft takes one of each grid item.
     fn on_item_removed(&mut self, slot: usize, item_id: i32) {
+        if self.menu.is_furnace_result(slot) {
+            self.furnace_check_achievements(item_id);
+            return;
+        }
         if !self.is_result(slot) {
             return;
         }
@@ -287,6 +322,15 @@ impl Menu<'_> {
 
     /// `slot.onQuickMoved(old, new)`.
     fn on_quick_moved(&mut self, slot: usize, old: &ItemStack, new: &ItemStack) {
+        if self.menu.is_furnace_result(slot) && old.id == new.id {
+            let n = new.size - old.size;
+            if n > 0 {
+                // FurnaceResultSlot.onQuickMoved(item, amount)
+                self.menu.remove_amount += n;
+                self.furnace_check_achievements(old.id);
+            }
+            return;
+        }
         if self.is_result(slot) && old.id == new.id {
             let n = new.size - old.size;
             if n > 0 {
@@ -345,7 +389,31 @@ impl Menu<'_> {
         let mut st = self.get(slot)?.clone();
         let orig = copy(&st);
         let n = self.menu.grid.len();
-        let ok = if let MenuKind::Chest(_) = self.menu.kind {
+        let ok = if let MenuKind::Furnace(..) = self.menu.kind {
+            // FurnaceMenu.quickMoveItem: the result to the player (from the end); input and fuel to the player; a
+            // smeltable to the input, a fuel to the fuel slot, else between the main slots and the hotbar
+            if slot == 2 {
+                let r = self.move_item_from_slot(slot, &mut st, 3, 39, true);
+                if r {
+                    self.on_quick_moved(slot, &st, &orig);
+                }
+                r
+            } else if slot != 1 && slot != 0 {
+                if crate::world::World::smelting_result_of(orig.id).is_some() {
+                    self.move_item_from_slot(slot, &mut st, 0, 1, false)
+                } else if crate::world::World::furnace_fuel_time(&Some(orig.clone())) > 0 {
+                    self.move_item_from_slot(slot, &mut st, 1, 2, false)
+                } else if (3..30).contains(&slot) {
+                    self.move_item_from_slot(slot, &mut st, 30, 39, false)
+                } else if (30..39).contains(&slot) {
+                    self.move_item_from_slot(slot, &mut st, 3, 30, false)
+                } else {
+                    true
+                }
+            } else {
+                self.move_item_from_slot(slot, &mut st, 3, 39, false)
+            }
+        } else if let MenuKind::Chest(_) = self.menu.kind {
             // ChestMenu.quickMoveItem: the chest's slots to the player's (from the end), the player's to the chest
             if slot < n {
                 self.move_item_from_slot(slot, &mut st, n, n + 36, true)

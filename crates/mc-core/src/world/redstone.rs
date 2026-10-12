@@ -765,6 +765,24 @@ impl World {
 
     // ---- furnaces
 
+    /// `SmeltingManager.getResult(input)` (public).
+    pub fn smelting_result_of(input: i32) -> Option<ItemStack> {
+        Self::smelting_result(input)
+    }
+
+    /// `SmeltingManager.getXp(result)`: the experience of one smelted item.
+    pub fn smelting_xp(result: i32) -> f32 {
+        match result {
+            1 | 20 | 263 | 405 => 0.1,
+            172 | 320 | 350 | 364 | 366 | 393 => 0.35,
+            264 | 266 | 388 => 1.0,
+            265 | 331 => 0.7,
+            336 => 0.3,
+            351 | 406 => 0.2,
+            _ => 0.0,
+        }
+    }
+
     /// `SmeltingManager.getResult(input)`: the recipes of 1.6.4 (by item or block id; the damage of the input is ignored).
     fn smelting_result(input: i32) -> Option<ItemStack> {
         let (id, size, meta) = match input {
@@ -871,6 +889,7 @@ impl World {
         }
         if f.fuel_time == 0 && Self::furnace_can_cook(&f) {
             f.fuel_time = Self::furnace_fuel_time(&f.inventory[1]);
+            f.total_fuel_time = f.fuel_time;
             if f.fuel_time > 0 {
                 dirty = true;
                 if let Some(fuel) = &mut f.inventory[1] {

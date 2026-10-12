@@ -251,3 +251,35 @@ impl World {
         }
     }
 }
+
+impl World {
+    /// A furnace's three slots and its (cook, fuel, total fuel) times.
+    pub fn furnace_state(&mut self, x: i32, y: i32, z: i32) -> Option<(Vec<Option<crate::item::ItemStack>>, i32, i32, i32)> {
+        match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Furnace(f)) => Some((f.inventory.clone(), f.cook_time, f.fuel_time, f.total_fuel_time)),
+            _ => None,
+        }
+    }
+
+    /// Puts a furnace's slots back after a menu worked on them (setItem caps at 64; a changed furnace is marked dirty).
+    pub fn furnace_store(&mut self, x: i32, y: i32, z: i32, items: &[Option<crate::item::ItemStack>]) {
+        let changed = match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Furnace(f)) => {
+                let differs = f.inventory.iter().zip(items).any(|(a, b)| match (a, b) {
+                    (None, None) => false,
+                    (Some(a), Some(b)) => a.id != b.id || a.size != b.size || a.metadata != b.metadata,
+                    _ => true,
+                });
+                f.inventory = items.iter().map(|s| s.clone().map(|mut s| { if s.size > 64 { s.size = 64; } s })).collect();
+                differs
+            }
+            _ => false,
+        };
+        if changed {
+            let id = self.get_block(x, y, z);
+            if crate::block::by_id(id).is_some() {
+                self.update_neighbor_comparators(x, y, z, id);
+            }
+        }
+    }
+}

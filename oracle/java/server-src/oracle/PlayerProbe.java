@@ -634,6 +634,41 @@ final class PlayerProbe {
                 if (i == 100) queue(conn, lines, i, new net.minecraft.network.packet.SelectSlotPacket(1));
                 if (i == 105) queue(conn, lines, i, new net.minecraft.network.packet.SelectSlotPacket(0));
             }
+            if (variant.equals("furnace")) {
+                // the client sends a move packet every tick
+                if (i == 1) {
+                    queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+                } else {
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    new DataOutputStream(bo).writeBoolean(true);
+                    Packet mv = new net.minecraft.network.packet.PlayerMovePacket();
+                    mv.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
+                    queue(conn, lines, i, mv);
+                }
+                if (i == 2) {
+                    // iron ore and coal; a furnace 2 blocks east of the player's feet
+                    p.inventory.items[0] = new ItemStack(15, 2, 0);
+                    p.inventory.items[1] = new ItemStack(263, 2, 0);
+                    int fx = net.minecraft.util.math.MathHelper.floor(p.x) + 2, fy = net.minecraft.util.math.MathHelper.floor(p.y), fz = net.minecraft.util.math.MathHelper.floor(p.z);
+                    world.setBlock(fx, fy, fz, 61);
+                    tableAt = new int[]{fx, fy, fz};
+                    lines.add("furnaceat i:" + fx + " i:" + fy + " i:" + fz);
+                }
+                if (i == 50) queue(conn, lines, 50, use(tableAt[0], tableAt[1], tableAt[2], 4, 15, p.inventory.items[0] == null ? 0 : p.inventory.items[0].size, 0, 0.0F, 0.5F, 0.5F));
+                // {tick, menu, slot, button, mode}: ore into the input (shift-click: a smeltable goes there), coal by
+                // hand into the fuel slot; the ingot taken by a shift-click, later the second by a click
+                int[][] clicks = {{52, 1, 30, 0, 1}, {54, 1, 31, 0, 0}, {55, 1, 1, 0, 0}, {256, 1, 2, 0, 1}, {460, 1, 2, 0, 0}, {461, 1, 32, 0, 0}};
+                for (int[] c : clicks) {
+                    if (c[0] != i) continue;
+                    ItemStack expect = null;
+                    if ((c[4] == 0 || c[4] == 1) && c[2] >= 0 && c[2] < p.menu.slots.size()) {
+                        ItemStack cur = ((net.minecraft.inventory.slot.InventorySlot) p.menu.slots.get(c[2])).getItem();
+                        expect = cur == null ? null : cur.copy();
+                    }
+                    queue(conn, lines, i, clickPacket(c[1], c[2], c[3], ++interaction, c[4], expect));
+                }
+                if (i == 470) queue(conn, lines, 470, new net.minecraft.network.packet.CloseInventoryMenuPacket(1));
+            }
             if (variant.equals("table") && i == 1) {
                 queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
             }
@@ -687,7 +722,7 @@ final class PlayerProbe {
                     lines.add("clientpkt2 i:60 " + ServerProbe.hex(bo.toByteArray()));
                 }
             }
-            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat")) && i == 40) {
+            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat") || variant.equals("furnace")) && i == 40) {
                 // a second player logs in between ticks 39 and 40 (its login packets are recorded at tick 40)
                 conn2 = new Fake(lines, tick, "sent2");
                 ServerPlayerEntity p2 = new ServerPlayerEntity(server, world, "probe2", new ServerPlayerInteractionManager(world));

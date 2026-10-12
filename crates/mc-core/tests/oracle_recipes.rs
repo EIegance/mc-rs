@@ -43,6 +43,10 @@ fn tool_table_matches_oracle() {
             None => assert!(subclass && (id == 282 || id == 322), "food {id} missing"),
         }
     }
+    // the smelting experience by result
+    for r in records.iter().filter(|r| r.op == "smeltxp") {
+        assert_eq!(mc_core::world::World::smelting_xp(r.v(0).i()).to_bits(), r.v(1).f_bits(), "smelting xp of {}", r.v(0).i());
+    }
     // the defaults elsewhere
     assert_eq!(mc_core::tool_table::tool_for(257, 3), (1.0, false));
     for r in records.iter().filter(|r| r.op == "durability") {

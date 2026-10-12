@@ -658,7 +658,11 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
             let fuel_time = get_short(t, "BurnTime")? as i32;
             let cook_time = get_short(t, "CookTime")? as i32;
             let custom_name = if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None };
-            BlockEntity::Furnace(FurnaceBlockEntity { inventory, fuel_time, cook_time, custom_name })
+            {
+                // readNbt: totalFuelTime from the fuel slot's stack
+                let total_fuel_time = crate::world::World::furnace_fuel_time(&inventory[1]);
+                BlockEntity::Furnace(FurnaceBlockEntity { inventory, fuel_time, cook_time, total_fuel_time, custom_name })
+            }
         }
         "MobSpawner" => {
             if t.contains("SpawnPotentials") || t.contains("SpawnData") {

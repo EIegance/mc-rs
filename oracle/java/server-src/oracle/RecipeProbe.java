@@ -145,6 +145,17 @@ final class RecipeProbe {
                         + " f:" + Integer.toHexString(Float.floatToRawIntBits(ch.getFloat(f))) + " z:" + (al.getBoolean(f) ? 1 : 0) + " i:" + (f.getClass() == net.minecraft.item.FoodItem.class ? 0 : 1) + "\n");
             }
         }
+        // the crafted-item stats (recipe and smelting results, after mergeBlockStats) and the smelting xp
+        StringBuilder sc = new StringBuilder("statcrafted");
+        for (int b = 0; b < 32000; b++) {
+            net.minecraft.stat.Stat x = net.minecraft.stat.Stats.ITEMS_CRAFTED[b];
+            if (x != null) sc.append(" i:").append(b).append(" i:").append(x.id);
+        }
+        out.write(sc.append('\n').toString());
+        for (int b = 0; b < 32000; b++) {
+            float xp = net.minecraft.crafting.SmeltingManager.getInstance().getXp(b);
+            if (xp != 0.0F) out.write("smeltxp i:" + b + " f:" + Integer.toHexString(Float.floatToRawIntBits(xp)) + "\n");
+        }
         Random rnd = new Random(1234);
         // every shaped / shapeless recipe laid out in a 3x3 grid (and a 2x2 one when it fits), shifted, mirrored, perturbed
         for (Recipe r : recipes) {

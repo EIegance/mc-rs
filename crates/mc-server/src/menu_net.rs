@@ -14,9 +14,27 @@ use mc_net::NetItem;
 
 /// `Stats.ITEMS_CRAFTED[id].id`: the items that are a recipe's or a smelting result (16842752 + id), after
 /// `mergeBlockStats` (none for the rest).
-fn crafted_stat(id: i32) -> Option<i32> {
-    let is_result = mc_core::recipe_table::RECIPES.iter().any(|r| r.result.0 == id && r.result.1 > 0);
-    is_result.then_some(16842752 + id)
+pub fn crafted_stat(id: i32) -> Option<i32> {
+    static TABLE: std::sync::OnceLock<Vec<Option<i32>>> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(|| {
+        let mut t: Vec<Option<i32>> = vec![None; 32000];
+        let results = mc_core::recipe_table::RECIPES.iter().filter(|r| r.result.1 > 0).map(|r| r.result.0);
+        let smelted = (0..4096).filter_map(|i| mc_core::world::World::smelting_result_of(i).map(|s| s.id));
+        for id in results.chain(smelted) {
+            if mc_core::item::by_id(id).is_some() {
+                t[id as usize] = Some(16842752 + id);
+            }
+        }
+        for (a, b) in crate::interact::MERGES {
+            if t[a].is_some() && t[b].is_none() {
+                t[b] = t[a];
+            } else {
+                t[a] = t[b];
+            }
+        }
+        t
+    });
+    usize::try_from(id).ok().and_then(|i| t.get(i).copied().flatten())
 }
 
 /// `Achievement.id` of the crafting achievements (5242880 + their index).
@@ -26,6 +44,8 @@ fn achievement_id(name: &str) -> i32 {
             "buildWorkBench" => 2,
             "buildPickaxe" => 3,
             "buildFurnace" => 4,
+            "acquireIron" => 5,
+            "cookFish" => 10,
             "buildHoe" => 6,
             "makeBread" => 7,
             "bakeCake" => 8,
@@ -60,10 +80,16 @@ impl Net {
                 Some(m) => m,
                 None => &mut p.menu,
             };
-            // a chest menu works on the chests' slots: read them, put them back after the click
+            // a chest or furnace menu works on the container's slots: read them, put them back after the click
             let chest = if let MenuKind::Chest(inv) = &menu.kind { Some(inv.parts.clone()) } else { None };
             if let Some(parts) = &chest {
                 menu.grid = w.chest_contents(parts);
+            }
+            let furnace = if let MenuKind::Furnace(x, y, z) = menu.kind { Some((x, y, z)) } else { None };
+            if let Some((x, y, z)) = furnace {
+                if let Some((items, ..)) = w.furnace_state(x, y, z) {
+                    menu.grid = items;
+                }
             }
             let mut m = Menu { inv: &mut p.inventory, menu, creative, events: Vec::new() };
             let r = f(&mut m);
@@ -71,6 +97,10 @@ impl Net {
             if let Some(parts) = &chest {
                 let items = menu.grid.clone();
                 w.chest_store(parts, &items);
+            }
+            if let Some((x, y, z)) = furnace {
+                let items = menu.grid.clone();
+                w.furnace_store(x, y, z, &items);
             }
             (r, events)
         });
@@ -88,6 +118,24 @@ impl Net {
                     self.drain_entity_events(world);
                 }
                 MenuEvent::UpdateListeners => self.menu_update_listeners(world, idx),
+                MenuEvent::SmeltXp { item, amount } => {
+                    // the experience: whole parts, a fraction by Math.random; orbs at the player
+                    let xp = mc_core::world::World::smelting_xp(item);
+                    let mut n = amount;
+                    if xp == 0.0f32 {
+                        n = 0;
+                    } else if xp < 1.0f32 {
+                        let f = amount as f32 * xp;
+                        let mut k = mc_core::math_helper::floor_f(f);
+                        if k < mc_core::math_helper::ceil_f(f) && (world.math_random.next_double() as f32) < f - k as f32 {
+                            k += 1;
+                        }
+                        n = k;
+                    }
+                    if n > 0 {
+                        panic!("experience orbs are not ported");
+                    }
+                }
             }
         }
         r
@@ -128,6 +176,7 @@ impl Net {
                 _ => unreachable!(),
             };
             self.menu_update_player(&pl, idx, false);
+            self.furnace_properties(world, idx, &pl, false);
         } else {
             self.players[idx].transactions.retain(|t| t.0 != id);
             self.players[idx].transactions.push((id, pk.interactionId));
@@ -166,14 +215,65 @@ impl Net {
         self.leave_open_menu(world, idx);
     }
 
-    /// Brings a chest menu's copy of the chests' slots up to date (before its listener compares them).
+    /// Brings a chest or furnace menu's copy of the container's slots up to date (before its listener compares them).
     pub(crate) fn refresh_container(world: &mut World, p: &mut mc_core::entity::PlayerEntity) {
         if let Some(m) = p.open_menu.as_mut() {
             if let MenuKind::Chest(inv) = &m.kind {
                 let parts = inv.parts.clone();
                 m.grid = world.chest_contents(&parts);
             }
+            if let MenuKind::Furnace(x, y, z) = m.kind {
+                if let Some((items, ..)) = world.furnace_state(x, y, z) {
+                    m.grid = items;
+                }
+            }
         }
+    }
+
+    /// `FurnaceMenu.updateListeners`' properties: cook time (0), fuel time (1), total fuel time (2), each sent when it
+    /// changed (`onDataChanged` is not held back by `useItemCooldown`). `all` sends the three (`addListener`).
+    pub(crate) fn furnace_properties(&mut self, world: &mut World, idx: usize, p: &mc_core::entity::PlayerEntity, all: bool) {
+        let Some(MenuKind::Furnace(x, y, z)) = p.open_menu.as_ref().map(|m| m.kind.clone()) else { return };
+        let Some((_, cook, fuel, total)) = world.furnace_state(x, y, z) else { return };
+        let tick = self.ticks;
+        let id = self.players[idx].open_id;
+        let last = self.players[idx].furnace_props;
+        for (k, v) in [cook, fuel, total].into_iter().enumerate() {
+            if all || last[k] != v {
+                self.send(idx, tick, &mc_net::packets_gen::InventoryMenuData { menuId: id, dataId: k as i32, value: v });
+            }
+        }
+        self.players[idx].furnace_props = [cook, fuel, total];
+    }
+
+    /// `ServerPlayerEntity.openFurnaceMenu(furnace)`: `OpenInventoryMenu` (type 2), the menu, `addListener` (the slots,
+    /// the cursor, then the three properties).
+    pub(crate) fn open_furnace(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        let tick = self.ticks;
+        let sp = &mut self.players[idx];
+        sp.menu_counter = sp.menu_counter % 100 + 1;
+        let id = sp.menu_counter;
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 2, displayName: mc_net::JString::from("container.furnace"), size: 3, hasCustomName: false, ownerId: 0 });
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |w, p| {
+            let mut m = PlayerMenu::new(MenuKind::Furnace(pos.0, pos.1, pos.2));
+            if let Some((items, ..)) = w.furnace_state(pos.0, pos.1, pos.2) {
+                m.grid = items;
+            }
+            p.open_menu = Some(m);
+        });
+        let sp = &mut self.players[idx];
+        sp.own_synced = sp.menu_synced;
+        sp.menu_synced = true;
+        sp.open_id = id;
+        sp.open_tracked = vec![None; 39];
+        self.send_menu_contents(world, idx);
+        self.menu_update_listeners(world, idx);
+        let p = match &world.entity_map[&eid] {
+            Entity::Player(p) => p.clone(),
+            _ => unreachable!(),
+        };
+        self.furnace_properties(world, idx, &p, true);
     }
 
     /// `ServerPlayerEntity.openChestMenu(inventory)`: any other open menu closes first; `OpenInventoryMenu` (type 0, the
@@ -253,6 +353,11 @@ impl Net {
             Some(MenuKind::CraftingTable(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 58 && dx * dx + dy * dy + dz * dz <= 64.0
+            }
+            // FurnaceBlockEntity.isValid: its block entity is still there, within 8
+            Some(MenuKind::Furnace(x, y, z)) => {
+                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                matches!(world.get_block(x, y, z), 61 | 62) && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // ChestBlockEntity.isValid for each chest: its block entity is still the one there, within 8
             Some(MenuKind::Chest(inv)) => inv.parts.iter().all(|&(x, y, z)| {

@@ -31,7 +31,7 @@ impl Default for Interaction {
 const NO_STATS: [i32; 23] = [7, 8, 9, 10, 11, 26, 51, 52, 55, 59, 63, 64, 68, 71, 83, 92, 93, 94, 96, 141, 142, 149, 150];
 
 /// `Stats.mergeBlockStats(stats)`'s pairs, in order.
-const MERGES: [(usize, usize); 12] = [(9, 8), (11, 11), (91, 86), (62, 61), (74, 73), (94, 93), (76, 75), (40, 39), (43, 44), (125, 126), (2, 3), (60, 3)];
+pub(crate) const MERGES: [(usize, usize); 12] = [(9, 8), (11, 11), (91, 86), (62, 61), (74, 73), (94, 93), (76, 75), (40, 39), (43, 44), (125, 126), (2, 3), (60, 3)];
 
 /// `Stats.BLOCKS_MINED[id].id` (none: the block has no stat).
 pub fn mined_stat(id: i32) -> Option<i32> {
@@ -396,6 +396,8 @@ impl Net {
                     self.open_crafting_table(world, idx, (x, y, z));
                 } else if let BlockUse::OpenChest(inv) = used {
                     self.open_chest(world, idx, inv);
+                } else if let BlockUse::OpenFurnace(fx, fy, fz) = used {
+                    self.open_furnace(world, idx, (fx, fy, fz));
                 } else if used == BlockUse::Used {
                     // (the block's use took the click)
                 } else if held_id.is_some() {

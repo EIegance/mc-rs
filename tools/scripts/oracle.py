@@ -175,6 +175,9 @@ WORLDS = {
     # a hungry player eats bread; a second one is interrupted by a hotbar change (D104)
     "worldeat": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 120 eat", "boot": True,
                  "spawn-animals": "false", "spawn-monsters": "false"},
+    # a furnace: opened, ore and coal put in, two ingots smelted and taken (experience orbs flying to the player) (D105)
+    "worldfurnace": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 480 furnace", "boot": True,
+                     "spawn-animals": "false", "spawn-monsters": "false"},
     # entities of every ported kind, ticked 120 times, saved as NBT (D87)
     "worldentitynbt": {"level-seed": "42", "level-type": "DEFAULT", "mode": "entitynbt 120", "boot": True,
                        "spawn-animals": "true", "spawn-monsters": "true"},

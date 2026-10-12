@@ -102,12 +102,14 @@ pub struct FurnaceBlockEntity {
     pub inventory: Vec<Option<ItemStack>>,
     pub fuel_time: i32,
     pub cook_time: i32,
+    /// `totalFuelTime` (`currentItemBurnTime`): the burn time of the last fuel taken (not saved).
+    pub total_fuel_time: i32,
     pub custom_name: Option<JString>,
 }
 
 impl Default for FurnaceBlockEntity {
     fn default() -> Self {
-        Self { inventory: vec![None; 3], fuel_time: 0, cook_time: 0, custom_name: None }
+        Self { inventory: vec![None; 3], fuel_time: 0, cook_time: 0, total_fuel_time: 0, custom_name: None }
     }
 }
 
