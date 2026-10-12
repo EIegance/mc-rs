@@ -207,6 +207,23 @@ impl World {
         if p.xp_cooldown > 0 {
             p.xp_cooldown -= 1;
         }
+        if p.living.sleeping {
+            p.sleeping_time += 1;
+            if p.sleeping_time > 100 {
+                p.sleeping_time = 100;
+            }
+            let (bx, by, bz) = p.sleeping_pos.expect("the bed it sleeps in");
+            if self.get_block(bx, by, bz) != 26 {
+                self.player_wake_up(p, true, true, false);
+            } else if self.ambient_darkness < 4 {
+                self.player_wake_up(p, false, true, true);
+            }
+        } else if p.sleeping_time > 0 {
+            p.sleeping_time += 1;
+            if p.sleeping_time >= 110 {
+                p.sleeping_time = 0;
+            }
+        }
         // LivingEntity.tick: Entity.tick (baseTick), then mobTick (PlayerEntity's)
         self.living_base_tick(&mut p.base, &mut p.living, None);
         Self::living_stuck_arrows_tick(&mut p.living);

@@ -658,13 +658,18 @@ pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
     }
     n.put("Inventory", Nbt::List(inv));
     n.put("SelectedItemSlot", Nbt::Int(p.selected_slot));
-    put_bool(&mut n, "Sleeping", false);
-    n.put("SleepTimer", Nbt::Short(0));
+    put_bool(&mut n, "Sleeping", p.living.sleeping);
+    n.put("SleepTimer", Nbt::Short(p.sleeping_time as i16));
     n.put("XpP", Nbt::Float(p.xp_progress));
     n.put("XpLevel", Nbt::Int(p.xp_level));
     n.put("XpTotal", Nbt::Int(p.xp));
     n.put("Score", Nbt::Int(p.score));
-    // (no spawn point of its own)
+    if let Some((x, y, z)) = p.spawn_point {
+        n.put("SpawnX", Nbt::Int(x));
+        n.put("SpawnY", Nbt::Int(y));
+        n.put("SpawnZ", Nbt::Int(z));
+        put_bool(&mut n, "SpawnForced", p.respawn_forced);
+    }
     n.put("foodLevel", Nbt::Int(p.food_level));
     n.put("foodTickTimer", Nbt::Int(p.starvation_timer));
     n.put("foodSaturationLevel", Nbt::Float(p.saturation));
@@ -714,15 +719,18 @@ pub fn read_player(p: &mut crate::entity::PlayerEntity, n: &NbtCompound) -> Opti
     }
     p.inventory = inv;
     p.selected_slot = get_int(n, "SelectedItemSlot").ok()?;
-    if get_boolean(n, "Sleeping").ok()? {
+    let sleeping = get_boolean(n, "Sleeping").ok()?;
+    p.sleeping_time = get_short(n, "SleepTimer").ok()? as i32;
+    if sleeping {
         panic!("a sleeping player's data is not ported");
     }
     p.xp_progress = get_float(n, "XpP").ok()?;
     p.xp_level = get_int(n, "XpLevel").ok()?;
     p.xp = get_int(n, "XpTotal").ok()?;
     p.score = get_int(n, "Score").ok()?;
-    if n.contains("SpawnX") {
-        panic!("a player's own spawn point is not ported");
+    if n.contains("SpawnX") && n.contains("SpawnY") && n.contains("SpawnZ") {
+        p.spawn_point = Some((get_int(n, "SpawnX").ok()?, get_int(n, "SpawnY").ok()?, get_int(n, "SpawnZ").ok()?));
+        p.respawn_forced = get_boolean(n, "SpawnForced").ok()?;
     }
     // HungerManager.readNbt (when foodLevel is there)
     if n.contains("foodLevel") {

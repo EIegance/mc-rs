@@ -7,6 +7,7 @@
 //! the oracle removes every generated entity before ticking), and blocks that react to entities in a way that can
 //! change the world (pressure plates, tripwire, wooden buttons, detector rails, portals).
 
+use crate::entity::PlayerEntity;
 use super::*;
 use crate::entity::{Aabb, Entity, EntityBase, FallingBlockEntity, ItemEntity};
 use crate::item::ItemStack;
@@ -381,6 +382,16 @@ impl World {
     /// then moved to the chunk section it is now in (vanilla compares the stored, clamped section with the unclamped
     /// one, so below y 0 or above 255 it is re-added - to the end of its list - every tick).
     fn tick_entity(&mut self, id: u64) {
+        self.tick_entity_with(id, None);
+    }
+
+    /// `World.tickEntity(entity)` called from the network handler (`handlePlayerMove`): the server's state is taken out of
+    /// the world there, so the player's `ServerPlayerEntity.tick()` is `player_tick`.
+    pub fn tick_entity_with_player_tick(&mut self, id: u64, player_tick: &mut dyn FnMut(&mut World, &mut PlayerEntity)) {
+        self.tick_entity_with(id, Some(player_tick));
+    }
+
+    fn tick_entity_with(&mut self, id: u64, player_tick: Option<&mut dyn FnMut(&mut World, &mut PlayerEntity)>) {
         // ServerWorld.tickEntity: without spawn-animals, animals and water mobs are removed (and still tick this once)
         if !self.spawn_animals {
             use crate::entity::MobKind as K;
@@ -400,11 +411,15 @@ impl World {
             e.base_mut().ticks += 1;
             match &mut e {
                 Entity::Player(p) => {
-                    if let Some(mut h) = self.hooks.take() {
-                        h.player_tick(self, p);
-                        self.hooks = Some(h);
+                    if let Some(f) = player_tick {
+                        f(self, p);
+                    } else {
+                        if let Some(mut h) = self.hooks.take() {
+                            h.player_tick(self, p);
+                            self.hooks = Some(h);
+                        }
+                        self.flush_entity_events();
                     }
-                    self.flush_entity_events();
                 }
                 Entity::FallingBlock(f) => self.falling_block_tick(f),
                 Entity::Item(it) => self.item_tick(it),
@@ -888,7 +903,9 @@ impl World {
             // ChestBlock: the bounds as last set (the constructor's, or ChestBlock.updateShape from a ray trace)
             54 | 146 => Some(table(&self.block_bounds.get(&id).copied().unwrap_or(props.shape))),
             // bounds from updateShape state (beds, anvils, daylight sensors)
-            26 | 145 | 151 => panic!("collision box of block {id} (bounds from updateShape state) not ported"),
+            // BedBlock: updateShape always sets the default bounds (the constructor's)
+            26 => Some(table(&props.shape)),
+            145 | 151 => panic!("collision box of block {id} (bounds from updateShape state) not ported"),
             _ if DEFAULT_COLLISION.contains(&id) => Some(table(&props.shape)),
             other => panic!("collision box of block {other} ({}) not ported", props.class),
         }

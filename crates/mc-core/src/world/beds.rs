@@ -1,10 +1,23 @@
-//! Beds (D125, work in progress): the parts of `BedBlock` that are plain world logic. Sleeping (`trySleep`, `wakeUp`),
-//! `BedItem`, `BedBlock.use`, the night skip and the packets are NOT ported yet.
+//! Beds (D125): `BedBlock` (placement, use, neighbour update, spawn point), `BedItem`, and the sleeping parts of
+//! `PlayerEntity` / `ServerPlayerEntity` / `ServerWorld` (trySleep, wakeUp, the night skip).
 
 use super::*;
+use crate::entity::{Entity, PlayerEntity};
+use crate::math_helper::floor_d;
 
 /// `BedBlock.BED_OFFSETS`.
 pub const BED_OFFSETS: [[i32; 2]; 4] = [[0, 1], [-1, 0], [0, -1], [1, 0]];
+
+/// `PlayerEntity.SleepAllowedStatus`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SleepStatus {
+    Ok,
+    NotPossibleHere,
+    NotPossibleNow,
+    TooFarAway,
+    OtherProblem,
+    NotSafe,
+}
 
 impl World {
     /// `BedBlock.updateState(world, x, y, z, occupied)`: bit 4 of the metadata (flags 4).
@@ -54,5 +67,245 @@ impl World {
             self.set_block_with_metadata(x, y, z, 0, 0, 3);
             self.drop_items(x, y, z, 26, meta);
         }
+    }
+
+    /// `BedItem.useOn` (on the server).
+    pub fn bed_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, mut y: i32, z: i32, face: i32) -> bool {
+        if face != 1 {
+            return false;
+        }
+        y += 1;
+        let facing = floor_d((p.base.yaw * 4.0f32 / 360.0f32) as f64 + 0.5) & 3;
+        let (mut dx, mut dz) = (0, 0);
+        if facing == 0 {
+            dz = 1;
+        }
+        if facing == 1 {
+            dx = -1;
+        }
+        if facing == 2 {
+            dz = -1;
+        }
+        if facing == 3 {
+            dx = 1;
+        }
+        // canUseItemOn x2: the abilities allow building
+        if !p.abilities.may_build {
+            panic!("adventure-mode placement is not ported");
+        }
+        if self.is_air(x, y, z) && self.is_air(x + dx, y, z + dz) && self.has_solid_top(x, y - 1, z) && self.has_solid_top(x + dx, y - 1, z + dz) {
+            self.set_block_with_metadata(x, y, z, 26, facing, 3);
+            if self.get_block(x, y, z) == 26 {
+                self.set_block_with_metadata(x + dx, y, z + dz, 26, facing + 8, 3);
+            }
+            stack.size -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// (sleeping, sleepingPos, sleepingTime) of the player `id` (`cur`, the player being worked on, is out of the map).
+    fn player_sleeping_state(&self, id: u64, cur: Option<&PlayerEntity>) -> Option<(bool, Option<(i32, i32, i32)>, i32)> {
+        if let Some(c) = cur {
+            if c.base.id == id {
+                return Some((c.living.sleeping, c.sleeping_pos, c.sleeping_time));
+            }
+        }
+        match self.entity_map.get(&id) {
+            Some(Entity::Player(q)) => Some((q.living.sleeping, q.sleeping_pos, q.sleeping_time)),
+            _ => None,
+        }
+    }
+
+    /// The world's list of player positions (random ticks, spawning read the live entities in the original) follows a
+    /// player that was moved by something other than `PlayerManager.move`.
+    pub fn sync_player_pos(&mut self, id: u64, pos: (f64, f64, f64)) {
+        if let Some(i) = self.player_ids.iter().position(|&e| e == id) {
+            self.players[i] = pos;
+        }
+    }
+
+    /// [`World::sync_player_pos`] from the entity map.
+    pub fn sync_player_pos_from_map(&mut self, id: u64) {
+        if let Some(Entity::Player(p)) = self.entity_map.get(&id) {
+            let pos = (p.base.x, p.base.y, p.base.z);
+            self.sync_player_pos(id, pos);
+        }
+    }
+
+    /// `ServerWorld.updatePlayersSleepingStatus`.
+    pub fn update_players_sleeping_status(&mut self, cur: Option<&PlayerEntity>) {
+        let mut all = !self.player_ids.is_empty();
+        for &id in &self.player_ids {
+            let sleeping = self.player_sleeping_state(id, cur).is_some_and(|s| s.0);
+            if !sleeping {
+                all = false;
+                break;
+            }
+        }
+        self.all_players_sleeping = all;
+    }
+
+    /// `ServerWorld.canSkipNight`.
+    pub fn can_skip_night(&self) -> bool {
+        if self.all_players_sleeping {
+            for &id in &self.player_ids {
+                // isSleepingLongEnough
+                if !self.player_sleeping_state(id, None).is_some_and(|s| s.0 && s.2 >= 100) {
+                    return false;
+                }
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `ServerWorld.wakeSleepingPlayers` (and `clearWeather`).
+    pub fn wake_sleeping_players(&mut self) {
+        self.all_players_sleeping = false;
+        for id in self.player_ids.clone() {
+            if self.player_sleeping_state(id, None).is_some_and(|s| s.0) {
+                let mut e = self.entity_map.remove(&id).expect("the player entity");
+                if let Entity::Player(p) = &mut e {
+                    self.player_wake_up(p, false, false, true);
+                }
+                self.entity_map.insert(id, e);
+            }
+        }
+        self.weather.rain_time = 0;
+        self.weather.raining = false;
+        self.weather.thunder_time = 0;
+        self.weather.thundering = false;
+    }
+
+    /// `BedBlock.use` (on the server, in the overworld).
+    pub fn bed_use(&mut self, mut x: i32, y: i32, mut z: i32, p: &mut PlayerEntity) {
+        let mut meta = self.get_block_metadata(x, y, z);
+        if meta & 8 == 0 {
+            let f = (meta & 3) as usize;
+            x += BED_OFFSETS[f][0];
+            z += BED_OFFSETS[f][1];
+            if self.get_block(x, y, z) != 26 {
+                return;
+            }
+            meta = self.get_block_metadata(x, y, z);
+        }
+        assert!(self.has_sky_light && !self.yeets_water, "using a bed outside the overworld is not ported");
+        if meta & 4 != 0 {
+            let mut occupied = false;
+            for &id in &self.player_ids {
+                if let Some((true, Some(pos), _)) = self.player_sleeping_state(id, Some(p)) {
+                    if pos == (x, y, z) {
+                        occupied = true;
+                    }
+                }
+            }
+            if occupied {
+                self.entity_notify(EntityEvent::Message { player: p.base.id, key: "tile.bed.occupied" });
+                return;
+            }
+            self.bed_update_state(x, y, z, false);
+        }
+        match self.player_try_sleep(p, x, y, z) {
+            SleepStatus::Ok => self.bed_update_state(x, y, z, true),
+            SleepStatus::NotPossibleNow => self.entity_notify(EntityEvent::Message { player: p.base.id, key: "tile.bed.noSleep" }),
+            SleepStatus::NotSafe => self.entity_notify(EntityEvent::Message { player: p.base.id, key: "tile.bed.notSafe" }),
+            _ => {}
+        }
+    }
+
+    /// `ServerPlayerEntity.trySleep(x, y, z)` (`PlayerEntity.trySleep` on the server, then the packets).
+    pub fn player_try_sleep(&mut self, p: &mut PlayerEntity, x: i32, y: i32, z: i32) -> SleepStatus {
+        if p.living.sleeping || !p.living.is_alive(&p.base) {
+            return SleepStatus::OtherProblem;
+        }
+        assert!(self.has_sky_light && !self.yeets_water, "sleeping outside the overworld is not ported");
+        if self.ambient_darkness < 4 {
+            return SleepStatus::NotPossibleNow;
+        }
+        if (p.base.x - x as f64).abs() > 3.0 || (p.base.y - y as f64).abs() > 2.0 || (p.base.z - z as f64).abs() > 3.0 {
+            return SleepStatus::TooFarAway;
+        }
+        let b = crate::entity::Aabb::new(x as f64 - 8.0, y as f64 - 5.0, z as f64 - 8.0, x as f64 + 8.0, y as f64 + 5.0, z as f64 + 8.0);
+        for id in self.entities_in_box(None, &b) {
+            if let Some(Entity::PathMob(m)) = self.entity_map.get(&id) {
+                use crate::entity::MobKind as K;
+                if matches!(m.kind, K::Zombie | K::Skeleton | K::Creeper | K::Spider) {
+                    return SleepStatus::NotSafe;
+                }
+            }
+        }
+        p.base.set_size(0.2f32, 0.2f32);
+        p.base.eye_height = 0.2f32;
+        if self.is_chunk_loaded_at(x >> 4, z >> 4) {
+            let meta = self.get_block_metadata(x, y, z);
+            let facing = meta & 3;
+            let mut fx = 0.5f32;
+            let mut fz = 0.5f32;
+            match facing {
+                0 => fz = 0.9f32,
+                1 => fx = 0.1f32,
+                2 => fz = 0.1f32,
+                3 => fx = 0.9f32,
+                _ => {}
+            }
+            p.base.set_position((x as f32 + fx) as f64, (y as f32 + 0.9375f32) as f64, (z as f32 + fz) as f64);
+        } else {
+            p.base.set_position((x as f32 + 0.5f32) as f64, (y as f32 + 0.9375f32) as f64, (z as f32 + 0.5f32) as f64);
+        }
+        p.living.sleeping = true;
+        p.sleeping_time = 0;
+        p.sleeping_pos = Some((x, y, z));
+        p.base.velocity_x = 0.0;
+        p.base.velocity_y = 0.0;
+        p.base.velocity_z = 0.0;
+        self.update_players_sleeping_status(Some(p));
+        // the PlayerSleepPacket to the trackers, the teleport (the entity is put where it already is), the packet again
+        let (px, py, pz, yaw, pitch) = (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch);
+        Self::update_position_and_angles(&mut p.base, &mut p.living, px, py, pz, yaw, pitch);
+        self.sync_player_pos(p.base.id, (px, py, pz));
+        self.entity_notify(EntityEvent::Sleep { player: p.base.id, x, y, z, px, py, pz, yaw: p.base.yaw, pitch: p.living.pitch });
+        SleepStatus::Ok
+    }
+
+    /// `ServerPlayerEntity.wakeUp(resetSleepTimer, updateAllPlayersSleeping, setSpawnPoint)`.
+    pub fn player_wake_up(&mut self, p: &mut PlayerEntity, reset_timer: bool, update_all: bool, set_spawn: bool) {
+        if p.living.sleeping {
+            self.entity_notify(EntityEvent::Animation { entity: p.base.network_id, action: 3 });
+        }
+        // PlayerEntity.wakeUp: back to 0.6 x 1.8 (growing moves the box back by the width gained, after the first tick)
+        let old = p.base.width;
+        p.base.set_size(0.6f32, 1.8f32);
+        if p.base.width > old && !p.base.first_tick {
+            let d = (old - p.base.width) as f64;
+            self.player_move(p, d, 0.0, d);
+        }
+        // ServerPlayerEntity.setEyeHeight: 0
+        p.base.eye_height = 0.0f32;
+        if let Some((bx, by, bz)) = p.sleeping_pos {
+            if self.get_block(bx, by, bz) == 26 {
+                self.bed_update_state(bx, by, bz, false);
+                let (sx, sy, sz) = self.bed_spawn_point(bx, by, bz, 0).unwrap_or((bx, by + 1, bz));
+                let eye = p.base.eye_height;
+                p.base.set_position((sx as f32 + 0.5f32) as f64, ((sy as f32 + eye) + 0.1f32) as f64, (sz as f32 + 0.5f32) as f64);
+            }
+        }
+        p.living.sleeping = false;
+        if update_all {
+            self.update_players_sleeping_status(Some(p));
+        }
+        p.sleeping_time = if reset_timer { 0 } else { 100 };
+        if set_spawn {
+            // setSpawnPoint(sleepingPos, false)
+            p.spawn_point = p.sleeping_pos;
+            p.respawn_forced = false;
+        }
+        // networkHandler.teleport(x, y, z, yaw, pitch)
+        let (px, py, pz, yaw, pitch) = (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch);
+        Self::update_position_and_angles(&mut p.base, &mut p.living, px, py, pz, yaw, pitch);
+        self.sync_player_pos(p.base.id, (px, py, pz));
+        self.entity_notify(EntityEvent::Teleport { player: p.base.id, x: px, y: py, z: pz, yaw: p.base.yaw, pitch: p.living.pitch });
     }
 }

@@ -48,6 +48,17 @@ impl Net {
         self.send(idx, tick, &Self::teleport_packet(x, y, z, yaw, pitch));
     }
 
+    /// The network part of `ServerPlayNetworkHandler.teleport` (the entity was moved already).
+    pub(crate) fn teleport_net(&mut self, idx: usize, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        let tick = self.ticks;
+        {
+            let p = &mut self.players[idx];
+            p.teleported = false;
+            p.teleport_target = (x, y, z);
+        }
+        self.send(idx, tick, &Self::teleport_packet(x, y, z, yaw, pitch));
+    }
+
     /// `ServerPlayerEntity.tickPlayer()`.
     pub(crate) fn server_tick_player(&mut self, world: &mut World, idx: usize) {
         let eid = self.players[idx].eid;
@@ -94,6 +105,20 @@ impl Net {
                 };
                 self.handler_teleport(world, idx, tx, ty, tz, yaw, pitch);
             }
+            return;
+        }
+        if matches!(&world.entity_map[&eid], Entity::Player(p) if p.living.sleeping) {
+            // a sleeping player: ticked, put back where the teleport left it, and the entity ticks (again)
+            self.server_tick_player(world, idx);
+            let (tx, ty, tz) = self.players[idx].teleport_target;
+            with_player(world, eid, |_w, p| {
+                let (yaw, pitch) = (p.base.yaw, p.living.pitch);
+                World::update_position_and_angles(&mut p.base, &mut p.living, tx, ty, tz, yaw, pitch);
+            });
+            let mut f = |w: &mut World, p: &mut PlayerEntity| self.server_player_tick(w, p);
+            world.tick_entity_with_player_tick(eid, &mut f);
+            world.sync_player_pos_from_map(eid);
+            self.drain_entity_events(world);
             return;
         }
         let (px0, py0, pz0, pyaw, ppitch) = match &world.entity_map[&eid] {
@@ -259,7 +284,11 @@ impl Net {
                 match p.action {
                     1 | 2 => with_player(world, eid, |_w, pl| World::player_set_sneaking(pl, p.action == 1)),
                     4 | 5 => with_player(world, eid, |_w, pl| World::player_set_sprinting(pl, p.action == 4)),
-                    3 => panic!("leaving a bed is not ported"),
+                    3 => {
+                        with_player(world, eid, |w, pl| w.player_wake_up(pl, false, true, true));
+                        self.drain_entity_events(world);
+                        self.players[idx].teleported = false;
+                    }
                     _ => {}
                 }
                 return;

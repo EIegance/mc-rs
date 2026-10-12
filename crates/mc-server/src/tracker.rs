@@ -496,7 +496,27 @@ impl Net {
             }
             EntityEvent::WorldEvent { event, x, y, z, data, except } => self.world_event(world, except, event, x, y, z, data),
             // (D125 work in progress: nothing emits these yet)
-            EntityEvent::Message { .. } | EntityEvent::Teleport { .. } | EntityEvent::Sleep { .. } => panic!("bed events are not ported"),
+            EntityEvent::Message { player, key } => {
+                // ServerPlayerEntity.addMessage: ChatMessagePacket(Text.translatable(key))
+                if let Some(i) = self.players.iter().position(|p| p.eid == player) {
+                    let tick = self.ticks;
+                    self.send_chat(i, tick, &ChatMessage { message: js(&crate::chat::translatable(key, None, &[])), system: true });
+                }
+            }
+            EntityEvent::Teleport { player, x, y, z, yaw, pitch } => {
+                let idx = self.player_index(player);
+                self.teleport_net(idx, x, y, z, yaw, pitch);
+            }
+            EntityEvent::Sleep { player, x, y, z, px, py, pz, yaw, pitch } => {
+                let idx = self.player_index(player);
+                let nid = self.players[idx].network_id;
+                let pkt = mc_net::packets_gen::PlayerSleep { id: nid, x, y, z, action: 0 };
+                // entityMap.sendPacket(player, packet): the trackers; the teleport; the packet to the player itself
+                self.tracker_send_others(nid, &pkt);
+                self.teleport_net(idx, px, py, pz, yaw, pitch);
+                let tick = self.ticks;
+                self.send(idx, tick, &pkt);
+            }
             EntityEvent::CritAnimation { player, target } => {
                 // EntityMap.sendPacketToAll(player, ...): the player's trackers and the player
                 let pkt = EntityAnimation { id: target, action: 6 };
@@ -768,6 +788,12 @@ impl Net {
                 };
                 if sync_velocity && !is_living(e) {
                     self.send(pidx, tick, &velocity_packet(nid, vx, vy, vz));
+                }
+                if let Entity::Player(pl) = &world.entity_map[&eid] {
+                    if pl.living.sleeping {
+                        let (fx, fy, fz) = (mc_core::math_helper::floor_d(pl.base.x), mc_core::math_helper::floor_d(pl.base.y), mc_core::math_helper::floor_d(pl.base.z));
+                        self.send(pidx, tick, &mc_net::packets_gen::PlayerSleep { id: nid, x: fx, y: fy, z: fz, action: 0 });
+                    }
                 }
             }
         } else if self.tracked_mut(nid).players.contains_key(&player) {

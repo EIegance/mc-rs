@@ -328,6 +328,7 @@ impl Net {
         let eid = *world.entity_order.last().expect("the player was added");
         self.players[idx].eid = eid;
         world.player_ids.push(eid);
+        world.update_players_sleeping_status(None);
         // (notifyEntityAdded ran inside addEntity: the tracker takes the player on)
         self.drain_entity_events(world);
         // onChangedDimension -> chunkMap.addPlayer
@@ -366,6 +367,7 @@ impl Net {
         }
         world.players.remove(idx);
         world.player_ids.remove(idx);
+        world.update_players_sleeping_status(None);
         self.chunk_map_remove_player(world, eid);
         let mut gone = self.players.remove(idx);
         if self.net_mode {
@@ -662,6 +664,16 @@ impl Server {
         })
     }
 
+    /// A change of the world between ticks (a block set by the probe), the trackers' packets logged at `tick`.
+    pub fn world_edit_at(&mut self, tick: i32, f: impl FnOnce(&mut World)) {
+        self.with_net(|net, world| {
+            net.log_tick = Some(tick);
+            f(world);
+            net.drain_entity_events(world);
+            net.log_tick = None;
+        });
+    }
+
     /// `PlayerManager.saveAll()`.
     pub fn save_players(&mut self) {
         self.with_net(|net, world| net.save_all_players(world));
@@ -694,7 +706,10 @@ impl Server {
         self.with_net(|net, world| net.entity_map_tick(world));
         self.with_net(|net, world| {
             // (ConnectionListener's handler list: a player disconnected on the way leaves the list, the rest go on)
-            let conns: Vec<u32> = net.players.iter().map(|p| p.conn).collect();
+            // (the connection listener's handlers are in the order the connections were made: a respawned player moves
+            // to the end of the player list, not of this one)
+            let mut conns: Vec<u32> = net.players.iter().map(|p| p.conn).collect();
+            conns.sort_unstable();
             for conn in conns {
                 if let Some(i) = net.players.iter().position(|p| p.conn == conn) {
                     net.handler_tick(world, i);
