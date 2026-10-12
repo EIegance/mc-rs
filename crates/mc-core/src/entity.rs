@@ -222,7 +222,7 @@ pub struct EntityBase {
     pub removed: bool,
     /// `ticks` (`ticksExisted`).
     pub ticks: i32,
-    /// `walkDistance`, `distanceMoved`, `blocksWalkedOn` (step sounds).
+    /// `walkDistance`, `distanceMoved`, `blocksWalkedOn` (step sounds; the last starts at 1).
     pub walk_distance: f32,
     pub distance_moved: f32,
     pub blocks_walked_on: i32,
@@ -266,7 +266,7 @@ impl EntityBase {
             ticks: 0,
             walk_distance: 0.0,
             distance_moved: 0.0,
-            blocks_walked_on: 0,
+            blocks_walked_on: 1,
         };
         e.set_position(0.0, 0.0, 0.0);
         e
@@ -376,33 +376,69 @@ pub enum Entity {
     Thrown(ThrownEntity),
     Arrow(ArrowEntity),
     Bat(BatEntity),
-    Chicken(ChickenEntity),
+    Animal(AnimalEntity),
 }
 
-/// The chicken's goal selector: the active goals (indices into `CHICKEN_GOALS`, in activation order), its tick
-/// counter, and the goals' own state.
+/// A goal of a mob's goal selector, with its own state.
+#[derive(Clone, Debug)]
+pub enum Goal {
+    Swim,
+    EscapeDanger,
+    PlayerControl,
+    AnimalBreed,
+    Tempt { delay: i32 },
+    FollowParent,
+    WanderAround { speed: f64, target: (f64, f64, f64) },
+    LookAtPlayer,
+    LookAround { dx: f64, dz: f64, time: i32 },
+    EatGrass { timer: i32 },
+}
+
+impl Goal {
+    /// `getControls()`.
+    pub fn controls(&self) -> i32 {
+        match self {
+            Goal::Swim => 4,
+            Goal::EscapeDanger | Goal::WanderAround { .. } => 1,
+            Goal::PlayerControl | Goal::EatGrass { .. } => 7,
+            Goal::AnimalBreed | Goal::Tempt { .. } | Goal::LookAround { .. } => 3,
+            Goal::FollowParent => 0,
+            Goal::LookAtPlayer => 2,
+        }
+    }
+}
+
+/// `GoalSelector`: (priority, goal) in insertion order, the active goals (indices, in activation order), the tick
+/// counter.
 #[derive(Clone, Debug, Default)]
-pub struct ChickenGoals {
+pub struct GoalSelector {
+    pub goals: Vec<(i32, Goal)>,
     pub active: Vec<usize>,
     pub ticks: i32,
-    pub tempt_delay: i32,
-    pub wander_target: (f64, f64, f64),
-    pub look_around_dx: f64,
-    pub look_around_dz: f64,
-    pub look_around_time: i32,
 }
 
-/// `ChickenEntity`: 0.3 x 0.7, 4 health, speed 0.25; goals swim, escape danger, breed, tempt, follow parent, wander,
-/// look at players, look around; flaps (falls slowly), lays an egg every 6000 to 11999 ticks.
+/// The animals ported so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimalKind {
+    Chicken,
+    Pig,
+    Cow,
+    Sheep,
+}
+
+/// An `AnimalEntity` (`PassiveEntity`, `PathFinderMobEntity`, `MobEntity`) of one of the kinds: chicken (0.3 x 0.7,
+/// 4 health, speed 0.25, flaps, lays eggs), pig (0.9 x 0.9, 10, 0.25), cow (0.9 x 1.3, 10, 0.2F), sheep (0.9 x 1.3, 8,
+/// 0.23F, eats grass).
 #[derive(Clone, Debug)]
-pub struct ChickenEntity {
+pub struct AnimalEntity {
+    pub kind: AnimalKind,
     pub base: EntityBase,
     pub living: LivingBase,
     pub mob: MobBase,
     pub nav: crate::world::ai::Navigation,
     pub mv: crate::world::ai::MoveControl,
     pub look: crate::world::ai::LookControl,
-    pub goals: ChickenGoals,
+    pub goals: GoalSelector,
     pub flap_progress: f32,
     pub flap_speed: f32,
     pub last_flap_speed: f32,
@@ -413,6 +449,11 @@ pub struct ChickenEntity {
     pub age: i32,
     pub in_love: i32,
     pub breeding_ticks: i32,
+    /// Sheep: `eatGrassTimer`, sheared, wool colour. Pig: saddled.
+    pub eat_grass_timer: i32,
+    pub sheared: bool,
+    pub color: i32,
+    pub saddled: bool,
 }
 
 /// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.
@@ -750,7 +791,7 @@ impl Entity {
             Entity::Thrown(t) => &t.base,
             Entity::Arrow(a) => &a.base,
             Entity::Bat(b) => &b.base,
-            Entity::Chicken(c) => &c.base,
+            Entity::Animal(c) => &c.base,
         }
     }
 
@@ -762,7 +803,7 @@ impl Entity {
             Entity::Thrown(t) => &mut t.base,
             Entity::Arrow(a) => &mut a.base,
             Entity::Bat(b) => &mut b.base,
-            Entity::Chicken(c) => &mut c.base,
+            Entity::Animal(c) => &mut c.base,
         }
     }
 
@@ -773,14 +814,14 @@ impl Entity {
             Entity::PrimedTnt(t) => !t.base.removed,
             Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) => false,
             Entity::Bat(b) => !b.base.removed,
-            Entity::Chicken(c) => !c.base.removed,
+            Entity::Animal(c) => !c.base.removed,
         }
     }
 
     /// `isPushable()`: living entities while alive, except bats.
     pub fn is_pushable(&self) -> bool {
         match self {
-            Entity::Chicken(c) => !c.base.removed,
+            Entity::Animal(c) => !c.base.removed,
             _ => false,
         }
     }

@@ -65,7 +65,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers") || args[3].equals("bats") || args[3].equals("chickens")) ? args[3] : "")));
+                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers") || args[3].equals("bats") || args[3].equals("chickens") || args[3].equals("animals")) ? args[3] : "")));
         boolean endWorld = args.length > 1 && args[1].equals("endworld");
         if (endWorld) {
             // Mode "endworld" (suite worldend): raw chunks from a fresh TheEndChunkGenerator (endraw), then the End's
@@ -269,7 +269,8 @@ public final class ServerProbe {
         boolean hoppers = variant.equals("hoppers");
         boolean dispensers = variant.equals("dispensers");
         boolean bats = variant.equals("bats");
-        boolean chickens = variant.equals("chickens");
+        boolean animals = variant.equals("animals");
+        boolean chickens = variant.equals("chickens") || animals;
         boolean circuits = variant.equals("circuits") || furnaces || hoppers || dispensers || bats || chickens;
         if (circuits) {
             // the scheduled ticks generation left (hundreds of thousands, at most 1000 per tick) would delay every
@@ -287,6 +288,7 @@ public final class ServerProbe {
                 boneMealSetups(world, lines);
             }
             else if (bats) batSetups(world, lines);
+            else if (animals) animalSetups(world, lines);
             else if (chickens) chickenSetups(world, lines);
             else circuitSetups(world, lines);
         }
@@ -960,7 +962,11 @@ public final class ServerProbe {
     static final java.util.List<int[]> chickenSpawns = new java.util.ArrayList<int[]>();
 
     static void spawnChicken(net.minecraft.world.World world, int[] c) {
-        net.minecraft.entity.living.mob.passive.animal.ChickenEntity e = new net.minecraft.entity.living.mob.passive.animal.ChickenEntity(world);
+        int kind = c.length > 4 ? c[4] : 0;
+        net.minecraft.entity.Entity e = kind == 0 ? new net.minecraft.entity.living.mob.passive.animal.ChickenEntity(world)
+                : kind == 1 ? new net.minecraft.entity.living.mob.passive.animal.PigEntity(world)
+                : kind == 2 ? new net.minecraft.entity.living.mob.passive.animal.CowEntity(world)
+                : new net.minecraft.entity.living.mob.passive.animal.SheepEntity(world);
         e.setPosition(c[1] + 0.5, c[2], c[3] + 0.5);
         world.addEntity(e);
     }
@@ -970,6 +976,51 @@ public final class ServerProbe {
      * 2-high stone wall, with stone blocks, bottom slabs, tall grass, fence posts and a small pool; 2 to 4 chickens
      * each, spawned in waves (ticks 0, 100, 200, 300: wandering stops 100 ticks after a mob's first, D75).
      */
+    /**
+     * The animal pens of option "animals" (Random(98)): as the chicken pens, one kind per pen (a chicken, a pig and a cow
+     * pen, then three sheep pens, twice), more tall grass; 2 to 4 animals each (sheep 4 to 6), in waves (D76).
+     */
+    static void animalSetups(net.minecraft.world.World world, java.util.List<String> lines) {
+        java.util.Random r = new java.util.Random(98);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        for (int k = 80; k < 92; k++) {
+            int ax = sx - 60 + 11 * (k % 10), az = sz - 40 + 11 * (k / 10);
+            int kind = k % 6 < 3 ? k % 6 : 3; // half the pens hold sheep (eating grass is rare)
+            for (int x = ax; x <= ax + 8; x++)
+                for (int z = az; z <= az + 8; z++) {
+                    boolean wall = x == ax || x == ax + 8 || z == az || z == az + 8;
+                    set(world, lines, x, 199, z, 1, 0);
+                    set(world, lines, x, 200, z, wall || r.nextInt(5) == 0 ? 1 : 2, 0);
+                    if (wall) {
+                        set(world, lines, x, 201, z, 1, 0);
+                        set(world, lines, x, 202, z, 1, 0);
+                    } else if (r.nextInt(6) == 0) set(world, lines, x, 201, z, 31, 1);
+                }
+            int obstacles = r.nextInt(5);
+            for (int j = 0; j < obstacles; j++) {
+                int x = ax + 1 + r.nextInt(7), z = az + 1 + r.nextInt(7);
+                int[] ids = {1, 44, 85};
+                int id = ids[r.nextInt(3)];
+                set(world, lines, x, 201, z, id, 0);
+            }
+            if (r.nextInt(3) == 0) {
+                int x = ax + 1 + r.nextInt(6), z = az + 1 + r.nextInt(6);
+                for (int dx = 0; dx < 2; dx++)
+                    for (int dz = 0; dz < 2; dz++) {
+                        set(world, lines, x + dx, 201, z + dz, 0, 0);
+                        set(world, lines, x + dx, 200, z + dz, 9, 0);
+                    }
+            }
+            int n = (kind == 3 ? 4 : 2) + r.nextInt(3);
+            for (int j = 0; j < n; j++) {
+                int t = 150 * r.nextInt(7);
+                int x = ax + 2 + r.nextInt(5), z = az + 2 + r.nextInt(5);
+                chickenSpawns.add(new int[]{t, x, 201, z, kind});
+                lines.add("circchicken i:" + t + " i:" + x + " i:201 i:" + z + " i:" + kind);
+            }
+        }
+    }
+
     static void chickenSetups(net.minecraft.world.World world, java.util.List<String> lines) {
         java.util.Random r = new java.util.Random(97);
         int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
@@ -1814,6 +1865,14 @@ public final class ServerProbe {
                         mh = mh * 31 + Float.floatToRawIntBits(v);
                     mh = mh * 31 + ((java.util.concurrent.atomic.AtomicLong) seed3.get(rf3.get(e))).get();
                     mh = mh * 31 + (e.onGround ? 1 : 0);
+                    // each mob's fields (to locate a divergence)
+                    out.add("mobone i:" + tick + " i:" + (mn - 1) + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.x))
+                            + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.y)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.z))
+                            + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.velocityX)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.velocityY))
+                            + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.velocityZ)) + " f:" + Integer.toHexString(Float.floatToRawIntBits(e.yaw))
+                            + " f:" + Integer.toHexString(Float.floatToRawIntBits(e.pitch)) + " f:" + Integer.toHexString(Float.floatToRawIntBits(e.headYaw))
+                            + " f:" + Integer.toHexString(Float.floatToRawIntBits(e.bodyYaw)) + " f:" + Integer.toHexString(Float.floatToRawIntBits(e.getHealth()))
+                            + " l:" + ((java.util.concurrent.atomic.AtomicLong) seed3.get(rf3.get(e))).get() + " z:" + (e.onGround ? 1 : 0));
                     if (e instanceof net.minecraft.entity.living.mob.ambient.BatEntity)
                         mh = mh * 31 + (((net.minecraft.entity.living.mob.ambient.BatEntity) e).isRoosting() ? 1 : 0);
                 }

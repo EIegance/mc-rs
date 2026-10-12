@@ -3,6 +3,20 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 31 — 2026-10-11: pigs, cows, sheep (D76)
+
+### What changed
+- `AnimalEntity` by kind with a data-driven goal selector; pigs, cows, sheep (eat grass); per-mob debug records.
+- Fixed: `blocksWalkedOn` starts at 1.
+
+### Verified
+- `worldanimals`: identical every tick for 1100 ticks; 12/12 mutants. Workspace tests and clippy clean.
+
+### Next 3 steps
+1. Squid (old AI in water) and the old-AI path (`PathFinderMobEntity.aiTick`) - or wolves / ocelots (tameable).
+2. Fall damage and other damage sources (fire, lava, drowning, cactus) for living entities; experience orbs.
+3. Monsters without players: zombies / skeletons burning in daylight, spiders, creepers idle.
+
 ## Session 30 — 2026-10-11: chickens, path finding (D75)
 
 ### What changed

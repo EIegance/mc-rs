@@ -341,6 +341,13 @@ fn chickens_match_oracle() {
     check_impl("worldchickens.golden", 42, 400, false, false, false, "chickens");
 }
 
+/// Chickens, pigs, cows, sheep (seed 42, boot Random): 12 pens, one kind each, in waves up to tick 900, 1100 ticks
+/// (entities stop ticking after 1200 without players); sheep eat grass (D76).
+#[test]
+fn animals_match_oracle() {
+    check_impl("worldanimals.golden", 42, 1100, false, false, false, "animals");
+}
+
 /// Primed TNT and explosions (seed 42): 16 TNT sites with chains, items, sand, a powered TNT block.
 #[test]
 fn tnt_matches_oracle() {
@@ -795,13 +802,35 @@ fn thrown_state(world: &mc_core::world::World) -> (i32, i64) {
     (n, h)
 }
 
+/// Each living entity's fields as the probe's `mobone` records print them (Debug of golden values).
+fn mob_fields(world: &mc_core::world::World) -> Vec<Vec<String>> {
+    use mc_golden::Value;
+    let mut out = Vec::new();
+    for id in &world.entity_order {
+        let (e, l) = match &world.entity_map[id] {
+            mc_core::entity::Entity::Bat(b) => (&b.base, &b.living),
+            mc_core::entity::Entity::Animal(c) => (&c.base, &c.living),
+            _ => continue,
+        };
+        if e.removed {
+            continue;
+        }
+        let mut v: Vec<Value> = [e.x, e.y, e.z, e.velocity_x, e.velocity_y, e.velocity_z].iter().map(|d| Value::D(d.to_bits())).collect();
+        v.extend([e.yaw, l.pitch, l.head_yaw, l.body_yaw, l.health].iter().map(|f| Value::F(f.to_bits())));
+        v.push(Value::L(l.random.internal_seed()));
+        v.push(Value::Z(e.on_ground));
+        out.push(v.iter().map(|x| format!("{x:?}")).collect());
+    }
+    out
+}
+
 /// The probe's `mobstate` hash: living entities in entity order (D74).
 fn mob_state(world: &mc_core::world::World) -> (i32, i64) {
     let (mut n, mut h) = (0i32, 0i64);
     for id in &world.entity_order {
         let (e, l, roosting) = match &world.entity_map[id] {
             mc_core::entity::Entity::Bat(b) => (&b.base, &b.living, Some(b.roosting)),
-            mc_core::entity::Entity::Chicken(c) => (&c.base, &c.living, None),
+            mc_core::entity::Entity::Animal(c) => (&c.base, &c.living, None),
             _ => continue,
         };
         if e.removed {
@@ -1187,19 +1216,21 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let hoppers = variant == "hoppers";
     let dispensers = variant == "dispensers";
     let bats = variant == "bats";
-    let chickens = variant == "chickens";
+    let chickens = variant == "chickens" || variant == "animals";
     let mobs = bats || chickens;
     let circuits = variant == "circuits" || furnaces || hoppers || dispensers || mobs;
     let entities = variant == "entities" || tnt || pistons || furnaces || hoppers || dispensers || mobs;
-    // the chickens: (tick, x, y, z), spawned at (x + 0.5, y, z + 0.5) (D75)
-    let chicken_spawns: Vec<[i32; 4]> = records
+    // the animals: (tick, x, y, z, kind), spawned at (x + 0.5, y, z + 0.5) (D75, D76)
+    let chicken_spawns: Vec<[i32; 5]> = records
         .iter()
         .filter(|r| r.op == "circchicken")
-        .map(|r| [r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i()])
+        .map(|r| [r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), if r.tokens.len() > 4 { r.v(4).i() } else { 0 }])
         .collect();
-    let spawn_chicken = |w: &mut mc_core::world::World, c: &[i32; 4]| {
-        let e = w.new_chicken(c[1] as f64 + 0.5, c[2] as f64, c[3] as f64 + 0.5);
-        w.add_entity(mc_core::entity::Entity::Chicken(e));
+    let spawn_chicken = |w: &mut mc_core::world::World, c: &[i32; 5]| {
+        use mc_core::entity::AnimalKind as K;
+        let kind = [K::Chicken, K::Pig, K::Cow, K::Sheep][c[4] as usize];
+        let e = w.new_animal(kind, c[1] as f64 + 0.5, c[2] as f64, c[3] as f64 + 0.5);
+        w.add_entity(mc_core::entity::Entity::Animal(e));
     };
     // item entities of the hopper areas: (tick, x, y, z, item, count), dropped at (x + 0.5, y + 1.25, z + 0.5)
     let circuit_entities: Vec<[i32; 6]> = records
@@ -1403,6 +1434,22 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             }
             if let Some(r) = records.iter().find(|r| r.op == "mobstate" && r.v(0).i() == k as i32 + 1) {
                 let (n, h) = mob_state(&world);
+                if (n, h) != (r.v(1).i(), r.v(2).l()) {
+                    // the first differing mob and field, from the per-mob records
+                    let ours = mob_fields(&world);
+                    for g in records.iter().filter(|g| g.op == "mobone" && g.v(0).i() == k as i32 + 1) {
+                        let i = g.v(1).i() as usize;
+                        let want: Vec<String> = (2..15).map(|j| format!("{:?}", g.v(j))).collect();
+                        let have: Vec<String> = ours.get(i).cloned().unwrap_or_default();
+                        if want != have {
+                            let living: Vec<_> = world.entity_order.iter().filter(|id| matches!(&world.entity_map[*id], mc_core::entity::Entity::Bat(b) if !b.base.removed) || matches!(&world.entity_map[*id], mc_core::entity::Entity::Animal(a) if !a.base.removed)).collect();
+                            eprintln!("{:#?}", world.entity_map[living[i]]);
+                            panic!("tick {}: mob {i} differs
+ want {want:?}
+ have {have:?}", k + 1);
+                        }
+                    }
+                }
                 assert_eq!((n, h), (r.v(1).i(), r.v(2).l()), "tick {}: living entities (count, hash)", k + 1);
                 max_mobs = max_mobs.max(n);
                 mob_ticks += 1;
@@ -1523,7 +1570,10 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities added, up to {max_items} at once, primed TNT up to {max_tnt} at once, identical every tick");
         assert!(furnaces || hoppers || dispensers || mobs || (max_falling > 0 && items_total > 0));
         if chickens {
-            eprintln!("ticks ({file}): chickens identical on {mob_ticks} ticks (up to {max_mobs}); Math.random() on {math_checked} ticks");
+            eprintln!(
+                "ticks ({file}): animals identical on {mob_ticks} ticks (up to {max_mobs}); Math.random() on {math_checked} ticks; {} grass eaten",
+                world.grass_eaten
+            );
             assert!(mob_ticks > 0 && max_mobs > 0 && math_checked > 0);
         }
         if bats {

@@ -260,6 +260,8 @@ pub struct World {
     pub math_random: JavaRandom,
     /// How many times a projectile hit an entity (statistics for the tests).
     pub projectile_entity_hits: u32,
+    /// How many times a sheep ate grass (statistics for the tests).
+    pub grass_eaten: u32,
     /// `FurnaceBlock.ignoreBlockRemoval`: set while a furnace swaps between its lit and unlit block.
     pub ignore_furnace_removal: bool,
     /// `World.blockEntities` for the non-moving block entities: their positions in insertion order (the tick order).
@@ -357,6 +359,7 @@ impl World {
             torch_burnouts: 0,
             math_random: JavaRandom::new(0),
             projectile_entity_hits: 0,
+            grass_eaten: 0,
             ignore_furnace_removal: false,
             be_list: Vec::new(),
             item_random: None,

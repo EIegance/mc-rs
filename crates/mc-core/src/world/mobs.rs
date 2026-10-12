@@ -9,7 +9,7 @@
 #![allow(clippy::manual_clamp)]
 
 use super::*;
-use crate::entity::{BatEntity, ChickenEntity, ChickenGoals, EntityBase, LivingBase, MobBase};
+use crate::entity::{AnimalEntity, AnimalKind, BatEntity, EntityBase, Goal, GoalSelector, LivingBase, MobBase};
 use super::ai::{LookControl, MoveControl, Navigation};
 use crate::math_helper::{cos, floor_d, sin, sqrt_d, sqrt_f, wrap_degrees_f};
 
@@ -756,35 +756,91 @@ fn body_clamp(a: f32, b: f32, max: f32) -> f32 {
     a - d
 }
 
-/// The chicken's goals: (priority, control bits).
-const CHICKEN_GOALS: [(i32, i32); 8] = [(0, 4), (1, 1), (2, 3), (3, 3), (4, 0), (5, 1), (6, 2), (7, 3)];
-
 impl World {
-    /// `new ChickenEntity(world)` at a position (`setPosition`): the living constructor's `Math.random()` (D73), the
-    /// egg cooldown from the entity's Random, the navigation able to swim (`SwimGoal`).
-    pub fn new_chicken(&mut self, x: f64, y: f64, z: f64) -> ChickenEntity {
+    /// `new <Kind>Entity(world)` at a position (`setPosition`): the living constructor's `Math.random()` (D73); the
+    /// kind's size, attributes and goals; a chicken's egg cooldown from the entity's Random; the navigation swims
+    /// (`SwimGoal`) and, but for chickens, floats.
+    pub fn new_animal(&mut self, kind: AnimalKind, x: f64, y: f64, z: f64) -> AnimalEntity {
         let mut base = EntityBase::new();
         let f1 = (self.math_random.next_double() + 1.0) as f32 * 0.01f32;
         base.set_position(base.x, base.y, base.z);
         let f2 = self.math_random.next_double() as f32 * 12398.0f32;
         base.yaw = (self.math_random.next_double() * PI_F * 2.0) as f32;
         base.step_height = 0.5;
-        let mut living = LivingBase::new(4.0, base.yaw, f1, f2, self.entity_randoms);
-        living.movement_speed = 0.25;
+        let (health, speed, w, h) = match kind {
+            AnimalKind::Chicken => (4.0, 0.25, 0.3, 0.7),
+            AnimalKind::Pig => (10.0, 0.25, 0.9, 0.9),
+            AnimalKind::Cow => (10.0, 0.2f32 as f64, 0.9, 1.3),
+            AnimalKind::Sheep => (8.0, 0.23f32 as f64, 0.9, 1.3),
+        };
+        let mut living = LivingBase::new(health, base.yaw, f1, f2, self.entity_randoms);
+        living.movement_speed = speed;
         living.ambient_interval = 120;
-        base.set_size(0.3, 0.7);
-        let lay_egg_cooldown = living.random.next_int_bounded(6000) + 6000;
+        base.set_size(w, h);
+        let mut lay_egg_cooldown = 0;
+        if kind == AnimalKind::Chicken {
+            lay_egg_cooldown = living.random.next_int_bounded(6000) + 6000;
+        }
         let mut nav = Navigation::new(16.0);
+        nav.can_float = kind != AnimalKind::Chicken;
         nav.can_swim = true;
+        let wander = |speed| Goal::WanderAround { speed, target: (0.0, 0.0, 0.0) };
+        let look_around = || Goal::LookAround { dx: 0.0, dz: 0.0, time: 0 };
+        let goals: Vec<(i32, Goal)> = match kind {
+            AnimalKind::Chicken => vec![
+                (0, Goal::Swim),
+                (1, Goal::EscapeDanger),
+                (2, Goal::AnimalBreed),
+                (3, Goal::Tempt { delay: 0 }),
+                (4, Goal::FollowParent),
+                (5, wander(1.0)),
+                (6, Goal::LookAtPlayer),
+                (7, look_around()),
+            ],
+            AnimalKind::Pig => vec![
+                (0, Goal::Swim),
+                (1, Goal::EscapeDanger),
+                (2, Goal::PlayerControl),
+                (3, Goal::AnimalBreed),
+                (4, Goal::Tempt { delay: 0 }),
+                (4, Goal::Tempt { delay: 0 }),
+                (5, Goal::FollowParent),
+                (6, wander(1.0)),
+                (7, Goal::LookAtPlayer),
+                (8, look_around()),
+            ],
+            AnimalKind::Cow => vec![
+                (0, Goal::Swim),
+                (1, Goal::EscapeDanger),
+                (2, Goal::AnimalBreed),
+                (3, Goal::Tempt { delay: 0 }),
+                (4, Goal::FollowParent),
+                (5, wander(1.0)),
+                (6, Goal::LookAtPlayer),
+                (7, look_around()),
+            ],
+            AnimalKind::Sheep => vec![
+                (0, Goal::Swim),
+                (1, Goal::EscapeDanger),
+                (2, Goal::AnimalBreed),
+                (3, Goal::Tempt { delay: 0 }),
+                (4, Goal::FollowParent),
+                (5, Goal::EatGrass { timer: 0 }),
+                (6, wander(1.0)),
+                (7, Goal::LookAtPlayer),
+                (8, look_around()),
+            ],
+        };
         base.set_position(x, y, z);
-        ChickenEntity {
+        AnimalEntity {
+            kind,
             base,
             living,
             mob: MobBase::default(),
             nav,
             mv: MoveControl::default(),
             look: LookControl::default(),
-            goals: ChickenGoals::default(),
+            goals: GoalSelector { goals, active: Vec::new(), ticks: 0 },
             flap_progress: 0.0,
             flap_speed: 0.0,
             last_flap_speed: 0.0,
@@ -794,23 +850,26 @@ impl World {
             age: 0,
             in_love: 0,
             breeding_ticks: 0,
+            eat_grass_timer: 0,
+            sheared: false,
+            color: 0,
+            saddled: false,
         }
     }
 
-    /// `ChickenEntity.tick` (`LivingEntity.tick` with the chicken's `mobTick`).
-    pub(super) fn chicken_tick(&mut self, c: &mut ChickenEntity) {
+    /// `new ChickenEntity(world)` at a position.
+    pub fn new_chicken(&mut self, x: f64, y: f64, z: f64) -> AnimalEntity {
+        self.new_animal(AnimalKind::Chicken, x, y, z)
+    }
+
+    /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
+    pub(super) fn animal_tick(&mut self, c: &mut AnimalEntity) {
         self.living_base_tick(&mut c.base, &mut c.living, None);
         if c.living.died_now {
             c.living.died_now = false;
-            // die -> dropItems (not hit by a player, no looting): feathers, then raw (or, burning, cooked) chicken
-            let n = c.living.random.next_int_bounded(3) + c.living.random.next_int_bounded(1);
-            for _ in 0..n {
-                self.entity_drop_stack(&c.base, crate::item::ItemStack::new(288, 1, 0), 0.0);
-            }
-            let meat = if c.base.on_fire_timer > 0 { 366 } else { 365 };
-            self.entity_drop_stack(&c.base, crate::item::ItemStack::new(meat, 1, 0), 0.0);
+            self.animal_drops(c);
         }
-        // MobEntity.baseTick: the ambient sound (always "mob.chicken.say"; its pitch)
+        // MobEntity.baseTick: the ambient sound (each kind always has one; its pitch)
         if c.living.is_alive(&c.base) {
             let delay = c.mob.ambient_sound_delay;
             c.mob.ambient_sound_delay += 1;
@@ -820,43 +879,98 @@ impl World {
                 c.living.random.next_float();
             }
         }
-        let ChickenEntity { base, living, mob, nav, mv, look, goals, age, in_love, .. } = c;
+        let kind = c.kind;
+        let AnimalEntity { base, living, mob, nav, mv, look, goals, age, in_love, eat_grass_timer, sheared, .. } = c;
         self.living_mob_tick(base, living, |w, e, l| {
-            w.chicken_server_tick_ai(e, l, mob, nav, mv, look, goals, *age, in_love);
+            if kind == AnimalKind::Sheep {
+                // SheepEntity.serverTickAi: the eat-grass goal's timer first
+                *eat_grass_timer = goals.goals.iter().find_map(|(_, g)| match g {
+                    Goal::EatGrass { timer } => Some(*timer),
+                    _ => None,
+                }).expect("a sheep eats grass");
+            }
+            w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, *age, in_love, sheared);
         });
         // PassiveEntity.mobTick: the age (0: unchanged); AnimalEntity.mobTick
-        assert!(c.age == 0, "a baby or breeding chicken is not ported");
+        assert!(c.age == 0, "a baby or breeding animal is not ported");
         if c.in_love > 0 {
-            panic!("a chicken in love is not ported");
+            panic!("an animal in love is not ported");
         } else {
             c.breeding_ticks = 0;
         }
-        // ChickenEntity.mobTick
-        c.last_flap_progress = c.flap_progress;
-        c.last_flap_speed = c.flap_speed;
-        c.flap_speed = (c.flap_speed as f64 + (if c.base.on_ground { -1 } else { 4 }) as f64 * 0.3) as f32;
-        if c.flap_speed < 0.0 {
-            c.flap_speed = 0.0;
+        if c.kind == AnimalKind::Chicken {
+            // ChickenEntity.mobTick
+            c.last_flap_progress = c.flap_progress;
+            c.last_flap_speed = c.flap_speed;
+            c.flap_speed = (c.flap_speed as f64 + (if c.base.on_ground { -1 } else { 4 }) as f64 * 0.3) as f32;
+            if c.flap_speed < 0.0 {
+                c.flap_speed = 0.0;
+            }
+            if c.flap_speed > 1.0 {
+                c.flap_speed = 1.0;
+            }
+            if !c.base.on_ground && c.flapping < 1.0 {
+                c.flapping = 1.0;
+            }
+            c.flapping = (c.flapping as f64 * 0.9) as f32;
+            if !c.base.on_ground && c.base.velocity_y < 0.0 {
+                c.base.velocity_y *= 0.6;
+            }
+            c.flap_progress += c.flapping * 2.0f32;
+            c.lay_egg_cooldown -= 1;
+            assert!(c.lay_egg_cooldown > 0, "a chicken laying an egg is not ported");
         }
-        if c.flap_speed > 1.0 {
-            c.flap_speed = 1.0;
-        }
-        if !c.base.on_ground && c.flapping < 1.0 {
-            c.flapping = 1.0;
-        }
-        c.flapping = (c.flapping as f64 * 0.9) as f32;
-        if !c.base.on_ground && c.base.velocity_y < 0.0 {
-            c.base.velocity_y *= 0.6;
-        }
-        c.flap_progress += c.flapping * 2.0f32;
-        c.lay_egg_cooldown -= 1;
-        assert!(c.lay_egg_cooldown > 0, "a chicken laying an egg is not ported");
         self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
     }
 
-    /// `MobEntity.serverTickAi` for a chicken: the goal selector, the navigation, the controls.
+    /// `die` -> `dropItems(false, 0)` of the kind (burning: cooked meat).
+    fn animal_drops(&mut self, c: &mut AnimalEntity) {
+        let r = &c.living.random;
+        let burning = c.base.on_fire_timer > 0;
+        let mut drops: Vec<crate::item::ItemStack> = Vec::new();
+        match c.kind {
+            AnimalKind::Chicken => {
+                let n = r.next_int_bounded(3) + r.next_int_bounded(1);
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(288, 1, 0));
+                }
+                drops.push(crate::item::ItemStack::new(if burning { 366 } else { 365 }, 1, 0));
+            }
+            AnimalKind::Pig => {
+                let n = r.next_int_bounded(3) + 1 + r.next_int_bounded(1);
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(if burning { 320 } else { 319 }, 1, 0));
+                }
+                if c.saddled {
+                    drops.push(crate::item::ItemStack::new(329, 1, 0));
+                }
+            }
+            AnimalKind::Cow => {
+                let n = r.next_int_bounded(3) + r.next_int_bounded(1);
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(334, 1, 0));
+                }
+                let n = r.next_int_bounded(3) + 1 + r.next_int_bounded(1);
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(if burning { 364 } else { 363 }, 1, 0));
+                }
+            }
+            AnimalKind::Sheep => {
+                if !c.sheared {
+                    drops.push(crate::item::ItemStack::new(35, 1, c.color));
+                }
+            }
+        }
+        // (each drop is made as its kind computes it: the item entities follow the draws above, which no other
+        // Random interleaves)
+        for d in drops {
+            self.entity_drop_stack(&c.base, d, 0.0);
+        }
+    }
+
+    /// `MobEntity.serverTickAi` for an animal: the goal selector, the navigation, the controls.
     #[allow(clippy::too_many_arguments)]
-    fn chicken_server_tick_ai(
+    fn animal_server_tick_ai(
         &mut self,
         e: &mut EntityBase,
         l: &mut LivingBase,
@@ -864,14 +978,15 @@ impl World {
         nav: &mut Navigation,
         mv: &mut MoveControl,
         look: &mut LookControl,
-        g: &mut ChickenGoals,
+        g: &mut GoalSelector,
         age: i32,
         in_love: &mut i32,
+        sheared: &mut bool,
     ) {
         l.far_from_player_ticks += 1;
         // checkDespawn: no player; sensing cleared; no target goals
         m.target_selector_ticks += 1;
-        self.chicken_goal_selector_tick(e, l, m, nav, look, g);
+        self.goal_selector_tick(e, l, m, nav, look, g, sheared);
         self.nav_tick(e, l, nav, mv);
         // AnimalEntity.mobAiTick
         if age != 0 {
@@ -883,21 +998,24 @@ impl World {
         m.jump_active = false;
     }
 
-    /// `GoalSelector.tick` over the chicken's goals.
-    fn chicken_goal_selector_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &mut Navigation, look: &mut LookControl, g: &mut ChickenGoals) {
+    /// `GoalSelector.tick`: every third tick each goal is re-checked in order (an active one kept if it may still
+    /// run and continues, else stopped; then started if it may run and `canStart`), otherwise only the active goals'
+    /// `shouldContinue`; then the new goals start and the active ones tick, in activation order.
+    #[allow(clippy::too_many_arguments)]
+    fn goal_selector_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &mut Navigation, look: &mut LookControl, g: &mut GoalSelector, sheared: &mut bool) {
         let mut to_start = Vec::new();
         let t = g.ticks;
         g.ticks += 1;
         if t % 3 == 0 {
-            for i in 0..CHICKEN_GOALS.len() {
+            for i in 0..g.goals.len() {
                 if let Some(pos) = g.active.iter().position(|&a| a == i) {
-                    if Self::goal_can_use(g, i) && self.chicken_goal_should_continue(e, l, nav, g, i) {
+                    if Self::goal_can_use(g, i) && self.goal_should_continue(e, l, nav, &g.goals[i].1) {
                         continue;
                     }
-                    // stop: nothing for these goals
+                    Self::goal_stop(&mut g.goals[i].1);
                     g.active.remove(pos);
                 }
-                if Self::goal_can_use(g, i) && self.chicken_goal_can_start(e, l, g, i) {
+                if Self::goal_can_use(g, i) && self.goal_can_start(e, l, &mut g.goals[i].1) {
                     to_start.push(i);
                     g.active.push(i);
                 }
@@ -906,7 +1024,8 @@ impl World {
             let mut k = 0;
             while k < g.active.len() {
                 let i = g.active[k];
-                if !self.chicken_goal_should_continue(e, l, nav, g, i) {
+                if !self.goal_should_continue(e, l, nav, &g.goals[i].1) {
+                    Self::goal_stop(&mut g.goals[i].1);
                     g.active.remove(k);
                 } else {
                     k += 1;
@@ -914,60 +1033,79 @@ impl World {
             }
         }
         for i in to_start {
-            self.chicken_goal_start(e, l, nav, g, i);
+            self.goal_start(e, l, nav, &mut g.goals[i].1);
         }
         let active = g.active.clone();
         for i in active {
-            match i {
-                // SwimGoal
-                0 => {
+            match &mut g.goals[i].1 {
+                Goal::Swim => {
                     if l.random.next_float() < 0.8f32 {
                         m.jump_active = true;
                     }
                 }
-                // LookAroundGoal
-                7 => {
-                    g.look_around_time -= 1;
+                Goal::LookAround { dx, dz, time } => {
+                    *time -= 1;
                     let eye = l.eye_height(e) as f64;
-                    look.look_at(e.x + g.look_around_dx, e.y + eye, e.z + g.look_around_dz, 10.0, 40.0);
+                    look.look_at(e.x + *dx, e.y + eye, e.z + *dz, 10.0, 40.0);
+                }
+                Goal::EatGrass { timer } => {
+                    *timer = (*timer - 1).max(0);
+                    if *timer == 4 {
+                        let (x, y, z) = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
+                        if self.get_block(x, y, z) == 31 {
+                            self.grass_eaten += 1;
+                            // breakBlock(x, y, z, false): the break event, no drops
+                            self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                            Self::sheep_on_eating_grass(sheared);
+                        } else if self.get_block(x, y - 1, z) == 2 {
+                            self.grass_eaten += 1;
+                            // world event 2001; grass to dirt (flags 2)
+                            self.set_block_with_metadata(x, y - 1, z, 3, 0, 2);
+                            Self::sheep_on_eating_grass(sheared);
+                        }
+                    }
                 }
                 _ => {}
             }
         }
     }
 
+    /// `SheepEntity.onEatingGrass`: the wool grows back (not a baby).
+    fn sheep_on_eating_grass(sheared: &mut bool) {
+        *sheared = false;
+    }
+
     /// `GoalSelector.canUse`: no active goal of lower or equal priority shares a control bit (the higher ones can
     /// all be stopped).
-    fn goal_can_use(g: &ChickenGoals, i: usize) -> bool {
-        let (p, c) = CHICKEN_GOALS[i];
-        for (j, &(pj, cj)) in CHICKEN_GOALS.iter().enumerate() {
-            if j != i && p >= pj && g.active.contains(&j) && c & cj != 0 {
+    fn goal_can_use(g: &GoalSelector, i: usize) -> bool {
+        let (p, ref goal) = g.goals[i];
+        let c = goal.controls();
+        for (j, (pj, gj)) in g.goals.iter().enumerate() {
+            if j != i && p >= *pj && g.active.contains(&j) && c & gj.controls() != 0 {
                 return false;
             }
         }
         true
     }
 
-    fn chicken_goal_can_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, g: &mut ChickenGoals, i: usize) -> bool {
-        match i {
-            // SwimGoal
-            0 => l.in_water || self.is_in_lava(e),
-            // EscapeDangerGoal: no attacker, not burning
-            1 => {
-                assert!(e.on_fire_timer <= 0, "a burning chicken fleeing is not ported");
+    fn goal_can_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, goal: &mut Goal) -> bool {
+        match goal {
+            Goal::Swim => l.in_water || self.is_in_lava(e),
+            // no attacker, not burning
+            Goal::EscapeDanger => {
+                assert!(e.on_fire_timer <= 0, "a burning animal fleeing is not ported");
                 false
             }
-            // AnimalBreedGoal: not in love; FollowParentGoal: an adult
-            2 | 4 => false,
-            // TemptGoal: no player
-            3 => {
-                if g.tempt_delay > 0 {
-                    g.tempt_delay -= 1;
+            // no rider; not in love; an adult
+            Goal::PlayerControl | Goal::AnimalBreed | Goal::FollowParent => false,
+            // no player
+            Goal::Tempt { delay } => {
+                if *delay > 0 {
+                    *delay -= 1;
                 }
                 false
             }
-            // WanderAroundGoal
-            5 => {
+            Goal::WanderAround { target, .. } => {
                 if l.far_from_player_ticks >= 100 {
                     return false;
                 }
@@ -977,44 +1115,66 @@ impl World {
                 let Some((x, y, z)) = self.target_finder(e, l, 10, 7, |w, x, y, z| w.animal_pathfinding_favor(x, y, z)) else {
                     return false;
                 };
-                g.wander_target = (x as f64, y as f64, z as f64);
+                *target = (x as f64, y as f64, z as f64);
                 true
             }
-            // LookAtEntityGoal(PlayerEntity, 6): the chance, then no player
-            6 => {
+            // the chance, then no player
+            Goal::LookAtPlayer => {
                 let _ = l.random.next_float() >= 0.02f32;
                 false
             }
-            // LookAroundGoal
-            7 => l.random.next_float() < 0.02f32,
-            _ => unreachable!(),
-        }
-    }
-
-    fn chicken_goal_should_continue(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, g: &mut ChickenGoals, i: usize) -> bool {
-        match i {
-            0 => l.in_water || self.is_in_lava(e),
-            5 => !nav.is_done(),
-            7 => g.look_around_time >= 0,
-            _ => unreachable!("goal {i} is never active"),
-        }
-    }
-
-    fn chicken_goal_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, g: &mut ChickenGoals, i: usize) {
-        match i {
-            0 => {}
-            5 => {
-                let (x, y, z) = g.wander_target;
-                self.nav_move_to(e, l, nav, x, y, z, 1.0, 3);
+            Goal::LookAround { .. } => l.random.next_float() < 0.02f32,
+            Goal::EatGrass { .. } => {
+                // not a baby: 1 in 1000
+                if l.random.next_int_bounded(1000) != 0 {
+                    return false;
+                }
+                let (x, y, z) = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
+                if self.get_block(x, y, z) == 31 && self.get_block_metadata(x, y, z) == 1 {
+                    true
+                } else {
+                    self.get_block(x, y - 1, z) == 2
+                }
             }
-            7 => {
+        }
+    }
+
+    fn goal_should_continue(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &Goal) -> bool {
+        match goal {
+            Goal::Swim => l.in_water || self.is_in_lava(e),
+            Goal::WanderAround { .. } => !nav.is_done(),
+            Goal::LookAround { time, .. } => *time >= 0,
+            Goal::EatGrass { timer } => *timer > 0,
+            other => unreachable!("{other:?} is never active"),
+        }
+    }
+
+    fn goal_stop(goal: &mut Goal) {
+        if let Goal::EatGrass { timer } = goal {
+            *timer = 0;
+        }
+    }
+
+    fn goal_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, goal: &mut Goal) {
+        match goal {
+            Goal::Swim => {}
+            Goal::WanderAround { speed, target } => {
+                let ((x, y, z), s) = (*target, *speed);
+                self.nav_move_to(e, l, nav, x, y, z, s, 3);
+            }
+            Goal::LookAround { dx, dz, time } => {
                 let a = std::f64::consts::PI * 2.0 * l.random.next_double();
                 // Math.cos / Math.sin: fdlibm here (the JVM's intrinsics may differ by an ulp)
-                g.look_around_dx = mc_jvm::strict_trig::cos(a);
-                g.look_around_dz = mc_jvm::strict_trig::sin(a);
-                g.look_around_time = 20 + l.random.next_int_bounded(20);
+                *dx = mc_jvm::strict_trig::cos(a);
+                *dz = mc_jvm::strict_trig::sin(a);
+                *time = 20 + l.random.next_int_bounded(20);
             }
-            _ => unreachable!(),
+            Goal::EatGrass { timer } => {
+                *timer = 40;
+                // entity event 10; the navigation stops
+                nav.path = None;
+            }
+            other => unreachable!("{other:?} never starts"),
         }
     }
 

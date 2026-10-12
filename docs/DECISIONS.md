@@ -1447,3 +1447,19 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   neighbour order, range, fall limit, node centring, path shortcuts, stuck check, controls, goal selector cadence and
   priority rule, wander / look-around chances, swim jumps, flapping, pushing, jump strengths, egg draw, drops,
   blocking types, path equality, step sounds, the mid-move water check).
+
+## D76. Pigs, cows, sheep: animals by kind, a data-driven goal selector
+- **What:** `ChickenEntity` became `entity::AnimalEntity` with an `AnimalKind` (chicken, pig, cow, sheep); the goal
+  selector holds `(priority, Goal)` entries (`Goal`: swim, escape danger, player control, breed, tempt, follow parent,
+  wander, look at player, look around, eat grass, each with its control bits and state). Per kind: size, health,
+  `MOVEMENT_SPEED` (cow 0.2F, sheep 0.23F as floats), `canFloat` (all but chickens: water blocks their paths), goal
+  lists (the pig's player-control goal and two tempt goals, the sheep's eat-grass goal: 1 in 1000, 40 ticks, tall
+  grass broken or grass turned to dirt at 4 ticks left, the wool regrows), death drops.
+- **Bug found by the oracle:** `Entity`'s constructor sets `blocksWalkedOn = 1`; the port started at 0, so an
+  entity's first horizontal move in water drew the swim sound's two floats early. Fixed in `EntityBase::new`.
+- **Debugging aid:** the probe now writes `mobone` records (every field of every living entity, every tick); on a
+  `mobstate` mismatch the test names the first differing mob and field and dumps the port's entity.
+- **Oracle:** suite `worldanimals` (variant "animals", boot Random, 1100 ticks - entities stop ticking at 1200
+  without players): 12 pens (one kind each, half of them sheep), animals in waves up to tick 900, tall grass. Every
+  tick identical (up to 44 animals; one sheep eats grass). 12 of 12 mutants caught (sizes, float speeds, floating, the
+  pig's goal list, the eat-grass chance / timer / flags / navigation stop, controls, ambient interval, blocksWalkedOn).

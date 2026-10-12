@@ -219,7 +219,7 @@ impl World {
                 Entity::Thrown(t) => self.thrown_tick(t),
                 Entity::Arrow(a) => self.arrow_tick(a),
                 Entity::Bat(b) => self.bat_tick(b),
-                Entity::Chicken(c) => self.chicken_tick(c),
+                Entity::Animal(c) => self.animal_tick(c),
             }
         }
         let b = e.base_mut();
