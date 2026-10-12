@@ -29,6 +29,14 @@ import testpar  # noqa: E402
 import worktree  # noqa: E402
 
 
+def kill_tree(proc):
+    """Kills a process and its children (Windows: taskkill /T; elsewhere the process group is not tracked: kill it)."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        proc.kill()
+
+
 def load_mutants(path):
     ns = {}
     exec(compile(open(path, encoding="utf-8").read(), str(path), "exec"), ns)
@@ -96,9 +104,16 @@ def main(argv):
                     elif r.returncode == 0:
                         out += " test result: ok."
                 else:
-                    r = subprocess.run(cmd, shell=True, cwd=d, env=wenv, capture_output=True, text=True, encoding="utf-8",
-                                       errors="replace", timeout=a.timeout)
-                    out = r.stdout + r.stderr
+                    # Popen so a timeout can kill the whole process tree (a looping test exe would otherwise outlive
+                    # the shell and hold the worktree's target directory for hours)
+                    proc = subprocess.Popen(cmd, shell=True, cwd=d, env=wenv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                            text=True, encoding="utf-8", errors="replace")
+                    try:
+                        out = proc.communicate(timeout=a.timeout)[0]
+                    except subprocess.TimeoutExpired:
+                        kill_tree(proc)
+                        out = proc.communicate()[0] or ""
+                        raise
                 timed_out = False
             except subprocess.TimeoutExpired:
                 out, timed_out = "", True
