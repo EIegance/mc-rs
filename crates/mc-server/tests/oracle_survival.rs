@@ -214,5 +214,5 @@ fn hazards_matches_oracle() {
     }
     // the second player's login message is the first chat packet; the others are the deaths
     assert!(deaths >= 9, "{deaths} chat packets");
-    eprintln!("hazards: {total} packets in {ticks} ticks identical");
+    eprintln!("survival: {total} packets in {ticks} ticks identical");
 }
