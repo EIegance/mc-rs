@@ -678,6 +678,9 @@ pub enum PlayerDamage {
     /// player's attacker, the knockback points away from it) but whose source entity is the arrow, so it is not scaled
     /// with the difficulty; exhaustion 0.3.
     Arrow { shooter: u64, x: f64, z: f64 },
+    /// `DamageSource.thrown(snowball / egg / pearl, thrower)` at damage 0 (D141): a projectile source, not scaled; the
+    /// damage is always 0 (a throwable hitting a player), so nothing but a sleeping player waking up happens.
+    Thrown,
     /// `DamageSource.explosion(explosion)`: scaled with the difficulty when its source is a living entity that is not a
     /// player (a creeper: the attacker, with its id and position, the knockback points away from it), exhaustion 0.3;
     /// without a source (primed TNT with no igniter) an anonymous source (also scaled with the difficulty; no
@@ -711,6 +714,7 @@ impl PlayerDamage {
             PlayerDamage::Fall => "fall",
             PlayerDamage::Mob { .. } => "mob",
             PlayerDamage::Arrow { .. } => "arrow",
+            PlayerDamage::Thrown => "thrown",
             PlayerDamage::Explosion { source: Some(_) } => "explosion.player",
             PlayerDamage::Explosion { source: None } => "explosion",
             PlayerDamage::Fire => "inFire",
@@ -953,7 +957,8 @@ pub fn food(id: i32) -> Option<(i32, f32, i32, f32, bool)> {
 /// `Item.startUsing` (no override in their class chain), or an override that does nothing for the air (none of the
 /// subclasses below with an override is among them). Audited against `Item.java` and each `startUsing` override (D136).
 /// Handled before this check in `interact.rs`: the bow (261), the swords (267, 268, 272, 276, 283: `setItemInUse`
-/// 72000) and the milk bucket (335: `setItemInUse` 32). The armour (298..=317, D132) is let through as before.
+/// 72000) and the milk bucket (335: `setItemInUse` 32), the throwables (332, 344, 368: D141). The armour (298..=317,
+/// D132) is let through as before.
 /// Everything else (the other overrides, the golden apple, which is food but not ported) panics.
 pub fn use_not_ported(id: i32) -> bool {
     id >= 256
@@ -963,7 +968,7 @@ pub fn use_not_ported(id: i32) -> bool {
         256..=259 | 262..=266 | 269..=271 | 273..=275 | 277..=281 | 284..=296 | 318 | 321 | 323..=324 | 328..=331 |
         334 | 336..=343 | 345 | 347..=348 | 351..=356 | 359 | 361..=362 | 369..=372 | 376..=380 | 382 | 385 |
         388..=390 | 397 | 399 | 401..=408 | 417..=421 | 2256..=2267
-            | 261 | 267 | 268 | 272 | 276 | 283 | 298..=317 | 335
+            | 261 | 267 | 268 | 272 | 276 | 283 | 298..=317 | 335 | 332 | 344 | 368
         )
 }
 

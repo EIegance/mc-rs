@@ -1110,6 +1110,8 @@ fn render_thrown(ctx: &mut Ctx, t: &mc_core::entity::ThrownEntity, d: (f64, f64,
     let sprite = match t.kind {
         mc_core::entity::ThrownKind::Snowball => "snowball",
         mc_core::entity::ThrownKind::Egg => "egg",
+        // (D141: the ender pearl's sprite; the only client change of that slice, forced by the enum)
+        mc_core::entity::ThrownKind::EnderPearl => "enderpearl",
     };
     ctx.bind_sprite(1, Some(sprite));
     unsafe {

@@ -45,7 +45,9 @@ fn save_id(e: &Entity) -> &'static str {
         Entity::XpOrb(_) => "XPOrb",
         Entity::Thrown(t) => match t.kind {
             ThrownKind::Snowball => "Snowball",
-            ThrownKind::Egg => panic!("saving an egg is not ported"),
+            ThrownKind::EnderPearl => "ThrownEnderpearl",
+            // (EggEntity is not registered in `Entities`: writeNbt is false, see write_entity)
+            ThrownKind::Egg => unreachable!("an egg is not saved"),
         },
         Entity::Bat(_) => "Bat",
         Entity::PathMob(c) => match c.kind {
@@ -152,7 +154,8 @@ fn write_living(n: &mut NbtCompound, l: &LivingBase, kind: Option<MobKind>) {
 /// `Entity.writeNbt(nbt)`: the id and the state; None for an entity that is removed.
 pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
     let b = e.base();
-    if b.removed {
+    // Entity.writeNbt: an entity with no registry key (EggEntity, D141) is not written
+    if b.removed || matches!(e, Entity::Thrown(t) if t.kind == ThrownKind::Egg) {
         return None;
     }
     let mut n = NbtCompound::new();
@@ -217,7 +220,8 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
             n.put("inTile", Nbt::Byte(t.in_block as i8));
             n.put("shake", Nbt::Byte(t.shake as i8));
             n.put("inGround", Nbt::Byte(t.in_ground as i8));
-            n.put("ownerName", Nbt::String(JString::new()));
+            // writeCustomNbt: the thrower's name (a player's throw), else empty
+            n.put("ownerName", Nbt::String(js(&t.thrower_name)));
         }
         Entity::Bat(bat) => {
             write_living(&mut n, &bat.living, None);
@@ -467,8 +471,9 @@ impl World {
                 }
                 (Entity::Arrow(a), py)
             }
-            "Snowball" => {
-                let mut t = ThrownEntity::new(ThrownKind::Snowball, 0.0, 0.0, 0.0, seed);
+            "Snowball" | "ThrownEnderpearl" => {
+                let kind = if id == "Snowball" { ThrownKind::Snowball } else { ThrownKind::EnderPearl };
+                let mut t = ThrownEntity::new(kind, 0.0, 0.0, 0.0, seed);
                 let py = read_base(&mut t.base, &mut last, n)?;
                 t.block_x = get_short(n, "xTile").ok()? as i32;
                 t.block_y = get_short(n, "yTile").ok()? as i32;
@@ -476,7 +481,8 @@ impl World {
                 t.in_block = get_byte(n, "inTile").ok()? as i32 & 255;
                 t.shake = get_byte(n, "shake").ok()? as i32 & 255;
                 t.in_ground = get_byte(n, "inGround").ok()? == 1;
-                assert!(get_string(n, "ownerName").ok()?.is_empty(), "a thrown entity with an owner is not ported");
+                // readCustomNbt: the owner's name; its entity is looked up when needed (ThrownEntity.getThrower)
+                t.thrower_name = get_string(n, "ownerName").ok()?.to_string();
                 (Entity::Thrown(t), py)
             }
             "Bat" => {

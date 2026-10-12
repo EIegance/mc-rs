@@ -1249,6 +1249,7 @@ impl ArrowEntity {
 pub enum ThrownKind {
     Snowball,
     Egg,
+    EnderPearl,
 }
 
 /// `ThrownEntity` (snowballs, eggs): 0.25 x 0.25, gravity 0.03, with its own Random (`Entity.random`, seeded by
@@ -1270,6 +1271,10 @@ pub struct ThrownEntity {
     pub ticks_in_air: i32,
     pub in_water: bool,
     pub random: mc_jvm::JavaRandom,
+    /// `thrower`: the entity id of the player that threw it (None when dispensed); `getThrower()`.
+    pub thrower: Option<u64>,
+    /// `throwerName`: the thrower's name, set when it is saved (`writeCustomNbt`); empty when dispensed.
+    pub thrower_name: String,
 }
 
 impl ThrownEntity {
@@ -1295,6 +1300,8 @@ impl ThrownEntity {
             ticks_in_air: 0,
             in_water: false,
             random: mc_jvm::JavaRandom::new(seed),
+            thrower: None,
+            thrower_name: String::new(),
         }
     }
 
