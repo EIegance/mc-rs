@@ -91,9 +91,23 @@ impl Net {
                     menu.grid = items;
                 }
             }
+            // a dispenser, dropper or hopper menu likewise
+            let simple = match menu.kind {
+                MenuKind::Dispenser(x, y, z) | MenuKind::Hopper(x, y, z) => Some((x, y, z)),
+                _ => None,
+            };
+            if let Some((x, y, z)) = simple {
+                if let Some(items) = w.simple_container_contents(x, y, z) {
+                    menu.grid = items;
+                }
+            }
             let mut m = Menu { inv: &mut p.inventory, menu, creative, events: Vec::new() };
             let r = f(&mut m);
             let events = m.events;
+            if let Some((x, y, z)) = simple {
+                let items = menu.grid.clone();
+                w.simple_container_store(x, y, z, &items);
+            }
             if let Some(parts) = &chest {
                 let items = menu.grid.clone();
                 w.chest_store(parts, &items);
@@ -236,6 +250,11 @@ impl Net {
                     m.grid = items;
                 }
             }
+            if let MenuKind::Dispenser(x, y, z) | MenuKind::Hopper(x, y, z) = m.kind {
+                if let Some(items) = world.simple_container_contents(x, y, z) {
+                    m.grid = items;
+                }
+            }
         }
     }
 
@@ -283,6 +302,53 @@ impl Net {
             _ => unreachable!(),
         };
         self.furnace_properties(world, idx, &p, true);
+    }
+
+    /// `ServerPlayerEntity.openDispenserMenu(dispenser)` (`dropper`: type 10): `OpenInventoryMenu` (the name, 9 slots),
+    /// `DispenserMenu`, `addListener`.
+    pub(crate) fn open_dispenser(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32), dropper: bool) {
+        self.open_simple_container(world, idx, pos, if dropper { 10 } else { 3 }, MenuKind::Dispenser(pos.0, pos.1, pos.2), if dropper { "container.dropper" } else { "container.dispenser" }, 9);
+    }
+
+    /// `ServerPlayerEntity.openHopperMenu(hopper)`: type 9, five slots.
+    pub(crate) fn open_hopper(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        self.open_simple_container(world, idx, pos, 9, MenuKind::Hopper(pos.0, pos.1, pos.2), "container.hopper", 5);
+    }
+
+    fn open_simple_container(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32), type_: i32, kind: MenuKind, name: &str, size: i32) {
+        // (a custom name is `hasCustomName` and the displayed name)
+        match world.get_block_entity(pos.0, pos.1, pos.2) {
+            Some(mc_core::block_entity::BlockEntity::Dispenser(d)) | Some(mc_core::block_entity::BlockEntity::Dropper(d)) if d.custom_name.is_some() => {
+                panic!("a named dispenser menu is not ported")
+            }
+            Some(mc_core::block_entity::BlockEntity::Hopper(h)) if h.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty()) => {
+                panic!("a named hopper menu is not ported")
+            }
+            _ => {}
+        }
+        // (vanilla replaces the open menu without closing it: its cursor and syncing would carry over)
+        assert!(self.players[idx].open_id == 0, "opening a dispenser or hopper menu over an open menu is not ported");
+        let tick = self.ticks;
+        let sp = &mut self.players[idx];
+        // incrementSyncId (no other menu is closed first)
+        sp.menu_counter = sp.menu_counter % 100 + 1;
+        let id = sp.menu_counter;
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_, displayName: mc_net::JString::from(name), size, hasCustomName: false, ownerId: 0 });
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |w, p| {
+            let mut m = PlayerMenu::new(kind);
+            if let Some(items) = w.simple_container_contents(pos.0, pos.1, pos.2) {
+                m.grid = items;
+            }
+            p.open_menu = Some(m);
+        });
+        let sp = &mut self.players[idx];
+        sp.own_synced = sp.menu_synced;
+        sp.menu_synced = true;
+        sp.open_id = id;
+        sp.open_tracked = vec![None; size as usize + 36];
+        self.send_menu_contents(world, idx);
+        self.menu_update_listeners(world, idx);
     }
 
     /// `ServerPlayerEntity.openChestMenu(inventory)`: any other open menu closes first; `OpenInventoryMenu` (type 0, the
@@ -367,6 +433,16 @@ impl Net {
             Some(MenuKind::Furnace(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
                 matches!(world.get_block(x, y, z), 61 | 62) && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
+            }
+            // DispenserBlockEntity / HopperBlockEntity.isValid: its block entity is still the one there, within 8
+            // (an entity replaced by another of the same kind is not told apart: the block must stay)
+            Some(MenuKind::Dispenser(x, y, z)) => {
+                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                matches!(world.get_block(x, y, z), 23 | 158) && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
+            }
+            Some(MenuKind::Hopper(x, y, z)) => {
+                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                world.get_block(x, y, z) == 154 && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // ChestBlockEntity.isValid for each chest: its block entity is still the one there, within 8
             Some(MenuKind::Chest(inv)) => inv.parts.iter().all(|&(x, y, z)| {

@@ -18,6 +18,10 @@ pub enum MenuKind {
     Chest(crate::world::chests::ChestInventory),
     /// `FurnaceMenu` over the furnace at a block (input, fuel, result: kept in `grid` while a click runs).
     Furnace(i32, i32, i32),
+    /// `DispenserMenu` over the dispenser or dropper at a block (9 slots, kept in `grid` while a click runs).
+    Dispenser(i32, i32, i32),
+    /// `HopperMenu` over the hopper at a block (5 slots, kept in `grid` while a click runs).
+    Hopper(i32, i32, i32),
 }
 
 /// A menu's own state (the grid and result inventories, dragging, `CraftingResultSlot.removeAmount`).
@@ -45,6 +49,8 @@ impl PlayerMenu {
             MenuKind::CraftingTable(..) => 9,
             MenuKind::Chest(inv) => 27 * inv.parts.len(),
             MenuKind::Furnace(..) => 3,
+            MenuKind::Dispenser(..) => 9,
+            MenuKind::Hopper(..) => 5,
         };
         Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0 }
     }
@@ -64,13 +70,13 @@ impl PlayerMenu {
         match &self.kind {
             MenuKind::Player => 9,
             MenuKind::CraftingTable(..) => 10,
-            MenuKind::Chest(_) | MenuKind::Furnace(..) => self.grid.len(),
+            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) => self.grid.len(),
         }
     }
 
     /// Slot 0 is a crafting result.
     pub fn has_result(&self) -> bool {
-        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..))
+        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..))
     }
 
     /// Slot 2 of a furnace menu (`FurnaceResultSlot`).
@@ -413,8 +419,9 @@ impl Menu<'_> {
             } else {
                 self.move_item_from_slot(slot, &mut st, 3, 39, false)
             }
-        } else if let MenuKind::Chest(_) = self.menu.kind {
-            // ChestMenu.quickMoveItem: the chest's slots to the player's (from the end), the player's to the chest
+        } else if matches!(self.menu.kind, MenuKind::Chest(_) | MenuKind::Dispenser(..) | MenuKind::Hopper(..)) {
+            // ChestMenu / DispenserMenu / HopperMenu.quickMoveItem: the container's slots to the player's (from the end),
+            // the player's to the container
             if slot < n {
                 self.move_item_from_slot(slot, &mut st, n, n + 36, true)
             } else {
@@ -458,7 +465,8 @@ impl Menu<'_> {
         if st.size == 0 {
             self.set(slot, None);
         }
-        if st.size == orig.size {
+        // (HopperMenu.quickMoveItem has no such check and returns the copy)
+        if st.size == orig.size && !matches!(self.menu.kind, MenuKind::Hopper(..)) {
             return None;
         }
         self.on_item_removed(slot, st.id);

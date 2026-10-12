@@ -125,6 +125,35 @@ impl World {
 
     // ---- inventories
 
+    /// The slots of the dispenser, dropper or hopper at a block (for a menu over it).
+    pub fn simple_container_contents(&mut self, x: i32, y: i32, z: i32) -> Option<Vec<Option<ItemStack>>> {
+        match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Dispenser(d)) | Some(BlockEntity::Dropper(d)) => Some(d.inventory.clone()),
+            Some(BlockEntity::Hopper(h)) => Some(h.inventory.clone()),
+            _ => None,
+        }
+    }
+
+    /// Puts the slots of a dispenser, dropper or hopper back after a menu worked on them (`setItem` caps at 64); a
+    /// container whose slots changed is marked dirty (`BlockEntity.markDirty`: the comparators around).
+    pub fn simple_container_store(&mut self, x: i32, y: i32, z: i32, items: &[Option<ItemStack>]) {
+        let new: Vec<Option<ItemStack>> = items.iter().map(|s| s.clone().map(|mut s| { if s.size > 64 { s.size = 64; } s })).collect();
+        let slots = match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Dispenser(d)) | Some(BlockEntity::Dropper(d)) => &mut d.inventory,
+            Some(BlockEntity::Hopper(h)) => &mut h.inventory,
+            _ => return,
+        };
+        let differs = slots.iter().zip(&new).any(|(a, b)| match (a, b) {
+            (None, None) => false,
+            (Some(a), Some(b)) => a.id != b.id || a.size != b.size || a.metadata != b.metadata,
+            _ => true,
+        });
+        *slots = new;
+        if differs {
+            self.inv_mark_dirty(&vec![(x, y, z)]);
+        }
+    }
+
     fn inv_kind(&mut self, p: (i32, i32, i32)) -> Kind {
         match self.get_block_entity(p.0, p.1, p.2) {
             Some(BlockEntity::Chest(_)) => Kind::Chest,
