@@ -1548,3 +1548,20 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   killed by `worldcircuits` instead - locked repeaters ignoring their side input, the wire's `z + 1` update; not exercised
   here - quasi-connectivity two blocks up and a piston's own cell, the heavy plate's weight bucket, the pressed button's
   box depth, the sensor's 20-tick period and sun-angle easing, a sensor's direct signal.
+
+## D82. Spiders (the old AI) and lava / drowning / void damage
+- **What:** `MobKind::Spider` (1.4 x 0.9, 16 health, `MOVEMENT_SPEED` 0.8F, climbs walls, ignores cobwebs) on the **old
+  AI** (`aiEnabled` false): `old_ai_tick` ports `PathFinderMobEntity.aiTick` (no players: no target; a wandering path on 1
+  tick in 180 without a path / 1 in 120, only while `farFromPlayerTicks < 100`; 10 candidate spots within 6 / 3, the
+  strictly most favoured; following nodes with the yaw turned at most 30, jumping at a higher node, when blocked without a
+  path or in liquid with 80 %; 1 tick in 100 or no path: `MobEntity.aiTick`'s random turns), the old AI's travel (speed
+  0.1F, water 0.02), `LivingEntity.bodyMovement`, the climbing-wall flag set from `collidingHorizontally` after each tick
+  (climbing clamps the velocity and sets 0.2 when blocked), string drops. Lava / drowning / void for all living entities:
+  `takeLavaDamage` (LAVA 4, armor applies, on fire 15 s, fall distance halved), lava travel (x0.5, -0.02, step up),
+  the void (`y < -64`: OUT_OF_WORLD 4 each time the 20-tick window allows), drowning (breath 300 down to -20, then 48
+  float draws for the 8 bubbles and DROWN 2 - which skips `markDamaged`'s draw), `EscapeDangerGoal` (burning animals pick
+  a spot within 5 x 4 and run at 1.4 / 1.25 / 2.0 / 1.25), path finding through lava while standing in it (-2 otherwise).
+- **Oracle:** suites `worldspiders` (12 pens with cobwebs, pools, blocks and walls, a third dropped from the air, 1100
+  ticks) and `worldhazards` (roofed deep pools, lava pools, mobs below the world; chickens, pigs, sheep, zombies, skeletons,
+  spiders; 1100 ticks: deaths with feathers, wool, porkchops, cooked meat, flesh, bones, arrows, string, gunpowder
+  absent): both identical every tick on the first run.

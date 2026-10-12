@@ -222,6 +222,8 @@ pub struct EntityBase {
     pub removed: bool,
     /// `ticks` (`ticksExisted`).
     pub ticks: i32,
+    /// `onCobwebCollision` does nothing (spiders).
+    pub ignores_cobweb: bool,
     /// `walkDistance`, `distanceMoved`, `blocksWalkedOn` (step sounds; the last starts at 1).
     pub walk_distance: f32,
     pub distance_moved: f32,
@@ -264,6 +266,7 @@ impl EntityBase {
             immune_to_fire: false,
             removed: false,
             ticks: 0,
+            ignores_cobweb: false,
             walk_distance: 0.0,
             distance_moved: 0.0,
             blocks_walked_on: 1,
@@ -383,7 +386,8 @@ pub enum Entity {
 #[derive(Clone, Debug)]
 pub enum Goal {
     Swim,
-    EscapeDanger,
+    /// `EscapeDangerGoal(speed)`: a spot within 5 x 4 to run to when attacked or burning.
+    EscapeDanger { speed: f64, target: (f64, f64, f64) },
     PlayerControl,
     AnimalBreed,
     Tempt { delay: i32 },
@@ -409,7 +413,7 @@ impl Goal {
     pub fn controls(&self) -> i32 {
         match self {
             Goal::Swim => 4,
-            Goal::EscapeDanger
+            Goal::EscapeDanger { .. }
             | Goal::WanderAround { .. }
             | Goal::MoveTowardsRestriction
             | Goal::WanderThroughVillageAtNight
@@ -443,6 +447,7 @@ pub enum MobKind {
     Zombie,
     Skeleton,
     Creeper,
+    Spider,
 }
 
 /// A `PathFinderMobEntity` (`MobEntity`) of one of the kinds - animals (`AnimalEntity`, `PassiveEntity`): chicken (0.3 x 0.7,
@@ -471,6 +476,9 @@ pub struct PathMob {
     pub breeding_ticks: i32,
     /// Sheep: `eatGrassTimer` (sheared and colour are in the loot).
     pub eat_grass_timer: i32,
+    /// The old AI's `PathFinderMobEntity.path` (spiders) and `fastMovementCooldown`.
+    pub old_path: Option<crate::world::ai::Path>,
+    pub fast_movement_cooldown: i32,
 }
 
 /// What a living entity drops when it dies (`dropItems`), with the state it depends on.
@@ -488,6 +496,8 @@ pub enum Loot {
     Skeleton,
     /// `nextInt(3)` gunpowder.
     Creeper,
+    /// `nextInt(3)` string (a player kill adds spider eyes: not reachable).
+    Spider,
 }
 
 /// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.
@@ -545,6 +555,11 @@ pub struct LivingBase {
     pub armor: i32,
     /// A creeper's `fuse` (its fall damage adds to it).
     pub creeper_fuse: Option<i32>,
+    /// `aiEnabled()`: the goal-selector AI (true) or the old `aiTick` AI (spiders).
+    pub ai_enabled: bool,
+    /// Spiders: `isClimbing()` is the climbing-wall flag (set from `collidingHorizontally` after each tick).
+    pub climbs_walls: bool,
+    pub climbing_wall: bool,
     /// Kind flags: `makesSteps`, `LivingEntity.checkFallDamage` not overridden away (bats), pushes others.
     pub makes_steps: bool,
     pub checks_fall: bool,
@@ -610,6 +625,9 @@ impl LivingBase {
             fall_damage: true,
             armor: 0,
             creeper_fuse: None,
+            ai_enabled: true,
+            climbs_walls: false,
+            climbing_wall: false,
             makes_steps: true,
             checks_fall: true,
             pushes: true,

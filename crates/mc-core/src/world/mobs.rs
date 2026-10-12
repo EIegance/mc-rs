@@ -71,7 +71,7 @@ impl World {
     }
 
     /// `Entity.baseTick` and `LivingEntity.baseTick` for a living entity.
-    fn living_base_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, roosting: Option<&mut bool>) {
+    fn living_base_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, mut roosting: Option<&mut bool>) {
         l.last_attack_animation_progress = l.attack_animation_progress;
         // Entity.baseTick
         l.last_x = e.x;
@@ -84,14 +84,22 @@ impl World {
         if e.on_fire_timer > 0 {
             // not immune to fire: 1 damage (ON_FIRE, bypasses armor) every 20 ticks
             if e.on_fire_timer % 20 == 0 {
-                Self::living_take_damage(self, e, l, 1.0, true, None);
+                Self::living_take_damage(self, e, l, 1.0, true, false, roosting.as_deref_mut());
             }
             e.on_fire_timer -= 1;
         }
         if self.is_in_lava(e) {
-            panic!("a living entity in lava (damage) is not ported");
+            // takeLavaDamage (not fire-immune): LAVA 4 (armor applies), on fire for 15 seconds; the fall halves
+            Self::living_take_damage(self, e, l, 4.0, false, false, roosting.as_deref_mut());
+            if e.on_fire_timer < 300 {
+                e.on_fire_timer = 300;
+            }
+            e.fall_distance *= 0.5f32;
         }
-        assert!(e.y >= -64.0, "a living entity in the void (damage) is not ported");
+        if e.y < -64.0 {
+            // voidTick: OUT_OF_WORLD 4 (bypasses armor)
+            Self::living_take_damage(self, e, l, 4.0, true, false, roosting.as_deref_mut());
+        }
         e.first_tick = false;
         self.living_base_tick_rest(e, l, roosting);
     }
@@ -130,14 +138,24 @@ impl World {
     }
 
     /// `LivingEntity.baseTick` after `Entity.baseTick`.
-    fn living_base_tick_rest(&mut self, e: &mut EntityBase, l: &mut LivingBase, roosting: Option<&mut bool>) {
+    fn living_base_tick_rest(&mut self, e: &mut EntityBase, l: &mut LivingBase, mut roosting: Option<&mut bool>) {
         if l.is_alive(e) && self.is_in_wall(e, l) {
-            Self::living_take_damage(self, e, l, 1.0, true, roosting);
+            Self::living_take_damage(self, e, l, 1.0, true, false, roosting.as_deref_mut());
         }
         if l.is_alive(e) && self.is_submerged_in_water(e, l) {
-            // updateBreathUnderwater: no respiration
+            // updateBreathUnderwater (no respiration, no water breathing): one less per tick; at -20 the air is
+            // reset, 8 bubbles' positions are drawn (3 float differences each) and DROWN 2 hurts
             l.breath -= 1;
-            assert!(l.breath != -20, "a living entity drowning (damage) is not ported");
+            if l.breath == -20 {
+                l.breath = 0;
+                for _ in 0..8 {
+                    for _ in 0..3 {
+                        l.random.next_float();
+                        l.random.next_float();
+                    }
+                }
+                Self::living_take_damage(self, e, l, 2.0, true, true, roosting);
+            }
             e.on_fire_timer = 0;
         } else {
             l.breath = 300;
@@ -167,7 +185,7 @@ impl World {
     /// attacker that is not drowning: the invulnerability window (half of 20 ticks: only more damage counts), the
     /// damage (`bypasses_armor`, else not ported), `markDamaged` (`nextDouble`), the swing direction from
     /// `Math.random()`, the hurt or death sound's pitch (2 floats), `die`. False if nothing was taken.
-    fn living_take_damage(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, amount: f32, bypasses_armor: bool, roosting: Option<&mut bool>) -> bool {
+    fn living_take_damage(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>) -> bool {
         if let Some(r) = roosting {
             *r = false;
         }
@@ -195,8 +213,10 @@ impl World {
         }
         l.damaged_swing_dir = 0.0;
         if fresh {
-            // (entity event 2) markDamaged: knockback resistance 0
-            l.random.next_double();
+            // (entity event 2) markDamaged (not for drowning): knockback resistance 0
+            if !drown {
+                l.random.next_double();
+            }
             l.damaged_swing_dir = ((w.math_random.next_double() * 2.0) as i32 * 180) as f32;
         }
         if l.health <= 0.0 {
@@ -221,7 +241,7 @@ impl World {
     fn living_take_fall_damage(&mut self, e: &mut EntityBase, l: &mut LivingBase, distance: f32) {
         let d = crate::math_helper::ceil_f(distance - 3.0f32 - 0.0f32);
         if d > 0 {
-            Self::living_take_damage(self, e, l, d as f32, true, None);
+            Self::living_take_damage(self, e, l, d as f32, true, false, None);
         }
         if let Some(fuse) = l.creeper_fuse.as_mut() {
             // CreeperEntity.takeFallDamage: the fall feeds the fuse, at most fuseTime - 5
@@ -425,21 +445,40 @@ impl World {
     }
 
     /// `LivingEntity.isClimbing`: a ladder or vines at the feet.
-    fn is_climbing(&mut self, e: &EntityBase) -> bool {
+    fn is_climbing(&mut self, e: &EntityBase, l: &LivingBase) -> bool {
+        if l.climbs_walls {
+            return l.climbing_wall;
+        }
         let id = self.get_block(floor_d(e.x), floor_d(e.shape.min_y), floor_d(e.z));
         id == 65 || id == 106
     }
 
     /// `LivingEntity.moveRelative` (travel), for an entity with the new AI (`aiEnabled`), not a player.
     fn living_travel(&mut self, e: &mut EntityBase, l: &mut LivingBase, sideways: f32, forwards: f32) {
-        if !l.in_water {
-            assert!(!self.is_in_lava(e), "a living entity moving in lava is not ported");
+        if !l.in_water && self.is_in_lava(e) {
+            // lava: slow, no friction table
+            let y0 = e.y;
+            Self::update_velocity(e, sideways, forwards, 0.02f32);
+            self.living_move(e, l);
+            e.velocity_x *= 0.5;
+            e.velocity_y *= 0.5;
+            e.velocity_z *= 0.5;
+            e.velocity_y -= 0.02;
+            if e.colliding_horizontally {
+                let dy = e.velocity_y + 0.6f32 as f64 - e.y + y0;
+                if self.can_move(e, e.velocity_x, dy, e.velocity_z) {
+                    e.velocity_y = 0.3f32 as f64;
+                }
+            }
+        } else if !l.in_water {
             let f = self.ground_friction(e);
             let accel = 0.16277136f32 / (f * f * f);
-            let speed = if e.on_ground { l.speed * accel } else { l.speed_in_air };
+            // getSpeed(): the AI's speed, or 0.1F for the old AI
+            let base_speed = if l.ai_enabled { l.speed } else { 0.1f32 };
+            let speed = if e.on_ground { base_speed * accel } else { l.speed_in_air };
             Self::update_velocity(e, sideways, forwards, speed);
             let friction = self.ground_friction(e);
-            if self.is_climbing(e) {
+            if self.is_climbing(e, l) {
                 let m = 0.15f32 as f64;
                 if e.velocity_x < -m {
                     e.velocity_x = -m;
@@ -459,7 +498,7 @@ impl World {
                 }
             }
             self.living_move(e, l);
-            if e.colliding_horizontally && self.is_climbing(e) {
+            if e.colliding_horizontally && self.is_climbing(e, l) {
                 e.velocity_y = 0.2;
             }
             e.velocity_y -= 0.08;
@@ -468,7 +507,7 @@ impl World {
             e.velocity_z *= friction as f64;
         } else {
             let y0 = e.y;
-            Self::update_velocity(e, sideways, forwards, 0.04f32);
+            Self::update_velocity(e, sideways, forwards, if l.ai_enabled { 0.04f32 } else { 0.02f32 });
             self.living_move(e, l);
             e.velocity_x *= 0.8f32 as f64;
             e.velocity_y *= 0.8f32 as f64;
@@ -548,7 +587,7 @@ impl World {
         let (damage, fizz) = self.move_tail(e, l.in_water);
         // cactus (CACTUS) and fire (IN_FIRE): armor applies
         for d in damage {
-            Self::living_take_damage(self, e, l, d, false, None);
+            Self::living_take_damage(self, e, l, d, false, false, None);
         }
         if fizz {
             // the fizz sound's pitch
@@ -600,13 +639,32 @@ impl World {
         }
         l.walk_progress += (walking - l.walk_progress) * 0.3f32;
         let moved = match mob {
-            Some(m) => {
+            Some(m) if l.ai_enabled => {
                 m.body_control_tick(e, l);
                 movement
             }
-            None => {
-                let _ = body;
-                panic!("bodyMovement of the old AI is not ported")
+            _ => {
+                assert!(!l.ai_enabled, "bodyMovement without a mob is not ported");
+                // LivingEntity.bodyMovement(yaw, movement)
+                let d = wrap_degrees_f(body - l.body_yaw);
+                l.body_yaw += d * 0.3f32;
+                let mut turn = wrap_degrees_f(e.yaw - l.body_yaw);
+                let flip = turn < -90.0f32 || turn >= 90.0f32;
+                if turn < -75.0f32 {
+                    turn = -75.0f32;
+                }
+                if turn >= 75.0f32 {
+                    turn = 75.0f32;
+                }
+                l.body_yaw = e.yaw - turn;
+                if turn * turn > 2500.0f32 {
+                    l.body_yaw += turn * 0.2f32;
+                }
+                if flip {
+                    -movement
+                } else {
+                    movement
+                }
             }
         };
         while e.yaw - l.last_yaw < -180.0f32 {
@@ -814,10 +872,16 @@ impl World {
             MobKind::Sheep => (8.0, 0.23f32 as f64, 0.9, 1.3),
             MobKind::Zombie => (20.0, 0.23f32 as f64, 0.6, 1.8),
             MobKind::Skeleton | MobKind::Creeper => (20.0, 0.25, 0.6, 1.8),
+            MobKind::Spider => (16.0, 0.8f32 as f64, 1.4, 0.9),
         };
         let mut living = LivingBase::new(health, base.yaw, f1, f2, self.entity_randoms);
         living.movement_speed = speed;
-        let monster = matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper);
+        let monster = matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider);
+        if kind == MobKind::Spider {
+            living.ai_enabled = false;
+            living.climbs_walls = true;
+            base.ignores_cobweb = true;
+        }
         living.ambient_interval = if monster { 80 } else { 120 };
         if kind == MobKind::Creeper {
             living.creeper_fuse = Some(0);
@@ -836,6 +900,7 @@ impl World {
             MobKind::Zombie => Loot::Zombie,
             MobKind::Skeleton => Loot::Skeleton,
             MobKind::Creeper => Loot::Creeper,
+            MobKind::Spider => Loot::Spider,
         };
         living.fall_damage = kind != MobKind::Chicken;
         let mut lay_egg_cooldown = 0;
@@ -851,7 +916,7 @@ impl World {
         let goals: Vec<(i32, Goal)> = match kind {
             MobKind::Chicken => vec![
                 (0, Goal::Swim),
-                (1, Goal::EscapeDanger),
+                (1, Goal::EscapeDanger { speed: 1.4, target: (0.0, 0.0, 0.0) }),
                 (2, Goal::AnimalBreed),
                 (3, Goal::Tempt { delay: 0 }),
                 (4, Goal::FollowParent),
@@ -861,7 +926,7 @@ impl World {
             ],
             MobKind::Pig => vec![
                 (0, Goal::Swim),
-                (1, Goal::EscapeDanger),
+                (1, Goal::EscapeDanger { speed: 1.25, target: (0.0, 0.0, 0.0) }),
                 (2, Goal::PlayerControl),
                 (3, Goal::AnimalBreed),
                 (4, Goal::Tempt { delay: 0 }),
@@ -873,7 +938,7 @@ impl World {
             ],
             MobKind::Cow => vec![
                 (0, Goal::Swim),
-                (1, Goal::EscapeDanger),
+                (1, Goal::EscapeDanger { speed: 2.0, target: (0.0, 0.0, 0.0) }),
                 (2, Goal::AnimalBreed),
                 (3, Goal::Tempt { delay: 0 }),
                 (4, Goal::FollowParent),
@@ -883,7 +948,7 @@ impl World {
             ],
             MobKind::Sheep => vec![
                 (0, Goal::Swim),
-                (1, Goal::EscapeDanger),
+                (1, Goal::EscapeDanger { speed: 1.25, target: (0.0, 0.0, 0.0) }),
                 (2, Goal::AnimalBreed),
                 (3, Goal::Tempt { delay: 0 }),
                 (4, Goal::FollowParent),
@@ -892,6 +957,8 @@ impl World {
                 (7, Goal::LookAtPlayer),
                 (8, look_around()),
             ],
+            // the spider uses the old AI: no goals
+            MobKind::Spider => Vec::new(),
             // (its target goals - revenge, players, villagers - never start without players or attackers)
             MobKind::Zombie => vec![
                 (0, Goal::Swim),
@@ -944,6 +1011,8 @@ impl World {
             in_love: 0,
             breeding_ticks: 0,
             eat_grass_timer: 0,
+            old_path: None,
+            fast_movement_cooldown: 0,
         }
     }
 
@@ -980,11 +1049,17 @@ impl World {
         let kind = c.kind;
         match kind {
             MobKind::Zombie | MobKind::Skeleton => self.zombie_mob_tick_head(&mut c.base, &mut c.living, true),
-            MobKind::Creeper => self.zombie_mob_tick_head(&mut c.base, &mut c.living, false),
+            MobKind::Creeper | MobKind::Spider => self.zombie_mob_tick_head(&mut c.base, &mut c.living, false),
             _ => {}
         }
-        let PathMob { base, living, mob, nav, mv, look, goals, age, in_love, eat_grass_timer, .. } = c;
+        let PathMob { base, living, mob, nav, mv, look, goals, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, .. } = c;
         self.living_mob_tick(base, living, |w, e, l| {
+            if !l.ai_enabled {
+                // LivingEntity.mobTick's old AI: aiTick(), then headYaw = yaw
+                w.old_ai_tick(e, l, old_path, fast_movement_cooldown);
+                l.head_yaw = e.yaw;
+                return;
+            }
             if kind == MobKind::Sheep {
                 // SheepEntity.serverTickAi: the eat-grass goal's timer first
                 *eat_grass_timer = goals.goals.iter().find_map(|(_, g)| match g {
@@ -994,11 +1069,15 @@ impl World {
             }
             w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, *age, in_love);
         });
-        if matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper) {
+        if matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider) {
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
             // MonsterEntity.tick: peaceful removes monsters
             if self.difficulty == 0 {
                 c.base.removed = true;
+            }
+            if kind == MobKind::Spider {
+                // SpiderEntity.tick: setClimbingWall(collidingHorizontally)
+                c.living.climbing_wall = c.base.colliding_horizontally;
             }
             return;
         }
@@ -1094,11 +1173,121 @@ impl World {
                     drops.push(crate::item::ItemStack::new(289, 1, 0));
                 }
             }
+            Loot::Spider => {
+                let n = r.next_int_bounded(3);
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(287, 1, 0));
+                }
+            }
         }
         // (each drop is made as its kind computes it: the item entities follow the draws above, which no other
         // Random interleaves)
         for d in drops {
             self.entity_drop_stack(e, d, 0.0);
+        }
+    }
+
+    /// `PathFinderMobEntity.aiTick` (the old AI; no players, so no walk target): the wandering path (10 candidate
+    /// spots, the most favoured), following it node by node with the yaw turned at most 30 per tick, jumping when the
+    /// next node is higher or the mob is blocked or swimming; without a path (or 1 tick in 100) `MobEntity.aiTick`
+    /// (random turns). `findTarget()` of a spider needs a player: none.
+    fn old_ai_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, path: &mut Option<super::ai::Path>, fast_cooldown: &mut i32) {
+        if *fast_cooldown > 0 {
+            *fast_cooldown -= 1;
+            assert!(*fast_cooldown != 0, "a fleeing mob's speed bonus ending is not ported");
+        }
+        // (stoppedMoving is false; the walk target stays null) the wandering path: a new one on 1 tick in 180 (none
+        // yet) or 120, unless the mob has been away from players for 100 ticks
+        let rolled = (path.is_none() && l.random.next_int_bounded(180) == 0) || l.random.next_int_bounded(120) == 0 || *fast_cooldown > 0;
+        if rolled && l.far_from_player_ticks < 100 {
+            self.old_ai_update_wandering_path(e, l, path);
+        }
+        let feet = floor_d(e.shape.min_y + 0.5);
+        let in_water = l.in_water;
+        let in_lava = self.is_in_lava(e);
+        l.pitch = 0.0;
+        if path.is_some() && l.random.next_int_bounded(100) != 0 {
+            let width2 = (e.width * 2.0f32) as f64;
+            let p = path.as_mut().expect("some");
+            let mut cur = Some(p.pos(e.width, p.current));
+            while let Some((cx, _cy, cz)) = cur {
+                let (dx, dy, dz) = (cx - e.x, 0.0, cz - e.z);
+                if !(dx * dx + dy * dy + dz * dz < width2 * width2) {
+                    break;
+                }
+                p.current += 1;
+                if p.is_done() {
+                    cur = None;
+                    *path = None;
+                    break;
+                }
+                cur = Some(p.pos(e.width, p.current));
+            }
+            l.jumping = false;
+            if let Some((cx, cy, cz)) = cur {
+                let dx = cx - e.x;
+                let dz = cz - e.z;
+                let dy = cy - feet as f64;
+                let target = (mc_jvm::strict_trig::atan2(dz, dx) * 180.0 / PI_F) as f32 - 90.0f32;
+                let mut turn = wrap_degrees_f(target - e.yaw);
+                l.forward_speed = l.movement_speed as f32;
+                if turn > 30.0f32 {
+                    turn = 30.0f32;
+                }
+                if turn < -30.0f32 {
+                    turn = -30.0f32;
+                }
+                e.yaw += turn;
+                if dy > 0.0 {
+                    l.jumping = true;
+                }
+            }
+            if e.colliding_horizontally && path.is_none() {
+                l.jumping = true;
+            }
+            if l.random.next_float() < 0.8f32 && (in_water || in_lava) {
+                l.jumping = true;
+            }
+        } else {
+            // MobEntity.aiTick (LivingEntity.aiTick first: the counter), then the path is dropped
+            l.far_from_player_ticks += 1;
+            l.sideways_speed = 0.0;
+            l.forward_speed = 0.0;
+            if l.random.next_float() < 0.02f32 {
+                // getNearestPlayer(8): none
+                l.rotation_speed = (l.random.next_float() - 0.5f32) * 20.0f32;
+            }
+            if l.random.next_float() < 0.05f32 {
+                l.rotation_speed = (l.random.next_float() - 0.5f32) * 20.0f32;
+            }
+            e.yaw += l.rotation_speed;
+            l.pitch = 0.0;
+            if in_water || in_lava {
+                l.jumping = l.random.next_float() < 0.8f32;
+            }
+            *path = None;
+        }
+    }
+
+    /// `PathFinderMobEntity.updateWanderingPath`: 10 random spots within 6 (x, z) and 3 (y), the most favoured (strictly
+    /// better), a path to it of range 10 (doors passable, not floating, swimming).
+    fn old_ai_update_wandering_path(&mut self, e: &mut EntityBase, l: &mut LivingBase, path: &mut Option<super::ai::Path>) {
+        let mut found = None;
+        let mut best = -99999.0f32;
+        for _ in 0..10 {
+            let x = floor_d(e.x + l.random.next_int_bounded(13) as f64 - 6.0);
+            let y = floor_d(e.y + l.random.next_int_bounded(7) as f64 - 3.0);
+            let z = floor_d(e.z + l.random.next_int_bounded(13) as f64 - 6.0);
+            let f = self.monster_pathfinding_favor(x, y, z);
+            if f > best {
+                best = f;
+                found = Some((x, y, z));
+            }
+        }
+        if let Some((x, y, z)) = found {
+            let mut nav = Navigation::new(10.0);
+            nav.can_swim = true;
+            *path = self.find_path_to(e, l.in_water, &nav, x, y, z, 10.0, 3);
         }
     }
 
@@ -1226,10 +1415,16 @@ impl World {
     fn goal_can_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &mut Goal) -> bool {
         match goal {
             Goal::Swim => l.in_water || self.is_in_lava(e),
-            // no attacker, not burning
-            Goal::EscapeDanger => {
-                assert!(e.on_fire_timer <= 0, "a burning animal fleeing is not ported");
-                false
+            // no attacker (damage never has one here); burning: a spot within 5 x 4 favoured by the kind
+            Goal::EscapeDanger { target, .. } => {
+                if e.on_fire_timer <= 0 {
+                    return false;
+                }
+                let Some((x, y, z)) = self.target_finder(e, l, 5, 4, |w, x, y, z| w.animal_pathfinding_favor(x, y, z)) else {
+                    return false;
+                };
+                *target = (x as f64, y as f64, z as f64);
+                true
             }
             // no rider; not in love; an adult
             Goal::PlayerControl | Goal::AnimalBreed | Goal::FollowParent => false,
@@ -1325,6 +1520,7 @@ impl World {
     fn goal_should_continue(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &Goal) -> bool {
         match goal {
             Goal::Swim => l.in_water || self.is_in_lava(e),
+            Goal::EscapeDanger { .. } => !nav.is_done(),
             Goal::WanderAround { .. } => !nav.is_done(),
             Goal::LookAround { time, .. } => *time >= 0,
             Goal::EatGrass { timer } => *timer > 0,
@@ -1345,6 +1541,10 @@ impl World {
     fn goal_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, goal: &mut Goal) {
         match goal {
             Goal::Swim => {}
+            Goal::EscapeDanger { speed, target } => {
+                let ((x, y, z), s) = (*target, *speed);
+                self.nav_move_to(e, l, nav, x, y, z, s, 3);
+            }
             Goal::WanderAround { speed, target } => {
                 let ((x, y, z), s) = (*target, *speed);
                 self.nav_move_to(e, l, nav, x, y, z, s, 3);

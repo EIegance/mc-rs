@@ -65,7 +65,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers") || args[3].equals("bats") || args[3].equals("chickens") || args[3].equals("animals") || args[3].equals("zombies") || args[3].equals("monsters") || args[3].equals("redstone")) ? args[3] : "")));
+                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers") || args[3].equals("bats") || args[3].equals("chickens") || args[3].equals("animals") || args[3].equals("zombies") || args[3].equals("monsters") || args[3].equals("redstone") || args[3].equals("spiders") || args[3].equals("hazards")) ? args[3] : "")));
         boolean endWorld = args.length > 1 && args[1].equals("endworld");
         if (endWorld) {
             // Mode "endworld" (suite worldend): raw chunks from a fresh TheEndChunkGenerator (endraw), then the End's
@@ -272,8 +272,10 @@ public final class ServerProbe {
         boolean animals = variant.equals("animals");
         boolean zombies = variant.equals("zombies");
         boolean monsters = variant.equals("monsters");
-        boolean chickens = variant.equals("chickens") || animals || zombies || monsters;
+        boolean chickens = variant.equals("chickens") || animals || zombies || monsters || variant.equals("spiders") || variant.equals("hazards");
         boolean redstone = variant.equals("redstone");
+        boolean spiders = variant.equals("spiders");
+        boolean hazards = variant.equals("hazards");
         boolean circuits = variant.equals("circuits") || furnaces || hoppers || dispensers || bats || chickens || redstone;
         if (circuits) {
             // the scheduled ticks generation left (hundreds of thousands, at most 1000 per tick) would delay every
@@ -295,6 +297,8 @@ public final class ServerProbe {
             else if (zombies) zombieSetups(world, lines);
             else if (monsters) monsterSetups(world, lines);
             else if (redstone) redstoneSetups(world, lines);
+            else if (spiders) spiderSetups(world, lines);
+            else if (hazards) hazardSetups(world, lines);
             else if (chickens) chickenSetups(world, lines);
             else circuitSetups(world, lines);
         }
@@ -1007,6 +1011,7 @@ public final class ServerProbe {
                 : kind == 3 ? new net.minecraft.entity.living.mob.passive.animal.SheepEntity(world)
                 : kind == 4 ? new net.minecraft.entity.living.mob.monster.ZombieEntity(world)
                 : kind == 5 ? new net.minecraft.entity.living.mob.monster.SkeletonEntity(world)
+                : kind == 7 ? new net.minecraft.entity.living.mob.monster.SpiderEntity(world)
                 : new net.minecraft.entity.living.mob.monster.CreeperEntity(world);
         e.setPosition(c[1] + 0.5, c[2], c[3] + 0.5);
         world.addEntity(e);
@@ -1536,6 +1541,111 @@ public final class ServerProbe {
 
     private static void set(net.minecraft.world.World world, java.util.List<String> lines, int x, int y, int z, int id) {
         set(world, lines, x, y, z, id, 0);
+    }
+
+    /**
+     * The spider pens of option "spiders" (Random(102)): 12 walled pens (walls 3 high, some roofed), cobwebs, a pool,
+     * stone blocks to climb; 2 to 5 spiders each in waves up to tick 900, a third dropped from the air (D82).
+     */
+    static void spiderSetups(net.minecraft.world.World world, java.util.List<String> lines) {
+        java.util.Random r = new java.util.Random(102);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        for (int k = 80; k < 92; k++) {
+            int ax = sx - 60 + 11 * (k % 10), az = sz - 40 + 11 * (k / 10);
+            boolean roof = k % 3 == 0;
+            for (int x = ax; x <= ax + 8; x++)
+                for (int z = az; z <= az + 8; z++) {
+                    boolean wall = x == ax || x == ax + 8 || z == az || z == az + 8;
+                    set(world, lines, x, 199, z, 1, 0);
+                    set(world, lines, x, 200, z, wall || r.nextInt(6) == 0 ? 1 : 2, 0);
+                    if (wall) for (int y = 201; y <= 203; y++) set(world, lines, x, y, z, 1, 0);
+                    if (roof) set(world, lines, x, 218, z, 1, 0);
+                }
+            int stones = r.nextInt(5);
+            for (int j = 0; j < stones; j++) {
+                int x = ax + 1 + r.nextInt(7), z = az + 1 + r.nextInt(7);
+                set(world, lines, x, 201, z, 1, 0);
+                if (r.nextBoolean()) set(world, lines, x, 202, z, 1, 0);
+            }
+            for (int j = 0; j < 2 + r.nextInt(3); j++) {
+                int x = ax + 1 + r.nextInt(7), z = az + 1 + r.nextInt(7);
+                set(world, lines, x, 201, z, 30, 0);
+            }
+            if (r.nextInt(3) == 0) {
+                int x = ax + 1 + r.nextInt(6), z = az + 1 + r.nextInt(6);
+                for (int dx = 0; dx < 2; dx++)
+                    for (int dz = 0; dz < 2; dz++) {
+                        set(world, lines, x + dx, 201, z + dz, 0, 0);
+                        set(world, lines, x + dx, 200, z + dz, 9, 0);
+                    }
+            }
+            int n = 2 + r.nextInt(4);
+            for (int j = 0; j < n; j++) {
+                int t = 150 * r.nextInt(7);
+                int x = ax + 2 + r.nextInt(5), z = az + 2 + r.nextInt(5);
+                int y = 201 + (r.nextInt(3) == 0 ? 3 + r.nextInt(12) : 0);
+                chickenSpawns.add(new int[]{t, x, y, z, 7});
+                lines.add("circchicken i:" + t + " i:" + x + " i:" + y + " i:" + z + " i:7");
+            }
+        }
+    }
+
+    /**
+     * The hazard pens of option "hazards" (Random(103)): 12 walled pens; pens k % 3 == 0 hold a 2 x 2 pool two deep under
+     * a stone roof (swimmers cannot surface: they drown), k % 3 == 1 a 2 x 2 lava pool, k % 3 == 2 nothing; 3 to 5 mobs
+     * each (chickens, pigs, sheep, zombies, skeletons, spiders), spawned in the pool / lava or in the pen, one below the
+     * world (y -70: the void) in every second pen (D82).
+     */
+    static void hazardSetups(net.minecraft.world.World world, java.util.List<String> lines) {
+        java.util.Random r = new java.util.Random(103);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        int[] kinds = {0, 1, 3, 4, 5, 7};
+        for (int k = 80; k < 92; k++) {
+            int ax = sx - 60 + 11 * (k % 10), az = sz - 40 + 11 * (k / 10);
+            int type = k % 3;
+            for (int x = ax; x <= ax + 8; x++)
+                for (int z = az; z <= az + 8; z++) {
+                    boolean wall = x == ax || x == ax + 8 || z == az || z == az + 8;
+                    set(world, lines, x, 199, z, 1, 0);
+                    set(world, lines, x, 200, z, wall || r.nextInt(5) == 0 ? 1 : 2, 0);
+                    if (wall) for (int y = 201; y <= 203; y++) set(world, lines, x, y, z, 1, 0);
+                }
+            int px = ax + 3 + r.nextInt(3), pz = az + 3 + r.nextInt(3);
+            if (type < 2) {
+                for (int dx = 0; dx < 2; dx++)
+                    for (int dz = 0; dz < 2; dz++) {
+                        set(world, lines, px + dx, 198, pz + dz, 1, 0);
+                        set(world, lines, px + dx, 200, pz + dz, 0, 0);
+                        set(world, lines, px + dx, 199, pz + dz, 0, 0);
+                    }
+                for (int dx = 0; dx < 2; dx++)
+                    for (int dz = 0; dz < 2; dz++) {
+                        if (type == 0) {
+                            set(world, lines, px + dx, 199, pz + dz, 9, 0);
+                            set(world, lines, px + dx, 200, pz + dz, 9, 0);
+                            set(world, lines, px + dx, 201, pz + dz, 1, 0);
+                        } else {
+                            set(world, lines, px + dx, 200, pz + dz, 11, 0);
+                        }
+                    }
+            }
+            int n = 3 + r.nextInt(3);
+            for (int j = 0; j < n; j++) {
+                int t = 100 * r.nextInt(5);
+                int kind = kinds[r.nextInt(kinds.length)];
+                int x, y, z;
+                if (type < 2 && r.nextInt(3) > 0) {
+                    x = px + r.nextInt(2); z = pz + r.nextInt(2);
+                    y = type == 0 ? 199 : 201;
+                } else {
+                    x = ax + 2 + r.nextInt(5); z = az + 2 + r.nextInt(5);
+                    y = 201;
+                }
+                if (j == 0 && k % 2 == 0) y = -70; // the void
+                chickenSpawns.add(new int[]{t, x, y, z, kind});
+                lines.add("circchicken i:" + t + " i:" + x + " i:" + y + " i:" + z + " i:" + kind);
+            }
+        }
     }
 
     static void chickenSetups(net.minecraft.world.World world, java.util.List<String> lines) {

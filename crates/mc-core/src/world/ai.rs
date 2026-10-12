@@ -310,7 +310,9 @@ impl World {
                         if b.material != Material::Lava {
                             return 0;
                         }
-                        panic!("path finding through lava is not ported");
+                        if !self.is_in_lava(e) {
+                            return -2;
+                        }
                     }
                 }
             }

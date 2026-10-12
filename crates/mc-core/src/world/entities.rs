@@ -977,8 +977,10 @@ impl World {
                     match self.get_block(x, y, z) {
                         // onCobwebCollision
                         30 => {
-                            e.in_cobweb = true;
-                            e.fall_distance = 0.0;
+                            if !e.ignores_cobweb {
+                                e.in_cobweb = true;
+                                e.fall_distance = 0.0;
+                            }
                         }
                         88 => {
                             e.velocity_x *= 0.4;
