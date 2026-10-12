@@ -39,6 +39,22 @@ final class ScenarioBow extends Scenario {
         return null;
     }
 
+    /** A yaw (0, 90, 180, 270) towards a solid block level with the shooter's feet that has air above it, so an arrow
+     * shot steeply down that way sticks right next to the shooter on firm ground (there are pits around the spawn). */
+    static float groundYaw(Ctx c) {
+        int fx = net.minecraft.util.math.MathHelper.floor(c.p.x), fy = net.minecraft.util.math.MathHelper.floor(c.p.y), fz = net.minecraft.util.math.MathHelper.floor(c.p.z);
+        for (int k = 0; k < 4; k++) {
+            float yaw = 90.0F * k;
+            int bx = net.minecraft.util.math.MathHelper.floor(c.p.x - Math.sin(Math.toRadians(yaw)) * 0.6);
+            int bz = net.minecraft.util.math.MathHelper.floor(c.p.z + Math.cos(Math.toRadians(yaw)) * 0.6);
+            if (c.world.getBlock(bx, fy - 1, bz) != 0 && c.world.getBlock(bx, fy, bz) == 0 && c.world.getBlock(bx, fy - 1, bz) != 18) {
+                c.lines.add("groundyaw i:" + k + " i:" + c.world.getBlock(bx, fy - 1, bz));
+                return yaw;
+            }
+        }
+        throw new IllegalStateException("no firm ground next to the shooter");
+    }
+
     static void look(Ctx c, float yaw, float pitch) throws Exception {
         net.minecraft.network.packet.PlayerMovePacket.Angles a = new net.minecraft.network.packet.PlayerMovePacket.Angles();
         a.yaw = yaw;
@@ -98,7 +114,7 @@ final class ScenarioBow extends Scenario {
             release(c);
         }
         // a steep shot into the ground at the feet; it is picked up when it stopped shaking
-        if (i == 60) look(c, 0.0F, 60.0F);
+        if (i == 60) look(c, groundYaw(c), 80.0F);
         if (i == 61) useBow(c);
         if (i == 75) release(c);
         // a second medium draw at the pig
