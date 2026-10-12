@@ -24,7 +24,14 @@ LOGIC = [(" && ", " || "), (" || ", " && ")]
 ARITH = [(" += ", " -= "), (" -= ", " += "), (" + ", " - "), (" - ", " + ")]
 INT = re.compile(r"(?<![\w.])(\d+)(?![\w.])")
 FLOAT = re.compile(r"(?<![\w.])(\d+\.\d*[1-9]\d*|\d+\.\d+)(f32|f64)?(?![\w])")
-SKIP = re.compile(r"^\s*(//|use |pub use |mod |#\[|fn |pub fn |pub\(crate\) fn |pub\(super\) fn |impl |\}|\{|let \w+: |const |static )")
+SKIP = re.compile(r"^\s*(//|use |pub use |mod |#\[|fn |pub fn |pub\(crate\) fn |pub\(super\) fn |impl |\}|\{|let \w+: |const |static |pub const |pub static )")
+# struct fields and enum variants with fields (`name: Type,` / `Variant { a: T },`): mutating them does not compile
+DECL = re.compile(r"^\s*(pub(\([a-z]+\))? )?(\w+: [\w&\[(<]|[A-Z]\w* \{ \w+: )")
+
+
+def in_string(code, pos):
+    """Whether position pos of the line is inside a string literal (an odd number of unescaped quotes before it)."""
+    return len(re.findall(r'(?<!\\)"', code[:pos])) % 2 == 1
 
 
 def added_lines(rev, paths):
@@ -52,13 +59,15 @@ def variants(text):
                 found.append(code.replace(a, b, 1))
                 break
     m = FLOAT.search(code)
+    if m and in_string(code, m.start()):
+        m = None
     if m:
         num = m.group(1)
         digits = num.rstrip("0")
         bumped = digits[:-1] + str((int(digits[-1]) + 1) % 10) if digits[-1].isdigit() else digits
         found.append(code[: m.start(1)] + bumped + code[m.end(1):])
     else:
-        m = INT.search(code)
+        m = next((x for x in INT.finditer(code) if not in_string(code, x.start())), None)
         if m and not re.search(r"\[\s*$", code[: m.start()]):
             found.append(code[: m.start()] + str(int(m.group(1)) + 1) + code[m.end():])
     for a, b in ARITH:
@@ -104,7 +113,7 @@ def main(argv):
     cands = []
     files = {}
     for path, lineno, text in added_lines(a.rev, a.path):
-        if not text.strip() or SKIP.match(text):
+        if not text.strip() or SKIP.match(text) or DECL.match(text):
             continue
         if path not in files:
             files[path] = (ROOT / path).read_text(encoding="utf-8").replace("\r\n", "\n").split("\n")
