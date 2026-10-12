@@ -345,7 +345,7 @@ impl Game {
         self.say(t);
     }
 
-    /// One tick of free flight (WASD from the key bindings, jump up, sneak down; Ctrl doubles the speed), the
+    /// One tick of the player body (the vanilla movement of D127 from the key bindings), mining, the
     /// world's tick, and the re-meshing of what changed.
     /// `paused`: the open screen pauses the game (`shouldPauseGame`); the inventory screens do not.
     pub fn tick(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
@@ -1769,8 +1769,8 @@ impl Game {
             }
         } else if self.age < 300 && self.show_tips {
             let mut lines = vec![
-                format!("{} - sandbox build (free camera, no player)", self.name),
-                "WASD walk  Space jump (double-tap: fly, creative)  Shift sneak  Ctrl or double-tap W: sprint  Left click: break  Right click: place".to_string(),
+                format!("{} - sandbox build (vanilla movement, survival mining)", self.name),
+                "WASD walk  Space jump (double-tap: fly, creative)  Shift sneak  Ctrl or double-tap W: sprint  Left click: mine  Right click: place / open".to_string(),
                 "E: inventory  1-9 or wheel: hotbar  F4: creative / survival  P: pause simulation  F3: info  Esc: menu".to_string(),
             ];
             lines.extend(self.notes.iter().cloned());

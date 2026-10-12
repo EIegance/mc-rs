@@ -1,9 +1,11 @@
 # The sandbox build (hands-on testing)
 
-A playable-ish build of the Rust client for trying what the port implements: fly around a **live, ticking** world,
-break and place blocks, pick blocks from a creative inventory, light TNT, flip levers, pour water and lava. There is
-no player body, collision, health, mobs or saving yet. It is a testing tool, not a port of the vanilla UI
-(see D58 in `docs/DECISIONS.md`).
+A playable-ish build of the Rust client for trying what the port implements: walk around a **live, ticking** world
+with a player body (vanilla physics: collision, gravity, sprint, sneak, swimming, ladders, creative flight), break
+blocks (in survival with real mining times, drops and tool wear), place blocks, pick blocks from a creative
+inventory, open crafting tables, chests, furnaces, dispensers, droppers and hoppers, light TNT, flip levers, pour
+water and lava. The body cannot be hurt yet, and there is no health, hunger or saving. It is a
+testing tool, not a port of the vanilla UI (see D58 in `docs/DECISIONS.md`).
 
 ## Run it
 
@@ -20,11 +22,15 @@ no player body, collision, health, mobs or saving yet. It is a testing tool, not
 
 | Input | Action |
 |---|---|
-| W A S D, Space, Shift | fly (Ctrl = faster) - there is no collision |
-| Left click (hold repeats) | break the targeted block (creative: no drops) |
-| Right click | place the selected block / use the item: a lever flips, flint and steel lights TNT or makes fire, buckets pour water / lava |
-| E | creative inventory (click an icon = into the selected slot, 1-9 = into that slot, wheel / arrows = page, right-click a hotbar slot clears it) |
+| W A S D | walk (collision, gravity, swimming, ladders) |
+| Space | jump; in creative, double-tap Space toggles flight (Space up, Shift down while flying) |
+| Shift | sneak: stops at the edges of blocks |
+| Ctrl, or double-tap W | sprint (Ctrl is a non-vanilla extension; 1.6.4 sprints by double-tapping forward) |
+| Left click (hold) | mine the targeted block (see Mining below) |
+| Right click | use the targeted block if it has a use (a lever flips, flint and steel lights TNT or makes fire, a crafting table / chest / furnace / dispenser / dropper / hopper opens its screen, unless sneaking with an item in hand); otherwise place the selected block / item: buckets pour water / lava |
+| E | inventory: creative inventory in creative mode (click an icon = into the selected slot, 1-9 = into that slot, wheel / arrows = page, right-click a hotbar slot clears it), survival inventory otherwise. E or Esc closes an open screen |
 | 1-9, mouse wheel | select the hotbar slot |
+| F4 | switch creative / survival (creative: instant breaking, flight; survival: mining, drops, reach 4.5) |
 | P | pause / resume the simulation |
 | F7 | build a showcase in front of you (see below) |
 | F3 | position, chunk / entity / tick counts, simulation time, the targeted block id:metadata |
@@ -33,9 +39,19 @@ no player body, collision, health, mobs or saving yet. It is a testing tool, not
 The hotbar starts with TNT, a piston, a sticky piston, a redstone block, flint and steel, a water bucket, a lava
 bucket, sand and stone.
 
+## Mining
+
+Survival (F4 off creative): hold the left button on a block and the crack overlay grows until it breaks. The break
+time follows the vanilla tool speed: stone takes ~150 ticks (7.5 s) by hand, ~23 ticks with a wooden pickaxe and
+~8 ticks with an iron pickaxe. Drops appear as item entities that you walk over to pick up into the hotbar; the
+held tool loses durability with each break. Reach is 4.5 blocks.
+
+Creative: a break is instant when the button goes down, then one more every 6 ticks while held, with no drops. A
+sword in hand does not break blocks. Reach is 5.0 blocks.
+
 ## What is live
 
-The world is the ported server world (`mc_core::world::World`), ticked 20 times a second with the camera as the
+The world is the ported server world (`mc_core::world::World`), ticked 20 times a second with the player body as the
 "player" for random ticks, so the verified behaviours run on what you build: liquid flow, falling sand and gravel,
 fire (spread, burning TNT), primed TNT and explosions (with drops as item entities), pistons and sticky pistons
 (redstone block, lever, torch power), powered / activator / detector rails, redstone wire and repeaters, plants and
@@ -44,18 +60,23 @@ saplings growing, snow and ice, weather. Chunks around you are generated on dema
 F7 builds: a sticky piston next to a redstone block pushing a stone, a TNT stack beside a fire, water and lava on
 ledges, sand above a gap, powered rails with a redstone block, and a lever with a second piston.
 
+Container screens (D129): a crafting table, chest (single or double), furnace, dispenser, dropper and hopper open
+from a right click and act on the world's own contents, so a furnace burns and a hopper moves items while the screen
+is open. Escape or E closes them.
+
 ## What it cannot do (yet)
 
 - **Anything not ported panics inside the port.** The sandbox catches it, shows `Not ported: ...` above the hotbar
   and carries on; the world may then be half-updated. After five failures in a row the simulation pauses (P resumes).
-  Examples: ray tracing through stairs in an explosion, an unported block's drops, hoppers, comparators, mobs.
+  Examples: ray tracing through stairs in an explosion, an unported block's drops, comparators, mobs.
+- The body cannot be hurt (invulnerable), has no health, hunger or fall damage, and does not make sounds.
 - Placing is lenient: only "the target cell is free or replaceable" is checked (no `canBePlaced`), so a torch on air
   just breaks again through its own neighbour update; doors, beds and signs are not offered.
 - The renderer is the preview renderer (D39): flat lighting, simplified shapes (fences are posts, panes are crossed
   plates, rails are flat, a block in transit is not drawn), items are shown as small cubes (non-block items as a plain
   coloured cube), no sky colour changes, no clouds, no particles. Light is not re-propagated in the picture beyond the
   section of a changed block and its face neighbours (the simulation's light is right; the mesh lags).
-- No saving, no multiplayer, no sounds, no inventory beyond the nine-slot hotbar.
+- No saving, no multiplayer, no sounds.
 
 ## Automation (for checking the build without a mouse)
 
@@ -64,6 +85,18 @@ Environment variables, used with `--open new:<seed>` (creates "Preview <seed>") 
 
 - `MC_SANDBOX_DEMO=1` builds the showcase at tick 3 and parks the camera over it.
 - `MC_SANDBOX_TEST=1` places, lights and breaks blocks by script (`Game::scripted_test`).
+- `MC_SANDBOX_MINE=1` survival mining by script: survival mode, a wooden pickaxe, the block under the crosshair
+  becomes stone and is held until it breaks (the crack grows), the cobblestone drop is picked up into the hotbar
+  (`Game::scripted_mine`; it prints `[mine]` lines).
 - `MC_SANDBOX_INVENTORY=1` opens the creative inventory as soon as the world is up.
 - `MC_SANDBOX_DEBUG=1` shows the F3 lines from the start.
 - `MC_SANDBOX_RAYDEBUG=1` prints the voxels the aiming ray visits.
+
+Command-line flags:
+
+- `--gui creative[:TAB]|inventory|survival` opens that inventory once in the world (survival switches the sandbox to
+  survival mode).
+- `--gui crafting|chest|doublechest|furnace|dispenser|dropper|hopper` builds that block in front of the camera and
+  opens its screen (for screenshots of the container screens).
+- `--no-tips` hides the controls tip in the top left (for screenshots).
+- `--mouse X,Y` keeps the cursor at window pixel X,Y (for screenshots of hover states).
