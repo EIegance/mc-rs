@@ -153,6 +153,10 @@ impl World {
     /// items as entities - with the block object's own unseeded Random, not modelled - and
     /// `updateNeighborComparators` with the old block), then `BlockWithBlockEntity.onRemoved` -> `removeBlockEntity`.
     pub(super) fn block_entity_on_removed(&mut self, x: i32, y: i32, z: i32, old: i32) {
+        if old == 84 {
+            // JukeboxBlock.onRemoved: removeRecord, then BlockWithBlockEntity.onRemoved
+            self.jukebox_remove_record(x, y, z);
+        }
         // FurnaceBlock.onRemoved with ignoreBlockRemoval set (a lit-state swap) drops nothing
         let skip_drops = (old == 61 || old == 62) && self.ignore_furnace_removal;
         if !skip_drops && (old == CHEST || old == 146 || old == DISPENSER || old == 158 || old == 61 || old == 62 || old == 154) {

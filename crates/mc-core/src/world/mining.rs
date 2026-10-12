@@ -211,14 +211,48 @@ pub enum BlockUse {
 const PLACEABLE: [&str; 8] = ["Block", "DirtBlock", "GrassBlock", "StoneBlock", "SandBlock", "GravelBlock", "GlassBlock", "OreBlock"];
 
 impl World {
+    /// Whether `block_use` at this position needs the player entity (the blocks that read or change it).
+    pub fn block_use_needs_player(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let id = self.get_block(x, y, z);
+        id > 0 && matches!(crate::block::by_id(id).map(|b| b.class), Some("CakeBlock" | "FlowerPotBlock"))
+    }
+
     /// `Block.BY_ID[id].use(...)` for a block that is right-clicked by the player with network id `nid` and yaw `yaw`:
     /// nothing for the plain blocks; a crafting table opens its menu (`openCraftingTableMenu`, the server's part);
-    /// doors, trapdoors, fence gates, levers and buttons switch.
-    pub fn block_use(&mut self, x: i32, y: i32, z: i32, nid: i32, yaw: f32) -> BlockUse {
+    /// doors, trapdoors, fence gates, levers and buttons switch; note blocks, repeaters, comparators, cakes, flower
+    /// pots, jukeboxes and dragon eggs (the cake and the pot read the `player`: see `block_use_needs_player`).
+    pub fn block_use(&mut self, x: i32, y: i32, z: i32, nid: i32, yaw: f32, player: Option<&mut PlayerEntity>) -> BlockUse {
         let id = self.get_block(x, y, z);
         if id > 0 {
             let b = crate::block::by_id(id).expect("a registered block");
             match b.class {
+                "NoteBlock" => {
+                    self.note_use(x, y, z);
+                    return BlockUse::Used;
+                }
+                "RepeaterBlock" => {
+                    self.repeater_use(x, y, z);
+                    return BlockUse::Used;
+                }
+                "ComparatorBlock" => {
+                    self.comparator_use(id == 150, x, y, z);
+                    return BlockUse::Used;
+                }
+                "CakeBlock" => {
+                    self.cake_use(x, y, z, player.expect("the player (block_use_needs_player)"));
+                    return BlockUse::Used;
+                }
+                "FlowerPotBlock" => {
+                    let used = self.flower_pot_use(x, y, z, player.expect("the player (block_use_needs_player)"));
+                    return if used { BlockUse::Used } else { BlockUse::Nothing };
+                }
+                "JukeboxBlock" => {
+                    return if self.jukebox_use(x, y, z) { BlockUse::Used } else { BlockUse::Nothing };
+                }
+                "DragonEggBlock" => {
+                    self.dragon_egg_teleport(x, y, z);
+                    return BlockUse::Used;
+                }
                 "DoorBlock" | "TrapdoorBlock" if b.material == Material::Iron => return BlockUse::Used,
                 "DoorBlock" => {
                     self.door_use(x, y, z, Some(nid));

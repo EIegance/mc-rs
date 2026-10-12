@@ -157,6 +157,8 @@ impl World {
             }
             // FallingBlock.neighborChanged: scheduleTick(getTickRate() = 2)
             12 | 13 => self.schedule_tick(x, y, z, id, 2, 0),
+            // DragonEggBlock.neighborChanged: scheduleTick(getTickRate() = 5)
+            122 => self.schedule_tick(x, y, z, id, 5, 0),
             // PlantBlock.neighborChanged -> canSurviveOrBreak: dropItems (entities), setBlock(0, flag 2)
             _ if PLANTS.contains(&id) => {
                 if !crate::block_logic::can_survive(self, id, x, y, z) {
@@ -283,6 +285,7 @@ impl World {
             // LiquidSourceBlock.tick: nothing for water
             9 => {}
             12 | 13 => self.falling_block_try_fall(id, x, y, z),
+            122 => self.dragon_egg_try_fall(x, y, z),
             11 => self.lava_source_tick(x, y, z, random),
             131 => self.hook_tick(x, y, z),
             132 => self.tripwire_tick(x, y, z),

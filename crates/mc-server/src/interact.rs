@@ -441,7 +441,14 @@ impl Net {
                 // interactionManager.useBlock (not sneaking): the block's use(), then the item's useOn
                 use mc_core::world::mining::BlockUse;
                 // (not sneaking, or nothing in hand: the block's use() comes first)
-                let used = if !sneaking || held_id.is_none() { world.block_use(x, y, z, self.players[idx].network_id, yaw) } else { BlockUse::Nothing };
+                let nid = self.players[idx].network_id;
+                let used = if sneaking && held_id.is_some() {
+                    BlockUse::Nothing
+                } else if world.block_use_needs_player(x, y, z) {
+                    with_player(world, eid, |w, p| w.block_use(x, y, z, nid, yaw, Some(p)))
+                } else {
+                    world.block_use(x, y, z, nid, yaw, None)
+                };
                 // (the sounds and events of the use go out as they happen, before the block updates below)
                 self.drain_entity_events(world);
                 if used == BlockUse::OpenCraftingTable {
@@ -459,7 +466,13 @@ impl Net {
                     let (used, editing) = with_player(world, eid, |w, p| {
                         let mut st = p.inventory.items[sel].take().expect("the held stack");
                         // SignItem.useOn (the sign editor is opened for the player), else BlockItem.useOn
-                        let (used, editing) = if st.id == 323 { w.sign_item_use_on(p, &mut st, x, y, z, face) } else { (w.block_item_use_on(p, &mut st, x, y, z, face), None) };
+                        let (used, editing) = if st.id == 323 {
+                            w.sign_item_use_on(p, &mut st, x, y, z, face)
+                        } else if (2256..=2267).contains(&st.id) {
+                            (w.music_disc_use_on(&mut st, x, y, z), None)
+                        } else {
+                            (w.block_item_use_on(p, &mut st, x, y, z, face), None)
+                        };
                         p.inventory.items[sel] = Some(st);
                         (used.then_some(sel), editing)
                     });

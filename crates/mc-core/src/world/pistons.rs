@@ -88,8 +88,19 @@ impl World {
         }
         match e.block {
             STICKY_PISTON | PISTON => self.piston_do_event(e.block, e.x, e.y, e.z, e.kind, e.data),
-            // NoteBlock.doEvent: the sound and particle (clients only)
-            25 => true,
+            // NoteBlock.doEvent: the sound (3.0F volume, pitch 2^((note - 12) / 12)); the particle is the clients' only
+            25 => {
+                let pitch = 2.0f64.powf((e.data - 12) as f64 / 12.0) as f32;
+                let name = match e.kind {
+                    1 => "note.bd",
+                    2 => "note.snare",
+                    3 => "note.hat",
+                    4 => "note.bassattack",
+                    _ => "note.harp",
+                };
+                self.entity_notify(EntityEvent::Sound { name, x: e.x as f64 + 0.5, y: e.y as f64 + 0.5, z: e.z as f64 + 0.5, volume: 3.0f32, pitch, except: None });
+                true
+            }
             54 | 146 => self.chest_do_event(e.x, e.y, e.z, e.kind, e.data),
             other => panic!("Block.doEvent of block {other} not ported yet"),
         }
