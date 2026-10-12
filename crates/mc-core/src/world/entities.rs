@@ -68,7 +68,12 @@ impl World {
     /// entity list. An item entity then gets what vanilla leaves to `Math.random` and its unseeded `Random` pinned as
     /// the oracle does (ServerProbe.ItemPinner): the k-th item's yaw and x / z velocity from `new Random(9000 + k)`,
     /// its own Random seeded with k; the spawn is listed in [`World::item_spawns`].
-    pub fn add_entity(&mut self, mut e: Entity) -> bool {
+    pub fn add_entity(&mut self, e: Entity) -> bool {
+        self.add_entity_id(e).is_some()
+    }
+
+    /// [`World::add_entity`], returning the entity's world id (the `entity_map` key) when it was added.
+    pub fn add_entity_id(&mut self, mut e: Entity) -> Option<u64> {
         // the entity was constructed (its own Random took the next seed) whether or not adding succeeds
         self.entity_randoms += 1;
         e.base_mut().network_id = self.next_network_id;
@@ -106,7 +111,7 @@ impl World {
         let unpinned_item_velocity = matches!(&e, Entity::Item(it) if it.base.velocity_y == 0.2f32 as f64);
         let (cx, cz) = (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0));
         if !self.is_chunk_loaded_at(cx, cz) {
-            return false;
+            return None;
         }
         self.next_entity_id += 1;
         e.base_mut().id = self.next_entity_id;
@@ -136,7 +141,7 @@ impl World {
         } else {
             self.pin_after_notify(id, unpinned_item_velocity);
         }
-        true
+        Some(id)
     }
 
     /// What the oracle's ItemPinner does after the server's listener saw an entity added (see `add_entity`).
@@ -167,6 +172,27 @@ impl World {
                 self.item_spawns.push((it.stack.id, it.stack.metadata, it.stack.size));
             }
             _ => {}
+        }
+        // what the creator added to the item's velocity after `addEntity` (a sheared sheep's wool) lands after the pin
+        if let Some(i) = self.pending_item_deltas.iter().position(|d| d.0 == id) {
+            let (_, dx, dy, dz) = self.pending_item_deltas.remove(i);
+            if let Some(Entity::Item(it)) = self.entity_map.get_mut(&id) {
+                it.base.velocity_x += dx;
+                it.base.velocity_y += dy;
+                it.base.velocity_z += dz;
+            }
+        }
+    }
+
+    /// `item.velocityX += dx` ... for an item entity the creator just added: at once when the oracle's pin already
+    /// ran, else after it (see [`World::pending_pins`]).
+    pub(super) fn add_item_velocity(&mut self, id: u64, dx: f64, dy: f64, dz: f64) {
+        if self.pending_pins.iter().any(|p| p.0 == id) {
+            self.pending_item_deltas.push((id, dx, dy, dz));
+        } else if let Some(Entity::Item(it)) = self.entity_map.get_mut(&id) {
+            it.base.velocity_x += dx;
+            it.base.velocity_y += dy;
+            it.base.velocity_z += dz;
         }
     }
 
@@ -463,12 +489,18 @@ impl World {
 
     /// `Entity.dropItem(stack, offsetY)`: an item entity at the entity's position (y + offset), pickup delay 10.
     pub(super) fn entity_drop_stack(&mut self, b: &EntityBase, stack: ItemStack, offset_y: f32) {
+        self.entity_drop_stack_id(b, stack, offset_y);
+    }
+
+    /// [`World::entity_drop_stack`], returning the new item's world id (None when nothing was dropped or the entity
+    /// could not be added).
+    pub(super) fn entity_drop_stack_id(&mut self, b: &EntityBase, stack: ItemStack, offset_y: f32) -> Option<u64> {
         if stack.size == 0 {
-            return;
+            return None;
         }
         let mut e = ItemEntity::new(b.x, b.y + offset_y as f64, b.z, stack);
         e.pickup_delay = 10;
-        self.add_entity(Entity::Item(e));
+        self.add_entity_id(Entity::Item(e))
     }
 
     /// `World.canPlace(block, x, y, z, true, 1, null, null)` for sand and gravel (collision checks skipped): the

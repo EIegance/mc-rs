@@ -808,7 +808,7 @@ impl World {
 
     /// `Entity.playSound(name, volume, pitch)` of a mob: `World.playSound(entity, ...)`, heard by every player.
     /// A player's own sounds (`PlayerEntity.playSound`: `World.playSound(PlayerEntity, ...)`) go to the others only.
-    fn living_sound(&mut self, e: &EntityBase, name: &'static str, volume: f32, pitch: f32) {
+    pub(super) fn living_sound(&mut self, e: &EntityBase, name: &'static str, volume: f32, pitch: f32) {
         let (x, y, z) = (e.x, e.y - e.eye_height as f64, e.z);
         let except = self.player_ids.contains(&e.id).then_some(e.network_id);
         self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except });

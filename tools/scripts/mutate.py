@@ -10,6 +10,8 @@ FAILED" (or a timeout); SURVIVED on "test result: ok."; COMPILE-ERROR / NO-RESUL
 Usage:
   python -I tools/scripts/mutate.py MUTANTS.py --cmd "cargo test -p mc-server --release --test oracle_breed" [-n 6]
   python -I tools/scripts/mutate.py MUTANTS.py --test mc-server/oracle_breed [--test mc-core/oracle_ticks] [-n 6]
+  python -I tools/scripts/mutate.py MUTANTS.py --testpar "-p mc-server" [-j 8] [-n 3]
+      every test the testpar arguments select, in parallel per mutant (-j each), stopping at the first failure
 
 Release builds are incremental here (CARGO_PROFILE_RELEASE_INCREMENTAL): a mutant recompiles only what it touches.
 Writes U:/mcwt/reports/mutate-<name>.txt; the last line is the summary.
@@ -40,8 +42,12 @@ def main(argv):
     ap.add_argument("--test", action="append", default=[], help="PACKAGE/TESTFILE (repeatable)")
     ap.add_argument("-n", type=int, default=6, help="parallel worktrees")
     ap.add_argument("--timeout", type=int, default=1500)
+    ap.add_argument("--testpar", help="testpar.py arguments: run those tests in parallel per mutant")
+    ap.add_argument("-j", type=int, default=8, help="test processes per worktree with --testpar")
     a = ap.parse_args(argv)
-    if a.cmd:
+    if a.testpar:
+        cmd = None
+    elif a.cmd:
         cmd = a.cmd
     else:
         by_pkg = {}
@@ -54,7 +60,7 @@ def main(argv):
     env["CARGO_PROFILE_RELEASE_INCREMENTAL"] = "true"
     head = worktree.rev_parse("HEAD")
     name = Path(a.mutants).stem
-    print(f"[mutate] {len(muts)} mutants of {head[:8]} on {a.n} worktrees: {cmd}", flush=True)
+    print(f"[mutate] {len(muts)} mutants of {head[:8]} on {a.n} worktrees: {cmd or 'testpar ' + a.testpar}", flush=True)
     t0 = time.time()
     work = [[] for _ in range(a.n)]
     for idx, m in enumerate(muts):
@@ -75,9 +81,22 @@ def main(argv):
                 continue
             p.write_text(s.replace(old, new), encoding="utf-8", newline="\n")
             try:
-                r = subprocess.run(cmd, shell=True, cwd=d, env=wenv, capture_output=True, text=True, encoding="utf-8",
-                                   errors="replace", timeout=a.timeout)
-                out = r.stdout + r.stderr
+                if cmd is None:
+                    tp = [sys.executable, "-I", str(Path(__file__).resolve().parent / "testpar.py"), "--root", str(d),
+                          "--target-dir", wenv["CARGO_TARGET_DIR"], "--profile", "release", "--no-doc", "--fail-fast",
+                          "-j", str(a.j), *a.testpar.split()]
+                    r = subprocess.run(tp, cwd=d, env=wenv, capture_output=True, text=True, encoding="utf-8",
+                                       errors="replace", timeout=a.timeout)
+                    out = r.stdout + r.stderr
+                    # testpar's summary line stands for cargo's
+                    if " failed; build" in out and r.returncode == 1:
+                        out += " test result: FAILED"
+                    elif r.returncode == 0:
+                        out += " test result: ok."
+                else:
+                    r = subprocess.run(cmd, shell=True, cwd=d, env=wenv, capture_output=True, text=True, encoding="utf-8",
+                                       errors="replace", timeout=a.timeout)
+                    out = r.stdout + r.stderr
                 timed_out = False
             except subprocess.TimeoutExpired:
                 out, timed_out = "", True

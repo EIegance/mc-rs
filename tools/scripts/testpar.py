@@ -18,6 +18,7 @@ Usage:
   -p PACKAGE      only these packages (repeatable; default: the workspace)
   --no-doc        skip the doc tests
   --list          print the jobs and exit
+  --fail-fast     start no new test after the first failure (mutation testing)
   --report FILE   write the JSON report there (default: <target-dir>/testpar/report.json)
 
 Prints one line per finished test, failures with their output's tail, a summary, the slowest tests; exit status 0 when
@@ -134,6 +135,7 @@ def main(argv):
     ap.add_argument("--target-dir")
     ap.add_argument("--no-doc", action="store_true")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--fail-fast", action="store_true")
     ap.add_argument("--report")
     a = ap.parse_args(argv)
     profiles = a.profile or ["checked", "release"]
@@ -174,7 +176,11 @@ def main(argv):
     lock = threading.Lock()
     results = []
 
+    stop = []
+
     def run(j):
+        if stop:
+            return None
         # memory: wait while the machine is short, for at most a minute
         need = timings.get(key(j), {}).get("peak_mb", 500)
         for _ in range(120):
@@ -199,6 +205,8 @@ def main(argv):
         ok = rc == 0
         r = {"profile": j["profile"], "name": j["name"], "ok": ok, "secs": round(secs, 2), "peak_mb": peak, "log": str(log)}
         with lock:
+            if not ok and a.fail_fast:
+                stop.append(r)
             results.append(r)
             print(f"[testpar] {'ok  ' if ok else 'FAIL'} {secs:7.1f}s {peak:6d}MB  {j['profile']:8} {j['name']}", flush=True)
         return r

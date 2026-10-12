@@ -3,11 +3,15 @@
 //! resets its flee cooldown and love), the sprint knockback, the overkill achievement, the held item's wear and stats
 //! (`ItemStack.attack`: swords 1, tools 2), the damage-dealt stat, the fatigue.
 //!
-//! Not ported (panics): hitting a player, a monster (it would target the player), enchantments (none exist yet).
+//! Also `PlayerEntity.interact` (D110, D112): feeding animals, shearing a sheep, milking a cow, saddling a pig.
+//!
+//! Not ported (panics): hitting a player, a monster (it would target the player), enchantments (none exist yet),
+//! riding a pig.
 
 use super::*;
 use super::mobs::Attacker;
-use crate::entity::{Entity, MobKind, PlayerEntity};
+use crate::entity::{Entity, Loot, MobKind, PlayerEntity};
+use crate::item::ItemStack;
 
 impl World {
     /// `PlayerEntity.attack(target)` for the entity with id `target` (the server already refused items, orbs, arrows
@@ -91,6 +95,20 @@ impl World {
                         p.inventory.items[sel] = None;
                     }
                 }
+                if id == 329 {
+                    // SaddleItem.attack: interact(stack, null, target) saddles a pig that is neither saddled nor a baby
+                    // (one saddle used up); the attack always counts as the item used
+                    if let Entity::PathMob(m) = &mut t {
+                        if m.kind == MobKind::Pig && !m.living.baby && !matches!(m.living.loot, Loot::Pig { saddled: true }) {
+                            m.living.loot = Loot::Pig { saddled: true };
+                            p.inventory.items[sel].as_mut().expect("held").size -= 1;
+                        }
+                    }
+                    self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16908288 + id, amount: 1 });
+                    if p.inventory.items[sel].as_ref().is_some_and(|s| s.size <= 0) {
+                        p.inventory.items[sel] = None;
+                    }
+                }
             }
             // the damage-dealt stat (tenths, Math.round), the fatigue
             let tenths = crate::math_helper::floor_f(total * 10.0f32 + 0.5f32);
@@ -103,31 +121,53 @@ impl World {
     }
 
     /// `PlayerEntity.interact(target)` (a right-click on an entity): `MobEntity.interact` (leads and name tags: not
-    /// ported), the kind's `interactMob` - an animal fed its breeding item (wheat; carrots for pigs; seeds for chickens)
-    /// at age 0 and out of love: one used up (not in creative), love for 600 ticks, entity event 18. Milking, shearing,
-    /// saddles and spawn eggs are not ported; otherwise nothing happens.
+    /// ported), the kind's `interactMob` - a cow given a bucket (milk), a sheep given shears (wool), an animal fed its
+    /// breeding item (wheat; carrots for pigs; seeds for chickens) at age 0 and out of love: one used up (not in
+    /// creative), love for 600 ticks, entity event 18; a saddled pig is ridden (not ported) - and, when that returned
+    /// false, the held item's `interact` (a saddle on a pig). Dyes, curing and spawn eggs are not ported; otherwise
+    /// nothing happens.
     pub fn player_interact_entity(&mut self, p: &mut PlayerEntity, target: u64) {
         let sel = p.selected_slot as usize;
         let held = p.inventory.items[sel].as_ref().map(|s| s.id);
-        let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&target) else {
+        let creative = p.abilities.creative_mode;
+        let Some(Entity::PathMob(m)) = self.entity_map.get(&target) else {
             assert!(held.is_none() || !matches!(self.entity_map.get(&target), Some(Entity::Bat(_))), "using an item on a bat is not ported");
             return;
         };
-        let Some(id) = held else { return };
-        assert!(id != 420 && id != 421, "leads and name tags on mobs are not ported");
         let kind = m.kind;
-        let breeding = match kind {
+        if let Some(id) = held {
+            assert!(id != 420 && id != 421, "leads and name tags on mobs are not ported");
+        }
+        // CowEntity.interactMob: a bucket (not in creative) becomes a milk bucket; true
+        if kind == MobKind::Cow && held == Some(325) && !creative {
+            let st = p.inventory.items[sel].as_mut().expect("held");
+            let was = st.size;
+            st.size -= 1;
+            if was == 1 {
+                p.inventory.items[sel] = Some(ItemStack::new(335, 1, 0));
+            } else {
+                let mut milk = ItemStack::new(335, 1, 0);
+                if !p.inventory.add_item(&mut milk, creative) {
+                    self.player_drop_item(p, ItemStack::new(335, 1, 0));
+                }
+            }
+            return;
+        }
+        // SheepEntity.interactMob: shears on a sheep with wool that is not a lamb; then AnimalEntity.interactMob
+        if kind == MobKind::Sheep && held == Some(359) && !matches!(m.living.loot, Loot::Sheep { sheared: true, .. }) && !m.living.baby {
+            self.sheep_shear(p, target, sel);
+        }
+        let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&target) else { unreachable!("the target") };
+        let breeding = held.is_some_and(|id| match kind {
             MobKind::Pig => id == 391,
             MobKind::Chicken => matches!(id, 295 | 361 | 362 | 372),
             MobKind::Cow | MobKind::Sheep => id == 296,
             _ => false,
-        };
-        assert!(!(kind == MobKind::Cow && id == 325), "milking a cow is not ported");
-        assert!(!(kind == MobKind::Sheep && id == 359), "shearing a sheep is not ported");
-        assert!(!(kind == MobKind::Pig && id == 329), "saddling a pig is not ported");
-        assert!(!(kind == MobKind::Zombie && id == 322), "curing a zombie villager is not ported");
+        });
+        assert!(!(kind == MobKind::Sheep && held == Some(351)), "dyeing a sheep is not ported");
+        assert!(!(kind == MobKind::Zombie && held == Some(322)), "curing a zombie villager is not ported");
         if breeding && m.age == 0 && m.in_love <= 0 {
-            if !p.abilities.creative_mode {
+            if !creative {
                 let st = p.inventory.items[sel].as_mut().expect("held");
                 st.size -= 1;
                 if st.size <= 0 {
@@ -140,6 +180,52 @@ impl World {
             self.entity_notify(EntityEvent::Status { entity: nid, status: 18 });
             return;
         }
-        assert!(id != 383, "spawn eggs on mobs are not ported");
+        // PigEntity.interactMob: a saddled pig that nobody else rides is ridden by the player
+        let pig_saddled = matches!(m.living.loot, Loot::Pig { saddled: true });
+        let pig_baby = m.living.baby;
+        assert!(!(kind == MobKind::Pig && pig_saddled), "riding a pig is not ported");
+        assert!(held != Some(383), "spawn eggs on mobs are not ported");
+        // the held item's interact(player, living): SaddleItem on a pig (true for any pig). In creative it works on a
+        // copy of the stack, so nothing is used up.
+        if kind == MobKind::Pig && held == Some(329) {
+            if !pig_saddled && !pig_baby {
+                m.living.loot = Loot::Pig { saddled: true };
+                if !creative {
+                    p.inventory.items[sel].as_mut().expect("held").size -= 1;
+                }
+            }
+            if !creative && p.inventory.items[sel].as_ref().is_some_and(|s| s.size <= 0) {
+                p.inventory.items[sel] = None;
+            }
+        }
+    }
+
+    /// `SheepEntity.interactMob` shearing: `setSheared(true)`, `1 + nextInt(3)` wool of the sheep's colour dropped one
+    /// metre above it (`dropItem(stack, 1.0F)`), each pushed up / sideways with the sheep's Random right after
+    /// `addEntity` (after the oracle's pin), then the shears wear by 1 and the sheep sounds.
+    fn sheep_shear(&mut self, p: &mut PlayerEntity, target: u64, sel: usize) {
+        let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&target) else { unreachable!("the sheep") };
+        let color = match m.living.loot {
+            Loot::Sheep { color, .. } => color,
+            _ => 0,
+        };
+        m.living.loot = Loot::Sheep { sheared: true, color };
+        let count = 1 + m.living.random.next_int_bounded(3);
+        let base = m.base.clone();
+        for _ in 0..count {
+            let item = self.entity_drop_stack_id(&base, ItemStack::new(35, 1, color & 15), 1.0);
+            let Some(Entity::PathMob(m)) = self.entity_map.get(&target) else { unreachable!("the sheep") };
+            let r = &m.living.random;
+            let dy = (r.next_float() * 0.05f32) as f64;
+            let dx = ((r.next_float() - r.next_float()) * 0.1f32) as f64;
+            let dz = ((r.next_float() - r.next_float()) * 0.1f32) as f64;
+            if let Some(item) = item {
+                self.add_item_velocity(item, dx, dy, dz);
+            }
+        }
+        if self.take_damage_and_break(p, sel, 1) {
+            self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16973824 + 359, amount: 1 });
+        }
+        self.living_sound(&base, "mob.sheep.shear", 1.0f32, 1.0f32);
     }
 }
