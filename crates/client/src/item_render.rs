@@ -648,6 +648,18 @@ impl Shape {
     }
 }
 
+/// `BlockRenderer.renderAsItem(block, metadata, brightness)` for the entity renderers (dropped blocks, primed TNT, the
+/// enderman's block): false when the table has no such block.
+pub fn render_block_as_item(ctx: &mut Ctx, id: i32, meta: i32, brightness: f32) -> bool {
+    match block_gui(id, meta) {
+        Some(b) => {
+            render_as_item(ctx, b, brightness);
+            true
+        }
+        None => false,
+    }
+}
+
 fn translate(x: f32, y: f32, z: f32) {
     unsafe { gl::Translatef(x, y, z) };
 }

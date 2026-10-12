@@ -11,6 +11,8 @@ mod container;
 mod container_screens;
 mod creative;
 mod death;
+mod entity_model;
+mod entity_render;
 mod font;
 mod game;
 mod gui;
