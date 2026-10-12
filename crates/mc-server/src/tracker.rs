@@ -923,7 +923,16 @@ impl Net {
                 })
             }
             Entity::XpOrb(o) => Box::new(AddExperienceOrb { id: b.network_id, x: floor_d(b.x * 32.0), y: floor_d(b.y * 32.0), z: floor_d(b.z * 32.0), xp: o.xp }),
-            Entity::Thrown(_) => panic!("tracking thrown entities is not ported"),
+            // EntityMap / TrackedEntity: an AddEntityPacket of the throwable's type with no data (no velocity)
+            Entity::Thrown(t) => {
+                use mc_core::entity::ThrownKind;
+                let type_ = match t.kind {
+                    ThrownKind::Snowball => 61,
+                    ThrownKind::Egg => 62,
+                    ThrownKind::EnderPearl => 65,
+                };
+                Box::new(add(type_, 0))
+            }
         }
     }
 

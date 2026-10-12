@@ -65,6 +65,8 @@ type MobSetup = Box<dyn Fn(&mut mc_core::entity::PathMob)>;
 
 pub struct Game {
     pub name: String,
+    /// The profile's name (`--username`): the body's name, which decides the skin and cape it wears.
+    local_name: String,
     renderer: WorldRenderer,
     layout: AtlasLayout,
     colors: Arc<Colormaps>,
@@ -157,6 +159,7 @@ impl Game {
         let colors = w.colors.unwrap_or_else(|| Arc::new(Colormaps::load(&mut ctx.res)));
         Self {
             name: w.name,
+            local_name: ctx.local.name.clone(),
             renderer,
             layout: w.layout,
             colors,
@@ -471,7 +474,7 @@ impl Game {
         if self.body.is_none() {
             let Some(w) = self.world.as_mut() else { return };
             let spawn = (self.pos.0.floor() as i32, (self.pos.1 - 1.62).floor() as i32, self.pos.2.floor() as i32);
-            self.body = Some(survival::make_body(w, spawn, creative));
+            self.body = Some(survival::make_body(w, &self.local_name, spawn, creative));
             self.sync_body();
         }
         let Some(w) = self.world.as_mut() else { return };
@@ -798,7 +801,7 @@ impl Game {
                     }
                 }
                 let x = cx + 6.2;
-                let mut p = survival::make_body(w, (x as i32, ground, (cz + z) as i32), true);
+                let mut p = survival::make_body(w, "Player", (x as i32, ground, (cz + z) as i32), true);
                 p.base.eye_height = 0.0;
                 survival::place(&mut p, x, gy, cz + z, 180.0, 0.0);
                 if let Some(eid) = w.add_entity_id(Entity::Player(p)) {

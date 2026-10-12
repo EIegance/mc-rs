@@ -1,18 +1,24 @@
 //! mc-launcher: a small Windows launcher for the 1.6.4 remake.
 //!
-//! Tabs: Play (offline username, build selection - original / named / recompiled Java, Rust port once
-//! playable - play, local dedicated server with live logs), Worlds (import worlds from folders or zips and
-//! player data, with a 1.6.4 compatibility report), NBT viewer. Later phases add instances, mods and the
-//! renderer choice (docs/PROJECT_BRIEF.md Phase 7).
+//! Tabs: Play (offline profile, build selection - original / named / recompiled Java, Rust port - play, local
+//! dedicated server with live logs), Profiles (offline profiles with a skin and a cape, texture packs), Worlds (import
+//! worlds from folders or zips and player data, with a 1.6.4 compatibility report and what the Rust port can load;
+//! open an import in the Rust port), NBT viewer. Later phases add instances, mods and the renderer choice
+//! (docs/PROJECT_BRIEF.md Phase 7).
 
 #![windows_subsystem = "windows"]
 
 mod game;
+mod packs;
+mod profiles;
+mod profiles_tab;
+mod rustreport;
 mod tabs;
 mod worlds;
 
 use eframe::egui;
 use game::{Build, Layout, Running, Settings};
+use profiles::ProfileStore;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -28,6 +34,7 @@ fn main() -> eframe::Result {
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
     Play,
+    Profiles,
     Worlds,
     Nbt,
 }
@@ -36,8 +43,13 @@ struct App {
     tab: Tab,
     worlds: tabs::WorldsTab,
     nbt: tabs::NbtTab,
+    profiles_tab: profiles_tab::ProfilesTab,
     layout: Result<Layout, String>,
     settings: Settings,
+    /// The profiles (`run/profiles.json`).
+    store: ProfileStore,
+    /// The settings as last written, so only changes are saved.
+    saved_settings: String,
     client: Option<Running>,
     server: Option<Running>,
     show_server_log: bool,
@@ -47,22 +59,44 @@ struct App {
 impl App {
     fn new(_ctx: &egui::Context) -> Self {
         let layout = Layout::discover();
-        let settings = layout
+        let mut settings: Settings = layout
             .as_ref()
             .ok()
             .and_then(|l| std::fs::read_to_string(l.settings_file()).ok())
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        let mut store = layout.as_ref().map(|l| ProfileStore::load(&l.run_dir())).unwrap_or_default();
+        if let Ok(l) = &layout {
+            // Profiles began as a username box: the existing name becomes the first profile.
+            if store.profiles.is_empty() {
+                let name = if profiles::validate_name(settings.username.trim()).is_ok() { settings.username.trim().to_string() } else { "Player".into() };
+                let _ = store.create(&l.run_dir(), &name);
+            }
+            sync_profile(&mut settings, &store);
+        }
+        let saved_settings = serde_json::to_string(&settings).unwrap_or_default();
         Self {
             tab: Tab::Play,
             worlds: tabs::WorldsTab::default(),
             nbt: tabs::NbtTab::default(),
+            profiles_tab: profiles_tab::ProfilesTab::default(),
             layout,
             settings,
+            store,
+            saved_settings,
             client: None,
             server: None,
             show_server_log: false,
             error: None,
+        }
+    }
+
+    /// Writes the settings when they changed since the last write.
+    fn persist(&mut self) {
+        let json = serde_json::to_string(&self.settings).unwrap_or_default();
+        if json != self.saved_settings {
+            self.save_settings();
+            self.saved_settings = json;
         }
     }
 
@@ -81,12 +115,31 @@ impl App {
         let connect = (self.settings.join_local_server && server_up).then(|| format!("localhost:{}", self.settings.server_port));
         let ctx2 = ctx.clone();
         let result = layout
-            .client_command(self.settings.build, &self.settings, connect.as_deref())
+            .client_command(self.settings.build, &self.settings, connect.as_deref(), None)
             .and_then(|cmd| Running::spawn(format!("Client - {}", self.settings.build.label()), cmd, move || ctx2.request_repaint()));
         match result {
             Ok(r) => {
                 self.client = Some(r);
                 self.show_server_log = false;
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Starts the Rust port on a save in its saves folder (`open` is `play:<folder>`).
+    fn open_in_rust(&mut self, ctx: &egui::Context, open: &str) {
+        let Ok(layout) = &self.layout else { return };
+        let ctx2 = ctx.clone();
+        let title = format!("Client - Rust port ({})", open.trim_start_matches("play:"));
+        let result = layout
+            .client_command(Build::Rust, &self.settings, None, Some(open))
+            .and_then(|cmd| Running::spawn(title, cmd, move || ctx2.request_repaint()));
+        match result {
+            Ok(r) => {
+                self.client = Some(r);
+                self.show_server_log = false;
+                self.tab = Tab::Play;
                 self.error = None;
             }
             Err(e) => self.error = Some(e),
@@ -110,6 +163,18 @@ impl App {
     }
 }
 
+/// The username is the selected profile's name. Keeps a selection that still exists; otherwise the first profile.
+fn sync_profile(settings: &mut Settings, store: &ProfileStore) {
+    if store.find(&settings.profile).is_none() {
+        if let Some(first) = store.profiles.first() {
+            settings.profile = first.name.clone();
+        }
+    }
+    if store.find(&settings.profile).is_some() {
+        settings.username = settings.profile.clone();
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -123,6 +188,7 @@ impl eframe::App for App {
                 ui.heading("Minecraft 1.6.4 Remake");
                 ui.separator();
                 ui.selectable_value(&mut self.tab, Tab::Play, "Play");
+                ui.selectable_value(&mut self.tab, Tab::Profiles, "Profiles");
                 ui.selectable_value(&mut self.tab, Tab::Worlds, "Worlds");
                 ui.selectable_value(&mut self.tab, Tab::Nbt, "NBT viewer");
             });
@@ -135,15 +201,25 @@ impl eframe::App for App {
             return;
         }
         if self.tab != Tab::Play {
+            let mut action = None;
+            let layout = self.layout.as_ref().unwrap();
+            let run = layout.run_dir();
             egui::CentralPanel::default().show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
+                    Tab::Profiles => {
+                        self.profiles_tab.show(ui, &run, &mut self.store, &mut self.settings);
+                        sync_profile(&mut self.settings, &self.store);
+                    }
                     Tab::Worlds => {
-                        let layout = self.layout.as_ref().unwrap();
-                        self.worlds.show(ui, layout, self.settings.build, self.settings.username.trim());
+                        action = self.worlds.show(ui, layout, self.settings.build, self.settings.username.trim());
                     }
                     _ => self.nbt.show(ui),
                 });
             });
+            if let Some(tabs::WorldsAction::OpenInRust(folder)) = action {
+                self.open_in_rust(ctx, &folder);
+            }
+            self.persist();
             if client_running || server_running {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
@@ -151,10 +227,24 @@ impl eframe::App for App {
         }
 
         egui::Panel::top("settings").show(ui, |ui| {
-            let before = self.settings.clone();
             egui::Grid::new("form").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                ui.label("Username (offline)");
-                ui.text_edit_singleline(&mut self.settings.username);
+                ui.label("Profile");
+                let names: Vec<String> = self.store.profiles.iter().map(|p| p.name.clone()).collect();
+                let mut chosen = None;
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("profile").selected_text(self.settings.profile.as_str()).show_ui(ui, |ui| {
+                        for name in &names {
+                            if ui.selectable_label(self.settings.profile == *name, name.as_str()).clicked() {
+                                chosen = Some(name.clone());
+                            }
+                        }
+                    });
+                    ui.weak("Create or edit profiles on the Profiles tab");
+                });
+                if let Some(name) = chosen {
+                    self.settings.profile = name;
+                    sync_profile(&mut self.settings, &self.store);
+                }
                 ui.end_row();
 
                 ui.label("Build");
@@ -177,18 +267,15 @@ impl eframe::App for App {
                 ui.end_row();
             });
             ui.checkbox(&mut self.settings.join_local_server, "Join the local server when playing");
-            if before.username != self.settings.username
-                || before.build != self.settings.build
-                || before.memory_mb != self.settings.memory_mb
-                || before.server_port != self.settings.server_port
-                || before.join_local_server != self.settings.join_local_server
-            {
-                self.save_settings();
+            if self.settings.build == Build::Rust {
+                ui.weak("The Rust port shows the profile's skin and cape, and the selected texture pack.");
+            } else {
+                ui.weak("Java builds show the texture pack only; skins and capes need Mojang's skin server.");
             }
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let can_play = !client_running && !self.settings.username.trim().is_empty();
+                let can_play = !client_running && self.store.find(&self.settings.profile).is_some();
                 if ui.add_enabled(can_play, egui::Button::new("▶ Play").min_size([110.0, 32.0].into())).clicked() {
                     self.play(ctx);
                 }
@@ -210,6 +297,7 @@ impl eframe::App for App {
             }
             ui.add_space(4.0);
         });
+        self.persist();
 
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {

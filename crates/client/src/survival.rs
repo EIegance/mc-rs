@@ -21,8 +21,8 @@ pub fn set_mode(b: &mut PlayerEntity, creative: bool) {
 /// A body the client drives: `new ServerPlayerEntity` (its spawn search around `spawn`), then the client's view of it: the
 /// eye height 1.62 (`y` is the eye), step height 0.5, nothing it hears or sends. Placed at the feet position the
 /// constructor found; [`place`] moves it.
-pub fn make_body(w: &mut World, spawn: (i32, i32, i32), creative: bool) -> Box<PlayerEntity> {
-    let mut b = Box::new(w.new_server_player("Player", spawn, 10, 0));
+pub fn make_body(w: &mut World, name: &str, spawn: (i32, i32, i32), creative: bool) -> Box<PlayerEntity> {
+    let mut b = Box::new(w.new_server_player(name, spawn, 10, 0));
     let (x, feet, z) = (b.base.x, b.base.shape.min_y, b.base.z);
     b.base.eye_height = 1.62;
     b.base.step_height = 0.5;
@@ -61,7 +61,7 @@ pub fn tick_body(w: &mut World, b: &mut PlayerEntity, walk: &mut WalkClient, key
 /// the experience is not carried over (`copyFrom(player, false)`). Returns the body, standing on the feet position found.
 pub fn respawn(w: &mut World, old: &PlayerEntity, creative: bool) -> Box<PlayerEntity> {
     let spawn = w.spawn_point;
-    let mut b = make_body(w, spawn, creative);
+    let mut b = make_body(w, &old.name, spawn, creative);
     if let Some(pos) = old.spawn_point {
         // PlayerEntity.loadSpawnPoint: the chunks around the bed are loaded
         for (ax, az) in [(-3, -3), (3, -3), (-3, 3), (3, 3)] {
@@ -170,7 +170,7 @@ mod tests {
 
     /// A survival body standing at (8.5, feet, 8.5), out of its spawn protection.
     fn body(w: &mut World, feet: f64) -> Box<PlayerEntity> {
-        let mut b = make_body(w, (8, 63, 8), false);
+        let mut b = make_body(w, "Player", (8, 63, 8), false);
         place(&mut b, 8.5, feet, 8.5, 0.0, 0.0);
         b.spawn_protection_ticks = 0;
         b

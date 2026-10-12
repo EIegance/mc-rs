@@ -7,8 +7,9 @@
 //! Differences from the original (no lightmap texture unit here): the light at the entity scales the vertex colour;
 //! "full bright" layers (spider and enderman eyes) switch the lighting off.
 
-use crate::entity_model::{Anim, Bat, Chicken, Creeper, Humanoid, Quadruped, Slime, Spider, Squid, DEG};
+use crate::entity_model::{Anim, Bat, Chicken, Creeper, Humanoid, Part, Quadruped, Slime, Spider, Squid, DEG};
 use crate::item_render::{self, lighting, RESCALE_NORMAL};
+use crate::skins;
 use crate::Ctx;
 use mc_core::entity::{Entity, EntityBase, LivingBase, Loot, MobKind};
 use mc_core::math_helper::{cos, sin};
@@ -53,6 +54,8 @@ struct Renderers {
     bat: Bat,
     enderman: Humanoid,
     player: Humanoid,
+    /// `HumanoidModel.cape`: the 10x16x1 box at (0,0) of the cape sheet.
+    cape: Part,
 }
 
 impl Renderers {
@@ -76,7 +79,38 @@ impl Renderers {
             bat: Bat::new(),
             enderman: Humanoid::enderman(),
             player: Humanoid::biped(0.0),
+            cape: cape_part(),
         }
+    }
+}
+
+/// `HumanoidModel`'s cape: `addBox(-5, 0, -1, 10, 16, 1)` at texture offset (0, 0) of the 64x32 sheet.
+fn cape_part() -> Part {
+    let mut cape = Part::new((64, 32), 0, 0);
+    cape.add_box(-5.0, 0.0, -1.0, 10, 16, 1, 0.0);
+    cape
+}
+
+/// What `PlayerRenderer` needs of one player for this frame: the skin to bind, whether a cape is drawn and where it
+/// is relative to the player (`capeX - x` and friends, with the tick interpolation), and the swing inputs.
+#[derive(Clone, Copy)]
+pub struct PlayerLook {
+    pub skin: &'static str,
+    pub cape: bool,
+    pub cape_offset: (f64, f64, f64),
+    /// `bob` (interpolated).
+    pub bob: f32,
+    /// `walkDistance` (interpolated). The port keeps no `lastWalkDistance`, so the two ends are equal (a small
+    /// difference in the cape's swing while walking; see the report).
+    pub walk: f32,
+}
+
+/// The texture of a player: the profile's skin for the player with the profile's name, Steve for everyone else.
+fn player_skin(ctx: &Ctx, name: &str) -> &'static str {
+    if ctx.local.skin && name == ctx.local.name {
+        skins::SKIN_KEY
+    } else {
+        "textures/entity/steve.png"
     }
 }
 
@@ -205,7 +239,26 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
             render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright);
         }
         Entity::Bat(b) => render_living(ctx, Kind::Bat { roosting: b.roosting }, &b.base, &b.living, false, d, v, bright),
-        Entity::Player(pl) => render_living(ctx, Kind::Player, &pl.base, &pl.living, false, d, v, bright),
+        Entity::Player(pl) => {
+            // The cape: `PlayerRenderer.renderSpecials`' conditions (a cape exists for this name, the cape bit of the
+            // synced flags byte 16 is clear) and `capeX - x` with the interpolation both ends use.
+            let t = v.partial;
+            let cape_now = (
+                lerp_d(pl.cape[0], pl.cape[3], t),
+                lerp_d(pl.cape[1], pl.cape[4], t),
+                lerp_d(pl.cape[2], pl.cape[5], t),
+            );
+            let own_cape = ctx.local.cape && pl.name == ctx.local.name && pl.player_flags & 2 == 0;
+            ctx.look = Some(PlayerLook {
+                skin: player_skin(ctx, &pl.name),
+                cape: own_cape,
+                cape_offset: (cape_now.0 - p.0, cape_now.1 - p.1, cape_now.2 - p.2),
+                bob: lerp_f(pl.last_bob, pl.bob, t),
+                walk: lerp_f(pl.base.walk_distance, pl.base.walk_distance, t),
+            });
+            render_living(ctx, Kind::Player, &pl.base, &pl.living, false, d, v, bright);
+            ctx.look = None;
+        }
         Entity::Item(it) => render_item(ctx, it, d, v, bright),
         Entity::XpOrb(o) => render_xp_orb(ctx, o, d, v, bright),
         Entity::Arrow(a) => render_arrow(ctx, a, d, v),
@@ -539,12 +592,22 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         gl::Color4f(bright, bright, bright, 1.0);
     }
     // renderModel
-    ctx.bind(k.texture());
+    let texture = match (k, ctx.look) {
+        (Kind::Player, Some(look)) => look.skin,
+        _ => k.texture(),
+    };
+    ctx.bind(texture);
     draw_main(r, &k, &a);
     // the decoration layers
     for layer in 0..4 {
         unsafe { gl::Color4f(bright, bright, bright, 1.0) };
         draw_layer(ctx, r, &k, layer, &a, ticks, bright);
+    }
+    // PlayerRenderer.renderSpecials: the cape
+    if let (Kind::Player, Some(look)) = (k, ctx.look) {
+        if look.cape {
+            draw_cape(ctx, r, &look, l, base.sneaking, t);
+        }
     }
     unsafe { gl::DepthMask(gl::TRUE) };
     // renderMore
@@ -617,6 +680,44 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
 // Items, orbs, arrows, TNT
 
 /// `ItemInHandRenderer.draw(tesselator, u0, v0, u1, v1, width, height, depth)`.
+/// `PlayerRenderer.renderSpecials`' cape: translated 0.125 out, swung by the body yaw and the cape's sideways and
+/// backwards motion (`capeX - x` against the body's direction, times 100), the limb bob and the sneak lean, then the
+/// cape box turned to face out.
+#[allow(clippy::manual_clamp)] // (Java's ifs leave a NaN alone)
+fn draw_cape(ctx: &mut Ctx, r: &mut Renderers, look: &PlayerLook, l: &LivingBase, sneaking: bool, t: f32) {
+    ctx.bind(skins::CAPE_KEY);
+    let (dx, dy, dz) = look.cape_offset;
+    let body_yaw = lerp_f(l.last_body_yaw, l.body_yaw, t);
+    let var15 = sin(body_yaw * std::f32::consts::PI / 180.0) as f64;
+    let var17 = -(cos(body_yaw * std::f32::consts::PI / 180.0) as f64);
+    let mut var19 = dy as f32 * 10.0;
+    if var19 < -6.0 {
+        var19 = -6.0;
+    }
+    if var19 > 32.0 {
+        var19 = 32.0;
+    }
+    let mut var20 = ((dx * var15 + dz * var17) as f32) * 100.0;
+    let var21 = ((dx * var17 - dz * var15) as f32) * 100.0;
+    if var20 < 0.0 {
+        var20 = 0.0;
+    }
+    let mut var43 = var19 + sin(look.walk * 6.0) * 32.0 * look.bob;
+    if sneaking {
+        var43 += 25.0;
+    }
+    unsafe {
+        gl::PushMatrix();
+        gl::Translatef(0.0, 0.0, 0.125);
+        gl::Rotatef(6.0 + var20 / 2.0 + var43, 1.0, 0.0, 0.0);
+        gl::Rotatef(var21 / 2.0, 0.0, 0.0, 1.0);
+        gl::Rotatef(-var21 / 2.0, 0.0, 1.0, 0.0);
+        gl::Rotatef(180.0, 0.0, 1.0, 0.0);
+    }
+    r.cape.render(SCALE);
+    unsafe { gl::PopMatrix() };
+}
+
 fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, height: i32, depth: f32) {
     unsafe {
         gl::Begin(gl::QUADS);
@@ -1009,6 +1110,8 @@ fn render_thrown(ctx: &mut Ctx, t: &mc_core::entity::ThrownEntity, d: (f64, f64,
     let sprite = match t.kind {
         mc_core::entity::ThrownKind::Snowball => "snowball",
         mc_core::entity::ThrownKind::Egg => "egg",
+        // (D141: the ender pearl's sprite; the only client change of that slice, forced by the enum)
+        mc_core::entity::ThrownKind::EnderPearl => "enderpearl",
     };
     ctx.bind_sprite(1, Some(sprite));
     unsafe {

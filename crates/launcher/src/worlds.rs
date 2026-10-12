@@ -41,6 +41,8 @@ pub struct WorldInfo {
     pub warnings: Vec<String>,
     /// Problems that make the world unusable in 1.6.4.
     pub errors: Vec<String>,
+    /// What the Rust port can load from this world (entity kinds, block entities, block ids).
+    pub rust: crate::rustreport::RustReport,
 }
 
 impl WorldInfo {
@@ -186,6 +188,7 @@ impl WorldFiles {
                 }
             }
         }
+        info.rust = crate::rustreport::scan(self);
         info
     }
 

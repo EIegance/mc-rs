@@ -111,7 +111,7 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | Block placement, part I: 70 plain and subtype block items (D135) | `mc_core::world::mining` | `worldplaceblocks` (300 ticks) | **identical** on both connections; part II (oriented / block-entity blocks) pending |
 | Right-click on air: no-op items, sword blocking start, milk bucket (D136) | `mc_core::world::mining`, `mc_server::interact` | `worlduseair` (200 ticks) | **identical** on both connections |
 | Armour, sword blocking, equipping (D132) | `mc_core::world::mining`, `mc_server::interact` | `worldsurvival2` | **identical** on both connections |
-| Natural monster spawning, slimes, endermen, spiders (D133) | `mc_core::world::{spawner, monsters, old_ai}` | `worldnightspawn` (889 ticks) | **identical** on both connections; mutants pending |
+| Natural monster spawning, slimes, endermen, spiders (D133) | `mc_core::world::{spawner, monsters, old_ai}` | `worldnightspawn` (889 ticks) | **identical** on both connections; mutants 10/30 |
 | Mining hooks, part I: leaves / grass / vine shears, tripwire, note, ice, snow, redstone ore, TNT, diodes, doors, stairs (D134) | `mc_core::world::{mining, drops}`, `mc_server::interact` | `worldmining` (380 ticks) | **identical** on both connections; cake, egg, skull, infested, piston head pending |
 | Client entity models: mobs, players, items, orbs, arrows, TNT (D137) | client `entity_model`, `entity_render` | model-geometry unit tests, screenshots | looks vanilla by eye; no pixel diff |
 | Client survival mining: break progress, crack overlay, drops, pickup (D130) | client `mining` over `mc_core::world::mining` | unit tests (break ticks), screenshots | server half oracle-tested (packet 14); client timing by unit tests |
