@@ -3,8 +3,8 @@ worktree.py - detached git worktrees outside the main checkout (default U:/mcwt,
 see the main tree's uncommitted edits: verifying a commit (verify.py) and mutation testing (mutate.py).
 
 Each worktree is reset to the given revision (`checkout -f`, `clean -fd`; ignored files such as `target` stay) and gets
-junctions (Windows) or symlinks to the main tree's gitignored inputs: oracle/golden (the goldens) and vendor-private
-(the game files).
+junctions (Windows) or symlinks to the main tree's gitignored inputs (`LINKS`: goldens, game files, the decompiled
+reference, the project-local toolchains).
 
   python -I tools/scripts/worktree.py link     in any worktree (e.g. an agent's): link those inputs from the main tree
 """
@@ -24,7 +24,8 @@ def main_root():
 
 
 WT = Path(os.environ.get("MCR_WT", "U:/mcwt" if os.name == "nt" else str(ROOT.parent / "mcwt")))
-LINKS = ("oracle/golden", "vendor-private")
+# gitignored inputs a worktree needs: goldens, game files, the decompiled reference, the project-local toolchains
+LINKS = ("oracle/golden", "vendor-private", "reference", "tools/rust", "tools/jdk", "tools/bin")
 
 
 def git(*args, cwd=ROOT, check=True):
@@ -47,7 +48,7 @@ def prepare(name, rev="HEAD"):
         git("worktree", "add", "--detach", str(d), commit)
     else:
         git("checkout", "-q", "--detach", "-f", commit, cwd=d)
-        git("clean", "-fdq", "-e", "target", "-e", "oracle/golden", "-e", "vendor-private", cwd=d)
+        git("clean", "-fdq", *[x for l in ("target",) + LINKS for x in ("-e", l)], cwd=d)
     link_inputs(d)
     return d
 
