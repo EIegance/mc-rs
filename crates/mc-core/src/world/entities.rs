@@ -90,6 +90,12 @@ impl World {
                     it.base.velocity_z = vz;
                 }
             }
+            Entity::XpOrb(o) => {
+                o.base.yaw = (self.math_random.next_double() * 360.0) as f32;
+                o.base.velocity_x = ((self.math_random.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 * 2.0f32) as f64;
+                o.base.velocity_y = ((self.math_random.next_double() * 0.2) as f32 * 2.0f32) as f64;
+                o.base.velocity_z = ((self.math_random.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 * 2.0f32) as f64;
+            }
             Entity::PrimedTnt(t) => {
                 let a = (self.math_random.next_double() * std::f32::consts::PI as f64 * 2.0) as f32;
                 t.base.velocity_x = (-(mc_jvm::strict_trig::sin(a as f64) as f32) * 0.02f32) as f64;
@@ -113,6 +119,7 @@ impl World {
                 Entity::PrimedTnt(_) => "PrimedTnt",
                 Entity::Thrown(_) => "Thrown",
                 Entity::Arrow(_) => "Arrow",
+                Entity::XpOrb(_) => "XpOrb",
                 Entity::Bat(_) => "Bat",
                 Entity::PathMob(_) => "PathMob",
                 Entity::Player(_) => "Player",
@@ -378,6 +385,7 @@ impl World {
                 Entity::PrimedTnt(t) => self.tnt_tick(t),
                 Entity::Thrown(t) => self.thrown_tick(t),
                 Entity::Arrow(a) => self.arrow_tick(a),
+                Entity::XpOrb(o) => self.orb_tick(o),
                 Entity::Bat(b) => self.bat_tick(b),
                 Entity::PathMob(c) => self.animal_tick(c),
             }

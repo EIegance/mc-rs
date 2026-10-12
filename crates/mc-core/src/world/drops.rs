@@ -187,26 +187,15 @@ impl World {
         self.add_entity(crate::entity::Entity::Item(e));
     }
 
-    /// `Block.dropXp`: the amount is split by `ExperienceOrbEntity.roundSize`; each orb's constructor takes an entity
-    /// id (the entity itself is not modelled).
-    fn drop_xp(&mut self, mut size: i32) {
+    /// `Block.dropXp`: the amount is split by `ExperienceOrbEntity.roundSize`, an orb for each part at the block's
+    /// centre.
+    fn drop_xp(&mut self, x: i32, y: i32, z: i32, mut size: i32) {
         self.xp_dropped += size as i64;
         while size > 0 {
-            let r = match size {
-                2477.. => 2477,
-                1237.. => 1237,
-                617.. => 617,
-                307.. => 307,
-                149.. => 149,
-                73.. => 73,
-                37.. => 37,
-                17.. => 17,
-                7.. => 7,
-                3.. => 3,
-                _ => 1,
-            };
+            let r = crate::entity::XpOrbEntity::round_size(size);
             size -= r;
-            self.next_entity_id += 1;
+            let o = crate::entity::XpOrbEntity::new(x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5, r, self.entity_randoms);
+            self.add_entity(crate::entity::Entity::XpOrb(o));
         }
     }
 
@@ -246,9 +235,8 @@ impl World {
                     }
                 }
                 if let Some((lo, hi)) = xp {
-                    // dropXp: orbs (their Math.random motion is not modelled; they never touch World.random)
                     let amount = if lo >= hi { lo } else { self.random.next_int_bounded(hi - lo + 1) + lo };
-                    self.drop_xp(amount);
+                    self.drop_xp(x, y, z, amount);
                 }
             }
             Drop::Slab(item, n) => {
@@ -260,7 +248,7 @@ impl World {
             }
             Drop::Spawner => {
                 let amount = 15 + self.random.next_int_bounded(15) + self.random.next_int_bounded(15);
-                self.drop_xp(amount);
+                self.drop_xp(x, y, z, amount);
             }
             Drop::Melon => {
                 let n = (3 + self.random.next_int_bounded(5) + self.random.next_int_bounded(1)).min(9);
@@ -294,7 +282,7 @@ impl World {
                     }
                 }
                 let amount = 1 + self.random.next_int_bounded(5);
-                self.drop_xp(amount);
+                self.drop_xp(x, y, z, amount);
             }
             Drop::Gravel => {
                 if !(self.random.next_float() > luck) {

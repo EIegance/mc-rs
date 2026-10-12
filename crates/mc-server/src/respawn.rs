@@ -46,6 +46,7 @@ impl Net {
         // players.remove; world.removeEntityNow (removed; the world's player list)
         let mut sp = self.players.remove(idx);
         world.players.remove(idx);
+        world.player_ids.remove(idx);
         let game_mode = match world.remove_entity_now(old) {
             Some(Entity::Player(p)) => p.game_mode,
             _ => unreachable!("the dead player's entity"),
@@ -99,6 +100,7 @@ impl Net {
         self.players[i].open_tracked.clear();
         self.players[i].menu_synced = true;
         world.players.push((x, y, z));
+        world.player_ids.push(new_eid);
         self.chunk_map_add_player(world, new_eid, x, z);
         self.players[i].tracked_x = x;
         self.players[i].tracked_z = z;

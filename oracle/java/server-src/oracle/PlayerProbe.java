@@ -669,6 +669,27 @@ final class PlayerProbe {
                 }
                 if (i == 470) queue(conn, lines, 470, new net.minecraft.network.packet.CloseInventoryMenuPacket(1));
             }
+            if (variant.equals("orbs")) {
+                // the client sends a move packet every tick
+                if (i == 1) {
+                    queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+                } else {
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    new DataOutputStream(bo).writeBoolean(true);
+                    Packet mv = new net.minecraft.network.packet.PlayerMovePacket();
+                    mv.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
+                    queue(conn, lines, i, mv);
+                }
+                // experience orbs near the player (and one out of its reach), between ticks
+                double[][] orbs = {{50, 3, 1, 0, 7}, {50, -2, 2, 1, 7}, {55, 0, 4, -3, 17}, {60, 12, 1, 0, 3}, {70, 1, 0.5, 1, 1}};
+                for (double[] o : orbs) {
+                    if ((int) o[0] != i) continue;
+                    net.minecraft.entity.ExperienceOrbEntity orb = new net.minecraft.entity.ExperienceOrbEntity(world, p.x + o[1], p.y + o[2], p.z + o[3], (int) o[4]);
+                    world.addEntity(orb);
+                    lines.add("orb i:" + i + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.x + o[1])) + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.y + o[2]))
+                            + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.z + o[3])) + " i:" + (int) o[4]);
+                }
+            }
             if (variant.equals("table") && i == 1) {
                 queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
             }
@@ -722,7 +743,7 @@ final class PlayerProbe {
                     lines.add("clientpkt2 i:60 " + ServerProbe.hex(bo.toByteArray()));
                 }
             }
-            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat") || variant.equals("furnace")) && i == 40) {
+            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat") || variant.equals("furnace") || variant.equals("orbs")) && i == 40) {
                 // a second player logs in between ticks 39 and 40 (its login packets are recorded at tick 40)
                 conn2 = new Fake(lines, tick, "sent2");
                 ServerPlayerEntity p2 = new ServerPlayerEntity(server, world, "probe2", new ServerPlayerInteractionManager(world));

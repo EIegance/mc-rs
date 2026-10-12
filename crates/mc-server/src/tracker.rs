@@ -115,6 +115,7 @@ fn track_params(e: &Entity) -> Option<(i32, i32, bool)> {
         Entity::PathMob(_) => (80, 3, true),
         Entity::PrimedTnt(_) => (160, 10, true),
         Entity::FallingBlock(_) => (160, 20, true),
+        Entity::XpOrb(_) => (160, 20, true),
     })
 }
 
@@ -154,7 +155,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
             v.extend(living);
             v.extend([(16, Byte(0)), (17, Float(0.0)), (18, Int(0))]);
         }
-        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) => {}
+        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::XpOrb(_) => {}
         Entity::Arrow(_) => v.push((16, Byte(0))),
         Entity::Bat(_) => {
             v.extend(living);
@@ -190,7 +191,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
     match e {
         Entity::Player(p) => {
             v.extend(living(&p.living));
-            v.extend([(16, Byte(p.player_flags)), (17, Float(p.living.absorption)), (18, Int(0))]);
+            v.extend([(16, Byte(p.player_flags)), (17, Float(p.living.absorption)), (18, Int(p.score))]);
         }
         Entity::Arrow(a) => {
             v.push((1, Short(300)));
@@ -803,6 +804,7 @@ impl Net {
                     dataEntries: None,
                 })
             }
+            Entity::XpOrb(o) => Box::new(AddExperienceOrb { id: b.network_id, x: floor_d(b.x * 32.0), y: floor_d(b.y * 32.0), z: floor_d(b.z * 32.0), xp: o.xp }),
             Entity::Thrown(_) => panic!("tracking thrown entities is not ported"),
         }
     }

@@ -132,8 +132,17 @@ impl Net {
                         }
                         n = k;
                     }
-                    if n > 0 {
-                        panic!("experience orbs are not ported");
+                    // the orbs at the player (y + 0.5, z + 0.5)
+                    let (px, py, pz) = match &world.entity_map[&eid] {
+                        Entity::Player(p) => (p.base.x, p.base.y, p.base.z),
+                        _ => unreachable!(),
+                    };
+                    while n > 0 {
+                        let r = mc_core::entity::XpOrbEntity::round_size(n);
+                        n -= r;
+                        let o = mc_core::entity::XpOrbEntity::new(px, py + 0.5, pz + 0.5, r, world.entity_randoms);
+                        world.add_entity(Entity::XpOrb(o));
+                        self.drain_entity_events(world);
                     }
                 }
             }

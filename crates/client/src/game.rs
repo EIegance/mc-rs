@@ -947,6 +947,7 @@ impl Game {
                     render_world::draw_block_cube(&self.layout, &self.colors, 46, 0, size, flash);
                 }
                 Entity::Thrown(_) => render_world::draw_plain_cube(0.25, [0.95, 0.95, 0.95]),
+                Entity::XpOrb(_) => render_world::draw_plain_cube(0.25, [0.6, 0.95, 0.3]),
                 Entity::Arrow(_) => render_world::draw_plain_cube(0.15, [0.55, 0.4, 0.25]),
                 Entity::Bat(_) => render_world::draw_plain_cube(0.5, [0.25, 0.2, 0.15]),
                 Entity::PathMob(a) => render_world::draw_plain_cube(a.base.width, [0.95, 0.85, 0.75]),

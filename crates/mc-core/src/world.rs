@@ -38,6 +38,7 @@ mod mobs;
 pub mod ai;
 pub use explosion::RayHit;
 mod items;
+mod orbs;
 mod fire;
 pub mod pistons;
 mod random_ticks;
@@ -374,11 +375,12 @@ pub struct World {
     pub ambient_darkness: i32,
     /// `World.difficulty` (the server's: 1, easy, unless server.properties says otherwise). Fire spread uses it.
     pub difficulty: i32,
-    /// Experience dropped by ores and the like (`Block.dropXp`): orbs are not modelled (their `Math.random` motion
-    /// is unobservable and they never draw `World.random`); the total is kept for the tests' coverage.
+    /// Experience dropped by ores and the like (`Block.dropXp`, as orbs): the total is kept for the tests' coverage.
     pub xp_dropped: i64,
     /// Players (their x, y, z): only their positions are modelled (`tickChunks`, the light check, the cave sound).
     pub players: Vec<(f64, f64, f64)>,
+    /// The players' entity ids, in the same order (`World.players`: `getNearestPlayer`).
+    pub player_ids: Vec<u64>,
     /// `World.randomTickLCG` (unseeded in vanilla: `new Random().nextInt()`).
     pub random_tick_lcg: i32,
     /// `World.ambientSoundCooldown` (unseeded in vanilla: `random.nextInt(12000)` at construction).
@@ -485,6 +487,7 @@ impl World {
             decay_region: Vec::new(),
             xp_dropped: 0,
             players: Vec::new(),
+            player_ids: Vec::new(),
             random_tick_lcg: 0,
             ambient_sound_cooldown: 0,
             ticking_chunks: mc_jvm::JavaHashMap::new(),

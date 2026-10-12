@@ -178,6 +178,9 @@ WORLDS = {
     # a furnace: opened, ore and coal put in, two ingots smelted and taken (experience orbs flying to the player) (D105)
     "worldfurnace": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 480 furnace", "boot": True,
                      "spawn-animals": "false", "spawn-monsters": "false"},
+    # experience orbs fly to the player and are picked up (a level gained); one is out of reach (D106)
+    "worldorbs": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 160 orbs", "boot": True,
+                  "spawn-animals": "false", "spawn-monsters": "false"},
     # entities of every ported kind, ticked 120 times, saved as NBT (D87)
     "worldentitynbt": {"level-seed": "42", "level-type": "DEFAULT", "mode": "entitynbt 120", "boot": True,
                        "spawn-animals": "true", "spawn-monsters": "true"},

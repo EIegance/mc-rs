@@ -387,6 +387,47 @@ impl ItemEntity {
     }
 }
 
+/// `ExperienceOrbEntity`: 0.5 x 0.5 (0.25 x 0.25 when read from NBT: the other constructor), health 5; yaw and
+/// velocity from `Math.random` (drawn when it is added); its own `Random` takes the next entity seed. `igniter` is the
+/// player it flies to (`PlayerEntity` field: the entity id).
+#[derive(Clone, Debug)]
+pub struct XpOrbEntity {
+    pub base: EntityBase,
+    pub render_ticks: i32,
+    pub age: i32,
+    pub pickup_delay: i32,
+    pub health: i32,
+    pub xp: i32,
+    pub igniter: Option<u64>,
+    /// Where the igniter was when last seen (vanilla keeps the entity object: a player gone from the world stays
+    /// where it was).
+    pub igniter_pos: (f64, f64, f64),
+    pub last_target_tick: i32,
+    pub random: mc_jvm::JavaRandom,
+}
+
+impl XpOrbEntity {
+    /// `new ExperienceOrbEntity(world, x, y, z, xp)` with the entity's Random seed (the `Math.random` yaw and velocity
+    /// are drawn by `World::add_entity`).
+    pub fn new(x: f64, y: f64, z: f64, xp: i32, seed: i64) -> Self {
+        let mut base = EntityBase::new();
+        base.set_size(0.5, 0.5);
+        base.eye_height = base.height / 2.0;
+        base.set_position(x, y, z);
+        Self { base, render_ticks: 0, age: 0, pickup_delay: 0, health: 5, xp, igniter: None, igniter_pos: (0.0, 0.0, 0.0), last_target_tick: 0, random: mc_jvm::JavaRandom::new(seed) }
+    }
+
+    /// `ExperienceOrbEntity.roundSize(xp)`: the largest orb value not above it (`dropXp` splits by it).
+    pub fn round_size(size: i32) -> i32 {
+        for v in [2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3] {
+            if size >= v {
+                return v;
+            }
+        }
+        1
+    }
+}
+
 /// `PrimedTntEntity`: 0.98 x 0.98, rising at 0.2, fuse 80; its x / z velocity (`Math.random` in vanilla) is set when
 /// added.
 #[derive(Clone, Debug)]
@@ -415,6 +456,7 @@ pub enum Entity {
     PrimedTnt(PrimedTntEntity),
     Thrown(ThrownEntity),
     Arrow(ArrowEntity),
+    XpOrb(XpOrbEntity),
     Bat(BatEntity),
     PathMob(PathMob),
     Player(Box<PlayerEntity>),
@@ -593,6 +635,9 @@ pub struct PlayerEntity {
     pub xp_level: i32,
     pub xp: i32,
     pub xp_progress: f32,
+    /// `getScore()` (synced data 18) and `lastXpSoundTime`.
+    pub score: i32,
+    pub last_xp_sound_time: i32,
     /// `ServerPlayerEntity.spawnProtectionTicks`.
     pub spawn_protection_ticks: i32,
     pub inventory: crate::inventory::PlayerInventory,
@@ -1069,6 +1114,7 @@ impl Entity {
             Entity::PrimedTnt(t) => &t.base,
             Entity::Thrown(t) => &t.base,
             Entity::Arrow(a) => &a.base,
+            Entity::XpOrb(o) => &o.base,
             Entity::Bat(b) => &b.base,
             Entity::PathMob(c) => &c.base,
             Entity::Player(p) => &p.base,
@@ -1082,6 +1128,7 @@ impl Entity {
             Entity::PrimedTnt(t) => &mut t.base,
             Entity::Thrown(t) => &mut t.base,
             Entity::Arrow(a) => &mut a.base,
+            Entity::XpOrb(o) => &mut o.base,
             Entity::Bat(b) => &mut b.base,
             Entity::PathMob(c) => &mut c.base,
             Entity::Player(p) => &mut p.base,
@@ -1093,7 +1140,7 @@ impl Entity {
         match self {
             Entity::FallingBlock(f) => !f.base.removed,
             Entity::PrimedTnt(t) => !t.base.removed,
-            Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) => false,
+            Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) | Entity::XpOrb(_) => false,
             Entity::Bat(b) => !b.base.removed,
             Entity::PathMob(c) => !c.base.removed,
             Entity::Player(p) => !p.base.removed,

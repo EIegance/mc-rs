@@ -327,6 +327,7 @@ impl Net {
         world.add_entity(Entity::Player(Box::new(p)));
         let eid = *world.entity_order.last().expect("the player was added");
         self.players[idx].eid = eid;
+        world.player_ids.push(eid);
         // (notifyEntityAdded ran inside addEntity: the tracker takes the player on)
         self.drain_entity_events(world);
         // onChangedDimension -> chunkMap.addPlayer
@@ -364,6 +365,7 @@ impl Net {
             p.base.removed = true;
         }
         world.players.remove(idx);
+        world.player_ids.remove(idx);
         self.chunk_map_remove_player(world, eid);
         let mut gone = self.players.remove(idx);
         if self.net_mode {
@@ -643,6 +645,17 @@ impl Server {
             net.log_tick = Some(tick);
             let eid = net.players[idx].eid;
             let r = handler::with_player(world, eid, |w, p| w.player_take_damage(p, source, amount));
+            net.drain_entity_events(world);
+            net.log_tick = None;
+            r
+        })
+    }
+
+    /// `World.addEntity(entity)` between ticks (the trackers' packets logged at `tick`).
+    pub fn add_entity_at(&mut self, e: mc_core::entity::Entity, tick: i32) -> bool {
+        self.with_net(|net, world| {
+            net.log_tick = Some(tick);
+            let r = world.add_entity(e);
             net.drain_entity_events(world);
             net.log_tick = None;
             r

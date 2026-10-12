@@ -127,6 +127,8 @@ impl World {
             starvation_timer: 0,
             last_food_level: 20,
             xp_cooldown: 0,
+            score: 0,
+            last_xp_sound_time: 0,
             pressed_jump_twice_timer: 0,
             bob: 0.0,
             last_bob: 0.0,
@@ -274,6 +276,8 @@ impl World {
             for id in self.entities_in_box(Some(p.base.id), &b) {
                 if matches!(self.entity_map.get(&id), Some(Entity::Item(it)) if !it.base.removed) {
                     self.item_on_player_collision(id, p);
+                } else if matches!(self.entity_map.get(&id), Some(Entity::XpOrb(o)) if !o.base.removed) {
+                    self.orb_on_player_collision(id, p);
                 }
             }
         }

@@ -13,7 +13,7 @@ use crate::math_helper::{floor_d, sqrt_d};
 impl World {
     /// `ItemEntity.tick`.
     pub(super) fn item_tick(&mut self, it: &mut ItemEntity) {
-        self.item_base_tick(it);
+        self.small_base_tick(&mut it.base, &mut it.health);
         if it.pickup_delay > 0 {
             it.pickup_delay -= 1;
         }
@@ -21,11 +21,11 @@ impl World {
         it.base.velocity_y -= 0.04f32 as f64;
         let mid_y = (it.base.shape.min_y + it.base.shape.max_y) / 2.0;
         let (x, z) = (it.base.x, it.base.z);
-        it.base.no_clip = self.push_away_from(it, x, mid_y, z);
+        it.base.no_clip = self.push_away_from(&mut it.base, &mut it.random, x, mid_y, z);
         let (vx, vy, vz) = (it.base.velocity_x, it.base.velocity_y, it.base.velocity_z);
         let (damage, fizz) = self.move_entity(&mut it.base, vx, vy, vz, false);
         for d in damage {
-            item_take_damage(it, d);
+            small_take_damage(&mut it.base, &mut it.health, d);
         }
         if fizz {
             it.random.next_float();
@@ -65,14 +65,14 @@ impl World {
     /// `Entity.baseTick` for an item: water drag (`ItemEntity.checkWaterCollisions`: the full box, and it does not
     /// set `inWater`), the fire timer (1 damage every 20 ticks), lava (4 damage, on fire for 15 s, fall distance
     /// halved), the void below y -64. (Portals: not ported; no sprint particles.)
-    fn item_base_tick(&mut self, it: &mut ItemEntity) {
-        let shape = it.base.shape;
-        self.apply_liquid_drag(&shape, Material::Water, &mut it.base);
-        if it.base.on_fire_timer > 0 {
-            if it.base.on_fire_timer % 20 == 0 {
-                item_take_damage(it, 1.0);
+    pub(super) fn small_base_tick(&mut self, base: &mut crate::entity::EntityBase, health: &mut i32) {
+        let shape = base.shape;
+        self.apply_liquid_drag(&shape, Material::Water, base);
+        if base.on_fire_timer > 0 {
+            if base.on_fire_timer % 20 == 0 {
+                small_take_damage(base, health, 1.0);
             }
-            it.base.on_fire_timer -= 1;
+            base.on_fire_timer -= 1;
         }
         let lava_box = Aabb::new(
             shape.min_x + 0.1f32 as f64,
@@ -84,17 +84,17 @@ impl World {
         );
         if self.contains_material(&lava_box, Material::Lava) {
             // takeLavaDamage: takeDamage(LAVA, 4), setOnFireFor(15)
-            item_take_damage(it, 4.0);
-            if it.base.on_fire_timer < 300 {
-                it.base.on_fire_timer = 300;
+            small_take_damage(base, health, 4.0);
+            if base.on_fire_timer < 300 {
+                base.on_fire_timer = 300;
             }
-            it.base.fall_distance *= 0.5f32;
+            base.fall_distance *= 0.5f32;
         }
-        if it.base.y < -64.0 {
-            it.base.removed = true; // voidTick
+        if base.y < -64.0 {
+            base.removed = true; // voidTick
         }
-        it.base.fire_flag = it.base.on_fire_timer > 0;
-        it.base.first_tick = false;
+        base.fire_flag = base.on_fire_timer > 0;
+        base.first_tick = false;
     }
 
     /// `World.containsMaterial(box, material)` (no loaded check).
@@ -236,10 +236,10 @@ impl World {
     /// `Entity.pushAwayFrom(x, y, z)`: inside blocks (any block collision, or a full cube where its centre is), it is
     /// pushed towards the nearest open side (never down - vanilla computes that side but does not test it) at
     /// `nextFloat() * 0.2 + 0.1` from its own Random; true if pushed.
-    fn push_away_from(&mut self, it: &mut ItemEntity, x: f64, y: f64, z: f64) -> bool {
+    pub(super) fn push_away_from(&mut self, base: &mut crate::entity::EntityBase, random: &mut mc_jvm::JavaRandom, x: f64, y: f64, z: f64) -> bool {
         let (bx, by, bz) = (floor_d(x), floor_d(y), floor_d(z));
         let (fx, fy, fz) = (x - bx as f64, y - by as f64, z - bz as f64);
-        let shape = it.base.shape;
+        let shape = base.shape;
         let boxes = self.get_block_collisions(&shape);
         if boxes.is_empty() && !self.is_full_cube(bx, by, bz) {
             return false;
@@ -271,13 +271,13 @@ impl World {
         if south && 1.0 - fz < best {
             side = 5;
         }
-        let speed = it.random.next_float() * 0.2f32 + 0.1f32;
+        let speed = random.next_float() * 0.2f32 + 0.1f32;
         match side {
-            0 => it.base.velocity_x = -speed as f64,
-            1 => it.base.velocity_x = speed as f64,
-            3 => it.base.velocity_y = speed as f64,
-            4 => it.base.velocity_z = -speed as f64,
-            5 => it.base.velocity_z = speed as f64,
+            0 => base.velocity_x = -speed as f64,
+            1 => base.velocity_x = speed as f64,
+            3 => base.velocity_y = speed as f64,
+            4 => base.velocity_z = -speed as f64,
+            5 => base.velocity_z = speed as f64,
             _ => {}
         }
         true
@@ -312,11 +312,12 @@ impl World {
 
 /// `ItemEntity.takeDamage(source, amount)` (not invulnerable; nether stars only resist explosions): health as an int
 /// after float arithmetic; removed at 0.
-fn item_take_damage(it: &mut ItemEntity, amount: f32) {
-    it.base.damaged = true; // markDamaged
-    it.health = (it.health as f32 - amount) as i32;
-    if it.health <= 0 {
-        it.base.removed = true;
+/// (`ExperienceOrbEntity.takeDamage` is the same.)
+pub(super) fn small_take_damage(base: &mut crate::entity::EntityBase, health: &mut i32, amount: f32) {
+    base.damaged = true; // markDamaged
+    *health = (*health as f32 - amount) as i32;
+    if *health <= 0 {
+        base.removed = true;
     }
 }
 

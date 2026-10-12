@@ -5,7 +5,7 @@
 use crate::chunk::{get_boolean, get_byte, get_compound, get_double, get_float, get_int, get_list, get_long, get_short, get_string, read_item_stack_pub};
 use crate::entity::{
     ArrowEntity, AttrMod, Entity, EntityBase, FallingBlockEntity, ItemEntity, LivingBase, Loot, MobKind, PathMob, PrimedTntEntity, ThrownEntity,
-    ThrownKind,
+    ThrownKind, XpOrbEntity,
 };
 use crate::nbt::{Nbt, NbtCompound, NbtList};
 use crate::world::World;
@@ -42,6 +42,7 @@ fn save_id(e: &Entity) -> &'static str {
         Entity::FallingBlock(_) => "FallingSand",
         Entity::PrimedTnt(_) => "PrimedTnt",
         Entity::Arrow(_) => "Arrow",
+        Entity::XpOrb(_) => "XPOrb",
         Entity::Thrown(t) => match t.kind {
             ThrownKind::Snowball => "Snowball",
             ThrownKind::Egg => panic!("saving an egg is not ported"),
@@ -200,6 +201,12 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
             n.put("inGround", Nbt::Byte(a.in_ground as i8));
             n.put("pickup", Nbt::Byte(a.pickup as i8));
             n.put("damage", Nbt::Double(a.damage));
+        }
+        Entity::XpOrb(o) => {
+            // putShort((byte) health): the low byte, sign-extended
+            n.put("Health", Nbt::Short(o.health as i8 as i16));
+            n.put("Age", Nbt::Short(o.age as i16));
+            n.put("Value", Nbt::Short(o.xp as i16));
         }
         Entity::Thrown(t) => {
             n.put("xTile", Nbt::Short(t.block_x as i16));
@@ -421,6 +428,17 @@ impl World {
                 assert!(!n.contains("TileEntityData"), "a falling block with block entity data is not ported");
                 (Entity::FallingBlock(f), py)
             }
+            "XPOrb" => {
+                // ExperienceOrbEntity(World): 0.25 x 0.25 (not the 0.5 of the other constructor), eye height
+                let mut o = XpOrbEntity::new(0.0, 0.0, 0.0, 0, seed);
+                o.base.set_size(0.25, 0.25);
+                o.base.eye_height = o.base.height / 2.0;
+                let py = read_base(&mut o.base, &mut last, n)?;
+                o.health = get_short(n, "Health").ok()? as i32 & 255;
+                o.age = get_short(n, "Age").ok()? as i32;
+                o.xp = get_short(n, "Value").ok()? as i32;
+                (Entity::XpOrb(o), py)
+            }
             "PrimedTnt" => {
                 // PrimedTntEntity(World): size, eye height
                 let mut t = PrimedTntEntity::new(0.0, 0.0, 0.0);
@@ -540,7 +558,7 @@ impl World {
         let mut entity = entity;
         let (yaw, pitch) = pitch_yaw;
         match &mut entity {
-            Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {}
+            Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::XpOrb(_) => {}
             Entity::PathMob(c) => {
                 c.living.last_x = last[0];
                 c.living.last_y = last[1];
@@ -645,7 +663,7 @@ pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
     n.put("XpP", Nbt::Float(p.xp_progress));
     n.put("XpLevel", Nbt::Int(p.xp_level));
     n.put("XpTotal", Nbt::Int(p.xp));
-    n.put("Score", Nbt::Int(0));
+    n.put("Score", Nbt::Int(p.score));
     // (no spawn point of its own)
     n.put("foodLevel", Nbt::Int(p.food_level));
     n.put("foodTickTimer", Nbt::Int(p.starvation_timer));
@@ -702,6 +720,7 @@ pub fn read_player(p: &mut crate::entity::PlayerEntity, n: &NbtCompound) -> Opti
     p.xp_progress = get_float(n, "XpP").ok()?;
     p.xp_level = get_int(n, "XpLevel").ok()?;
     p.xp = get_int(n, "XpTotal").ok()?;
+    p.score = get_int(n, "Score").ok()?;
     if n.contains("SpawnX") {
         panic!("a player's own spawn point is not ported");
     }
