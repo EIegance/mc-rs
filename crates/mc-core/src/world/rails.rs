@@ -94,7 +94,7 @@ impl World {
     // ---- torches
 
     /// `TorchBlock.canSitOnTop`.
-    fn torch_can_sit_on_top(&mut self, x: i32, y: i32, z: i32) -> bool {
+    pub(super) fn torch_can_sit_on_top(&mut self, x: i32, y: i32, z: i32) -> bool {
         if self.has_solid_top(x, y, z) {
             return true;
         }
@@ -103,7 +103,7 @@ impl World {
     }
 
     /// `TorchBlock.canBePlaced`.
-    fn torch_can_be_placed(&mut self, x: i32, y: i32, z: i32) -> bool {
+    pub(super) fn torch_can_be_placed(&mut self, x: i32, y: i32, z: i32) -> bool {
         self.is_solid_blocking_cube(x - 1, y, z, true)
             || self.is_solid_blocking_cube(x + 1, y, z, true)
             || self.is_solid_blocking_cube(x, y, z - 1, true)

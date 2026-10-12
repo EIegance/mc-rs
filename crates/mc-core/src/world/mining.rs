@@ -380,10 +380,14 @@ pub enum BlockUse {
 /// grass (`PlantBlock.canBePlaced`: grass, dirt or farmland below) and carpets (`CarpetBlock.canBePlaced`: not air
 /// below) have their support checked in `can_place`. Not here (part II): logs, leaves, slabs, stairs, torches, the
 /// cauldron (118: its collision box is not ported, `collision_box` panics), ...
-const PLACEABLE_ITEMS: [i32; 70] = [
+const PLACEABLE_ITEMS: [i32; 104] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 24, 30, 31, 35, 37, 38, 41, 42, 45, 46, 47, 48,
     49, 56, 57, 58, 60, 73, 74, 79, 80, 82, 85, 87, 88, 89, 97, 98, 99, 100, 101, 102, 103, 110, 112, 113, 121, 122, 123,
     124, 129, 132, 133, 139, 152, 153, 159, 171, 172, 173,
+    // part II (D138): logs, hay, quartz, torches, ladders, levers, buttons, stairs, slabs, pumpkins, furnaces, chests,
+    // dispensers, droppers, pistons, hoppers
+    17, 170, 155, 50, 75, 76, 65, 69, 77, 143, 53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 44, 126, 43, 125, 86, 91,
+    61, 54, 146, 23, 158, 29, 33, 154,
 ];
 
 /// Whether `block_item_use_on` places the block item `id` (the set above).
@@ -396,7 +400,9 @@ pub fn is_placeable_item(id: i32) -> bool {
 /// the PlantBlockItem of tall grass; 0 for a plain BlockItem.
 fn item_block_meta(id: i32, damage: i32) -> i32 {
     match id {
-        5 | 6 | 24 | 31 | 35 | 97 | 98 | 139 | 159 | 171 => damage,
+        5 | 6 | 24 | 31 | 35 | 97 | 98 | 139 | 159 | 171 | 17 | 155 | 43 | 44 | 125 | 126 => damage,
+        // PistonBlockItem.getBlockMetadata: 7 (no facing yet)
+        29 | 33 => 7,
         _ => 0,
     }
 }
@@ -523,8 +529,63 @@ impl World {
         true
     }
 
-    /// `World.canPlace(block, x, y, z, false, face, entity, item)` for a plain block.
-    fn can_place(&mut self, block: i32, x: i32, y: i32, z: i32, ignore: u64) -> bool {
+    /// `Block.canBePlaced(world, x, y, z, face, item)` of the block: the class's own rule (soil, support, the chest
+    /// count, ...) or the default (air or a replaceable material).
+    fn can_be_placed(&mut self, block: i32, x: i32, y: i32, z: i32, face: i32) -> bool {
+        let at = self.get_block(x, y, z);
+        let free = at == 0 || crate::block::by_id(at).is_some_and(|b| b.material.props().replaceable);
+        let below = self.get_block(x, y - 1, z);
+        match block {
+            // PlantBlock.canBePlaced (saplings, flowers, tall grass: canBePlacedOn grass, dirt, farmland) and
+            // CarpetBlock.canBePlaced (canSurvive: the block below is not air)
+            6 | 31 | 37 | 38 => free && (below == 2 || below == 3 || below == 60),
+            171 => free && below != 0,
+            // TorchBlock.canBePlaced (redstone torches inherit it): a solid neighbour or a floor
+            50 | 75 | 76 => self.torch_can_be_placed(x, y, z),
+            // LadderBlock.canBePlaced
+            65 => self.is_solid_block(x - 1, y, z) || self.is_solid_block(x + 1, y, z) || self.is_solid_block(x, y, z - 1) || self.is_solid_block(x, y, z + 1),
+            // LeverBlock.canBePlaced(face)
+            69 => {
+                (face == 0 && self.is_solid_block(x, y + 1, z))
+                    || (face == 1 && self.has_solid_top(x, y - 1, z))
+                    || (face == 2 && self.is_solid_block(x, y, z + 1))
+                    || (face == 3 && self.is_solid_block(x, y, z - 1))
+                    || (face == 4 && self.is_solid_block(x + 1, y, z))
+                    || (face == 5 && self.is_solid_block(x - 1, y, z))
+            }
+            // ButtonBlock.canBePlaced(face)
+            77 | 143 => {
+                (face == 2 && self.is_solid_block(x, y, z + 1))
+                    || (face == 3 && self.is_solid_block(x, y, z - 1))
+                    || (face == 4 && self.is_solid_block(x + 1, y, z))
+                    || (face == 5 && self.is_solid_block(x - 1, y, z))
+            }
+            // PumpkinBlock.canBePlaced
+            86 | 91 => free && self.has_solid_top(x, y - 1, z),
+            // ChestBlock.canBePlaced: at most one chest next to it, and that one is not a double chest already
+            54 | 146 => {
+                let n = [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)].iter().filter(|&&(a, c)| self.get_block(a, y, c) == block).count();
+                if n > 1 {
+                    false
+                } else {
+                    !(self.is_double_chest(block, x - 1, y, z)
+                        || self.is_double_chest(block, x + 1, y, z)
+                        || self.is_double_chest(block, x, y, z - 1)
+                        || self.is_double_chest(block, x, y, z + 1))
+                }
+            }
+            _ => free,
+        }
+    }
+
+    /// `ChestBlock.isDoubleChest`.
+    fn is_double_chest(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        self.get_block(x, y, z) == id
+            && (self.get_block(x - 1, y, z) == id || self.get_block(x + 1, y, z) == id || self.get_block(x, y, z - 1) == id || self.get_block(x, y, z + 1) == id)
+    }
+
+    /// `World.canPlace(block, x, y, z, false, face, entity, item)`.
+    fn can_place(&mut self, block: i32, x: i32, y: i32, z: i32, face: i32, ignore: u64) -> bool {
         let existing = self.get_block(x, y, z);
         if let Some(b) = self.collision_shape(block, x, y, z) {
             if !self.is_unobstructed(&b, ignore) {
@@ -540,29 +601,353 @@ impl World {
         if ex.is_some_and(|e| e.material == Material::Decoration) && block == 145 {
             return true;
         }
-        // canBePlaced -> canPlaceAt: air or a replaceable material
-        let at = self.get_block(x, y, z);
-        // PlantBlock.canBePlaced (saplings, flowers, tall grass: canBePlacedOn grass, dirt, farmland) and
-        // CarpetBlock.canBePlaced (canSurvive: the block below is not air); the others: the default
-        let below = self.get_block(x, y - 1, z);
-        let support = match block {
-            6 | 31 | 37 | 38 => below == 2 || below == 3 || below == 60,
-            171 => below != 0,
-            _ => true,
-        };
-        block > 0 && ex.is_none() && (at == 0 || crate::block::by_id(at).is_some_and(|b| b.material.props().replaceable)) && support
+        block > 0 && ex.is_none() && self.can_be_placed(block, x, y, z, face)
     }
 
-    /// `BlockItem.useOn(stack, player, world, x, y, z, face, ...)` for a plain block item (the item's id is the block's).
-    pub fn block_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, face: i32) -> bool {
+    /// `Block.getPlacementMetadata(world, x, y, z, dir, dx, dy, dz, metadata)`.
+    #[allow(clippy::too_many_arguments)]
+    fn placement_metadata(&mut self, block: i32, x: i32, y: i32, z: i32, dir: i32, dy: f32, meta: i32) -> i32 {
+        match block {
+            // AxisBlock (logs, hay): the variant | the axis from the face
+            17 | 170 => {
+                let axis = match dir {
+                    0 | 1 => 0,
+                    2 | 3 => 8,
+                    4 | 5 => 4,
+                    _ => 0,
+                };
+                (meta & 3) | axis
+            }
+            // QuartzBlock: the pillar's axis
+            155 => {
+                if meta == 2 {
+                    match dir {
+                        0 | 1 => 2,
+                        2 | 3 => 4,
+                        4 | 5 => 3,
+                        _ => meta,
+                    }
+                } else {
+                    meta
+                }
+            }
+            // TorchBlock (redstone torches inherit it)
+            50 | 75 | 76 => {
+                let mut m = meta;
+                if dir == 1 && self.torch_can_sit_on_top(x, y - 1, z) {
+                    m = 5;
+                }
+                if dir == 2 && self.is_solid_blocking_cube(x, y, z + 1, true) {
+                    m = 4;
+                }
+                if dir == 3 && self.is_solid_blocking_cube(x, y, z - 1, true) {
+                    m = 3;
+                }
+                if dir == 4 && self.is_solid_blocking_cube(x + 1, y, z, true) {
+                    m = 2;
+                }
+                if dir == 5 && self.is_solid_blocking_cube(x - 1, y, z, true) {
+                    m = 1;
+                }
+                m
+            }
+            // LadderBlock
+            65 => {
+                let mut m = meta;
+                if (m == 0 || dir == 2) && self.is_solid_block(x, y, z + 1) {
+                    m = 2;
+                }
+                if (m == 0 || dir == 3) && self.is_solid_block(x, y, z - 1) {
+                    m = 3;
+                }
+                if (m == 0 || dir == 4) && self.is_solid_block(x + 1, y, z) {
+                    m = 4;
+                }
+                if (m == 0 || dir == 5) && self.is_solid_block(x - 1, y, z) {
+                    m = 5;
+                }
+                m
+            }
+            // LeverBlock (the powered bit from the metadata)
+            69 => {
+                let powered = meta & 8;
+                let mut f = -1;
+                if dir == 0 && self.is_solid_block(x, y + 1, z) {
+                    f = 0;
+                }
+                if dir == 1 && self.has_solid_top(x, y - 1, z) {
+                    f = 5;
+                }
+                if dir == 2 && self.is_solid_block(x, y, z + 1) {
+                    f = 4;
+                }
+                if dir == 3 && self.is_solid_block(x, y, z - 1) {
+                    f = 3;
+                }
+                if dir == 4 && self.is_solid_block(x + 1, y, z) {
+                    f = 2;
+                }
+                if dir == 5 && self.is_solid_block(x - 1, y, z) {
+                    f = 1;
+                }
+                f + powered
+            }
+            // ButtonBlock (reads the metadata of the block already there)
+            77 | 143 => {
+                let here = self.get_block_metadata(x, y, z);
+                let powered = here & 8;
+                let f = if dir == 2 && self.is_solid_block(x, y, z + 1) {
+                    4
+                } else if dir == 3 && self.is_solid_block(x, y, z - 1) {
+                    3
+                } else if dir == 4 && self.is_solid_block(x + 1, y, z) {
+                    2
+                } else if dir == 5 && self.is_solid_block(x - 1, y, z) {
+                    1
+                } else if self.is_solid_block(x - 1, y, z) {
+                    1
+                } else if self.is_solid_block(x + 1, y, z) {
+                    2
+                } else if self.is_solid_block(x, y, z - 1) {
+                    3
+                } else if self.is_solid_block(x, y, z + 1) {
+                    4
+                } else {
+                    1
+                };
+                f + powered
+            }
+            // StairsBlock: upside down from the underside or the upper half of a side
+            _ if crate::block::by_id(block).is_some_and(|b| b.class == "StairsBlock") => {
+                if dir != 0 && (dir == 1 || (dy as f64) <= 0.5) { meta } else { meta | 4 }
+            }
+            // SlabBlock (single): the top half
+            44 | 126 => {
+                if dir != 0 && (dir == 1 || (dy as f64) <= 0.5) { meta } else { meta | 8 }
+            }
+            // HopperBlock: the opposite of the face, never up
+            154 => {
+                let opposite = [1, 0, 3, 2, 5, 4][dir as usize];
+                if opposite == 1 { 0 } else { opposite }
+            }
+            _ => meta,
+        }
+    }
+
+    /// `PistonBaseBlock.getFacingForPlacement(world, x, y, z, entity)`.
+    fn piston_facing_for_placement(p: &PlayerEntity, x: i32, y: i32, z: i32) -> i32 {
+        let b = &p.base;
+        if (b.x as f32 - x as f32).abs() < 2.0f32 && (b.z as f32 - z as f32).abs() < 2.0f32 {
+            let eye = b.y + 1.82 - b.eye_height as f64;
+            if eye - y as f64 > 2.0 {
+                return 1;
+            }
+            if y as f64 - eye > 0.0 {
+                return 0;
+            }
+        }
+        match floor_d((b.yaw * 4.0f32 / 360.0f32) as f64 + 0.5) & 3 {
+            0 => 2,
+            1 => 5,
+            2 => 3,
+            _ => 4,
+        }
+    }
+
+    /// `Block.onPlaced(world, x, y, z, entity, item)` for the placing player.
+    fn block_on_placed_by(&mut self, block: i32, x: i32, y: i32, z: i32, p: &PlayerEntity, stack: &crate::item::ItemStack) {
+        let yaw = p.base.yaw;
+        let quarter = floor_d((yaw * 4.0f32 / 360.0f32) as f64 + 0.5);
+        match block {
+            // LeverBlock.onPlaced: a floor or ceiling lever turns with the player
+            69 => {
+                let m = self.get_block_metadata(x, y, z);
+                let (low, powered) = (m & 7, m & 8);
+                if low == 5 {
+                    if quarter & 1 == 0 {
+                        self.set_block_metadata(x, y, z, 5 | powered, 2);
+                    } else {
+                        self.set_block_metadata(x, y, z, 6 | powered, 2);
+                    }
+                } else if low == 0 {
+                    if quarter & 1 == 0 {
+                        self.set_block_metadata(x, y, z, 7 | powered, 2);
+                    } else {
+                        self.set_block_metadata(x, y, z, powered, 2);
+                    }
+                }
+            }
+            // StairsBlock.onPlaced
+            _ if crate::block::by_id(block).is_some_and(|b| b.class == "StairsBlock") => {
+                let q = quarter & 3;
+                let upside_down = self.get_block_metadata(x, y, z) & 4;
+                if q == 0 {
+                    self.set_block_metadata(x, y, z, 2 | upside_down, 2);
+                }
+                if q == 1 {
+                    self.set_block_metadata(x, y, z, 1 | upside_down, 2);
+                }
+                if q == 2 {
+                    self.set_block_metadata(x, y, z, 3 | upside_down, 2);
+                }
+                if q == 3 {
+                    self.set_block_metadata(x, y, z, upside_down, 2);
+                }
+            }
+            // PumpkinBlock.onPlaced: facing the player
+            86 | 91 => {
+                let m = floor_d((yaw * 4.0f32 / 360.0f32) as f64 + 2.5) & 3;
+                self.set_block_metadata(x, y, z, m, 2);
+            }
+            // FurnaceBlock.onPlaced
+            61 => {
+                let q = quarter & 3;
+                if q == 0 {
+                    self.set_block_metadata(x, y, z, 2, 2);
+                }
+                if q == 1 {
+                    self.set_block_metadata(x, y, z, 5, 2);
+                }
+                if q == 2 {
+                    self.set_block_metadata(x, y, z, 3, 2);
+                }
+                if q == 3 {
+                    self.set_block_metadata(x, y, z, 4, 2);
+                }
+                assert!(stack.nbt.is_none(), "a named furnace is not ported");
+            }
+            // ChestBlock.onPlaced: the facing from the player, and the partner's when it is next to this one
+            54 | 146 => {
+                let n = self.get_block(x, y, z - 1);
+                let s = self.get_block(x, y, z + 1);
+                let w = self.get_block(x - 1, y, z);
+                let e = self.get_block(x + 1, y, z);
+                let f = match quarter & 3 {
+                    0 => 2,
+                    1 => 5,
+                    2 => 3,
+                    _ => 4,
+                };
+                if n != block && s != block && w != block && e != block {
+                    self.set_block_metadata(x, y, z, f, 3);
+                } else {
+                    if (n == block || s == block) && (f == 4 || f == 5) {
+                        if n == block {
+                            self.set_block_metadata(x, y, z - 1, f, 3);
+                        } else {
+                            self.set_block_metadata(x, y, z + 1, f, 3);
+                        }
+                        self.set_block_metadata(x, y, z, f, 3);
+                    }
+                    if (w == block || e == block) && (f == 2 || f == 3) {
+                        if w == block {
+                            self.set_block_metadata(x - 1, y, z, f, 3);
+                        } else {
+                            self.set_block_metadata(x + 1, y, z, f, 3);
+                        }
+                        self.set_block_metadata(x, y, z, f, 3);
+                    }
+                }
+                assert!(stack.nbt.is_none(), "a named chest is not ported");
+            }
+            // DispenserBlock.onPlaced (droppers inherit it)
+            23 | 158 => {
+                let f = Self::piston_facing_for_placement(p, x, y, z);
+                self.set_block_metadata(x, y, z, f, 2);
+                assert!(stack.nbt.is_none(), "a named dispenser is not ported");
+            }
+            // PistonBaseBlock.onPlaced: the facing, then checkExtended
+            29 | 33 => {
+                let f = Self::piston_facing_for_placement(p, x, y, z);
+                self.set_block_metadata(x, y, z, f, 2);
+                self.piston_check_extended(x, y, z);
+            }
+            // HopperBlock.onPlaced (BlockWithBlockEntity: nothing; a custom name)
+            154 => assert!(stack.nbt.is_none(), "a named hopper is not ported"),
+            _ => {}
+        }
+    }
+
+    /// The place sound of a block item: `world.playSound(x + 0.5F, y + 0.5F, z + 0.5F, place sound, (volume + 1) / 2, pitch * 0.8)`.
+    fn place_sound(&mut self, b: &crate::block::BlockProps, x: i32, y: i32, z: i32) {
+        let s = &b.sounds;
+        self.entity_notify(EntityEvent::Sound {
+            name: s.place_sound,
+            x: (x as f32 + 0.5f32) as f64,
+            y: (y as f32 + 0.5f32) as f64,
+            z: (z as f32 + 0.5f32) as f64,
+            volume: (s.volume + 1.0f32) / 2.0f32,
+            pitch: s.pitch * 0.8f32,
+            except: None,
+        });
+    }
+
+    /// `SlabItem.useOn` for a single slab item before `BlockItem.useOn`: merging into the clicked slab (`Some(true)`),
+    /// into the one next to it, or `None` to go on with the plain placement.
+    fn slab_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32) -> Option<bool> {
+        if stack.size == 0 {
+            return Some(false);
+        }
+        if !p.abilities.may_build {
+            panic!("adventure-mode placement is not ported");
+        }
+        let single = stack.id;
+        let double = if single == 44 { 43 } else { 125 };
+        let clicked = self.get_block(x, y, z);
+        let meta = self.get_block_metadata(x, y, z);
+        let kind = meta & 7;
+        let top = meta & 8 != 0;
+        if ((face == 1 && !top) || (face == 0 && top)) && clicked == single && kind == stack.metadata {
+            self.slab_merge(stack, double, kind, x, y, z);
+            return Some(true);
+        }
+        // combineSlabs: the cell the click points at
+        let (mut cx, mut cy, mut cz) = (x, y, z);
+        match face {
+            0 => cy -= 1,
+            1 => cy += 1,
+            2 => cz -= 1,
+            3 => cz += 1,
+            4 => cx -= 1,
+            5 => cx += 1,
+            _ => {}
+        }
+        let other = self.get_block(cx, cy, cz);
+        let other_kind = self.get_block_metadata(cx, cy, cz) & 7;
+        if other == single && other_kind == stack.metadata {
+            self.slab_merge(stack, double, other_kind, cx, cy, cz);
+            return Some(true);
+        }
+        None
+    }
+
+    /// The merge of `SlabItem`: the double slab replaces the single one if nothing blocks its box.
+    fn slab_merge(&mut self, stack: &mut crate::item::ItemStack, double: i32, kind: i32, x: i32, y: i32, z: i32) {
+        let shape = self.collision_shape(double, x, y, z).expect("a double slab's box");
+        if self.is_unobstructed_pub(&shape) && self.set_block_with_metadata(x, y, z, double, kind, 3) {
+            let b = crate::block::by_id(double).expect("registered");
+            self.place_sound(b, x, y, z);
+            stack.size -= 1;
+        }
+    }
+
+    /// `BlockItem.useOn(stack, player, world, x, y, z, face, faceX, faceY, faceZ)` for the block items listed in
+    /// `PLACEABLE_ITEMS` (the item's id is the block's; `SlabItem` merges first).
+    #[allow(clippy::too_many_arguments)]
+    pub fn block_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, mut face: i32, _face_x: f32, face_y: f32, _face_z: f32) -> bool {
         let block = stack.id;
         let b = match crate::block::by_id(block) {
             Some(b) if block < 256 && is_placeable_item(block) => b,
             _ => panic!("placing item {block} is not ported"),
         };
+        if matches!(block, 44 | 126) {
+            if let Some(r) = self.slab_item_use_on(p, stack, x, y, z, face) {
+                return r;
+            }
+        }
         let clicked = self.get_block(x, y, z);
         if clicked == 78 && (self.get_block_metadata(x, y, z) & 7) < 1 {
-            // (a thin snow layer is replaced: face 1)
+            face = 1;
         } else if clicked != 106 && clicked != 31 && clicked != 32 {
             match face {
                 0 => y -= 1,
@@ -584,23 +969,18 @@ impl World {
         if y == 255 && b.material.props().solid {
             return false;
         }
-        if !self.can_place(block, x, y, z, p.base.id) {
+        if !self.can_place(block, x, y, z, face, p.base.id) {
             return false;
         }
-        // getBlockMetadata(damage) (item_block_meta); getPlacementMetadata: unchanged for these blocks
+        // getBlockMetadata(damage) (item_block_meta), then getPlacementMetadata
         let meta = item_block_meta(block, stack.metadata);
+        let meta = self.placement_metadata(block, x, y, z, face, face_y, meta);
         if self.set_block_with_metadata(x, y, z, block, meta, 3) {
-            // (onPlaced, both: nothing for these blocks)
-            let s = &b.sounds;
-            self.entity_notify(EntityEvent::Sound {
-                name: s.place_sound,
-                x: (x as f32 + 0.5f32) as f64,
-                y: (y as f32 + 0.5f32) as f64,
-                z: (z as f32 + 0.5f32) as f64,
-                volume: (s.volume + 1.0f32) / 2.0f32,
-                pitch: s.pitch * 0.8f32,
-                except: None,
-            });
+            if self.get_block(x, y, z) == block {
+                // (onPlaced(world, x, y, z, entity, item), then onPlaced(world, x, y, z, metadata): nothing)
+                self.block_on_placed_by(block, x, y, z, p, stack);
+            }
+            self.place_sound(b, x, y, z);
             stack.size -= 1;
         }
         true

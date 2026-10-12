@@ -522,7 +522,7 @@ impl Net {
                         } else if (2256..=2267).contains(&st.id) {
                             (w.music_disc_use_on(&mut st, x, y, z), None)
                         } else {
-                            (w.block_item_use_on(p, &mut st, x, y, z, face), None)
+                            (w.block_item_use_on(p, &mut st, x, y, z, face, pk.faceX, pk.faceY, pk.faceZ), None)
                         };
                         p.inventory.items[sel] = Some(st);
                         (used.then_some(sel), editing)
