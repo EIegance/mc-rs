@@ -94,8 +94,8 @@ Environment variables, used with `--open new:<seed>` (creates "Preview <seed>") 
 
 Command-line flags:
 
-- `--gui creative[:TAB]|inventory|survival` opens that inventory once in the world (survival switches the sandbox to
-  survival mode).
+- `--gui creative[:TAB]|inventory` opens that inventory once in the world; `--gui survival` only switches the sandbox to
+  survival mode (no screen; `--gui inventory` opens the survival inventory).
 - `--gui crafting|chest|doublechest|furnace|dispenser|dropper|hopper` builds that block in front of the camera and
   opens its screen (for screenshots of the container screens).
 - `--no-tips` hides the controls tip in the top left (for screenshots).
