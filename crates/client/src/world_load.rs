@@ -261,6 +261,7 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>) -> Result<LoadedWor
         (Some(t), 0) => {
             let mut w = mc_core::world::World::new(true);
             w.source = Some(Box::new(mc_core::world::ChunkSource::new(d.seed, t, d.map_features)));
+            w.spawn_point = d.spawn;
             w.time = d.time;
             w.day_time = d.day_time;
             for (_, c) in std::mem::take(&mut chunks) {

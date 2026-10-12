@@ -439,6 +439,9 @@ pub struct World {
     /// The player as it was at each `sendPickup` still queued (its `updateListeners` runs at once in vanilla: a later
     /// pickup in the same tick is not in it yet).
     pub pickup_snapshots: Vec<Box<crate::entity::PlayerEntity>>,
+    /// The death message (translation key, attacker's name) of the last player that died in this world, for a client that
+    /// shows it (the server sends it as a chat message through `EntityEvent::DeathMessage`).
+    pub last_player_death: Option<(&'static str, Option<&'static str>)>,
     /// `World.randomTickLCG` (unseeded in vanilla: `new Random().nextInt()`).
     pub random_tick_lcg: i32,
     /// `World.ambientSoundCooldown` (unseeded in vanilla: `random.nextInt(12000)` at construction).
@@ -557,6 +560,7 @@ impl World {
             players: Vec::new(),
             player_ids: Vec::new(),
             pickup_snapshots: Vec::new(),
+            last_player_death: None,
             random_tick_lcg: 0,
             ambient_sound_cooldown: 0,
             ticking_chunks: mc_jvm::JavaHashMap::new(),
