@@ -891,6 +891,7 @@ pub fn draw_block_cube(layout: &AtlasLayout, colors: &Colormaps, id: i32, meta: 
 }
 
 /// A small untextured cube (an item that is not a block).
+#[allow(dead_code)]
 pub fn draw_plain_cube(size: f32, color: [f32; 3]) {
     unsafe {
         gl::Disable(gl::TEXTURE_2D);

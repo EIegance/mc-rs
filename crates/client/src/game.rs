@@ -56,6 +56,11 @@ struct Hit {
     fy: f32,
 }
 
+/// A line-up entity (`MC_SANDBOX_MOBS`): world id, place, yaw, limb swing speed, special state.
+type MobLineEntry = (u64, (f64, f64, f64), f32, f32, u8);
+/// Sets up a line-up mob after its construction.
+type MobSetup = Box<dyn Fn(&mut mc_core::entity::PathMob)>;
+
 pub struct Game {
     pub name: String,
     renderer: WorldRenderer,
@@ -79,6 +84,8 @@ pub struct Game {
     pub player: SharedPlayer,
     /// `GameGui.vignetteBrightness`.
     vignette_brightness: Cell<f32>,
+    /// `MC_SANDBOX_MOBS`: the entities of the line-up (world id, place, yaw, limb swing speed) pinned each tick.
+    mob_line: Vec<MobLineEntry>,
     /// The sandbox's controls tip in the top left (off for screenshots: `--gui`, `--no-tips`).
     pub show_tips: bool,
     /// The thrower of the GUI's drops (`player.random` in vanilla; the sandbox has no player entity).
@@ -164,6 +171,7 @@ impl Game {
             debug: std::env::var("MC_SANDBOX_DEBUG").is_ok(),
             player: Rc::new(RefCell::new(SandboxPlayer::new())),
             vignette_brightness: Cell::new(1.0),
+            mob_line: Vec::new(),
             show_tips: true,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             target: None,
@@ -429,10 +437,16 @@ impl Game {
         if std::env::var("MC_SANDBOX_MINE").is_ok() {
             self.scripted_mine();
         }
+        if let Ok(mode) = std::env::var("MC_SANDBOX_MOBS") {
+            self.scripted_mobs(&mode);
+        }
         if let Ok(mode) = std::env::var("MC_SANDBOX_SURVIVAL") {
             self.scripted_survival(&mode);
         }
         self.simulate();
+        if self.age > 20 && !self.mob_line.is_empty() {
+            self.pin_mobs();
+        }
         self.remesh();
     }
 
@@ -647,6 +661,239 @@ impl Game {
             }
             _ => {}
         }
+    }
+
+    /// `MC_SANDBOX_MOBS=all|items|row1|row2`: a line-up of entities in front of the camera for screenshots of the entity
+    /// renderers (`--frames 150`). A flat grass patch is made at tick 20 and every entity is put back in its place each
+    /// tick (facing the camera, some of them walking in place). `items`: a dropped block, stacks, a sword, an orb, an
+    /// arrow, primed TNT and another player; `row1`: pigs, a cow, sheep, a chicken, a zombie; `row2`: skeleton,
+    /// creepers, spider, slime, enderman, squid, bat; `all` sets the camera back to see the three rows.
+    fn scripted_mobs(&mut self, mode: &str) {
+        use mc_core::entity::{ArrowEntity, Entity, ItemEntity, Loot, MobKind, PrimedTntEntity, XpOrbEntity};
+        if self.age == 20 {
+            let Some(w) = self.world.as_mut() else { return };
+            let (x0, z0) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
+            let ground = (0..256).rev().find(|&y| matches!(w.get_block(x0, y, z0), 1 | 2 | 3 | 12 | 13)).unwrap_or(64);
+            // the patch must lie in loaded chunks (else the natural terrain is generated over it later)
+            for cx in ((x0 - 14) >> 4)..=((x0 + 14) >> 4) {
+                for cz in ((z0 - 6) >> 4)..=((z0 + 20) >> 4) {
+                    if !w.is_chunk_loaded_at(cx, cz) {
+                        let _ = catch_unwind(AssertUnwindSafe(|| w.load_chunk(cx, cz)));
+                    }
+                }
+            }
+            for dx in -12..=12 {
+                for dz in -4..=18 {
+                    for dy in 1..=10 {
+                        w.set_block_with_metadata(x0 + dx, ground + dy, z0 + dz, 0, 0, 3);
+                    }
+                    w.set_block_with_metadata(x0 + dx, ground, z0 + dz, 2, 0, 3);
+                    w.set_block_with_metadata(x0 + dx, ground - 1, z0 + dz, 3, 0, 3);
+                }
+            }
+            w.difficulty = 1;
+            eprintln!("[mobs] patch at {x0} {ground} {z0}, camera was {:?}", self.pos);
+            let gy = ground as f64 + 1.0;
+            let (cx, cz) = (x0 as f64 + 0.5, z0 as f64 + 0.5);
+            let mut line: Vec<MobLineEntry> = Vec::new();
+            let row = |w: &mut mc_core::world::World, line: &mut Vec<MobLineEntry>, z: f64, mobs: Vec<(MobKind, MobSetup, f32)>| {
+                let n = mobs.len() as f64;
+                for (i, (kind, setup, swing)) in mobs.into_iter().enumerate() {
+                    // a swing of 100 * k + speed: the special state k (1 hurt, 2 dying, 3 about to explode)
+                    let special = (swing / 100.0) as u8;
+                    let swing = swing - 100.0 * special as f32;
+                    let x = cx + (i as f64 - (n - 1.0) / 2.0) * if n > 8.0 { 1.6 } else { 1.9 };
+                    let mut m = w.new_animal(kind, x, gy, cz + z);
+                    m.base.immune_to_fire = true;
+                    setup(&mut m);
+                    if let Some(id) = w.add_entity_id(Entity::PathMob(m)) {
+                        line.push((id, (x, gy, cz + z), 180.0, swing, special));
+                    }
+                }
+            };
+                        let nf = || -> MobSetup { Box::new(|_| {}) };
+            if matches!(mode, "all" | "row1") {
+                row(
+                    w,
+                    &mut line,
+                    6.0,
+                    vec![
+                        (MobKind::Pig, nf(), 0.0),
+                        (MobKind::Pig, Box::new(|m| m.living.loot = Loot::Pig { saddled: true }), 0.6),
+                        (MobKind::Pig, Box::new(|m| m.age = -24000), 0.0),
+                        (MobKind::Cow, nf(), 0.6),
+                        (MobKind::Sheep, nf(), 0.0),
+                        (MobKind::Sheep, Box::new(|m| m.living.loot = Loot::Sheep { sheared: false, color: 14 }), 0.6),
+                        (MobKind::Sheep, Box::new(|m| m.living.loot = Loot::Sheep { sheared: true, color: 0 }), 0.0),
+                        (MobKind::Chicken, nf(), 0.6),
+                        (MobKind::Zombie, nf(), 0.6),
+                    ],
+                );
+            }
+            if matches!(mode, "all" | "row2") {
+                row(
+                    w,
+                    &mut line,
+                    if mode == "all" { 10.0 } else { 6.0 },
+                    vec![
+                        (MobKind::Skeleton, nf(), 0.6),
+                        (MobKind::Creeper, nf(), 0.6),
+                        (MobKind::Creeper, Box::new(|m| m.creeper_powered = true), 0.0),
+                        (MobKind::Spider, nf(), 0.6),
+                        (MobKind::Slime, Box::new(|m| m.slime.size = 2), 0.0),
+                        (MobKind::Enderman, Box::new(|m| m.ender.carried_block = 2), 0.6),
+                        (MobKind::Squid, nf(), 0.0),
+                    ],
+                );
+            }
+            if mode == "row3" {
+                row(
+                    w,
+                    &mut line,
+                    6.0,
+                    vec![
+                        (MobKind::Skeleton, Box::new(|m| m.skeleton_type = 1), 0.6),
+                        (MobKind::Zombie, nf(), 100.0),
+                        (MobKind::Cow, nf(), 200.0),
+                        (MobKind::Creeper, nf(), 300.0),
+                        (MobKind::Zombie, Box::new(|m| m.zombie_baby = true), 0.6),
+                        (MobKind::Chicken, Box::new(|m| m.age = -24000), 0.6),
+                        (MobKind::Spider, nf(), 200.0),
+                    ],
+                );
+                let x = cx - 4.0;
+                let bat = w.new_bat(x, gy + 2.0, cz + 6.0);
+                if let Some(id) = w.add_entity_id(Entity::Bat(bat)) {
+                    line.push((id, (x, gy + 2.0, cz + 6.0), 180.0, 0.0, 0));
+                }
+            }
+            if matches!(mode, "all" | "items") {
+                let z = if mode == "all" { 3.5 } else { 4.0 };
+                let stacks = [(1, 1, 0), (17, 12, 0), (276, 1, 0), (260, 30, 0), (50, 1, 0), (383, 1, 50)];
+                for (i, (id, n, meta)) in stacks.iter().enumerate() {
+                    let x = cx - 4.5 + i as f64 * 1.0;
+                    let it = ItemEntity::new(x, gy, cz + z, mc_core::item::ItemStack::new(*id, *n, *meta));
+                    if let Some(eid) = w.add_entity_id(Entity::Item(it)) {
+                        line.push((eid, (x, gy, cz + z), 0.0, -1.0, 0));
+                    }
+                }
+                let x = cx + 1.5;
+                let orb = XpOrbEntity::new(x, gy + 0.5, cz + z, 40, 5);
+                if let Some(eid) = w.add_entity_id(Entity::XpOrb(orb)) {
+                    line.push((eid, (x, gy + 0.5, cz + z), 0.0, -1.0, 0));
+                }
+                let x = cx + 2.5;
+                let arrow = ArrowEntity::new(x, gy + 0.5, cz + z, 7);
+                if let Some(eid) = w.add_entity_id(Entity::Arrow(arrow)) {
+                    line.push((eid, (x, gy + 0.5, cz + z), 0.0, -1.0, 0));
+                }
+                for (k, (x, fuse)) in [(cx + 3.7, 12), (cx + 4.9, 6)].into_iter().enumerate() {
+                    let _ = k;
+                    let mut tnt = PrimedTntEntity::new(x, gy + 0.5, cz + z);
+                    tnt.fuse = fuse;
+                    if let Some(eid) = w.add_entity_id(Entity::PrimedTnt(tnt)) {
+                        line.push((eid, (x, gy, cz + z), 0.0, fuse as f32, 0));
+                    }
+                }
+                let x = cx + 6.2;
+                let mut p = survival::make_body(w, (x as i32, ground, (cz + z) as i32), true);
+                p.base.eye_height = 0.0;
+                survival::place(&mut p, x, gy, cz + z, 180.0, 0.0);
+                if let Some(eid) = w.add_entity_id(Entity::Player(p)) {
+                    line.push((eid, (x, gy, cz + z), 180.0, 0.6, 0));
+                }
+            }
+            self.mob_line = line;
+            let cam_z = if mode == "all" { cz - 1.5 } else { cz - 1.0 };
+            self.pos = (cx, gy + 1.62 + if mode == "all" { 2.0 } else { 0.8 }, cam_z);
+            self.prev = self.pos;
+            // `MC_SANDBOX_MOBS_FOCUS=<index in the line-up>[,<distance>]`: a close-up of one entity
+            if let Ok(f) = std::env::var("MC_SANDBOX_MOBS_FOCUS") {
+                let mut it = f.split(',');
+                let idx: usize = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let dist: f64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(3.0);
+                if let Some(&(_, p, _, _, _)) = self.mob_line.get(idx) {
+                    self.pos = (p.0, p.1 + 1.2, p.2 - dist);
+                }
+            }
+            self.prev = self.pos;
+            self.sync_body();
+            self.yaw = 0.0;
+            self.pitch = if mode == "all" { 14.0 } else { 6.0 };
+            self.remesh_now();
+        } else if self.age > 20 {
+            self.pin_mobs();
+        }
+    }
+
+    /// `MC_SANDBOX_MOBS`: every entity of the line-up back in its place, healed, not burning, facing the camera.
+    fn pin_mobs(&mut self) {
+        use mc_core::entity::Entity;
+            let Some(w) = self.world.as_mut() else { return };
+            let age = self.age;
+            for (id, p, yaw, swing, special) in self.mob_line.clone() {
+                let Some(e) = w.entity_map.get_mut(&id) else {
+                    if age == 30 {
+                        eprintln!("[mobs] entity {id} is gone");
+                    }
+                    continue;
+                };
+                let b = e.base_mut();
+                if b.removed && age == 30 {
+                    eprintln!("[mobs] entity {id} is removed");
+                }
+                b.x = p.0;
+                b.z = p.2;
+                b.velocity_x = 0.0;
+                b.velocity_z = 0.0;
+                b.yaw = yaw;
+                b.on_fire_timer = 0;
+                if (b.y - p.1).abs() > 1.0 {
+                    // an enderman teleports away in daylight
+                    b.y = p.1;
+                    b.velocity_y = 0.0;
+                }
+                if let Entity::PrimedTnt(t) = e {
+                    // the fuse is held (`swing`): 12 flashes at full size, 6 does not flash
+                    t.fuse = swing as i32;
+                    continue;
+                }
+                if special == 3 {
+                    if let Entity::PathMob(m) = e {
+                        m.living.creeper_fuse = Some(25);
+                    }
+                }
+                let l = match e {
+                    Entity::PathMob(m) => Some(&mut m.living),
+                    Entity::Player(m) => Some(&mut m.living),
+                    Entity::Bat(m) => Some(&mut m.living),
+                    _ => None,
+                };
+                if let Some(l) = l {
+                    l.health = l.max_health;
+                    l.damaged_timer = 0;
+                    l.death_ticks = 0;
+                    match special {
+                        1 => l.damaged_timer = 10,
+                        2 => {
+                            l.damaged_timer = 10;
+                            l.death_ticks = 12;
+                        }
+                        _ => {}
+                    }
+                    l.body_yaw = yaw;
+                    l.last_body_yaw = yaw;
+                    l.head_yaw = yaw;
+                    l.last_head_yaw = yaw;
+                    l.pitch = 0.0;
+                    l.last_pitch = 0.0;
+                    if swing >= 0.0 {
+                        l.last_walk_animation_speed = swing;
+                        l.walk_animation_speed = swing;
+                        l.walk_animation_progress = age as f32 * swing * 0.9;
+                    }
+                }
+            }
     }
 
     /// `MC_SANDBOX_SURVIVAL=hearts|air|death|eat`: survival scenarios by script, for screenshots. A clear spot is made at
@@ -1442,7 +1689,7 @@ impl Game {
     }
 
     /// The 3D view: sky colour, fog by render distance, the terrain, the entities and the target's outline.
-    pub fn render_world(&self, ctx: &Ctx, partial: f32) {
+    pub fn render_world(&self, ctx: &mut Ctx, partial: f32) {
         let far = (256 >> ctx.options.view_distance) as f64;
         let cam = self.camera(partial);
         // the plains sky (Biome.getSkyColor at temperature 0.8) and the day fog colour
@@ -1484,7 +1731,7 @@ impl Game {
             gl::AlphaFunc(gl::GREATER, 0.1);
         }
         self.renderer.render(cam, far);
-        self.render_entities(cam, partial);
+        self.render_entities(ctx, cam, partial);
         if let Some(h) = self.target {
             unsafe {
                 gl::Enable(gl::BLEND);
@@ -1530,54 +1777,72 @@ impl Game {
         Self::bounds_of(id, meta)
     }
 
-    /// Items, falling blocks and primed TNT as small textured cubes at their positions.
-    fn render_entities(&self, cam: (f64, f64, f64), partial: f32) {
+    /// The entities: falling blocks as cubes, everything else through `entity_render` (the vanilla renderers and models).
+    fn render_entities(&self, ctx: &mut Ctx, cam: (f64, f64, f64), partial: f32) {
         use mc_core::entity::Entity;
         let Some(w) = self.world.as_ref() else { return };
-        unsafe { gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id()) };
+        let light = |b: &mc_core::entity::EntityBase| -> f32 {
+            let (x, z) = (b.x.floor() as i32, b.z.floor() as i32);
+            let y = (b.y + b.height as f64 * 0.66).floor() as i32;
+            self.light_factor(x, y, z)
+        };
+        let view = crate::entity_render::View { cam, partial, yaw: self.yaw, pitch: self.pitch, fancy: ctx.options.fancy_graphics, light: &light };
+        let culling = unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0;
+        crate::entity_render::begin();
         for e in w.entities() {
             let b = e.base();
             if b.removed {
                 continue;
             }
-            let (x, y, z) = (
-                b.x + b.velocity_x * partial as f64 - cam.0,
-                b.y + b.velocity_y * partial as f64 - cam.1,
-                b.z + b.velocity_z * partial as f64 - cam.2,
-            );
-            unsafe {
-                gl::PushMatrix();
-                gl::Translated(x, y, z);
-            }
-            match e {
-                Entity::FallingBlock(f) => render_world::draw_block_cube(&self.layout, &self.colors, f.block, f.metadata, 0.98, false),
-                Entity::PrimedTnt(t) => {
-                    let flash = (t.fuse / 5) % 2 == 0;
-                    let size = 0.98 * (1.0 + if t.fuse < 10 { (10 - t.fuse) as f32 * 0.02 } else { 0.0 });
-                    render_world::draw_block_cube(&self.layout, &self.colors, 46, 0, size, flash);
+            if let Entity::FallingBlock(f) = e {
+                let (x, y, z) = (
+                    b.x + b.velocity_x * partial as f64 - cam.0,
+                    b.y + b.velocity_y * partial as f64 - cam.1,
+                    b.z + b.velocity_z * partial as f64 - cam.2,
+                );
+                unsafe {
+                    gl::PushMatrix();
+                    gl::Translated(x, y, z);
+                    gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id());
                 }
-                Entity::Thrown(_) => render_world::draw_plain_cube(0.25, [0.95, 0.95, 0.95]),
-                Entity::XpOrb(_) => render_world::draw_plain_cube(0.25, [0.6, 0.95, 0.3]),
-                Entity::Arrow(_) => render_world::draw_plain_cube(0.15, [0.55, 0.4, 0.25]),
-                Entity::Bat(_) => render_world::draw_plain_cube(0.5, [0.25, 0.2, 0.15]),
-                Entity::PathMob(a) => render_world::draw_plain_cube(a.base.width, [0.95, 0.85, 0.75]),
-                Entity::Player(p) => render_world::draw_plain_cube(p.base.width, [0.35, 0.45, 0.85]),
-                Entity::Item(it) => {
-                    let spin = (it.age as f32 + partial) * 4.0;
-                    unsafe { gl::Rotatef(spin, 0.0, 1.0, 0.0) };
-                    if it.stack.id < 256 && block::by_id(it.stack.id).is_some() {
-                        render_world::draw_block_cube(&self.layout, &self.colors, it.stack.id, it.stack.metadata, 0.3, false);
-                    } else {
-                        let h = (it.stack.id as u32).wrapping_mul(2654435761);
-                        let c = [(h >> 8 & 255) as f32 / 255.0, (h >> 16 & 255) as f32 / 255.0, (h >> 24 & 255) as f32 / 255.0];
-                        render_world::draw_plain_cube(0.2, [0.4 + c[0] * 0.6, 0.4 + c[1] * 0.6, 0.4 + c[2] * 0.6]);
-                        unsafe { gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id()) };
-                    }
-                }
+                render_world::draw_block_cube(&self.layout, &self.colors, f.block, f.metadata, 0.98, false);
+                unsafe { gl::PopMatrix() };
+                continue;
             }
-            unsafe { gl::PopMatrix() };
+            crate::entity_render::render_entity(ctx, e, &view);
         }
-        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+        crate::entity_render::end();
+        unsafe {
+            if culling {
+                gl::Enable(gl::CULL_FACE);
+            }
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        }
+    }
+
+    /// The light factor at a cell (the lightmap of the original, for the day and night light levels): the brighter of
+    /// the sky light (less the ambient darkness) and the block light through the dimension's brightness table.
+    fn light_factor(&self, x: i32, y: i32, z: i32) -> f32 {
+        let Some(w) = self.world.as_ref() else { return 1.0 };
+        let Some(c) = w.chunk(x >> 4, z >> 4) else { return 1.0 };
+        let y = y.clamp(0, 255);
+        let d = w.ambient_darkness;
+        let level = match &c.sections[(y >> 4) as usize] {
+            None => {
+                if w.has_sky_light && d < 15 {
+                    15 - d
+                } else {
+                    0
+                }
+            }
+            Some(sec) => {
+                let sky = if w.has_sky_light { sec.get_sky_light(x & 15, y & 15, z & 15) - d } else { 0 };
+                sky.max(sec.get_block_light(x & 15, y & 15, z & 15))
+            }
+        };
+        let ambient = if w.has_sky_light { 0.0f32 } else { 0.1f32 };
+        let f = 1.0f32 - level as f32 / 15.0f32;
+        (1.0 - f) / (f * 3.0 + 1.0) * (1.0 - ambient) + ambient
     }
 
     /// `Entity.getBrightness(tickDelta)` of a player whose eyes are at the camera: `world.getBrightness` at
