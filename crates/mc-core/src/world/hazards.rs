@@ -156,6 +156,8 @@ impl World {
             l.invulnerable_timer -= 1;
         }
         if l.health <= 0.0 {
+            let level = p.xp_level;
+            self.player_death_xp(e, l, level);
             self.living_tick_post_death(e, l);
         }
         if l.player_hit_timer > 0 {
@@ -175,6 +177,23 @@ impl World {
         l.last_head_yaw = l.head_yaw;
         l.last_yaw = e.yaw;
         l.last_pitch = l.pitch;
+    }
+
+    /// The experience a dead player drops (`LivingEntity.tickPostDeath` at the 20th tick: `shouldDropXp()` is true for a
+    /// player, `getXpDrop` is `min(level * 7, 100)` unless keepInventory): orbs of `roundSize` pieces, added before the
+    /// body is removed. (A player killed by a player - `playerHitTimer` - is not ported: both would drop.)
+    fn player_death_xp(&mut self, e: &crate::entity::EntityBase, l: &crate::entity::LivingBase, level: i32) {
+        if l.death_ticks + 1 != 20 {
+            return;
+        }
+        let mut xp = (level * 7).min(100);
+        assert!(xp == 0 || l.player_hit_timer <= 0, "a player killed by a player (experience of the attacker's hit) is not ported");
+        while xp > 0 {
+            let r = crate::entity::XpOrbEntity::round_size(xp);
+            xp -= r;
+            let o = crate::entity::XpOrbEntity::new(e.x, e.y, e.z, r, self.entity_randoms);
+            self.add_entity(Entity::XpOrb(o));
+        }
     }
 
     /// What `Entity.move` met on the way (cactus, fire, the fizz of a burning entity put out), taken in order.

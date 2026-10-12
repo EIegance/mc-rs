@@ -654,6 +654,7 @@ impl World {
     fn player_die(&mut self, p: &mut PlayerEntity, source: PlayerDamage) {
         let id = p.base.id;
         let (key, attacker) = self.player_death_message(p, source);
+        self.last_player_death = Some((key, attacker));
         self.entity_notify(EntityEvent::DeathMessage { key, player: id, attacker });
         // (keepInventory is off) PlayerInventory.dropAll: the main slots, then the armour, each dropItem(stack, true)
         for i in 0..36 {

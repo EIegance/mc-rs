@@ -10,6 +10,7 @@
 mod container;
 mod container_screens;
 mod creative;
+mod death;
 mod font;
 mod game;
 mod gui;
@@ -26,6 +27,7 @@ mod player;
 mod render_world;
 mod resources;
 mod screen;
+mod survival;
 mod time;
 mod timer;
 mod title;
@@ -70,6 +72,10 @@ pub struct Ctx {
     pub world_hardcore: bool,
     /// `Mouse.isButtonDown(0)`.
     pub mouse_down: bool,
+    /// `Mouse.isButtonDown(1)` (holding food eats it).
+    pub mouse_right: bool,
+    /// The death screen's Respawn was pressed: the game makes a new player at the next tick.
+    pub respawn: bool,
     /// Wheel events not yet consumed (`Mouse.getEventDWheel`).
     pub wheel: Vec<i32>,
     /// LWJGL codes of the keys held down.
@@ -631,7 +637,16 @@ impl App {
         let playing = self.stack.is_empty();
         let paused = self.stack.last().is_some_and(|s| s.pauses_game());
         if let Some(g) = self.game.as_mut() {
+            if std::mem::take(&mut ctx.respawn) {
+                g.respawn();
+            }
             g.tick(ctx, playing, paused);
+        }
+        // `Minecraft.openScreen(null)` with no health left: the death screen
+        if playing && self.game.as_ref().is_some_and(|g| g.is_dead()) {
+            let (score, hardcore) = (self.game.as_ref().map_or(0, |g| g.score()), ctx.world_hardcore);
+            self.set_grab(false);
+            self.handle(Action::Open(Box::new(death::DeathScreen::new(score, hardcore))), event_loop);
         }
         self.poll_loading(event_loop);
         self.sync_options();
@@ -838,6 +853,8 @@ impl ApplicationHandler for App {
             in_world: false,
             world_hardcore: false,
             mouse_down: false,
+            mouse_right: false,
+            respawn: false,
             wheel: Vec::new(),
             keys_down: HashSet::new(),
             shift: false,
@@ -885,6 +902,11 @@ impl ApplicationHandler for App {
                 if b == 0 {
                     if let Some(ctx) = self.ctx.as_mut() {
                         ctx.mouse_down = pressed;
+                    }
+                }
+                if b == 1 {
+                    if let Some(ctx) = self.ctx.as_mut() {
+                        ctx.mouse_right = pressed;
                     }
                 }
                 self.inputs.push(Input::Button { x: self.mouse.0, y: self.mouse.1, button: b, pressed });

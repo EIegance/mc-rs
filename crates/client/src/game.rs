@@ -12,6 +12,7 @@ use crate::item_render::{lighting, ItemRenderer, RESCALE_NORMAL};
 use crate::player::{OpenContainer, SandboxPlayer, SharedPlayer, Stack};
 use crate::options_screens::OptionsScreen;
 use crate::render_world::{self, AtlasLayout, Colormaps, WorldRenderer};
+use crate::survival::{self, Bars};
 use crate::screen::{draw_background_texture, render_background, Action, Base, MessageScreen, Screen};
 use crate::world_load::LoadedWorld;
 use crate::Ctx;
@@ -104,6 +105,16 @@ pub struct Game {
     mine_broke: i32,
     sim_ticks: u64,
     last_sim_ms: f32,
+    /// `MC_SANDBOX_SURVIVAL`: the scripted scenario (hearts, air, death, eat) holds the right button.
+    scripted_use: bool,
+}
+
+/// The sandbox's inventory and the body's trade places (and the selected slot goes to the body): done before and after
+/// whatever acts on the body, so it acts on the inventory the player sees.
+fn swap_inventory(player: &SharedPlayer, b: &mut PlayerEntity) {
+    let mut p = player.borrow_mut();
+    std::mem::swap(&mut p.inv, &mut b.inventory);
+    b.selected_slot = p.selected as i32;
 }
 
 /// The message of a caught panic.
@@ -170,6 +181,7 @@ impl Game {
             mine_broke: 0,
             sim_ticks: 0,
             last_sim_ms: 0.0,
+            scripted_use: false,
         }
     }
 
@@ -287,13 +299,9 @@ impl Game {
             p.creative
         };
         if let Some(b) = self.body.as_mut() {
-            b.abilities.allow_flying = creative;
-            b.abilities.creative_mode = creative;
-            if !creative {
-                b.abilities.flying = false;
-            }
+            survival::set_mode(b, creative);
         }
-        self.say(if creative { "Creative mode (F4: survival)" } else { "Survival mode (F4: creative): no damage, items are not used up" });
+        self.say(if creative { "Creative mode (F4: survival)" } else { "Survival mode (F4: creative)" });
     }
 
     /// `player.dropItem(stack)` for what the inventory screens dropped: thrown from the camera as
@@ -365,9 +373,11 @@ impl Game {
         }
         // GameGui.tick runs with a screen open too
         self.player.borrow_mut().gui_tick();
+        self.announce_death(ctx);
         self.throw_drops();
         if !playing {
             self.mining.stop();
+            self.stop_using();
             if !paused {
                 self.simulate();
                 self.remesh();
@@ -377,17 +387,25 @@ impl Game {
         let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
         let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: ctx.ctrl };
         self.sneaking = keys.sneak;
+        if let Some(w) = self.world.as_mut() {
+            // the integrated server's difficulty is the options' (hunger damage, mob damage)
+            w.difficulty = ctx.options.difficulty;
+        }
         self.walk_body(&keys);
+        // the button released: `onStoppedUsingItem` (the food is not eaten)
+        if !ctx.mouse_right && !self.scripted_use {
+            self.stop_using();
+        }
         self.target = self.raycast();
         // survival: the items lying around are picked up (the body's inventory is the player's, see `with_body`)
-        if !self.player.borrow().creative {
+        if !self.player.borrow().creative && !self.is_dead() {
             self.with_body(|w, b, _m| {
                 w.player_collide_entities(b);
                 w.pickup_snapshots.clear();
             });
         }
         // Minecraft.handleMouseDown: holding the button on a block mines it, anything else stops
-        let holding = ctx.mouse_down || self.scripted_hold;
+        let holding = (ctx.mouse_down || self.scripted_hold) && !self.is_dead();
         match (holding, self.target) {
             (true, Some(h)) => {
                 let creative = self.player.borrow().creative;
@@ -411,6 +429,9 @@ impl Game {
         if std::env::var("MC_SANDBOX_MINE").is_ok() {
             self.scripted_mine();
         }
+        if let Ok(mode) = std::env::var("MC_SANDBOX_SURVIVAL") {
+            self.scripted_survival(&mode);
+        }
         self.simulate();
         self.remesh();
     }
@@ -426,23 +447,15 @@ impl Game {
     }
 
     /// One tick of the player body for the keys: made at the camera on first use (creative starts flying), then
-    /// `WalkClient::tick` (not ported parts panic: caught, shown), and the camera follows its eye. The body waits
-    /// while the chunk under it is not loaded yet (it would fall through the world).
+    /// `survival::tick_body` (`WalkClient::tick` and the server's fall check; not ported parts panic: caught, shown), and
+    /// the camera follows its eye. The body waits while the chunk under it is not loaded yet (it would fall through the
+    /// world). The sandbox's inventory is the body's for the tick (the food eaten, the drops of a death, the armour).
     fn walk_body(&mut self, keys: &WalkKeys) {
         let creative = self.player.borrow().creative;
         if self.body.is_none() {
             let Some(w) = self.world.as_mut() else { return };
             let spawn = (self.pos.0.floor() as i32, (self.pos.1 - 1.62).floor() as i32, self.pos.2.floor() as i32);
-            let mut b = Box::new(w.new_server_player("sandbox", spawn, 10, 0));
-            // the client-side body: eye height 1.62 (y is the eye), step height 0.5, nothing it hears or sends
-            b.base.eye_height = 1.62;
-            b.base.step_height = 0.5;
-            b.living.sends_sounds = false;
-            b.abilities.invulnerable = true;
-            b.abilities.allow_flying = creative;
-            b.abilities.creative_mode = creative;
-            b.abilities.flying = creative;
-            self.body = Some(b);
+            self.body = Some(survival::make_body(w, spawn, creative));
             self.sync_body();
         }
         let Some(w) = self.world.as_mut() else { return };
@@ -452,16 +465,63 @@ impl Game {
         }
         b.base.yaw = self.yaw;
         b.living.pitch = self.pitch;
+        swap_inventory(&self.player, b);
         let walk = &mut self.walk;
-        let result = catch_unwind(AssertUnwindSafe(|| walk.tick(w, b, keys)));
-        // hunger is not part of the sandbox
-        b.exhaustion = 0.0;
+        let result = catch_unwind(AssertUnwindSafe(|| survival::tick_body(w, b, walk, keys)));
+        swap_inventory(&self.player, b);
         if let Err(e) = result {
             let t = panic_text(e);
             self.say(format!("Not ported: {t}"));
             return;
         }
         self.pos = (b.base.x, b.base.y, b.base.z);
+    }
+
+    /// The body has no health left (`getHealth() <= 0`): the death screen opens.
+    pub fn is_dead(&self) -> bool {
+        self.body.as_ref().is_some_and(|b| b.living.health <= 0.0)
+    }
+
+    /// The score of the death screen (`getScore()`).
+    pub fn score(&self) -> i32 {
+        self.body.as_ref().map_or(0, |b| b.score)
+    }
+
+    /// The message of a death (`DamageTracker.getDeathMessage`, sent to the chat by the server) in the message line.
+    fn announce_death(&mut self, ctx: &Ctx) {
+        let Some((key, attacker)) = self.world.as_mut().and_then(|w| w.last_player_death.take()) else { return };
+        let name = self.body.as_ref().map_or("Player", |b| b.name.as_str()).to_string();
+        let text = match attacker {
+            Some(a) => ctx.lang.translate_format(key, &[&name, a]),
+            None => ctx.lang.translate_format(key, &[&name]),
+        };
+        self.say(text);
+    }
+
+    /// `onStoppedUsingItem`: the held right button was released (or a screen opened) while eating.
+    fn stop_using(&mut self) {
+        if let Some(b) = self.body.as_mut() {
+            if b.item_in_use.is_some() {
+                World::player_clear_item_in_use(b);
+            }
+        }
+    }
+
+    /// `Respawn` of the death screen: `PlayerManager.respawn` makes a new player at the world's spawn point (the bed's when
+    /// set), the camera is put on it facing 0, 0; what the old one carried is on the ground.
+    pub fn respawn(&mut self) {
+        let creative = self.player.borrow().creative;
+        let (Some(w), Some(old)) = (self.world.as_mut(), self.body.as_ref()) else { return };
+        let b = survival::respawn(w, old, creative);
+        self.pos = (b.base.x, b.base.y, b.base.z);
+        self.prev = self.pos;
+        self.yaw = 0.0;
+        self.pitch = 0.0;
+        self.body = Some(b);
+        self.walk = WalkClient::default();
+        self.mining.stop();
+        self.message = None;
+        self.target = None;
     }
 
     /// `MC_SANDBOX_TEST=1`: places, lights and breaks things by script (for checking the sandbox without a mouse).
@@ -548,9 +608,7 @@ impl Game {
                     p.select(0);
                 }
                 if let Some(b) = self.body.as_mut() {
-                    b.abilities.allow_flying = false;
-                    b.abilities.creative_mode = false;
-                    b.abilities.flying = false;
+                    survival::set_mode(b, false);
                 }
                 self.yaw = 0.0;
                 self.pitch = 45.0;
@@ -588,6 +646,99 @@ impl Game {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `MC_SANDBOX_SURVIVAL=hearts|air|death|eat`: survival scenarios by script, for screenshots. A clear spot is made at
+    /// tick 20; at 30 survival mode with the spawn protection over and some items; at 32 the scenario: `hearts` a cactus hit
+    /// (6 damage: 7 hearts, blinking from tick 35 to 37: `--frames 108`) and a hungry stomach, `air` a pool around the
+    /// camera (bubbles: `--frames 300`), `death` a fatal fall (the death screen, buttons on from tick 52: `--frames 210`),
+    /// `eat` bread held to the mouth (the food level is printed). Prints the health, food, breath and xp.
+    fn scripted_survival(&mut self, mode: &str) {
+        match self.age {
+            20 => {
+                if let Some(w) = self.world.as_mut() {
+                    let (x, z) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
+                    let ground = (0..256).rev().find(|&y| matches!(w.get_block(x, y, z), 1 | 2 | 3 | 12 | 13)).unwrap_or(64);
+                    for dx in -5..=5 {
+                        for dz in -5..=5 {
+                            for dy in 1..=8 {
+                                w.set_block_with_metadata(x + dx, ground + dy, z + dz, 0, 0, 3);
+                            }
+                        }
+                    }
+                    self.pos = (x as f64 + 0.5, ground as f64 + 1.0 + 1.62, z as f64 + 0.5);
+                    self.prev = self.pos;
+                    self.sync_body();
+                    eprintln!("[survival] ground at {x} {ground} {z}");
+                }
+                self.remesh_now();
+            }
+            30 => {
+                {
+                    let mut p = self.player.borrow_mut();
+                    p.creative = false;
+                    p.inv.items[0] = Some(ItemStack::new(297, 5, 0));
+                    p.inv.items[1] = Some(ItemStack::new(4, 20, 0));
+                    p.inv.items[2] = Some(ItemStack::new(270, 1, 0));
+                    p.select(0);
+                }
+                if let Some(b) = self.body.as_mut() {
+                    survival::set_mode(b, false);
+                    b.spawn_protection_ticks = 0;
+                }
+                self.yaw = 0.0;
+                self.pitch = 20.0;
+            }
+            32 => match mode {
+                "hearts" => {
+                    self.with_body(|w, b, _m| {
+                        b.food_level = 14;
+                        b.saturation = 0.0;
+                        w.player_take_damage(b, mc_core::world::mining::PlayerDamage::Cactus, 6.0);
+                    });
+                }
+                "air" => {
+                    if let Some(w) = self.world.as_mut() {
+                        let (x, z) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
+                        let feet = (self.pos.1 - 1.62).floor() as i32;
+                        for dx in -4..=4 {
+                            for dz in -4..=4 {
+                                for dy in 0..=3 {
+                                    w.set_block_with_metadata(x + dx, feet + dy, z + dz, 9, 0, 3);
+                                }
+                            }
+                        }
+                    }
+                    self.remesh_now();
+                }
+                "death" => {
+                    self.with_body(|w, b, _m| {
+                        b.xp_level = 3;
+                        w.player_take_damage(b, mc_core::world::mining::PlayerDamage::Fall, 40.0);
+                    });
+                }
+                "eat" => {
+                    self.with_body(|w, b, _m| {
+                        b.food_level = 6;
+                        b.saturation = 0.0;
+                        w.player_start_eating(b)
+                    });
+                    self.scripted_use = true;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        if self.age >= 32 && matches!(self.age, 34 | 35 | 36 | 37 | 50 | 63 | 64 | 65 | 100) {
+            if let Some(b) = self.body.as_ref() {
+                let p = self.player.borrow();
+                let bread = p.inv.items[0].as_ref().map(|s| s.size);
+                eprintln!(
+                    "[survival] tick {}: health {} hurt timer {} food {} saturation {} breath {} xp level {} using {:?} bread {:?}",
+                    self.age, b.living.health, b.living.invulnerable_timer, b.food_level, b.saturation, b.living.breath, b.xp_level, b.item_in_use, bread
+                );
+            }
         }
     }
 
@@ -848,14 +999,10 @@ impl Game {
     /// player sees. A panic of the port (not ported) is caught and shown.
     fn with_body<R>(&mut self, f: impl FnOnce(&mut World, &mut PlayerEntity, &mut crate::mining::Mining) -> R) -> Option<R> {
         let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) else { return None };
-        {
-            let mut p = self.player.borrow_mut();
-            std::mem::swap(&mut p.inv, &mut b.inventory);
-            b.selected_slot = p.selected as i32;
-        }
+        swap_inventory(&self.player, b);
         let mining = &mut self.mining;
         let r = catch_unwind(AssertUnwindSafe(|| f(w, b, mining)));
-        std::mem::swap(&mut self.player.borrow_mut().inv, &mut b.inventory);
+        swap_inventory(&self.player, b);
         match r {
             Ok(v) => Some(v),
             Err(e) => {
@@ -999,6 +1146,20 @@ impl Game {
 
     /// Right click: use the targeted block (levers, flint and steel on TNT), else place what the hotbar holds.
     pub fn use_item(&mut self) {
+        // `sendUseItem` (after the block did not take the click): food starts to be eaten
+        let blocked = self.target.is_some_and(|h| {
+            let hit = self.world.as_mut().map_or(0, |w| w.get_block(h.x, h.y, h.z));
+            (matches!(hit, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 69)) && !(self.sneaking && self.player.borrow().current().is_some())
+        });
+        let food = self.player.borrow().selected_stack().is_some_and(|s| mc_core::world::mining::food(s.id).is_some());
+        if food && !blocked && !self.is_dead() {
+            self.with_body(|w, b, _m| w.player_start_eating(b));
+        }
+        self.use_on_block();
+    }
+
+    /// `onPlayerRightClick`: the block under the crosshair takes the click (a menu, a lever), or the held item is placed.
+    fn use_on_block(&mut self) {
         let Some(h) = self.target else { return };
         if self.world.is_none() {
             return;
@@ -1517,22 +1678,20 @@ impl Game {
         }
     }
 
-    /// `GameGui.renderStatusBars(width, height)` for the sandbox's player: full health (20 of 20, no absorption, no
-    /// effects, not hurt), full food (20, saturation 5), the armour of the inventory, the air bar under water.
-    fn render_status_bars(&self, ctx: &mut Ctx, width: i32, height: i32, offset: f32, armor: i32, ticks: i32) {
+    /// `GameGui.renderStatusBars(width, height)` for the sandbox's player (no status effects, no vehicle): the hearts from
+    /// the body's health with the blink after a hit, the food with its saturation jitter, the armour of the inventory, the
+    /// air bar under water.
+    #[allow(clippy::too_many_arguments)]
+    fn render_status_bars(&self, ctx: &mut Ctx, width: i32, height: i32, offset: f32, armor: i32, ticks: i32, bars: Bars) {
         let draw = |ctx: &mut Ctx, x: i32, y: i32, u: i32, v: i32| gui::draw_texture(&mut ctx.tess, offset, x, y, u, v, 9, 9);
-        let blink = false;
-        let health = 20;
-        let prev_health = 20;
+        let Bars { health, prev_health, blink, food, saturation, .. } = bars;
         let random = mc_jvm::JavaRandom::new(0);
         random.set_seed((ticks.wrapping_mul(312871)) as i64);
-        let food = 20;
-        let saturation = 5.0f32;
         let left = width / 2 - 91;
         let right = width / 2 + 91;
         let base = height - 39;
-        let max_health = 20.0f32;
-        let absorption = 0.0f32;
+        let max_health = bars.max_health;
+        let absorption = bars.absorption;
         let rows = ((max_health + absorption) / 2.0 / 10.0).ceil() as i32;
         let row_step = (10 - (rows - 2)).max(3);
         let armor_y = base - (rows - 1) * row_step - 10;
@@ -1609,9 +1768,9 @@ impl Game {
                 draw(ctx, x, y, u + 45, 27);
             }
         }
-        // air: the camera's eye block is water (isSubmergedIn(WATER)); the breath stays full (300)
+        // air: the camera's eye block is water (isSubmergedIn(WATER))
         if self.eyes_in_water() {
-            let air = 300;
+            let air = bars.breath;
             let full = ((air - 2) as f64 * 10.0 / 300.0).ceil() as i32;
             let popping = (air as f64 * 10.0 / 300.0).ceil() as i32 - full;
             for i in 0..full + popping {
@@ -1640,6 +1799,7 @@ impl Game {
     pub fn render_hud(&self, ctx: &mut Ctx, width: i32, height: i32, partial: f32) {
         let p = self.player.borrow();
         let (selected, survival, ticks, armor) = (p.selected as i32, !p.creative, p.gui_ticks, p.armor_protection());
+        let bars = self.body.as_ref().map_or(Bars::FULL, |b| Bars::of(b));
         let hotbar: Vec<_> = p.inv.items[..9].to_vec();
         let pops: Vec<i32> = p.inv.pop[..9].to_vec();
         let pumpkin = p.inv.armor[3].as_ref().is_some_and(|s| s.id == 86);
@@ -1668,7 +1828,7 @@ impl Game {
         gui::draw_texture(&mut ctx.tess, offset, width / 2 - 7, height / 2 - 7, 0, 0, 16, 16);
         unsafe { gl::Disable(gl::BLEND) };
         if survival {
-            self.render_status_bars(ctx, width, height, offset, armor, ticks);
+            self.render_status_bars(ctx, width, height, offset, armor, ticks, bars);
         }
         unsafe {
             gl::Disable(gl::BLEND);
@@ -1704,10 +1864,23 @@ impl Game {
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
         if survival {
-            // the experience bar of level 0 with no progress (getNextLevelExperience() is 17 > 0)
+            // the experience bar (getNextLevelExperience() is always > 0) and the level
             ctx.bind("textures/gui/icons.png");
             let y = height - 32 + 3;
             gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 64, 182, 5);
+            let progress = (bars.xp_progress * 183.0) as i32;
+            if progress > 0 {
+                gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 69, progress, 5);
+            }
+            if bars.xp_level > 0 {
+                let text = bars.xp_level.to_string();
+                let x = (width - ctx.font.width(&text)) / 2;
+                let y = height - 31 - 4;
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    ctx.font.draw(&mut ctx.res, &mut ctx.tess, &text, x + dx, y + dy, 0, false);
+                }
+                ctx.font.draw(&mut ctx.res, &mut ctx.tess, &text, x, y, 8453920, false);
+            }
         }
         if ctx.options.held_item_tooltips {
             if let Some((name, timer)) = tool {
