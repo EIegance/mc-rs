@@ -9,7 +9,7 @@
 
 use crate::gui::{self, Button};
 use crate::item_render::{lighting, ItemRenderer, RESCALE_NORMAL};
-use crate::player::{SandboxPlayer, SharedPlayer, Stack};
+use crate::player::{OpenContainer, SandboxPlayer, SharedPlayer, Stack};
 use crate::options_screens::OptionsScreen;
 use crate::render_world::{self, AtlasLayout, Colormaps, WorldRenderer};
 use crate::screen::{draw_background_texture, render_background, Action, Base, MessageScreen, Screen};
@@ -17,6 +17,9 @@ use crate::world_load::LoadedWorld;
 use crate::Ctx;
 use mc_core::block;
 use mc_core::entity::PlayerEntity;
+use mc_core::item::ItemStack;
+use mc_core::menu::MenuKind;
+use mc_core::world::mining::BlockUse;
 use mc_core::world::{WalkClient, WalkKeys, World};
 use render_gl::{gl, glu_perspective};
 use std::cell::{Cell, RefCell};
@@ -81,6 +84,10 @@ pub struct Game {
     pending: HashSet<(i32, i32, i32)>,
     known: HashSet<(i32, i32)>,
     paused: bool,
+    /// The sneak key was down at the last tick (a sneaking click with an item in hand does not use the block).
+    sneaking: bool,
+    /// A container menu was opened by the last click: the client opens its screen.
+    screen_request: bool,
     panics_in_row: i32,
     hold: i32,
     sim_ticks: u64,
@@ -142,6 +149,8 @@ impl Game {
             pending: HashSet::new(),
             known,
             paused: false,
+            sneaking: false,
+            screen_request: false,
             panics_in_row: 0,
             hold: 0,
             sim_ticks: 0,
@@ -325,6 +334,12 @@ impl Game {
     /// world's tick, and the re-meshing of what changed.
     /// `paused`: the open screen pauses the game (`shouldPauseGame`); the inventory screens do not.
     pub fn tick(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
+        self.store_container();
+        self.tick_world(ctx, playing, paused);
+        self.load_container();
+    }
+
+    fn tick_world(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
         self.age += 1;
         self.prev = self.pos;
         if let Some((_, t)) = self.message.as_mut() {
@@ -346,6 +361,7 @@ impl Game {
         }
         let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
         let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: ctx.ctrl };
+        self.sneaking = keys.sneak;
         self.walk_body(&keys);
         self.target = self.raycast();
         // holding the left button breaks a block every 5 ticks (creative)
@@ -857,6 +873,13 @@ impl Game {
         let hit_id = self.world.as_mut().unwrap().get_block(h.x, h.y, h.z);
         let (px, py, pz) = (h.x + FACE[h.face].0, h.y + FACE[h.face].1, h.z + FACE[h.face].2);
         let r = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+            // the blocks that open a menu (`Block.use` first, unless sneaking with an item in hand)
+            if matches!(hit_id, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154) && !(self.sneaking && held.is_some()) {
+                let yaw = self.yaw;
+                let used = self.world.as_mut().unwrap().block_use(h.x, h.y, h.z, 0, yaw, None);
+                self.open_container(used, (h.x, h.y, h.z));
+                return Ok(());
+            }
             // a lever flips
             if hit_id == 69 {
                 let w = self.world.as_mut().unwrap();
@@ -934,6 +957,182 @@ impl Game {
                 self.say(format!("Not ported: {t}"));
             }
         }
+    }
+
+    // ---- container menus
+
+    /// `ServerPlayerEntity.openCraftingTableMenu / openChestMenu / openFurnaceMenu / ...`: the player's open menu over
+    /// the container (the menu's copy of the slots in `grid`), and a screen to show it.
+    fn open_container(&mut self, used: BlockUse, pos: (i32, i32, i32)) {
+        let Some(w) = self.world.as_mut() else { return };
+        if self.player.borrow().open.is_some() {
+            return;
+        }
+        let open = match used {
+            BlockUse::OpenCraftingTable => OpenContainer::new(MenuKind::CraftingTable(pos.0, pos.1, pos.2), "container.crafting"),
+            BlockUse::OpenChest(inv) => {
+                w.chest_viewer(&inv.parts, true);
+                let grid = w.chest_contents(&inv.parts);
+                let name = inv.name;
+                let mut o = OpenContainer::new(MenuKind::Chest(inv), name);
+                o.menu.grid = grid;
+                o
+            }
+            BlockUse::OpenFurnace(x, y, z) => {
+                if matches!(w.get_block_entity(x, y, z), Some(mc_core::block_entity::BlockEntity::Furnace(f)) if f.custom_name.is_some()) {
+                    panic!("a named furnace menu is not ported");
+                }
+                let mut o = OpenContainer::new(MenuKind::Furnace(x, y, z), "container.furnace");
+                if let Some((items, cook, fuel, total)) = w.furnace_state(x, y, z) {
+                    o.menu.grid = items;
+                    o.furnace = (cook, fuel, total);
+                }
+                o
+            }
+            BlockUse::OpenDispenser(x, y, z, dropper) => {
+                if matches!(w.get_block_entity(x, y, z), Some(mc_core::block_entity::BlockEntity::Dispenser(d) | mc_core::block_entity::BlockEntity::Dropper(d)) if d.custom_name.is_some()) {
+                    panic!("a named dispenser menu is not ported");
+                }
+                let mut o = OpenContainer::new(MenuKind::Dispenser(x, y, z), if dropper { "container.dropper" } else { "container.dispenser" });
+                if let Some(items) = w.simple_container_contents(x, y, z) {
+                    o.menu.grid = items;
+                }
+                o
+            }
+            BlockUse::OpenHopper(x, y, z) => {
+                if matches!(w.get_block_entity(x, y, z), Some(mc_core::block_entity::BlockEntity::Hopper(h)) if h.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty())) {
+                    panic!("a named hopper menu is not ported");
+                }
+                let mut o = OpenContainer::new(MenuKind::Hopper(x, y, z), "container.hopper");
+                if let Some(items) = w.simple_container_contents(x, y, z) {
+                    o.menu.grid = items;
+                }
+                o
+            }
+            _ => return,
+        };
+        self.player.borrow_mut().open = Some(open);
+        self.screen_request = true;
+    }
+
+    /// Whether the last click opened a container menu (the caller opens its screen); resets.
+    pub fn take_screen_request(&mut self) -> bool {
+        std::mem::take(&mut self.screen_request)
+    }
+
+    /// Writes the menu's slots into the container after clicks (before the world ticks), and releases the container
+    /// once its screen is closed (`ChestMenu.close`: the chests' `onClose`).
+    fn store_container(&mut self) {
+        let Some(w) = self.world.as_mut() else { return };
+        let mut p = self.player.borrow_mut();
+        let Some(o) = p.open.as_mut() else { return };
+        if o.dirty {
+            o.dirty = false;
+            match &o.menu.kind {
+                MenuKind::Chest(inv) => w.chest_store(&inv.parts, &o.menu.grid),
+                MenuKind::Furnace(x, y, z) => w.furnace_store(*x, *y, *z, &o.menu.grid),
+                MenuKind::Dispenser(x, y, z) | MenuKind::Hopper(x, y, z) => w.simple_container_store(*x, *y, *z, &o.menu.grid),
+                _ => {}
+            }
+        }
+        if o.closing {
+            if let MenuKind::Chest(inv) = &o.menu.kind {
+                w.chest_viewer(&inv.parts, false);
+            }
+            p.open = None;
+        }
+    }
+
+    /// After the world's tick: the menu's copy of the container (a furnace burns, a hopper moves items) and its
+    /// properties, and `isValid` (the block entity still there, the player within 8).
+    fn load_container(&mut self) {
+        let Some(w) = self.world.as_mut() else { return };
+        let (px, py, pz) = (self.pos.0, self.pos.1 - 1.62, self.pos.2);
+        let mut p = self.player.borrow_mut();
+        let Some(o) = p.open.as_mut() else { return };
+        if o.closing {
+            return;
+        }
+        let near = |x: i32, y: i32, z: i32| {
+            let (dx, dy, dz) = (px - (x as f64 + 0.5), py - (y as f64 + 0.5), pz - (z as f64 + 0.5));
+            dx * dx + dy * dy + dz * dz <= 64.0
+        };
+        let kind = o.menu.kind.clone();
+        let valid = match &kind {
+            MenuKind::CraftingTable(x, y, z) => w.get_block(*x, *y, *z) == 58 && near(*x, *y, *z),
+            MenuKind::Chest(inv) => {
+                o.menu.grid = w.chest_contents(&inv.parts);
+                inv.parts.iter().all(|&(x, y, z)| matches!(w.get_block(x, y, z), 54 | 146) && w.has_block_entity_at(x, y, z) && near(x, y, z))
+            }
+            MenuKind::Furnace(x, y, z) => match w.furnace_state(*x, *y, *z) {
+                Some((items, cook, fuel, total)) => {
+                    o.menu.grid = items;
+                    o.furnace = (cook, fuel, total);
+                    matches!(w.get_block(*x, *y, *z), 61 | 62) && near(*x, *y, *z)
+                }
+                None => false,
+            },
+            MenuKind::Dispenser(x, y, z) | MenuKind::Hopper(x, y, z) => match w.simple_container_contents(*x, *y, *z) {
+                Some(items) => {
+                    o.menu.grid = items;
+                    near(*x, *y, *z)
+                }
+                None => false,
+            },
+            MenuKind::Player => true,
+        };
+        o.invalid = !valid;
+    }
+
+    /// `--gui crafting|chest|doublechest|furnace|dispenser|dropper|hopper` (screenshots): builds that block in front
+    /// of the camera, with something in it, and opens its menu.
+    pub fn open_demo_container(&mut self, kind: &str) -> bool {
+        let Some(w) = self.world.as_mut() else { return false };
+        let (x, y, z) = (self.pos.0.floor() as i32 + 2, self.pos.1.floor() as i32 - 1, self.pos.2.floor() as i32);
+        let (id, meta) = match kind {
+            "crafting" => (58, 0),
+            "chest" | "doublechest" => (54, 2),
+            "furnace" => (61, 4),
+            "dispenser" => (23, 4),
+            "dropper" => (158, 4),
+            "hopper" => (154, 0),
+            _ => return false,
+        };
+        w.set_block_with_metadata(x, y, z, id, meta, 3);
+        if kind == "doublechest" {
+            w.set_block_with_metadata(x + 1, y, z, 54, 2, 3);
+        }
+        let stacks = [(4, 64), (5, 32), (264, 3), (265, 17), (260, 5), (50, 12), (276, 1), (297, 9)];
+        let fill = |items: &mut Vec<Option<ItemStack>>| {
+            for (i, (id, n)) in stacks.iter().enumerate() {
+                if i * 2 < items.len() {
+                    items[i * 2] = Some(ItemStack::new(*id, *n, 0));
+                }
+            }
+        };
+        match w.get_block_entity(x, y, z) {
+            Some(mc_core::block_entity::BlockEntity::Chest(c)) => fill(&mut c.inventory),
+            Some(mc_core::block_entity::BlockEntity::Dispenser(d) | mc_core::block_entity::BlockEntity::Dropper(d)) => fill(&mut d.inventory),
+            Some(mc_core::block_entity::BlockEntity::Hopper(h)) => fill(&mut h.inventory),
+            Some(mc_core::block_entity::BlockEntity::Furnace(f)) => {
+                f.inventory[0] = Some(ItemStack::new(15, 5, 0));
+                f.inventory[1] = Some(ItemStack::new(263, 8, 0));
+                f.inventory[2] = Some(ItemStack::new(265, 3, 0));
+                f.fuel_time = 150;
+                f.total_fuel_time = 200;
+                f.cook_time = 100;
+            }
+            _ => {}
+        }
+        if kind == "doublechest" {
+            if let Some(mc_core::block_entity::BlockEntity::Chest(c)) = w.get_block_entity(x + 1, y, z) {
+                c.inventory[3] = Some(ItemStack::new(57, 2, 0));
+                c.inventory[13] = Some(ItemStack::new(276, 1, 0));
+            }
+        }
+        let used = w.block_use(x, y, z, 0, 0.0, None);
+        self.open_container(used, (x, y, z));
+        true
     }
 
     // ---- drawing

@@ -8,6 +8,7 @@
 //! Usage: `mc-client --jar <client.jar> [--gameDir DIR] [--username NAME] [--width 854] [--height 480]`
 
 mod container;
+mod container_screens;
 mod creative;
 mod font;
 mod game;
@@ -425,7 +426,16 @@ impl App {
                         creative::set_selected_tab(t);
                     }
                     g.player.borrow_mut().creative = gui == "creative";
-                    if gui != "survival" {
+                    if matches!(gui, "crafting" | "chest" | "doublechest" | "furnace" | "dispenser" | "dropper" | "hopper") {
+                        // a container screen over a block built in front of the camera
+                        g.player.borrow_mut().creative = false;
+                        if let Some(g) = self.game.as_mut() {
+                            if g.open_demo_container(gui) {
+                                g.take_screen_request();
+                                self.open_container_screen(event_loop);
+                            }
+                        }
+                    } else if gui != "survival" {
                         self.open_inventory(event_loop);
                     }
                 }
@@ -454,6 +464,14 @@ impl App {
         } else {
             Box::new(inventory_screen::InventoryScreen::new(player))
         };
+        self.set_grab(false);
+        self.handle(Action::Open(screen), event_loop);
+    }
+
+    /// The screen of the container menu a click opened (`openContainer`).
+    fn open_container_screen(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(g) = self.game.as_ref() else { return };
+        let screen = Box::new(container_screens::ContainerScreen::new(g.player.clone()));
         self.set_grab(false);
         self.handle(Action::Open(screen), event_loop);
     }
@@ -551,6 +569,9 @@ impl App {
                         1 => g.use_item(),
                         _ => {}
                     }
+                }
+                if self.game.as_mut().is_some_and(|g| g.take_screen_request()) {
+                    self.open_container_screen(event_loop);
                 }
             } else if let Input::Key { code, .. } = input {
                 // in the game

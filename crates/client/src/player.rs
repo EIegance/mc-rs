@@ -6,7 +6,7 @@
 use crate::item_render;
 use mc_core::inventory::PlayerInventory;
 use mc_core::item::ItemStack;
-use mc_core::menu::{Menu, MenuEvent, PlayerMenu};
+use mc_core::menu::{Menu, MenuEvent, MenuKind, PlayerMenu};
 use mc_core::world::World;
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -25,6 +25,7 @@ pub enum Stack {
 fn placed_block(item: i32) -> Option<i32> {
     Some(match item {
         331 => 55,
+        410 => 154,
         356 => 93,
         404 => 149,
         338 => 83,
@@ -45,8 +46,33 @@ impl Stack {
     }
 }
 
+/// The container menu a block opened (`player.openMenu`): vanilla's server-side `Menu` over the block's inventory. The
+/// sandbox keeps the menu's copy of the container's slots in `menu.grid`; `Game` writes them back to the world after a
+/// click and reads them again after each tick (what the menu's listeners and `isValid` do over the network).
+pub struct OpenContainer {
+    pub menu: PlayerMenu,
+    /// Clicks changed `menu.grid`: the game stores it into the block (entity) before the next world tick.
+    pub dirty: bool,
+    /// The screen closed: the game stores the grid a last time and releases the container (`ChestMenu.close`).
+    pub closing: bool,
+    /// The block entity is gone or the player too far away (`isValid`): the screen closes.
+    pub invalid: bool,
+    /// A furnace's `(cookTime, burnTime = fuelTime, fuelTime = totalFuelTime)` as the screen's properties.
+    pub furnace: (i32, i32, i32),
+    /// `getInventoryName()` of the container (a translation key).
+    pub name: String,
+}
+
+impl OpenContainer {
+    pub fn new(kind: MenuKind, name: &str) -> Self {
+        Self { menu: PlayerMenu::new(kind), dirty: false, closing: false, invalid: false, furnace: (0, 0, 0), name: name.to_string() }
+    }
+}
+
 pub struct SandboxPlayer {
     pub inv: PlayerInventory,
+    /// The container menu the right-clicked block opened, if any.
+    pub open: Option<OpenContainer>,
     /// `player.playerMenu`: the 2x2 crafting grid and its result.
     pub menu: PlayerMenu,
     /// `inventory.selectedSlot`.
@@ -76,6 +102,7 @@ impl SandboxPlayer {
         }
         Self {
             inv,
+            open: None,
             menu: PlayerMenu::default(),
             selected: 0,
             creative: true,
@@ -179,6 +206,42 @@ impl SandboxPlayer {
         self.take_events(events);
     }
 
+    /// `openMenu.onClickSlot(id, clickData, action, player)` of the open container menu (a no-op without one).
+    pub fn click_open_menu(&mut self, id: i32, click_data: i32, action: i32) {
+        let creative = self.creative;
+        let Some(open) = self.open.as_mut() else { return };
+        let inv = &mut self.inv;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new() };
+            m.click(id, click_data, action);
+            m.events
+        }));
+        open.dirty = true;
+        match result {
+            Ok(events) => self.take_events(events),
+            Err(p) => self.errors.push(panic_text(p)),
+        }
+    }
+
+    /// `closeMenu()` from a container screen: the menu's close (the cursor and a crafting table's grid are dropped);
+    /// the game releases the container on its next tick.
+    pub fn close_open_menu(&mut self) {
+        let creative = self.creative;
+        let Some(open) = self.open.as_mut() else { return };
+        let mut m = Menu { inv: &mut self.inv, menu: &mut open.menu, creative, events: Vec::new() };
+        m.close();
+        let events = m.events;
+        open.closing = true;
+        open.dirty = true;
+        self.take_events(events);
+    }
+
+    /// The stack in slot `slot` of the open container menu.
+    pub fn open_slot(&self, slot: usize) -> Option<ItemStack> {
+        let o = self.open.as_ref()?;
+        mc_core::menu::slot_of(&self.inv, &o.menu, slot).cloned()
+    }
+
     fn take_events(&mut self, events: Vec<MenuEvent>) {
         for e in events {
             if let MenuEvent::Drop(s) = e {
@@ -217,4 +280,34 @@ pub fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
         "unknown failure".to_string()
     };
     s.chars().take(160).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A crafting table menu: clicks move stacks between the hotbar and the 3x3 grid (the table menu's slot ids), the
+    /// result follows the grid, and closing drops the cursor stack and what is left in the grid.
+    #[test]
+    fn crafting_table_menu_clicks_and_close() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.inv.items[0] = Some(ItemStack::new(5, 4, 0)); // planks
+        p.open = Some(OpenContainer::new(MenuKind::CraftingTable(0, 0, 0), "container.crafting"));
+        // pick the planks up from the first hotbar slot (id 37), put one into grid slot 1 and one below it (slot 4)
+        p.click_open_menu(37, 0, 0);
+        p.click_open_menu(1, 1, 0);
+        // one plank alone: a wooden button
+        assert_eq!(p.open_slot(0).map(|s| s.id), Some(143));
+        p.click_open_menu(4, 1, 0);
+        assert_eq!(p.open_slot(1).map(|s| (s.id, s.size)), Some((5, 1)));
+        assert_eq!(p.open_slot(4).map(|s| (s.id, s.size)), Some((5, 1)));
+        // planks over planks: 4 sticks
+        assert_eq!(p.open_slot(0).map(|s| (s.id, s.size)), Some((280, 4)));
+        p.close_open_menu();
+        // the cursor's 2 planks and the grid's 2 are dropped
+        assert_eq!(p.drops.iter().map(|s| s.size).sum::<i32>(), 4);
+        assert!(p.open.as_ref().unwrap().closing);
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+    }
 }

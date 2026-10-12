@@ -1,0 +1,376 @@
+//! The container screens a right-clicked block opens in the sandbox: `CraftingTableScreen`, `ChestScreen`,
+//! `FurnaceScreen`, `DispenserScreen` and `HopperScreen`, over the open container menu of `SandboxPlayer` (mc-core's
+//! `PlayerMenu` of that kind: the clicks are its verified `onClickSlot`). `ContainerScreen` is the shared screen
+//! object (the `InventoryMenuScreen` subclass); each module holds one screen's slot positions (the menu's
+//! constructor), background and labels.
+
+pub mod chest;
+pub mod crafting_table;
+pub mod dispenser;
+pub mod furnace;
+pub mod hopper;
+
+use crate::container::{Container, ContainerState};
+use crate::player::SharedPlayer;
+use crate::screen::{render_background, Action, Screen};
+use crate::Ctx;
+use mc_core::item::ItemStack;
+use mc_core::menu::MenuKind;
+
+/// Which screen (and layout) a menu kind uses.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    CraftingTable,
+    Chest { rows: usize },
+    Furnace,
+    Dispenser,
+    Hopper,
+}
+
+impl Kind {
+    pub fn of(menu: &MenuKind) -> Kind {
+        match menu {
+            MenuKind::Player => panic!("the player's own menu has its own screen"),
+            MenuKind::CraftingTable(..) => Kind::CraftingTable,
+            MenuKind::Chest(inv) => Kind::Chest { rows: 3 * inv.parts.len() },
+            MenuKind::Furnace(..) => Kind::Furnace,
+            MenuKind::Dispenser(..) => Kind::Dispenser,
+            MenuKind::Hopper(..) => Kind::Hopper,
+        }
+    }
+
+    /// `backgroundHeight`.
+    pub fn background_height(self) -> i32 {
+        match self {
+            Kind::Chest { rows } => chest::background_height(rows),
+            Kind::Hopper => hopper::BACKGROUND_HEIGHT,
+            _ => 166,
+        }
+    }
+
+    /// The position of menu slot `i` (`slot.x`, `slot.y`).
+    pub fn slot_pos(self, i: usize) -> (i32, i32) {
+        match self {
+            Kind::CraftingTable => crafting_table::slot_pos(i),
+            Kind::Chest { rows } => chest::slot_pos(rows, i),
+            Kind::Furnace => furnace::slot_pos(i),
+            Kind::Dispenser => dispenser::slot_pos(i),
+            Kind::Hopper => hopper::slot_pos(i),
+        }
+    }
+
+    /// The number of slots of the menu.
+    pub fn slot_count(self) -> usize {
+        match self {
+            Kind::CraftingTable => 46,
+            Kind::Chest { rows } => rows * 9 + 36,
+            Kind::Furnace => 3 + 36,
+            Kind::Dispenser => 9 + 36,
+            Kind::Hopper => 5 + 36,
+        }
+    }
+
+    /// The first slot of the player's 27 main slots.
+    fn main_start(self) -> usize {
+        self.slot_count() - 36
+    }
+
+    /// Which inventory a slot belongs to (`slot.inventory`): a crafting table's result, its grid, the container, the
+    /// player's.
+    pub fn slot_inventory(self, i: usize) -> u8 {
+        match self {
+            Kind::CraftingTable => match i {
+                0 => 0,
+                1..=9 => 1,
+                _ => 2,
+            },
+            _ => u8::from(i >= self.main_start()) + 1,
+        }
+    }
+
+    /// The slot's `isItemAllowed`: only the result slots refuse (`InventorySlot` allows everything).
+    pub fn slot_allows(self, i: usize) -> bool {
+        match self {
+            Kind::CraftingTable => i != 0,
+            Kind::Furnace => i != 2,
+            _ => true,
+        }
+    }
+}
+
+/// The player-inventory slots of a menu: 27 main slots from `main_start` at `main_y`, then the hotbar at `hotbar_y`.
+pub fn player_part(i: usize, main_start: usize, main_y: i32, hotbar_y: i32) -> (i32, i32) {
+    let k = (i - main_start) as i32;
+    if k < 27 {
+        (8 + k % 9 * 18, main_y + k / 9 * 18)
+    } else {
+        (8 + (k - 27) * 18, hotbar_y)
+    }
+}
+
+pub struct ContainerScreen {
+    st: ContainerState,
+    player: SharedPlayer,
+    kind: Kind,
+}
+
+impl ContainerScreen {
+    /// The screen of the player's open container menu.
+    pub fn new(player: SharedPlayer) -> Self {
+        let kind = Kind::of(&player.borrow().open.as_ref().expect("an open container menu").menu.kind);
+        let mut st = ContainerState::new();
+        st.background_height = kind.background_height();
+        Self { st, player, kind }
+    }
+
+    /// `getInventoryName()` of the container, translated.
+    fn title(&self, ctx: &Ctx) -> String {
+        let name = self.player.borrow().open.as_ref().map(|o| o.name.clone()).unwrap_or_default();
+        ctx.lang.translate(&name)
+    }
+
+    fn invalid(&self) -> bool {
+        self.player.borrow().open.as_ref().is_none_or(|o| o.invalid)
+    }
+}
+
+impl Container for ContainerScreen {
+    fn st(&mut self) -> &mut ContainerState {
+        &mut self.st
+    }
+    fn st_ref(&self) -> &ContainerState {
+        &self.st
+    }
+    fn player(&self) -> SharedPlayer {
+        self.player.clone()
+    }
+    fn slot_count(&self) -> usize {
+        self.kind.slot_count()
+    }
+    fn slot_pos(&self, i: usize) -> (i32, i32) {
+        self.kind.slot_pos(i)
+    }
+    fn slot_item(&self, i: usize) -> Option<ItemStack> {
+        self.player.borrow().open_slot(i)
+    }
+    fn slot_index(&self, i: usize) -> i32 {
+        i as i32
+    }
+    fn slot_allows(&self, i: usize, _s: &ItemStack) -> bool {
+        self.kind.slot_allows(i)
+    }
+    /// `CraftingTableMenu.canRemoveForPickupAll`: not from the result.
+    fn menu_can_remove_for_pickup_all(&self, i: usize) -> bool {
+        !(self.kind == Kind::CraftingTable && i == 0)
+    }
+    fn same_inventory(&self, a: usize, b: usize) -> bool {
+        self.kind.slot_inventory(a) == self.kind.slot_inventory(b)
+    }
+
+    fn click_slot(&mut self, slot: Option<usize>, id: i32, click_data: i32, action: i32) {
+        let id = slot.map_or(id, |s| self.slot_index(s));
+        self.player.borrow_mut().click_open_menu(id, click_data, action);
+    }
+
+    fn render_menu_background(&mut self, ctx: &mut Ctx, _delta: f32, _mouse_x: i32, _mouse_y: i32) {
+        match self.kind {
+            Kind::CraftingTable => crafting_table::render_background(ctx, &self.st),
+            Kind::Chest { rows } => chest::render_background(ctx, &self.st, rows),
+            Kind::Furnace => {
+                let props = self.player.borrow().open.as_ref().map_or((0, 0, 0), |o| o.furnace);
+                furnace::render_background(ctx, &self.st, props)
+            }
+            Kind::Dispenser => dispenser::render_background(ctx, &self.st),
+            Kind::Hopper => hopper::render_background(ctx, &self.st),
+        }
+    }
+
+    fn render_labels(&mut self, ctx: &mut Ctx, _mouse_x: i32, _mouse_y: i32) {
+        let title = self.title(ctx);
+        match self.kind {
+            Kind::CraftingTable => crafting_table::render_labels(ctx, &self.st),
+            Kind::Chest { .. } => chest::render_labels(ctx, &self.st, &title),
+            Kind::Furnace | Kind::Dispenser => furnace::render_centered_labels(ctx, &self.st, &title),
+            Kind::Hopper => hopper::render_labels(ctx, &self.st, &title),
+        }
+    }
+}
+
+impl Screen for ContainerScreen {
+    fn init(&mut self, _ctx: &mut Ctx, width: i32, height: i32) {
+        self.st.init(width, height);
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, delta: f32) {
+        render_background(ctx, self.st.width, self.st.height);
+        self.render_container(ctx, mouse_x, mouse_y, delta);
+    }
+
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        self.container_mouse_clicked(ctx, mouse_x, mouse_y, button);
+        if self.invalid() {
+            Action::Close
+        } else {
+            Action::None
+        }
+    }
+
+    fn mouse_released(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
+        self.container_mouse_released(ctx, mouse_x, mouse_y, button);
+    }
+
+    fn mouse_dragged(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
+        self.container_mouse_dragged(ctx, mouse_x, mouse_y, button);
+    }
+
+    /// The container screens do not pause the game (`shouldPauseGame()` of `InventoryMenuScreen`).
+    fn pauses_game(&self) -> bool {
+        false
+    }
+
+    /// Escape or the inventory key closes; so does a menu that is no longer valid (the block is gone: `isValid`).
+    fn key_pressed(&mut self, ctx: &mut Ctx, _chr: char, key: i32) -> Action {
+        if self.container_key_pressed(ctx, key) || self.invalid() {
+            Action::Close
+        } else {
+            Action::None
+        }
+    }
+
+    /// `removed()` after `player.closeMenu()`.
+    fn removed(&mut self) {
+        self.player.borrow_mut().close_open_menu();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every slot position of vanilla's menu constructors, in slot-id order (the same loops as the Java).
+    fn vanilla(kind: Kind) -> Vec<(i32, i32)> {
+        let mut v = Vec::new();
+        match kind {
+            Kind::CraftingTable => {
+                v.push((124, 35));
+                for r in 0..3 {
+                    for c in 0..3 {
+                        v.push((30 + c * 18, 17 + r * 18));
+                    }
+                }
+                for r in 0..3 {
+                    for c in 0..9 {
+                        v.push((8 + c * 18, 84 + r * 18));
+                    }
+                }
+                for c in 0..9 {
+                    v.push((8 + c * 18, 142));
+                }
+            }
+            Kind::Chest { rows } => {
+                let off = (rows as i32 - 4) * 18;
+                for r in 0..rows as i32 {
+                    for c in 0..9 {
+                        v.push((8 + c * 18, 18 + r * 18));
+                    }
+                }
+                for r in 0..3 {
+                    for c in 0..9 {
+                        v.push((8 + c * 18, 103 + r * 18 + off));
+                    }
+                }
+                for c in 0..9 {
+                    v.push((8 + c * 18, 161 + off));
+                }
+            }
+            Kind::Furnace | Kind::Dispenser | Kind::Hopper => {
+                match kind {
+                    Kind::Furnace => v.extend([(56, 17), (56, 53), (116, 35)]),
+                    Kind::Dispenser => {
+                        for r in 0..3 {
+                            for c in 0..3 {
+                                v.push((62 + c * 18, 17 + r * 18));
+                            }
+                        }
+                    }
+                    _ => {
+                        for i in 0..5 {
+                            v.push((44 + i * 18, 20));
+                        }
+                    }
+                }
+                let (main_y, hot_y) = if kind == Kind::Hopper { (51, 58 + 51) } else { (84, 142) };
+                for r in 0..3 {
+                    for c in 0..9 {
+                        v.push((8 + c * 18, main_y + r * 18));
+                    }
+                }
+                for c in 0..9 {
+                    v.push((8 + c * 18, hot_y));
+                }
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn slot_layouts_match_the_menu_constructors() {
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper] {
+            let want = vanilla(kind);
+            assert_eq!(want.len(), kind.slot_count(), "{kind:?}");
+            for (i, w) in want.iter().enumerate() {
+                assert_eq!(kind.slot_pos(i), *w, "{kind:?} slot {i}");
+            }
+        }
+    }
+
+    /// The menu's slot count and the mc-core menu agree with the screens (the slot ids sent to `onClickSlot`).
+    #[test]
+    fn slot_counts_match_mc_core() {
+        use mc_core::menu::PlayerMenu;
+        let chest = |n: usize| MenuKind::Chest(mc_core::world::chests::ChestInventory { parts: vec![(0, 0, 0); n], name: "container.chest" });
+        let cases = [
+            (MenuKind::CraftingTable(0, 0, 0), Kind::CraftingTable),
+            (chest(1), Kind::Chest { rows: 3 }),
+            (chest(2), Kind::Chest { rows: 6 }),
+            (MenuKind::Furnace(0, 0, 0), Kind::Furnace),
+            (MenuKind::Dispenser(0, 0, 0), Kind::Dispenser),
+            (MenuKind::Hopper(0, 0, 0), Kind::Hopper),
+        ];
+        for (mk, kind) in cases {
+            assert_eq!(Kind::of(&mk), kind);
+            assert_eq!(PlayerMenu::new(mk).slots(), kind.slot_count(), "{kind:?}");
+        }
+    }
+
+    /// A click at a slot's pixel position hits that slot (and only it).
+    #[test]
+    fn a_point_in_a_slot_maps_to_its_id() {
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper] {
+            let mut st = ContainerState::new();
+            st.background_height = kind.background_height();
+            st.init(320, 240);
+            for i in 0..kind.slot_count() {
+                let (sx, sy) = kind.slot_pos(i);
+                let (mx, my) = (st.x + sx + 8, st.y + sy + 8);
+                let hit: Vec<usize> = (0..kind.slot_count())
+                    .filter(|&k| {
+                        let (kx, ky) = kind.slot_pos(k);
+                        st.is_mouse_in_region(kx, ky, 16, 16, mx, my)
+                    })
+                    .collect();
+                assert_eq!(hit, vec![i], "{kind:?} slot {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn inventories_and_result_slots() {
+        assert!(!Kind::CraftingTable.slot_allows(0));
+        assert!(!Kind::Furnace.slot_allows(2));
+        assert!(Kind::Furnace.slot_allows(1));
+        assert_ne!(Kind::CraftingTable.slot_inventory(0), Kind::CraftingTable.slot_inventory(1));
+        assert_eq!(Kind::Hopper.slot_inventory(4), Kind::Hopper.slot_inventory(0));
+        assert_ne!(Kind::Hopper.slot_inventory(5), Kind::Hopper.slot_inventory(4));
+    }
+}
