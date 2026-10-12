@@ -178,9 +178,9 @@ impl World {
         if let Some(slot) = p.item_in_use {
             let same = p.selected_slot as usize == slot && p.inventory.items[slot].is_some();
             if same {
-                // onConsumeItem: only food (UseAction.EAT) does anything; a bow's does not
-                if p.item_use_timer <= 25 && p.item_use_timer % 4 == 0 && p.inventory.items[slot].as_ref().is_some_and(|s| super::mining::food(s.id).is_some()) {
-                    self.player_consume(p, 5);
+                // onConsumeItem: food (EAT) and the milk bucket (DRINK) do something; a bow's and a sword's do not
+                if p.item_use_timer <= 25 && p.item_use_timer % 4 == 0 {
+                    self.player_on_consume(p, slot, 5);
                 }
                 p.item_use_timer -= 1;
                 if p.item_use_timer == 0 {
