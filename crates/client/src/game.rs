@@ -28,8 +28,14 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Reach in blocks (creative).
-const REACH: f64 = 6.0;
+/// `ClientPlayerInteractionManager.getReach()`: 5 blocks in creative, 4.5 in survival.
+fn reach(creative: bool) -> f64 {
+    if creative {
+        5.0
+    } else {
+        4.5
+    }
+}
 /// Chunks around the camera that are kept loaded (generated on demand, two per tick).
 const VIEW_CHUNKS: i32 = 8;
 /// Milliseconds per tick spent re-meshing changed sections.
@@ -89,7 +95,13 @@ pub struct Game {
     /// A container menu was opened by the last click: the client opens its screen.
     screen_request: bool,
     panics_in_row: i32,
-    hold: i32,
+    /// The mining state of `ClientPlayerInteractionManager` and the crack overlay it shows.
+    mining: crate::mining::Mining,
+    /// `MC_SANDBOX_MINE`: the script holds the left button.
+    scripted_hold: bool,
+    /// `scripted_mine`: the block being mined and the tick it broke.
+    mine_pos: Option<(i32, i32, i32)>,
+    mine_broke: i32,
     sim_ticks: u64,
     last_sim_ms: f32,
 }
@@ -152,7 +164,10 @@ impl Game {
             sneaking: false,
             screen_request: false,
             panics_in_row: 0,
-            hold: 0,
+            mining: crate::mining::Mining::default(),
+            scripted_hold: false,
+            mine_pos: None,
+            mine_broke: 0,
             sim_ticks: 0,
             last_sim_ms: 0.0,
         }
@@ -352,7 +367,7 @@ impl Game {
         self.player.borrow_mut().gui_tick();
         self.throw_drops();
         if !playing {
-            self.hold = 0;
+            self.mining.stop();
             if !paused {
                 self.simulate();
                 self.remesh();
@@ -364,14 +379,21 @@ impl Game {
         self.sneaking = keys.sneak;
         self.walk_body(&keys);
         self.target = self.raycast();
-        // holding the left button breaks a block every 5 ticks (creative)
-        if ctx.mouse_down {
-            self.hold += 1;
-            if self.hold > 5 && (self.hold - 1) % 5 == 0 {
-                self.break_block();
+        // survival: the items lying around are picked up (the body's inventory is the player's, see `with_body`)
+        if !self.player.borrow().creative {
+            self.with_body(|w, b, _m| {
+                w.player_collide_entities(b);
+                w.pickup_snapshots.clear();
+            });
+        }
+        // Minecraft.handleMouseDown: holding the button on a block mines it, anything else stops
+        let holding = ctx.mouse_down || self.scripted_hold;
+        match (holding, self.target) {
+            (true, Some(h)) => {
+                let creative = self.player.borrow().creative;
+                self.with_body(|w, b, m| m.tick(w, b, creative, h.x, h.y, h.z, h.face));
             }
-        } else {
-            self.hold = 0;
+            _ => self.mining.stop(),
         }
         if self.age == 3 && std::env::var("MC_SANDBOX_DEMO").is_ok() {
             if let Some((bx, by, bz)) = self.build_demo() {
@@ -385,6 +407,9 @@ impl Game {
         }
         if std::env::var("MC_SANDBOX_TEST").is_ok() {
             self.scripted_test();
+        }
+        if std::env::var("MC_SANDBOX_MINE").is_ok() {
+            self.scripted_mine();
         }
         self.simulate();
         self.remesh();
@@ -476,6 +501,91 @@ impl Game {
             36 => {
                 self.target = self.raycast();
                 self.break_block();
+            }
+            _ => {}
+        }
+    }
+
+    /// Re-meshes everything that changed now (the scripts' screenshots must not wait for the time budget).
+    fn remesh_now(&mut self) {
+        self.remesh();
+        while !self.urgent.is_empty() {
+            self.remesh();
+        }
+    }
+
+    /// `MC_SANDBOX_MINE=1`: survival mining by script, for screenshots. A clear spot is made at tick 20; at tick 60
+    /// survival mode, a wooden pickaxe and the look 45 degrees down; at 62 the block under the crosshair becomes stone and the left button is clicked and held until the block is gone. The crack grows (screenshot at tick 74:
+    /// `--frames 222`), the cobblestone drops, the body walks over it 14 ticks after the break and picks it up into the
+    /// hotbar (screenshot at tick 105: `--frames 315`). Prints the hotbar and the crack.
+    fn scripted_mine(&mut self) {
+        match self.age {
+            20 => {
+                // the topmost ground block of the column, the cells above it cleared (trees)
+                if let Some(w) = self.world.as_mut() {
+                    let (x, z) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
+                    let ground = (0..256).rev().find(|&y| matches!(w.get_block(x, y, z), 1 | 2 | 3 | 12 | 13)).unwrap_or(64);
+                    for dx in -5..=5 {
+                        for dz in -5..=5 {
+                            for dy in 1..=8 {
+                                w.set_block_with_metadata(x + dx, ground + dy, z + dz, 0, 0, 3);
+                            }
+                        }
+                    }
+                    self.pos = (x as f64 + 0.5, ground as f64 + 1.0 + 1.62, z as f64 + 0.5);
+                    self.prev = self.pos;
+                    self.sync_body();
+                    eprintln!("[mine] ground at {x} {ground} {z}");
+                }
+                self.remesh_now();
+            }
+            60 => {
+                {
+                    let mut p = self.player.borrow_mut();
+                    p.creative = false;
+                    p.inv.items[0] = Some(ItemStack::new(270, 1, 0));
+                    p.inv.items[8] = None;
+                    p.select(0);
+                }
+                if let Some(b) = self.body.as_mut() {
+                    b.abilities.allow_flying = false;
+                    b.abilities.creative_mode = false;
+                    b.abilities.flying = false;
+                }
+                self.yaw = 0.0;
+                self.pitch = 45.0;
+            }
+            62 => {
+                // the block the crosshair is on becomes stone, then the click and the hold
+                self.target = self.raycast();
+                if let (Some(h), Some(w)) = (self.target, self.world.as_mut()) {
+                    w.set_block_with_metadata(h.x, h.y, h.z, 1, 0, 3);
+                }
+                self.remesh_now();
+                eprintln!("[mine] target {:?}", self.target.map(|h| (h.x, h.y, h.z, h.face)));
+                self.mine_pos = self.target.map(|h| (h.x, h.y, h.z));
+                self.break_block();
+                self.scripted_hold = true;
+            }
+            a if a > 62 => {
+                if let (Some(p), Some(w)) = (self.mine_pos, self.world.as_mut()) {
+                    if self.scripted_hold && w.get_block(p.0, p.1, p.2) == 0 {
+                        self.scripted_hold = false;
+                        self.mine_broke = a;
+                        eprintln!("[mine] broke at tick {a} ({} ticks after the click)", a - 62);
+                    }
+                    if self.mine_broke != 0 && a == self.mine_broke + 14 {
+                        // walk over the drop (it lies in the hole, after its pickup delay)
+                        self.pos = (p.0 as f64 + 0.5, p.1 as f64 + 1.0 + 1.62, p.2 as f64 + 0.5);
+                        self.prev = self.pos;
+                        self.sync_body();
+                    }
+                }
+                if a == 74 || a == 105 {
+                    let p = self.player.borrow();
+                    let hb: Vec<_> = p.inv.items[..9].iter().map(|s| s.as_ref().map(|s| (s.id, s.size, s.metadata))).collect();
+                    eprintln!("[mine] tick {a}: crack {:?} progress {} hotbar {:?}", self.mining.crack, self.mining.progress, hb);
+                }
             }
             _ => {}
         }
@@ -635,6 +745,7 @@ impl Game {
 
     /// Ray against the selectable blocks (not air, liquids, fire): voxel walk, then the block's box.
     fn raycast(&mut self) -> Option<Hit> {
+        let reach = reach(self.player.borrow().creative);
         let w = self.world.as_mut()?;
         let o = self.pos;
         let d = {
@@ -667,7 +778,7 @@ impl Game {
                     let meta = w.get_block_metadata(x, y, z);
                     let b = Self::bounds_of(id, meta);
                     // slab method on the block's box
-                    let (mut t0, mut t1) = (0.0f64, REACH);
+                    let (mut t0, mut t1) = (0.0f64, reach);
                     let mut axis = 0;
                     let mut ok = true;
                     for (a, (oo, dd, lo, hi, c)) in
@@ -714,7 +825,7 @@ impl Game {
             }
             // next voxel
             let t = t_max.0.min(t_max.1).min(t_max.2);
-            if t > REACH {
+            if t > reach {
                 return None;
             }
             if t_max.0 <= t_max.1 && t_max.0 <= t_max.2 {
@@ -732,15 +843,38 @@ impl Game {
 
     // ---- breaking and placing
 
-    /// Left click: the targeted block is removed (creative: no drops).
+    /// The body with the player's inventory in it, for `f`: the sandbox's `PlayerInventory` (HUD, screens) and the
+    /// body's are swapped for the call, so the tool wear, the pickup and the drops act on the one inventory the
+    /// player sees. A panic of the port (not ported) is caught and shown.
+    fn with_body<R>(&mut self, f: impl FnOnce(&mut World, &mut PlayerEntity, &mut crate::mining::Mining) -> R) -> Option<R> {
+        let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) else { return None };
+        {
+            let mut p = self.player.borrow_mut();
+            std::mem::swap(&mut p.inv, &mut b.inventory);
+            b.selected_slot = p.selected as i32;
+        }
+        let mining = &mut self.mining;
+        let r = catch_unwind(AssertUnwindSafe(|| f(w, b, mining)));
+        std::mem::swap(&mut self.player.borrow_mut().inv, &mut b.inventory);
+        match r {
+            Ok(v) => Some(v),
+            Err(e) => {
+                let t = panic_text(e);
+                // the progress is dropped: the same panic would come every tick
+                self.mining.stop();
+                self.scripted_hold = false;
+                self.say(format!("Not ported: {t}"));
+                None
+            }
+        }
+    }
+
+    /// Left click: `startMiningBlock` on the targeted block (survival: the crack starts, an instant block goes at once;
+    /// creative: the block goes, 5 ticks of cooldown). Holding the button goes on in the tick.
     pub fn break_block(&mut self) {
         let Some(h) = self.target else { return };
-        let Some(w) = self.world.as_mut() else { return };
-        let r = catch_unwind(AssertUnwindSafe(|| w.set_block_with_metadata(h.x, h.y, h.z, 0, 0, 3)));
-        if let Err(e) = r {
-            let t = panic_text(e);
-            self.say(format!("Not ported: {t}"));
-        }
+        let creative = self.player.borrow().creative;
+        self.with_body(|w, b, m| m.start(w, b, creative, h.x, h.y, h.z, h.face));
     }
 
     /// The metadata a block gets when placed against `face` (`getPlacementMetadata` and the `onPlaced` of the
@@ -1204,6 +1338,19 @@ impl Game {
                 gl::PopMatrix();
                 gl::Disable(gl::BLEND);
                 gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            }
+        }
+        if let Some((pos, stage)) = self.mining.crack {
+            let (id, meta) = self
+                .world
+                .as_ref()
+                .and_then(|w| w.chunk(pos.0 >> 4, pos.2 >> 4))
+                .map_or((0, 0), |c| (c.get_block(pos.0 & 15, pos.1, pos.2 & 15), c.get_metadata(pos.0 & 15, pos.1, pos.2 & 15)));
+            // (the block is gone this frame: no overlay) ... a missing block is drawn as stone, like vanilla's fallback
+            let b = Self::bounds_of(if id == 0 { 1 } else { id }, meta);
+            let d = (pos.0 as f64 - cam.0, pos.1 as f64 - cam.1, pos.2 as f64 - cam.2);
+            if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 <= 1024.0 {
+                render_world::draw_mining_progress(&self.layout, self.renderer.atlas_id(), stage, d, b.map(|v| v as f32));
             }
         }
         unsafe {
