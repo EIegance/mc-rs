@@ -4,9 +4,10 @@ import net.minecraft.item.ItemStack;
 
 /**
  * A player right-clicks the air with each item whose use() does nothing (one per tick, from slot 0: the ids whose
- * startUsing is the base one, the arrow, the painting, the records, ...), then blocks with a diamond sword for 20
- * ticks and releases it, drinks a milk bucket to the end (32 ticks: the drinking sounds, the empty bucket back), and
- * blocks with an iron sword that a slot change drops (the release then finds nothing).
+ * startUsing is the base one, the arrow, the painting, the records, ...), then blocks with a diamond sword for 50
+ * ticks (past the 32 of the milk: the block lasts 72000) and releases it, drinks a milk bucket to the end (32 ticks: the
+ * drinking sounds, the empty bucket back), blocks with an iron sword that a slot change drops (the release then finds
+ * nothing), and blocks with a gold sword (283) for 30 ticks before the release.
  */
 final class ScenarioUseair extends Scenario {
     /** Every item id whose use() does nothing (no startUsing override in its class chain). */
@@ -27,15 +28,15 @@ final class ScenarioUseair extends Scenario {
             c.p.inventory.items[0] = new ItemStack(id, 1, 0);
             useAir(c, id);
         }
-        // a diamond sword blocks for 20 ticks, then is released
+        // a diamond sword blocks for 50 ticks, then is released
         int s = 2 + n;
         if (i == s) {
             c.p.inventory.items[0] = new ItemStack(276, 1, 0);
             useAir(c, 276);
         }
-        if (i == s + 20) release(c);
+        if (i == s + 50) release(c);
         // a milk bucket drunk to the end (32 ticks; the bucket comes back empty)
-        int m = s + 22;
+        int m = s + 52;
         if (i == m) {
             c.p.inventory.items[0] = new ItemStack(335, 1, 0);
             useAir(c, 335);
@@ -49,6 +50,13 @@ final class ScenarioUseair extends Scenario {
         if (i == t + 5) selectSlot(c, 1);
         if (i == t + 6) selectSlot(c, 0);
         if (i == t + 8) release(c);
+        // a gold sword blocks for 30 ticks, then is released
+        int g = t + 10;
+        if (i == g) {
+            c.p.inventory.items[0] = new ItemStack(283, 1, 0);
+            useAir(c, 283);
+        }
+        if (i == g + 30) release(c);
     }
 
     static void release(Ctx c) throws Exception {

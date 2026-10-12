@@ -1,8 +1,8 @@
 //! Differential test: a player right-clicks the air (face 255) with each item whose use() does nothing, one per tick from
-//! the selected slot (104 ids: the base startUsing, the arrow, the painting, the records, ...); then blocks with a diamond
-//! sword for 20 ticks and releases it, drinks a milk bucket to the end (32 ticks: the drinking sounds, the empty bucket
-//! back), and blocks with an iron sword that a slot change drops (the release finds nothing); with a move packet every
-//! tick, watched by a second player (joined at 40). Both connections and every entity's state match the original's
+//! the selected slot (103 ids: the base startUsing, the arrow, the painting, the records, ...); then blocks with a diamond
+//! sword for 50 ticks and releases it, drinks a milk bucket to the end (32 ticks: the drinking sounds, the empty bucket
+//! back), blocks with an iron sword that a slot change drops (the release finds nothing), and blocks with a gold sword
+//! (283) for 30 ticks; with a move packet every tick, watched by a second player (joined at 40). Both connections and every entity's state match the original's
 //! (oracle/golden/worlduseair.golden, oracle ScenarioUseair).
 
 mod common;
@@ -28,10 +28,10 @@ fn useair_matches_oracle() {
     }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
-    assert_eq!(ticks, 200);
+    assert_eq!(ticks, 240);
     let n = NOOP.len() as i32;
     let s = 2 + n;
-    let m = s + 22;
+    let m = s + 52;
     let t_iron = m + 42;
     let mut second: Option<(usize, u64)> = None;
     let mut total = 0usize;
@@ -54,6 +54,8 @@ fn useair_matches_oracle() {
             Some(335)
         } else if t == t_iron {
             Some(267)
+        } else if t == t_iron + 10 {
+            Some(283)
         } else {
             None
         };
@@ -75,5 +77,5 @@ fn useair_matches_oracle() {
         }
         total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
     }
-    eprintln!("useair: {total} packets in 200 ticks identical");
+    eprintln!("useair: {total} packets in 240 ticks identical");
 }
