@@ -20,9 +20,9 @@ fn mining_match_oracle() {
     }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
-    assert_eq!(ticks, 700);
+    assert_eq!(ticks, 1100);
     let states: Vec<_> = run.records.iter().filter(|r| r.op == "pstate").cloned().collect();
-    assert_eq!(states.len(), 700);
+    assert_eq!(states.len(), 1100);
     let mut second: Option<(usize, u64)> = None;
     let mut total = 0usize;
     #[allow(clippy::needless_range_loop)]
@@ -115,5 +115,5 @@ fn mining_match_oracle() {
         }
         total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
     }
-    eprintln!("mining: {total} packets in 700 ticks identical");
+    eprintln!("mining: {total} packets in 1100 ticks identical");
 }
