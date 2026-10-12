@@ -124,7 +124,7 @@ impl Mining {
             // the creative server removes the block and drops nothing
             return w.set_block_with_metadata(x, y, z, 0, 0, 3);
         }
-        let removed = w.player_mine_block(x, y, z);
+        let removed = w.player_mine_block_p(b, x, y, z);
         // the held item: canMineBlock decided before it wears; ItemStack.mineBlock; an emptied stack leaves the hand
         let held = b.inventory.items[sel].clone();
         let can = World::player_can_mine_with(held.as_ref(), id);

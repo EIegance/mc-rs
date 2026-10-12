@@ -135,6 +135,8 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         55 => Drop::Item(331, 0),
         132 | 30 => Drop::Item(287, 0),
         93 | 94 => Drop::Item(356, 0),
+        // NoteBlock and TntBlock: the block's own item (base count 1)
+        25 | 46 => Drop::Item(id, 0),
         // doors: only the lower half drops
         64 => {
             if meta & 8 != 0 {
@@ -184,13 +186,18 @@ fn flower_pot_plant(meta: i32) -> Option<(i32, i32)> {
 impl World {
     /// `Block.dropItem(world, x, y, z, stack)`: a position 0.15..0.85 into the block from three `nextFloat` (float
     /// products widened to double), an item entity there with a pickup delay of 10 (doTileDrops is on).
-    fn drop_item(&mut self, x: i32, y: i32, z: i32, item: i32, damage: i32) {
+    pub(super) fn drop_item(&mut self, x: i32, y: i32, z: i32, item: i32, damage: i32) {
+        self.drop_item_n(x, y, z, item, 1, damage);
+    }
+
+    /// `Block.dropItem(world, x, y, z, new ItemStack(item, count, damage))`: one item entity holding `count`.
+    pub(super) fn drop_item_n(&mut self, x: i32, y: i32, z: i32, item: i32, count: i32, damage: i32) {
         let f = 0.7f32;
         let off = (1.0f32 - f) as f64 * 0.5;
         let dx = (self.random.next_float() * f) as f64 + off;
         let dy = (self.random.next_float() * f) as f64 + off;
         let dz = (self.random.next_float() * f) as f64 + off;
-        let stack = ItemStack::new(item, 1, damage);
+        let stack = ItemStack::new(item, count, damage);
         self.dropped_items.push((x, y, z, stack.clone()));
         let mut e = crate::entity::ItemEntity::new(x as f64 + dx, y as f64 + dy, z as f64 + dz, stack);
         e.pickup_delay = 10;

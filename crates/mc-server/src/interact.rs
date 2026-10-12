@@ -220,8 +220,9 @@ impl Net {
         let mut speed = 1.0f32;
         let id = world.get_block(x, y, z);
         if id > 0 {
+            // (the speed of the block seen before startMining, as vanilla's var6)
             world.player_start_mining(x, y, z);
-            speed = with_player(world, eid, |w, p| w.player_mining_speed(p, x, y, z));
+            speed = with_player(world, eid, |w, p| w.player_mining_speed_of(p, id));
         }
         if id > 0 && speed >= 1.0f32 {
             self.try_mine_block(world, idx, x, y, z);
@@ -299,7 +300,9 @@ impl Net {
         let id = world.get_block(x, y, z);
         let meta = world.get_block_metadata(x, y, z);
         self.world_event(world, Some(nid), 2001, x, y, z, id + (meta << 12));
-        let removed = world.player_mine_block(x, y, z);
+        // mineBlock: beforeMinedByPlayer, removeBlock, onBroken (the removal's events go out first)
+        let removed = with_player(world, eid, |w, p| w.player_mine_block_p(p, x, y, z));
+        self.drain_entity_events(world);
         // the held item: canMineBlock decided before it wears; ItemStack.mineBlock (the broken-item stat, then the
         // used-item stat), an emptied stack leaves the hand
         let tick = self.ticks;
@@ -329,12 +332,19 @@ impl Net {
             });
         }
         if removed && can {
-            // afterMinedByPlayer: the mined-block stat (not local: sent), fatigue, drops
-            if let Some(stat) = mined_stat(id) {
-                self.send(idx, tick, &Stat { statId: stat, value: 1 });
+            // afterMinedByPlayer: the mined-block stat (sent first, or after the drops for the snow layer), fatigue, drops
+            let stat_after_drops = with_player(world, eid, |w, p| w.player_after_mined(p, x, y, z, id, meta));
+            if !stat_after_drops {
+                if let Some(stat) = mined_stat(id) {
+                    self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                }
             }
-            with_player(world, eid, |w, p| w.player_after_mined(p, x, y, z, id, meta));
             self.drain_entity_events(world);
+            if stat_after_drops {
+                if let Some(stat) = mined_stat(id) {
+                    self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                }
+            }
         }
         removed
     }

@@ -8,36 +8,25 @@ use crate::entity::{Entity, PlayerEntity};
 use crate::math_helper::floor_d;
 
 /// The block classes that override `startMining`, `beforeMinedByPlayer`, `onBroken`, `afterMinedByPlayer`,
-/// `getMiningSpeed` or `getMiningTime`.
-const OVERRIDING: [&str; 20] = [
-    "ButtonBlock",
-    "CakeBlock",
-    "DeadBushBlock",
-    "DiodeBlock",
-    "DoorBlock",
-    "DragonEggBlock",
-    "IceBlock",
-    "InfestedBlock",
-    "LeavesBlock",
-    "NoteBlock",
-    "PistonHeadBlock",
-    "RedstoneOreBlock",
-    "SkullBlock",
-    "SnowLayerBlock",
-    "StairsBlock",
-    "TallPlantBlock",
-    "TntBlock",
-    "TrapdoorBlock",
-    "TripwireBlock",
-    "VineBlock",
-];
+/// `getMiningSpeed` or `getMiningTime` and are not ported yet (D134 part I ported the rest: leaves, tall grass, dead
+/// bush, vine, tripwire, stairs, trapdoor, buttons, doors, note block, ice, snow layer, redstone ore, TNT, repeaters and
+/// comparators). Cake and dragon egg (the teleport in startMining changes the block the speed was taken from), infested
+/// stone (a silverfish), skull (block entity drop) and piston head (not verified: a piston base placed extended is
+/// retracted by vanilla at placement, tile.piston.in at the next tick, which the port does not do; see the D134 report)
+/// stay.
+const OVERRIDING: [&str; 5] = ["CakeBlock", "DragonEggBlock", "InfestedBlock", "PistonHeadBlock", "SkullBlock"];
 
 fn props(id: i32) -> &'static crate::block::BlockProps {
     let b = crate::block::by_id(id).expect("a registered block");
-    if OVERRIDING.contains(&b.class) || b.class.contains("Repeater") || b.class.contains("Comparator") {
+    if OVERRIDING.contains(&b.class) {
         panic!("mining a {} is not ported", b.class);
     }
     b
+}
+
+/// The held stack's item id (`PlayerEntity.getItemInHand`), if any.
+fn held_id(p: &PlayerEntity) -> Option<i32> {
+    p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id)
 }
 
 impl World {
@@ -62,7 +51,14 @@ impl World {
     /// `Block.BY_ID[id].getMiningSpeed(player, world, x, y, z)` with nothing in the player's hand (no tool, no
     /// enchantments, no status effects).
     pub fn player_mining_speed(&mut self, p: &PlayerEntity, x: i32, y: i32, z: i32) -> f32 {
-        let b = props(self.get_block(x, y, z));
+        let id = self.get_block(x, y, z);
+        self.player_mining_speed_of(p, id)
+    }
+
+    /// `Block.getMiningSpeed` of the block with id `id` (the caller's captured block: `startMiningBlock` reads the
+    /// speed of the block it saw before `startMining` ran, `ServerPlayerInteractionManager.java:106`).
+    pub fn player_mining_speed_of(&mut self, p: &PlayerEntity, id: i32) -> f32 {
+        let b = props(id);
         let hardness = b.mining_time;
         if hardness < 0.0f32 {
             return 0.0f32;
@@ -220,29 +216,131 @@ impl World {
         true
     }
 
-    /// `Block.startMining(world, x, y, z, player)`: nothing for the ported blocks.
+    /// `Block.startMining(world, x, y, z, player)` for the ported blocks: the note block plays its note (`playNote` with
+    /// the block entity's note; no change), redstone ore lights (`RedstoneOreBlock.interact`). Others do nothing.
     pub fn player_start_mining(&mut self, x: i32, y: i32, z: i32) {
-        props(self.get_block(x, y, z));
+        let id = self.get_block(x, y, z);
+        match props(id).class {
+            "NoteBlock" => {
+                let note = match self.get_block_entity(x, y, z) {
+                    Some(crate::block_entity::BlockEntity::Note { note, .. }) => Some(*note),
+                    None => None,
+                    other => panic!("ClassCastException: not a note block entity ({other:?})"),
+                };
+                if let Some(n) = note {
+                    self.note_play(x, y, z, n);
+                }
+            }
+            "RedstoneOreBlock" => self.redstone_ore_interact(x, y, z),
+            _ => {}
+        }
     }
 
-    /// `ServerPlayerInteractionManager.mineBlock(x, y, z)`: (beforeMinedByPlayer: nothing) the block is removed
-    /// (`removeBlock`, flags 3), (onBroken: nothing). True if it was removed.
+    /// `RedstoneOreBlock.interact` (`startMining`): `addParticles` draws three `nextFloat` for each of its six
+    /// particles (the server's listeners ignore them), then unlit ore (73) becomes lit ore (74, flags 3).
+    fn redstone_ore_interact(&mut self, x: i32, y: i32, z: i32) {
+        for _ in 0..6 {
+            self.random.next_float();
+            self.random.next_float();
+            self.random.next_float();
+        }
+        if self.get_block(x, y, z) == 73 {
+            self.set_block_with_metadata(x, y, z, 74, 0, 3);
+        }
+    }
+
+    /// `ServerPlayerInteractionManager.mineBlock(x, y, z)` without a player: the removal and `onBroken`. The tripwire
+    /// cut with shears needs the held item (`beforeMinedByPlayer`): see `player_mine_block_p`.
     pub fn player_mine_block(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
+        if id == 132 {
+            panic!("mining a TripwireBlock without its player is not ported (beforeMinedByPlayer reads the held item)");
+        }
+        let meta = self.get_block_metadata(x, y, z);
+        self.mine_block_removed(x, y, z, id, meta)
+    }
+
+    /// `ServerPlayerInteractionManager.mineBlock(x, y, z)` with the mining player: `beforeMinedByPlayer` (the tripwire
+    /// cut with shears: metadata | 8, flags 4, before the removal), the removal (`removeBlock`, flags 3), then `onBroken`
+    /// with the metadata read first. True if it was removed.
+    pub fn player_mine_block_p(&mut self, p: &mut PlayerEntity, x: i32, y: i32, z: i32) -> bool {
+        let id = self.get_block(x, y, z);
+        let meta = self.get_block_metadata(x, y, z);
+        if id != 0 && props(id).class == "TripwireBlock" && held_id(p) == Some(359) {
+            self.set_block_metadata(x, y, z, meta | 8, 4);
+        }
+        self.mine_block_removed(x, y, z, id, meta)
+    }
+
+    /// The removal and `Block.onBroken` of `mineBlock`; `id` and `meta` were read before `beforeMinedByPlayer`.
+    fn mine_block_removed(&mut self, x: i32, y: i32, z: i32, id: i32, meta: i32) -> bool {
         if id != 0 {
             props(id);
         }
-        self.set_block_with_metadata(x, y, z, 0, 0, 3)
+        let removed = self.set_block_with_metadata(x, y, z, 0, 0, 3);
+        if removed && id != 0 {
+            match props(id).class {
+                // TntBlock.onBroken: ignited when the metadata has bit 1 (the block is already gone)
+                "TntBlock" => {
+                    if meta & 1 == 1 {
+                        self.tnt_ignite(x, y, z);
+                    }
+                }
+                // DiodeBlock.onBroken: a powered diode (94, 150) updates the six neighbours of its position
+                "RepeaterBlock" | "ComparatorBlock" if id == 94 || id == 150 => {
+                    self.update_neighbors(x + 1, y, z, id);
+                    self.update_neighbors(x - 1, y, z, id);
+                    self.update_neighbors(x, y, z + 1, id);
+                    self.update_neighbors(x, y, z - 1, id);
+                    self.update_neighbors(x, y - 1, z, id);
+                    self.update_neighbors(x, y + 1, z, id);
+                }
+                _ => {}
+            }
+        }
+        removed
     }
 
-    /// `Block.afterMinedByPlayer(world, player, x, y, z, metadata)` after the stat (the caller sends it): fatigue, then
-    /// the drops (no silk touch, fortune 0).
-    pub fn player_after_mined(&mut self, p: &mut PlayerEntity, x: i32, y: i32, z: i32, id: i32, meta: i32) {
-        props(id);
+    /// `PlayerEntity.addFatigue(0.025F)` (`addExhaustion`; nothing for an invulnerable player).
+    fn add_fatigue(p: &mut PlayerEntity) {
         if !p.abilities.invulnerable {
             p.exhaustion = (p.exhaustion + 0.025f32).min(40.0f32);
         }
-        self.drop_items(x, y, z, id, meta);
+    }
+
+    /// `Block.afterMinedByPlayer(world, player, x, y, z, metadata)`, called after the removal when the held item can
+    /// mine the block (the mined-block stat is the caller's; this returns true when that stat is sent after the drops,
+    /// as the snow layer's is). Shears (held item 359) on leaves, tall grass, dead bush and vines drop the block itself
+    /// with no fatigue; the snow layer drops its snowballs (one stack of 1 to 8) and removes itself; ice adds fatigue,
+    /// drops nothing, and becomes flowing water where the block below blocks movement or is liquid; the rest add
+    /// fatigue, then drop (no silk touch, fortune 0).
+    pub fn player_after_mined(&mut self, p: &mut PlayerEntity, x: i32, y: i32, z: i32, id: i32, meta: i32) -> bool {
+        props(id);
+        let shears = held_id(p) == Some(359);
+        match id {
+            18 if shears => self.drop_item(x, y, z, 18, meta & 3),
+            31 if shears => self.drop_item(x, y, z, 31, meta),
+            32 if shears => self.drop_item(x, y, z, 32, meta),
+            106 if shears => self.drop_item(x, y, z, 106, 0),
+            78 => {
+                self.drop_item_n(x, y, z, 332, (meta & 7) + 1, 0);
+                self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                return true;
+            }
+            79 => {
+                Self::add_fatigue(p);
+                self.drop_items(x, y, z, id, meta);
+                let mp = self.get_material(x, y - 1, z).props();
+                if mp.blocks_movement || mp.liquid {
+                    self.set_block_with_metadata(x, y, z, 8, 0, 3);
+                }
+            }
+            _ => {
+                Self::add_fatigue(p);
+                self.drop_items(x, y, z, id, meta);
+            }
+        }
+        false
     }
 }
 
