@@ -476,6 +476,10 @@ impl Net {
                     self.open_chest(world, idx, inv);
                 } else if let BlockUse::OpenFurnace(fx, fy, fz) = used {
                     self.open_furnace(world, idx, (fx, fy, fz));
+                } else if let BlockUse::OpenDispenser(dx, dy, dz, dropper) = used {
+                    self.open_dispenser(world, idx, (dx, dy, dz), dropper);
+                } else if let BlockUse::OpenHopper(hx, hy, hz) = used {
+                    self.open_hopper(world, idx, (hx, hy, hz));
                 } else if used == BlockUse::Used {
                     // (the block's use took the click)
                 } else if held_id.is_some() {

@@ -204,6 +204,10 @@ pub enum BlockUse {
     OpenChest(super::chests::ChestInventory),
     /// `FurnaceBlock.use`: true, `openFurnaceMenu` over its block entity.
     OpenFurnace(i32, i32, i32),
+    /// `DispenserBlock.use` (also droppers): true, `openDispenserMenu` over its block entity (`true`: a dropper).
+    OpenDispenser(i32, i32, i32, bool),
+    /// `HopperBlock.use`: true, `openHopperMenu` over its block entity.
+    OpenHopper(i32, i32, i32),
 }
 
 /// Plain block classes whose `BlockItem` placement has no overrides (`getPlacementMetadata`, `onPlaced`,
@@ -278,6 +282,23 @@ impl World {
             if b.class == "FurnaceBlock" {
                 // FurnaceBlock.use: true; the menu opens over its block entity
                 return if self.has_block_entity_at(x, y, z) || self.get_block_entity(x, y, z).is_some() { BlockUse::OpenFurnace(x, y, z) } else { BlockUse::Used };
+            }
+            if b.class == "DispenserBlock" || b.class == "DropperBlock" {
+                // DispenserBlock.use: true; the menu opens if there is a block entity
+                return match self.get_block_entity(x, y, z) {
+                    Some(crate::block_entity::BlockEntity::Dispenser(_)) => BlockUse::OpenDispenser(x, y, z, false),
+                    Some(crate::block_entity::BlockEntity::Dropper(_)) => BlockUse::OpenDispenser(x, y, z, true),
+                    None => BlockUse::Used,
+                    other => panic!("a {} over {other:?} is not ported", b.class),
+                };
+            }
+            if b.class == "HopperBlock" {
+                // HopperBlock.use: true; the menu opens if there is a block entity
+                return match self.get_block_entity(x, y, z) {
+                    Some(crate::block_entity::BlockEntity::Hopper(_)) => BlockUse::OpenHopper(x, y, z),
+                    None => BlockUse::Used,
+                    other => panic!("a hopper over {other:?} is not ported"),
+                };
             }
             if b.class == "ChestBlock" {
                 // ChestBlock.use: true; the menu opens if getInventory finds one
