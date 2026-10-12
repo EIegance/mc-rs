@@ -440,10 +440,21 @@ impl Net {
             } else if id == 261 {
                 with_player(world, eid, |w, p| w.player_start_bow(p));
                 self.drain_entity_events(world);
+            } else if matches!(id, 267 | 268 | 272 | 276 | 283) {
+                // SwordItem.startUsing: blocking
+                with_player(world, eid, |w, p| w.player_start_sword(p));
+            } else if mc_core::world::mining::armor_item(id).is_some() {
+                // ArmorItem.startUsing: into the empty armour slot (the stack consumed); the player's menu is sent again
+                // (setMenu(playerMenu): nothing in use); an occupied slot changes nothing
+                let equipped = with_player(world, eid, |w, p| w.player_equip_armor(p));
+                if equipped {
+                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "equipping armour with a menu open or an item in use is not ported");
+                    self.send_menu_contents(world, idx);
+                }
             } else if mc_core::world::mining::use_not_ported(id) {
                 panic!("using item {id} is not ported");
             }
-            if food || id == 261 {
+            if food || id == 261 || matches!(id, 267 | 268 | 272 | 276 | 283) {
                 // getUseDuration() > 0 (32, 72000): the stack counts as used; without an item in use the player's menu is
                 // sent again (setMenu(playerMenu)); the slot sync below is for items with no duration only
                 let using = with_player(world, eid, |_w, p| p.item_in_use.is_some());

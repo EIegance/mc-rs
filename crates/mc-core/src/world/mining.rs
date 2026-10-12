@@ -119,10 +119,17 @@ impl World {
     /// enchantments). True when it broke: `onBrokenItem` (the sound to the others, the particles' random draws), the
     /// stack shrinks and its damage resets (the caller sends the broken-item stat).
     pub fn take_damage_and_break(&mut self, p: &mut PlayerEntity, sel: usize, amount: i32) -> bool {
+        let Some(mut st) = p.inventory.items[sel].take() else { return false };
+        let broken = self.stack_take_damage_and_break(p, &mut st, amount);
+        p.inventory.items[sel] = Some(st);
+        broken
+    }
+
+    /// `ItemStack.takeDamageAndBreak(amount, player)` on a stack the caller holds (taken out of the inventory).
+    pub fn stack_take_damage_and_break(&mut self, p: &mut PlayerEntity, st: &mut crate::item::ItemStack, amount: i32) -> bool {
         if p.abilities.creative_mode {
             return false;
         }
-        let Some(st) = p.inventory.items[sel].as_mut() else { return false };
         let props = crate::item::by_id(st.id).expect("a registered item");
         if !(props.max_damage > 0 && !props.has_custom_data) {
             return false;
@@ -145,12 +152,71 @@ impl World {
             p.living.random.next_float();
             p.living.random.next_float();
         }
-        let st = p.inventory.items[sel].as_mut().unwrap();
         st.size -= 1;
         if st.size < 0 {
             st.size = 0;
         }
         st.metadata = 0;
+        true
+    }
+
+    /// `PlayerInventory.getArmorProtection`: the sum of `ArmorItem.protection` of the worn armour.
+    pub fn armor_protection(p: &PlayerEntity) -> i32 {
+        p.inventory.armor.iter().flatten().filter_map(|s| armor_item(s.id)).map(|(_, prot)| prot).sum()
+    }
+
+    /// `PlayerInventory.damageArmor(damage)`: each worn armour item takes `max(damage / 4, 1)` (truncated) and an emptied
+    /// slot is cleared (the broken-item statistic goes out as the stack breaks).
+    pub fn player_damage_armor(&mut self, p: &mut PlayerEntity, damage: f32) {
+        let mut v = damage / 4.0f32;
+        if v < 1.0f32 {
+            v = 1.0f32;
+        }
+        for i in 0..4 {
+            let Some(mut st) = p.inventory.armor[i].take() else { continue };
+            if armor_item(st.id).is_some() {
+                let id = st.id;
+                if self.stack_take_damage_and_break(p, &mut st, v as i32) {
+                    self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16973824 + id, amount: 1 });
+                }
+                if st.size == 0 {
+                    continue;
+                }
+            }
+            p.inventory.armor[i] = Some(st);
+        }
+    }
+
+    /// `PlayerEntity.isSwordBlocking`: an item in use whose use action is BLOCK (a sword).
+    pub fn player_sword_blocking(p: &PlayerEntity) -> bool {
+        p.item_in_use.is_some_and(|slot| p.inventory.items[slot].as_ref().is_some_and(|s| matches!(s.id, 267 | 268 | 272 | 276 | 283)))
+    }
+
+    /// `SwordItem.startUsing`: `setItemInUse(stack, 72000)`. The caller sends nothing (the use duration is positive).
+    pub fn player_start_sword(&mut self, p: &mut PlayerEntity) {
+        let sel = p.selected_slot as usize;
+        if p.item_in_use != Some(sel) {
+            p.item_in_use = Some(sel);
+            p.item_use_timer = 72000;
+            p.base.using_item = true;
+        }
+    }
+
+    /// `ArmorItem.startUsing`: the held armour goes into the empty armour slot of its kind (the stack is consumed).
+    /// True if it did (the slot was empty).
+    pub fn player_equip_armor(&mut self, p: &mut PlayerEntity) -> bool {
+        let sel = p.selected_slot as usize;
+        let Some(st) = p.inventory.items[sel].as_ref() else { return false };
+        let Some((slot, _)) = armor_item(st.id) else { return false };
+        let idx = 3 - slot;
+        if p.inventory.armor[idx].is_some() {
+            return false;
+        }
+        if st.nbt.is_some() {
+            panic!("equipping armour with tags is not ported");
+        }
+        p.inventory.armor[idx] = Some(st.copy());
+        p.inventory.items[sel] = None;
         true
     }
 
@@ -439,6 +505,18 @@ impl World {
 }
 
 
+/// `ArmorItem`: (`slot` 0 helmet .. 3 boots, `protection`) of an armour item id (leather, chain, iron, diamond, gold).
+pub fn armor_item(id: i32) -> Option<(usize, i32)> {
+    if !(298..=317).contains(&id) {
+        return None;
+    }
+    // protection by tier (cloth, chain, iron, diamond, gold; ids 298.. in that order) and slot
+    const PROTECTION: [[i32; 4]; 5] = [[1, 3, 2, 1], [2, 5, 4, 1], [2, 6, 5, 2], [3, 8, 6, 3], [2, 5, 3, 1]];
+    let tier = ((id - 298) / 4) as usize;
+    let slot = ((id - 298) % 4) as usize;
+    Some((slot, PROTECTION[tier][slot]))
+}
+
 /// A damage source the player can take (those without an attacker, and a mob's).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PlayerDamage {
@@ -625,15 +703,13 @@ impl World {
         // DamageSource.getExhaustion: 0.3F, 0 for a source that bypasses armour
         let exhaustion = if source.bypasses_armor() { 0.0f32 } else { 0.3f32 };
         if !source.bypasses_armor() {
-            if let Some(slot) = p.item_in_use {
-                if p.inventory.items[slot].as_ref().is_some_and(|s| matches!(s.id, 267 | 268 | 272 | 276 | 283)) {
-                    panic!("a player blocking with a sword when hit is not ported");
-                }
+            if damage > 0.0f32 && Self::player_sword_blocking(p) {
+                damage = (1.0f32 + damage) * 0.5f32;
             }
-            assert!(p.inventory.armor.iter().all(|a| a.is_none()), "a player with armour being hit (armour reduction and wear) is not ported");
-            // getDamageAfterArmor: (25 - armour protection) / 25, with no armour worn
-            let protection = 0;
+            // getDamageAfterArmor: (25 - armour protection) / 25, the armour worn out by the undiminished damage
+            let protection = Self::armor_protection(p);
             let f = damage * (25 - protection) as f32;
+            self.player_damage_armor(p, damage);
             damage = f / 25.0f32;
         }
         // the effects and enchantment protection: none (its static Random's nextInt(1) is unobservable)
