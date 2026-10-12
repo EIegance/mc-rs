@@ -209,9 +209,33 @@ pub enum BlockUse {
     OpenHopper(i32, i32, i32),
 }
 
-/// Plain block classes whose `BlockItem` placement has no overrides (`getPlacementMetadata`, `onPlaced`,
-/// `canBePlaced`).
-const PLACEABLE: [&str; 8] = ["Block", "DirtBlock", "GrassBlock", "StoneBlock", "SandBlock", "GravelBlock", "GlassBlock", "OreBlock"];
+/// The block item ids `BlockItem.useOn` places (D135 part I): the blocks whose classes override none of
+/// `canBePlaced`, `getPlacementMetadata`, `onPlaced` (checked up the superclass chain; their `onAdded`, if any, is
+/// ported: `world.rs` PLACEABLE), and no block entity; the subtype items whose `getBlockMetadata(damage)` is the damage
+/// (VariantBlockItem, ColoredBlockItem, tall grass's PlantBlockItem; see `item_block_meta`). Saplings, flowers and tall
+/// grass (`PlantBlock.canBePlaced`: grass, dirt or farmland below) and carpets (`CarpetBlock.canBePlaced`: not air
+/// below) have their support checked in `can_place`. Not here (part II): logs, leaves, slabs, stairs, torches, the
+/// cauldron (118: its collision box is not ported, `collision_box` panics), ...
+const PLACEABLE_ITEMS: [i32; 70] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 24, 30, 31, 35, 37, 38, 41, 42, 45, 46, 47, 48,
+    49, 56, 57, 58, 60, 73, 74, 79, 80, 82, 85, 87, 88, 89, 97, 98, 99, 100, 101, 102, 103, 110, 112, 113, 121, 122, 123,
+    124, 129, 132, 133, 139, 152, 153, 159, 171, 172, 173,
+];
+
+/// Whether `block_item_use_on` places the block item `id` (the set above).
+pub fn is_placeable_item(id: i32) -> bool {
+    PLACEABLE_ITEMS.contains(&id)
+}
+
+/// `BlockItem.getBlockMetadata(damage)` of a placed block item: the damage for the VariantBlockItems (planks, saplings,
+/// sandstone, monster eggs, stone bricks, cobblestone walls), the ColoredBlockItems (wool, stained clay, carpets) and
+/// the PlantBlockItem of tall grass; 0 for a plain BlockItem.
+fn item_block_meta(id: i32, damage: i32) -> i32 {
+    match id {
+        5 | 6 | 24 | 31 | 35 | 97 | 98 | 139 | 159 | 171 => damage,
+        _ => 0,
+    }
+}
 
 impl World {
     /// Whether `block_use` at this position needs the player entity (the blocks that read or change it).
@@ -354,14 +378,22 @@ impl World {
         }
         // canBePlaced -> canPlaceAt: air or a replaceable material
         let at = self.get_block(x, y, z);
-        block > 0 && ex.is_none() && (at == 0 || crate::block::by_id(at).is_some_and(|b| b.material.props().replaceable))
+        // PlantBlock.canBePlaced (saplings, flowers, tall grass: canBePlacedOn grass, dirt, farmland) and
+        // CarpetBlock.canBePlaced (canSurvive: the block below is not air); the others: the default
+        let below = self.get_block(x, y - 1, z);
+        let support = match block {
+            6 | 31 | 37 | 38 => below == 2 || below == 3 || below == 60,
+            171 => below != 0,
+            _ => true,
+        };
+        block > 0 && ex.is_none() && (at == 0 || crate::block::by_id(at).is_some_and(|b| b.material.props().replaceable)) && support
     }
 
     /// `BlockItem.useOn(stack, player, world, x, y, z, face, ...)` for a plain block item (the item's id is the block's).
     pub fn block_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, face: i32) -> bool {
         let block = stack.id;
         let b = match crate::block::by_id(block) {
-            Some(b) if block < 256 && PLACEABLE.contains(&b.class) && block != 35 && block != 159 => b,
+            Some(b) if block < 256 && is_placeable_item(block) => b,
             _ => panic!("placing item {block} is not ported"),
         };
         let clicked = self.get_block(x, y, z);
@@ -391,8 +423,9 @@ impl World {
         if !self.can_place(block, x, y, z, p.base.id) {
             return false;
         }
-        // getBlockMetadata(damage): 0 for a plain BlockItem; getPlacementMetadata: unchanged
-        if self.set_block_with_metadata(x, y, z, block, 0, 3) {
+        // getBlockMetadata(damage) (item_block_meta); getPlacementMetadata: unchanged for these blocks
+        let meta = item_block_meta(block, stack.metadata);
+        if self.set_block_with_metadata(x, y, z, block, meta, 3) {
             // (onPlaced, both: nothing for these blocks)
             let s = &b.sounds;
             self.entity_notify(EntityEvent::Sound {
