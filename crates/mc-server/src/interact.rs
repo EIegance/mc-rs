@@ -460,6 +460,19 @@ impl Net {
             } else if id == 261 {
                 with_player(world, eid, |w, p| w.player_start_bow(p));
                 self.drain_entity_events(world);
+            } else if matches!(id, 332 | 344 | 368) {
+                // SnowballItem / EggItem / EnderPearlItem.startUsing (D141), then ServerPlayerInteractionManager.useItem:
+                // the slot is set (an emptied stack leaves it) and, with no item in use, the player's menu is sent again
+                // (setMenu); a duration-less item then gets the slot sync below
+                let used = with_player(world, eid, |w, p| w.player_throw(p, id));
+                self.drain_entity_events(world);
+                if used {
+                    let in_use = with_player(world, eid, |_w, p| p.item_in_use.is_some());
+                    if !in_use {
+                        assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none()), "throwing with a menu open is not ported");
+                        self.send_menu_contents(world, idx);
+                    }
+                }
             } else if sword {
                 with_player(world, eid, |_w, p| mc_core::world::World::player_start_using(p, 72000));
             } else if milk {

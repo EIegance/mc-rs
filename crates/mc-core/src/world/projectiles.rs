@@ -9,12 +9,17 @@
 //! A skeleton's shot (D120): the aiming constructor and `SkeletonEntity.doRangedAttack`; its arrow hitting a player
 //! (`PlayerDamage::Arrow`, the stuck arrows).
 //!
-//! Not ported (panics): a throwable entering a nether portal, an egg hatching chickens (mobs), throwers; enchanted bows,
+//! Snowballs, eggs and ender pearls thrown by a player (D141): `startUsing` (the stack, the `random.bow` sound from the
+//! static Item.random, the thrower's constructor), the impact (`onCollision`: damage 0 to a hit entity - a player, an
+//! animal or a squid; an egg's chickens; a pearl's 32 particle draws and the thrower's teleport and 5 of fall damage).
+//! Eggs are not saved (not registered in 1.6.4).
+//!
+//! Not ported (panics): a throwable entering a nether portal, a throwable hitting a monster or a blaze; enchanted bows,
 //! an arrow hitting a monster, an arrow without a shooter hitting a living entity, a player's arrow hitting a player.
 
 use super::mobs::Attacker;
 use super::*;
-use crate::entity::{Entity, EntityBase, LivingBase, PlayerEntity, ThrownEntity, ThrownKind};
+use crate::entity::{Entity, EntityBase, LivingBase, MobKind, PathMob, PlayerEntity, ThrownEntity, ThrownKind};
 use crate::item::ItemStack;
 
 impl World {
@@ -106,13 +111,18 @@ impl World {
         if let Some(h) = &block_hit {
             to = h.point;
         }
-        // the nearest entity the path clips (no thrower: dispensed)
+        // the nearest entity the path clips (no thrower: dispensed); the thrower is passed by for its first 5 ticks
+        let thrower = self.thrower_of(t);
         let area = t.base.shape.expanded(t.base.velocity_x, t.base.velocity_y, t.base.velocity_z).grown(1.0, 1.0, 1.0);
         let mut hit_entity = None;
         let mut best = 0.0f64;
         for id in self.entities_in_box(Some(t.base.id), &area) {
             let e = &self.entity_map[&id];
             if !e.has_collision() {
+                continue;
+            }
+            // (var10 != var8 || ticksInAir >= 5)
+            if Some(id) == thrower && t.ticks_in_air < 5 {
                 continue;
             }
             let g = 0.3f32 as f64;
@@ -125,15 +135,18 @@ impl World {
             }
         }
         if hit_entity.is_some() || block_hit.is_some() {
-            if hit_entity.is_some() {
+            if let Some(hid) = hit_entity {
                 self.projectile_entity_hits += 1;
+                // onCollision: the entity takes the throwable's damage (nothing happens to falling blocks or TNT)
+                self.thrown_damage_entity(hid, thrower);
             } else {
                 let h = block_hit.as_ref().unwrap();
                 assert!(self.get_block(h.x, h.y, h.z) != 90, "a throwable entering a nether portal is not ported");
             }
-            // onCollision: an entity is damaged (nothing happens to falling blocks or TNT); an egg may hatch
-            if t.kind == ThrownKind::Egg {
-                assert!(t.random.next_int_bounded(8) != 0, "an egg hatching chickens (mobs) is not ported");
+            match t.kind {
+                ThrownKind::Snowball => {}
+                ThrownKind::Egg => self.egg_hatch(t),
+                ThrownKind::EnderPearl => self.ender_pearl_land(t, thrower),
             }
             t.base.removed = true;
         }
@@ -168,6 +181,157 @@ impl World {
         t.base.velocity_y -= 0.03f32 as f64;
         let (x, y, z) = (t.base.x, t.base.y, t.base.z);
         t.base.set_position(x, y, z);
+    }
+
+    /// `Entity.getThrower()` (`ThrownEntity.getThrower`): the thrower's entity id; a thrower known only by name (a
+    /// thrown entity loaded from a save) is looked up among the players once, as `World.getPlayer(name)`.
+    fn thrower_of(&self, t: &mut ThrownEntity) -> Option<u64> {
+        if t.thrower.is_none() && !t.thrower_name.is_empty() {
+            t.thrower = self.player_ids.iter().copied().find(|id| matches!(self.entity_map.get(id), Some(Entity::Player(p)) if p.name == t.thrower_name));
+        }
+        t.thrower
+    }
+
+    /// `ThrownEntity(world, thrower)` (the thrower's constructor, D141): at the thrower's eyes (`setPositionAndAngles`
+    /// with `y + getEyeHeight()`, the eye height of the thrown entity being 0 here), 0.1 lower and 0.16 back, aimed by
+    /// the thrower's yaw and pitch with speed 0.4 and `dispense(..., getPower() = 1.5, 1.0)` (the entity's Random). The
+    /// entity takes the next entity seed (`World::add_entity` counts it).
+    pub fn new_thrown_by(&self, kind: ThrownKind, p: &PlayerEntity) -> ThrownEntity {
+        let mut t = ThrownEntity::new(kind, 0.0, 0.0, 0.0, self.entity_randoms);
+        let pi = std::f32::consts::PI;
+        let (yaw, pitch) = (p.base.yaw, p.living.pitch);
+        t.thrower = Some(p.base.id);
+        t.thrower_name = p.name.clone();
+        // setPositionAndAngles(thrower.x, thrower.y + thrower.getEyeHeight(), thrower.z, thrower.yaw, thrower.pitch),
+        // then 0.16 back and 0.1 down, then setPosition
+        t.base.yaw = yaw;
+        t.pitch = pitch;
+        let x = p.base.x - (crate::math_helper::cos(yaw / 180.0f32 * pi) * 0.16f32) as f64;
+        let y = p.base.y + 1.62f32 as f64 - 0.1f32 as f64;
+        let z = p.base.z - (crate::math_helper::sin(yaw / 180.0f32 * pi) * 0.16f32) as f64;
+        t.base.set_position(x, y, z);
+        t.base.eye_height = 0.0;
+        let var3 = 0.4f32;
+        let vx = -crate::math_helper::sin(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi) * var3;
+        let vz = crate::math_helper::cos(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi) * var3;
+        let vy = -crate::math_helper::sin(pitch / 180.0f32 * pi) * var3;
+        t.dispense(vx as f64, vy as f64, vz as f64, 1.5f32, 1.0f32);
+        t
+    }
+
+    /// `SnowballItem.startUsing` / `EggItem.startUsing` / `EnderPearlItem.startUsing` (D141): the held stack loses one
+    /// (not in creative), `playSound(player, "random.bow", 0.5F, 0.4F / (Item.random.nextFloat() * 0.4F + 0.8F))` (to
+    /// everyone: the entity-source overload), and the thrown entity is added. A creative ender pearl does nothing at all.
+    /// True when the stack changed, then `ServerPlayerInteractionManager.useItem` sets the slot (an emptied slot is
+    /// cleared there, before the menu is sent again).
+    pub fn player_throw(&mut self, p: &mut PlayerEntity, id: i32) -> bool {
+        let creative = p.abilities.creative_mode;
+        if id == 368 && creative {
+            return false;
+        }
+        let kind = match id {
+            332 => ThrownKind::Snowball,
+            344 => ThrownKind::Egg,
+            368 => ThrownKind::EnderPearl,
+            _ => unreachable!("not a throwable"),
+        };
+        let sel = p.selected_slot as usize;
+        if !creative {
+            let st = p.inventory.items[sel].as_mut().expect("the held stack");
+            st.size -= 1;
+            if st.size == 0 {
+                p.inventory.items[sel] = None;
+            }
+        }
+        let r = self.item_random.as_ref().expect("Item.random (unseeded, static) is not pinned");
+        let pitch = 0.4f32 / (r.next_float() * 0.4f32 + 0.8f32);
+        let (x, y, z) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z);
+        self.entity_notify(EntityEvent::Sound { name: "random.bow", x, y, z, volume: 0.5f32, pitch, except: None });
+        let t = self.new_thrown_by(kind, p);
+        self.add_entity(Entity::Thrown(t));
+        !creative
+    }
+
+    /// `onCollision` of a throwable with an entity: `result.entity.takeDamage(DamageSource.thrown(this, getThrower()),
+    /// 0)` (the blaze's 3 is not ported: no blazes). A player target takes it at 0 damage, which does nothing but wake a
+    /// sleeping player (`PlayerEntity.takeDamage` returns at 0; pvp is on in the probe). An animal or squid: the
+    /// `AnimalEntity.takeDamage` prelude (the flee cooldown, out of love; not for a squid), then `LivingEntity.takeDamage`
+    /// with the thrower as the attacker (none when dispensed: no knockback, a random swing). Other kinds panic.
+    fn thrown_damage_entity(&mut self, hid: u64, thrower: Option<u64>) {
+        // (a player stays in the map while it is hurt: the hurt copy replaces it)
+        let hit_player = matches!(self.entity_map.get(&hid), Some(Entity::Player(_)));
+        let Some(mut target) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return };
+        let attacker = thrower.map(|tid| match self.entity_map.get(&tid) {
+            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, z: sp.base.z, player: true },
+            _ => panic!("a throwable whose thrower is gone is not ported"),
+        });
+        match &mut target {
+            Entity::Player(p) => {
+                self.player_take_damage(p, super::mining::PlayerDamage::Thrown, 0.0);
+            }
+            Entity::PathMob(m) => {
+                if !matches!(m.kind, MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::Squid) {
+                    panic!("a thrown item hitting a {:?} is not ported", m.kind);
+                }
+                if m.kind != MobKind::Squid {
+                    // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
+                    m.fast_movement_cooldown = 60;
+                    m.in_love = 0;
+                }
+                Self::living_take_damage_from(self, &mut m.base, &mut m.living, 0.0, false, false, None, attacker);
+            }
+            Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {}
+            _ => unreachable!("an entity without collision"),
+        }
+        self.entity_map.insert(hid, target);
+    }
+
+    /// `EggEntity.onCollision` after the damage: when `nextInt(8) == 0` (the egg's Random, not on a multiplayer
+    /// world) one chicken, or four when `nextInt(32) == 0`: baby chickens (age -24000) at the egg's position facing its
+    /// yaw, pitch 0, added. The 8 snowball-poof particles are the server's no-op.
+    fn egg_hatch(&mut self, t: &mut ThrownEntity) {
+        if t.random.next_int_bounded(8) != 0 {
+            return;
+        }
+        let mut count = 1;
+        if t.random.next_int_bounded(32) == 0 {
+            count = 4;
+        }
+        for _ in 0..count {
+            // new ChickenEntity(world): constructed where the animal breeding constructs its child
+            let mut c = self.new_animal(MobKind::Chicken, 0.0, 0.0, 0.0);
+            let PathMob { base, living, age, kind, .. } = &mut c;
+            let k = *kind;
+            self.set_breeding_age(base, living, k, age, -24000);
+            Self::set_position_and_angles(&mut c.base, &mut c.living, t.base.x, t.base.y, t.base.z, t.base.yaw, 0.0);
+            self.add_entity(Entity::PathMob(c));
+        }
+    }
+
+    /// `EnderPearlEntity.onCollision` after the damage: 32 portal particles (the server's listeners ignore them; their
+    /// draws stay: `nextDouble` for the height, then two `nextGaussian` each), then the thrower, a player, teleported to
+    /// the pearl's position (this tick's start: onCollision comes before the move), its fall distance cleared and 5 of
+    /// fall damage (`DamageSource.FALL`). `isRiding` is never true (no vehicles are ported).
+    fn ender_pearl_land(&mut self, t: &mut ThrownEntity, thrower: Option<u64>) {
+        for _ in 0..32 {
+            t.random.next_double();
+            t.random.next_gaussian();
+            t.random.next_gaussian();
+        }
+        let Some(tid) = thrower else { return };
+        let mut p = match self.entity_map.get(&tid) {
+            Some(Entity::Player(p)) => p.clone(),
+            _ => panic!("an ender pearl whose thrower is gone is not ported"),
+        };
+        // ServerPlayerEntity.teleport(x, y, z) -> networkHandler.teleport(x, y, z, yaw, pitch)
+        let (x, y, z) = (t.base.x, t.base.y, t.base.z);
+        let (yaw, pitch) = (p.base.yaw, p.living.pitch);
+        Self::update_position_and_angles(&mut p.base, &mut p.living, x, y, z, yaw, pitch);
+        self.sync_player_pos(tid, (x, y, z));
+        self.entity_notify(EntityEvent::Teleport { player: tid, x, y, z, yaw, pitch });
+        p.base.fall_distance = 0.0;
+        self.player_take_damage(&mut p, super::mining::PlayerDamage::Fall, 5.0);
+        self.entity_map.insert(tid, Entity::Player(p));
     }
 
     /// `DispenseProjectileBehavior.dispenseItem` for snowballs and eggs: the projectile at the dispense position, aimed
