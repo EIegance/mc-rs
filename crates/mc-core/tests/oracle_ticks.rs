@@ -226,8 +226,9 @@ fn thunder_matches_oracle() {
 }
 
 /// `Inventory.setItem` on the container at a position (chest, trapped chest, dispenser, dropper), as the probe does.
-fn set_container_item(world: &mut mc_core::world::World, x: i32, y: i32, z: i32, slot: i32, id: i32, count: i32) {
-    let stack = mc_core::item::ItemStack::new(id, count, 0);
+#[allow(clippy::too_many_arguments)]
+fn set_container_item(world: &mut mc_core::world::World, x: i32, y: i32, z: i32, slot: i32, id: i32, count: i32, meta: i32) {
+    let stack = mc_core::item::ItemStack::new(id, count, meta);
     match world.get_block(x, y, z) {
         54 | 146 => world.chest_set_item(x, y, z, slot, stack),
         61 | 62 => world.furnace_set_item(x, y, z, slot, stack),
@@ -1138,7 +1139,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     };
     let mut circuit_areas: Vec<(i32, i32)> = Vec::new();
     let mut circuit_acts: Vec<[i32; 6]> = Vec::new();
-    let mut circuit_items: Vec<[i32; 7]> = Vec::new();
+    let mut circuit_items: Vec<[i32; 8]> = Vec::new();
     if circuits {
         let warm = records.iter().find(|r| r.op == "circwarm").expect("circwarm").v(0).i();
         for _ in 0..warm {
@@ -1153,12 +1154,14 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 }
                 "circitem" => {
                     let (x, y, z, slot, id, count) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i());
+                    let meta = if r.tokens.len() > 7 { r.v(7).i() } else { 0 };
                     if r.v(0).i() == 0 {
-                        set_container_item(&mut world, x, y, z, slot, id, count);
+                        set_container_item(&mut world, x, y, z, slot, id, count, meta);
                     } else {
-                        circuit_items.push([r.v(0).i(), x, y, z, slot, id, count]);
+                        circuit_items.push([r.v(0).i(), x, y, z, slot, id, count, meta]);
                     }
                 }
+                "circitemrandom" => world.item_random = Some(mc_jvm::JavaRandom::new(r.v(0).l())),
                 "circmeta" => {
                     world.set_block_metadata(r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), 2);
                 }
@@ -1173,7 +1176,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 _ => {}
             }
         }
-        assert_eq!(circuit_areas.len(), if furnaces || hoppers || dispensers { 40 } else { 108 });
+        assert_eq!(circuit_areas.len(), if dispensers { 64 } else if furnaces || hoppers { 40 } else { 108 });
     }
     let circuit_hashes: Vec<_> = records.iter().filter(|r| r.op == "circhash").collect();
     let (mut circuit_changes, mut circuit_last, mut circuit_last_tick) = (0, 0i64, 0usize);
@@ -1246,7 +1249,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 world.set_block_with_metadata(a[1], a[2], a[3], a[4], a[5], 3);
             }
             for a in circuit_items.iter().filter(|a| a[0] == k as i32 + 1) {
-                set_container_item(&mut world, a[1], a[2], a[3], a[4], a[5], a[6]);
+                set_container_item(&mut world, a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
             }
             for a in circuit_entities.iter().filter(|a| a[0] == k as i32 + 1) {
                 drop_item(&mut world, a);
@@ -1255,11 +1258,12 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         world.tick_server();
         if circuits {
             let h = circuit_hash(&mut world, &circuit_areas);
-            if k == 0 {
-                for r in records.iter().filter(|r| r.op == "circareahash") {
-                    let a = (r.v(0).i(), r.v(1).i());
+            if h != circuit_hashes[k].v(1).l() {
+                // locate the first differing area with the per-area hashes of this tick
+                for r in records.iter().filter(|r| r.op == "circareahash" && r.v(0).i() == k as i32 + 1) {
+                    let a = (r.v(1).i(), r.v(2).i());
                     let ha = circuit_hash(&mut world, &[a]);
-                    if ha != r.v(2).l() {
+                    if ha != r.v(3).l() {
                         let mut dump = String::new();
                         for x in a.0 - 1..=a.0 + 8 {
                             for z in a.1 - 1..=a.1 + 8 {
@@ -1271,7 +1275,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                                 }
                             }
                         }
-                        panic!("tick 1: area {a:?} differs; port blocks:{dump}");
+                        panic!("tick {}: area {a:?} differs; port blocks:{dump}", k + 1);
                     }
                 }
             }

@@ -256,6 +256,8 @@ pub struct World {
     pub ignore_furnace_removal: bool,
     /// `World.blockEntities` for the non-moving block entities: their positions in insertion order (the tick order).
     pub be_list: Vec<(i32, i32, i32)>,
+    /// The static `Item.random` (`new Random()`, unseeded): None until the oracle pins it.
+    pub item_random: Option<JavaRandom>,
     /// Where they burnt out (statistics for the tests).
     pub torch_burnout_log: Vec<(i32, i32, i32)>,
     /// `Feature.notifyNeighbors` of the tree feature placing right now (true only while a sapling grows a tree).
@@ -343,6 +345,7 @@ impl World {
             torch_burnouts: 0,
             ignore_furnace_removal: false,
             be_list: Vec::new(),
+            item_random: None,
             torch_burnout_log: Vec::new(),
             feature_notify: false,
             day_time: 0,

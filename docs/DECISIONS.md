@@ -1256,3 +1256,20 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   chests, pistons...): set such metadata afterwards with `setBlockMetadata`, or the random variety silently collapses (here
   every dispenser faced 3 until it was noticed by counting facings).
 
+## D64. Bone meal (DyeItem.fertilize) from dispensers; Item.random pinned
+- **What:** `World::fertilize` (`world/hoppers.rs`): saplings (`World.random.nextFloat() < 0.45`: `tryGrow`, the first time
+  only the 8 bit), mushrooms (`< 0.4`: removed, `new HugeMushroomFeature(variant)` - the colour draw still happens, then is
+  replaced; neighbours notified - or put back), stems and crops (`+ MathHelper.nextInt(random, 2, 5)`, at most 7; full ones
+  refuse), cocoa (one stage), grass (128 tries with the static `Item.random`: tall grass 9 in 10, else yellow / red flower
+  2 : 1, each only where it can stay). The dispenser's dye behaviour applies it for bone meal (dye 351:15); other dyes are
+  dropped.
+- **Pinning:** `Item.random` is a protected static `new Random()`: the probe sets it (reflection) and records
+  `circitemrandom`; `World::item_random` refuses unpinned use. **Pitfall found:** `JavaRandom` is plain data - a `clone()`
+  copies its state, so drawing on a clone restarts the sequence on the next use. Shared Randoms must be borrowed (World.random
+  is an `Rc`) or taken out and put back, never cloned per use.
+- **Oracle:** `worlddispensers` grew 24 bone meal areas (sapling on dirt, mushroom on mycelium, stem / crop on farmland,
+  cocoa on a jungle log, grass field); container items can now carry metadata (`circitem ... i:meta`), and the probe records
+  per-area hashes for every tick (`circareahash i:tick ...`) so a divergence names its area. 500 ticks, all chunks identical.
+- **Mutants:** 9 / 12 caught. Survivors: the mushroom's 0.4 threshold (no draw fell between 0.40 and 0.45), the huge
+  mushroom's neighbour flags (nothing around to notice) and the grass walk's solid-block check (the field is flat and open).
+

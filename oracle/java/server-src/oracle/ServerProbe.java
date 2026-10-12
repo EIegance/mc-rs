@@ -217,7 +217,10 @@ public final class ServerProbe {
             lines.add("circwarm i:" + warm);
             if (furnaces) furnaceSetups(world, lines);
             else if (hoppers) hopperSetups(world, lines);
-            else if (dispensers) dispenserSetups(world, lines);
+            else if (dispensers) {
+                dispenserSetups(world, lines);
+                boneMealSetups(world, lines);
+            }
             else circuitSetups(world, lines);
         }
         boolean entities = variant.equals("entities") || tnt || pistons || furnaces || hoppers || dispensers;
@@ -247,17 +250,17 @@ public final class ServerProbe {
         for (int i = 1; i <= n; i++) {
             if (pistons || rails) applyTimedActions(world, i);
             if (circuits) for (int[] a : circuitActs) if (a[0] == i) world.setBlockWithMetadata(a[1], a[2], a[3], a[4], a[5], 3);
-            if (circuits) for (int[] a : circuitItems) if (a[0] == i) setItemNow(world, a[1], a[2], a[3], a[4], a[5], a[6]);
+            if (circuits) for (int[] a : circuitItems) if (a[0] == i) setItemNow(world, a[1], a[2], a[3], a[4], a[5], a[6], a.length > 7 ? a[7] : 0);
             if (circuits) for (int[] a : circuitEntities) if (a[0] == i) dropItem(world, a);
             world.tick();
             if (circuits) lines.add("circhash i:" + i + " l:" + circuitHash(world));
-            if (circuits && i == 1) {
-                // per-area hashes on the first tick (to locate a divergence)
+            if (circuits) {
+                // per-area hashes every tick (to locate a divergence)
                 java.util.List<int[]> all = new java.util.ArrayList<int[]>(circuitAreas);
                 for (int[] a : all) {
                     circuitAreas.clear();
                     circuitAreas.add(a);
-                    lines.add("circareahash i:" + a[0] + " i:" + a[1] + " l:" + circuitHash(world));
+                    lines.add("circareahash i:" + i + " i:" + a[0] + " i:" + a[1] + " l:" + circuitHash(world));
                 }
                 circuitAreas.clear();
                 circuitAreas.addAll(all);
@@ -906,12 +909,79 @@ public final class ServerProbe {
                 if (py == 200 && px == x && pz == z) px = x - 1;
                 for (int t = 2 + r.nextInt(10); t < 400; t += 6 + r.nextInt(30)) {
                     circuitActs.add(new int[]{t, px, py, pz, 152, 0});
+                    // (the dispenser areas' power)
                     lines.add("circact i:" + t + " i:" + px + " i:" + py + " i:" + pz + " i:152 i:0");
                     int t2 = t + 2 + r.nextInt(8);
                     circuitActs.add(new int[]{t2, px, py, pz, 0, 0});
                     lines.add("circact i:" + t2 + " i:" + px + " i:" + py + " i:" + pz + " i:0 i:0");
                     t = t2;
                 }
+            }
+        }
+    }
+
+    /**
+     * The bone meal areas of option "dispensers" (Random(94)): 24 dispensers facing east (pinned Random) at a plant -
+     * a sapling on dirt, a mushroom on mycelium, a stem or a crop on farmland, cocoa on a jungle log, or a grass block in a
+     * 5 x 5 grass field - loaded with bone meal, powered on and off. Item.random (static, unseeded) is pinned first.
+     */
+    static void boneMealSetups(net.minecraft.world.World world, java.util.List<String> lines) {
+        try {
+            java.lang.reflect.Field f = Names.field(net.minecraft.item.Item.class, "random");
+            f.setAccessible(true);
+            f.set(null, new java.util.Random(93)); // protected static in the original
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException(e);
+        }
+        lines.add("circitemrandom l:93");
+        java.util.Random r = new java.util.Random(94);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        final int N = 8;
+        for (int k = 40; k < 64; k++) {
+            int ax = sx - 60 + 11 * (k % 10), az = sz - 40 + 11 * (k / 10);
+            circuitAreas.add(new int[]{ax, az});
+            lines.add("circarea i:" + ax + " i:" + az + " i:" + N);
+            for (int x = ax - 1; x <= ax + N; x++)
+                for (int z = az - 1; z <= az + N; z++) set(world, lines, x, 199, z, 1, 0);
+            int kind = r.nextInt(6);
+            int x = ax + 4, y = 200, z = az + 3;
+            if (kind == 0) {
+                set(world, lines, x, 199, z, 3, 0);
+                set(world, lines, x, y, z, 6, r.nextInt(4));
+            } else if (kind == 1) {
+                set(world, lines, x, 199, z, 110, 0);
+                set(world, lines, x, y, z, r.nextBoolean() ? 39 : 40, 0);
+            } else if (kind == 2) {
+                set(world, lines, x, 199, z, 60, 0);
+                set(world, lines, x, y, z, r.nextBoolean() ? 104 : 105, r.nextInt(7));
+            } else if (kind == 3) {
+                set(world, lines, x, 199, z, 60, 0);
+                int[] crops = {59, 141, 142};
+                set(world, lines, x, y, z, crops[r.nextInt(3)], r.nextInt(7));
+            } else if (kind == 4) {
+                set(world, lines, x + 1, y, z, 17, 3);
+                set(world, lines, x, y, z, 127, 3 | (r.nextInt(2) << 2));
+            } else {
+                for (int dx = -2; dx <= 2; dx++)
+                    for (int dz = -2; dz <= 2; dz++) set(world, lines, x + 1 + dx, y, z + dz, 2, 0);
+                x = x - 1; // the grass block in front of the dispenser is the field's west edge
+                set(world, lines, x, y, z, 2, 0);
+            }
+            int dx0 = x - 1;
+            set(world, lines, dx0, y, z, 23, 0);
+            lines.add("circmeta i:" + dx0 + " i:" + y + " i:" + z + " i:5");
+            world.setBlockMetadata(dx0, y, z, 5, 2);
+            pinDispenser(world, lines, dx0, y, z, 6000 + k);
+            int slots = 1 + r.nextInt(3);
+            for (int j = 0; j < slots; j++) putItem(world, lines, 0, dx0, y, z, r.nextInt(9), 351, 2 + r.nextInt(9), 15);
+            int px = dx0 - 1;
+            for (int t = 2 + r.nextInt(10); t < 400; t += 6 + r.nextInt(30)) {
+                circuitActs.add(new int[]{t, px, y, z, 152, 0});
+                lines.add("circact i:" + t + " i:" + px + " i:" + y + " i:" + z + " i:152 i:0");
+                int t2 = t + 2 + r.nextInt(8);
+                circuitActs.add(new int[]{t2, px, y, z, 0, 0});
+                lines.add("circact i:" + t2 + " i:" + px + " i:" + y + " i:" + z + " i:0 i:0");
+                t = t2;
             }
         }
     }
@@ -1034,13 +1104,17 @@ public final class ServerProbe {
     static final java.util.List<int[]> circuitItems = new java.util.ArrayList<int[]>();
 
     private static void putItem(net.minecraft.world.World world, java.util.List<String> lines, int t, int x, int y, int z, int slot, int id, int count) {
-        lines.add("circitem i:" + t + " i:" + x + " i:" + y + " i:" + z + " i:" + slot + " i:" + id + " i:" + count);
-        if (t == 0) setItemNow(world, x, y, z, slot, id, count);
-        else circuitItems.add(new int[]{t, x, y, z, slot, id, count});
+        putItem(world, lines, t, x, y, z, slot, id, count, 0);
     }
 
-    static void setItemNow(net.minecraft.world.World world, int x, int y, int z, int slot, int id, int count) {
-        ((net.minecraft.inventory.Inventory) world.getBlockEntity(x, y, z)).setItem(slot, new net.minecraft.item.ItemStack(id, count, 0));
+    private static void putItem(net.minecraft.world.World world, java.util.List<String> lines, int t, int x, int y, int z, int slot, int id, int count, int meta) {
+        lines.add("circitem i:" + t + " i:" + x + " i:" + y + " i:" + z + " i:" + slot + " i:" + id + " i:" + count + (meta != 0 ? " i:" + meta : ""));
+        if (t == 0) setItemNow(world, x, y, z, slot, id, count, meta);
+        else circuitItems.add(new int[]{t, x, y, z, slot, id, count, meta});
+    }
+
+    static void setItemNow(net.minecraft.world.World world, int x, int y, int z, int slot, int id, int count, int meta) {
+        ((net.minecraft.inventory.Inventory) world.getBlockEntity(x, y, z)).setItem(slot, new net.minecraft.item.ItemStack(id, count, meta));
     }
 
     /**

@@ -3,6 +3,20 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 23 — 2026-10-11: bone meal (D64)
+
+### What changed
+- `DyeItem.fertilize` for dispensers (saplings, mushrooms, stems, crops, cocoa, grass); `Item.random` pinned; per-tick
+  per-area hashes in the circuits-style suites.
+
+### Verified
+- `worlddispensers` with 24 bone meal areas: 500 ticks and all chunks identical; 9 of 12 mutants caught. Workspace tests pass.
+
+### Next 3 steps
+1. Projectiles (arrows, snowballs, eggs) as entities, then their dispensing.
+2. Brewing stands; interleave moving blocks into the block-entity list (D62).
+3. Mobs (per-entity Random pinning, D49) - large.
+
 ## Session 22 — 2026-10-11: dispensers and droppers (D63)
 
 ### What changed

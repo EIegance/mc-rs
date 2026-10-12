@@ -429,7 +429,13 @@ impl World {
                 }
                 item
             }
-            262 | 344 | 332 | 384 | 373 | 383 | 401 | 385 | 333 | 325 | 326 | 327 | 351 | 298..=317 | 328 | 342 | 343 | 407
+            // DyeItem: bone meal fertilises the block in front; other dyes are dropped
+            351 if item.metadata == 15 => {
+                self.fertilize(&mut item, tx, ty, tz);
+                item
+            }
+            351 => self.dispense_default(x, y, z, item),
+            262 | 344 | 332 | 384 | 373 | 383 | 401 | 385 | 333 | 325 | 326 | 327 | 298..=317 | 328 | 342 | 343 | 407
             | 408 => panic!("dispensing item {} is not ported", item.id),
             _ => self.dispense_default(x, y, z, item),
         }
@@ -474,6 +480,102 @@ impl World {
             if r.size == 0 { None } else { Some(r) }
         };
         self.inv_set(&me, slot as usize, rest);
+    }
+
+
+    /// `DyeItem.fertilize(stack, world, x, y, z)` (bone meal): saplings (45%: `tryGrow`), mushrooms (40%: a huge mushroom
+    /// of their colour, notifying), stems and crops (`+ nextInt(2, 5)`, at most 7), cocoa (one stage), grass (128 tries
+    /// of tall grass / flowers around, with the static `Item.random`). Returns whether it was used; the stack shrinks.
+    pub fn fertilize(&mut self, stack: &mut ItemStack, x: i32, y: i32, z: i32) -> bool {
+        let id = self.get_block(x, y, z);
+        match id {
+            6 => {
+                if (self.random.next_float() as f64) < 0.45 {
+                    // SaplingBlock.tryGrow: the first time only the 8 bit (flags 4)
+                    let m = self.get_block_metadata(x, y, z);
+                    if m & 8 == 0 {
+                        self.set_block_metadata(x, y, z, m | 8, 4);
+                    } else {
+                        let was = self.feature_notify;
+                        self.feature_notify = true;
+                        self.sapling_grow(x, y, z);
+                        self.feature_notify = was;
+                    }
+                }
+                stack.size -= 1;
+                true
+            }
+            39 | 40 => {
+                if (self.random.next_float() as f64) < 0.4 {
+                    // MushroomPlantBlock.grow: removed, a huge mushroom (new HugeMushroomFeature(variant): notifying), or put back
+                    let m = self.get_block_metadata(x, y, z);
+                    self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                    let random = self.random.clone();
+                    let was = self.feature_notify;
+                    self.feature_notify = true;
+                    let ok = crate::tree::HugeMushroomFeature.place_variant(self, &random, if id == 39 { 0 } else { 1 }, x, y, z);
+                    self.feature_notify = was;
+                    if !ok {
+                        self.set_block_with_metadata(x, y, z, id, m, 3);
+                    }
+                }
+                stack.size -= 1;
+                true
+            }
+            104 | 105 | 59 | 141 | 142 => {
+                let m = self.get_block_metadata(x, y, z);
+                if m == 7 {
+                    return false;
+                }
+                // StemBlock.grow / WheatBlock.growFully: + MathHelper.nextInt(random, 2, 5)
+                let n = (m + self.random.next_int_bounded(4) + 2).min(7);
+                self.set_block_metadata(x, y, z, n, 2);
+                stack.size -= 1;
+                true
+            }
+            127 => {
+                let m = self.get_block_metadata(x, y, z);
+                let stage = (m & 12) >> 2;
+                if stage >= 2 {
+                    return false;
+                }
+                self.set_block_metadata(x, y, z, ((stage + 1) << 2) | (m & 3), 2);
+                stack.size -= 1;
+                true
+            }
+            2 => {
+                stack.size -= 1;
+                // the one static Random: taken out while used (a clone would restart its sequence) and put back after
+                let r = self.item_random.take().expect("Item.random (unseeded, static) is not pinned");
+                'tries: for i in 0..128 {
+                    let (mut bx, mut by, mut bz) = (x, y + 1, z);
+                    for _ in 0..i / 16 {
+                        bx += r.next_int_bounded(3) - 1;
+                        by += (r.next_int_bounded(3) - 1) * r.next_int_bounded(3) / 2;
+                        bz += r.next_int_bounded(3) - 1;
+                        if self.get_block(bx, by - 1, bz) != 2 || self.is_solid_block(bx, by, bz) {
+                            continue 'tries;
+                        }
+                    }
+                    if self.get_block(bx, by, bz) == 0 {
+                        if r.next_int_bounded(10) != 0 {
+                            if crate::block_logic::can_survive(self, 31, bx, by, bz) {
+                                self.set_block_with_metadata(bx, by, bz, 31, 1, 3);
+                            }
+                        } else if r.next_int_bounded(3) != 0 {
+                            if crate::block_logic::can_survive(self, 37, bx, by, bz) {
+                                self.set_block_with_metadata(bx, by, bz, 37, 0, 3);
+                            }
+                        } else if crate::block_logic::can_survive(self, 38, bx, by, bz) {
+                            self.set_block_with_metadata(bx, by, bz, 38, 0, 3);
+                        }
+                    }
+                }
+                self.item_random = Some(r);
+                true
+            }
+            _ => false,
+        }
     }
 
     // ---- HopperBlockEntity

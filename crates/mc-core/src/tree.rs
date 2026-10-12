@@ -1017,12 +1017,20 @@ impl GiantTreeFeature {
 }
 
 /// `new HugeMushroomFeature()` (the decorator's, `notifyNeighbors = false`): variant -1, so brown (99) or red (100)
-/// at random. The variant constructor (bonemeal) notifies neighbours and is not ported.
+/// at random. `new HugeMushroomFeature(variant)` (bone meal) notifies neighbours ([`World::feature_notify`]) and fixes it.
 pub struct HugeMushroomFeature;
 
 impl HugeMushroomFeature {
     pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, y: i32, z: i32) -> bool {
-        let variant = random.next_int_bounded(2);
+        self.place_variant(world, random, -1, x, y, z)
+    }
+
+    /// `place` with the constructor's variant (>= 0 replaces the random colour, which is still drawn).
+    pub fn place_variant(&self, world: &mut World, random: &JavaRandom, fixed: i32, x: i32, y: i32, z: i32) -> bool {
+        let mut variant = random.next_int_bounded(2);
+        if fixed >= 0 {
+            variant = fixed;
+        }
         let height = random.next_int_bounded(3) + 4;
         let mut clear = true;
         if !(y >= 1 && y + height + 1 < 256) {
