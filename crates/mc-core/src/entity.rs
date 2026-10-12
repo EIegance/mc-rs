@@ -494,7 +494,8 @@ pub enum Goal {
     WanderThroughVillageAtNight,
     AvoidSunlight,
     EscapeSunlight { target: (f64, f64, f64) },
-    CreeperIgnite,
+    /// `CreeperIgniteGoal`: the target it took in `start`.
+    CreeperIgnite { target: Option<u64> },
     /// `FleeEntityGoal(OcelotEntity)`.
     FleeOcelot,
 }
@@ -509,7 +510,7 @@ impl Goal {
             | Goal::MoveTowardsRestriction
             | Goal::WanderThroughVillageAtNight
             | Goal::EscapeSunlight { .. }
-            | Goal::CreeperIgnite
+            | Goal::CreeperIgnite { .. }
             | Goal::FleeOcelot => 1,
             Goal::PlayerControl | Goal::EatGrass { .. } => 7,
             Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. } => 3,
@@ -836,6 +837,8 @@ pub struct LivingBase {
     pub armor: i32,
     /// A creeper's `fuse` (its fall damage adds to it).
     pub creeper_fuse: Option<i32>,
+    /// A creeper's synced data 16: the fuse direction (-1 burns down, 1 burns up).
+    pub creeper_dir: i32,
     /// `aiEnabled()`: the goal-selector AI (true) or the old `aiTick` AI (spiders).
     pub ai_enabled: bool,
     /// The `followRange` attribute's base and modifiers (the navigation uses the computed value), the zombie's
@@ -948,6 +951,7 @@ impl LivingBase {
             fall_damage: true,
             armor: 0,
             creeper_fuse: None,
+            creeper_dir: -1,
             ai_enabled: true,
             follow_base: 16.0,
             follow_mods: Vec::new(),

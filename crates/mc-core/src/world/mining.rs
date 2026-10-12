@@ -425,6 +425,11 @@ pub enum PlayerDamage {
     /// player's attacker, the knockback points away from it) but whose source entity is the arrow, so it is not scaled
     /// with the difficulty; exhaustion 0.3.
     Arrow { shooter: u64, x: f64, z: f64 },
+    /// `DamageSource.explosion(explosion)`: scaled with the difficulty when its source is a living entity that is not a
+    /// player (a creeper: the attacker, with its id and position, the knockback points away from it), exhaustion 0.3;
+    /// without a source (primed TNT with no igniter) an anonymous source (also scaled with the difficulty; no
+    /// attacker, no knockback).
+    Explosion { source: Option<(u64, f64, f64)> },
     /// `DamageSource.OUT_OF_WORLD`: bypasses armour (no exhaustion) and invulnerability.
     OutOfWorld,
     /// `DamageSource.FALL`: bypasses armour.
@@ -438,6 +443,7 @@ impl PlayerDamage {
             PlayerDamage::Fall => "death.attack.fall",
             PlayerDamage::Mob { .. } => panic!("a player killed by a mob is not ported"),
             PlayerDamage::Arrow { .. } => panic!("a player killed by an arrow is not ported"),
+            PlayerDamage::Explosion { .. } => panic!("a player killed by an explosion is not ported"),
         }
     }
 }
@@ -462,7 +468,7 @@ impl World {
         }
         // (a sleeping player would wake up: no beds are ported)
         // DamageSource.isScaledWithDifficulty: a living attacker that is not a player
-        if matches!(source, PlayerDamage::Mob { .. }) {
+        if matches!(source, PlayerDamage::Mob { .. } | PlayerDamage::Explosion { .. }) {
             if self.difficulty == 0 {
                 amount = 0.0;
             }
@@ -501,7 +507,7 @@ impl World {
         }
         p.living.damaged_swing_dir = 0.0;
         // setAttacker(the attacking mob, or an arrow's shooter): a mob is not a player (no hit timer)
-        if let PlayerDamage::Mob { id: a, .. } | PlayerDamage::Arrow { shooter: a, .. } = source {
+        if let PlayerDamage::Mob { id: a, .. } | PlayerDamage::Arrow { shooter: a, .. } | PlayerDamage::Explosion { source: Some((a, _, _)) } = source {
             p.living.attacker = Some(a);
             p.living.last_attacked_time = p.base.ticks;
         }
@@ -511,7 +517,7 @@ impl World {
             // markDamaged: knockback resistance 0
             p.base.damaged = p.living.random.next_double() >= 0.0;
             match source {
-                PlayerDamage::Mob { x, z, .. } | PlayerDamage::Arrow { x, z, .. } => {
+                PlayerDamage::Mob { x, z, .. } | PlayerDamage::Arrow { x, z, .. } | PlayerDamage::Explosion { source: Some((_, x, z)) } => {
                     let mut dx = x - p.base.x;
                     let mut dz = z - p.base.z;
                     while dx * dx + dz * dz < 1.0E-4 {
@@ -550,8 +556,8 @@ impl World {
             return;
         }
         let mut exhaustion = 0.0f32;
-        if let PlayerDamage::Mob { .. } | PlayerDamage::Arrow { .. } = source {
-            // DamageSource.mob / arrow: bypassesArmor false, exhaustion 0.3F
+        if let PlayerDamage::Mob { .. } | PlayerDamage::Arrow { .. } | PlayerDamage::Explosion { .. } = source {
+            // DamageSource.mob / arrow / explosion: bypassesArmor false, exhaustion 0.3F
             exhaustion = 0.3f32;
             if let Some(slot) = p.item_in_use {
                 if p.inventory.items[slot].as_ref().is_some_and(|s| matches!(s.id, 267 | 268 | 272 | 276 | 283)) {

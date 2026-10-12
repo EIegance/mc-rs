@@ -1,0 +1,22 @@
+"""Hand-written mutants for D122 (creepers: ignite goal, fuse, explosion damage / packet)."""
+MUTS = [
+    ('crates/mc-core/src/world/mobs.rs', '        dx * dx + dy * dy + dz * dz < 9.0\n    }', '        dx * dx + dy * dy + dz * dz < 4.0\n    }'),
+    ('crates/mc-core/src/world/mobs.rs', '                        if dx * dx + dy * dy + dz * dz > 49.0 {', '                        if dx * dx + dy * dy + dz * dz > 25.0 {'),
+    ('crates/mc-core/src/world/mobs.rs', '                        } else if !self.mob_can_see(e, l, t) {\n                            l.creeper_dir = -1;', '                        } else if self.mob_can_see(e, l, t) {\n                            l.creeper_dir = -1;'),
+    ('crates/mc-core/src/world/mobs.rs', '                if fuse >= c.creeper_fuse_time {', '                if fuse > c.creeper_fuse_time {'),
+    ('crates/mc-core/src/world/mobs.rs', '                if dir > 0 && fuse == 0 {', '                if dir > 0 && fuse == 1 {'),
+    ('crates/mc-core/src/world/mobs.rs', '"random.fuse", 1.0f32, 0.5f32', '"random.fuse", 1.0f32, 0.6f32'),
+    ('crates/mc-core/src/world/mobs.rs', '                fuse += dir;', '                fuse += dir.signum() * 2;'),
+    ('crates/mc-core/src/world/mobs.rs', '                    let griefing = self.mob_griefing;', '                    let griefing = !self.mob_griefing;'),
+    ('crates/mc-core/src/world/mobs.rs', '                nav.path = None;\n                *target = ax.attack_target;', '                *target = ax.attack_target;'),
+    ('crates/mc-core/src/world/targets.rs', '            return 3 + (l.health - 1.0f32) as i32;', '            return 3 + (l.health - 4.0f32) as i32;'),
+    ('crates/mc-core/src/world/explosion.rs', '                Entity::Player(_) => 1.62f32,', '                Entity::Player(_) => 1.5f32,'),
+    ('crates/mc-core/src/world/explosion.rs', '(1.0f32 + (self.random.next_float() - self.random.next_float()) * 0.2f32) * 0.7f32', '(1.0f32 + (self.random.next_float() - self.random.next_float()) * 0.2f32) * 0.8f32'),
+    ('crates/mc-core/src/world/explosion.rs', '        if !destructive {\n            blocks.clear();', '        if destructive {\n            blocks.clear();'),
+    ('crates/mc-core/src/world/explosion.rs', '                    hurt_players.push((id, (nx * impact, ny * impact, nz * impact)));', '                    hurt_players.push((id, (nx * impact, ny * impact, nz * impact * 0.5)));'),
+    ('crates/mc-core/src/world/mining.rs', '        if matches!(source, PlayerDamage::Mob { .. } | PlayerDamage::Explosion { .. }) {', '        if matches!(source, PlayerDamage::Mob { .. }) {'),
+    ('crates/mc-server/src/tracker.rs', '                    if dx * dx + dy * dy + dz * dz < 4096.0 {\n                        let v = velocities', '                    if dx * dx + dy * dy + dz * dz < 1024.0 {\n                        let v = velocities'),
+    ('crates/mc-server/src/tracker.rs', 'Byte(c.living.creeper_dir as i8)', 'Byte(-1)'),
+    ('crates/mc-core/src/world/combat.rs', '            // CreeperEntity.tryDamage: true, no damage (the explosion is its attack)\n            return true;', '            // CreeperEntity.tryDamage: true, no damage (the explosion is its attack)\n            return false;'),
+    ('crates/mc-core/src/world/mobs.rs', 'Loot::Zombie | Loot::Skeleton | Loot::Creeper) && a.player', 'Loot::Zombie | Loot::Skeleton) && a.player'),
+]

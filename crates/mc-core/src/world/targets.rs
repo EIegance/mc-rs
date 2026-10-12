@@ -6,8 +6,7 @@
 //! The visibility cache (`MobVisibilityCache`, cleared at the start of each `serverTickAi`) only memoises `canSee` within
 //! a tick, in which neither the mob nor its target moves: it is not modelled, every query traces the ray.
 //!
-//! Not ported (panics): a creeper acquiring a target (its ignition), a target goal with `checkCanNavigate` (none
-//! exists).
+//! Not ported (panics): a target goal with `checkCanNavigate` (none exists).
 
 use super::*;
 use super::ai::Navigation;
@@ -32,11 +31,15 @@ impl World {
         self.ray_trace(from, to).is_none()
     }
 
-    /// `MobEntity.getSafeFallDistance()` (used by every path search): 3 without an attack target, else the health above
+    /// `MobEntity.getSafeFallDistance()` (used by every path search; a creeper's own: below) 3 without an attack target, else the health above
     /// a third of the maximum, less 4 per difficulty step below normal, at least 0, plus 3.
     pub(super) fn mob_safe_fall(&self, l: &LivingBase, attack_target: Option<u64>) -> i32 {
         if attack_target.is_none() {
             return 3;
+        }
+        if l.creeper_fuse.is_some() {
+            // CreeperEntity.getSafeFallDistance: 3 + (int)(health - 1)
+            return 3 + (l.health - 1.0f32) as i32;
         }
         let a = (l.health - l.max_health * 0.33f32) as i32;
         let b = a.wrapping_sub((3 - self.difficulty).wrapping_mul(4));
@@ -158,7 +161,6 @@ impl World {
 
     /// `RevengeGoal.start` / `ActiveTargetGoal.start`, then `TrackTargetGoal.start`.
     fn target_goal_start(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, nav: &Navigation, kind: MobKind, goal: &mut TargetGoal) {
-        assert!(kind != MobKind::Creeper, "a creeper targeting a player is not ported");
         match goal {
             TargetGoal::Revenge { call_others, last_attacked_time, time_without_visibility } => {
                 m.attack_target = l.attacker;

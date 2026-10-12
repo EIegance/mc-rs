@@ -207,6 +207,21 @@ pub enum EntityEvent {
     /// `World.doEvent(source, event, x, y, z, data)`: to the players within 64 but the source player (`except`: its
     /// network id).
     WorldEvent { event: i32, x: i32, y: i32, z: i32, data: i32, except: Option<i32> },
+    /// `ServerWorld.explode`: an `ExplosionPacket` to every player within 64 blocks, with the destroyed blocks and that
+    /// player's own velocity change (the oldest entry of [`World::explosions`]).
+    Explosion,
+}
+
+/// What an `ExplosionPacket` carries: the position, the power, the destroyed blocks and the velocity change of each
+/// player hurt (player entity id, vector).
+#[derive(Clone, Debug)]
+pub struct ExplosionRecord {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub power: f32,
+    pub blocks: Vec<(i32, i32, i32)>,
+    pub velocities: Vec<(u64, (f64, f64, f64))>,
 }
 
 /// The server-side behaviour that hangs off entities the world ticks. A player's `ServerPlayerEntity.tick()` (the
@@ -319,6 +334,10 @@ pub struct World {
     /// `doMobSpawning`.
     pub spawn_monsters: bool,
     pub do_mob_spawning: bool,
+    /// The gamerule `mobGriefing` (default true): creeper explosions destroy blocks.
+    pub mob_griefing: bool,
+    /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
+    pub explosions: std::collections::VecDeque<ExplosionRecord>,
     /// The date `World.getCalendar()` gives (month 1-12, day): bats spawn more easily around Halloween.
     pub calendar: (i32, i32),
     /// `NaturalSpawner.mobSpawningChunks` (its table outlives `clear()`), identity hashes for its new keys (or the
@@ -478,6 +497,8 @@ impl World {
             spawn_animals: true,
             spawn_monsters: false,
             do_mob_spawning: true,
+            mob_griefing: true,
+            explosions: std::collections::VecDeque::new(),
             calendar: (1, 1),
             spawn_chunks: mc_jvm::JavaHashMap::new(),
             spawn_identities: Default::default(),
