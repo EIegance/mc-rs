@@ -1344,3 +1344,19 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
 - **Verified:** `worlddispensers` runs on the oracle Random: identical as before, and the counts (658 by the end) match the
   port every tick.
 
+## D70. Thrown projectiles (snowballs, eggs) and atan2
+- **What:** `ThrownEntity` (`entity.rs`, `world/projectiles.rs`): `dispense` (`setThrowableHeading`: normalized by a float
+  length, Gaussian spread `gaussian * 0.0075F * variation` evaluated left to right - a one-ulp difference otherwise, found by
+  the oracle -, times the force; yaw / pitch from `atan2`), the tick (block ray trace, the nearest entity whose box grown by
+  0.3 the path clips (`Box.clip`, now `Aabb::clip`), collision removes it, position, yaw / pitch eased by 0.2 with the
+  +-180 wrap, drag 0.99 or 0.8 in water, gravity 0.03) and the generic `Entity.baseTick` parts (water with the splash's
+  draws from the entity Random, fire, lava, the void). Dispensers throw snowballs and eggs (force 1.1, variation 6, aimed
+  y + 0.1F); the entity's Random is seeded by construction order (D69).
+- **atan2:** `mc_jvm::strict_trig::atan` / `atan2` port fdlibm (`s_atan.c`, `e_atan2.c`); the `javamath` oracle now checks
+  that `Math.atan2` equals `StrictMath.atan2` on the oracle JVM (it does) and 30,169 results bit for bit.
+- **Oracle:** `worlddispensers` (boot Random) with snowballs in a third of the slots and water in front of some dispensers:
+  thrown entities hashed every tick (position, velocity, yaw, pitch, the entity Random): identical, up to 19 in flight.
+  Mutants: gravity, drag, water drag, splash draws, block hits, force, aim, float length caught; yaw easing and the pitch
+  wrap survive (equivalent for straight shots), entity hits are not exercised yet (refused paths: eggs hatching chickens,
+  portals).
+

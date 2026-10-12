@@ -3,6 +3,20 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 27 — 2026-10-11: entity Randoms, snowballs (D69, D70)
+
+### What changed
+- The oracle's clean-room `java.util.Random` (boot class path) seeds entity Randoms by construction order; the port
+  counts constructions. fdlibm atan / atan2. Thrown projectiles; dispensers throw snowballs and eggs.
+
+### Verified
+- `worlddispensers` with snowballs and water: identical every tick incl. the entity counts; `javamath` atan2 bit-exact.
+
+### Next 3 steps
+1. Arrows (ArrowEntity: sticking in blocks, pickup, damage) and entity hits (falling blocks / TNT in the path).
+2. The first mob: a simple one (e.g. a chicken or a pig) with its AI goals, using the entity Random infrastructure.
+3. Nether / End ticking suites.
+
 ## Session 26 — 2026-10-11: the End (D68)
 
 ### What changed

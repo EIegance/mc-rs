@@ -7,7 +7,7 @@ use mc_jvm::strict_trig;
 #[test]
 fn strict_trig_matches_oracle() {
     let records = load("javamath.golden");
-    let (mut sins, mut coss) = (0, 0);
+    let (mut sins, mut coss, mut atans) = (0, 0, 0);
     for r in &records {
         match r.op.as_str() {
             "jmath" => {
@@ -31,9 +31,16 @@ fn strict_trig_matches_oracle() {
                     coss += 1
                 }
             }
+            "jatan2" => assert!(r.v(0).z(), "line {}: Math.atan2 is not StrictMath.atan2 on the oracle JVM", r.line),
+            "satan2" => {
+                let (y, x) = (r.v(0).d(), r.v(1).d());
+                let got = strict_trig::atan2(y, x);
+                assert_eq!(got.to_bits(), r.v(2).d_bits(), "line {}: atan2({y:e}, {x:e}) = {got:e}", r.line);
+                atans += 1;
+            }
             other => panic!("unknown op {other}"),
         }
     }
-    assert_eq!((sins, coss), (40016, 40016));
-    eprintln!("strict trig: {sins} sin + {coss} cos results bit-identical");
+    assert_eq!((sins, coss, atans), (40016, 40016, 30169));
+    eprintln!("strict trig: {sins} sin + {coss} cos + {atans} atan2 results bit-identical");
 }

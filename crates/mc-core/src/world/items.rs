@@ -117,6 +117,14 @@ impl World {
     /// `World.applyLiquidDrag(box, material, entity)`: the flow of every block of the liquid reaching into the box
     /// (its surface `y + 1 - heightLoss` at or under the box's top + 1), summed; normalized (float sqrt) and added to
     /// the velocity scaled by 0.014. True if any was found.
+    pub(super) fn apply_liquid_drag_pub(&mut self, b: &Aabb, m: Material, e: &mut crate::entity::EntityBase) -> bool {
+        self.apply_liquid_drag(b, m, e)
+    }
+
+    pub(super) fn contains_material_pub(&mut self, b: &Aabb, m: Material) -> bool {
+        self.contains_material(b, m)
+    }
+
     fn apply_liquid_drag(&mut self, b: &Aabb, m: Material, e: &mut crate::entity::EntityBase) -> bool {
         let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
         let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));

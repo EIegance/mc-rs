@@ -757,6 +757,26 @@ fn tnt_setups(world: &mut mc_core::world::World, spawn: (i32, i32)) -> [usize; 8
 }
 
 /// The probe's TNT hash: position, velocity, fuse, onGround.
+/// The probe's `thrownstate` hash: position, velocity, yaw, pitch and the entity's Random, in entity order.
+fn thrown_state(world: &mc_core::world::World) -> (i32, i64) {
+    let (mut n, mut h) = (0i32, 0i64);
+    for id in &world.entity_order {
+        let e = &world.entity_map[id];
+        let mc_core::entity::Entity::Thrown(t) = e else { continue };
+        if t.base.removed {
+            continue;
+        }
+        n += 1;
+        for v in [t.base.x, t.base.y, t.base.z, t.base.velocity_x, t.base.velocity_y, t.base.velocity_z] {
+            h = h.wrapping_mul(31).wrapping_add(v.to_bits() as i64);
+        }
+        h = h.wrapping_mul(31).wrapping_add(t.base.yaw.to_bits() as i32 as i64);
+        h = h.wrapping_mul(31).wrapping_add(t.pitch.to_bits() as i32 as i64);
+        h = h.wrapping_mul(31).wrapping_add(t.random.internal_seed());
+    }
+    (n, h)
+}
+
 fn tnt_state(world: &mc_core::world::World) -> (i32, i64) {
     let mut h: i64 = 0;
     let mut n = 0;
@@ -1182,6 +1202,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let (mut circuit_changes, mut circuit_last, mut circuit_last_tick) = (0, 0i64, 0usize);
     let tnt_states: Vec<_> = records.iter().filter(|r| r.op == "tntstate").collect();
     let mut max_tnt = 0;
+    let mut max_thrown = 0;
     let mut lightning = 0;
     let ent_states: Vec<_> = records.iter().filter(|r| r.op == "entstate").collect();
     let item_states: Vec<_> = records.iter().filter(|r| r.op == "itemstate").collect();
@@ -1300,6 +1321,11 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             if let Some(r) = records.iter().find(|r| r.op == "entrandoms" && r.v(0).i() == k as i32 + 1) {
                 assert_eq!(world.entity_randoms, r.v(1).l(), "tick {}: entities constructed (D69)", k + 1);
             }
+            if let Some(r) = records.iter().find(|r| r.op == "thrownstate" && r.v(0).i() == k as i32 + 1) {
+                let (n, h) = thrown_state(&world);
+                assert_eq!((n, h), (r.v(1).i(), r.v(2).l()), "tick {}: thrown entities (count, hash)", k + 1);
+                max_thrown = max_thrown.max(n);
+            }
             let t = r.v(0).i();
             let (n, h) = falling_state(&world);
             let g = ent_states[k];
@@ -1401,6 +1427,10 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     if entities {
         eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities added, up to {max_items} at once, primed TNT up to {max_tnt} at once, identical every tick");
         assert!(furnaces || hoppers || dispensers || (max_falling > 0 && items_total > 0));
+        if dispensers {
+            eprintln!("ticks ({file}): snowballs identical every tick (up to {max_thrown} at once)");
+            assert!(max_thrown > 0);
+        }
     }
     if circuits {
         eprintln!("ticks ({file}): the circuit areas changed on {circuit_changes} of {n} ticks, last at tick {circuit_last_tick}; {} torch burn-outs", world.torch_burnouts);

@@ -47,6 +47,44 @@ impl Aabb {
         b
     }
 
+    /// `grown(dx, dy, dz)` (`expand`): grown on every side.
+    pub fn grown(&self, dx: f64, dy: f64, dz: f64) -> Self {
+        Self::new(self.min_x - dx, self.min_y - dy, self.min_z - dz, self.max_x + dx, self.max_y + dy, self.max_z + dz)
+    }
+
+    /// `clip(from, to)` (`calculateIntercept`): the nearest point where the segment meets a face of the box (faces in
+    /// the order min x, max x, min y, max y, min z, max z; ties keep the earlier), or none.
+    pub fn clip(&self, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<(f64, f64, f64)> {
+        let lim = 1.0E-7f32 as f64;
+        let (d0, d1, d2) = (to.0 - from.0, to.1 - from.1, to.2 - from.2);
+        let at = |d: f64, s: f64, v: f64| -> Option<(f64, f64, f64)> {
+            if d * d < lim {
+                return None;
+            }
+            let k = (v - s) / d;
+            if !(k < 0.0) && !(k > 1.0) { Some((from.0 + d0 * k, from.1 + d1 * k, from.2 + d2 * k)) } else { None }
+        };
+        let in_x = |p: &(f64, f64, f64)| p.1 >= self.min_y && p.1 <= self.max_y && p.2 >= self.min_z && p.2 <= self.max_z;
+        let in_y = |p: &(f64, f64, f64)| p.0 >= self.min_x && p.0 <= self.max_x && p.2 >= self.min_z && p.2 <= self.max_z;
+        let in_z = |p: &(f64, f64, f64)| p.0 >= self.min_x && p.0 <= self.max_x && p.1 >= self.min_y && p.1 <= self.max_y;
+        let cands = [
+            at(d0, from.0, self.min_x).filter(in_x),
+            at(d0, from.0, self.max_x).filter(in_x),
+            at(d1, from.1, self.min_y).filter(in_y),
+            at(d1, from.1, self.max_y).filter(in_y),
+            at(d2, from.2, self.min_z).filter(in_z),
+            at(d2, from.2, self.max_z).filter(in_z),
+        ];
+        let dist = |p: &(f64, f64, f64)| (p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2);
+        let mut best: Option<(f64, f64, f64)> = None;
+        for c in cands.into_iter().flatten() {
+            if best.is_none_or(|b| dist(&c) < dist(&b)) {
+                best = Some(c);
+            }
+        }
+        best
+    }
+
     /// `contract(dx, dy, dz)`: shrunk on every side.
     pub fn contract(&self, dx: f64, dy: f64, dz: f64) -> Self {
         Self::new(self.min_x + dx, self.min_y + dy, self.min_z + dz, self.max_x - dx, self.max_y - dy, self.max_z - dz)
@@ -322,6 +360,88 @@ pub enum Entity {
     FallingBlock(FallingBlockEntity),
     Item(ItemEntity),
     PrimedTnt(PrimedTntEntity),
+    Thrown(ThrownEntity),
+}
+
+/// The `ThrownEntity` classes ported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThrownKind {
+    Snowball,
+    Egg,
+}
+
+/// `ThrownEntity` (snowballs, eggs): 0.25 x 0.25, gravity 0.03, with its own Random (`Entity.random`, seeded by
+/// construction order in the oracle, D69).
+#[derive(Clone, Debug)]
+pub struct ThrownEntity {
+    pub base: EntityBase,
+    pub kind: ThrownKind,
+    pub pitch: f32,
+    pub last_yaw: f32,
+    pub last_pitch: f32,
+    pub block_x: i32,
+    pub block_y: i32,
+    pub block_z: i32,
+    pub in_block: i32,
+    pub in_ground: bool,
+    pub shake: i32,
+    pub ticks_in_block: i32,
+    pub ticks_in_air: i32,
+    pub in_water: bool,
+    pub random: mc_jvm::JavaRandom,
+}
+
+impl ThrownEntity {
+    /// `new ThrownEntity(world, x, y, z)` with the entity's Random seed.
+    pub fn new(kind: ThrownKind, x: f64, y: f64, z: f64, seed: i64) -> Self {
+        let mut base = EntityBase::new();
+        base.set_size(0.25, 0.25);
+        base.set_position(x, y, z);
+        base.eye_height = 0.0;
+        Self {
+            base,
+            kind,
+            pitch: 0.0,
+            last_yaw: 0.0,
+            last_pitch: 0.0,
+            block_x: -1,
+            block_y: -1,
+            block_z: -1,
+            in_block: 0,
+            in_ground: false,
+            shake: 0,
+            ticks_in_block: 0,
+            ticks_in_air: 0,
+            in_water: false,
+            random: mc_jvm::JavaRandom::new(seed),
+        }
+    }
+
+    /// `ThrownEntity.dispense(vx, vy, vz, force, variation)` (`setThrowableHeading`): normalized (float length), a
+    /// Gaussian spread of 0.0075 x variation from the entity's Random, times the force; yaw and pitch from atan2.
+    pub fn dispense(&mut self, mut vx: f64, mut vy: f64, mut vz: f64, force: f32, variation: f32) {
+        let len = (vx * vx + vy * vy + vz * vz).sqrt() as f32;
+        vx /= len as f64;
+        vy /= len as f64;
+        vz /= len as f64;
+        // (gaussian * 0.0075F) * variation: left to right, as Java evaluates it
+        vx += self.random.next_gaussian() * 0.0075f32 as f64 * variation as f64;
+        vy += self.random.next_gaussian() * 0.0075f32 as f64 * variation as f64;
+        vz += self.random.next_gaussian() * 0.0075f32 as f64 * variation as f64;
+        vx *= force as f64;
+        vy *= force as f64;
+        vz *= force as f64;
+        self.base.velocity_x = vx;
+        self.base.velocity_y = vy;
+        self.base.velocity_z = vz;
+        let h = (vx * vx + vz * vz).sqrt() as f32;
+        let deg = 180.0 / (std::f64::consts::PI as f32) as f64;
+        self.base.yaw = (mc_jvm::strict_trig::atan2(vx, vz) * deg) as f32;
+        self.last_yaw = self.base.yaw;
+        self.pitch = (mc_jvm::strict_trig::atan2(vy, h as f64) * deg) as f32;
+        self.last_pitch = self.pitch;
+        self.ticks_in_block = 0;
+    }
 }
 
 impl Entity {
@@ -330,6 +450,7 @@ impl Entity {
             Entity::FallingBlock(f) => &f.base,
             Entity::Item(i) => &i.base,
             Entity::PrimedTnt(t) => &t.base,
+            Entity::Thrown(t) => &t.base,
         }
     }
 
@@ -338,6 +459,16 @@ impl Entity {
             Entity::FallingBlock(f) => &mut f.base,
             Entity::Item(i) => &mut i.base,
             Entity::PrimedTnt(t) => &mut t.base,
+            Entity::Thrown(t) => &mut t.base,
+        }
+    }
+
+    /// `hasCollision()` (`canBeCollidedWith`): falling blocks and primed TNT while alive; items and throwables never.
+    pub fn has_collision(&self) -> bool {
+        match self {
+            Entity::FallingBlock(f) => !f.base.removed,
+            Entity::PrimedTnt(t) => !t.base.removed,
+            Entity::Item(_) | Entity::Thrown(_) => false,
         }
     }
 }

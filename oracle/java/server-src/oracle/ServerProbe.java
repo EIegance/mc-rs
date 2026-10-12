@@ -958,6 +958,8 @@ public final class ServerProbe {
                 lines.add("circmeta i:" + x + " i:" + y + " i:" + z + " i:" + f);
                 world.setBlockMetadata(x, y, z, f, 2);
                 pinDispenser(world, lines, x, y, z, 5000 + n++);
+                // a water source two blocks in front of some horizontal ones: snowballs splash and slow down (D70)
+                if (f >= 2 && r.nextInt(3) == 0) set(world, lines, x + 2 * DXS[f], y, z + 2 * DZS[f], 9, 0);
                 if (dropper) {
                     int t = r.nextInt(3);
                     if (t > 0) set(world, lines, x + DXS[f], y + DYS[f], z + DZS[f], t == 1 ? 54 : 154, 0);
@@ -965,6 +967,7 @@ public final class ServerProbe {
                 int slots = 1 + r.nextInt(5);
                 for (int j = 0; j < slots; j++) {
                     int id = (!dropper && r.nextInt(6) == 0) ? 259 : ids[r.nextInt(ids.length)];
+                    if (r.nextInt(3) == 0) id = 332; // snowballs: thrown by dispensers (D70), dropped by droppers
                     putItem(world, lines, 0, x, y, z, r.nextInt(9), id, id == 259 ? 1 : 1 + r.nextInt(16));
                 }
                 // the power: a redstone block opposite the face, on and off
@@ -1639,6 +1642,29 @@ public final class ServerProbe {
             throw new RuntimeException(ex);
         }
         out.add("itemstate i:" + tick + " i:" + in + " l:" + ih);
+        // thrown entities (snowballs): position, velocity, yaw, pitch and their own Random (D70)
+        long sh = 0;
+        int sn = 0;
+        try {
+            java.lang.reflect.Field rf2 = Names.field(net.minecraft.entity.Entity.class, "random");
+            rf2.setAccessible(true);
+            java.lang.reflect.Field seed2 = java.util.Random.class.getDeclaredField("seed");
+            seed2.setAccessible(true);
+            for (Object o : world.entities) {
+                if (o instanceof net.minecraft.entity.projectile.ThrownEntity && !((net.minecraft.entity.Entity) o).removed) {
+                    net.minecraft.entity.Entity e = (net.minecraft.entity.Entity) o;
+                    sn++;
+                    for (double v : new double[]{e.x, e.y, e.z, e.velocityX, e.velocityY, e.velocityZ})
+                        sh = sh * 31 + Double.doubleToRawLongBits(v);
+                    sh = sh * 31 + Float.floatToRawIntBits(e.yaw);
+                    sh = sh * 31 + Float.floatToRawIntBits(e.pitch);
+                    sh = sh * 31 + ((java.util.concurrent.atomic.AtomicLong) seed2.get(rf2.get(e))).get();
+                }
+            }
+        } catch (ReflectiveOperationException ex) {
+            throw new RuntimeException(ex);
+        }
+        out.add("thrownstate i:" + tick + " i:" + sn + " l:" + sh);
         long th = 0;
         int tn = 0;
         for (Object o : world.entities) {

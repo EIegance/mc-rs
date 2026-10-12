@@ -26,6 +26,7 @@ mod drops;
 mod entities;
 mod explosion;
 mod hoppers;
+mod projectiles;
 pub use explosion::RayHit;
 mod items;
 mod fire;

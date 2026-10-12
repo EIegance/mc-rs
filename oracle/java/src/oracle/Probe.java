@@ -314,6 +314,23 @@ public final class Probe {
             rec("ssin", d(x), d(StrictMath.sin(x)));
             rec("scos", d(x), d(StrictMath.cos(x)));
         }
+        // atan2 (projectile yaw / pitch): Math.atan2 vs StrictMath.atan2 over many pairs, then StrictMath values
+        Random a = new Random(43L);
+        double[][] pairs = new double[100000][];
+        for (int k = 0; k < pairs.length; k++) {
+            int kind = k % 3;
+            pairs[k] = kind == 0 ? new double[]{a.nextGaussian(), a.nextGaussian()}
+                     : kind == 1 ? new double[]{(a.nextDouble() - 0.5) * 3.0, (a.nextDouble() - 0.5) * 3.0}
+                     : new double[]{(a.nextDouble() - 0.5) * 1e-3, (a.nextDouble() - 0.5) * 50.0};
+        }
+        boolean atanOk = true;
+        for (int phase = 0; phase < 3; phase++)
+            for (double[] q : pairs) atanOk &= Double.doubleToRawLongBits(Math.atan2(q[0], q[1])) == Double.doubleToRawLongBits(StrictMath.atan2(q[0], q[1]));
+        rec("jatan2", z(atanOk));
+        for (int k = 0; k < 30000; k++) rec("satan2", d(pairs[k][0]), d(pairs[k][1]), d(StrictMath.atan2(pairs[k][0], pairs[k][1])));
+        double[] sp = {0.0, -0.0, 1.0, -1.0, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NaN, 1e-310, 1e300, -1e300, 0.4375, 2.4375, 1.1875};
+        for (double y : sp)
+            for (double x : sp) rec("satan2", d(y), d(x), d(StrictMath.atan2(y, x)));
     }
 
     // ------------------------------------------------------------------ biome layers

@@ -196,6 +196,7 @@ impl World {
                 Entity::FallingBlock(f) => self.falling_block_tick(f),
                 Entity::Item(it) => self.item_tick(it),
                 Entity::PrimedTnt(t) => self.tnt_tick(t),
+                Entity::Thrown(t) => self.thrown_tick(t),
             }
         }
         let b = e.base_mut();
