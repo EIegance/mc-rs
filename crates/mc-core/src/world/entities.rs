@@ -882,6 +882,11 @@ impl World {
                     ((z + 1) as f32 - i) as f64,
                 ))
             }
+            // DoorBlock.getCollisionShape: updateShape(getCombinedMetadata), then the box it set
+            64 | 71 => {
+                let m = self.door_combined_metadata(x, y, z);
+                Some(table(&door_shape(m)))
+            }
             // WallBlock.getCollisionShape: updateShape, then maxY 1.5 (left on the block)
             139 => {
                 let mut s = self.wall_shape(x, y, z);
@@ -929,6 +934,19 @@ impl World {
 
     /// `WallBlock.updateShape`: posts 1/4 in from the sides, extended to connected sides; a straight run is narrower
     /// and 13/16 high (float arithmetic).
+    /// `DoorBlock.getCombinedMetadata`: the lower half's facing and open bit, the upper half bit 8 (the hinge bit 16 from
+    /// the upper half's metadata bit 0).
+    pub(super) fn door_combined_metadata(&mut self, x: i32, y: i32, z: i32) -> i32 {
+        let here = self.get_block_metadata(x, y, z);
+        let upper = here & 8 != 0;
+        let (lower, top) = if upper {
+            (self.get_block_metadata(x, y - 1, z), here)
+        } else {
+            (here, self.get_block_metadata(x, y + 1, z))
+        };
+        (lower & 7) | if upper { 8 } else { 0 } | if top & 1 != 0 { 16 } else { 0 }
+    }
+
     pub(super) fn wall_shape(&mut self, x: i32, y: i32, z: i32) -> [f64; 6] {
         let n = self.fence_connects(139, x, y, z - 1);
         let s = self.fence_connects(139, x, y, z + 1);
@@ -1276,6 +1294,28 @@ impl World {
 
 /// Blocks whose collision box is their bounds (`Block.getCollisionShape` not overridden by their class or its
 /// superclasses, and bounds not changed by `updateShape` on the server).
+/// `DoorBlock.updateShape(metadata)` (the box set for the combined metadata: facing 0-3, open bit 4, hinge bit 16);
+/// the constructor's 1 x 2 x 1 box is replaced in every branch.
+fn door_shape(metadata: i32) -> [f64; 6] {
+    let t = 0.1875f64;
+    let open = metadata & 4 != 0;
+    let hinge = metadata & 16 != 0;
+    match metadata & 3 {
+        0 if open && !hinge => [0.0, 0.0, 0.0, 1.0, 1.0, t],
+        0 if open => [0.0, 0.0, 1.0 - t, 1.0, 1.0, 1.0],
+        0 => [0.0, 0.0, 0.0, t, 1.0, 1.0],
+        1 if open && !hinge => [1.0 - t, 0.0, 0.0, 1.0, 1.0, 1.0],
+        1 if open => [0.0, 0.0, 0.0, t, 1.0, 1.0],
+        1 => [0.0, 0.0, 0.0, 1.0, 1.0, t],
+        2 if open && !hinge => [0.0, 0.0, 1.0 - t, 1.0, 1.0, 1.0],
+        2 if open => [0.0, 0.0, 0.0, 1.0, 1.0, t],
+        2 => [1.0 - t, 0.0, 0.0, 1.0, 1.0, 1.0],
+        _ if open && !hinge => [0.0, 0.0, 0.0, t, 1.0, 1.0],
+        _ if open => [1.0 - t, 0.0, 0.0, 1.0, 1.0, 1.0],
+        _ => [0.0, 0.0, 1.0 - t, 1.0, 1.0, 1.0],
+    }
+}
+
 const DEFAULT_COLLISION: [i32; 75] = [
     1, 2, 3, 4, 5, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 35, 41, 42, 45, 46, 47, 48, 49, 52, 56, 57,
     58, 61, 62, 73, 74, 79, 80, 82, 84, 86, 87, 89, 91, 93, 94, 95, 97, 98, 99, 100, 103, 110, 112, 116, 121, 122, 123,

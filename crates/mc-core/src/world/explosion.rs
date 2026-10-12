@@ -75,7 +75,10 @@ impl World {
     /// `TntBlock.ignite` with metadata 1 (`onBroken` from a signal): a primed TNT at the block centre, fuse 80.
     pub(super) fn tnt_ignite(&mut self, x: i32, y: i32, z: i32) {
         let t = PrimedTntEntity::new((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);
+        // world.playSound(entity, "random.fuse", 1, 1) after addEntity: at the entity, its yOffset (eye height here)
+        let (sx, sy, sz) = (t.base.x, t.base.y - t.base.eye_height as f64, t.base.z);
         self.add_entity(Entity::PrimedTnt(t));
+        self.entity_notify(EntityEvent::Sound { name: "random.fuse", x: sx, y: sy, z: sz, volume: 1.0f32, pitch: 1.0f32, except: None });
     }
 
     /// `ServerWorld.explode(source, x, y, z, power, false, true)`: `damageEntities` then `damageBlocks(false)`.
