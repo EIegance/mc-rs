@@ -18,6 +18,7 @@ pub mod compression;
 pub mod level;
 pub mod math_helper;
 pub mod nbt;
+pub mod nether;
 pub mod noise;
 pub mod overworld;
 pub mod populate;

@@ -3,6 +3,19 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 24 — 2026-10-11: Nether raw generation (D65)
+
+### What changed
+- `mc_core::nether`: Nether terrain, surfaces and caves; `NetherProbe` and suite `worldnether`.
+
+### Verified
+- 174 raw Nether chunks identical (169 near spawn, 5 far); 10 of 10 mutants caught. Workspace tests pass.
+
+### Next 3 steps
+1. Fortress pieces and the fortress structure start.
+2. Nether population and the Nether as a World (lighting without sky).
+3. A whole-Nether comparison of saved chunks (server-generated around 0, 0).
+
 ## Session 23 — 2026-10-11: bone meal (D64)
 
 ### What changed

@@ -1273,3 +1273,15 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
 - **Mutants:** 9 / 12 caught. Survivors: the mushroom's 0.4 threshold (no draw fell between 0.40 and 0.45), the huge
   mushroom's neighbour flags (nothing around to notice) and the grass walk's solid-block check (the field is flat and open).
 
+## D65. Nether raw generation
+- **What:** `mc_core::nether::NetherGenerator` = `NetherChunkGenerator.getChunk` up to the block array: the 5 x 17 x 5
+  density grid (five Perlin noises; the scale and depth noises are sampled and their results never used, as in vanilla;
+  the y curve uses `Math.cos`, computed with fdlibm, D29), netherrack / lava below y 32 / air, `buildSurfaces` (soul sand
+  and gravel bands at y 60..65 from transposed noise indexing as in vanilla, random-depth bedrock floor and roof with the
+  short-circuited second draw), and `NetherCaveCarver` (lava stops a tunnel, y below 120, the carved column one block above
+  the loop's y - vanilla's index). Every biome is HELL (8). The fortress records starts only during `getChunk`.
+- **Oracle:** `worldnether` (ServerProbe mode `nether`, `NetherProbe`): a fresh `NetherChunkGenerator` on the live server's
+  Nether world, 169 chunks around (0, 0) plus 5 far ones (up to |x| 58594). All 174 identical; 10 of 10 mutants caught.
+- **Next:** fortress pieces (`FortressPieces`, 1400 lines), Nether population (lava pockets, fire, glowstone, mushrooms,
+  quartz), the Nether as a World (no sky light, its brightness table) and a whole-dimension comparison of saved chunks.
+
