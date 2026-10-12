@@ -223,7 +223,8 @@ impl World {
 
     /// `LivingEntity.baseTick` after `Entity.baseTick`.
     fn living_base_tick_rest(&mut self, e: &mut EntityBase, l: &mut LivingBase, mut roosting: Option<&mut bool>) {
-        if l.is_alive(e) && self.is_in_wall(e, l) {
+        // (PlayerEntity.isInWall: not while sleeping)
+        if l.is_alive(e) && !l.sleeping && self.is_in_wall(e, l) {
             Self::living_take_damage(self, e, l, 1.0, true, false, roosting.as_deref_mut());
         }
         if l.is_alive(e) && self.is_submerged_in_water(e, l) {
@@ -623,7 +624,8 @@ impl World {
         if l.jumping_cooldown > 0 {
             l.jumping_cooldown -= 1;
         }
-        let dead = l.health <= 0.0;
+        // (PlayerEntity.isDead: health 0 or asleep)
+        let dead = l.health <= 0.0 || l.sleeping;
         // (no interpolation steps; locally controlled: no 0.98 damping)
         if e.velocity_x.abs() < 0.005 {
             e.velocity_x = 0.0;

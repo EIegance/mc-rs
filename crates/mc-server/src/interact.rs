@@ -491,6 +491,8 @@ impl Net {
                         // SignItem.useOn (the sign editor is opened for the player), else BlockItem.useOn
                         let (used, editing) = if st.id == 323 {
                             w.sign_item_use_on(p, &mut st, x, y, z, face)
+                        } else if st.id == 355 {
+                            (w.bed_item_use_on(p, &mut st, x, y, z, face), None)
                         } else if (2256..=2267).contains(&st.id) {
                             (w.music_disc_use_on(&mut st, x, y, z), None)
                         } else {

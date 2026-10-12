@@ -31,6 +31,7 @@ mod chunk_cache;
 mod players;
 mod walk;
 pub use walk::{PlayerTravel, WalkClient, WalkInput, WalkKeys};
+mod beds;
 pub mod storage;
 pub mod mining;
 pub mod chests;
@@ -84,8 +85,8 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// bookshelf, doors, ladder, iron bars, stone bricks, end portal frame (no callbacks); stairs (`StairsBlock.onRemoved`
 /// is the base block's: cobblestone, stone bricks); the stone button unpowered (a pressed one panics).
 /// Soul sand, melon, stems, nether wart: no `onRemoved` (Block's no-op).
-const REMOVABLE: [i32; 152] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30,
+const REMOVABLE: [i32; 153] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
     31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
     61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 92, 93, 94,
     96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109, 110, 111, 112, 113, 114, 115, 118, 120, 121, 123, 124, 125, 126, 127, 128, 129, 131,
@@ -100,8 +101,8 @@ const REMOVABLE: [i32; 152] = [
 /// Strongholds: double slab, bookshelf, doors, ladder, iron bars, stone bricks, end portal frame, stone button (no
 /// `onAdded`); stairs (`StairsBlock.onAdded`: its own `neighborChanged`, not overridden, then the base block's).
 /// Soul sand, melon, stems, nether wart: no `onAdded` (Block's no-op).
-const PLACEABLE: [i32; 152] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30,
+const PLACEABLE: [i32; 153] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
     31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
     61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 89, 91, 92, 93, 94,
     96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109, 110, 111, 112, 113, 114, 115, 118, 120, 121, 123, 124, 125, 126, 127, 128, 129, 131,
@@ -212,6 +213,13 @@ pub enum EntityEvent {
     /// `ServerWorld.explode`: an `ExplosionPacket` to every player within 64 blocks, with the destroyed blocks and that
     /// player's own velocity change (the oldest entry of [`World::explosions`]).
     Explosion,
+    /// `ServerPlayerEntity.addMessage(key)`: a chat packet with the translated key, to the player.
+    Message { player: u64, key: &'static str },
+    /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)`, its network part (the entity was already moved).
+    Teleport { player: u64, x: f64, y: f64, z: f64, yaw: f32, pitch: f32 },
+    /// `ServerPlayerEntity.trySleep` succeeded: the `PlayerSleepPacket` to the trackers, the teleport, the packet again
+    /// to the player.
+    Sleep { player: u64, x: i32, y: i32, z: i32, px: f64, py: f64, pz: f64, yaw: f32, pitch: f32 },
 }
 
 /// What an `ExplosionPacket` carries: the position, the power, the destroyed blocks and the velocity change of each
@@ -340,6 +348,8 @@ pub struct World {
     pub mob_griefing: bool,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
     pub explosions: std::collections::VecDeque<ExplosionRecord>,
+    /// `ServerWorld.allPlayersSleeping`.
+    pub all_players_sleeping: bool,
     /// The date `World.getCalendar()` gives (month 1-12, day): bats spawn more easily around Halloween.
     pub calendar: (i32, i32),
     /// `NaturalSpawner.mobSpawningChunks` (its table outlives `clear()`), identity hashes for its new keys (or the
@@ -501,6 +511,7 @@ impl World {
             do_mob_spawning: true,
             mob_griefing: true,
             explosions: std::collections::VecDeque::new(),
+            all_players_sleeping: false,
             calendar: (1, 1),
             spawn_chunks: mc_jvm::JavaHashMap::new(),
             spawn_identities: Default::default(),

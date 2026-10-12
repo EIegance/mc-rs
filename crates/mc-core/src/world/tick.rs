@@ -80,6 +80,11 @@ impl World {
     /// `ServerWorld.tick()` with no players online.
     pub fn tick_server(&mut self) {
         self.tick_weather();
+        if self.can_skip_night() {
+            let t = self.day_time + 24000;
+            self.day_time = t - t % 24000;
+            self.wake_sleeping_players();
+        }
         // the mob spawner (gamerule doMobSpawning; creatures every 400 ticks of the world time)
         if self.do_mob_spawning {
             let (monsters, animals, rare) = (self.spawn_monsters, self.spawn_animals, self.time % 400 == 0);

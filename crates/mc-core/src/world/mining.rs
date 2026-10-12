@@ -9,8 +9,7 @@ use crate::math_helper::floor_d;
 
 /// The block classes that override `startMining`, `beforeMinedByPlayer`, `onBroken`, `afterMinedByPlayer`,
 /// `getMiningSpeed` or `getMiningTime`.
-const OVERRIDING: [&str; 21] = [
-    "BedBlock",
+const OVERRIDING: [&str; 20] = [
     "ButtonBlock",
     "CakeBlock",
     "DeadBushBlock",
@@ -218,7 +217,7 @@ impl World {
     /// Whether `block_use` at this position needs the player entity (the blocks that read or change it).
     pub fn block_use_needs_player(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
-        id > 0 && matches!(crate::block::by_id(id).map(|b| b.class), Some("CakeBlock" | "FlowerPotBlock"))
+        id > 0 && matches!(crate::block::by_id(id).map(|b| b.class), Some("CakeBlock" | "FlowerPotBlock" | "BedBlock"))
     }
 
     /// `Block.BY_ID[id].use(...)` for a block that is right-clicked by the player with network id `nid` and yaw `yaw`:
@@ -240,6 +239,10 @@ impl World {
                 }
                 "ComparatorBlock" => {
                     self.comparator_use(id == 150, x, y, z);
+                    return BlockUse::Used;
+                }
+                "BedBlock" => {
+                    self.bed_use(x, y, z, player.expect("the player (block_use_needs_player)"));
                     return BlockUse::Used;
                 }
                 "CakeBlock" => {

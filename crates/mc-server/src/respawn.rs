@@ -47,8 +47,8 @@ impl Net {
         let mut sp = self.players.remove(idx);
         world.players.remove(idx);
         world.player_ids.remove(idx);
-        let game_mode = match world.remove_entity_now(old) {
-            Some(Entity::Player(p)) => p.game_mode,
+        let (game_mode, old_spawn, old_forced) = match world.remove_entity_now(old) {
+            Some(Entity::Player(p)) => (p.game_mode, p.spawn_point, p.respawn_forced),
             _ => unreachable!("the dead player's entity"),
         };
         // new ServerPlayerEntity (its constructor's spawn search and Random; the network id it takes is replaced)
@@ -71,7 +71,42 @@ impl Net {
         apply_game_mode(&mut p);
         let pkt = abilities_packet(&p.abilities);
         self.send(i, tick, &pkt);
-        // (no bed spawn point) the spawn chunk is loaded; out of any block
+        // the spawn point (a bed): PlayerEntity.loadSpawnPoint loads the chunks around it
+        if let Some(pos) = old_spawn {
+            for (ax, az) in [(-3, -3), (3, -3), (-3, 3), (3, 3)] {
+                world.load_chunk((pos.0 + ax) >> 4, (pos.2 + az) >> 4);
+            }
+            let found = if world.get_block(pos.0, pos.1, pos.2) == 26 {
+                world.bed_spawn_point(pos.0, pos.1, pos.2, 0)
+            } else {
+                let m0 = world.get_material(pos.0, pos.1, pos.2).props();
+                let m1 = world.get_material(pos.0, pos.1 + 1, pos.2).props();
+                let free0 = !m0.solid && !m0.liquid;
+                let free1 = !m1.solid && !m1.liquid;
+                if old_forced && free0 && free1 {
+                    Some(pos)
+                } else {
+                    None
+                }
+            };
+            match found {
+                Some(v) => {
+                    mc_core::world::World::update_position_and_angles(
+                        &mut p.base,
+                        &mut p.living,
+                        (v.0 as f32 + 0.5f32) as f64,
+                        (v.1 as f32 + 0.1f32) as f64,
+                        (v.2 as f32 + 0.5f32) as f64,
+                        0.0,
+                        0.0,
+                    );
+                    p.spawn_point = Some(pos);
+                    p.respawn_forced = old_forced;
+                }
+                None => self.send(i, tick, &mc_net::packets_gen::GameEvent { event: 0, data: 0 }),
+            }
+        }
+        // the spawn chunk is loaded; out of any block
         let (cx, cz) = ((p.base.x as i32) >> 4, (p.base.z as i32) >> 4);
         world.load_chunk(cx, cz);
         while !world.collisions_empty(&p.base.shape.clone()) {
