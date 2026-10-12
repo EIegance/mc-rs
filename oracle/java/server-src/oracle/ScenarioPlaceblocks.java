@@ -18,7 +18,7 @@ import net.minecraft.util.math.MathHelper;
  *
  * <p>Placement modes ({@code ENTRIES[k][3]}): 0 a cell of the stone floor (grass, dirt, farmland or stone under it, the
  * sapling and the flowers soil-checked), 1 the west face of a stone wall at x + 6 (the placement at x + 5), 2 a click on a
- * tall grass block itself (replaced), 3 an occupied cell (refused), 4 a carpet over air: the cell under it is air and the
+ * tall grass block itself on grass (replaced), 3 an occupied cell (refused), 4 a carpet over air: the cell under it is air and the
  * click is on the east face of a stone at x - 6 (refused). The cells of modes 0, 2 and 3 are the free cells of a 17 x 17
  * box around the player, nearest first; each clicked block is within 7 of the feet (the server accepts a placement whose
  * clicked block's centre is within 8: the squared distance is below 64), checked by {@link #click}.
@@ -134,6 +134,8 @@ final class ScenarioPlaceblocks extends Scenario {
                 if (e[2] != 1) put(c, x, py - 1, z, e[2], 0);
                 click(c, k, x, py - 1, z, 1);
             } else if (e[3] == 2) {
+                // grass under the tall grass: a neighbour update would break it on a stone floor (then the click is not on it)
+                put(c, x, py - 1, z, 2, 0);
                 put(c, x, py, z, 31, 1);
                 click(c, k, x, py, z, 1);
             } else {
