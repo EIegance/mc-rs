@@ -1385,3 +1385,16 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
 - **Oracle:** 19 TNT and every projectile identical each tick; 7 entity hits in 500 ticks. Mutants caught (6/6): the
   bounce factor, both yaw flips, the arrow's entity branch, the snowball's, the nearest-entity choice.
 - **Stat:** `World::projectile_entity_hits` counts hits for the tests (as `torch_burnouts`).
+
+## D73. Math.random() pinned
+- **Why:** living entities' constructors take their yaw (and two other fields) from `Math.random()`; item entities,
+  primed TNT and lava fizz particles draw it too. Pinning each value afterwards (as the item / TNT pinners do) does not
+  scale to mobs.
+- **What:** the oracle's boot `java.util.Random` keeps the instance made by `Math$RandomNumberGeneratorHolder` in
+  `Random.oracleMath`; boot suites reseed it with 4242 where the entity counter is reset (D69) and record its state
+  every tick (`mathrandom i:tick l:seed`). The port keeps `World::math_random` and draws it at every ported call site:
+  `add_entity` (item 4: bobOffset, yaw, velocity x / z; primed TNT 1), `fizz` (16). It is JVM-wide in the original, one
+  per World in the port: suites with several dimensions ticking entities would need one shared instance.
+- **Oracle:** `worlddispensers`: identical on all 500 ticks; an item drawing 3 instead of 4 is caught at tick 5. Fizz
+  draws are not exercised by a boot suite yet. The existing pinners stay (they overwrite the values; the draws happen).
+- **Alternative:** recording each `Math.random()` value per call site - more probe code per entity kind, no gain.

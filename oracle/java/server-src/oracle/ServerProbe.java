@@ -345,6 +345,9 @@ public final class ServerProbe {
             if (entities) {
                 world.tickEntities();
                 if (entityRandoms() >= 0) lines.add("entrandoms i:" + i + " l:" + entityRandoms());
+                if (mathRandom() != null) {
+                    lines.add("mathrandom i:" + i + " l:" + ((java.util.concurrent.atomic.AtomicLong) seedField.get(mathRandom())).get());
+                }
                 lines.addAll(entityState(world, i));
                 if (pistons) lines.add(pistonState(world, i));
                 if (i == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers) lateSand(world);
@@ -1192,7 +1195,22 @@ public final class ServerProbe {
         }
     }
 
+    static final long MATH_SEED = 4242;
+
+    /** The oracle Random behind Math.random() (D73), or null without the boot class path. */
+    static java.util.Random mathRandom() {
+        try {
+            java.lang.reflect.Field f = java.util.Random.class.getField("oracleMath");
+            if (f.get(null) == null) Math.random(); // Math makes its Random on first use
+            return (java.util.Random) f.get(null);
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+    }
+
     static void resetEntityRandoms() {
+        java.util.Random m = mathRandom();
+        if (m != null) m.setSeed(MATH_SEED);
         try {
             java.util.Random.class.getField("oracleEntityRandoms").setLong(null, 0);
         } catch (ReflectiveOperationException e) {

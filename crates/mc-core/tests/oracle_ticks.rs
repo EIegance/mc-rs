@@ -1207,6 +1207,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let tnt_states: Vec<_> = records.iter().filter(|r| r.op == "tntstate").collect();
     let mut max_tnt = 0;
     let mut max_thrown = 0;
+    let mut math_checked = 0;
     let mut max_arrows = 0;
     let mut lightning = 0;
     let ent_states: Vec<_> = records.iter().filter(|r| r.op == "entstate").collect();
@@ -1224,6 +1225,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         world.item_serial = 0;
         world.tnt_serial = 0;
         world.entity_randoms = 0; // the probe resets the oracle Random's counter here (D69)
+        world.math_random = mc_jvm::JavaRandom::new(4242); // and reseeds Math.random()'s (D73)
     }
     let (mut max_falling, mut items_total, mut max_items) = (0, 0, 0);
     let mut max_moving = 0;
@@ -1331,6 +1333,10 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             world.tick_entities();
             if let Some(r) = records.iter().find(|r| r.op == "entrandoms" && r.v(0).i() == k as i32 + 1) {
                 assert_eq!(world.entity_randoms, r.v(1).l(), "tick {}: entities constructed (D69)", k + 1);
+            }
+            if let Some(r) = records.iter().find(|r| r.op == "mathrandom" && r.v(0).i() == k as i32 + 1) {
+                assert_eq!(world.math_random.internal_seed(), r.v(1).l(), "tick {}: Math.random() draws (D73)", k + 1);
+                math_checked += 1;
             }
             if let Some(r) = records.iter().find(|r| r.op == "thrownstate" && r.v(0).i() == k as i32 + 1) {
                 let (n, h) = thrown_state(&world);
@@ -1446,6 +1452,8 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 world.projectile_entity_hits
             );
             assert!(max_thrown > 0 && max_arrows > 0 && world.projectile_entity_hits > 0);
+            eprintln!("ticks ({file}): Math.random() identical on {math_checked} ticks");
+            assert!(math_checked > 0);
         }
     }
     if circuits {

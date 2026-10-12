@@ -26,6 +26,15 @@ impl World {
     pub fn add_entity(&mut self, mut e: Entity) -> bool {
         // the entity was constructed (its own Random took the next seed) whether or not adding succeeds
         self.entity_randoms += 1;
+        // and its constructor's Math.random() calls were made (D73)
+        let math_draws = match &e {
+            Entity::Item(_) => 4, // bobOffset, yaw, velocity x and z
+            Entity::PrimedTnt(_) => 1,
+            _ => 0,
+        };
+        for _ in 0..math_draws {
+            self.math_random.next_double();
+        }
         let (cx, cz) = (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0));
         if !self.is_chunk_loaded_at(cx, cz) {
             return false;

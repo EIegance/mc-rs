@@ -13,6 +13,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * property "oracle.entityClass" (the game's Entity: its "random" field initializer) gets the seed
  * oracleEntityRandoms++ instead of the time-based one, so every entity's Random is known in construction order. The
  * probe resets and reads the counter by reflection; the port counts entity constructions the same way.
+ *
+ * The Random behind Math.random() (made by java.lang.Math's holder class initializer) is kept in oracleMath, so the
+ * probe can reseed it (D73); the port draws its own copy at every Math.random() call site.
  */
 public class Random implements java.io.Serializable {
     static final long serialVersionUID = 3905348978240129619L;
@@ -31,6 +34,10 @@ public class Random implements java.io.Serializable {
     public static long oracleEntityRandoms = 0;
     private static volatile String entityClass;
 
+    /** The Random behind Math.random(), once Math has made it. */
+    public static Random oracleMath;
+    private static boolean pickedMath;
+
     private static final AtomicLong seedUniquifier = new AtomicLong(8682522807148012L);
 
     private static long seedUniquifier() {
@@ -45,9 +52,10 @@ public class Random implements java.io.Serializable {
         try {
             if (entityClass == null) entityClass = System.getProperty("oracle.entityClass");
             String e = entityClass;
+            StackTraceElement[] st = new Throwable().getStackTrace();
+            // [0] pickSeed, [1] Random.<init>(), [2] the caller
+            if (st.length > 2 && st[2].getClassName().equals("java.lang.Math$RandomNumberGeneratorHolder")) pickedMath = true;
             if (e != null) {
-                StackTraceElement[] st = new Throwable().getStackTrace();
-                // [0] pickSeed, [1] Random.<init>(), [2] the caller
                 if (st.length > 2 && st[2].getMethodName().equals("<init>") && st[2].getClassName().equals(e)) {
                     synchronized (Random.class) {
                         return oracleEntityRandoms++;
@@ -62,6 +70,10 @@ public class Random implements java.io.Serializable {
 
     public Random() {
         this(pickSeed());
+        if (pickedMath) {
+            pickedMath = false;
+            oracleMath = this;
+        }
     }
 
     public Random(long seed) {

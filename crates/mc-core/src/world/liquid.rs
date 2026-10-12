@@ -256,10 +256,14 @@ impl World {
         }
     }
 
-    /// `LiquidBlock.fizz`: the sound's pitch draws `World.random` twice (the particles use `Math.random`).
+    /// `LiquidBlock.fizz`: the sound's pitch draws `World.random` twice; the 8 particles' positions draw
+    /// `Math.random()` twice each (D73).
     pub(super) fn fizz(&mut self) {
         self.random.next_float();
         self.random.next_float();
+        for _ in 0..16 {
+            self.math_random.next_double();
+        }
     }
 
     /// `Block.BY_ID[id].tick(world, x, y, z, random)`. `random` is the caller's `Random`, or `None` for

@@ -253,6 +253,9 @@ pub struct World {
     pub torch_toggles: Vec<(i32, i32, i32, i64)>,
     /// How many times a lit redstone torch burnt out (statistics for the tests).
     pub torch_burnouts: u32,
+    /// The Random behind `Math.random()` (JVM-wide in the original), drawn at every call site: item entities (4),
+    /// primed TNT (1), living entities, lava fizz particles (16). The tick oracle reseeds it (D73).
+    pub math_random: JavaRandom,
     /// How many times a projectile hit an entity (statistics for the tests).
     pub projectile_entity_hits: u32,
     /// `FurnaceBlock.ignoreBlockRemoval`: set while a furnace swaps between its lit and unlit block.
@@ -350,6 +353,7 @@ impl World {
             random: std::rc::Rc::new(JavaRandom::new(0)),
             torch_toggles: Vec::new(),
             torch_burnouts: 0,
+            math_random: JavaRandom::new(0),
             projectile_entity_hits: 0,
             ignore_furnace_removal: false,
             be_list: Vec::new(),
