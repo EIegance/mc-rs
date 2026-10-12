@@ -3,16 +3,20 @@
 //!
 //! Not ported (panics): ray tracing through blocks whose `updateShape` / `rayTrace` overrides are not met yet (stairs,
 //! doors, rails, ...), explosion fire (`createFire`: not for TNT), tree bins in the blast's block set (their order
-//! would come from identity hashes), damage to living entities (none exist).
+//! would come from identity hashes), damage to bats and to mobs but creepers (players, items and orbs are hurt).
 
 // vanilla's chance tests are kept literally: `!(f > luck)` is not `f <= luck` for NaN
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use super::*;
 use crate::chunk::BlockPos;
-use crate::entity::{Aabb, Entity, PrimedTntEntity};
+use super::mobs::Attacker;
+use crate::entity::{Aabb, Entity, MobKind, PrimedTntEntity};
 use crate::math_helper::{floor_d, sqrt_d};
 use mc_jvm::JavaHashMap;
+
+/// A hurt player's entity id and its velocity change (`Explosion.damagedPlayers`).
+type PlayerVelocity = (u64, (f64, f64, f64));
 
 /// A face and a point.
 type Hit = (i32, (f64, f64, f64));
@@ -76,15 +80,30 @@ impl World {
 
     /// `ServerWorld.explode(source, x, y, z, power, false, true)`: `damageEntities` then `damageBlocks(false)`.
     pub fn explode(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32) {
-        let blocks = self.explosion_damage_entities(source, x, y, z, power);
-        self.explosion_damage_blocks(&blocks, power);
+        self.explode_ext(source, x, y, z, power, true);
+    }
+
+    /// `ServerWorld.explode(source, x, y, z, power, false, destructive)`: `damageEntities`, `damageBlocks(false)` (the
+    /// sound, and the blocks when destructive), then the `ExplosionPacket` to every player within 64 blocks with the
+    /// blocks (cleared when not destructive) and that player's own velocity change.
+    pub fn explode_ext(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool) {
+        let (mut blocks, hurt) = self.explosion_damage_entities(source, x, y, z, power);
+        self.explosion_damage_blocks(&blocks, power, destructive, (x, y, z));
+        if !destructive {
+            blocks.clear();
+        }
+        let blocks = blocks.iter().map(|p| (p.x, p.y, p.z)).collect();
+        if self.log_changes {
+            self.explosions.push_back(ExplosionRecord { x, y, z, power, blocks, velocities: hurt });
+            self.entity_notify(EntityEvent::Explosion);
+        }
     }
 
     /// `Explosion.damageEntities`: 1352 rays from the faces of a 16^3 grid, each with strength
     /// `power * (0.7 + nextFloat * 0.6)` (World.random) losing `(resistance / 5 + 0.3) * 0.3` per solid block and 0.225
     /// per 0.3 step; the positions reached with strength left, as a `HashSet` (its iteration order is the blast
     /// order). Then every entity within twice the power is hurt and pushed by `(1 - distance) * density`.
-    fn explosion_damage_entities(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32) -> Vec<BlockPos> {
+    fn explosion_damage_entities(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32) -> (Vec<BlockPos>, Vec<PlayerVelocity>) {
         let range = 16;
         let mut set: JavaHashMap<(), BlockPos> = JavaHashMap::new();
         for i in 0..range {
@@ -129,14 +148,22 @@ impl World {
             floor_d(y + p as f64 + 1.0) as f64,
             floor_d(z + p as f64 + 1.0) as f64,
         );
+        let mut hurt_players = Vec::new();
         for id in self.entities_in_box(source, &b) {
             let Some(e) = self.entity_map.get(&id) else { continue };
             let eb = e.base().clone();
+            // getEyeHeight(): a server player's 1.62, a living entity's 0.85 of its height, else 0
+            let eye = match e {
+                Entity::Player(_) => 1.62f32,
+                Entity::PathMob(m) => m.living.eye_height(&m.base),
+                Entity::Bat(m) => m.living.eye_height(&m.base),
+                _ => 0.0f32,
+            };
             let dist = sqrt_d((eb.x - x) * (eb.x - x) + (eb.y - y) * (eb.y - y) + (eb.z - z) * (eb.z - z)) as f64 / p as f64;
             if dist > 1.0 {
                 continue;
             }
-            let (ex, ey, ez) = (eb.x - x, eb.y + 0.0f32 as f64 - y, eb.z - z); // getEyeHeight: 0 for these entities
+            let (ex, ey, ez) = (eb.x - x, eb.y + eye as f64 - y, eb.z - z);
             let l = sqrt_d(ex * ex + ey * ey + ez * ez) as f64;
             if l == 0.0 {
                 continue;
@@ -145,29 +172,63 @@ impl World {
             let density = self.block_density(x, y, z, &eb.shape) as f64;
             let impact = (1.0 - dist) * density;
             let damage = ((impact * impact + impact) / 2.0 * 8.0 * p as f64 + 1.0) as i32;
-            let e = self.entity_map.get_mut(&id).expect("entity");
-            if let Entity::Item(it) = e {
-                // ItemEntity.takeDamage (explosions spare only nether stars)
-                assert!(it.stack.id != 399, "a nether star in an explosion is not ported");
-                it.base.damaged = true; // markDamaged
-                it.health = (it.health as f32 - damage as f32) as i32;
-                if it.health <= 0 {
-                    it.base.removed = true;
+            // DamageSource.explosion(this): the source is the creeper (a living, non-player entity), else none
+            let attacker = source.and_then(|sid| match self.entity_map.get(&sid) {
+                Some(Entity::PathMob(m)) => Some((sid, m.base.x, m.base.z)),
+                _ => None,
+            });
+            match self.entity_map.get(&id).expect("entity") {
+                Entity::Item(it) => {
+                    // ItemEntity.takeDamage (explosions spare only nether stars)
+                    assert!(it.stack.id != 399, "a nether star in an explosion is not ported");
+                    let Some(Entity::Item(it)) = self.entity_map.get_mut(&id) else { unreachable!() };
+                    items::small_take_damage(&mut it.base, &mut it.health, damage as f32);
                 }
+                Entity::XpOrb(_) => {
+                    let Some(Entity::XpOrb(o)) = self.entity_map.get_mut(&id) else { unreachable!() };
+                    items::small_take_damage(&mut o.base, &mut o.health, damage as f32);
+                }
+                Entity::Player(pl) => {
+                    // the player is in the map: hurt a copy of it and put it back
+                    let mut p = pl.clone();
+                    self.player_take_damage(&mut p, super::mining::PlayerDamage::Explosion { source: attacker }, damage as f32);
+                    self.entity_map.insert(id, Entity::Player(p));
+                    hurt_players.push((id, (nx * impact, ny * impact, nz * impact)));
+                }
+                // a monster (MonsterEntity.takeDamage: the walk target becomes the attacker) hurt by the explosion of a
+                // creeper: LivingEntity.takeDamage with a living, non-player attacker
+                Entity::PathMob(m) if m.kind == MobKind::Creeper => {
+                    let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
+                    let who = attacker.map(|(aid, ax, az)| Attacker { id: aid, x: ax, z: az, player: false });
+                    let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, damage as f32, false, false, None, who);
+                    if hit {
+                        if let Some(a) = who {
+                            m.mob.walk_target = Some(a.id);
+                        }
+                    }
+                    self.entity_map.insert(id, Entity::PathMob(m));
+                }
+                Entity::PathMob(_) | Entity::Bat(_) => panic!("an explosion hurting a mob but a creeper is not ported"),
+                // Entity.takeDamage: markDamaged
+                _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,
             }
-            let b = e.base_mut();
+            let b = self.entity_map.get_mut(&id).expect("entity").base_mut();
             b.velocity_x += nx * impact;
             b.velocity_y += ny * impact;
             b.velocity_z += nz * impact;
         }
-        blocks
+        (blocks, hurt_players)
     }
 
     /// `Explosion.damageBlocks(false)`: the sound's two `nextFloat`; then each position in order: a block drops (TNT
     /// does not) with chance `1 / power`, is removed (flags 3), and `onExploded` (TNT primes).
-    fn explosion_damage_blocks(&mut self, blocks: &[BlockPos], power: f32) {
-        self.random.next_float();
-        self.random.next_float();
+    fn explosion_damage_blocks(&mut self, blocks: &[BlockPos], power: f32, destructive: bool, at: (f64, f64, f64)) {
+        // playSound(x, y, z, "random.explode", 4.0F, (1 + (nextFloat - nextFloat) * 0.2) * 0.7)
+        let pitch = (1.0f32 + (self.random.next_float() - self.random.next_float()) * 0.2f32) * 0.7f32;
+        self.entity_notify(EntityEvent::Sound { name: "random.explode", x: at.0, y: at.1, z: at.2, volume: 4.0f32, pitch, except: None });
+        if !destructive {
+            return;
+        }
         for p in blocks {
             let id = self.get_block(p.x, p.y, p.z);
             if id > 0 {

@@ -402,11 +402,11 @@ impl World {
         }
         if let Some(a) = attacker {
             // Entity.onKill of the attacker: PlayerEntity.onKill - a monster victim earns the killEnemy achievement
-            // (statistic 5242880 + 13); a creeper / spider is not attacked yet
-            if matches!(l.loot, Loot::Creeper | Loot::Spider) {
-                panic!("killing a creeper / spider is not ported");
+            // (statistic 5242880 + 13); a spider is not attacked yet
+            if matches!(l.loot, Loot::Spider) {
+                panic!("killing a spider is not ported");
             }
-            if matches!(l.loot, Loot::Zombie | Loot::Skeleton) && a.player {
+            if matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper) && a.player {
                 self.entity_notify(EntityEvent::Stat { player: a.id, stat: 5242880 + 13, amount: 1 });
             }
         }
@@ -1401,7 +1401,7 @@ impl World {
             ],
             MobKind::Creeper => vec![
                 (1, Goal::Swim),
-                (2, Goal::CreeperIgnite),
+                (2, Goal::CreeperIgnite { target: None }),
                 (3, Goal::FleeOcelot),
                 (4, melee(None, 1.0, false)),
                 (5, wander(0.8)),
@@ -1505,14 +1505,26 @@ impl World {
 
     /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
     pub(super) fn animal_tick(&mut self, c: &mut PathMob) {
-        if let Some(fuse) = c.living.creeper_fuse.as_mut() {
-            // CreeperEntity.tick: the fuse burns down (direction -1: no target, not ignited)
-            if c.living.health > 0.0 && !c.base.removed {
-                *fuse -= 1;
-                if *fuse < 0 {
-                    *fuse = 0;
+        if let Some(mut fuse) = c.living.creeper_fuse {
+            // CreeperEntity.tick: the fuse follows the direction the ignite goal set (the hiss at the start)
+            if c.living.is_alive(&c.base) {
+                let dir = c.living.creeper_dir;
+                if dir > 0 && fuse == 0 {
+                    self.living_sound(&c.base, "random.fuse", 1.0f32, 0.5f32);
                 }
-                assert!(*fuse < 30, "a creeper exploding is not ported");
+                fuse += dir;
+                if fuse < 0 {
+                    fuse = 0;
+                }
+                if fuse >= c.creeper_fuse_time {
+                    fuse = c.creeper_fuse_time;
+                    let griefing = self.mob_griefing;
+                    let radius = if c.creeper_powered { c.creeper_radius * 2 } else { c.creeper_radius };
+                    let (x, y, z, id) = (c.base.x, c.base.y, c.base.z, c.base.id);
+                    self.explode_ext(Some(id), x, y, z, radius as f32, griefing);
+                    c.base.removed = true;
+                }
+                c.living.creeper_fuse = Some(fuse);
             }
         }
         let breath_before = c.living.breath;
@@ -2083,6 +2095,15 @@ impl World {
                         *ticks_until_next_attack = crate::math_helper::floor_f(f * (*max_cooldown - *min_cooldown) as f32 + *min_cooldown as f32);
                     }
                 }
+                // CreeperIgniteGoal.tick: no target, farther than 7 or out of sight burns the fuse down, else up
+                Goal::CreeperIgnite { target } => match *target {
+                    None => l.creeper_dir = -1,
+                    Some(t) => {
+                        let (tx, ty, tz, ..) = self.target_body(t).expect("the target of a creeper that left the world is not ported");
+                        let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
+                        l.creeper_dir = if dx * dx + dy * dy + dz * dz > 49.0 || !self.mob_can_see(e, l, t) { -1 } else { 1 };
+                    }
+                },
                 Goal::LookAround { dx, dz, time } => {
                     *time -= 1;
                     let eye = l.eye_height(e) as f64;
@@ -2108,6 +2129,17 @@ impl World {
                 _ => {}
             }
         }
+    }
+
+    /// `CreeperIgniteGoal.canStart`: the fuse already burns up, or the attack target is within 3 blocks (squared 9).
+    fn creeper_ignite_can_start(&mut self, e: &EntityBase, l: &LivingBase, ax: &AnimalCtx) -> bool {
+        if l.creeper_dir > 0 {
+            return true;
+        }
+        let Some(t) = ax.attack_target else { return false };
+        let (tx, ty, tz, ..) = self.target_body(t).expect("the target of a creeper that left the world is not ported");
+        let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
+        dx * dx + dy * dy + dz * dz < 9.0
     }
 
     /// `TemptGoal.canStart`: after the delay, the nearest player within 10 holding the item.
@@ -2374,10 +2406,10 @@ impl World {
                 *target = Some(t);
                 true
             }
-            // in the (absent) village restriction; no villages; fuse direction -1 and no target; no ocelots
-            Goal::MoveTowardsRestriction | Goal::WanderThroughVillageAtNight | Goal::CreeperIgnite | Goal::FleeOcelot => {
-                false
-            }
+            // CreeperIgniteGoal.canStart: already igniting, or a target within 3 blocks
+            Goal::CreeperIgnite { .. } => self.creeper_ignite_can_start(e, l, ax),
+            // in the (absent) village restriction; no villages; no ocelots
+            Goal::MoveTowardsRestriction | Goal::WanderThroughVillageAtNight | Goal::FleeOcelot => false,
             Goal::AvoidSunlight => self.ambient_darkness < 4,
             // EscapeSunlightGoal: sunny, burning, under the open sky; a shaded spot the mob favours (10 tries)
             Goal::EscapeSunlight { target } => {
@@ -2457,6 +2489,8 @@ impl World {
                 *look_time > 0
             }
             Goal::Swim => l.in_water || self.is_in_lava(e),
+            // Goal.shouldContinue: canStart again
+            Goal::CreeperIgnite { .. } => self.creeper_ignite_can_start(e, l, ax),
             Goal::EscapeDanger { .. } => !nav.is_done(),
             Goal::WanderAround { .. } => !nav.is_done(),
             Goal::LookAround { time, .. } => *time >= 0,
@@ -2482,6 +2516,7 @@ impl World {
                 nav.can_float = *in_water;
             }
             Goal::LookAtPlayer { target, .. } => *target = None,
+            Goal::CreeperIgnite { target } => *target = None,
             Goal::EatGrass { timer } => *timer = 0,
             Goal::AvoidSunlight => nav.avoid_sunlight = false,
             Goal::MeleeAttack { .. } => nav.path = None,
@@ -2530,6 +2565,11 @@ impl World {
                 *update_countdown = 0;
             }
             Goal::ProjectileAttack { .. } => {}
+            // navigation.stop(), the attack target
+            Goal::CreeperIgnite { target } => {
+                nav.path = None;
+                *target = ax.attack_target;
+            }
             Goal::EscapeSunlight { target } => {
                 let (x, y, z) = *target;
                 self.nav_move_to(e, l, nav, x, y, z, 1.0, ax.safe_fall);

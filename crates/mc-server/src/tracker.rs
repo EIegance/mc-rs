@@ -221,7 +221,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Squid => {}
                 K::Zombie => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
-                K::Creeper => v.extend([(16, Byte(-1)), (17, Byte(0))]),
+                K::Creeper => v.extend([(16, Byte(c.living.creeper_dir as i8)), (17, Byte(c.creeper_powered as i8))]),
                 K::Spider => v.push((16, Byte(c.living.climbing_wall as i8))),
             }
         }
@@ -546,6 +546,30 @@ impl Net {
                 self.tracker_send_others(entity, &EntityEquipment { id: entity, slot, item });
             }
             EntityEvent::Sound { name, x, y, z, volume, pitch, except } => self.play_sound(world, name, x, y, z, volume, pitch, except),
+            EntityEvent::Explosion => {
+                let mc_core::world::ExplosionRecord { x, y, z, power, blocks, velocities } = world.explosions.pop_front().expect("the explosion of the event");
+                // ServerWorld.explode: every player within 64 (squared distance < 4096) gets the packet with its own velocity
+                let tick = self.ticks;
+                for i in 0..self.players.len() {
+                    let eid = self.players[i].eid;
+                    let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { panic!("an explosion while a player is taken out of the world") };
+                    let (dx, dy, dz) = (p.base.x - x, p.base.y - y, p.base.z - z);
+                    if dx * dx + dy * dy + dz * dz < 4096.0 {
+                        let v = velocities.iter().find(|(id, _)| *id == eid).map(|(_, v)| *v).unwrap_or((0.0, 0.0, 0.0));
+                        let pkt = Explosion {
+                            x,
+                            y,
+                            z,
+                            power,
+                            damagedBlocks: Some(blocks.iter().map(|&(bx, by, bz)| BlockPos { x: bx, y: by, z: bz }).collect()),
+                            playerVelocityX: v.0 as f32,
+                            playerVelocityY: v.1 as f32,
+                            playerVelocityZ: v.2 as f32,
+                        };
+                        self.send(i, tick, &pkt);
+                    }
+                }
+            }
             EntityEvent::Pickup { item, player, count: _ } => {
                 // LivingEntity.sendPickup: the item's trackers see who took it; ServerPlayerEntity: then menu.updateListeners
                 let nid = match world.entity_map.get(&player) {

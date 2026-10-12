@@ -8,9 +8,10 @@
 //! A zombie hit by a player (D117): `ZombieEntity.takeDamage` / `MonsterEntity.takeDamage` (the walk target; the
 //! reinforcements' draw on hard), and a monster hitting a player (`MonsterEntity.tryDamage`, [`World::monster_try_damage`]).
 //!
-//! A skeleton hit by a player (D120) takes the same `MonsterEntity.takeDamage` path.
+//! A skeleton hit by a player (D120) takes the same `MonsterEntity.takeDamage` path; so does a creeper (D122), whose
+//! `tryDamage` does nothing (`CreeperEntity.tryDamage` returns true).
 //!
-//! Not ported (panics): hitting a player, a creeper / spider (they would target the player), zombie reinforcements,
+//! Not ported (panics): hitting a player, a spider (it would target the player), zombie reinforcements,
 //! enchantments (none exist yet), riding a pig.
 
 use super::*;
@@ -47,10 +48,10 @@ impl World {
             let attacker = Attacker { id: p.base.id, x: p.base.x, z: p.base.z, player: true };
             let hit = match &mut t {
                 Entity::PathMob(m) => {
-                    if matches!(m.kind, MobKind::Creeper | MobKind::Spider) {
+                    if m.kind == MobKind::Spider {
                         panic!("a player attacking a {:?} is not ported", m.kind);
                     }
-                    if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton) {
+                    if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper) {
                         // (ZombieEntity.takeDamage ->) MonsterEntity.takeDamage -> LivingEntity.takeDamage
                         let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, total, false, false, None, Some(attacker));
                         if hit {
@@ -257,6 +258,10 @@ impl World {
     /// zombie that hit may set the player on fire.
     pub(super) fn monster_try_damage(&mut self, e: &mut EntityBase, l: &mut LivingBase, kind: MobKind, target: u64) -> bool {
         // SkeletonEntity.tryDamage adds the wither effect for a wither skeleton only (none exists)
+        if kind == MobKind::Creeper {
+            // CreeperEntity.tryDamage: true, no damage (the explosion is its attack)
+            return true;
+        }
         assert!(matches!(kind, MobKind::Zombie | MobKind::Skeleton), "a {kind:?} attacking is not ported");
         let amount = l.attack_damage.expect("a monster has an attack damage") as f32;
         let Some(Entity::Player(pl)) = self.entity_map.get(&target) else { panic!("a monster attacking something but a player is not ported") };
