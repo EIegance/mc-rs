@@ -1181,6 +1181,7 @@ dependencies = [
  "eframe",
  "mc-core",
  "mc-jvm",
+ "png",
  "rfd",
  "serde",
  "serde_json",
