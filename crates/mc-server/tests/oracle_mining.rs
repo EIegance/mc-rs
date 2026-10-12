@@ -19,6 +19,8 @@ fn mining_match_oracle() {
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(ticks, 380);
+    let states: Vec<_> = run.records.iter().filter(|r| r.op == "pstate").cloned().collect();
+    assert_eq!(states.len(), 380);
     let mut second: Option<(usize, u64)> = None;
     let mut total = 0usize;
     for k in 0..ticks {
@@ -58,6 +60,50 @@ fn mining_match_oracle() {
         run.server.tick();
         check_world(&mut run, k);
         compare_estates(&run.records, &run.server.world, t);
+        // the first player's state: position, velocity, fall distance, health, food, saturation, exhaustion (the
+        // fatigue of the mined blocks: none for the shears branches and the snow layer)
+        let s = &states[k];
+        match run.server.world.entity_map.get(&run.eid) {
+            Some(mc_core::entity::Entity::Player(p)) => {
+                let have: Vec<u64> = vec![
+                    p.base.x.to_bits(),
+                    p.base.y.to_bits(),
+                    p.base.z.to_bits(),
+                    p.base.yaw.to_bits() as u64,
+                    p.living.pitch.to_bits() as u64,
+                    p.base.velocity_x.to_bits(),
+                    p.base.velocity_y.to_bits(),
+                    p.base.velocity_z.to_bits(),
+                    p.base.fall_distance.to_bits() as u64,
+                    p.base.on_ground as u64,
+                    p.living.health.to_bits() as u64,
+                    p.food_level as u64,
+                    p.saturation.to_bits() as u64,
+                    p.exhaustion.to_bits() as u64,
+                ];
+                let want: Vec<u64> = vec![
+                    s.v(1).d_bits(),
+                    s.v(2).d_bits(),
+                    s.v(3).d_bits(),
+                    s.v(4).f_bits() as u64,
+                    s.v(5).f_bits() as u64,
+                    s.v(7).d_bits(),
+                    s.v(8).d_bits(),
+                    s.v(9).d_bits(),
+                    s.v(10).f_bits() as u64,
+                    s.v(11).z() as u64,
+                    s.v(12).f_bits() as u64,
+                    s.v(13).i() as u64,
+                    s.v(14).f_bits() as u64,
+                    s.v(15).f_bits() as u64,
+                ];
+                let names = ["x", "y", "z", "yaw", "pitch", "vx", "vy", "vz", "fall", "onGround", "health", "food", "saturation", "exhaustion"];
+                for i in 0..have.len() {
+                    assert_eq!(have[i], want[i], "tick {t}: the player state field {} (f32 / f64 as raw bits)", names[i]);
+                }
+            }
+            _ => panic!("the first player is gone at tick {t}"),
+        }
         compare(&mut run, t, &[]);
         if let Some((_, eid)) = second {
             let net = run.server.net();
