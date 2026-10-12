@@ -566,6 +566,33 @@ pub enum MobKind {
     Creeper,
     Spider,
     Squid,
+    Slime,
+    Enderman,
+}
+
+/// The slime's own state (`SlimeEntity`): its size (synced data 16) and the jump timer.
+#[derive(Clone, Debug)]
+pub struct SlimeState {
+    pub size: i32,
+    pub jump_timer: i32,
+}
+
+impl Default for SlimeState {
+    fn default() -> Self {
+        Self { size: 1, jump_timer: 0 }
+    }
+}
+
+/// The enderman's own state (`EndermanEntity`).
+#[derive(Clone, Debug, Default)]
+pub struct EnderState {
+    pub target_far_away_ticks: i32,
+    pub ticks_since_creepy_sound: i32,
+    pub last_target: Option<u64>,
+    pub attacked_by_player: bool,
+    pub angry: bool,
+    pub carried_block: i32,
+    pub carried_meta: i32,
 }
 
 /// The squid's own state (`SquidEntity`): tentacle animation and the swim target.
@@ -614,6 +641,8 @@ pub struct PathMob {
     pub old_path: Option<crate::world::ai::Path>,
     pub fast_movement_cooldown: i32,
     pub squid: SquidState,
+    pub slime: SlimeState,
+    pub ender: EnderState,
     /// Persisted kind state: skeleton type, creeper powered / fuse time / explosion radius, zombie baby / villager /
     /// conversion time.
     pub skeleton_type: i32,
@@ -760,6 +789,10 @@ pub enum Loot {
     Spider,
     /// `nextInt(3) + 1` ink sacs.
     Squid,
+    /// A size 1 slime's slimeballs (`getDropItem`), `nextInt(3)`; larger ones drop nothing.
+    Slime { size: i32 },
+    /// `nextInt(2)` ender pearls.
+    Enderman,
 }
 
 /// An `AttributeModifier` (operation 0: add to the base, 1: add base times the amount, 2: multiply the total by 1 +
@@ -862,6 +895,8 @@ pub struct LivingBase {
     pub reinforcements: f64,
     pub attack_damage: Option<f64>,
     pub pickup_loot: bool,
+    /// The `KNOCKBACK_RESISTANCE` attribute's value (a zombie's spawn bonus).
+    pub kb_resist: f64,
     pub custom_name: mc_jvm::JString,
     pub custom_name_visible: bool,
     pub equipment: [Option<crate::item::ItemStack>; 5],
@@ -901,6 +936,25 @@ pub struct LivingBase {
     /// A player's hazards met while moving (`Entity.move`'s cactus and fire, its fizz): the entity code has no
     /// `PlayerEntity` to take damage with, so they wait here (in order) for the player code to drain; `None` for a mob.
     pub hazard_ops: Option<Vec<HazardOp>>,
+}
+
+impl LivingBase {
+    /// The `MOVEMENT_SPEED` attribute's value (`computeValue`): the base plus the modifiers of operation 0, then
+    /// operation 1 (times the base) and operation 2 (multiplying the total).
+    pub fn speed_attribute(&self) -> f64 {
+        let mut base = self.movement_speed;
+        for m in self.speed_mods.iter().filter(|m| m.operation == 0) {
+            base += m.amount;
+        }
+        let mut r = base;
+        for m in self.speed_mods.iter().filter(|m| m.operation == 1) {
+            r += base * m.amount;
+        }
+        for m in self.speed_mods.iter().filter(|m| m.operation == 2) {
+            r *= 1.0 + m.amount;
+        }
+        r
+    }
 }
 
 /// One thing that happened to a player during `Entity.move`, in order.
@@ -1008,6 +1062,7 @@ impl LivingBase {
             follow_mods: Vec::new(),
             speed_mods: Vec::new(),
             speed_dirty: false,
+            kb_resist: 0.0,
             reinforcements: 0.0,
             attack_damage: None,
             pickup_loot: false,
@@ -1066,6 +1121,9 @@ pub struct MobBase {
     /// `MobEntity.attackTarget` and `PathFinderMobEntity.walkTarget` (entity ids).
     pub attack_target: Option<u64>,
     pub walk_target: Option<u64>,
+    /// `MobEntity.lookTarget` and `lookTimer` (the old AI looks at a player nearby).
+    pub look_target: Option<u64>,
+    pub look_timer: i32,
 }
 
 /// `BatEntity`: 0.5 x 0.9, 6 health; roosts under a solid block, else flies at a random hang position.

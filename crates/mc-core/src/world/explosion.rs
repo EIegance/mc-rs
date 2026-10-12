@@ -447,6 +447,39 @@ impl World {
                 let w = (1 + meta * 2) as f32 / 16.0f32;
                 [w as f64, 0.0, i as f64, (1.0f32 - i) as f64, 0.5, (1.0f32 - i) as f64]
             }
+            // VineBlock.updateShape: a thin sheet against each side it grows on (floats), else under a block above
+            106 => {
+                let (mut v7, mut v8, mut v9, mut v10, mut v11, mut v12) = (1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32);
+                let mut any = meta > 0;
+                if meta & 2 != 0 {
+                    v10 = v10.max(0.0625f32);
+                    (v7, v8, v11, v9, v12) = (0.0, 0.0, 1.0, 0.0, 1.0);
+                    any = true;
+                }
+                if meta & 8 != 0 {
+                    v7 = v7.min(0.9375f32);
+                    (v10, v8, v11, v9, v12) = (1.0, 0.0, 1.0, 0.0, 1.0);
+                    any = true;
+                }
+                if meta & 4 != 0 {
+                    v12 = v12.max(0.0625f32);
+                    (v9, v7, v10, v8, v11) = (0.0, 0.0, 1.0, 0.0, 1.0);
+                    any = true;
+                }
+                if meta & 1 != 0 {
+                    v9 = v9.min(0.9375f32);
+                    (v12, v7, v10, v8, v11) = (1.0, 0.0, 1.0, 0.0, 1.0);
+                    any = true;
+                }
+                if !any {
+                    let above = self.get_block(x, y + 1, z);
+                    if above != 0 && block::by_id(above).is_some_and(|b| b.is_cube && b.material.props().blocks_movement) {
+                        v8 = v8.min(0.9375f32);
+                        (v11, v7, v10, v9, v12) = (1.0, 0.0, 1.0, 0.0, 1.0);
+                    }
+                }
+                [v7 as f64, v8 as f64, v9 as f64, v10 as f64, v11 as f64, v12 as f64]
+            }
             // FenceGateBlock.updateShape: a bar across its facing (meta & 3; 0 and 2 run along x)
             107 => {
                 if meta & 3 != 2 && meta & 3 != 0 {
