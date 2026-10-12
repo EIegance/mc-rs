@@ -93,6 +93,7 @@ impl World {
         if it.base.y < -64.0 {
             it.base.removed = true; // voidTick
         }
+        it.base.fire_flag = it.base.on_fire_timer > 0;
         it.base.first_tick = false;
     }
 
@@ -343,6 +344,7 @@ fn item_merge_with(this: &mut ItemEntity, item: &mut ItemEntity) -> bool {
         return false;
     }
     item.stack.size += this.stack.size;
+    item.synced_version += 1; // item.setItem(var3)
     item.pickup_delay = item.pickup_delay.max(this.pickup_delay);
     item.age = item.age.min(this.age);
     this.base.removed = true;

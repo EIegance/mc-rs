@@ -1619,9 +1619,18 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
 - **Oracle:** suite `worldjoin` (`PlayerProbe.java`, mode `players`): a player joins through an in-process `Connection` that
   records every packet (id, length, FNV-1a 64 of the bytes, and the bytes when short), `MinecraftServer.tick()` runs 300
   times (seed 3, the world warmed up and its entities dropped first, the item pinner and the keep-alive Random pinned).
-  `oracle_join.rs`: the 4429 packets that are not the entity tracker's (chunks, 7316 / 1098 block updates, keep-alives, time)
-  are identical, as are `World.random` after every tick.
-- **Not ported yet:** the entity tracker (`EntityMap` / `TrackedEntity`: ids 23, 28, 31, 34, 40, 44 are filtered out of the
-  comparison), chunk unloading (`ServerChunkCache.unloadChunk` panics), player movement / input packets, sounds and world
-  events as packets, anything that needs a second dimension.
-
+  `oracle_join.rs`: every packet (chunks, 7316 / 1098 block updates, entity spawns / velocity / moves / data, keep-alives,
+  time) is identical, as is `World.random` after every tick.
+- **Entity tracker (same slice):** `EntityMap` / `TrackedEntity` (`tracker.rs`) for the player, item entities, falling blocks,
+  TNT and arrows: the `HashSet<TrackedEntity>` is a `JavaHashMap` keyed by the network id (its iteration order is the packet
+  order), the add / velocity / data packets of `updatePlayer`, the move / teleport / velocity / data packets of `tick` (rounding
+  by `Entity.Size`), `SyncedData` with `collectDirty` / `getAll` semantics (entries start dirty; `getAll` does not clean). The
+  entity listeners run in registration order: the server's `notifyEntityAdded` (the tracker) sees the constructor's
+  `Math.random` values (an item's yaw and velocity, a TNT's velocity: `World::add_entity` sets them), the oracle's pinner then
+  replaces them - the pinned values reach the client in the next velocity packet. Synced data follows the entity's state
+  (`current()`): a value that changes and changes back inside one entity tick would be dirty in vanilla and is not here
+  (accepted approximation, tracked). `ItemEntity.synced_version` stands for `setItem` (update + `markDirty(10)`), `fire_flag`
+  for `setFlag(0, onFireTimer > 0)` in `baseTick`.
+- **Not ported yet:** mobs in the tracker (attributes: the trackable set is a identity-hashed `HashSet`, so its order needs the
+  probe's identity hashes), the entity-event / sound / world-event packets, chunk unloading (`ServerChunkCache.unloadChunk`
+  panics), player movement / input packets, a second dimension.

@@ -10,7 +10,7 @@ const TICK_SOUND_COOLDOWN: i32 = 300;
 const KEEPALIVE_SEED: i64 = 4711;
 
 /// The entity tracker's packets are not ported yet: spawn, velocity, move, teleport, entity data, attributes.
-const TRACKER: [u8; 6] = [23, 28, 31, 34, 40, 44];
+const TRACKER: [u8; 0] = [];
 
 #[test]
 fn join_matches_oracle() {

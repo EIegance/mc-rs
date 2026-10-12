@@ -177,6 +177,8 @@ pub enum EntityEvent {
 /// menu, the chunk packets) runs inside `World.tickEntities`, so the server's state (which owns the packets) is
 /// reached from there.
 pub trait ServerHooks: std::any::Any {
+    /// `notifyEntityAdded` / `notifyEntityRemoved` (the entity tracker), at the moment they happen.
+    fn entity_event(&mut self, world: &mut World, event: EntityEvent);
     /// `ServerPlayerEntity.tick()`. `p` is the player being ticked (the world's own copy is stale until it is stored).
     fn player_tick(&mut self, world: &mut World, p: &mut crate::entity::PlayerEntity);
     /// `ServerWorld.tick()`'s `chunkMap.tick()`.

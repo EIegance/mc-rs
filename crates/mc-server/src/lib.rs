@@ -7,6 +7,7 @@
 
 pub mod chunk_map;
 pub mod data;
+pub mod tracker;
 
 use mc_core::entity::{Entity, PlayerAbilities as Abilities, PlayerEntity};
 use mc_core::world::{ServerHooks, World};
@@ -41,6 +42,8 @@ pub fn fnv(b: &[u8]) -> i64 {
 pub struct ServerPlayer {
     /// The entity's id in the world.
     pub eid: u64,
+    /// `Entity.networkId`.
+    pub network_id: i32,
     pub name: String,
     /// `pendingChunks` (a `LinkedList<ChunkPos>`).
     pub pending_chunks: Vec<(i32, i32)>,
@@ -61,6 +64,7 @@ pub struct Net {
     pub ticks: i32,
     pub players: Vec<ServerPlayer>,
     pub chunk_map: ChunkMap,
+    pub entity_map: tracker::EntityMap,
     /// `server.properties`: `max-players`, `spawn-protection`.
     pub max_players: i32,
     pub spawn_protection: i32,
@@ -101,6 +105,7 @@ impl Net {
             ticks: 0,
             players: Vec::new(),
             chunk_map: ChunkMap::new(view_distance),
+            entity_map: tracker::EntityMap::new(view_distance * 16 - 16),
             max_players,
             spawn_protection,
             keepalive_random: JavaRandom::new(0),
@@ -163,6 +168,7 @@ impl Net {
         let tick = 0;
         self.players.push(ServerPlayer {
             eid: 0,
+            network_id,
             name: name.clone(),
             pending_chunks: Vec::new(),
             tracked_x: 0.0,
@@ -202,6 +208,8 @@ impl Net {
         world.add_entity(Entity::Player(Box::new(p)));
         let eid = *world.entity_order.last().expect("the player was added");
         self.players[idx].eid = eid;
+        // (notifyEntityAdded ran inside addEntity: the tracker takes the player on)
+        self.drain_entity_events(world);
         // onChangedDimension -> chunkMap.addPlayer
         self.chunk_map_add_player(world, eid, x, z);
         self.players[idx].tracked_x = x;
@@ -216,6 +224,22 @@ impl Net {
         self.send(idx, tick, &InventoryMenuContent { menuId: 0, items: Some(vec![None; 45]) });
         self.send(idx, tick, &InventoryMenuSlotContent { menuId: -1, slot: -1, item: None });
         idx
+    }
+
+    /// Handles the world's queued entity events (see `World::flush_entity_events`).
+    pub(crate) fn drain_entity_events(&mut self, world: &mut World) {
+        while !world.entity_events.is_empty() {
+            let ev = world.entity_events.remove(0);
+            self.entity_event_impl(world, ev);
+        }
+    }
+
+    /// `ChunkMap.isChunkWithinView(player, x, z)`.
+    pub(crate) fn chunk_within_view(&self, player: usize, cx: i32, cz: i32) -> bool {
+        match self.chunk_map.holders.get(&(cx, cz)) {
+            None => false,
+            Some(h) => h.players.contains(&self.players[player].eid) && !self.players[player].pending_chunks.contains(&(cx, cz)),
+        }
     }
 
     /// `ServerPlayerEntity.tick()`, called inside `World.tickEntities` for the player.
@@ -248,7 +272,10 @@ impl Net {
                         self.send(idx, tick, pkt.as_ref());
                     }
                 }
-                // entityMap.addPlayer(player, chunk): the tracked entities in each chunk (not ported yet)
+                // entityMap.addPlayer(player, chunk): the tracked entities in each chunk are shown to the player
+                for &(cx, cz) in &list {
+                    self.entity_map_add_player(world, p.base.network_id, cx, cz);
+                }
             }
         }
     }
@@ -302,6 +329,7 @@ impl Server {
         let net = h.as_any_mut().downcast_mut::<Net>().expect("a Net");
         let r = f(net, &mut self.world);
         self.world.hooks = Some(h);
+        self.world.flush_entity_events();
         r
     }
 
@@ -328,7 +356,7 @@ impl Server {
         let _ = ticks;
         self.world.tick_server();
         self.world.tick_entities();
-        // entityMap.tick(): the entity tracker (not ported yet)
+        self.with_net(|net, world| net.entity_map_tick(world));
         self.with_net(|net, _world| {
             for i in 0..net.players.len() {
                 net.handler_tick(i);

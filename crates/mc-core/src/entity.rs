@@ -190,6 +190,12 @@ pub struct EntityBase {
     pub id: u64,
     /// `Entity.networkId` (the static counter's value at construction; what packets name the entity by).
     pub network_id: i32,
+    /// `velocityDirty`, `damaged` (the tracker sends the velocity), `teleporting`.
+    pub velocity_dirty: bool,
+    pub damaged: bool,
+    pub teleporting: bool,
+    /// Bit 0 of synced data 0 (`setFlag(0, onFireTimer > 0)`, set by `baseTick`).
+    pub fire_flag: bool,
     pub yaw: f32,
     pub first_tick: bool,
     /// `inChunk`, `chunkX`, `chunkY` (the section, clamped to 0..15 when added), `chunkZ`.
@@ -238,6 +244,10 @@ impl EntityBase {
         let mut e = Self {
             id: 0,
             network_id: 0,
+            velocity_dirty: false,
+            damaged: false,
+            teleporting: false,
+            fire_flag: false,
             yaw: 0.0,
             first_tick: true,
             in_chunk: false,
@@ -338,6 +348,8 @@ pub struct ItemEntity {
     pub pickup_delay: i32,
     pub health: i32,
     pub random: mc_jvm::JavaRandom,
+    /// How many times `setItem` ran (each updates and dirties the stack's synced entry).
+    pub synced_version: u32,
 }
 
 impl ItemEntity {
@@ -349,7 +361,7 @@ impl ItemEntity {
         base.eye_height = base.height / 2.0;
         base.set_position(x, y, z);
         base.velocity_y = 0.2f32 as f64;
-        Self { base, stack, age: 0, pickup_delay: 0, health: 5, random: mc_jvm::JavaRandom::new(0) }
+        Self { base, stack, age: 0, pickup_delay: 0, health: 5, random: mc_jvm::JavaRandom::new(0), synced_version: 1 }
     }
 }
 

@@ -30,6 +30,29 @@ impl World {
         self.entity_order.iter().map(|id| &self.entity_map[id])
     }
 
+    /// `notifyEntityAdded` / `notifyEntityRemoved`: the server's entity tracker handles it now, unless the server's
+    /// state is busy (inside one of its hooks: [`World::flush_entity_events`] runs after).
+    pub fn entity_notify(&mut self, ev: EntityEvent) {
+        if self.log_changes {
+            self.entity_events.push(ev);
+            self.flush_entity_events();
+        }
+    }
+
+    /// Hands the queued entity events to the server, in order.
+    pub fn flush_entity_events(&mut self) {
+        if self.entity_events.is_empty() {
+            return;
+        }
+        if let Some(mut h) = self.hooks.take() {
+            while !self.entity_events.is_empty() {
+                let ev = self.entity_events.remove(0);
+                h.entity_event(self, ev);
+            }
+            self.hooks = Some(h);
+        }
+    }
+
     /// `World.addEntity`: dropped where its chunk is not loaded; else added to its chunk's section list, then the
     /// entity list. An item entity then gets what vanilla leaves to `Math.random` and its unseeded `Random` pinned as
     /// the oracle does (ServerProbe.ItemPinner): the k-th item's yaw and x / z velocity from `new Random(9000 + k)`,
@@ -39,15 +62,27 @@ impl World {
         self.entity_randoms += 1;
         e.base_mut().network_id = self.next_network_id;
         self.next_network_id += 1;
-        // and its constructor's Math.random() calls were made (D73)
-        let math_draws = match &e {
-            Entity::Item(_) => 4, // bobOffset, yaw, velocity x and z
-            Entity::PrimedTnt(_) => 1,
-            _ => 0,
-        };
-        for _ in 0..math_draws {
-            self.math_random.next_double();
+        // and its constructor's Math.random() calls were made (D73): they set the values the entity has when it is
+        // added (an item's yaw and, unless the creator gave it a velocity, x / z velocity; a TNT's)
+        match &mut e {
+            Entity::Item(it) => {
+                let _bob = self.math_random.next_double();
+                it.base.yaw = (self.math_random.next_double() * 360.0) as f32;
+                let vx = (self.math_random.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
+                let vz = (self.math_random.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
+                if it.base.velocity_y == 0.2f32 as f64 {
+                    it.base.velocity_x = vx;
+                    it.base.velocity_z = vz;
+                }
+            }
+            Entity::PrimedTnt(t) => {
+                let a = (self.math_random.next_double() * std::f32::consts::PI as f64 * 2.0) as f32;
+                t.base.velocity_x = (-(mc_jvm::strict_trig::sin(a as f64) as f32) * 0.02f32) as f64;
+                t.base.velocity_z = (-(mc_jvm::strict_trig::cos(a as f64) as f32) * 0.02f32) as f64;
+            }
+            _ => {}
         }
+        let unpinned_item_velocity = matches!(&e, Entity::Item(it) if it.base.velocity_y == 0.2f32 as f64);
         let (cx, cz) = (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0));
         if !self.is_chunk_loaded_at(cx, cz) {
             return false;
@@ -55,35 +90,38 @@ impl World {
         self.next_entity_id += 1;
         e.base_mut().id = self.next_entity_id;
         self.section_add(e.base_mut(), cx, cz);
-        if let Entity::PrimedTnt(t) = &mut e {
-            // the constructor's Math.random angle, pinned: new Random(7000 + k), sin / cos as StrictMath
-            let r = JavaRandom::new(7000 + self.tnt_serial);
-            self.tnt_serial += 1;
-            let a = (r.next_float() as f64 * std::f32::consts::PI as f64 * 2.0) as f32;
-            t.base.velocity_x = (-(mc_jvm::strict_trig::sin(a as f64) as f32) * 0.02f32) as f64;
-            t.base.velocity_z = (-(mc_jvm::strict_trig::cos(a as f64) as f32) * 0.02f32) as f64;
-        }
-        if let Entity::Item(it) = &mut e {
-            let k = self.item_serial;
-            self.item_serial += 1;
-            let r = JavaRandom::new(9000 + k);
-            it.base.yaw = r.next_float() * 360.0f32;
-            let vx = (r.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
-            let vz = (r.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
-            // the constructor's Math.random velocity is pinned only if nothing set the velocity before adding (a
-            // dispenser does: then velocity y is no longer exactly 0.2F)
-            if it.base.velocity_y == 0.2f32 as f64 {
-                it.base.velocity_x = vx;
-                it.base.velocity_z = vz;
-            }
-            it.random.set_seed(k);
-            self.item_spawns.push((it.stack.id, it.stack.metadata, it.stack.size));
-        }
         let id = e.base().id;
         self.entity_order.push(id);
         self.entity_map.insert(id, e);
-        if self.log_changes {
-            self.entity_events.push(EntityEvent::Added(id));
+        // the listeners run in order: the server's (entity tracker) sees the constructor's values; the oracle's
+        // ItemPinner (registered after it) then pins the unseeded randomness
+        self.entity_notify(EntityEvent::Added(id));
+        match self.entity_map.get_mut(&id) {
+            Some(Entity::PrimedTnt(t)) => {
+                // the constructor's Math.random angle, pinned: new Random(7000 + k), sin / cos as StrictMath
+                let r = JavaRandom::new(7000 + self.tnt_serial);
+                self.tnt_serial += 1;
+                let a = (r.next_float() as f64 * std::f32::consts::PI as f64 * 2.0) as f32;
+                t.base.velocity_x = (-(mc_jvm::strict_trig::sin(a as f64) as f32) * 0.02f32) as f64;
+                t.base.velocity_z = (-(mc_jvm::strict_trig::cos(a as f64) as f32) * 0.02f32) as f64;
+            }
+            Some(Entity::Item(it)) => {
+                // the k-th item's yaw and x / z velocity from new Random(9000 + k), its own Random seeded with k; the
+                // velocity only if nothing set it before adding (a dispenser does: then velocity y is no longer 0.2F)
+                let k = self.item_serial;
+                self.item_serial += 1;
+                let r = JavaRandom::new(9000 + k);
+                it.base.yaw = r.next_float() * 360.0f32;
+                let vx = (r.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
+                let vz = (r.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
+                if unpinned_item_velocity {
+                    it.base.velocity_x = vx;
+                    it.base.velocity_z = vz;
+                }
+                it.random.set_seed(k);
+                self.item_spawns.push((it.stack.id, it.stack.metadata, it.stack.size));
+            }
+            _ => {}
         }
         true
     }
@@ -182,9 +220,10 @@ impl World {
                 self.entity_order.remove(i);
                 let gone = self.entity_map.remove(&id).unwrap();
                 if self.log_changes {
-                    // (the tracker looks the removed entity up until the events are drained)
-                    self.entity_events.push(EntityEvent::Removed(id));
+                    // (the tracker looks the removed entity up while it handles the event)
                     self.removed_entities.insert(id, gone);
+                    self.entity_notify(EntityEvent::Removed(id));
+                    self.removed_entities.remove(&id);
                 }
             } else {
                 i += 1;
@@ -245,6 +284,7 @@ impl World {
                         h.player_tick(self, p);
                         self.hooks = Some(h);
                     }
+                    self.flush_entity_events();
                 }
                 Entity::FallingBlock(f) => self.falling_block_tick(f),
                 Entity::Item(it) => self.item_tick(it),

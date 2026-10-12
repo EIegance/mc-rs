@@ -276,6 +276,10 @@ impl Net {
 }
 
 impl ServerHooks for Net {
+    fn entity_event(&mut self, world: &mut World, event: mc_core::world::EntityEvent) {
+        self.entity_event_impl(world, event);
+    }
+
     fn player_tick(&mut self, world: &mut World, p: &mut mc_core::entity::PlayerEntity) {
         self.server_player_tick(world, p);
     }

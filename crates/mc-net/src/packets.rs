@@ -266,6 +266,62 @@ impl SyncedData {
         self.empty = false;
         Ok(())
     }
+    /// `add(type, id)`: an entry without a value yet (`new Entry(id, type, null)`: the arguments are swapped, so `type` is
+    /// the entry's id and `id` its type).
+    pub fn add(&mut self, id: i32, type_: i32) {
+        self.entries.insert(id, SyncedEntry { type_, id, value: None, dirty: true });
+        self.empty = false;
+    }
+    pub fn is_empty(&self) -> bool {
+        self.empty
+    }
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+    /// `update(id, value)`: stored (entry and data dirty) unless equal to the current value (`Object.equals`: floats by
+    /// bits, items by identity - pass `item_changed` for an item value that is a different object).
+    pub fn update(&mut self, id: i32, value: SyncedValue, item_changed: bool) {
+        let e = self.entries.get_mut(&id).expect("a registered entry");
+        let same = match (&e.value, &value) {
+            (Some(SyncedValue::Byte(a)), SyncedValue::Byte(b)) => a == b,
+            (Some(SyncedValue::Short(a)), SyncedValue::Short(b)) => a == b,
+            (Some(SyncedValue::Int(a)), SyncedValue::Int(b)) => a == b,
+            (Some(SyncedValue::Float(a)), SyncedValue::Float(b)) => a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+            (Some(SyncedValue::Str(a)), SyncedValue::Str(b)) => a == b,
+            (Some(SyncedValue::Item(_)), SyncedValue::Item(_)) => !item_changed,
+            _ => false,
+        };
+        if !same {
+            e.value = Some(value);
+            e.dirty = true;
+            self.dirty = true;
+        }
+    }
+    /// `markDirty(id)`.
+    pub fn mark_dirty(&mut self, id: i32) {
+        self.entries.get_mut(&id).expect("a registered entry").dirty = true;
+        self.dirty = true;
+    }
+    /// The current value of an entry.
+    pub fn value(&self, id: i32) -> Option<&SyncedValue> {
+        self.entries.get(&id).and_then(|e| e.value.as_ref())
+    }
+    /// `collectDirty()`: the dirty entries in map order (if the data is dirty), clearing both flags.
+    pub fn collect_dirty(&mut self) -> Option<Vec<Option<SyncedEntry>>> {
+        let mut out: Option<Vec<Option<SyncedEntry>>> = None;
+        if self.dirty {
+            let keys = self.entries.key_list();
+            for k in keys {
+                let e = self.entries.get_mut(&k).unwrap();
+                if e.dirty {
+                    e.dirty = false;
+                    out.get_or_insert_with(Vec::new).push(Some(e.clone()));
+                }
+            }
+        }
+        self.dirty = false;
+        out
+    }
     /// `getAll()`: every entry in map order (None when empty).
     pub fn get_all(&self) -> Option<Vec<Option<SyncedEntry>>> {
         let v: Vec<_> = self.entries.values().cloned().map(Some).collect();
