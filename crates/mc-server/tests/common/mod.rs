@@ -190,7 +190,7 @@ pub fn compare_estates(records: &[Record], world: &mc_core::world::World, t: i32
             Entity::Bat(m) => Some(m.living.random.internal_seed()),
             _ => None,
         };
-        if let (Some(s), true) = (seed, r.tokens.len() > 12) {
+        if let (Some(s), true) = (seed, r.tokens.len() > 11) {
             assert_eq!(s, r.v(11).l(), "tick {t}: entity {} Random", b.network_id);
         }
     }

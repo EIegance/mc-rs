@@ -149,11 +149,8 @@ impl Net {
         }
         match action {
             0 => {
-                let held = match &world.entity_map[&eid] {
-                    Entity::Player(p) => p.equipment(0).map(|s| s.id),
-                    _ => unreachable!(),
-                };
-                assert!(held.is_none(), "interacting with an entity while holding an item is not ported");
+                with_player(world, eid, |w, p| w.player_interact_entity(p, tid));
+                self.drain_entity_events(world);
             }
             1 => {
                 if invalid {

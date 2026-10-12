@@ -469,11 +469,13 @@ pub enum Goal {
     /// `EscapeDangerGoal(speed)`: a spot within 5 x 4 to run to when attacked or burning.
     EscapeDanger { speed: f64, target: (f64, f64, f64) },
     PlayerControl,
-    AnimalBreed,
+    /// `AnimalBreedGoal(animal, speed)`: the mate (an entity id) and the breed timer.
+    AnimalBreed { speed: f64, mate: Option<u64>, timer: i32 },
     /// `TemptGoal(mob, speed, item, false)`: the player it follows (an entity id), where that player was when it
     /// started, the navigation's float flag it put aside.
     Tempt { delay: i32, speed: f64, item: i32, player: Option<u64>, target: (f64, f64, f64), active: bool, in_water: bool },
-    FollowParent,
+    /// `FollowParentGoal(child, speed)`: the parent (an entity id) and the path delay.
+    FollowParent { speed: f64, parent: Option<u64>, delay: i32 },
     WanderAround { speed: f64, target: (f64, f64, f64) },
     /// `LookAtEntityGoal(mob, PlayerEntity.class, range)` (chance 0.02): the player looked at (an entity id).
     LookAtPlayer { range: f32, target: Option<u64>, look_time: i32 },
@@ -504,8 +506,8 @@ impl Goal {
             | Goal::CreeperIgnite
             | Goal::FleeOcelot => 1,
             Goal::PlayerControl | Goal::EatGrass { .. } => 7,
-            Goal::AnimalBreed | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack => 3,
-            Goal::FollowParent | Goal::BreakDoor | Goal::AvoidSunlight => 0,
+            Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack => 3,
+            Goal::FollowParent { .. } | Goal::BreakDoor | Goal::AvoidSunlight => 0,
             Goal::LookAtPlayer { .. } => 2,
         }
     }
@@ -761,6 +763,8 @@ pub struct LivingBase {
     pub death_sound: Option<&'static str>,
     pub sound_volume: f32,
     pub sound_pitch_factor: f32,
+    /// `isBaby()` (a passive entity's age below 0; kept here for the sound pitch, drops and experience).
+    pub baby: bool,
     /// `getXpDrop(player)`: 0 none, -1 an animal's (`1 + World.random.nextInt(3)`), else the monster's base.
     pub xp_drop: i32,
     pub damaged_timer: i32,
@@ -828,7 +832,7 @@ pub struct LivingBase {
     /// Kind flags: `makesSteps`, `LivingEntity.checkFallDamage` not overridden away (bats), pushes others.
     pub makes_steps: bool,
     /// `playStepSound`: the kind's own sound (0.15, pitch 1), or None for the block's (`Entity.playStepSound`). Only
-    /// mobs send it (`sends_sounds`); a player's moves are not ported to make sounds.
+    /// mobs and players send it (`sends_sounds`; a player's to the others only).
     pub step_sound: Option<&'static str>,
     pub sends_sounds: bool,
     pub checks_fall: bool,
@@ -872,6 +876,7 @@ impl LivingBase {
             death_sound: Some("damage.hit"),
             sound_volume: 1.0,
             sound_pitch_factor: 1.0,
+            baby: false,
             xp_drop: 0,
             damaged_timer: 0,
             invulnerable_timer: 0,

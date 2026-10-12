@@ -3,7 +3,7 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
-## Session 38 — 2026-10-12: damage, death, eating, furnaces, experience orbs, animals around players, natural spawning, attacks (D102-D109)
+## Session 38 — 2026-10-12: damage, death, eating, furnaces, experience orbs, animals around players, natural spawning, attacks, breeding (D102-D110)
 
 ### What changed
 - Player damage, death and respawn (D102), containers scattering their contents (D103), eating (D104), furnaces (D105).
@@ -15,6 +15,7 @@
   spawner map's identity hashes from the probe; squid despawning, push velocity flags, bat take-off events.
 - Attacks (D109, suite `worldattack`): `PlayerEntity.attack`, damage with an attacker (knockback, sounds, statuses,
   fleeing, kills with stats, drops, experience), fall sounds, pickup achievements.
+- Breeding (D110, suite `worldbreed`): feeding, love, mating, babies (age, size, following); players' step sounds.
 
 ### Verified
 - `oracle_death`, `oracle_breakchest`, `oracle_eat`, `oracle_furnace`, `oracle_orbs`, `oracle_tempt`: every packet on
@@ -32,7 +33,7 @@
 ### Next 3 steps
 1. Re-run the menu / interact / chat / crafting survivors against every mc-server suite; strengthen or explain.
 2. Monsters at night: their natural spawning (needs slimes, endermen, skeleton bows) and targeting players.
-3. Breeding (wheat on animals), shearing, milking: `interact` with an item.
+3. Shearing, milking, saddles, leads and name tags: the rest of `interact` with an item.
 
 ## Session 37 — 2026-10-12: the real client joins; multiplayer play basics; worlds and players on disk (D88-D101)
 

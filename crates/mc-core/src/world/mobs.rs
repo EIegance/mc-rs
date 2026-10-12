@@ -12,6 +12,26 @@ use super::*;
 use crate::entity::{Entity, PathMob, MobKind, BatEntity, EntityBase, Goal, GoalSelector, LivingBase, Loot, MobBase};
 use super::ai::{LookControl, MoveControl, Navigation};
 
+/// What the goals of a passive mob read and change: its kind, breeding age and love timer.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AnimalCtx {
+    pub kind: MobKind,
+    pub age: i32,
+    pub in_love: i32,
+}
+
+/// The adult size of an animal (`setSize` in its constructor).
+fn animal_size(kind: MobKind) -> (f32, f32) {
+    match kind {
+        MobKind::Chicken => (0.3, 0.7),
+        MobKind::Pig => (0.9, 0.9),
+        MobKind::Cow | MobKind::Sheep => (0.9, 1.3),
+        MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper => (0.6, 1.8),
+        MobKind::Spider => (1.4, 0.9),
+        MobKind::Squid => (0.95, 0.95),
+    }
+}
+
 /// `source.getAttacker()` of a damage source: the entity id, its position (the knockback points away from it), whether
 /// it is a player.
 #[derive(Clone, Copy, Debug)]
@@ -304,7 +324,7 @@ impl World {
 
     /// `getSoundPitch()` (not a baby), times the kind's factor.
     fn living_sound_pitch(l: &mut LivingBase) -> f32 {
-        ((l.random.next_float() - l.random.next_float()) * 0.2f32 + 1.0f32) * l.sound_pitch_factor
+        ((l.random.next_float() - l.random.next_float()) * 0.2f32 + if l.baby { 1.5f32 } else { 1.0f32 }) * l.sound_pitch_factor
     }
 
     /// `LivingEntity.applyKnockback(attacker, amount, dx, dz)`: knockback resistance 0 (its `nextDouble` drawn), the
@@ -341,11 +361,13 @@ impl World {
             panic!("killing a monster (the killEnemy achievement) is not ported");
         }
         l.dead = true;
-        self.living_drops(e, l);
-        if l.player_hit_timer > 0 {
-            let r = l.random.next_int_bounded(200);
-            if r < 5 && matches!(l.loot, Loot::Zombie | Loot::Skeleton) {
-                panic!("a monster's rare drop is not ported");
+        if !l.baby {
+            self.living_drops(e, l);
+            if l.player_hit_timer > 0 {
+                let r = l.random.next_int_bounded(200);
+                if r < 5 && matches!(l.loot, Loot::Zombie | Loot::Skeleton) {
+                    panic!("a monster's rare drop is not ported");
+                }
             }
         }
         self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 3 });
@@ -414,7 +436,7 @@ impl World {
     fn living_tick_post_death(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         l.death_ticks += 1;
         if l.death_ticks == 20 {
-            if l.player_hit_timer > 0 {
+            if l.player_hit_timer > 0 && !l.baby {
                 let mut xp = match l.xp_drop {
                     -1 => 1 + self.random.next_int_bounded(3),
                     n => n,
@@ -785,9 +807,11 @@ impl World {
     }
 
     /// `Entity.playSound(name, volume, pitch)` of a mob: `World.playSound(entity, ...)`, heard by every player.
+    /// A player's own sounds (`PlayerEntity.playSound`: `World.playSound(PlayerEntity, ...)`) go to the others only.
     fn living_sound(&mut self, e: &EntityBase, name: &'static str, volume: f32, pitch: f32) {
         let (x, y, z) = (e.x, e.y - e.eye_height as f64, e.z);
-        self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except: None });
+        let except = self.player_ids.contains(&e.id).then_some(e.network_id);
+        self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except });
     }
 
     /// The block under an entity's feet (`y - 0.2 - yOffset`), or the fence / wall / gate below an air block there.
@@ -1201,9 +1225,9 @@ impl World {
             MobKind::Chicken => vec![
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger { speed: 1.4, target: (0.0, 0.0, 0.0) }),
-                (2, Goal::AnimalBreed),
+                (2, Goal::AnimalBreed { speed: 1.0, mate: None, timer: 0 }),
                 (3, Goal::Tempt { delay: 0, speed: 1.0, item: 295, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
-                (4, Goal::FollowParent),
+                (4, Goal::FollowParent { speed: 1.1, parent: None, delay: 0 }),
                 (5, wander(1.0)),
                 (6, Goal::LookAtPlayer { range: 6.0, target: None, look_time: 0 }),
                 (7, look_around()),
@@ -1212,10 +1236,10 @@ impl World {
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger { speed: 1.25, target: (0.0, 0.0, 0.0) }),
                 (2, Goal::PlayerControl),
-                (3, Goal::AnimalBreed),
+                (3, Goal::AnimalBreed { speed: 1.0, mate: None, timer: 0 }),
                 (4, Goal::Tempt { delay: 0, speed: 1.2, item: 398, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
                 (4, Goal::Tempt { delay: 0, speed: 1.2, item: 391, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
-                (5, Goal::FollowParent),
+                (5, Goal::FollowParent { speed: 1.1, parent: None, delay: 0 }),
                 (6, wander(1.0)),
                 (7, Goal::LookAtPlayer { range: 6.0, target: None, look_time: 0 }),
                 (8, look_around()),
@@ -1223,9 +1247,9 @@ impl World {
             MobKind::Cow => vec![
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger { speed: 2.0, target: (0.0, 0.0, 0.0) }),
-                (2, Goal::AnimalBreed),
+                (2, Goal::AnimalBreed { speed: 1.0, mate: None, timer: 0 }),
                 (3, Goal::Tempt { delay: 0, speed: 1.25, item: 296, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
-                (4, Goal::FollowParent),
+                (4, Goal::FollowParent { speed: 1.25, parent: None, delay: 0 }),
                 (5, wander(1.0)),
                 (6, Goal::LookAtPlayer { range: 6.0, target: None, look_time: 0 }),
                 (7, look_around()),
@@ -1233,9 +1257,9 @@ impl World {
             MobKind::Sheep => vec![
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger { speed: 1.25, target: (0.0, 0.0, 0.0) }),
-                (2, Goal::AnimalBreed),
+                (2, Goal::AnimalBreed { speed: 1.0, mate: None, timer: 0 }),
                 (3, Goal::Tempt { delay: 0, speed: 1.1, item: 296, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
-                (4, Goal::FollowParent),
+                (4, Goal::FollowParent { speed: 1.1, parent: None, delay: 0 }),
                 (5, Goal::EatGrass { timer: 0 }),
                 (6, wander(1.0)),
                 (7, Goal::LookAtPlayer { range: 6.0, target: None, look_time: 0 }),
@@ -1372,7 +1396,7 @@ impl World {
                         MobKind::Spider => ("mob.spider.say", 1.0f32),
                         MobKind::Creeper | MobKind::Squid => unreachable!("no ambient sound"),
                     };
-                    let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + 1.0f32;
+                    let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + if c.living.baby { 1.5f32 } else { 1.0f32 };
                     let (x, y, z) = (c.base.x, c.base.y - c.base.eye_height as f64, c.base.z);
                     self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except: None });
                 }
@@ -1418,7 +1442,10 @@ impl World {
                     _ => None,
                 }).expect("a sheep eats grass");
             }
-            w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, *age, in_love);
+            let mut ax = AnimalCtx { kind, age: *age, in_love: *in_love };
+            w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, &mut ax);
+            *age = ax.age;
+            *in_love = ax.in_love;
         });
         if kind == MobKind::Squid {
             self.squid_mob_tick(&mut c.base, &mut c.living, &mut c.squid);
@@ -1437,10 +1464,26 @@ impl World {
             }
             return;
         }
-        // PassiveEntity.mobTick: the age (0: unchanged); AnimalEntity.mobTick
-        assert!(c.age == 0, "a baby or breeding animal is not ported");
+        // PassiveEntity.mobTick: the age counts towards 0; AnimalEntity.mobTick: love (its hearts' draws every 10 ticks)
+        if c.age != 0 {
+            let a = if c.age < 0 { c.age + 1 } else { c.age - 1 };
+            let PathMob { base, living, age, .. } = &mut *c;
+            self.set_breeding_age(base, living, kind, age, a);
+        }
+        if c.age != 0 {
+            c.in_love = 0;
+        }
         if c.in_love > 0 {
-            panic!("an animal in love is not ported");
+            c.in_love -= 1;
+            if c.in_love % 10 == 0 {
+                let r = &c.living.random;
+                r.next_gaussian();
+                r.next_gaussian();
+                r.next_gaussian();
+                r.next_float();
+                r.next_float();
+                r.next_float();
+            }
         } else {
             c.breeding_ticks = 0;
         }
@@ -1731,18 +1774,17 @@ impl World {
         mv: &mut MoveControl,
         look: &mut LookControl,
         g: &mut GoalSelector,
-        age: i32,
-        in_love: &mut i32,
+        ax: &mut AnimalCtx,
     ) {
         l.far_from_player_ticks += 1;
         self.check_despawn(e, l);
         // sensing cleared; no target goals
         m.target_selector_ticks += 1;
-        self.goal_selector_tick(e, l, m, nav, look, g);
+        self.goal_selector_tick(e, l, m, nav, look, g, ax);
         self.nav_tick(e, l, nav, mv);
         // AnimalEntity.mobAiTick
-        if age != 0 {
-            *in_love = 0;
+        if ax.age != 0 {
+            ax.in_love = 0;
         }
         Self::move_control_tick(e, l, mv, l.movement_speed, &mut m.jump_active);
         Self::look_control_tick(e, l, look, nav.is_done());
@@ -1754,20 +1796,21 @@ impl World {
     /// run and continues, else stopped; then started if it may run and `canStart`), otherwise only the active goals'
     /// `shouldContinue`; then the new goals start and the active ones tick, in activation order.
     #[allow(clippy::too_many_arguments)]
-    fn goal_selector_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &mut Navigation, look: &mut LookControl, g: &mut GoalSelector) {
+    #[allow(clippy::too_many_arguments)]
+    fn goal_selector_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &mut Navigation, look: &mut LookControl, g: &mut GoalSelector, ax: &mut AnimalCtx) {
         let mut to_start = Vec::new();
         let t = g.ticks;
         g.ticks += 1;
         if t % 3 == 0 {
             for i in 0..g.goals.len() {
                 if let Some(pos) = g.active.iter().position(|&a| a == i) {
-                    if Self::goal_can_use(g, i) && self.goal_should_continue(e, l, nav, &mut g.goals[i].1) {
+                    if Self::goal_can_use(g, i) && self.goal_should_continue(e, l, nav, &mut g.goals[i].1, ax) {
                         continue;
                     }
                     Self::goal_stop(&mut g.goals[i].1, nav);
                     g.active.remove(pos);
                 }
-                if Self::goal_can_use(g, i) && self.goal_can_start(e, l, nav, &mut g.goals[i].1) {
+                if Self::goal_can_use(g, i) && self.goal_can_start(e, l, nav, &mut g.goals[i].1, ax) {
                     to_start.push(i);
                     g.active.push(i);
                 }
@@ -1776,7 +1819,7 @@ impl World {
             let mut k = 0;
             while k < g.active.len() {
                 let i = g.active[k];
-                if !self.goal_should_continue(e, l, nav, &mut g.goals[i].1) {
+                if !self.goal_should_continue(e, l, nav, &mut g.goals[i].1, ax) {
                     Self::goal_stop(&mut g.goals[i].1, nav);
                     g.active.remove(k);
                 } else {
@@ -1793,6 +1836,33 @@ impl World {
                 Goal::Swim => {
                     if l.random.next_float() < 0.8f32 {
                         m.jump_active = true;
+                    }
+                }
+                Goal::AnimalBreed { speed, mate, timer } => {
+                    let id = mate.expect("active with a mate");
+                    let (x, y, z, min_y, eye) = match self.entity_map.get(&id) {
+                        Some(Entity::PathMob(o)) => (o.base.x, o.base.y, o.base.z, o.base.shape.min_y, o.living.eye_height(&o.base)),
+                        _ => panic!("a mate that left the world is not ported"),
+                    };
+                    // setLookatValues(mate, 10, 40); moveTo(mate) every tick; after 60 ticks within 3 the child
+                    look.look_at(x, y + eye as f64, z, 10.0, 40.0);
+                    let s = *speed;
+                    self.nav_move_to_entity(e, l, nav, (x, min_y, z), s, 3);
+                    *timer += 1;
+                    let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
+                    if *timer >= 60 && dx * dx + dy * dy + dz * dz < 9.0 {
+                        self.animal_breed(e, l, ax, id);
+                    }
+                }
+                Goal::FollowParent { speed, parent, delay } => {
+                    *delay -= 1;
+                    if *delay <= 0 {
+                        *delay = 10;
+                        let id = parent.expect("active with a parent");
+                        let o = self.entity_map[&id].base();
+                        let target = (o.x, o.shape.min_y, o.z);
+                        let s = *speed;
+                        self.nav_move_to_entity(e, l, nav, target, s, 3);
                     }
                 }
                 Goal::LookAtPlayer { target, look_time, .. } => {
@@ -1825,12 +1895,12 @@ impl World {
                             self.grass_eaten += 1;
                             // breakBlock(x, y, z, false): the break event, no drops
                             self.set_block_with_metadata(x, y, z, 0, 0, 3);
-                            Self::sheep_on_eating_grass(l);
+                            self.sheep_on_eating_grass(e, l, ax);
                         } else if self.get_block(x, y - 1, z) == 2 {
                             self.grass_eaten += 1;
                             // world event 2001; grass to dirt (flags 2)
                             self.set_block_with_metadata(x, y - 1, z, 3, 0, 2);
-                            Self::sheep_on_eating_grass(l);
+                            self.sheep_on_eating_grass(e, l, ax);
                         }
                     }
                 }
@@ -1870,11 +1940,108 @@ impl World {
         }
     }
 
-    /// `SheepEntity.onEatingGrass`: the wool grows back (not a baby).
-    fn sheep_on_eating_grass(l: &mut LivingBase) {
+    /// `SheepEntity.onEatingGrass`: the wool grows back; a lamb grows by 60 seconds.
+    fn sheep_on_eating_grass(&mut self, e: &mut EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx) {
         if let Loot::Sheep { sheared, .. } = &mut l.loot {
             *sheared = false;
         }
+        if l.baby {
+            // growUp(60): at most 0
+            let a = (ax.age + 60 * 20).min(0);
+            self.set_breeding_age(e, l, ax.kind, &mut ax.age, a);
+        }
+    }
+
+    /// `PassiveEntity.setBreedingAge(age)`: synced data 12, and the size (half while a baby); growing moves the box
+    /// back by the width it gained (`Entity.setSize`, after the first tick).
+    pub(super) fn set_breeding_age(&mut self, e: &mut EntityBase, l: &mut LivingBase, kind: MobKind, age: &mut i32, new: i32) {
+        *age = new;
+        l.baby = new < 0;
+        let (w, h) = animal_size(kind);
+        let scale = if l.baby { 0.5f32 } else { 1.0f32 };
+        let old = e.width;
+        e.set_size(w * scale, h * scale);
+        if e.width > old && !e.first_tick {
+            let d = (old - e.width) as f64;
+            self.living_move_by(e, l, d, 0.0, d);
+        }
+    }
+
+    /// `AnimalBreedGoal.findMate`: the nearest of its kind in love within 8 (`canBreedWith`; strictly nearer wins).
+    fn find_mate(&mut self, e: &EntityBase, kind: MobKind) -> Option<u64> {
+        let b = e.shape.grown(8.0, 8.0, 8.0);
+        let mut best = f64::MAX;
+        let mut found = None;
+        for id in self.entities_in_box(Some(e.id), &b) {
+            let Some(Entity::PathMob(o)) = self.entity_map.get(&id) else { continue };
+            if o.kind != kind || o.in_love <= 0 {
+                continue;
+            }
+            let (dx, dy, dz) = (e.x - o.base.x, e.y - o.base.y, e.z - o.base.z);
+            let d = dx * dx + dy * dy + dz * dz;
+            if d < best {
+                best = d;
+                found = Some(id);
+            }
+        }
+        found
+    }
+
+    /// `AnimalBreedGoal.breed`: the child (`makeChild`: a lamb's colour mixes its parents' dyes), both parents 6000
+    /// and out of love, the child -24000 at the animal's position, the hearts' draws (the animal's Random) and an orb
+    /// of 1 to 7.
+    fn animal_breed(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, mate: u64) {
+        let mut child = self.new_animal(ax.kind, 0.0, 0.0, 0.0);
+        if ax.kind == MobKind::Sheep {
+            let color = |l: &Loot| match l {
+                Loot::Sheep { color, .. } => *color,
+                _ => unreachable!(),
+            };
+            let mine = 15 - color(&l.loot);
+            let theirs = match self.entity_map.get(&mate) {
+                Some(Entity::PathMob(o)) => 15 - color(&o.living.loot),
+                _ => unreachable!(),
+            };
+            let grid = [Some(crate::item::ItemStack::new(351, 1, mine)), Some(crate::item::ItemStack::new(351, 1, theirs))];
+            let mixed = crate::crafting::result(&crate::crafting::Grid { width: 2, height: 1, items: &grid }).expect("a dye mix");
+            let dye = match mixed {
+                Some(r) if r.id == 351 => r.metadata,
+                _ => {
+                    if self.random.next_boolean() {
+                        mine
+                    } else {
+                        theirs
+                    }
+                }
+            };
+            child.living.loot = Loot::Sheep { sheared: false, color: 15 - dye };
+        }
+        ax.age = 6000;
+        l.baby = false;
+        if let Some(Entity::PathMob(o)) = self.entity_map.get_mut(&mate) {
+            o.age = 6000;
+            o.living.baby = false;
+        }
+        ax.in_love = 0;
+        if let Some(Entity::PathMob(o)) = self.entity_map.get_mut(&mate) {
+            o.in_love = 0;
+        }
+        let PathMob { base, living, age, kind, .. } = &mut child;
+        let k = *kind;
+        self.set_breeding_age(base, living, k, age, -24000);
+        Self::set_position_and_angles(&mut child.base, &mut child.living, e.x, e.y, e.z, 0.0, 0.0);
+        self.add_entity(Entity::PathMob(child));
+        for _ in 0..7 {
+            l.random.next_gaussian();
+            l.random.next_gaussian();
+            l.random.next_gaussian();
+            l.random.next_float();
+            l.random.next_float();
+            l.random.next_float();
+        }
+        let xp = l.random.next_int_bounded(7) + 1;
+        let o = crate::entity::XpOrbEntity::new(e.x, e.y, e.z, xp, self.entity_randoms);
+        self.add_entity(Entity::XpOrb(o));
     }
 
     /// `GoalSelector.canUse`: no active goal of lower or equal priority shares a control bit (the higher ones can
@@ -1890,7 +2057,7 @@ impl World {
         true
     }
 
-    fn goal_can_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &mut Goal) -> bool {
+    fn goal_can_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &mut Goal, ax: &AnimalCtx) -> bool {
         match goal {
             Goal::Swim => l.in_water || self.is_in_lava(e),
             // no attacker (damage never has one here); burning: a spot within 5 x 4 favoured by the kind
@@ -1905,7 +2072,41 @@ impl World {
                 true
             }
             // no rider; not in love; an adult
-            Goal::PlayerControl | Goal::AnimalBreed | Goal::FollowParent => false,
+            // no rider
+            Goal::PlayerControl => false,
+            Goal::AnimalBreed { mate, .. } => {
+                if ax.in_love <= 0 {
+                    return false;
+                }
+                *mate = self.find_mate(e, ax.kind);
+                mate.is_some()
+            }
+            // a child: the nearest adult of its kind within 8 x 4 (the last of equals), unless within 3
+            Goal::FollowParent { parent, .. } => {
+                if ax.age >= 0 {
+                    return false;
+                }
+                let b = e.shape.grown(8.0, 4.0, 8.0);
+                let mut best = f64::MAX;
+                let mut found = None;
+                for id in self.entities_in_box(Some(e.id), &b) {
+                    let Some(Entity::PathMob(o)) = self.entity_map.get(&id) else { continue };
+                    if o.kind != ax.kind || o.age < 0 {
+                        continue;
+                    }
+                    let (dx, dy, dz) = (e.x - o.base.x, e.y - o.base.y, e.z - o.base.z);
+                    let d = dx * dx + dy * dy + dz * dz;
+                    if !(d > best) {
+                        best = d;
+                        found = Some(id);
+                    }
+                }
+                if found.is_none() || best < 9.0 {
+                    return false;
+                }
+                *parent = found;
+                true
+            }
             Goal::Tempt { .. } => self.tempt_can_start(e, goal),
             Goal::WanderAround { target, .. } => {
                 if l.far_from_player_ticks >= 100 {
@@ -1978,8 +2179,8 @@ impl World {
                 false
             }
             Goal::EatGrass { .. } => {
-                // not a baby: 1 in 1000
-                if l.random.next_int_bounded(1000) != 0 {
+                // a baby 1 in 50, else 1 in 1000
+                if l.random.next_int_bounded(if l.baby { 50 } else { 1000 }) != 0 {
                     return false;
                 }
                 let (x, y, z) = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
@@ -1992,8 +2193,23 @@ impl World {
         }
     }
 
-    fn goal_should_continue(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &mut Goal) -> bool {
+    fn goal_should_continue(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &mut Goal, ax: &AnimalCtx) -> bool {
+        let _ = ax;
         match goal {
+            Goal::AnimalBreed { mate, timer, .. } => {
+                let m = mate.expect("started with a mate");
+                self.entity_alive(m) && matches!(self.entity_map.get(&m), Some(Entity::PathMob(o)) if o.in_love > 0) && *timer < 60
+            }
+            Goal::FollowParent { parent, .. } => {
+                let p = parent.expect("started with a parent");
+                if !self.entity_alive(p) {
+                    return false;
+                }
+                let o = self.entity_map[&p].base();
+                let (dx, dy, dz) = (e.x - o.x, e.y - o.y, e.z - o.z);
+                let d = dx * dx + dy * dy + dz * dz;
+                !(d < 9.0) && !(d > 256.0)
+            }
             // not scared by movement: canStart again
             Goal::Tempt { .. } => self.tempt_can_start(e, goal),
             Goal::LookAtPlayer { range, target, look_time } => {
@@ -2017,6 +2233,11 @@ impl World {
 
     fn goal_stop(goal: &mut Goal, nav: &mut Navigation) {
         match goal {
+            Goal::AnimalBreed { mate, timer, .. } => {
+                *mate = None;
+                *timer = 0;
+            }
+            Goal::FollowParent { parent, .. } => *parent = None,
             Goal::Tempt { delay, player, active, in_water, .. } => {
                 *player = None;
                 nav.path = None;
@@ -2033,6 +2254,8 @@ impl World {
 
     fn goal_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, goal: &mut Goal) {
         match goal {
+            Goal::AnimalBreed { .. } => {}
+            Goal::FollowParent { delay, .. } => *delay = 0,
             Goal::Tempt { player, target, active, in_water, .. } => {
                 let (x, y, z, _) = self.player_state(player.expect("started with a player"));
                 *target = (x, y, z);

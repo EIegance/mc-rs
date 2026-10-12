@@ -101,4 +101,45 @@ impl World {
         }
         self.entity_map.insert(target, t);
     }
+
+    /// `PlayerEntity.interact(target)` (a right-click on an entity): `MobEntity.interact` (leads and name tags: not
+    /// ported), the kind's `interactMob` - an animal fed its breeding item (wheat; carrots for pigs; seeds for chickens)
+    /// at age 0 and out of love: one used up (not in creative), love for 600 ticks, entity event 18. Milking, shearing,
+    /// saddles and spawn eggs are not ported; otherwise nothing happens.
+    pub fn player_interact_entity(&mut self, p: &mut PlayerEntity, target: u64) {
+        let sel = p.selected_slot as usize;
+        let held = p.inventory.items[sel].as_ref().map(|s| s.id);
+        let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&target) else {
+            assert!(held.is_none() || !matches!(self.entity_map.get(&target), Some(Entity::Bat(_))), "using an item on a bat is not ported");
+            return;
+        };
+        let Some(id) = held else { return };
+        assert!(id != 420 && id != 421, "leads and name tags on mobs are not ported");
+        let kind = m.kind;
+        let breeding = match kind {
+            MobKind::Pig => id == 391,
+            MobKind::Chicken => matches!(id, 295 | 361 | 362 | 372),
+            MobKind::Cow | MobKind::Sheep => id == 296,
+            _ => false,
+        };
+        assert!(!(kind == MobKind::Cow && id == 325), "milking a cow is not ported");
+        assert!(!(kind == MobKind::Sheep && id == 359), "shearing a sheep is not ported");
+        assert!(!(kind == MobKind::Pig && id == 329), "saddling a pig is not ported");
+        assert!(!(kind == MobKind::Zombie && id == 322), "curing a zombie villager is not ported");
+        if breeding && m.age == 0 && m.in_love <= 0 {
+            if !p.abilities.creative_mode {
+                let st = p.inventory.items[sel].as_mut().expect("held");
+                st.size -= 1;
+                if st.size <= 0 {
+                    p.inventory.items[sel] = None;
+                }
+            }
+            // lovePlayer: 600 ticks, no walk target, entity event 18
+            m.in_love = 600;
+            let nid = m.base.network_id;
+            self.entity_notify(EntityEvent::Status { entity: nid, status: 18 });
+            return;
+        }
+        assert!(id != 383, "spawn eggs on mobs are not ported");
+    }
 }
