@@ -20,3 +20,6 @@ raw-window-handle = "0.6.2"
 png = "0.18.1"
 serde_json = "1.0.151"
 zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
