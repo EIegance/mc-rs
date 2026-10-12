@@ -1,8 +1,8 @@
 """Hand-written mutants for D122 (creepers: ignite goal, fuse, explosion damage / packet)."""
 MUTS = [
     ('crates/mc-core/src/world/mobs.rs', '        dx * dx + dy * dy + dz * dz < 9.0\n    }', '        dx * dx + dy * dy + dz * dz < 4.0\n    }'),
-    ('crates/mc-core/src/world/mobs.rs', '                        if dx * dx + dy * dy + dz * dz > 49.0 {', '                        if dx * dx + dy * dy + dz * dz > 25.0 {'),
-    ('crates/mc-core/src/world/mobs.rs', '                        } else if !self.mob_can_see(e, l, t) {\n                            l.creeper_dir = -1;', '                        } else if self.mob_can_see(e, l, t) {\n                            l.creeper_dir = -1;'),
+    ('crates/mc-core/src/world/mobs.rs', 'if dx * dx + dy * dy + dz * dz > 49.0 ||', 'if dx * dx + dy * dy + dz * dz > 25.0 ||'),
+    ('crates/mc-core/src/world/mobs.rs', '> 49.0 || !self.mob_can_see(e, l, t)', '> 49.0 || self.mob_can_see(e, l, t)'),
     ('crates/mc-core/src/world/mobs.rs', '                if fuse >= c.creeper_fuse_time {', '                if fuse > c.creeper_fuse_time {'),
     ('crates/mc-core/src/world/mobs.rs', '                if dir > 0 && fuse == 0 {', '                if dir > 0 && fuse == 1 {'),
     ('crates/mc-core/src/world/mobs.rs', '"random.fuse", 1.0f32, 0.5f32', '"random.fuse", 1.0f32, 0.6f32'),

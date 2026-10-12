@@ -15,6 +15,9 @@ use crate::entity::{Aabb, Entity, MobKind, PrimedTntEntity};
 use crate::math_helper::{floor_d, sqrt_d};
 use mc_jvm::JavaHashMap;
 
+/// A hurt player's entity id and its velocity change (`Explosion.damagedPlayers`).
+type PlayerVelocity = (u64, (f64, f64, f64));
+
 /// A face and a point.
 type Hit = (i32, (f64, f64, f64));
 
@@ -100,7 +103,7 @@ impl World {
     /// `power * (0.7 + nextFloat * 0.6)` (World.random) losing `(resistance / 5 + 0.3) * 0.3` per solid block and 0.225
     /// per 0.3 step; the positions reached with strength left, as a `HashSet` (its iteration order is the blast
     /// order). Then every entity within twice the power is hurt and pushed by `(1 - distance) * density`.
-    fn explosion_damage_entities(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32) -> (Vec<BlockPos>, Vec<(u64, (f64, f64, f64))>) {
+    fn explosion_damage_entities(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32) -> (Vec<BlockPos>, Vec<PlayerVelocity>) {
         let range = 16;
         let mut set: JavaHashMap<(), BlockPos> = JavaHashMap::new();
         for i in 0..range {

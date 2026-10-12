@@ -2086,13 +2086,7 @@ impl World {
                     Some(t) => {
                         let (tx, ty, tz, ..) = self.target_body(t).expect("the target of a creeper that left the world is not ported");
                         let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
-                        if dx * dx + dy * dy + dz * dz > 49.0 {
-                            l.creeper_dir = -1;
-                        } else if !self.mob_can_see(e, l, t) {
-                            l.creeper_dir = -1;
-                        } else {
-                            l.creeper_dir = 1;
-                        }
+                        l.creeper_dir = if dx * dx + dy * dy + dz * dz > 49.0 || !self.mob_can_see(e, l, t) { -1 } else { 1 };
                     }
                 },
                 Goal::LookAround { dx, dz, time } => {
