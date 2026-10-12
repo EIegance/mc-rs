@@ -167,6 +167,7 @@ impl World {
                     self.set_block_with_metadata(x, y, z, 0, 0, 2);
                 }
             }
+            26 => self.bed_neighbor_changed(x, y, z),
             other => panic!("neighborChanged of block {other} not ported yet"),
         }
     }

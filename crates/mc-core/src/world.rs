@@ -29,6 +29,7 @@ mod drops;
 mod entities;
 mod chunk_cache;
 mod players;
+mod beds;
 pub mod storage;
 pub mod mining;
 pub mod chests;
@@ -210,6 +211,13 @@ pub enum EntityEvent {
     /// `ServerWorld.explode`: an `ExplosionPacket` to every player within 64 blocks, with the destroyed blocks and that
     /// player's own velocity change (the oldest entry of [`World::explosions`]).
     Explosion,
+    /// `ServerPlayerEntity.addMessage(key)`: a chat packet with the translated key, to the player.
+    Message { player: u64, key: &'static str },
+    /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)`, its network part (the entity was already moved).
+    Teleport { player: u64, x: f64, y: f64, z: f64, yaw: f32, pitch: f32 },
+    /// `ServerPlayerEntity.trySleep` succeeded: the `PlayerSleepPacket` to the trackers, the teleport, the packet again
+    /// to the player.
+    Sleep { player: u64, x: i32, y: i32, z: i32, px: f64, py: f64, pz: f64, yaw: f32, pitch: f32 },
 }
 
 /// What an `ExplosionPacket` carries: the position, the power, the destroyed blocks and the velocity change of each
@@ -338,6 +346,8 @@ pub struct World {
     pub mob_griefing: bool,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
     pub explosions: std::collections::VecDeque<ExplosionRecord>,
+    /// `ServerWorld.allPlayersSleeping`.
+    pub all_players_sleeping: bool,
     /// The date `World.getCalendar()` gives (month 1-12, day): bats spawn more easily around Halloween.
     pub calendar: (i32, i32),
     /// `NaturalSpawner.mobSpawningChunks` (its table outlives `clear()`), identity hashes for its new keys (or the
@@ -499,6 +509,7 @@ impl World {
             do_mob_spawning: true,
             mob_griefing: true,
             explosions: std::collections::VecDeque::new(),
+            all_players_sleeping: false,
             calendar: (1, 1),
             spawn_chunks: mc_jvm::JavaHashMap::new(),
             spawn_identities: Default::default(),

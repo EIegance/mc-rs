@@ -55,6 +55,14 @@ enum Drop {
 
 fn drop_rule(id: i32, meta: i32) -> Drop {
     match id {
+        // BedBlock: the head drops nothing, the foot the bed item
+        26 => {
+            if meta & 8 != 0 {
+                Drop::Nothing
+            } else {
+                Drop::Item(355, 0)
+            }
+        }
         // StoneBlock -> cobblestone; GrassBlock -> dirt; plain blocks drop themselves (damage 0)
         1 => Drop::Item(4, 0),
         2 | 3 => Drop::Item(3, 0),
