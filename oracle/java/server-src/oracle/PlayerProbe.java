@@ -134,6 +134,29 @@ final class PlayerProbe {
         return pk;
     }
 
+    static int[] signAt;
+    static int[] wallAt;
+    static int signCount;
+
+    /** A SignUpdatePacket (client to server): the position of the sign's block entity and its four lines. */
+    static Packet signText(int x, int y, int z, String a, String b, String c, String d) {
+        net.minecraft.network.packet.SignUpdatePacket pk = new net.minecraft.network.packet.SignUpdatePacket();
+        pk.x = x;
+        pk.y = y;
+        pk.z = z;
+        pk.lines = new String[]{a, b, c, d};
+        return pk;
+    }
+
+    /** What the second player's client sends (recorded as clientpkt2). */
+    static void queue2(Fake conn, List<String> lines, int tick, Packet pk) throws Exception {
+        conn.incoming.add(new Object[]{tick, pk});
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        bo.write(pk.getId());
+        pk.write(new DataOutputStream(bo));
+        lines.add("clientpkt2 i:" + tick + " " + ServerProbe.hex(bo.toByteArray()));
+    }
+
     static void queue(Fake conn, List<String> lines, int tick, Packet pk) throws Exception {
         conn.incoming.add(new Object[]{tick, pk});
         java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
@@ -754,6 +777,139 @@ final class PlayerProbe {
                     queue(conn, lines, i, pie);
                 }
             }
+            if (variant.equals("signs")) {
+                // the client sends a move packet every tick (at 15 it also turns to yaw 200)
+                if (i == 1) {
+                    queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+                    world.getGameRules().set("doMobSpawning", "false");
+                } else if (i == 15) {
+                    queue(conn, lines, 15, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, 200.0F, p.pitch, true));
+                } else if (i == 62) {
+                    // a yaw whose rotation (yaw + 180) * 16 / 360 + 0.5 rounds up in float arithmetic (9) and down in double (8)
+                    queue(conn, lines, 62, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, Float.intBitsToFloat(0x4133fffc), p.pitch, true));
+                } else {
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    new DataOutputStream(bo).writeBoolean(true);
+                    Packet mv = new net.minecraft.network.packet.PlayerMovePacket();
+                    mv.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
+                    queue(conn, lines, i, mv);
+                }
+                if (i == 2) {
+                    // signs; the first goes on the top of the block below a spot 2 away at the player's feet (a standing sign), the
+                    // second on the side of a solid block at the player's feet (a wall sign), more on the other faces of that
+                    // block, and one on top of the first sign; exactly as many as will be placed
+                    int px = net.minecraft.util.math.MathHelper.floor(p.x), fy = net.minecraft.util.math.MathHelper.floor(p.y), pz = net.minecraft.util.math.MathHelper.floor(p.z);
+                    int[][] offs = {{2, 0}, {0, 2}, {-2, 0}, {0, -2}, {2, 1}, {1, 2}, {-2, 1}, {-1, 2}, {2, -1}, {-1, -2}, {1, -2}, {-2, -1}};
+                    signAt = null;
+                    for (int[] o : offs) {
+                        int bx = px + o[0], bz = pz + o[1];
+                        if (world.getMaterial(bx, fy - 1, bz).isSolid() && world.getBlock(bx, fy, bz) == 0 && world.getBlock(bx, fy + 1, bz) == 0) {
+                            signAt = new int[]{bx, fy - 1, bz};
+                            break;
+                        }
+                    }
+                    lines.add("signspot1 i:" + signAt[0] + " i:" + signAt[1] + " i:" + signAt[2] + " i:" + world.getBlock(signAt[0], signAt[1], signAt[2]));
+                    // the wall: a solid block at the player's feet level with air next to it (face 2 north, 3 south, 4 west, 5 east)
+                    int[][] dirs = {{0, -1, 2}, {0, 1, 3}, {-1, 0, 4}, {1, 0, 5}};
+                    int[][] offs2 = {{2, 0}, {-2, 0}, {0, 2}, {0, -2}, {2, 1}, {-2, 1}, {1, 2}, {-1, 2}, {2, -1}, {-2, -1}, {1, -2}, {-1, -2}, {3, 0}, {-3, 0}, {0, 3}, {0, -3}, {3, 1}, {-3, 1}, {1, 3}, {-1, 3}, {3, -1}, {-3, -1}, {1, -3}, {-1, -3}};
+                    wallAt = null;
+                    for (int[] o : offs2) {
+                        int bx = px + o[0], bz = pz + o[1];
+                        if (!world.getMaterial(bx, fy, bz).isSolid()) continue;
+                        for (int[] d : dirs) {
+                            int sx = bx + d[0], sz = bz + d[1];
+                            if (world.getBlock(sx, fy, sz) != 0 || sx == signAt[0] && sz == signAt[2] || sx == px && sz == pz) continue;
+                            if (wallAt == null) wallAt = new int[]{bx, fy, bz, d[2]};
+                        }
+                        if (wallAt != null) break;
+                    }
+                    int count = 2;
+                    if (wallAt != null) {
+                        lines.add("signspot2 i:" + wallAt[0] + " i:" + wallAt[1] + " i:" + wallAt[2] + " i:" + wallAt[3] + " i:" + world.getBlock(wallAt[0], wallAt[1], wallAt[2]));
+                        count++;
+                        // the other faces of the wall's block: accepted when the place next to it is air or replaceable
+                        for (int f : new int[]{2, 3, 4, 5, 1}) {
+                            if (f == wallAt[3]) continue;
+                            int tx = wallAt[0] + (f == 4 ? -1 : f == 5 ? 1 : 0), ty = wallAt[1] + (f == 1 ? 1 : 0), tz = wallAt[2] + (f == 2 ? -1 : f == 3 ? 1 : 0);
+                            boolean ok = world.getBlock(tx, ty, tz) == 0 || world.getMaterial(tx, ty, tz).isReplaceable();
+                            lines.add("signextra i:" + f + " i:" + tx + " i:" + ty + " i:" + tz + " i:" + (ok ? 1 : 0));
+                            if (ok) count++;
+                        }
+                    } else {
+                        lines.add("signspot2 none");
+                    }
+                    p.inventory.items[0] = new ItemStack(323, count, 0);
+                    lines.add("signcount i:" + count);
+                    signCount = count;
+                }
+                if (i == 3) {
+                    // a standing sign on the block below (the client sends the stack as it is after its own use)
+                    int left = signCount - 1;
+                    queue(conn, lines, 20, use(signAt[0], signAt[1], signAt[2], 1, 323, left, 0, 0.5F, 1.0F, 0.5F));
+                    // its text: the longest a line can be (15), a short one, empty ones
+                    queue(conn, lines, 25, signText(signAt[0], signAt[1] + 1, signAt[2], "Hello", "exactly 15 char", "", "world"));
+                    // still editable by its editor
+                    queue(conn, lines, 30, signText(signAt[0], signAt[1] + 1, signAt[2], "again", "", "", ""));
+                    if (wallAt != null) {
+                        // the wall sign: on the side of the solid block
+                        int sx = wallAt[0], sz = wallAt[2];
+                        switch (wallAt[3]) {
+                            case 2: sz--; break;
+                            case 3: sz++; break;
+                            case 4: sx--; break;
+                            default: sx++; break;
+                        }
+                        left--;
+                        queue(conn, lines, 50, use(wallAt[0], wallAt[1], wallAt[2], wallAt[3], 323, left, 0, 0.5F, 0.5F, 0.5F));
+                        // the other faces of that block (the top one makes a standing sign on it)
+                        int at = 51;
+                        for (int f : new int[]{2, 3, 4, 5, 1}) {
+                            if (f == wallAt[3]) continue;
+                            int tx = wallAt[0] + (f == 4 ? -1 : f == 5 ? 1 : 0), ty = wallAt[1] + (f == 1 ? 1 : 0), tz = wallAt[2] + (f == 2 ? -1 : f == 3 ? 1 : 0);
+                            if (world.getBlock(tx, ty, tz) == 0 || world.getMaterial(tx, ty, tz).isReplaceable()) left--;
+                            queue(conn, lines, at++, use(wallAt[0], wallAt[1], wallAt[2], f, 323, left, 0, 0.5F, 0.5F, 0.5F));
+                        }
+                        // characters outside font.txt: a section sign, CJK, a backtick; and the ones that are in it
+                        queue(conn, lines, 56, signText(sx, wallAt[1], sz, "caf\u00e9 \u00c7\u00fc\u2302", "bad \u00a7 char", "\u4e2d\u6587", "tick`quote'"));
+                        // a click on the underside of the wall's block is refused (face 0)
+                        queue(conn, lines, 60, use(wallAt[0], wallAt[1], wallAt[2], 0, 323, left, 0, 0.5F, 0.0F, 0.5F));
+                    }
+                    // a sign on top of a sign (a sign's material is solid): the first sign's top face; the stack is then empty
+                    left--;
+                    queue(conn, lines, 65, use(signAt[0], signAt[1] + 1, signAt[2], 1, 323, left, 0, 0.5F, 1.0F, 0.5F));
+                    queue(conn, lines, 68, signText(signAt[0], signAt[1] + 2, signAt[2], "top", "of", "a", "sign"));
+                    // the first sign's editor once more (after the other player's attempt), and an update for a block that is no sign
+                    queue(conn, lines, 80, signText(signAt[0], signAt[1] + 1, signAt[2], "back", "to", "the", "editor"));
+                    queue(conn, lines, 85, signText(signAt[0], signAt[1], signAt[2], "not", "a", "sign", "x"));
+                    // the bare hand digs the block under the first sign (the sign breaks, and the one on it with it), then the
+                    // wall's block (the wall sign breaks): the swings and the finish as the client sends them
+                    int[][] digs = {{90, signAt[0], signAt[1], signAt[2]}, {110, wallAt == null ? 0 : wallAt[0], wallAt == null ? 0 : wallAt[1], wallAt == null ? 0 : wallAt[2]}};
+                    for (int[] d : digs) {
+                        if (d[0] == 110 && wallAt == null) continue;
+                        queue(conn, lines, d[0], hand(0, d[1], d[2], d[3], 1));
+                        for (int t = d[0]; t < d[0] + 15; t++) queue(conn, lines, t, new net.minecraft.network.packet.EntityAnimationPacket(p, 1));
+                        queue(conn, lines, d[0] + 15, hand(2, d[1], d[2], d[3], 1));
+                    }
+                    // an update for the position of the broken sign
+                    queue(conn, lines, 130, signText(signAt[0], signAt[1] + 1, signAt[2], "gone", "", "", ""));
+                }
+                if (i == 41) {
+                    // the second player tries to change the first sign and the wall sign (it is not their editor), and sends a
+                    // position in no loaded chunk
+                    queue2(conn2, lines, 70, signText(signAt[0], signAt[1] + 1, signAt[2], "stolen", "", "", ""));
+                    if (wallAt != null) {
+                        int sx = wallAt[0], sz = wallAt[2];
+                        switch (wallAt[3]) {
+                            case 2: sz--; break;
+                            case 3: sz++; break;
+                            case 4: sx--; break;
+                            default: sx++; break;
+                        }
+                        queue2(conn2, lines, 72, signText(sx, wallAt[1], sz, "stolen", "too", "", ""));
+                    }
+                    queue2(conn2, lines, 74, signText(signAt[0] + 100000, signAt[1], signAt[2], "far", "", "", ""));
+                }
+            }
             if (variant.equals("shear")) {
                 // the client sends a move packet every tick
                 if (i == 1) {
@@ -949,7 +1105,7 @@ final class PlayerProbe {
                     lines.add("clientpkt2 i:60 " + ServerProbe.hex(bo.toByteArray()));
                 }
             }
-            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat") || variant.equals("furnace") || variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning") || variant.equals("attack") || variant.equals("breed") || variant.equals("shear")) && i == 40) {
+            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat") || variant.equals("furnace") || variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning") || variant.equals("attack") || variant.equals("breed") || variant.equals("shear") || variant.equals("signs")) && i == 40) {
                 // a second player logs in between ticks 39 and 40 (its login packets are recorded at tick 40)
                 conn2 = new Fake(lines, tick, "sent2");
                 ServerPlayerEntity p2 = new ServerPlayerEntity(server, world, "probe2", new ServerPlayerInteractionManager(world));
@@ -1020,7 +1176,7 @@ final class PlayerProbe {
                 }
                 lines.add(so.toString());
             }
-            if (variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning") || variant.equals("attack") || variant.equals("breed") || variant.equals("shear")) {
+            if (variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning") || variant.equals("attack") || variant.equals("breed") || variant.equals("shear") || variant.equals("signs")) {
                 // every non-player entity's state after the tick: estate i:tick i:nid d:x y z vx vy vz f:yaw pitch [f:headYaw]
                 for (Object o : world.entities) {
                     Entity e = (Entity) o;

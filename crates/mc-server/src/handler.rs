@@ -315,6 +315,11 @@ impl Net {
                 p.read(&mut r).expect("a well-formed packet");
                 return self.handle_player_use(world, idx, &p);
             }
+            130 => {
+                let mut p = mc_net::packets::SignUpdate::default();
+                p.read(&mut r).expect("a well-formed packet");
+                return self.handle_sign_update(world, idx, &p);
+            }
             18 => {
                 let mut p = mc_net::packets_gen::EntityAnimation::default();
                 p.read(&mut r).expect("a well-formed packet");

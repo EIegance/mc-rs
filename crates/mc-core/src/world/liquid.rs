@@ -144,6 +144,7 @@ impl World {
                 }
             }
             51 => self.fire_neighbor_changed(x, y, z),
+            63 | 68 => self.sign_neighbor_changed(x, y, z, id),
             23 | 158 => self.dispenser_neighbor_changed(x, y, z, id),
             46 => self.tnt_check(x, y, z),
             66 | 27 | 28 | 157 => self.rail_neighbor_changed(x, y, z, _neighbor),

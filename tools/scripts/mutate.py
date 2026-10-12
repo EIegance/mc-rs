@@ -41,6 +41,7 @@ def main(argv):
     ap.add_argument("--cmd")
     ap.add_argument("--test", action="append", default=[], help="PACKAGE/TESTFILE (repeatable)")
     ap.add_argument("-n", type=int, default=6, help="parallel worktrees")
+    ap.add_argument("--base", type=int, default=0, help="first worktree number (w<base>..): run two mutations at once")
     ap.add_argument("--timeout", type=int, default=1500)
     ap.add_argument("--testpar", help="testpar.py arguments: run those tests in parallel per mutant")
     ap.add_argument("-j", type=int, default=8, help="test processes per worktree with --testpar")
@@ -67,9 +68,9 @@ def main(argv):
         work[idx % a.n].append((idx, m))
 
     def worker(i, items):
-        d = worktree.prepare(f"w{i}", head)
+        d = worktree.prepare(f"w{a.base + i}", head)
         wenv = dict(env)
-        wenv["CARGO_TARGET_DIR"] = str(worktree.WT / f"target{i}")
+        wenv["CARGO_TARGET_DIR"] = str(worktree.WT / f"target{a.base + i}")
         res = []
         for idx, (f, old, new) in items:
             p = d / f

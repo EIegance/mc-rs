@@ -187,8 +187,10 @@ pub enum BlockEntity {
     Piston(MovingRef),
     /// `DropperBlockEntity` ("Dropper"): a dispenser's data.
     Dropper(DispenserBlockEntity),
-    /// `SignBlockEntity`: four lines (cut to 15 UTF-16 units when read).
-    Sign([JString; 4]),
+    /// `SignBlockEntity`: four lines (cut to 15 UTF-16 units when read), `editable` (true when created, false when read
+    /// from NBT, set false by nothing else here: the vanilla server leaves it true after an edit) and the `player` (the
+    /// entity id of the one who may edit it: set by `openSignEditor`).
+    Sign { lines: [JString; 4], editable: bool, player: Option<u64> },
     /// `NoteBlockBlockEntity` ("Music"): the note 0..24.
     /// `NoteBlockBlockEntity`: the note (0..24) and `powered` (not saved).
     Note { note: i8, powered: bool },
@@ -244,7 +246,7 @@ impl BlockEntity {
             // a trapped chest holds a plain chest entity
             146 => Some(BlockEntity::Chest(ChestBlockEntity::default())),
             158 => Some(BlockEntity::Dropper(DispenserBlockEntity::default())),
-            63 | 68 => Some(BlockEntity::Sign(std::array::from_fn(|_| JString::new()))),
+            63 | 68 => Some(BlockEntity::Sign { lines: std::array::from_fn(|_| JString::new()), editable: true, player: None }),
             25 => Some(BlockEntity::Note { note: 0, powered: false }),
             144 => Some(BlockEntity::Skull { skull_type: 0, rotation: 0, extra_type: JString::new() }),
             138 => Some(BlockEntity::Beacon { levels: -1, primary: 0, secondary: 0 }),
@@ -271,7 +273,7 @@ impl BlockEntity {
             BlockEntity::Furnace(_) => "Furnace",
             BlockEntity::Piston(_) => "Piston",
             BlockEntity::Dropper(_) => "Dropper",
-            BlockEntity::Sign(_) => "Sign",
+            BlockEntity::Sign { .. } => "Sign",
             BlockEntity::Note { .. } => "Music",
             BlockEntity::Skull { .. } => "Skull",
             BlockEntity::Beacon { .. } => "Beacon",
@@ -298,7 +300,7 @@ impl BlockEntity {
                 write_inventory(&mut nbt, &f.inventory, &f.custom_name, false);
             }
             BlockEntity::Dropper(d) => write_inventory(&mut nbt, &d.inventory, &d.custom_name, true),
-            BlockEntity::Sign(lines) => {
+            BlockEntity::Sign { lines, .. } => {
                 for (i, l) in lines.iter().enumerate() {
                     nbt.put(JString::from(format!("Text{}", i + 1).as_str()), Nbt::String(l.clone()));
                 }

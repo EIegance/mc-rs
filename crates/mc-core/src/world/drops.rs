@@ -108,6 +108,8 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         51 | 106 | 78 | 79 | 34 => Drop::Nothing,
         80 => Drop::Count(4, 332),
         81 => Drop::Item(81, 0),
+        // SignBlock: the sign item
+        63 | 68 => Drop::Item(323, 0),
         83 => Drop::Item(338, 0),
         18 => Drop::Leaves,
         127 => Drop::Cocoa,

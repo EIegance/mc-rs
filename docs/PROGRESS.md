@@ -3,6 +3,33 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 38b — 2026-10-12: the agent pipeline trial (D111-D113)
+
+### What changed
+- Pipeline (D111): `checked` profile, `tools/scripts/testpar.py` (every test its own process on all cores), `verify.py`
+  (snapshot worktree + both profiles + clippy, non-blocking), `mutate.py` (worktrees, incremental builds, `--testpar`,
+  `--base`), `oracle.py -j`; skills `/slice /verify /mutate /capture`, agents `porter` (Sonnet), `triage` (Haiku).
+- D112 shearing / milking / saddles, ported by a Sonnet porter from an Opus brief; D113 signs by a second porter in its
+  own worktree, in parallel.
+
+### Measured
+| Step | Before | Now |
+|---|---|---|
+| Full test suite (both profiles) | ~45 min debug + ~5 min release | 51-90 s build + 98-127 s tests |
+| Verify a commit (snapshot, + clippy) | - (blocked the tree) | 204-223 s, in the background |
+| Slice D112 (porter) | ~1.5-2.5 h of coordinator time per slice | 14.5 min, 178k Sonnet tokens, 63 tool calls, 1 test iteration |
+| Haiku chores | - | 73 s / 96k tokens (survivor list), 2.6 min / 107k tokens (25 mutants) |
+| Plan usage | - | 5-hour window 10% -> 15% for the whole trial; weekly unchanged at 22% |
+
+Old mutation survivors (menus, block interaction, chat) re-run against every mc-server suite: 52 of the first 54 still
+survive - they need new scenarios, not reruns (stopped; partial log kept).
+
+### Next 3 steps
+1. Shard the slowest tests (`oracle_shapes` 98 s, the long `oracle_ticks` circuits) so a full run is ~1 min.
+2. Split `PlayerProbe.java` variants into one class each (parallel porters collide there) and keep the coordinator
+   session small (fresh session every few slices: its context is the main Opus cost).
+3. Mutation schemata (all mutants compiled in once, picked by an environment variable) to drop the per-mutant build.
+
 ## Session 38 — 2026-10-12: damage, death, eating, furnaces, experience orbs, animals around players, natural spawning, attacks, breeding (D102-D110)
 
 ### What changed
