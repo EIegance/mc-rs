@@ -1,0 +1,360 @@
+//! The survival hazards of a player (D128): `Entity.baseTick` / `LivingEntity.baseTick` for a player (burning, lava, the
+//! void, suffocation, drowning), the hazards met while moving (cactus, fire), a fall, and the `DamageTracker` whose
+//! records make the death message (`CombatTracker`: the `death.fell.*` variants).
+//!
+//! A mob takes these through `living_take_damage`; a player must go through `player_take_damage` (the statistic, the
+//! spawn protection, the tracker, the death message), so the player has its own copies of the base tick and of the fall.
+
+use super::*;
+use crate::entity::{DamageRecord, Entity, HazardOp, MobKind, PlayerEntity};
+use crate::math_helper::{ceil_f, floor_d};
+use mining::PlayerDamage;
+
+/// `Entity.getDisplayName()` of a mob kind (`entity.<key>.name`, translated by the server's English language file).
+fn mob_name(k: MobKind) -> &'static str {
+    match k {
+        MobKind::Chicken => "Chicken",
+        MobKind::Pig => "Pig",
+        MobKind::Cow => "Cow",
+        MobKind::Sheep => "Sheep",
+        MobKind::Zombie => "Zombie",
+        MobKind::Skeleton => "Skeleton",
+        MobKind::Creeper => "Creeper",
+        MobKind::Spider => "Spider",
+        MobKind::Squid => "Squid",
+    }
+}
+
+/// `death.attack.<name>` as a static string (`name` is a `DamageSource.name`).
+fn attack_key(name: &str) -> &'static str {
+    match name {
+        "inFire" => "death.attack.inFire",
+        "onFire" => "death.attack.onFire",
+        "lava" => "death.attack.lava",
+        "inWall" => "death.attack.inWall",
+        "drown" => "death.attack.drown",
+        "starve" => "death.attack.starve",
+        "cactus" => "death.attack.cactus",
+        "explosion" => "death.attack.explosion",
+        "fall" => "death.attack.fall",
+        "outOfWorld" => "death.attack.outOfWorld",
+        "mob" => "death.attack.mob",
+        "arrow" => "death.attack.arrow",
+        "explosion.player" => "death.attack.explosion.player",
+        _ => panic!("the death message of damage source {name} is not ported"),
+    }
+}
+
+/// `death.attack.<name>.player` if the language file has it (`I18n.hasTranslation`).
+fn attack_player_key(name: &str) -> Option<&'static str> {
+    match name {
+        "inFire" => Some("death.attack.inFire.player"),
+        "onFire" => Some("death.attack.onFire.player"),
+        "lava" => Some("death.attack.lava.player"),
+        "drown" => Some("death.attack.drown.player"),
+        "cactus" => Some("death.attack.cactus.player"),
+        "explosion" => Some("death.attack.explosion.player"),
+        _ => None,
+    }
+}
+
+fn fell_accident_key(loc: Option<&'static str>) -> &'static str {
+    match loc {
+        None => "death.fell.accident.generic",
+        Some("ladder") => "death.fell.accident.ladder",
+        Some("vines") => "death.fell.accident.vines",
+        Some("water") => "death.fell.accident.water",
+        Some(other) => panic!("the fall location {other} is not ported"),
+    }
+}
+
+impl World {
+    /// `Entity.getDisplayName()` of the entity `id` (a mob; a player attacker is not ported).
+    fn attacker_name(&self, id: u64) -> &'static str {
+        match self.entity_map.get(&id) {
+            Some(Entity::PathMob(c)) => {
+                assert!(c.living.custom_name.is_empty(), "a named mob killing a player is not ported");
+                mob_name(c.kind)
+            }
+            Some(Entity::Bat(_)) => "Bat",
+            Some(Entity::Player(_)) => panic!("a player killing a player is not ported"),
+            other => panic!("an attacker of that kind is not ported: {:?}", other.map(|_| "entity")),
+        }
+    }
+
+    /// `PlayerEntity.baseTick` as the server runs it: `Entity.baseTick` (burning, lava, the void) and
+    /// `LivingEntity.baseTick` (suffocation, drowning, the timers), each damage through `player_take_damage`.
+    pub(super) fn player_base_tick(&mut self, p: &mut PlayerEntity) {
+        {
+            let (e, l) = (&mut p.base, &mut p.living);
+            l.last_attack_animation_progress = l.attack_animation_progress;
+            // Entity.baseTick
+            l.last_x = e.x;
+            l.last_y = e.y;
+            l.last_z = e.z;
+            l.last_pitch = l.pitch;
+            l.last_yaw = e.yaw;
+            // (portal: not in one; cooldown 0. Not sprinting.)
+            self.living_check_water_pub(e, l);
+        }
+        if p.base.on_fire_timer > 0 {
+            // not immune to fire: ON_FIRE 1 every 20 ticks
+            if p.base.on_fire_timer % 20 == 0 {
+                self.player_take_damage(p, PlayerDamage::OnFire, 1.0);
+            }
+            p.base.on_fire_timer -= 1;
+        }
+        if self.is_in_lava(&p.base) {
+            // takeLavaDamage: LAVA 4, on fire for 15 seconds; the fall halves
+            self.player_take_damage(p, PlayerDamage::Lava, 4.0);
+            if p.base.on_fire_timer < 300 {
+                p.base.on_fire_timer = 300;
+            }
+            p.base.fall_distance *= 0.5f32;
+        }
+        if p.base.y < -64.0 {
+            // voidTick (LivingEntity): OUT_OF_WORLD 4
+            self.player_take_damage(p, PlayerDamage::OutOfWorld, 4.0);
+        }
+        p.base.fire_flag = p.base.on_fire_timer > 0;
+        p.base.first_tick = false;
+        // LivingEntity.baseTick
+        // (PlayerEntity.isInWall: not while sleeping)
+        if p.living.is_alive(&p.base) && !p.living.sleeping && self.is_in_wall(&p.base, &p.living) {
+            self.player_take_damage(p, PlayerDamage::InWall, 1.0);
+        }
+        let invulnerable = p.abilities.invulnerable;
+        if p.living.is_alive(&p.base) && self.is_submerged_in_water(&p.base, &p.living) {
+            if !invulnerable {
+                // updateBreathUnderwater (no respiration, no water breathing): one less per tick; at -20 the air is
+                // reset, 8 bubbles' positions are drawn (3 float differences each) and DROWN 2 hurts
+                p.living.breath -= 1;
+                if p.living.breath == -20 {
+                    p.living.breath = 0;
+                    for _ in 0..8 {
+                        for _ in 0..3 {
+                            p.living.random.next_float();
+                            p.living.random.next_float();
+                        }
+                    }
+                    self.player_take_damage(p, PlayerDamage::Drown, 2.0);
+                }
+            }
+            p.base.on_fire_timer = 0;
+        } else {
+            p.living.breath = 300;
+        }
+        let (e, l) = (&mut p.base, &mut p.living);
+        l.last_tilt = l.tilt;
+        if l.attack_timer > 0 {
+            l.attack_timer -= 1;
+        }
+        if l.damaged_timer > 0 {
+            l.damaged_timer -= 1;
+        }
+        if l.invulnerable_timer > 0 {
+            l.invulnerable_timer -= 1;
+        }
+        if l.health <= 0.0 {
+            self.living_tick_post_death(e, l);
+        }
+        if l.player_hit_timer > 0 {
+            l.player_hit_timer -= 1;
+        } else {
+            l.attacking_player = None;
+        }
+        if let Some(a) = l.attacker {
+            if !self.entity_alive(a) {
+                l.attacker = None;
+                l.last_attacked_time = e.ticks;
+            }
+        }
+        // (no status effects: their synced data only)
+        l.last_total_walk_distance = l.total_walk_distance;
+        l.last_body_yaw = l.body_yaw;
+        l.last_head_yaw = l.head_yaw;
+        l.last_yaw = e.yaw;
+        l.last_pitch = l.pitch;
+    }
+
+    /// What `Entity.move` met on the way (cactus, fire, the fizz of a burning entity put out), taken in order.
+    pub(super) fn player_drain_hazards(&mut self, p: &mut PlayerEntity) {
+        let ops = match p.living.hazard_ops.as_mut() {
+            Some(v) if !v.is_empty() => std::mem::take(v),
+            _ => return,
+        };
+        for op in ops {
+            match op {
+                HazardOp::Cactus => {
+                    self.player_take_damage(p, PlayerDamage::Cactus, 1.0);
+                }
+                HazardOp::Fire => {
+                    self.player_take_damage(p, PlayerDamage::Fire, 1.0);
+                }
+                HazardOp::Fizz => {
+                    let r = &p.living.random;
+                    let pitch = 1.6f32 + (r.next_float() - r.next_float()) * 0.4f32;
+                    self.living_sound(&p.base, "random.fizz", 0.7f32, pitch);
+                }
+            }
+        }
+    }
+
+    /// `ServerPlayerEntity.handleFall(dy, onGround)` -> `LivingEntity.checkFallDamage` -> `Entity.checkFallDamage`:
+    /// water collisions when not in water, the landing block (farmland is not ported), then `takeFallDamage` on landing
+    /// or the distance grown.
+    pub fn player_check_fall(&mut self, p: &mut PlayerEntity, dy: f64, on_ground: bool) {
+        if !p.living.in_water {
+            self.living_check_water_pub(&mut p.base, &mut p.living);
+        }
+        if on_ground && p.base.fall_distance > 0.0 {
+            let id = self.block_under_feet(&p.base);
+            assert!(id != 60, "a player falling on farmland (trampling) is not ported");
+        }
+        if on_ground {
+            if p.base.fall_distance > 0.0 {
+                let d = p.base.fall_distance;
+                self.player_take_fall_damage(p, d);
+                p.base.fall_distance = 0.0;
+            }
+        } else if dy < 0.0 {
+            p.base.fall_distance = (p.base.fall_distance as f64 - dy) as f32;
+        }
+    }
+
+    /// `PlayerEntity.takeFallDamage` -> `LivingEntity.takeFallDamage`: the fall sound, FALL damage of
+    /// `ceil(distance - 3)`, the landing block's step sound.
+    fn player_take_fall_damage(&mut self, p: &mut PlayerEntity, distance: f32) {
+        if p.abilities.allow_flying {
+            return;
+        }
+        // (the fallen-centimetres statistic is local)
+        let d = ceil_f(distance - 3.0f32 - 0.0f32);
+        if d > 0 {
+            self.living_sound(&p.base, if d > 4 { "damage.fallbig" } else { "damage.fallsmall" }, 1.0f32, 1.0f32);
+            self.player_take_damage(p, PlayerDamage::Fall, d as f32);
+            let id = self.get_block(floor_d(p.base.x), floor_d(p.base.y - 0.2f32 as f64 - p.base.eye_height as f64), floor_d(p.base.z));
+            if id > 0 {
+                let s = &crate::block::by_id(id).expect("registered").sounds;
+                self.living_sound(&p.base, s.step_sound, s.volume * 0.5f32, s.pitch * 0.75f32);
+            }
+        }
+    }
+
+    /// `DamageTracker.recordDamage(source, health, damage)`.
+    pub(super) fn player_record_damage(&mut self, p: &mut PlayerEntity, source: PlayerDamage, health: f32, damage: f32) {
+        // resetStatus
+        let limit = if p.tracker.in_combat_with_mob { 300 } else { 100 };
+        if p.tracker.taking_damage && p.base.ticks - p.tracker.last_damage_time > limit {
+            p.tracker.records.clear();
+            p.tracker.taking_damage = false;
+            p.tracker.in_combat_with_mob = false;
+        }
+        // prepareForNextDamage
+        p.tracker.next_fall_location = None;
+        if self.is_climbing(&p.base, &p.living) {
+            let id = self.get_block(floor_d(p.base.x), floor_d(p.base.shape.min_y), floor_d(p.base.z));
+            if id == 65 {
+                p.tracker.next_fall_location = Some("ladder");
+            } else if id == 106 {
+                p.tracker.next_fall_location = Some("vines");
+            }
+        } else if p.living.in_water {
+            p.tracker.next_fall_location = Some("water");
+        }
+        let attacker = source.attacker().map(|id| (self.attacker_name(id), true, false));
+        let rec = DamageRecord { source, time: p.base.ticks, health, damage, fall_location: p.tracker.next_fall_location, fall_distance: p.base.fall_distance, attacker };
+        let combat = rec.attacker.is_some_and(|a| a.1);
+        p.tracker.records.push(rec);
+        p.tracker.last_damage_time = p.base.ticks;
+        p.tracker.taking_damage = true;
+        p.tracker.in_combat_with_mob |= combat;
+    }
+
+    /// `DamageTracker.getInitialAttacker()`.
+    fn initial_attacker(p: &PlayerEntity) -> Option<&'static str> {
+        let mut living: Option<&'static str> = None;
+        let mut player: Option<&'static str> = None;
+        let (mut living_damage, mut player_damage) = (0.0f32, 0.0f32);
+        for r in &p.tracker.records {
+            if let Some((name, is_living, is_player)) = r.attacker {
+                if is_player && (player.is_none() || r.damage > player_damage) {
+                    player_damage = r.damage;
+                    player = Some(name);
+                }
+                if is_living && (living.is_none() || r.damage > living_damage) {
+                    living_damage = r.damage;
+                    living = Some(name);
+                }
+            }
+        }
+        if player.is_some() && player_damage >= living_damage / 3.0f32 {
+            player
+        } else {
+            living
+        }
+    }
+
+    /// `LivingEntity.getLastAttacker()`: the tracker's initial attacker, else the attacking player, else the attacker.
+    fn last_attacker(&self, p: &PlayerEntity) -> Option<&'static str> {
+        if let Some(n) = Self::initial_attacker(p) {
+            return Some(n);
+        }
+        if let Some(id) = p.living.attacking_player {
+            return Some(self.attacker_name(id));
+        }
+        p.living.attacker.map(|id| self.attacker_name(id))
+    }
+
+    /// `DamageTracker.getDamageBeforeLargestFall()`: the index of the record. (The decompiled `var3` is never
+    /// updated: the second candidate, a fall location with damage over 5, is never returned.)
+    fn damage_before_largest_fall(p: &PlayerEntity) -> Option<usize> {
+        let mut var1: Option<usize> = None;
+        let mut fall = 0.0f32;
+        for (i, r) in p.tracker.records.iter().enumerate() {
+            let fd = if r.source == PlayerDamage::OutOfWorld { f32::MAX } else { r.fall_distance };
+            if (r.source == PlayerDamage::Fall || r.source == PlayerDamage::OutOfWorld) && fd > 0.0 && (var1.is_none() || fd > fall) {
+                var1 = Some(if i > 0 { i - 1 } else { i });
+                fall = fd;
+            }
+        }
+        if fall > 5.0f32 && var1.is_some() {
+            var1
+        } else {
+            None
+        }
+    }
+
+    /// `DamageTracker.getDeathMessage()`: the translation key and the attacker's name (the player's name is the first
+    /// argument, added by the server).
+    pub(super) fn player_death_message(&mut self, p: &PlayerEntity, _source: PlayerDamage) -> (&'static str, Option<&'static str>) {
+        let t = &p.tracker;
+        if t.records.is_empty() {
+            return ("death.attack.generic", None);
+        }
+        let before = Self::damage_before_largest_fall(p).map(|i| &t.records[i]);
+        let last = t.records.last().expect("a record");
+        let last_name = last.attacker.map(|a| a.0);
+        if let (Some(b), PlayerDamage::Fall) = (before, last.source) {
+            let before_name = b.attacker.map(|a| a.0);
+            if b.source == PlayerDamage::Fall || b.source == PlayerDamage::OutOfWorld {
+                (fell_accident_key(b.fall_location), None)
+            } else if before_name.is_some() && (last_name.is_none() || before_name != last_name) {
+                ("death.fell.assist", before_name)
+            } else if last_name.is_some() {
+                ("death.fell.finish", last_name)
+            } else {
+                ("death.fell.killer", None)
+            }
+        } else {
+            // DamageSource.getDeathMessage(entity)
+            match last.source {
+                PlayerDamage::Mob { .. } | PlayerDamage::Arrow { .. } | PlayerDamage::Explosion { source: Some(_) } => (attack_key(last.source.name()), last_name),
+                src => match (attack_player_key(src.name()), self.last_attacker(p)) {
+                    (Some(k), Some(a)) => (k, Some(a)),
+                    _ => (attack_key(src.name()), None),
+                },
+            }
+        }
+    }
+}

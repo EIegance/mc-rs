@@ -24,8 +24,8 @@ impl World {
         it.base.no_clip = self.push_away_from(&mut it.base, &mut it.random, x, mid_y, z);
         let (vx, vy, vz) = (it.base.velocity_x, it.base.velocity_y, it.base.velocity_z);
         let (damage, fizz) = self.move_entity(&mut it.base, vx, vy, vz, false);
-        for d in damage {
-            small_take_damage(&mut it.base, &mut it.health, d);
+        for _ in damage {
+            small_take_damage(&mut it.base, &mut it.health, 1.0);
         }
         if fizz {
             it.random.next_float();

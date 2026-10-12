@@ -458,16 +458,54 @@ pub enum PlayerDamage {
     OutOfWorld,
     /// `DamageSource.FALL`: bypasses armour.
     Fall,
+    /// `DamageSource.FIRE` ("inFire"): standing in fire or lava; armour applies.
+    Fire,
+    /// `DamageSource.ON_FIRE`: burning, bypasses armour.
+    OnFire,
+    /// `DamageSource.LAVA`: armour applies.
+    Lava,
+    /// `DamageSource.IN_WALL`: suffocating, bypasses armour.
+    InWall,
+    /// `DamageSource.DROWN`: bypasses armour (and `markDamaged` is not called).
+    Drown,
+    /// `DamageSource.STARVE`: bypasses armour.
+    Starve,
+    /// `DamageSource.CACTUS`: armour applies.
+    Cactus,
 }
 
 impl PlayerDamage {
-    fn name(self) -> &'static str {
+    /// `DamageSource.name`.
+    pub fn name(self) -> &'static str {
         match self {
-            PlayerDamage::OutOfWorld => "death.attack.outOfWorld",
-            PlayerDamage::Fall => "death.attack.fall",
-            PlayerDamage::Mob { .. } => panic!("a player killed by a mob is not ported"),
-            PlayerDamage::Arrow { .. } => panic!("a player killed by an arrow is not ported"),
-            PlayerDamage::Explosion { .. } => panic!("a player killed by an explosion is not ported"),
+            PlayerDamage::OutOfWorld => "outOfWorld",
+            PlayerDamage::Fall => "fall",
+            PlayerDamage::Mob { .. } => "mob",
+            PlayerDamage::Arrow { .. } => "arrow",
+            PlayerDamage::Explosion { source: Some(_) } => "explosion.player",
+            PlayerDamage::Explosion { source: None } => "explosion",
+            PlayerDamage::Fire => "inFire",
+            PlayerDamage::OnFire => "onFire",
+            PlayerDamage::Lava => "lava",
+            PlayerDamage::InWall => "inWall",
+            PlayerDamage::Drown => "drown",
+            PlayerDamage::Starve => "starve",
+            PlayerDamage::Cactus => "cactus",
+        }
+    }
+
+    /// `DamageSource.bypassesArmor()` (those also have exhaustion 0 instead of 0.3).
+    pub fn bypasses_armor(self) -> bool {
+        matches!(self, PlayerDamage::OutOfWorld | PlayerDamage::Fall | PlayerDamage::OnFire | PlayerDamage::InWall | PlayerDamage::Drown | PlayerDamage::Starve)
+    }
+
+    /// `source.getAttacker()`: the attacking entity's id (the mob, the arrow's shooter, the explosion's source).
+    pub fn attacker(self) -> Option<u64> {
+        match self {
+            PlayerDamage::Mob { id, .. } => Some(id),
+            PlayerDamage::Arrow { shooter, .. } => Some(shooter),
+            PlayerDamage::Explosion { source: Some((id, _, _)) } => Some(id),
+            _ => None,
         }
     }
 }
@@ -482,15 +520,18 @@ impl World {
         if p.base.invulnerable || p.abilities.invulnerable && source != PlayerDamage::OutOfWorld {
             return false;
         }
-        // ServerPlayerEntity: spawn protection (pvp and fall: not the case)
-        if p.spawn_protection_ticks > 0 && source != PlayerDamage::OutOfWorld {
+        // ServerPlayerEntity: spawn protection, but not against the void nor (on a dedicated server with pvp on: the
+        // probe's) a fall
+        if p.spawn_protection_ticks > 0 && source != PlayerDamage::OutOfWorld && source != PlayerDamage::Fall {
             return false;
         }
         p.living.far_from_player_ticks = 0;
         if p.living.health <= 0.0 {
             return false;
         }
-        // (a sleeping player would wake up: no beds are ported)
+        if p.living.sleeping {
+            self.player_wake_up(p, true, true, false);
+        }
         // DamageSource.isScaledWithDifficulty: a living attacker that is not a player
         if matches!(source, PlayerDamage::Mob { .. } | PlayerDamage::Explosion { .. }) {
             if self.difficulty == 0 {
@@ -539,7 +580,9 @@ impl World {
         if fresh {
             self.entity_notify(EntityEvent::Status { entity: nid, status: 2 });
             // markDamaged: knockback resistance 0
-            p.base.damaged = p.living.random.next_double() >= 0.0;
+            if source != PlayerDamage::Drown {
+                p.base.damaged = p.living.random.next_double() >= 0.0;
+            }
             match source {
                 PlayerDamage::Mob { x, z, .. } | PlayerDamage::Arrow { x, z, .. } | PlayerDamage::Explosion { source: Some((_, x, z)) } => {
                     let mut dx = x - p.base.x;
@@ -579,10 +622,9 @@ impl World {
         if p.abilities.invulnerable {
             return;
         }
-        let mut exhaustion = 0.0f32;
-        if let PlayerDamage::Mob { .. } | PlayerDamage::Arrow { .. } | PlayerDamage::Explosion { .. } = source {
-            // DamageSource.mob / arrow / explosion: bypassesArmor false, exhaustion 0.3F
-            exhaustion = 0.3f32;
+        // DamageSource.getExhaustion: 0.3F, 0 for a source that bypasses armour
+        let exhaustion = if source.bypasses_armor() { 0.0f32 } else { 0.3f32 };
+        if !source.bypasses_armor() {
             if let Some(slot) = p.item_in_use {
                 if p.inventory.items[slot].as_ref().is_some_and(|s| matches!(s.id, 267 | 268 | 272 | 276 | 283)) {
                     panic!("a player blocking with a sword when hit is not ported");
@@ -593,8 +635,8 @@ impl World {
             let protection = 0;
             let f = damage * (25 - protection) as f32;
             damage = f / 25.0f32;
-            // the effects and enchantment protection: none (its static Random's nextInt(1) is unobservable)
         }
+        // the effects and enchantment protection: none (its static Random's nextInt(1) is unobservable)
         let l = &mut p.living;
         let rest = (damage - l.absorption).max(0.0);
         l.absorption = (l.absorption - (damage - rest)).max(0.0);
@@ -604,13 +646,15 @@ impl World {
             let l = &mut p.living;
             let h = l.health;
             l.health = (h - rest).clamp(0.0, l.max_health);
+            self.player_record_damage(p, source, h, rest);
         }
     }
 
     /// `ServerPlayerEntity.die(source)`: the death message, the inventory dropped (`dropAll`), the deaths statistic.
     fn player_die(&mut self, p: &mut PlayerEntity, source: PlayerDamage) {
         let id = p.base.id;
-        self.entity_notify(EntityEvent::DeathMessage { key: source.name(), player: id });
+        let (key, attacker) = self.player_death_message(p, source);
+        self.entity_notify(EntityEvent::DeathMessage { key, player: id, attacker });
         // (keepInventory is off) PlayerInventory.dropAll: the main slots, then the armour, each dropItem(stack, true)
         for i in 0..36 {
             if let Some(s) = p.inventory.items[i].take() {

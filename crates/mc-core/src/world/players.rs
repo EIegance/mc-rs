@@ -69,6 +69,7 @@ impl World {
     /// `Entity.move(dx, dy, dz)` of a player (`ServerPlayerEntity.checkFallDamage` does nothing).
     pub fn player_move(&mut self, p: &mut PlayerEntity, dx: f64, dy: f64, dz: f64) {
         self.living_move_by(&mut p.base, &mut p.living, dx, dy, dz);
+        self.player_drain_hazards(p);
     }
 
     /// `world.getCollisions(player, box)` is empty (blocks only: no boat or minecart boxes are modelled).
@@ -96,6 +97,7 @@ impl World {
         living.movement_speed = 0.1f32 as f64;
         // ServerPlayerEntity.checkFallDamage does nothing (the network handler calls handleFall)
         living.checks_fall = false;
+        living.hazard_ops = Some(Vec::new());
         // PlayerEntity: eye height 1.62, at the spawn point, rotation offset, fire safety
         base.eye_height = 1.62;
         Self::set_position_and_angles(&mut base, &mut living, spawn.0 as f64 + 0.5, (spawn.1 + 1) as f64, spawn.2 as f64 + 0.5, 0.0, 0.0);
@@ -153,6 +155,7 @@ impl World {
             sleeping_time: 0,
             spawn_point: None,
             respawn_forced: false,
+            tracker: Default::default(),
         }
     }
 
@@ -160,30 +163,7 @@ impl World {
     /// is skipped by `abilities.canFly`).
     pub fn player_handle_fall(&mut self, p: &mut PlayerEntity, dy: f64, on_ground: bool) {
         p.base.on_ground = on_ground;
-        if !p.abilities.allow_flying {
-            // PlayerEntity.takeFallDamage: the fall statistic (local: not sent), then LivingEntity's
-        }
-        let allow_flying = p.abilities.allow_flying;
-        self.living_check_fall_damage_player(&mut p.base, &mut p.living, dy, allow_flying);
-    }
-
-    fn living_check_fall_damage_player(&mut self, e: &mut EntityBase, l: &mut LivingBase, dy: f64, can_fly: bool) {
-        if can_fly {
-            // takeFallDamage does nothing; the distance is still reset on landing
-            let in_water = l.in_water;
-            if !in_water {
-                self.living_check_water_pub(e, l);
-            }
-            if e.on_ground {
-                if e.fall_distance > 0.0 {
-                    e.fall_distance = 0.0;
-                }
-            } else if dy < 0.0 {
-                e.fall_distance = (e.fall_distance as f64 - dy) as f32;
-            }
-        } else {
-            self.living_check_fall_damage(e, l, dy);
-        }
+        self.player_check_fall(p, dy, on_ground);
     }
 
     /// `ServerPlayerEntity.tickPlayer()`'s `super.tick()`: `PlayerEntity.tick` for a player on the server.
@@ -231,7 +211,7 @@ impl World {
             }
         }
         // LivingEntity.tick: Entity.tick (baseTick), then mobTick (PlayerEntity's)
-        self.living_base_tick(&mut p.base, &mut p.living, None);
+        self.player_base_tick(p);
         Self::living_stuck_arrows_tick(&mut p.living);
         // the equipment the trackers see follows (items' attack damage modifiers with it)
         for slot in 0..5 {
@@ -294,6 +274,7 @@ impl World {
             l.attack_animation_progress = *arm_ticks as f32 / 6.0f32;
             l.head_yaw = e.yaw;
         });
+        self.player_drain_hazards(p);
         // PlayerEntity.jump: the fatigue (the jump cooldown was set to 10 by it)
         if p.living.jumping_cooldown == 10 && p.living.jumping {
             let amount = if p.base.sprinting { 0.8f32 } else { 0.2f32 };
@@ -462,7 +443,7 @@ impl World {
             p.starvation_timer += 1;
             if p.starvation_timer >= 80 {
                 if p.living.health > 10.0 || difficulty >= 3 || p.living.health > 1.0 && difficulty >= 2 {
-                    panic!("starvation damage is not ported");
+                    self.player_take_damage(p, super::mining::PlayerDamage::Starve, 1.0);
                 }
                 p.starvation_timer = 0;
             }

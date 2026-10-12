@@ -32,6 +32,7 @@ mod players;
 mod walk;
 pub use walk::{PlayerTravel, WalkClient, WalkInput, WalkKeys};
 mod beds;
+mod hazards;
 pub mod storage;
 pub mod mining;
 pub mod chests;
@@ -200,7 +201,7 @@ pub enum EntityEvent {
     /// `ServerPlayerEntity.incrementStat` of a statistic that is not local (the player's entity id).
     Stat { player: u64, stat: i32, amount: i32 },
     /// `PlayerManager.sendSystemMessage(text)`: a player's death message (`death.attack.<source>` with its name).
-    DeathMessage { key: &'static str, player: u64 },
+    DeathMessage { key: &'static str, player: u64, attacker: Option<&'static str> },
     /// An `EntityEventPacket` to the player itself only (the network handler's `sendPacket`).
     SelfStatus { player: u64, status: i8 },
     /// `EntityMap.sendPacketToAll(entity, EntityAnimationPacket)`: the trackers and the player itself.

@@ -193,7 +193,9 @@ impl World {
                     let mut p = pl.clone();
                     self.player_take_damage(&mut p, super::mining::PlayerDamage::Explosion { source: attacker }, damage as f32);
                     self.entity_map.insert(id, Entity::Player(p));
-                    hurt_players.push((id, (nx * impact, ny * impact, nz * impact)));
+                    // (Vec3d's constructor turns a -0.0 component into 0.0)
+                    let z = |v: f64| if v == 0.0 { 0.0 } else { v };
+                    hurt_players.push((id, (z(nx * impact), z(ny * impact), z(nz * impact))));
                 }
                 // a monster (MonsterEntity.takeDamage: the walk target becomes the attacker) hurt by the explosion of a
                 // creeper: LivingEntity.takeDamage with a living, non-player attacker

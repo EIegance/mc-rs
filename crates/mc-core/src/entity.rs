@@ -697,6 +697,8 @@ pub struct PlayerEntity {
     /// `getSpawnPoint()` (a bed) and `isRespawnForced()`.
     pub spawn_point: Option<(i32, i32, i32)>,
     pub respawn_forced: bool,
+    /// `getDamageTracker()`.
+    pub tracker: DamageTracker,
 }
 
 impl PlayerEntity {
@@ -896,6 +898,44 @@ pub struct LivingBase {
     pub math_field_1: f32,
     pub math_field_2: f32,
     pub random: mc_jvm::JavaRandom,
+    /// A player's hazards met while moving (`Entity.move`'s cactus and fire, its fizz): the entity code has no
+    /// `PlayerEntity` to take damage with, so they wait here (in order) for the player code to drain; `None` for a mob.
+    pub hazard_ops: Option<Vec<HazardOp>>,
+}
+
+/// One thing that happened to a player during `Entity.move`, in order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HazardOp {
+    /// `CactusBlock.onEntityCollision`: `takeDamage(CACTUS, 1)`.
+    Cactus,
+    /// `takeFireDamage(1)`: `takeDamage(FIRE, 1)`.
+    Fire,
+    /// A burning entity put out by water or rain: the fizz sound.
+    Fizz,
+}
+
+/// One `DamageRecord` of the `DamageTracker`: the source, when, the health before, the damage, where a fall started
+/// (`ladder`, `vines`, `water`), the fall distance, and the attacker's display name if the source has one.
+#[derive(Clone, Debug)]
+pub struct DamageRecord {
+    pub source: crate::world::mining::PlayerDamage,
+    pub time: i32,
+    pub health: f32,
+    pub damage: f32,
+    pub fall_location: Option<&'static str>,
+    pub fall_distance: f32,
+    /// `source.getAttacker()`: its display name, whether it is living, whether it is a player.
+    pub attacker: Option<(&'static str, bool, bool)>,
+}
+
+/// `DamageTracker` of a player.
+#[derive(Clone, Debug, Default)]
+pub struct DamageTracker {
+    pub records: Vec<DamageRecord>,
+    pub last_damage_time: i32,
+    pub in_combat_with_mob: bool,
+    pub taking_damage: bool,
+    pub next_fall_location: Option<&'static str>,
 }
 
 impl LivingBase {
@@ -992,6 +1032,7 @@ impl LivingBase {
             ambient_interval: 80,
             math_field_1,
             math_field_2,
+            hazard_ops: None,
             random: mc_jvm::JavaRandom::new(seed),
         }
     }
