@@ -275,6 +275,8 @@ pub struct World {
     pub chunks_to_unload: mc_jvm::JavaHashMap<(), i64>,
     /// Chunks that were unloaded: their saved data (`AnvilChunkStorage`), a `Level` compound; a load reads it back.
     pub saved_chunks: HashMap<(i32, i32), NbtCompound>,
+    /// The `Entities` lists of the saved chunks (`AnvilChunkStorage.saveEntities`).
+    pub saved_entities: HashMap<(i32, i32), Vec<NbtCompound>>,
     /// `World.entitiesToRemove`.
     pub entities_to_remove: Vec<u64>,
     /// How many chunks were unloaded (statistics for the tests).
@@ -410,6 +412,7 @@ impl World {
             spawn_animals: true,
             chunks_to_unload: mc_jvm::JavaHashMap::new(),
             saved_chunks: HashMap::new(),
+            saved_entities: HashMap::new(),
             entities_to_remove: Vec::new(),
             chunks_unloaded_total: 0,
             block_events: [Vec::new(), Vec::new()],
@@ -859,6 +862,22 @@ impl World {
             }
         }
         self.insert_chunk(chunk);
+        // AnvilChunkStorage.loadChunk: the saved entities are made (in list order) and put into the chunk's lists; then
+        // WorldChunk.load() hands them to the world
+        let mut loaded = Vec::new();
+        for n in self.saved_entities.get(&(cx, cz)).cloned().unwrap_or_default() {
+            if let Some(mut e) = self.read_entity(&n) {
+                let id = {
+                    self.next_entity_id += 1;
+                    self.next_entity_id
+                };
+                e.base_mut().id = id;
+                loaded.push(e);
+            }
+        }
+        for e in loaded {
+            self.add_loaded_entity(e);
+        }
         self.populate_neighbors(cx, cz);
     }
 

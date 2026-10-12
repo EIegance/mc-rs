@@ -109,6 +109,12 @@ impl World {
         // the listeners run in order: the server's (entity tracker) sees the constructor's values; the oracle's
         // ItemPinner (registered after it) then pins the unseeded randomness
         self.entity_notify(EntityEvent::Added(id));
+        self.pin_after_notify(id, unpinned_item_velocity);
+        true
+    }
+
+    /// What the oracle's ItemPinner does after the server's listener saw an entity added (see `add_entity`).
+    fn pin_after_notify(&mut self, id: u64, unpinned_item_velocity: bool) {
         match self.entity_map.get_mut(&id) {
             Some(Entity::PrimedTnt(t)) => {
                 // the constructor's Math.random angle, pinned: new Random(7000 + k), sin / cos as StrictMath
@@ -136,7 +142,24 @@ impl World {
             }
             _ => {}
         }
-        true
+    }
+
+    /// `World.loadEntities` for one entity read from a chunk's NBT: it is already in its chunk's lists (`WorldChunk.addEntity`
+    /// ran when it was read); joins the world's list and is announced to the listeners.
+    pub fn add_loaded_entity(&mut self, mut e: Entity) {
+        self.next_entity_id += 1;
+        e.base_mut().id = self.next_entity_id;
+        let (cx, cz) = (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0));
+        self.section_add(e.base_mut(), cx, cz);
+        let id = e.base().id;
+        let unpinned = matches!(&e, Entity::Item(it) if it.base.velocity_y == 0.2f32 as f64);
+        if self.log_changes {
+            self.entity_add_log.push((e.base().network_id, "loaded"));
+        }
+        self.entity_order.push(id);
+        self.entity_map.insert(id, e);
+        self.entity_notify(EntityEvent::Added(id));
+        self.pin_after_notify(id, unpinned);
     }
 
     /// `WorldChunk.addEntity`: the section from y (clamped to 0..15).
@@ -217,6 +240,19 @@ impl World {
             }
         } else {
             self.idle_timeout = 0;
+        }
+        // the entities of chunks unloaded since the last tick leave (World.entitiesToRemove)
+        for id in std::mem::take(&mut self.entities_to_remove) {
+            if let Some(p) = self.entity_order.iter().position(|&e| e == id) {
+                self.entity_order.remove(p);
+            }
+            if let Some(gone) = self.entity_map.remove(&id) {
+                if self.log_changes {
+                    self.removed_entities.insert(id, gone);
+                    self.entity_notify(EntityEvent::Removed(id));
+                    self.removed_entities.remove(&id);
+                }
+            }
         }
         let mut i = 0;
         while i < self.entity_order.len() {

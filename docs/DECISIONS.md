@@ -1658,3 +1658,30 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   draw `Math.random()`, and are tracked and ticked): the port still only logs them (`World::spawned_animals`), so network ids
   drift after the first population during the test (id 0xd15 vs 0xd00) and the mob tracker packets are excluded. Next slice.
 
+## D87. Entities as NBT; the entities of an unloaded chunk; the mob tracker; `spawn-animals=false`
+- **What:** `mc_core::entity_nbt` writes (`Entity.writeNbt`) and reads (`Entities.create(nbt, world)`) the 14 ported kinds:
+  the shared base (`Pos` with the sneak offset, `Motion` clamped at 10 on read, `Rotation` wrapped `% 360` on read - so a read
+  is not idempotent -, `FallDistance`, `Fire`, `Air`, `OnGround`, `Dimension`, `Invulnerable`, `PortalCooldown`, the UUIDs,
+  which are random in the original and kept as opaque pairs here), living entities (`HealF`, `Health` as `ceil`, the timers,
+  `Attributes` in registration order - `byName` is a `LinkedHashMap` -, equipment, drop chances), and each kind's own tags. A
+  construction by NBT takes the next network id and entity Random seed and makes the constructor's `Math.random()` calls
+  (an item: one). **An unloaded chunk saves its entities with it** (`saved_entities`: section by section in list order) and the
+  entities leave the world at the next `tickEntities` (`entitiesToRemove`, announced as removed); a reload reads them back, puts
+  them into the chunk's lists and hands them to the world (`add_loaded_entity`: the tracker, the oracle's pinner).
+- **The mob tracker (same slice):** population animals are real entities (`World::population_spawn`: constructor, placed with
+  the population Random's yaw, added, then `MobEntity.initialize` - one `nextGaussian` from its own Random and a follow-range
+  modifier -, sheep colours from `World.random`); the tracker sends `AddMob` (rounded by `Entity.Size`), the synced data
+  (registered in each class's order: the `HashMap<Integer, Entry>` order), the trackable attributes (`maxHealth`,
+  `movementSpeed`: a `HashSet` of instances, iterated by **identity hash** - the oracle records them per network id, `attrhash`)
+  and the HashSet of tracked entities is a `JavaHashMap` whose table is as large as generation made it (8192 buckets: `trackcap`).
+  `ServerWorld.tickEntity` removes animals and water mobs when `spawn-animals` is false (the probe's server.properties) - the pigs of a
+  freshly generated chunk live one tick. `markDamaged` (fire / lava damage to falling blocks, items, TNT) makes the tracker send
+  the velocity. A chest's first tick reads its four neighbours (loading, generating, chunks). `MobEntity.checkDespawn` with players.
+- **Oracle:** `worldentitynbt` (93 entities of 14 kinds ticked 6 and 120 times, saved, read back and saved again in the original):
+  `oracle_entity_nbt.rs` reads each saved tag into the port's entity and writes it: the bytes are the original's re-saved bytes.
+  `worldfly{,n,w,s}` (flights in four directions): all packets identical for 23 / 68 / 42 / 14 ticks - up to the first entity the port
+  does not have (a chest minecart from a mineshaft, a horse) or the first thing not ported (a chest's contents dropped with the block's
+  unseeded Random).
+- **Not ported:** minecarts (mineshafts create chest minecarts in generation), horses, wolves, mooshrooms, ocelots, villagers (village
+  generation), the second dimension, entity events / sounds / world-event packets, player-aware AI (looking at, tempting, attacking).
+

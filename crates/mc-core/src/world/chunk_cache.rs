@@ -27,11 +27,25 @@ impl World {
 
     /// `WorldChunk.unload()` + `saveChunk` + `saveEntities`, then the chunk leaves the cache.
     fn unload_chunk_now(&mut self, cx: i32, cz: i32) {
-        // its block entities leave the world's list; its entities would be saved with it and removed at the next
-        // tickEntities (not ported)
+        // WorldChunk.unload(): its entities are queued for removal (at the next tickEntities); saveEntities writes them
+        // (section by section, in list order)
+        let mut ids: Vec<u64> = Vec::new();
         if let Some(s) = self.entity_sections.get(&(cx, cz)) {
-            assert!(s.iter().all(|l| l.is_empty()), "unloading a chunk that holds entities is not ported");
+            for list in s.iter() {
+                ids.extend(list.iter().copied());
+            }
         }
+        let mut saved = Vec::new();
+        for id in &ids {
+            if let Some(e) = self.entity_map.get(id) {
+                if let Some(n) = crate::entity_nbt::write_entity(e) {
+                    saved.push(n);
+                }
+            }
+        }
+        self.saved_entities.insert((cx, cz), saved);
+        self.entities_to_remove.extend(ids);
+        // its block entities leave the world's list
         self.be_list.retain(|&(x, _, z)| !(x >> 4 == cx && z >> 4 == cz));
         self.entity_sections.remove(&(cx, cz));
         // saveChunk: AnvilChunkStorage writes it (its pending ticks within 2 blocks of its columns, in the order the world

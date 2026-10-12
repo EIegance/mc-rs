@@ -196,6 +196,12 @@ pub struct EntityBase {
     pub teleporting: bool,
     /// Bit 0 of synced data 0 (`setFlag(0, onFireTimer > 0)`, set by `baseTick`).
     pub fire_flag: bool,
+    /// What `Entity.writeNbt` keeps besides the position: `uuid` (random in the original, unobservable), `invulnerable`,
+    /// `portalCooldown`, `dimension`.
+    pub uuid: (i64, i64),
+    pub invulnerable: bool,
+    pub portal_cooldown: i32,
+    pub dimension: i32,
     pub yaw: f32,
     pub first_tick: bool,
     /// `inChunk`, `chunkX`, `chunkY` (the section, clamped to 0..15 when added), `chunkZ`.
@@ -248,6 +254,10 @@ impl EntityBase {
             damaged: false,
             teleporting: false,
             fire_flag: false,
+            uuid: (0, 0),
+            invulnerable: false,
+            portal_cooldown: 0,
+            dimension: 0,
             yaw: 0.0,
             first_tick: true,
             in_chunk: false,
@@ -325,6 +335,9 @@ pub struct FallingBlockEntity {
     pub metadata: i32,
     pub falling_ticks: i32,
     pub dropping: bool,
+    pub hurting_entities: bool,
+    pub fall_hurt_amount: f32,
+    pub max_fall_hurt: i32,
 }
 
 impl FallingBlockEntity {
@@ -334,7 +347,7 @@ impl FallingBlockEntity {
         base.set_size(0.98, 0.98);
         base.eye_height = base.height / 2.0;
         base.set_position(x, y, z);
-        Self { base, block, metadata, falling_ticks: 0, dropping: true }
+        Self { base, block, metadata, falling_ticks: 0, dropping: true, hurting_entities: false, fall_hurt_amount: 2.0, max_fall_hurt: 40 }
     }
 }
 
@@ -512,6 +525,15 @@ pub struct PathMob {
     pub old_path: Option<crate::world::ai::Path>,
     pub fast_movement_cooldown: i32,
     pub squid: SquidState,
+    /// Persisted kind state: skeleton type, creeper powered / fuse time / explosion radius, zombie baby / villager /
+    /// conversion time.
+    pub skeleton_type: i32,
+    pub creeper_powered: bool,
+    pub creeper_fuse_time: i32,
+    pub creeper_radius: i32,
+    pub zombie_baby: bool,
+    pub zombie_villager: bool,
+    pub zombie_conversion: i32,
 }
 
 /// `PlayerAbilities`.
@@ -587,6 +609,16 @@ pub enum Loot {
     Squid,
 }
 
+/// An `AttributeModifier` (operation 0: add to the base, 1: add base times the amount, 2: multiply the total by 1 +
+/// amount); the id is random in the original.
+#[derive(Clone, Debug)]
+pub struct AttrMod {
+    pub name: mc_jvm::JString,
+    pub amount: f64,
+    pub operation: i32,
+    pub id: (i64, i64),
+}
+
 /// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.
 #[derive(Clone, Debug)]
 pub struct LivingBase {
@@ -644,6 +676,17 @@ pub struct LivingBase {
     pub creeper_fuse: Option<i32>,
     /// `aiEnabled()`: the goal-selector AI (true) or the old `aiTick` AI (spiders).
     pub ai_enabled: bool,
+    /// The `followRange` attribute's base and modifiers (the navigation uses the computed value), the zombie's
+    /// reinforcement chance, the attack damage base (monsters), what `MobEntity` keeps for NBT.
+    pub follow_base: f64,
+    pub follow_mods: Vec<AttrMod>,
+    pub reinforcements: f64,
+    pub attack_damage: Option<f64>,
+    pub pickup_loot: bool,
+    pub custom_name: mc_jvm::JString,
+    pub custom_name_visible: bool,
+    pub equipment: [Option<crate::item::ItemStack>; 5],
+    pub drop_chances: [f32; 5],
     /// `canDespawn()` (animals never, monsters and water mobs yes) and `persistent`.
     pub can_despawn: bool,
     pub persistent: bool,
@@ -721,6 +764,15 @@ impl LivingBase {
             armor: 0,
             creeper_fuse: None,
             ai_enabled: true,
+            follow_base: 16.0,
+            follow_mods: Vec::new(),
+            reinforcements: 0.0,
+            attack_damage: None,
+            pickup_loot: false,
+            custom_name: mc_jvm::JString::new(),
+            custom_name_visible: false,
+            equipment: [None, None, None, None, None],
+            drop_chances: [0.085f32; 5],
             can_despawn: true,
             persistent: false,
             climbs_walls: false,

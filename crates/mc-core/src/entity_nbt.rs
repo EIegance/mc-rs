@@ -1,0 +1,578 @@
+//! Entities as NBT (`Entity.writeNbt` / `Entities.create(nbt, world)`), bug-for-bug, for the kinds ported: what a chunk
+//! saves with its entities and what reading it back gives. The state an entity does not keep (its Random, its goals,
+//! its path, the animation fields) is lost in the round trip, as in the original.
+
+use crate::chunk::{get_boolean, get_byte, get_compound, get_double, get_float, get_int, get_list, get_long, get_short, get_string, read_item_stack_pub};
+use crate::entity::{
+    ArrowEntity, AttrMod, Entity, EntityBase, FallingBlockEntity, ItemEntity, LivingBase, Loot, MobKind, PathMob, PrimedTntEntity, ThrownEntity,
+    ThrownKind,
+};
+use crate::nbt::{Nbt, NbtCompound, NbtList};
+use crate::world::World;
+use mc_jvm::JString;
+
+fn js(s: &str) -> JString {
+    JString::from(s)
+}
+
+fn doubles(v: &[f64]) -> Nbt {
+    let mut l = NbtList::new();
+    for &x in v {
+        l.add(Nbt::Double(x));
+    }
+    Nbt::List(l)
+}
+
+fn floats(v: &[f32]) -> Nbt {
+    let mut l = NbtList::new();
+    for &x in v {
+        l.add(Nbt::Float(x));
+    }
+    Nbt::List(l)
+}
+
+fn put_bool(n: &mut NbtCompound, k: &str, v: bool) {
+    n.put(k, Nbt::Byte(v as i8));
+}
+
+/// `Entities` registry key of a kind (`getSaveId`).
+fn save_id(e: &Entity) -> &'static str {
+    match e {
+        Entity::Item(_) => "Item",
+        Entity::FallingBlock(_) => "FallingSand",
+        Entity::PrimedTnt(_) => "PrimedTnt",
+        Entity::Arrow(_) => "Arrow",
+        Entity::Thrown(t) => match t.kind {
+            ThrownKind::Snowball => "Snowball",
+            ThrownKind::Egg => panic!("saving an egg is not ported"),
+        },
+        Entity::Bat(_) => "Bat",
+        Entity::PathMob(c) => match c.kind {
+            MobKind::Chicken => "Chicken",
+            MobKind::Pig => "Pig",
+            MobKind::Cow => "Cow",
+            MobKind::Sheep => "Sheep",
+            MobKind::Zombie => "Zombie",
+            MobKind::Skeleton => "Skeleton",
+            MobKind::Creeper => "Creeper",
+            MobKind::Spider => "Spider",
+            MobKind::Squid => "Squid",
+        },
+        Entity::Player(_) => panic!("a player is saved with its own data"),
+    }
+}
+
+fn pitch_of(e: &Entity) -> f32 {
+    match e {
+        Entity::PathMob(c) => c.living.pitch,
+        Entity::Bat(b) => b.living.pitch,
+        Entity::Arrow(a) => a.pitch,
+        Entity::Thrown(t) => t.pitch,
+        Entity::Player(p) => p.living.pitch,
+        _ => 0.0,
+    }
+}
+
+/// The attribute instances of a living entity in `AbstractEntityAttributeContainer.getAll()` order (a `LinkedHashMap`: the
+/// order they were registered in): name, base, modifiers.
+fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, Vec<AttrMod>)> {
+    let mut all: Vec<(&'static str, f64, Vec<AttrMod>)> = vec![
+        ("generic.maxHealth", l.max_health as f64, Vec::new()),
+        ("generic.knockbackResistance", 0.0, Vec::new()),
+        ("generic.movementSpeed", l.movement_speed, Vec::new()),
+        ("generic.followRange", l.follow_base, l.follow_mods.clone()),
+    ];
+    if let Some(d) = l.attack_damage {
+        all.push(("generic.attackDamage", d, Vec::new()));
+    }
+    if kind == Some(MobKind::Zombie) {
+        all.push(("zombie.spawnReinforcements", l.reinforcements, Vec::new()));
+    }
+    all
+}
+
+fn attribute_list(attrs: &[(&'static str, f64, Vec<AttrMod>)]) -> Nbt {
+    let mut list = NbtList::new();
+    for (name, base, mods) in attrs {
+        let mut c = NbtCompound::new();
+        c.put("Name", Nbt::String(js(name)));
+        c.put("Base", Nbt::Double(*base));
+        if !mods.is_empty() {
+            let mut ml = NbtList::new();
+            for m in mods {
+                let mut mc = NbtCompound::new();
+                mc.put("Name", Nbt::String(m.name.clone()));
+                mc.put("Amount", Nbt::Double(m.amount));
+                mc.put("Operation", Nbt::Int(m.operation));
+                mc.put("UUIDMost", Nbt::Long(m.id.0));
+                mc.put("UUIDLeast", Nbt::Long(m.id.1));
+                ml.add(Nbt::Compound(mc));
+            }
+            c.put("Modifiers", Nbt::List(ml));
+        }
+        list.add(Nbt::Compound(c));
+    }
+    Nbt::List(list)
+}
+
+/// `LivingEntity.writeCustomNbt` and `MobEntity.writeCustomNbt`.
+fn write_living(n: &mut NbtCompound, l: &LivingBase, kind: Option<MobKind>) {
+    n.put("HealF", Nbt::Float(l.health));
+    n.put("Health", Nbt::Short((l.health as f64).ceil() as i16));
+    n.put("HurtTime", Nbt::Short(l.damaged_timer as i16));
+    n.put("DeathTime", Nbt::Short(l.death_ticks as i16));
+    n.put("AttackTime", Nbt::Short(l.attack_timer as i16));
+    n.put("AbsorptionAmount", Nbt::Float(l.absorption));
+    n.put("Attributes", attribute_list(&attributes(l, kind)));
+    // (active potion effects: none)
+    put_bool(n, "CanPickUpLoot", l.pickup_loot);
+    put_bool(n, "PersistenceRequired", l.persistent);
+    let mut eq = NbtList::new();
+    for slot in &l.equipment {
+        let mut c = NbtCompound::new();
+        if let Some(i) = slot {
+            i.write_nbt(&mut c);
+        }
+        eq.add(Nbt::Compound(c));
+    }
+    n.put("Equipment", Nbt::List(eq));
+    let mut dc = NbtList::new();
+    for &d in &l.drop_chances {
+        dc.add(Nbt::Float(d));
+    }
+    n.put("DropChances", Nbt::List(dc));
+    n.put("CustomName", Nbt::String(l.custom_name.clone()));
+    put_bool(n, "CustomNameVisible", l.custom_name_visible);
+    put_bool(n, "Leashed", false);
+}
+
+/// `Entity.writeNbt(nbt)`: the id and the state; None for an entity that is removed.
+pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
+    let b = e.base();
+    if b.removed {
+        return None;
+    }
+    let mut n = NbtCompound::new();
+    n.put("id", Nbt::String(js(save_id(e))));
+    n.put("Pos", doubles(&[b.x, b.y + b.eye_height_sneak_offset as f64, b.z]));
+    n.put("Motion", doubles(&[b.velocity_x, b.velocity_y, b.velocity_z]));
+    n.put("Rotation", floats(&[b.yaw, pitch_of(e)]));
+    n.put("FallDistance", Nbt::Float(b.fall_distance));
+    n.put("Fire", Nbt::Short(b.on_fire_timer as i16));
+    let breath = match e {
+        Entity::PathMob(c) => c.living.breath,
+        Entity::Bat(bat) => bat.living.breath,
+        _ => 300,
+    };
+    n.put("Air", Nbt::Short(breath as i16));
+    put_bool(&mut n, "OnGround", b.on_ground);
+    n.put("Dimension", Nbt::Int(b.dimension));
+    put_bool(&mut n, "Invulnerable", b.invulnerable);
+    n.put("PortalCooldown", Nbt::Int(b.portal_cooldown));
+    n.put("UUIDMost", Nbt::Long(b.uuid.0));
+    n.put("UUIDLeast", Nbt::Long(b.uuid.1));
+    match e {
+        Entity::Item(it) => {
+            n.put("Health", Nbt::Short(it.health as i8 as i16));
+            n.put("Age", Nbt::Short(it.age as i16));
+            let mut c = NbtCompound::new();
+            it.stack.write_nbt(&mut c);
+            n.put("Item", Nbt::Compound(c));
+        }
+        Entity::FallingBlock(f) => {
+            n.put("Tile", Nbt::Byte(f.block as i8));
+            n.put("TileID", Nbt::Int(f.block));
+            n.put("Data", Nbt::Byte(f.metadata as i8));
+            n.put("Time", Nbt::Byte(f.falling_ticks as i8));
+            put_bool(&mut n, "DropItem", f.dropping);
+            put_bool(&mut n, "HurtEntities", f.hurting_entities);
+            n.put("FallHurtAmount", Nbt::Float(f.fall_hurt_amount));
+            n.put("FallHurtMax", Nbt::Int(f.max_fall_hurt));
+        }
+        Entity::PrimedTnt(t) => n.put("Fuse", Nbt::Byte(t.fuse as i8)),
+        Entity::Arrow(a) => {
+            n.put("xTile", Nbt::Short(a.block_x as i16));
+            n.put("yTile", Nbt::Short(a.block_y as i16));
+            n.put("zTile", Nbt::Short(a.block_z as i16));
+            n.put("inTile", Nbt::Byte(a.block as i8));
+            n.put("inData", Nbt::Byte(a.block_data as i8));
+            n.put("shake", Nbt::Byte(a.shake as i8));
+            n.put("inGround", Nbt::Byte(a.in_ground as i8));
+            n.put("pickup", Nbt::Byte(a.pickup as i8));
+            n.put("damage", Nbt::Double(a.damage));
+        }
+        Entity::Thrown(t) => {
+            n.put("xTile", Nbt::Short(t.block_x as i16));
+            n.put("yTile", Nbt::Short(t.block_y as i16));
+            n.put("zTile", Nbt::Short(t.block_z as i16));
+            n.put("inTile", Nbt::Byte(t.in_block as i8));
+            n.put("shake", Nbt::Byte(t.shake as i8));
+            n.put("inGround", Nbt::Byte(t.in_ground as i8));
+            n.put("ownerName", Nbt::String(JString::new()));
+        }
+        Entity::Bat(bat) => {
+            write_living(&mut n, &bat.living, None);
+            n.put("BatFlags", Nbt::Byte(bat.roosting as i8));
+        }
+        Entity::PathMob(c) => {
+            write_living(&mut n, &c.living, Some(c.kind));
+            match c.kind {
+                MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep => {
+                    n.put("Age", Nbt::Int(c.age));
+                    n.put("InLove", Nbt::Int(c.in_love));
+                }
+                _ => {}
+            }
+            match (c.kind, &c.living.loot) {
+                (MobKind::Sheep, Loot::Sheep { sheared, color }) => {
+                    put_bool(&mut n, "Sheared", *sheared);
+                    n.put("Color", Nbt::Byte(*color as i8));
+                }
+                (MobKind::Pig, Loot::Pig { saddled }) => put_bool(&mut n, "Saddle", *saddled),
+                (MobKind::Zombie, _) => {
+                    if c.zombie_baby {
+                        put_bool(&mut n, "IsBaby", true);
+                    }
+                    if c.zombie_villager {
+                        put_bool(&mut n, "IsVillager", true);
+                    }
+                    n.put("ConversionTime", Nbt::Int(c.zombie_conversion));
+                }
+                (MobKind::Skeleton, _) => n.put("SkeletonType", Nbt::Byte(c.skeleton_type as i8)),
+                (MobKind::Creeper, _) => {
+                    if c.creeper_powered {
+                        put_bool(&mut n, "powered", true);
+                    }
+                    n.put("Fuse", Nbt::Short(c.creeper_fuse_time as i16));
+                    n.put("ExplosionRadius", Nbt::Byte(c.creeper_radius as i8));
+                }
+                _ => {}
+            }
+        }
+        Entity::Player(_) => unreachable!(),
+    }
+    Some(n)
+}
+
+// ---- reading
+
+/// `Entity.readNbt` into a freshly constructed entity's base: position, motion, angles and the shared fields. Returns
+/// the pitch for the kinds that keep one.
+fn read_base(b: &mut EntityBase, last: &mut [f64; 3], n: &NbtCompound) -> Option<(f32, f32)> {
+    let pos = get_list(n, "Pos").ok()?;
+    let mot = get_list(n, "Motion").ok()?;
+    let rot = get_list(n, "Rotation").ok()?;
+    let d = |l: &NbtList, i: usize| match l.elements.get(i)? {
+        Nbt::Double(v) => Some(*v),
+        _ => None,
+    };
+    let f = |l: &NbtList, i: usize| match l.elements.get(i)? {
+        Nbt::Float(v) => Some(*v),
+        _ => None,
+    };
+    let (mut vx, mut vy, mut vz) = (d(&mot, 0)?, d(&mot, 1)?, d(&mot, 2)?);
+    if vx.abs() > 10.0 {
+        vx = 0.0;
+    }
+    if vy.abs() > 10.0 {
+        vy = 0.0;
+    }
+    if vz.abs() > 10.0 {
+        vz = 0.0;
+    }
+    b.velocity_x = vx;
+    b.velocity_y = vy;
+    b.velocity_z = vz;
+    let (x, y, z) = (d(&pos, 0)?, d(&pos, 1)?, d(&pos, 2)?);
+    *last = [x, y, z];
+    let (yaw, pitch) = (f(&rot, 0)?, f(&rot, 1)?);
+    b.fall_distance = get_float(n, "FallDistance").ok()?;
+    b.on_fire_timer = get_short(n, "Fire").ok()? as i32;
+    b.on_ground = get_boolean(n, "OnGround").ok()?;
+    b.dimension = get_int(n, "Dimension").ok()?;
+    b.invulnerable = get_boolean(n, "Invulnerable").ok()?;
+    b.portal_cooldown = get_int(n, "PortalCooldown").ok()?;
+    if n.contains("UUIDMost") && n.contains("UUIDLeast") {
+        b.uuid = (get_long(n, "UUIDMost").ok()?, get_long(n, "UUIDLeast").ok()?);
+    }
+    b.set_position(x, y, z);
+    b.yaw = yaw % 360.0f32;
+    Some((yaw, pitch))
+}
+
+/// `LivingEntity.readCustomNbt` and `MobEntity.readCustomNbt`.
+fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
+    l.absorption = get_float(n, "AbsorptionAmount").ok()?;
+    if n.contains("Attributes") {
+        for a in &get_list(n, "Attributes").ok()?.elements {
+            let Nbt::Compound(c) = a else { return None };
+            let name = get_string(c, "Name").ok()?.to_string();
+            let base = get_double(c, "Base").ok()?;
+            let mut mods = Vec::new();
+            if c.contains("Modifiers") {
+                for m in &get_list(c, "Modifiers").ok()?.elements {
+                    let Nbt::Compound(mc) = m else { return None };
+                    mods.push(AttrMod {
+                        name: get_string(mc, "Name").ok()?,
+                        amount: get_double(mc, "Amount").ok()?,
+                        operation: get_int(mc, "Operation").ok()?,
+                        id: (get_long(mc, "UUIDMost").ok()?, get_long(mc, "UUIDLeast").ok()?),
+                    });
+                }
+            }
+            match name.as_str() {
+                "generic.maxHealth" => l.max_health = base.clamp(0.0, f64::MAX) as f32,
+                "generic.knockbackResistance" => assert!(base == 0.0, "a knockback resistance is not ported"),
+                "generic.movementSpeed" => l.movement_speed = base,
+                "generic.followRange" => {
+                    l.follow_base = base;
+                    l.follow_mods = mods;
+                }
+                "generic.attackDamage" => l.attack_damage = Some(base),
+                "zombie.spawnReinforcements" => l.reinforcements = base,
+                _ => {}
+            }
+        }
+    }
+    assert!(!n.contains("ActiveEffects"), "status effects are not ported");
+    if n.contains("HealF") {
+        l.health = get_float(n, "HealF").ok()?.clamp(0.0, l.max_health);
+    } else {
+        match n.get("Health") {
+            None => l.health = l.max_health,
+            Some(Nbt::Float(v)) => l.health = v.clamp(0.0, l.max_health),
+            Some(Nbt::Short(v)) => l.health = (*v as f32).clamp(0.0, l.max_health),
+            _ => {}
+        }
+    }
+    l.damaged_timer = get_short(n, "HurtTime").ok()? as i32;
+    l.death_ticks = get_short(n, "DeathTime").ok()? as i32;
+    l.attack_timer = get_short(n, "AttackTime").ok()? as i32;
+    // MobEntity
+    l.pickup_loot = get_boolean(n, "CanPickUpLoot").ok()?;
+    l.persistent = get_boolean(n, "PersistenceRequired").ok()?;
+    if n.contains("CustomName") && !get_string(n, "CustomName").ok()?.is_empty() {
+        l.custom_name = get_string(n, "CustomName").ok()?;
+    }
+    l.custom_name_visible = get_boolean(n, "CustomNameVisible").ok()?;
+    if n.contains("Equipment") {
+        let list = get_list(n, "Equipment").ok()?;
+        for i in 0..5 {
+            let Some(Nbt::Compound(c)) = list.elements.get(i) else { return None };
+            l.equipment[i] = read_item_stack_pub(c).ok()?;
+        }
+    }
+    if n.contains("DropChances") {
+        let list = get_list(n, "DropChances").ok()?;
+        for (i, e) in list.elements.iter().enumerate() {
+            let Nbt::Float(v) = e else { return None };
+            l.drop_chances[i] = *v;
+        }
+    }
+    let leashed = get_boolean(n, "Leashed").ok()?;
+    assert!(!leashed, "a leashed mob is not ported");
+    Some(())
+}
+
+impl World {
+    /// `Entities.create(nbt, world)` for the ported kinds: the entity is constructed (its Random takes the next seed, the
+    /// constructor's `Math.random()` calls are made), then `readNbt`. None for an unknown id or a damaged tag. The caller
+    /// adds it (`add_loaded_entity`).
+    pub fn read_entity(&mut self, n: &NbtCompound) -> Option<Entity> {
+        let id = get_string(n, "id").ok()?.to_string();
+        let seed = self.entity_randoms;
+        let mut last = [0.0f64; 3];
+        let (entity, pitch_yaw) = match id.as_str() {
+            "Item" => {
+                // ItemEntity(World): size, eye height; the field initializer's Math.random() (bobOffset)
+                self.math_random.next_double();
+                let mut it = ItemEntity::new(0.0, 0.0, 0.0, crate::item::ItemStack::new(1, 1, 0));
+                it.base.velocity_y = 0.0;
+                let py = read_base(&mut it.base, &mut last, n)?;
+                it.health = get_short(n, "Health").ok()? as i32 & 255;
+                it.age = get_short(n, "Age").ok()? as i32;
+                let item = get_compound(n, "Item").ok()?;
+                match read_item_stack_pub(&item).ok()? {
+                    Some(s) => {
+                        it.stack = s;
+                        it.synced_version += 1;
+                    }
+                    None => it.base.removed = true,
+                }
+                it.random.set_seed(seed);
+                (Entity::Item(it), py)
+            }
+            "FallingSand" => {
+                let mut f = FallingBlockEntity::new(0.0, 0.0, 0.0, 0, 0);
+                let py = read_base(&mut f.base, &mut last, n)?;
+                f.block = if n.contains("TileID") { get_int(n, "TileID").ok()? } else { get_byte(n, "Tile").ok()? as i32 & 255 };
+                f.metadata = get_byte(n, "Data").ok()? as i32 & 255;
+                f.falling_ticks = get_byte(n, "Time").ok()? as i32 & 255;
+                if n.contains("HurtEntities") {
+                    f.hurting_entities = get_boolean(n, "HurtEntities").ok()?;
+                    f.fall_hurt_amount = get_float(n, "FallHurtAmount").ok()?;
+                    f.max_fall_hurt = get_int(n, "FallHurtMax").ok()?;
+                } else if f.block == 145 {
+                    f.hurting_entities = true;
+                }
+                if n.contains("DropItem") {
+                    f.dropping = get_boolean(n, "DropItem").ok()?;
+                }
+                assert!(!n.contains("TileEntityData"), "a falling block with block entity data is not ported");
+                (Entity::FallingBlock(f), py)
+            }
+            "PrimedTnt" => {
+                // PrimedTntEntity(World): size, eye height
+                let mut t = PrimedTntEntity::new(0.0, 0.0, 0.0);
+                t.base.velocity_y = 0.0;
+                let py = read_base(&mut t.base, &mut last, n)?;
+                t.fuse = get_byte(n, "Fuse").ok()? as i32;
+                (Entity::PrimedTnt(t), py)
+            }
+            "Arrow" => {
+                let mut a = ArrowEntity::new(0.0, 0.0, 0.0, seed);
+                let py = read_base(&mut a.base, &mut last, n)?;
+                a.block_x = get_short(n, "xTile").ok()? as i32;
+                a.block_y = get_short(n, "yTile").ok()? as i32;
+                a.block_z = get_short(n, "zTile").ok()? as i32;
+                a.block = get_byte(n, "inTile").ok()? as i32 & 255;
+                a.block_data = get_byte(n, "inData").ok()? as i32 & 255;
+                a.shake = get_byte(n, "shake").ok()? as i32 & 255;
+                a.in_ground = get_byte(n, "inGround").ok()? == 1;
+                if n.contains("damage") {
+                    a.damage = get_double(n, "damage").ok()?;
+                }
+                if n.contains("pickup") {
+                    a.pickup = get_byte(n, "pickup").ok()? as i32;
+                }
+                (Entity::Arrow(a), py)
+            }
+            "Snowball" => {
+                let mut t = ThrownEntity::new(ThrownKind::Snowball, 0.0, 0.0, 0.0, seed);
+                let py = read_base(&mut t.base, &mut last, n)?;
+                t.block_x = get_short(n, "xTile").ok()? as i32;
+                t.block_y = get_short(n, "yTile").ok()? as i32;
+                t.block_z = get_short(n, "zTile").ok()? as i32;
+                t.in_block = get_byte(n, "inTile").ok()? as i32 & 255;
+                t.shake = get_byte(n, "shake").ok()? as i32 & 255;
+                t.in_ground = get_byte(n, "inGround").ok()? == 1;
+                assert!(get_string(n, "ownerName").ok()?.is_empty(), "a thrown entity with an owner is not ported");
+                (Entity::Thrown(t), py)
+            }
+            "Bat" => {
+                let mut b = self.new_bat(0.0, 0.0, 0.0);
+                let py = read_base(&mut b.base, &mut last, n)?;
+                read_living(&mut b.living, n)?;
+                b.living.breath = get_short(n, "Air").ok()? as i32;
+                b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
+                (Entity::Bat(b), py)
+            }
+            "Chicken" | "Pig" | "Cow" | "Sheep" | "Zombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" => {
+                let kind = match id.as_str() {
+                    "Chicken" => MobKind::Chicken,
+                    "Pig" => MobKind::Pig,
+                    "Cow" => MobKind::Cow,
+                    "Sheep" => MobKind::Sheep,
+                    "Zombie" => MobKind::Zombie,
+                    "Skeleton" => MobKind::Skeleton,
+                    "Creeper" => MobKind::Creeper,
+                    "Spider" => MobKind::Spider,
+                    _ => MobKind::Squid,
+                };
+                let mut m: PathMob = self.new_animal(kind, 0.0, 0.0, 0.0);
+                let py = read_base(&mut m.base, &mut last, n)?;
+                read_living(&mut m.living, n)?;
+                m.nav.follow_range = {
+                    let (base, mods) = (m.living.follow_base, &m.living.follow_mods);
+                    let mut v = base;
+                    let mut op1 = v;
+                    for md in mods.iter().filter(|x| x.operation == 1) {
+                        op1 += v * md.amount;
+                    }
+                    v = op1;
+                    for md in mods.iter().filter(|x| x.operation == 2) {
+                        v *= 1.0 + md.amount;
+                    }
+                    v.clamp(0.0, 2048.0)
+                };
+                m.living.breath = get_short(n, "Air").ok()? as i32;
+                match kind {
+                    MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep => {
+                        m.age = get_int(n, "Age").ok()?;
+                        m.in_love = get_int(n, "InLove").ok()?;
+                    }
+                    _ => {}
+                }
+                match kind {
+                    MobKind::Sheep => {
+                        m.living.loot = Loot::Sheep { sheared: get_boolean(n, "Sheared").ok()?, color: get_byte(n, "Color").ok()? as i32 };
+                    }
+                    MobKind::Pig => m.living.loot = Loot::Pig { saddled: get_boolean(n, "Saddle").ok()? },
+                    MobKind::Zombie => {
+                        assert!(!get_boolean(n, "IsBaby").ok()? && !get_boolean(n, "IsVillager").ok()?, "baby and villager zombies are not ported");
+                        if n.contains("ConversionTime") {
+                            m.zombie_conversion = get_int(n, "ConversionTime").ok()?;
+                            assert!(m.zombie_conversion <= -1, "a converting zombie is not ported");
+                        }
+                    }
+                    MobKind::Skeleton => {
+                        if n.contains("SkeletonType") {
+                            m.skeleton_type = get_byte(n, "SkeletonType").ok()? as i32;
+                            assert!(m.skeleton_type == 0, "wither skeletons are not ported");
+                        }
+                    }
+                    MobKind::Creeper => {
+                        m.creeper_powered = get_boolean(n, "powered").ok()?;
+                        if n.contains("Fuse") {
+                            m.creeper_fuse_time = get_short(n, "Fuse").ok()? as i32;
+                        }
+                        if n.contains("ExplosionRadius") {
+                            m.creeper_radius = get_byte(n, "ExplosionRadius").ok()? as i32;
+                        }
+                    }
+                    _ => {}
+                }
+                (Entity::PathMob(m), py)
+            }
+            _ => return None,
+        };
+        // Entity.readNbt: the previous positions and angles, the rotation
+        let mut entity = entity;
+        let (yaw, pitch) = pitch_yaw;
+        match &mut entity {
+            Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {}
+            Entity::PathMob(c) => {
+                c.living.last_x = last[0];
+                c.living.last_y = last[1];
+                c.living.last_z = last[2];
+                c.living.last_yaw = yaw;
+                c.living.last_pitch = pitch;
+                c.living.pitch = pitch % 360.0f32;
+            }
+            Entity::Bat(b) => {
+                b.living.last_x = last[0];
+                b.living.last_y = last[1];
+                b.living.last_z = last[2];
+                b.living.last_yaw = yaw;
+                b.living.last_pitch = pitch;
+                b.living.pitch = pitch % 360.0f32;
+            }
+            Entity::Arrow(a) => {
+                a.last_yaw = yaw;
+                a.last_pitch = pitch;
+                a.pitch = pitch % 360.0f32;
+            }
+            Entity::Thrown(t) => {
+                t.last_yaw = yaw;
+                t.last_pitch = pitch;
+                t.pitch = pitch % 360.0f32;
+            }
+            Entity::Player(_) => unreachable!(),
+        }
+        // the constructor took the next entity Random seed and network id
+        self.entity_randoms += 1;
+        entity.base_mut().network_id = self.next_network_id;
+        self.next_network_id += 1;
+        Some(entity)
+    }
+}

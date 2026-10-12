@@ -14,26 +14,25 @@ const SUPPORTED: [&str; 6] = ["Pig", "Sheep", "Cow", "Chicken", "FallingSand", "
 
 #[test]
 fn fly_north_matches_oracle() {
-    fly("worldflyn.golden");
+    fly("worldflyn.golden", 68);
 }
 
 #[test]
 fn fly_matches_oracle() {
-    fly("worldfly.golden");
+    fly("worldfly.golden", 23);
 }
 
 #[test]
 fn fly_west_matches_oracle() {
-    fly("worldflyw.golden");
+    fly("worldflyw.golden", 42);
 }
 
 #[test]
-#[ignore = "unloading a chunk with entities needs their NBT (save and reload)"]
 fn fly_south_matches_oracle() {
-    fly("worldflys.golden");
+    fly("worldflys.golden", 14);
 }
 
-fn fly(file: &str) {
+fn fly(file: &str, min_ticks: usize) {
     let mut run = start(file);
     // the client packets, queued for the tick they are read at
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
@@ -55,12 +54,20 @@ fn fly(file: &str) {
     let ticks = first_unported.map_or(states.len(), |t| (t as usize - 1).min(states.len()));
     eprintln!("{file}: comparing {ticks} ticks (first unported entity at {first_unported:?})");
     let mut total = 0usize;
+    let mut stopped = None;
     #[allow(clippy::needless_range_loop)]
     for k in 0..ticks {
         let t = k as i32 + 1;
         set_identities(&mut run, k);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.server.tick()));
         if let Err(e) = r {
+            let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            if msg.contains("not ported") {
+                // a feature the port does not have yet ends the comparison here
+                eprintln!("{file}: stopped at tick {t}: {msg}");
+                stopped = Some(t);
+                break;
+            }
             eprintln!("entities added: {:?}", run.server.world.entity_add_log.iter().take(60).collect::<Vec<_>>());
             std::panic::resume_unwind(e);
         }
@@ -116,5 +123,7 @@ fn fly(file: &str) {
         compare(&mut run, t, &MOB_TRACKER);
         total += want_for(&run.records, t).len();
     }
-    eprintln!("{file}: {total} packets in {ticks} ticks identical");
+    eprintln!("{file}: {total} packets in {} ticks identical", stopped.map_or(ticks, |t| t as usize - 1));
+    // the comparison must reach at least the tick it did when this test was written
+    assert!(stopped.map_or(ticks, |t| t as usize - 1) >= min_ticks, "{file}: the comparison stopped at {stopped:?}");
 }

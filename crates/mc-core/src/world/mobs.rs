@@ -949,7 +949,7 @@ impl World {
         }
         if kind == MobKind::Zombie {
             // ZombieEntity.initAttributes (before the living constructor's Math.random): the reinforcements chance
-            living.random.next_double();
+            living.reinforcements = living.random.next_double() * 0.1f32 as f64;
             living.armor = 2;
         }
         base.set_size(w, h);
@@ -964,6 +964,13 @@ impl World {
             MobKind::Spider => Loot::Spider,
             MobKind::Squid => Loot::Squid,
         };
+        if monster {
+            // MonsterEntity registers the attack damage (2); the zombie raises it to 3 and the follow range to 40
+            living.attack_damage = Some(if kind == MobKind::Zombie { 3.0 } else { 2.0 });
+        }
+        if kind == MobKind::Zombie {
+            living.follow_base = 40.0;
+        }
         living.fall_damage = kind != MobKind::Chicken;
         // AnimalEntity.canDespawn() is false
         living.can_despawn = !matches!(kind, MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::Sheep);
@@ -1083,6 +1090,13 @@ impl World {
             old_path: None,
             fast_movement_cooldown: 0,
             squid,
+            skeleton_type: 0,
+            creeper_powered: false,
+            creeper_fuse_time: 30,
+            creeper_radius: 3,
+            zombie_baby: false,
+            zombie_villager: false,
+            zombie_conversion: -1,
         }
     }
 
@@ -1106,8 +1120,10 @@ impl World {
         }
         // initialize(): followRange.addModifier("Random spawn bonus", nextGaussian * 0.05, operation 1)
         let g = m.living.random.next_gaussian();
-        let base = 16.0f64;
-        m.nav.follow_range = (base + base * (g * 0.05)).clamp(0.0, 2048.0);
+        let amount = g * 0.05;
+        m.living.follow_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from("Random spawn bonus"), amount, operation: 1, id: (0, 0) });
+        let base = m.living.follow_base;
+        m.nav.follow_range = (base + base * amount).clamp(0.0, 2048.0);
         self.add_entity(crate::entity::Entity::PathMob(m));
     }
 

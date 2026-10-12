@@ -295,20 +295,9 @@ impl Net {
 
     /// `getTrackable()`: every trackable attribute of the entity, in `HashSet` iteration order.
     fn trackable_all(&self, nid: i32, l: &mc_core::entity::LivingBase) -> Vec<(&'static str, f64)> {
-        // byName is a HashMap<String, ..>: its iteration order is the order the HashSet is filled in
-        let mut names: JavaHashMap<(), mc_net::JString> = JavaHashMap::new();
-        for n in ["generic.maxHealth", "generic.knockbackResistance", "generic.movementSpeed", "generic.followRange"] {
-            names.insert(js(n), ());
-        }
+        // byName is a LinkedHashMap: the trackable attributes in the order they were registered
         let speed = if l.ai_enabled || l.movement_speed != 0.7f32 as f64 { l.movement_speed } else { 0.1f32 as f64 };
-        let mut v = Vec::new();
-        for n in names.key_list() {
-            if n == js("generic.maxHealth") {
-                v.push(("generic.maxHealth", l.max_health as f64));
-            } else if n == js("generic.movementSpeed") {
-                v.push(("generic.movementSpeed", speed));
-            }
-        }
+        let v = vec![("generic.maxHealth", l.max_health as f64), ("generic.movementSpeed", speed)];
         self.identity_order(nid, v)
     }
 }

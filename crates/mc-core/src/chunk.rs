@@ -522,7 +522,7 @@ impl Chunk {
 
 // Typed getters of NbtCompound: missing -> default, other tag type -> CrashException(ClassCastException).
 
-fn get_int(c: &NbtCompound, k: &str) -> Result<i32, ChunkError> {
+pub(crate) fn get_int(c: &NbtCompound, k: &str) -> Result<i32, ChunkError> {
     match c.get(k) {
         None => Ok(0),
         Some(Nbt::Int(v)) => Ok(*v),
@@ -530,7 +530,7 @@ fn get_int(c: &NbtCompound, k: &str) -> Result<i32, ChunkError> {
     }
 }
 
-fn get_long(c: &NbtCompound, k: &str) -> Result<i64, ChunkError> {
+pub(crate) fn get_long(c: &NbtCompound, k: &str) -> Result<i64, ChunkError> {
     match c.get(k) {
         None => Ok(0),
         Some(Nbt::Long(v)) => Ok(*v),
@@ -538,7 +538,7 @@ fn get_long(c: &NbtCompound, k: &str) -> Result<i64, ChunkError> {
     }
 }
 
-fn get_byte(c: &NbtCompound, k: &str) -> Result<i8, ChunkError> {
+pub(crate) fn get_byte(c: &NbtCompound, k: &str) -> Result<i8, ChunkError> {
     match c.get(k) {
         None => Ok(0),
         Some(Nbt::Byte(v)) => Ok(*v),
@@ -546,7 +546,7 @@ fn get_byte(c: &NbtCompound, k: &str) -> Result<i8, ChunkError> {
     }
 }
 
-fn get_byte_array(c: &NbtCompound, k: &str) -> Result<Vec<u8>, ChunkError> {
+pub(crate) fn get_byte_array(c: &NbtCompound, k: &str) -> Result<Vec<u8>, ChunkError> {
     match c.get(k) {
         None => Ok(Vec::new()),
         Some(Nbt::ByteArray(v)) => Ok(v.clone()),
@@ -554,7 +554,7 @@ fn get_byte_array(c: &NbtCompound, k: &str) -> Result<Vec<u8>, ChunkError> {
     }
 }
 
-fn get_int_array(c: &NbtCompound, k: &str) -> Result<Vec<i32>, ChunkError> {
+pub(crate) fn get_int_array(c: &NbtCompound, k: &str) -> Result<Vec<i32>, ChunkError> {
     match c.get(k) {
         None => Ok(Vec::new()),
         Some(Nbt::IntArray(v)) => Ok(v.clone()),
@@ -562,7 +562,7 @@ fn get_int_array(c: &NbtCompound, k: &str) -> Result<Vec<i32>, ChunkError> {
     }
 }
 
-fn get_compound(c: &NbtCompound, k: &str) -> Result<NbtCompound, ChunkError> {
+pub(crate) fn get_compound(c: &NbtCompound, k: &str) -> Result<NbtCompound, ChunkError> {
     match c.get(k) {
         None => Ok(NbtCompound::new()),
         Some(Nbt::Compound(v)) => Ok(v.copy()),
@@ -570,7 +570,7 @@ fn get_compound(c: &NbtCompound, k: &str) -> Result<NbtCompound, ChunkError> {
     }
 }
 
-fn get_list(c: &NbtCompound, k: &str) -> Result<NbtList, ChunkError> {
+pub(crate) fn get_list(c: &NbtCompound, k: &str) -> Result<NbtList, ChunkError> {
     match c.get(k) {
         None => Ok(NbtList::new()),
         Some(Nbt::List(v)) => Ok(v.clone()),
@@ -578,7 +578,7 @@ fn get_list(c: &NbtCompound, k: &str) -> Result<NbtList, ChunkError> {
     }
 }
 
-fn get_short(c: &NbtCompound, k: &str) -> Result<i16, ChunkError> {
+pub(crate) fn get_short(c: &NbtCompound, k: &str) -> Result<i16, ChunkError> {
     match c.get(k) {
         None => Ok(0),
         Some(Nbt::Short(v)) => Ok(*v),
@@ -586,12 +586,30 @@ fn get_short(c: &NbtCompound, k: &str) -> Result<i16, ChunkError> {
     }
 }
 
-fn get_string(c: &NbtCompound, k: &str) -> Result<mc_jvm::JString, ChunkError> {
+pub(crate) fn get_string(c: &NbtCompound, k: &str) -> Result<mc_jvm::JString, ChunkError> {
     match c.get(k) {
         None => Ok(mc_jvm::JString::from("")),
         Some(Nbt::String(v)) => Ok(v.clone()),
         Some(_) => Err(ChunkError::WrongTagType),
     }
+}
+
+pub(crate) fn get_double(c: &NbtCompound, k: &str) -> Result<f64, ChunkError> {
+    match c.get(k) {
+        None => Ok(0.0),
+        Some(Nbt::Double(v)) => Ok(*v),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
+/// `getBoolean`: `getByte != 0`.
+pub(crate) fn get_boolean(c: &NbtCompound, k: &str) -> Result<bool, ChunkError> {
+    Ok(get_byte(c, k)? != 0)
+}
+
+/// `ItemStack.fromNbt`: None for an unregistered item id.
+pub(crate) fn read_item_stack_pub(t: &NbtCompound) -> Result<Option<crate::item::ItemStack>, ChunkError> {
+    read_item_stack(t)
 }
 
 /// `ItemStack.fromNbt`: None for an unregistered item id.
@@ -738,7 +756,7 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
     Ok(Some((be, get_int(t, "x")?, get_int(t, "y")?, get_int(t, "z")?)))
 }
 
-fn get_float(c: &NbtCompound, k: &str) -> Result<f32, ChunkError> {
+pub(crate) fn get_float(c: &NbtCompound, k: &str) -> Result<f32, ChunkError> {
     match c.get(k) {
         None => Ok(0.0),
         Some(Nbt::Float(v)) => Ok(*v),
