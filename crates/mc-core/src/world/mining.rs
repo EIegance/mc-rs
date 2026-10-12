@@ -608,6 +608,26 @@ impl World {
 }
 
 impl World {
+    /// `PlayerEntity.dropItem(whole)` (`ServerPlayNetworkHandler.handlePlayerHandAction` actions 3 and 4): the selected
+    /// slot gives `whole && the selected stack exists ? its size : 1` (`PlayerInventory.removeItem`: the whole stack
+    /// leaves the slot, otherwise `split`), and the stack is dropped as `dropItem(stack, false)`. An empty hand drops
+    /// nothing.
+    pub fn player_drop_selected_item(&mut self, p: &mut PlayerEntity, whole: bool) {
+        let sel = p.selected_slot as usize;
+        let amount = if whole { p.inventory.items[sel].as_ref().map_or(1, |s| s.size) } else { 1 };
+        let Some(s) = p.inventory.items[sel].as_mut() else { return };
+        let stack = if s.size <= amount {
+            p.inventory.items[sel].take().expect("the stack in the slot")
+        } else {
+            // ItemStack.split(amount): a new stack with the same id, metadata and tag (copied), the rest stays
+            let mut out = crate::item::ItemStack::new(s.id, amount, s.metadata);
+            out.nbt = s.nbt.as_ref().map(|n| n.copy());
+            s.size -= amount;
+            out
+        };
+        self.player_drop_item(p, stack);
+    }
+
     /// `PlayerEntity.dropItem(stack, false)`: an item entity at `y - 0.3F + getEyeHeight()`, thrown where the player looks at 0.3 with the player's Random scattering it, picked up after 40
     /// ticks; added to the world (the `stat.drop` statistic is local). (The server player's eye height is 1.62F.)
     pub fn player_drop_item(&mut self, p: &mut PlayerEntity, stack: crate::item::ItemStack) {
@@ -898,10 +918,11 @@ impl World {
 }
 
 
-/// `FoodItem`s: (item, hunger points, saturation modifier, status effect, effect chance, always edible). Subclasses with
-/// their own behaviour on eating (stew's bowl, the golden apple) are left out.
-const FOODS: [(i32, i32, f32, i32, f32, bool); 20] = [
+/// `FoodItem`s: (item, hunger points, saturation modifier, status effect, effect chance, always edible). The stew (282,
+/// `StewItem`: a FoodItem 6 / 0.6F that leaves a bowl, see `player_finish_using`) is in; the golden apple is left out.
+const FOODS: [(i32, i32, f32, i32, f32, bool); 21] = [
     (260, 4, 0.3, 0, 0.0, false),
+    (282, 6, 0.6, 0, 0.0, false),
     (297, 5, 0.6, 0, 0.0, false),
     (319, 3, 0.3, 0, 0.0, false),
     (320, 8, 0.8, 0, 0.0, false),
@@ -933,7 +954,7 @@ pub fn food(id: i32) -> Option<(i32, f32, i32, f32, bool)> {
 /// subclasses below with an override is among them). Audited against `Item.java` and each `startUsing` override (D136).
 /// Handled before this check in `interact.rs`: the bow (261), the swords (267, 268, 272, 276, 283: `setItemInUse`
 /// 72000) and the milk bucket (335: `setItemInUse` 32). The armour (298..=317, D132) is let through as before.
-/// Everything else (the other overrides, the stew and the golden apple, which are food) panics.
+/// Everything else (the other overrides, the golden apple, which is food but not ported) panics.
 pub fn use_not_ported(id: i32) -> bool {
     id >= 256
         && food(id).is_none()
@@ -1052,6 +1073,7 @@ impl World {
         }
         self.player_consume(p, 16);
         let st = p.inventory.items[sel].as_mut().expect("the stack in use");
+        let eaten = st.id;
         let (hunger, modifier, effect, chance, _) = food(st.id).expect("food");
         st.size -= 1;
         // HungerManager.eat(hunger, modifier)
@@ -1063,7 +1085,10 @@ impl World {
         if effect > 0 && self.random.next_float() < chance {
             panic!("status effects (eating food {effect}) are not ported");
         }
-        if p.inventory.items[sel].as_ref().is_some_and(|s| s.size == 0) {
+        if eaten == 282 {
+            // StewItem.finishUsing: the food's stack (one fewer) is replaced by a new bowl, whatever is left of it
+            p.inventory.items[sel] = Some(crate::item::ItemStack::new(281, 1, 0));
+        } else if p.inventory.items[sel].as_ref().is_some_and(|s| s.size == 0) {
             p.inventory.items[sel] = None;
         }
         Self::player_clear_item_in_use(p);
