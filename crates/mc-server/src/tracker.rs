@@ -120,7 +120,7 @@ fn track_params(e: &Entity) -> Option<(i32, i32, bool)> {
 }
 
 pub(crate) fn net_item(s: &mc_core::item::ItemStack) -> NetItem {
-    NetItem { id: s.id, size: s.size, metadata: s.metadata, nbt: s.nbt.clone().map(|c| mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: c }) }
+    NetItem { id: s.id, size: s.size, metadata: s.metadata, nbt: s.nbt.clone().map(|c| mc_core::nbt::NamedCompound { name: c.name.clone(), compound: c }) }
 }
 
 /// `Entities.getId` of a mob (the type in `AddMobPacket`).
@@ -138,6 +138,8 @@ fn mob_type_id(e: &Entity) -> i32 {
             K::Creeper => 50,
             K::Spider => 52,
             K::Squid => 94,
+            K::Slime => 55,
+            K::Enderman => 58,
         },
         _ => unreachable!("not a mob"),
     }
@@ -173,6 +175,8 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Skeleton => v.push((13, Byte(0))),
                 K::Creeper => v.extend([(16, Byte(-1)), (17, Byte(0))]),
                 K::Spider => v.push((16, Byte(0))),
+                K::Slime => v.push((16, Byte(1))),
+                K::Enderman => v.extend([(16, Byte(0)), (17, Byte(0)), (18, Byte(0))]),
             }
         }
     }
@@ -219,15 +223,26 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 }
                 K::Cow | K::Chicken => v.push((12, Int(c.age))),
                 K::Squid => {}
-                K::Zombie => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
+                K::Zombie => v.extend([(12, Byte(c.zombie_baby as i8)), (13, Byte(c.zombie_villager as i8)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
                 K::Creeper => v.extend([(16, Byte(c.living.creeper_dir as i8)), (17, Byte(c.creeper_powered as i8))]),
                 K::Spider => v.push((16, Byte(c.living.climbing_wall as i8))),
+                K::Slime => v.push((16, Byte(c.slime.size as i8))),
+                K::Enderman => v.extend([(16, Byte(c.ender.carried_block as i8)), (17, Byte(c.ender.carried_meta as i8)), (18, Byte(c.ender.angry as i8))]),
             }
         }
         _ => v.push((1, Short(300))),
     }
     v
+}
+
+/// The modifiers a mob's tracked attribute is sent with: the movement speed's (a baby zombie's boost). A player's go
+/// out when they change (`speed_dirty`).
+fn attr_modifiers(name: &str, l: &mc_core::entity::LivingBase, e: &Entity) -> Vec<AttrModifier> {
+    if name != "generic.movementSpeed" || matches!(e, Entity::Player(_)) {
+        return Vec::new();
+    }
+    l.speed_mods.iter().map(|m| AttrModifier { value: m.amount, operation: m.operation, id: m.id }).collect()
 }
 
 /// `java.util.HashMap` / `HashSet` bucket of an identity hash in a table of 16.
@@ -566,8 +581,9 @@ impl Net {
                     }
                 }
             }
-            EntityEvent::Equipment { entity, slot, id, size, meta } => {
-                let item = (id >= 0).then_some(NetItem { id, size, metadata: meta, nbt: None });
+            EntityEvent::Equipment { entity, slot, id, size, meta, tag } => {
+                let nbt = if tag { world.equipment_tags.pop_front().map(|c| mc_core::nbt::NamedCompound { name: c.name.clone(), compound: c }) } else { None };
+                let item = (id >= 0).then_some(NetItem { id, size, metadata: meta, nbt });
                 self.tracker_send_others(entity, &EntityEquipment { id: entity, slot, item });
             }
             EntityEvent::Sound { name, x, y, z, volume, pitch, except } => self.play_sound(world, name, x, y, z, volume, pitch, except),
@@ -597,6 +613,12 @@ impl Net {
             }
             EntityEvent::Pickup { item, player, count: _ } => {
                 // LivingEntity.sendPickup: the item's trackers see who took it; ServerPlayerEntity: then menu.updateListeners
+                if let Some(Entity::PathMob(m)) = world.entity_map.get(&player) {
+                    // a mob picking up loot: only the packet
+                    let nid = m.base.network_id;
+                    self.tracker_send_others(item, &mc_net::packets_gen::EntityPickup { id: item, collectorId: nid });
+                    return;
+                }
                 let nid = match world.entity_map.get(&player) {
                     Some(Entity::Player(p)) => p.base.network_id,
                     _ => self.players.iter().find(|p| p.eid == player).map(|p| p.network_id).expect("the player"),
@@ -634,6 +656,11 @@ impl Net {
             synced.update(10, SyncedValue::Item(Some(net_item(&it.stack))), true);
             synced.mark_dirty(10);
             item_version = it.synced_version;
+        }
+        if living_of(e).is_some() {
+            // LivingEntity(): setHealth(getMaxHealth()) at the default maximum 20, before the kind's constructor sets its own
+            // (a size 1 slime's health 1 is the registered value again, but the entry went dirty on the way)
+            synced.update(6, SyncedValue::Float(20.0), false);
         }
         for (id, v) in current(e) {
             synced.update(id, v, false);
@@ -766,7 +793,10 @@ impl Net {
                 if let Some(l) = living_of(e) {
                     let attrs = self.trackable_all(nid, l);
                     if !attrs.is_empty() {
-                        let entries = attrs.iter().map(|(n, base)| AttrEntry { id: js(n), baseValue: *base, modifiers: Vec::new() }).collect();
+                        let entries = attrs
+                            .iter()
+                            .map(|(n, base)| AttrEntry { id: js(n), baseValue: *base, modifiers: attr_modifiers(n, l, e) })
+                            .collect();
                         self.send(pidx, tick, &EntityAttributes { id: nid, entries });
                     }
                 }
@@ -1061,15 +1091,21 @@ impl Net {
             self.tracker_send_all(world, eid, nid, &p);
         }
         if is_living(&world.entity_map[&eid]) {
+            let living = living_of(&world.entity_map[&eid]).expect("a living entity").clone();
+            let entity = world.entity_map[&eid].clone();
             let mut entries: Vec<AttrEntry> = std::mem::take(&mut self.tracked_mut(nid).tracked_attrs)
                 .iter()
-                .map(|(n, base)| AttrEntry { id: js(n), baseValue: *base, modifiers: Vec::new() })
+                .map(|(n, base)| AttrEntry { id: js(n), baseValue: *base, modifiers: attr_modifiers(n, &living, &entity) })
                 .collect();
             // the movement speed changed since (a sprinting boost added or removed): with its modifiers
             let changed = match world.entity_map.get_mut(&eid) {
                 Some(Entity::Player(p)) if p.living.speed_dirty => {
                     p.living.speed_dirty = false;
                     Some((p.living.movement_speed, p.living.speed_mods.clone()))
+                }
+                Some(Entity::PathMob(m)) if m.living.speed_dirty => {
+                    m.living.speed_dirty = false;
+                    Some((m.living.movement_speed, m.living.speed_mods.clone()))
                 }
                 _ => None,
             };

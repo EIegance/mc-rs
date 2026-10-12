@@ -113,6 +113,7 @@ impl World {
 
     /// `ServerChunkCache.saveChunks(true)`: every loaded chunk and its entities to storage, then the files to disk.
     pub fn save_all_chunks(&mut self) -> std::io::Result<()> {
+        self.touch_saved_tags();
         if self.storage.is_none() {
             return Ok(());
         }

@@ -48,10 +48,12 @@ impl World {
             let attacker = Attacker { id: p.base.id, x: p.base.x, z: p.base.z, player: true };
             let hit = match &mut t {
                 Entity::PathMob(m) => {
-                    if m.kind == MobKind::Spider {
-                        panic!("a player attacking a {:?} is not ported", m.kind);
+                    if m.kind == MobKind::Enderman {
+                        // EndermanEntity.takeDamage: angry, and a player's hit makes it stay so
+                        m.ender.angry = true;
+                        m.ender.attacked_by_player = true;
                     }
-                    if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper) {
+                    if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Enderman) {
                         // (ZombieEntity.takeDamage ->) MonsterEntity.takeDamage -> LivingEntity.takeDamage
                         let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, total, false, false, None, Some(attacker));
                         if hit {
@@ -65,7 +67,7 @@ impl World {
                         }
                         hit
                     } else {
-                    if m.kind != MobKind::Squid {
+                    if !matches!(m.kind, MobKind::Squid | MobKind::Slime) {
                         // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
                         m.fast_movement_cooldown = 60;
                         m.in_love = 0;
@@ -262,7 +264,7 @@ impl World {
             // CreeperEntity.tryDamage: true, no damage (the explosion is its attack)
             return true;
         }
-        assert!(matches!(kind, MobKind::Zombie | MobKind::Skeleton), "a {kind:?} attacking is not ported");
+        assert!(matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Enderman), "a {kind:?} attacking is not ported");
         let amount = l.attack_damage.expect("a monster has an attack damage") as f32;
         let Some(Entity::Player(pl)) = self.entity_map.get(&target) else { panic!("a monster attacking something but a player is not ported") };
         // the player is in the map (the world's entity tick): damage a copy of it and put it back

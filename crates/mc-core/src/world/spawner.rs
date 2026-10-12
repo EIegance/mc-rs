@@ -5,12 +5,14 @@
 //! entry picked once per group, the mob constructed (its constructor's draws happen even when it cannot spawn),
 //! placed with a `World.random` yaw, `canSpawn`, added, then `initialize`.
 //!
-//! Ported kinds: pigs, cows, sheep, chickens, bats, squid. Monsters (spawn-monsters) and the creatures the port does not
-//! have (wolves, horses, mooshrooms) panic as not ported.
+//! Ported kinds: pigs, cows, sheep, chickens, bats, squid and the monsters (D133): zombies, skeletons, creepers, spiders,
+//! slimes, endermen (see `monsters.rs`: the biomes' entries, `canSpawn`, `initialize`). Wolves, horses, mooshrooms,
+//! witches, ocelots (a jungle's "monster") that can spawn, and the nether's and the end's entries panic as not ported.
 
 use super::*;
 use crate::entity::{Entity, MobKind};
 use crate::math_helper::floor_d;
+use super::monsters::SpawnData;
 use tick::ChunkPos;
 
 /// `MobCategory`: entity class, cap, material, peaceful, rare.
@@ -50,7 +52,7 @@ impl Category {
     fn contains(self, e: &Entity) -> bool {
         match e {
             Entity::PathMob(m) => match self {
-                Category::Monster => matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider),
+                Category::Monster => matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::Enderman),
                 Category::Creature => matches!(m.kind, MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken),
                 Category::Ambient => false,
                 Category::WaterCreature => m.kind == MobKind::Squid,
@@ -64,7 +66,7 @@ impl Category {
 /// `Biome.getSpawnEntries(category)` for the ported categories: name, weight, min and max group size.
 fn spawn_entries(category: Category, biome: i32) -> Vec<(&'static str, i32, i32, i32)> {
     match category {
-        Category::Monster => panic!("natural spawning of monsters is not ported"),
+        Category::Monster => super::monsters::monster_entries(biome),
         Category::Creature => crate::populate::creature_entries(biome),
         Category::Ambient => vec![("Bat", 10, 8, 8)],
         // mushroom islands clear the water creatures
@@ -136,6 +138,7 @@ impl World {
                 for _ in 0..3 {
                     let (mut x1, mut y1, mut z1) = (x, y, z);
                     let mut entry: Option<(&'static str, i32, i32, i32)> = None;
+                    let mut data: Option<SpawnData> = None;
                     for _ in 0..4 {
                         x1 += self.random.next_int_bounded(6) - self.random.next_int_bounded(6);
                         y1 += self.random.next_int_bounded(1) - self.random.next_int_bounded(1);
@@ -152,13 +155,13 @@ impl World {
                             continue;
                         }
                         if entry.is_none() {
-                            entry = self.pick_spawn_entry(category, x1, z1);
+                            entry = self.pick_spawn_entry(category, x1, y1, z1);
                             if entry.is_none() {
                                 break;
                             }
                         }
                         let name = entry.expect("picked").0;
-                        if self.natural_spawn_one(name, fx as f64, fy as f64, fz as f64) {
+                        if self.natural_spawn_one(name, fx as f64, fy as f64, fz as f64, &mut data) {
                             spawned += 1;
                             // getLimitPerChunk: 4 for every ported kind
                             if spawned >= 4 {
@@ -190,9 +193,10 @@ impl World {
 
     /// `ServerWorld.pickSpawnEntry(category, x, y, z)`: the biome's entries, one picked with `World.random`
     /// (`WeightedPicker`); none for an empty list. (No witch huts: monsters are not ported.)
-    fn pick_spawn_entry(&mut self, category: Category, x: i32, z: i32) -> Option<(&'static str, i32, i32, i32)> {
+    fn pick_spawn_entry(&mut self, category: Category, x: i32, y: i32, z: i32) -> Option<(&'static str, i32, i32, i32)> {
         let biome = self.get_biome(x, z).id;
-        let entries = spawn_entries(category, biome);
+        // OverworldChunkGenerator.getSpawnEntries: inside a witch hut the monsters are its one witch
+        let entries = if category == Category::Monster && self.is_witch_hut(x, y, z) { vec![("Witch", 1, 1, 1)] } else { spawn_entries(category, biome) };
         if entries.is_empty() {
             return None;
         }
@@ -207,7 +211,10 @@ impl World {
     /// One mob of the natural spawner: constructed, `setPositionAndAngles` with a `World.random` yaw, `canSpawn`; if
     /// it can, added, then `initialize` (the follow-range bonus from its own Random; a sheep's colour from
     /// `World.random`). A mob that cannot spawn is dropped, its constructor's id and Random seed spent.
-    fn natural_spawn_one(&mut self, name: &str, x: f64, y: f64, z: f64) -> bool {
+    fn natural_spawn_one(&mut self, name: &str, x: f64, y: f64, z: f64, data: &mut Option<SpawnData>) -> bool {
+        if name == "Ocelot" {
+            return self.natural_spawn_ocelot(x, y, z);
+        }
         let kind = match name {
             "Pig" => Some(MobKind::Pig),
             "Cow" => Some(MobKind::Cow),
@@ -215,9 +222,17 @@ impl World {
             "Chicken" => Some(MobKind::Chicken),
             "Squid" => Some(MobKind::Squid),
             "Bat" => None,
+            "Zombie" => Some(MobKind::Zombie),
+            "Skeleton" => Some(MobKind::Skeleton),
+            "Creeper" => Some(MobKind::Creeper),
+            "Spider" => Some(MobKind::Spider),
+            "Slime" => Some(MobKind::Slime),
+            "Enderman" => Some(MobKind::Enderman),
             other => panic!("natural spawning of {other} entities is not ported"),
         };
         let mut e = match kind {
+            Some(MobKind::Slime) => Entity::PathMob(self.new_slime(x, y, z)),
+            Some(MobKind::Enderman) => Entity::PathMob(self.new_enderman(x, y, z)),
             Some(k) => Entity::PathMob(self.new_animal(k, x, y, z)),
             None => Entity::Bat(self.new_bat(x, y, z)),
         };
@@ -235,6 +250,12 @@ impl World {
         }
         self.add_entity(e);
         let id = *self.entity_order.last().expect("the mob was added");
+        if matches!(kind, Some(MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::Enderman)) {
+            let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
+            self.monster_initialize(&mut m, data);
+            self.entity_map.insert(id, Entity::PathMob(m));
+            return true;
+        }
         // initialize(): followRange.addModifier("Random spawn bonus", nextGaussian * 0.05, operation 1)
         let sheep = matches!(&self.entity_map[&id], Entity::PathMob(m) if m.kind == MobKind::Sheep);
         let color = if sheep { Some(crate::populate::sheep_color(self)) } else { None };
@@ -266,6 +287,14 @@ impl World {
         let (x, y, z) = (floor_d(b.x), floor_d(b.shape.min_y), floor_d(b.z));
         match e {
             Entity::PathMob(m) if m.kind == MobKind::Squid => b.y > 45.0 && b.y < 63.0 && self.is_unobstructed_pub(&b.shape),
+            Entity::PathMob(m) if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Enderman) => {
+                // MonsterEntity.canSpawn: not peaceful, dark enough, then PathFinderMobEntity.canSpawn
+                self.difficulty > 0
+                    && self.monster_light_ok(&b, &m.living)
+                    && self.mob_entity_can_spawn(&b)
+                    && self.monster_pathfinding_favor(x, y, z) >= 0.0
+            }
+            Entity::PathMob(m) if m.kind == MobKind::Slime => self.slime_can_spawn(m),
             Entity::PathMob(_) => {
                 self.get_block(x, y - 1, z) == 2 && self.get_actual_light(x, y, z) > 8 && self.mob_entity_can_spawn(&b) && self.animal_pathfinding_favor(x, y, z) >= 0.0
             }
@@ -293,6 +322,10 @@ impl World {
     }
 
     /// `MobEntity.canSpawn`.
+    pub(super) fn mob_entity_can_spawn_pub(&mut self, b: &crate::entity::EntityBase) -> bool {
+        self.mob_entity_can_spawn(b)
+    }
+
     fn mob_entity_can_spawn(&mut self, b: &crate::entity::EntityBase) -> bool {
         self.is_unobstructed_pub(&b.shape) && self.get_collisions(&b.shape).is_empty() && !self.contains_liquid_pub(&b.shape)
     }

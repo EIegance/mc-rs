@@ -227,7 +227,7 @@ impl World {
                     panic!("equipment with tags is not ported");
                 }
                 let (id, size, meta) = cur.as_ref().map_or((-1, 0, 0), |c| (c.id, c.size, c.metadata));
-                self.entity_notify(EntityEvent::Equipment { entity: p.base.network_id, slot: slot as i32, id, size, meta });
+                self.entity_notify(EntityEvent::Equipment { entity: p.base.network_id, slot: slot as i32, id, size, meta, tag: false });
                 if let Some(m) = prev.as_ref().and_then(|s| crate::entity::item_attack_modifier(s.id)) {
                     p.attack_mods.retain(|x| x.id != m.id);
                 }
@@ -330,6 +330,8 @@ impl World {
                 self.orb_on_player_collision(id, p);
             } else if matches!(self.entity_map.get(&id), Some(Entity::Arrow(a)) if !a.base.removed) {
                 self.arrow_on_player_collision(id, p);
+            } else if matches!(self.entity_map.get(&id), Some(Entity::PathMob(m)) if m.kind == crate::entity::MobKind::Slime && !m.base.removed) {
+                self.slime_on_player_collision(id, p);
             }
         }
     }

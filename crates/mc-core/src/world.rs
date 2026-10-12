@@ -46,6 +46,8 @@ pub use explosion::RayHit;
 mod items;
 mod orbs;
 mod spawner;
+mod monsters;
+mod old_ai;
 mod combat;
 mod targets;
 mod fire;
@@ -193,7 +195,8 @@ pub enum EntityEvent {
     /// `sendPickup(item, count)` by the player with entity id `player` (`item`: the item's network id).
     Pickup { item: i32, player: u64, count: i32 },
     /// `LivingEntity.tick`: an equipment slot changed (`EntityEquipmentPacket` to the trackers; id -1: empty).
-    Equipment { entity: i32, slot: i32, id: i32, size: i32, meta: i32 },
+    /// `tag`: the stack has a tag, the oldest entry of [`World::equipment_tags`].
+    Equipment { entity: i32, slot: i32, id: i32, size: i32, meta: i32, tag: bool },
     /// `ServerWorld.doBlockEvents`: an event that happened (`BlockEventPacket` to the players within 64).
     BlockEvent { x: i32, y: i32, z: i32, block: i32, kind: i32, data: i32 },
     /// `World.doEntityEvent(entity, status)`: `EntityStatusPacket` to the trackers and, for a player, itself.
@@ -349,6 +352,8 @@ pub struct World {
     pub mob_griefing: bool,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
     pub explosions: std::collections::VecDeque<ExplosionRecord>,
+    /// The tags of the equipment stacks whose `EntityEvent::Equipment` the server has not sent yet.
+    pub equipment_tags: std::collections::VecDeque<NbtCompound>,
     /// `ServerWorld.allPlayersSleeping`.
     pub all_players_sleeping: bool,
     /// The date `World.getCalendar()` gives (month 1-12, day): bats spawn more easily around Halloween.
@@ -515,6 +520,7 @@ impl World {
             do_mob_spawning: true,
             mob_griefing: true,
             explosions: std::collections::VecDeque::new(),
+            equipment_tags: std::collections::VecDeque::new(),
             all_players_sleeping: false,
             calendar: (1, 1),
             spawn_chunks: mc_jvm::JavaHashMap::new(),

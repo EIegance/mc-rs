@@ -32,6 +32,8 @@ fn animal_size(kind: MobKind) -> (f32, f32) {
         MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper => (0.6, 1.8),
         MobKind::Spider => (1.4, 0.9),
         MobKind::Squid => (0.95, 0.95),
+        MobKind::Slime => (0.6, 0.6),
+        MobKind::Enderman => (0.6, 2.9),
     }
 }
 
@@ -119,16 +121,18 @@ impl World {
             let prev = &l.last_equipment[slot];
             let same = match (&cur, prev) {
                 (None, None) => true,
-                (Some(a), Some(b)) => a.size == b.size && a.id == b.id && a.metadata == b.metadata && a.nbt.is_none() && b.nbt.is_none(),
+                (Some(a), Some(b)) => a.size == b.size && a.id == b.id && a.metadata == b.metadata && super::monsters::nbt_matches(a.nbt.as_ref(), b.nbt.as_ref()),
                 _ => false,
             };
             if !same {
-                if cur.as_ref().is_some_and(|c| c.nbt.is_some()) {
-                    panic!("a mob's equipment with tags is not ported");
+                let tag = cur.as_ref().and_then(|c| c.nbt.clone());
+                let has_tag = tag.is_some();
+                if let Some(t) = tag {
+                    self.equipment_tags.push_back(t);
                 }
                 assert!(cur.as_ref().is_none_or(|c| crate::entity::item_attack_modifier(c.id).is_none()), "a mob's equipment with attribute modifiers is not ported");
                 let (id, size, meta) = cur.as_ref().map_or((-1, 0, 0), |c| (c.id, c.size, c.metadata));
-                self.entity_notify(EntityEvent::Equipment { entity: e.network_id, slot: slot as i32, id, size, meta });
+                self.entity_notify(EntityEvent::Equipment { entity: e.network_id, slot: slot as i32, id, size, meta, tag: has_tag });
                 l.last_equipment[slot] = cur.map(|c| c.copy());
             }
         }
@@ -289,7 +293,7 @@ impl World {
     /// attacker that is not drowning: the invulnerability window (half of 20 ticks: only more damage counts), the
     /// damage (`bypasses_armor`, else not ported), `markDamaged` (`nextDouble`), the swing direction from
     /// `Math.random()`, the hurt or death sound's pitch (2 floats), `die`. False if nothing was taken.
-    fn living_take_damage(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>) -> bool {
+    pub(super) fn living_take_damage(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>) -> bool {
         Self::living_take_damage_from(w, e, l, amount, bypasses_armor, drown, roosting, None)
     }
 
@@ -340,7 +344,7 @@ impl World {
             w.entity_notify(EntityEvent::Status { entity: e.network_id, status: 2 });
             // markDamaged (not for drowning): knockback resistance 0
             if !drown {
-                e.damaged = l.random.next_double() >= 0.0;
+                e.damaged = l.random.next_double() >= l.kb_resist;
             }
             match attacker {
                 Some(a) => {
@@ -383,7 +387,7 @@ impl World {
     /// `LivingEntity.applyKnockback(attacker, amount, dx, dz)`: knockback resistance 0 (its `nextDouble` drawn), the
     /// velocity halved and pushed 0.4 away (float length), up by 0.4 at most.
     pub(super) fn living_knockback(e: &mut EntityBase, l: &mut LivingBase, dx: f64, dz: f64) {
-        if l.random.next_double() < 0.0 {
+        if l.random.next_double() < l.kb_resist {
             return;
         }
         e.velocity_dirty = true;
@@ -413,16 +417,13 @@ impl World {
         if let Some(a) = attacker {
             // Entity.onKill of the attacker: PlayerEntity.onKill - a monster victim earns the killEnemy achievement
             // (statistic 5242880 + 13); a spider is not attacked yet
-            if matches!(l.loot, Loot::Spider) {
-                panic!("killing a spider is not ported");
-            }
-            if matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper) && a.player {
+            if matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Slime { .. } | Loot::Enderman) && a.player {
                 self.entity_notify(EntityEvent::Stat { player: a.id, stat: 5242880 + 13, amount: 1 });
             }
         }
         l.dead = true;
         if !l.baby {
-            self.living_drops(e, l);
+            self.living_drops(e, l, l.player_hit_timer > 0);
             self.living_drop_equipment(e, l, l.player_hit_timer > 0);
             if l.player_hit_timer > 0 {
                 let r = l.random.next_int_bounded(200);
@@ -557,6 +558,12 @@ impl World {
                     xp -= r;
                     let o = crate::entity::XpOrbEntity::new(e.x, e.y, e.z, r, self.entity_randoms);
                     self.add_entity(Entity::XpOrb(o));
+                }
+            }
+            // SlimeEntity.remove(): a big slime that died splits (2 to 4 half-size slimes), then Entity.remove()
+            if let Loot::Slime { size } = l.loot {
+                if size > 1 && l.health <= 0.0 {
+                    self.slime_split(e, l, size);
                 }
             }
             e.removed = true;
@@ -1293,10 +1300,19 @@ impl World {
             MobKind::Skeleton | MobKind::Creeper => (20.0, 0.25, 0.6, 1.8),
             MobKind::Spider => (16.0, 0.8f32 as f64, 1.4, 0.9),
             MobKind::Squid => (10.0, 0.1f32 as f64, 0.95, 0.95),
+            // the slime's real health and size are set below from its Random (size 1 here)
+            MobKind::Slime => (1.0, 0.1f32 as f64, 0.6, 0.6),
+            MobKind::Enderman => (40.0, 0.3f32 as f64, 0.6, 2.9),
         };
         let mut living = LivingBase::new(health, base.yaw, f1, f2, self.entity_randoms);
         living.movement_speed = speed;
-        let monster = matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider);
+        let monster = matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::Enderman);
+        if matches!(kind, MobKind::Slime | MobKind::Enderman) {
+            living.ai_enabled = false;
+        }
+        if kind == MobKind::Enderman {
+            base.step_height = 1.0;
+        }
         if kind == MobKind::Squid {
             living.ai_enabled = false;
             living.water_mob = true;
@@ -1320,6 +1336,8 @@ impl World {
             MobKind::Spider => (Some("mob.spider.say"), Some("mob.spider.death"), 1.0f32),
             MobKind::Creeper => (Some("mob.creeper.say"), Some("mob.creeper.death"), 1.0f32),
             MobKind::Squid => (None, None, 0.4f32),
+            MobKind::Slime => (Some("mob.slime.small"), Some("mob.slime.small"), 0.4f32),
+            MobKind::Enderman => (Some("mob.endermen.hit"), Some("mob.endermen.death"), 1.0f32),
         };
         living.hurt_sound = hurt;
         living.death_sound = death;
@@ -1334,8 +1352,11 @@ impl World {
             MobKind::Zombie => Some("mob.zombie.step"),
             MobKind::Skeleton => Some("mob.skeleton.step"),
             MobKind::Spider => Some("mob.spider.step"),
-            MobKind::Creeper | MobKind::Squid => None,
+            MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::Enderman => None,
         };
+        if kind == MobKind::Slime {
+            living.has_ambient_sound = false;
+        }
         if kind == MobKind::Creeper {
             living.creeper_fuse = Some(0);
             living.has_ambient_sound = false;
@@ -1356,10 +1377,16 @@ impl World {
             MobKind::Creeper => Loot::Creeper,
             MobKind::Spider => Loot::Spider,
             MobKind::Squid => Loot::Squid,
+            MobKind::Slime => Loot::Slime { size: 1 },
+            MobKind::Enderman => Loot::Enderman,
         };
-        if monster {
+        if monster && kind != MobKind::Slime {
             // MonsterEntity registers the attack damage (2); the zombie raises it to 3 and the follow range to 40
-            living.attack_damage = Some(if kind == MobKind::Zombie { 3.0 } else { 2.0 });
+            living.attack_damage = Some(match kind {
+                MobKind::Zombie => 3.0,
+                MobKind::Enderman => 7.0,
+                _ => 2.0,
+            });
         }
         if kind == MobKind::Zombie {
             living.follow_base = 40.0;
@@ -1370,6 +1397,20 @@ impl World {
         let mut lay_egg_cooldown = 0;
         if kind == MobKind::Chicken {
             lay_egg_cooldown = living.random.next_int_bounded(6000) + 6000;
+        }
+        let mut slime = crate::entity::SlimeState::default();
+        if kind == MobKind::Slime {
+            // SlimeEntity(): size 1 << nextInt(3), eyeHeight 0, jumpTimer nextInt(20) + 10, setSize(size)
+            let size = 1 << living.random.next_int_bounded(3);
+            base.eye_height = 0.0;
+            slime.jump_timer = living.random.next_int_bounded(20) + 10;
+            slime.size = size;
+            base.set_size(0.6f32 * size as f32, 0.6f32 * size as f32);
+            living.max_health = (size * size) as f32;
+            living.health = living.max_health;
+            living.xp_drop = size;
+            living.loot = Loot::Slime { size };
+            Self::slime_sounds(&mut living, size);
         }
         let mut squid = crate::entity::SquidState::default();
         if kind == MobKind::Squid {
@@ -1435,7 +1476,7 @@ impl World {
                 (8, look_around()),
             ],
             // the spider uses the old AI: no goals
-            MobKind::Spider | MobKind::Squid => Vec::new(),
+            MobKind::Spider | MobKind::Squid | MobKind::Slime | MobKind::Enderman => Vec::new(),
             // (its target goals - revenge, players, villagers - never start without players or attackers)
             MobKind::Zombie => vec![
                 (0, Goal::Swim),
@@ -1503,6 +1544,8 @@ impl World {
             old_path: None,
             fast_movement_cooldown: 0,
             squid,
+            slime,
+            ender: crate::entity::EnderState::default(),
             skeleton_type: 0,
             creeper_powered: false,
             creeper_fuse_time: 30,
@@ -1565,6 +1608,11 @@ impl World {
 
     /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
     pub(super) fn animal_tick(&mut self, c: &mut PathMob) {
+        // SlimeEntity.tick: peaceful removes it, and the ground contact before the tick decides the landing
+        let slime_was_on_ground = c.base.on_ground;
+        if c.kind == MobKind::Slime && self.difficulty == 0 && c.slime.size > 0 {
+            c.base.removed = true;
+        }
         if let Some(mut fuse) = c.living.creeper_fuse {
             // CreeperEntity.tick: the fuse follows the direction the ignite goal set (the hiss at the start)
             if c.living.is_alive(&c.base) {
@@ -1605,7 +1653,8 @@ impl World {
                         MobKind::Zombie => ("mob.zombie.say", 1.0f32),
                         MobKind::Skeleton => ("mob.skeleton.say", 1.0f32),
                         MobKind::Spider => ("mob.spider.say", 1.0f32),
-                        MobKind::Creeper | MobKind::Squid => unreachable!("no ambient sound"),
+                        MobKind::Enderman => (if c.ender.angry { "mob.endermen.scream" } else { "mob.endermen.idle" }, 1.0f32),
+                        MobKind::Creeper | MobKind::Squid | MobKind::Slime => unreachable!("no ambient sound"),
                     };
                     let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + if c.living.baby { 1.5f32 } else { 1.0f32 };
                     let (x, y, z) = (c.base.x, c.base.y - c.base.eye_height as f64, c.base.z);
@@ -1631,9 +1680,14 @@ impl World {
         match kind {
             MobKind::Zombie | MobKind::Skeleton => self.zombie_mob_tick_head(&mut c.base, &mut c.living, true),
             MobKind::Creeper | MobKind::Spider => self.zombie_mob_tick_head(&mut c.base, &mut c.living, false),
+            MobKind::Enderman => {
+                // EndermanEntity.mobTick, then MonsterEntity.mobTick
+                self.enderman_mob_tick(&mut c.base, &mut c.living, &mut c.mob, &mut c.ender);
+                self.zombie_mob_tick_head(&mut c.base, &mut c.living, false);
+            }
             _ => {}
         }
-        let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, .. } = c;
+        let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, .. } = c;
         self.living_mob_tick(base, living, |w, e, l| {
             if l.water_mob {
                 // SquidEntity.aiTick (ending with checkDespawn), then headYaw = yaw
@@ -1644,7 +1698,11 @@ impl World {
             }
             if !l.ai_enabled {
                 // LivingEntity.mobTick's old AI: aiTick(), then headYaw = yaw
-                w.old_ai_tick(e, l, old_path, fast_movement_cooldown);
+                if kind == MobKind::Slime {
+                    w.slime_ai_tick(e, l, mob, slime);
+                } else {
+                    w.old_ai_tick(e, l, mob, kind, ender, old_path, fast_movement_cooldown);
+                }
                 l.head_yaw = e.yaw;
                 return;
             }
@@ -1660,12 +1718,21 @@ impl World {
             *age = ax.age;
             *in_love = ax.in_love;
         });
+        if c.living.pickup_loot {
+            self.mob_loot_pickup(&mut c.base, &mut c.living);
+        }
         if kind == MobKind::Squid {
             self.squid_mob_tick(&mut c.base, &mut c.living, &mut c.squid);
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
             return;
         }
-        if matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider) {
+        if kind == MobKind::Slime {
+            self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+            let (b, l, s) = (&mut c.base, &mut c.living, &c.slime);
+            self.slime_landing(b, l, s, slime_was_on_ground);
+            return;
+        }
+        if matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Enderman) {
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
             // MonsterEntity.tick: peaceful removes monsters
             if self.difficulty == 0 {
@@ -1726,7 +1793,7 @@ impl World {
     }
 
     /// `die` -> `dropItems(false, 0)` of the kind (burning: cooked meat).
-    fn living_drops(&mut self, e: &EntityBase, l: &LivingBase) {
+    fn living_drops(&mut self, e: &EntityBase, l: &LivingBase, by_player: bool) {
         let r = &l.random;
         let burning = e.on_fire_timer > 0;
         let mut drops: Vec<crate::item::ItemStack> = Vec::new();
@@ -1795,6 +1862,25 @@ impl World {
                 let n = r.next_int_bounded(3);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(287, 1, 0));
+                }
+                // SpiderEntity.dropItems: a player kill: a spider eye on 1 in 3 (looting 0: the second roll is nextInt(1) > 0)
+                if by_player && (r.next_int_bounded(3) == 0 || r.next_int_bounded(1) > 0) {
+                    drops.push(crate::item::ItemStack::new(375, 1, 0));
+                }
+            }
+            Loot::Slime { size: slime_size } => {
+                // getDropItem: slimeballs for a size 1 slime, else 0 (no draw)
+                if slime_size == 1 {
+                    let n = r.next_int_bounded(3);
+                    for _ in 0..n {
+                        drops.push(crate::item::ItemStack::new(341, 1, 0));
+                    }
+                }
+            }
+            Loot::Enderman => {
+                let n = r.next_int_bounded(2);
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(368, 1, 0));
                 }
             }
         }
@@ -1872,110 +1958,6 @@ impl World {
         }
     }
 
-    /// `PathFinderMobEntity.aiTick` (the old AI; no players, so no walk target): the wandering path (10 candidate
-    /// spots, the most favoured), following it node by node with the yaw turned at most 30 per tick, jumping when the
-    /// next node is higher or the mob is blocked or swimming; without a path (or 1 tick in 100) `MobEntity.aiTick`
-    /// (random turns). `findTarget()` of a spider needs a player: none.
-    fn old_ai_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, path: &mut Option<super::ai::Path>, fast_cooldown: &mut i32) {
-        if *fast_cooldown > 0 {
-            *fast_cooldown -= 1;
-            assert!(*fast_cooldown != 0, "a fleeing mob's speed bonus ending is not ported");
-        }
-        // (stoppedMoving is false; the walk target stays null) the wandering path: a new one on 1 tick in 180 (none
-        // yet) or 120, unless the mob has been away from players for 100 ticks
-        let rolled = (path.is_none() && l.random.next_int_bounded(180) == 0) || l.random.next_int_bounded(120) == 0 || *fast_cooldown > 0;
-        if rolled && l.far_from_player_ticks < 100 {
-            self.old_ai_update_wandering_path(e, l, path);
-        }
-        let feet = floor_d(e.shape.min_y + 0.5);
-        let in_water = l.in_water;
-        let in_lava = self.is_in_lava(e);
-        l.pitch = 0.0;
-        if path.is_some() && l.random.next_int_bounded(100) != 0 {
-            let width2 = (e.width * 2.0f32) as f64;
-            let p = path.as_mut().expect("some");
-            let mut cur = Some(p.pos(e.width, p.current));
-            while let Some((cx, _cy, cz)) = cur {
-                let (dx, dy, dz) = (cx - e.x, 0.0, cz - e.z);
-                if !(dx * dx + dy * dy + dz * dz < width2 * width2) {
-                    break;
-                }
-                p.current += 1;
-                if p.is_done() {
-                    cur = None;
-                    *path = None;
-                    break;
-                }
-                cur = Some(p.pos(e.width, p.current));
-            }
-            l.jumping = false;
-            if let Some((cx, cy, cz)) = cur {
-                let dx = cx - e.x;
-                let dz = cz - e.z;
-                let dy = cy - feet as f64;
-                let target = (mc_jvm::strict_trig::atan2(dz, dx) * 180.0 / PI_F) as f32 - 90.0f32;
-                let mut turn = wrap_degrees_f(target - e.yaw);
-                l.forward_speed = l.movement_speed as f32;
-                if turn > 30.0f32 {
-                    turn = 30.0f32;
-                }
-                if turn < -30.0f32 {
-                    turn = -30.0f32;
-                }
-                e.yaw += turn;
-                if dy > 0.0 {
-                    l.jumping = true;
-                }
-            }
-            if e.colliding_horizontally && path.is_none() {
-                l.jumping = true;
-            }
-            if l.random.next_float() < 0.8f32 && (in_water || in_lava) {
-                l.jumping = true;
-            }
-        } else {
-            // MobEntity.aiTick (LivingEntity.aiTick first: the counter), then the path is dropped
-            l.far_from_player_ticks += 1;
-            l.sideways_speed = 0.0;
-            l.forward_speed = 0.0;
-            if l.random.next_float() < 0.02f32 {
-                // getNearestPlayer(8): none
-                l.rotation_speed = (l.random.next_float() - 0.5f32) * 20.0f32;
-            }
-            if l.random.next_float() < 0.05f32 {
-                l.rotation_speed = (l.random.next_float() - 0.5f32) * 20.0f32;
-            }
-            e.yaw += l.rotation_speed;
-            l.pitch = 0.0;
-            if in_water || in_lava {
-                l.jumping = l.random.next_float() < 0.8f32;
-            }
-            *path = None;
-        }
-    }
-
-    /// `PathFinderMobEntity.updateWanderingPath`: 10 random spots within 6 (x, z) and 3 (y), the most favoured (strictly
-    /// better), a path to it of range 10 (doors passable, not floating, swimming).
-    fn old_ai_update_wandering_path(&mut self, e: &mut EntityBase, l: &mut LivingBase, path: &mut Option<super::ai::Path>) {
-        let mut found = None;
-        let mut best = -99999.0f32;
-        for _ in 0..10 {
-            let x = floor_d(e.x + l.random.next_int_bounded(13) as f64 - 6.0);
-            let y = floor_d(e.y + l.random.next_int_bounded(7) as f64 - 3.0);
-            let z = floor_d(e.z + l.random.next_int_bounded(13) as f64 - 6.0);
-            let f = self.monster_pathfinding_favor(x, y, z);
-            if f > best {
-                best = f;
-                found = Some((x, y, z));
-            }
-        }
-        if let Some((x, y, z)) = found {
-            let mut nav = Navigation::new(10.0);
-            nav.can_swim = true;
-            *path = self.find_path_to(e, l.in_water, &nav, x, y, z, 10.0, 3);
-        }
-    }
-
     /// `MobEntity.serverTickAi` for an animal: the goal selector, the navigation, the controls.
     #[allow(clippy::too_many_arguments)]
     fn animal_server_tick_ai(
@@ -2003,7 +1985,7 @@ impl World {
         if ax.age != 0 {
             ax.in_love = 0;
         }
-        Self::move_control_tick(e, l, mv, l.movement_speed, &mut m.jump_active);
+        Self::move_control_tick(e, l, mv, l.speed_attribute(), &mut m.jump_active);
         Self::look_control_tick(e, l, look, nav.is_done());
         l.jumping = m.jump_active;
         m.jump_active = false;
@@ -2650,7 +2632,7 @@ impl World {
     }
 
     /// `Entity.getBrightness(1.0F)`: the brightness at 0.66 of the box's height (0 in an unloaded chunk).
-    fn entity_brightness(&mut self, e: &EntityBase) -> f32 {
+    pub(super) fn entity_brightness(&mut self, e: &EntityBase) -> f32 {
         let (x, z) = (floor_d(e.x), floor_d(e.z));
         if !self.is_chunk_loaded_at(x >> 4, z >> 4) {
             return 0.0;
@@ -2665,7 +2647,7 @@ impl World {
     /// than 0.5, `nextFloat() * 30 < (b - 0.4) * 2`, under the open sky, no helmet: on fire for 8 seconds), then
     /// `MonsterEntity.mobTick`'s arm swing (none) and, brighter than 0.5, `farFromPlayerTicks += 2`.
     fn zombie_mob_tick_head(&mut self, e: &mut EntityBase, l: &mut LivingBase, burns: bool) {
-        if burns && self.ambient_darkness < 4 {
+        if burns && !l.baby && self.ambient_darkness < 4 {
             let b = self.entity_brightness(e);
             if b > 0.5f32
                 && l.random.next_float() * 30.0f32 < (b - 0.4f32) * 2.0f32

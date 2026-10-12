@@ -73,6 +73,9 @@ pub struct NbtList {
 #[derive(Clone, Default)]
 pub struct NbtCompound {
     map: JavaHashMap<Nbt>,
+    /// `NbtElement.name`: set when the tag is put under a key (an item stack's tag is renamed "tag" each time the stack is
+    /// saved); written as the root's name by `Packet.writeItemStack`.
+    pub name: JString,
 }
 
 impl std::fmt::Debug for NbtCompound {
@@ -335,6 +338,7 @@ impl NbtCompound {
         for (k, v) in self.map.iter() {
             c.map.insert(k.clone(), v.clone());
         }
+        c.name = self.name.clone();
         c
     }
 
