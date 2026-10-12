@@ -65,7 +65,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers") || args[3].equals("bats")) ? args[3] : "")));
+                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers") || args[3].equals("bats") || args[3].equals("chickens")) ? args[3] : "")));
         boolean endWorld = args.length > 1 && args[1].equals("endworld");
         if (endWorld) {
             // Mode "endworld" (suite worldend): raw chunks from a fresh TheEndChunkGenerator (endraw), then the End's
@@ -269,7 +269,8 @@ public final class ServerProbe {
         boolean hoppers = variant.equals("hoppers");
         boolean dispensers = variant.equals("dispensers");
         boolean bats = variant.equals("bats");
-        boolean circuits = variant.equals("circuits") || furnaces || hoppers || dispensers || bats;
+        boolean chickens = variant.equals("chickens");
+        boolean circuits = variant.equals("circuits") || furnaces || hoppers || dispensers || bats || chickens;
         if (circuits) {
             // the scheduled ticks generation left (hundreds of thousands, at most 1000 per tick) would delay every
             // circuit by hundreds of ticks: run the world until fewer than 300 are pending, then set up
@@ -286,9 +287,10 @@ public final class ServerProbe {
                 boneMealSetups(world, lines);
             }
             else if (bats) batSetups(world, lines);
+            else if (chickens) chickenSetups(world, lines);
             else circuitSetups(world, lines);
         }
-        boolean entities = variant.equals("entities") || tnt || pistons || furnaces || hoppers || dispensers || bats;
+        boolean entities = variant.equals("entities") || tnt || pistons || furnaces || hoppers || dispensers || bats || chickens;
         if (entities) {
             // every entity from generation is removed first (animal AI, villagers and minecarts would tick with their
             // own unseeded Randoms): only the entities the ticks make remain - falling blocks
@@ -305,9 +307,10 @@ public final class ServerProbe {
                 fireTntSetups(world);
             } else if (tnt) {
                 tntSetups(world);
-            } else if (furnaces || hoppers || dispensers || bats) {
+            } else if (furnaces || hoppers || dispensers || bats || chickens) {
                 // set up (and recorded) before the entity part, with the circuits; the hoppers' item entities now
                 if (hoppers) hopperItems(world, lines);
+                for (int[] c : chickenSpawns) if (c[0] == 0) spawnChicken(world, c);
                 for (int[] b : batSpawns) {
                     net.minecraft.entity.living.mob.ambient.BatEntity e = new net.minecraft.entity.living.mob.ambient.BatEntity(world);
                     e.setPosition(b[0] + 0.5, b[1] + 0.1, b[2] + 0.5);
@@ -328,6 +331,7 @@ public final class ServerProbe {
             if (circuits) for (int[] a : circuitActs) if (a[0] == i) world.setBlockWithMetadata(a[1], a[2], a[3], a[4], a[5], 3);
             if (circuits) for (int[] a : circuitItems) if (a[0] == i) setItemNow(world, a[1], a[2], a[3], a[4], a[5], a[6], a.length > 7 ? a[7] : 0);
             if (circuits) for (int[] a : circuitEntities) if (a[0] == i) dropItem(world, a);
+            if (chickens) for (int[] c : chickenSpawns) if (c[0] == i) spawnChicken(world, c);
             world.tick();
             if (circuits) lines.add("circhash i:" + i + " l:" + circuitHash(world));
             if (circuits) {
@@ -357,7 +361,7 @@ public final class ServerProbe {
                 }
                 lines.addAll(entityState(world, i));
                 if (pistons) lines.add(pistonState(world, i));
-                if (i == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers && !bats) lateSand(world);
+                if (i == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers && !bats && !chickens) lateSand(world);
             }
             net.minecraft.world.WorldData d = world.getData();
             long state = ((java.util.concurrent.atomic.AtomicLong) seedField.get(random)).get();
@@ -953,6 +957,55 @@ public final class ServerProbe {
      */
     static final java.util.List<int[]> dispenserTargets = new java.util.ArrayList<int[]>();
     static final java.util.List<int[]> batSpawns = new java.util.ArrayList<int[]>();
+    static final java.util.List<int[]> chickenSpawns = new java.util.ArrayList<int[]>();
+
+    static void spawnChicken(net.minecraft.world.World world, int[] c) {
+        net.minecraft.entity.living.mob.passive.animal.ChickenEntity e = new net.minecraft.entity.living.mob.passive.animal.ChickenEntity(world);
+        e.setPosition(c[1] + 0.5, c[2], c[3] + 0.5);
+        world.addEntity(e);
+    }
+
+    /**
+     * The chicken pens of option "chickens" (Random(97)): 12 pens, a 7 x 7 floor of grass or stone at y 200 inside a
+     * 2-high stone wall, with stone blocks, bottom slabs, tall grass, fence posts and a small pool; 2 to 4 chickens
+     * each, spawned in waves (ticks 0, 100, 200, 300: wandering stops 100 ticks after a mob's first, D75).
+     */
+    static void chickenSetups(net.minecraft.world.World world, java.util.List<String> lines) {
+        java.util.Random r = new java.util.Random(97);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        for (int k = 80; k < 92; k++) {
+            int ax = sx - 60 + 11 * (k % 10), az = sz - 40 + 11 * (k / 10);
+            for (int x = ax; x <= ax + 8; x++)
+                for (int z = az; z <= az + 8; z++) {
+                    boolean wall = x == ax || x == ax + 8 || z == az || z == az + 8;
+                    set(world, lines, x, 199, z, 1, 0);
+                    set(world, lines, x, 200, z, wall || r.nextInt(5) < 2 ? 1 : 2, 0);
+                    if (wall) {
+                        set(world, lines, x, 201, z, 1, 0);
+                        set(world, lines, x, 202, z, 1, 0);
+                    }
+                }
+            int obstacles = r.nextInt(6);
+            for (int j = 0; j < obstacles; j++) {
+                int x = ax + 1 + r.nextInt(7), z = az + 1 + r.nextInt(7);
+                int kind = r.nextInt(4);
+                int[] ids = {1, 44, 31, 85};
+                set(world, lines, x, 201, z, ids[kind], kind == 2 ? 1 : 0);
+            }
+            if (r.nextInt(3) == 0) {
+                int x = ax + 1 + r.nextInt(6), z = az + 1 + r.nextInt(6);
+                for (int dx = 0; dx < 2; dx++)
+                    for (int dz = 0; dz < 2; dz++) set(world, lines, x + dx, 200, z + dz, 9, 0);
+            }
+            int n = 2 + r.nextInt(3);
+            for (int j = 0; j < n; j++) {
+                int t = 100 * r.nextInt(4);
+                int x = ax + 1 + r.nextInt(7), z = az + 1 + r.nextInt(7);
+                chickenSpawns.add(new int[]{t, x, 201, z});
+                lines.add("circchicken i:" + t + " i:" + x + " i:201 i:" + z);
+            }
+        }
+    }
 
     /**
      * The bat boxes of option "bats" (Random(96)): 16 closed stone boxes (7 x 6 x 7 inside, floor at y 200), some with

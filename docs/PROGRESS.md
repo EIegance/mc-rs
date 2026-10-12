@@ -3,6 +3,20 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 30 — 2026-10-11: chickens, path finding (D75)
+
+### What changed
+- `world/ai.rs` (PathFinder, Path, PathNavigation, TargetFinder, movement / look controls); the chicken with its goal
+  selector, jumping, pushing, step sounds, death drops. Suite `worldchickens`.
+
+### Verified
+- `worldchickens`: 37 chickens identical every tick for 400 ticks; 40/40 mutants. Workspace tests and clippy clean.
+
+### Next 3 steps
+1. More passive mobs on the same machinery: pig, cow, sheep (eat-grass goal, wool), squid (old AI, water).
+2. Fall damage and other damage sources (fire, lava, drowning, cactus) for living entities; experience orbs.
+3. Monsters: zombie / skeleton with attack goals need players or targets - start with creeper-free pieces (spiders?).
+
 ## Session 29 — 2026-10-11: Math.random pinned, bats (D73, D74)
 
 ### What changed

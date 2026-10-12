@@ -1,0 +1,779 @@
+//! Mob AI machinery, bug-for-bug: `PathFinder` (A* over `PathNode`s keyed by their 32-bit hash, the `BinaryHeap`,
+//! blocking types, fall limits), `Path`, `PathNavigation` (`moveTo`, `tick`: path shortcuts by `canMoveDirectly`, the
+//! 100-tick stuck check), `TargetFinder.getTarget` and the movement / look controls.
+//!
+//! Not ported (panics): paths by entity (breeding, tempting, following), village restrictions, sunlight avoidance,
+//! doors that are opened, path finding near unloaded chunks (vanilla's `WorldRegion` would load them).
+// `!(a < b)` as vanilla writes it: NaN weights compare as vanilla's do
+#![allow(clippy::neg_cmp_op_on_partial_ord, clippy::too_many_arguments)]
+
+use super::*;
+use crate::entity::{EntityBase, LivingBase};
+use crate::math_helper::{floor_d, sqrt_f, wrap_degrees_f};
+
+/// A path: node positions, the current index and the length (`Path`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Path {
+    pub nodes: Vec<(i32, i32, i32)>,
+    pub current: usize,
+    pub length: usize,
+}
+
+impl Path {
+    pub fn is_done(&self) -> bool {
+        self.current >= self.length
+    }
+
+    /// `Path.getPos(entity, index)`: the node's corner plus half of `(int) (width + 1)`.
+    pub fn pos(&self, width: f32, i: usize) -> (f64, f64, f64) {
+        let (x, y, z) = self.nodes[i];
+        let half = (width + 1.0f32) as i32 as f64 * 0.5;
+        (x as f64 + half, y as f64, z as f64 + half)
+    }
+
+    /// `Path.equals`: the same node positions (index and length ignored).
+    pub fn same_nodes(&self, other: &Path) -> bool {
+        self.nodes == other.nodes
+    }
+}
+
+/// `PathNavigation` state.
+#[derive(Clone, Debug)]
+pub struct Navigation {
+    pub path: Option<Path>,
+    pub speed: f64,
+    pub ticks: i32,
+    pub last_stuck_check_time: i32,
+    pub last_stuck_check_pos: (f64, f64, f64),
+    pub can_walk_through_doors: bool,
+    pub can_open_doors: bool,
+    pub can_float: bool,
+    pub can_swim: bool,
+    pub follow_range: f64,
+}
+
+impl Navigation {
+    pub fn new(follow_range: f64) -> Self {
+        Self {
+            path: None,
+            speed: 0.0,
+            ticks: 0,
+            last_stuck_check_time: 0,
+            last_stuck_check_pos: (0.0, 0.0, 0.0),
+            can_walk_through_doors: true,
+            can_open_doors: false,
+            can_float: false,
+            can_swim: false,
+            follow_range,
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.path.as_ref().is_none_or(|p| p.is_done())
+    }
+}
+
+/// `MovementControl` state (its target starts at the mob's position when it was made: the origin).
+#[derive(Clone, Debug, Default)]
+pub struct MoveControl {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub speed: f64,
+    pub moving: bool,
+}
+
+/// `LookControl` state.
+#[derive(Clone, Debug, Default)]
+pub struct LookControl {
+    pub yaw_speed: f32,
+    pub pitch_speed: f32,
+    pub active: bool,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+impl LookControl {
+    /// `lookAt(x, y, z, yaw, pitch)`.
+    pub fn look_at(&mut self, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        self.x = x;
+        self.y = y;
+        self.z = z;
+        self.yaw_speed = yaw;
+        self.pitch_speed = pitch;
+        self.active = true;
+    }
+}
+
+/// A path node during a search (`PathNode`).
+#[derive(Clone, Debug)]
+struct Node {
+    x: i32,
+    y: i32,
+    z: i32,
+    hash: i32,
+    heap_index: i32,
+    from_start: f32,
+    to_target: f32,
+    weight: f32,
+    prev: Option<usize>,
+    visited: bool,
+}
+
+/// `PathNode.hash`.
+fn node_hash(x: i32, y: i32, z: i32) -> i32 {
+    (y & 0xFF)
+        | (x & 32767) << 8
+        | (z & 32767) << 24
+        | if x < 0 { i32::MIN } else { 0 }
+        | if z < 0 { 32768 } else { 0 }
+}
+
+fn sq_dist(a: &Node, b: &Node) -> f32 {
+    let dx = (b.x - a.x) as f32;
+    let dy = (b.y - a.y) as f32;
+    let dz = (b.z - a.z) as f32;
+    dx * dx + dy * dy + dz * dz
+}
+
+/// One search: the nodes (keyed by hash, as vanilla's `Int2ObjectHashMap`), the heap.
+struct Search {
+    nodes: Vec<Node>,
+    by_hash: std::collections::HashMap<i32, usize>,
+    heap: Vec<usize>,
+    can_float: bool,
+    can_open_doors: bool,
+    can_walk_through_doors: bool,
+}
+
+impl Search {
+    fn node(&mut self, x: i32, y: i32, z: i32) -> usize {
+        let h = node_hash(x, y, z);
+        if let Some(&i) = self.by_hash.get(&h) {
+            return i;
+        }
+        self.nodes.push(Node { x, y, z, hash: h, heap_index: -1, from_start: 0.0, to_target: 0.0, weight: 0.0, prev: None, visited: false });
+        let i = self.nodes.len() - 1;
+        self.by_hash.insert(h, i);
+        i
+    }
+
+    fn insert(&mut self, n: usize) {
+        assert!(self.nodes[n].heap_index < 0, "OW KNOWS!");
+        self.heap.push(n);
+        let i = self.heap.len() - 1;
+        self.nodes[n].heap_index = i as i32;
+        self.up_heap(i);
+    }
+
+    fn pop(&mut self) -> usize {
+        let top = self.heap[0];
+        let last = self.heap.pop().expect("not empty");
+        if !self.heap.is_empty() {
+            self.heap[0] = last;
+            self.shift_down(0);
+        }
+        self.nodes[top].heap_index = -1;
+        top
+    }
+
+    fn set_weight(&mut self, n: usize, w: f32) {
+        let old = self.nodes[n].weight;
+        self.nodes[n].weight = w;
+        let i = self.nodes[n].heap_index as usize;
+        if w < old {
+            self.up_heap(i);
+        } else {
+            self.shift_down(i);
+        }
+    }
+
+    fn up_heap(&mut self, mut i: usize) {
+        let n = self.heap[i];
+        let w = self.nodes[n].weight;
+        while i > 0 {
+            let p = (i - 1) >> 1;
+            let pn = self.heap[p];
+            if !(w < self.nodes[pn].weight) {
+                break;
+            }
+            self.heap[i] = pn;
+            self.nodes[pn].heap_index = i as i32;
+            i = p;
+        }
+        self.heap[i] = n;
+        self.nodes[n].heap_index = i as i32;
+    }
+
+    fn shift_down(&mut self, mut i: usize) {
+        let n = self.heap[i];
+        let w = self.nodes[n].weight;
+        let size = self.heap.len();
+        loop {
+            let l = 1 + (i << 1);
+            let r = l + 1;
+            if l >= size {
+                break;
+            }
+            let ln = self.heap[l];
+            let lw = self.nodes[ln].weight;
+            let (rn, rw) = if r >= size { (usize::MAX, f32::INFINITY) } else { (self.heap[r], self.nodes[self.heap[r]].weight) };
+            if lw < rw {
+                if !(lw < w) {
+                    break;
+                }
+                self.heap[i] = ln;
+                self.nodes[ln].heap_index = i as i32;
+                i = l;
+            } else {
+                if !(rw < w) {
+                    break;
+                }
+                self.heap[i] = rn;
+                self.nodes[rn].heap_index = i as i32;
+                i = r;
+            }
+        }
+        self.heap[i] = n;
+        self.nodes[n].heap_index = i as i32;
+    }
+}
+
+/// `Block.canWalkThrough` for the blocks that exist.
+fn can_walk_through(w: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
+    match id {
+        // pressure plates, signs
+        70 | 72 | 147 | 148 | 63 | 68 => true,
+        // fences, nether brick fence, walls
+        85 | 113 | 139 => false,
+        // fence gates: open; trapdoors: closed
+        107 => w.get_block_metadata(x, y, z) & 4 != 0,
+        96 => w.get_block_metadata(x, y, z) & 4 == 0,
+        64 | 71 => panic!("doors in path finding are not ported"),
+        8 | 9 => true,
+        10 | 11 => false,
+        _ => !block::by_id(id).expect("registered").material.props().blocks_movement,
+    }
+}
+
+impl World {
+    /// `PathFinder.getBlockingType`: 0 blocked, 1 open, 2 open with water / a trapdoor, -1 water when floating, -2
+    /// lava, -3 rails (from off rails) / fences / gates / walls, -4 a closed trapdoor.
+    fn blocking_type(&mut self, e: &EntityBase, s: &Search, x: i32, y: i32, z: i32, bounds: (i32, i32, i32)) -> i32 {
+        let mut wet = false;
+        for bx in x..x + bounds.0 {
+            for by in y..y + bounds.1 {
+                for bz in z..z + bounds.2 {
+                    let id = self.get_block(bx, by, bz);
+                    if id <= 0 {
+                        continue;
+                    }
+                    if id == 96 {
+                        wet = true;
+                    } else if id != 8 && id != 9 {
+                        if !s.can_walk_through_doors && id == 64 {
+                            return 0;
+                        }
+                    } else {
+                        if s.can_float {
+                            return -1;
+                        }
+                        wet = true;
+                    }
+                    let b = block::by_id(id).expect("registered");
+                    let rt = b.render_type;
+                    if rt == 9 {
+                        let (ex, ey, ez) = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
+                        let r0 = self.get_block(ex, ey, ez);
+                        let r1 = self.get_block(ex, ey - 1, ez);
+                        let rt0 = if r0 > 0 { block::by_id(r0).expect("registered").render_type } else { -1 };
+                        let rt1 = if r1 > 0 { block::by_id(r1).expect("registered").render_type } else { -1 };
+                        if rt0 != 9 && rt1 != 9 {
+                            return -3;
+                        }
+                    } else if !can_walk_through(self, id, bx, by, bz) && (!s.can_open_doors || id != 64) {
+                        if rt == 11 || id == 107 || rt == 32 {
+                            return -3;
+                        }
+                        if id == 96 {
+                            return -4;
+                        }
+                        if b.material != Material::Lava {
+                            return 0;
+                        }
+                        panic!("path finding through lava is not ported");
+                    }
+                }
+            }
+        }
+        if wet {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// `PathFinder.getValidNode`.
+    #[allow(clippy::too_many_arguments)]
+    fn valid_node(&mut self, e: &EntityBase, s: &mut Search, x: i32, mut y: i32, z: i32, bounds: (i32, i32, i32), up: i32, safe_fall: i32) -> Option<usize> {
+        let mut n = None;
+        let t = self.blocking_type(e, s, x, y, z, bounds);
+        if t == 2 {
+            return Some(s.node(x, y, z));
+        }
+        if t == 1 {
+            n = Some(s.node(x, y, z));
+        }
+        if n.is_none() && up > 0 && t != -3 && t != -4 && self.blocking_type(e, s, x, y + up, z, bounds) == 1 {
+            n = Some(s.node(x, y + up, z));
+            y += up;
+        }
+        if n.is_some() {
+            let mut fallen = 0;
+            let mut below = 0;
+            while y > 0 {
+                below = self.blocking_type(e, s, x, y - 1, z, bounds);
+                if s.can_float && below == -1 {
+                    return None;
+                }
+                if below != 1 {
+                    break;
+                }
+                let f = fallen;
+                fallen += 1;
+                if f >= safe_fall {
+                    return None;
+                }
+                y -= 1;
+                if y > 0 {
+                    n = Some(s.node(x, y, z));
+                }
+            }
+            if below == -2 {
+                return None;
+            }
+        }
+        n
+    }
+
+    /// `PathFinder.findPath(entity, x + 0.5F, y + 0.5F, z + 0.5F, range)` via `World.findPath(entity, x, y, z, range,
+    /// ...)`.
+    pub(super) fn find_path_to(&mut self, e: &EntityBase, in_water: bool, nav: &Navigation, x: i32, y: i32, z: i32, range: f32, safe_fall: i32) -> Option<Path> {
+        // the WorldRegion: vanilla loads (generates) chunks it reaches
+        let r = (range + 8.0f32) as i32;
+        let (ex, ez) = (floor_d(e.x), floor_d(e.z));
+        for cx in (ex - r) >> 4..=(ex + r) >> 4 {
+            for cz in (ez - r) >> 4..=(ez + r) >> 4 {
+                assert!(self.is_chunk_loaded_at(cx, cz), "path finding reaching an unloaded chunk is not ported");
+            }
+        }
+        let (tx, ty, tz) = ((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);
+        let mut s = Search {
+            nodes: Vec::new(),
+            by_hash: std::collections::HashMap::new(),
+            heap: Vec::new(),
+            can_float: nav.can_float,
+            can_open_doors: nav.can_open_doors,
+            can_walk_through_doors: nav.can_walk_through_doors,
+        };
+        let saved_float = s.can_float;
+        let start_y = if nav.can_swim && in_water {
+            let mut y = e.shape.min_y as i32;
+            let mut id = self.get_block(floor_d(e.x), y, floor_d(e.z));
+            while id == 8 || id == 9 {
+                y += 1;
+                id = self.get_block(floor_d(e.x), y, floor_d(e.z));
+            }
+            s.can_float = false;
+            y
+        } else {
+            floor_d(e.shape.min_y + 0.5)
+        };
+        let start = s.node(floor_d(e.shape.min_x), start_y, floor_d(e.shape.min_z));
+        let half = (e.width / 2.0f32) as f64;
+        let target = s.node(floor_d(tx - half), floor_d(ty), floor_d(tz - half));
+        let bounds = (
+            crate::math_helper::floor_f(e.width + 1.0f32),
+            crate::math_helper::floor_f(e.height + 1.0f32),
+            crate::math_helper::floor_f(e.width + 1.0f32),
+        );
+        let path = self.build_path(e, &mut s, start, target, bounds, range, safe_fall);
+        s.can_float = saved_float;
+        path
+    }
+
+    /// The A* search of `PathFinder.buildPath`.
+    #[allow(clippy::too_many_arguments)]
+    fn build_path(&mut self, e: &EntityBase, s: &mut Search, start: usize, target: usize, bounds: (i32, i32, i32), range: f32, safe_fall: i32) -> Option<Path> {
+        s.nodes[start].from_start = 0.0;
+        let d = sq_dist(&s.nodes[start], &s.nodes[target]);
+        s.nodes[start].to_target = d;
+        s.nodes[start].weight = d;
+        s.heap.clear();
+        s.insert(start);
+        let mut closest = start;
+        while !s.heap.is_empty() {
+            let cur = s.pop();
+            {
+                let (a, b) = (&s.nodes[cur], &s.nodes[target]);
+                if a.hash == b.hash && a.x == b.x && a.y == b.y && a.z == b.z {
+                    return Some(Self::path_from(s, target));
+                }
+            }
+            if sq_dist(&s.nodes[cur], &s.nodes[target]) < sq_dist(&s.nodes[closest], &s.nodes[target]) {
+                closest = cur;
+            }
+            s.nodes[cur].visited = true;
+            let neighbors = self.neighbors(e, s, cur, bounds, target, range, safe_fall);
+            for n in neighbors {
+                let g = s.nodes[cur].from_start + sq_dist(&s.nodes[cur], &s.nodes[n]);
+                if !(s.nodes[n].heap_index >= 0) || g < s.nodes[n].from_start {
+                    s.nodes[n].prev = Some(cur);
+                    s.nodes[n].from_start = g;
+                    let h = sq_dist(&s.nodes[n], &s.nodes[target]);
+                    s.nodes[n].to_target = h;
+                    if s.nodes[n].heap_index >= 0 {
+                        let w = s.nodes[n].from_start + s.nodes[n].to_target;
+                        s.set_weight(n, w);
+                    } else {
+                        s.nodes[n].weight = s.nodes[n].from_start + s.nodes[n].to_target;
+                        s.insert(n);
+                    }
+                }
+            }
+        }
+        if closest == start {
+            None
+        } else {
+            Some(Self::path_from(s, closest))
+        }
+    }
+
+    /// `PathFinder.getNeighbors`: +z, -x, +x, -z, each within range of the target and not visited.
+    #[allow(clippy::too_many_arguments)]
+    fn neighbors(&mut self, e: &EntityBase, s: &mut Search, n: usize, bounds: (i32, i32, i32), target: usize, range: f32, safe_fall: i32) -> Vec<usize> {
+        let (x, y, z) = (s.nodes[n].x, s.nodes[n].y, s.nodes[n].z);
+        let up = if self.blocking_type(e, s, x, y + 1, z, bounds) == 1 { 1 } else { 0 };
+        let a = self.valid_node(e, s, x, y, z + 1, bounds, up, safe_fall);
+        let b = self.valid_node(e, s, x - 1, y, z, bounds, up, safe_fall);
+        let c = self.valid_node(e, s, x + 1, y, z, bounds, up, safe_fall);
+        let d = self.valid_node(e, s, x, y, z - 1, bounds, up, safe_fall);
+        let mut out = Vec::new();
+        for m in [a, b, c, d].into_iter().flatten() {
+            let (mn, tn) = (&s.nodes[m], &s.nodes[target]);
+            if !mn.visited && sqrt_f(sq_dist(mn, tn)) < range {
+                out.push(m);
+            }
+        }
+        out
+    }
+
+    fn path_from(s: &Search, end: usize) -> Path {
+        let mut nodes = Vec::new();
+        let mut n = Some(end);
+        while let Some(i) = n {
+            nodes.push((s.nodes[i].x, s.nodes[i].y, s.nodes[i].z));
+            n = s.nodes[i].prev;
+        }
+        nodes.reverse();
+        let length = nodes.len();
+        Path { nodes, current: 0, length }
+    }
+
+    /// `PathNavigation.canUpdatePath`.
+    fn nav_can_update(&mut self, e: &EntityBase, l: &LivingBase, nav: &Navigation) -> bool {
+        e.on_ground || nav.can_swim && (l.in_water || self.is_in_lava(e))
+    }
+
+    /// `PathNavigation.getSurfaceY`.
+    fn nav_surface_y(&mut self, e: &EntityBase, l: &LivingBase, nav: &Navigation) -> i32 {
+        if l.in_water && nav.can_swim {
+            let mut y = e.shape.min_y as i32;
+            let mut id = self.get_block(floor_d(e.x), y, floor_d(e.z));
+            let mut k = 0;
+            while id == 8 || id == 9 {
+                y += 1;
+                id = self.get_block(floor_d(e.x), y, floor_d(e.z));
+                k += 1;
+                if k > 16 {
+                    return e.shape.min_y as i32;
+                }
+            }
+            y
+        } else {
+            (e.shape.min_y + 0.5) as i32
+        }
+    }
+
+    /// `PathNavigation.moveTo(x, y, z, speed)`.
+    pub(super) fn nav_move_to(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, x: f64, y: f64, z: f64, speed: f64, safe_fall: i32) -> bool {
+        let (px, py, pz) = (floor_d(x), y as i32, floor_d(z));
+        // findPath(double, double, double)
+        let path = if !self.nav_can_update(e, l, nav) {
+            None
+        } else {
+            let range = nav.follow_range as f32;
+            self.find_path_to(e, l.in_water, nav, floor_d(px as f64), py as f64 as i32, floor_d(pz as f64), range, safe_fall)
+        };
+        let Some(path) = path else {
+            nav.path = None;
+            return false;
+        };
+        if !nav.path.as_ref().is_some_and(|p| p.same_nodes(&path)) {
+            nav.path = Some(path);
+        }
+        if nav.path.as_ref().expect("set").length == 0 {
+            return false;
+        }
+        nav.speed = speed;
+        let sy = self.nav_surface_y(e, l, nav);
+        nav.last_stuck_check_time = nav.ticks;
+        nav.last_stuck_check_pos = (e.x, sy as f64, e.z);
+        true
+    }
+
+    /// `PathNavigation.tick`: the path updated (on the ground or swimming), then the movement control aimed at the
+    /// current node.
+    pub(super) fn nav_tick(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, mv: &mut MoveControl) {
+        nav.ticks += 1;
+        if nav.is_done() {
+            return;
+        }
+        if self.nav_can_update(e, l, nav) {
+            self.nav_update_path(e, l, nav);
+        }
+        if !nav.is_done() {
+            let p = nav.path.as_ref().expect("not done");
+            let (x, y, z) = p.pos(e.width, p.current);
+            mv.x = x;
+            mv.y = y;
+            mv.z = z;
+            mv.speed = nav.speed;
+            mv.moving = true;
+        }
+    }
+
+    /// `PathNavigation.updatePath`.
+    fn nav_update_path(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation) {
+        let sy = self.nav_surface_y(e, l, nav);
+        let from = (e.x, sy as f64, e.z);
+        let path = nav.path.as_mut().expect("not done");
+        let mut end = path.length;
+        for i in path.current..path.length {
+            if path.nodes[i].1 != from.1 as i32 {
+                end = i;
+                break;
+            }
+        }
+        let w2 = e.width * e.width;
+        for i in path.current..end {
+            let p = path.pos(e.width, i);
+            let (dx, dy, dz) = (p.0 - from.0, p.1 - from.1, p.2 - from.2);
+            if dx * dx + dy * dy + dz * dz < w2 as f64 {
+                path.current = i + 1;
+            }
+        }
+        let w = crate::math_helper::ceil_f(e.width);
+        let h = e.height as i32 + 1;
+        let path_snapshot = path.clone();
+        let mut i = end as i64 - 1;
+        while i >= path_snapshot.current as i64 {
+            let to = path_snapshot.pos(e.width, i as usize);
+            if self.can_move_directly(l, from, to, w, h, w) {
+                nav.path.as_mut().expect("set").current = i as usize;
+                break;
+            }
+            i -= 1;
+        }
+        if nav.ticks - nav.last_stuck_check_time > 100 {
+            let s = nav.last_stuck_check_pos;
+            let (dx, dy, dz) = (from.0 - s.0, from.1 - s.1, from.2 - s.2);
+            if dx * dx + dy * dy + dz * dz < 2.25 {
+                nav.path = None;
+            }
+            nav.last_stuck_check_time = nav.ticks;
+            nav.last_stuck_check_pos = from;
+        }
+    }
+
+    /// `PathNavigation.canMoveDirectly`: a 2D walk through the columns between, each `canWalkOn`.
+    fn can_move_directly(&mut self, l: &LivingBase, from: (f64, f64, f64), to: (f64, f64, f64), width: i32, height: i32, depth: i32) -> bool {
+        let mut cx = floor_d(from.0);
+        let mut cz = floor_d(from.2);
+        let dx = to.0 - from.0;
+        let dz = to.2 - from.2;
+        let d2 = dx * dx + dz * dz;
+        if d2 < 1.0e-8 {
+            return false;
+        }
+        let inv = 1.0 / d2.sqrt();
+        let nx = dx * inv;
+        let nz = dz * inv;
+        let w2 = width + 2;
+        let d2b = depth + 2;
+        if !self.can_walk_on(l, cx, from.1 as i32, cz, w2, height, d2b, from, nx, nz) {
+            return false;
+        }
+        let width = w2 - 2;
+        let depth = d2b - 2;
+        let step_x = 1.0 / nx.abs();
+        let step_z = 1.0 / nz.abs();
+        let mut ox = cx as f64 - from.0;
+        let mut oz = cz as f64 - from.2;
+        if nx >= 0.0 {
+            ox += 1.0;
+        }
+        if nz >= 0.0 {
+            oz += 1.0;
+        }
+        let mut tx = ox / nx;
+        let mut tz = oz / nz;
+        let sx = if nx < 0.0 { -1 } else { 1 };
+        let sz = if nz < 0.0 { -1 } else { 1 };
+        let ex = floor_d(to.0);
+        let ez = floor_d(to.2);
+        let mut rx = ex - cx;
+        let mut rz = ez - cz;
+        while rx * sx > 0 || rz * sz > 0 {
+            if tx < tz {
+                tx += step_x;
+                cx += sx;
+                rx = ex - cx;
+            } else {
+                tz += step_z;
+                cz += sz;
+                rz = ez - cz;
+            }
+            if !self.can_walk_on(l, cx, from.1 as i32, cz, width, height, depth, from, nx, nz) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `PathNavigation.canWalkOn`: the columns ahead of the walker free above (`canWalkAbove`) and standing on a
+    /// block that is not lava, nor water unless the walker is in water.
+    #[allow(clippy::too_many_arguments)]
+    fn can_walk_on(&mut self, l: &LivingBase, x: i32, y: i32, z: i32, width: i32, height: i32, depth: i32, pos: (f64, f64, f64), nx: f64, nz: f64) -> bool {
+        let x0 = x - width / 2;
+        let z0 = z - depth / 2;
+        if !self.can_walk_above(x0, y, z0, width, height, depth, pos, nx, nz) {
+            return false;
+        }
+        for bx in x0..x0 + width {
+            for bz in z0..z0 + depth {
+                let ox = bx as f64 + 0.5 - pos.0;
+                let oz = bz as f64 + 0.5 - pos.2;
+                if !(ox * nx + oz * nz < 0.0) {
+                    let id = self.get_block(bx, y - 1, bz);
+                    if id <= 0 {
+                        return false;
+                    }
+                    let m = block::by_id(id).expect("registered").material;
+                    if m == Material::Water && !l.in_water {
+                        return false;
+                    }
+                    if m == Material::Lava {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn can_walk_above(&mut self, x: i32, y: i32, z: i32, width: i32, height: i32, depth: i32, pos: (f64, f64, f64), nx: f64, nz: f64) -> bool {
+        for bx in x..x + width {
+            for by in y..y + height {
+                for bz in z..z + depth {
+                    let ox = bx as f64 + 0.5 - pos.0;
+                    let oz = bz as f64 + 0.5 - pos.2;
+                    if !(ox * nx + oz * nz < 0.0) {
+                        let id = self.get_block(bx, by, bz);
+                        if id > 0 && !can_walk_through(self, id, bx, by, bz) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// `TargetFinder.getTarget(mob, h, v)` (no village, no start offset): 10 random positions, the most favoured.
+    pub(super) fn target_finder(&mut self, e: &EntityBase, l: &LivingBase, h: i32, v: i32, favor: impl Fn(&mut World, i32, i32, i32) -> f32) -> Option<(i32, i32, i32)> {
+        let r = &l.random;
+        let mut found = None;
+        let mut best = -99999.0f32;
+        for _ in 0..10 {
+            let dx = r.next_int_bounded(2 * h) - h;
+            let dy = r.next_int_bounded(2 * v) - v;
+            let dz = r.next_int_bounded(2 * h) - h;
+            let x = dx + floor_d(e.x);
+            let y = dy + floor_d(e.y);
+            let z = dz + floor_d(e.z);
+            let f = favor(self, x, y, z);
+            if f > best {
+                best = f;
+                found = Some((x, y, z));
+            }
+        }
+        found
+    }
+
+    /// `MovementControl.tick`: no forward speed unless moving; then the yaw turned at most 30 towards the target, the
+    /// speed (`speed * movementSpeed`, also the forward speed) and a jump if the target is above and near.
+    pub(super) fn move_control_tick(e: &mut EntityBase, l: &mut LivingBase, mv: &mut MoveControl, movement_speed: f64, jump: &mut bool) {
+        l.forward_speed = 0.0;
+        if !mv.moving {
+            return;
+        }
+        mv.moving = false;
+        let feet = floor_d(e.shape.min_y + 0.5);
+        let dx = mv.x - e.x;
+        let dz = mv.z - e.z;
+        let dy = mv.y - feet as f64;
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if !(d2 < 2.5000003e-7f32 as f64) {
+            let target = (mc_jvm::strict_trig::atan2(dz, dx) * 180.0 / (std::f32::consts::PI as f64)) as f32 - 90.0f32;
+            e.yaw = super::mobs::clamp_and_wrap(e.yaw, target, 30.0);
+            let s = (mv.speed * movement_speed) as f32;
+            l.speed = s;
+            l.forward_speed = s;
+            if dy > 0.0 && dx * dx + dz * dz < 1.0 {
+                *jump = true;
+            }
+        }
+    }
+
+    /// `LookControl.tick`: pitch 0; aimed at the look target (yaw / pitch at most the speeds) or the head turned back
+    /// towards the body by 10; while a path is followed, the head stays within 75 of the body.
+    pub(super) fn look_control_tick(e: &EntityBase, l: &mut LivingBase, look: &mut LookControl, nav_done: bool) {
+        l.pitch = 0.0;
+        if look.active {
+            look.active = false;
+            let dx = look.x - e.x;
+            let dy = look.y - (e.y + l.eye_height(e) as f64);
+            let dz = look.z - e.z;
+            let h = crate::math_helper::sqrt_d(dx * dx + dz * dz) as f64;
+            let pi = std::f32::consts::PI as f64;
+            let yaw = (mc_jvm::strict_trig::atan2(dz, dx) * 180.0 / pi) as f32 - 90.0f32;
+            let pitch = (-(mc_jvm::strict_trig::atan2(dy, h) * 180.0 / pi)) as f32;
+            l.pitch = super::mobs::clamp_and_wrap(l.pitch, pitch, look.pitch_speed);
+            l.head_yaw = super::mobs::clamp_and_wrap(l.head_yaw, yaw, look.yaw_speed);
+        } else {
+            l.head_yaw = super::mobs::clamp_and_wrap(l.head_yaw, l.body_yaw, 10.0);
+        }
+        let d = wrap_degrees_f(l.head_yaw - l.body_yaw);
+        if !nav_done {
+            if d < -75.0f32 {
+                l.head_yaw = l.body_yaw - 75.0f32;
+            }
+            if d > 75.0f32 {
+                l.head_yaw = l.body_yaw + 75.0f32;
+            }
+        }
+    }
+}

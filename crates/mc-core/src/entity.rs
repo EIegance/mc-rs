@@ -222,6 +222,10 @@ pub struct EntityBase {
     pub removed: bool,
     /// `ticks` (`ticksExisted`).
     pub ticks: i32,
+    /// `walkDistance`, `distanceMoved`, `blocksWalkedOn` (step sounds).
+    pub walk_distance: f32,
+    pub distance_moved: f32,
+    pub blocks_walked_on: i32,
 }
 
 impl EntityBase {
@@ -260,6 +264,9 @@ impl EntityBase {
             immune_to_fire: false,
             removed: false,
             ticks: 0,
+            walk_distance: 0.0,
+            distance_moved: 0.0,
+            blocks_walked_on: 0,
         };
         e.set_position(0.0, 0.0, 0.0);
         e
@@ -360,6 +367,7 @@ impl PrimedTntEntity {
 }
 
 /// The entities the port ticks.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum Entity {
     FallingBlock(FallingBlockEntity),
@@ -368,6 +376,43 @@ pub enum Entity {
     Thrown(ThrownEntity),
     Arrow(ArrowEntity),
     Bat(BatEntity),
+    Chicken(ChickenEntity),
+}
+
+/// The chicken's goal selector: the active goals (indices into `CHICKEN_GOALS`, in activation order), its tick
+/// counter, and the goals' own state.
+#[derive(Clone, Debug, Default)]
+pub struct ChickenGoals {
+    pub active: Vec<usize>,
+    pub ticks: i32,
+    pub tempt_delay: i32,
+    pub wander_target: (f64, f64, f64),
+    pub look_around_dx: f64,
+    pub look_around_dz: f64,
+    pub look_around_time: i32,
+}
+
+/// `ChickenEntity`: 0.3 x 0.7, 4 health, speed 0.25; goals swim, escape danger, breed, tempt, follow parent, wander,
+/// look at players, look around; flaps (falls slowly), lays an egg every 6000 to 11999 ticks.
+#[derive(Clone, Debug)]
+pub struct ChickenEntity {
+    pub base: EntityBase,
+    pub living: LivingBase,
+    pub mob: MobBase,
+    pub nav: crate::world::ai::Navigation,
+    pub mv: crate::world::ai::MoveControl,
+    pub look: crate::world::ai::LookControl,
+    pub goals: ChickenGoals,
+    pub flap_progress: f32,
+    pub flap_speed: f32,
+    pub last_flap_speed: f32,
+    pub last_flap_progress: f32,
+    pub flapping: f32,
+    pub lay_egg_cooldown: i32,
+    /// `PassiveEntity` breeding age (synced data 12), `AnimalEntity.inLoveTimer`, `breedingTicks`.
+    pub age: i32,
+    pub in_love: i32,
+    pub breeding_ticks: i32,
 }
 
 /// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.
@@ -417,7 +462,17 @@ pub struct LivingBase {
     pub damaged_swing_dir: f32,
     pub absorption: f32,
     pub dead: bool,
+    /// Set by `die` for the mob's own drops (`dropItems`), which follow at once.
+    pub died_now: bool,
     pub death_ticks: i32,
+    /// Kind flags: `makesSteps`, `LivingEntity.checkFallDamage` not overridden away (bats), pushes others.
+    pub makes_steps: bool,
+    pub checks_fall: bool,
+    pub pushes: bool,
+    /// The `MOVEMENT_SPEED` attribute (the new AI multiplies the movement control's speed by it).
+    pub movement_speed: f64,
+    /// `getAmbientSoundInterval`.
+    pub ambient_interval: i32,
     /// The constructor's two `Math.random()` fields (render only).
     pub math_field_1: f32,
     pub math_field_2: f32,
@@ -470,7 +525,13 @@ impl LivingBase {
             damaged_swing_dir: 0.0,
             absorption: 0.0,
             dead: false,
+            died_now: false,
             death_ticks: 0,
+            makes_steps: true,
+            checks_fall: true,
+            pushes: true,
+            movement_speed: 0.7,
+            ambient_interval: 80,
             math_field_1,
             math_field_2,
             random: mc_jvm::JavaRandom::new(seed),
@@ -689,6 +750,7 @@ impl Entity {
             Entity::Thrown(t) => &t.base,
             Entity::Arrow(a) => &a.base,
             Entity::Bat(b) => &b.base,
+            Entity::Chicken(c) => &c.base,
         }
     }
 
@@ -700,6 +762,7 @@ impl Entity {
             Entity::Thrown(t) => &mut t.base,
             Entity::Arrow(a) => &mut a.base,
             Entity::Bat(b) => &mut b.base,
+            Entity::Chicken(c) => &mut c.base,
         }
     }
 
@@ -710,6 +773,15 @@ impl Entity {
             Entity::PrimedTnt(t) => !t.base.removed,
             Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) => false,
             Entity::Bat(b) => !b.base.removed,
+            Entity::Chicken(c) => !c.base.removed,
+        }
+    }
+
+    /// `isPushable()`: living entities while alive, except bats.
+    pub fn is_pushable(&self) -> bool {
+        match self {
+            Entity::Chicken(c) => !c.base.removed,
+            _ => false,
         }
     }
 }

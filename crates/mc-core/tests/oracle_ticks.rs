@@ -334,6 +334,13 @@ fn bats_match_oracle() {
     check_impl("worldbats.golden", 42, 400, false, false, false, "bats");
 }
 
+/// Chickens (seed 42, boot Random): 12 pens with obstacles and pools, chickens spawned in waves; goals, path
+/// finding, navigation, pushing (D75).
+#[test]
+fn chickens_match_oracle() {
+    check_impl("worldchickens.golden", 42, 400, false, false, false, "chickens");
+}
+
 /// Primed TNT and explosions (seed 42): 16 TNT sites with chains, items, sand, a powered TNT block.
 #[test]
 fn tnt_matches_oracle() {
@@ -792,21 +799,26 @@ fn thrown_state(world: &mc_core::world::World) -> (i32, i64) {
 fn mob_state(world: &mc_core::world::World) -> (i32, i64) {
     let (mut n, mut h) = (0i32, 0i64);
     for id in &world.entity_order {
-        let mc_core::entity::Entity::Bat(b) = &world.entity_map[id] else { continue };
-        if b.base.removed {
+        let (e, l, roosting) = match &world.entity_map[id] {
+            mc_core::entity::Entity::Bat(b) => (&b.base, &b.living, Some(b.roosting)),
+            mc_core::entity::Entity::Chicken(c) => (&c.base, &c.living, None),
+            _ => continue,
+        };
+        if e.removed {
             continue;
         }
         n += 1;
-        let e = &b.base;
         for v in [e.x, e.y, e.z, e.velocity_x, e.velocity_y, e.velocity_z] {
             h = h.wrapping_mul(31).wrapping_add(v.to_bits() as i64);
         }
-        for v in [e.yaw, b.living.pitch, b.living.head_yaw, b.living.body_yaw, b.living.health] {
+        for v in [e.yaw, l.pitch, l.head_yaw, l.body_yaw, l.health] {
             h = h.wrapping_mul(31).wrapping_add(v.to_bits() as i32 as i64);
         }
-        h = h.wrapping_mul(31).wrapping_add(b.living.random.internal_seed());
+        h = h.wrapping_mul(31).wrapping_add(l.random.internal_seed());
         h = h.wrapping_mul(31).wrapping_add(e.on_ground as i64);
-        h = h.wrapping_mul(31).wrapping_add(b.roosting as i64);
+        if let Some(r) = roosting {
+            h = h.wrapping_mul(31).wrapping_add(r as i64);
+        }
     }
     (n, h)
 }
@@ -1175,8 +1187,20 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let hoppers = variant == "hoppers";
     let dispensers = variant == "dispensers";
     let bats = variant == "bats";
-    let circuits = variant == "circuits" || furnaces || hoppers || dispensers || bats;
-    let entities = variant == "entities" || tnt || pistons || furnaces || hoppers || dispensers || bats;
+    let chickens = variant == "chickens";
+    let mobs = bats || chickens;
+    let circuits = variant == "circuits" || furnaces || hoppers || dispensers || mobs;
+    let entities = variant == "entities" || tnt || pistons || furnaces || hoppers || dispensers || mobs;
+    // the chickens: (tick, x, y, z), spawned at (x + 0.5, y, z + 0.5) (D75)
+    let chicken_spawns: Vec<[i32; 4]> = records
+        .iter()
+        .filter(|r| r.op == "circchicken")
+        .map(|r| [r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i()])
+        .collect();
+    let spawn_chicken = |w: &mut mc_core::world::World, c: &[i32; 4]| {
+        let e = w.new_chicken(c[1] as f64 + 0.5, c[2] as f64, c[3] as f64 + 0.5);
+        w.add_entity(mc_core::entity::Entity::Chicken(e));
+    };
     // item entities of the hopper areas: (tick, x, y, z, item, count), dropped at (x + 0.5, y + 1.25, z + 0.5)
     let circuit_entities: Vec<[i32; 6]> = records
         .iter()
@@ -1231,7 +1255,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 _ => {}
             }
         }
-        assert_eq!(circuit_areas.len(), if bats { 0 } else if dispensers { 64 } else if furnaces || hoppers { 40 } else { 108 });
+        assert_eq!(circuit_areas.len(), if mobs { 0 } else if dispensers { 64 } else if furnaces || hoppers { 40 } else { 108 });
     }
     let circuit_hashes: Vec<_> = records.iter().filter(|r| r.op == "circhash").collect();
     let (mut circuit_changes, mut circuit_last, mut circuit_last_tick) = (0, 0i64, 0usize);
@@ -1271,10 +1295,13 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         let s = fire_tnt_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): fire / TNT sites by kind {s:?}");
         assert!(s.iter().all(|&c| c > 0));
-    } else if furnaces || hoppers || dispensers || bats {
+    } else if furnaces || hoppers || dispensers || mobs {
         // the recorded set-ups were replayed above; the hoppers' item entities now
         for a in circuit_entities.iter().filter(|a| a[0] == 0) {
             drop_item(&mut world, a);
+        }
+        for c in chicken_spawns.iter().filter(|c| c[0] == 0) {
+            spawn_chicken(&mut world, c);
         }
         // the bats (D74)
         for r in records.iter().filter(|r| r.op == "circbat") {
@@ -1325,6 +1352,9 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             }
             for a in circuit_entities.iter().filter(|a| a[0] == k as i32 + 1) {
                 drop_item(&mut world, a);
+            }
+            for c in chicken_spawns.iter().filter(|c| c[0] == k as i32 + 1) {
+                spawn_chicken(&mut world, c);
             }
         }
         world.tick_server();
@@ -1416,7 +1446,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: primed TNT (count, hash of position / velocity / fuse / ground)");
                 max_tnt = max_tnt.max(n);
             }
-            if t == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers && !bats {
+            if t == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers && !mobs {
                 late_sand(&mut world, (started.spawn.0, started.spawn.2));
             }
         }
@@ -1491,7 +1521,11 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     }
     if entities {
         eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities added, up to {max_items} at once, primed TNT up to {max_tnt} at once, identical every tick");
-        assert!(furnaces || hoppers || dispensers || bats || (max_falling > 0 && items_total > 0));
+        assert!(furnaces || hoppers || dispensers || mobs || (max_falling > 0 && items_total > 0));
+        if chickens {
+            eprintln!("ticks ({file}): chickens identical on {mob_ticks} ticks (up to {max_mobs}); Math.random() on {math_checked} ticks");
+            assert!(mob_ticks > 0 && max_mobs > 0 && math_checked > 0);
+        }
         if bats {
             let roosting = world
                 .entity_map
@@ -1514,7 +1548,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             assert!(math_checked > 0);
         }
     }
-    if circuits && !bats {
+    if circuits && !mobs {
         eprintln!("ticks ({file}): the circuit areas changed on {circuit_changes} of {n} ticks, last at tick {circuit_last_tick}; {} torch burn-outs", world.torch_burnouts);
         if !furnaces && !hoppers && !dispensers {
             assert!(world.torch_burnouts > 0, "the torch loops should burn out at least once");

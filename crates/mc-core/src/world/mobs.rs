@@ -6,9 +6,11 @@
 //! the death animation's draws). Not ported (panics): other damage (drowning, fire, lava, the void, cactus, attackers),
 //! status effects, lava movement, goals, path finding, equipment, riding, leashes, players nearby (despawning, bats
 //! waking up).
+#![allow(clippy::manual_clamp)]
 
 use super::*;
-use crate::entity::{BatEntity, EntityBase, LivingBase, MobBase};
+use crate::entity::{BatEntity, ChickenEntity, ChickenGoals, EntityBase, LivingBase, MobBase};
+use super::ai::{LookControl, MoveControl, Navigation};
 use crate::math_helper::{cos, floor_d, sin, sqrt_d, sqrt_f, wrap_degrees_f};
 
 const PI_F: f64 = std::f32::consts::PI as f64;
@@ -23,7 +25,10 @@ impl World {
         let f2 = self.math_random.next_double() as f32 * 12398.0f32;
         base.yaw = (self.math_random.next_double() * PI_F * 2.0) as f32;
         base.step_height = 0.5;
-        let living = LivingBase::new(6.0, base.yaw, f1, f2, self.entity_randoms);
+        let mut living = LivingBase::new(6.0, base.yaw, f1, f2, self.entity_randoms);
+        living.makes_steps = false;
+        living.checks_fall = false;
+        living.pushes = false;
         base.set_size(0.5, 0.9);
         base.set_position(x, y, z);
         BatEntity { base, living, mob: MobBase::default(), roosting: true, hang_pos: None }
@@ -33,12 +38,14 @@ impl World {
     pub(super) fn bat_tick(&mut self, b: &mut BatEntity) {
         // LivingEntity.tick: Entity.tick (baseTick: MobEntity -> LivingEntity -> Entity)
         self.living_base_tick(&mut b.base, &mut b.living, Some(&mut b.roosting));
+        // (a bat drops nothing)
+        b.living.died_now = false;
         // MobEntity.baseTick: the ambient sound
         if b.living.is_alive(&b.base) {
             let delay = b.mob.ambient_sound_delay;
             b.mob.ambient_sound_delay += 1;
             if b.living.random.next_int_bounded(1000) < delay {
-                b.mob.ambient_sound_delay = -80;
+                b.mob.ambient_sound_delay = -b.living.ambient_interval;
                 // getAmbientSound: a roosting bat squeaks one time in four
                 if !(b.roosting && b.living.random.next_int_bounded(4) != 0) {
                     // getSoundPitch (not a baby), times 0.95
@@ -75,6 +82,20 @@ impl World {
         l.last_pitch = l.pitch;
         l.last_yaw = e.yaw;
         // (portal: not in one; cooldown 0. Not sprinting.)
+        self.living_check_water(e, l);
+        assert!(e.on_fire_timer <= 0, "a burning living entity (fire damage) is not ported");
+        if self.is_in_lava(e) {
+            panic!("a living entity in lava (damage) is not ported");
+        }
+        assert!(e.y >= -64.0, "a living entity in the void (damage) is not ported");
+        e.first_tick = false;
+        self.living_base_tick_rest(e, l, roosting);
+    }
+
+    /// `Entity.checkWaterCollisions` for a living entity: in water (the box lowered by 0.4, shrunk by 0.001) it is
+    /// pushed by the flow; entering it, unless on the first tick, splashes (2 floats for the sound, then 3 and 2 floats
+    /// per particle); fall distance and fire are reset.
+    fn living_check_water(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         let b = e.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);
         if self.apply_liquid_drag_pub(&b, Material::Water, e) {
             if !l.in_water && !e.first_tick {
@@ -102,13 +123,10 @@ impl World {
         } else {
             l.in_water = false;
         }
-        assert!(e.on_fire_timer <= 0, "a burning living entity (fire damage) is not ported");
-        if self.is_in_lava(e) {
-            panic!("a living entity in lava (damage) is not ported");
-        }
-        assert!(e.y >= -64.0, "a living entity in the void (damage) is not ported");
-        e.first_tick = false;
-        // LivingEntity.baseTick
+    }
+
+    /// `LivingEntity.baseTick` after `Entity.baseTick`.
+    fn living_base_tick_rest(&mut self, e: &mut EntityBase, l: &mut LivingBase, roosting: Option<&mut bool>) {
         if l.is_alive(e) && self.is_in_wall(e, l) {
             Self::living_take_damage(self, e, l, 1.0, true, roosting);
         }
@@ -183,8 +201,9 @@ impl World {
                 l.random.next_float();
                 l.random.next_float();
             }
-            // die: no attacker, no drops (a bat drops nothing), entity event 3
+            // die: no attacker (no score, no looting); the mob's drops are the caller's (died_now); entity event 3
             l.dead = true;
+            l.died_now = true;
         } else if fresh {
             // the hurt sound's pitch
             l.random.next_float();
@@ -229,7 +248,7 @@ impl World {
     }
 
     /// `Entity.isInLava`.
-    fn is_in_lava(&mut self, e: &EntityBase) -> bool {
+    pub(super) fn is_in_lava(&mut self, e: &EntityBase) -> bool {
         let b = e.shape.grown(-0.1f32 as f64, -0.4f32 as f64, -0.1f32 as f64);
         self.contains_material_pub(&b, Material::Lava)
     }
@@ -295,8 +314,13 @@ impl World {
             ai(self, e, l);
         }
         if l.jumping {
-            assert!(!l.in_water && !self.is_in_lava(e), "a living entity jumping in a liquid is not ported");
-            assert!(!(e.on_ground && l.jumping_cooldown == 0), "a living entity jumping is not ported");
+            if l.in_water || self.is_in_lava(e) {
+                e.velocity_y += 0.04f32 as f64;
+            } else if e.on_ground && l.jumping_cooldown == 0 {
+                // jump: no jump boost, not sprinting
+                e.velocity_y = 0.42f32 as f64;
+                l.jumping_cooldown = 10;
+            }
         } else {
             l.jumping_cooldown = 0;
         }
@@ -305,6 +329,45 @@ impl World {
         l.rotation_speed *= 0.9f32;
         let (s, f) = (l.sideways_speed, l.forward_speed);
         self.living_travel(e, l, s, f);
+        if l.pushes {
+            self.push_away_colliding(e);
+        }
+    }
+
+    /// `LivingEntity.pushAwayCollidingEntities`: every pushable entity in the box grown by 0.2 sideways is pushed
+    /// (`Entity.push`: apart by 0.05 over the larger axis distance, both ways).
+    fn push_away_colliding(&mut self, e: &mut EntityBase) {
+        let g = 0.2f32 as f64;
+        for id in self.entities_in_box(Some(e.id), &e.shape.grown(g, 0.0, g)) {
+            let Some(other) = self.entity_map.get_mut(&id) else { continue };
+            if !other.is_pushable() {
+                continue;
+            }
+            let o = other.base_mut();
+            // other.push(e): no riders
+            let mut dx = e.x - o.x;
+            let mut dz = e.z - o.z;
+            let mut d = crate::math_helper::abs_max(dx, dz);
+            if d >= 0.01f32 as f64 {
+                d = sqrt_d(d) as f64;
+                let nx = dx / d;
+                let nz = dz / d;
+                let mut f = 1.0 / d;
+                if f > 1.0 {
+                    f = 1.0;
+                }
+                dx = nx * f;
+                dz = nz * f;
+                dx *= 0.05f32 as f64;
+                dz *= 0.05f32 as f64;
+                dx *= (1.0f32 - 0.0f32) as f64;
+                dz *= (1.0f32 - 0.0f32) as f64;
+                o.velocity_x += -dx;
+                o.velocity_z += -dz;
+                e.velocity_x += dx;
+                e.velocity_z += dz;
+            }
+        }
     }
 
     /// `Entity.updateVelocity(sideways, forwards, scale)`.
@@ -406,13 +469,66 @@ impl World {
         l.walk_animation_progress += l.walk_animation_speed;
     }
 
-    /// `Entity.move` for a living entity that makes no steps and takes no fall damage (a bat); damage on the way is
-    /// not ported.
-    fn living_move(&mut self, e: &mut EntityBase, _l: &mut LivingBase) {
+    /// `Entity.move(velocity)` for a living entity: the collisions; `LivingEntity.checkFallDamage` (unless a bat's
+    /// override: the water check, `onFallenOn`, then the entity's: fall damage - none for a chicken); step sounds for
+    /// those that make steps (the swim sound's 2 floats in water, `onSteppedOn`); block collisions and fire. Damage on
+    /// the way is not ported.
+    fn living_move(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         let (vx, vy, vz) = (e.velocity_x, e.velocity_y, e.velocity_z);
-        let (damage, fizz) = self.move_entity(e, vx, vy, vz, false);
+        if e.no_clip {
+            Self::move_no_clip(e, vx, vy, vz);
+            return;
+        }
+        let (x0, y0, z0) = (e.x, e.y, e.z);
+        let m = self.move_collide(e, vx, vy, vz);
+        if l.checks_fall {
+            if !l.in_water {
+                self.living_check_water(e, l);
+            }
+            if e.on_ground && e.fall_distance > 0.0 {
+                let id = self.block_under_feet(e);
+                assert!(id != 60, "a living entity falling on farmland (trampling) is not ported");
+            }
+            // Entity.checkFallDamage: takeFallDamage does nothing to a chicken
+            Self::entity_check_fall(e, m.dy);
+        }
+        Self::move_zero_velocity(e, &m);
+        if l.makes_steps {
+            let (dx, mut dy, dz) = (e.x - x0, e.y - y0, e.z - z0);
+            let id = self.block_under_feet(e);
+            if id != 65 {
+                dy = 0.0;
+            }
+            e.walk_distance = (e.walk_distance as f64 + sqrt_d(dx * dx + dz * dz) as f64 * 0.6) as f32;
+            e.distance_moved = (e.distance_moved as f64 + sqrt_d(dx * dx + dy * dy + dz * dz) as f64 * 0.6) as f32;
+            if e.distance_moved > e.blocks_walked_on as f32 && id > 0 {
+                e.blocks_walked_on = e.distance_moved as i32 + 1;
+                if l.in_water {
+                    // the swim sound's pitch
+                    l.random.next_float();
+                    l.random.next_float();
+                }
+                // playStepSound: no random; onSteppedOn
+                assert!(id != 73 && id != 74, "stepping on redstone ore is not ported");
+            }
+        }
+        let (damage, fizz) = self.move_tail(e);
         assert!(damage.is_empty(), "a living entity damaged while moving (cactus, fire) is not ported");
         assert!(!fizz, "a burning living entity put out is not ported");
+    }
+
+    /// The block under an entity's feet (`y - 0.2 - yOffset`), or the fence / wall / gate below an air block there.
+    fn block_under_feet(&mut self, e: &EntityBase) -> i32 {
+        let (x, y, z) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
+        let mut id = self.get_block(x, y, z);
+        if id == 0 {
+            let below = self.get_block(x, y - 1, z);
+            let rt = if below > 0 { block::by_id(below).expect("registered").render_type } else { -1 };
+            if rt == 11 || rt == 32 || rt == 21 {
+                id = below;
+            }
+        }
+        id
     }
 
     /// `Entity.canMove(dx, dy, dz)`: the box moved is free of collisions and liquid.
@@ -591,7 +707,7 @@ fn signum(d: f64) -> f64 {
 }
 
 /// The controls' `clampAndWrapAngle(from, to, max)`: `from` turned towards `to` by at most `max`.
-fn clamp_and_wrap(from: f32, to: f32, max: f32) -> f32 {
+pub(super) fn clamp_and_wrap(from: f32, to: f32, max: f32) -> f32 {
     let mut d = wrap_degrees_f(to - from);
     if d > max {
         d = max;
@@ -638,4 +754,283 @@ fn body_clamp(a: f32, b: f32, max: f32) -> f32 {
         d = max;
     }
     a - d
+}
+
+/// The chicken's goals: (priority, control bits).
+const CHICKEN_GOALS: [(i32, i32); 8] = [(0, 4), (1, 1), (2, 3), (3, 3), (4, 0), (5, 1), (6, 2), (7, 3)];
+
+impl World {
+    /// `new ChickenEntity(world)` at a position (`setPosition`): the living constructor's `Math.random()` (D73), the
+    /// egg cooldown from the entity's Random, the navigation able to swim (`SwimGoal`).
+    pub fn new_chicken(&mut self, x: f64, y: f64, z: f64) -> ChickenEntity {
+        let mut base = EntityBase::new();
+        let f1 = (self.math_random.next_double() + 1.0) as f32 * 0.01f32;
+        base.set_position(base.x, base.y, base.z);
+        let f2 = self.math_random.next_double() as f32 * 12398.0f32;
+        base.yaw = (self.math_random.next_double() * PI_F * 2.0) as f32;
+        base.step_height = 0.5;
+        let mut living = LivingBase::new(4.0, base.yaw, f1, f2, self.entity_randoms);
+        living.movement_speed = 0.25;
+        living.ambient_interval = 120;
+        base.set_size(0.3, 0.7);
+        let lay_egg_cooldown = living.random.next_int_bounded(6000) + 6000;
+        let mut nav = Navigation::new(16.0);
+        nav.can_swim = true;
+        base.set_position(x, y, z);
+        ChickenEntity {
+            base,
+            living,
+            mob: MobBase::default(),
+            nav,
+            mv: MoveControl::default(),
+            look: LookControl::default(),
+            goals: ChickenGoals::default(),
+            flap_progress: 0.0,
+            flap_speed: 0.0,
+            last_flap_speed: 0.0,
+            last_flap_progress: 0.0,
+            flapping: 1.0,
+            lay_egg_cooldown,
+            age: 0,
+            in_love: 0,
+            breeding_ticks: 0,
+        }
+    }
+
+    /// `ChickenEntity.tick` (`LivingEntity.tick` with the chicken's `mobTick`).
+    pub(super) fn chicken_tick(&mut self, c: &mut ChickenEntity) {
+        self.living_base_tick(&mut c.base, &mut c.living, None);
+        if c.living.died_now {
+            c.living.died_now = false;
+            // die -> dropItems (not hit by a player, no looting): feathers, then raw (or, burning, cooked) chicken
+            let n = c.living.random.next_int_bounded(3) + c.living.random.next_int_bounded(1);
+            for _ in 0..n {
+                self.entity_drop_stack(&c.base, crate::item::ItemStack::new(288, 1, 0), 0.0);
+            }
+            let meat = if c.base.on_fire_timer > 0 { 366 } else { 365 };
+            self.entity_drop_stack(&c.base, crate::item::ItemStack::new(meat, 1, 0), 0.0);
+        }
+        // MobEntity.baseTick: the ambient sound (always "mob.chicken.say"; its pitch)
+        if c.living.is_alive(&c.base) {
+            let delay = c.mob.ambient_sound_delay;
+            c.mob.ambient_sound_delay += 1;
+            if c.living.random.next_int_bounded(1000) < delay {
+                c.mob.ambient_sound_delay = -c.living.ambient_interval;
+                c.living.random.next_float();
+                c.living.random.next_float();
+            }
+        }
+        let ChickenEntity { base, living, mob, nav, mv, look, goals, age, in_love, .. } = c;
+        self.living_mob_tick(base, living, |w, e, l| {
+            w.chicken_server_tick_ai(e, l, mob, nav, mv, look, goals, *age, in_love);
+        });
+        // PassiveEntity.mobTick: the age (0: unchanged); AnimalEntity.mobTick
+        assert!(c.age == 0, "a baby or breeding chicken is not ported");
+        if c.in_love > 0 {
+            panic!("a chicken in love is not ported");
+        } else {
+            c.breeding_ticks = 0;
+        }
+        // ChickenEntity.mobTick
+        c.last_flap_progress = c.flap_progress;
+        c.last_flap_speed = c.flap_speed;
+        c.flap_speed = (c.flap_speed as f64 + (if c.base.on_ground { -1 } else { 4 }) as f64 * 0.3) as f32;
+        if c.flap_speed < 0.0 {
+            c.flap_speed = 0.0;
+        }
+        if c.flap_speed > 1.0 {
+            c.flap_speed = 1.0;
+        }
+        if !c.base.on_ground && c.flapping < 1.0 {
+            c.flapping = 1.0;
+        }
+        c.flapping = (c.flapping as f64 * 0.9) as f32;
+        if !c.base.on_ground && c.base.velocity_y < 0.0 {
+            c.base.velocity_y *= 0.6;
+        }
+        c.flap_progress += c.flapping * 2.0f32;
+        c.lay_egg_cooldown -= 1;
+        assert!(c.lay_egg_cooldown > 0, "a chicken laying an egg is not ported");
+        self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+    }
+
+    /// `MobEntity.serverTickAi` for a chicken: the goal selector, the navigation, the controls.
+    #[allow(clippy::too_many_arguments)]
+    fn chicken_server_tick_ai(
+        &mut self,
+        e: &mut EntityBase,
+        l: &mut LivingBase,
+        m: &mut MobBase,
+        nav: &mut Navigation,
+        mv: &mut MoveControl,
+        look: &mut LookControl,
+        g: &mut ChickenGoals,
+        age: i32,
+        in_love: &mut i32,
+    ) {
+        l.far_from_player_ticks += 1;
+        // checkDespawn: no player; sensing cleared; no target goals
+        m.target_selector_ticks += 1;
+        self.chicken_goal_selector_tick(e, l, m, nav, look, g);
+        self.nav_tick(e, l, nav, mv);
+        // AnimalEntity.mobAiTick
+        if age != 0 {
+            *in_love = 0;
+        }
+        Self::move_control_tick(e, l, mv, l.movement_speed, &mut m.jump_active);
+        Self::look_control_tick(e, l, look, nav.is_done());
+        l.jumping = m.jump_active;
+        m.jump_active = false;
+    }
+
+    /// `GoalSelector.tick` over the chicken's goals.
+    fn chicken_goal_selector_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &mut Navigation, look: &mut LookControl, g: &mut ChickenGoals) {
+        let mut to_start = Vec::new();
+        let t = g.ticks;
+        g.ticks += 1;
+        if t % 3 == 0 {
+            for i in 0..CHICKEN_GOALS.len() {
+                if let Some(pos) = g.active.iter().position(|&a| a == i) {
+                    if Self::goal_can_use(g, i) && self.chicken_goal_should_continue(e, l, nav, g, i) {
+                        continue;
+                    }
+                    // stop: nothing for these goals
+                    g.active.remove(pos);
+                }
+                if Self::goal_can_use(g, i) && self.chicken_goal_can_start(e, l, g, i) {
+                    to_start.push(i);
+                    g.active.push(i);
+                }
+            }
+        } else {
+            let mut k = 0;
+            while k < g.active.len() {
+                let i = g.active[k];
+                if !self.chicken_goal_should_continue(e, l, nav, g, i) {
+                    g.active.remove(k);
+                } else {
+                    k += 1;
+                }
+            }
+        }
+        for i in to_start {
+            self.chicken_goal_start(e, l, nav, g, i);
+        }
+        let active = g.active.clone();
+        for i in active {
+            match i {
+                // SwimGoal
+                0 => {
+                    if l.random.next_float() < 0.8f32 {
+                        m.jump_active = true;
+                    }
+                }
+                // LookAroundGoal
+                7 => {
+                    g.look_around_time -= 1;
+                    let eye = l.eye_height(e) as f64;
+                    look.look_at(e.x + g.look_around_dx, e.y + eye, e.z + g.look_around_dz, 10.0, 40.0);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `GoalSelector.canUse`: no active goal of lower or equal priority shares a control bit (the higher ones can
+    /// all be stopped).
+    fn goal_can_use(g: &ChickenGoals, i: usize) -> bool {
+        let (p, c) = CHICKEN_GOALS[i];
+        for (j, &(pj, cj)) in CHICKEN_GOALS.iter().enumerate() {
+            if j != i && p >= pj && g.active.contains(&j) && c & cj != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn chicken_goal_can_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, g: &mut ChickenGoals, i: usize) -> bool {
+        match i {
+            // SwimGoal
+            0 => l.in_water || self.is_in_lava(e),
+            // EscapeDangerGoal: no attacker, not burning
+            1 => {
+                assert!(e.on_fire_timer <= 0, "a burning chicken fleeing is not ported");
+                false
+            }
+            // AnimalBreedGoal: not in love; FollowParentGoal: an adult
+            2 | 4 => false,
+            // TemptGoal: no player
+            3 => {
+                if g.tempt_delay > 0 {
+                    g.tempt_delay -= 1;
+                }
+                false
+            }
+            // WanderAroundGoal
+            5 => {
+                if l.far_from_player_ticks >= 100 {
+                    return false;
+                }
+                if l.random.next_int_bounded(120) != 0 {
+                    return false;
+                }
+                let Some((x, y, z)) = self.target_finder(e, l, 10, 7, |w, x, y, z| w.animal_pathfinding_favor(x, y, z)) else {
+                    return false;
+                };
+                g.wander_target = (x as f64, y as f64, z as f64);
+                true
+            }
+            // LookAtEntityGoal(PlayerEntity, 6): the chance, then no player
+            6 => {
+                let _ = l.random.next_float() >= 0.02f32;
+                false
+            }
+            // LookAroundGoal
+            7 => l.random.next_float() < 0.02f32,
+            _ => unreachable!(),
+        }
+    }
+
+    fn chicken_goal_should_continue(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, g: &mut ChickenGoals, i: usize) -> bool {
+        match i {
+            0 => l.in_water || self.is_in_lava(e),
+            5 => !nav.is_done(),
+            7 => g.look_around_time >= 0,
+            _ => unreachable!("goal {i} is never active"),
+        }
+    }
+
+    fn chicken_goal_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, g: &mut ChickenGoals, i: usize) {
+        match i {
+            0 => {}
+            5 => {
+                let (x, y, z) = g.wander_target;
+                self.nav_move_to(e, l, nav, x, y, z, 1.0, 3);
+            }
+            7 => {
+                let a = std::f64::consts::PI * 2.0 * l.random.next_double();
+                // Math.cos / Math.sin: fdlibm here (the JVM's intrinsics may differ by an ulp)
+                g.look_around_dx = mc_jvm::strict_trig::cos(a);
+                g.look_around_dz = mc_jvm::strict_trig::sin(a);
+                g.look_around_time = 20 + l.random.next_int_bounded(20);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// `AnimalEntity.getPathfindingFavor`: 10 above grass, else the brightness - 0.5.
+    pub(super) fn animal_pathfinding_favor(&mut self, x: i32, y: i32, z: i32) -> f32 {
+        if self.get_block(x, y - 1, z) == 2 {
+            10.0
+        } else {
+            let b = self.get_raw_brightness(x, y, z);
+            overworld_brightness(b) - 0.5f32
+        }
+    }
+}
+
+/// The overworld's `brightnessTable` entry.
+fn overworld_brightness(level: i32) -> f32 {
+    let f = 1.0f32 - level as f32 / 15.0f32;
+    (1.0f32 - f) / (f * 3.0f32 + 1.0f32) * (1.0f32 - 0.0f32) + 0.0f32
 }

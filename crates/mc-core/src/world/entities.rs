@@ -13,6 +13,17 @@ use crate::item::ItemStack;
 use crate::math_helper::floor_d;
 use mc_jvm::JavaRandom;
 
+/// What `Entity.move` wanted (`dx0` ..) and got after the collisions.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MoveResult {
+    pub dx0: f64,
+    pub dy0: f64,
+    pub dz0: f64,
+    pub dx: f64,
+    pub dy: f64,
+    pub dz: f64,
+}
+
 impl World {
     /// The entities in `World.entities` order.
     pub fn entities(&self) -> impl Iterator<Item = &Entity> {
@@ -208,6 +219,7 @@ impl World {
                 Entity::Thrown(t) => self.thrown_tick(t),
                 Entity::Arrow(a) => self.arrow_tick(a),
                 Entity::Bat(b) => self.bat_tick(b),
+                Entity::Chicken(c) => self.chicken_tick(c),
             }
         }
         let b = e.base_mut();
@@ -278,7 +290,7 @@ impl World {
     }
 
     /// `Entity.dropItem(stack, offsetY)`: an item entity at the entity's position (y + offset), pickup delay 10.
-    fn entity_drop_stack(&mut self, b: &EntityBase, stack: ItemStack, offset_y: f32) {
+    pub(super) fn entity_drop_stack(&mut self, b: &EntityBase, stack: ItemStack, offset_y: f32) {
         if stack.size == 0 {
             return;
         }
@@ -302,15 +314,29 @@ impl World {
     /// components that collided, block collisions, and fire.
     /// Returns the damage the entity took on the way, in order (cactus 1, fire 1) - `takeDamage` is the caller's - and
     /// whether a burning entity was put out by water / rain (its fizz sound draws two `nextFloat` from its own Random).
-    pub(super) fn move_entity(&mut self, e: &mut EntityBase, mut dx: f64, mut dy: f64, mut dz: f64, makes_steps: bool) -> (Vec<f32>, bool) {
-        let mut damage = Vec::new();
+    pub(super) fn move_entity(&mut self, e: &mut EntityBase, dx: f64, dy: f64, dz: f64, makes_steps: bool) -> (Vec<f32>, bool) {
         if e.no_clip {
-            e.shape.move_by(dx, dy, dz);
-            e.x = (e.shape.min_x + e.shape.max_x) / 2.0;
-            e.y = e.shape.min_y + e.eye_height as f64 - e.eye_height_sneak_offset as f64;
-            e.z = (e.shape.min_z + e.shape.max_z) / 2.0;
-            return (damage, false);
+            Self::move_no_clip(e, dx, dy, dz);
+            return (Vec::new(), false);
         }
+        let m = self.move_collide(e, dx, dy, dz);
+        Self::entity_check_fall(e, m.dy);
+        Self::move_zero_velocity(e, &m);
+        assert!(!makes_steps, "step sounds / onSteppedOn not ported");
+        self.move_tail(e)
+    }
+
+    /// `Entity.move` with `noClip`: the box moved, the position from it.
+    pub(super) fn move_no_clip(e: &mut EntityBase, dx: f64, dy: f64, dz: f64) {
+        e.shape.move_by(dx, dy, dz);
+        e.x = (e.shape.min_x + e.shape.max_x) / 2.0;
+        e.y = e.shape.min_y + e.eye_height as f64 - e.eye_height_sneak_offset as f64;
+        e.z = (e.shape.min_z + e.shape.max_z) / 2.0;
+    }
+
+    /// The first part of `Entity.move`: cobweb, the box clipped along y, x, z (stepping up when blocked), the position
+    /// and the collision flags. Returns the wanted and the clipped movement.
+    pub(super) fn move_collide(&mut self, e: &mut EntityBase, mut dx: f64, mut dy: f64, mut dz: f64) -> MoveResult {
         e.eye_height_sneak_offset *= 0.4f32;
         if e.in_cobweb {
             e.in_cobweb = false;
@@ -413,7 +439,11 @@ impl World {
         e.colliding_vertically = dy0 != dy;
         e.on_ground = dy0 != dy && dy0 < 0.0;
         e.colliding = e.colliding_horizontally || e.colliding_vertically;
-        // checkFallDamage: takeFallDamage only passes it to a rider (none)
+        MoveResult { dx0, dy0, dz0, dx, dy, dz }
+    }
+
+    /// `Entity.checkFallDamage` (`takeFallDamage` only passes it to a rider: none).
+    pub(super) fn entity_check_fall(e: &mut EntityBase, dy: f64) {
         if e.on_ground {
             if e.fall_distance > 0.0 {
                 e.fall_distance = 0.0;
@@ -421,16 +451,25 @@ impl World {
         } else if dy < 0.0 {
             e.fall_distance = (e.fall_distance as f64 - dy) as f32;
         }
-        if dx0 != dx {
+    }
+
+    /// `Entity.move`: the velocity components that collided are zeroed.
+    pub(super) fn move_zero_velocity(e: &mut EntityBase, m: &MoveResult) {
+        if m.dx0 != m.dx {
             e.velocity_x = 0.0;
         }
-        if dy0 != dy {
+        if m.dy0 != m.dy {
             e.velocity_y = 0.0;
         }
-        if dz0 != dz {
+        if m.dz0 != m.dz {
             e.velocity_z = 0.0;
         }
-        assert!(!makes_steps, "step sounds / onSteppedOn not ported");
+    }
+
+    /// The end of `Entity.move`: block collisions, then fire. Returns the damage taken (cactus 1, fire 1; `takeDamage`
+    /// is the caller's) and whether a burning entity was put out by rain (its fizz draws two floats).
+    pub(super) fn move_tail(&mut self, e: &mut EntityBase) -> (Vec<f32>, bool) {
+        let mut damage = Vec::new();
         self.check_block_collisions(e, &mut damage);
         // fire: isInWaterOrRain (inWater is only updated by baseTick), takeFireDamage changes nothing on these
         let wet = self.is_raining_at(floor_d(e.x), floor_d(e.y), floor_d(e.z))

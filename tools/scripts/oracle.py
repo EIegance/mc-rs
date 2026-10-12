@@ -113,6 +113,7 @@ WORLDS = {
     # dispensers and droppers firing, their own Randoms pinned (D63)
     "worlddispensers": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 500 dispensers", "boot": True},
     "worldbats": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 400 bats", "boot": True},
+    "worldchickens": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 400 chickens", "boot": True},
     # Nether raw chunks (terrain, surfaces, caves) from a fresh NetherChunkGenerator (D65)
     "worldnether": {"level-seed": "42", "level-type": "DEFAULT", "mode": "nether"},
     # the Nether generated and populated by the server (chunks -10..10, World.random pinned): saved chunks (D67)

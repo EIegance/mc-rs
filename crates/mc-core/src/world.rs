@@ -28,6 +28,7 @@ mod explosion;
 mod hoppers;
 mod projectiles;
 mod mobs;
+pub mod ai;
 pub use explosion::RayHit;
 mod items;
 mod fire;

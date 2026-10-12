@@ -1422,3 +1422,28 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   breath).
 - **Also:** projectile yaw / pitch now evaluate `atan2(..) * 180.0 / (float) PI` left to right (was `* (180 / PI)`,
   which can round differently); the dispenser suite is unchanged.
+
+## D75. Chickens: goals, path finding, navigation
+- **What:** `world/ai.rs`: `PathFinder` (A* with vanilla's `BinaryHeap` - strict `<` sift rules, ties as vanilla -,
+  nodes keyed by `PathNode.hash` like the `Int2ObjectHashMap`, neighbours +z, -x, +x, -z, blocking types incl. water,
+  rails, fences / gates / walls, trapdoors, the fall limit `getSafeFallDistance` 3), `Path` (`equals` by nodes: an
+  equal new path keeps the old one's index), `PathNavigation` (`moveTo`, `tick`, `updatePath` with the
+  `canMoveDirectly` shortcut and the 100-tick stuck check, swimming surface), `TargetFinder.getTarget`, the movement
+  control (yaw at most 30, speed times `MOVEMENT_SPEED`, jumps) and the look control. `world/mobs.rs`: the chicken
+  (`ChickenEntity`: its 8 goals in a `GoalSelector` port - every third tick re-evaluated with `canUse`'s priority /
+  control-bit rule, else only `shouldContinue`; flapping and slow fall; the egg cooldown draw), jumping, pushing
+  (`Entity.push`), `LivingEntity.checkFallDamage` (the water check mid-move, `onFallenOn`), step sounds (walk distance,
+  the swim sound's draws), and a chicken's death drops (feathers `nextInt(3) + nextInt(1)`, raw chicken).
+  `Entity.move` is split into `move_collide` / `entity_check_fall` / `move_zero_velocity` / `move_tail`.
+- **Vanilla quirk kept:** `WanderAroundGoal` never starts once `farFromPlayerTicks` reaches 100, and without players
+  nothing resets it: the suite spawns chickens in waves (ticks 0, 100, 200, 300) so wandering and path finding run all
+  along.
+- **Math.sin / cos:** `LookAroundGoal` uses `Math.cos` / `Math.sin`, which HotSpot may compute an ulp off fdlibm
+  depending on JIT state (the `jmath` record). The port uses fdlibm; the offsets only feed an atan2 then a float, and
+  the oracle's two-run determinism check would expose a difference.
+- **Oracle:** suite `worldchickens` (variant "chickens", boot Random): 12 walled pens (grass / stone floors, stone
+  blocks, slabs, tall grass, fence posts, pools), 37 chickens; one suffocates and drops raw chicken. Every tick
+  identical for 400 ticks (mobstate, entity counts, Math.random, items). 40 of 40 mutants caught (heap order,
+  neighbour order, range, fall limit, node centring, path shortcuts, stuck check, controls, goal selector cadence and
+  priority rule, wander / look-around chances, swim jumps, flapping, pushing, jump strengths, egg draw, drops,
+  blocking types, path equality, step sounds, the mid-move water check).
