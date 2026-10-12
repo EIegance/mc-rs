@@ -90,6 +90,7 @@ impl World {
             36 => self.moving_block_neighbor_changed(x, y, z),
             93 | 94 => self.repeater_neighbor_changed(x, y, z, id),
             149 | 150 => self.comparator_neighbor_changed(id, x, y, z),
+            154 => self.hopper_update_enabled(x, y, z),
             69 => self.lever_neighbor_changed(x, y, z),
             70 | 72 => self.plate_neighbor_changed(x, y, z),
             140 => self.flower_pot_neighbor_changed(x, y, z),

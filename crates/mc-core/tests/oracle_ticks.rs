@@ -231,6 +231,7 @@ fn set_container_item(world: &mut mc_core::world::World, x: i32, y: i32, z: i32,
     match world.get_block(x, y, z) {
         54 | 146 => world.chest_set_item(x, y, z, slot, stack),
         61 | 62 => world.furnace_set_item(x, y, z, slot, stack),
+        154 => world.hopper_set_item(x, y, z, slot, stack),
         23 | 158 => world.dispenser_set_item(x, y, z, slot, stack),
         other => panic!("no container ported for block {other}"),
     }
@@ -249,6 +250,28 @@ fn circuit_hash(world: &mut mc_core::world::World, areas: &[(i32, i32)]) -> i64 
                     if bid == 149 || bid == 150 {
                         if let Some(mc_core::block_entity::BlockEntity::Comparator(o)) = world.get_block_entity(x, y, z) {
                             h = h.wrapping_mul(31).wrapping_add(*o as i64);
+                        }
+                    }
+                    if matches!(bid, 54 | 146 | 23 | 158 | 154) {
+                        use mc_core::block_entity::BlockEntity as B;
+                        let (cooldown, slots) = match world.get_block_entity(x, y, z) {
+                            Some(B::Chest(c)) => (None, c.inventory.clone()),
+                            Some(B::Dispenser(d)) | Some(B::Dropper(d)) => (None, d.inventory.clone()),
+                            Some(B::Hopper(hb)) => (Some(hb.transfer_cooldown), hb.inventory.clone()),
+                            other => panic!("container without its block entity: {other:?}"),
+                        };
+                        if let Some(c) = cooldown {
+                            h = h.wrapping_mul(31).wrapping_add(c as i64);
+                        }
+                        for slot in &slots {
+                            match slot {
+                                None => h = h.wrapping_mul(31).wrapping_add(-1),
+                                Some(s) => {
+                                    h = h.wrapping_mul(31).wrapping_add(s.id as i64);
+                                    h = h.wrapping_mul(31).wrapping_add(s.size as i64);
+                                    h = h.wrapping_mul(31).wrapping_add(s.metadata as i64);
+                                }
+                            }
                         }
                     }
                     if bid == 61 || bid == 62 {
@@ -287,6 +310,13 @@ fn circuits_match_oracle() {
 #[test]
 fn furnaces_match_oracle() {
     check_impl("worldfurnaces.golden", 42, 800, false, false, false, "furnaces");
+}
+
+/// Hoppers (seed 42, entity ticks): 40 areas of chests, furnaces, dispensers, droppers and hoppers in chains, item
+/// entities dropped onto hoppers, switched redstone, comparators; replayed from the golden, container states hashed every tick.
+#[test]
+fn hoppers_match_oracle() {
+    check_impl("worldhoppers.golden", 42, 600, false, false, false, "hoppers");
 }
 
 /// Primed TNT and explosions (seed 42): 16 TNT sites with chains, items, sand, a powered TNT block.
@@ -1080,8 +1110,24 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let tnt = variant == "tnt" || fire_tnt;
     let pistons = variant == "pistons";
     let furnaces = variant == "furnaces";
-    let circuits = variant == "circuits" || furnaces;
-    let entities = variant == "entities" || tnt || pistons || furnaces;
+    let hoppers = variant == "hoppers";
+    let circuits = variant == "circuits" || furnaces || hoppers;
+    let entities = variant == "entities" || tnt || pistons || furnaces || hoppers;
+    // item entities of the hopper areas: (tick, x, y, z, item, count), dropped at (x + 0.5, y + 1.25, z + 0.5)
+    let circuit_entities: Vec<[i32; 6]> = records
+        .iter()
+        .filter(|r| r.op == "circentity")
+        .map(|r| [r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i()])
+        .collect();
+    let drop_item = |w: &mut mc_core::world::World, a: &[i32; 6]| {
+        let e = mc_core::entity::ItemEntity::new(
+            a[1] as f64 + 0.5,
+            a[2] as f64 + 1.25,
+            a[3] as f64 + 0.5,
+            mc_core::item::ItemStack::new(a[4], a[5], 0),
+        );
+        w.add_entity(mc_core::entity::Entity::Item(e));
+    };
     let mut circuit_areas: Vec<(i32, i32)> = Vec::new();
     let mut circuit_acts: Vec<[i32; 6]> = Vec::new();
     let mut circuit_items: Vec<[i32; 7]> = Vec::new();
@@ -1109,7 +1155,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 _ => {}
             }
         }
-        assert_eq!(circuit_areas.len(), if furnaces { 40 } else { 108 });
+        assert_eq!(circuit_areas.len(), if furnaces || hoppers { 40 } else { 108 });
     }
     let circuit_hashes: Vec<_> = records.iter().filter(|r| r.op == "circhash").collect();
     let (mut circuit_changes, mut circuit_last, mut circuit_last_tick) = (0, 0i64, 0usize);
@@ -1143,8 +1189,11 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         let s = fire_tnt_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): fire / TNT sites by kind {s:?}");
         assert!(s.iter().all(|&c| c > 0));
-    } else if furnaces {
-        // the recorded set-ups were replayed above
+    } else if furnaces || hoppers {
+        // the recorded set-ups were replayed above; the hoppers' item entities now
+        for a in circuit_entities.iter().filter(|a| a[0] == 0) {
+            drop_item(&mut world, a);
+        }
     } else if tnt {
         let s = tnt_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): TNT sites by kind {s:?}");
@@ -1180,6 +1229,9 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
             }
             for a in circuit_items.iter().filter(|a| a[0] == k as i32 + 1) {
                 set_container_item(&mut world, a[1], a[2], a[3], a[4], a[5], a[6]);
+            }
+            for a in circuit_entities.iter().filter(|a| a[0] == k as i32 + 1) {
+                drop_item(&mut world, a);
             }
         }
         world.tick_server();
@@ -1247,7 +1299,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: primed TNT (count, hash of position / velocity / fuse / ground)");
                 max_tnt = max_tnt.max(n);
             }
-            if t == 1190 && !tnt && !pistons && !furnaces {
+            if t == 1190 && !tnt && !pistons && !furnaces && !hoppers {
                 late_sand(&mut world, (started.spawn.0, started.spawn.2));
             }
         }
@@ -1322,11 +1374,11 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     }
     if entities {
         eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities added, up to {max_items} at once, primed TNT up to {max_tnt} at once, identical every tick");
-        assert!(furnaces || (max_falling > 0 && items_total > 0));
+        assert!(furnaces || hoppers || (max_falling > 0 && items_total > 0));
     }
     if circuits {
         eprintln!("ticks ({file}): the circuit areas changed on {circuit_changes} of {n} ticks, last at tick {circuit_last_tick}; {} torch burn-outs", world.torch_burnouts);
-        if !furnaces {
+        if !furnaces && !hoppers {
             assert!(world.torch_burnouts > 0, "the torch loops should burn out at least once");
         }
         assert!(circuit_changes >= 50);

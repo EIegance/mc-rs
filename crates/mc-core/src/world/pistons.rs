@@ -579,6 +579,7 @@ impl World {
 
     /// `WorldChunk.removeBlockEntityAt`: the stored entity leaves the map and is marked removed.
     pub(super) fn chunk_remove_block_entity(&mut self, x: i32, y: i32, z: i32) {
+        self.be_list_remove(x, y, z);
         let key = BlockPos { x: x & 15, y, z: z & 15 };
         if let Some(BlockEntity::Piston(m)) = self.chunk_at(x >> 4, z >> 4).block_entities.remove(&key) {
             m.lock().unwrap().removed = true;

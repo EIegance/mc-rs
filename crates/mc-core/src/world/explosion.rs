@@ -372,6 +372,8 @@ impl World {
                     [0.0, 0.0, 0.375, 1.0, 1.0, 0.625]
                 }
             }
+            // HopperBlock.updateShape: a full cube
+            154 => [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
             // WallBlock.updateShape (Block.rayTrace: no maxY 1.5)
             139 => self.wall_shape(x, y, z),
             // SnowLayerBlock.updateShape: 2 * (1 + layers) / 16 high
@@ -452,7 +454,7 @@ impl World {
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
             other => panic!("ray tracing through block {other} ({}) is not ported", props.class),
         };
-        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107) {
+        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154) {
             self.block_bounds.insert(id, bounds);
         }
         ray_hit_point(&bounds, x, y, z, from, to).map(|(face, point)| RayHit { x, y, z, face, point })

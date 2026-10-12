@@ -1208,3 +1208,30 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   `else` branch, or the probe silently adds them (the per-area tick-1 hashes, `circareahash`, located it).
 - **Not ported:** XP from smelting (taken by players), hoppers feeding furnaces, furnace NBT `totalFuelTime` (not saved).
 
+## D62. Hoppers, container inventories, the world's block-entity list
+- **What:** `world/hoppers.rs`: `HopperBlock` (enabled unless powered: metadata bit 8, flags 4; the bowl + four walls as
+  collision boxes, bounds left a full cube; full-cube ray shape; drops and comparator updates on removal) and
+  `HopperBlockEntity.tick` (cooldown -1 when new, counts down; `transferItems`: push one item into the faced inventory with
+  side `OPPOSITE[facing]`, then always pull one from above - a furnace by its side-0 slots - or the first live item entity in
+  the block above; cooldown 8 and `markDirty`). The `Inventory` operations per kind: chest (a double chest's halves in
+  `DoubleInventory` slot order; `setItem` / `removeItem` mark dirty), dispenser / dropper (the same), furnace
+  (`SidedInventory`: slots by side, output never accepted, fuel slot only fuel, from below only empty buckets come out of
+  the fuel slot), hopper (no dirty marking in `setItem` / `removeItem`; a hopper target gets cooldown 8 and is marked dirty
+  twice). Merging follows `canMergeItems`.
+- **The block-entity list** (`World::be_list`): `World.blockEntities` in insertion order for the non-moving block entities
+  (appended by `setBlockEntity`, moved to the end when replaced, dropped on removal, a loaded chunk's in its HashMap order).
+  Furnaces and hoppers tick in this order (this replaces D61's position order); a furnace keeps its place through the
+  lit-state swap (vanilla cancels the removal of the same object). Moving blocks still tick after the others in their own
+  list (vanilla interleaves them): track it if a suite mixes pistons with hoppers / furnaces in one tick.
+- **Oracle:** `worldhoppers` (option `hoppers`, circuits machinery with entity ticks; item entities recorded as
+  `circentity` and dropped after the generated entities are removed): 40 areas - chest -> hopper -> chest; a furnace fed
+  from above and the side, emptied from below; four hoppers in a row into a chest / dispenser / dropper / hopper with a
+  switched redstone block; a double chest above two hoppers; a hopper switched off from the start. Container slots and
+  hopper cooldowns are part of the per-tick area hash (also for `worldcircuits` / `worldfurnaces`, recaptured). 600 ticks,
+  all item entities and all chunks identical.
+- **Mutants:** 16 / 19 caught (cooldowns, push-then-pull, enabled bit, push order and side, fuel slot rule, bucket rule,
+  merge space, pickup and leftover, double chest order, block-entity list order, bowl collisions, tick countdown).
+  Survivors: `furnace getSlots(0)` order [2, 1] vs [1, 2] (equal unless a bucket sits in the fuel slot), `>` vs `>=` in
+  `canMergeItems` (equivalent: no space either way), the chest's own `markDirty` in `setItem` (a dirty mark follows anyway).
+- **Not ported (panics):** brewing stands as hopper sources / targets, item tags in merging, minecarts, facings 6 / 7.
+

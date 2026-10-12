@@ -146,7 +146,7 @@ item / falling-block / TNT entities, explosions, lightning bolts, pistons, rails
 
 1. **Small, high-value:** drop rules for the blocks still missing (list above; add a target row to `fireTntSetups` and
    its Rust mirror, recapture `worldfiretnt`), ray tracing through stairs (`StairsBlock.rayTrace`, 8 boxes), XP orbs as
-   entities, hoppers (the comparator side is done, D60),
+   entities, brewing stands and dispensers firing (hoppers, furnaces and comparators are done: D60-D62),
    cauldron rain, spawner `SpawnPotentials` NBT, reading `Entities` lists as raw NBT for import (not differential-tested
    yet). Piston gaps noted in D54 (ghost metadata 14/15 collision bounds, no tests with players / world-height limits).
 2. **Mob entities:** spawned mobs ticking (zombies, creepers, animals): their AI/Entity Randoms are per-entity and

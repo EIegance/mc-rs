@@ -908,6 +908,7 @@ impl World {
     fn furnace_update_lit_state(&mut self, lit: bool, x: i32, y: i32, z: i32) {
         let meta = self.get_block_metadata(x, y, z);
         let be = self.get_block_entity(x, y, z).cloned();
+        let place = self.be_list.iter().position(|&p| p == (x, y, z));
         self.ignore_furnace_removal = true;
         self.set_block_with_metadata(x, y, z, if lit { 62 } else { 61 }, 0, 3);
         self.ignore_furnace_removal = false;
@@ -915,24 +916,11 @@ impl World {
         if let Some(be) = be {
             self.set_block_entity(x, y, z, be);
         }
-    }
-
-    /// The loaded furnaces in tick order (vanilla ticks `World.blockEntities` in insertion order, which is not modelled:
-    /// here by position).
-    pub(super) fn tick_furnaces(&mut self) {
-        let mut at = Vec::new();
-        for (&(cx, cz), c) in self.chunks.iter() {
-            for (pos, be) in c.block_entities.iter() {
-                if matches!(be, BlockEntity::Furnace(_)) {
-                    at.push((cx * 16 + pos.x, pos.y, cz * 16 + pos.z));
-                }
-            }
-        }
-        at.sort();
-        for (x, y, z) in at {
-            if self.is_chunk_loaded_at(x >> 4, z >> 4) && matches!(self.get_block(x, y, z), 61 | 62) {
-                self.furnace_tick(x, y, z);
-            }
+        // the old object never left World.blockEntities (its removal was cancelled): the furnace keeps its place
+        if let Some(i) = place {
+            self.be_list.retain(|&p| p != (x, y, z));
+            let i = i.min(self.be_list.len());
+            self.be_list.insert(i, (x, y, z));
         }
     }
 
@@ -977,11 +965,25 @@ impl World {
     /// `ChestBlock.getInventory`: the chest's slots, or the double chest's (a neighbouring chest's slots before or
     /// after, in vanilla's order), or none when a solid block lies above it or above a neighbouring chest.
     fn chest_inventory(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<Vec<Option<ItemStack>>> {
-        let own = match self.get_block_entity(x, y, z) {
-            Some(BlockEntity::Chest(c)) => c.inventory.clone(),
+        let halves = self.chest_halves(id, x, y, z)?;
+        let mut out = Vec::new();
+        for (hx, hy, hz) in halves {
+            match self.get_block_entity(hx, hy, hz) {
+                Some(BlockEntity::Chest(c)) => out.extend(c.inventory.iter().cloned()),
+                other => panic!("ClassCastException: not a chest ({other:?})"),
+            }
+        }
+        Some(out)
+    }
+
+    /// `ChestBlock.getInventory` as the chests it is made of, in `DoubleInventory`'s slot order (a neighbouring chest
+    /// before or after), or none when a solid block lies above it or above a neighbouring chest.
+    pub(super) fn chest_halves(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<Vec<(i32, i32, i32)>> {
+        match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Chest(_)) => {}
             None => return None,
             other => panic!("ClassCastException: not a chest ({other:?})"),
-        };
+        }
         if self.is_solid_block(x, y + 1, z) {
             return None; // isLockedByOcelot: no entities
         }
@@ -990,28 +992,23 @@ impl World {
                 return None;
             }
         }
-        let mut list = own;
-        let neighbour = |w: &mut World, nx: i32, nz: i32| -> Vec<Option<ItemStack>> {
-            match w.get_block_entity(nx, y, nz) {
-                Some(BlockEntity::Chest(c)) => c.inventory.clone(),
-                other => panic!("ClassCastException: not a chest ({other:?})"),
-            }
-        };
+        let mut list = vec![(x, y, z)];
+        // (the neighbours' block entities are read - and created if missing - as in the DoubleInventory constructor)
         if self.get_block(x - 1, y, z) == id {
-            let mut v = neighbour(self, x - 1, z);
-            v.extend(list);
-            list = v;
+            self.get_block_entity(x - 1, y, z);
+            list.insert(0, (x - 1, y, z));
         }
         if self.get_block(x + 1, y, z) == id {
-            list.extend(neighbour(self, x + 1, z));
+            self.get_block_entity(x + 1, y, z);
+            list.push((x + 1, y, z));
         }
         if self.get_block(x, y, z - 1) == id {
-            let mut v = neighbour(self, x, z - 1);
-            v.extend(list);
-            list = v;
+            self.get_block_entity(x, y, z - 1);
+            list.insert(0, (x, y, z - 1));
         }
         if self.get_block(x, y, z + 1) == id {
-            list.extend(neighbour(self, x, z + 1));
+            self.get_block_entity(x, y, z + 1);
+            list.push((x, y, z + 1));
         }
         Some(list)
     }

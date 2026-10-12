@@ -3,6 +3,21 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 21 — 2026-10-11: hoppers (D62)
+
+### What changed
+- Hoppers (push / pull / item pickup, enable bit, collisions), container inventory operations, and the world's
+  block-entity list in insertion order (furnaces and hoppers tick in it). New suite `worldhoppers`.
+
+### Verified
+- `worldhoppers`: 600 ticks, item entities and all chunks identical; 16 of 19 mutants caught (survivors in D62).
+  `worldcircuits` / `worldfurnaces` recaptured with container contents in the hash, identical. Workspace tests pass.
+
+### Next 3 steps
+1. Brewing stands (the last ticking container) and dispensers / droppers firing (they need their unseeded Random pinned).
+2. Interleave moving blocks into the block-entity list (D62).
+3. Mobs (per-entity Random pinning, D49) - large.
+
 ## Session 20 — 2026-10-11: furnaces (D61)
 
 ### What changed

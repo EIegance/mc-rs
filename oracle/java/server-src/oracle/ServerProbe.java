@@ -62,7 +62,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces")) ? args[3] : "")));
+                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers")) ? args[3] : "")));
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
@@ -203,7 +203,8 @@ public final class ServerProbe {
         boolean rails = variant.equals("rails");
         boolean pistons = variant.equals("pistons");
         boolean furnaces = variant.equals("furnaces");
-        boolean circuits = variant.equals("circuits") || furnaces;
+        boolean hoppers = variant.equals("hoppers");
+        boolean circuits = variant.equals("circuits") || furnaces || hoppers;
         if (circuits) {
             // the scheduled ticks generation left (hundreds of thousands, at most 1000 per tick) would delay every
             // circuit by hundreds of ticks: run the world until fewer than 300 are pending, then set up
@@ -214,9 +215,10 @@ public final class ServerProbe {
             }
             lines.add("circwarm i:" + warm);
             if (furnaces) furnaceSetups(world, lines);
+            else if (hoppers) hopperSetups(world, lines);
             else circuitSetups(world, lines);
         }
-        boolean entities = variant.equals("entities") || tnt || pistons || furnaces;
+        boolean entities = variant.equals("entities") || tnt || pistons || furnaces || hoppers;
         if (entities) {
             // every entity from generation is removed first (animal AI, villagers and minecarts would tick with their
             // own unseeded Randoms): only the entities the ticks make remain - falling blocks
@@ -232,8 +234,9 @@ public final class ServerProbe {
                 fireTntSetups(world);
             } else if (tnt) {
                 tntSetups(world);
-            } else if (furnaces) {
-                // set up (and recorded) before the entity part, with the circuits
+            } else if (furnaces || hoppers) {
+                // set up (and recorded) before the entity part, with the circuits; the hoppers' item entities now
+                if (hoppers) hopperItems(world, lines);
             } else {
                 fallSetups(world);
                 itemSetups(world);
@@ -243,6 +246,7 @@ public final class ServerProbe {
             if (pistons || rails) applyTimedActions(world, i);
             if (circuits) for (int[] a : circuitActs) if (a[0] == i) world.setBlockWithMetadata(a[1], a[2], a[3], a[4], a[5], 3);
             if (circuits) for (int[] a : circuitItems) if (a[0] == i) setItemNow(world, a[1], a[2], a[3], a[4], a[5], a[6]);
+            if (circuits) for (int[] a : circuitEntities) if (a[0] == i) dropItem(world, a);
             world.tick();
             if (circuits) lines.add("circhash i:" + i + " l:" + circuitHash(world));
             if (circuits && i == 1) {
@@ -268,7 +272,7 @@ public final class ServerProbe {
                 world.tickEntities();
                 lines.addAll(entityState(world, i));
                 if (pistons) lines.add(pistonState(world, i));
-                if (i == 1190 && !tnt && !pistons && !furnaces) lateSand(world);
+                if (i == 1190 && !tnt && !pistons && !furnaces && !hoppers) lateSand(world);
             }
             net.minecraft.world.WorldData d = world.getData();
             long state = ((java.util.concurrent.atomic.AtomicLong) seedField.get(random)).get();
@@ -844,6 +848,120 @@ public final class ServerProbe {
         }
     }
 
+    /** Item entities of the hopper areas: {tick, x, y, z, item, count}, spawned at (x + 0.5, y + 1.25, z + 0.5). */
+    static final java.util.List<int[]> circuitEntities = new java.util.ArrayList<int[]>();
+    /** The hoppers that get item entities dropped on them (from hopperSetups). */
+    static final java.util.List<int[]> hopperTops = new java.util.ArrayList<int[]>();
+
+    static void dropItem(net.minecraft.world.World world, int[] a) {
+        item(world, a[1] + 0.5, a[2] + 1.25, a[3] + 0.5, a[4], a[5], 0);
+    }
+
+    /**
+     * Option "hoppers" (with the entity ticks; set-ups recorded like "circuits"): 40 areas (Random(90)), one motif each:
+     * 0 chest (y 202) -> hopper (201, facing down) -> chest (200); 1 a furnace fed from above (input) and from the side
+     * (fuel), its output pulled by a hopper below (y 199, facing east) into a chest; 2 a row of four hoppers facing east
+     * into a chest / dispenser / dropper / hopper, a redstone block switched beside the second; 3 a double chest above a
+     * hopper facing west into another hopper facing down. Containers get random items (stone 64, snowballs 16, swords 1,
+     * coal, cobblestone, logs, sand) at tick 0 and later; comparators read some of them.
+     */
+    static void hopperSetups(net.minecraft.world.World world, java.util.List<String> lines) {
+        java.util.Random r = new java.util.Random(90);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        final int N = 8;
+        int[] ids = {1, 332, 276, 263, 4, 17, 12};
+        int[] maxc = {64, 16, 1, 64, 64, 64, 64};
+        for (int k = 0; k < 40; k++) {
+            int ax = sx - 60 + 11 * (k % 10), az = sz - 40 + 11 * (k / 10);
+            circuitAreas.add(new int[]{ax, az});
+            lines.add("circarea i:" + ax + " i:" + az + " i:" + N);
+            for (int x = ax - 1; x <= ax + N; x++)
+                for (int z = az - 1; z <= az + N; z++) set(world, lines, x, 199, z, 1, 0);
+            int motif = k % 4;
+            int ox = ax + 2, oz = az + 3;
+            java.util.List<int[]> boxes = new java.util.ArrayList<int[]>();
+            if (motif == 0) {
+                set(world, lines, ox, 202, oz, 54, 0);
+                set(world, lines, ox, 201, oz, 154, 0);
+                set(world, lines, ox, 200, oz, 54, 0);
+                set(world, lines, ox - 1, 200, oz, 149, 3);
+                boxes.add(new int[]{ox, 202, oz, 27});
+                boxes.add(new int[]{ox, 200, oz, 27});
+            } else if (motif == 1) {
+                set(world, lines, ox, 200, oz, 61, 0);
+                set(world, lines, ox, 201, oz, 154, 0);
+                set(world, lines, ox + 1, 200, oz, 154, 4);
+                set(world, lines, ox, 199, oz, 154, 5);
+                set(world, lines, ox + 1, 199, oz, 54, 0);
+                set(world, lines, ox + 2, 200, oz, 54, 0);
+                set(world, lines, ox + 3, 200, oz, 154, 4);
+                boxes.add(new int[]{ox, 201, oz, 5});
+                boxes.add(new int[]{ox + 2, 200, oz, 27});
+                hopperTops.add(new int[]{ox, 201, oz});
+            } else if (motif == 2) {
+                for (int i = 0; i < 4; i++) set(world, lines, ox + i, 200, oz, 154, 5);
+                int[] ends = {54, 23, 158, 154};
+                int end = ends[r.nextInt(4)];
+                set(world, lines, ox + 4, 200, oz, end, end == 154 ? 0 : 0);
+                boxes.add(new int[]{ox, 200, oz, 5});
+                hopperTops.add(new int[]{ox, 200, oz});
+                hopperTops.add(new int[]{ox + 1, 200, oz}); // switched off at times: items rest in its bowl
+                hopperTops.add(new int[]{ox + 2, 200, oz});
+                for (int t = 5 + r.nextInt(20); t < 300; t += 20 + r.nextInt(60)) {
+                    boolean on = ((t / 7) & 1) == 0;
+                    circuitActs.add(new int[]{t, ox + 1, 200, oz + 1, on ? 152 : 0, 0});
+                    lines.add("circact i:" + t + " i:" + (ox + 1) + " i:200 i:" + (oz + 1) + " i:" + (on ? 152 : 0) + " i:0");
+                }
+                set(world, lines, ox + 3, 200, oz - 1, 149, 0);
+            } else {
+                set(world, lines, ox, 201, oz, 54, 0);
+                set(world, lines, ox + 1, 201, oz, 54, 0);
+                set(world, lines, ox + 1, 200, oz, 154, 4);
+                set(world, lines, ox, 200, oz, 154, 0);
+                // a hopper switched off from the start: items dropped on it fall into its bowl and stay
+                set(world, lines, ox + 4, 200, oz + 2, 154, 0);
+                set(world, lines, ox + 5, 200, oz + 2, 152, 0);
+                hopperTops.add(new int[]{ox + 4, 200, oz + 2});
+                boxes.add(new int[]{ox, 201, oz, 27});
+                boxes.add(new int[]{ox + 1, 201, oz, 27});
+            }
+            for (int[] b : boxes) {
+                int n = 1 + r.nextInt(5);
+                for (int j = 0; j < n; j++) {
+                    int w = r.nextInt(ids.length);
+                    int t = r.nextInt(3) == 0 ? 1 + r.nextInt(200) : 0;
+                    putItem(world, lines, t, b[0], b[1], b[2], r.nextInt(b[3]), ids[w], 1 + r.nextInt(Math.min(maxc[w], r.nextBoolean() ? 3 : 64)));
+                }
+            }
+            // the furnace of motif 1: input from above, fuel from the side hopper
+            if (motif == 1) {
+                putItem(world, lines, 0, ox, 201, oz, r.nextInt(5), 4, 1 + r.nextInt(8));
+                putItem(world, lines, 0, ox + 1, 200, oz, r.nextInt(5), 263, 1 + r.nextInt(4));
+                // non-fuel the side hopper offers the fuel slot (refused)
+                putItem(world, lines, 0, ox + 1, 200, oz, r.nextInt(5), r.nextBoolean() ? 4 : 12, 1 + r.nextInt(4));
+                putItem(world, lines, 0, ox + 3, 200, oz, r.nextInt(5), 17, 1 + r.nextInt(4));
+            }
+        }
+    }
+
+    /** The item entities of the hopper areas: dropped onto the recorded hopper tops at tick 0 and later. */
+    static void hopperItems(net.minecraft.world.World world, java.util.List<String> lines) {
+        java.util.Random r = new java.util.Random(91);
+        int[] ids = {1, 332, 276, 263, 4, 17, 12};
+        for (int[] h : hopperTops) {
+            int n = 1 + r.nextInt(3);
+            for (int j = 0; j < n; j++) {
+                int t = j == 0 ? 0 : 1 + r.nextInt(150);
+                int id = ids[r.nextInt(ids.length)];
+                int count = id == 276 ? 1 : 1 + r.nextInt(id == 332 ? 16 : 40);
+                int[] a = {t, h[0], h[1], h[2], id, count};
+                lines.add("circentity i:" + t + " i:" + h[0] + " i:" + h[1] + " i:" + h[2] + " i:" + id + " i:" + count);
+                if (t == 0) dropItem(world, a);
+                else circuitEntities.add(a);
+            }
+        }
+    }
+
     /** Timed container changes of the comparator areas: {tick, x, y, z, slot, item, count}. */
     static final java.util.List<int[]> circuitItems = new java.util.ArrayList<int[]>();
 
@@ -941,6 +1059,24 @@ public final class ServerProbe {
         world.setBlockWithMetadata(x, y, z, id, meta, 3);
     }
 
+    static final java.lang.reflect.Field hopperCooldown;
+    static {
+        try {
+            hopperCooldown = Names.field(net.minecraft.block.entity.HopperBlockEntity.class, "transferCooldown");
+            hopperCooldown.setAccessible(true);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    static int cooldownOf(Object hopper) {
+        try {
+            return hopperCooldown.getInt(hopper);
+        } catch (IllegalAccessException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     static long circuitHash(net.minecraft.world.World world) {
         long h = 0;
         for (int[] a : circuitAreas)
@@ -952,6 +1088,19 @@ public final class ServerProbe {
                         int bid = world.getBlock(x, y, z);
                         if (bid == 149 || bid == 150)
                             h = h * 31 + ((net.minecraft.block.entity.ComparatorBlockEntity) world.getBlockEntity(x, y, z)).getOutputSignal();
+                        if (bid == 54 || bid == 146 || bid == 23 || bid == 158 || bid == 154) {
+                            net.minecraft.inventory.Inventory inv = (net.minecraft.inventory.Inventory) world.getBlockEntity(x, y, z);
+                            if (bid == 154) h = h * 31 + cooldownOf(inv);
+                            for (int sl = 0; sl < inv.getSize(); sl++) {
+                                net.minecraft.item.ItemStack st = inv.getItem(sl);
+                                if (st == null) h = h * 31 - 1;
+                                else {
+                                    h = h * 31 + st.id;
+                                    h = h * 31 + st.size;
+                                    h = h * 31 + st.getMetadata();
+                                }
+                            }
+                        }
                         if (bid == 61 || bid == 62) {
                             net.minecraft.block.entity.FurnaceBlockEntity fe = (net.minecraft.block.entity.FurnaceBlockEntity) world.getBlockEntity(x, y, z);
                             h = h * 31 + fe.fuelTime;

@@ -136,7 +136,7 @@ impl MovingBlockEntity {
     }
 }
 
-/// `HopperBlockEntity`: 5 slots (the transfer logic is not ported).
+/// `HopperBlockEntity`: 5 slots and the transfer cooldown (-1 when new); the logic is in `world::hoppers`.
 #[derive(Clone, Debug)]
 pub struct HopperBlockEntity {
     pub inventory: Vec<Option<ItemStack>>,
@@ -146,7 +146,7 @@ pub struct HopperBlockEntity {
 
 impl Default for HopperBlockEntity {
     fn default() -> Self {
-        Self { inventory: vec![None; 5], transfer_cooldown: 0, custom_name: None }
+        Self { inventory: vec![None; 5], transfer_cooldown: -1, custom_name: None }
     }
 }
 
