@@ -64,7 +64,9 @@ def variants(text):
     if m:
         num = m.group(1)
         digits = num.rstrip("0")
-        bumped = digits[:-1] + str((int(digits[-1]) + 1) % 10) if digits[-1].isdigit() else digits
+        if digits.endswith("."):
+            digits = num  # 40.0: bump the 0 (40.1), not drop it (40. is the same number)
+        bumped = digits[:-1] + str((int(digits[-1]) + 1) % 10)
         found.append(code[: m.start(1)] + bumped + code[m.end(1):])
     else:
         m = next((x for x in INT.finditer(code) if not in_string(code, x.start())), None)
