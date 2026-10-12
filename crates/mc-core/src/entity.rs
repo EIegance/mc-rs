@@ -644,6 +644,9 @@ pub struct LivingBase {
     pub creeper_fuse: Option<i32>,
     /// `aiEnabled()`: the goal-selector AI (true) or the old `aiTick` AI (spiders).
     pub ai_enabled: bool,
+    /// `canDespawn()` (animals never, monsters and water mobs yes) and `persistent`.
+    pub can_despawn: bool,
+    pub persistent: bool,
     /// Spiders: `isClimbing()` is the climbing-wall flag (set from `collidingHorizontally` after each tick).
     pub climbs_walls: bool,
     pub climbing_wall: bool,
@@ -718,6 +721,8 @@ impl LivingBase {
             armor: 0,
             creeper_fuse: None,
             ai_enabled: true,
+            can_despawn: true,
+            persistent: false,
             climbs_walls: false,
             climbing_wall: false,
             water_mob: false,

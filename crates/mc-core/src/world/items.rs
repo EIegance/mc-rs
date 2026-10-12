@@ -313,6 +313,7 @@ impl World {
 /// `ItemEntity.takeDamage(source, amount)` (not invulnerable; nether stars only resist explosions): health as an int
 /// after float arithmetic; removed at 0.
 fn item_take_damage(it: &mut ItemEntity, amount: f32) {
+    it.base.damaged = true; // markDamaged
     it.health = (it.health as f32 - amount) as i32;
     if it.health <= 0 {
         it.base.removed = true;

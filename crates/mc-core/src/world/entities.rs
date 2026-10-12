@@ -91,6 +91,19 @@ impl World {
         e.base_mut().id = self.next_entity_id;
         self.section_add(e.base_mut(), cx, cz);
         let id = e.base().id;
+        if self.log_changes {
+            let kind = match &e {
+                Entity::FallingBlock(_) => "FallingBlock",
+                Entity::Item(_) => "Item",
+                Entity::PrimedTnt(_) => "PrimedTnt",
+                Entity::Thrown(_) => "Thrown",
+                Entity::Arrow(_) => "Arrow",
+                Entity::Bat(_) => "Bat",
+                Entity::PathMob(_) => "PathMob",
+                Entity::Player(_) => "Player",
+            };
+            self.entity_add_log.push((e.base().network_id, kind));
+        }
         self.entity_order.push(id);
         self.entity_map.insert(id, e);
         // the listeners run in order: the server's (entity tracker) sees the constructor's values; the oracle's
@@ -241,16 +254,10 @@ impl World {
     fn check_block_entity_ticks(&self) {
         for (&(cx, cz), c) in self.chunks.iter() {
             for (pos, be) in c.block_entities.iter() {
-                let (x, z) = (cx * 16 + pos.x, cz * 16 + pos.z);
+                let _ = (cx, cz, pos);
                 match be {
-                    crate::block_entity::BlockEntity::Chest(_) => {
-                        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                            assert!(
-                                self.is_chunk_loaded_at((x + dx) >> 4, (z + dz) >> 4),
-                                "a chest's tick reading an unloaded chunk (vanilla generates it) is not ported"
-                            );
-                        }
-                    }
+                    // chests tick for real (tick_be_list: the first tick reads the neighbours)
+                    crate::block_entity::BlockEntity::Chest(_) => {}
                     // hoppers tick for real (tick_be_list)
                     crate::block_entity::BlockEntity::Hopper(_) => {}
                     crate::block_entity::BlockEntity::Beacon { .. } => panic!("a beacon's tick (pyramid scan, effects) is not ported"),
@@ -270,6 +277,15 @@ impl World {
     /// then moved to the chunk section it is now in (vanilla compares the stored, clamped section with the unclamped
     /// one, so below y 0 or above 255 it is re-added - to the end of its list - every tick).
     fn tick_entity(&mut self, id: u64) {
+        // ServerWorld.tickEntity: without spawn-animals, animals and water mobs are removed (and still tick this once)
+        if !self.spawn_animals {
+            use crate::entity::MobKind as K;
+            if let Entity::PathMob(c) = &self.entity_map[&id] {
+                if matches!(c.kind, K::Chicken | K::Pig | K::Cow | K::Sheep | K::Squid) {
+                    self.entity_map.get_mut(&id).unwrap().base_mut().removed = true;
+                }
+            }
+        }
         let b = self.entity_map[&id].base();
         let (x, z) = (floor_d(b.x), floor_d(b.z));
         if !self.is_area_loaded_box(x - 32, 0, z - 32, x + 32, 0, z + 32) {
@@ -323,7 +339,11 @@ impl World {
         f.falling_ticks += 1;
         f.base.velocity_y -= 0.04f32 as f64;
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
-        self.move_entity(&mut f.base, vx, vy, vz, false); // (damage does nothing to a falling block)
+        // (damage does nothing to a falling block but Entity.takeDamage's markDamaged)
+        let (damage, _) = self.move_entity(&mut f.base, vx, vy, vz, false);
+        if !damage.is_empty() {
+            f.base.damaged = true;
+        }
         f.base.velocity_x *= 0.98f32 as f64;
         f.base.velocity_y *= 0.98f32 as f64;
         f.base.velocity_z *= 0.98f32 as f64;

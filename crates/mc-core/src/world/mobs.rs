@@ -717,11 +717,41 @@ impl World {
         l.total_walk_distance += moved;
     }
 
+    /// `MobEntity.checkDespawn()`: persistent mobs reset the counter; else with a player online: too far (128) and
+    /// allowed to: removed; after 600 ticks away a 1 in 800 chance (drawn from the mob's Random) when further than 32;
+    /// within 32 the counter resets.
+    pub(super) fn check_despawn(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
+        if l.persistent {
+            l.far_from_player_ticks = 0;
+            return;
+        }
+        // World.getNearestPlayer(entity, -1): the closest player, the first of equals
+        let mut best: Option<f64> = None;
+        for &(px, py, pz) in &self.players {
+            let (dx, dy, dz) = (px - e.x, py - e.y, pz - e.z);
+            let d = dx * dx + dy * dy + dz * dz;
+            if best.is_none_or(|b| d < b) {
+                best = Some(d);
+            }
+        }
+        if let Some(d) = best {
+            if l.can_despawn && d > 16384.0 {
+                e.removed = true;
+            }
+            if l.far_from_player_ticks > 600 && l.random.next_int_bounded(800) == 0 && d > 1024.0 && l.can_despawn {
+                e.removed = true;
+            } else if d < 1024.0 {
+                l.far_from_player_ticks = 0;
+            }
+        }
+    }
+
     /// `MobEntity.serverTickAi` with no goals, no path and no players: the counters, then the move / look / jump
     /// controls.
     fn mob_server_tick_ai(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase) {
         l.far_from_player_ticks += 1;
-        // checkDespawn: no player; sensing cleared; the two goal selectors only count their ticks
+        self.check_despawn(e, l);
+        // sensing cleared; the two goal selectors only count their ticks
         m.target_selector_ticks += 1;
         m.goal_selector_ticks += 1;
         m.navigation_ticks += 1;
@@ -935,6 +965,8 @@ impl World {
             MobKind::Squid => Loot::Squid,
         };
         living.fall_damage = kind != MobKind::Chicken;
+        // AnimalEntity.canDespawn() is false
+        living.can_despawn = !matches!(kind, MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::Sheep);
         let mut lay_egg_cooldown = 0;
         if kind == MobKind::Chicken {
             lay_egg_cooldown = living.random.next_int_bounded(6000) + 6000;
@@ -1052,6 +1084,31 @@ impl World {
             fast_movement_cooldown: 0,
             squid,
         }
+    }
+
+    /// `NaturalSpawner.populateChunk`'s spawn of one animal: constructed, placed with the yaw, added to the world, then
+    /// `initialize` (`MobEntity`: a follow-range bonus from the mob's own Random; a sheep's colour was drawn already).
+    pub fn population_spawn(&mut self, name: &str, x: f64, y: f64, z: f64, yaw: f32, sheep_color: i32) {
+        if !self.populate_entities {
+            return;
+        }
+        let kind = match name {
+            "Sheep" => MobKind::Sheep,
+            "Pig" => MobKind::Pig,
+            "Chicken" => MobKind::Chicken,
+            "Cow" => MobKind::Cow,
+            other => panic!("the population of {other} entities is not ported"),
+        };
+        let mut m = self.new_animal(kind, x, y, z);
+        Self::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+        if kind == MobKind::Sheep {
+            m.living.loot = Loot::Sheep { sheared: false, color: sheep_color };
+        }
+        // initialize(): followRange.addModifier("Random spawn bonus", nextGaussian * 0.05, operation 1)
+        let g = m.living.random.next_gaussian();
+        let base = 16.0f64;
+        m.nav.follow_range = (base + base * (g * 0.05)).clamp(0.0, 2048.0);
+        self.add_entity(crate::entity::Entity::PathMob(m));
     }
 
     /// `new ChickenEntity(world)` at a position.
@@ -1441,7 +1498,8 @@ impl World {
         in_love: &mut i32,
     ) {
         l.far_from_player_ticks += 1;
-        // checkDespawn: no player; sensing cleared; no target goals
+        self.check_despawn(e, l);
+        // sensing cleared; no target goals
         m.target_selector_ticks += 1;
         self.goal_selector_tick(e, l, m, nav, look, g);
         self.nav_tick(e, l, nav, mv);

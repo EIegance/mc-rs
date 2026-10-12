@@ -11,11 +11,13 @@ use std::sync::{Arc, Mutex};
 pub struct ChestBlockEntity {
     pub inventory: Vec<Option<ItemStack>>,
     pub custom_name: Option<JString>,
+    /// `doubleChest`: `updateShape` (the first tick) has looked at the four neighbours.
+    pub shape_checked: bool,
 }
 
 impl Default for ChestBlockEntity {
     fn default() -> Self {
-        Self { inventory: vec![None; 27], custom_name: None }
+        Self { inventory: vec![None; 27], custom_name: None, shape_checked: false }
     }
 }
 

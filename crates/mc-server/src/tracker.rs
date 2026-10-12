@@ -122,41 +122,195 @@ fn net_item(s: &mc_core::item::ItemStack) -> NetItem {
     NetItem { id: s.id, size: s.size, metadata: s.metadata, nbt: s.nbt.clone().map(|c| mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: c }) }
 }
 
+/// `Entities.getId` of a mob (the type in `AddMobPacket`).
+fn mob_type_id(e: &Entity) -> i32 {
+    use mc_core::entity::MobKind as K;
+    match e {
+        Entity::Bat(_) => 65,
+        Entity::PathMob(c) => match c.kind {
+            K::Chicken => 93,
+            K::Pig => 90,
+            K::Cow => 92,
+            K::Sheep => 91,
+            K::Zombie => 54,
+            K::Skeleton => 51,
+            K::Creeper => 50,
+            K::Spider => 52,
+            K::Squid => 94,
+        },
+        _ => unreachable!("not a mob"),
+    }
+}
+
 /// The synced data an entity registers (in `registerSyncedData` order), with the registration values.
 fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
+    use mc_core::entity::MobKind as K;
     use SyncedValue::*;
     let mut v = vec![(0, Byte(0)), (1, Short(300))];
+    let living = [(7, Int(0)), (8, Byte(0)), (9, Byte(0)), (6, Float(1.0))];
+    let mob = [(11, Byte(0)), (10, Str(mc_net::JString::new()))];
     match e {
         Entity::Player(_) => {
-            v.extend([(7, Int(0)), (8, Byte(0)), (9, Byte(0)), (6, Float(1.0)), (16, Byte(0)), (17, Float(0.0)), (18, Int(0))]);
+            v.extend(living);
+            v.extend([(16, Byte(0)), (17, Float(0.0)), (18, Int(0))]);
         }
         Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) => {}
         Entity::Arrow(_) => v.push((16, Byte(0))),
-        _ => panic!("tracking this entity's synced data is not ported"),
+        Entity::Bat(_) => {
+            v.extend(living);
+            v.extend(mob);
+            v.push((16, Byte(0)));
+        }
+        Entity::PathMob(c) => {
+            v.extend(living);
+            v.extend(mob);
+            match c.kind {
+                K::Pig | K::Sheep => v.extend([(12, Int(0)), (16, Byte(0))]),
+                K::Cow | K::Chicken => v.push((12, Int(0))),
+                K::Squid => {}
+                K::Zombie => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
+                K::Skeleton => v.push((13, Byte(0))),
+                K::Creeper => v.extend([(16, Byte(-1)), (17, Byte(0))]),
+                K::Spider => v.push((16, Byte(0))),
+            }
+        }
     }
     v
 }
 
-/// The values the entity's state implies now (what `update` calls would have stored).
+/// The values the entity state implies now (what `update` calls would have stored).
 fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
+    use mc_core::entity::{Loot, MobKind as K};
     use SyncedValue::*;
-    let mut v = vec![(0, Byte(e.base().fire_flag as i8)), (1, Short(300))];
+    let mut v = vec![(0, Byte(e.base().fire_flag as i8))];
+    let living = |l: &mc_core::entity::LivingBase| [(1, Short(l.breath as i16)), (7, Int(0)), (8, Byte(0)), (9, Byte(0)), (6, Float(l.health))];
+    let mob = [(11, Byte(0)), (10, Str(mc_net::JString::new()))];
     match e {
         Entity::Player(p) => {
-            v.extend([
-                (7, Int(0)),
-                (8, Byte(0)),
-                (9, Byte(0)),
-                (6, Float(p.living.health)),
-                (16, Byte(0)),
-                (17, Float(p.living.absorption)),
-                (18, Int(0)),
-            ]);
+            v.extend(living(&p.living));
+            v.extend([(16, Byte(0)), (17, Float(p.living.absorption)), (18, Int(0))]);
         }
-        Entity::Arrow(a) => v.push((16, Byte(a.critical as i8))),
-        _ => {}
+        Entity::Arrow(a) => {
+            v.push((1, Short(300)));
+            v.push((16, Byte(a.critical as i8)));
+        }
+        Entity::Bat(b) => {
+            v.extend(living(&b.living));
+            v.extend(mob);
+            v.push((16, Byte(b.roosting as i8)));
+        }
+        Entity::PathMob(c) => {
+            v.extend(living(&c.living));
+            v.extend(mob);
+            match c.kind {
+                K::Pig => {
+                    let saddled = matches!(c.living.loot, Loot::Pig { saddled: true });
+                    v.extend([(12, Int(c.age)), (16, Byte(saddled as i8))]);
+                }
+                K::Sheep => {
+                    let (sheared, color) = match c.living.loot {
+                        Loot::Sheep { sheared, color } => (sheared, color),
+                        _ => unreachable!(),
+                    };
+                    v.extend([(12, Int(c.age)), (16, Byte(((color & 15) | (sheared as i32) << 4) as i8))]);
+                }
+                K::Cow | K::Chicken => v.push((12, Int(c.age))),
+                K::Squid => {}
+                K::Zombie => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
+                K::Skeleton => v.push((13, Byte(0))),
+                K::Creeper => v.extend([(16, Byte(-1)), (17, Byte(0))]),
+                K::Spider => v.push((16, Byte(c.living.climbing_wall as i8))),
+            }
+        }
+        _ => v.push((1, Short(300))),
     }
     v
+}
+
+/// `java.util.HashMap` / `HashSet` bucket of an identity hash in a table of 16.
+fn bucket16(h: i32) -> i32 {
+    (h ^ ((h as u32) >> 16) as i32) & 15
+}
+
+/// The living entity of the tracked entity, if it is one.
+fn living_of(e: &Entity) -> Option<&mc_core::entity::LivingBase> {
+    match e {
+        Entity::Player(p) => Some(&p.living),
+        Entity::PathMob(c) => Some(&c.living),
+        Entity::Bat(b) => Some(&b.living),
+        _ => None,
+    }
+}
+
+impl Net {
+    /// The two trackable attributes' identity hashes (maxHealth, movementSpeed) of an entity, from the probe.
+    fn attr_hash(&self, nid: i32, name: &str) -> i32 {
+        let (h, sp) = *self.attr_hashes.get(&nid).unwrap_or_else(|| panic!("the identity hashes of entity {nid}'s attribute instances are needed"));
+        if name == "generic.maxHealth" {
+            h
+        } else {
+            sp
+        }
+    }
+
+    /// An attribute set in `HashSet<EntityAttributeInstance>` iteration order: by the identity hash's bucket, ties in
+    /// insertion order.
+    fn identity_order(&self, nid: i32, items: Vec<(&'static str, f64)>) -> Vec<(&'static str, f64)> {
+        if items.len() < 2 {
+            return items;
+        }
+        let mut v: Vec<(i32, usize, (&'static str, f64))> = items.into_iter().enumerate().map(|(i, it)| (bucket16(self.attr_hash(nid, it.0)), i, it)).collect();
+        v.sort_by_key(|&(b, i, _)| (b, i));
+        v.into_iter().map(|(_, _, it)| it).collect()
+    }
+
+    /// The attribute instances `getTracked()` holds for a new living entity: those whose base was changed from the default
+    /// while it was constructed, in the order of the `setBase` calls (an entity without the new AI sets the movement speed
+    /// first: `LivingEntity.initAttributes`).
+    fn initial_tracked(&self, nid: i32, l: &mc_core::entity::LivingBase) -> Vec<(&'static str, f64)> {
+        let mut v: Vec<(&'static str, f64)> = Vec::new();
+        let speed = l.movement_speed;
+        let health = l.max_health as f64;
+        if !l.ai_enabled {
+            v.push(("generic.movementSpeed", 0.1f32 as f64));
+        }
+        if health != 20.0 && !v.iter().any(|x| x.0 == "generic.maxHealth") {
+            v.push(("generic.maxHealth", health));
+        }
+        if speed != 0.7f32 as f64 && l.ai_enabled || speed != 0.1f32 as f64 && !l.ai_enabled {
+            if let Some(e) = v.iter_mut().find(|x| x.0 == "generic.movementSpeed") {
+                e.1 = speed;
+            } else {
+                v.push(("generic.movementSpeed", speed));
+            }
+        }
+        if !l.ai_enabled {
+            // the speed's base is whatever the kind set last
+            if let Some(e) = v.iter_mut().find(|x| x.0 == "generic.movementSpeed") {
+                e.1 = if speed != 0.7f32 as f64 { speed } else { 0.1f32 as f64 };
+            }
+        }
+        self.identity_order(nid, v)
+    }
+
+    /// `getTrackable()`: every trackable attribute of the entity, in `HashSet` iteration order.
+    fn trackable_all(&self, nid: i32, l: &mc_core::entity::LivingBase) -> Vec<(&'static str, f64)> {
+        // byName is a HashMap<String, ..>: its iteration order is the order the HashSet is filled in
+        let mut names: JavaHashMap<(), mc_net::JString> = JavaHashMap::new();
+        for n in ["generic.maxHealth", "generic.knockbackResistance", "generic.movementSpeed", "generic.followRange"] {
+            names.insert(js(n), ());
+        }
+        let speed = if l.ai_enabled || l.movement_speed != 0.7f32 as f64 { l.movement_speed } else { 0.1f32 as f64 };
+        let mut v = Vec::new();
+        for n in names.key_list() {
+            if n == js("generic.maxHealth") {
+                v.push(("generic.maxHealth", l.max_health as f64));
+            } else if n == js("generic.movementSpeed") {
+                v.push(("generic.movementSpeed", speed));
+            }
+        }
+        self.identity_order(nid, v)
+    }
 }
 
 /// One `TrackedEntity`.
@@ -202,6 +356,15 @@ pub struct EntityMap {
 impl EntityMap {
     pub fn new(view_distance: i32) -> Self {
         Self { entities: JavaHashMap::new(), view_distance }
+    }
+    /// The `HashSet` of tracked entities has been as large as `cap` buckets (its table never shrinks).
+    pub fn set_table_size(&mut self, cap: usize) {
+        assert!(self.entities.is_empty());
+        self.entities = JavaHashMap::with_table_size(cap);
+    }
+    /// The tracked entities' network ids in `HashSet` iteration order.
+    pub fn order(&self) -> Vec<i32> {
+        self.entities.key_list()
     }
     pub fn is_tracked(&self, network_id: i32) -> bool {
         self.entities.contains_key(&network_id)
@@ -275,9 +438,8 @@ impl Net {
             synced.update(id, v, false);
         }
         let mut tracked_attrs = Vec::new();
-        if is_player {
-            // LivingEntity.initAttributes: an AI-less entity's movement speed base is set to 0.1F (tracked)
-            tracked_attrs.push(("generic.movementSpeed", 0.1f32 as f64));
+        if let Some(l) = living_of(e) {
+            tracked_attrs = if is_player { vec![("generic.movementSpeed", 0.1f32 as f64)] } else { self.initial_tracked(nid, l) };
         }
         let t = Tracked {
             eid,
@@ -393,10 +555,11 @@ impl Net {
                     let all = self.tracked_mut(nid).synced.get_all();
                     self.send(pidx, tick, &EntityData { id: nid, dataEntries: all });
                 }
-                if is_living(e) {
-                    // the trackable attributes (maxHealth, movementSpeed) of a living entity: not ported
-                    if !matches!(e, Entity::Player(_)) {
-                        panic!("tracking a living entity's attributes is not ported");
+                if let Some(l) = living_of(e) {
+                    let attrs = self.trackable_all(nid, l);
+                    if !attrs.is_empty() {
+                        let entries = attrs.iter().map(|(n, base)| AttrEntry { id: js(n), baseValue: *base, modifiers: Vec::new() }).collect();
+                        self.send(pidx, tick, &EntityAttributes { id: nid, entries });
                     }
                 }
                 let (vx, vy, vz) = {
@@ -475,8 +638,31 @@ impl Net {
                 let _ = a;
                 Box::new(add(60, b.network_id))
             }
+            Entity::PathMob(_) | Entity::Bat(_) => {
+                let size = size_of(b.width);
+                let (lx, ly, lz) = (round_coordinate(size, b.x), floor_d(b.y * 32.0), round_coordinate(size, b.z));
+                let l = match e {
+                    Entity::PathMob(c) => &c.living,
+                    Entity::Bat(bat) => &bat.living,
+                    _ => unreachable!(),
+                };
+                Box::new(AddMob {
+                    id: b.network_id,
+                    type_: mob_type_id(e),
+                    x: lx,
+                    y: ly,
+                    z: lz,
+                    velocityX: dv(b.velocity_x),
+                    velocityY: dv(b.velocity_y),
+                    velocityZ: dv(b.velocity_z),
+                    yaw: (b.yaw * 256.0f32 / 360.0f32) as i32 as i8,
+                    pitch: (l.pitch * 256.0f32 / 360.0f32) as i32 as i8,
+                    headYaw: (l.head_yaw * 256.0f32 / 360.0f32) as i32 as i8,
+                    syncedData: Some(self.tracked_mut(nid).synced.clone()),
+                    dataEntries: None,
+                })
+            }
             Entity::Thrown(_) => panic!("tracking thrown entities is not ported"),
-            _ => panic!("tracking this entity is not ported"),
         }
     }
 
@@ -557,6 +743,14 @@ impl Net {
             let t = self.tracked_mut(nid);
             (t.ticks, t.interval)
         };
+        if std::env::var("MCS_TRACK").ok().and_then(|v| v.parse::<i32>().ok()) == Some(nid) {
+            let st = self.ticks;
+            let t = self.tracked_mut(nid);
+            eprintln!(
+                "tracker tick {}: nid {nid} ticks {} v=({}, {}, {}) tracked v=({}, {}, {}) y={} players={}",
+                st, ticks, b.velocity_x, b.velocity_y, b.velocity_z, t.vx, t.vy, t.vz, b.y, t.players.len()
+            );
+        }
         let dirty = self.tracked_mut(nid).synced.is_dirty();
         let is_arrow = matches!(world.entity_map[&eid], Entity::Arrow(_));
         if ticks % interval == 0 || b.velocity_dirty || dirty {

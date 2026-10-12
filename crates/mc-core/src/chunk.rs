@@ -628,7 +628,7 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
         "Chest" => {
             let inventory = read_inventory(t, 27, true)?;
             let custom_name = if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None };
-            BlockEntity::Chest(ChestBlockEntity { inventory, custom_name })
+            BlockEntity::Chest(ChestBlockEntity { inventory, custom_name, shape_checked: false })
         }
         "Trap" => {
             let inventory = read_inventory(t, 9, true)?;

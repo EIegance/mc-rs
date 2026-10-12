@@ -128,6 +128,12 @@ WORLDS = {
     # the same player flies 3 blocks per tick east for 70 ticks (move packets handled by the connection), 400 ticks (D86)
     "worldfly": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 400 fly", "boot": True,
                  "spawn-animals": "false", "spawn-monsters": "false"},
+    "worldflyw": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 400 flyw", "boot": True,
+                  "spawn-animals": "false", "spawn-monsters": "false"},
+    "worldflyn": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 400 flyn", "boot": True,
+                  "spawn-animals": "false", "spawn-monsters": "false"},
+    "worldflys": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 400 flys", "boot": True,
+                  "spawn-animals": "false", "spawn-monsters": "false"},
     # Nether raw chunks (terrain, surfaces, caves) from a fresh NetherChunkGenerator (D65)
     "worldnether": {"level-seed": "42", "level-type": "DEFAULT", "mode": "nether"},
     # the Nether generated and populated by the server (chunks -10..10, World.random pinned): saved chunks (D67)

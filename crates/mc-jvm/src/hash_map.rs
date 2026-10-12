@@ -140,6 +140,13 @@ impl<V, K: JavaKey> JavaHashMap<V, K> {
         Self { table: Vec::new(), size: 0, threshold: 0 }
     }
 
+    /// An empty map whose table already has `cap` buckets (a power of two): what a map that has grown and been emptied
+    /// again looks like (the table never shrinks; the threshold is 3/4 of it).
+    pub fn with_table_size(cap: usize) -> Self {
+        assert!(cap.is_power_of_two());
+        Self { table: (0..cap).map(|_| Bin::empty()).collect(), size: 0, threshold: cap * 3 / 4 }
+    }
+
     pub fn len(&self) -> usize {
         self.size
     }

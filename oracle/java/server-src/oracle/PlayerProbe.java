@@ -73,8 +73,52 @@ final class PlayerProbe {
 
     static final long KEEPALIVE_SEED = 4711;
 
+    /**
+     * Records the identity hashes of a living entity's trackable attribute instances when it is added (the tracker's
+     * HashSet of instances iterates in the order of these hashes):  attrhash i:<network id> i:<maxHealth> i:<movementSpeed>
+     */
+    static final class AttrRecorder implements net.minecraft.world.WorldEventListener {
+        final List<String> lines;
+        final int[] tick;
+
+        AttrRecorder(List<String> lines, int[] tick) {
+            this.lines = lines;
+            this.tick = tick;
+        }
+
+        @Override public void notifyEntityAdded(Entity e) {
+            lines.add("entadd i:" + tick[0] + " i:" + e.networkId + " " + net.minecraft.entity.Entities.getKey(e) + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.x)) + " d:"
+                    + Long.toHexString(Double.doubleToRawLongBits(e.y)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.z)));
+            if (e instanceof net.minecraft.entity.living.LivingEntity) {
+                net.minecraft.entity.living.LivingEntity l = (net.minecraft.entity.living.LivingEntity) e;
+                lines.add("attrhash i:" + e.networkId + " i:"
+                        + System.identityHashCode(l.getAttribute(net.minecraft.entity.living.attribute.EntityAttributes.MAX_HEALTH)) + " i:"
+                        + System.identityHashCode(l.getAttribute(net.minecraft.entity.living.attribute.EntityAttributes.MOVEMENT_SPEED)));
+            }
+        }
+
+        @Override public void notifyBlockChanged(int x, int y, int z) {}
+        @Override public void notifyLightChanged(int x, int y, int z) {}
+        @Override public void notifyRegionChanged(int a, int b, int c, int d, int e, int f) {}
+        @Override public void playSound(String n, double x, double y, double z, float v, float p) {}
+        @Override public void playSound(net.minecraft.entity.living.player.PlayerEntity s, String n, double x, double y, double z, float v, float p) {}
+        @Override public void addParticle(String t, double x, double y, double z, double a, double b, double c) {}
+        @Override public void notifyEntityRemoved(Entity e) {
+            if (System.getProperty("oracle.trace") != null && e.networkId == Integer.getInteger("oracle.trace")) {
+                new Throwable("removal of " + e.networkId).printStackTrace();
+            }
+            lines.add("entrm i:" + tick[0] + " i:" + e.networkId + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.x)) + " d:"
+                    + Long.toHexString(Double.doubleToRawLongBits(e.y)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.z)));
+        }
+        @Override public void playRecordMusic(String r, int x, int y, int z) {}
+        @Override public void doGlobalEvent(int t, int x, int y, int z, int d) {}
+        @Override public void doEvent(net.minecraft.entity.living.player.PlayerEntity s, int t, int x, int y, int z, int d) {}
+        @Override public void updateBlockMiningProgress(int id, int x, int y, int z, int p) {}
+    }
+
     static List<String> run(DedicatedServer server, ServerWorld world, int n, String variant) throws Exception {
         List<String> lines = new ArrayList<String>();
+        int[] tick = {0};
         // the world as the player suites see it: random ticks around the player draw the LCG and the cave-sound cooldown
         java.lang.reflect.Field lcg = Names.field(net.minecraft.world.World.class, "randomTickLCG");
         lcg.setAccessible(true);
@@ -103,22 +147,35 @@ final class PlayerProbe {
         @SuppressWarnings("unchecked")
         java.util.List<Object> listeners = (java.util.List<Object>) Names.field(net.minecraft.world.World.class, "eventListeners").get(world);
         listeners.add(new ServerProbe.ItemPinner());
+        listeners.add(new AttrRecorder(lines, tick));
         ServerProbe.resetEntityRandoms();
         // the keep-alive ids come from a static unseeded Random
         java.lang.reflect.Field kr = Names.field(ServerPlayNetworkHandler.class, "random");
         kr.setAccessible(true);
         ((java.util.Random) kr.get(null)).setSeed(KEEPALIVE_SEED);
 
-        int[] tick = {0};
         Fake conn = new Fake(lines, tick);
         ServerPlayerEntity p = new ServerPlayerEntity(server, world, "probe", new ServerPlayerInteractionManager(world));
         lines.add("playerinfo i:" + p.networkId + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.x)) + " d:"
                 + Long.toHexString(Double.doubleToRawLongBits(p.y)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.z))
                 + " i:" + ServerProbe.entityRandoms());
+        // the tracker's HashSet has been as large as the entities of generation made it (its table never shrinks)
+        java.lang.reflect.Field hsMap = java.util.HashSet.class.getDeclaredField("map");
+        hsMap.setAccessible(true);
+        java.lang.reflect.Field hmTable = java.util.HashMap.class.getDeclaredField("table");
+        hmTable.setAccessible(true);
+        java.lang.reflect.Field entsField = Names.field(net.minecraft.server.EntityMap.class, "entities");
+        entsField.setAccessible(true);
+        Object[] tab = (Object[]) hmTable.get(hsMap.get(entsField.get(world.getEntityMap())));
+        lines.add("trackcap i:" + (tab == null ? 0 : tab.length));
         server.getPlayerManager().onLogin(conn, p);
         lines.add("seedlogin l:" + ((java.util.concurrent.atomic.AtomicLong) seedF.get(wrF.get(world))).get());
         java.lang.reflect.Method serverTick = Names.method(net.minecraft.server.MinecraftServer.class, "tick");
         serverTick.setAccessible(true);
+        java.lang.reflect.Field unloadField = Names.field(net.minecraft.server.world.chunk.ServerChunkCache.class, "chunksToUnload");
+        unloadField.setAccessible(true);
+        java.lang.reflect.Field entitiesField = Names.field(net.minecraft.server.EntityMap.class, "entities");
+        entitiesField.setAccessible(true);
         java.lang.reflect.Field hunger = Names.field(net.minecraft.entity.living.player.PlayerEntity.class, "hungerManager");
         hunger.setAccessible(true);
         java.lang.reflect.Field exhaustion = Names.field(net.minecraft.entity.living.player.HungerManager.class, "exhaustion");
@@ -129,17 +186,21 @@ final class PlayerProbe {
         wr.setAccessible(true);
         java.lang.reflect.Field ticking = Names.field(net.minecraft.world.World.class, "tickingChunks");
         ticking.setAccessible(true);
-        if (variant.equals("fly")) {
+        if (variant.startsWith("fly")) {
+            // fly = east, flyw / flyn / flys: west, north, south
+            int dirx = variant.equals("flyw") ? -1 : variant.equals("fly") ? 1 : 0;
+            int dirz = variant.equals("flyn") ? -1 : variant.equals("flys") ? 1 : 0;
             // the client: answers the teleport, then flies east at altitude 3 blocks per tick for 70 ticks, bobbing and turning
             double x0 = p.x, y0 = p.y, z0 = p.z;
             double alt = y0 + 40;
             for (int t = 1; t <= 71; t++) {
-                double x = x0 + (t == 1 ? 0 : 3.0 * (t - 1));
+                double x = x0 + (t == 1 ? 0 : 3.0 * (t - 1) * dirx);
                 double y = t == 1 ? y0 : alt + (t % 10 == 0 ? -1.0 : t % 10 == 5 ? 1.0 : 0.0);
+                double z = z0 + (t == 1 ? 0 : 3.0 * (t - 1) * dirz);
                 float yaw = t == 1 ? p.yaw : ((t * 7) % 360) - 180;
                 float pitch = t == 1 ? p.pitch : ((t * 3) % 90) - 45;
                 net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles pk =
-                        new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(x, y, y + 1.62, z0, yaw, pitch, t == 1);
+                        new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(x, y, y + 1.62, z, yaw, pitch, t == 1);
                 conn.incoming.add(new Object[]{t, pk});
                 java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
                 bo.write(pk.getId());
@@ -149,7 +210,41 @@ final class PlayerProbe {
         }
         for (int i = 1; i <= n; i++) {
             tick[0] = i;
+            if (System.getProperty("oracle.trace") != null) {
+                for (Object o : world.entities) {
+                    Entity en = (Entity) o;
+                    if (en.networkId == Integer.getInteger("oracle.trace")) {
+                        System.err.println("trace tick " + i + " entity " + en.networkId + " removed=" + en.removed + " inChunk=" + en.inChunk
+                                + " chunk=" + en.chunkX + "," + en.chunkZ + " health=" + ((net.minecraft.entity.living.LivingEntity) en).getHealth());
+                    }
+                }
+            }
+            if (System.getProperty("oracle.trace") != null && i == 21) {
+                // MinecraftServer.tick() for the overworld by hand, looking at the entity between the phases
+                Entity tr = null;
+                for (Object o : world.entities) if (((Entity) o).networkId == Integer.getInteger("oracle.trace")) tr = (Entity) o;
+                java.lang.reflect.Field ticksF = Names.field(net.minecraft.server.MinecraftServer.class, "ticks");
+                ticksF.setAccessible(true);
+                ticksF.setInt(server, ticksF.getInt(server) + 1);
+                world.tick();
+                System.err.println("trace after world.tick removed=" + tr.removed);
+                world.tickEntities();
+                System.err.println("trace after tickEntities removed=" + tr.removed);
+                world.getEntityMap().tick();
+                server.getConnection().tick();
+                server.getPlayerManager().tick();
+            } else
             serverTick.invoke(server);
+            // the entity tracker's HashSet in iteration order (to locate a divergence)
+            java.util.Set<?> trackedSet = (java.util.Set<?>) entitiesField.get(world.getEntityMap());
+            StringBuilder to = new StringBuilder("trackorder i:" + i);
+            for (Object o : trackedSet) to.append(" i:").append(((net.minecraft.server.TrackedEntity) o).entity.networkId);
+            lines.add(to.toString());
+            // the chunk cache's unload queue in iteration order
+            java.util.Set<?> queued = (java.util.Set<?>) unloadField.get(world.chunkCache);
+            StringBuilder uq = new StringBuilder("unloadq i:" + i);
+            for (Object o : queued) { long v = (Long) o; uq.append(" i:").append((int) v).append(" i:").append((int) (v >> 32)); }
+            lines.add(uq.toString());
             net.minecraft.world.WorldData d = world.getData();
             lines.add("tickstate i:" + i + " l:" + d.getTime() + " l:" + ((java.util.concurrent.atomic.AtomicLong) seedField.get(wr.get(world))).get()
                     + " i:" + ((java.util.Set<?>) pending.get(world)).size() + " i:" + lcg.getInt(world));

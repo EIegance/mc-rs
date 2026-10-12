@@ -34,7 +34,10 @@ impl World {
         t.base.velocity_y -= 0.04f32 as f64;
         let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
         // damage does nothing to it; a fizz would draw from its own (unobservable) Random
-        self.move_entity(&mut t.base, vx, vy, vz, false);
+        let (damage, _) = self.move_entity(&mut t.base, vx, vy, vz, false);
+        if !damage.is_empty() {
+            t.base.damaged = true; // Entity.takeDamage: markDamaged
+        }
         t.base.velocity_x *= 0.98f32 as f64;
         t.base.velocity_y *= 0.98f32 as f64;
         t.base.velocity_z *= 0.98f32 as f64;
@@ -146,6 +149,7 @@ impl World {
             if let Entity::Item(it) = e {
                 // ItemEntity.takeDamage (explosions spare only nether stars)
                 assert!(it.stack.id != 399, "a nether star in an explosion is not ported");
+                it.base.damaged = true; // markDamaged
                 it.health = (it.health as f32 - damage as f32) as i32;
                 if it.health <= 0 {
                     it.base.removed = true;

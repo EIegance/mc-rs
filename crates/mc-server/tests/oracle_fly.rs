@@ -7,26 +7,69 @@ use mc_core::entity::Entity;
 
 /// The mobs the chunk population makes are not ported as entities yet: their tracker packets (spawn, data, attributes,
 /// velocity, moves, teleports, head angles, events, removal) are left out.
-const MOB_TRACKER: [u8; 12] = [23, 24, 28, 29, 31, 32, 33, 34, 35, 38, 40, 44];
+const MOB_TRACKER: [u8; 1] = [38];
+
+/// The entities the original makes that the port has: the rest ends the comparison one tick before they appear.
+const SUPPORTED: [&str; 6] = ["Pig", "Sheep", "Cow", "Chicken", "FallingSand", "Item"];
+
+#[test]
+fn fly_north_matches_oracle() {
+    fly("worldflyn.golden");
+}
 
 #[test]
 fn fly_matches_oracle() {
-    let mut run = start("worldfly.golden");
+    fly("worldfly.golden");
+}
+
+#[test]
+fn fly_west_matches_oracle() {
+    fly("worldflyw.golden");
+}
+
+#[test]
+#[ignore = "unloading a chunk with entities needs their NBT (save and reload)"]
+fn fly_south_matches_oracle() {
+    fly("worldflys.golden");
+}
+
+fn fly(file: &str) {
+    let mut run = start(file);
     // the client packets, queued for the tick they are read at
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }
     compare(&mut run, 0, &MOB_TRACKER);
     let states: Vec<_> = run.records.iter().filter(|r| r.op == "pstate").cloned().collect();
-    let ticks = states.len();
-    assert_eq!(ticks, 400);
+    assert_eq!(states.len(), 400);
+    // up to the tick before the first entity the port does not have is added
+    let first_unported = run
+        .records
+        .iter()
+        .filter(|r| r.op == "entadd")
+        .find(|r| match &r.tokens[2] {
+            mc_golden::Token::Word(w) => w != "null" && !SUPPORTED.contains(&w.as_str()),
+            _ => false,
+        })
+        .map(|r| r.v(0).i());
+    let ticks = first_unported.map_or(states.len(), |t| (t as usize - 1).min(states.len()));
+    eprintln!("{file}: comparing {ticks} ticks (first unported entity at {first_unported:?})");
     let mut total = 0usize;
     #[allow(clippy::needless_range_loop)]
     for k in 0..ticks {
         let t = k as i32 + 1;
         set_identities(&mut run, k);
-        run.server.tick();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.server.tick()));
+        if let Err(e) = r {
+            eprintln!("entities added: {:?}", run.server.world.entity_add_log.iter().take(60).collect::<Vec<_>>());
+            std::panic::resume_unwind(e);
+        }
         let s = &states[k];
+        {
+            let want: Vec<i32> = run.records.iter().filter(|r| r.op == "trackorder" && r.v(0).i() == t).flat_map(|r| (1..r.tokens.len()).map(move |j| r.v(j).i())).collect();
+            let have = run.server.net().entity_map.order();
+            assert_eq!(have, want, "tick {t}: the tracker's entity order");
+        }
         match &run.server.world.entity_map[&run.eid] {
             Entity::Player(p) => {
                 let have: Vec<u64> = vec![
@@ -73,5 +116,5 @@ fn fly_matches_oracle() {
         compare(&mut run, t, &MOB_TRACKER);
         total += want_for(&run.records, t).len();
     }
-    eprintln!("fly: {total} packets in 400 ticks identical");
+    eprintln!("{file}: {total} packets in {ticks} ticks identical");
 }

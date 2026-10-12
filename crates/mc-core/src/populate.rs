@@ -186,6 +186,7 @@ fn spawn_animals(world: &mut World, biome: i32, x0: i32, z0: i32, range_x: i32, 
                     let yaw = random.next_float() * 360.0f32;
                     let extra = if name == "Sheep" { sheep_color(world) } else { -1 };
                     world.spawned_animals.push((name, fx as f64, fy as f64, fz as f64, yaw, extra));
+                    world.population_spawn(name, fx as f64, fy as f64, fz as f64, yaw, extra);
                     placed = true;
                 }
                 x += random.next_int_bounded(5) - random.next_int_bounded(5);

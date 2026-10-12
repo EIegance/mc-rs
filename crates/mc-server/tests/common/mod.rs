@@ -43,8 +43,17 @@ pub fn start(file: &str) -> Run {
     world.math_random = mc_jvm::JavaRandom::new(4242);
     let info = records.iter().find(|r| r.op == "playerinfo").expect("playerinfo");
     world.next_network_id = info.v(0).i();
+    // the probe's server.properties: spawn-animals and spawn-monsters are false
+    world.spawn_animals = false;
     let mut server = Server::new(world, 10, 20, 16);
     server.net().keepalive_random = mc_jvm::JavaRandom::new(KEEPALIVE_SEED);
+    // the identity hashes of the living entities' attribute instances, as the original run had them
+    for r in records.iter().filter(|r| r.op == "attrhash") {
+        server.net().attr_hashes.insert(r.v(0).i(), (r.v(1).i(), r.v(2).i()));
+    }
+    // the tracker's HashSet table is as large as the entities of generation made it
+    let cap = records.iter().find(|r| r.op == "trackcap").expect("trackcap").v(0).i();
+    server.net().entity_map.set_table_size(cap as usize);
     let idx = server.login("probe");
     assert_eq!(server.world.random.internal_seed(), records.iter().find(|r| r.op == "seedlogin").unwrap().v(0).l(), "World.random after the login");
     let eid = server.net().players[idx].eid;
@@ -87,15 +96,25 @@ pub fn compare(run: &mut Run, t: i32, ignore: &[u8]) {
     let mine: Vec<Want> =
         run.server.net().players[idx].sent.iter().filter(|s| s.tick == t && !ignore.contains(&s.id)).map(|s| (s.id, s.len, s.hash, s.bytes.clone())).collect();
     let want: Vec<Want> = want_for(&run.records, t).into_iter().filter(|w| !ignore.contains(&w.0)).collect();
-    if mine.len() != want.len() || mine.iter().zip(&want).any(|(a, b)| (a.0, a.1, a.2) != (b.0, b.1, b.2)) {
+    let first = (0..mine.len().max(want.len())).find(|&i| match (mine.get(i), want.get(i)) {
+        (Some(a), Some(b)) => (a.0, a.1, a.2) != (b.0, b.1, b.2),
+        _ => true,
+    });
+    if let Some(first) = first {
         let show = |v: &[Want]| {
             v.iter()
-                .take(40)
+                .skip(first.saturating_sub(2))
+                .take(12)
                 .map(|(id, len, h, b)| format!("{id}/{len}/{h}{}", b.as_ref().map(|b| format!(" {}", mc_net::hex(b))).unwrap_or_default()))
                 .collect::<Vec<_>>()
-                .join("\n  ")
+                .join("
+  ")
         };
-        panic!("tick {t}: packets differ\n want ({}):\n  {}\n have ({}):\n  {}", want.len(), show(&want), mine.len(), show(&mine));
+        panic!("tick {t}: packets differ from #{first}
+ want ({}):
+  {}
+ have ({}):
+  {}", want.len(), show(&want), mine.len(), show(&mine));
     }
 }
 

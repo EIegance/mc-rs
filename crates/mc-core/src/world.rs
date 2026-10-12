@@ -257,6 +257,8 @@ pub struct World {
     pub log_changes: bool,
     pub changed_blocks: Vec<(i32, i32, i32)>,
     pub entity_events: Vec<EntityEvent>,
+    /// (network id, kind) of every entity added while `log_changes` (a debugging aid for the tests).
+    pub entity_add_log: Vec<(i32, &'static str)>,
     /// The entities removed since the last drain of [`World::entity_events`] (while `log_changes`).
     pub removed_entities: HashMap<u64, crate::entity::Entity>,
     /// The server's side of the entities that need one (players: their connection): see [`ServerHooks`].
@@ -265,6 +267,10 @@ pub struct World {
     pub next_network_id: i32,
     /// `WorldData`'s spawn point (x, y, z).
     pub spawn_point: (i32, i32, i32),
+    /// Whether the chunk population makes its animals real entities (they are only logged otherwise).
+    pub populate_entities: bool,
+    /// `server.properties` `spawn-animals`: when false, `ServerWorld.tickEntity` removes animals and water mobs.
+    pub spawn_animals: bool,
     /// `ServerChunkCache.chunksToUnload` (a `HashSet<Long>` of `ChunkPos.toLong`).
     pub chunks_to_unload: mc_jvm::JavaHashMap<(), i64>,
     /// Chunks that were unloaded: their saved data (`AnvilChunkStorage`), a `Level` compound; a load reads it back.
@@ -395,10 +401,13 @@ impl World {
             log_changes: false,
             changed_blocks: Vec::new(),
             entity_events: Vec::new(),
+            entity_add_log: Vec::new(),
             removed_entities: HashMap::new(),
             hooks: None,
             next_network_id: 0,
             spawn_point: (0, 64, 0),
+            populate_entities: false,
+            spawn_animals: true,
             chunks_to_unload: mc_jvm::JavaHashMap::new(),
             saved_chunks: HashMap::new(),
             entities_to_remove: Vec::new(),

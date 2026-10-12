@@ -78,6 +78,9 @@ pub struct Net {
     pub players: Vec<ServerPlayer>,
     pub chunk_map: ChunkMap,
     pub entity_map: tracker::EntityMap,
+    /// Identity hashes of the (maxHealth, movementSpeed) attribute instances of living entities, by network id (the oracle
+    /// records them: `HashSet` order of the instances is by identity).
+    pub attr_hashes: std::collections::HashMap<i32, (i32, i32)>,
     /// `server.properties`: `max-players`, `spawn-protection`.
     pub max_players: i32,
     pub spawn_protection: i32,
@@ -119,6 +122,7 @@ impl Net {
             players: Vec::new(),
             chunk_map: ChunkMap::new(view_distance),
             entity_map: tracker::EntityMap::new(view_distance * 16 - 16),
+            attr_hashes: std::collections::HashMap::new(),
             max_players,
             spawn_protection,
             keepalive_random: JavaRandom::new(0),
@@ -365,6 +369,7 @@ pub struct Server {
 impl Server {
     pub fn new(mut world: World, view_distance: i32, max_players: i32, spawn_protection: i32) -> Self {
         world.log_changes = true;
+        world.populate_entities = true;
         world.hooks = Some(Box::new(Net::new(view_distance, max_players, spawn_protection)));
         Self { world }
     }
