@@ -442,8 +442,30 @@ impl World {
         }
     }
 
+    /// `NoteBlock.use`: the block entity's note goes up one (mod 25, `markDirty`), then `playNote`.
+    pub(super) fn note_use(&mut self, x: i32, y: i32, z: i32) {
+        let n = match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Note { note, .. }) => {
+                *note = ((*note as i32 + 1) % 25) as i8;
+                *note
+            }
+            None => return,
+            other => panic!("ClassCastException: not a note block entity ({other:?})"),
+        };
+        self.block_entity_mark_dirty(x, y, z);
+        self.note_play(x, y, z, n);
+    }
+
+    /// `BlockEntity.markDirty` (the world's part): `updateNeighborComparators` with the block there.
+    pub(super) fn block_entity_mark_dirty(&mut self, x: i32, y: i32, z: i32) {
+        let id = self.get_block(x, y, z);
+        if id > 0 && block::by_id(id).is_some() {
+            self.update_neighbor_comparators(x, y, z, id);
+        }
+    }
+
     /// `NoteBlockBlockEntity.playNote`: with air above, a block event (instrument from the material below).
-    fn note_play(&mut self, x: i32, y: i32, z: i32, note: i8) {
+    pub(super) fn note_play(&mut self, x: i32, y: i32, z: i32, note: i8) {
         if self.get_material(x, y + 1, z) != Material::Air {
             return;
         }

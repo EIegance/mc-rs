@@ -469,7 +469,7 @@ impl World {
             // MOVING_BLOCK (36): a piston's moving block is not ported (it never exists here)
             assert!(self.get_block(x, y, z) != 36, "a falling block landing in a moving piston block is not ported");
             f.base.removed = true;
-            assert!(f.block == 12 || f.block == 13, "falling block {} landing (anvil / dragon egg) not ported", f.block);
+            assert!(f.block == 12 || f.block == 13 || f.block == 122, "falling block {} landing (anvil) not ported", f.block);
             if self.falling_can_place(f.block, x, y, z)
                 && !self.falling_can_fall_through(x, y - 1, z)
                 && self.set_block_with_metadata(x, y, z, f.block, f.metadata, 3)

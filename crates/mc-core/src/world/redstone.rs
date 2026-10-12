@@ -1189,6 +1189,28 @@ impl World {
         }
     }
 
+    /// `RepeaterBlock.use`: the delay setting (metadata bits 2..3) goes up one, wrapping (flags 3).
+    pub(super) fn repeater_use(&mut self, x: i32, y: i32, z: i32) {
+        let m = self.get_block_metadata(x, y, z);
+        let mut d = (m & 12) >> 2;
+        d = (d + 1) << 2 & 12;
+        self.set_block_metadata(x, y, z, d | m & 3, 3);
+    }
+
+    /// `ComparatorBlock.use`: the mode bit (4) flips, with the click sound (pitch 0.55 when the bit gets set, else
+    /// 0.5), the powered bit kept, then `updateOutputState`. `instance_powered` is the block's `powered` field.
+    pub(super) fn comparator_use(&mut self, instance_powered: bool, x: i32, y: i32, z: i32) {
+        let m = self.get_block_metadata(x, y, z);
+        let powered = instance_powered | (m & 8 != 0);
+        let set_bit = m & 4 != 4;
+        let mut n = if set_bit { 4 } else { 0 };
+        n |= if powered { 8 } else { 0 };
+        let pitch = if set_bit { 0.55f32 } else { 0.5f32 };
+        self.entity_notify(EntityEvent::Sound { name: "random.click", x: x as f64 + 0.5, y: y as f64 + 0.5, z: z as f64 + 0.5, volume: 0.3f32, pitch, except: None });
+        self.set_block_metadata(x, y, z, n | m & 3, 2);
+        self.comparator_update_output_state(instance_powered, x, y, z);
+    }
+
     /// `ComparatorBlock.tick`: a powered block turns into the unpowered one (metadata | 8, flags 4), then the output
     /// state is updated.
     pub(super) fn comparator_tick(&mut self, id: i32, x: i32, y: i32, z: i32) {
