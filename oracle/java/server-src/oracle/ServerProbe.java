@@ -64,10 +64,43 @@ public final class ServerProbe {
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
                     args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers")) ? args[3] : "")));
+        boolean netherWorld = args.length > 1 && args[1].equals("netherworld");
+        if (netherWorld) {
+            // Mode "netherworld" (suite worldnetherpop): the Nether's World.random (unseeded in vanilla: fire placed by
+            // population draws it) pinned, then chunks -10..10 x (outer) / z loaded in order through the chunk cache
+            // (each load can populate it and its neighbours); saved and dumped as netherchunk records.
+            net.minecraft.server.world.ServerWorld nw = server.worlds[1];
+            java.lang.reflect.Field nrf = Names.field(net.minecraft.world.World.class, "random");
+            nrf.setAccessible(true);
+            ((java.util.Random) nrf.get(nw)).setSeed(77L);
+            tickLines.add("netherrandom l:77");
+            for (int cx = -10; cx <= 10; cx++)
+                for (int cz = -10; cz <= 10; cz++) nw.getChunkAt(cx, cz);
+        }
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
-            File[] regions = new File("world/region").listFiles();
+            if (netherWorld) {
+                File[] nregions = new File("world/DIM-1/region").listFiles();
+                Arrays.sort(nregions);
+                for (File f : nregions) {
+                    String[] p = f.getName().split("\\.");
+                    if (p.length != 4 || !p[3].equals("mca")) continue;
+                    int rx = Integer.parseInt(p[1]), rz = Integer.parseInt(p[2]);
+                    RegionFile r = new RegionFile(f);
+                    for (int z = 0; z < 32; z++)
+                        for (int x = 0; x < 32; x++) {
+                            DataInputStream in = r.getChunkInputStream(x, z);
+                            if (in == null) continue;
+                            NbtCompound root = NbtIo.read(in);
+                            in.close();
+                            root.getCompound("Level").put("Entities", new NbtList());
+                            w.write("netherchunk i:" + (rx * 32 + x) + " i:" + (rz * 32 + z) + " " + hex(bytes(root)) + "\n");
+                        }
+                    r.close();
+                }
+            }
+            File[] regions = netherWorld ? new File[0] : new File("world/region").listFiles();
             Arrays.sort(regions);
             for (File f : regions) {
                 String[] p = f.getName().split("\\.");

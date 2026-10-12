@@ -14,6 +14,10 @@ use crate::tree::*;
 use crate::world::World;
 use mc_jvm::JavaRandom;
 
+const NETHERRACK: i32 = 87;
+const FIRE: i32 = 51;
+const GLOWSTONE: i32 = 89;
+
 const ICE: i32 = 79;
 const SNOW_LAYER: i32 = 78;
 const WATER: i32 = 9;
@@ -509,6 +513,138 @@ fn decorate(world: &mut World, rnd: &JavaRandom, d: &DecoratorProps, x: i32, z: 
             let fy = rnd.next_int_bounded(b);
             let fz = z + rnd.next_int_bounded(16) + 8;
             LiquidFallFeature { liquid: FLOWING_LAVA }.place(world, rnd, fx, fy, fz);
+        }
+    }
+}
+
+
+/// `NetherChunkGenerator.populateChunk(source, chunkX, chunkZ)` with the generator's shared Random (not reseeded here:
+/// it is still in the state `getChunk` of the last generated chunk left it - vanilla's).
+pub fn populate_nether(world: &mut World, cx: i32, cz: i32) {
+    world.fall_immediately = true;
+    let x = cx.wrapping_mul(16);
+    let z = cz.wrapping_mul(16);
+    let random = world.source.as_ref().expect("populate needs the chunk source").nether.as_ref().expect("nether").random.clone();
+    let rnd: &JavaRandom = &random;
+    // the fortress
+    let mut f = world.source.as_mut().unwrap().structures[0].take().expect("structure feature re-entered");
+    f.place_in_chunk(world, rnd, cx, cz);
+    world.source.as_mut().unwrap().structures[0] = Some(f);
+    for _ in 0..8 {
+        let px = x + rnd.next_int_bounded(16) + 8;
+        let py = rnd.next_int_bounded(120) + 4;
+        let pz = z + rnd.next_int_bounded(16) + 8;
+        liquid_pocket(world, rnd, FLOWING_LAVA, false, px, py, pz);
+    }
+    let n = rnd.next_int_bounded(rnd.next_int_bounded(10) + 1) + 1;
+    for _ in 0..n {
+        let px = x + rnd.next_int_bounded(16) + 8;
+        let py = rnd.next_int_bounded(120) + 4;
+        let pz = z + rnd.next_int_bounded(16) + 8;
+        fire_patch(world, rnd, px, py, pz);
+    }
+    let n = rnd.next_int_bounded(rnd.next_int_bounded(10) + 1);
+    for _ in 0..n {
+        let px = x + rnd.next_int_bounded(16) + 8;
+        let py = rnd.next_int_bounded(120) + 4;
+        let pz = z + rnd.next_int_bounded(16) + 8;
+        glowstone_cluster(world, rnd, px, py, pz);
+    }
+    for _ in 0..10 {
+        let px = x + rnd.next_int_bounded(16) + 8;
+        let py = rnd.next_int_bounded(128);
+        let pz = z + rnd.next_int_bounded(16) + 8;
+        glowstone_cluster(world, rnd, px, py, pz);
+    }
+    if rnd.next_int_bounded(1) == 0 {
+        let px = x + rnd.next_int_bounded(16) + 8;
+        let py = rnd.next_int_bounded(128);
+        let pz = z + rnd.next_int_bounded(16) + 8;
+        crate::feature::PlantFeature { block: 39 }.place(world, rnd, px, py, pz);
+    }
+    if rnd.next_int_bounded(1) == 0 {
+        let px = x + rnd.next_int_bounded(16) + 8;
+        let py = rnd.next_int_bounded(128);
+        let pz = z + rnd.next_int_bounded(16) + 8;
+        crate::feature::PlantFeature { block: 40 }.place(world, rnd, px, py, pz);
+    }
+    let quartz = crate::feature::VeinFeature { block: 153, size: 13, replaceable: NETHERRACK };
+    for _ in 0..16 {
+        let px = x + rnd.next_int_bounded(16);
+        let py = rnd.next_int_bounded(108) + 10;
+        let pz = z + rnd.next_int_bounded(16);
+        quartz.place(world, rnd, px, py, pz);
+    }
+    for _ in 0..16 {
+        let px = x + rnd.next_int_bounded(16);
+        let py = rnd.next_int_bounded(108) + 10;
+        let pz = z + rnd.next_int_bounded(16);
+        liquid_pocket(world, rnd, FLOWING_LAVA, true, px, py, pz);
+    }
+    world.fall_immediately = false;
+}
+
+/// `LiquidPocketFeature(liquid, avoidAir).place`: below netherrack, in air or netherrack, with netherrack on four
+/// sides and one open (unless `avoidAir`) or on all five: the liquid, ticked at once with the population Random.
+#[allow(clippy::too_many_arguments)]
+fn liquid_pocket(world: &mut World, rnd: &JavaRandom, liquid: i32, avoid_air: bool, x: i32, y: i32, z: i32) {
+    if world.get_block(x, y + 1, z) != NETHERRACK {
+        return;
+    }
+    let here = world.get_block(x, y, z);
+    if here != 0 && here != NETHERRACK {
+        return;
+    }
+    let sides = [(x - 1, y, z), (x + 1, y, z), (x, y, z - 1), (x, y, z + 1), (x, y - 1, z)];
+    let mut rock = 0;
+    for &(a, b, c) in &sides {
+        if world.get_block(a, b, c) == NETHERRACK {
+            rock += 1;
+        }
+    }
+    let mut air = 0;
+    for &(a, b, c) in &sides {
+        if world.get_block(a, b, c) == 0 {
+            air += 1;
+        }
+    }
+    if (!avoid_air && rock == 4 && air == 1) || rock == 5 {
+        world.set_block_with_metadata(x, y, z, liquid, 0, 2);
+        world.do_ticks_immediately = true;
+        world.tick_block(liquid, x, y, z, Some(rnd));
+        world.do_ticks_immediately = false;
+    }
+}
+
+/// `FirePatchFeature.place`: 64 tries for fire on top of netherrack.
+fn fire_patch(world: &mut World, rnd: &JavaRandom, x: i32, y: i32, z: i32) {
+    for _ in 0..64 {
+        let px = x + rnd.next_int_bounded(8) - rnd.next_int_bounded(8);
+        let py = y + rnd.next_int_bounded(4) - rnd.next_int_bounded(4);
+        let pz = z + rnd.next_int_bounded(8) - rnd.next_int_bounded(8);
+        if world.get_block(px, py, pz) == 0 && world.get_block(px, py - 1, pz) == NETHERRACK {
+            world.set_block_with_metadata(px, py, pz, FIRE, 0, 2);
+        }
+    }
+}
+
+/// `GlowstoneClusterFeature` / `UpsideDownGlowstoneClusterFeature` (the same code): a glowstone under netherrack,
+/// then 1500 tries below it for air touching exactly one glowstone.
+fn glowstone_cluster(world: &mut World, rnd: &JavaRandom, x: i32, y: i32, z: i32) {
+    if world.get_block(x, y, z) != 0 || world.get_block(x, y + 1, z) != NETHERRACK {
+        return;
+    }
+    world.set_block_with_metadata(x, y, z, GLOWSTONE, 0, 2);
+    for _ in 0..1500 {
+        let px = x + rnd.next_int_bounded(8) - rnd.next_int_bounded(8);
+        let py = y - rnd.next_int_bounded(12);
+        let pz = z + rnd.next_int_bounded(8) - rnd.next_int_bounded(8);
+        if world.get_block(px, py, pz) == 0 {
+            let around = [(px - 1, py, pz), (px + 1, py, pz), (px, py - 1, pz), (px, py + 1, pz), (px, py, pz - 1), (px, py, pz + 1)];
+            let n = around.iter().filter(|&&(a, b, c)| world.get_block(a, b, c) == GLOWSTONE).count();
+            if n == 1 {
+                world.set_block_with_metadata(px, py, pz, GLOWSTONE, 0, 2);
+            }
         }
     }
 }

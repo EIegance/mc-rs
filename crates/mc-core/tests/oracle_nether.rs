@@ -88,3 +88,66 @@ fn fortress_starts_match_oracle() {
     assert!(count > 0);
     eprintln!("nether: {count} fortress starts identical (pieces, bounds, data, map order)");
 }
+
+/// The Nether generated and populated by the server (worldnetherpop.golden, ServerProbe mode "netherworld"): chunks
+/// -10..10 loaded in order (x outer) through the chunk cache, the Nether's World.random pinned; every saved chunk -
+/// terrain, caves, fortress pieces, lava pockets, fire, glowstone, mushrooms, quartz, light, scheduled ticks - compared
+/// byte for byte (entities masked).
+#[test]
+fn nether_world_matches_oracle() {
+    use mc_core::nbt::{self, Nbt, NbtCompound};
+    let records = load("worldnetherpop.golden");
+    let mut world = mc_core::world::World::new(false);
+    world.yeets_water = true;
+    world.source = Some(Box::new(mc_core::world::ChunkSource::new_nether(42)));
+    let seed = records.iter().find(|r| r.op == "netherrandom").expect("netherrandom").v(0).l();
+    world.random.set_seed(seed);
+    for cx in -10..=10 {
+        for cz in -10..=10 {
+            world.load_chunk(cx, cz);
+        }
+    }
+    let ticks: Vec<_> = world.scheduled_ticks().copied().collect();
+    let golden: Vec<_> = records.iter().filter(|r| r.op == "netherchunk").collect();
+    let mut bad = Vec::new();
+    for r in &golden {
+        let (cx, cz) = (r.v(0).i(), r.v(1).i());
+        let root = nbt::read(r.bytes(2)).expect("chunk nbt").compound;
+        let time = root.get_compound("Level").unwrap().get_long("LastUpdate").unwrap();
+        let Some(c) = world.chunk(cx, cz) else {
+            bad.push((cx, cz, "missing".to_string()));
+            continue;
+        };
+        let ours = c.write_nbt(time, false, &ticks);
+        let mut ours_root = NbtCompound::new();
+        ours_root.put("Level", Nbt::Compound(ours.clone()));
+        if nbt::write_ref(&mc_jvm::JString::from(""), &ours_root).unwrap() != r.bytes(2) {
+            let theirs = root.get_compound("Level").unwrap();
+            let keys: Vec<String> = ["Sections", "HeightMap", "TileEntities", "TileTicks", "TerrainPopulated", "Biomes", "LightPopulated"]
+                .iter()
+                .filter(|k| format!("{:?}", ours.get(k)) != format!("{:?}", theirs.get(k)))
+                .map(|k| k.to_string())
+                .collect();
+            bad.push((cx, cz, keys.join(",")));
+        }
+    }
+    // what the area holds (so the comparison is known to cover the population features and the fortress)
+    let mut counts = std::collections::BTreeMap::new();
+    for r in &golden {
+        let (cx, cz) = (r.v(0).i(), r.v(1).i());
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 0..128 {
+                    let id = world.get_block(cx * 16 + x, y, cz * 16 + z);
+                    if matches!(id, 112 | 113 | 114 | 89 | 153 | 51 | 10 | 39 | 40 | 52 | 54 | 88 | 115) {
+                        *counts.entry(id).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("nether: blocks in the area (nether brick 112, fence 113, stairs 114, glowstone 89, quartz 153, fire 51, flowing lava 10, mushrooms 39/40, spawner 52, chest 54, soul sand 88, wart 115): {counts:?}");
+    assert!(golden.len() > 400);
+    assert!(bad.is_empty(), "{} of {} chunks differ, e.g. {:?}", bad.len(), golden.len(), &bad[..bad.len().min(8)]);
+    eprintln!("nether: {} saved chunks identical (generated, populated, fortress)", golden.len());
+}

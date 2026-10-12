@@ -705,7 +705,12 @@ impl World {
         let has_sky = self.has_sky_light;
         let world_random = &self.random;
         let source = self.source.as_mut().expect("no chunk source");
-        let raw = source.generator.generate(cx, cz);
+        let nether = source.nether.is_some();
+        let raw = match source.nether.as_mut() {
+            // NetherChunkGenerator.getChunk: every biome is HELL; no height map pass (only the border light checks reset)
+            Some(n) => crate::overworld::RawChunk { blocks: n.generate(cx, cz), biomes: [crate::nether::HELL; 256] },
+            None => source.generator.generate(cx, cz),
+        };
         if source.place_structures {
             // getChunk: mineshaft, village, stronghold, temple scans (their starts are created here)
             let seed = source.seed;
@@ -725,7 +730,9 @@ impl World {
         }
         let mut c = Chunk::from_blocks(&raw.blocks, cx, cz, has_sky);
         c.biomes = raw.biomes.to_vec();
-        c.populate_height_map(has_sky);
+        if !nether {
+            c.populate_height_map(has_sky);
+        }
         self.chunks.insert((cx, cz), c);
         // chunk.load(): adds its entities / block entities to the world (none when generated)
         // population's features are their own instances with notifyNeighbors = false, even when this chunk is
@@ -774,7 +781,11 @@ impl World {
             if let Some(s) = self.source.as_mut() {
                 s.populating += 1;
             }
-            crate::populate::populate_chunk(self, cx, cz);
+            if self.source.as_ref().is_some_and(|s| s.nether.is_some()) {
+                crate::populate::populate_nether(self, cx, cz);
+            } else {
+                crate::populate::populate_chunk(self, cx, cz);
+            }
             if let Some(s) = self.source.as_mut() {
                 s.populating -= 1;
             }
@@ -1352,6 +1363,8 @@ impl World {
 /// in long-lived objects.
 pub struct ChunkSource {
     pub generator: OverworldGenerator,
+    /// The Nether's generator (then `structures` holds only the fortress): `NetherChunkGenerator`.
+    pub nether: Option<crate::nether::NetherGenerator>,
     pub seed: i64,
     /// `placeStructures` (server.properties `generate-structures`).
     pub place_structures: bool,
@@ -1373,6 +1386,7 @@ impl ChunkSource {
     pub fn new(seed: i64, generator_type: crate::biome_layer::WorldGeneratorType, place_structures: bool) -> Self {
         Self {
             generator: OverworldGenerator::new(seed, generator_type),
+            nether: None,
             seed,
             place_structures,
             big_oaks: HashMap::new(),
@@ -1390,6 +1404,14 @@ impl ChunkSource {
             populating: 0,
             cascades: Vec::new(),
         }
+    }
+
+    /// The Nether's chunk source: `NetherChunkGenerator` with its fortress (the overworld generator is there but unused).
+    pub fn new_nether(seed: i64) -> Self {
+        let mut s = Self::new(seed, crate::biome_layer::WorldGeneratorType::Default, true);
+        s.nether = Some(crate::nether::NetherGenerator::new(seed));
+        s.structures = vec![Some(crate::structure::StructureFeature::new(crate::structure::StartKind::Fortress))];
+        s
     }
 
     /// Every structure start made so far: kind, start chunk, valid (has pieces).

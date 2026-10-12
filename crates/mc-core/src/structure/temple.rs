@@ -634,7 +634,7 @@ fn lever_unpowered(facing: i32) -> i32 {
 
 /// `fillColumnDown(world, block, metadata, x, y, z, bounds)`: from the position down while air or liquid, above y 1.
 #[allow(clippy::too_many_arguments)]
-fn fill_column_down(b: &PieceBase, world: &mut World, block: i32, meta: i32, x: i32, y: i32, z: i32, clip: &StructureBox) {
+pub(super) fn fill_column_down(b: &PieceBase, world: &mut World, block: i32, meta: i32, x: i32, y: i32, z: i32, clip: &StructureBox) {
     let (wx, mut wy, wz) = (b.transform_x(x, z), b.transform_y(y), b.transform_z(x, z));
     if !clip.contains(wx, wy, wz) {
         return;

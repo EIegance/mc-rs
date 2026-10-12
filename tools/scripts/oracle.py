@@ -114,6 +114,8 @@ WORLDS = {
     "worlddispensers": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 500 dispensers"},
     # Nether raw chunks (terrain, surfaces, caves) from a fresh NetherChunkGenerator (D65)
     "worldnether": {"level-seed": "42", "level-type": "DEFAULT", "mode": "nether"},
+    # the Nether generated and populated by the server (chunks -10..10, World.random pinned): saved chunks (D67)
+    "worldnetherpop": {"level-seed": "42", "level-type": "DEFAULT", "mode": "netherworld"},
     # block shapes probed directly (ShapeProbe): rays and collision boxes against stairs, cake, walls, slabs, ...
     "worldshapes": {"level-seed": "42", "level-type": "DEFAULT", "mode": "shapes"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)

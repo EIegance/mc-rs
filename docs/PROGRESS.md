@@ -3,6 +3,21 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 25 — 2026-10-11: the Nether world, fortresses (D66, D67)
+
+### What changed
+- Fortress layout and blocks, Nether population, the Nether as a World (`ChunkSource::new_nether`). Suites
+  `worldnether` (raw chunks + fortress layouts) and `worldnetherpop` (494 server-saved chunks).
+
+### Verified
+- 174 raw chunks, 8 + 300 fortress layouts, and 494 saved populated chunks identical; mutants 10/10 and 12/12 caught.
+  Workspace tests (release) and clippy clean.
+
+### Next 3 steps
+1. The End (`TheEndChunkGenerator`, obsidian pillars; the crystals and the dragon are entities).
+2. Nether ticking (lava spread, fire on netherrack, portals) with a Nether tick suite.
+3. The entity Random problem (projectiles, mobs): an oracle agent that makes `Entity`'s `new Random()` deterministic.
+
 ## Session 24 — 2026-10-11: Nether raw generation (D65)
 
 ### What changed

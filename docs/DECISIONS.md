@@ -1296,3 +1296,17 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   300 starts from seeded Randoms (with the Random's state after). All identical as NBT bytes.
 - **Not yet:** the pieces' `postProcess` (blocks, chests, blaze spawners) - next, via `j2r`.
 
+## D67. The Nether as a World: population and fortress blocks
+- **What:** `ChunkSource::new_nether` (the Nether generator, the fortress as the only structure; chunks get no height-map
+  pass, as `NetherChunkGenerator.getChunk` never calls `populateHeightMap`), `populate::populate_nether` (fortress
+  post-processing first, lava pockets, fire patches, both glowstone clusters - the same code -, brown and red mushrooms,
+  quartz veins in netherrack, hidden lava pockets; `fallImmediately` set), and the fortress pieces' `postProcess`
+  (translated by `tools/scripts/gen_fortress.py` with j2r; hand-fixed: the bridge end's own `new Random(seed)`, the blaze
+  spawner's entity, the castle entrance's lava ticked at once, the loot table).
+- **Pinning:** the Nether's `World.random` is unseeded in vanilla and population fire draws it (`FireBlock.onAdded`'s tick
+  delay): the probe seeds it (`netherrandom`).
+- **Oracle:** `worldnetherpop` (ServerProbe mode `netherworld`): the server loads Nether chunks -10..10 (x outer) through
+  its chunk cache, saves, and the 494 saved chunks are compared byte for byte (entities masked). The area holds a fortress
+  (77,807 nether bricks, 5 blaze spawners, 12 loot chests, nether wart) and every population feature. All identical; 12 of
+  12 mutants caught.
+
