@@ -23,6 +23,14 @@ pub struct TextField {
     first_char: usize,
     selection_start: usize,
     selection_end: usize,
+    /// `hasBorder` (`setHasBorder`).
+    pub has_border: bool,
+    /// `setVisible`.
+    pub visible: bool,
+    /// `setEditableColor`.
+    pub editable_color: i32,
+    /// `setFocusUnlocked`: whether a click may change the focus.
+    pub focus_unlocked: bool,
 }
 
 impl TextField {
@@ -39,6 +47,10 @@ impl TextField {
             first_char: 0,
             selection_start: 0,
             selection_end: 0,
+            has_border: true,
+            visible: true,
+            editable_color: 14737632,
+            focus_unlocked: true,
         }
     }
 
@@ -173,8 +185,9 @@ impl TextField {
         self.set_selection_end(font, self.selection_start as i32);
     }
 
+    /// `getInnerWidth()`.
     fn inner_width(&self) -> i32 {
-        self.width - 8
+        if self.has_border { self.width - 8 } else { self.width }
     }
 
     fn trimmed_from(&self, font: &TextRenderer, from: usize) -> String {
@@ -302,9 +315,11 @@ impl TextField {
 
     pub fn mouse_clicked(&mut self, ctx: &Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
         let inside = mouse_x >= self.x && mouse_x < self.x + self.width && mouse_y >= self.y && mouse_y < self.y + self.height;
-        self.set_focused(inside);
+        if self.focus_unlocked {
+            self.set_focused(inside);
+        }
         if self.focused && button == 0 {
-            let rel = mouse_x - self.x - 4;
+            let rel = mouse_x - self.x - if self.has_border { 4 } else { 0 };
             let visible = self.trimmed_from(&ctx.font, self.first_char);
             let n = ctx.font.trim(&visible, rel, false).chars().count();
             self.set_cursor(&ctx.font, (n + self.first_char) as i32);
@@ -312,16 +327,21 @@ impl TextField {
     }
 
     pub fn render(&mut self, ctx: &mut Ctx) {
-        gui::fill(&mut ctx.tess, self.x - 1, self.y - 1, self.x + self.width + 1, self.y + self.height + 1, -6250336);
-        gui::fill(&mut ctx.tess, self.x, self.y, self.x + self.width, self.y + self.height, -16777216);
-        let color = 14737632;
+        if !self.visible {
+            return;
+        }
+        if self.has_border {
+            gui::fill(&mut ctx.tess, self.x - 1, self.y - 1, self.x + self.width + 1, self.y + self.height + 1, -6250336);
+            gui::fill(&mut ctx.tess, self.x, self.y, self.x + self.width, self.y + self.height, -16777216);
+        }
+        let color = self.editable_color;
         let cur = self.selection_start as i32 - self.first_char as i32;
         let mut end = self.selection_end as i32 - self.first_char as i32;
         let visible: Vec<char> = self.trimmed_from(&ctx.font, self.first_char).chars().collect();
         let cursor_in = cur >= 0 && cur <= visible.len() as i32;
         let blink = self.focused && self.focused_ticks / 6 % 2 == 0 && cursor_in;
-        let tx = self.x + 4;
-        let ty = self.y + (self.height - 8) / 2;
+        let tx = if self.has_border { self.x + 4 } else { self.x };
+        let ty = if self.has_border { self.y + (self.height - 8) / 2 } else { self.y };
         let mut x = tx;
         if end > visible.len() as i32 {
             end = visible.len() as i32;

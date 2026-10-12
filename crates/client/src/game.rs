@@ -6,8 +6,9 @@
 //! move and plants grow as far as that is ported. Anything not ported panics inside the port; the sandbox catches
 //! it, shows the reason and carries on (the world may then be in a half-updated state).
 
-use crate::creative::{Hotbar, IconSheet, SharedHotbar, Stack};
 use crate::gui::{self, Button};
+use crate::item_render::{lighting, ItemRenderer, RESCALE_NORMAL};
+use crate::player::{SandboxPlayer, SharedPlayer, Stack};
 use crate::options_screens::OptionsScreen;
 use crate::render_world::{self, AtlasLayout, Colormaps, WorldRenderer};
 use crate::screen::{draw_background_texture, render_background, Action, Base, MessageScreen, Screen};
@@ -16,7 +17,7 @@ use crate::Ctx;
 use mc_core::block;
 use mc_core::world::World;
 use render_gl::{gl, glu_perspective};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
@@ -58,7 +59,14 @@ pub struct Game {
     /// Ticks since the world was entered (the controls tip fades out).
     age: i32,
     pub debug: bool,
-    pub hotbar: SharedHotbar,
+    /// The inventory, the selected slot, the game mode and `GameGui`'s tick state.
+    pub player: SharedPlayer,
+    /// `GameGui.vignetteBrightness`.
+    vignette_brightness: Cell<f32>,
+    /// The sandbox's controls tip in the top left (off for screenshots: `--gui`, `--no-tips`).
+    pub show_tips: bool,
+    /// The thrower of the GUI's drops (`player.random` in vanilla; the sandbox has no player entity).
+    drop_random: mc_jvm::JavaRandom,
     target: Option<Hit>,
     /// A line shown above the hotbar (what could not be done, or what the port refused) and its remaining ticks.
     message: Option<(String, i32)>,
@@ -116,7 +124,10 @@ impl Game {
             notes,
             age: 0,
             debug: std::env::var("MC_SANDBOX_DEBUG").is_ok(),
-            hotbar: Rc::new(RefCell::new(Hotbar::new())),
+            player: Rc::new(RefCell::new(SandboxPlayer::new())),
+            vignette_brightness: Cell::new(1.0),
+            show_tips: true,
+            drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             target: None,
             message: None,
             urgent: HashSet::new(),
@@ -128,11 +139,6 @@ impl Game {
             sim_ticks: 0,
             last_sim_ms: 0.0,
         }
-    }
-
-    /// The icon drawers' view of the atlas (for the creative screen).
-    pub fn icon_sheet(&self) -> IconSheet {
-        IconSheet { atlas: self.renderer.atlas_id(), layout: self.layout.clone(), colors: self.colors.clone() }
     }
 
     /// Ticks since the world was entered.
@@ -229,7 +235,7 @@ impl Game {
 
     /// Mouse wheel over the game: the selected hotbar slot (vanilla: `inventory.changeCurrentItem`).
     pub fn wheel(&mut self, events: &[i32]) {
-        let mut h = self.hotbar.borrow_mut();
+        let mut h = self.player.borrow_mut();
         for &d in events {
             let step = if d > 0 { -1 } else { 1 };
             let s = (h.selected as i32 + step).rem_euclid(9) as usize;
@@ -238,7 +244,59 @@ impl Game {
     }
 
     pub fn select_slot(&mut self, i: usize) {
-        self.hotbar.borrow_mut().select(i);
+        self.player.borrow_mut().select(i);
+    }
+
+    /// F4 (sandbox): creative <-> survival (the HUD's status bars and which inventory screen opens).
+    pub fn toggle_game_mode(&mut self) {
+        let creative = {
+            let mut p = self.player.borrow_mut();
+            p.creative = !p.creative;
+            p.creative
+        };
+        self.say(if creative { "Creative mode (F4: survival)" } else { "Survival mode (F4: creative): no damage, items are not used up" });
+    }
+
+    /// `player.dropItem(stack)` for what the inventory screens dropped: thrown from the camera as
+    /// `PlayerEntity.dropItem(stack, false)` throws it (at eye height - 0.3, 0.3 along the look, scattered).
+    fn throw_drops(&mut self) {
+        let drops: Vec<_> = std::mem::take(&mut self.player.borrow_mut().drops);
+        let errors: Vec<_> = std::mem::take(&mut self.player.borrow_mut().errors);
+        for e in errors {
+            self.say(format!("Not ported: {e}"));
+        }
+        if self.world.is_none() {
+            return;
+        }
+        for stack in drops {
+            if stack.size == 0 {
+                continue;
+            }
+            let (x, y, z) = self.pos;
+            let y = y - 1.62f32 as f64 - 0.3f32 as f64 + 1.62f32 as f64;
+            let mut it = mc_core::entity::ItemEntity::new(x, y, z, stack);
+            it.pickup_delay = 40;
+            let pi = std::f32::consts::PI;
+            let (yaw, pitch) = (self.yaw, self.pitch);
+            let f = 0.3f32;
+            let sn = mc_core::math_helper::sin;
+            let cs = mc_core::math_helper::cos;
+            it.base.velocity_x = (-sn(yaw / 180.0 * pi) * cs(pitch / 180.0 * pi) * f) as f64;
+            it.base.velocity_z = (cs(yaw / 180.0 * pi) * cs(pitch / 180.0 * pi) * f) as f64;
+            it.base.velocity_y = (-sn(pitch / 180.0 * pi) * f + 0.1) as f64;
+            let r = &self.drop_random;
+            let angle = r.next_float() * pi * 2.0;
+            let g = 0.02f32 * r.next_float();
+            it.base.velocity_x += mc_jvm::strict_trig::cos(angle as f64) * g as f64;
+            it.base.velocity_y += ((r.next_float() - r.next_float()) * 0.1) as f64;
+            it.base.velocity_z += mc_jvm::strict_trig::sin(angle as f64) * g as f64;
+            it.velocity_set = true;
+            let w = self.world.as_mut().unwrap();
+            let res = catch_unwind(AssertUnwindSafe(|| w.add_entity(mc_core::entity::Entity::Item(it))));
+            if let Err(p) = res {
+                self.say(format!("Not ported: {}", panic_text(p)));
+            }
+        }
     }
 
     pub fn toggle_pause(&mut self) {
@@ -250,7 +308,8 @@ impl Game {
 
     /// One tick of free flight (WASD from the key bindings, jump up, sneak down; Ctrl doubles the speed), the
     /// world's tick, and the re-meshing of what changed.
-    pub fn tick(&mut self, ctx: &Ctx, playing: bool) {
+    /// `paused`: the open screen pauses the game (`shouldPauseGame`); the inventory screens do not.
+    pub fn tick(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
         self.age += 1;
         self.prev = self.pos;
         if let Some((_, t)) = self.message.as_mut() {
@@ -259,15 +318,16 @@ impl Game {
         if self.message.as_ref().is_some_and(|m| m.1 <= 0) {
             self.message = None;
         }
+        // GameGui.tick runs with a screen open too
+        self.player.borrow_mut().gui_tick();
+        self.throw_drops();
         if !playing {
             self.hold = 0;
-            return;
-        }
-        {
-            let mut h = self.hotbar.borrow_mut();
-            if h.label > 0 {
-                h.label -= 1;
+            if !paused {
+                self.simulate();
+                self.remesh();
             }
+            return;
         }
         let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
         let (mut fwd, mut strafe, mut up) = (0.0f64, 0.0f64, 0.0f64);
@@ -336,22 +396,22 @@ impl Game {
             }
             10 | 14 | 18 => {
                 self.target = self.raycast();
-                self.hotbar.borrow_mut().select(0);
+                self.player.borrow_mut().select(0);
                 self.use_item();
             }
             24 => {
                 self.target = self.raycast();
-                self.hotbar.borrow_mut().select(4);
+                self.player.borrow_mut().select(4);
                 self.use_item();
             }
             30 => {
                 self.target = self.raycast();
-                self.hotbar.borrow_mut().select(5);
+                self.player.borrow_mut().select(5);
                 self.use_item();
             }
             34 => {
                 self.target = self.raycast();
-                self.hotbar.borrow_mut().select(7);
+                self.player.borrow_mut().select(7);
                 self.use_item();
             }
             36 => {
@@ -750,7 +810,7 @@ impl Game {
         if self.world.is_none() {
             return;
         }
-        let held = self.hotbar.borrow().current();
+        let held = self.player.borrow().current();
         let hit_id = self.world.as_mut().unwrap().get_block(h.x, h.y, h.z);
         let (px, py, pz) = (h.x + FACE[h.face].0, h.y + FACE[h.face].1, h.z + FACE[h.face].2);
         let r = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
@@ -970,42 +1030,320 @@ impl Game {
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
     }
 
-    /// The HUD (`GameGui.render`, the parts that exist without a player): crosshair, hotbar with its items, the
-    /// selected item's name, F3 lines and the sandbox's messages.
-    pub fn render_hud(&self, ctx: &mut Ctx, width: i32, height: i32, partial: f32, show_crosshair: bool) {
+    /// `Entity.getBrightness(tickDelta)` of a player whose eyes are at the camera: `world.getBrightness` at
+    /// `floor(y - 1.62 + 1.8 * 0.66)` (`getRawBrightness(x, y, z, true)` through the dimension's brightness table).
+    fn camera_brightness(&self) -> f32 {
+        let Some(w) = self.world.as_ref() else { return 0.0 };
+        let (x, z) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
+        if w.chunk(x >> 4, z >> 4).is_none() {
+            return 0.0;
+        }
+        let h = (1.8f32 as f64 - 0.0) * 0.66;
+        let y = (self.pos.1 - 1.62f32 as f64 + h).floor() as i32;
+        let raw = |x: i32, y: i32, z: i32| -> i32 {
+            if y < 0 {
+                return 0;
+            }
+            let y = y.min(255);
+            let Some(c) = w.chunk(x >> 4, z >> 4) else { return 0 };
+            let d = w.ambient_darkness;
+            match &c.sections[(y >> 4) as usize] {
+                None => {
+                    if w.has_sky_light && d < 15 {
+                        15 - d
+                    } else {
+                        0
+                    }
+                }
+                Some(sec) => {
+                    let sky = if w.has_sky_light { sec.get_sky_light(x & 15, y & 15, z & 15) - d } else { 0 };
+                    sky.max(sec.get_block_light(x & 15, y & 15, z & 15))
+                }
+            }
+        };
+        let id = w.chunk(x >> 4, z >> 4).map_or(0, |c| if (0..256).contains(&y) { c.get_block(x & 15, y, z & 15) } else { 0 });
+        let level = if block::uses_neighbor_light(id) {
+            [raw(x, y + 1, z), raw(x + 1, y, z), raw(x - 1, y, z), raw(x, y, z + 1), raw(x, y, z - 1)].into_iter().max().unwrap()
+        } else {
+            raw(x, y, z)
+        };
+        // Dimension.initBrightnessTable (overworld: no ambient light)
+        let ambient = if w.has_sky_light { 0.0f32 } else { 0.1f32 };
+        let f = 1.0f32 - level as f32 / 15.0f32;
+        (1.0 - f) / (f * 3.0 + 1.0) * (1.0 - ambient) + ambient
+    }
+
+    /// `GameGui.renderVignette(brightnessAtEyes, width, height)`.
+    fn render_vignette(&self, ctx: &mut Ctx, brightness: f32, width: i32, height: i32) {
+        let v = (1.0 - brightness).clamp(0.0, 1.0);
+        let b = self.vignette_brightness.get();
+        let b = (b as f64 + (v - b) as f64 * 0.01) as f32;
+        self.vignette_brightness.set(b);
         unsafe {
-            gl::Enable(gl::BLEND);
+            gl::Disable(gl::DEPTH_TEST);
+            gl::DepthMask(gl::FALSE);
+            gl::BlendFunc(gl::ZERO, gl::ONE_MINUS_SRC_COLOR);
+            gl::Color4f(b, b, b, 1.0);
+        }
+        ctx.bind("textures/misc/vignette.png");
+        let (w, h) = (width as f64, height as f64);
+        let t = &mut ctx.tess;
+        t.begin();
+        t.vertex_uv(0.0, h, -90.0, 0.0, 1.0);
+        t.vertex_uv(w, h, -90.0, 1.0, 1.0);
+        t.vertex_uv(w, 0.0, -90.0, 1.0, 0.0);
+        t.vertex_uv(0.0, 0.0, -90.0, 0.0, 0.0);
+        t.end();
+        unsafe {
+            gl::DepthMask(gl::TRUE);
+            gl::Enable(gl::DEPTH_TEST);
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        }
+    }
+
+    /// `GameGui.renderPumpkinOverlay(width, height)`.
+    fn render_pumpkin_overlay(&self, ctx: &mut Ctx, width: i32, height: i32) {
+        unsafe {
+            gl::Disable(gl::DEPTH_TEST);
+            gl::DepthMask(gl::FALSE);
             gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            gl::Disable(gl::ALPHA_TEST);
         }
-        let (selected, slots, label) = {
-            let h = self.hotbar.borrow();
-            (h.selected as i32, h.slots, h.label)
-        };
-        ctx.bind("textures/gui/widgets.png");
-        gui::draw_texture(&mut ctx.tess, -90.0, width / 2 - 91, height - 22, 0, 0, 182, 22);
-        gui::draw_texture(&mut ctx.tess, -90.0, width / 2 - 91 - 1 + selected * 20, height - 22 - 1, 0, 22, 24, 22);
-        if show_crosshair {
-            ctx.bind("textures/gui/icons.png");
-            unsafe { gl::BlendFunc(gl::ONE_MINUS_DST_COLOR, gl::ONE_MINUS_SRC_COLOR) };
-            gui::draw_texture(&mut ctx.tess, -90.0, width / 2 - 7, height / 2 - 7, 0, 0, 16, 16);
-            unsafe { gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA) };
+        ctx.bind("textures/misc/pumpkinblur.png");
+        let (w, h) = (width as f64, height as f64);
+        let t = &mut ctx.tess;
+        t.begin();
+        t.vertex_uv(0.0, h, -90.0, 0.0, 1.0);
+        t.vertex_uv(w, h, -90.0, 1.0, 1.0);
+        t.vertex_uv(w, 0.0, -90.0, 1.0, 0.0);
+        t.vertex_uv(0.0, 0.0, -90.0, 0.0, 0.0);
+        t.end();
+        unsafe {
+            gl::DepthMask(gl::TRUE);
+            gl::Enable(gl::DEPTH_TEST);
+            gl::Enable(gl::ALPHA_TEST);
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
-        let sheet = self.icon_sheet();
-        for (i, slot) in slots.iter().enumerate() {
-            if let Some(stack) = slot {
-                sheet.draw(ctx, *stack, width / 2 - 90 + i as i32 * 20, height - 19);
+    }
+
+    /// `GameGui.renderStatusBars(width, height)` for the sandbox's player: full health (20 of 20, no absorption, no
+    /// effects, not hurt), full food (20, saturation 5), the armour of the inventory, the air bar under water.
+    fn render_status_bars(&self, ctx: &mut Ctx, width: i32, height: i32, offset: f32, armor: i32, ticks: i32) {
+        let draw = |ctx: &mut Ctx, x: i32, y: i32, u: i32, v: i32| gui::draw_texture(&mut ctx.tess, offset, x, y, u, v, 9, 9);
+        let blink = false;
+        let health = 20;
+        let prev_health = 20;
+        let random = mc_jvm::JavaRandom::new(0);
+        random.set_seed((ticks.wrapping_mul(312871)) as i64);
+        let food = 20;
+        let saturation = 5.0f32;
+        let left = width / 2 - 91;
+        let right = width / 2 + 91;
+        let base = height - 39;
+        let max_health = 20.0f32;
+        let absorption = 0.0f32;
+        let rows = ((max_health + absorption) / 2.0 / 10.0).ceil() as i32;
+        let row_step = (10 - (rows - 2)).max(3);
+        let armor_y = base - (rows - 1) * row_step - 10;
+        let mut absorb_left = absorption;
+        let regen = -1;
+        for i in 0..10 {
+            if armor > 0 {
+                let x = left + i * 8;
+                if i * 2 + 1 < armor {
+                    draw(ctx, x, armor_y, 34, 9);
+                }
+                if i * 2 + 1 == armor {
+                    draw(ctx, x, armor_y, 25, 9);
+                }
+                if i * 2 + 1 > armor {
+                    draw(ctx, x, armor_y, 16, 9);
+                }
             }
         }
+        let mut i = ((max_health + absorption) / 2.0).ceil() as i32 - 1;
+        while i >= 0 {
+            let u = 16;
+            let bg = if blink { 1 } else { 0 };
+            let row = ((i + 1) as f32 / 10.0).ceil() as i32 - 1;
+            let x = left + i % 10 * 8;
+            let mut y = base - row * row_step;
+            if health <= 4 {
+                y += random.next_int_bounded(2);
+            }
+            if i == regen {
+                y -= 2;
+            }
+            let hardcore = if ctx.world_hardcore { 5 } else { 0 };
+            draw(ctx, x, y, 16 + bg * 9, 9 * hardcore);
+            if blink {
+                if i * 2 + 1 < prev_health {
+                    draw(ctx, x, y, u + 54, 9 * hardcore);
+                }
+                if i * 2 + 1 == prev_health {
+                    draw(ctx, x, y, u + 63, 9 * hardcore);
+                }
+            }
+            if absorb_left > 0.0 {
+                if absorb_left == absorption && absorption % 2.0 == 1.0 {
+                    draw(ctx, x, y, u + 153, 9 * hardcore);
+                } else {
+                    draw(ctx, x, y, u + 144, 9 * hardcore);
+                }
+                absorb_left -= 2.0;
+            } else {
+                if i * 2 + 1 < health {
+                    draw(ctx, x, y, u + 36, 9 * hardcore);
+                }
+                if i * 2 + 1 == health {
+                    draw(ctx, x, y, u + 45, 9 * hardcore);
+                }
+            }
+            i -= 1;
+        }
+        // no vehicle: the food row
+        for i in 0..10 {
+            let mut y = base;
+            let u = 16;
+            let bg = 0;
+            if saturation <= 0.0 && ticks % (food * 3 + 1) == 0 {
+                y += random.next_int_bounded(3) - 1;
+            }
+            let x = right - i * 8 - 9;
+            draw(ctx, x, y, 16 + bg * 9, 27);
+            if i * 2 + 1 < food {
+                draw(ctx, x, y, u + 36, 27);
+            }
+            if i * 2 + 1 == food {
+                draw(ctx, x, y, u + 45, 27);
+            }
+        }
+        // air: the camera's eye block is water (isSubmergedIn(WATER)); the breath stays full (300)
+        if self.eyes_in_water() {
+            let air = 300;
+            let full = ((air - 2) as f64 * 10.0 / 300.0).ceil() as i32;
+            let popping = (air as f64 * 10.0 / 300.0).ceil() as i32 - full;
+            for i in 0..full + popping {
+                if i < full {
+                    draw(ctx, right - i * 8 - 9, armor_y, 16, 18);
+                } else {
+                    draw(ctx, right - i * 8 - 9, armor_y, 25, 18);
+                }
+            }
+        }
+    }
+
+    /// `isSubmergedIn(Material.WATER)` at the camera (the liquid's surface height is not checked).
+    fn eyes_in_water(&self) -> bool {
+        let Some(w) = self.world.as_ref() else { return false };
+        let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+        if !(0..256).contains(&y) {
+            return false;
+        }
+        w.chunk(x >> 4, z >> 4).is_some_and(|c| matches!(c.get_block(x & 15, y, z & 15), 8 | 9))
+    }
+
+    /// The HUD: `GameGui.render(tickDelta, screenOpen, mouseX, mouseY)` for the sandbox's player (the vignette, the
+    /// pumpkin overlay, the hotbar and its items, the crosshair, the status bars and the experience bar in survival,
+    /// the held item's name), then the F3 lines and the sandbox's messages (not vanilla).
+    pub fn render_hud(&self, ctx: &mut Ctx, width: i32, height: i32, partial: f32) {
+        let p = self.player.borrow();
+        let (selected, survival, ticks, armor) = (p.selected as i32, !p.creative, p.gui_ticks, p.armor_protection());
+        let hotbar: Vec<_> = p.inv.items[..9].to_vec();
+        let pops: Vec<i32> = p.inv.pop[..9].to_vec();
+        let pumpkin = p.inv.armor[3].as_ref().is_some_and(|s| s.id == 86);
+        let tool = if p.item_selected_timer > 0 { p.selected_name(&ctx.lang).map(|n| (n, p.item_selected_timer)) } else { None };
+        drop(p);
+        unsafe { gl::Enable(gl::BLEND) };
+        if ctx.options.fancy_graphics {
+            let b = self.camera_brightness();
+            self.render_vignette(ctx, b, width, height);
+        } else {
+            unsafe { gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA) };
+        }
+        if pumpkin {
+            self.render_pumpkin_overlay(ctx, width, height);
+        }
+        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+        ctx.bind("textures/gui/widgets.png");
+        let offset = -90.0;
+        gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, height - 22, 0, 0, 182, 22);
+        gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91 - 1 + selected * 20, height - 22 - 1, 0, 22, 24, 22);
+        ctx.bind("textures/gui/icons.png");
+        unsafe {
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::ONE_MINUS_DST_COLOR, gl::ONE_MINUS_SRC_COLOR);
+        }
+        gui::draw_texture(&mut ctx.tess, offset, width / 2 - 7, height / 2 - 7, 0, 0, 16, 16);
         unsafe { gl::Disable(gl::BLEND) };
-        if label > 0 {
-            if let Some(stack) = slots[selected as usize] {
-                let text = stack.name(ctx);
-                gui::draw_centered_string(ctx, &text, width / 2, height - 48, 16777215);
+        if survival {
+            self.render_status_bars(ctx, width, height, offset, armor, ticks);
+        }
+        unsafe {
+            gl::Disable(gl::BLEND);
+            gl::Enable(RESCALE_NORMAL);
+        }
+        lighting::turn_on_gui();
+        let mut items = ItemRenderer::default();
+        for (i, slot) in hotbar.iter().enumerate() {
+            let x = width / 2 - 90 + i as i32 * 20 + 2;
+            let y = height - 16 - 3;
+            // renderInventorySlot(slot, x, y, tickDelta)
+            if let Some(stack) = slot {
+                let pop = pops[i] as f32 - partial;
+                if pop > 0.0 {
+                    let f = 1.0 + pop / 5.0;
+                    unsafe {
+                        gl::PushMatrix();
+                        gl::Translatef((x + 8) as f32, (y + 12) as f32, 0.0);
+                        gl::Scalef(1.0 / f, (f + 1.0) / 2.0, 1.0);
+                        gl::Translatef(-(x + 8) as f32, -(y + 12) as f32, 0.0);
+                    }
+                }
+                items.render_gui_item_with_glint(ctx, Some(stack), x, y);
+                if pop > 0.0 {
+                    unsafe { gl::PopMatrix() };
+                }
+                items.render_gui_item_decoration(ctx, Some(stack), x, y, None);
+            }
+        }
+        lighting::turn_off();
+        unsafe {
+            gl::Disable(RESCALE_NORMAL);
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        }
+        if survival {
+            // the experience bar of level 0 with no progress (getNextLevelExperience() is 17 > 0)
+            ctx.bind("textures/gui/icons.png");
+            let y = height - 32 + 3;
+            gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 64, 182, 5);
+        }
+        if ctx.options.held_item_tooltips {
+            if let Some((name, timer)) = tool {
+                let x = (width - ctx.font.width(&name)) / 2;
+                let mut y = height - 59;
+                if !survival {
+                    y += 14;
+                }
+                let alpha = ((timer as f32 * 256.0 / 10.0) as i32).min(255);
+                if alpha > 0 {
+                    unsafe {
+                        gl::PushMatrix();
+                        gl::Enable(gl::BLEND);
+                        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+                    }
+                    ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &name, x, y, 16777215 + (alpha << 24));
+                    unsafe {
+                        gl::Disable(gl::BLEND);
+                        gl::PopMatrix();
+                    }
+                }
             }
         }
         if let Some((m, _)) = &self.message {
-            gui::draw_centered_string(ctx, m, width / 2, height - 62, 0xFF8080);
+            gui::draw_centered_string(ctx, m, width / 2, height - 62 - if survival { 14 } else { 0 }, 0xFF8080);
         }
         let cam = self.camera(partial);
         if self.debug {
@@ -1040,11 +1378,11 @@ impl Game {
             for (i, l) in lines.iter().enumerate() {
                 gui::draw_string(ctx, l, 2, 2 + 10 * i as i32, 14737632);
             }
-        } else if self.age < 300 {
+        } else if self.age < 300 && self.show_tips {
             let mut lines = vec![
                 format!("{} - sandbox build (free camera, no player)", self.name),
                 "WASD/Space/Shift fly (Ctrl faster)  Left click: break  Right click: place / use lever / light TNT".to_string(),
-                "E: creative inventory  1-9 or wheel: hotbar  P: pause simulation  F3: info  Esc: menu".to_string(),
+                "E: inventory  1-9 or wheel: hotbar  F4: creative / survival  P: pause simulation  F3: info  Esc: menu".to_string(),
             ];
             lines.extend(self.notes.iter().cloned());
             for (i, l) in lines.iter().enumerate() {

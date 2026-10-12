@@ -1,0 +1,605 @@
+//! `InventoryMenuScreen` (the container screen base): the slots, the hover highlight, the item under the cursor,
+//! tooltips, and the mouse logic (clicks, shift clicks, click-dragging, double clicks, the hotbar keys) that turns
+//! input into `clickSlot(slot, id, clickData, actionType)` calls. The touchscreen paths are not ported (the option
+//! is ignored: the mouse paths run).
+
+// Signatures mirror the original methods (vanilla passes many ints).
+#![allow(clippy::too_many_arguments)]
+
+use crate::gui;
+use crate::item_render::{self, lighting, ItemRenderer, RESCALE_NORMAL};
+use crate::player::{same_tag, SharedPlayer};
+use crate::Ctx;
+use mc_core::item::ItemStack;
+use render_gl::gl;
+
+/// `InventoryMenuScreen`'s fields.
+pub struct ContainerState {
+    pub width: i32,
+    pub height: i32,
+    pub x: i32,
+    pub y: i32,
+    pub background_width: i32,
+    pub background_height: i32,
+    pub hovered: Option<usize>,
+    /// `draggedInvSlots` (a set; insertion order, which no result depends on).
+    pub dragged_slots: Vec<usize>,
+    pub is_dragging_item: bool,
+    click_drag_mode: i32,
+    click_drag_button: i32,
+    cancel_next_mouse_release: bool,
+    dragged_item_remainder: i32,
+    last_button_click_time: i64,
+    clicked_slot: Option<usize>,
+    last_clicked_button: i32,
+    is_double_clicking: bool,
+    shift_clicked_item: Option<ItemStack>,
+    /// `ITEM_RENDERER`.
+    pub items: ItemRenderer,
+    /// `GuiElement.drawOffset`.
+    pub draw_offset: f32,
+}
+
+impl ContainerState {
+    pub fn new() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            x: 0,
+            y: 0,
+            background_width: 176,
+            background_height: 166,
+            hovered: None,
+            dragged_slots: Vec::new(),
+            is_dragging_item: false,
+            click_drag_mode: 0,
+            click_drag_button: 0,
+            cancel_next_mouse_release: true,
+            dragged_item_remainder: 0,
+            last_button_click_time: 0,
+            clicked_slot: None,
+            last_clicked_button: 0,
+            is_double_clicking: false,
+            shift_clicked_item: None,
+            items: ItemRenderer::default(),
+            draw_offset: 0.0,
+        }
+    }
+
+    /// `init()`: the panel centred.
+    pub fn init(&mut self, width: i32, height: i32) {
+        self.width = width;
+        self.height = height;
+        self.x = (width - self.background_width) / 2;
+        self.y = (height - self.background_height) / 2;
+    }
+
+    /// `isMouseInRegion(x, y, width, height, mouseX, mouseY)` (relative to the panel).
+    pub fn is_mouse_in_region(&self, x: i32, y: i32, w: i32, h: i32, mouse_x: i32, mouse_y: i32) -> bool {
+        let (mx, my) = (mouse_x - self.x, mouse_y - self.y);
+        mx >= x - 1 && mx < x + w + 1 && my >= y - 1 && my < y + h + 1
+    }
+}
+
+impl Default for ContainerState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `InventoryMenu.canClickDragInto(slot, item, stackable)` for a slot holding `slot_item`.
+pub fn can_click_drag_into(slot_item: Option<&ItemStack>, item: Option<&ItemStack>, stackable: bool) -> bool {
+    let mut ok = slot_item.is_none();
+    if let (Some(s), Some(it)) = (slot_item, item) {
+        if it.id == s.id && it.metadata == s.metadata && same_tag(s, it) {
+            ok |= s.size + if stackable { 0 } else { it.size } <= it.max_size();
+        }
+    }
+    ok
+}
+
+/// `InventoryMenu.updateClickDragStackSize(slots, mode, item, stackSize)`.
+pub fn update_click_drag_stack_size(slots: usize, mode: i32, item: &mut ItemStack, stack_size: i32) {
+    match mode {
+        0 => item.size = (item.size as f32 / slots as f32).floor() as i32,
+        1 => item.size = 1,
+        _ => {}
+    }
+    item.size += stack_size;
+}
+
+/// `InventoryMenu.packClickData(stage, mode)`.
+pub fn pack_click_data(stage: i32, mode: i32) -> i32 {
+    stage & 3 | (mode & 3) << 2
+}
+
+pub fn is_shift_down(ctx: &Ctx) -> bool {
+    ctx.keys_down.contains(&42) || ctx.keys_down.contains(&54)
+}
+
+pub fn is_control_down(ctx: &Ctx) -> bool {
+    ctx.keys_down.contains(&29) || ctx.keys_down.contains(&157)
+}
+
+/// `GuiElement.fillGradient` with the element's `drawOffset`.
+pub fn fill_gradient(ctx: &mut Ctx, offset: f32, x1: i32, y1: i32, x2: i32, y2: i32, c1: i32, c2: i32) {
+    gui::fill_gradient(&mut ctx.tess, offset, x1, y1, x2, y2, c1, c2);
+}
+
+/// `renderTooltip(List<String> tooltip, x, y)`.
+pub fn render_tooltip(ctx: &mut Ctx, st: &mut ContainerState, lines: &[String], x: i32, y: i32) {
+    if lines.is_empty() {
+        return;
+    }
+    unsafe { gl::Disable(RESCALE_NORMAL) };
+    lighting::turn_off();
+    unsafe {
+        gl::Disable(gl::LIGHTING);
+        gl::Disable(gl::DEPTH_TEST);
+    }
+    let mut w = 0;
+    for l in lines {
+        w = w.max(ctx.font.width(l));
+    }
+    let mut tx = x + 12;
+    let mut ty = y - 12;
+    let mut h = 8;
+    if lines.len() > 1 {
+        h += 2 + (lines.len() as i32 - 1) * 10;
+    }
+    if tx + w > st.width {
+        tx -= 28 + w;
+    }
+    if ty + h + 6 > st.height {
+        ty = st.height - h - 6;
+    }
+    st.draw_offset = 300.0;
+    st.items.z_offset = 300.0;
+    let o = st.draw_offset;
+    let bg = -267386864;
+    fill_gradient(ctx, o, tx - 3, ty - 4, tx + w + 3, ty - 3, bg, bg);
+    fill_gradient(ctx, o, tx - 3, ty + h + 3, tx + w + 3, ty + h + 4, bg, bg);
+    fill_gradient(ctx, o, tx - 3, ty - 3, tx + w + 3, ty + h + 3, bg, bg);
+    fill_gradient(ctx, o, tx - 4, ty - 3, tx - 3, ty + h + 3, bg, bg);
+    fill_gradient(ctx, o, tx + w + 3, ty - 3, tx + w + 4, ty + h + 3, bg, bg);
+    let b1 = 1347420415;
+    let b2 = (b1 & 16711422) >> 1 | b1 & 0xFF000000u32 as i32;
+    fill_gradient(ctx, o, tx - 3, ty - 3 + 1, tx - 3 + 1, ty + h + 3 - 1, b1, b2);
+    fill_gradient(ctx, o, tx + w + 2, ty - 3 + 1, tx + w + 3, ty + h + 3 - 1, b1, b2);
+    fill_gradient(ctx, o, tx - 3, ty - 3, tx + w + 3, ty - 3 + 1, b1, b1);
+    fill_gradient(ctx, o, tx - 3, ty + h + 2, tx + w + 3, ty + h + 3, b2, b2);
+    for (i, l) in lines.iter().enumerate() {
+        ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, l, tx, ty, -1);
+        if i == 0 {
+            ty += 2;
+        }
+        ty += 10;
+    }
+    st.draw_offset = 0.0;
+    st.items.z_offset = 0.0;
+    unsafe {
+        gl::Enable(gl::LIGHTING);
+        gl::Enable(gl::DEPTH_TEST);
+    }
+    lighting::turn_on();
+    unsafe { gl::Enable(RESCALE_NORMAL) };
+}
+
+/// `renderTooltip(ItemStack, x, y)`: the first line in the rarity's colour, the others grey.
+pub fn item_tooltip_lines(ctx: &Ctx, stack: &ItemStack) -> Vec<String> {
+    let mut lines = item_render::tooltip(stack, ctx.options.advanced_item_tooltips, &ctx.lang);
+    let rarity = item_render::rarity(stack);
+    for (i, l) in lines.iter_mut().enumerate() {
+        *l = if i == 0 { format!("\u{a7}{:x}{l}", rarity) } else { format!("\u{a7}7{l}") };
+    }
+    lines
+}
+
+/// A container screen: its slots, its click handling and its background (the subclass methods of
+/// `InventoryMenuScreen`); the base behaviour is in the provided methods.
+pub trait Container {
+    fn st(&mut self) -> &mut ContainerState;
+    fn st_ref(&self) -> &ContainerState;
+    fn player(&self) -> SharedPlayer;
+    fn slot_count(&self) -> usize;
+    /// `slot.x`, `slot.y`.
+    fn slot_pos(&self, i: usize) -> (i32, i32);
+    /// `slot.getItem()`.
+    fn slot_item(&self, i: usize) -> Option<ItemStack>;
+    /// `slot.index`.
+    fn slot_index(&self, i: usize) -> i32;
+    /// `slot.getTexture()` (an items-atlas sprite drawn in an empty slot).
+    fn slot_texture(&self, _i: usize) -> Option<&'static str> {
+        None
+    }
+    fn slot_max_stack(&self, _i: usize) -> i32 {
+        64
+    }
+    fn slot_allows(&self, _i: usize, _s: &ItemStack) -> bool {
+        true
+    }
+    /// `menu.canClickDragInto(slot)`.
+    fn menu_can_click_drag_into(&self, _i: usize) -> bool {
+        true
+    }
+    /// `menu.canRemoveForPickupAll(null, slot)`.
+    fn menu_can_remove_for_pickup_all(&self, _i: usize) -> bool {
+        true
+    }
+    /// `clickSlot(actualSlot, slot, clickData, actionType)`.
+    fn click_slot(&mut self, slot: Option<usize>, id: i32, click_data: i32, action: i32);
+    fn render_menu_background(&mut self, ctx: &mut Ctx, delta: f32, mouse_x: i32, mouse_y: i32);
+    fn render_labels(&mut self, _ctx: &mut Ctx, _mouse_x: i32, _mouse_y: i32) {}
+    /// `renderTooltip(ItemStack, x, y)`.
+    fn render_item_tooltip(&mut self, ctx: &mut Ctx, stack: &ItemStack, x: i32, y: i32) {
+        let lines = item_tooltip_lines(ctx, stack);
+        render_tooltip(ctx, self.st(), &lines, x, y);
+    }
+
+    fn cursor(&self) -> Option<ItemStack> {
+        self.player().borrow().inv.cursor.clone()
+    }
+
+    fn is_mouse_over_slot(&self, i: usize, mouse_x: i32, mouse_y: i32) -> bool {
+        let (x, y) = self.slot_pos(i);
+        self.st_ref().is_mouse_in_region(x, y, 16, 16, mouse_x, mouse_y)
+    }
+
+    /// `getSlot(x, y)`.
+    fn slot_at(&self, mouse_x: i32, mouse_y: i32) -> Option<usize> {
+        (0..self.slot_count()).find(|&i| self.is_mouse_over_slot(i, mouse_x, mouse_y))
+    }
+
+    /// `InventoryMenuScreen.render(mouseX, mouseY, tickDelta)` (after `renderBackground`, which the caller does).
+    fn render_container(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, delta: f32) {
+        let (x, y) = (self.st_ref().x, self.st_ref().y);
+        self.render_menu_background(ctx, delta, mouse_x, mouse_y);
+        unsafe { gl::Disable(RESCALE_NORMAL) };
+        lighting::turn_off();
+        unsafe {
+            gl::Disable(gl::LIGHTING);
+            gl::Disable(gl::DEPTH_TEST);
+        }
+        // super.render: no buttons
+        lighting::turn_on_gui();
+        unsafe {
+            gl::PushMatrix();
+            gl::Translatef(x as f32, y as f32, 0.0);
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            gl::Enable(RESCALE_NORMAL);
+        }
+        self.st().hovered = None;
+        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+        for i in 0..self.slot_count() {
+            self.render_slot(ctx, i);
+            if self.is_mouse_over_slot(i, mouse_x, mouse_y) {
+                self.st().hovered = Some(i);
+                unsafe {
+                    gl::Disable(gl::LIGHTING);
+                    gl::Disable(gl::DEPTH_TEST);
+                }
+                let (sx, sy) = self.slot_pos(i);
+                let o = self.st_ref().draw_offset;
+                fill_gradient(ctx, o, sx, sy, sx + 16, sy + 16, -2130706433, -2130706433);
+                unsafe {
+                    gl::Enable(gl::LIGHTING);
+                    gl::Enable(gl::DEPTH_TEST);
+                }
+            }
+        }
+        self.render_labels(ctx, mouse_x, mouse_y);
+        if let Some(mut cursor) = self.cursor() {
+            let mut info = None;
+            let (dragging, n) = (self.st_ref().is_dragging_item, self.st_ref().dragged_slots.len());
+            if dragging && n > 1 {
+                cursor.size = self.st_ref().dragged_item_remainder;
+                if cursor.size == 0 {
+                    info = Some("\u{a7}e0".to_string());
+                }
+            }
+            self.draw_item(ctx, &cursor, mouse_x - x - 8, mouse_y - y - 8, info.as_deref());
+        }
+        unsafe { gl::PopMatrix() };
+        if self.cursor().is_none() {
+            if let Some(h) = self.st_ref().hovered {
+                if let Some(stack) = self.slot_item(h) {
+                    self.render_item_tooltip(ctx, &stack, mouse_x, mouse_y);
+                }
+            }
+        }
+        unsafe {
+            gl::Enable(gl::LIGHTING);
+            gl::Enable(gl::DEPTH_TEST);
+        }
+        lighting::turn_on();
+    }
+
+    /// `drawItem(item, x, y, itemInfo)`: the stack under the cursor.
+    fn draw_item(&mut self, ctx: &mut Ctx, stack: &ItemStack, x: i32, y: i32, info: Option<&str>) {
+        unsafe { gl::Translatef(0.0, 0.0, 32.0) };
+        let st = self.st();
+        st.draw_offset = 200.0;
+        st.items.z_offset = 200.0;
+        st.items.render_gui_item_with_glint(ctx, Some(stack), x, y);
+        st.items.render_gui_item_decoration(ctx, Some(stack), x, y, info);
+        st.draw_offset = 0.0;
+        st.items.z_offset = 0.0;
+    }
+
+    /// `renderSlot(slot)`.
+    fn render_slot(&mut self, ctx: &mut Ctx, i: usize) {
+        let (sx, sy) = self.slot_pos(i);
+        let mut stack = self.slot_item(i);
+        let mut highlight = false;
+        let mut info: Option<String> = None;
+        let cursor = self.cursor();
+        let dragged = self.st_ref().is_dragging_item && self.st_ref().dragged_slots.contains(&i);
+        if let (true, Some(cur)) = (dragged, cursor.as_ref()) {
+            if self.st_ref().dragged_slots.len() == 1 {
+                return;
+            }
+            if can_click_drag_into(stack.as_ref(), Some(cur), true) && self.menu_can_click_drag_into(i) {
+                let mut s = cur.copy();
+                highlight = true;
+                let n = self.st_ref().dragged_slots.len();
+                let mode = self.st_ref().click_drag_mode;
+                update_click_drag_stack_size(n, mode, &mut s, stack.as_ref().map_or(0, |s| s.size));
+                if s.size > s.max_size() {
+                    info = Some(format!("\u{a7}e{}", s.max_size()));
+                    s.size = s.max_size();
+                }
+                if s.size > self.slot_max_stack(i) {
+                    info = Some(format!("\u{a7}e{}", self.slot_max_stack(i)));
+                    s.size = self.slot_max_stack(i);
+                }
+                stack = Some(s);
+            } else {
+                self.st().dragged_slots.retain(|&d| d != i);
+                self.update_dragged_stack_remainder();
+            }
+        }
+        {
+            let st = self.st();
+            st.draw_offset = 100.0;
+            st.items.z_offset = 100.0;
+        }
+        let mut skip = false;
+        if stack.is_none() {
+            if let Some(tex) = self.slot_texture(i) {
+                unsafe { gl::Disable(gl::LIGHTING) };
+                ctx.bind_sprite(1, Some(tex));
+                draw_sprite(sx, sy, 16, 16, self.st_ref().draw_offset);
+                unsafe { gl::Enable(gl::LIGHTING) };
+                skip = true;
+            }
+        }
+        if !skip {
+            if highlight {
+                gui::fill(&mut ctx.tess, sx, sy, sx + 16, sy + 16, -2130706433);
+            }
+            unsafe { gl::Enable(gl::DEPTH_TEST) };
+            let st = self.st();
+            st.items.render_gui_item_with_glint(ctx, stack.as_ref(), sx, sy);
+            st.items.render_gui_item_decoration(ctx, stack.as_ref(), sx, sy, info.as_deref());
+        }
+        let st = self.st();
+        st.items.z_offset = 0.0;
+        st.draw_offset = 0.0;
+    }
+
+    /// `updateDraggedStackRemainder()`.
+    fn update_dragged_stack_remainder(&mut self) {
+        let Some(cur) = self.cursor() else { return };
+        if !self.st_ref().is_dragging_item {
+            return;
+        }
+        let mut rem = cur.size;
+        let slots = self.st_ref().dragged_slots.clone();
+        let mode = self.st_ref().click_drag_mode;
+        for &s in &slots {
+            let mut c = cur.copy();
+            let have = self.slot_item(s).map_or(0, |x| x.size);
+            update_click_drag_stack_size(slots.len(), mode, &mut c, have);
+            if c.size > c.max_size() {
+                c.size = c.max_size();
+            }
+            if c.size > self.slot_max_stack(s) {
+                c.size = self.slot_max_stack(s);
+            }
+            rem -= c.size - have;
+        }
+        self.st().dragged_item_remainder = rem;
+    }
+
+    /// `mouseClicked(mouseX, mouseY, button)`.
+    fn container_mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
+        let pick = ctx.options.keys[12].code + 100;
+        let is_pick = button == pick;
+        let slot = self.slot_at(mouse_x, mouse_y);
+        let now = ctx.time_ms();
+        {
+            let st = self.st();
+            st.is_double_clicking = st.clicked_slot == slot && now - st.last_button_click_time < 250 && st.last_clicked_button == button;
+            st.cancel_next_mouse_release = false;
+        }
+        if button == 0 || button == 1 || is_pick {
+            let st = self.st_ref();
+            let outside = mouse_x < st.x || mouse_y < st.y || mouse_x >= st.x + st.background_width || mouse_y >= st.y + st.background_height;
+            let mut id = slot.map_or(-1, |s| self.slot_index(s));
+            if outside {
+                id = -999;
+            }
+            if id != -1 && !self.st_ref().is_dragging_item {
+                if self.cursor().is_none() {
+                    if is_pick {
+                        self.click_slot(slot, id, button, 3);
+                    } else {
+                        let shift = id != -999 && is_shift_down(ctx);
+                        let mut action = 0;
+                        if shift {
+                            self.st().shift_clicked_item = slot.and_then(|s| self.slot_item(s));
+                            action = 1;
+                        } else if id == -999 {
+                            action = 4;
+                        }
+                        self.click_slot(slot, id, button, action);
+                    }
+                    self.st().cancel_next_mouse_release = true;
+                } else {
+                    let st = self.st();
+                    st.is_dragging_item = true;
+                    st.click_drag_button = button;
+                    st.dragged_slots.clear();
+                    if button == 0 {
+                        st.click_drag_mode = 0;
+                    } else if button == 1 {
+                        st.click_drag_mode = 1;
+                    }
+                }
+            }
+        }
+        let st = self.st();
+        st.clicked_slot = slot;
+        st.last_button_click_time = now;
+        st.last_clicked_button = button;
+    }
+
+    /// `mouseDragged(mouseX, mouseY, button, duration)`.
+    fn container_mouse_dragged(&mut self, _ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _button: i32) {
+        let slot = self.slot_at(mouse_x, mouse_y);
+        let cursor = self.cursor();
+        if let (true, Some(s), Some(cur)) = (self.st_ref().is_dragging_item, slot, cursor.as_ref()) {
+            if cur.size > self.st_ref().dragged_slots.len() as i32
+                && can_click_drag_into(self.slot_item(s).as_ref(), Some(cur), true)
+                && self.slot_allows(s, cur)
+                && self.menu_can_click_drag_into(s)
+            {
+                if !self.st_ref().dragged_slots.contains(&s) {
+                    self.st().dragged_slots.push(s);
+                }
+                self.update_dragged_stack_remainder();
+            }
+        }
+    }
+
+    /// `mouseReleased(mouseX, mouseY, button)`.
+    fn container_mouse_released(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
+        let slot = self.slot_at(mouse_x, mouse_y);
+        let st = self.st_ref();
+        let outside = mouse_x < st.x || mouse_y < st.y || mouse_x >= st.x + st.background_width || mouse_y >= st.y + st.background_height;
+        let mut id = slot.map_or(-1, |s| self.slot_index(s));
+        if outside {
+            id = -999;
+        }
+        let double = self.st_ref().is_double_clicking;
+        let collect = slot.filter(|&s| double && button == 0 && self.menu_can_remove_for_pickup_all(s));
+        if let Some(s) = collect {
+            if is_shift_down(ctx) {
+                if let Some(shifted) = self.st_ref().shift_clicked_item.clone() {
+                    for k in 0..self.slot_count() {
+                        // canPickUp is true for every slot here; the same inventory as the double-clicked slot
+                        let item = self.slot_item(k);
+                        if item.is_some() && self.same_inventory(k, s) && can_click_drag_into(item.as_ref(), Some(&shifted), true) {
+                            let idx = self.slot_index(k);
+                            self.click_slot(Some(k), idx, button, 1);
+                        }
+                    }
+                }
+            } else {
+                self.click_slot(slot, id, button, 6);
+            }
+            let st = self.st();
+            st.is_double_clicking = false;
+            st.last_button_click_time = 0;
+        } else {
+            if self.st_ref().is_dragging_item && self.st_ref().click_drag_button != button {
+                let st = self.st();
+                st.is_dragging_item = false;
+                st.dragged_slots.clear();
+                st.cancel_next_mouse_release = true;
+                return;
+            }
+            if self.st_ref().cancel_next_mouse_release {
+                self.st().cancel_next_mouse_release = false;
+                return;
+            }
+            if self.st_ref().is_dragging_item && !self.st_ref().dragged_slots.is_empty() {
+                let mode = self.st_ref().click_drag_mode;
+                self.click_slot(None, -999, pack_click_data(0, mode), 5);
+                for s in self.st_ref().dragged_slots.clone() {
+                    let idx = self.slot_index(s);
+                    self.click_slot(Some(s), idx, pack_click_data(1, mode), 5);
+                }
+                self.click_slot(None, -999, pack_click_data(2, mode), 5);
+            } else if self.cursor().is_some() {
+                if button == ctx.options.keys[12].code + 100 {
+                    self.click_slot(slot, id, button, 3);
+                } else {
+                    let shift = id != -999 && is_shift_down(ctx);
+                    if shift {
+                        self.st().shift_clicked_item = slot.and_then(|s| self.slot_item(s));
+                    }
+                    self.click_slot(slot, id, button, if shift { 1 } else { 0 });
+                }
+            }
+        }
+        if self.cursor().is_none() {
+            self.st().last_button_click_time = 0;
+        }
+        self.st().is_dragging_item = false;
+    }
+
+    /// `var14.inventory == var4.inventory` in the shift double click.
+    fn same_inventory(&self, a: usize, b: usize) -> bool;
+
+    /// `keyPressed(chr, key)`: true when the screen closes (`player.closeMenu()`).
+    fn container_key_pressed(&mut self, ctx: &mut Ctx, key: i32) -> bool {
+        let close = key == crate::keys::ESCAPE || key == ctx.options.keys[9].code;
+        self.move_hovered_slot_to_hotbar(key);
+        if let Some(h) = self.st_ref().hovered {
+            if self.slot_item(h).is_some() {
+                let idx = self.slot_index(h);
+                if key == ctx.options.keys[12].code {
+                    self.click_slot(Some(h), idx, 0, 3);
+                } else if key == ctx.options.keys[8].code {
+                    let data = if is_control_down(ctx) { 1 } else { 0 };
+                    self.click_slot(Some(h), idx, data, 4);
+                }
+            }
+        }
+        close
+    }
+
+    /// `moveHoveredSlotToHotbar(key)`.
+    fn move_hovered_slot_to_hotbar(&mut self, key: i32) -> bool {
+        if self.cursor().is_none() {
+            if let Some(h) = self.st_ref().hovered {
+                for k in 0..9 {
+                    if key == 2 + k {
+                        let idx = self.slot_index(h);
+                        self.click_slot(Some(h), idx, k, 2);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// `GuiElement.drawSprite(x, y, sprite, width, height)` over the whole bound sprite.
+pub fn draw_sprite(x: i32, y: i32, w: i32, h: i32, z: f32) {
+    let (x0, y0, x1, y1) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
+    unsafe {
+        gl::Begin(gl::QUADS);
+        gl::TexCoord2f(0.0, 1.0);
+        gl::Vertex3f(x0, y1, z);
+        gl::TexCoord2f(1.0, 1.0);
+        gl::Vertex3f(x1, y1, z);
+        gl::TexCoord2f(1.0, 0.0);
+        gl::Vertex3f(x1, y0, z);
+        gl::TexCoord2f(0.0, 0.0);
+        gl::Vertex3f(x0, y0, z);
+        gl::End();
+    }
+}

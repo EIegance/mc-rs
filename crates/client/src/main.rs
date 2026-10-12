@@ -7,15 +7,20 @@
 //!
 //! Usage: `mc-client --jar <client.jar> [--gameDir DIR] [--username NAME] [--width 854] [--height 480]`
 
+mod container;
 mod creative;
 mod font;
 mod game;
 mod gui;
+mod inventory_screen;
+mod item_gui_table;
+mod item_render;
 mod keys;
 mod lang;
 mod multiplayer;
 mod options;
 mod options_screens;
+mod player;
 mod render_world;
 mod resources;
 mod screen;
@@ -82,19 +87,62 @@ impl Ctx {
             return;
         }
         let tex = match self.res.get(path).and_then(|b| Image::decode_png(&b)) {
-            Ok(img) => Texture::upload(&img),
+            Ok(img) => {
+                let t = Texture::upload(&img);
+                self.apply_mcmeta(path);
+                t
+            }
             Err(e) => {
                 eprintln!("Failed to load texture {path}: {e}");
-                let mut rgba = Vec::with_capacity(16 * 16 * 4);
-                for i in 0..256 {
-                    let magenta = (i / 16 < 8) == (i % 16 < 8);
-                    rgba.extend_from_slice(if magenta { &[248, 0, 248, 255] } else { &[0, 0, 0, 255] });
-                }
-                Texture::upload(&Image { width: 16, height: 16, rgba })
+                Texture::upload(&missing_image())
             }
         };
         tex.bind();
         self.textures.insert(path.to_string(), tex);
+    }
+
+    /// `SimpleTexture.load`: the `.mcmeta` beside a texture may ask for linear filtering (`blur`) and clamping.
+    fn apply_mcmeta(&mut self, path: &str) {
+        let Ok(meta) = self.res.get(&format!("{path}.mcmeta")) else { return };
+        let Ok(json) = serde_json::from_slice::<serde_json::Value>(&meta) else { return };
+        let flag = |k: &str| json.get("texture").and_then(|t| t.get(k)).and_then(|v| v.as_bool()).unwrap_or(false);
+        let (blur, clamp) = (flag("blur"), flag("clamp"));
+        let filter = if blur { gl::LINEAR } else { gl::NEAREST } as i32;
+        let wrap = if clamp { gl::CLAMP } else { gl::REPEAT } as i32;
+        unsafe {
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, filter);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, filter);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, wrap);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, wrap);
+        }
+    }
+
+    /// Binds one sprite of the blocks (atlas 0) or items (atlas 1) atlas as a texture of its own: the first frame of
+    /// an animated sprite; a missing or unnamed sprite is `missingno` (the magenta and black checkerboard).
+    pub fn bind_sprite(&mut self, atlas: i32, name: Option<&str>) {
+        let key = match name {
+            Some(n) => format!("#sprite/{atlas}/{n}"),
+            None => "#missingno".to_string(),
+        };
+        if let Some(t) = self.textures.get(&key) {
+            t.bind();
+            return;
+        }
+        let dir = if atlas == 0 { "blocks" } else { "items" };
+        let img = name.and_then(|n| self.res.get(&format!("textures/{dir}/{n}.png")).ok()).and_then(|b| Image::decode_png(&b).ok());
+        let img = match img {
+            Some(mut img) => {
+                if img.height > img.width {
+                    img.rgba.truncate((img.width * img.width * 4) as usize);
+                    img.height = img.width;
+                }
+                img
+            }
+            None => missing_image(),
+        };
+        let tex = Texture::upload(&img);
+        tex.bind();
+        self.textures.insert(key, tex);
     }
 
     /// `Minecraft.getTime()`.
@@ -116,6 +164,16 @@ impl Ctx {
     }
 }
 
+/// `TextureUtil.MISSING_DATA`: 16x16, magenta top-left and bottom-right, black elsewhere.
+fn missing_image() -> Image {
+    let mut rgba = Vec::with_capacity(16 * 16 * 4);
+    for i in 0..256 {
+        let magenta = (i / 16 < 8) == (i % 16 < 8);
+        rgba.extend_from_slice(if magenta { &[248, 0, 248, 255] } else { &[0, 0, 0, 255] });
+    }
+    Image { width: 16, height: 16, rgba }
+}
+
 /// `Window` (the GUI scale): the largest scale up to the option (0 = auto) keeping at least 320x240.
 fn scaled(width: i32, height: i32, gui_scale: i32) -> (i32, i32, f64, f64) {
     let gui_scale = if gui_scale == 0 { 1000 } else { gui_scale };
@@ -132,6 +190,8 @@ fn scaled(width: i32, height: i32, gui_scale: i32) -> (i32, i32, f64, f64) {
 enum Input {
     Button { x: i32, y: i32, button: i32, pressed: bool },
     Key { code: i32, chr: char },
+    /// A mouse move while a screen is open (`mouseDragged` while a button is held).
+    Move { x: i32, y: i32 },
 }
 
 struct Gl {
@@ -165,6 +225,15 @@ struct App {
     screenshot: Option<(PathBuf, u32)>,
     /// `--open singleplayer|multiplayer|options|create` (with --screenshot: capture a menu screen).
     open: Option<String>,
+    /// `--gui creative[:TAB]|inventory|survival`: once in the world, open the creative (at a tab) or the survival
+    /// inventory (survival switches the sandbox to survival mode).
+    gui: Option<String>,
+    /// `Screen.lastButton`: the button held since a press inside a screen (-1: none).
+    held_button: i32,
+    /// `--no-tips`: no sandbox controls tip in the top left (screenshots).
+    no_tips: bool,
+    /// `--mouse X,Y` (window pixels from the top left): the cursor stays there (screenshots of hover states).
+    fixed_mouse: bool,
     frames: u32,
 }
 
@@ -205,8 +274,15 @@ impl App {
         }
     }
 
+    /// Closes every open screen (`removed()` on each, the current one first).
+    fn clear_stack(&mut self) {
+        while let Some(mut s) = self.stack.pop() {
+            s.removed();
+        }
+    }
+
     fn open_title(&mut self) {
-        self.stack.clear();
+        self.clear_stack();
         let ctx = self.ctx.as_mut().unwrap();
         self.stack.push(Box::new(title::TitleScreen::new(ctx, &self.random)));
         self.init_top();
@@ -235,7 +311,7 @@ impl App {
 
     /// Back to the game (`openScreen(null)` in a world, then `lockMouse`).
     fn resume(&mut self) {
-        self.stack.clear();
+        self.clear_stack();
         self.set_grab(true);
     }
 
@@ -247,7 +323,9 @@ impl App {
                 self.init_top();
             }
             Action::Back => {
-                self.stack.pop();
+                if let Some(mut s) = self.stack.pop() {
+                    s.removed();
+                }
                 if !self.stack.is_empty() {
                     self.init_top();
                 } else if self.game.is_some() {
@@ -287,7 +365,7 @@ impl App {
                 let saves = worlds::saves_dir(ctx);
                 let sprites = ctx.res.sprite_names("textures/blocks");
                 self.loading = Some(world_load::start(saves, what, colors, ctx.options.fancy_graphics, sprites));
-                self.stack.clear();
+                self.clear_stack();
                 self.stack.push(Box::new(game::LoadingScreen::new(title)));
                 self.init_top();
             }
@@ -334,13 +412,21 @@ impl App {
                 let ctx = self.ctx.as_mut().unwrap();
                 ctx.in_world = true;
                 ctx.world_hardcore = w.hardcore;
-                self.game = Some(game::Game::new(ctx, w));
+                let mut g = game::Game::new(ctx, w);
+                g.show_tips = !self.no_tips && self.gui.is_none();
+                self.game = Some(g);
                 self.resume();
-                // MC_SANDBOX_INVENTORY=1: open the creative inventory at once (for screenshots)
-                if std::env::var("MC_SANDBOX_INVENTORY").is_ok() {
-                    if let Some(g) = self.game.as_ref() {
-                        let screen = creative::CreativeScreen::new(g.hotbar.clone(), g.icon_sheet());
-                        self.handle(Action::Open(Box::new(screen)), event_loop);
+                // --gui ... / MC_SANDBOX_INVENTORY=1: open an inventory at once (for screenshots)
+                let gui = self.gui.clone().or_else(|| std::env::var("MC_SANDBOX_INVENTORY").ok().map(|_| "creative".to_string()));
+                if let (Some(gui), Some(g)) = (gui, self.game.as_ref()) {
+                    // creative:N opens the creative screen at tab N
+                    let (gui, tab) = gui.split_once(':').map_or((gui.as_str(), None), |(a, b)| (a, b.parse().ok()));
+                    if let Some(t) = tab {
+                        creative::set_selected_tab(t);
+                    }
+                    g.player.borrow_mut().creative = gui == "creative";
+                    if gui != "survival" {
+                        self.open_inventory(event_loop);
                     }
                 }
             }
@@ -352,6 +438,24 @@ impl App {
                 self.handle(Action::Open(Box::new(screen)), event_loop);
             }
         }
+    }
+
+    /// The inventory key in the game: the creative screen in creative mode, the survival inventory otherwise
+    /// (`InventoryScreen` / `CreativeInventoryScreen` by `interactionManager.hasCreativeInventory()`).
+    fn open_inventory(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(g) = self.game.as_ref() else { return };
+        if !g.can_edit() {
+            return;
+        }
+        let player = g.player.clone();
+        let creative = player.borrow().creative;
+        let screen: Box<dyn Screen> = if creative {
+            Box::new(creative::CreativeScreen::new(player))
+        } else {
+            Box::new(inventory_screen::InventoryScreen::new(player))
+        };
+        self.set_grab(false);
+        self.handle(Action::Open(screen), event_loop);
     }
 
     /// `Minecraft.resize`: the screen is initialised again for the new scaled size.
@@ -419,11 +523,21 @@ impl App {
                             let mx = x * sw / dw;
                             let my = sh - y * sh / dh - 1;
                             if pressed {
+                                self.held_button = button;
                                 s.mouse_clicked(ctx, mx, my, button)
                             } else {
+                                self.held_button = -1;
                                 s.mouse_released(ctx, mx, my, button);
                                 Action::None
                             }
+                        }
+                        Input::Move { x, y } => {
+                            if self.held_button != -1 {
+                                let mx = x * sw / dw;
+                                let my = sh - y * sh / dh - 1;
+                                s.mouse_dragged(ctx, mx, my, self.held_button);
+                            }
+                            Action::None
                         }
                         Input::Key { code, chr } => s.key_pressed(ctx, chr, code),
                     }
@@ -450,14 +564,12 @@ impl App {
                             g.debug = !g.debug;
                         }
                     }
-                    // E: the creative inventory
-                    18 => {
-                        if let Some(g) = self.game.as_ref() {
-                            if g.can_edit() {
-                                let screen = creative::CreativeScreen::new(g.hotbar.clone(), g.icon_sheet());
-                                self.set_grab(false);
-                                self.handle(Action::Open(Box::new(screen)), event_loop);
-                            }
+                    // the inventory key (E)
+                    c if c == self.ctx.as_ref().unwrap().options.keys[9].code => self.open_inventory(event_loop),
+                    // F4 (sandbox only): switch between creative and survival mode
+                    62 => {
+                        if let Some(g) = self.game.as_mut() {
+                            g.toggle_game_mode();
                         }
                     }
                     // F7: build the showcase in front of the camera
@@ -495,8 +607,9 @@ impl App {
             s.tick(ctx);
         }
         let playing = self.stack.is_empty();
+        let paused = self.stack.last().is_some_and(|s| s.pauses_game());
         if let Some(g) = self.game.as_mut() {
-            g.tick(ctx, playing);
+            g.tick(ctx, playing, paused);
         }
         self.poll_loading(event_loop);
         self.sync_options();
@@ -543,12 +656,15 @@ impl App {
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
         if let Some(g) = self.game.as_ref() {
-            g.render_hud(ctx, sw, sh, partial, self.stack.is_empty());
+            g.render_hud(ctx, sw, sh, partial);
         }
         if let Some(s) = self.stack.last_mut() {
             unsafe { gl::Clear(gl::DEPTH_BUFFER_BIT) };
             s.render(ctx, mouse_x, mouse_y, partial);
         }
+        // the port's world renderer does not reset the lights the inventory screens leave on
+        item_render::lighting::turn_off();
+        unsafe { gl::Disable(item_render::RESCALE_NORMAL) };
         unsafe {
             gl::PopMatrix();
             gl::Flush();
@@ -724,8 +840,14 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.resized(size.width, size.height),
             WindowEvent::CursorMoved { position, .. } => {
+                if self.screenshot.is_some() && self.fixed_mouse {
+                    return;
+                }
                 let h = self.ctx.as_ref().map_or(1, |c| c.display_height);
                 self.mouse = (position.x as i32, h - 1 - position.y as i32);
+                if !self.stack.is_empty() {
+                    self.inputs.push(Input::Move { x: self.mouse.0, y: self.mouse.1 });
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let b = match button {
@@ -846,8 +968,18 @@ fn main() {
         random: mc_jvm::JavaRandom::new(clock_seed()),
         screenshot: arg("--screenshot").map(|p| (p.into(), arg("--frames").and_then(|s| s.parse().ok()).unwrap_or(60))),
         open: arg("--open"),
+        gui: arg("--gui"),
+        held_button: -1,
+        no_tips: args.iter().any(|a| a == "--no-tips"),
+        fixed_mouse: false,
         frames: 0,
     };
+    if let Some((x, y)) = arg("--mouse").and_then(|m| m.split_once(',').map(|(a, b)| (a.parse::<i32>(), b.parse::<i32>()))) {
+        if let (Ok(x), Ok(y)) = (x, y) {
+            app.mouse = (x, height as i32 - 1 - y);
+            app.fixed_mouse = true;
+        }
+    }
     if let Err(e) = event_loop.run_app(&mut app) {
         fatal(&e.to_string());
     }
