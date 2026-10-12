@@ -5,12 +5,15 @@
 //!
 //! Also `PlayerEntity.interact` (D110, D112): feeding animals, shearing a sheep, milking a cow, saddling a pig.
 //!
-//! Not ported (panics): hitting a player, a monster (it would target the player), enchantments (none exist yet),
-//! riding a pig.
+//! A zombie hit by a player (D117): `ZombieEntity.takeDamage` / `MonsterEntity.takeDamage` (the walk target; the
+//! reinforcements' draw on hard), and a monster hitting a player (`MonsterEntity.tryDamage`, [`World::monster_try_damage`]).
+//!
+//! Not ported (panics): hitting a player, a skeleton / creeper / spider (they would target the player), zombie
+//! reinforcements, enchantments (none exist yet), riding a pig.
 
 use super::*;
 use super::mobs::Attacker;
-use crate::entity::{Entity, Loot, MobKind, PlayerEntity};
+use crate::entity::{Entity, EntityBase, LivingBase, Loot, MobKind, PlayerEntity};
 use crate::item::ItemStack;
 
 impl World {
@@ -42,15 +45,30 @@ impl World {
             let attacker = Attacker { id: p.base.id, x: p.base.x, z: p.base.z, player: true };
             let hit = match &mut t {
                 Entity::PathMob(m) => {
-                    if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider) {
-                        panic!("a player attacking a monster is not ported");
+                    if matches!(m.kind, MobKind::Skeleton | MobKind::Creeper | MobKind::Spider) {
+                        panic!("a player attacking a {:?} is not ported", m.kind);
                     }
+                    if m.kind == MobKind::Zombie {
+                        // ZombieEntity.takeDamage -> MonsterEntity.takeDamage -> LivingEntity.takeDamage
+                        let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, total, false, false, None, Some(attacker));
+                        if hit {
+                            // MonsterEntity: no rider or vehicle, not itself: the walk target is the attacker
+                            m.mob.walk_target = Some(attacker.id);
+                            // ZombieEntity: the attack target, else the walk target (just set, alive), else the attacker:
+                            // always a target here. Reinforcements: hard difficulty only (no draw before)
+                            if self.difficulty >= 3 && m.living.random.next_float() < m.living.reinforcements as f32 {
+                                panic!("zombie reinforcements are not ported");
+                            }
+                        }
+                        hit
+                    } else {
                     if m.kind != MobKind::Squid {
                         // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
                         m.fast_movement_cooldown = 60;
                         m.in_love = 0;
                     }
                     Self::living_take_damage_from(self, &mut m.base, &mut m.living, total, false, false, None, Some(attacker))
+                    }
                 }
                 Entity::Bat(b) => Self::living_take_damage_from(self, &mut b.base, &mut b.living, total, false, false, Some(&mut b.roosting), Some(attacker)),
                 Entity::Player(_) => panic!("a player attacking a player is not ported"),
@@ -227,5 +245,25 @@ impl World {
             self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16973824 + 359, amount: 1 });
         }
         self.living_sound(&base, "mob.sheep.shear", 1.0f32, 1.0f32);
+    }
+}
+
+impl World {
+    /// `ZombieEntity.tryDamage(target)` over `MonsterEntity.tryDamage`, for a zombie whose hands are empty (no
+    /// enchantments: no extra damage, knockback or fire aspect, no draws) and a player target: `target.takeDamage(
+    /// DamageSource.mob(this), ATTACK_DAMAGE)`, the thorns of the player's equipment (level 0: no draw), then a burning
+    /// zombie that hit may set the player on fire.
+    pub(super) fn monster_try_damage(&mut self, e: &mut EntityBase, l: &mut LivingBase, kind: MobKind, target: u64) -> bool {
+        assert!(kind == MobKind::Zombie, "a {kind:?} attacking is not ported");
+        let amount = l.attack_damage.expect("a monster has an attack damage") as f32;
+        let Some(Entity::Player(pl)) = self.entity_map.get(&target) else { panic!("a monster attacking something but a player is not ported") };
+        // the player is in the map (the world's entity tick): damage a copy of it and put it back
+        let mut p = pl.clone();
+        let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Mob { id: e.id, x: e.x, z: e.z }, amount);
+        self.entity_map.insert(target, Entity::Player(p));
+        if hit && l.equipment[0].is_none() && e.on_fire_timer > 0 && l.random.next_float() < self.difficulty as f32 * 0.3f32 {
+            panic!("a burning zombie setting its target on fire is not ported");
+        }
+        hit
     }
 }

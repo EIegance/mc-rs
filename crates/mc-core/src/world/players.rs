@@ -237,6 +237,7 @@ impl World {
             p.living.health = (p.living.health + 1.0f32).clamp(0.0, p.living.max_health);
         }
         p.last_bob = p.bob;
+        let (x0, y0, z0) = (p.base.x, p.base.y, p.base.z);
         let (arm_swinging, arm_ticks) = (&mut p.arm_swinging, &mut p.arm_swinging_ticks);
         self.living_mob_tick(&mut p.base, &mut p.living, |_w, e, l| {
             // PlayerEntity.aiTick: LivingEntity.aiTick (farFromPlayerTicks++), then updateArmSwing (duration 6)
@@ -253,6 +254,9 @@ impl World {
             l.attack_animation_progress = *arm_ticks as f32 / 6.0f32;
             l.head_yaw = e.yaw;
         });
+        // PlayerEntity.travel (named moveRelative): the movement statistics of what LivingEntity.travel moved (a knockback)
+        let (dx, dy, dz) = (p.base.x - x0, p.base.y - y0, p.base.z - z0);
+        self.player_movement_stats(p, dx, dy, dz);
         // the movement speed attribute follows the abilities (the base is 0.1F already: unchanged); speed in the air
         p.living.speed_in_air = 0.02f32;
         if p.base.sprinting {

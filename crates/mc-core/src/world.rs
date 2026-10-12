@@ -42,6 +42,7 @@ mod items;
 mod orbs;
 mod spawner;
 mod combat;
+mod targets;
 mod fire;
 pub mod pistons;
 mod random_ticks;

@@ -9,7 +9,7 @@
 #![allow(clippy::manual_clamp, clippy::neg_cmp_op_on_partial_ord)]
 
 use super::*;
-use crate::entity::{Entity, PathMob, MobKind, BatEntity, EntityBase, Goal, GoalSelector, LivingBase, Loot, MobBase};
+use crate::entity::{Entity, PathMob, MobKind, BatEntity, EntityBase, Goal, GoalSelector, LivingBase, Loot, MobBase, TargetGoal, TargetKind, TargetSelector};
 use super::ai::{LookControl, MoveControl, Navigation};
 
 /// What the goals of a passive mob read and change: its kind, breeding age and love timer.
@@ -18,6 +18,9 @@ pub(super) struct AnimalCtx {
     pub kind: MobKind,
     pub age: i32,
     pub in_love: i32,
+    /// `attackTarget` (set by the target selector, which ticks first) and `getSafeFallDistance()` for the path searches.
+    pub attack_target: Option<u64>,
+    pub safe_fall: i32,
 }
 
 /// The adult size of an animal (`setSize` in its constructor).
@@ -323,13 +326,13 @@ impl World {
     }
 
     /// `getSoundPitch()` (not a baby), times the kind's factor.
-    fn living_sound_pitch(l: &mut LivingBase) -> f32 {
+    pub(super) fn living_sound_pitch(l: &mut LivingBase) -> f32 {
         ((l.random.next_float() - l.random.next_float()) * 0.2f32 + if l.baby { 1.5f32 } else { 1.0f32 }) * l.sound_pitch_factor
     }
 
     /// `LivingEntity.applyKnockback(attacker, amount, dx, dz)`: knockback resistance 0 (its `nextDouble` drawn), the
     /// velocity halved and pushed 0.4 away (float length), up by 0.4 at most.
-    fn living_knockback(e: &mut EntityBase, l: &mut LivingBase, dx: f64, dz: f64) {
+    pub(super) fn living_knockback(e: &mut EntityBase, l: &mut LivingBase, dx: f64, dz: f64) {
         if l.random.next_double() < 0.0 {
             return;
         }
@@ -357,16 +360,31 @@ impl World {
                 self.entity_notify(EntityEvent::Stat { player: k, stat: 2023, amount: 1 });
             }
         }
-        if attacker.is_some() && matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper | Loot::Spider) {
-            panic!("killing a monster (the killEnemy achievement) is not ported");
+        if let Some(a) = attacker {
+            // Entity.onKill of the attacker: PlayerEntity.onKill - a monster victim earns the killEnemy achievement
+            // (statistic 5242880 + 13); a skeleton / creeper / spider is not attacked yet
+            if matches!(l.loot, Loot::Skeleton | Loot::Creeper | Loot::Spider) {
+                panic!("killing a skeleton / creeper / spider is not ported");
+            }
+            if matches!(l.loot, Loot::Zombie) && a.player {
+                self.entity_notify(EntityEvent::Stat { player: a.id, stat: 5242880 + 13, amount: 1 });
+            }
         }
         l.dead = true;
         if !l.baby {
             self.living_drops(e, l);
             if l.player_hit_timer > 0 {
                 let r = l.random.next_int_bounded(200);
-                if r < 5 && matches!(l.loot, Loot::Zombie | Loot::Skeleton) {
-                    panic!("a monster's rare drop is not ported");
+                if r < 5 {
+                    match l.loot {
+                        // ZombieEntity.dropRareItem: an iron ingot, a carrot or a potato (dropItem(id, 1))
+                        Loot::Zombie => {
+                            let id = [265, 391, 392][l.random.next_int_bounded(3) as usize];
+                            self.entity_drop_stack(e, crate::item::ItemStack::new(id, 1, 0), 0.0);
+                        }
+                        Loot::Skeleton => panic!("a skeleton's rare drop is not ported"),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -374,7 +392,7 @@ impl World {
     }
 
     /// Whether the entity is alive (`isAlive`: in the world, not removed, health above 0 for living ones).
-    fn entity_alive(&self, id: u64) -> bool {
+    pub(super) fn entity_alive(&self, id: u64) -> bool {
         match self.entity_map.get(&id) {
             Some(Entity::Player(p)) => !p.base.removed && p.living.health > 0.0,
             Some(Entity::PathMob(m)) => !m.base.removed && m.living.health > 0.0,
@@ -1219,6 +1237,14 @@ impl World {
         nav.can_float = !matches!(kind, MobKind::Chicken) && !monster;
         nav.can_open_doors = kind == MobKind::Zombie;
         nav.can_swim = true;
+        let melee = |target_type: Option<TargetKind>, speed: f64, pause_when_idle: bool| Goal::MeleeAttack {
+            target_type,
+            speed,
+            pause_when_idle,
+            attack_cooldown: 0,
+            update_countdown: 0,
+            path: None,
+        };
         let wander = |speed| Goal::WanderAround { speed, target: (0.0, 0.0, 0.0) };
         let look_around = || Goal::LookAround { dx: 0.0, dz: 0.0, time: 0 };
         let goals: Vec<(i32, Goal)> = match kind {
@@ -1271,8 +1297,8 @@ impl World {
             MobKind::Zombie => vec![
                 (0, Goal::Swim),
                 (1, Goal::BreakDoor),
-                (2, Goal::MeleeAttack),
-                (3, Goal::MeleeAttack),
+                (2, melee(Some(TargetKind::Player), 1.0, false)),
+                (3, melee(Some(TargetKind::Villager), 1.0, true)),
                 (4, Goal::MoveTowardsRestriction),
                 (5, Goal::WanderThroughVillageAtNight),
                 (6, wander(1.0)),
@@ -1287,17 +1313,27 @@ impl World {
                 (5, wander(1.0)),
                 (6, Goal::LookAtPlayer { range: 8.0, target: None, look_time: 0 }),
                 (6, look_around()),
-                (4, Goal::MeleeAttack),
+                (4, melee(Some(TargetKind::Player), 1.2, false)),
             ],
             MobKind::Creeper => vec![
                 (1, Goal::Swim),
                 (2, Goal::CreeperIgnite),
                 (3, Goal::FleeOcelot),
-                (4, Goal::MeleeAttack),
+                (4, melee(None, 1.0, false)),
                 (5, wander(0.8)),
                 (6, Goal::LookAtPlayer { range: 8.0, target: None, look_time: 0 }),
                 (6, look_around()),
             ],
+        };
+        // the target goals (`TargetSelector`): zombie revenge (calling the others), players, villagers; skeleton revenge and
+        // players; creeper players and revenge
+        let revenge = |call_others| TargetGoal::Revenge { call_others, last_attacked_time: 0, time_without_visibility: 0 };
+        let active = |kind, check_visibility| TargetGoal::ActiveTarget { kind, chance: 0, check_visibility, target: None, time_without_visibility: 0 };
+        let targets: Vec<(i32, TargetGoal)> = match kind {
+            MobKind::Zombie => vec![(1, revenge(true)), (2, active(TargetKind::Player, true)), (2, active(TargetKind::Villager, false))],
+            MobKind::Skeleton => vec![(1, revenge(false)), (2, active(TargetKind::Player, true))],
+            MobKind::Creeper => vec![(1, active(TargetKind::Player, true)), (2, revenge(false))],
+            _ => Vec::new(),
         };
         base.set_position(x, y, z);
         PathMob {
@@ -1309,6 +1345,7 @@ impl World {
             mv: MoveControl::default(),
             look: LookControl::default(),
             goals: GoalSelector { goals, active: Vec::new(), ticks: 0 },
+            targets: TargetSelector { goals: targets, active: Vec::new(), ticks: 0 },
             flap_progress: 0.0,
             flap_speed: 0.0,
             last_flap_speed: 0.0,
@@ -1420,7 +1457,7 @@ impl World {
             MobKind::Creeper | MobKind::Spider => self.zombie_mob_tick_head(&mut c.base, &mut c.living, false),
             _ => {}
         }
-        let PathMob { base, living, mob, nav, mv, look, goals, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, .. } = c;
+        let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, .. } = c;
         self.living_mob_tick(base, living, |w, e, l| {
             if l.water_mob {
                 // SquidEntity.aiTick (ending with checkDespawn), then headYaw = yaw
@@ -1442,8 +1479,8 @@ impl World {
                     _ => None,
                 }).expect("a sheep eats grass");
             }
-            let mut ax = AnimalCtx { kind, age: *age, in_love: *in_love };
-            w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, &mut ax);
+            let mut ax = AnimalCtx { kind, age: *age, in_love: *in_love, attack_target: None, safe_fall: 3 };
+            w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, targets, &mut ax);
             *age = ax.age;
             *in_love = ax.in_love;
         });
@@ -1774,12 +1811,16 @@ impl World {
         mv: &mut MoveControl,
         look: &mut LookControl,
         g: &mut GoalSelector,
+        ts: &mut TargetSelector,
         ax: &mut AnimalCtx,
     ) {
         l.far_from_player_ticks += 1;
         self.check_despawn(e, l);
-        // sensing cleared; no target goals
+        // sensing cleared (the visibility cache is not modelled, see targets.rs); the target selector, then the goals
         m.target_selector_ticks += 1;
+        self.target_selector_tick(e, l, m, nav, ax.kind, ts);
+        ax.attack_target = m.attack_target;
+        ax.safe_fall = self.mob_safe_fall(l, m.attack_target);
         self.goal_selector_tick(e, l, m, nav, look, g, ax);
         self.nav_tick(e, l, nav, mv);
         // AnimalEntity.mobAiTick
@@ -1828,7 +1869,7 @@ impl World {
             }
         }
         for i in to_start {
-            self.goal_start(e, l, nav, &mut g.goals[i].1);
+            self.goal_start(e, l, nav, &mut g.goals[i].1, ax);
         }
         let active = g.active.clone();
         for i in active {
@@ -1847,7 +1888,7 @@ impl World {
                     // setLookatValues(mate, 10, 40); moveTo(mate) every tick; after 60 ticks within 3 the child
                     look.look_at(x, y + eye as f64, z, 10.0, 40.0);
                     let s = *speed;
-                    self.nav_move_to_entity(e, l, nav, (x, min_y, z), s, 3);
+                    self.nav_move_to_entity(e, l, nav, (x, min_y, z), s, ax.safe_fall);
                     *timer += 1;
                     let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
                     if *timer >= 60 && dx * dx + dy * dy + dz * dz < 9.0 {
@@ -1862,7 +1903,7 @@ impl World {
                         let o = self.entity_map[&id].base();
                         let target = (o.x, o.shape.min_y, o.z);
                         let s = *speed;
-                        self.nav_move_to_entity(e, l, nav, target, s, 3);
+                        self.nav_move_to_entity(e, l, nav, target, s, ax.safe_fall);
                     }
                 }
                 Goal::LookAtPlayer { target, look_time, .. } => {
@@ -1879,7 +1920,30 @@ impl World {
                         nav.path = None;
                     } else {
                         let s = *speed;
-                        self.nav_move_to_entity(e, l, nav, (x, min_y, z), s, 3);
+                        self.nav_move_to_entity(e, l, nav, (x, min_y, z), s, ax.safe_fall);
+                    }
+                }
+                Goal::MeleeAttack { speed, pause_when_idle, attack_cooldown, update_countdown, .. } => {
+                    let t = m.attack_target.expect("active with a target");
+                    let (tx, ty, tz, eye, min_y, tw) = self.target_body(t).expect("an alive target has a body");
+                    // setLookatValues(target, 30, 30): a living entity's eyes
+                    look.look_at(tx, ty + eye as f64, tz, 30.0, 30.0);
+                    let (pause, s) = (*pause_when_idle, *speed);
+                    if pause || self.mob_can_see(e, l, t) {
+                        *update_countdown -= 1;
+                        if *update_countdown <= 0 {
+                            *update_countdown = 4 + l.random.next_int_bounded(7);
+                            self.nav_move_to_entity(e, l, nav, (tx, min_y, tz), s, ax.safe_fall);
+                        }
+                    }
+                    *attack_cooldown = (*attack_cooldown - 1).max(0);
+                    let w = e.width;
+                    let reach = (w * 2.0f32 * (w * 2.0f32) + tw) as f64;
+                    let (dx, dy, dz) = (e.x - tx, e.y - min_y, e.z - tz);
+                    if !(dx * dx + dy * dy + dz * dz > reach) && *attack_cooldown <= 0 {
+                        *attack_cooldown = 20;
+                        assert!(l.equipment[0].is_none(), "a zombie / skeleton attacking with an item in hand (swing, enchantments) is not ported");
+                        self.monster_try_damage(e, l, ax.kind, t);
                     }
                 }
                 Goal::LookAround { dx, dz, time } => {
@@ -2153,9 +2217,22 @@ impl World {
                 assert!(self.get_block(floor_d(e.x), floor_d(e.y + 1.0), floor_d(e.z)) != 64, "a zombie breaking a door is not ported");
                 false
             }
-            // no attack target; in the (absent) village restriction; no villages; fuse direction -1 and no target;
-            // no ocelots
-            Goal::MeleeAttack | Goal::MoveTowardsRestriction | Goal::WanderThroughVillageAtNight | Goal::CreeperIgnite | Goal::FleeOcelot => {
+            // MeleeAttackGoal.canStart: an alive attack target of the goal's class, and a path to it
+            Goal::MeleeAttack { target_type, path, .. } => {
+                let Some(t) = ax.attack_target else { return false };
+                if !self.entity_alive(t) {
+                    return false;
+                }
+                let assignable = matches!((*target_type, self.entity_map.get(&t)), (None, _) | (Some(TargetKind::Player), Some(Entity::Player(_))));
+                if !assignable {
+                    return false;
+                }
+                let (tx, _, tz, _, min_y, _) = self.target_body(t).expect("an alive target has a body");
+                *path = self.nav_find_path_entity(e, l, nav, (tx, min_y, tz), ax.safe_fall);
+                path.is_some()
+            }
+            // in the (absent) village restriction; no villages; fuse direction -1 and no target; no ocelots
+            Goal::MoveTowardsRestriction | Goal::WanderThroughVillageAtNight | Goal::CreeperIgnite | Goal::FleeOcelot => {
                 false
             }
             Goal::AvoidSunlight => self.ambient_darkness < 4,
@@ -2194,8 +2271,16 @@ impl World {
     }
 
     fn goal_should_continue(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &mut Goal, ax: &AnimalCtx) -> bool {
-        let _ = ax;
         match goal {
+            // MeleeAttackGoal.shouldContinue: the target lives; a goal that does not pause when idle needs a path left
+            // (isValidGoalTarget: no restriction)
+            Goal::MeleeAttack { pause_when_idle, .. } => {
+                let Some(t) = ax.attack_target else { return false };
+                if !self.entity_alive(t) {
+                    return false;
+                }
+                !*pause_when_idle && !nav.is_done() || *pause_when_idle
+            }
             Goal::AnimalBreed { mate, timer, .. } => {
                 let m = mate.expect("started with a mate");
                 self.entity_alive(m) && matches!(self.entity_map.get(&m), Some(Entity::PathMob(o)) if o.in_love > 0) && *timer < 60
@@ -2248,11 +2333,12 @@ impl World {
             Goal::LookAtPlayer { target, .. } => *target = None,
             Goal::EatGrass { timer } => *timer = 0,
             Goal::AvoidSunlight => nav.avoid_sunlight = false,
+            Goal::MeleeAttack { .. } => nav.path = None,
             _ => {}
         }
     }
 
-    fn goal_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, goal: &mut Goal) {
+    fn goal_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, goal: &mut Goal, ax: &AnimalCtx) {
         match goal {
             Goal::AnimalBreed { .. } => {}
             Goal::FollowParent { delay, .. } => *delay = 0,
@@ -2267,11 +2353,11 @@ impl World {
             Goal::Swim => {}
             Goal::EscapeDanger { speed, target } => {
                 let ((x, y, z), s) = (*target, *speed);
-                self.nav_move_to(e, l, nav, x, y, z, s, 3);
+                self.nav_move_to(e, l, nav, x, y, z, s, ax.safe_fall);
             }
             Goal::WanderAround { speed, target } => {
                 let ((x, y, z), s) = (*target, *speed);
-                self.nav_move_to(e, l, nav, x, y, z, s, 3);
+                self.nav_move_to(e, l, nav, x, y, z, s, ax.safe_fall);
             }
             Goal::LookAround { dx, dz, time } => {
                 let a = std::f64::consts::PI * 2.0 * l.random.next_double();
@@ -2281,9 +2367,15 @@ impl World {
                 *time = 20 + l.random.next_int_bounded(20);
             }
             Goal::AvoidSunlight => nav.avoid_sunlight = true,
+            Goal::MeleeAttack { speed, update_countdown, path, .. } => {
+                let p = path.clone().expect("started with a path");
+                let s = *speed;
+                self.nav_move_along(e, l, nav, p, s);
+                *update_countdown = 0;
+            }
             Goal::EscapeSunlight { target } => {
                 let (x, y, z) = *target;
-                self.nav_move_to(e, l, nav, x, y, z, 1.0, 3);
+                self.nav_move_to(e, l, nav, x, y, z, 1.0, ax.safe_fall);
             }
             Goal::EatGrass { timer } => {
                 *timer = 40;

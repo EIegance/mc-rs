@@ -561,16 +561,22 @@ impl World {
     /// else `moveAlong`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn nav_move_to_entity(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, target: (f64, f64, f64), speed: f64, safe_fall: i32) -> bool {
-        if !self.nav_can_update(e, l, nav) {
-            return false;
-        }
-        let range = nav.follow_range as f32;
-        let Some(path) = self.find_path_to_entity(e, l.in_water, nav, target, range, safe_fall) else { return false };
+        let Some(path) = self.nav_find_path_entity(e, l, nav, target, safe_fall) else { return false };
         self.nav_move_along(e, l, nav, path, speed)
     }
 
+    /// `PathNavigation.findPath(entity)`: no path unless on the ground (or swimming); else the search to the target's x,
+    /// box bottom, z (`target`) within the follow range.
+    pub(super) fn nav_find_path_entity(&mut self, e: &EntityBase, l: &LivingBase, nav: &Navigation, target: (f64, f64, f64), safe_fall: i32) -> Option<Path> {
+        if !self.nav_can_update(e, l, nav) {
+            return None;
+        }
+        let range = nav.follow_range as f32;
+        self.find_path_to_entity(e, l.in_water, nav, target, range, safe_fall)
+    }
+
     /// `PathNavigation.moveAlong(path, speed)` for a path that was found.
-    fn nav_move_along(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, path: Path, speed: f64) -> bool {
+    pub(super) fn nav_move_along(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, path: Path, speed: f64) -> bool {
         if !nav.path.as_ref().is_some_and(|p| p.same_nodes(&path)) {
             nav.path = Some(path);
         }

@@ -381,9 +381,12 @@ impl World {
 }
 
 
-/// A damage source the player can take (only those without an attacker are ported).
+/// A damage source the player can take (those without an attacker, and a mob's).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PlayerDamage {
+    /// `DamageSource.mob(mob)`: an entity damage source scaled with the difficulty, exhaustion 0.3; the attacker's id and
+    /// position (the knockback points away from it).
+    Mob { id: u64, x: f64, z: f64 },
     /// `DamageSource.OUT_OF_WORLD`: bypasses armour (no exhaustion) and invulnerability.
     OutOfWorld,
     /// `DamageSource.FALL`: bypasses armour.
@@ -395,15 +398,17 @@ impl PlayerDamage {
         match self {
             PlayerDamage::OutOfWorld => "death.attack.outOfWorld",
             PlayerDamage::Fall => "death.attack.fall",
+            PlayerDamage::Mob { .. } => panic!("a player killed by a mob is not ported"),
         }
     }
 }
 
 impl World {
-    /// `ServerPlayerEntity.takeDamage` -> `PlayerEntity.takeDamage` -> `LivingEntity.takeDamage` for a source with no
-    /// attacker: spawn protection (not against the void), the invulnerability window, `applyDamage` (the damage-taken
-    /// stat), the hurt status, `markDamaged`, the hurt or death sound (to the others), `die`.
-    pub fn player_take_damage(&mut self, p: &mut PlayerEntity, source: PlayerDamage, amount: f32) -> bool {
+    /// `ServerPlayerEntity.takeDamage` -> `PlayerEntity.takeDamage` -> `LivingEntity.takeDamage`: spawn protection (not
+    /// against the void), the difficulty scaling of a mob's damage, the damage-taken statistic (before the window), the
+    /// invulnerability window, `applyDamage`, the attacker (`setAttacker`, the knockback away from it), the hurt status,
+    /// `markDamaged`, the hurt or death sound (to the others), `die`.
+    pub fn player_take_damage(&mut self, p: &mut PlayerEntity, source: PlayerDamage, mut amount: f32) -> bool {
         // isInvulnerable (the entity flag) / abilities.invulnerable unless the source bypasses it
         if p.base.invulnerable || p.abilities.invulnerable && source != PlayerDamage::OutOfWorld {
             return false;
@@ -412,14 +417,31 @@ impl World {
         if p.spawn_protection_ticks > 0 && source != PlayerDamage::OutOfWorld {
             return false;
         }
-        let l = &mut p.living;
-        l.far_from_player_ticks = 0;
-        if l.health <= 0.0 {
+        p.living.far_from_player_ticks = 0;
+        if p.living.health <= 0.0 {
             return false;
+        }
+        // (a sleeping player would wake up: no beds are ported)
+        // DamageSource.isScaledWithDifficulty: a living attacker that is not a player
+        if matches!(source, PlayerDamage::Mob { .. }) {
+            if self.difficulty == 0 {
+                amount = 0.0;
+            }
+            if self.difficulty == 1 {
+                amount = amount / 2.0f32 + 1.0f32;
+            }
+            if self.difficulty == 3 {
+                amount = amount * 3.0f32 / 2.0f32;
+            }
         }
         if amount == 0.0 {
             return false;
         }
+        // incrementStat(DAMAGE_TAKEN, Math.round(amount * 10)), before LivingEntity.takeDamage
+        let id = p.base.id;
+        self.entity_notify(EntityEvent::Stat { player: id, stat: 2021, amount: (amount * 10.0f32 + 0.5f32).floor() as i32 });
+        let l = &mut p.living;
+        l.far_from_player_ticks = 0;
         l.walk_animation_speed = 1.5;
         let mut fresh = true;
         if l.invulnerable_timer as f32 > 20.0f32 / 2.0f32 {
@@ -427,25 +449,41 @@ impl World {
                 return false;
             }
             let d = amount - l.last_damage_taken;
-            self.player_apply_damage(p, d);
+            self.player_apply_damage(p, source, d);
             p.living.last_damage_taken = amount;
             fresh = false;
         } else {
-            p.living.last_damage_taken = amount;
-            p.living.prev_health = p.living.health;
-            p.living.invulnerable_timer = 20;
-            self.player_apply_damage(p, amount);
+            l.last_damage_taken = amount;
+            l.prev_health = l.health;
+            l.invulnerable_timer = 20;
+            self.player_apply_damage(p, source, amount);
             p.living.damaged_timer = 10;
             p.living.damaged_time = 10;
         }
         p.living.damaged_swing_dir = 0.0;
+        // setAttacker(the attacking mob): a mob is not a player (no hit timer)
+        if let PlayerDamage::Mob { id: a, .. } = source {
+            p.living.attacker = Some(a);
+            p.living.last_attacked_time = p.base.ticks;
+        }
         let nid = p.base.network_id;
         if fresh {
             self.entity_notify(EntityEvent::Status { entity: nid, status: 2 });
             // markDamaged: knockback resistance 0
-            p.living.random.next_double();
-            p.base.damaged = true;
-            p.living.damaged_swing_dir = ((self.math_random.next_double() * 2.0) as i32 * 180) as f32;
+            p.base.damaged = p.living.random.next_double() >= 0.0;
+            match source {
+                PlayerDamage::Mob { x, z, .. } => {
+                    let mut dx = x - p.base.x;
+                    let mut dz = z - p.base.z;
+                    while dx * dx + dz * dz < 1.0E-4 {
+                        dx = (self.math_random.next_double() - self.math_random.next_double()) * 0.01;
+                        dz = (self.math_random.next_double() - self.math_random.next_double()) * 0.01;
+                    }
+                    p.living.damaged_swing_dir = (mc_jvm::strict_trig::atan2(dz, dx) * 180.0 / std::f32::consts::PI as f64) as f32 - p.base.yaw;
+                    Self::living_knockback(&mut p.base, &mut p.living, dx, dz);
+                }
+                _ => p.living.damaged_swing_dir = ((self.math_random.next_double() * 2.0) as i32 * 180) as f32,
+            }
         }
         if p.living.health <= 0.0 {
             if fresh {
@@ -466,23 +504,37 @@ impl World {
         self.entity_notify(EntityEvent::Sound { name, x, y, z, volume: 1.0f32, pitch, except: Some(nid) });
     }
 
-    /// `PlayerEntity.applyDamage` for a source that bypasses armour: absorption first, then health, the damage tracker
-    /// (its death message) and the damage-taken statistic (tenths, rounded).
-    fn player_apply_damage(&mut self, p: &mut PlayerEntity, damage: f32) {
+    /// `PlayerEntity.applyDamage`: a sword block (not ported), the armour (a mob's damage is reduced by it; none worn),
+    /// absorption first, then - with `addFatigue(source.getExhaustion())` first - health.
+    fn player_apply_damage(&mut self, p: &mut PlayerEntity, source: PlayerDamage, mut damage: f32) {
         if p.abilities.invulnerable {
             return;
+        }
+        let mut exhaustion = 0.0f32;
+        if let PlayerDamage::Mob { .. } = source {
+            // DamageSource.mob: bypassesArmor false, exhaustion 0.3F
+            exhaustion = 0.3f32;
+            if let Some(slot) = p.item_in_use {
+                if p.inventory.items[slot].as_ref().is_some_and(|s| matches!(s.id, 267 | 268 | 272 | 276 | 283)) {
+                    panic!("a player blocking with a sword when hit is not ported");
+                }
+            }
+            assert!(p.inventory.armor.iter().all(|a| a.is_none()), "a player with armour being hit (armour reduction and wear) is not ported");
+            // getDamageAfterArmor: (25 - armour protection) / 25, with no armour worn
+            let protection = 0;
+            let f = damage * (25 - protection) as f32;
+            damage = f / 25.0f32;
+            // the effects and enchantment protection: none (its static Random's nextInt(1) is unobservable)
         }
         let l = &mut p.living;
         let rest = (damage - l.absorption).max(0.0);
         l.absorption = (l.absorption - (damage - rest)).max(0.0);
         if rest != 0.0 {
-            // addFatigue(source.getExhaustion()): 0 for these sources
+            // addFatigue: not for an invulnerable player (returned above); HungerManager.addExhaustion caps at 40
+            p.exhaustion = (p.exhaustion + exhaustion).min(40.0f32);
+            let l = &mut p.living;
             let h = l.health;
             l.health = (h - rest).clamp(0.0, l.max_health);
-            if rest < 3.4028235E37f32 {
-                let id = p.base.id;
-                self.entity_notify(EntityEvent::Stat { player: id, stat: 2021, amount: (rest * 10.0f32 + 0.5f32).floor() as i32 });
-            }
         }
     }
 

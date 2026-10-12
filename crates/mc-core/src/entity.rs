@@ -482,7 +482,9 @@ pub enum Goal {
     LookAround { dx: f64, dz: f64, time: i32 },
     EatGrass { timer: i32 },
     BreakDoor,
-    MeleeAttack,
+    /// `MeleeAttackGoal(mob, targetType, speed, pauseWhenMobIdle)`: the target class it accepts (None: any), the
+    /// attack cooldown (not reset by start / stop), the path-update countdown and the path found by `canStart`.
+    MeleeAttack { target_type: Option<TargetKind>, speed: f64, pause_when_idle: bool, attack_cooldown: i32, update_countdown: i32, path: Option<crate::world::ai::Path> },
     /// `WanderThroughVillageGoal` (move towards the restriction).
     MoveTowardsRestriction,
     WanderThroughVillageAtNight,
@@ -506,11 +508,36 @@ impl Goal {
             | Goal::CreeperIgnite
             | Goal::FleeOcelot => 1,
             Goal::PlayerControl | Goal::EatGrass { .. } => 7,
-            Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack => 3,
+            Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack { .. } => 3,
             Goal::FollowParent { .. } | Goal::BreakDoor | Goal::AvoidSunlight => 0,
             Goal::LookAtPlayer { .. } => 2,
         }
     }
+}
+
+/// The class a target goal / melee goal accepts: players, or villagers (none exist in the port).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetKind {
+    Player,
+    Villager,
+}
+
+/// A goal of the target selector (`targetSelector`; all have control bits 1): `TrackTargetGoal`'s state
+/// (`checkVisibility`, `timeWithoutVisibility`; `checkCanNavigate` is false for every goal ported) with the goal's own.
+#[derive(Clone, Debug)]
+pub enum TargetGoal {
+    /// `RevengeGoal(mob, callOthersForRevenge)`: `lastAttackedTime` (0).
+    Revenge { call_others: bool, last_attacked_time: i32, time_without_visibility: i32 },
+    /// `ActiveTargetGoal(mob, class, chance, checkVisibility)`: the remembered candidate.
+    ActiveTarget { kind: TargetKind, chance: i32, check_visibility: bool, target: Option<u64>, time_without_visibility: i32 },
+}
+
+/// The target selector: the same `GoalSelector.tick` logic over [`TargetGoal`]s.
+#[derive(Clone, Debug, Default)]
+pub struct TargetSelector {
+    pub goals: Vec<(i32, TargetGoal)>,
+    pub active: Vec<usize>,
+    pub ticks: i32,
 }
 
 /// `GoalSelector`: (priority, goal) in insertion order, the active goals (indices, in activation order), the tick
@@ -565,6 +592,7 @@ pub struct PathMob {
     pub mv: crate::world::ai::MoveControl,
     pub look: crate::world::ai::LookControl,
     pub goals: GoalSelector,
+    pub targets: TargetSelector,
     pub flap_progress: f32,
     pub flap_speed: f32,
     pub last_flap_speed: f32,
@@ -965,6 +993,9 @@ pub struct MobBase {
     /// `BodyControl.lastHeadYaw`, `activeTicks`.
     pub body_last_head_yaw: f32,
     pub body_active_ticks: i32,
+    /// `MobEntity.attackTarget` and `PathFinderMobEntity.walkTarget` (entity ids).
+    pub attack_target: Option<u64>,
+    pub walk_target: Option<u64>,
 }
 
 /// `BatEntity`: 0.5 x 0.9, 6 health; roosts under a solid block, else flies at a random hang position.
