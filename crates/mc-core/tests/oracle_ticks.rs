@@ -1216,6 +1216,8 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     // as the probe: the LCG (unseeded in vanilla) gets a known value in every suite
     world.random_tick_lcg = TICK_LCG;
     if player {
+        // the player suites' server.properties: spawn-animals (and spawn-monsters) false - the spawner does nothing
+        world.spawn_animals = false;
         world.ambient_sound_cooldown = TICK_SOUND_COOLDOWN;
         let (sx, sz) = (started.spawn.0, started.spawn.2);
         let mut sy = 255;

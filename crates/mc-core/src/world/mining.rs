@@ -240,6 +240,11 @@ impl World {
 
     /// `World.isUnobstructed(box, ignore)`: no entity that blocks building (living ones, falling blocks, primed TNT)
     /// is in the box.
+    /// `World.isUnobstructed(box)`.
+    pub(super) fn is_unobstructed_pub(&self, b: &crate::entity::Aabb) -> bool {
+        self.is_unobstructed(b, u64::MAX)
+    }
+
     fn is_unobstructed(&self, b: &crate::entity::Aabb, ignore: u64) -> bool {
         for id in self.entities_in_box(None, b) {
             let Some(e) = self.entity_map.get(&id) else { continue };

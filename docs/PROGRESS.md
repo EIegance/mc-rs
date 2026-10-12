@@ -3,7 +3,7 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
-## Session 38 — 2026-10-12: damage, death, eating, furnaces, experience orbs, animals around players (D102-D107)
+## Session 38 — 2026-10-12: damage, death, eating, furnaces, experience orbs, animals around players, natural spawning (D102-D108)
 
 ### What changed
 - Player damage, death and respawn (D102), containers scattering their contents (D103), eating (D104), furnaces (D105).
@@ -11,6 +11,8 @@
   drop real orbs. Per-tick entity state records (`estate`) in the orbs / tempt suites.
 - Animals around players (D107, suite `worldtempt`): look-at-player and tempt goals, paths to an entity, ambient /
   step / swim / fizz sounds sent, two tracker fixes (jump's `velocityDirty`, `lastHeadYaw` on AddMob).
+- Natural spawning (D108, suite `worldspawning`): `NaturalSpawner.tick` for animals, bats and squid, with the
+  spawner map's identity hashes from the probe; squid despawning, push velocity flags, bat take-off events.
 
 ### Verified
 - `oracle_death`, `oracle_breakchest`, `oracle_eat`, `oracle_furnace`, `oracle_orbs`, `oracle_tempt`: every packet on
@@ -22,13 +24,12 @@
   dyed armour, maps).
 
 ### Not done / known gaps
-- Natural mob spawning (`NaturalSpawner.tick`; the probe turns `doMobSpawning` off), monsters targeting players,
+- Monsters' natural spawning (slimes, endermen, skeleton bows, spider jockeys), monsters targeting players,
   attacks and knockback, mob deaths' experience, status effects, beds, the Nether in mc_serve, structure data.
 
 ### Next 3 steps
 1. Re-run the menu / interact / chat / crafting survivors against every mc-server suite; strengthen or explain.
-2. Natural spawning (`NaturalSpawner.tick`: the chunk set as a HashMap, caps, the 400-tick creature pass, bats and
-   squid every tick) with a probe that keeps `doMobSpawning` on.
+2. Monsters at night: their natural spawning (needs slimes, endermen, skeleton bows) and targeting players.
 3. Player attacks (`UseEntity`): damage, knockback, mob death drops and experience; then monsters targeting players.
 
 ## Session 37 — 2026-10-12: the real client joins; multiplayer play basics; worlds and players on disk (D88-D101)

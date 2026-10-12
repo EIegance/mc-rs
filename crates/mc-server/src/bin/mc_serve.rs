@@ -121,6 +121,8 @@ fn main() {
     world.ambient_sound_cooldown = r.next_int_bounded(12000);
     // the container blocks' own Randoms (unseeded in the original)
     world.container_seed = r.next_long();
+    // World.getCalendar() (bats near Halloween): today's date, in UTC (the original uses the local time zone)
+    world.calendar = civil_date(t.div_euclid(1_000_000_000).div_euclid(86_400));
     world.init_weather_and_darkness();
     let mut server = Server::new(world, view, max, 16);
     server.net().net_mode = true;
@@ -176,3 +178,18 @@ fn main() {
         }
     }
 }
+
+/// (month, day) of the day `days` after 1970-01-01 (the proleptic Gregorian calendar).
+fn civil_date(days: i64) -> (i32, i32) {
+    // Howard Hinnant's days_from_civil, inverted
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (m as i32, d as i32)
+}
+

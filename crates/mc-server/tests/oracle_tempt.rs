@@ -12,6 +12,8 @@ use mc_core::entity::{Entity, MobKind};
 fn tempt_matches_oracle() {
     let mut run = start("worldtempt.golden");
     run.server.world.spawn_animals = true;
+    // the probe turns the gamerule doMobSpawning off before the first tick
+    run.server.world.do_mob_spawning = false;
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }

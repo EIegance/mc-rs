@@ -419,10 +419,13 @@ impl World {
                 dz *= 0.05f32 as f64;
                 dx *= (1.0f32 - 0.0f32) as f64;
                 dz *= (1.0f32 - 0.0f32) as f64;
+                // addVelocity (both ways) marks the velocity dirty
                 o.velocity_x += -dx;
                 o.velocity_z += -dz;
+                o.velocity_dirty = true;
                 e.velocity_x += dx;
                 e.velocity_z += dz;
+                e.velocity_dirty = true;
             }
         }
     }
@@ -800,13 +803,19 @@ impl World {
     /// `BatEntity.serverTickAi` after the mob's.
     fn bat_server_tick_ai(&mut self, e: &mut EntityBase, l: &mut LivingBase, roosting: &mut bool, hang: &mut Option<(i32, i32, i32)>) {
         if *roosting {
+            let takeoff = EntityEvent::WorldEvent { event: 1015, x: e.x as i32, y: e.y as i32, z: e.z as i32, data: 0 };
             if !self.is_solid_block(floor_d(e.x), e.y as i32 + 1, floor_d(e.z)) {
                 *roosting = false;
-                // (world event 1015: a sound for the clients)
-            } else if l.random.next_int_bounded(200) == 0 {
-                l.head_yaw = l.random.next_int_bounded(360) as f32;
+                self.entity_notify(takeoff);
+            } else {
+                if l.random.next_int_bounded(200) == 0 {
+                    l.head_yaw = l.random.next_int_bounded(360) as f32;
+                }
+                if self.nearest_player(e.x, e.y, e.z, 4.0).is_some() {
+                    *roosting = false;
+                    self.entity_notify(takeoff);
+                }
             }
-            // (no player within 4 blocks)
         } else {
             if let Some((hx, hy, hz)) = *hang {
                 if self.get_block(hx, hy, hz) != 0 || hy < 1 {
@@ -847,6 +856,10 @@ impl World {
     }
 
     /// `World.containsLiquid(box)`: any liquid block in the box's blocks (one more below a negative minimum).
+    pub(super) fn contains_liquid_pub(&mut self, b: &crate::entity::Aabb) -> bool {
+        self.contains_liquid(b)
+    }
+
     fn contains_liquid(&mut self, b: &crate::entity::Aabb) -> bool {
         let (mut x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
         let (mut y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
@@ -1230,8 +1243,9 @@ impl World {
         let PathMob { base, living, mob, nav, mv, look, goals, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, .. } = c;
         self.living_mob_tick(base, living, |w, e, l| {
             if l.water_mob {
-                // SquidEntity.aiTick, then headYaw = yaw
+                // SquidEntity.aiTick (ending with checkDespawn), then headYaw = yaw
                 Self::squid_ai_tick(l, squid);
+                w.check_despawn(e, l);
                 l.head_yaw = e.yaw;
                 return;
             }

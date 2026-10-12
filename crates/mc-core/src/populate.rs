@@ -109,7 +109,7 @@ const DEFAULT_CREATURES: [(&str, i32, i32, i32); 4] = [("Sheep", 12, 4, 4), ("Pi
 /// `Biome.getSpawnEntries(CREATURE)` per overworld biome, in list order: the default, plus a horse on plains
 /// (`StoneBeachBiome` in these mappings), a wolf in forests and taigas, a second chicken entry in jungles; mushroom
 /// islands only mooshrooms; none in oceans, rivers, beaches and deserts.
-fn creature_entries(biome: i32) -> Vec<(&'static str, i32, i32, i32)> {
+pub(crate) fn creature_entries(biome: i32) -> Vec<(&'static str, i32, i32, i32)> {
     let mut v = DEFAULT_CREATURES.to_vec();
     match biome {
         0 | 2 | 7 | 8 | 9 | 10 | 11 | 16 | 17 => v.clear(),
@@ -125,7 +125,7 @@ fn creature_entries(biome: i32) -> Vec<(&'static str, i32, i32, i32)> {
 }
 
 /// `NaturalSpawner.isValidSpawnPos(CREATURE, world, x, y, z)`: a solid top below (not bedrock), and room for the mob.
-fn creature_can_spawn(world: &mut World, x: i32, y: i32, z: i32) -> bool {
+pub(crate) fn creature_can_spawn(world: &mut World, x: i32, y: i32, z: i32) -> bool {
     if !world.has_solid_top(x, y - 1, z) {
         return false;
     }
@@ -134,7 +134,7 @@ fn creature_can_spawn(world: &mut World, x: i32, y: i32, z: i32) -> bool {
 }
 
 /// `SheepEntity.pickColor(World.random)`: white mostly; black, grey, light grey, brown, and pink with 1/500.
-fn sheep_color(world: &World) -> i32 {
+pub(crate) fn sheep_color(world: &World) -> i32 {
     let r = world.random.next_int_bounded(100);
     if r < 5 {
         15

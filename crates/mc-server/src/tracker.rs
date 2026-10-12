@@ -494,6 +494,7 @@ impl Net {
                     self.send(i, tick, &mc_net::packets_gen::EntityEvent { id: nid, event: status });
                 }
             }
+            EntityEvent::WorldEvent { event, x, y, z, data } => self.world_event(world, None, event, x, y, z, data),
             EntityEvent::Animation { entity, action } => {
                 let pkt = EntityAnimation { id: entity, action };
                 if matches!(self.entity_map.entities.get(&entity), Some(Some(_))) {

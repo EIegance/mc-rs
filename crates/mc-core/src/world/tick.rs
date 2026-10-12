@@ -80,7 +80,12 @@ impl World {
     /// `ServerWorld.tick()` with no players online.
     pub fn tick_server(&mut self) {
         self.tick_weather();
-        // (the mob spawner, with spawning off, does nothing) ServerChunkCache.tick: chunks nobody needs are unloaded
+        // the mob spawner (gamerule doMobSpawning; creatures every 400 ticks of the world time)
+        if self.do_mob_spawning {
+            let (monsters, animals, rare) = (self.spawn_monsters, self.spawn_animals, self.time % 400 == 0);
+            self.natural_spawner_tick(monsters, animals, rare);
+        }
+        // ServerChunkCache.tick: chunks nobody needs are unloaded
         self.chunk_cache_tick();
         // the biome cache's cleanup and canSkipNight (players) change nothing observable here
         let dark = self.calculate_ambient_darkness(1.0);

@@ -184,6 +184,9 @@ WORLDS = {
     # animals around a player: looking at it, following the wheat it holds (D107)
     "worldtempt": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 220 animals", "boot": True,
                    "spawn-animals": "true", "spawn-monsters": "false"},
+    # natural spawning around a player: bats and squid every tick, animals at time 400 (D108)
+    "worldspawning": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 220 spawning", "boot": True,
+                      "spawn-animals": "true", "spawn-monsters": "false"},
     # entities of every ported kind, ticked 120 times, saved as NBT (D87)
     "worldentitynbt": {"level-seed": "42", "level-type": "DEFAULT", "mode": "entitynbt 120", "boot": True,
                        "spawn-animals": "true", "spawn-monsters": "true"},

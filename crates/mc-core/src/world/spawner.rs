@@ -1,0 +1,299 @@
+//! `NaturalSpawner.tick` (D108), bug-for-bug: the chunks within 8 of each player (the outer ring only marked), kept in
+//! a `HashMap<ChunkPos, Boolean>` whose iteration order decides who spawns where (hash `x ^ z`: tree bins ordered by
+//! identity hashes, as the ticking set); per category under its cap a random spot per inner chunk, three groups of up
+//! to four tries wandering by `nextInt(6) - nextInt(6)`, away from players (24) and the spawn point (24), the biome's
+//! entry picked once per group, the mob constructed (its constructor's draws happen even when it cannot spawn),
+//! placed with a `World.random` yaw, `canSpawn`, added, then `initialize`.
+//!
+//! Ported kinds: pigs, cows, sheep, chickens, bats, squid. Monsters (spawn-monsters) and the creatures the port does not
+//! have (wolves, horses, mooshrooms) panic as not ported.
+
+use super::*;
+use crate::entity::{Entity, MobKind};
+use crate::math_helper::floor_d;
+use tick::ChunkPos;
+
+/// `MobCategory`: entity class, cap, material, peaceful, rare.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Category {
+    Monster,
+    Creature,
+    Ambient,
+    WaterCreature,
+}
+
+impl Category {
+    const ALL: [Category; 4] = [Category::Monster, Category::Creature, Category::Ambient, Category::WaterCreature];
+
+    fn cap(self) -> i32 {
+        match self {
+            Category::Monster => 70,
+            Category::Creature => 10,
+            Category::Ambient => 15,
+            Category::WaterCreature => 5,
+        }
+    }
+
+    fn water(self) -> bool {
+        self == Category::WaterCreature
+    }
+
+    fn peaceful(self) -> bool {
+        self != Category::Monster
+    }
+
+    fn rare(self) -> bool {
+        self == Category::Creature
+    }
+
+    /// `type.isAssignableFrom(entity.getClass())`.
+    fn contains(self, e: &Entity) -> bool {
+        match e {
+            Entity::PathMob(m) => match self {
+                Category::Monster => matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider),
+                Category::Creature => matches!(m.kind, MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken),
+                Category::Ambient => false,
+                Category::WaterCreature => m.kind == MobKind::Squid,
+            },
+            Entity::Bat(_) => self == Category::Ambient,
+            _ => false,
+        }
+    }
+}
+
+/// `Biome.getSpawnEntries(category)` for the ported categories: name, weight, min and max group size.
+fn spawn_entries(category: Category, biome: i32) -> Vec<(&'static str, i32, i32, i32)> {
+    match category {
+        Category::Monster => panic!("natural spawning of monsters is not ported"),
+        Category::Creature => crate::populate::creature_entries(biome),
+        Category::Ambient => vec![("Bat", 10, 8, 8)],
+        // mushroom islands clear the water creatures
+        Category::WaterCreature => {
+            if matches!(biome, 14 | 15) {
+                Vec::new()
+            } else {
+                vec![("Squid", 10, 4, 4)]
+            }
+        }
+    }
+}
+
+impl World {
+    /// `NaturalSpawner.tick(world, spawnMonsters, spawnAnimals, spawnRareMobs)` (the return value is unused).
+    pub(super) fn natural_spawner_tick(&mut self, spawn_monsters: bool, spawn_animals: bool, rare: bool) {
+        if !spawn_monsters && !spawn_animals {
+            return;
+        }
+        self.spawn_chunks.clear();
+        for i in 0..self.players.len() {
+            let (px, _, pz) = self.players[i];
+            let (cx, cz) = (floor_d(px / 16.0), floor_d(pz / 16.0));
+            for dx in -8..=8 {
+                for dz in -8..=8 {
+                    let edge = dx == -8 || dx == 8 || dz == -8 || dz == 8;
+                    let (x, z) = (dx + cx, dz + cz);
+                    let identity = match &self.spawn_identity_override {
+                        Some(m) => m.get(&(x, z)).copied().unwrap_or(0),
+                        None => self.spawn_identities.next(),
+                    };
+                    let key = ChunkPos { x, z, identity };
+                    if !edge {
+                        self.spawn_chunks.insert(key, false);
+                    } else if !self.spawn_chunks.contains_key(&key) {
+                        self.spawn_chunks.insert(key, true);
+                    }
+                }
+            }
+        }
+        let (sx, sy, sz) = self.spawn_point;
+        for category in Category::ALL {
+            if !(!category.peaceful() || spawn_animals) || !(category.peaceful() || spawn_monsters) || !(!category.rare() || rare) {
+                continue;
+            }
+            let count = self.entity_order.iter().filter(|id| {
+                let e = &self.entity_map[*id];
+                let persistent = match e {
+                    Entity::PathMob(m) => m.living.persistent,
+                    Entity::Bat(b) => b.living.persistent,
+                    _ => false,
+                };
+                !persistent && category.contains(e)
+            });
+            let count = count.count() as i32;
+            if count > category.cap() * self.spawn_chunks.len() as i32 / 256 {
+                continue;
+            }
+            'chunks: for (pos, edge) in self.spawn_chunks.iter().map(|(k, v)| ((k.x, k.z), *v)).collect::<Vec<_>>() {
+                if edge {
+                    continue;
+                }
+                let (x, y, z) = self.random_pos_in_chunk(pos.0, pos.1);
+                let material = if category.water() { Material::Water } else { Material::Air };
+                if self.is_solid_block(x, y, z) || self.get_material(x, y, z) != material {
+                    continue;
+                }
+                let mut spawned = 0;
+                for _ in 0..3 {
+                    let (mut x1, mut y1, mut z1) = (x, y, z);
+                    let mut entry: Option<(&'static str, i32, i32, i32)> = None;
+                    for _ in 0..4 {
+                        x1 += self.random.next_int_bounded(6) - self.random.next_int_bounded(6);
+                        y1 += self.random.next_int_bounded(1) - self.random.next_int_bounded(1);
+                        z1 += self.random.next_int_bounded(6) - self.random.next_int_bounded(6);
+                        if !self.is_valid_spawn_pos(category, x1, y1, z1) {
+                            continue;
+                        }
+                        let (fx, fy, fz) = (x1 as f32 + 0.5f32, y1 as f32, z1 as f32 + 0.5f32);
+                        if self.nearest_player(fx as f64, fy as f64, fz as f64, 24.0).is_some() {
+                            continue;
+                        }
+                        let (dx, dy, dz) = (fx - sx as f32, fy - sy as f32, fz - sz as f32);
+                        if dx * dx + dy * dy + dz * dz < 576.0f32 {
+                            continue;
+                        }
+                        if entry.is_none() {
+                            entry = self.pick_spawn_entry(category, x1, z1);
+                            if entry.is_none() {
+                                break;
+                            }
+                        }
+                        let name = entry.expect("picked").0;
+                        if self.natural_spawn_one(name, fx as f64, fy as f64, fz as f64) {
+                            spawned += 1;
+                            // getLimitPerChunk: 4 for every ported kind
+                            if spawned >= 4 {
+                                continue 'chunks;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `NaturalSpawner.getRandomPosInChunk`: x and z in the chunk, y below the top of its highest section.
+    fn random_pos_in_chunk(&mut self, cx: i32, cz: i32) -> (i32, i32, i32) {
+        let top = self.chunk(cx, cz).expect("a spawning chunk is loaded").highest_section_offset();
+        let x = cx * 16 + self.random.next_int_bounded(16);
+        let z = cz * 16 + self.random.next_int_bounded(16);
+        let y = self.random.next_int_bounded(top + 16 - 1);
+        (x, y, z)
+    }
+
+    /// `NaturalSpawner.isValidSpawnPos(category, world, x, y, z)`.
+    fn is_valid_spawn_pos(&mut self, category: Category, x: i32, y: i32, z: i32) -> bool {
+        if category.water() {
+            return self.get_material(x, y, z).props().liquid && self.get_material(x, y - 1, z).props().liquid && !self.is_solid_block(x, y + 1, z);
+        }
+        crate::populate::creature_can_spawn(self, x, y, z)
+    }
+
+    /// `ServerWorld.pickSpawnEntry(category, x, y, z)`: the biome's entries, one picked with `World.random`
+    /// (`WeightedPicker`); none for an empty list. (No witch huts: monsters are not ported.)
+    fn pick_spawn_entry(&mut self, category: Category, x: i32, z: i32) -> Option<(&'static str, i32, i32, i32)> {
+        let biome = self.get_biome(x, z).id;
+        let entries = spawn_entries(category, biome);
+        if entries.is_empty() {
+            return None;
+        }
+        let total: i32 = entries.iter().map(|e| e.1).sum();
+        let mut r = self.random.next_int_bounded(total);
+        entries.into_iter().find(|e| {
+            r -= e.1;
+            r < 0
+        })
+    }
+
+    /// One mob of the natural spawner: constructed, `setPositionAndAngles` with a `World.random` yaw, `canSpawn`; if
+    /// it can, added, then `initialize` (the follow-range bonus from its own Random; a sheep's colour from
+    /// `World.random`). A mob that cannot spawn is dropped, its constructor's id and Random seed spent.
+    fn natural_spawn_one(&mut self, name: &str, x: f64, y: f64, z: f64) -> bool {
+        let kind = match name {
+            "Pig" => Some(MobKind::Pig),
+            "Cow" => Some(MobKind::Cow),
+            "Sheep" => Some(MobKind::Sheep),
+            "Chicken" => Some(MobKind::Chicken),
+            "Squid" => Some(MobKind::Squid),
+            "Bat" => None,
+            other => panic!("natural spawning of {other} entities is not ported"),
+        };
+        let mut e = match kind {
+            Some(k) => Entity::PathMob(self.new_animal(k, x, y, z)),
+            None => Entity::Bat(self.new_bat(x, y, z)),
+        };
+        let yaw = self.random.next_float() * 360.0f32;
+        match &mut e {
+            Entity::PathMob(m) => Self::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0),
+            Entity::Bat(b) => Self::set_position_and_angles(&mut b.base, &mut b.living, x, y, z, yaw, 0.0),
+            _ => unreachable!(),
+        }
+        if !self.mob_can_spawn(&mut e) {
+            // the constructor took a network id and an entity Random seed
+            self.next_network_id += 1;
+            self.entity_randoms += 1;
+            return false;
+        }
+        self.add_entity(e);
+        let id = *self.entity_order.last().expect("the mob was added");
+        // initialize(): followRange.addModifier("Random spawn bonus", nextGaussian * 0.05, operation 1)
+        let sheep = matches!(&self.entity_map[&id], Entity::PathMob(m) if m.kind == MobKind::Sheep);
+        let color = if sheep { Some(crate::populate::sheep_color(self)) } else { None };
+        match self.entity_map.get_mut(&id) {
+            Some(Entity::PathMob(m)) => {
+                let g = m.living.random.next_gaussian();
+                let amount = g * 0.05;
+                m.living.follow_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from("Random spawn bonus"), amount, operation: 1, id: (0, 0) });
+                let base = m.living.follow_base;
+                m.nav.follow_range = (base + base * amount).clamp(0.0, 2048.0);
+                if let Some(c) = color {
+                    m.living.loot = crate::entity::Loot::Sheep { sheared: false, color: c };
+                }
+            }
+            Some(Entity::Bat(b)) => {
+                let g = b.living.random.next_gaussian();
+                b.living.follow_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from("Random spawn bonus"), amount: g * 0.05, operation: 1, id: (0, 0) });
+            }
+            _ => unreachable!(),
+        }
+        true
+    }
+
+    /// `canSpawn()` of the ported kinds: animals on grass in light above 8 where they favour the spot; bats below 63,
+    /// dark enough (their own Random: a coin and the light, or only the light around Halloween); squid between 45 and
+    /// 63 with nothing in the way; then `MobEntity.canSpawn` (no blocking entity, no collision, no liquid).
+    fn mob_can_spawn(&mut self, e: &mut Entity) -> bool {
+        let b = e.base().clone();
+        let (x, y, z) = (floor_d(b.x), floor_d(b.shape.min_y), floor_d(b.z));
+        match e {
+            Entity::PathMob(m) if m.kind == MobKind::Squid => b.y > 45.0 && b.y < 63.0 && self.is_unobstructed_pub(&b.shape),
+            Entity::PathMob(_) => {
+                self.get_block(x, y - 1, z) == 2 && self.get_actual_light(x, y, z) > 8 && self.mob_entity_can_spawn(&b) && self.animal_pathfinding_favor(x, y, z) >= 0.0
+            }
+            Entity::Bat(bat) => {
+                if y >= 63 {
+                    return false;
+                }
+                let light = self.get_raw_brightness(x, y, z);
+                let (month, day) = self.calendar;
+                let mut bound = 4;
+                if (month != 10 || day < 20) && (month != 11 || day > 3) {
+                    if bat.living.random.next_boolean() {
+                        return false;
+                    }
+                } else {
+                    bound = 7;
+                }
+                if light > bat.living.random.next_int_bounded(bound) {
+                    return false;
+                }
+                self.mob_entity_can_spawn(&b)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// `MobEntity.canSpawn`.
+    fn mob_entity_can_spawn(&mut self, b: &crate::entity::EntityBase) -> bool {
+        self.is_unobstructed_pub(&b.shape) && self.get_collisions(&b.shape).is_empty() && !self.contains_liquid_pub(&b.shape)
+    }
+}

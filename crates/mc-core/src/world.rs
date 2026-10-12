@@ -39,6 +39,7 @@ pub mod ai;
 pub use explosion::RayHit;
 mod items;
 mod orbs;
+mod spawner;
 mod fire;
 pub mod pistons;
 mod random_ticks;
@@ -197,6 +198,8 @@ pub enum EntityEvent {
     SelfStatus { player: u64, status: i8 },
     /// `EntityMap.sendPacketToAll(entity, EntityAnimationPacket)`: the trackers and the player itself.
     Animation { entity: i32, action: i32 },
+    /// `World.doEvent(null, event, x, y, z, data)`: to the players within 64.
+    WorldEvent { event: i32, x: i32, y: i32, z: i32, data: i32 },
 }
 
 /// The server-side behaviour that hangs off entities the world ticks. A player's `ServerPlayerEntity.tick()` (the
@@ -303,6 +306,17 @@ pub struct World {
     pub populate_entities: bool,
     /// `server.properties` `spawn-animals`: when false, `ServerWorld.tickEntity` removes animals and water mobs.
     pub spawn_animals: bool,
+    /// `World.spawnMonsters` (the port's default is off: monsters' natural spawning is not ported) and the gamerule
+    /// `doMobSpawning`.
+    pub spawn_monsters: bool,
+    pub do_mob_spawning: bool,
+    /// The date `World.getCalendar()` gives (month 1-12, day): bats spawn more easily around Halloween.
+    pub calendar: (i32, i32),
+    /// `NaturalSpawner.mobSpawningChunks` (its table outlives `clear()`), identity hashes for its new keys (or the
+    /// original's, by position, from a test).
+    pub(crate) spawn_chunks: mc_jvm::JavaHashMap<bool, tick::ChunkPos>,
+    pub(crate) spawn_identities: tick::IdentityHashes,
+    pub spawn_identity_override: Option<HashMap<(i32, i32), i32>>,
     /// `ServerChunkCache.chunksToUnload` (a `HashSet<Long>` of `ChunkPos.toLong`).
     pub chunks_to_unload: mc_jvm::JavaHashMap<(), i64>,
     /// Chunks that were unloaded: their saved data (`AnvilChunkStorage`), a `Level` compound; a load reads it back.
@@ -449,6 +463,12 @@ impl World {
             spawn_point: (0, 64, 0),
             populate_entities: false,
             spawn_animals: true,
+            spawn_monsters: false,
+            do_mob_spawning: true,
+            calendar: (1, 1),
+            spawn_chunks: mc_jvm::JavaHashMap::new(),
+            spawn_identities: Default::default(),
+            spawn_identity_override: None,
             chunks_to_unload: mc_jvm::JavaHashMap::new(),
             saved_chunks: HashMap::new(),
             storage: None,

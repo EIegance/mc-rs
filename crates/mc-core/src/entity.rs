@@ -904,7 +904,7 @@ impl LivingBase {
             sends_sounds: false,
             checks_fall: true,
             pushes: true,
-            movement_speed: 0.7,
+            movement_speed: 0.7f32 as f64,
             ambient_interval: 80,
             math_field_1,
             math_field_2,

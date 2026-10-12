@@ -690,6 +690,20 @@ final class PlayerProbe {
                             + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.z + o[3])) + " i:" + (int) o[4]);
                 }
             }
+            if (variant.equals("spawning")) {
+                // the client sends a move packet every tick
+                if (i == 1) {
+                    queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+                    java.util.Calendar cal = world.getCalendar();
+                    lines.add("calendar i:" + (cal.get(2) + 1) + " i:" + cal.get(5));
+                } else {
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    new DataOutputStream(bo).writeBoolean(true);
+                    Packet mv = new net.minecraft.network.packet.PlayerMovePacket();
+                    mv.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
+                    queue(conn, lines, i, mv);
+                }
+            }
             if (variant.equals("animals")) {
                 // the client sends a move packet every tick
                 if (i == 1) {
@@ -777,7 +791,7 @@ final class PlayerProbe {
                     lines.add("clientpkt2 i:60 " + ServerProbe.hex(bo.toByteArray()));
                 }
             }
-            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat") || variant.equals("furnace") || variant.equals("orbs") || variant.equals("animals")) && i == 40) {
+            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest") || variant.equals("death") || variant.equals("breakchest") || variant.equals("eat") || variant.equals("furnace") || variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning")) && i == 40) {
                 // a second player logs in between ticks 39 and 40 (its login packets are recorded at tick 40)
                 conn2 = new Fake(lines, tick, "sent2");
                 ServerPlayerEntity p2 = new ServerPlayerEntity(server, world, "probe2", new ServerPlayerInteractionManager(world));
@@ -835,7 +849,20 @@ final class PlayerProbe {
                 sb.append(" i:").append(c.x).append(" i:").append(c.z).append(" i:").append(System.identityHashCode(c));
             }
             lines.add(sb.toString());
-            if (variant.equals("orbs") || variant.equals("animals")) {
+            if (variant.equals("spawning")) {
+                // NaturalSpawner's chunk HashMap (hash x ^ z: tree bins ordered by identity hashes), as after this tick
+                java.lang.reflect.Field nsF = Names.field(ServerWorld.class, "naturalSpawner");
+                nsF.setAccessible(true);
+                java.lang.reflect.Field mapF = Names.field(net.minecraft.world.NaturalSpawner.class, "mobSpawningChunks");
+                mapF.setAccessible(true);
+                StringBuilder so = new StringBuilder("spawnorder i:" + i);
+                for (Object o : ((java.util.Map<?, ?>) mapF.get(nsF.get(world))).keySet()) {
+                    net.minecraft.util.math.ChunkPos c = (net.minecraft.util.math.ChunkPos) o;
+                    so.append(" i:").append(c.x).append(" i:").append(c.z).append(" i:").append(System.identityHashCode(c));
+                }
+                lines.add(so.toString());
+            }
+            if (variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning")) {
                 // every non-player entity's state after the tick: estate i:tick i:nid d:x y z vx vy vz f:yaw pitch [f:headYaw]
                 for (Object o : world.entities) {
                     Entity e = (Entity) o;
@@ -843,7 +870,15 @@ final class PlayerProbe {
                     StringBuilder es = new StringBuilder("estate i:" + i + " i:" + e.networkId);
                     for (double v : new double[]{e.x, e.y, e.z, e.velocityX, e.velocityY, e.velocityZ}) es.append(" d:").append(Long.toHexString(Double.doubleToRawLongBits(v)));
                     es.append(" f:").append(Integer.toHexString(Float.floatToRawIntBits(e.yaw))).append(" f:").append(Integer.toHexString(Float.floatToRawIntBits(e.pitch)));
-                    if (e instanceof net.minecraft.entity.living.LivingEntity) es.append(" f:").append(Integer.toHexString(Float.floatToRawIntBits(((net.minecraft.entity.living.LivingEntity) e).headYaw)));
+                    if (e instanceof net.minecraft.entity.living.LivingEntity) {
+                        es.append(" f:").append(Integer.toHexString(Float.floatToRawIntBits(((net.minecraft.entity.living.LivingEntity) e).headYaw)));
+                        // the entity's own Random (its seed)
+                        java.lang.reflect.Field rf = Names.field(Entity.class, "random");
+                        rf.setAccessible(true);
+                        java.lang.reflect.Field sf = java.util.Random.class.getDeclaredField("seed");
+                        sf.setAccessible(true);
+                        es.append(" l:").append(((java.util.concurrent.atomic.AtomicLong) sf.get(rf.get(e))).get());
+                    }
                     lines.add(es.toString());
                 }
             }

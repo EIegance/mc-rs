@@ -110,7 +110,7 @@ impl Net {
     /// `World.doEvent(source, type, x, y, z, data)` on the server: `PlayerManager.sendPacket(source, ..., 64, ...)`, to
     /// every player but the source within 64.
     #[allow(clippy::too_many_arguments)]
-    fn world_event(&mut self, world: &World, source: Option<i32>, event: i32, x: i32, y: i32, z: i32, data: i32) {
+    pub(crate) fn world_event(&mut self, world: &World, source: Option<i32>, event: i32, x: i32, y: i32, z: i32, data: i32) {
         let tick = self.ticks;
         for i in 0..self.players.len() {
             if Some(self.players[i].network_id) == source {

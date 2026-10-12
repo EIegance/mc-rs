@@ -160,6 +160,12 @@ pub fn compare_estates(records: &[Record], world: &mc_core::world::World, t: i32
     let have: Vec<&Entity> = world.entity_order.iter().map(|id| &world.entity_map[id]).filter(|e| !matches!(e, Entity::Player(_))).collect();
     let ids = |v: &[&Entity]| v.iter().map(|e| e.base().network_id).collect::<Vec<_>>();
     assert_eq!(ids(&have), want.iter().map(|r| r.v(1).i()).collect::<Vec<_>>(), "tick {t}: the entities");
+    if std::env::var("ESTATE_DEBUG").is_ok() {
+        for e in &have {
+            let b = e.base();
+            eprintln!("have {t} {} {:?} {:?} {:?} {:?} {:?} {:?} yaw {}", b.network_id, b.x, b.y, b.z, b.velocity_x, b.velocity_y, b.velocity_z, b.yaw);
+        }
+    }
     for (r, e) in want.iter().zip(&have) {
         let b = e.base();
         let (pitch, head) = match e {
@@ -177,6 +183,15 @@ pub fn compare_estates(records: &[Record], world: &mc_core::world::World, t: i32
         assert_eq!(pitch.to_bits(), r.v(9).f_bits(), "tick {t}: entity {} pitch", b.network_id);
         if let Some(h) = head {
             assert_eq!(h.to_bits(), r.v(10).f_bits(), "tick {t}: entity {} head yaw ({h} vs {})", b.network_id, r.v(10).f());
+        }
+        // the entity's own Random, where the record has it (living entities)
+        let seed = match e {
+            Entity::PathMob(m) => Some(m.living.random.internal_seed()),
+            Entity::Bat(m) => Some(m.living.random.internal_seed()),
+            _ => None,
+        };
+        if let (Some(s), true) = (seed, r.tokens.len() > 12) {
+            assert_eq!(s, r.v(11).l(), "tick {t}: entity {} Random", b.network_id);
         }
     }
     want.len()
