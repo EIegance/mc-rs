@@ -101,8 +101,10 @@ impl World {
                 if powered || _neighbor > 0 && block::by_id(_neighbor).is_some_and(|b| b.is_signal_source) {
                     if powered && m & 4 == 0 {
                         self.set_block_metadata(x, y, z, m | 4, 2);
+                        self.do_event(None, 1003, x, y, z, 0);
                     } else if !powered && m & 4 != 0 {
                         self.set_block_metadata(x, y, z, m & -5, 2);
+                        self.do_event(None, 1003, x, y, z, 0);
                     }
                 }
             }

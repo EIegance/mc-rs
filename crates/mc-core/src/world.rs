@@ -202,8 +202,9 @@ pub enum EntityEvent {
     Animation { entity: i32, action: i32 },
     /// `ServerPlayerEntity.addCritParticles(target)`: animation 6 of the target, to the player's trackers and itself.
     CritAnimation { player: u64, target: i32 },
-    /// `World.doEvent(null, event, x, y, z, data)`: to the players within 64.
-    WorldEvent { event: i32, x: i32, y: i32, z: i32, data: i32 },
+    /// `World.doEvent(source, event, x, y, z, data)`: to the players within 64 but the source player (`except`: its
+    /// network id).
+    WorldEvent { event: i32, x: i32, y: i32, z: i32, data: i32, except: Option<i32> },
 }
 
 /// The server-side behaviour that hangs off entities the world ticks. A player's `ServerPlayerEntity.tick()` (the

@@ -1,14 +1,16 @@
 //! Redstone inputs and outputs that players or entities drive, bug-for-bug (D81): `use` of levers, buttons, wooden
-//! doors and trapdoors (no player: the sound events are not modelled), button ticks and arrows in wooden buttons,
+//! doors and trapdoors (sounds and events included), button ticks and arrows in wooden buttons,
 //! pressure plates (`onEntityCollision`, ticks, weights), tripwire (collision, ticks), note blocks (block events),
 //! trapdoors by signal, daylight sensors (their block entity's tick every 20th world tick).
 //!
-//! Not ported (panics): `use` of other blocks, iron doors / trapdoors by hand (vanilla ignores them), players on plates.
+//! Not ported (panics): `use_block` (no player) of other blocks than lever, buttons, doors, trapdoors; players on plates.
+//! A player's right-click is `World::block_use` (mining.rs): doors, trapdoors, fence gates (event 1003 for all but the
+//! player), levers and buttons (the click sound).
 
 use super::*;
 use crate::block_entity::BlockEntity;
 use crate::entity::{Aabb, Entity};
-use crate::math_helper::cos;
+use crate::math_helper::{cos, floor_d};
 
 const PI_F: f32 = std::f32::consts::PI;
 
@@ -19,13 +21,10 @@ impl World {
         match id {
             69 => self.lever_use(x, y, z),
             77 | 143 => self.button_use(id, x, y, z),
-            64 => self.door_use(x, y, z),
+            64 => self.door_use(x, y, z, None),
             // iron doors and trapdoors: `use` returns true and does nothing
             71 => {}
-            96 => {
-                let m = self.get_block_metadata(x, y, z);
-                self.set_block_metadata(x, y, z, m ^ 4, 2);
-            }
+            96 => self.trapdoor_use(x, y, z, None),
             0 => {}
             other => panic!("use of block {other} is not ported"),
         }
@@ -37,6 +36,8 @@ impl World {
         let f = m & 7;
         let on = 8 - (m & 8);
         self.set_block_metadata(x, y, z, f + on, 3);
+        let pitch = if on > 0 { 0.6f32 } else { 0.5f32 };
+        self.entity_notify(EntityEvent::Sound { name: "random.click", x: x as f64 + 0.5, y: y as f64 + 0.5, z: z as f64 + 0.5, volume: 0.3f32, pitch, except: None });
         self.update_neighbors(x, y, z, 69);
         self.lever_update_attached(x, y, z, f);
     }
@@ -63,8 +64,19 @@ impl World {
             return;
         }
         self.set_block_metadata(x, y, z, f + on, 3);
+        self.click_sound(x, y, z, 0.6f32);
         self.button_update_neighbors(id, x, y, z, f);
         self.schedule_tick(x, y, z, id, Self::button_tick_rate(id), 0);
+    }
+
+    /// `world.playSound(x + 0.5, y + 0.5, z + 0.5, "random.click", 0.3F, pitch)`.
+    fn click_sound(&mut self, x: i32, y: i32, z: i32, pitch: f32) {
+        self.entity_notify(EntityEvent::Sound { name: "random.click", x: x as f64 + 0.5, y: y as f64 + 0.5, z: z as f64 + 0.5, volume: 0.3f32, pitch, except: None });
+    }
+
+    /// `World.doEvent(source, event, x, y, z, data)`: the players within 64 but the source (its network id) hear / see it.
+    pub(super) fn do_event(&mut self, source: Option<i32>, event: i32, x: i32, y: i32, z: i32, data: i32) {
+        self.entity_notify(EntityEvent::WorldEvent { event, x, y, z, data, except: source });
     }
 
     fn button_tick_rate(id: i32) -> i32 {
@@ -96,6 +108,7 @@ impl World {
             } else {
                 self.set_block_metadata(x, y, z, m & 7, 3);
                 self.button_update_neighbors(id, x, y, z, m & 7);
+                self.click_sound(x, y, z, 0.5f32);
             }
         }
     }
@@ -121,10 +134,12 @@ impl World {
         if arrows && !pressed {
             self.set_block_metadata(x, y, z, f | 8, 3);
             self.button_update_neighbors(id, x, y, z, f);
+            self.click_sound(x, y, z, 0.6f32);
         }
         if !arrows && pressed {
             self.set_block_metadata(x, y, z, f, 3);
             self.button_update_neighbors(id, x, y, z, f);
+            self.click_sound(x, y, z, 0.5f32);
         }
         if arrows {
             self.schedule_tick(x, y, z, id, Self::button_tick_rate(id), 0);
@@ -182,8 +197,8 @@ impl World {
         }
     }
 
-    /// `DoorBlock.use` (wooden): the lower half's open bit flips (flags 2).
-    fn door_use(&mut self, x: i32, y: i32, z: i32) {
+    /// `DoorBlock.use` (wooden): the lower half's open bit flips (flags 2); event 1003 for everybody but the player.
+    pub(super) fn door_use(&mut self, x: i32, y: i32, z: i32, source: Option<i32>) {
         let m = self.get_block_metadata(x, y, z);
         let upper = m & 8 != 0;
         let lower = if upper { self.get_block_metadata(x, y - 1, z) } else { m };
@@ -194,6 +209,31 @@ impl World {
         } else {
             self.set_block_metadata(x, y - 1, z, flipped, 2);
         }
+        self.do_event(source, 1003, x, y, z, 0);
+    }
+
+    /// `TrapdoorBlock.use` (wood): the open bit flips (flags 2), event 1003.
+    pub(super) fn trapdoor_use(&mut self, x: i32, y: i32, z: i32, source: Option<i32>) {
+        let m = self.get_block_metadata(x, y, z);
+        self.set_block_metadata(x, y, z, m ^ 4, 2);
+        self.do_event(source, 1003, x, y, z, 0);
+    }
+
+    /// `FenceGateBlock.use`: an open gate closes; a closed one opens away from the player (the facing turns to the
+    /// player's when it faces the player's way round), event 1003.
+    pub(super) fn fence_gate_use(&mut self, x: i32, y: i32, z: i32, source: i32, yaw: f32) {
+        let mut m = self.get_block_metadata(x, y, z);
+        if m & 4 != 0 {
+            self.set_block_metadata(x, y, z, m & -5, 2);
+        } else {
+            let dir = (floor_d((yaw * 4.0f32 / 360.0f32) as f64 + 0.5) & 3) % 4;
+            let facing = m & 3;
+            if facing == (dir + 2) % 4 {
+                m = dir;
+            }
+            self.set_block_metadata(x, y, z, m | 4, 2);
+        }
+        self.do_event(Some(source), 1003, x, y, z, 0);
     }
 
     /// `TrapdoorBlock.neighborChanged`: without its block it is removed and drops (in that order; the open-state
@@ -217,6 +257,7 @@ impl World {
             let m = self.get_block_metadata(x, y, z);
             if (m & 4 > 0) != powered {
                 self.set_block_metadata(x, y, z, m ^ 4, 2);
+                self.do_event(None, 1003, x, y, z, 0);
             }
         }
     }

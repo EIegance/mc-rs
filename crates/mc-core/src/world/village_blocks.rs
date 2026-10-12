@@ -74,7 +74,7 @@ impl World {
         }
     }
 
-    /// `DoorBlock.updateOpenState`: flips the open bit of the lower half (flags 2; the sound event is not modelled).
+    /// `DoorBlock.updateOpenState`: flips the open bit of the lower half (flags 2; event 1003).
     fn door_update_open_state(&mut self, x: i32, y: i32, z: i32, open: bool) {
         let m = self.get_block_metadata(x, y, z);
         let upper = m & 8 != 0;
@@ -88,6 +88,7 @@ impl World {
             } else {
                 self.set_block_metadata(x, y - 1, z, flipped, 2);
             }
+            self.do_event(None, 1003, x, y, z, 0);
         }
     }
 
