@@ -233,7 +233,7 @@ impl Net {
     /// `PlayerManager.sendWorldInfo`: the time, and rain.
     fn send_world_info(&mut self, world: &World, idx: usize, tick: i32) {
         self.send(idx, tick, &Self::world_time_packet(world));
-        if world.weather.raining {
+        if world.is_raining() {
             self.send(idx, tick, &GameEvent { event: 1, data: 0 });
         }
     }

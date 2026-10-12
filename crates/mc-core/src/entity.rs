@@ -196,6 +196,9 @@ pub struct EntityBase {
     pub teleporting: bool,
     /// Bit 0 of synced data 0 (`setFlag(0, onFireTimer > 0)`, set by `baseTick`).
     pub fire_flag: bool,
+    /// The values `fire_flag` took since the tracker last looked (each change; the synced data entry is marked dirty by
+    /// every `update` that changes it, also when the value is back to the one last sent).
+    pub fire_flag_history: Vec<bool>,
     /// What `Entity.writeNbt` keeps besides the position: `uuid` (random in the original, unobservable), `invulnerable`,
     /// `portalCooldown`, `dimension`.
     pub uuid: (i64, i64),
@@ -249,6 +252,14 @@ pub struct EntityBase {
 }
 
 impl EntityBase {
+    /// `Entity.setFlag(0, burning)`: the synced flag follows, remembering a change.
+    pub fn set_fire_flag(&mut self, burning: bool) {
+        if self.fire_flag != burning {
+            self.fire_flag = burning;
+            self.fire_flag_history.push(burning);
+        }
+    }
+
     /// `new Entity(world)`: 0.6 x 1.8 at the origin, `immovable`, `safeOnFireTime` 1.
     pub fn new() -> Self {
         let mut e = Self {
@@ -258,6 +269,7 @@ impl EntityBase {
             damaged: false,
             teleporting: false,
             fire_flag: false,
+            fire_flag_history: Vec::new(),
             uuid: (0, 0),
             invulnerable: false,
             portal_cooldown: 0,

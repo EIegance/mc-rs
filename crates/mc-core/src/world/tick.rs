@@ -314,6 +314,17 @@ impl World {
 
     /// `World.tickWeather()` (overworld).
     fn tick_weather(&mut self) {
+        // ServerWorld.tickWeather: the players are told when raining starts or stops (rain strength over 0.2)
+        let was_raining = self.is_raining();
+        self.tick_weather_data();
+        let now_raining = self.is_raining();
+        if was_raining != now_raining {
+            self.entity_notify(EntityEvent::RainChanged { begin: !was_raining });
+        }
+    }
+
+    /// `World.tickWeather`.
+    fn tick_weather_data(&mut self) {
         let w = &mut self.weather;
         let t = w.thunder_time;
         if t <= 0 {

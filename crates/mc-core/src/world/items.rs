@@ -93,7 +93,7 @@ impl World {
         if base.y < -64.0 {
             base.removed = true; // voidTick
         }
-        base.fire_flag = base.on_fire_timer > 0;
+        base.set_fire_flag(base.on_fire_timer > 0);
         base.first_tick = false;
     }
 

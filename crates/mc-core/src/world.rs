@@ -207,6 +207,9 @@ pub enum EntityEvent {
     DeathMessage { key: &'static str, player: u64, attacker: Option<&'static str> },
     /// An `EntityEventPacket` to the player itself only (the network handler's `sendPacket`).
     SelfStatus { player: u64, status: i8 },
+    /// `ServerWorld.tickWeather`: `isRaining()` changed - a `GameEventPacket` to every player (`begin`: it started, event
+    /// 1; else it stopped, event 2).
+    RainChanged { begin: bool },
     /// `EntityMap.sendPacketToAll(entity, EntityAnimationPacket)`: the trackers and the player itself.
     Animation { entity: i32, action: i32 },
     /// `ServerPlayerEntity.addCritParticles(target)`: animation 6 of the target, to the player's trackers and itself.

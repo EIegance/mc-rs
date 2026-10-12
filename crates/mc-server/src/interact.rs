@@ -448,6 +448,14 @@ impl Net {
                 with_player(world, eid, |_w, p| mc_core::world::World::player_start_using(p, 72000));
             } else if milk {
                 with_player(world, eid, |_w, p| mc_core::world::World::player_start_using(p, 32));
+            } else if mc_core::world::mining::armor_item(id).is_some() {
+                // ArmorItem.startUsing: into the empty armour slot (the stack consumed); the player's menu is sent again
+                // (setMenu(playerMenu): nothing in use); an occupied slot changes nothing
+                let equipped = with_player(world, eid, |w, p| w.player_equip_armor(p));
+                if equipped {
+                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "equipping armour with a menu open or an item in use is not ported");
+                    self.send_menu_contents(world, idx);
+                }
             } else if mc_core::world::mining::use_not_ported(id) {
                 panic!("using item {id} is not ported");
             }

@@ -73,7 +73,7 @@ impl World {
         if t.base.y < -64.0 {
             t.base.removed = true;
         }
-        t.base.fire_flag = t.base.on_fire_timer > 0;
+        t.base.set_fire_flag(t.base.on_fire_timer > 0);
         t.base.first_tick = false;
     }
 
@@ -369,7 +369,10 @@ impl World {
     /// The source's attacker is the shooter: a player target takes it as `PlayerDamage::Arrow` (not scaled with the
     /// difficulty - the source entity is the arrow - , knocked back away from the shooter).
     fn arrow_damage_entity(&mut self, a: &crate::entity::ArrowEntity, hid: u64, amount: f32) -> bool {
-        let Some(mut t) = self.entity_map.remove(&hid) else { return false };
+        // (a player stays in the map while it is hurt - its death drops items, which the tracker places by the players'
+        // positions - and the hurt copy replaces it)
+        let hit_player = matches!(self.entity_map.get(&hid), Some(Entity::Player(_)));
+        let Some(mut t) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return false };
         let attacker = |w: &World| match a.shooter {
             Some(sid) => match w.entity_map.get(&sid) {
                 Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, z: sp.base.z, player: true },

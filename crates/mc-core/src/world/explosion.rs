@@ -583,6 +583,8 @@ impl World {
                     }
                 }
             }
+            // BedBlock.updateShape: setDefaultShape (0.5625 high)
+            26 => [0.0, 0.0, 0.0, 1.0, 0.5625, 1.0],
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
             other => panic!("ray tracing through block {other} ({}) is not ported", props.class),
         };
