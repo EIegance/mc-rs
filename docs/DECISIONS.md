@@ -1463,3 +1463,12 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   without players): 12 pens (one kind each, half of them sheep), animals in waves up to tick 900, tall grass. Every
   tick identical (up to 44 animals; one sheep eats grass). 12 of 12 mutants caught (sizes, float speeds, floating, the
   pig's goal list, the eat-grass chance / timer / flags / navigation stop, controls, ambient interval, blocksWalkedOn).
+
+## D77. Fall damage; drops at death
+- **What:** `Entity.checkFallDamage` inside a living entity's move calls `LivingEntity.takeFallDamage` (no rider, no
+  jump boost: `ceil(distance - 3)` FALL damage, which bypasses armor; the fall / step sounds draw nothing) before
+  resetting the distance; chickens override it away. A death's drops now happen inside `die` (the loot kind and its
+  state - pig saddle, sheep shear / colour - live in `LivingBase::loot`), so a mob killed mid-move drops at once.
+- **Oracle:** `worldanimals` spawns a third of the animals 3 to 14 blocks up: a pig, a cow and a sheep die of the fall
+  (porkchop, beef, wool); every tick identical for 1100 ticks. 6 of 6 mutants caught (threshold, the chicken's
+  override, the distance reset, the pig's count, the sheep's shear check, the drops).

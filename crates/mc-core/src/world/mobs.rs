@@ -9,7 +9,7 @@
 #![allow(clippy::manual_clamp)]
 
 use super::*;
-use crate::entity::{AnimalEntity, AnimalKind, BatEntity, EntityBase, Goal, GoalSelector, LivingBase, MobBase};
+use crate::entity::{AnimalEntity, AnimalKind, BatEntity, EntityBase, Goal, GoalSelector, LivingBase, Loot, MobBase};
 use super::ai::{LookControl, MoveControl, Navigation};
 use crate::math_helper::{cos, floor_d, sin, sqrt_d, sqrt_f, wrap_degrees_f};
 
@@ -38,8 +38,6 @@ impl World {
     pub(super) fn bat_tick(&mut self, b: &mut BatEntity) {
         // LivingEntity.tick: Entity.tick (baseTick: MobEntity -> LivingEntity -> Entity)
         self.living_base_tick(&mut b.base, &mut b.living, Some(&mut b.roosting));
-        // (a bat drops nothing)
-        b.living.died_now = false;
         // MobEntity.baseTick: the ambient sound
         if b.living.is_alive(&b.base) {
             let delay = b.mob.ambient_sound_delay;
@@ -201,16 +199,24 @@ impl World {
                 l.random.next_float();
                 l.random.next_float();
             }
-            // die: no attacker (no score, no looting); the mob's drops are the caller's (died_now); entity event 3
+            // die: no attacker (no score, no looting), the drops (not a baby, doMobLoot), entity event 3
             l.dead = true;
-            l.died_now = true;
+            w.living_drops(e, l);
         } else if fresh {
             // the hurt sound's pitch
             l.random.next_float();
             l.random.next_float();
         }
-        let _ = e;
         true
+    }
+
+    /// `LivingEntity.takeFallDamage(distance)`: no rider, no jump boost; `ceil(distance - 3)` damage of source FALL
+    /// (bypasses armor; the fall and step sounds draw nothing).
+    fn living_take_fall_damage(&mut self, e: &mut EntityBase, l: &mut LivingBase, distance: f32) {
+        let d = crate::math_helper::ceil_f(distance - 3.0f32 - 0.0f32);
+        if d > 0 {
+            Self::living_take_damage(self, e, l, d as f32, true, None);
+        }
     }
 
     /// `LivingEntity.applyDamage`: armor (bypassed), no effects; enchantment protection 0 (its static Random's
@@ -489,8 +495,17 @@ impl World {
                 let id = self.block_under_feet(e);
                 assert!(id != 60, "a living entity falling on farmland (trampling) is not ported");
             }
-            // Entity.checkFallDamage: takeFallDamage does nothing to a chicken
-            Self::entity_check_fall(e, m.dy);
+            // Entity.checkFallDamage: takeFallDamage (nothing for a chicken), then the distance reset
+            if e.on_ground {
+                if e.fall_distance > 0.0 {
+                    if l.fall_damage {
+                        self.living_take_fall_damage(e, l, e.fall_distance);
+                    }
+                    e.fall_distance = 0.0;
+                }
+            } else if m.dy < 0.0 {
+                e.fall_distance = (e.fall_distance as f64 - m.dy) as f32;
+            }
         }
         Self::move_zero_velocity(e, &m);
         if l.makes_steps {
@@ -777,6 +792,13 @@ impl World {
         living.movement_speed = speed;
         living.ambient_interval = 120;
         base.set_size(w, h);
+        living.loot = match kind {
+            AnimalKind::Chicken => Loot::Chicken,
+            AnimalKind::Pig => Loot::Pig { saddled: false },
+            AnimalKind::Cow => Loot::Cow,
+            AnimalKind::Sheep => Loot::Sheep { sheared: false, color: 0 },
+        };
+        living.fall_damage = kind != AnimalKind::Chicken;
         let mut lay_egg_cooldown = 0;
         if kind == AnimalKind::Chicken {
             lay_egg_cooldown = living.random.next_int_bounded(6000) + 6000;
@@ -851,9 +873,6 @@ impl World {
             in_love: 0,
             breeding_ticks: 0,
             eat_grass_timer: 0,
-            sheared: false,
-            color: 0,
-            saddled: false,
         }
     }
 
@@ -865,10 +884,6 @@ impl World {
     /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
     pub(super) fn animal_tick(&mut self, c: &mut AnimalEntity) {
         self.living_base_tick(&mut c.base, &mut c.living, None);
-        if c.living.died_now {
-            c.living.died_now = false;
-            self.animal_drops(c);
-        }
         // MobEntity.baseTick: the ambient sound (each kind always has one; its pitch)
         if c.living.is_alive(&c.base) {
             let delay = c.mob.ambient_sound_delay;
@@ -880,7 +895,7 @@ impl World {
             }
         }
         let kind = c.kind;
-        let AnimalEntity { base, living, mob, nav, mv, look, goals, age, in_love, eat_grass_timer, sheared, .. } = c;
+        let AnimalEntity { base, living, mob, nav, mv, look, goals, age, in_love, eat_grass_timer, .. } = c;
         self.living_mob_tick(base, living, |w, e, l| {
             if kind == AnimalKind::Sheep {
                 // SheepEntity.serverTickAi: the eat-grass goal's timer first
@@ -889,7 +904,7 @@ impl World {
                     _ => None,
                 }).expect("a sheep eats grass");
             }
-            w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, *age, in_love, sheared);
+            w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, *age, in_love);
         });
         // PassiveEntity.mobTick: the age (0: unchanged); AnimalEntity.mobTick
         assert!(c.age == 0, "a baby or breeding animal is not ported");
@@ -924,28 +939,29 @@ impl World {
     }
 
     /// `die` -> `dropItems(false, 0)` of the kind (burning: cooked meat).
-    fn animal_drops(&mut self, c: &mut AnimalEntity) {
-        let r = &c.living.random;
-        let burning = c.base.on_fire_timer > 0;
+    fn living_drops(&mut self, e: &EntityBase, l: &LivingBase) {
+        let r = &l.random;
+        let burning = e.on_fire_timer > 0;
         let mut drops: Vec<crate::item::ItemStack> = Vec::new();
-        match c.kind {
-            AnimalKind::Chicken => {
+        match l.loot {
+            Loot::None => {}
+            Loot::Chicken => {
                 let n = r.next_int_bounded(3) + r.next_int_bounded(1);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(288, 1, 0));
                 }
                 drops.push(crate::item::ItemStack::new(if burning { 366 } else { 365 }, 1, 0));
             }
-            AnimalKind::Pig => {
+            Loot::Pig { saddled } => {
                 let n = r.next_int_bounded(3) + 1 + r.next_int_bounded(1);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(if burning { 320 } else { 319 }, 1, 0));
                 }
-                if c.saddled {
+                if saddled {
                     drops.push(crate::item::ItemStack::new(329, 1, 0));
                 }
             }
-            AnimalKind::Cow => {
+            Loot::Cow => {
                 let n = r.next_int_bounded(3) + r.next_int_bounded(1);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(334, 1, 0));
@@ -955,16 +971,16 @@ impl World {
                     drops.push(crate::item::ItemStack::new(if burning { 364 } else { 363 }, 1, 0));
                 }
             }
-            AnimalKind::Sheep => {
-                if !c.sheared {
-                    drops.push(crate::item::ItemStack::new(35, 1, c.color));
+            Loot::Sheep { sheared, color } => {
+                if !sheared {
+                    drops.push(crate::item::ItemStack::new(35, 1, color));
                 }
             }
         }
         // (each drop is made as its kind computes it: the item entities follow the draws above, which no other
         // Random interleaves)
         for d in drops {
-            self.entity_drop_stack(&c.base, d, 0.0);
+            self.entity_drop_stack(e, d, 0.0);
         }
     }
 
@@ -981,12 +997,11 @@ impl World {
         g: &mut GoalSelector,
         age: i32,
         in_love: &mut i32,
-        sheared: &mut bool,
     ) {
         l.far_from_player_ticks += 1;
         // checkDespawn: no player; sensing cleared; no target goals
         m.target_selector_ticks += 1;
-        self.goal_selector_tick(e, l, m, nav, look, g, sheared);
+        self.goal_selector_tick(e, l, m, nav, look, g);
         self.nav_tick(e, l, nav, mv);
         // AnimalEntity.mobAiTick
         if age != 0 {
@@ -1002,7 +1017,7 @@ impl World {
     /// run and continues, else stopped; then started if it may run and `canStart`), otherwise only the active goals'
     /// `shouldContinue`; then the new goals start and the active ones tick, in activation order.
     #[allow(clippy::too_many_arguments)]
-    fn goal_selector_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &mut Navigation, look: &mut LookControl, g: &mut GoalSelector, sheared: &mut bool) {
+    fn goal_selector_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &mut Navigation, look: &mut LookControl, g: &mut GoalSelector) {
         let mut to_start = Vec::new();
         let t = g.ticks;
         g.ticks += 1;
@@ -1056,12 +1071,12 @@ impl World {
                             self.grass_eaten += 1;
                             // breakBlock(x, y, z, false): the break event, no drops
                             self.set_block_with_metadata(x, y, z, 0, 0, 3);
-                            Self::sheep_on_eating_grass(sheared);
+                            Self::sheep_on_eating_grass(l);
                         } else if self.get_block(x, y - 1, z) == 2 {
                             self.grass_eaten += 1;
                             // world event 2001; grass to dirt (flags 2)
                             self.set_block_with_metadata(x, y - 1, z, 3, 0, 2);
-                            Self::sheep_on_eating_grass(sheared);
+                            Self::sheep_on_eating_grass(l);
                         }
                     }
                 }
@@ -1071,8 +1086,10 @@ impl World {
     }
 
     /// `SheepEntity.onEatingGrass`: the wool grows back (not a baby).
-    fn sheep_on_eating_grass(sheared: &mut bool) {
-        *sheared = false;
+    fn sheep_on_eating_grass(l: &mut LivingBase) {
+        if let Loot::Sheep { sheared, .. } = &mut l.loot {
+            *sheared = false;
+        }
     }
 
     /// `GoalSelector.canUse`: no active goal of lower or equal priority shares a control bit (the higher ones can

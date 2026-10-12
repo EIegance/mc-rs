@@ -449,11 +449,19 @@ pub struct AnimalEntity {
     pub age: i32,
     pub in_love: i32,
     pub breeding_ticks: i32,
-    /// Sheep: `eatGrassTimer`, sheared, wool colour. Pig: saddled.
+    /// Sheep: `eatGrassTimer` (sheared and colour are in the loot).
     pub eat_grass_timer: i32,
-    pub sheared: bool,
-    pub color: i32,
-    pub saddled: bool,
+}
+
+/// What a living entity drops when it dies (`dropItems`), with the state it depends on.
+#[derive(Clone, Debug, Default)]
+pub enum Loot {
+    #[default]
+    None,
+    Chicken,
+    Pig { saddled: bool },
+    Cow,
+    Sheep { sheared: bool, color: i32 },
 }
 
 /// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.
@@ -503,9 +511,10 @@ pub struct LivingBase {
     pub damaged_swing_dir: f32,
     pub absorption: f32,
     pub dead: bool,
-    /// Set by `die` for the mob's own drops (`dropItems`), which follow at once.
-    pub died_now: bool,
     pub death_ticks: i32,
+    pub loot: Loot,
+    /// `takeFallDamage` hurts (not a chicken's).
+    pub fall_damage: bool,
     /// Kind flags: `makesSteps`, `LivingEntity.checkFallDamage` not overridden away (bats), pushes others.
     pub makes_steps: bool,
     pub checks_fall: bool,
@@ -566,8 +575,9 @@ impl LivingBase {
             damaged_swing_dir: 0.0,
             absorption: 0.0,
             dead: false,
-            died_now: false,
             death_ticks: 0,
+            loot: Loot::None,
+            fall_damage: true,
             makes_steps: true,
             checks_fall: true,
             pushes: true,

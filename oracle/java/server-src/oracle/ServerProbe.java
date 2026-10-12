@@ -1015,8 +1015,10 @@ public final class ServerProbe {
             for (int j = 0; j < n; j++) {
                 int t = 150 * r.nextInt(7);
                 int x = ax + 2 + r.nextInt(5), z = az + 2 + r.nextInt(5);
-                chickenSpawns.add(new int[]{t, x, 201, z, kind});
-                lines.add("circchicken i:" + t + " i:" + x + " i:201 i:" + z + " i:" + kind);
+                // a third start in the air: fall damage, deaths (D77)
+                int y = 201 + (r.nextInt(3) == 0 ? 3 + r.nextInt(12) : 0);
+                chickenSpawns.add(new int[]{t, x, y, z, kind});
+                lines.add("circchicken i:" + t + " i:" + x + " i:" + y + " i:" + z + " i:" + kind);
             }
         }
     }
