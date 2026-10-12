@@ -1578,3 +1578,24 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   squids share the `has_ambient_sound = false` flag (no pitch draws).
 - **Oracle:** suite `worldsquids` (flooded 3 deep, half flooded with the water spreading over the dry side, dry pens; some
   dropped from the air; 1100 ticks): identical every tick on the first run, 29 ink sacs from squids that suffocated.
+
+## D84. The network protocol codec (`mc-net`)
+- **What:** `crates/mc-net` ports the 1.6.4 (protocol 78) packet codecs: every packet registered in `Packet.ID_TO_TYPE`
+  (82 ids) with `read`, `write`, `getSize` and a field dump, over `DataInput` / `DataOutput` semantics (`mc_jvm::io`'s
+  streams, so truncation fails with the same `EOFException` and `NullPointerException` / `IOException` / `NegativeArraySize`
+  classes). Struct fields keep the original names (`gen_names.json` maps ids to Rust names). 54 packets are *generated*
+  from the decompiled sources by `tools/scripts/gen_packets.py` (field sequences, constant sizes, subclass constructors
+  such as `hasPos = true`, `Packet.readString` limits); the 28 irregular ones (login / respawn with `WorldGeneratorType`
+  and `GameMode`, synced data, attributes, compressed chunk packets, explosion, menus, team, key, ping) are hand-ported in
+  `packets.rs`. Bug-for-bug points: `AddEntityPacket.getSize` is `(21 + data) > 0 ? 6 : 0`; the chunk packets run **one**
+  `Inflater.inflate` call (truncated input leaves zeros, corrupt input is `IOException`); an unknown generator key falls
+  back to the default; `MapData` reads an unsigned length; a packet read from the wire that cannot be written back
+  (a null public key, a null address) throws `NullPointerException`.
+- **Approximation (documented):** `KeyPacket`'s public key is parsed by a small DER reader (`SubjectPublicKeyInfo`,
+  `rsaEncryption`, positive modulus of 512-16384 bits) and kept as its canonical re-encoding; a malformed key the JDK would
+  reject for another reason is not distinguished. Valid keys are byte-identical.
+- **Oracle:** suite `packets` (`PacketProbe.java`): every registered packet is filled with random field values by type
+  (hooks for the packets whose fields must agree: explosion, sign, chunks, key), written, read back into a fresh instance,
+  written again, sized and dumped by reflection; 40 variants each plus truncations of the valid bytes. `oracle_packets.rs`
+  compares 3931 records (bytes, rewritten bytes, `getSize`, every field, truncation error class): **0 differ**.
+

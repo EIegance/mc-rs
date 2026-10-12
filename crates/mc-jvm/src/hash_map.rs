@@ -42,6 +42,19 @@ impl JavaKey for JString {
     }
 }
 
+/// `java.lang.Integer`: `hashCode() = value`, `Comparable<Integer>`.
+impl JavaKey for i32 {
+    fn hash_code(&self) -> i32 {
+        *self
+    }
+    fn java_equals(&self, other: &Self) -> bool {
+        self == other
+    }
+    fn compare_to(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// `java.lang.Long`: `hashCode() = (int)(v ^ (v >>> 32))`, `Comparable<Long>` (tree bins order by value).
 impl JavaKey for i64 {
     fn hash_code(&self) -> i32 {

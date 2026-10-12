@@ -3,6 +3,23 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 35 — 2026-10-11: spiders, hazards, squids notes; the protocol codec (D82, D83, D84)
+
+### What changed
+- Spiders, lava / drowning / void damage, squids were committed in D82 / D83 (suites `worldspiders`, `worldhazards`,
+  `worldsquids`, identical every tick).
+- New crate `mc-net` (D84): all 82 packet codecs of protocol 78; generator `tools/scripts/gen_packets.py`; oracle suite
+  `packets`; `mc-jvm` gained `JavaKey for i32`, `mc-core::compression::inflate_once`.
+
+### Verified
+- `oracle_packets` 3931 records identical (bytes, rewrite, size, dump, truncation errors); clippy clean.
+- Mutation run over mobs.rs / ai.rs (generated mutants): many survivors still to triage (a narrow-filter run, see HANDOFF).
+
+### Next 3 steps
+1. Triage the generated-mutant survivors in mobs.rs / ai.rs; strengthen suites or document equivalents.
+2. Handshake / login / status sequences and encryption (RSA, AES-CFB8) over the codec; a loopback server skeleton.
+3. Player entity + chunk streaming, then mob spawning.
+
 ## Session 34 — 2026-10-11: redstone contraptions (D81)
 
 ### What changed

@@ -1,0 +1,13 @@
+[package]
+name = "mc-net"
+description = "Minecraft 1.6.4 network protocol: packet codecs, ported bug-for-bug."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+mc-jvm = { path = "../mc-jvm" }
+mc-core = { path = "../mc-core" }
+
+[dev-dependencies]
+mc-golden = { path = "../mc-golden" }

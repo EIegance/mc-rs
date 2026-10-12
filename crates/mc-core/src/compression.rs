@@ -124,6 +124,15 @@ impl Inflater {
     }
 }
 
+/// `Inflater inf = new Inflater(); inf.setInput(input); inf.inflate(out)`: ONE inflate call (a truncated stream just
+/// stops, a missing dictionary yields nothing); a corrupt stream is `Err(Zip)` (`DataFormatException`). Returns the
+/// bytes produced.
+pub fn inflate_once(input: &[u8], out: &mut [u8]) -> Result<usize, JavaIoError> {
+    let mut inf = Inflater::new(false);
+    inf.set_input(input);
+    inf.inflate(out)
+}
+
 /// Shared core of `InflaterInputStream` (and of `GZIPInputStream`, which extends it).
 struct InflaterCore<S> {
     src: S,

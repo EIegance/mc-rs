@@ -55,6 +55,7 @@ public final class Probe {
                 else if (suite.equals("javamath")) p.javaMath();
                 else if (suite.equals("items")) new ItemProbe(w).items();
                 else if (suite.equals("decorators")) new DecoratorProbe(w).decorators();
+                else if (suite.equals("packets")) new PacketProbe(w).packets();
                 else if (suite.equals("nbt")) new NbtProbe(w, 11L).nbt();
                 else if (suite.equals("nbtorder")) new NbtProbe(w, 12L).nbtOrder();
                 else if (suite.equals("compress")) new NbtProbe(w, 13L).compress();
