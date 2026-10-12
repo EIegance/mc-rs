@@ -3,6 +3,16 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 38c — 2026-10-12: first Aggressive wave (D115-D118)
+
+- Four slices in parallel worktrees (three porters + the architect's D117 spec): doors / levers / buttons (D115), bows
+  (D116), zombies vs players (D117), note blocks / repeaters / comparators / cake / pots / jukeboxes / dragon eggs
+  (D118). All identical to the original; merged without conflicts; merged tree 134 release tests passing; verified.
+- Agent costs: D115 162k tokens / 8.6 min, D118 245k / 29 min, D116 384k / 41 min, D117 spec 281k (Opus) + port
+  325k / 20 min.
+- Next 3 steps: creepers and skeletons (target + ignite / explode, ProjectileAttackGoal with the new bow arrows),
+  arrows hitting players and monsters, natural monster spawning (slimes, endermen); then the old mutation survivors.
+
 ## Session 38b — 2026-10-12: the agent pipeline trial (D111-D113)
 
 ### What changed
