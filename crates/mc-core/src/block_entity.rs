@@ -65,11 +65,13 @@ impl Default for MobSpawner {
 pub struct DispenserBlockEntity {
     pub inventory: Vec<Option<ItemStack>>,
     pub custom_name: Option<JString>,
+    /// The block entity's own `new Random()` (unseeded in vanilla): None until the oracle pins it; firing refuses then.
+    pub random: Option<mc_jvm::JavaRandom>,
 }
 
 impl Default for DispenserBlockEntity {
     fn default() -> Self {
-        Self { inventory: vec![None; 9], custom_name: None }
+        Self { inventory: vec![None; 9], custom_name: None, random: None }
     }
 }
 

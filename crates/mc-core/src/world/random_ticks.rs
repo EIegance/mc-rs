@@ -116,6 +116,7 @@ impl World {
             }
             93 | 94 => self.repeater_tick(id, x, y, z),
             149 | 150 => self.comparator_tick(id, x, y, z),
+            23 | 158 => self.dispenser_tick(id, x, y, z),
             // RedstoneTorchBlock.tick (random ticks and scheduled ticks alike)
             75 | 76 => self.rstorch_tick(id, x, y, z),
             79 => {

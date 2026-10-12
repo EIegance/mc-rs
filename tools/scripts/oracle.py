@@ -110,6 +110,8 @@ WORLDS = {
     "worldfurnaces": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 800 furnaces"},
     # hoppers moving items between chests, furnaces, dispensers, droppers, hoppers and item entities (D62)
     "worldhoppers": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 600 hoppers"},
+    # dispensers and droppers firing, their own Randoms pinned (D63)
+    "worlddispensers": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 500 dispensers"},
     # block shapes probed directly (ShapeProbe): rays and collision boxes against stairs, cake, walls, slabs, ...
     "worldshapes": {"level-seed": "42", "level-type": "DEFAULT", "mode": "shapes"},
     # single worldgen features placed on the live ServerWorld (FeatureProbe)

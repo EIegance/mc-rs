@@ -372,6 +372,22 @@ impl World {
                     [0.0, 0.0, 0.375, 1.0, 1.0, 0.625]
                 }
             }
+            // ChestBlock.updateShape: towards a neighbouring chest of the same block (north, south, west, east first)
+            54 | 146 => {
+                let (a, b) = (0.0625f32 as f64, 0.9375f32 as f64);
+                let h = 0.875f32 as f64;
+                if self.get_block(x, y, z - 1) == id {
+                    [a, 0.0, 0.0, b, h, b]
+                } else if self.get_block(x, y, z + 1) == id {
+                    [a, 0.0, a, b, h, 1.0]
+                } else if self.get_block(x - 1, y, z) == id {
+                    [0.0, 0.0, a, b, h, b]
+                } else if self.get_block(x + 1, y, z) == id {
+                    [a, 0.0, a, 1.0, h, b]
+                } else {
+                    [a, 0.0, a, b, h, b]
+                }
+            }
             // HopperBlock.updateShape: a full cube
             154 => [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
             // WallBlock.updateShape (Block.rayTrace: no maxY 1.5)
@@ -454,7 +470,7 @@ impl World {
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
             other => panic!("ray tracing through block {other} ({}) is not ported", props.class),
         };
-        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154) {
+        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146) {
             self.block_bounds.insert(id, bounds);
         }
         ray_hit_point(&bounds, x, y, z, from, to).map(|(face, point)| RayHit { x, y, z, face, point })

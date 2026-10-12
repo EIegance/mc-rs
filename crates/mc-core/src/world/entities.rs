@@ -44,8 +44,14 @@ impl World {
             self.item_serial += 1;
             let r = JavaRandom::new(9000 + k);
             it.base.yaw = r.next_float() * 360.0f32;
-            it.base.velocity_x = (r.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
-            it.base.velocity_z = (r.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
+            let vx = (r.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
+            let vz = (r.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 as f64;
+            // the constructor's Math.random velocity is pinned only if nothing set the velocity before adding (a
+            // dispenser does: then velocity y is no longer exactly 0.2F)
+            if it.base.velocity_y == 0.2f32 as f64 {
+                it.base.velocity_x = vx;
+                it.base.velocity_z = vz;
+            }
             it.random.set_seed(k);
             self.item_spawns.push((it.stack.id, it.stack.metadata, it.stack.size));
         }
@@ -554,8 +560,10 @@ impl World {
             }
             // LilyPadBlock: its bounds (it skips boats only)
             111 => Some(table(&props.shape)),
-            // bounds from updateShape state (beds, chests, anvils, daylight sensors)
-            26 | 54 | 145 | 146 | 151 => panic!("collision box of block {id} (bounds from updateShape state) not ported"),
+            // ChestBlock: the bounds as last set (the constructor's, or ChestBlock.updateShape from a ray trace)
+            54 | 146 => Some(table(&self.block_bounds.get(&id).copied().unwrap_or(props.shape))),
+            // bounds from updateShape state (beds, anvils, daylight sensors)
+            26 | 145 | 151 => panic!("collision box of block {id} (bounds from updateShape state) not ported"),
             _ if DEFAULT_COLLISION.contains(&id) => Some(table(&props.shape)),
             other => panic!("collision box of block {other} ({}) not ported", props.class),
         }

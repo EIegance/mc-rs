@@ -44,6 +44,11 @@ impl ItemStack {
         by_id(self.id).expect("NullPointerException: unregistered item").max_stack_size
     }
 
+    /// `getMaxDamage()` -> `Item.BY_ID[id].getMaxDamage()`.
+    pub fn max_damage(&self) -> i32 {
+        by_id(self.id).expect("NullPointerException: unregistered item").max_damage
+    }
+
     /// `writeNbt(nbt)`: id (short), Count (byte), Damage (short), tag.
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put("id", Nbt::Short(self.id as i16));

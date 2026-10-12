@@ -633,7 +633,7 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
         "Trap" => {
             let inventory = read_inventory(t, 9, true)?;
             let custom_name = if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None };
-            BlockEntity::Dispenser(DispenserBlockEntity { inventory, custom_name })
+            BlockEntity::Dispenser(DispenserBlockEntity { inventory, custom_name, random: None })
         }
         "Furnace" => {
             let inventory = read_inventory(t, 3, false)?;
@@ -674,7 +674,7 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
         "Dropper" => {
             let inventory = read_inventory(t, 9, true)?;
             let custom_name = if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None };
-            BlockEntity::Dropper(DispenserBlockEntity { inventory, custom_name })
+            BlockEntity::Dropper(DispenserBlockEntity { inventory, custom_name, random: None })
         }
         "Sign" => {
             let mut lines: [mc_jvm::JString; 4] = std::array::from_fn(|_| mc_jvm::JString::new());

@@ -319,6 +319,13 @@ fn hoppers_match_oracle() {
     check_impl("worldhoppers.golden", 42, 600, false, false, false, "hoppers");
 }
 
+/// Dispensers and droppers firing (seed 42, entity ticks): 80 of them with pinned Randoms, random contents and facings,
+/// switched power; droppers into chests / hoppers / air. Replayed from the golden.
+#[test]
+fn dispensers_match_oracle() {
+    check_impl("worlddispensers.golden", 42, 500, false, false, false, "dispensers");
+}
+
 /// Primed TNT and explosions (seed 42): 16 TNT sites with chains, items, sand, a powered TNT block.
 #[test]
 fn tnt_matches_oracle() {
@@ -1111,8 +1118,9 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     let pistons = variant == "pistons";
     let furnaces = variant == "furnaces";
     let hoppers = variant == "hoppers";
-    let circuits = variant == "circuits" || furnaces || hoppers;
-    let entities = variant == "entities" || tnt || pistons || furnaces || hoppers;
+    let dispensers = variant == "dispensers";
+    let circuits = variant == "circuits" || furnaces || hoppers || dispensers;
+    let entities = variant == "entities" || tnt || pistons || furnaces || hoppers || dispensers;
     // item entities of the hopper areas: (tick, x, y, z, item, count), dropped at (x + 0.5, y + 1.25, z + 0.5)
     let circuit_entities: Vec<[i32; 6]> = records
         .iter()
@@ -1151,11 +1159,21 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                         circuit_items.push([r.v(0).i(), x, y, z, slot, id, count]);
                     }
                 }
+                "circmeta" => {
+                    world.set_block_metadata(r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), 2);
+                }
+                "circpin" => {
+                    use mc_core::block_entity::BlockEntity as B;
+                    match world.get_block_entity(r.v(0).i(), r.v(1).i(), r.v(2).i()) {
+                        Some(B::Dispenser(d)) | Some(B::Dropper(d)) => d.random = Some(mc_jvm::JavaRandom::new(r.v(3).l())),
+                        other => panic!("circpin on {other:?}"),
+                    }
+                }
                 "circact" => circuit_acts.push([r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i()]),
                 _ => {}
             }
         }
-        assert_eq!(circuit_areas.len(), if furnaces || hoppers { 40 } else { 108 });
+        assert_eq!(circuit_areas.len(), if furnaces || hoppers || dispensers { 40 } else { 108 });
     }
     let circuit_hashes: Vec<_> = records.iter().filter(|r| r.op == "circhash").collect();
     let (mut circuit_changes, mut circuit_last, mut circuit_last_tick) = (0, 0i64, 0usize);
@@ -1189,7 +1207,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         let s = fire_tnt_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): fire / TNT sites by kind {s:?}");
         assert!(s.iter().all(|&c| c > 0));
-    } else if furnaces || hoppers {
+    } else if furnaces || hoppers || dispensers {
         // the recorded set-ups were replayed above; the hoppers' item entities now
         for a in circuit_entities.iter().filter(|a| a[0] == 0) {
             drop_item(&mut world, a);
@@ -1299,7 +1317,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: primed TNT (count, hash of position / velocity / fuse / ground)");
                 max_tnt = max_tnt.max(n);
             }
-            if t == 1190 && !tnt && !pistons && !furnaces && !hoppers {
+            if t == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers {
                 late_sand(&mut world, (started.spawn.0, started.spawn.2));
             }
         }
@@ -1374,11 +1392,11 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
     }
     if entities {
         eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities added, up to {max_items} at once, primed TNT up to {max_tnt} at once, identical every tick");
-        assert!(furnaces || hoppers || (max_falling > 0 && items_total > 0));
+        assert!(furnaces || hoppers || dispensers || (max_falling > 0 && items_total > 0));
     }
     if circuits {
         eprintln!("ticks ({file}): the circuit areas changed on {circuit_changes} of {n} ticks, last at tick {circuit_last_tick}; {} torch burn-outs", world.torch_burnouts);
-        if !furnaces && !hoppers {
+        if !furnaces && !hoppers && !dispensers {
             assert!(world.torch_burnouts > 0, "the torch loops should burn out at least once");
         }
         assert!(circuit_changes >= 50);

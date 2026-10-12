@@ -3,6 +3,21 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 22 — 2026-10-11: dispensers and droppers (D63)
+
+### What changed
+- Dispensers / droppers fire (default drop, TNT, flint and steel; droppers into inventories); their Randoms are pinned by
+  the probe. Chest collision / ray shapes. Item pinning only replaces the constructor's velocity. New suite `worlddispensers`.
+
+### Verified
+- `worlddispensers`: 500 ticks, 658 dispensed items and all chunks identical; 9 of 11 mutants caught. All earlier suites
+  unchanged with the refined pinning. Workspace tests pass.
+
+### Next 3 steps
+1. Projectile dispensing (arrows, snowballs, eggs) once projectiles exist; bone meal (plant growth with World.random).
+2. Brewing stands; interleave moving blocks into the block-entity list (D62).
+3. Mobs (per-entity Random pinning, D49) - large.
+
 ## Session 21 — 2026-10-11: hoppers (D62)
 
 ### What changed

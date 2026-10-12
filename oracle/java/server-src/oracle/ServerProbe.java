@@ -62,7 +62,7 @@ public final class ServerProbe {
         if (args.length > 2 && args[1].equals("ticks"))
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
-                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers")) ? args[3] : "")));
+                    args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers")) ? args[3] : "")));
         server.shutdown();
         try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
             for (String l : tickLines) w.write(l + "\n");
@@ -204,7 +204,8 @@ public final class ServerProbe {
         boolean pistons = variant.equals("pistons");
         boolean furnaces = variant.equals("furnaces");
         boolean hoppers = variant.equals("hoppers");
-        boolean circuits = variant.equals("circuits") || furnaces || hoppers;
+        boolean dispensers = variant.equals("dispensers");
+        boolean circuits = variant.equals("circuits") || furnaces || hoppers || dispensers;
         if (circuits) {
             // the scheduled ticks generation left (hundreds of thousands, at most 1000 per tick) would delay every
             // circuit by hundreds of ticks: run the world until fewer than 300 are pending, then set up
@@ -216,9 +217,10 @@ public final class ServerProbe {
             lines.add("circwarm i:" + warm);
             if (furnaces) furnaceSetups(world, lines);
             else if (hoppers) hopperSetups(world, lines);
+            else if (dispensers) dispenserSetups(world, lines);
             else circuitSetups(world, lines);
         }
-        boolean entities = variant.equals("entities") || tnt || pistons || furnaces || hoppers;
+        boolean entities = variant.equals("entities") || tnt || pistons || furnaces || hoppers || dispensers;
         if (entities) {
             // every entity from generation is removed first (animal AI, villagers and minecarts would tick with their
             // own unseeded Randoms): only the entities the ticks make remain - falling blocks
@@ -234,7 +236,7 @@ public final class ServerProbe {
                 fireTntSetups(world);
             } else if (tnt) {
                 tntSetups(world);
-            } else if (furnaces || hoppers) {
+            } else if (furnaces || hoppers || dispensers) {
                 // set up (and recorded) before the entity part, with the circuits; the hoppers' item entities now
                 if (hoppers) hopperItems(world, lines);
             } else {
@@ -272,7 +274,7 @@ public final class ServerProbe {
                 world.tickEntities();
                 lines.addAll(entityState(world, i));
                 if (pistons) lines.add(pistonState(world, i));
-                if (i == 1190 && !tnt && !pistons && !furnaces && !hoppers) lateSand(world);
+                if (i == 1190 && !tnt && !pistons && !furnaces && !hoppers && !dispensers) lateSand(world);
             }
             net.minecraft.world.WorldData d = world.getData();
             long state = ((java.util.concurrent.atomic.AtomicLong) seedField.get(random)).get();
@@ -843,6 +845,72 @@ public final class ServerProbe {
                         int fu = fuels[r.nextInt(fuels.length)];
                         putItem(world, lines, t, fx, 200, fz, 1, fu, (fu == 327 || fu == 268) ? 1 : 1 + r.nextInt(3));
                     }
+                }
+            }
+        }
+    }
+
+    /** Sets a dispenser's (or dropper's) own Random, `new Random()` in vanilla, to a recorded seed. */
+    static void pinDispenser(net.minecraft.world.World world, java.util.List<String> lines, int x, int y, int z, long seed) {
+        try {
+            java.lang.reflect.Field f = Names.field(net.minecraft.block.entity.DispenserBlockEntity.class, "random");
+            f.setAccessible(true);
+            f.set(world.getBlockEntity(x, y, z), new java.util.Random(seed));
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException(e);
+        }
+        lines.add("circpin i:" + x + " i:" + y + " i:" + z + " l:" + seed);
+    }
+
+    /**
+     * Option "dispensers" (with the entity ticks; set-ups recorded like "circuits"): 40 areas (Random(92)), two blocks
+     * each - a dispenser or a dropper, facing 1..5 at random, its own Random pinned (seed 5000 + n) - filled with random
+     * items (stone, cobblestone, sand, sticks, coal, logs, planks; dispensers also flint and steel), powered by a redstone
+     * block placed and removed at random ticks on the side away from the face. Droppers face a chest, a hopper or air.
+     */
+    static void dispenserSetups(net.minecraft.world.World world, java.util.List<String> lines) {
+        java.util.Random r = new java.util.Random(92);
+        int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
+        final int N = 8;
+        int[] ids = {1, 4, 12, 280, 263, 17, 5};
+        int[] DXS = {0, 0, 0, 0, -1, 1}, DYS = {-1, 1, 0, 0, 0, 0}, DZS = {0, 0, -1, 1, 0, 0};
+        int n = 0;
+        for (int k = 0; k < 40; k++) {
+            int ax = sx - 60 + 11 * (k % 10), az = sz - 40 + 11 * (k / 10);
+            circuitAreas.add(new int[]{ax, az});
+            lines.add("circarea i:" + ax + " i:" + az + " i:" + N);
+            for (int x = ax - 1; x <= ax + N; x++)
+                for (int z = az - 1; z <= az + N; z++) set(world, lines, x, 199, z, 1, 0);
+            for (int b = 0; b < 2; b++) {
+                int x = ax + 3, y = 200, z = az + 2 + 4 * b;
+                boolean dropper = r.nextBoolean();
+                int f = 1 + r.nextInt(5);
+                set(world, lines, x, y, z, dropper ? 158 : 23, 0);
+                // onAdded chose a facing from the neighbours: set the random one afterwards (setBlockMetadata, flags 2)
+                lines.add("circmeta i:" + x + " i:" + y + " i:" + z + " i:" + f);
+                world.setBlockMetadata(x, y, z, f, 2);
+                pinDispenser(world, lines, x, y, z, 5000 + n++);
+                if (dropper) {
+                    int t = r.nextInt(3);
+                    if (t > 0) set(world, lines, x + DXS[f], y + DYS[f], z + DZS[f], t == 1 ? 54 : 154, 0);
+                }
+                int slots = 1 + r.nextInt(5);
+                for (int j = 0; j < slots; j++) {
+                    int id = (!dropper && r.nextInt(6) == 0) ? 259 : ids[r.nextInt(ids.length)];
+                    putItem(world, lines, 0, x, y, z, r.nextInt(9), id, id == 259 ? 1 : 1 + r.nextInt(16));
+                }
+                // the power: a redstone block opposite the face, on and off
+                int o = f ^ 1;
+                int px = x + DXS[o], py = y + DYS[o], pz = z + DZS[o];
+                if (py < 200) py = 200; // never into the platform: take a side instead
+                if (py == 200 && px == x && pz == z) px = x - 1;
+                for (int t = 2 + r.nextInt(10); t < 400; t += 6 + r.nextInt(30)) {
+                    circuitActs.add(new int[]{t, px, py, pz, 152, 0});
+                    lines.add("circact i:" + t + " i:" + px + " i:" + py + " i:" + pz + " i:152 i:0");
+                    int t2 = t + 2 + r.nextInt(8);
+                    circuitActs.add(new int[]{t2, px, py, pz, 0, 0});
+                    lines.add("circact i:" + t2 + " i:" + px + " i:" + py + " i:" + pz + " i:0 i:0");
+                    t = t2;
                 }
             }
         }
@@ -1459,8 +1527,14 @@ public final class ServerProbe {
             int k = serial++;
             java.util.Random r = new java.util.Random(9000 + k);
             e.yaw = r.nextFloat() * 360.0F;
-            e.velocityX = (float) (r.nextDouble() * 0.2F - 0.1F);
-            e.velocityZ = (float) (r.nextDouble() * 0.2F - 0.1F);
+            double vx = (float) (r.nextDouble() * 0.2F - 0.1F);
+            double vz = (float) (r.nextDouble() * 0.2F - 0.1F);
+            // only the constructor's Math.random velocity is replaced: something that set the velocity before adding (a
+            // dispenser) left velocity y other than exactly 0.2F
+            if (e.velocityY == (double) 0.2F) {
+                e.velocityX = vx;
+                e.velocityZ = vz;
+            }
             try {
                 java.lang.reflect.Field rf = Names.field(net.minecraft.entity.Entity.class, "random");
                 rf.setAccessible(true);

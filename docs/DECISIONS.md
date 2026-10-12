@@ -1235,3 +1235,24 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   `canMergeItems` (equivalent: no space either way), the chest's own `markDirty` in `setItem` (a dirty mark follows anyway).
 - **Not ported (panics):** brewing stands as hopper sources / targets, item tags in merging, minecarts, facings 6 / 7.
 
+## D63. Dispensers and droppers firing; chest bounds; item pinning refined
+- **What:** `DispenserBlock.tick` -> `dispense` / `DropperBlock.dispense` (`world/hoppers.rs`): `pickNonEmptySlot` with the
+  block entity's own Random; the default behaviour (one item out of the face at `getDispensePos`, y - 0.3, World.random: a
+  speed and three Gaussians, spread 0.0075F x 6); TNT (a primed TNT in front, `x + 0.5F`); flint and steel (fire in front,
+  `takeDamage` without enchantments draws nothing; a TNT in front is primed and removed); droppers push one item into an
+  inventory in front (`HopperBlockEntity.pushItem` with the opposite side) or drop it. The other registered behaviours
+  (projectiles, potions, spawn eggs, fireworks, fire charges, boats, buckets, bone meal, armour, minecarts) panic.
+- **Pinning:** `DispenserBlockEntity.random` is `new Random()` in vanilla: the probe sets each to `new Random(seed)` and
+  records `circpin`; the port's block entity holds `Option<JavaRandom>` and refuses to fire unpinned. The item listener now
+  replaces an item's x / z velocity only while its y velocity is still the constructor's exact 0.2F - a dispenser sets the
+  velocity before adding (same rule in `World::add_entity`). Yaw and the entity Random are pinned as before.
+- **Chests:** collision boxes are the block's shared bounds (constructor shape, or `ChestBlock.updateShape` left by a ray
+  trace), and ray tracing applies `ChestBlock.updateShape` (towards a neighbouring chest of the same block).
+- **Oracle:** `worlddispensers` (option `dispensers`): 80 dispensers / droppers with random facings (set after placement:
+  `onAdded` picks its own; recorded as `circmeta`), contents and switched power; droppers facing a chest, a hopper or air.
+  500 ticks, 658 dispensed items and all chunks identical. Mutants 9 / 11 caught; survivors: the fire's set-block flags
+  (3 vs 2) and the dropper's push side into non-sided containers (both equivalent in this layout).
+- **Lesson:** a block's `onAdded` can overwrite the metadata a probe passes to `setBlockWithMetadata` (dispensers, furnaces,
+  chests, pistons...): set such metadata afterwards with `setBlockMetadata`, or the random variety silently collapses (here
+  every dispenser faced 3 until it was noticed by counting facings).
+
