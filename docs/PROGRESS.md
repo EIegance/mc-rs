@@ -3,6 +3,38 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 37 — 2026-10-12: the real client joins; multiplayer play basics; worlds and players on disk (D88-D101)
+
+### What changed
+- `mc_serve` (D88, D95): TCP login (handshake, RSA / AES-CFB8, ping), 20 TPS loop, world directory (region files + level.dat; loads
+  an existing world, autosave every 900 ticks, console `save-all` / `stop`), player files (D96). The original 1.6.4 client joins it.
+- Multiplayer server slices, each against a new PlayerProbe variant: a second player joins and leaves (D89, `worldtwo`), survival
+  digging (D90, `worlddig`), item pickup + inventory (D91, `worldpickup`), placing blocks (D92, `worldplace`), chat with Gson
+  escaping and the spam kick (D93, `worldchat`), sneak / sprint / hotbar / settings / plugin messages / keep-alive answers (D94,
+  `worldactions`), the inventory menu with crafting, drags, shift-clicks, repairs, swaps, drops, close and rejected clicks (D98,
+  `worldmenu`); equipment packets and tool attack modifiers.
+- Crafting (D97): suite `recipes` (the original's sorted recipe list + 5525 grids), generated `recipe_table.rs`, `crafting.rs`.
+- Tools (D99, `worldtools`, generated `tool_table.rs`), crafting tables and generic menus (D100, `worldtable`), chests with lids, viewers,
+  block events and double chests (D101, `worldchest`).
+- `tools/scripts/check_world_export.py`: the original server loads and re-saves a world mc_serve saved.
+
+### Verified
+- `oracle_two`, `oracle_dig`, `oracle_pickup`, `oracle_place`, `oracle_chat`, `oracle_actions`, `oracle_menu`, `oracle_tools`,
+  `oracle_table`, `oracle_chest`: every packet on both
+  connections identical (100-200 ticks each); player files byte-identical (place, pickup with read-back, actions, menu);
+  `oracle_recipes` 5522 grids identical (3 map upscalings not ported); export check OK (625 chunks). Release workspace tests and
+  clippy pass; the debug run is in the commit message.
+- Mutants: join/leave 27 (12 killed, the 15 survivors equivalent in that scenario, D89); the later slices are not mutation-tested yet.
+
+### Not done / known gaps
+- Not ported: enchanted tools, recipe remainders, the furnace / dispenser / other menus, chest contents dropping when broken while
+  entities tick, item use (food, bows), commands, death and respawn, mob spawning, the Nether / End in mc_serve, structure data.
+
+### Next 3 steps
+1. Mutation-test D90-D98 (`mutate_par.py` with `MUT_CMD` per test) and triage.
+2. Furnace menu (properties), containers' drops on breaking (the block classes' own Random, pinned by the probe).
+3. Death, respawn and fall damage packets; then natural mob spawning so the world is alive for real players.
+
 ## Session 36 — 2026-10-11: players join, move and fly; the tracker; entities as NBT (D85, D86, D87)
 
 ### What changed

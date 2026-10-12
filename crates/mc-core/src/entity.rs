@@ -220,6 +220,9 @@ pub struct EntityBase {
     pub height: f32,
     pub eye_height: f32,
     pub eye_height_sneak_offset: f32,
+    /// The entity flags `setSneaking` (1) and `setSprinting` (3) set (players only).
+    pub sneaking: bool,
+    pub sprinting: bool,
     pub step_height: f32,
     pub on_ground: bool,
     pub colliding_horizontally: bool,
@@ -275,6 +278,8 @@ impl EntityBase {
             height: 1.8,
             eye_height: 0.0,
             eye_height_sneak_offset: 0.0,
+            sneaking: false,
+            sprinting: false,
             step_height: 0.0,
             on_ground: false,
             colliding_horizontally: false,
@@ -586,6 +591,56 @@ pub struct PlayerEntity {
     pub xp_progress: f32,
     /// `ServerPlayerEntity.spawnProtectionTicks`.
     pub spawn_protection_ticks: i32,
+    pub inventory: crate::inventory::PlayerInventory,
+    /// `PlayerEntity.playerMenu`'s grid, result and dragging state, and another menu while one is open (`menu`).
+    pub menu: crate::menu::PlayerMenu,
+    pub open_menu: Option<crate::menu::PlayerMenu>,
+    /// The player flags byte (synced data 16: bit 1 hides the cape).
+    pub player_flags: i8,
+    /// `LivingEntity.itemsInHands`: the equipment as last seen (held item, boots .. helmet), and the attack damage
+    /// modifiers the held tool or weapon gave.
+    pub last_equipment: [Option<crate::item::ItemStack>; 5],
+    pub attack_mods: Vec<AttrMod>,
+}
+
+impl PlayerEntity {
+    /// `PlayerEntity.getEquipment(slot)`: 0 the selected hotbar item, 1-4 the armour.
+    pub fn equipment(&self, slot: usize) -> Option<&crate::item::ItemStack> {
+        if slot == 0 {
+            self.inventory.items.get(self.selected_slot as usize).and_then(|s| s.as_ref())
+        } else {
+            self.inventory.armor[slot - 1].as_ref()
+        }
+    }
+}
+
+/// `Item.getAttributeModifiers()`: the attack damage a tool (`ToolItem`: shovel 1, pickaxe 2, axe 3) or a sword (4)
+/// adds, plus its tier's (wood 0, stone 1, iron 2, diamond 3, gold 0).
+pub fn item_attack_modifier(id: i32) -> Option<AttrMod> {
+    let (base, tier, name) = match id {
+        256 => (1.0f32, 2.0f32, "Tool modifier"),
+        257 => (2.0, 2.0, "Tool modifier"),
+        258 => (3.0, 2.0, "Tool modifier"),
+        269 => (1.0, 0.0, "Tool modifier"),
+        270 => (2.0, 0.0, "Tool modifier"),
+        271 => (3.0, 0.0, "Tool modifier"),
+        273 => (1.0, 1.0, "Tool modifier"),
+        274 => (2.0, 1.0, "Tool modifier"),
+        275 => (3.0, 1.0, "Tool modifier"),
+        277 => (1.0, 3.0, "Tool modifier"),
+        278 => (2.0, 3.0, "Tool modifier"),
+        279 => (3.0, 3.0, "Tool modifier"),
+        284 => (1.0, 0.0, "Tool modifier"),
+        285 => (2.0, 0.0, "Tool modifier"),
+        286 => (3.0, 0.0, "Tool modifier"),
+        267 => (4.0, 2.0, "Weapon modifier"),
+        268 => (4.0, 0.0, "Weapon modifier"),
+        272 => (4.0, 1.0, "Weapon modifier"),
+        276 => (4.0, 3.0, "Weapon modifier"),
+        283 => (4.0, 0.0, "Weapon modifier"),
+        _ => return None,
+    };
+    Some(AttrMod { name: mc_jvm::JString::from(name), amount: (base + tier) as f64, operation: 0, id: (0xCB3F55D3645C4F38u64 as i64, 0xA4979C13A33DB5CFu64 as i64) })
 }
 
 /// What a living entity drops when it dies (`dropItems`), with the state it depends on.
@@ -680,6 +735,10 @@ pub struct LivingBase {
     /// reinforcement chance, the attack damage base (monsters), what `MobEntity` keeps for NBT.
     pub follow_base: f64,
     pub follow_mods: Vec<AttrMod>,
+    /// The movement-speed attribute's modifiers (the sprinting boost) and whether the attribute changed since the
+    /// tracker last sent it (`ServerAttributeContainer`'s changed set).
+    pub speed_mods: Vec<AttrMod>,
+    pub speed_dirty: bool,
     pub reinforcements: f64,
     pub attack_damage: Option<f64>,
     pub pickup_loot: bool,
@@ -766,6 +825,8 @@ impl LivingBase {
             ai_enabled: true,
             follow_base: 16.0,
             follow_mods: Vec::new(),
+            speed_mods: Vec::new(),
+            speed_dirty: false,
             reinforcements: 0.0,
             attack_damage: None,
             pickup_loot: false,

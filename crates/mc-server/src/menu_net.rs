@@ -1,0 +1,265 @@
+//! The menus' packets: `handleInventoryMenuClickSlot` (the click, the confirmation, the full resend when the client was
+//! wrong), `handleInventoryMenuConfirm`, `handleCloseInventoryMenu`, opening a crafting table, `isValid`, and what a menu
+//! asked of the player (stats, drops). A player has its own menu (id 0) and at most one other open menu.
+
+use crate::handler::with_player;
+use crate::Net;
+use mc_core::entity::Entity;
+use mc_core::item::ItemStack;
+use mc_core::menu::{Menu, MenuEvent, MenuKind, PlayerMenu};
+use mc_core::world::World;
+use mc_net::packets::{InventoryMenuContent, OpenInventoryMenu};
+use mc_net::packets_gen::{CloseInventoryMenu, InventoryMenuConfirm, InventoryMenuSlotContent, Stat};
+use mc_net::NetItem;
+
+/// `Stats.ITEMS_CRAFTED[id].id`: the items that are a recipe's or a smelting result (16842752 + id), after
+/// `mergeBlockStats` (none for the rest).
+fn crafted_stat(id: i32) -> Option<i32> {
+    let is_result = mc_core::recipe_table::RECIPES.iter().any(|r| r.result.0 == id && r.result.1 > 0);
+    is_result.then_some(16842752 + id)
+}
+
+/// `Achievement.id` of the crafting achievements (5242880 + their index).
+fn achievement_id(name: &str) -> i32 {
+    5242880
+        + match name {
+            "buildWorkBench" => 2,
+            "buildPickaxe" => 3,
+            "buildFurnace" => 4,
+            "buildHoe" => 6,
+            "makeBread" => 7,
+            "bakeCake" => 8,
+            "buildBetterPickaxe" => 9,
+            "buildSword" => 12,
+            "enchantments" => 25,
+            "bookcase" => 27,
+            other => panic!("achievement {other}"),
+        }
+}
+
+fn same(a: Option<&ItemStack>, b: &Option<NetItem>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.size == b.size && a.id == b.id && a.metadata == b.metadata && a.nbt.is_none() && b.nbt.is_none(),
+        _ => false,
+    }
+}
+
+impl Net {
+    /// The network id of the player's current menu.
+    pub(crate) fn menu_id(&self, idx: usize) -> i32 {
+        self.players[idx].open_id
+    }
+
+    /// Runs `f` on the player's current menu and acts on what it asked for, in order.
+    fn with_menu<R>(&mut self, world: &mut World, idx: usize, f: impl FnOnce(&mut Menu) -> R) -> R {
+        let eid = self.players[idx].eid;
+        let (r, events) = with_player(world, eid, |w, p| {
+            let creative = p.abilities.creative_mode;
+            let menu = match p.open_menu.as_mut() {
+                Some(m) => m,
+                None => &mut p.menu,
+            };
+            // a chest menu works on the chests' slots: read them, put them back after the click
+            let chest = if let MenuKind::Chest(inv) = &menu.kind { Some(inv.parts.clone()) } else { None };
+            if let Some(parts) = &chest {
+                menu.grid = w.chest_contents(parts);
+            }
+            let mut m = Menu { inv: &mut p.inventory, menu, creative, events: Vec::new() };
+            let r = f(&mut m);
+            let events = m.events;
+            if let Some(parts) = &chest {
+                let items = menu.grid.clone();
+                w.chest_store(parts, &items);
+            }
+            (r, events)
+        });
+        let tick = self.ticks;
+        for e in events {
+            match e {
+                MenuEvent::Crafted { item, amount } => {
+                    if let Some(s) = crafted_stat(item) {
+                        self.send(idx, tick, &Stat { statId: s, value: amount });
+                    }
+                }
+                MenuEvent::Achievement(a) => self.send(idx, tick, &Stat { statId: achievement_id(a), value: 1 }),
+                MenuEvent::Drop(stack) => {
+                    with_player(world, eid, |w, p| w.player_drop_item(p, stack));
+                    self.drain_entity_events(world);
+                }
+                MenuEvent::UpdateListeners => self.menu_update_listeners(world, idx),
+            }
+        }
+        r
+    }
+
+    /// `ServerPlayerEntity.onMenuChanged(menu, items)`: every slot of the current menu, then the cursor.
+    fn send_menu_contents(&mut self, world: &World, idx: usize) {
+        let tick = self.ticks;
+        let id = self.menu_id(idx);
+        let (items, cursor) = match &world.entity_map[&self.players[idx].eid] {
+            Entity::Player(p) => {
+                let m = p.open_menu.as_ref().unwrap_or(&p.menu);
+                (
+                    (0..m.slots()).map(|s| mc_core::menu::slot_of(&p.inventory, m, s).map(crate::tracker::net_item)).collect::<Vec<_>>(),
+                    p.inventory.cursor.as_ref().map(crate::tracker::net_item),
+                )
+            }
+            _ => unreachable!(),
+        };
+        self.send(idx, tick, &InventoryMenuContent { menuId: id, items: Some(items) });
+        self.send(idx, tick, &InventoryMenuSlotContent { menuId: -1, slot: -1, item: cursor });
+    }
+
+    /// `handleInventoryMenuClickSlot(packet)`.
+    pub(crate) fn handle_menu_click(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets_gen::InventoryMenuClickSlot) {
+        if pk.menuId != self.menu_id(idx) || !self.players[idx].menu_synced {
+            return;
+        }
+        let picked = self.with_menu(world, idx, |m| m.click(pk.slot, pk.clickData, pk.action));
+        let tick = self.ticks;
+        let id = self.menu_id(idx);
+        if same(picked.as_ref(), &pk.item) {
+            self.send(idx, tick, &InventoryMenuConfirm { menuId: id, interactionId: pk.interactionId, accepted: true });
+            // useItemCooldown: the listener catches up without sending; use(): nothing either
+            let eid = self.players[idx].eid;
+            let pl = match &world.entity_map[&eid] {
+                Entity::Player(p) => p.clone(),
+                _ => unreachable!(),
+            };
+            self.menu_update_player(&pl, idx, false);
+        } else {
+            self.players[idx].transactions.retain(|t| t.0 != id);
+            self.players[idx].transactions.push((id, pk.interactionId));
+            self.send(idx, tick, &InventoryMenuConfirm { menuId: id, interactionId: pk.interactionId, accepted: false });
+            self.players[idx].menu_synced = false;
+            self.send_menu_contents(world, idx);
+        }
+    }
+
+    /// `handleInventoryMenuConfirm(packet)`: the client's answer to a rejection makes the menu usable again.
+    pub(crate) fn handle_menu_confirm(&mut self, idx: usize, pk: &InventoryMenuConfirm) {
+        let id = self.menu_id(idx);
+        let sp = &mut self.players[idx];
+        let saved = sp.transactions.iter().find(|t| t.0 == id).map(|t| t.1);
+        if saved == Some(pk.interactionId) && pk.menuId == id && !sp.menu_synced {
+            sp.menu_synced = true;
+        }
+    }
+
+    /// `ServerPlayerEntity.doCloseMenu()`: the current menu closes (cursor and grid dropped) and the player's own one is
+    /// current again (`handleCloseInventoryMenu` does this whatever id the client names).
+    pub(crate) fn handle_menu_close(&mut self, world: &mut World, idx: usize) {
+        self.with_menu(world, idx, |m| m.close());
+        // ChestMenu.close: the chests' onClose
+        let eid = self.players[idx].eid;
+        let parts = match &world.entity_map[&eid] {
+            Entity::Player(p) => match p.open_menu.as_ref().map(|m| &m.kind) {
+                Some(MenuKind::Chest(inv)) => Some(inv.parts.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(parts) = parts {
+            world.chest_viewer(&parts, false);
+        }
+        self.leave_open_menu(world, idx);
+    }
+
+    /// Brings a chest menu's copy of the chests' slots up to date (before its listener compares them).
+    pub(crate) fn refresh_container(world: &mut World, p: &mut mc_core::entity::PlayerEntity) {
+        if let Some(m) = p.open_menu.as_mut() {
+            if let MenuKind::Chest(inv) = &m.kind {
+                let parts = inv.parts.clone();
+                m.grid = world.chest_contents(&parts);
+            }
+        }
+    }
+
+    /// `ServerPlayerEntity.openChestMenu(inventory)`: any other open menu closes first; `OpenInventoryMenu` (type 0, the
+    /// inventory's name and size), `new ChestMenu` (the chests' `onOpen`), then `addListener`.
+    pub(crate) fn open_chest(&mut self, world: &mut World, idx: usize, inv: mc_core::world::chests::ChestInventory) {
+        if self.players[idx].open_id != 0 {
+            self.close_menu(world, idx);
+        }
+        let tick = self.ticks;
+        let sp = &mut self.players[idx];
+        sp.menu_counter = sp.menu_counter % 100 + 1;
+        let id = sp.menu_counter;
+        let size = 27 * inv.parts.len() as i32;
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 0, displayName: mc_net::JString::from(inv.name), size, hasCustomName: false, ownerId: 0 });
+        world.chest_viewer(&inv.parts, true);
+        let eid = self.players[idx].eid;
+        let parts = inv.parts.clone();
+        with_player(world, eid, |w, p| {
+            let mut m = PlayerMenu::new(MenuKind::Chest(inv));
+            m.grid = w.chest_contents(&parts);
+            p.open_menu = Some(m);
+        });
+        let slots = 27 * parts.len() + 36;
+        let sp = &mut self.players[idx];
+        sp.own_synced = sp.menu_synced;
+        sp.menu_synced = true;
+        sp.open_id = id;
+        sp.open_tracked = vec![None; slots];
+        self.send_menu_contents(world, idx);
+        self.menu_update_listeners(world, idx);
+    }
+
+    fn leave_open_menu(&mut self, world: &mut World, idx: usize) {
+        let eid = self.players[idx].eid;
+        let was_open = with_player(world, eid, |_w, p| p.open_menu.take().is_some());
+        if was_open {
+            let sp = &mut self.players[idx];
+            sp.open_id = 0;
+            sp.menu_synced = sp.own_synced;
+        }
+    }
+
+    /// `ServerPlayerEntity.closeMenu()`: the client is told, then `doCloseMenu`.
+    pub(crate) fn close_menu(&mut self, world: &mut World, idx: usize) {
+        let tick = self.ticks;
+        let id = self.menu_id(idx);
+        self.send(idx, tick, &CloseInventoryMenu { id });
+        self.handle_menu_close(world, idx);
+    }
+
+    /// `ServerPlayerEntity.openCraftingTableMenu(x, y, z)`.
+    pub(crate) fn open_crafting_table(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        let tick = self.ticks;
+        let sp = &mut self.players[idx];
+        // incrementSyncId
+        sp.menu_counter = sp.menu_counter % 100 + 1;
+        let id = sp.menu_counter;
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 1, displayName: mc_net::JString::from("Crafting"), size: 9, hasCustomName: true, ownerId: 0 });
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |_w, p| {
+            // (the constructor's onContentsChanged: an empty grid has no result)
+            p.open_menu = Some(PlayerMenu::new(MenuKind::CraftingTable(pos.0, pos.1, pos.2)));
+        });
+        let sp = &mut self.players[idx];
+        sp.own_synced = sp.menu_synced;
+        sp.menu_synced = true;
+        sp.open_id = id;
+        sp.open_tracked = vec![None; 46];
+        // addListener: onMenuChanged (every slot, the cursor), then updateListeners (each slot not yet tracked)
+        self.send_menu_contents(world, idx);
+        self.menu_update_listeners(world, idx);
+    }
+
+    /// `InventoryMenu.isValid(player)` of the open menu, checked every player tick; an invalid menu is closed.
+    pub(crate) fn check_open_menu(&self, world: &mut World, p: &mc_core::entity::PlayerEntity) -> bool {
+        match p.open_menu.as_ref().map(|m| m.kind.clone()) {
+            Some(MenuKind::CraftingTable(x, y, z)) => {
+                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                world.get_block(x, y, z) == 58 && dx * dx + dy * dy + dz * dz <= 64.0
+            }
+            // ChestBlockEntity.isValid for each chest: its block entity is still the one there, within 8
+            Some(MenuKind::Chest(inv)) => inv.parts.iter().all(|&(x, y, z)| {
+                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                matches!(world.get_block(x, y, z), 54 | 146) && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
+            }),
+            _ => true,
+        }
+    }
+}

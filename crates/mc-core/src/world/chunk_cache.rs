@@ -43,16 +43,24 @@ impl World {
                 }
             }
         }
-        self.saved_entities.insert((cx, cz), saved);
+        let root = self.storage.is_some().then(|| self.chunk_root(cx, cz, &saved));
+        if root.is_none() {
+            self.saved_entities.insert((cx, cz), saved);
+        }
         self.entities_to_remove.extend(ids);
         // its block entities leave the world's list
         self.be_list.retain(|&(x, _, z)| !(x >> 4 == cx && z >> 4 == cz));
         self.entity_sections.remove(&(cx, cz));
         // saveChunk: AnvilChunkStorage writes it (its pending ticks within 2 blocks of its columns, in the order the world
         // visits them: the ordered set)
-        let ticks: Vec<crate::chunk::TickEntry> = self.scheduled_ticks().copied().collect();
-        let level = self.chunks[&(cx, cz)].write_nbt(self.time, self.has_sky_light, &ticks);
-        self.saved_chunks.insert((cx, cz), level);
+        if let Some(root) = root {
+            // (a world directory: written to its region file)
+            self.storage.as_mut().unwrap().write(cx, cz, &root);
+        } else {
+            let ticks: Vec<crate::chunk::TickEntry> = self.scheduled_ticks().copied().collect();
+            let level = self.chunks[&(cx, cz)].write_nbt(self.time, self.has_sky_light, &ticks);
+            self.saved_chunks.insert((cx, cz), level);
+        }
         self.chunks.remove(&(cx, cz));
         self.chunks_unloaded_total += 1;
     }

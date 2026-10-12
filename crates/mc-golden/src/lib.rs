@@ -191,6 +191,9 @@ fn parse_token(line: usize, t: &str) -> Token {
         ),
         // Result markers such as `err:EOFException` or `werr:UTFDataFormatException` are words.
         None | Some(("err" | "werr", _)) => Token::Word(t.to_string()),
+        // `s:` names and `id:count:meta` stacks are words too
+        Some(("s", _)) => Token::Word(t.to_string()),
+        Some((p, _)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => Token::Word(t.to_string()),
         _ => bad(),
     }
 }

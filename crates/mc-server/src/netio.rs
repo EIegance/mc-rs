@@ -273,15 +273,13 @@ impl Listener {
     fn handle(&self, c: &mut Conn, server: &mut Server, next_tick: i32, id: u8, raw: &[u8]) {
         match c.state {
             State::Play => match id {
-                10..=13 => {
+                0 | 3 | 10..=16 | 18 | 19 | 101 | 102 | 106 | 204 | 250 => {
                     if let Some(eid) = c.player {
                         if let Some(idx) = server.net().players.iter().position(|p| p.eid == eid) {
                             server.queue_incoming(idx, next_tick, raw.to_vec());
                         }
                     }
                 }
-                // the keep-alive answer (the ping it would measure is not kept)
-                0 => {}
                 255 => {
                     eprintln!("{} left the game", who(c));
                     c.state = State::Closed;

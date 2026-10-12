@@ -11,13 +11,20 @@ use std::sync::{Arc, Mutex};
 pub struct ChestBlockEntity {
     pub inventory: Vec<Option<ItemStack>>,
     pub custom_name: Option<JString>,
-    /// `doubleChest`: `updateShape` (the first tick) has looked at the four neighbours.
+    /// `doubleChest`: `updateShape` has looked at the four neighbours (west, east, north, south) since the last
+    /// `clearBlockCache`.
     pub shape_checked: bool,
+    pub neighbors: [Option<(i32, i32, i32)>; 4],
+    /// `viewerCount`, the lid (`animationProgress`, `lastAnimationProgress`), `ticks`.
+    pub viewers: i32,
+    pub progress: f32,
+    pub last_progress: f32,
+    pub ticks: i32,
 }
 
 impl Default for ChestBlockEntity {
     fn default() -> Self {
-        Self { inventory: vec![None; 27], custom_name: None, shape_checked: false }
+        Self { inventory: vec![None; 27], custom_name: None, shape_checked: false, neighbors: [None; 4], viewers: 0, progress: 0.0, last_progress: 0.0, ticks: 0 }
     }
 }
 

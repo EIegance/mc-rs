@@ -19,6 +19,9 @@ use mc_net::{JString, Out, Packet};
 
 pub use chunk_map::ChunkMap;
 pub mod netio;
+pub mod interact;
+pub mod chat;
+pub mod menu_net;
 
 /// A packet a connection was sent: when, what, and a hash of its bytes (the bytes themselves when short).
 #[derive(Clone, Debug)]
@@ -72,6 +75,25 @@ pub struct ServerPlayer {
     pub last_sent_xp: i32,
     /// Packets the client sent that are still to be read by the handler: (tick to read at, bytes with the id).
     pub incoming: Vec<(i32, Vec<u8>)>,
+    /// `interactionManager`'s mining state.
+    pub interaction: interact::Interaction,
+    /// The player menu's tracked stacks (`Menu.trackedStacks`, 45 slots).
+    pub menu_tracked: Vec<Option<mc_core::item::ItemStack>>,
+    /// `ServerPlayNetworkHandler.messageCooldown`.
+    pub message_cooldown: i32,
+    /// `ServerPlayerEntity.chatVisibility` (0 everything, 1 commands only, 2 hidden).
+    pub chat_visibility: i32,
+    /// `keepAliveTime`, `savedKeepAliveTime`: when and which keep-alive id was last sent (network mode measures the ping).
+    pub keepalive_sent: Option<(std::time::Instant, i32)>,
+    /// `InventoryMenu.isSynced(player)` of the current menu (and of the player's own while another is open), the rejected
+    /// clicks' ids by menu (`transactions`), `ServerPlayerEntity.menuId` (the last menu number given), the open menu's
+    /// id (0: the player's own) and its tracked stacks.
+    pub menu_synced: bool,
+    pub own_synced: bool,
+    pub transactions: Vec<(i32, i16)>,
+    pub menu_counter: i32,
+    pub open_id: i32,
+    pub open_tracked: Vec<Option<mc_core::item::ItemStack>>,
 }
 
 /// The server's state (see the module comment).
@@ -98,6 +120,8 @@ pub struct Net {
     pub departed: Vec<ServerPlayer>,
     /// Between ticks (a login, a lost connection): the tick the packets are logged at.
     log_tick: Option<i32>,
+    /// `AlphaWorldStorage.playerDataDir` (`players/`): player files are read on login and written on leaving / saving.
+    pub player_dir: Option<std::path::PathBuf>,
 }
 
 fn js(s: &str) -> JString {
@@ -106,8 +130,7 @@ fn js(s: &str) -> JString {
 
 /// `Text.translatable(key, name).setColor(YELLOW)` as the chat packet carries it (`sendSystemMessage`).
 fn system_message(key: &str, name: &str) -> ChatMessage {
-    // (Gson escapes quotes and backslashes; a 1.6.4 user name has neither)
-    let json = format!("{{\"color\":\"yellow\",\"translate\":\"{key}\",\"using\":[\"{name}\"]}}");
+    let json = chat::translatable(key, Some("yellow"), &[name]);
     ChatMessage { message: js(&json), system: true }
 }
 
@@ -147,6 +170,7 @@ impl Net {
             net_mode: false,
             departed: Vec::new(),
             log_tick: None,
+            player_dir: None,
         }
     }
 
@@ -167,6 +191,23 @@ impl Net {
         }
         let keep = o.buf.len() <= self.keep_bytes_up_to;
         p.sent.push(Sent { tick, id: packet.id(), len: o.buf.len(), hash: fnv(&o.buf), bytes: keep.then(|| o.buf.clone()) });
+    }
+
+    /// `ServerPlayNetworkHandler.sendPacket` of a chat packet: dropped when the player hides chat (2), and for a
+    /// non-system message when it shows commands only (1).
+    pub fn send_chat(&mut self, player: usize, tick: i32, msg: &ChatMessage) {
+        let v = self.players[player].chat_visibility;
+        if v == 2 || v == 1 && !msg.system {
+            return;
+        }
+        self.send(player, tick, msg);
+    }
+
+    /// [`Net::send_chat`] to every player.
+    pub fn broadcast_chat(&mut self, tick: i32, msg: &ChatMessage) {
+        for i in 0..self.players.len() {
+            self.send_chat(i, tick, msg);
+        }
     }
 
     /// `PlayerManager.sendPacket(packet)` to every player.
@@ -229,6 +270,17 @@ impl Net {
             was_hungry: true,
             last_sent_xp: -99999999,
             incoming: Vec::new(),
+            interaction: Default::default(),
+            menu_tracked: vec![None; 45],
+            message_cooldown: 0,
+            chat_visibility: 0,
+            keepalive_sent: None,
+            menu_synced: true,
+            own_synced: true,
+            transactions: Vec::new(),
+            menu_counter: 0,
+            open_id: 0,
+            open_tracked: Vec::new(),
         });
         let login = Login {
             gameVersion: network_id,
@@ -252,7 +304,7 @@ impl Net {
         // sendSystemMessage(joined): to the players already in the list (not this one yet)
         let joined = system_message("multiplayer.player.joined", &name);
         for i in 0..idx {
-            self.send(i, tick, &joined);
+            self.send_chat(i, tick, &joined);
         }
         // add(player): everyone already online is told
         let info = PlayerInfo { playerName: js(&name), online: true, ping: 1000 };
@@ -291,10 +343,11 @@ impl Net {
     pub(crate) fn lost_connection(&mut self, world: &mut World, idx: usize, tick: i32) {
         let name = self.players[idx].name.clone();
         let left = system_message("multiplayer.player.left", &name);
-        self.broadcast(tick, &left);
-        // remove: (save: the player file is not written) the entity is flagged removed and leaves the world's players,
-        // the chunk map lets go of it, it leaves the list, the others are told
+        self.broadcast_chat(tick, &left);
+        // remove: the player file is written, the entity is flagged removed and leaves the world's players, the chunk
+        // map lets go of it, it leaves the list, the others are told
         let eid = self.players[idx].eid;
+        self.save_player(world, eid, &name);
         if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
             p.base.removed = true;
         }
@@ -311,11 +364,35 @@ impl Net {
         self.broadcast(tick, &info);
     }
 
+    /// `AlphaWorldStorage.savePlayerData(player)`: players/NAME.dat (gzip; via .dat.tmp).
+    pub fn save_player(&self, world: &World, eid: u64, name: &str) {
+        let Some(dir) = &self.player_dir else { return };
+        let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { return };
+        let nbt = mc_core::entity_nbt::write_player(p);
+        let raw = mc_core::nbt::write_ref(&JString::new(), &nbt).expect("player NBT encodes");
+        let bytes = mc_core::compression::gzip_compress(&raw);
+        let _ = std::fs::create_dir_all(dir);
+        let tmp = dir.join(format!("{name}.dat.tmp"));
+        let dat = dir.join(format!("{name}.dat"));
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::remove_file(&dat);
+            let _ = std::fs::rename(&tmp, &dat);
+        }
+    }
+
+    /// `PlayerManager.saveAll()`.
+    pub fn save_all_players(&self, world: &World) {
+        for p in &self.players {
+            self.save_player(world, p.eid, &p.name);
+        }
+    }
+
     /// Handles the world's queued entity events (see `World::flush_entity_events`).
     pub(crate) fn drain_entity_events(&mut self, world: &mut World) {
         while !world.entity_events.is_empty() {
             let ev = world.entity_events.remove(0);
             self.entity_event_impl(world, ev);
+            world.after_entity_event(ev);
         }
     }
 
@@ -331,9 +408,25 @@ impl Net {
     pub(crate) fn server_player_tick(&mut self, world: &mut World, p: &mut PlayerEntity) {
         let idx = self.player_index(p.base.id);
         let tick = self.ticks;
-        // interactionManager.tick(): nothing is being mined
+        // (the world ticks a copy of the player: the interaction manager works on the world's, then the copy follows)
+        let eid = p.base.id;
+        world.entity_map.insert(eid, Entity::Player(Box::new(p.clone())));
+        self.interaction_tick(world, idx);
+        if let Some(Entity::Player(q)) = world.entity_map.get(&eid) {
+            *p = (**q).clone();
+        }
         p.spawn_protection_ticks -= 1;
-        // menu.updateListeners(): the menu has not changed
+        // menu.updateListeners() (the player is taken out of the world here: its inventory is the one passed); an open
+        // menu that is no longer valid is closed (on the world's copy of the player, then the copy follows)
+        Self::refresh_container(world, p);
+        self.menu_update_player(p, idx, true);
+        if !self.check_open_menu(world, p) {
+            world.entity_map.insert(eid, Entity::Player(Box::new(p.clone())));
+            self.close_menu(world, idx);
+            if let Some(Entity::Player(q)) = world.entity_map.get(&eid) {
+                *p = (**q).clone();
+            }
+        }
         while !self.players[idx].removed_entities.is_empty() {
             let n = self.players[idx].removed_entities.len().min(127);
             let ids: Vec<i32> = self.players[idx].removed_entities.drain(..n).collect();
@@ -388,16 +481,60 @@ impl Net {
         for b in due {
             self.handle_incoming(world, idx, &b);
             if self.players.get(idx).map(|p| p.eid) != Some(eid) {
-                // disconnected while handling: the connection is gone
-                return;
+                // disconnected while handling: (a closed socket reads nothing more) the handler's tick still runs to its
+                // end on the departed player
+                break;
             }
         }
-        if self.players[idx].handler_ticks - self.players[idx].last_keepalive > 20 {
-            self.players[idx].last_keepalive = self.players[idx].handler_ticks;
+        let gone = self.players.get(idx).map(|p| p.eid) != Some(eid);
+        let sp = if gone { self.departed.iter_mut().rev().find(|p| p.eid == eid).expect("the departed player") } else { &mut self.players[idx] };
+        let due_keepalive = sp.handler_ticks - sp.last_keepalive > 20;
+        if due_keepalive {
+            sp.last_keepalive = sp.handler_ticks;
+        }
+        if sp.message_cooldown > 0 {
+            sp.message_cooldown -= 1;
+        }
+        if due_keepalive {
             let id = self.keepalive_random.next_int();
-            self.send(idx, tick, &KeepAlive { timeMillis: id });
+            sp.keepalive_sent = Some((std::time::Instant::now(), id));
+            self.send_eid(eid, tick, &KeepAlive { timeMillis: id });
         }
     }
+
+    /// `handleKeepAlive`: an answer with the last id updates the ping, `(ping * 3 + delay) / 4` (the delay is wall
+    /// time: only measured in network mode).
+    pub(crate) fn handle_keepalive(&mut self, idx: usize, id: i32) {
+        let net_mode = self.net_mode;
+        let sp = &mut self.players[idx];
+        if let Some((at, saved)) = sp.keepalive_sent {
+            if saved == id && net_mode {
+                let delay = at.elapsed().as_millis() as i32;
+                sp.ping = (sp.ping * 3 + delay) / 4;
+            }
+        }
+    }
+
+    /// [`Net::send`] to the player with entity id `eid`, connected or departed (a handler that disconnected its player
+    /// still sends until its tick ends).
+    pub(crate) fn send_eid(&mut self, eid: u64, tick: i32, packet: &dyn Packet) {
+        if let Some(i) = self.players.iter().position(|p| p.eid == eid) {
+            return self.send(i, tick, packet);
+        }
+        let tick = self.log_tick.unwrap_or(tick);
+        let mut o = Out::new();
+        packet.write(&mut o).expect("a server packet encodes");
+        let keep = o.buf.len() <= self.keep_bytes_up_to;
+        let net_mode = self.net_mode;
+        let p = self.departed.iter_mut().rev().find(|p| p.eid == eid).expect("the departed player");
+        if net_mode {
+            p.outbox.push(packet.id());
+            p.outbox.extend_from_slice(&o.buf);
+        } else {
+            p.sent.push(Sent { tick, id: packet.id(), len: o.buf.len(), hash: fnv(&o.buf), bytes: keep.then(|| o.buf.clone()) });
+        }
+    }
+
 
     /// `PlayerManager.move(player)`: the chunk map follows the player; the world's player positions are refreshed.
     pub(crate) fn player_manager_move(&mut self, world: &mut World, eid: u64) {
@@ -462,12 +599,28 @@ impl Server {
     pub fn login_at(&mut self, name: &str, tick: i32) -> usize {
         self.with_net(|net, world| {
             let spawn = world.spawn_point;
-            let p = world.new_server_player(name, spawn, net.spawn_protection, 0);
+            let mut p = world.new_server_player(name, spawn, net.spawn_protection, 0);
+            // PlayerManager.load: the player's file, if it has one
+            if let Some(dir) = &net.player_dir {
+                if let Ok(bytes) = std::fs::read(dir.join(format!("{name}.dat"))) {
+                    match mc_core::nbt::read_compressed(&bytes) {
+                        Ok(root) => {
+                            mc_core::entity_nbt::read_player(&mut p, &root.compound).expect("the player file reads");
+                        }
+                        Err(e) => eprintln!("Failed to load player data for {name}: {e:?}"),
+                    }
+                }
+            }
             net.log_tick = Some(tick);
             let idx = net.on_login(world, p, tick);
             net.log_tick = None;
             idx
         })
+    }
+
+    /// `PlayerManager.saveAll()`.
+    pub fn save_players(&mut self) {
+        self.with_net(|net, world| net.save_all_players(world));
     }
 
     /// The connection of player `idx` was lost (between ticks; its packets are logged at `tick`). Later players move

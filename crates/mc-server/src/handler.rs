@@ -53,6 +53,8 @@ impl Net {
         let eid = self.players[idx].eid;
         let tick = self.ticks;
         with_player(world, eid, |w, p| w.player_tick_player(p));
+        // (what the player's tick made the listeners see: sounds, pickups, entities)
+        self.drain_entity_events(world);
         let (health, food, saturation, xp, xp_progress, xp_level) = match &world.entity_map[&eid] {
             Entity::Player(p) => (p.living.health, p.food_level, p.saturation, p.xp, p.xp_progress, p.xp_level),
             _ => unreachable!(),
@@ -228,6 +230,90 @@ impl Net {
                 let mut p = PlayerMovePositionAndAngles::default();
                 p.read(&mut r).expect("a well-formed packet");
                 MoveIn { x: p.x, min_y: p.minY, z: p.z, y: p.y, yaw: p.yaw, pitch: p.pitch, on_ground: p.onGround, has_pos: p.hasPos, has_angles: p.hasAngles }
+            }
+            14 => {
+                let mut p = mc_net::packets_gen::PlayerHandAction::default();
+                p.read(&mut r).expect("a well-formed packet");
+                return self.handle_hand_action(world, idx, p.action, p.x, p.y, p.z, p.face);
+            }
+            0 => {
+                // handleKeepAlive: the ping follows the answer's delay (wall clock: network mode only)
+                let mut p = mc_net::packets_gen::KeepAlive::default();
+                p.read(&mut r).expect("a well-formed packet");
+                return self.handle_keepalive(idx, p.timeMillis);
+            }
+            16 => {
+                let mut p = mc_net::packets_gen::SelectSlot::default();
+                p.read(&mut r).expect("a well-formed packet");
+                // handleSelectSlot: a hotbar slot (else a warning in the log)
+                if (0..9).contains(&p.slot) {
+                    let eid = self.players[idx].eid;
+                    with_player(world, eid, |_w, pl| pl.selected_slot = p.slot);
+                }
+                return;
+            }
+            19 => {
+                let mut p = mc_net::packets_gen::PlayerMovementAction::default();
+                p.read(&mut r).expect("a well-formed packet");
+                let eid = self.players[idx].eid;
+                match p.action {
+                    1 | 2 => with_player(world, eid, |_w, pl| World::player_set_sneaking(pl, p.action == 1)),
+                    4 | 5 => with_player(world, eid, |_w, pl| World::player_set_sprinting(pl, p.action == 4)),
+                    3 => panic!("leaving a bed is not ported"),
+                    _ => {}
+                }
+                return;
+            }
+            204 => {
+                let mut p = mc_net::packets::ClientSettings::default();
+                p.read(&mut r).expect("a well-formed packet");
+                // updateSettings: (language, view distance, chat colors: unused here) the chat visibility, the cape flag
+                self.players[idx].chat_visibility = p.chatVisibility;
+                let eid = self.players[idx].eid;
+                with_player(world, eid, |_w, pl| {
+                    // setHidesCape(1, !showCape): bit 1 of the player flags
+                    if p.showCape {
+                        pl.player_flags &= !2;
+                    } else {
+                        pl.player_flags |= 2;
+                    }
+                });
+                return;
+            }
+            250 => {
+                let mut p = mc_net::packets::CustomPayload::default();
+                p.read(&mut r).expect("a well-formed packet");
+                let ch = p.channel.to_string_lossy();
+                if matches!(ch.as_str(), "MC|BEdit" | "MC|BSign" | "MC|TrSel" | "MC|AdvCdm" | "MC|Beacon" | "MC|ItemName") {
+                    panic!("the {ch} plugin channel is not ported");
+                }
+                return;
+            }
+            3 => {
+                let mut p = mc_net::packets_gen::ChatMessage::default();
+                p.read(&mut r).expect("a well-formed packet");
+                return self.handle_chat(world, idx, &p.message);
+            }
+            101 => return self.handle_menu_close(world, idx),
+            102 => {
+                let mut p = mc_net::packets_gen::InventoryMenuClickSlot::default();
+                p.read(&mut r).expect("a well-formed packet");
+                return self.handle_menu_click(world, idx, &p);
+            }
+            106 => {
+                let mut p = mc_net::packets_gen::InventoryMenuConfirm::default();
+                p.read(&mut r).expect("a well-formed packet");
+                return self.handle_menu_confirm(idx, &p);
+            }
+            15 => {
+                let mut p = mc_net::packets::PlayerUse::default();
+                p.read(&mut r).expect("a well-formed packet");
+                return self.handle_player_use(world, idx, &p);
+            }
+            18 => {
+                let mut p = mc_net::packets_gen::EntityAnimation::default();
+                p.read(&mut r).expect("a well-formed packet");
+                return self.handle_animation(world, idx, p.action);
             }
             other => panic!("handling packet {other} is not ported"),
         };

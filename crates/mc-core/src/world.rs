@@ -28,6 +28,9 @@ mod drops;
 mod entities;
 mod chunk_cache;
 mod players;
+pub mod storage;
+pub mod mining;
+pub mod chests;
 mod explosion;
 mod hoppers;
 mod projectiles;
@@ -168,11 +171,21 @@ fn in_world(x: i32, z: i32) -> bool {
     (-30000000..30000000).contains(&x) && (-30000000..30000000).contains(&z)
 }
 
-/// What `ServerWorld`'s `notifyEntityAdded` / `notifyEntityRemoved` saw (the entity tracker's input).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What `ServerWorld`'s listeners saw, in order: `notifyEntityAdded` / `notifyEntityRemoved` (the entity tracker's
+/// input), `playSound`, and a living entity's `sendPickup`.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EntityEvent {
     Added(u64),
     Removed(u64),
+    /// `playSound(name, x, y, z, volume, pitch)`; a player's own sounds (`playSound(PlayerEntity, ...)`) are not sent to
+    /// that player (`except`: its network id).
+    Sound { name: &'static str, x: f64, y: f64, z: f64, volume: f32, pitch: f32, except: Option<i32> },
+    /// `sendPickup(item, count)` by the player with entity id `player` (`item`: the item's network id).
+    Pickup { item: i32, player: u64, count: i32 },
+    /// `LivingEntity.tick`: an equipment slot changed (`EntityEquipmentPacket` to the trackers; id -1: empty).
+    Equipment { entity: i32, slot: i32, id: i32, size: i32, meta: i32 },
+    /// `ServerWorld.doBlockEvents`: an event that happened (`BlockEventPacket` to the players within 64).
+    BlockEvent { x: i32, y: i32, z: i32, block: i32, kind: i32, data: i32 },
 }
 
 /// The server-side behaviour that hangs off entities the world ticks. A player's `ServerPlayerEntity.tick()` (the
@@ -257,6 +270,9 @@ pub struct World {
     pub log_changes: bool,
     pub changed_blocks: Vec<(i32, i32, i32)>,
     pub entity_events: Vec<EntityEvent>,
+    /// Entities added while their Added event waits in [`World::entity_events`]: the oracle's pin (after the server's
+    /// listener) is applied when the event has been handled (entity id, unpinned item velocity).
+    pub pending_pins: Vec<(u64, bool)>,
     /// (network id, kind) of every entity added while `log_changes` (a debugging aid for the tests).
     pub entity_add_log: Vec<(i32, &'static str)>,
     /// The entities removed since the last drain of [`World::entity_events`] (while `log_changes`).
@@ -275,6 +291,8 @@ pub struct World {
     pub chunks_to_unload: mc_jvm::JavaHashMap<(), i64>,
     /// Chunks that were unloaded: their saved data (`AnvilChunkStorage`), a `Level` compound; a load reads it back.
     pub saved_chunks: HashMap<(i32, i32), NbtCompound>,
+    /// A world directory: chunks are read from and written to its region files (else they stay in memory).
+    pub storage: Option<storage::RegionStorage>,
     /// The `Entities` lists of the saved chunks (`AnvilChunkStorage.saveEntities`).
     pub saved_entities: HashMap<(i32, i32), Vec<NbtCompound>>,
     /// `World.entitiesToRemove`.
@@ -403,6 +421,7 @@ impl World {
             log_changes: false,
             changed_blocks: Vec::new(),
             entity_events: Vec::new(),
+            pending_pins: Vec::new(),
             entity_add_log: Vec::new(),
             removed_entities: HashMap::new(),
             hooks: None,
@@ -412,6 +431,7 @@ impl World {
             spawn_animals: true,
             chunks_to_unload: mc_jvm::JavaHashMap::new(),
             saved_chunks: HashMap::new(),
+            storage: None,
             saved_entities: HashMap::new(),
             entities_to_remove: Vec::new(),
             chunks_unloaded_total: 0,
@@ -797,6 +817,11 @@ impl World {
         }
         if let Some(saved) = self.saved_chunks.get(&(cx, cz)).cloned() {
             self.reload_saved_chunk(cx, cz, saved);
+            return;
+        }
+        if let Some(level) = self.chunk_from_storage(cx, cz) {
+            self.reload_saved_chunk(cx, cz, level);
+            self.saved_entities.remove(&(cx, cz));
             return;
         }
         let has_sky = self.has_sky_light;

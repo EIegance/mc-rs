@@ -58,12 +58,13 @@ public final class ServerProbe {
         DedicatedServer server = new DedicatedServer(new File("."));
         // init() is protected in the original (MinecraftServer.run calls it)
         if (!(Boolean) Names.method(DedicatedServer.class, "init").invoke(server)) throw new IllegalStateException("server init failed");
-        if (args.length > 1 && (args[1].equals("light") || args[1].equals("features") || args[1].equals("structures") || args[1].equals("shapes") || args[1].equals("nether"))) {
+        if (args.length > 1 && (args[1].equals("light") || args[1].equals("features") || args[1].equals("structures") || args[1].equals("shapes") || args[1].equals("nether") || args[1].equals("recipes"))) {
             try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
                 if (args[1].equals("light")) new LightProbe(w, server.worlds[0]).run();
                 else if (args[1].equals("structures")) new StructureProbe(w, server.worlds[0]).run();
                 else if (args[1].equals("shapes")) new ShapeProbe(w, server.worlds[0]).run();
                 else if (args[1].equals("nether")) new NetherProbe(w, server.worlds[1]).run();
+                else if (args[1].equals("recipes")) new RecipeProbe(w, server.worlds[0]).run();
                 else new FeatureProbe(w, server.worlds[0]).run();
             }
             System.exit(0); // no save: the edits are only recorded

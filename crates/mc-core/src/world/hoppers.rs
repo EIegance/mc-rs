@@ -39,10 +39,6 @@ enum Kind {
     Hopper,
 }
 
-fn key_of(x: i32, y: i32, z: i32) -> crate::chunk::BlockPos {
-    crate::chunk::BlockPos { x: x & 15, y, z: z & 15 }
-}
-
 impl World {
     // ---- the block-entity list
 
@@ -72,27 +68,16 @@ impl World {
                 Some(BlockEntity::Furnace(_)) => 1,
                 Some(BlockEntity::Hopper(_)) => 2,
                 Some(BlockEntity::DaylightDetector) => 3,
-                Some(BlockEntity::Chest(c)) if !c.shape_checked => 4,
+                Some(BlockEntity::Chest(_)) => 4,
                 _ => 0,
             };
             match kind {
                 1 => self.furnace_tick(x, y, z),
                 2 => self.hopper_tick(x, y, z),
                 3 => self.daylight_tick(x, y, z),
-                4 => {
-                    // ChestBlockEntity.tick -> updateShape (once): the four neighbours are read - an unloaded chunk is loaded
-                    // (generated) by that - and a chest of the same type next to it is looked up
-                    if let Some(BlockEntity::Chest(c)) = self.chunk_at(x >> 4, z >> 4).block_entities.get_mut(&key_of(x, y, z)) {
-                        c.shape_checked = true;
-                    }
-                    let own = self.get_block(x, y, z);
-                    for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                        let id = self.get_block(x + dx, y, z + dz);
-                        if id == own && (id == 54 || id == 146) {
-                            self.get_block_entity(x + dx, y, z + dz);
-                        }
-                    }
-                }
+                // ChestBlockEntity.tick: updateShape (the four neighbours are read - an unloaded chunk is loaded by
+                // that - and a chest of the same type next to it is looked up), the viewers, the lid
+                4 => self.chest_tick(x, y, z),
                 _ => {}
             }
         }

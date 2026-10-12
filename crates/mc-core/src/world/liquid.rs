@@ -147,9 +147,10 @@ impl World {
             23 | 158 => self.dispenser_neighbor_changed(x, y, z, id),
             46 => self.tnt_check(x, y, z),
             66 | 27 | 28 | 157 => self.rail_neighbor_changed(x, y, z, _neighbor),
-            // ChestBlock.neighborChanged: getBlockEntity (creates a missing one) + clearBlockCache (not modelled)
+            // ChestBlock.neighborChanged: getBlockEntity (creates a missing one) + clearBlockCache
             54 | 146 => {
                 self.get_block_entity(x, y, z);
+                self.chest_neighbor_changed(x, y, z);
             }
             // FallingBlock.neighborChanged: scheduleTick(getTickRate() = 2)
             12 | 13 => self.schedule_tick(x, y, z, id, 2, 0),

@@ -147,8 +147,16 @@ impl World {
             }
         }
         // World.removeBlockEntity: getBlockEntity first (which creates one if the new block has a block entity and
-        // none is stored), then WorldChunk.removeBlockEntityAt (the chunk is loaded)
+        // none is stored), then WorldChunk.removeBlockEntityAt (the chunk is loaded); a chest's markRemoved tells its
+        // neighbours (updateShape)
+        let chest_neighbors = match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Chest(c)) if old == CHEST || old == 146 => Some(c.neighbors),
+            _ => None,
+        };
         self.remove_block_entity(x, y, z);
+        if let Some(n) = chest_neighbors {
+            self.chest_removed(x, y, z, n);
+        }
     }
 
     /// `ChestBlock.onAdded`: `updateState` here, then for each horizontal neighbour chest (z-1, z+1, x-1, x+1).

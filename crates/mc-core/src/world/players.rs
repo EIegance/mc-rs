@@ -137,6 +137,12 @@ impl World {
             xp: 0,
             xp_progress: 0.0,
             spawn_protection_ticks: 60,
+            inventory: Default::default(),
+            menu: Default::default(),
+            open_menu: None,
+            player_flags: 0,
+            last_equipment: Default::default(),
+            attack_mods: Vec::new(),
         }
     }
 
@@ -177,6 +183,31 @@ impl World {
         }
         // LivingEntity.tick: Entity.tick (baseTick), then mobTick (PlayerEntity's)
         self.living_base_tick(&mut p.base, &mut p.living, None);
+        // the equipment the trackers see follows (items' attack damage modifiers with it)
+        for slot in 0..5 {
+            let cur = p.equipment(slot).cloned();
+            let prev = &p.last_equipment[slot];
+            let same = match (&cur, prev) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.size == b.size && a.id == b.id && a.metadata == b.metadata && a.nbt.is_none() && b.nbt.is_none(),
+                _ => false,
+            };
+            if !same {
+                if cur.as_ref().is_some_and(|c| c.nbt.is_some()) {
+                    panic!("equipment with tags is not ported");
+                }
+                let (id, size, meta) = cur.as_ref().map_or((-1, 0, 0), |c| (c.id, c.size, c.metadata));
+                self.entity_notify(EntityEvent::Equipment { entity: p.base.network_id, slot: slot as i32, id, size, meta });
+                if let Some(m) = prev.as_ref().and_then(|s| crate::entity::item_attack_modifier(s.id)) {
+                    p.attack_mods.retain(|x| x.id != m.id);
+                }
+                if let Some(m) = cur.as_ref().and_then(|s| crate::entity::item_attack_modifier(s.id)) {
+                    p.attack_mods.retain(|x| x.id != m.id);
+                    p.attack_mods.push(m);
+                }
+                p.last_equipment[slot] = cur.map(|c| c.copy());
+            }
+        }
         if p.pressed_jump_twice_timer > 0 {
             p.pressed_jump_twice_timer -= 1;
         }
@@ -203,6 +234,9 @@ impl World {
         });
         // the movement speed attribute follows the abilities (the base is 0.1F already: unchanged); speed in the air
         p.living.speed_in_air = 0.02f32;
+        if p.base.sprinting {
+            p.living.speed_in_air = (p.living.speed_in_air as f64 + 0.02f32 as f64 * 0.3) as f32;
+        }
         p.living.speed = 0.1f32;
         let mut horizontal = crate::math_helper::sqrt_d(p.base.velocity_x * p.base.velocity_x + p.base.velocity_z * p.base.velocity_z);
         let mut tilt = (mc_jvm::strict_trig::atan(-p.base.velocity_y * 0.2f32 as f64) as f32) * 15.0f32;
@@ -221,8 +255,8 @@ impl World {
             // the entities in the box grown by (1, 0.5, 1) collide with the player (items are picked up)
             let b = p.base.shape.grown(1.0, 0.5, 1.0);
             for id in self.entities_in_box(Some(p.base.id), &b) {
-                if matches!(self.entity_map.get(&id), Some(Entity::Item(_))) {
-                    panic!("picking up an item entity is not ported");
+                if matches!(self.entity_map.get(&id), Some(Entity::Item(it)) if !it.base.removed) {
+                    self.item_on_player_collision(id, p);
                 }
             }
         }
@@ -237,6 +271,51 @@ impl World {
         self.hunger_tick(p);
     }
 
+    /// `Entity.setSneaking(sneaking)`: flag 1.
+    pub fn player_set_sneaking(p: &mut PlayerEntity, sneaking: bool) {
+        p.base.sneaking = sneaking;
+    }
+
+    /// `LivingEntity.setSprinting(sprinting)`: flag 3, and the sprinting speed boost (0.3, multiply total) removed if
+    /// present, then added when sprinting (each change marks the attribute changed).
+    pub fn player_set_sprinting(p: &mut PlayerEntity, sprinting: bool) {
+        const ID: (i64, i64) = (0x662A6B8DDA3E4C1Cu64 as i64, 0x881396EA6097278Du64 as i64);
+        p.base.sprinting = sprinting;
+        if let Some(i) = p.living.speed_mods.iter().position(|m| m.id == ID) {
+            p.living.speed_mods.remove(i);
+            p.living.speed_dirty = true;
+        }
+        if sprinting {
+            p.living.speed_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from("Sprinting speed boost"), amount: 0.3f32 as f64, operation: 2, id: ID });
+            p.living.speed_dirty = true;
+        }
+    }
+
+    /// `ItemEntity.onPlayerCollision(player)`: taken into the inventory once the pickup delay is over; the pop sound,
+    /// `sendPickup` (the server sends the pickup and the menu's changes), removed when nothing is left.
+    fn item_on_player_collision(&mut self, id: u64, p: &mut PlayerEntity) {
+        let creative = p.abilities.creative_mode;
+        let Some(Entity::Item(it)) = self.entity_map.get_mut(&id) else { return };
+        let count = it.stack.size;
+        if it.pickup_delay != 0 || !p.inventory.add_item(&mut it.stack, creative) {
+            return;
+        }
+        if matches!(it.stack.id, 17 | 334 | 264 | 369) {
+            panic!("the pickup achievements are not ported");
+        }
+        let pitch = ((it.random.next_float() - it.random.next_float()) * 0.7f32 + 1.0f32) * 2.0f32;
+        let (x, y, z, nid, eye) = (it.base.x, it.base.y, it.base.z, it.base.network_id, it.base.eye_height);
+        let gone = it.stack.size <= 0;
+        self.entity_notify(EntityEvent::Sound { name: "random.pop", x, y: y - eye as f64, z, volume: 0.2f32, pitch, except: None });
+        // sendPickup: the item is not removed yet
+        self.entity_notify(EntityEvent::Pickup { item: nid, player: p.base.id, count });
+        if gone {
+            if let Some(Entity::Item(it)) = self.entity_map.get_mut(&id) {
+                it.base.removed = true;
+            }
+        }
+    }
+
     /// `PlayerEntity.tickNonRidingMovementRelatedStats(x, y, z)`: the statistics are local (not sent); the fatigue they
     /// add is what matters (`addFatigue`: not when invulnerable).
     pub fn player_movement_stats(&mut self, p: &mut PlayerEntity, x: f64, y: f64, z: f64) {
@@ -248,7 +327,7 @@ impl World {
                 p.exhaustion = (p.exhaustion + amount).min(40.0f32);
             }
         };
-        if self.is_submerged_in_water(&p.base, &p.living) {
+        if self.player_submerged_in_water(p) {
             let n = round(sqrt3 * 100.0f32);
             if n > 0 {
                 fatigue(p, 0.015f32 * n as f32 * 0.01f32);
@@ -263,8 +342,11 @@ impl World {
         } else if p.base.on_ground {
             let n = round(sqrt2 * 100.0f32);
             if n > 0 {
-                // (sprinting adds more: not modelled)
-                fatigue(p, 0.01f32 * n as f32 * 0.01f32);
+                if p.base.sprinting {
+                    fatigue(p, 0.099999994f32 * n as f32 * 0.01f32);
+                } else {
+                    fatigue(p, 0.01f32 * n as f32 * 0.01f32);
+                }
             }
         }
     }

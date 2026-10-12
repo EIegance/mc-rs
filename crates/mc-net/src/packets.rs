@@ -297,6 +297,11 @@ impl SyncedData {
             self.dirty = true;
         }
     }
+    /// The entry holds `value` without becoming dirty (Java's entry is the live object: an item stack that changes in
+    /// place is what the next send shows).
+    pub fn set_silent(&mut self, id: i32, value: SyncedValue) {
+        self.entries.get_mut(&id).expect("a registered entry").value = Some(value);
+    }
     /// `markDirty(id)`.
     pub fn mark_dirty(&mut self, id: i32) {
         self.entries.get_mut(&id).expect("a registered entry").dirty = true;

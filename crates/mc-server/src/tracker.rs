@@ -118,7 +118,7 @@ fn track_params(e: &Entity) -> Option<(i32, i32, bool)> {
     })
 }
 
-fn net_item(s: &mc_core::item::ItemStack) -> NetItem {
+pub(crate) fn net_item(s: &mc_core::item::ItemStack) -> NetItem {
     NetItem { id: s.id, size: s.size, metadata: s.metadata, nbt: s.nbt.clone().map(|c| mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: c }) }
 }
 
@@ -182,13 +182,15 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
 fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
     use mc_core::entity::{Loot, MobKind as K};
     use SyncedValue::*;
-    let mut v = vec![(0, Byte(e.base().fire_flag as i8))];
+    let b = e.base();
+    // the flags byte: on fire (0), sneaking (1), sprinting (3)
+    let mut v = vec![(0, Byte((b.fire_flag as i8) | (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3))];
     let living = |l: &mc_core::entity::LivingBase| [(1, Short(l.breath as i16)), (7, Int(0)), (8, Byte(0)), (9, Byte(0)), (6, Float(l.health))];
     let mob = [(11, Byte(0)), (10, Str(mc_net::JString::new()))];
     match e {
         Entity::Player(p) => {
             v.extend(living(&p.living));
-            v.extend([(16, Byte(0)), (17, Float(p.living.absorption)), (18, Int(0))]);
+            v.extend([(16, Byte(p.player_flags)), (17, Float(p.living.absorption)), (18, Int(0))]);
         }
         Entity::Arrow(a) => {
             v.push((1, Short(300)));
@@ -385,6 +387,79 @@ impl Net {
         }
     }
 
+    /// `ServerWorldEventListener.playSound`: `PlayerManager.sendPacket(x, y, z, range, ...)` to every player within the
+    /// range (16, or 16 x the volume above 1).
+    #[allow(clippy::too_many_arguments)]
+    fn play_sound(&mut self, world: &World, name: &str, x: f64, y: f64, z: f64, volume: f32, pitch: f32, except: Option<i32>) {
+        let range = if volume > 1.0f32 { (16.0f32 * volume) as f64 } else { 16.0 };
+        let mut p8 = (pitch * 63.0f32) as i32;
+        p8 = p8.clamp(0, 255);
+        let pkt = mc_net::packets_gen::SoundEvent { name: js(name), x: (x * 8.0) as i32, y: (y * 8.0) as i32, z: (z * 8.0) as i32, volume, pitch: p8 };
+        let tick = self.ticks;
+        for i in 0..self.players.len() {
+            if Some(self.players[i].network_id) == except {
+                continue;
+            }
+            let (px, py, pz) = match world.entity_map.get(&self.players[i].eid) {
+                Some(Entity::Player(p)) => (p.base.x, p.base.y, p.base.z),
+                _ => panic!("a sound while a player is taken out of the world"),
+            };
+            let (dx, dy, dz) = (x - px, y - py, z - pz);
+            if dx * dx + dy * dy + dz * dz < range * range {
+                self.send(i, tick, &pkt);
+            }
+        }
+    }
+
+    /// `ServerPlayerEntity`'s menu listener: `PlayerMenu.updateListeners()` sends each slot whose stack changed.
+    pub(crate) fn menu_update_listeners(&mut self, world: &World, idx: usize) {
+        let p = match world.entity_map.get(&self.players[idx].eid) {
+            Some(Entity::Player(p)) => p.clone(),
+            _ => panic!("the menu of a player taken out of the world"),
+        };
+        self.menu_update_player(&p, idx, true);
+    }
+
+    /// [`Net::menu_update_listeners`] with the player's inventory given.
+    /// `send` false: `ServerPlayerEntity.useItemCooldown` is set (the tracked stacks follow, nothing is sent).
+    pub(crate) fn menu_update_player(&mut self, pl: &mc_core::entity::PlayerEntity, idx: usize, send: bool) {
+        let open = pl.open_menu.as_ref();
+        let menu = open.unwrap_or(&pl.menu);
+        let id = self.players[idx].open_id;
+        let tick = self.ticks;
+        for slot in 0..menu.slots() {
+            let cur = mc_core::menu::slot_of(&pl.inventory, menu, slot);
+            let tracked = if open.is_some() { &self.players[idx].open_tracked } else { &self.players[idx].menu_tracked };
+            let same = match (&tracked[slot], cur) {
+                (None, None) => true,
+                (Some(a), Some(b)) => {
+                    // ItemStack.matches -> equalsAll: size, id, metadata, tag
+                    a.size == b.size && a.id == b.id && a.metadata == b.metadata && a.nbt.is_none() && b.nbt.is_none()
+                }
+                _ => false,
+            };
+            if !same {
+                if open.is_some() {
+                    self.players[idx].open_tracked[slot] = cur.map(|s| s.copy());
+                } else {
+                    self.players[idx].menu_tracked[slot] = cur.map(|s| s.copy());
+                }
+                // onSlotUpdate: not the crafting result
+                if (slot != 0 || !menu.has_result()) && send {
+                    let item = cur.map(net_item);
+                    self.send(idx, tick, &mc_net::packets_gen::InventoryMenuSlotContent { menuId: id, slot: slot as i32, item });
+                }
+            }
+        }
+    }
+
+    /// `EntityMap.sendPacket(entity, packet)`: to the players tracking it, if it is tracked.
+    pub(crate) fn tracker_send_others(&mut self, nid: i32, packet: &dyn Packet) {
+        if matches!(self.entity_map.entities.get(&nid), Some(Some(_))) {
+            self.tracker_send(nid, packet);
+        }
+    }
+
     /// `TrackedEntity.sendPacketToAll(packet)`: and to the entity itself if it is a player.
     fn tracker_send_all(&mut self, world: &World, eid: u64, nid: i32, packet: &dyn Packet) {
         self.tracker_send(nid, packet);
@@ -400,6 +475,34 @@ impl Net {
         match ev {
             EntityEvent::Added(eid) => self.on_entity_added(world, eid),
             EntityEvent::Removed(eid) => self.on_entity_removed(world, eid),
+            EntityEvent::BlockEvent { x, y, z, block, kind, data } => {
+                // PlayerManager.sendPacket(x, y, z, 64, ...): to every player within 64
+                let tick = self.ticks;
+                let pkt = BlockEvent { x, y, z, r#type: kind, data, block };
+                for i in 0..self.players.len() {
+                    if let Some(Entity::Player(p)) = world.entity_map.get(&self.players[i].eid) {
+                        let (dx, dy, dz) = (x as f64 - p.base.x, y as f64 - p.base.y, z as f64 - p.base.z);
+                        if dx * dx + dy * dy + dz * dz < 64.0 * 64.0 {
+                            self.send(i, tick, &pkt);
+                        }
+                    }
+                }
+            }
+            EntityEvent::Equipment { entity, slot, id, size, meta } => {
+                let item = (id >= 0).then_some(NetItem { id, size, metadata: meta, nbt: None });
+                self.tracker_send_others(entity, &EntityEquipment { id: entity, slot, item });
+            }
+            EntityEvent::Sound { name, x, y, z, volume, pitch, except } => self.play_sound(world, name, x, y, z, volume, pitch, except),
+            EntityEvent::Pickup { item, player, count: _ } => {
+                // LivingEntity.sendPickup: the item's trackers see who took it; ServerPlayerEntity: then menu.updateListeners
+                let nid = match world.entity_map.get(&player) {
+                    Some(Entity::Player(p)) => p.base.network_id,
+                    _ => self.players.iter().find(|p| p.eid == player).map(|p| p.network_id).expect("the player"),
+                };
+                self.tracker_send_others(item, &mc_net::packets_gen::EntityPickup { id: item, collectorId: nid });
+                let idx = self.player_index(player);
+                self.menu_update_listeners(world, idx);
+            }
         }
     }
 
@@ -553,6 +656,13 @@ impl Net {
                         self.send(pidx, tick, &EntityAttributes { id: nid, entries });
                     }
                 }
+                // the equipment of a living entity (players: the held item and the armour)
+                if let Entity::Player(pl) = &world.entity_map[&eid] {
+                    let eq: Vec<(usize, NetItem)> = (0..5).filter_map(|i| pl.equipment(i).map(|s| (i, net_item(s)))).collect();
+                    for (i, item) in eq {
+                        self.send(pidx, tick, &EntityEquipment { id: nid, slot: i as i32, item: Some(item) });
+                    }
+                }
                 let (vx, vy, vz) = {
                     let b = e.base();
                     (b.velocity_x, b.velocity_y, b.velocity_z)
@@ -617,7 +727,7 @@ impl Net {
                     z: floor_d(b.z * 32.0),
                     yaw: (b.yaw * 256.0f32 / 360.0f32) as i32 as i8,
                     pitch: (p.living.pitch * 256.0f32 / 360.0f32) as i32 as i8,
-                    itemInHand: 0,
+                    itemInHand: p.equipment(0).map_or(0, |s| s.id),
                     syncedData: Some(self.tracked_mut(nid).synced.clone()),
                     dataEntries: None,
                 })
@@ -703,9 +813,10 @@ impl Net {
                 t.synced.update(id, v, false);
             }
             if let Entity::Item(it) = e {
+                // the entry is the item's own stack: it shows the stack as it is now
+                t.synced.set_silent(10, SyncedValue::Item(Some(net_item(&it.stack))));
                 if it.synced_version != t.item_version {
                     t.item_version = it.synced_version;
-                    t.synced.update(10, SyncedValue::Item(Some(net_item(&it.stack))), false);
                     t.synced.mark_dirty(10);
                 }
             }
@@ -820,16 +931,34 @@ impl Net {
     }
 
     /// `TrackedEntity.sendDataAndAttributes()`.
-    fn send_data_and_attributes(&mut self, world: &World, eid: u64, nid: i32) {
+    fn send_data_and_attributes(&mut self, world: &mut World, eid: u64, nid: i32) {
         if self.tracked_mut(nid).synced.is_dirty() {
             let list = self.tracked_mut(nid).synced.collect_dirty();
             let p = EntityData { id: nid, dataEntries: list };
             self.tracker_send_all(world, eid, nid, &p);
         }
         if is_living(&world.entity_map[&eid]) {
-            let attrs = std::mem::take(&mut self.tracked_mut(nid).tracked_attrs);
-            if !attrs.is_empty() {
-                let entries = attrs.iter().map(|(n, base)| AttrEntry { id: js(n), baseValue: *base, modifiers: Vec::new() }).collect();
+            let mut entries: Vec<AttrEntry> = std::mem::take(&mut self.tracked_mut(nid).tracked_attrs)
+                .iter()
+                .map(|(n, base)| AttrEntry { id: js(n), baseValue: *base, modifiers: Vec::new() })
+                .collect();
+            // the movement speed changed since (a sprinting boost added or removed): with its modifiers
+            let changed = match world.entity_map.get_mut(&eid) {
+                Some(Entity::Player(p)) if p.living.speed_dirty => {
+                    p.living.speed_dirty = false;
+                    Some((p.living.movement_speed, p.living.speed_mods.clone()))
+                }
+                _ => None,
+            };
+            if let Some((base, mods)) = changed {
+                let modifiers = mods.iter().map(|m| AttrModifier { value: m.amount, operation: m.operation, id: m.id }).collect();
+                let e = AttrEntry { id: js("generic.movementSpeed"), baseValue: base, modifiers };
+                match entries.iter().position(|x| x.id == js("generic.movementSpeed")) {
+                    Some(i) => entries[i] = e,
+                    None => entries.push(e),
+                }
+            }
+            if !entries.is_empty() {
                 let p = EntityAttributes { id: nid, entries };
                 self.tracker_send_all(world, eid, nid, &p);
             }

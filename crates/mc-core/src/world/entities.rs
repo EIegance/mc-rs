@@ -39,6 +39,16 @@ impl World {
         }
     }
 
+    /// After the server handled an entity event: a pin that waited for it is applied.
+    pub fn after_entity_event(&mut self, ev: EntityEvent) {
+        if let EntityEvent::Added(id) = ev {
+            if let Some(i) = self.pending_pins.iter().position(|p| p.0 == id) {
+                let (_, unpinned) = self.pending_pins.remove(i);
+                self.pin_after_notify(id, unpinned);
+            }
+        }
+    }
+
     /// Hands the queued entity events to the server, in order.
     pub fn flush_entity_events(&mut self) {
         if self.entity_events.is_empty() {
@@ -48,6 +58,7 @@ impl World {
             while !self.entity_events.is_empty() {
                 let ev = self.entity_events.remove(0);
                 h.entity_event(self, ev);
+                self.after_entity_event(ev);
             }
             self.hooks = Some(h);
         }
@@ -109,7 +120,11 @@ impl World {
         // the listeners run in order: the server's (entity tracker) sees the constructor's values; the oracle's
         // ItemPinner (registered after it) then pins the unseeded randomness
         self.entity_notify(EntityEvent::Added(id));
-        self.pin_after_notify(id, unpinned_item_velocity);
+        if self.entity_events.contains(&EntityEvent::Added(id)) {
+            self.pending_pins.push((id, unpinned_item_velocity));
+        } else {
+            self.pin_after_notify(id, unpinned_item_velocity);
+        }
         true
     }
 
@@ -475,6 +490,21 @@ impl World {
             e.velocity_x = 0.0;
             e.velocity_y = 0.0;
             e.velocity_z = 0.0;
+        }
+        if e.on_ground && e.sneaking {
+            // a sneaking player does not walk off an edge: each component shrinks by 0.05 while nothing is a block below
+            let step = 0.05;
+            let shrink = |v: f64| if v < step && v >= -step { 0.0 } else if v > 0.0 { v - step } else { v + step };
+            while dx != 0.0 && self.get_collisions(&e.shape.moved(dx, -1.0, 0.0)).is_empty() {
+                dx = shrink(dx);
+            }
+            while dz != 0.0 && self.get_collisions(&e.shape.moved(0.0, -1.0, dz)).is_empty() {
+                dz = shrink(dz);
+            }
+            while dx != 0.0 && dz != 0.0 && self.get_collisions(&e.shape.moved(dx, -1.0, dz)).is_empty() {
+                dx = shrink(dx);
+                dz = shrink(dz);
+            }
         }
         let (dx0, dy0, dz0) = (dx, dy, dz);
         let shape0 = e.shape;

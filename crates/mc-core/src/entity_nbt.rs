@@ -576,3 +576,161 @@ impl World {
         Some(entity)
     }
 }
+
+/// `Entity.writeNbtWithoutId` of a player (`AlphaWorldStorage.savePlayerData`): the shared base, `LivingEntity`'s
+/// tags, `PlayerEntity`'s (inventory, xp, score, food, abilities, ender items) and `ServerPlayerEntity`'s game type.
+pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
+    let b = &p.base;
+    let l = &p.living;
+    let mut n = NbtCompound::new();
+    n.put("Pos", doubles(&[b.x, b.y + b.eye_height_sneak_offset as f64, b.z]));
+    n.put("Motion", doubles(&[b.velocity_x, b.velocity_y, b.velocity_z]));
+    n.put("Rotation", floats(&[b.yaw, l.pitch]));
+    n.put("FallDistance", Nbt::Float(b.fall_distance));
+    n.put("Fire", Nbt::Short(b.on_fire_timer as i16));
+    n.put("Air", Nbt::Short(l.breath as i16));
+    put_bool(&mut n, "OnGround", b.on_ground);
+    n.put("Dimension", Nbt::Int(b.dimension));
+    put_bool(&mut n, "Invulnerable", b.invulnerable);
+    n.put("PortalCooldown", Nbt::Int(b.portal_cooldown));
+    n.put("UUIDMost", Nbt::Long(b.uuid.0));
+    n.put("UUIDLeast", Nbt::Long(b.uuid.1));
+    // LivingEntity.writeCustomNbt
+    n.put("HealF", Nbt::Float(l.health));
+    n.put("Health", Nbt::Short((l.health as f64).ceil() as i16));
+    n.put("HurtTime", Nbt::Short(l.damaged_timer as i16));
+    n.put("DeathTime", Nbt::Short(l.death_ticks as i16));
+    n.put("AttackTime", Nbt::Short(l.attack_timer as i16));
+    n.put("AbsorptionAmount", Nbt::Float(l.absorption));
+    // the player's attributes in registration order: LivingEntity's three, then attackDamage (base 1)
+    let attrs = vec![
+        ("generic.maxHealth", l.max_health as f64, Vec::new()),
+        ("generic.knockbackResistance", 0.0, Vec::new()),
+        ("generic.movementSpeed", l.movement_speed, Vec::new()),
+        ("generic.attackDamage", 1.0, p.attack_mods.clone()),
+    ];
+    let mut list = attribute_list(&attrs);
+    if !l.speed_mods.is_empty() {
+        // the instance has modifiers, so a Modifiers list is written; the sprinting boost is not serialized
+        // (`setSerialize(false)`): it stays empty
+        if let Nbt::List(ref mut ls) = list {
+            if let Some(Nbt::Compound(c)) = ls.elements.get_mut(2) {
+                c.put("Modifiers", Nbt::List(NbtList::new()));
+            }
+        }
+    }
+    n.put("Attributes", list);
+    // PlayerEntity.writeCustomNbt
+    let mut inv = NbtList::new();
+    for (i, s) in p.inventory.items.iter().enumerate() {
+        if let Some(s) = s {
+            let mut c = NbtCompound::new();
+            c.put("Slot", Nbt::Byte(i as i8));
+            s.write_nbt(&mut c);
+            inv.add(Nbt::Compound(c));
+        }
+    }
+    for (i, s) in p.inventory.armor.iter().enumerate() {
+        if let Some(s) = s {
+            let mut c = NbtCompound::new();
+            c.put("Slot", Nbt::Byte((i + 100) as i8));
+            s.write_nbt(&mut c);
+            inv.add(Nbt::Compound(c));
+        }
+    }
+    n.put("Inventory", Nbt::List(inv));
+    n.put("SelectedItemSlot", Nbt::Int(p.selected_slot));
+    put_bool(&mut n, "Sleeping", false);
+    n.put("SleepTimer", Nbt::Short(0));
+    n.put("XpP", Nbt::Float(p.xp_progress));
+    n.put("XpLevel", Nbt::Int(p.xp_level));
+    n.put("XpTotal", Nbt::Int(p.xp));
+    n.put("Score", Nbt::Int(0));
+    // (no spawn point of its own)
+    n.put("foodLevel", Nbt::Int(p.food_level));
+    n.put("foodTickTimer", Nbt::Int(p.starvation_timer));
+    n.put("foodSaturationLevel", Nbt::Float(p.saturation));
+    n.put("foodExhaustionLevel", Nbt::Float(p.exhaustion));
+    let a = &p.abilities;
+    let mut ab = NbtCompound::new();
+    put_bool(&mut ab, "invulnerable", a.invulnerable);
+    put_bool(&mut ab, "flying", a.flying);
+    put_bool(&mut ab, "mayfly", a.allow_flying);
+    put_bool(&mut ab, "instabuild", a.creative_mode);
+    put_bool(&mut ab, "mayBuild", a.may_build);
+    ab.put("flySpeed", Nbt::Float(a.fly_speed));
+    ab.put("walkSpeed", Nbt::Float(a.walk_speed));
+    n.put("abilities", Nbt::Compound(ab));
+    n.put("EnderItems", Nbt::List(NbtList::new()));
+    // ServerPlayerEntity.writeCustomNbt
+    n.put("playerGameType", Nbt::Int(p.game_mode));
+    n
+}
+
+/// `Entity.readNbt` of a player's save data into the freshly made player (`PlayerManager.load` on login): the base,
+/// `LivingEntity`'s and `PlayerEntity`'s tags, the game type. None for data the port does not read.
+pub fn read_player(p: &mut crate::entity::PlayerEntity, n: &NbtCompound) -> Option<()> {
+    let mut last = [0.0f64; 3];
+    let (yaw, pitch) = read_base(&mut p.base, &mut last, n)?;
+    p.living.last_x = last[0];
+    p.living.last_y = last[1];
+    p.living.last_z = last[2];
+    p.living.last_yaw = yaw;
+    p.living.last_pitch = pitch;
+    p.living.pitch = pitch % 360.0f32;
+    p.living.breath = get_short(n, "Air").ok()? as i32;
+    read_living(&mut p.living, n)?;
+    p.living.attack_damage = None;
+    // PlayerEntity.readCustomNbt
+    let mut inv = crate::inventory::PlayerInventory::default();
+    for e in &get_list(n, "Inventory").ok()?.elements {
+        let Nbt::Compound(c) = e else { return None };
+        let slot = (get_byte(c, "Slot").ok()? as i32) & 255;
+        if let Some(s) = read_item_stack_pub(c).ok()? {
+            if (0..36).contains(&slot) {
+                inv.items[slot as usize] = Some(s);
+            } else if (100..104).contains(&slot) {
+                inv.armor[(slot - 100) as usize] = Some(s);
+            }
+        }
+    }
+    p.inventory = inv;
+    p.selected_slot = get_int(n, "SelectedItemSlot").ok()?;
+    if get_boolean(n, "Sleeping").ok()? {
+        panic!("a sleeping player's data is not ported");
+    }
+    p.xp_progress = get_float(n, "XpP").ok()?;
+    p.xp_level = get_int(n, "XpLevel").ok()?;
+    p.xp = get_int(n, "XpTotal").ok()?;
+    if n.contains("SpawnX") {
+        panic!("a player's own spawn point is not ported");
+    }
+    // HungerManager.readNbt (when foodLevel is there)
+    if n.contains("foodLevel") {
+        p.food_level = get_int(n, "foodLevel").ok()?;
+        p.starvation_timer = get_int(n, "foodTickTimer").ok()?;
+        p.saturation = get_float(n, "foodSaturationLevel").ok()?;
+        p.exhaustion = get_float(n, "foodExhaustionLevel").ok()?;
+    }
+    // PlayerAbilities.readNbt (when abilities is there)
+    if n.contains("abilities") {
+        let a = get_compound(n, "abilities").ok()?;
+        let ab = &mut p.abilities;
+        ab.invulnerable = get_boolean(&a, "invulnerable").ok()?;
+        ab.flying = get_boolean(&a, "flying").ok()?;
+        ab.allow_flying = get_boolean(&a, "mayfly").ok()?;
+        ab.creative_mode = get_boolean(&a, "instabuild").ok()?;
+        if a.contains("flySpeed") {
+            ab.fly_speed = get_float(&a, "flySpeed").ok()?;
+            ab.walk_speed = get_float(&a, "walkSpeed").ok()?;
+        }
+        if a.contains("mayBuild") {
+            ab.may_build = get_boolean(&a, "mayBuild").ok()?;
+        }
+    }
+    // ServerPlayerEntity: the saved game type (the server does not force its own)
+    if n.contains("playerGameType") {
+        p.game_mode = get_int(n, "playerGameType").ok()?;
+    }
+    Some(())
+}

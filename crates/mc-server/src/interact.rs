@@ -1,0 +1,462 @@
+//! `ServerPlayerInteractionManager` (survival mining) and the hand packets of `ServerPlayNetworkHandler`
+//! (`handlePlayerHandAction`, `handleEntityAnimation`), with the world listener's `updateBlockMiningProgress` and
+//! `doEvent` for the other players.
+
+use crate::handler::with_player;
+use crate::Net;
+use mc_core::entity::Entity;
+use mc_core::world::World;
+use mc_net::packets_gen::{BlockMiningProgress, BlockUpdate, EntityAnimation, Stat, WorldEvent};
+
+/// `ServerPlayerInteractionManager`'s mining state.
+#[derive(Clone, Debug)]
+pub struct Interaction {
+    pub ticks: i32,
+    pub mining: bool,
+    pub mining_start: i32,
+    pub target: (i32, i32, i32),
+    pub was_mining: bool,
+    pub prev_target: (i32, i32, i32),
+    pub prev_mining_start: i32,
+    pub prev_progress: i32,
+}
+
+impl Default for Interaction {
+    fn default() -> Self {
+        Self { ticks: 0, mining: false, mining_start: 0, target: (0, 0, 0), was_mining: false, prev_target: (0, 0, 0), prev_mining_start: 0, prev_progress: -1 }
+    }
+}
+
+/// The blocks that `disableStats()` (in `Block`'s table or their constructors: crops).
+const NO_STATS: [i32; 23] = [7, 8, 9, 10, 11, 26, 51, 52, 55, 59, 63, 64, 68, 71, 83, 92, 93, 94, 96, 141, 142, 149, 150];
+
+/// `Stats.mergeBlockStats(stats)`'s pairs, in order.
+const MERGES: [(usize, usize); 12] = [(9, 8), (11, 11), (91, 86), (62, 61), (74, 73), (94, 93), (76, 75), (40, 39), (43, 44), (125, 126), (2, 3), (60, 3)];
+
+/// `Stats.BLOCKS_MINED[id].id` (none: the block has no stat).
+pub fn mined_stat(id: i32) -> Option<i32> {
+    static TABLE: std::sync::OnceLock<[Option<i32>; 256]> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(|| {
+        let mut t = [None; 256];
+        for (i, e) in t.iter_mut().enumerate() {
+            let b = i as i32;
+            if mc_core::block::by_id(b).is_some() && !NO_STATS.contains(&b) {
+                *e = Some(16777216 + b);
+            }
+        }
+        for (a, b) in MERGES {
+            // mergeBlockStats(stats, a, b)
+            if t[a].is_some() && t[b].is_none() {
+                t[b] = t[a];
+            } else {
+                t[a] = t[b];
+            }
+        }
+        t
+    });
+    usize::try_from(id).ok().and_then(|i| t.get(i).copied().flatten())
+}
+
+/// `Stats.ITEMS_USED[id].id`: every registered item has one, then `mergeBlockStats` (none: no stat).
+pub fn used_stat(id: i32) -> Option<i32> {
+    static TABLE: std::sync::OnceLock<Vec<Option<i32>>> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(|| {
+        let mut t: Vec<Option<i32>> = (0..32000).map(|i| mc_core::item::by_id(i).map(|_| 16908288 + i)).collect();
+        for (a, b) in MERGES {
+            if t[a].is_some() && t[b].is_none() {
+                t[b] = t[a];
+            } else {
+                t[a] = t[b];
+            }
+        }
+        t
+    });
+    usize::try_from(id).ok().and_then(|i| t.get(i).copied().flatten())
+}
+
+/// `Stats.ITEMS_BROKEN[id].id`: the damageable items (16973824 + id), after `mergeBlockStats`.
+pub fn broken_stat(id: i32) -> Option<i32> {
+    mc_core::item::by_id(id).filter(|p| p.max_damage > 0 && !p.has_custom_data).map(|_| 16973824 + id)
+}
+
+/// `BlockUpdatePacket(x, y, z, world)`.
+pub(crate) fn block_update(world: &mut World, x: i32, y: i32, z: i32) -> BlockUpdate {
+    BlockUpdate { x, y, z, block: world.get_block(x, y, z), metadata: world.get_block_metadata(x, y, z) }
+}
+
+impl Net {
+    fn player_pos(world: &World, eid: u64) -> (f64, f64, f64) {
+        match &world.entity_map[&eid] {
+            Entity::Player(p) => (p.base.x, p.base.y, p.base.z),
+            _ => unreachable!(),
+        }
+    }
+
+    /// `ServerWorldEventListener.updateBlockMiningProgress(id, x, y, z, progress)`: to the other players within 32.
+    fn mining_progress(&mut self, world: &World, nid: i32, x: i32, y: i32, z: i32, progress: i32) {
+        let tick = self.ticks;
+        for i in 0..self.players.len() {
+            if self.players[i].network_id == nid {
+                continue;
+            }
+            let (px, py, pz) = Self::player_pos(world, self.players[i].eid);
+            let (dx, dy, dz) = (x as f64 - px, y as f64 - py, z as f64 - pz);
+            if dx * dx + dy * dy + dz * dz < 1024.0 {
+                self.send(i, tick, &BlockMiningProgress { id: nid, x, y, z, progress });
+            }
+        }
+    }
+
+    /// `World.doEvent(source, type, x, y, z, data)` on the server: `PlayerManager.sendPacket(source, ..., 64, ...)`, to
+    /// every player but the source within 64.
+    #[allow(clippy::too_many_arguments)]
+    fn world_event(&mut self, world: &World, source: Option<i32>, event: i32, x: i32, y: i32, z: i32, data: i32) {
+        let tick = self.ticks;
+        for i in 0..self.players.len() {
+            if Some(self.players[i].network_id) == source {
+                continue;
+            }
+            let (px, py, pz) = Self::player_pos(world, self.players[i].eid);
+            let (dx, dy, dz) = (x as f64 - px, y as f64 - py, z as f64 - pz);
+            if dx * dx + dy * dy + dz * dz < 64.0 * 64.0 {
+                self.send(i, tick, &WorldEvent { event, data, x, y, z, global: false });
+            }
+        }
+    }
+
+    /// `ServerPlayerInteractionManager.tick()`.
+    pub(crate) fn interaction_tick(&mut self, world: &mut World, idx: usize) {
+        let eid = self.players[idx].eid;
+        let nid = self.players[idx].network_id;
+        let im = &mut self.players[idx].interaction;
+        im.ticks += 1;
+        if im.was_mining {
+            let (x, y, z) = im.prev_target;
+            let elapsed = im.ticks - im.prev_mining_start;
+            if world.get_block(x, y, z) == 0 {
+                self.players[idx].interaction.was_mining = false;
+            } else {
+                let speed = with_player(world, eid, |w, p| w.player_mining_speed(p, x, y, z)) * (elapsed + 1) as f32;
+                let progress = (speed * 10.0f32) as i32;
+                if progress != self.players[idx].interaction.prev_progress {
+                    self.mining_progress(world, nid, x, y, z, progress);
+                    self.players[idx].interaction.prev_progress = progress;
+                }
+                if speed >= 1.0f32 {
+                    self.players[idx].interaction.was_mining = false;
+                    self.try_mine_block(world, idx, x, y, z);
+                }
+            }
+        } else if im.mining {
+            let (x, y, z) = im.target;
+            if world.get_block(x, y, z) == 0 {
+                // (Block.BY_ID[0] is null)
+                self.mining_progress(world, nid, x, y, z, -1);
+                let im = &mut self.players[idx].interaction;
+                im.prev_progress = -1;
+                im.mining = false;
+            } else {
+                let elapsed = im.ticks - im.mining_start;
+                let speed = with_player(world, eid, |w, p| w.player_mining_speed(p, x, y, z)) * (elapsed + 1) as f32;
+                let progress = (speed * 10.0f32) as i32;
+                if progress != self.players[idx].interaction.prev_progress {
+                    self.mining_progress(world, nid, x, y, z, progress);
+                    self.players[idx].interaction.prev_progress = progress;
+                }
+            }
+        }
+    }
+
+    /// `ServerPlayerInteractionManager.startMiningBlock(x, y, z, face)` in survival.
+    fn start_mining_block(&mut self, world: &mut World, idx: usize, x: i32, y: i32, z: i32, face: i32) {
+        let (eid, nid, creative) = (self.players[idx].eid, self.players[idx].network_id, self.is_creative(world, idx));
+        // (gameMode.restrictsWorldModification: survival does not)
+        if creative {
+            panic!("creative mining is not ported");
+        }
+        self.extinguish_fire(world, x, y, z, face);
+        self.players[idx].interaction.mining_start = self.players[idx].interaction.ticks;
+        let mut speed = 1.0f32;
+        let id = world.get_block(x, y, z);
+        if id > 0 {
+            world.player_start_mining(x, y, z);
+            speed = with_player(world, eid, |w, p| w.player_mining_speed(p, x, y, z));
+        }
+        if id > 0 && speed >= 1.0f32 {
+            self.try_mine_block(world, idx, x, y, z);
+        } else {
+            let im = &mut self.players[idx].interaction;
+            im.mining = true;
+            im.target = (x, y, z);
+            let progress = (speed * 10.0f32) as i32;
+            self.mining_progress(world, nid, x, y, z, progress);
+            self.players[idx].interaction.prev_progress = progress;
+        }
+    }
+
+    fn is_creative(&self, world: &World, idx: usize) -> bool {
+        match &world.entity_map[&self.players[idx].eid] {
+            Entity::Player(p) => p.game_mode == 1,
+            _ => unreachable!(),
+        }
+    }
+
+    /// `World.extinguishFire(null, x, y, z, face)`.
+    fn extinguish_fire(&mut self, world: &mut World, mut x: i32, mut y: i32, mut z: i32, face: i32) -> bool {
+        match face {
+            0 => y -= 1,
+            1 => y += 1,
+            2 => z -= 1,
+            3 => z += 1,
+            4 => x -= 1,
+            5 => x += 1,
+            _ => {}
+        }
+        if world.get_block(x, y, z) == 51 {
+            self.world_event(world, None, 1004, x, y, z, 0);
+            world.set_block_with_metadata(x, y, z, 0, 0, 3);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `ServerPlayerInteractionManager.finishMiningBlock(x, y, z)`.
+    fn finish_mining_block(&mut self, world: &mut World, idx: usize, x: i32, y: i32, z: i32) {
+        let (eid, nid) = (self.players[idx].eid, self.players[idx].network_id);
+        if (x, y, z) != self.players[idx].interaction.target {
+            return;
+        }
+        let elapsed = self.players[idx].interaction.ticks - self.players[idx].interaction.mining_start;
+        if world.get_block(x, y, z) != 0 {
+            let speed = with_player(world, eid, |w, p| w.player_mining_speed(p, x, y, z)) * (elapsed + 1) as f32;
+            if speed >= 0.7f32 {
+                self.players[idx].interaction.mining = false;
+                self.mining_progress(world, nid, x, y, z, -1);
+                self.try_mine_block(world, idx, x, y, z);
+            } else if !self.players[idx].interaction.was_mining {
+                let im = &mut self.players[idx].interaction;
+                im.mining = false;
+                im.was_mining = true;
+                im.prev_target = (x, y, z);
+                im.prev_mining_start = im.mining_start;
+            }
+        }
+    }
+
+    /// `ServerPlayerInteractionManager.stopMiningBlock(x, y, z)`: the progress of the current target is cleared.
+    fn stop_mining_block(&mut self, world: &mut World, idx: usize) {
+        let nid = self.players[idx].network_id;
+        self.players[idx].interaction.mining = false;
+        let (x, y, z) = self.players[idx].interaction.target;
+        self.mining_progress(world, nid, x, y, z, -1);
+    }
+
+    /// `ServerPlayerInteractionManager.tryMineBlock(x, y, z)` in survival with an empty hand.
+    fn try_mine_block(&mut self, world: &mut World, idx: usize, x: i32, y: i32, z: i32) -> bool {
+        let (eid, nid) = (self.players[idx].eid, self.players[idx].network_id);
+        let id = world.get_block(x, y, z);
+        let meta = world.get_block_metadata(x, y, z);
+        self.world_event(world, Some(nid), 2001, x, y, z, id + (meta << 12));
+        let removed = world.player_mine_block(x, y, z);
+        // the held item: canMineBlock decided before it wears; ItemStack.mineBlock (the broken-item stat, then the
+        // used-item stat), an emptied stack leaves the hand
+        let tick = self.ticks;
+        let (can, used, broken, held_id) = with_player(world, eid, |w, p| {
+            let held = p.inventory.items[p.selected_slot as usize].clone();
+            let can = World::player_can_mine_with(held.as_ref(), id);
+            let (used, broken) = if held.is_some() { w.held_item_mine_block(p, id) } else { (false, false) };
+            (can, used, broken, held.map(|h| h.id))
+        });
+        self.drain_entity_events(world);
+        if let Some(hid) = held_id {
+            if broken {
+                if let Some(stat) = broken_stat(hid) {
+                    self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                }
+            }
+            if used {
+                if let Some(stat) = used_stat(hid) {
+                    self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                }
+            }
+            with_player(world, eid, |_w, p| {
+                let sel = p.selected_slot as usize;
+                if p.inventory.items[sel].as_ref().is_some_and(|s| s.size == 0) {
+                    p.inventory.items[sel] = None;
+                }
+            });
+        }
+        if removed && can {
+            // afterMinedByPlayer: the mined-block stat (not local: sent), fatigue, drops
+            if let Some(stat) = mined_stat(id) {
+                self.send(idx, tick, &Stat { statId: stat, value: 1 });
+            }
+            with_player(world, eid, |w, p| w.player_after_mined(p, x, y, z, id, meta));
+            self.drain_entity_events(world);
+        }
+        removed
+    }
+
+    /// `ServerPlayNetworkHandler.handlePlayerHandAction(packet)` (actions 0 to 2; dropping items and releasing a used
+    /// item are not ported).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn handle_hand_action(&mut self, world: &mut World, idx: usize, action: i32, x: i32, y: i32, z: i32, face: i32) {
+        let eid = self.players[idx].eid;
+        // (updateLastActionTime: the idle timeout is not ported)
+        match action {
+            3 | 4 => panic!("dropping items is not ported"),
+            5 => panic!("releasing a used item is not ported"),
+            _ => {}
+        }
+        if action <= 2 {
+            let (px, py, pz) = Self::player_pos(world, eid);
+            let dx = px - (x as f64 + 0.5);
+            let dy = py - (y as f64 + 0.5) + 1.5;
+            let dz = pz - (z as f64 + 0.5);
+            if dx * dx + dy * dy + dz * dz > 36.0 {
+                return;
+            }
+            if y >= 256 {
+                return;
+            }
+        }
+        let tick = self.ticks;
+        match action {
+            0 => {
+                // isSpawnProtected: there are no operators, nothing is protected
+                self.start_mining_block(world, idx, x, y, z, face);
+            }
+            2 => {
+                self.finish_mining_block(world, idx, x, y, z);
+                if world.get_block(x, y, z) != 0 {
+                    let pkt = block_update(world, x, y, z);
+                    self.send(idx, tick, &pkt);
+                }
+            }
+            1 => {
+                self.stop_mining_block(world, idx);
+                if world.get_block(x, y, z) != 0 {
+                    let pkt = block_update(world, x, y, z);
+                    self.send(idx, tick, &pkt);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `ServerPlayNetworkHandler.handleEntityAnimation(packet)`: action 1 swings the arm (`LivingEntity.swingArm`), which
+    /// the players tracking it see.
+    pub(crate) fn handle_animation(&mut self, world: &mut World, idx: usize, action: i32) {
+        if action != 1 {
+            return;
+        }
+        let (eid, nid) = (self.players[idx].eid, self.players[idx].network_id);
+        let swung = with_player(world, eid, |_w, p| {
+            if !p.arm_swinging || p.arm_swinging_ticks >= 6 / 2 || p.arm_swinging_ticks < 0 {
+                p.arm_swinging_ticks = -1;
+                p.arm_swinging = true;
+                true
+            } else {
+                false
+            }
+        });
+        if swung {
+            self.tracker_send_others(nid, &EntityAnimation { id: nid, action: 1 });
+        }
+    }
+
+    /// `ServerPlayNetworkHandler.handlePlayerUse(packet)`: right-clicking a block (or the air: face 255).
+    pub(crate) fn handle_player_use(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets::PlayerUse) {
+        let eid = self.players[idx].eid;
+        let tick = self.ticks;
+        let (mut x, mut y, mut z, face) = (pk.x, pk.y, pk.z, pk.face);
+        let (sel, held_id) = match &world.entity_map[&eid] {
+            Entity::Player(p) => (p.selected_slot as usize, p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id)),
+            _ => unreachable!(),
+        };
+        let mut updates = false;
+        if face == 255 {
+            let Some(id) = held_id else { return };
+            // interactionManager.useItem: a block item's use() changes nothing
+            if id >= 256 {
+                panic!("using item {id} is not ported");
+            }
+        } else if y < 255 || face != 1 && y < 256 {
+            let (px, py, pz) = Self::player_pos(world, eid);
+            let (dx, dy, dz) = (px - (x as f64 + 0.5), py - (y as f64 + 0.5), pz - (z as f64 + 0.5));
+            if self.players[idx].teleported && dx * dx + dy * dy + dz * dz < 64.0 {
+                // interactionManager.useBlock (not sneaking): the block's use(), then the item's useOn
+                use mc_core::world::mining::BlockUse;
+                let used = world.block_use(x, y, z);
+                if used == BlockUse::OpenCraftingTable {
+                    self.open_crafting_table(world, idx, (x, y, z));
+                } else if let BlockUse::OpenChest(inv) = used {
+                    self.open_chest(world, idx, inv);
+                } else if used == BlockUse::Used {
+                    // (the block's use took the click)
+                } else if held_id.is_some() {
+                    if self.is_creative(world, idx) {
+                        panic!("creative placement is not ported");
+                    }
+                    let used = with_player(world, eid, |w, p| {
+                        let mut st = p.inventory.items[sel].take().expect("the held stack");
+                        let used = w.block_item_use_on(p, &mut st, x, y, z, face);
+                        p.inventory.items[sel] = Some(st);
+                        used.then_some(sel)
+                    });
+                    self.drain_entity_events(world);
+                    // ItemStack.useOn: the used-item stat (the stack's id)
+                    if let Some(id) = held_id {
+                        if self.players[idx].teleported && used.is_some() {
+                            if let Some(stat) = used_stat(id) {
+                                self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                            }
+                        }
+                    }
+                }
+            }
+            updates = true;
+        } else {
+            panic!("the build-too-high message is not ported");
+        }
+        if updates {
+            let pkt = block_update(world, x, y, z);
+            self.send(idx, tick, &pkt);
+            match face {
+                0 => y -= 1,
+                1 => y += 1,
+                2 => z -= 1,
+                3 => z += 1,
+                4 => x -= 1,
+                5 => x += 1,
+                _ => {}
+            }
+            let pkt = block_update(world, x, y, z);
+            self.send(idx, tick, &pkt);
+        }
+        // an emptied stack leaves the slot; the slot is re-copied and the menu brought up to date silently
+        // (useItemCooldown), then the client is told the slot if what it said it held differs
+        let pl = with_player(world, eid, |_w, p| {
+            if p.inventory.items[sel].as_ref().is_some_and(|s| s.size == 0) {
+                p.inventory.items[sel] = None;
+            }
+            p.clone()
+        });
+        // (getUseDuration: 0 for block items)
+        self.menu_update_player(&pl, idx, false);
+        let cur = pl.inventory.items[sel].as_ref();
+        // the slot of the current menu that shows the held item
+        let menu = pl.open_menu.as_ref().unwrap_or(&pl.menu);
+        let (menu_id, menu_slot) = (self.players[idx].open_id, menu.slot_of_inventory(sel) as i32);
+        let same = match (cur, &pk.itemInHand) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.size == b.size && a.id == b.id && a.metadata == b.metadata && a.nbt.is_none() && b.nbt.is_none(),
+            _ => false,
+        };
+        if !same {
+            let item = cur.map(crate::tracker::net_item);
+            self.send(idx, tick, &mc_net::packets_gen::InventoryMenuSlotContent { menuId: menu_id, slot: menu_slot, item });
+        }
+    }
+}

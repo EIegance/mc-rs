@@ -73,8 +73,10 @@ impl World {
             self.block_event_index ^= 1;
             let list = std::mem::take(&mut self.block_events[i]);
             for e in list {
-                // (the BlockEventPacket for nearby players is not modelled)
-                self.do_block_event(e);
+                // an event that happened goes to the players within 64 (BlockEventPacket)
+                if self.do_block_event(e) {
+                    self.entity_notify(EntityEvent::BlockEvent { x: e.x, y: e.y, z: e.z, block: e.block, kind: e.kind, data: e.data });
+                }
             }
         }
     }
@@ -88,6 +90,7 @@ impl World {
             STICKY_PISTON | PISTON => self.piston_do_event(e.block, e.x, e.y, e.z, e.kind, e.data),
             // NoteBlock.doEvent: the sound and particle (clients only)
             25 => true,
+            54 | 146 => self.chest_do_event(e.x, e.y, e.z, e.kind, e.data),
             other => panic!("Block.doEvent of block {other} not ported yet"),
         }
     }

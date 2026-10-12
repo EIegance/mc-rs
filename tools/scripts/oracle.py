@@ -137,6 +137,35 @@ WORLDS = {
     # a second player joins at tick 40 and its connection is lost at tick 120; both streams recorded (D89)
     "worldtwo": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 200 two", "boot": True,
                  "spawn-animals": "false", "spawn-monsters": "false"},
+    # the first player digs a block (and gives up on another) while the second one, joined at tick 40, watches (D90)
+    "worlddig": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 160 dig", "boot": True,
+                 "spawn-animals": "false", "spawn-monsters": "false"},
+    # the same dig, then the client walks to the dropped item and picks it up (D91)
+    "worldpickup": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 160 pickup", "boot": True,
+                    "spawn-animals": "false", "spawn-monsters": "false"},
+    # the same dig and pickup, then the dirt is placed back where the player first stood, an empty-hand click, an air click (D92)
+    "worldplace": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 160 place", "boot": True,
+                   "spawn-animals": "false", "spawn-monsters": "false"},
+    # chat from the first player; the second floods and is kicked for spam (D93)
+    "worldchat": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 100 chat", "boot": True,
+                  "spawn-animals": "false", "spawn-monsters": "false"},
+    # sneak / sprint / hotbar / client settings / plugin message / keep-alive answer, watched by a second player (D94)
+    "worldactions": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 100 actions", "boot": True,
+                     "spawn-animals": "false", "spawn-monsters": "false"},
+    # CraftingManager's sorted recipes and getResult for generated crafting grids (D97)
+    "recipes": {"level-seed": "3", "level-type": "DEFAULT", "mode": "recipes"},
+    # the inventory menu: crafting planks and a table (drag), shift-clicks, repair, hotbar swap, drops, close, rejection (D98)
+    "worldmenu": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 100 menu", "boot": True,
+                  "spawn-animals": "false", "spawn-monsters": "false"},
+    # digging with an iron shovel that breaks on its second use, then by hand (D99)
+    "worldtools": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 120 tools", "boot": True,
+                   "spawn-animals": "false", "spawn-monsters": "false"},
+    # a crafting table: opened, a wooden pickaxe crafted in 3x3, closed, reopened, removed under the open menu (D100)
+    "worldtable": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 100 table", "boot": True,
+                   "spawn-animals": "false", "spawn-monsters": "false"},
+    # a chest: opened, shift-clicks both ways, closed; made double, reopened, half removed under the open menu (D101)
+    "worldchest": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 120 chest", "boot": True,
+                   "spawn-animals": "false", "spawn-monsters": "false"},
     # entities of every ported kind, ticked 120 times, saved as NBT (D87)
     "worldentitynbt": {"level-seed": "42", "level-type": "DEFAULT", "mode": "entitynbt 120", "boot": True,
                        "spawn-animals": "true", "spawn-monsters": "true"},

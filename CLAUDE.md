@@ -35,6 +35,9 @@ launcher/        Windows launcher (instances, mods, offline profile)
 tests/           differential, format round-trip, protocol, screenshot-diff tests
 ```
 
+## Autonomy
+Keep working slice after slice without waiting for the user; when something blocks (a dialog, a prompt, a missing tool), work around it (e.g. bind test servers to 127.0.0.1 so no firewall prompt appears) and continue with the next slice.
+
 ## Working loop (use this for every subsystem)
 1. Pick one target (a class group, packet, generator, renderer pass).
 2. Write or extend the oracle capture for it first (inputs → recorded outputs from the original jar).
@@ -59,6 +62,8 @@ All Python runs use `python -I`. Needs Python 3.10+, a Java 17+ `java` on PATH (
 - Launcher tests incl. live server start/stop: `cargo test -p launcher -- --include-ignored`
 - Build the launcher: `cargo build --release -p launcher` → `target/release/mc-launcher.exe`
 - Hands-on sandbox build (fly, break / place blocks, creative inventory, live ticking world; D58): `play-sandbox.bat` (needs the release client below), see `docs/SANDBOX.md`
+- Rust server the original client can join: `cargo build --release -p mc-server` → `target/release/mc_serve.exe [--world DIR] [--port P] [--seed N]` (loopback by default; `--host 0.0.0.0` for LAN; console: `save-all`, `stop`); join with `python -I tools/scripts/run_reference.py client --variant original --username NAME --server localhost:25565`
+- Vanilla-export check of mc_serve's saved world (the original server loads and re-saves it): `python -I tools/scripts/check_world_export.py`
 - Build the Rust client: `cargo build --release -p client` → `target/release/mc-client.exe` (`--jar vendor-private/1.6.4/client.jar`; `--screenshot out.png --frames N` saves a frame and exits); the launcher's "Rust port" build starts it
 
 ## Tooling notes

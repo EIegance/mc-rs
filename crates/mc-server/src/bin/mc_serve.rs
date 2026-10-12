@@ -1,11 +1,43 @@
-//! A server the original 1.6.4 client can join: `mc_serve [--host H] [--seed N] [--port P] [--view D] [--max N] [--motd TEXT]`.
-//! Offline accounts only (online-mode=false). Packets whose handling is not ported are ignored; features that are not
-//! ported panic (the server stops, with the reason).
+//! A server the original 1.6.4 client can join:
+//! `mc_serve [--world DIR] [--host H] [--port P] [--seed N] [--view D] [--max N] [--motd TEXT]`.
+//! Offline accounts only (online-mode=false). The world lives in DIR (default `world-rs`): Anvil region files and
+//! level.dat, loaded when present, saved every 900 ticks and on `save-all` / `stop` (typed on the console). Packets
+//! whose handling is not ported are ignored; features that are not ported panic (the server stops, with the reason).
 
 use mc_core::biome_layer::WorldGeneratorType;
+use mc_core::level::{LevelLoad, NewLevel};
+use mc_core::world::storage::RegionStorage;
+use mc_core::world::World;
 use mc_server::netio::Listener;
 use mc_server::Server;
+use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+fn generator_type(name: &str) -> WorldGeneratorType {
+    match name {
+        "largeBiomes" => WorldGeneratorType::LargeBiomes,
+        "default_1_1" => WorldGeneratorType::Default11,
+        "default" | "" => WorldGeneratorType::Default,
+        other => panic!("the {other} world type is not ported"),
+    }
+}
+
+fn save(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
+    server.save_players();
+    if let Err(e) = server.world.save_all_chunks() {
+        eprintln!("Saving the chunks failed: {e}");
+    }
+    let bytes = server.world.level_dat(level);
+    // (WorldData save: the previous file becomes level.dat_old)
+    let dat = dir.join("level.dat");
+    if dat.exists() {
+        let _ = std::fs::copy(&dat, dir.join("level.dat_old"));
+    }
+    if let Err(e) = std::fs::write(&dat, bytes) {
+        eprintln!("Saving level.dat failed: {e}");
+    }
+}
 
 fn main() {
     let mut seed: i64 = 3;
@@ -15,6 +47,7 @@ fn main() {
     let mut motd = "A Minecraft Server".to_string();
     // loopback by default (no firewall prompt); --host 0.0.0.0 for LAN players
     let mut host = "127.0.0.1".to_string();
+    let mut dir = PathBuf::from("world-rs");
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().expect("a value after the option");
@@ -25,29 +58,112 @@ fn main() {
             "--max" => max = v().parse().expect("a number"),
             "--motd" => motd = v(),
             "--host" => host = v(),
+            "--world" => dir = PathBuf::from(v()),
             other => panic!("unknown option {other}"),
         }
     }
-    eprintln!("Preparing the spawn area (seed {seed}) ...");
-    let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
-    let mut world = started.world;
-    // World.randomTickLcg and the ambient sound cooldown: fresh per run in the original
+    let dat = std::fs::read(dir.join("level.dat")).ok();
+    let old = std::fs::read(dir.join("level.dat_old")).ok();
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);
+    let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
+        LevelLoad::Loaded { data, .. } => {
+            eprintln!("Loading {} (seed {})", dir.display(), data.seed);
+            let name = data.generator_name.as_ref().map(|s| s.to_string_lossy()).unwrap_or_default();
+            let mut world = World::new(true);
+            world.source = Some(Box::new(mc_core::world::ChunkSource::new(data.seed, generator_type(&name), data.map_features)));
+            world.storage = Some(RegionStorage::new(&dir));
+            world.spawn_point = data.spawn;
+            world.time = data.time;
+            world.day_time = data.day_time;
+            world.weather.rain_time = data.rain_time;
+            world.weather.raining = data.raining;
+            world.weather.thunder_time = data.thunder_time;
+            world.weather.thundering = data.thundering;
+            mc_core::server::prepare_spawn_area(&mut world, data.spawn);
+            let level = NewLevel {
+                seed: data.seed,
+                generator_name: if name.is_empty() { "default".into() } else { name },
+                generator_options: String::new(),
+                game_type: data.game_type,
+                map_features: data.map_features,
+                spawn: data.spawn,
+                level_name: data.level_name.to_string_lossy(),
+                hardcore: data.hardcore,
+                allow_commands: data.allow_commands,
+                last_played: 0,
+            };
+            (world, level)
+        }
+        LevelLoad::Crash(e) => panic!("{e}"),
+        _ => {
+            eprintln!("Preparing the spawn area of a new world in {} (seed {seed}) ...", dir.display());
+            let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
+            let mut world = started.world;
+            world.storage = Some(RegionStorage::new(&dir));
+            let level = NewLevel {
+                seed,
+                generator_name: "default".into(),
+                generator_options: String::new(),
+                game_type: 0,
+                map_features: true,
+                spawn: started.spawn,
+                level_name: "world".into(),
+                hardcore: false,
+                allow_commands: false,
+                last_played: 0,
+            };
+            (world, level)
+        }
+    };
+    // World.randomTickLcg and the ambient sound cooldown: fresh per run in the original
     let r = mc_jvm::JavaRandom::new(t);
     world.random_tick_lcg = r.next_int();
     world.ambient_sound_cooldown = r.next_int_bounded(12000);
     world.init_weather_and_darkness();
     let mut server = Server::new(world, view, max, 16);
     server.net().net_mode = true;
+    server.net().player_dir = Some(dir.join("players"));
     server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);
+    std::fs::create_dir_all(&dir).expect("the world directory");
+    save(&mut server, &dir, &level);
     let mut listener = Listener::bind(&host, port, &motd).expect("the port is free");
-    eprintln!("Done. Listening on port {port}");
+    eprintln!("Done. Listening on {host}:{port} (type stop or save-all)");
+    // the console
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let mut line = String::new();
+        while stdin.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
+            let _ = tx.send(line.trim().to_string());
+            line.clear();
+        }
+    });
     let tick = Duration::from_millis(50);
     let mut next = Instant::now();
     loop {
+        while let Ok(cmd) = rx.try_recv() {
+            match cmd.as_str() {
+                "stop" => {
+                    eprintln!("Stopping the server: saving");
+                    save(&mut server, &dir, &level);
+                    return;
+                }
+                "save-all" => {
+                    eprintln!("Saving...");
+                    save(&mut server, &dir, &level);
+                    eprintln!("Saved the world");
+                }
+                "" => {}
+                other => eprintln!("Unknown command {other} (stop, save-all)"),
+            }
+        }
         listener.poll(&mut server);
         server.tick();
         listener.poll(&mut server);
+        // MinecraftServer.tick: every 900 ticks the worlds are saved
+        if server.net().ticks % 900 == 0 {
+            save(&mut server, &dir, &level);
+        }
         next += tick;
         let now = Instant::now();
         if next > now {

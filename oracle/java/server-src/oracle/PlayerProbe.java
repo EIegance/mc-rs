@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import net.minecraft.entity.Entity;
+import net.minecraft.item.ItemStack;
 import net.minecraft.network.Connection;
 import net.minecraft.network.PacketHandler;
 import net.minecraft.network.packet.Packet;
@@ -79,6 +80,140 @@ final class PlayerProbe {
     }
 
     static final long KEEPALIVE_SEED = 4711;
+
+    static int[] digAt;
+    static int[] tableAt;
+    static double[] startPos;
+
+    static short interaction = 0;
+
+    static Packet clickPacket(int menu, int slot, int button, int id, int action, ItemStack item) throws Exception {
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        DataOutputStream o = new DataOutputStream(bo);
+        o.writeByte(menu);
+        o.writeShort(slot);
+        o.writeByte(button);
+        o.writeShort(id);
+        o.writeByte(action);
+        if (item == null) {
+            o.writeShort(-1);
+        } else {
+            o.writeShort(item.id);
+            o.writeByte(item.size);
+            o.writeShort(item.getMetadata());
+            o.writeShort(-1);
+        }
+        Packet pk = new net.minecraft.network.packet.InventoryMenuClickSlotPacket();
+        pk.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
+        return pk;
+    }
+
+    static Packet action(int id, int action) throws Exception {
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        DataOutputStream o = new DataOutputStream(bo);
+        o.writeInt(id);
+        o.writeByte(action);
+        o.writeInt(0);
+        Packet pk = new net.minecraft.network.packet.PlayerMovementActionPacket();
+        pk.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
+        return pk;
+    }
+
+    static Packet settings(String lang, int view, int chat, int difficulty, boolean cape) throws Exception {
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        DataOutputStream o = new DataOutputStream(bo);
+        o.writeShort(lang.length());
+        o.writeChars(lang);
+        o.writeByte(view);
+        o.writeByte(chat);
+        o.writeByte(difficulty);
+        o.writeBoolean(cape);
+        Packet pk = new net.minecraft.network.packet.ClientSettingsPacket();
+        pk.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
+        return pk;
+    }
+
+    static void queue(Fake conn, List<String> lines, int tick, Packet pk) throws Exception {
+        conn.incoming.add(new Object[]{tick, pk});
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        bo.write(pk.getId());
+        pk.write(new DataOutputStream(bo));
+        lines.add("clientpkt i:" + tick + " " + ServerProbe.hex(bo.toByteArray()));
+    }
+
+    /** A PlayerUsePacket as the client writes it (item -1: none). */
+    static Packet use(int x, int y, int z, int face, int item, int count, int damage, float hx, float hy, float hz) throws Exception {
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        DataOutputStream o = new DataOutputStream(bo);
+        o.writeInt(x);
+        o.write(y);
+        o.writeInt(z);
+        o.write(face);
+        o.writeShort(item);
+        if (item >= 0) {
+            o.writeByte(count);
+            o.writeShort(damage);
+            o.writeShort(-1);
+        }
+        o.write((int) (hx * 16.0F));
+        o.write((int) (hy * 16.0F));
+        o.write((int) (hz * 16.0F));
+        net.minecraft.network.packet.PlayerUsePacket pk = new net.minecraft.network.packet.PlayerUsePacket();
+        pk.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
+        return pk;
+    }
+    /** The scripted client's position (what it last told the server). */
+    static double[] walker;
+
+    /**
+     * Variant "pickup": the client walks toward the item the dig dropped, 0.25 a tick, stepping up 0.5 when the way is
+     * blocked and down when it is clear, until it stands within 0.3 of it (the move packet is recorded as clientpkt).
+     */
+    static void walkToDrop(ServerWorld world, ServerPlayerEntity p, Fake conn, List<String> lines, int tick) throws Exception {
+        if (walker == null) walker = new double[]{p.x, p.y, p.z};
+        net.minecraft.entity.ItemEntity item = null;
+        for (Object o : world.entities) {
+            if (o instanceof net.minecraft.entity.ItemEntity) {
+                net.minecraft.entity.ItemEntity it = (net.minecraft.entity.ItemEntity) o;
+                double dx = it.x - (digAt[0] + 0.5), dz = it.z - (digAt[2] + 0.5);
+                if (!it.removed && dx * dx + dz * dz < 4.0) item = it;
+            }
+        }
+        if (item == null) return;
+        double dx = item.x - walker[0], dz = item.z - walker[2];
+        double d = Math.sqrt(dx * dx + dz * dz);
+        if (d < 0.3) return;
+        double step = Math.min(0.25, d);
+        double nx = walker[0] + dx / d * step, nz = walker[2] + dz / d * step, ny = walker[1];
+        net.minecraft.util.math.Box here = p.shape.moved(nx - p.x, ny - p.y, nz - p.z);
+        if (!world.getBlockCollisions(here).isEmpty()) {
+            ny += 0.5;
+            if (!world.getBlockCollisions(p.shape.moved(nx - p.x, ny - p.y, nz - p.z)).isEmpty()) {
+                ny += 0.5;
+            }
+        } else if (world.getBlockCollisions(p.shape.moved(nx - p.x, ny - 0.5 - p.y, nz - p.z)).isEmpty()) {
+            ny -= 0.5;
+        }
+        boolean ground = !world.getBlockCollisions(p.shape.moved(nx - p.x, ny - 0.01 - p.y, nz - p.z)).isEmpty();
+        walker = new double[]{nx, ny, nz};
+        net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles pk =
+                new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(nx, ny, ny + 1.62, nz, p.yaw, p.pitch, ground);
+        conn.incoming.add(new Object[]{tick, pk});
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        bo.write(pk.getId());
+        pk.write(new DataOutputStream(bo));
+        lines.add("clientpkt i:" + tick + " " + ServerProbe.hex(bo.toByteArray()));
+    }
+
+    static net.minecraft.network.packet.PlayerHandActionPacket hand(int action, int x, int y, int z, int face) {
+        net.minecraft.network.packet.PlayerHandActionPacket h = new net.minecraft.network.packet.PlayerHandActionPacket();
+        h.action = action;
+        h.x = x;
+        h.y = y;
+        h.z = z;
+        h.face = face;
+        return h;
+    }
 
     /**
      * Records the identity hashes of a living entity's trackable attribute instances when it is added (the tracker's
@@ -215,10 +350,261 @@ final class PlayerProbe {
                 lines.add("clientpkt i:" + t + " " + ServerProbe.hex(bo.toByteArray()));
             }
         }
+        if (variant.equals("tools")) {
+            // an iron shovel one use from breaking digs two grass / dirt blocks (the second use breaks it), then the bare
+            // hand digs a third
+            int px = net.minecraft.util.math.MathHelper.floor(p.x), py = net.minecraft.util.math.MathHelper.floor(p.y), pz = net.minecraft.util.math.MathHelper.floor(p.z);
+            int[][] offs = {{2, 0}, {0, 2}, {-2, 0}, {0, -2}, {2, 1}, {1, 2}, {-2, 1}, {-1, 2}, {2, -1}, {-1, -2}, {1, -2}, {-2, -1}};
+            List<int[]> found = new ArrayList<int[]>();
+            for (int[] o : offs) {
+                int x = px + o[0], z = pz + o[1], y = py + 1;
+                while (y > 0 && world.getBlock(x, y, z) == 0) y--;
+                double dx = p.x - (x + 0.5), dy = p.y - (y + 0.5) + 1.5, dz = p.z - (z + 0.5);
+                int id = world.getBlock(x, y, z);
+                if ((id == 2 || id == 3) && dx * dx + dy * dy + dz * dz <= 30.0 && found.size() < 3) found.add(new int[]{x, y, z});
+            }
+            for (int[] b : found) lines.add("toolblock i:" + b[0] + " i:" + b[1] + " i:" + b[2] + " i:" + world.getBlock(b[0], b[1], b[2]));
+            List<Object[]> script = new ArrayList<Object[]>();
+            script.add(new Object[]{1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true)});
+            int[] starts = {60, 70, 80};
+            int[] lengths = {3, 3, 15};
+            for (int k = 0; k < found.size(); k++) {
+                int[] b = found.get(k);
+                script.add(new Object[]{starts[k], hand(0, b[0], b[1], b[2], 1)});
+                for (int t = starts[k]; t < starts[k] + lengths[k]; t++) script.add(new Object[]{t, new net.minecraft.network.packet.EntityAnimationPacket(p, 1)});
+                script.add(new Object[]{starts[k] + lengths[k], hand(2, b[0], b[1], b[2], 1)});
+            }
+            for (Object[] e : script) {
+                conn.incoming.add(e);
+                Packet pk = (Packet) e[1];
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                bo.write(pk.getId());
+                pk.write(new DataOutputStream(bo));
+                lines.add("clientpkt i:" + e[0] + " " + ServerProbe.hex(bo.toByteArray()));
+            }
+        }
+        if (variant.equals("dig") || variant.equals("pickup") || variant.equals("place")) {
+            // the client: answers the teleport on the ground, then digs a block 3 east of its feet (start, an arm swing every
+            // tick, finish 15 ticks later as the client would), then starts on the block south of that one and gives up
+            // the first grass / dirt column top 2 blocks away within reach (the drop must not land within pickup range)
+            int px = net.minecraft.util.math.MathHelper.floor(p.x), py = net.minecraft.util.math.MathHelper.floor(p.y), pz = net.minecraft.util.math.MathHelper.floor(p.z);
+            int[][] offs = {{2, 0}, {0, 2}, {-2, 0}, {0, -2}, {2, 1}, {1, 2}, {-2, 1}, {-1, 2}, {2, -1}, {-1, -2}};
+            int bx = 0, by = 0, bz = 0;
+            for (int[] o : offs) {
+                int x = px + o[0], z = pz + o[1], y = py + 1;
+                while (y > 0 && world.getBlock(x, y, z) == 0) y--;
+                double dx = p.x - (x + 0.5), dy = p.y - (y + 0.5) + 1.5, dz = p.z - (z + 0.5);
+                int id = world.getBlock(x, y, z);
+                if ((id == 2 || id == 3) && dx * dx + dy * dy + dz * dz <= 30.0) {
+                    bx = x;
+                    by = y;
+                    bz = z;
+                    break;
+                }
+            }
+            // the mined-block stats (Stats.BLOCKS_MINED after mergeBlockStats): id, or -1 for none
+            StringBuilder st = new StringBuilder("statmined");
+            for (int b = 0; b < 256; b++) {
+                net.minecraft.stat.Stat x = net.minecraft.stat.Stats.BLOCKS_MINED[b];
+                st.append(" i:").append(x == null ? -1 : x.id);
+            }
+            lines.add(st.toString());
+            StringBuilder su = new StringBuilder("statused");
+            for (int b = 0; b < 512; b++) {
+                net.minecraft.stat.Stat x = net.minecraft.stat.Stats.ITEMS_USED[b];
+                su.append(" i:").append(x == null ? -1 : x.id);
+            }
+            lines.add(su.toString());
+            lines.add("digblock i:" + bx + " i:" + by + " i:" + bz + " i:" + world.getBlock(bx, by, bz) + " i:" + world.getBlock(bx, by, bz + 1));
+            List<Object[]> script = new ArrayList<Object[]>();
+            script.add(new Object[]{1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true)});
+            script.add(new Object[]{60, hand(0, bx, by, bz, 1)});
+            for (int t = 60; t < 75; t++) script.add(new Object[]{t, new net.minecraft.network.packet.EntityAnimationPacket(p, 1)});
+            script.add(new Object[]{75, hand(2, bx, by, bz, 1)});
+            if (variant.equals("dig")) {
+                script.add(new Object[]{90, hand(0, bx, by, bz + 1, 1)});
+                for (int t = 90; t < 95; t++) script.add(new Object[]{t, new net.minecraft.network.packet.EntityAnimationPacket(p, 1)});
+                script.add(new Object[]{95, hand(1, bx, by, bz + 1, 1)});
+            }
+            digAt = new int[]{bx, by, bz};
+            startPos = new double[]{p.x, p.y, p.z};
+            for (Object[] e : script) {
+                conn.incoming.add(e);
+                Packet pk = (Packet) e[1];
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                bo.write(pk.getId());
+                pk.write(new DataOutputStream(bo));
+                lines.add("clientpkt i:" + e[0] + " " + ServerProbe.hex(bo.toByteArray()));
+            }
+        }
         Fake conn2 = null;
         for (int i = 1; i <= n; i++) {
             tick[0] = i;
-            if (variant.equals("two") && i == 40) {
+            if ((variant.equals("pickup") || variant.equals("place")) && i >= 85 && i <= 99) walkToDrop(world, p, conn, lines, i);
+            if (variant.equals("place") && i == 100) {
+                // the dirt back on the block the player first stood on; then a click into the player's own position with an
+                // empty hand; then a click in the air
+                int sx = net.minecraft.util.math.MathHelper.floor(startPos[0]), sy = net.minecraft.util.math.MathHelper.floor(startPos[1]),
+                        sz = net.minecraft.util.math.MathHelper.floor(startPos[2]);
+                lines.add("placeat i:" + sx + " i:" + sy + " i:" + sz);
+                queue(conn, lines, 100, use(sx, sy - 1, sz, 1, 3, 1, 0, 0.5F, 1.0F, 0.5F));
+                int qx = net.minecraft.util.math.MathHelper.floor(p.x), qy = net.minecraft.util.math.MathHelper.floor(p.y),
+                        qz = net.minecraft.util.math.MathHelper.floor(p.z);
+                queue(conn, lines, 105, use(qx, qy - 1, qz, 1, -1, 0, 0, 0.5F, 1.0F, 0.5F));
+                queue(conn, lines, 110, use(-1, 255, -1, 255, -1, 0, 0, 0.0F, 0.0F, 0.0F));
+            }
+            if (variant.equals("actions") && i == 1) {
+                // the client: answers the teleport, then (with a second player in view from 40) sneaks, sprints, picks
+                // hotbar slot 3, stops sprinting and sneaking, sends its settings (chat: commands only, no cape), chats
+                // (refused), a plugin message and a keep-alive answer with a wrong id
+                queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+                queue(conn, lines, 50, action(p.networkId, 1));
+                queue(conn, lines, 52, action(p.networkId, 4));
+                queue(conn, lines, 54, new net.minecraft.network.packet.SelectSlotPacket(3));
+                queue(conn, lines, 56, action(p.networkId, 5));
+                queue(conn, lines, 58, action(p.networkId, 2));
+                queue(conn, lines, 60, settings("en_US", 0, 1, 0, false));
+                queue(conn, lines, 62, new net.minecraft.network.packet.ChatMessagePacket("refused"));
+                queue(conn, lines, 63, new net.minecraft.network.packet.CustomPayloadPacket("MC|Brand", "vanilla".getBytes("UTF-8")));
+                queue(conn, lines, 64, new net.minecraft.network.packet.KeepAlivePacket(12345));
+                queue(conn, lines, 66, settings("en_US", 0, 2, 0, true));
+                queue(conn, lines, 68, new net.minecraft.network.packet.ChatMessagePacket("hidden"));
+                queue(conn, lines, 70, action(p.networkId, 4));
+                queue(conn, lines, 71, action(p.networkId, 4));
+            }
+            if (variant.equals("menu") && i == 1) {
+                queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+            }
+            if (variant.equals("tools") && i == 2) {
+                p.inventory.items[0] = new ItemStack(256, 1, 249);
+                lines.add("given i:2");
+            }
+            if (variant.equals("menu") && i == 2) {
+                // the player is given things to craft, repair, wear and drop (the menu's listener sends them)
+                p.inventory.items[0] = new ItemStack(17, 3, 0);
+                p.inventory.items[1] = new ItemStack(4, 10, 0);
+                p.inventory.items[2] = new ItemStack(257, 1, 30);
+                p.inventory.items[3] = new ItemStack(257, 1, 60);
+                p.inventory.items[4] = new ItemStack(298, 1, 0);
+                lines.add("given i:2");
+            }
+            if (variant.equals("menu")) {
+                int[][] clicks = {
+                    {50, 36, 0, 0}, {51, 1, 1, 0}, {52, 41, 0, 0}, {53, 0, 0, 0}, {54, 42, 0, 0}, {55, 41, 0, 1}, {56, 42, 0, 0},
+                    {57, -999, 0, 5}, {57, 1, 1, 5}, {57, 2, 1, 5}, {57, 3, 1, 5}, {57, 4, 1, 5}, {57, -999, 2, 5},
+                    {58, 0, 0, 1}, {59, 38, 0, 0}, {60, 1, 0, 0}, {61, 39, 0, 0}, {62, 4, 0, 0}, {63, 0, 1, 0}, {64, 43, 0, 0},
+                    {65, 40, 2, 2}, {66, 37, 0, 4}, {67, 37, 1, 4}, {68, 38, 0, 1}, {69, 9, 0, 0}, {70, -999, 1, 0}, {71, 2, 0, 0},
+                    {73, 44, 0, 0}, {74, 36, 0, 0}, {76, 36, 0, 0}, {77, 30, 0, 6}, {78, 30, 0, 0}};
+                for (int[] c : clicks) {
+                    if (c[0] != i) continue;
+                    ItemStack expect = null;
+                    if (c[3] == 0 || c[3] == 1) {
+                        if (c[1] >= 0) {
+                            ItemStack cur = ((net.minecraft.inventory.slot.InventorySlot) p.menu.slots.get(c[1])).getItem();
+                            expect = cur == null ? null : cur.copy();
+                        }
+                    }
+                    // tick 73: the client is wrong about the slot (a diamond): rejected; 74 is ignored until it confirms
+                    if (i == 73) expect = new ItemStack(264, 1, 0);
+                    queue(conn, lines, i, clickPacket(0, c[1], c[2], ++interaction, c[3], expect));
+                }
+                if (i == 72) queue(conn, lines, 72, new net.minecraft.network.packet.CloseInventoryMenuPacket(0));
+                if (i == 75) queue(conn, lines, 75, new net.minecraft.network.packet.InventoryMenuConfirmPacket(0, (short) 30, true));
+            }
+            if (variant.equals("chest") && i == 1) {
+                queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+            }
+            if (variant.equals("chest") && i == 2) {
+                // a chest 2 blocks east of the player's feet with cobblestone and dirt in it; logs for the player
+                p.inventory.items[0] = new ItemStack(17, 3, 0);
+                int cx = net.minecraft.util.math.MathHelper.floor(p.x) + 2, cy = net.minecraft.util.math.MathHelper.floor(p.y), cz = net.minecraft.util.math.MathHelper.floor(p.z);
+                world.setBlock(cx, cy, cz, 54);
+                net.minecraft.block.entity.ChestBlockEntity be = (net.minecraft.block.entity.ChestBlockEntity) world.getBlockEntity(cx, cy, cz);
+                be.setItem(0, new ItemStack(4, 5, 0));
+                be.setItem(26, new ItemStack(3, 1, 0));
+                tableAt = new int[]{cx, cy, cz};
+                lines.add("chestat i:" + cx + " i:" + cy + " i:" + cz);
+            }
+            if (variant.equals("chest")) {
+                if (i == 50 || i == 65) queue(conn, lines, i, use(tableAt[0], tableAt[1], tableAt[2], 4, p.inventory.items[0] == null ? -1 : p.inventory.items[0].id, p.inventory.items[0] == null ? 0 : p.inventory.items[0].size, 0, 0.0F, 0.5F, 0.5F));
+                int[][] clicks = {
+                    {52, 1, 0, 0, 1}, {53, 1, 54, 0, 0}, {54, 1, 5, 1, 0}, {55, 1, 54, 0, 0}, {56, 1, 54, 0, 1},
+                    {67, 2, 5, 0, 0}, {68, 2, 30, 1, 0}, {69, 2, 5, 0, 0}, {70, 2, 30, 0, 0}, {71, 2, 5, 0, 0}};
+                for (int[] c : clicks) {
+                    if (c[0] != i) continue;
+                    ItemStack expect = null;
+                    if ((c[4] == 0 || c[4] == 1) && c[2] >= 0 && c[2] < p.menu.slots.size()) {
+                        ItemStack cur = ((net.minecraft.inventory.slot.InventorySlot) p.menu.slots.get(c[2])).getItem();
+                        expect = cur == null ? null : cur.copy();
+                    }
+                    queue(conn, lines, i, clickPacket(c[1], c[2], c[3], ++interaction, c[4], expect));
+                }
+                if (i == 60) queue(conn, lines, 60, new net.minecraft.network.packet.CloseInventoryMenuPacket(1));
+                if (i == 62) {
+                    // a second chest south of the first: a double chest
+                    world.setBlock(tableAt[0], tableAt[1], tableAt[2] + 1, 54);
+                    lines.add("chest2 i:62");
+                }
+                if (i == 75) {
+                    // the (emptied) second chest goes away while the double chest's menu is open
+                    world.setBlock(tableAt[0], tableAt[1], tableAt[2] + 1, 0);
+                    lines.add("chestgone i:75");
+                }
+            }
+            if (variant.equals("table") && i == 1) {
+                queue(conn, lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+            }
+            if (variant.equals("table") && i == 2) {
+                // planks and sticks to craft with, and a crafting table 2 blocks east of the player's feet
+                p.inventory.items[0] = new ItemStack(5, 8, 0);
+                p.inventory.items[1] = new ItemStack(280, 4, 0);
+                int tx = net.minecraft.util.math.MathHelper.floor(p.x) + 2, ty = net.minecraft.util.math.MathHelper.floor(p.y), tz = net.minecraft.util.math.MathHelper.floor(p.z);
+                world.setBlock(tx, ty, tz, 58);
+                tableAt = new int[]{tx, ty, tz};
+                lines.add("tableat i:" + tx + " i:" + ty + " i:" + tz);
+            }
+            if (variant.equals("table")) {
+                if (i == 50 || i == 70) queue(conn, lines, i, use(tableAt[0], tableAt[1], tableAt[2], 4, 5, p.inventory.items[0] == null ? 0 : p.inventory.items[0].size, 0, 0.0F, 0.5F, 0.5F));
+                // {tick, menu, slot, button, mode}
+                int[][] clicks = {
+                    {51, 1, 37, 0, 0}, {52, 1, -999, 4, 5}, {52, 1, 1, 5, 5}, {52, 1, 2, 5, 5}, {52, 1, 3, 5, 5}, {52, 1, -999, 6, 5},
+                    {53, 1, 37, 0, 0}, {54, 1, 38, 0, 0}, {55, 1, 5, 1, 0}, {56, 1, 8, 1, 0}, {57, 1, 38, 0, 0}, {58, 1, 0, 0, 0},
+                    {59, 1, 39, 0, 0}, {60, 1, 37, 0, 1}, {61, 1, 10, 0, 0}, {62, 1, 1, 1, 0}, {63, 1, 10, 0, 0},
+                    {72, 2, 10, 0, 0}, {73, 2, 5, 1, 0}, {74, 2, 10, 0, 0}, {80, 2, 10, 0, 0}};
+                for (int[] c : clicks) {
+                    if (c[0] != i) continue;
+                    ItemStack expect = null;
+                    if ((c[4] == 0 || c[4] == 1) && c[2] >= 0 && c[2] < p.menu.slots.size()) {
+                        ItemStack cur = ((net.minecraft.inventory.slot.InventorySlot) p.menu.slots.get(c[2])).getItem();
+                        expect = cur == null ? null : cur.copy();
+                    }
+                    queue(conn, lines, i, clickPacket(c[1], c[2], c[3], ++interaction, c[4], expect));
+                }
+                if (i == 65) queue(conn, lines, 65, new net.minecraft.network.packet.CloseInventoryMenuPacket(1));
+                if (i == 75) {
+                    // the table goes away while its menu is open: the server closes the menu
+                    world.setBlock(tableAt[0], tableAt[1], tableAt[2], 0);
+                    lines.add("tablegone i:75");
+                }
+            }
+            if (variant.equals("chat") && i == 1) {
+                // the first player chats (plain, Gson-escaped characters, runs of spaces); the second one, joined at 40,
+                // floods 11 messages in one tick and is kicked for spam
+                queue(conn, lines, 50, new net.minecraft.network.packet.ChatMessagePacket("hello there"));
+                queue(conn, lines, 51, new net.minecraft.network.packet.ChatMessagePacket("a \"quoted\" <tag> & = ' \\ back\\slash é中"));
+                queue(conn, lines, 52, new net.minecraft.network.packet.ChatMessagePacket("   spaced    out\t tabs  "));
+            }
+            if (variant.equals("chat") && i == 41) {
+                for (int k = 0; k < 11; k++) {
+                    net.minecraft.network.packet.ChatMessagePacket m = new net.minecraft.network.packet.ChatMessagePacket("spam " + k);
+                    conn2.incoming.add(new Object[]{60, m});
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    bo.write(m.getId());
+                    m.write(new DataOutputStream(bo));
+                    lines.add("clientpkt2 i:60 " + ServerProbe.hex(bo.toByteArray()));
+                }
+            }
+            if ((variant.equals("two") || variant.equals("dig") || variant.equals("pickup") || variant.equals("place") || variant.equals("chat") || variant.equals("actions") || variant.equals("menu") || variant.equals("tools") || variant.equals("table") || variant.equals("chest")) && i == 40) {
                 // a second player logs in between ticks 39 and 40 (its login packets are recorded at tick 40)
                 conn2 = new Fake(lines, tick, "sent2");
                 ServerPlayerEntity p2 = new ServerPlayerEntity(server, world, "probe2", new ServerPlayerInteractionManager(world));
@@ -286,6 +672,13 @@ final class PlayerProbe {
                     + " i:" + ((net.minecraft.entity.living.player.HungerManager) hunger.get(p)).getFoodLevel() + " f:" + Integer.toHexString(Float.floatToRawIntBits(((net.minecraft.entity.living.player.HungerManager) hunger.get(p)).getSaturationLevel()))
                     + " f:" + Integer.toHexString(Float.floatToRawIntBits(((Float) exhaustion.get(hunger.get(p))).floatValue())));
         }
+        // the first player's save data (AlphaWorldStorage.savePlayerData: writeNbtWithoutId; random UUIDs zeroed)
+        net.minecraft.nbt.NbtCompound pc = new net.minecraft.nbt.NbtCompound();
+        p.writeNbtWithoutId(pc);
+        EntityNbtProbe.zeroUuids(pc);
+        java.io.ByteArrayOutputStream pb = new java.io.ByteArrayOutputStream();
+        net.minecraft.nbt.NbtIo.write(pc, new DataOutputStream(pb));
+        lines.add("playernbt " + ServerProbe.hex(pb.toByteArray()));
         return lines;
     }
 }

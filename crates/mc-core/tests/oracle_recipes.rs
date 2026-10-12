@@ -1,0 +1,73 @@
+//! Differential test: `CraftingManager.getResult` for 5500 generated crafting grids (every recipe laid out, shifted,
+//! mirrored, perturbed, bigger stacks, tool repairs, random grids from the ingredient pool) gives the original's result
+//! (oracle/golden/recipes.golden); the recipe table is the original's sorted list.
+
+use mc_core::crafting::{result, Grid};
+use mc_core::item::ItemStack;
+use mc_golden::{load, Token};
+
+fn word(t: &Token) -> String {
+    match t {
+        Token::Word(w) => w.clone(),
+        other => panic!("not a word: {other:?}"),
+    }
+}
+
+fn stack(w: &str) -> Option<ItemStack> {
+    if w == "-" {
+        return None;
+    }
+    let v: Vec<i32> = w.split(':').map(|x| x.parse().unwrap()).collect();
+    Some(ItemStack::new(v[0], v[1], v[2]))
+}
+
+#[test]
+fn tool_table_matches_oracle() {
+    let records = load("recipes.golden");
+    let tools: Vec<_> = records.iter().filter(|r| r.op == "tool").collect();
+    assert_eq!(tools.len(), mc_core::tool_table::TOOL_SPEEDS.len(), "the table's size");
+    for r in tools {
+        let (item, block) = (r.v(0).i(), r.v(1).i());
+        let (speed, can) = mc_core::tool_table::tool_for(item, block);
+        assert_eq!(speed.to_bits(), r.v(2).f_bits(), "item {item} block {block}: speed");
+        assert_eq!(can, r.v(3).z(), "item {item} block {block}: can mine");
+    }
+    // the defaults elsewhere
+    assert_eq!(mc_core::tool_table::tool_for(257, 3), (1.0, false));
+    for r in records.iter().filter(|r| r.op == "durability") {
+        let id = r.v(0).i();
+        assert_eq!(mc_core::item::by_id(id).map(|p| p.max_damage), Some(r.v(1).i()), "item {id}: max damage");
+    }
+}
+
+#[test]
+fn recipes_match_oracle() {
+    let records = load("recipes.golden");
+    let n = records.iter().filter(|r| r.op == "recipe").count();
+    assert_eq!(n, mc_core::recipe_table::RECIPES.len(), "the recipe count");
+    let (mut checked, mut not_ported, mut bad) = (0, 0, Vec::new());
+    for r in records.iter().filter(|r| r.op == "craft") {
+        let (w, h) = (r.v(0).i() as usize, r.v(1).i() as usize);
+        let items: Vec<Option<ItemStack>> = (0..w * h).map(|i| stack(&word(&r.tokens[2 + i]))).collect();
+        let want = stack(&word(&r.tokens[2 + w * h]));
+        match result(&Grid { width: w, height: h, items: &items }) {
+            Ok(have) => {
+                checked += 1;
+                let key = |s: &Option<ItemStack>| s.as_ref().map(|s| (s.id, s.size, s.metadata));
+                if key(&have) != key(&want) {
+                    bad.push(format!("{:?}: want {:?} have {:?}", items.iter().map(|s| s.as_ref().map(|s| (s.id, s.metadata))).collect::<Vec<_>>(), key(&want), key(&have)));
+                }
+            }
+            Err(e) => {
+                not_ported += 1;
+                assert!(want.is_some(), "{e:?} reported for a grid with no result");
+            }
+        }
+    }
+    eprintln!("recipes: {checked} grids identical, {not_ported} not ported (map upscaling / special recipes)");
+    for b in bad.iter().take(10) {
+        eprintln!("{b}");
+    }
+    assert!(bad.is_empty(), "{} grids differ", bad.len());
+    assert!(not_ported <= 10, "too many grids not ported: {not_ported}");
+}

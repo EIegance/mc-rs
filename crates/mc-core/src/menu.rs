@@ -1,0 +1,721 @@
+//! `PlayerMenu` (the inventory screen) and `InventoryMenu.onClickSlot`: the 45 slots (0 the crafting result, 1-4 the 2x2
+//! grid, 5-8 the armour from the helmet down, 9-35 the main slots, 36-44 the hotbar), every click mode, `moveItem`,
+//! `quickMoveItem`, dragging, and the crafting result slot. Java shares stack objects between slots and the cursor; the
+//! port keeps values and repeats the original's effects (an in-place size change of a grid stack does not refresh the
+//! result, as `markDirty` does nothing there). What the server must do (stats, drops) comes back as ordered events.
+
+use crate::crafting::{self, Grid};
+use crate::inventory::PlayerInventory;
+use crate::item::ItemStack;
+
+/// Which menu: the player's own (`PlayerMenu`), a crafting table's (`CraftingTableMenu`, at a block) or a chest's
+/// (`ChestMenu` over one or two chests: their slots are kept in `grid` while a click runs).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum MenuKind {
+    #[default]
+    Player,
+    CraftingTable(i32, i32, i32),
+    Chest(crate::world::chests::ChestInventory),
+}
+
+/// A menu's own state (the grid and result inventories, dragging, `CraftingResultSlot.removeAmount`).
+#[derive(Clone, Debug)]
+pub struct PlayerMenu {
+    pub kind: MenuKind,
+    pub grid: Vec<Option<ItemStack>>,
+    pub result: Option<ItemStack>,
+    pub drag_stage: i32,
+    pub drag_mode: i32,
+    pub drag_slots: Vec<usize>,
+    pub remove_amount: i32,
+}
+
+impl Default for PlayerMenu {
+    fn default() -> Self {
+        Self::new(MenuKind::Player)
+    }
+}
+
+impl PlayerMenu {
+    pub fn new(kind: MenuKind) -> Self {
+        let n = match &kind {
+            MenuKind::Player => 4,
+            MenuKind::CraftingTable(..) => 9,
+            MenuKind::Chest(inv) => 27 * inv.parts.len(),
+        };
+        Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0 }
+    }
+
+    /// The crafting grid's width.
+    pub fn width(&self) -> usize {
+        if self.kind == MenuKind::Player { 2 } else { 3 }
+    }
+
+    /// The number of slots (45 for the player menu, 46 for a crafting table, the chests' and 36 for a chest menu).
+    pub fn slots(&self) -> usize {
+        self.main_start() + 36
+    }
+
+    /// The first slot of the player's main inventory (27 slots, then the hotbar's 9).
+    pub fn main_start(&self) -> usize {
+        match &self.kind {
+            MenuKind::Player => 9,
+            MenuKind::CraftingTable(..) => 10,
+            MenuKind::Chest(_) => self.grid.len(),
+        }
+    }
+
+    /// Slot 0 is a crafting result.
+    pub fn has_result(&self) -> bool {
+        !matches!(self.kind, MenuKind::Chest(_))
+    }
+
+    /// The menu slot of container slot `i` (for a chest menu the container's slots come first).
+    fn container_base(&self) -> usize {
+        if self.has_result() { 1 } else { 0 }
+    }
+
+    /// The menu slot showing inventory slot `i` (`getSlot(inventory, i)`).
+    pub fn slot_of_inventory(&self, i: usize) -> usize {
+        let m = self.main_start();
+        if i < 9 { m + 27 + i } else { m + i - 9 }
+    }
+}
+
+/// Something the menu asks of the player's side.
+#[derive(Clone, Debug)]
+pub enum MenuEvent {
+    /// `incrementStat(Stats.ITEMS_CRAFTED[item], amount)`.
+    Crafted { item: i32, amount: i32 },
+    /// `incrementStat(achievement, 1)` for a crafted item (`CraftingResultSlot.checkAchievements`).
+    Achievement(&'static str),
+    /// `player.dropItem(stack)`.
+    Drop(ItemStack),
+    /// `updateListeners()` inside the click (the double-click collection): the changed slots are sent.
+    UpdateListeners,
+}
+
+
+fn copy(s: &ItemStack) -> ItemStack {
+    s.copy()
+}
+
+/// `ItemStack.split(amount)`.
+fn split(s: &mut ItemStack, amount: i32) -> ItemStack {
+    let mut out = ItemStack::new(s.id, amount, s.metadata);
+    out.nbt = s.nbt.as_ref().map(|n| n.copy());
+    s.size -= amount;
+    out
+}
+
+fn matches_nbt(a: &ItemStack, b: &ItemStack) -> bool {
+    match (&a.nbt, &b.nbt) {
+        (None, None) => true,
+        (None, Some(_)) => false,
+        _ => panic!("comparing item tags is not ported"),
+    }
+}
+
+fn props(id: i32) -> &'static crate::item_table::ItemProps {
+    crate::item::by_id(id).expect("a registered item")
+}
+
+fn is_stackable(s: &ItemStack) -> bool {
+    let p = props(s.id);
+    p.max_stack_size > 1 && (p.max_damage <= 0 || s.metadata <= 0)
+}
+
+/// `ArmorItem.slot` for an armour item (helmet 0 .. boots 3).
+fn armor_slot(id: i32) -> Option<usize> {
+    (298..=317).contains(&id).then(|| ((id - 298) % 4) as usize)
+}
+
+/// `CraftingResultSlot.checkAchievements`'s crafted items.
+fn achievement(id: i32) -> Option<&'static str> {
+    Some(match id {
+        58 => "buildWorkBench",
+        270 => "buildPickaxe",
+        61 => "buildFurnace",
+        290 => "buildHoe",
+        297 => "makeBread",
+        354 => "bakeCake",
+        274 => "buildBetterPickaxe",
+        268 => "buildSword",
+        116 => "enchantments",
+        47 => "bookcase",
+        _ => return None,
+    })
+}
+
+/// The menu over a player's inventory.
+pub struct Menu<'a> {
+    pub inv: &'a mut PlayerInventory,
+    pub menu: &'a mut PlayerMenu,
+    pub creative: bool,
+    pub events: Vec<MenuEvent>,
+}
+
+impl Menu<'_> {
+    pub fn get(&self, slot: usize) -> Option<&ItemStack> {
+        slot_of(self.inv, self.menu, slot)
+    }
+
+    fn get_mut(&mut self, slot: usize) -> Option<&mut ItemStack> {
+        if slot >= self.menu.slots() {
+            return None;
+        }
+        self.raw(slot).as_mut()
+    }
+
+    fn raw(&mut self, slot: usize) -> &mut Option<ItemStack> {
+        let g = self.menu.grid.len();
+        let m = self.menu.main_start();
+        let base = self.menu.container_base();
+        if slot == 0 && base == 1 {
+            &mut self.menu.result
+        } else if slot < base + g {
+            &mut self.menu.grid[slot - base]
+        } else if slot < m {
+            // the player menu's armour slots, helmet first
+            &mut self.inv.armor[3 - (slot - 5)]
+        } else if slot < m + 27 {
+            &mut self.inv.items[slot - m + 9]
+        } else {
+            &mut self.inv.items[slot - m - 27]
+        }
+    }
+
+    fn is_grid(&self, slot: usize) -> bool {
+        self.menu.has_result() && slot >= 1 && slot <= self.menu.grid.len()
+    }
+
+    fn is_result(&self, slot: usize) -> bool {
+        slot == 0 && self.menu.has_result()
+    }
+
+    /// `PlayerMenu.onContentsChanged`: the result follows the grid.
+    pub fn update_result(&mut self) {
+        let w = self.menu.width();
+        let g = Grid { width: w, height: w, items: &self.menu.grid };
+        self.menu.result = match crafting::result(&g) {
+            Ok(r) => r,
+            Err(e) => panic!("crafting {}: not ported", e.0),
+        };
+    }
+
+    /// `slot.setItem(item)`.
+    fn set(&mut self, slot: usize, item: Option<ItemStack>) {
+        *self.raw(slot) = item;
+        if self.is_grid(slot) {
+            self.update_result();
+        }
+    }
+
+    /// `slot.removeItem(amount)` with each inventory's rules.
+    fn remove(&mut self, slot: usize, amount: i32) -> Option<ItemStack> {
+        if self.is_result(slot) {
+            // CraftingResultSlot.removeItem counts, then ResultInventory hands over the whole stack
+            if let Some(r) = &self.menu.result {
+                self.menu.remove_amount += amount.min(r.size);
+            }
+            return self.menu.result.take();
+        }
+        let s = self.raw(slot);
+        let out = match s {
+            None => return None,
+            Some(cur) if cur.size <= amount => s.take(),
+            Some(cur) => {
+                let o = split(cur, amount);
+                if cur.size == 0 {
+                    *s = None;
+                }
+                Some(o)
+            }
+        };
+        if self.is_grid(slot) {
+            self.update_result();
+        }
+        out
+    }
+
+    fn max_stack(&self, slot: usize) -> i32 {
+        if self.menu.kind == MenuKind::Player && (5..=8).contains(&slot) {
+            1
+        } else {
+            64
+        }
+    }
+
+    /// `slot.isItemAllowed(item)`.
+    fn allowed(&self, slot: usize, item: &ItemStack) -> bool {
+        match slot {
+            0 if self.menu.has_result() => false,
+            5..=8 if self.menu.kind == MenuKind::Player => match armor_slot(item.id) {
+                Some(a) => a == slot - 5,
+                // a pumpkin or a skull goes on the head
+                None => (item.id == 86 || item.id == 397) && slot == 5,
+            },
+            _ => true,
+        }
+    }
+
+    /// `CraftingResultSlot.checkAchievements(item)`.
+    fn check_achievements(&mut self, id: i32) {
+        // item.onResult: the crafted stat, then Item.onResult (maps and the like are not crafted in a 2x2 grid)
+        self.events.push(MenuEvent::Crafted { item: id, amount: self.menu.remove_amount });
+        self.menu.remove_amount = 0;
+        if let Some(a) = achievement(id) {
+            self.events.push(MenuEvent::Achievement(a));
+        }
+    }
+
+    /// `slot.onItemRemoved(player, item)`: for the result, the craft takes one of each grid item.
+    fn on_item_removed(&mut self, slot: usize, item_id: i32) {
+        if !self.is_result(slot) {
+            return;
+        }
+        self.check_achievements(item_id);
+        for i in 0..self.menu.grid.len() {
+            if let Some(s) = &self.menu.grid[i] {
+                if matches!(s.id, 326 | 327 | 335 | 373 | 438) || props(s.id).max_damage < 0 {
+                    panic!("recipe remainders are not ported");
+                }
+                self.remove(1 + i, 1);
+            }
+        }
+    }
+
+    /// `slot.onQuickMoved(old, new)`.
+    fn on_quick_moved(&mut self, slot: usize, old: &ItemStack, new: &ItemStack) {
+        if self.is_result(slot) && old.id == new.id {
+            let n = new.size - old.size;
+            if n > 0 {
+                // CraftingResultSlot.onQuickMoved(item, amount)
+                self.menu.remove_amount += n;
+                self.check_achievements(old.id);
+            }
+        }
+    }
+
+    /// `InventoryMenu.moveItem(item, from, to, reverse)`: `item` is the moving stack (its size goes down).
+    fn move_item(&mut self, item: &mut ItemStack, from: usize, to: usize, reverse: bool) -> bool {
+        let mut moved = false;
+        let mut i = if reverse { to as isize - 1 } else { from as isize };
+        if is_stackable(item) {
+            while item.size > 0 && (!reverse && i < to as isize || reverse && i >= from as isize) {
+                let max = item.max_size();
+                let custom = props(item.id).has_custom_data;
+                let (id, meta) = (item.id, item.metadata);
+                let item_size = item.size;
+                let nbt_ok = self.get(i as usize).is_none_or(|s| matches_nbt(item, s));
+                if let Some(s) = self.get_mut(i as usize) {
+                    if s.id == id && (!custom || meta == s.metadata) && nbt_ok {
+                        let total = s.size + item_size;
+                        if total <= max {
+                            item.size = 0;
+                            s.size = total;
+                            moved = true;
+                        } else if s.size < max {
+                            item.size -= max - s.size;
+                            s.size = max;
+                            moved = true;
+                        }
+                    }
+                }
+                i += if reverse { -1 } else { 1 };
+            }
+        }
+        if item.size > 0 {
+            i = if reverse { to as isize - 1 } else { from as isize };
+            while !reverse && i < to as isize || reverse && i >= from as isize {
+                if self.get(i as usize).is_none() {
+                    self.set(i as usize, Some(copy(item)));
+                    item.size = 0;
+                    moved = true;
+                    break;
+                }
+                i += if reverse { -1 } else { 1 };
+            }
+        }
+        moved
+    }
+
+    /// `PlayerMenu.quickMoveItem(player, slot)` (shift-click).
+    fn quick_move(&mut self, slot: usize) -> Option<ItemStack> {
+        let mut st = self.get(slot)?.clone();
+        let orig = copy(&st);
+        let n = self.menu.grid.len();
+        let ok = if let MenuKind::Chest(_) = self.menu.kind {
+            // ChestMenu.quickMoveItem: the chest's slots to the player's (from the end), the player's to the chest
+            if slot < n {
+                self.move_item_from_slot(slot, &mut st, n, n + 36, true)
+            } else {
+                self.move_item_from_slot(slot, &mut st, 0, n, false)
+            }
+        } else if let MenuKind::CraftingTable(..) = self.menu.kind {
+            // CraftingTableMenu.quickMoveItem
+            if slot == 0 {
+                let r = self.move_item_from_slot(slot, &mut st, 10, 46, true);
+                if r {
+                    self.on_quick_moved(slot, &st, &orig);
+                }
+                r
+            } else if (10..37).contains(&slot) {
+                self.move_item_from_slot(slot, &mut st, 37, 46, false)
+            } else if (37..46).contains(&slot) {
+                self.move_item_from_slot(slot, &mut st, 10, 37, false)
+            } else {
+                self.move_item_from_slot(slot, &mut st, 10, 46, false)
+            }
+        } else if slot == 0 {
+            let r = self.move_item_from_slot(slot, &mut st, 9, 45, true);
+            if r {
+                self.on_quick_moved(slot, &st, &orig);
+            }
+            r
+        } else if (1..5).contains(&slot) || (5..9).contains(&slot) {
+            self.move_item_from_slot(slot, &mut st, 9, 45, false)
+        } else if let Some(a) = armor_slot(orig.id).filter(|&a| self.get(5 + a).is_none()) {
+            self.move_item_from_slot(slot, &mut st, 5 + a, 6 + a, false)
+        } else if (9..36).contains(&slot) {
+            self.move_item_from_slot(slot, &mut st, 36, 45, false)
+        } else if (36..45).contains(&slot) {
+            self.move_item_from_slot(slot, &mut st, 9, 36, false)
+        } else {
+            self.move_item_from_slot(slot, &mut st, 9, 45, false)
+        };
+        if !ok {
+            return None;
+        }
+        if st.size == 0 {
+            self.set(slot, None);
+        }
+        if st.size == orig.size {
+            return None;
+        }
+        self.on_item_removed(slot, st.id);
+        Some(orig)
+    }
+
+    /// `moveItem` of the stack that is in `slot` (the slot keeps the same object in Java: its size follows).
+    fn move_item_from_slot(&mut self, slot: usize, st: &mut ItemStack, from: usize, to: usize, reverse: bool) -> bool {
+        // the moving stack is the slot's own: take it out while moving (a target is never the source slot), put the rest back
+        let held = self.raw(slot).take();
+        let r = self.move_item(st, from, to, reverse);
+        if let Some(mut h) = held {
+            h.size = st.size;
+            *self.raw(slot) = Some(h);
+        }
+        r
+    }
+
+    /// `InventoryMenu.canClickDragInto(slot, item, stackable)`.
+    fn can_drag_into(&self, slot: Option<usize>, item: Option<&ItemStack>, stackable: bool) -> bool {
+        let s = slot.and_then(|i| self.get(i));
+        let mut ok = s.is_none();
+        if let (Some(s), Some(item)) = (s, item) {
+            if item.id == s.id && item.metadata == s.metadata && matches_nbt(s, item) {
+                let extra = if stackable { 0 } else { item.size };
+                ok |= s.size + extra <= item.max_size();
+            }
+        }
+        ok
+    }
+
+    fn drop_dragging(&mut self) {
+        self.menu.drag_stage = 0;
+        self.menu.drag_slots.clear();
+    }
+
+    /// `InventoryMenu.onClickSlot(id, clickData, action, player)`: what the click picked (compared with the client's).
+    pub fn click(&mut self, id: i32, click_data: i32, action: i32) -> Option<ItemStack> {
+        let mut picked: Option<ItemStack> = None;
+        if action == 5 {
+            let before = self.menu.drag_stage;
+            self.menu.drag_stage = click_data & 3;
+            if (before != 1 || self.menu.drag_stage != 2) && before != self.menu.drag_stage || self.inv.cursor.is_none() {
+                self.drop_dragging();
+            } else if self.menu.drag_stage == 0 {
+                self.menu.drag_mode = click_data >> 2 & 3;
+                if self.menu.drag_mode == 0 || self.menu.drag_mode == 1 {
+                    self.menu.drag_stage = 1;
+                    self.menu.drag_slots.clear();
+                } else {
+                    self.drop_dragging();
+                }
+            } else if self.menu.drag_stage == 1 {
+                let slot = id as usize;
+                let cur = self.inv.cursor.clone().unwrap();
+                if (0..self.menu.slots() as i32).contains(&id)
+                    && self.can_drag_into(Some(slot), Some(&cur), true)
+                    && self.allowed(slot, &cur)
+                    && cur.size > self.menu.drag_slots.len() as i32
+                    && !self.menu.drag_slots.contains(&slot)
+                {
+                    self.menu.drag_slots.push(slot);
+                }
+            } else if self.menu.drag_stage == 2 {
+                if !self.menu.drag_slots.is_empty() {
+                    let base = self.inv.cursor.clone().unwrap();
+                    let mut left = base.size;
+                    let slots = self.menu.drag_slots.clone();
+                    for s in slots {
+                        let cur = self.inv.cursor.clone().unwrap();
+                        if self.can_drag_into(Some(s), Some(&cur), true) && self.allowed(s, &cur) && cur.size >= self.menu.drag_slots.len() as i32 {
+                            let mut put = copy(&base);
+                            let had = self.get(s).map_or(0, |x| x.size);
+                            // updateClickDragStackSize
+                            match self.menu.drag_mode {
+                                0 => put.size = (put.size as f32 / self.menu.drag_slots.len() as f32).floor() as i32,
+                                1 => put.size = 1,
+                                _ => {}
+                            }
+                            put.size += had;
+                            if put.size > put.max_size() {
+                                put.size = put.max_size();
+                            }
+                            if put.size > self.max_stack(s) {
+                                put.size = self.max_stack(s);
+                            }
+                            left -= put.size - had;
+                            self.set(s, Some(put));
+                        }
+                    }
+                    let mut rest = base;
+                    rest.size = left;
+                    self.inv.cursor = if rest.size <= 0 { None } else { Some(rest) };
+                }
+                self.drop_dragging();
+            } else {
+                self.drop_dragging();
+            }
+        } else if self.menu.drag_stage != 0 {
+            self.drop_dragging();
+        } else if (action == 0 || action == 1) && (click_data == 0 || click_data == 1) {
+            if id == -999 {
+                if let Some(c) = self.inv.cursor.as_mut() {
+                    if click_data == 0 {
+                        let all = self.inv.cursor.take().unwrap();
+                        self.events.push(MenuEvent::Drop(all));
+                    } else {
+                        let one = split(c, 1);
+                        self.events.push(MenuEvent::Drop(one));
+                        if self.inv.cursor.as_ref().unwrap().size == 0 {
+                            self.inv.cursor = None;
+                        }
+                    }
+                }
+            } else if action == 1 {
+                if id < 0 {
+                    return None;
+                }
+                let slot = id as usize;
+                if slot < self.menu.slots() {
+                    if let Some(moved) = self.quick_move(slot) {
+                        let mid = moved.id;
+                        picked = Some(copy(&moved));
+                        if self.get(slot).is_some_and(|s| s.id == mid) {
+                            // clickSlot(id, clickData, true): again while the slot keeps the same item
+                            self.click(id, click_data, 1);
+                        }
+                    }
+                }
+            } else {
+                if id < 0 {
+                    return None;
+                }
+                let slot = id as usize;
+                if slot >= self.menu.slots() {
+                    return None;
+                }
+                let have = self.get(slot).cloned();
+                let cursor = self.inv.cursor.clone();
+                if let Some(h) = &have {
+                    picked = Some(copy(h));
+                }
+                match (have, cursor) {
+                    (None, Some(cur)) => {
+                        if self.allowed(slot, &cur) {
+                            let mut n = if click_data == 0 { cur.size } else { 1 };
+                            if n > self.max_stack(slot) {
+                                n = self.max_stack(slot);
+                            }
+                            if cur.size >= n {
+                                let part = split(self.inv.cursor.as_mut().unwrap(), n);
+                                self.set(slot, Some(part));
+                            }
+                            if self.inv.cursor.as_ref().unwrap().size == 0 {
+                                self.inv.cursor = None;
+                            }
+                        }
+                    }
+                    (None, None) => {}
+                    (Some(h), None) => {
+                        // canPickUp: always
+                        let n = if click_data == 0 { h.size } else { (h.size + 1) / 2 };
+                        let whole = self.is_result(slot) || h.size <= n;
+                        let taken = self.remove(slot, n);
+                        self.inv.cursor = taken;
+                        // `if (slotStack.size == 0) slot.setItem(null)`: a split left the rest behind
+                        let _ = whole;
+                        let id = self.inv.cursor.as_ref().map(|c| c.id).unwrap_or(h.id);
+                        self.on_item_removed(slot, id);
+                    }
+                    (Some(h), Some(cur)) => {
+                        if self.allowed(slot, &cur) {
+                            if h.id == cur.id && h.metadata == cur.metadata && matches_nbt(&h, &cur) {
+                                let mut n = if click_data == 0 { cur.size } else { 1 };
+                                if n > self.max_stack(slot) - h.size {
+                                    n = self.max_stack(slot) - h.size;
+                                }
+                                if n > cur.max_size() - h.size {
+                                    n = cur.max_size() - h.size;
+                                }
+                                split(self.inv.cursor.as_mut().unwrap(), n);
+                                if self.inv.cursor.as_ref().unwrap().size == 0 {
+                                    self.inv.cursor = None;
+                                }
+                                // the slot's stack grows in place (no setItem: the result is not refreshed)
+                                self.get_mut(slot).unwrap().size += n;
+                            } else if cur.size <= self.max_stack(slot) {
+                                // swap (setItem: a grid slot refreshes the result)
+                                self.set(slot, Some(cur));
+                                self.inv.cursor = Some(h);
+                            }
+                        } else if h.id == cur.id
+                            && cur.max_size() > 1
+                            && (!props(h.id).has_custom_data || h.metadata == cur.metadata)
+                            && matches_nbt(&h, &cur)
+                        {
+                            let n = h.size;
+                            if n > 0 && n + cur.size <= cur.max_size() {
+                                self.inv.cursor.as_mut().unwrap().size += n;
+                                let rest = self.remove(slot, n);
+                                if rest.is_some_and(|r| r.size == 0) {
+                                    self.set(slot, None);
+                                }
+                                self.on_item_removed(slot, h.id);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if action == 2 && (0..9).contains(&click_data) {
+            let slot = id as usize;
+            if slot >= self.menu.slots() {
+                return None;
+            }
+            let hot = click_data as usize;
+            let hot_item = self.inv.items[hot].clone();
+            // the slot is in the player inventory unless it is the result, the grid or the chest
+            let in_inv = slot >= self.menu.main_start();
+            let mut fits = hot_item.is_none() || in_inv && hot_item.as_ref().is_some_and(|h| self.allowed(slot, h));
+            let mut empty = -1;
+            if !fits {
+                empty = self.inv.empty_slot();
+                fits |= empty > -1;
+            }
+            if self.get(slot).is_some() && fits {
+                let st = self.get(slot).cloned().unwrap();
+                self.inv.items[hot] = Some(copy(&st));
+                let allowed_hot = hot_item.as_ref().is_some_and(|h| self.allowed(slot, h));
+                if let Some(mut h) = hot_item.clone().filter(|_| !in_inv || !allowed_hot) {
+                    if empty > -1 {
+                        self.inv.add_item(&mut h, self.creative);
+                        self.remove(slot, st.size);
+                        self.set(slot, None);
+                        self.on_item_removed(slot, st.id);
+                    }
+                } else {
+                    self.remove(slot, st.size);
+                    self.set(slot, hot_item);
+                    self.on_item_removed(slot, st.id);
+                }
+            } else if self.get(slot).is_none() && hot_item.as_ref().is_some_and(|h| self.allowed(slot, h)) {
+                self.inv.items[hot] = None;
+                self.set(slot, hot_item);
+            }
+        } else if action == 3 && self.creative && self.inv.cursor.is_none() && id >= 0 {
+            if let Some(s) = self.get(id as usize) {
+                let mut c = copy(s);
+                c.size = c.max_size();
+                self.inv.cursor = Some(c);
+            }
+        } else if action == 4 && self.inv.cursor.is_none() && id >= 0 {
+            let slot = id as usize;
+            if let Some(s) = self.get(slot).cloned() {
+                let n = if click_data == 0 { 1 } else { s.size };
+                let taken = self.remove(slot, n);
+                self.on_item_removed(slot, s.id);
+                if let Some(t) = taken {
+                    self.events.push(MenuEvent::Drop(t));
+                }
+            }
+        } else if action == 6 && id >= 0 {
+            let slot = id as usize;
+            let has_cursor = self.inv.cursor.is_some();
+            if has_cursor && (slot >= self.menu.slots() || self.get(slot).is_none()) {
+                let (start, step) = if click_data == 0 { (0isize, 1isize) } else { (self.menu.slots() as isize - 1, -1) };
+                for pass in 0..2 {
+                    let mut i = start;
+                    while i >= 0 && (i as usize) < self.menu.slots() && {
+                        let c = self.inv.cursor.as_ref().unwrap();
+                        c.size < c.max_size()
+                    } {
+                        let s = i as usize;
+                        let cur = self.inv.cursor.clone().unwrap();
+                        let ok = self.get(s).is_some()
+                            && self.can_drag_into(Some(s), Some(&cur), true)
+                            && !self.is_result(s)
+                            && (pass != 0 || self.get(s).unwrap().size != self.get(s).unwrap().max_size());
+                        if ok {
+                            let n = (cur.max_size() - cur.size).min(self.get(s).unwrap().size);
+                            let taken = self.remove(s, n).unwrap();
+                            self.inv.cursor.as_mut().unwrap().size += n;
+                            if taken.size <= 0 {
+                                self.set(s, None);
+                            }
+                            self.on_item_removed(s, taken.id);
+                        }
+                        i += step;
+                    }
+                }
+            }
+            self.events.push(MenuEvent::UpdateListeners);
+        }
+        picked
+    }
+
+    /// `PlayerMenu.close(player)`: the cursor and the grid are dropped, the result cleared.
+    pub fn close(&mut self) {
+        if let Some(c) = self.inv.cursor.take() {
+            self.events.push(MenuEvent::Drop(c));
+        }
+        let grid = if self.menu.has_result() { self.menu.grid.len() } else { 0 };
+        for i in 0..grid {
+            if let Some(s) = self.menu.grid[i].take() {
+                self.events.push(MenuEvent::Drop(s));
+            }
+        }
+        self.menu.result = None;
+    }
+}
+
+/// The stack in menu slot `slot` of a player (for the menu's listener).
+pub fn slot_of<'a>(inv: &'a PlayerInventory, menu: &'a PlayerMenu, slot: usize) -> Option<&'a ItemStack> {
+    let g = menu.grid.len();
+    let m = menu.main_start();
+    if slot >= menu.slots() {
+        None
+    } else if slot == 0 && menu.has_result() {
+        menu.result.as_ref()
+    } else if slot < menu.container_base() + g {
+        menu.grid[slot - menu.container_base()].as_ref()
+    } else if slot < m {
+        inv.armor[3 - (slot - 5)].as_ref()
+    } else if slot < m + 27 {
+        inv.items[slot - m + 9].as_ref()
+    } else {
+        inv.items[slot - m - 27].as_ref()
+    }
+}
