@@ -186,7 +186,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
     let b = e.base();
     // the flags byte: on fire (0), sneaking (1), sprinting (3), using an item (4)
     let mut v = vec![(0, Byte((b.fire_flag as i8) | (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3 | (b.using_item as i8) << 4))];
-    let living = |l: &mc_core::entity::LivingBase| [(1, Short(l.breath as i16)), (7, Int(0)), (8, Byte(0)), (9, Byte(0)), (6, Float(l.health))];
+    let living = |l: &mc_core::entity::LivingBase| [(1, Short(l.breath as i16)), (7, Int(0)), (8, Byte(0)), (9, Byte(l.stuck_arrows as i8)), (6, Float(l.health))];
     let mob = [(11, Byte(0)), (10, Str(mc_net::JString::new()))];
     match e {
         Entity::Player(p) => {
@@ -701,6 +701,11 @@ impl Net {
             let teleporting = world.entity_map[&eid].base().teleporting;
             if !has && (self.in_view_of_player(world, nid, player) || teleporting) {
                 self.tracked_mut(nid).players.insert(player, ());
+                // the entity's watcher is live: what its ticks since the last tracker pass changed (the air of a squid out
+                // of the water) is in the packets (and still dirty for the next pass)
+                for (id, v) in current(&world.entity_map[&eid]) {
+                    self.tracked_mut(nid).synced.update(id, v, false);
+                }
                 let e = &world.entity_map[&eid];
                 let pkt = self.create_add_packet(world, nid, e);
                 self.send(pidx, tick, pkt.as_ref());
@@ -795,9 +800,8 @@ impl Net {
             Entity::FallingBlock(f) => Box::new(add(70, f.block | f.metadata << 16)),
             Entity::PrimedTnt(_) => Box::new(add(50, 0)),
             Entity::Arrow(a) => {
-                // the shooter is not modelled: the arrow names itself
-                let _ = a;
-                Box::new(add(60, b.network_id))
+                // the arrow names its shooter (itself when dispensed)
+                Box::new(add(60, if a.shooter.is_some() { a.shooter_network_id } else { b.network_id }))
             }
             Entity::PathMob(_) | Entity::Bat(_) => {
                 let size = size_of(b.width);

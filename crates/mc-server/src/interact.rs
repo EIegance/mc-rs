@@ -347,7 +347,12 @@ impl Net {
         // (updateLastActionTime: the idle timeout is not ported)
         match action {
             3 | 4 => panic!("dropping items is not ported"),
-            5 => panic!("releasing a used item is not ported"),
+            5 => {
+                // ServerPlayerEntity.stopUsingItem: a bow shoots, then the item in use is cleared
+                with_player(world, eid, |w, p| w.player_stop_using_item(p));
+                self.drain_entity_events(world);
+                return;
+            }
             _ => {}
         }
         if action <= 2 {
@@ -427,12 +432,26 @@ impl Net {
         let mut updates = false;
         if face == 255 {
             let Some(id) = held_id else { return };
-            // interactionManager.useItem: a block item's use() changes nothing; food starts being eaten
-            if mc_core::world::mining::food(id).is_some() {
+            // interactionManager.useItem: a block item's use() changes nothing; food starts being eaten, a bow drawn
+            let food = mc_core::world::mining::food(id).is_some();
+            if food {
                 with_player(world, eid, |w, p| w.player_start_eating(p));
+                self.drain_entity_events(world);
+            } else if id == 261 {
+                with_player(world, eid, |w, p| w.player_start_bow(p));
                 self.drain_entity_events(world);
             } else if mc_core::world::mining::use_not_ported(id) {
                 panic!("using item {id} is not ported");
+            }
+            if food || id == 261 {
+                // getUseDuration() > 0 (32, 72000): the stack counts as used; without an item in use the player's menu is
+                // sent again (setMenu(playerMenu)); the slot sync below is for items with no duration only
+                let using = with_player(world, eid, |_w, p| p.item_in_use.is_some());
+                if !using {
+                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none()), "using an item with a menu open is not ported");
+                    self.send_menu_contents(world, idx);
+                }
+                return;
             }
         } else if y < 255 || face != 1 && y < 256 {
             let (px, py, pz) = Self::player_pos(world, eid);

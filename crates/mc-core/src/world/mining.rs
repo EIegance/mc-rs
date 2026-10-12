@@ -695,8 +695,13 @@ impl World {
     pub(super) fn player_finish_using(&mut self, p: &mut PlayerEntity) {
         let id = p.base.id;
         self.entity_notify(EntityEvent::SelfStatus { player: id, status: 9 });
-        self.player_consume(p, 16);
         let sel = p.item_in_use.expect("an item in use");
+        if p.inventory.items[sel].as_ref().is_some_and(|s| food(s.id).is_none()) {
+            // a bow held for 72000 ticks: onConsumeItem does nothing, BowItem.finishUsing returns the stack unchanged
+            Self::player_clear_item_in_use(p);
+            return;
+        }
+        self.player_consume(p, 16);
         let st = p.inventory.items[sel].as_mut().expect("the stack in use");
         let (hunger, modifier, effect, chance, _) = food(st.id).expect("food");
         st.size -= 1;

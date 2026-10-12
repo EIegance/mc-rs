@@ -188,7 +188,8 @@ impl World {
         if let Some(slot) = p.item_in_use {
             let same = p.selected_slot as usize == slot && p.inventory.items[slot].is_some();
             if same {
-                if p.item_use_timer <= 25 && p.item_use_timer % 4 == 0 {
+                // onConsumeItem: only food (UseAction.EAT) does anything; a bow's does not
+                if p.item_use_timer <= 25 && p.item_use_timer % 4 == 0 && p.inventory.items[slot].as_ref().is_some_and(|s| super::mining::food(s.id).is_some()) {
                     self.player_consume(p, 5);
                 }
                 p.item_use_timer -= 1;
@@ -204,6 +205,7 @@ impl World {
         }
         // LivingEntity.tick: Entity.tick (baseTick), then mobTick (PlayerEntity's)
         self.living_base_tick(&mut p.base, &mut p.living, None);
+        Self::living_stuck_arrows_tick(&mut p.living);
         // the equipment the trackers see follows (items' attack damage modifiers with it)
         for slot in 0..5 {
             let cur = p.equipment(slot).cloned();
@@ -284,6 +286,8 @@ impl World {
                     self.item_on_player_collision(id, p);
                 } else if matches!(self.entity_map.get(&id), Some(Entity::XpOrb(o)) if !o.base.removed) {
                     self.orb_on_player_collision(id, p);
+                } else if matches!(self.entity_map.get(&id), Some(Entity::Arrow(a)) if !a.base.removed) {
+                    self.arrow_on_player_collision(id, p);
                 }
             }
         }
