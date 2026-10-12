@@ -1285,3 +1285,14 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
 - **Next:** fortress pieces (`FortressPieces`, 1400 lines), Nether population (lava pockets, fire, glowstone, mushrooms,
   quartz), the Nether as a World (no sky light, its brightness table) and a whole-dimension comparison of saved chunks.
 
+## D66. Nether fortress layout
+- **What:** `structure/fortress.rs`: `FortressStructure.isFeatureChunk` (a third of the 16x16-chunk regions, at a chunk
+  4..11 into it), `FortressStructure.Start` (the start bridge crossing with its facing drawn and the same box for every
+  facing, children in random order, `moveBetweenYCoords(48, 70)`), all 14 piece classes' `of` boxes, constructor draws
+  (turn chests `nextInt(3) == 0`, bridge end seeds `nextInt()`), `addChildren`, the two weight lists with their static
+  counts, `getTotalWeight`'s -1, `previous` and connector rules, and piece NBT (ids NeBCr ... NeStart, Chest / Mob / Seed).
+  Vanilla quirk kept: beyond 112 blocks from the start a bridge end is created (drawing its seed) but not added.
+- **Oracle:** `worldnether` now also holds a fresh `FortressStructure` over chunks -40..40 (8 starts, HashMap order) and
+  300 starts from seeded Randoms (with the Random's state after). All identical as NBT bytes.
+- **Not yet:** the pieces' `postProcess` (blocks, chests, blaze spawners) - next, via `j2r`.
+

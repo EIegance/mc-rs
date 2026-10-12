@@ -5,6 +5,7 @@
 // Conditions kept in the original's form (`!(nextFloat() > threshold)`, NaN-safe as in Java).
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+pub mod fortress;
 pub mod mineshaft;
 pub mod stronghold;
 pub mod temple;
@@ -551,6 +552,7 @@ pub enum Piece {
     Stronghold(stronghold::StrongholdPiece),
     Temple(temple::TemplePiece),
     Village(village::VillagePiece),
+    Fortress(fortress::FortressPiece),
 }
 
 impl Piece {
@@ -560,6 +562,7 @@ impl Piece {
             Piece::Stronghold(p) => p.base(),
             Piece::Temple(p) => p.base(),
             Piece::Village(p) => p.base(),
+            Piece::Fortress(p) => p.base(),
         }
     }
 
@@ -569,6 +572,7 @@ impl Piece {
             Piece::Stronghold(p) => p.base_mut(),
             Piece::Temple(p) => p.base_mut(),
             Piece::Village(p) => p.base_mut(),
+            Piece::Fortress(p) => p.base_mut(),
         }
     }
 
@@ -579,6 +583,7 @@ impl Piece {
             Piece::Stronghold(p) => p.post_process(world, random, clip),
             Piece::Temple(p) => p.post_process(world, random, clip),
             Piece::Village(p) => p.post_process(world, random, clip),
+            Piece::Fortress(p) => p.post_process(world, random, clip),
         }
     }
 
@@ -589,6 +594,7 @@ impl Piece {
             Piece::Stronghold(p) => p.to_nbt(),
             Piece::Temple(p) => p.to_nbt(),
             Piece::Village(p) => p.to_nbt(),
+            Piece::Fortress(p) => p.to_nbt(),
         }
     }
 }
@@ -600,6 +606,7 @@ pub enum StartKind {
     Village,
     Stronghold,
     Temple,
+    Fortress,
 }
 
 impl StartKind {
@@ -609,6 +616,7 @@ impl StartKind {
             StartKind::Village => "Village",
             StartKind::Stronghold => "Stronghold",
             StartKind::Temple => "Temple",
+            StartKind::Fortress => "Fortress",
         }
     }
 }
@@ -643,6 +651,17 @@ impl StructureStart {
             y += random.next_int_bounded(top - y);
         }
         let dy = y - self.bounds.max_y;
+        self.bounds.shift(0, dy, 0);
+        for p in self.pieces.iter_mut() {
+            p.base_mut().bounds.shift(0, dy, 0);
+        }
+    }
+
+    /// `moveBetweenYCoords(world, random, minY, maxY)`: draws `nextInt` only when there is more than one block of room.
+    pub fn move_between_y(&mut self, random: &JavaRandom, min_y: i32, max_y: i32) {
+        let room = max_y - min_y + 1 - self.bounds.span_y();
+        let y = if room > 1 { min_y + random.next_int_bounded(room) } else { min_y };
+        let dy = y - self.bounds.min_y;
         self.bounds.shift(0, dy, 0);
         for p in self.pieces.iter_mut() {
             p.base_mut().bounds.shift(0, dy, 0);
@@ -783,6 +802,7 @@ impl StructureFeature {
                 }
                 self.stronghold_positions.as_ref().unwrap().iter().any(|&(x, z)| x == sx && z == sz)
             }
+            StartKind::Fortress => fortress::is_feature_chunk(&self.random, ctx.seed, sx, sz),
         }
     }
 
@@ -796,6 +816,7 @@ impl StructureFeature {
                 temple::create_start(&self.random, sx, sz, biome)
             }
             StartKind::Village => village::create_start(&self.random, sx, sz, ctx.biome_source),
+            StartKind::Fortress => fortress::create_start(&self.random, sx, sz),
         }
     }
 
