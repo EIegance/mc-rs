@@ -1685,3 +1685,6 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
 - **Not ported:** minecarts (mineshafts create chest minecarts in generation), horses, wolves, mooshrooms, ocelots, villagers (village
   generation), the second dimension, entity events / sounds / world-event packets, player-aware AI (looking at, tempting, attacking).
 
+
+## D88: TCP layer and `mc_serve` (real client joins the Rust server)
+`mc-server/src/netio.rs` is a non-blocking listener polled twice per 50 ms tick: handshake (version 78, offline key "-"), RSA-1024 key exchange (PKCS#1 v1.5), AES/CFB8 with the secret as key and IV, ClientStatus -> `Server::login`, ping (254) reply, 600-tick login timeout. In `net_mode` `Net::send` appends id+body to the player's `outbox` instead of the differential `sent` log; client packets 10-13 are queued for the next tick, all other play packets are ignored (logged once). Not ported yet: removing a player on disconnect (the entity stays), keep-alive replies, chat, block interaction. Unported features still panic and stop the server. Verified by hand: the original 1.6.4 client logged in and stayed connected (server log); no differential test applies (the packet content was verified by D86).

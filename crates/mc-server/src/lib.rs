@@ -18,6 +18,7 @@ use mc_net::packets_gen::*;
 use mc_net::{JString, Out, Packet};
 
 pub use chunk_map::ChunkMap;
+pub mod netio;
 
 /// A packet a connection was sent: when, what, and a hash of its bytes (the bytes themselves when short).
 #[derive(Clone, Debug)]
@@ -57,6 +58,8 @@ pub struct ServerPlayer {
     /// Entities to tell the client about the removal of (`removedEntities`).
     pub removed_entities: Vec<i32>,
     pub sent: Vec<Sent>,
+    /// Network mode: the bytes to put on the socket (each packet: the id, then the body).
+    pub outbox: Vec<u8>,
     /// `ServerPlayNetworkHandler`: `teleported`, the teleport target, `moved`, `floatingTime`.
     pub teleported: bool,
     pub teleport_target: (f64, f64, f64),
@@ -89,6 +92,8 @@ pub struct Net {
     ping_update_time: i32,
     /// Keep the bytes of packets up to this length in the log.
     pub keep_bytes_up_to: usize,
+    /// Real sockets: packets go to each player's outbox and are not logged.
+    pub net_mode: bool,
 }
 
 fn js(s: &str) -> JString {
@@ -128,6 +133,7 @@ impl Net {
             keepalive_random: JavaRandom::new(0),
             ping_update_time: 0,
             keep_bytes_up_to: 300,
+            net_mode: false,
         }
     }
 
@@ -139,8 +145,13 @@ impl Net {
     pub fn send(&mut self, player: usize, tick: i32, packet: &dyn Packet) {
         let mut o = Out::new();
         packet.write(&mut o).expect("a server packet encodes");
-        let keep = o.buf.len() <= self.keep_bytes_up_to;
         let p = &mut self.players[player];
+        if self.net_mode {
+            p.outbox.push(packet.id());
+            p.outbox.extend_from_slice(&o.buf);
+            return;
+        }
+        let keep = o.buf.len() <= self.keep_bytes_up_to;
         p.sent.push(Sent { tick, id: packet.id(), len: o.buf.len(), hash: fnv(&o.buf), bytes: keep.then(|| o.buf.clone()) });
     }
 
@@ -195,6 +206,7 @@ impl Net {
             last_keepalive: 0,
             removed_entities: Vec::new(),
             sent: Vec::new(),
+            outbox: Vec::new(),
             teleported: true,
             teleport_target: (0.0, 0.0, 0.0),
             moved: false,

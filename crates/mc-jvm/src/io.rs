@@ -188,6 +188,10 @@ impl<S: JavaInputStream> DataInputStream<S> {
         Self { inner }
     }
 
+    pub fn inner(&self) -> &S {
+        &self.inner
+    }
+
     pub fn into_inner(self) -> S {
         self.inner
     }

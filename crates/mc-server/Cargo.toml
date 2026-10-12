@@ -9,6 +9,9 @@ publish.workspace = true
 mc-jvm = { path = "../mc-jvm" }
 mc-core = { path = "../mc-core" }
 mc-net = { path = "../mc-net" }
+aes = "0.8"
+rsa = "0.9"
+rand = "0.8"
 
 [dev-dependencies]
 mc-golden = { path = "../mc-golden" }

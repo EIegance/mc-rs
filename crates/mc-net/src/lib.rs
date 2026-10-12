@@ -101,6 +101,10 @@ impl<'a> In<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
         Self { d: DataInputStream::new(ByteArrayInputStream::new(bytes)) }
     }
+    /// Bytes not read yet.
+    pub fn remaining(&self) -> usize {
+        self.d.inner().remaining()
+    }
     pub fn byte(&mut self) -> Result<i8, NetError> {
         Ok(self.d.read_byte()?)
     }

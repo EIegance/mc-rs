@@ -1,0 +1,334 @@
+//! The sockets: the handshake / key exchange / login of `ServerLoginNetworkHandler` and the framing and AES/CFB8 of
+//! `RemoteConnection`, so the original client can join this server. Non-blocking; polled once per server tick.
+
+use crate::Server;
+use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
+use aes::Aes128;
+use mc_net::packets::{ClientReply, Key, PingHost};
+use mc_net::packets_gen::{ClientStatus, Disconnect, Handshake};
+use mc_net::{In, JString, NetError, Out, Packet};
+use rsa::pkcs8::EncodePublicKey;
+use rsa::{Pkcs1v15Encrypt, RsaPrivateKey};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+
+/// AES/CFB8/NoPadding, the key doubling as the IV (`EncryptionUtils`).
+struct Cfb8 {
+    cipher: Aes128,
+    iv: [u8; 16],
+}
+
+impl Cfb8 {
+    fn new(key: &[u8]) -> Self {
+        let mut iv = [0u8; 16];
+        iv.copy_from_slice(key);
+        Self { cipher: Aes128::new(GenericArray::from_slice(key)), iv }
+    }
+    fn keystream(&self) -> u8 {
+        let mut blk = GenericArray::clone_from_slice(&self.iv);
+        self.cipher.encrypt_block(&mut blk);
+        blk[0]
+    }
+    fn encrypt(&mut self, data: &mut [u8]) {
+        for b in data {
+            *b ^= self.keystream();
+            self.iv.copy_within(1.., 0);
+            self.iv[15] = *b;
+        }
+    }
+    fn decrypt(&mut self, data: &mut [u8]) {
+        for b in data {
+            let c = *b;
+            *b ^= self.keystream();
+            self.iv.copy_within(1.., 0);
+            self.iv[15] = c;
+        }
+    }
+}
+
+#[derive(PartialEq)]
+enum State {
+    Login,
+    Play,
+    Closed,
+}
+
+struct Conn {
+    stream: TcpStream,
+    addr: String,
+    state: State,
+    /// Decrypted bytes read and not yet parsed.
+    rbuf: Vec<u8>,
+    dec: Option<Cfb8>,
+    enc: Option<Cfb8>,
+    name: Option<String>,
+    nonce: [u8; 4],
+    accepted: bool,
+    authenticating: bool,
+    ticks: i32,
+    /// Bytes to write (already encrypted when encryption is on).
+    wbuf: Vec<u8>,
+    close_after_flush: bool,
+    /// Index in `Net::players` once logged in.
+    player: Option<usize>,
+    unported_seen: std::collections::BTreeSet<u8>,
+}
+
+pub struct Listener {
+    listener: TcpListener,
+    conns: Vec<Conn>,
+    key: RsaPrivateKey,
+    public_der: Vec<u8>,
+    pub motd: String,
+}
+
+fn frame(p: &dyn Packet) -> Vec<u8> {
+    let mut o = Out::new();
+    p.write(&mut o).expect("a server packet encodes");
+    let mut v = vec![p.id()];
+    v.extend_from_slice(&o.buf);
+    v
+}
+
+/// Reads the body of a packet the registry made for its id (`raw`: id, then body).
+fn parse<T: Packet + Default>(raw: &[u8]) -> T {
+    let mut p = T::default();
+    p.read(&mut In::new(&raw[1..])).expect("parsed once already");
+    p
+}
+
+fn who(c: &Conn) -> &str {
+    c.name.as_deref().unwrap_or(&c.addr)
+}
+
+impl Listener {
+    pub fn bind(port: u16, motd: &str) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(("0.0.0.0", port))?;
+        listener.set_nonblocking(true)?;
+        let key = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).expect("an RSA key");
+        let public_der = key.to_public_key().to_public_key_der().expect("the public key encodes").as_bytes().to_vec();
+        Ok(Self { listener, conns: Vec::new(), key, public_der, motd: motd.to_string() })
+    }
+
+    fn send(c: &mut Conn, p: &dyn Packet) {
+        Self::send_raw(c, frame(p));
+    }
+
+    fn send_raw(c: &mut Conn, mut bytes: Vec<u8>) {
+        if let Some(e) = &mut c.enc {
+            e.encrypt(&mut bytes);
+        }
+        c.wbuf.extend_from_slice(&bytes);
+    }
+
+    fn disconnect(c: &mut Conn, reason: &str) {
+        eprintln!("Disconnecting {}: {reason}", who(c));
+        Self::send(c, &Disconnect { reason: JString::from(reason) });
+        c.close_after_flush = true;
+    }
+
+    /// Reads what the sockets have, runs the login state machines and queues the packets of logged-in players for the
+    /// handler of the next server tick; writes what the players were sent.
+    pub fn poll(&mut self, server: &mut Server) {
+        while let Ok((stream, a)) = self.listener.accept() {
+            let _ = stream.set_nonblocking(true);
+            let _ = stream.set_nodelay(true);
+            self.conns.push(Conn {
+                stream,
+                addr: a.to_string(),
+                state: State::Login,
+                rbuf: Vec::new(),
+                dec: None,
+                enc: None,
+                name: None,
+                nonce: [0; 4],
+                accepted: false,
+                authenticating: false,
+                ticks: 0,
+                wbuf: Vec::new(),
+                close_after_flush: false,
+                player: None,
+                unported_seen: Default::default(),
+            });
+        }
+        let next_tick = server.net().ticks + 1;
+        let mut conns = std::mem::take(&mut self.conns);
+        for c in conns.iter_mut() {
+            self.service(c, server, next_tick);
+        }
+        conns.retain(|c| c.state != State::Closed);
+        self.conns = conns;
+    }
+
+    fn service(&self, c: &mut Conn, server: &mut Server, next_tick: i32) {
+        let mut buf = [0u8; 8192];
+        loop {
+            match c.stream.read(&mut buf) {
+                Ok(0) => {
+                    c.state = State::Closed;
+                    eprintln!("{} lost connection", who(c));
+                    return;
+                }
+                Ok(n) => {
+                    let mut chunk = buf[..n].to_vec();
+                    if let Some(d) = &mut c.dec {
+                        d.decrypt(&mut chunk);
+                    }
+                    c.rbuf.extend_from_slice(&chunk);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => {
+                    c.state = State::Closed;
+                    eprintln!("{} lost connection: {e}", who(c));
+                    return;
+                }
+            }
+        }
+        while !c.rbuf.is_empty() && !c.close_after_flush && c.state != State::Closed {
+            let id = c.rbuf[0];
+            let Some(mut p) = mc_net::create(id) else {
+                Self::disconnect(c, "Bad packet id");
+                break;
+            };
+            let mut r = In::new(&c.rbuf[1..]);
+            match p.read(&mut r) {
+                Err(NetError::Eof) => break,
+                Err(_) => {
+                    Self::disconnect(c, "Protocol error");
+                    break;
+                }
+                Ok(()) => {}
+            }
+            let used = c.rbuf.len() - r.remaining();
+            let raw: Vec<u8> = c.rbuf[..used].to_vec();
+            c.rbuf.drain(..used);
+            self.handle(c, server, next_tick, id, &raw);
+        }
+        if c.state == State::Login {
+            c.ticks += 1;
+            if c.accepted && !c.close_after_flush {
+                c.accepted = false;
+                let name = c.name.clone().unwrap_or_default();
+                let net = server.net();
+                if net.players.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
+                    Self::disconnect(c, "You logged in from another location");
+                } else if net.players.len() as i32 >= net.max_players {
+                    Self::disconnect(c, "The server is full!");
+                } else {
+                    eprintln!("{name} [{}] logged in", c.addr);
+                    let idx = server.login(&name);
+                    c.player = Some(idx);
+                    c.state = State::Play;
+                }
+            } else if c.ticks > 600 {
+                Self::disconnect(c, "Took too long to log in");
+            }
+        }
+        if let Some(idx) = c.player {
+            let out = std::mem::take(&mut server.net().players[idx].outbox);
+            if !out.is_empty() {
+                Self::send_raw(c, out);
+            }
+        }
+        while !c.wbuf.is_empty() {
+            match c.stream.write(&c.wbuf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    c.wbuf.drain(..n);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    c.state = State::Closed;
+                    return;
+                }
+            }
+        }
+        if c.close_after_flush && c.wbuf.is_empty() {
+            c.state = State::Closed;
+        }
+    }
+
+    fn handle(&self, c: &mut Conn, server: &mut Server, next_tick: i32, id: u8, raw: &[u8]) {
+        match c.state {
+            State::Play => match id {
+                10..=13 => {
+                    if let Some(idx) = c.player {
+                        server.queue_incoming(idx, next_tick, raw.to_vec());
+                    }
+                }
+                255 => {
+                    eprintln!("{} left the game", who(c));
+                    c.state = State::Closed;
+                }
+                other => {
+                    if c.unported_seen.insert(other) {
+                        eprintln!("(ignoring packet {other} from {}: handling it is not ported)", who(c));
+                    }
+                }
+            },
+            State::Login => match id {
+                2 => {
+                    let h: Handshake = parse(raw);
+                    if c.name.is_some() {
+                        return Self::disconnect(c, "Quit repeating yourself!");
+                    }
+                    let name = h.username.to_string();
+                    c.name = Some(name.clone());
+                    if name.contains('\u{a7}') {
+                        return Self::disconnect(c, "Invalid username!");
+                    }
+                    if h.version != 78 {
+                        return Self::disconnect(c, if h.version > 78 { "Outdated server!" } else { "Outdated client!" });
+                    }
+                    use rand::RngCore;
+                    rand::thread_rng().fill_bytes(&mut c.nonce);
+                    let k = Key { key: JString::from("-"), publicKey: Some(self.public_der.clone()), nonce: c.nonce.to_vec() };
+                    Self::send(c, &k);
+                }
+                252 => {
+                    let r: ClientReply = parse(raw);
+                    let secret = self.key.decrypt(Pkcs1v15Encrypt, &r.reply);
+                    let nonce = self.key.decrypt(Pkcs1v15Encrypt, &r.nonce);
+                    match (secret, nonce) {
+                        (Ok(s), Ok(n)) if s.len() == 16 => {
+                            if n != c.nonce {
+                                return Self::disconnect(c, "Invalid client reply");
+                            }
+                            // the empty reply goes out in the clear, then both directions are encrypted (what follows in
+                            // the read buffer was read in the clear: it is decrypted now)
+                            Self::send(c, &ClientReply::default());
+                            c.enc = Some(Cfb8::new(&s));
+                            let mut d = Cfb8::new(&s);
+                            d.decrypt(&mut c.rbuf);
+                            c.dec = Some(d);
+                        }
+                        _ => Self::disconnect(c, "Invalid client reply"),
+                    }
+                }
+                205 => {
+                    let s: ClientStatus = parse(raw);
+                    if s.status == 0 {
+                        if c.authenticating {
+                            return Self::disconnect(c, "Duplicate login");
+                        }
+                        c.authenticating = true;
+                        // (offline mode: accepted at once)
+                        c.accepted = true;
+                    }
+                }
+                254 => {
+                    let _ph: PingHost = parse(raw);
+                    let net = server.net();
+                    let (count, max) = (net.players.len(), net.max_players);
+                    let reply = format!("\u{a7}1\u{0}78\u{0}1.6.4\u{0}{}\u{0}{}\u{0}{}", self.motd, count, max);
+                    Self::send(c, &Disconnect { reason: JString::from(reply.as_str()) });
+                    c.close_after_flush = true;
+                }
+                // the client's settings and plugin messages before it is in the game
+                204 | 250 => {}
+                _ => Self::disconnect(c, "Protocol error"),
+            },
+            State::Closed => {}
+        }
+    }
+}
