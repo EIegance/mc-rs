@@ -193,6 +193,43 @@ final class RecipeProbe {
             s2[3] = new ItemStack(t, 1 + rnd.nextInt(2), rnd.nextInt(5));
             craft(2, 2, s2);
         }
+        // the special recipes' matchers: grids that match and grids that just miss
+        int[][][] special = {
+            {{298, 1, 0}, {351, 1, 1}}, {{298, 1, 0}, {351, 1, 1}, {351, 1, 4}}, {{299, 1, 0}, {351, 1, 2}}, {{301, 1, 0}, {351, 1, 3}},
+            {{302, 1, 0}, {351, 1, 1}}, {{298, 1, 0}, {299, 1, 0}, {351, 1, 1}}, {{298, 1, 0}}, {{298, 1, 0}, {339, 1, 0}}, {{317, 1, 0}, {351, 1, 1}},
+            {{318, 1, 0}, {351, 1, 1}}, {{351, 1, 1}, {351, 1, 2}},
+            {{358, 1, 0}, {395, 1, 0}}, {{358, 1, 0}, {395, 1, 0}, {395, 1, 0}}, {{358, 1, 0}, {358, 1, 1}, {395, 1, 0}}, {{358, 1, 0}},
+            {{358, 1, 0}, {339, 1, 0}}, {{395, 1, 0}, {395, 1, 0}}, {{359, 1, 0}, {395, 1, 0}}, {{358, 1, 0}, {396, 1, 0}},
+            {{339, 1, 0}, {289, 1, 0}}, {{339, 1, 0}, {289, 1, 0}, {289, 1, 0}, {289, 1, 0}}, {{339, 1, 0}, {289, 1, 0}, {289, 1, 0}, {289, 1, 0}, {289, 1, 0}},
+            {{339, 1, 0}, {339, 1, 0}, {289, 1, 0}}, {{339, 1, 0}}, {{289, 1, 0}}, {{340, 1, 0}, {289, 1, 0}},
+            {{289, 1, 0}, {351, 1, 1}}, {{289, 1, 0}, {351, 1, 1}, {385, 1, 0}}, {{289, 1, 0}, {351, 1, 1}, {288, 1, 0}}, {{289, 1, 0}, {351, 1, 1}, {371, 1, 0}},
+            {{289, 1, 0}, {351, 1, 1}, {397, 1, 0}}, {{289, 1, 0}, {351, 1, 1}, {385, 1, 0}, {288, 1, 0}}, {{289, 1, 0}, {351, 1, 1}, {348, 1, 0}},
+            {{289, 1, 0}, {351, 1, 1}, {264, 1, 0}}, {{289, 1, 0}, {289, 1, 0}, {351, 1, 1}}, {{289, 1, 0}, {348, 1, 0}}, {{339, 1, 0}, {289, 1, 0}, {351, 1, 1}},
+            {{339, 1, 0}, {289, 1, 0}, {348, 1, 0}}, {{339, 1, 0}, {289, 1, 0}, {385, 1, 0}}, {{402, 1, 0}, {351, 1, 1}}, {{402, 1, 0}, {351, 1, 1}, {348, 1, 0}},
+            {{402, 1, 0}, {339, 1, 0}, {289, 1, 0}}, {{402, 1, 0}, {402, 1, 0}, {351, 1, 1}}, {{289, 1, 0}, {386, 1, 0}}, {{289, 1, 0}, {351, 1, 1}, {372, 1, 0}},
+            {{289, 1, 0}, {351, 1, 1}, {349, 1, 0}}, {{289, 1, 0}, {351, 1, 1}, {398, 1, 0}}};
+        for (int[][] g : special) {
+            for (int w = 2; w <= 3; w++) {
+                if (g.length > w * w) continue;
+                ItemStack[] grid = new ItemStack[w * w];
+                for (int k = 0; k < g.length; k++) grid[(k * (w == 3 ? 4 : 1)) % (w * w)] = new ItemStack(g[k][0], g[k][1], g[k][2]);
+                if (w == 2 && g.length == 4) {
+                    for (int k = 0; k < 4; k++) grid[k] = new ItemStack(g[k][0], g[k][1], g[k][2]);
+                }
+                craft(w, w, grid);
+            }
+        }
+        // a shapeless recipe whose ingredient takes any metadata, with odd metadata
+        for (Recipe r : recipes) {
+            if (!(r instanceof ShapelessRecipe)) continue;
+            List<ItemStack> items = shapelessItems((ShapelessRecipe) r);
+            boolean wild = false;
+            for (ItemStack it : items) wild |= it.getMetadata() == 32767;
+            if (!wild) continue;
+            ItemStack[] grid = new ItemStack[9];
+            for (int k = 0; k < items.size(); k++) grid[k] = new ItemStack(items.get(k).id, 1, items.get(k).getMetadata() == 32767 ? 7 : items.get(k).getMetadata());
+            craft(3, 3, grid);
+        }
         // random grids from the ingredient pool
         for (int n = 0; n < 4000; n++) {
             boolean small = rnd.nextInt(4) == 0;
