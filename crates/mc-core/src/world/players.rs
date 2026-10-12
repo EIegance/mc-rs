@@ -184,6 +184,12 @@ impl World {
 
     /// `ServerPlayerEntity.tickPlayer()`'s `super.tick()`: `PlayerEntity.tick` for a player on the server.
     pub fn player_tick_player(&mut self, p: &mut PlayerEntity) {
+        self.player_tick_with(p, None);
+    }
+
+    /// `player_tick_player`; with a `WalkInput` the player is driven as the client's `InputClientPlayerEntity` does
+    /// (D127): the sneaking offset and the flying climb before `mobTick`, the input as `aiTick` leaves it.
+    pub(super) fn player_tick_with(&mut self, p: &mut PlayerEntity, input: Option<super::WalkInput>) {
         // PlayerEntity.tick: the item in use (the selected stack is still it: the slot and the item)
         if let Some(slot) = p.item_in_use {
             let same = p.selected_slot as usize == slot && p.inventory.items[slot].is_some();
@@ -231,6 +237,9 @@ impl World {
                 p.last_equipment[slot] = cur.map(|c| c.copy());
             }
         }
+        if let Some(i) = &input {
+            Self::walk_prelude(p, i);
+        }
         if p.pressed_jump_twice_timer > 0 {
             p.pressed_jump_twice_timer -= 1;
         }
@@ -240,10 +249,18 @@ impl World {
         }
         p.last_bob = p.bob;
         let (x0, y0, z0) = (p.base.x, p.base.y, p.base.z);
+        p.living.damage_immune = p.abilities.invulnerable;
+        let travel = Self::walk_travel(p);
         let (arm_swinging, arm_ticks) = (&mut p.arm_swinging, &mut p.arm_swinging_ticks);
-        self.living_mob_tick(&mut p.base, &mut p.living, |_w, e, l| {
+        self.living_mob_tick_pt(&mut p.base, &mut p.living, Some(travel), |_w, e, l| {
             // PlayerEntity.aiTick: LivingEntity.aiTick (farFromPlayerTicks++), then updateArmSwing (duration 6)
             l.far_from_player_ticks += 1;
+            if let Some(i) = &input {
+                // InputClientPlayerEntity.aiTick: the input
+                l.sideways_speed = i.strafe;
+                l.forward_speed = i.forward;
+                l.jumping = i.jumping;
+            }
             if *arm_swinging {
                 *arm_ticks += 1;
                 if *arm_ticks >= 6 {
@@ -256,6 +273,13 @@ impl World {
             l.attack_animation_progress = *arm_ticks as f32 / 6.0f32;
             l.head_yaw = e.yaw;
         });
+        // PlayerEntity.jump: the fatigue (the jump cooldown was set to 10 by it)
+        if p.living.jumping_cooldown == 10 && p.living.jumping {
+            let amount = if p.base.sprinting { 0.8f32 } else { 0.2f32 };
+            if !p.abilities.invulnerable {
+                p.exhaustion = (p.exhaustion + amount).min(40.0f32);
+            }
+        }
         // PlayerEntity.travel (named moveRelative): the movement statistics of what LivingEntity.travel moved (a knockback)
         let (dx, dy, dz) = (p.base.x - x0, p.base.y - y0, p.base.z - z0);
         self.player_movement_stats(p, dx, dy, dz);
@@ -264,7 +288,7 @@ impl World {
         if p.base.sprinting {
             p.living.speed_in_air = (p.living.speed_in_air as f64 + 0.02f32 as f64 * 0.3) as f32;
         }
-        p.living.speed = 0.1f32;
+        p.living.speed = Self::walk_speed(p);
         let mut horizontal = crate::math_helper::sqrt_d(p.base.velocity_x * p.base.velocity_x + p.base.velocity_z * p.base.velocity_z);
         let mut tilt = (mc_jvm::strict_trig::atan(-p.base.velocity_y * 0.2f32 as f64) as f32) * 15.0f32;
         if horizontal > 0.1f32 {
@@ -278,7 +302,8 @@ impl World {
         }
         p.bob += (horizontal - p.bob) * 0.4f32;
         p.living.tilt += (tilt - p.living.tilt) * 0.8f32;
-        if p.living.health > 0.0 {
+        // (a client-driven body (D127) picks nothing up: the sandbox has its own inventory)
+        if p.living.health > 0.0 && input.is_none() {
             // the entities in the box grown by (1, 0.5, 1) collide with the player (items are picked up)
             let b = p.base.shape.grown(1.0, 0.5, 1.0);
             for id in self.entities_in_box(Some(p.base.id), &b) {

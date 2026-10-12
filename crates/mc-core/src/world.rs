@@ -29,6 +29,8 @@ mod drops;
 mod entities;
 mod chunk_cache;
 mod players;
+mod walk;
+pub use walk::{PlayerTravel, WalkClient, WalkInput, WalkKeys};
 pub mod storage;
 pub mod mining;
 pub mod chests;

@@ -1,0 +1,234 @@
+//! A walking player body (D127): `PlayerEntity`'s movement as the client runs it - `InputClientPlayerEntity.mobTick`
+//! (sprint by double tap, the double-tap jump that toggles flying, the flying climb, the sneaking eye offset),
+//! `LivingEntity.mobTick` (jump) and `PlayerEntity.moveRelative` (flying, the speed attribute) - on top of the
+//! shared physics (`Entity.move`, `LivingEntity.moveRelative`). The oracle (`worldwalk`) checks the part both sides run:
+//! the player body ticked with a given input; `WalkClient` is the client's key handling that produces the input.
+
+use super::World;
+use crate::entity::PlayerEntity;
+
+/// What the client's input leaves in the player before `mobTick` reads it (`Input.tick`: `movementForward` and
+/// `movementSideways` already scaled by 0.3 while sneaking).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WalkInput {
+    pub forward: f32,
+    pub strafe: f32,
+    pub jumping: bool,
+    pub sneaking: bool,
+}
+
+/// What `PlayerEntity` changes in `LivingEntity.moveRelative`.
+#[derive(Clone, Copy, Debug)]
+pub struct PlayerTravel {
+    /// `abilities.flying` (and no vehicle).
+    pub flying: bool,
+    pub fly_speed: f32,
+    /// `getSpeed()`: the movement speed attribute.
+    pub speed: f32,
+}
+
+impl World {
+    /// One tick of a player body driven by input, as `InputClientPlayerEntity` drives it: sets the sprinting and
+    /// sneaking flags (`setSprinting` also adds or removes the speed modifier), then the whole of `PlayerEntity.tick`
+    /// (base tick, `mobTick` with the jump and `moveRelative`, collisions, statistics, hunger).
+    pub fn player_travel_input(&mut self, p: &mut PlayerEntity, forward: f32, strafe: f32, jumping: bool, sneaking: bool, sprinting: bool) {
+        if p.base.sprinting != sprinting {
+            Self::player_set_sprinting(p, sprinting);
+        }
+        Self::player_set_sneaking(p, sneaking);
+        self.player_tick_with(p, Some(WalkInput { forward, strafe, jumping, sneaking }));
+    }
+
+    /// The `MOVEMENT_SPEED` attribute's value: the base (the walk speed), plus the modifiers of operation 0, then
+    /// operation 1 (times the base) and operation 2 (multiplying the total).
+    pub(super) fn walk_attribute(p: &PlayerEntity) -> f64 {
+        let mut base = p.abilities.walk_speed as f64;
+        for m in p.living.speed_mods.iter().filter(|m| m.operation == 0) {
+            base += m.amount;
+        }
+        let mut r = base;
+        for m in p.living.speed_mods.iter().filter(|m| m.operation == 1) {
+            r += base * m.amount;
+        }
+        for m in p.living.speed_mods.iter().filter(|m| m.operation == 2) {
+            r *= 1.0 + m.amount;
+        }
+        r
+    }
+
+    /// `getSpeed()` / `setSpeed((float) attribute.get())`.
+    pub(super) fn walk_speed(p: &PlayerEntity) -> f32 {
+        Self::walk_attribute(p) as f32
+    }
+
+    pub(super) fn walk_travel(p: &PlayerEntity) -> PlayerTravel {
+        PlayerTravel { flying: p.abilities.flying, fly_speed: p.abilities.fly_speed, speed: Self::walk_speed(p) }
+    }
+
+    /// The part of `InputClientPlayerEntity.mobTick` that touches the body before `super.mobTick`: the eye lowered while
+    /// sneaking, and the climb / descent while flying.
+    pub(super) fn walk_prelude(p: &mut PlayerEntity, i: &WalkInput) {
+        if i.sneaking && p.base.eye_height_sneak_offset < 0.2f32 {
+            p.base.eye_height_sneak_offset = 0.2f32;
+        }
+        if p.abilities.flying {
+            if i.sneaking {
+                p.base.velocity_y -= 0.15;
+            }
+            if i.jumping {
+                p.base.velocity_y += 0.15;
+            }
+        }
+    }
+
+    /// `InputClientPlayerEntity.pushAwayFrom(x, y, z)`: a player partly inside a solid block is pushed out sideways.
+    fn walk_push_away_from(&mut self, p: &mut PlayerEntity, x: f64, y: f64, z: f64) {
+        let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+        let dx = x - bx as f64;
+        let dz = z - bz as f64;
+        if self.is_solid_block(bx, by, bz) || self.is_solid_block(bx, by + 1, bz) {
+            let west = !self.is_solid_block(bx - 1, by, bz) && !self.is_solid_block(bx - 1, by + 1, bz);
+            let east = !self.is_solid_block(bx + 1, by, bz) && !self.is_solid_block(bx + 1, by + 1, bz);
+            let north = !self.is_solid_block(bx, by, bz - 1) && !self.is_solid_block(bx, by + 1, bz - 1);
+            let south = !self.is_solid_block(bx, by, bz + 1) && !self.is_solid_block(bx, by + 1, bz + 1);
+            let mut dir = -1;
+            let mut best = 9999.0;
+            if west && dx < best {
+                best = dx;
+                dir = 0;
+            }
+            if east && 1.0 - dx < best {
+                best = 1.0 - dx;
+                dir = 1;
+            }
+            if north && dz < best {
+                best = dz;
+                dir = 4;
+            }
+            if south && 1.0 - dz < best {
+                dir = 5;
+            }
+            let s = 0.1f32 as f64;
+            match dir {
+                0 => p.base.velocity_x = -s,
+                1 => p.base.velocity_x = s,
+                4 => p.base.velocity_z = -s,
+                5 => p.base.velocity_z = s,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The keys the walking body reads (`GameOptions`: forward, back, left, right, jump, sneak; the sprint key is an
+/// addition of the Rust client: 1.6.4 sprints by double-tapping forward only).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WalkKeys {
+    pub forward: bool,
+    pub back: bool,
+    pub left: bool,
+    pub right: bool,
+    pub jump: bool,
+    pub sneak: bool,
+    pub sprint: bool,
+}
+
+/// The client's per-player state around the body: `InputClientPlayerEntity`'s sprint timers, and the previous tick's
+/// input (the double-tap rules compare with it).
+#[derive(Clone, Debug, Default)]
+pub struct WalkClient {
+    pub sprint_timer: i32,
+    pub double_tap_sprint_time: i32,
+    jumping: bool,
+    forward: f32,
+}
+
+impl WalkClient {
+    fn set_sprinting(&mut self, p: &mut PlayerEntity, sprinting: bool) {
+        World::player_set_sprinting(p, sprinting);
+        // InputClientPlayerEntity.setSprinting
+        self.sprint_timer = if sprinting { 600 } else { 0 };
+    }
+
+    /// One client tick of the body: `Input.tick` from the keys, the sprint / fly-toggle rules of `mobTick`, then the body's
+    /// tick (`World::player_travel_input`), then the flying flag dropped on landing.
+    pub fn tick(&mut self, world: &mut World, p: &mut PlayerEntity, keys: &WalkKeys) {
+        if self.sprint_timer > 0 {
+            self.sprint_timer -= 1;
+            if self.sprint_timer == 0 {
+                self.set_sprinting(p, false);
+            }
+        }
+        if self.double_tap_sprint_time > 0 {
+            self.double_tap_sprint_time -= 1;
+        }
+        let was_jumping = self.jumping;
+        let was_forward = self.forward >= 0.8f32;
+        // KeyboardInput.tick
+        let mut forward = 0.0f32;
+        let mut strafe = 0.0f32;
+        if keys.forward {
+            forward += 1.0;
+        }
+        if keys.back {
+            forward -= 1.0;
+        }
+        if keys.left {
+            strafe += 1.0;
+        }
+        if keys.right {
+            strafe -= 1.0;
+        }
+        let jumping = keys.jump;
+        let sneaking = keys.sneak;
+        if sneaking {
+            strafe = (strafe as f64 * 0.3) as f32;
+            forward = (forward as f64 * 0.3) as f32;
+        }
+        if p.item_in_use.is_some() {
+            strafe *= 0.2f32;
+            forward *= 0.2f32;
+            self.double_tap_sprint_time = 0;
+        }
+        let w = p.base.width as f64 * 0.35;
+        let (x, z, y) = (p.base.x, p.base.z, p.base.shape.min_y + 0.5);
+        world.walk_push_away_from(p, x - w, y, z + w);
+        world.walk_push_away_from(p, x - w, y, z - w);
+        world.walk_push_away_from(p, x + w, y, z - w);
+        world.walk_push_away_from(p, x + w, y, z + w);
+        let can_sprint = p.food_level as f32 > 6.0 || p.abilities.allow_flying;
+        if p.base.on_ground && !was_forward && forward >= 0.8f32 && !p.base.sprinting && can_sprint && p.item_in_use.is_none() {
+            if self.double_tap_sprint_time == 0 {
+                self.double_tap_sprint_time = 7;
+            } else {
+                self.set_sprinting(p, true);
+                self.double_tap_sprint_time = 0;
+            }
+        }
+        // (the Rust client's sprint key)
+        if keys.sprint && p.base.on_ground && forward >= 0.8f32 && !sneaking && !p.base.sprinting && can_sprint && p.item_in_use.is_none() {
+            self.set_sprinting(p, true);
+        }
+        if sneaking {
+            self.double_tap_sprint_time = 0;
+        }
+        if p.base.sprinting && (forward < 0.8f32 || p.base.colliding_horizontally || !can_sprint) {
+            self.set_sprinting(p, false);
+        }
+        if p.abilities.allow_flying && !was_jumping && jumping {
+            if p.pressed_jump_twice_timer == 0 {
+                p.pressed_jump_twice_timer = 7;
+            } else {
+                p.abilities.flying = !p.abilities.flying;
+                p.pressed_jump_twice_timer = 0;
+            }
+        }
+        self.jumping = jumping;
+        self.forward = forward;
+        let sprinting = p.base.sprinting;
+        world.player_travel_input(p, forward, strafe, jumping, sneaking, sprinting);
+        if p.base.on_ground && p.abilities.flying {
+            p.abilities.flying = false;
+        }
+    }
+}

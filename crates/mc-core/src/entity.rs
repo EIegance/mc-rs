@@ -815,6 +815,8 @@ pub struct LivingBase {
     pub total_walk_distance: f32,
     pub last_total_walk_distance: f32,
     pub jumping: bool,
+    /// A player with `abilities.invulnerable` (`PlayerEntity.damage` refuses everything but the void); set by the player's tick.
+    pub damage_immune: bool,
     pub jumping_cooldown: i32,
     pub sideways_speed: f32,
     pub forward_speed: f32,
@@ -933,6 +935,7 @@ impl LivingBase {
             total_walk_distance: 0.0,
             last_total_walk_distance: 0.0,
             jumping: false,
+            damage_immune: false,
             jumping_cooldown: 0,
             sideways_speed: 0.0,
             forward_speed: 0.0,

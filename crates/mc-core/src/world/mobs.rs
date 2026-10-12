@@ -291,6 +291,9 @@ impl World {
     /// towards it; on death the kill is the player's (`takeKillScore`: the mobs-killed stat; `onKill`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn living_take_damage_from(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>, attacker: Option<Attacker>) -> bool {
+        if l.damage_immune && !(bypasses_armor && e.y < -64.0) {
+            return false;
+        }
         if let Some(r) = roosting {
             *r = false;
         }
@@ -605,6 +608,18 @@ impl World {
         l: &mut LivingBase,
         ai: impl FnOnce(&mut World, &mut EntityBase, &mut LivingBase),
     ) {
+        self.living_mob_tick_pt(e, l, None, ai);
+    }
+
+    /// `living_mob_tick`; a player's `moveRelative` (`PlayerEntity`: flying, the speed attribute, sneaking on a ladder) when
+    /// `pt` is given.
+    pub(super) fn living_mob_tick_pt(
+        &mut self,
+        e: &mut EntityBase,
+        l: &mut LivingBase,
+        pt: Option<super::PlayerTravel>,
+        ai: impl FnOnce(&mut World, &mut EntityBase, &mut LivingBase),
+    ) {
         if l.jumping_cooldown > 0 {
             l.jumping_cooldown -= 1;
         }
@@ -631,8 +646,13 @@ impl World {
             if l.in_water || self.is_in_lava(e) {
                 e.velocity_y += 0.04f32 as f64;
             } else if e.on_ground && l.jumping_cooldown == 0 {
-                // jump: no jump boost, not sprinting
+                // jump: no jump boost; sprinting pushes along the yaw
                 e.velocity_y = 0.42f32 as f64;
+                if e.sprinting {
+                    let a = e.yaw * (std::f64::consts::PI / 180.0) as f32;
+                    e.velocity_x -= (sin(a) * 0.2f32) as f64;
+                    e.velocity_z += (cos(a) * 0.2f32) as f64;
+                }
                 e.velocity_dirty = true;
                 l.jumping_cooldown = 10;
             }
@@ -647,7 +667,7 @@ impl World {
             // SquidEntity.moveRelative: just move
             self.living_move(e, l);
         } else {
-            self.living_travel(e, l, s, f);
+            self.living_travel(e, l, s, f, pt);
         }
         if l.pushes {
             self.push_away_colliding(e);
@@ -734,8 +754,24 @@ impl World {
     }
 
     /// `LivingEntity.moveRelative` (travel), for an entity with the new AI (`aiEnabled`), not a player.
-    fn living_travel(&mut self, e: &mut EntityBase, l: &mut LivingBase, sideways: f32, forwards: f32) {
-        if !l.in_water && self.is_in_lava(e) {
+    fn living_travel(&mut self, e: &mut EntityBase, l: &mut LivingBase, sideways: f32, forwards: f32, pt: Option<super::PlayerTravel>) {
+        match pt {
+            // PlayerEntity.moveRelative: flying (no vehicle) uses the fly speed in the air and damps vertical speed by 0.6
+            Some(p) if p.flying => {
+                let vy = e.velocity_y;
+                let air = l.speed_in_air;
+                l.speed_in_air = p.fly_speed;
+                self.living_travel_inner(e, l, sideways, forwards, pt);
+                e.velocity_y = vy * 0.6;
+                l.speed_in_air = air;
+            }
+            _ => self.living_travel_inner(e, l, sideways, forwards, pt),
+        }
+    }
+
+    fn living_travel_inner(&mut self, e: &mut EntityBase, l: &mut LivingBase, sideways: f32, forwards: f32, pt: Option<super::PlayerTravel>) {
+        let flying = pt.is_some_and(|p| p.flying);
+        if (!l.in_water || flying) && !(!self.is_in_lava(e) || flying) {
             // lava: slow, no friction table
             let y0 = e.y;
             Self::update_velocity(e, sideways, forwards, 0.02f32);
@@ -750,11 +786,15 @@ impl World {
                     e.velocity_y = 0.3f32 as f64;
                 }
             }
-        } else if !l.in_water {
+        } else if !l.in_water || flying {
             let f = self.ground_friction(e);
             let accel = 0.16277136f32 / (f * f * f);
-            // getSpeed(): the AI's speed, or 0.1F for the old AI
-            let base_speed = if l.ai_enabled { l.speed } else { 0.1f32 };
+            // getSpeed(): the player's attribute, the AI's speed, or 0.1F for the old AI
+            let base_speed = match pt {
+                Some(p) => p.speed,
+                None if l.ai_enabled => l.speed,
+                None => 0.1f32,
+            };
             let speed = if e.on_ground { base_speed * accel } else { l.speed_in_air };
             Self::update_velocity(e, sideways, forwards, speed);
             let friction = self.ground_friction(e);
@@ -775,6 +815,10 @@ impl World {
                 e.fall_distance = 0.0;
                 if e.velocity_y < -0.15 {
                     e.velocity_y = -0.15;
+                }
+                // a sneaking player holds on to the ladder
+                if e.sneaking && pt.is_some() && e.velocity_y < 0.0 {
+                    e.velocity_y = 0.0;
                 }
             }
             self.living_move(e, l);

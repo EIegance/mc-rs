@@ -816,6 +816,21 @@ impl World {
                 self.block_bounds.insert(id, [0.0, a, 0.0, 1.0, b, 1.0]);
                 Some(Aabb::new(x as f64, y as f64 + a, z as f64, x as f64 + 1.0, y as f64 + b, z as f64 + 1.0))
             }
+            // LadderBlock.getCollisionShape: updateShape(metadata) - a 1/8 slab against the wall it hangs on (2: south,
+            // 3: north, 4: east, 5: west); any other metadata leaves the bounds as they were
+            65 => {
+                let m = self.get_block_metadata(x, y, z);
+                let t = 0.125f32;
+                let s: [f64; 6] = match m {
+                    2 => [0.0, 0.0, (1.0f32 - t) as f64, 1.0, 1.0, 1.0],
+                    3 => [0.0, 0.0, 0.0, 1.0, 1.0, t as f64],
+                    4 => [(1.0f32 - t) as f64, 0.0, 0.0, 1.0, 1.0, 1.0],
+                    5 => [0.0, 0.0, 0.0, t as f64, 1.0, 1.0],
+                    _ => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
+                };
+                self.block_bounds.insert(id, s);
+                Some(table(&s))
+            }
             // CactusBlock: inset 1/16 (float arithmetic)
             81 => {
                 let i = 0.0625f32;

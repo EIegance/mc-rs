@@ -1,4 +1,5 @@
-//! The in-world sandbox: a free-flying camera over the live, ticking world (no player entity or collision), block
+//! The in-world sandbox: a walking player body (`mc_core` `WalkClient`: collision, gravity, sprint, sneak, swimming,
+//! ladders, creative flight) over the live, ticking world, block
 //! breaking and placing from a creative hotbar, the HUD, the F3 lines, the loading screen and `GameMenuScreen`.
 //!
 //! The world is the ported server world (`mc_core::world::World`): it ticks 20 times a second (scheduled ticks,
@@ -15,7 +16,8 @@ use crate::screen::{draw_background_texture, render_background, Action, Base, Me
 use crate::world_load::LoadedWorld;
 use crate::Ctx;
 use mc_core::block;
-use mc_core::world::World;
+use mc_core::entity::PlayerEntity;
+use mc_core::world::{WalkClient, WalkKeys, World};
 use render_gl::{gl, glu_perspective};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -51,8 +53,12 @@ pub struct Game {
     colors: Arc<Colormaps>,
     fancy: bool,
     world: Option<Box<World>>,
+    /// The camera: the body's eye position (its `y`), and the previous tick's for interpolation.
     pos: (f64, f64, f64),
     prev: (f64, f64, f64),
+    /// The walking player body and the client's input state around it (made when the world is first ticked).
+    body: Option<Box<PlayerEntity>>,
+    walk: WalkClient,
     pub yaw: f32,
     pub pitch: f32,
     notes: Vec<String>,
@@ -119,6 +125,8 @@ impl Game {
             world,
             pos,
             prev: pos,
+            body: None,
+            walk: WalkClient::default(),
             yaw: w.camera.3,
             pitch: w.camera.4,
             notes,
@@ -254,6 +262,13 @@ impl Game {
             p.creative = !p.creative;
             p.creative
         };
+        if let Some(b) = self.body.as_mut() {
+            b.abilities.allow_flying = creative;
+            b.abilities.creative_mode = creative;
+            if !creative {
+                b.abilities.flying = false;
+            }
+        }
         self.say(if creative { "Creative mode (F4: survival)" } else { "Survival mode (F4: creative): no damage, items are not used up" });
     }
 
@@ -330,31 +345,8 @@ impl Game {
             return;
         }
         let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
-        let (mut fwd, mut strafe, mut up) = (0.0f64, 0.0f64, 0.0f64);
-        if key(2) {
-            fwd += 1.0;
-        }
-        if key(4) {
-            fwd -= 1.0;
-        }
-        if key(3) {
-            strafe += 1.0;
-        }
-        if key(5) {
-            strafe -= 1.0;
-        }
-        if key(6) {
-            up += 1.0;
-        }
-        if key(7) {
-            up -= 1.0;
-        }
-        let speed = if ctx.ctrl { 1.1 } else { 0.55 };
-        let yaw = (self.yaw as f64).to_radians();
-        let (s, c) = (yaw.sin(), yaw.cos());
-        self.pos.0 += (strafe * c - fwd * s) * speed;
-        self.pos.2 += (fwd * c + strafe * s) * speed;
-        self.pos.1 += up * speed;
+        let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: ctx.ctrl };
+        self.walk_body(&keys);
         self.target = self.raycast();
         // holding the left button breaks a block every 5 ticks (creative)
         if ctx.mouse_down {
@@ -370,6 +362,7 @@ impl Game {
                 // for the screenshots: look at the pad from the side
                 self.pos = (bx as f64 + 7.0, by as f64 + 7.0, bz as f64 - 6.0);
                 self.prev = self.pos;
+                self.sync_body();
                 self.yaw = 0.0;
                 self.pitch = 38.0;
             }
@@ -379,6 +372,55 @@ impl Game {
         }
         self.simulate();
         self.remesh();
+    }
+
+    /// The body is put where the camera is (a teleport: the demo, the scripted test), at rest.
+    fn sync_body(&mut self) {
+        let Some(b) = self.body.as_mut() else { return };
+        World::set_position_and_angles(&mut b.base, &mut b.living, self.pos.0, self.pos.1 - 1.62, self.pos.2, self.yaw, self.pitch);
+        b.base.velocity_x = 0.0;
+        b.base.velocity_y = 0.0;
+        b.base.velocity_z = 0.0;
+        b.base.fall_distance = 0.0;
+    }
+
+    /// One tick of the player body for the keys: made at the camera on first use (creative starts flying), then
+    /// `WalkClient::tick` (not ported parts panic: caught, shown), and the camera follows its eye. The body waits
+    /// while the chunk under it is not loaded yet (it would fall through the world).
+    fn walk_body(&mut self, keys: &WalkKeys) {
+        let creative = self.player.borrow().creative;
+        if self.body.is_none() {
+            let Some(w) = self.world.as_mut() else { return };
+            let spawn = (self.pos.0.floor() as i32, (self.pos.1 - 1.62).floor() as i32, self.pos.2.floor() as i32);
+            let mut b = Box::new(w.new_server_player("sandbox", spawn, 10, 0));
+            // the client-side body: eye height 1.62 (y is the eye), step height 0.5, nothing it hears or sends
+            b.base.eye_height = 1.62;
+            b.base.step_height = 0.5;
+            b.living.sends_sounds = false;
+            b.abilities.invulnerable = true;
+            b.abilities.allow_flying = creative;
+            b.abilities.creative_mode = creative;
+            b.abilities.flying = creative;
+            self.body = Some(b);
+            self.sync_body();
+        }
+        let Some(w) = self.world.as_mut() else { return };
+        let Some(b) = self.body.as_mut() else { return };
+        if !w.is_chunk_loaded_at((b.base.x.floor() as i32) >> 4, (b.base.z.floor() as i32) >> 4) {
+            return;
+        }
+        b.base.yaw = self.yaw;
+        b.living.pitch = self.pitch;
+        let walk = &mut self.walk;
+        let result = catch_unwind(AssertUnwindSafe(|| walk.tick(w, b, keys)));
+        // hunger is not part of the sandbox
+        b.exhaustion = 0.0;
+        if let Err(e) = result {
+            let t = panic_text(e);
+            self.say(format!("Not ported: {t}"));
+            return;
+        }
+        self.pos = (b.base.x, b.base.y, b.base.z);
     }
 
     /// `MC_SANDBOX_TEST=1`: places, lights and breaks things by script (for checking the sandbox without a mouse).
@@ -393,6 +435,7 @@ impl Game {
                 self.pitch = 70.0;
                 self.pos.1 -= 3.5;
                 self.prev = self.pos;
+                self.sync_body();
             }
             10 | 14 | 18 => {
                 self.target = self.raycast();
@@ -1347,7 +1390,7 @@ impl Game {
         }
         let cam = self.camera(partial);
         if self.debug {
-            let feet = cam.1 - 1.62;
+            let feet = self.body.as_ref().map_or(cam.1 - 1.62, |b| b.base.shape.min_y);
             let facing = ((self.yaw * 4.0 / 360.0) as f64 + 0.5).floor() as i32 & 3;
             let mut lines = vec![
                 "Minecraft 1.6.4 (Rust port, sandbox build)".to_string(),
@@ -1381,7 +1424,7 @@ impl Game {
         } else if self.age < 300 && self.show_tips {
             let mut lines = vec![
                 format!("{} - sandbox build (free camera, no player)", self.name),
-                "WASD/Space/Shift fly (Ctrl faster)  Left click: break  Right click: place / use lever / light TNT".to_string(),
+                "WASD walk  Space jump (double-tap: fly, creative)  Shift sneak  Ctrl or double-tap W: sprint  Left click: break  Right click: place".to_string(),
                 "E: inventory  1-9 or wheel: hotbar  F4: creative / survival  P: pause simulation  F3: info  Esc: menu".to_string(),
             ];
             lines.extend(self.notes.iter().cloned());
