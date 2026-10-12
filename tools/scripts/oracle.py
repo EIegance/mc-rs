@@ -134,6 +134,9 @@ WORLDS = {
                   "spawn-animals": "false", "spawn-monsters": "false"},
     "worldflys": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 400 flys", "boot": True,
                   "spawn-animals": "false", "spawn-monsters": "false"},
+    # a second player joins at tick 40 and its connection is lost at tick 120; both streams recorded (D89)
+    "worldtwo": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 200 two", "boot": True,
+                 "spawn-animals": "false", "spawn-monsters": "false"},
     # entities of every ported kind, ticked 120 times, saved as NBT (D87)
     "worldentitynbt": {"level-seed": "42", "level-type": "DEFAULT", "mode": "entitynbt 120", "boot": True,
                        "spawn-animals": "true", "spawn-monsters": "true"},

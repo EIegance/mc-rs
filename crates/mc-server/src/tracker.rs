@@ -500,8 +500,10 @@ impl Net {
         let t = self.tracked_mut(nid);
         if t.players.contains_key(&player) {
             t.players.remove(&player);
-            let idx = self.player_by_network_id(player);
-            self.players[idx].removed_entities.push(nid);
+            // (a player that left: its list is never sent)
+            if let Some(idx) = self.players.iter().position(|p| p.network_id == player) {
+                self.players[idx].removed_entities.push(nid);
+            }
         }
     }
 

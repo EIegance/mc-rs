@@ -238,6 +238,21 @@ impl Net {
         self.track_new_loaded_chunks(world, eid, x, z);
     }
 
+    /// `ChunkMap.removePlayer(player)`.
+    pub(crate) fn chunk_map_remove_player(&mut self, world: &mut World, eid: u64) {
+        let idx = self.players.iter().position(|p| p.eid == eid).unwrap();
+        let (cx, cz) = ((self.players[idx].tracked_x as i32) >> 4, (self.players[idx].tracked_z as i32) >> 4);
+        let v = self.chunk_map.view_distance;
+        for gx in cx - v..=cx + v {
+            for gz in cz - v..=cz + v {
+                if self.chunk_map.holders.contains_key(&(gx, gz)) {
+                    self.holder_remove_player(world, (gx, gz), eid);
+                }
+            }
+        }
+        self.chunk_map.players.retain(|&p| p != eid);
+    }
+
     /// `ChunkMap.isChunkWithinView(chunkX, chunkZ, playerChunkX, playerChunkZ, view)`.
     fn within_view(cx: i32, cz: i32, px: i32, pz: i32, v: i32) -> bool {
         let (dx, dz) = (cx - px, cz - pz);

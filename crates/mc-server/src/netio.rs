@@ -69,8 +69,8 @@ struct Conn {
     /// Bytes to write (already encrypted when encryption is on).
     wbuf: Vec<u8>,
     close_after_flush: bool,
-    /// Index in `Net::players` once logged in.
-    player: Option<usize>,
+    /// The player's entity id once logged in.
+    player: Option<u64>,
     unported_seen: std::collections::BTreeSet<u8>,
 }
 
@@ -102,8 +102,8 @@ fn who(c: &Conn) -> &str {
 }
 
 impl Listener {
-    pub fn bind(port: u16, motd: &str) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(("0.0.0.0", port))?;
+    pub fn bind(host: &str, port: u16, motd: &str) -> std::io::Result<Self> {
+        let listener = TcpListener::bind((host, port))?;
         listener.set_nonblocking(true)?;
         let key = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).expect("an RSA key");
         let public_der = key.to_public_key().to_public_key_der().expect("the public key encodes").as_bytes().to_vec();
@@ -155,6 +155,17 @@ impl Listener {
         let mut conns = std::mem::take(&mut self.conns);
         for c in conns.iter_mut() {
             self.service(c, server, next_tick);
+        }
+        for c in conns.iter_mut().filter(|c| c.state == State::Closed) {
+            // a connection that ends while its player is in the game: onDisconnect
+            if let Some(eid) = c.player.take() {
+                let net = server.net();
+                if let Some(idx) = net.players.iter().position(|p| p.eid == eid) {
+                    let t = net.ticks;
+                    server.lost_connection(idx, t);
+                }
+                server.net().departed.retain(|p| p.eid != eid);
+            }
         }
         conns.retain(|c| c.state != State::Closed);
         self.conns = conns;
@@ -217,15 +228,26 @@ impl Listener {
                 } else {
                     eprintln!("{name} [{}] logged in", c.addr);
                     let idx = server.login(&name);
-                    c.player = Some(idx);
+                    c.player = Some(server.net().players[idx].eid);
                     c.state = State::Play;
                 }
             } else if c.ticks > 600 {
                 Self::disconnect(c, "Took too long to log in");
             }
         }
-        if let Some(idx) = c.player {
-            let out = std::mem::take(&mut server.net().players[idx].outbox);
+        if let Some(eid) = c.player {
+            let net = server.net();
+            let out = if let Some(p) = net.players.iter_mut().find(|p| p.eid == eid) {
+                std::mem::take(&mut p.outbox)
+            } else if let Some(i) = net.departed.iter().position(|p| p.eid == eid) {
+                // the server let the player go (a kick): what it was sent last, then the connection closes
+                let p = net.departed.remove(i);
+                c.player = None;
+                c.close_after_flush = true;
+                p.outbox
+            } else {
+                Vec::new()
+            };
             if !out.is_empty() {
                 Self::send_raw(c, out);
             }
@@ -252,10 +274,14 @@ impl Listener {
         match c.state {
             State::Play => match id {
                 10..=13 => {
-                    if let Some(idx) = c.player {
-                        server.queue_incoming(idx, next_tick, raw.to_vec());
+                    if let Some(eid) = c.player {
+                        if let Some(idx) = server.net().players.iter().position(|p| p.eid == eid) {
+                            server.queue_incoming(idx, next_tick, raw.to_vec());
+                        }
                     }
                 }
+                // the keep-alive answer (the ping it would measure is not kept)
+                0 => {}
                 255 => {
                     eprintln!("{} left the game", who(c));
                     c.state = State::Closed;

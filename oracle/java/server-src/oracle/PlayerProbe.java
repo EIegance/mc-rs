@@ -30,11 +30,18 @@ final class PlayerProbe {
     static final class Fake implements Connection {
         final List<String> lines;
         final int[] tick;
+        /** "sent" for the first player's connection, "sent2" ... for others. */
+        final String tag;
         PacketHandler listener;
 
         Fake(List<String> lines, int[] tick) {
+            this(lines, tick, "sent");
+        }
+
+        Fake(List<String> lines, int[] tick, String tag) {
             this.lines = lines;
             this.tick = tick;
+            this.tag = tag;
         }
 
         @Override public void setListener(PacketHandler l) { listener = l; }
@@ -46,8 +53,8 @@ final class PlayerProbe {
                 byte[] b = bo.toByteArray();
                 long h = 0xcbf29ce484222325L;
                 for (byte x : b) h = (h ^ (x & 255)) * 0x100000001b3L;
-                lines.add("sent i:" + tick[0] + " i:" + p.getId() + " i:" + b.length + " l:" + h);
-                if (b.length <= 300) lines.add("sentx i:" + tick[0] + " i:" + p.getId() + " " + ServerProbe.hex(b));
+                lines.add(tag + " i:" + tick[0] + " i:" + p.getId() + " i:" + b.length + " l:" + h);
+                if (b.length <= 300) lines.add(tag + "x i:" + tick[0] + " i:" + p.getId() + " " + ServerProbe.hex(b));
             } catch (java.io.IOException e) {
                 throw new RuntimeException(e);
             }
@@ -208,8 +215,22 @@ final class PlayerProbe {
                 lines.add("clientpkt i:" + t + " " + ServerProbe.hex(bo.toByteArray()));
             }
         }
+        Fake conn2 = null;
         for (int i = 1; i <= n; i++) {
             tick[0] = i;
+            if (variant.equals("two") && i == 40) {
+                // a second player logs in between ticks 39 and 40 (its login packets are recorded at tick 40)
+                conn2 = new Fake(lines, tick, "sent2");
+                ServerPlayerEntity p2 = new ServerPlayerEntity(server, world, "probe2", new ServerPlayerInteractionManager(world));
+                lines.add("playerinfo2 i:" + p2.networkId + " d:" + Long.toHexString(Double.doubleToRawLongBits(p2.x)) + " d:"
+                        + Long.toHexString(Double.doubleToRawLongBits(p2.y)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(p2.z))
+                        + " i:" + ServerProbe.entityRandoms());
+                server.getPlayerManager().onLogin(conn2, p2);
+            }
+            if (variant.equals("two") && i == 120) {
+                // and its connection is lost between ticks 119 and 120
+                ((ServerPlayNetworkHandler) conn2.listener).onDisconnect("disconnect.endOfStream", new Object[0]);
+            }
             if (System.getProperty("oracle.trace") != null) {
                 for (Object o : world.entities) {
                     Entity en = (Entity) o;

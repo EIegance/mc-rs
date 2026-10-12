@@ -1,4 +1,4 @@
-//! A server the original 1.6.4 client can join: `mc-serve [--seed N] [--port P] [--view D] [--max N] [--motd TEXT]`.
+//! A server the original 1.6.4 client can join: `mc_serve [--host H] [--seed N] [--port P] [--view D] [--max N] [--motd TEXT]`.
 //! Offline accounts only (online-mode=false). Packets whose handling is not ported are ignored; features that are not
 //! ported panic (the server stops, with the reason).
 
@@ -13,6 +13,8 @@ fn main() {
     let mut view = 10;
     let mut max = 20;
     let mut motd = "A Minecraft Server".to_string();
+    // loopback by default (no firewall prompt); --host 0.0.0.0 for LAN players
+    let mut host = "127.0.0.1".to_string();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().expect("a value after the option");
@@ -22,6 +24,7 @@ fn main() {
             "--view" => view = v().parse().expect("a number"),
             "--max" => max = v().parse().expect("a number"),
             "--motd" => motd = v(),
+            "--host" => host = v(),
             other => panic!("unknown option {other}"),
         }
     }
@@ -37,7 +40,7 @@ fn main() {
     let mut server = Server::new(world, view, max, 16);
     server.net().net_mode = true;
     server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);
-    let mut listener = Listener::bind(port, &motd).expect("the port is free");
+    let mut listener = Listener::bind(&host, port, &motd).expect("the port is free");
     eprintln!("Done. Listening on port {port}");
     let tick = Duration::from_millis(50);
     let mut next = Instant::now();

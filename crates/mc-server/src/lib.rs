@@ -94,10 +94,21 @@ pub struct Net {
     pub keep_bytes_up_to: usize,
     /// Real sockets: packets go to each player's outbox and are not logged.
     pub net_mode: bool,
+    /// The players that left, with their packet logs (not kept in network mode).
+    pub departed: Vec<ServerPlayer>,
+    /// Between ticks (a login, a lost connection): the tick the packets are logged at.
+    log_tick: Option<i32>,
 }
 
 fn js(s: &str) -> JString {
     JString::from(s)
+}
+
+/// `Text.translatable(key, name).setColor(YELLOW)` as the chat packet carries it (`sendSystemMessage`).
+fn system_message(key: &str, name: &str) -> ChatMessage {
+    // (Gson escapes quotes and backslashes; a 1.6.4 user name has neither)
+    let json = format!("{{\"color\":\"yellow\",\"translate\":\"{key}\",\"using\":[\"{name}\"]}}");
+    ChatMessage { message: js(&json), system: true }
 }
 
 fn abilities_packet(a: &Abilities) -> PlayerAbilities {
@@ -134,6 +145,8 @@ impl Net {
             ping_update_time: 0,
             keep_bytes_up_to: 300,
             net_mode: false,
+            departed: Vec::new(),
+            log_tick: None,
         }
     }
 
@@ -143,6 +156,7 @@ impl Net {
 
     /// `ServerPlayNetworkHandler.sendPacket`: encode and log (the stream a client would read).
     pub fn send(&mut self, player: usize, tick: i32, packet: &dyn Packet) {
+        let tick = self.log_tick.unwrap_or(tick);
         let mut o = Out::new();
         packet.write(&mut o).expect("a server packet encodes");
         let p = &mut self.players[player];
@@ -182,7 +196,7 @@ impl Net {
 
     /// `PlayerManager.onLogin` for a player created by `new ServerPlayerEntity`: the packets of the login, the player
     /// joining the lists and the chunk map.
-    fn on_login(&mut self, world: &mut World, mut p: PlayerEntity) -> usize {
+    fn on_login(&mut self, world: &mut World, mut p: PlayerEntity, tick: i32) -> usize {
         let spawn = world.spawn_point;
         // copyGameMode: the level's default game mode; the abilities follow it (no connection yet: nothing is sent)
         apply_game_mode(&mut p);
@@ -193,7 +207,6 @@ impl Net {
         // the entity gets its network id when it is added; the login packet carries it, so add it first (the lists are
         // joined in vanilla's order below: nothing is observable in between)
         let network_id = world.next_network_id;
-        let tick = 0;
         self.players.push(ServerPlayer {
             eid: 0,
             network_id,
@@ -236,7 +249,11 @@ impl Net {
         self.send(idx, tick, &SelectSlot { slot: selected });
         // (no scoreboard teams or display objectives)
         self.send_world_info(world, idx, tick);
-        // sendSystemMessage(joined): the player is not in the list yet, nobody hears it
+        // sendSystemMessage(joined): to the players already in the list (not this one yet)
+        let joined = system_message("multiplayer.player.joined", &name);
+        for i in 0..idx {
+            self.send(i, tick, &joined);
+        }
         // add(player): everyone already online is told
         let info = PlayerInfo { playerName: js(&name), online: true, ping: 1000 };
         for i in 0..idx {
@@ -268,6 +285,30 @@ impl Net {
         self.send(idx, tick, &InventoryMenuContent { menuId: 0, items: Some(vec![None; 45]) });
         self.send(idx, tick, &InventoryMenuSlotContent { menuId: -1, slot: -1, item: None });
         idx
+    }
+
+    /// `ServerPlayNetworkHandler.onDisconnect` (the connection was lost): everyone is told, then `PlayerManager.remove`.
+    pub(crate) fn lost_connection(&mut self, world: &mut World, idx: usize, tick: i32) {
+        let name = self.players[idx].name.clone();
+        let left = system_message("multiplayer.player.left", &name);
+        self.broadcast(tick, &left);
+        // remove: (save: the player file is not written) the entity is flagged removed and leaves the world's players,
+        // the chunk map lets go of it, it leaves the list, the others are told
+        let eid = self.players[idx].eid;
+        if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
+            p.base.removed = true;
+        }
+        world.players.remove(idx);
+        self.chunk_map_remove_player(world, eid);
+        let mut gone = self.players.remove(idx);
+        if self.net_mode {
+            // (the socket layer writes what is left in the outbox, then closes)
+            gone.sent.clear();
+            gone.pending_chunks.clear();
+        }
+        self.departed.push(gone);
+        let info = PlayerInfo { playerName: js(&name), online: false, ping: 9999 };
+        self.broadcast(tick, &info);
     }
 
     /// Handles the world's queued entity events (see `World::flush_entity_events`).
@@ -343,8 +384,13 @@ impl Net {
             });
             due
         };
+        let eid = self.players[idx].eid;
         for b in due {
             self.handle_incoming(world, idx, &b);
+            if self.players.get(idx).map(|p| p.eid) != Some(eid) {
+                // disconnected while handling: the connection is gone
+                return;
+            }
         }
         if self.players[idx].handler_ticks - self.players[idx].last_keepalive > 20 {
             self.players[idx].last_keepalive = self.players[idx].handler_ticks;
@@ -408,11 +454,30 @@ impl Server {
 
     /// `PlayerManager.onLogin(connection, new ServerPlayerEntity(...))`: returns the player's index.
     pub fn login(&mut self, name: &str) -> usize {
+        let t = self.net().ticks;
+        self.login_at(name, t)
+    }
+
+    /// [`Server::login`] with the packets logged at `tick` (a login between ticks t-1 and t is logged at t).
+    pub fn login_at(&mut self, name: &str, tick: i32) -> usize {
         self.with_net(|net, world| {
             let spawn = world.spawn_point;
             let p = world.new_server_player(name, spawn, net.spawn_protection, 0);
-            net.on_login(world, p)
+            net.log_tick = Some(tick);
+            let idx = net.on_login(world, p, tick);
+            net.log_tick = None;
+            idx
         })
+    }
+
+    /// The connection of player `idx` was lost (between ticks; its packets are logged at `tick`). Later players move
+    /// down one index.
+    pub fn lost_connection(&mut self, idx: usize, tick: i32) {
+        self.with_net(|net, world| {
+            net.log_tick = Some(tick);
+            net.lost_connection(world, idx, tick);
+            net.log_tick = None;
+        });
     }
 
     /// `MinecraftServer.tick()` for the overworld.
@@ -431,8 +496,12 @@ impl Server {
         self.world.tick_entities();
         self.with_net(|net, world| net.entity_map_tick(world));
         self.with_net(|net, world| {
-            for i in 0..net.players.len() {
-                net.handler_tick(world, i);
+            // (ConnectionListener's handler list: a player disconnected on the way leaves the list, the rest go on)
+            let eids: Vec<u64> = net.players.iter().map(|p| p.eid).collect();
+            for eid in eids {
+                if let Some(i) = net.players.iter().position(|p| p.eid == eid) {
+                    net.handler_tick(world, i);
+                }
             }
             net.player_manager_tick();
         });

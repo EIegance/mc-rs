@@ -196,9 +196,12 @@ impl Net {
         with_player(world, eid, |w, p| w.player_handle_fall(p, cur_y - start_y, pk.on_ground));
     }
 
-    /// `ServerPlayNetworkHandler.disconnect(reason)`: not ported (the packets and the removal of the player).
-    pub(crate) fn disconnect(&mut self, _world: &mut World, _idx: usize, reason: &str) {
-        panic!("disconnecting a player ({reason}) is not ported");
+    /// `ServerPlayNetworkHandler.disconnect(reason)`: (player.onDisconnect: no rider, not sleeping) the client is told why,
+    /// the connection closes, and the player leaves as with a lost connection.
+    pub(crate) fn disconnect(&mut self, world: &mut World, idx: usize, reason: &str) {
+        let tick = self.ticks;
+        self.send(idx, tick, &mc_net::packets_gen::Disconnect { reason: mc_net::JString::from(reason) });
+        self.lost_connection(world, idx, tick);
     }
 
     /// Handles a packet a client sent (id byte first).

@@ -74,13 +74,19 @@ type Want = (u8, usize, i64, Option<Vec<u8>>);
 
 /// The packets the original sent at a tick, in order.
 pub fn want_for(records: &[Record], t: i32) -> Vec<Want> {
+    want_for_tag(records, t, "sent")
+}
+
+/// The packets the original sent at a tick on the connection whose records are tagged `tag` ("sent", "sent2" ...).
+pub fn want_for_tag(records: &[Record], t: i32, tag: &str) -> Vec<Want> {
+    let tagx = format!("{tag}x");
     let mut out = Vec::new();
-    let mut it = records.iter().filter(|r| (r.op == "sent" || r.op == "sentx") && r.v(0).i() == t).peekable();
+    let mut it = records.iter().filter(|r| (r.op == tag || r.op == tagx) && r.v(0).i() == t).peekable();
     // `sent` lines come with a `sentx` line (the bytes) when short, right after
     while let Some(r) = it.next() {
-        if r.op == "sent" {
+        if r.op == tag {
             let id = r.v(1).i() as u8;
-            let bytes = it.peek().filter(|n| n.op == "sentx" && n.v(1).i() == id as i32).map(|n| n.bytes(2).to_vec());
+            let bytes = it.peek().filter(|n| n.op == tagx && n.v(1).i() == id as i32).map(|n| n.bytes(2).to_vec());
             if bytes.is_some() {
                 it.next();
             }
@@ -93,9 +99,14 @@ pub fn want_for(records: &[Record], t: i32) -> Vec<Want> {
 /// Compares the packets sent to the player at tick `t` with the original's.
 pub fn compare(run: &mut Run, t: i32, ignore: &[u8]) {
     let idx = run.idx;
-    let mine: Vec<Want> =
-        run.server.net().players[idx].sent.iter().filter(|s| s.tick == t && !ignore.contains(&s.id)).map(|s| (s.id, s.len, s.hash, s.bytes.clone())).collect();
-    let want: Vec<Want> = want_for(&run.records, t).into_iter().filter(|w| !ignore.contains(&w.0)).collect();
+    let sent = run.server.net().players[idx].sent.clone();
+    compare_sent(&run.records, &sent, t, "sent", ignore);
+}
+
+/// Compares a connection's packets at tick `t` with the original's records tagged `tag`.
+pub fn compare_sent(records: &[Record], sent: &[mc_server::Sent], t: i32, tag: &str, ignore: &[u8]) {
+    let mine: Vec<Want> = sent.iter().filter(|s| s.tick == t && !ignore.contains(&s.id)).map(|s| (s.id, s.len, s.hash, s.bytes.clone())).collect();
+    let want: Vec<Want> = want_for_tag(records, t, tag).into_iter().filter(|w| !ignore.contains(&w.0)).collect();
     let first = (0..mine.len().max(want.len())).find(|&i| match (mine.get(i), want.get(i)) {
         (Some(a), Some(b)) => (a.0, a.1, a.2) != (b.0, b.1, b.2),
         _ => true,
@@ -110,7 +121,7 @@ pub fn compare(run: &mut Run, t: i32, ignore: &[u8]) {
                 .join("
   ")
         };
-        panic!("tick {t}: packets differ from #{first}
+        panic!("{tag} tick {t}: packets differ from #{first}
  want ({}):
   {}
  have ({}):

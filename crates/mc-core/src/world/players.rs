@@ -90,6 +90,8 @@ impl World {
         base.step_height = 0.5;
         let mut living = LivingBase::new(20.0, base.yaw, f1, f2, self.entity_randoms);
         living.ai_enabled = false;
+        // PlayerEntity.initAttributes: movementSpeed's base is 0.1F
+        living.movement_speed = 0.1f32 as f64;
         // ServerPlayerEntity.checkFallDamage does nothing (the network handler calls handleFall)
         living.checks_fall = false;
         // PlayerEntity: eye height 1.62, at the spawn point, rotation offset, fire safety
