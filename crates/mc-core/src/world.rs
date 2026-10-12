@@ -253,6 +253,8 @@ pub struct World {
     pub torch_toggles: Vec<(i32, i32, i32, i64)>,
     /// How many times a lit redstone torch burnt out (statistics for the tests).
     pub torch_burnouts: u32,
+    /// How many times a projectile hit an entity (statistics for the tests).
+    pub projectile_entity_hits: u32,
     /// `FurnaceBlock.ignoreBlockRemoval`: set while a furnace swaps between its lit and unlit block.
     pub ignore_furnace_removal: bool,
     /// `World.blockEntities` for the non-moving block entities: their positions in insertion order (the tick order).
@@ -348,6 +350,7 @@ impl World {
             random: std::rc::Rc::new(JavaRandom::new(0)),
             torch_toggles: Vec::new(),
             torch_burnouts: 0,
+            projectile_entity_hits: 0,
             ignore_furnace_removal: false,
             be_list: Vec::new(),
             item_random: None,

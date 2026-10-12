@@ -114,7 +114,9 @@ impl World {
             }
         }
         if hit_entity.is_some() || block_hit.is_some() {
-            if hit_entity.is_none() {
+            if hit_entity.is_some() {
+                self.projectile_entity_hits += 1;
+            } else {
                 let h = block_hit.as_ref().unwrap();
                 assert!(self.get_block(h.x, h.y, h.z) != 90, "a throwable entering a nether portal is not ported");
             }
@@ -241,6 +243,7 @@ impl World {
             }
         }
         if hit_entity.is_some() {
+            self.projectile_entity_hits += 1;
             // takeDamage of a falling block or a primed TNT is false: the arrow bounces back
             let v = (a.base.velocity_x * a.base.velocity_x + a.base.velocity_y * a.base.velocity_y + a.base.velocity_z * a.base.velocity_z).sqrt() as f32;
             let dmg = crate::math_helper::ceil_d(v as f64 * a.damage);

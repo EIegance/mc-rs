@@ -306,6 +306,11 @@ public final class ServerProbe {
             } else if (furnaces || hoppers || dispensers) {
                 // set up (and recorded) before the entity part, with the circuits; the hoppers' item entities now
                 if (hoppers) hopperItems(world, lines);
+                for (int[] t : dispenserTargets) {
+                    net.minecraft.entity.PrimedTntEntity e = new net.minecraft.entity.PrimedTntEntity(world, t[0] + 0.5, t[1], t[2] + 0.5, null);
+                    e.fuseTimer = t[3];
+                    world.addEntity(e);
+                }
             } else {
                 fallSetups(world);
                 itemSetups(world);
@@ -936,6 +941,8 @@ public final class ServerProbe {
      * items (stone, cobblestone, sand, sticks, coal, logs, planks; dispensers also flint and steel), powered by a redstone
      * block placed and removed at random ticks on the side away from the face. Droppers face a chest, a hopper or air.
      */
+    static final java.util.List<int[]> dispenserTargets = new java.util.ArrayList<int[]>();
+
     static void dispenserSetups(net.minecraft.world.World world, java.util.List<String> lines) {
         java.util.Random r = new java.util.Random(92);
         int sx = world.getData().getSpawnX(), sz = world.getData().getSpawnZ();
@@ -960,6 +967,13 @@ public final class ServerProbe {
                 pinDispenser(world, lines, x, y, z, 5000 + n++);
                 // a water source two blocks in front of some horizontal ones: snowballs splash and slow down (D70)
                 if (f >= 2 && r.nextInt(3) == 0) set(world, lines, x + 2 * DXS[f], y, z + 2 * DZS[f], 9, 0);
+                // a primed TNT with a long fuse three blocks in front of some horizontal dispensers: arrows bounce off
+                // it, snowballs break on it (entity hits, D72); spawned with the entities
+                if (!dropper && f >= 2 && r.nextInt(2) == 0) {
+                    int[] t = {x + 3 * DXS[f], y, z + 3 * DZS[f], 2000};
+                    dispenserTargets.add(t);
+                    lines.add("circtnt i:" + t[0] + " i:" + t[1] + " i:" + t[2] + " i:" + t[3]);
+                }
                 if (dropper) {
                     int t = r.nextInt(3);
                     if (t > 0) set(world, lines, x + DXS[f], y + DYS[f], z + DZS[f], t == 1 ? 54 : 154, 0);

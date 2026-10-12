@@ -1242,6 +1242,12 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         for a in circuit_entities.iter().filter(|a| a[0] == 0) {
             drop_item(&mut world, a);
         }
+        // the dispensers' targets: primed TNT with a long fuse (D72)
+        for r in records.iter().filter(|r| r.op == "circtnt") {
+            let mut t = mc_core::entity::PrimedTntEntity::new(r.v(0).i() as f64 + 0.5, r.v(1).i() as f64, r.v(2).i() as f64 + 0.5);
+            t.fuse = r.v(3).i();
+            world.add_entity(mc_core::entity::Entity::PrimedTnt(t));
+        }
     } else if tnt {
         let s = tnt_setups(&mut world, (started.spawn.0, started.spawn.2));
         eprintln!("ticks ({file}): TNT sites by kind {s:?}");
@@ -1352,7 +1358,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                 assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: moving block entities (count, hash of state)");
                 max_moving = max_moving.max(n);
             }
-            if tnt {
+            if !tnt_states.is_empty() {
                 let (n, h) = tnt_state(&world);
                 let g = tnt_states[k];
                 assert_eq!((n, h), (g.v(1).i(), g.v(2).l()), "tick {t}: primed TNT (count, hash of position / velocity / fuse / ground)");
@@ -1435,8 +1441,11 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         eprintln!("ticks ({file}): falling blocks identical every tick (up to {max_falling} at once), {items_total} item entities added, up to {max_items} at once, primed TNT up to {max_tnt} at once, identical every tick");
         assert!(furnaces || hoppers || dispensers || (max_falling > 0 && items_total > 0));
         if dispensers {
-            eprintln!("ticks ({file}): snowballs and arrows identical every tick (up to {max_thrown} at once, {max_arrows} arrows)");
-            assert!(max_thrown > 0 && max_arrows > 0);
+            eprintln!(
+                "ticks ({file}): snowballs and arrows identical every tick (up to {max_thrown} at once, {max_arrows} arrows); {} entity hits",
+                world.projectile_entity_hits
+            );
+            assert!(max_thrown > 0 && max_arrows > 0 && world.projectile_entity_hits > 0);
         }
     }
     if circuits {

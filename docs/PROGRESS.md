@@ -7,13 +7,14 @@
 
 ### What changed
 - `ArrowEntity` and its tick, `World::ray_trace_ext` (pass through blocks without a collision box), dispensers shoot
-  arrows.
+  arrows. Long-fuse primed TNT targets in front of dispensers exercise projectile entity hits (D72).
 
 ### Verified
-- `worlddispensers` with arrows: identical every tick (85 arrows at once); 14/14 mutants; workspace tests and clippy clean.
+- `worlddispensers` with arrows: identical every tick (85 arrows at once); 14/14 mutants. With TNT targets: 19 TNT
+  identical, 7 entity hits, 6/6 hit mutants. Workspace tests and clippy clean.
 
 ### Next 3 steps
-1. Exercise entity hits: arrows and snowballs into falling sand / primed TNT.
+1. Item frames / paintings? No - the first mob first.
 2. The first mob (a pig or chicken) with its AI goals.
 3. Nether / End ticking suites.
 

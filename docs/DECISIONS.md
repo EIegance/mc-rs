@@ -1376,3 +1376,12 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   entity order. Identical every tick (up to 92 projectiles, 85 arrows at once, arrows stay in the ground past 300
   ticks). 14 of 14 mutants caught (pass-through flag, back-off, sound draw, lifetime, gravity, open box, release
   scale, float hit offset, variation, Gaussian sign, first-tick angles, pitch easing, water drag, block collisions).
+
+## D72. Projectiles hitting entities
+- **What:** `worlddispensers` parks a primed TNT with a 2000-tick fuse (`circtnt x y z fuse`, spawned at x + 0.5, y,
+  z + 0.5 with the other entities, so its constructor angle is pinned and it counts as an entity Random) three blocks in
+  front of about half the horizontal dispensers. Arrows bounce off it (TNT's `damage` returns false), snowballs break on
+  it. The `tntstate` hash is now compared whenever the golden has it, not only in the TNT suites.
+- **Oracle:** 19 TNT and every projectile identical each tick; 7 entity hits in 500 ticks. Mutants caught (6/6): the
+  bounce factor, both yaw flips, the arrow's entity branch, the snowball's, the nearest-entity choice.
+- **Stat:** `World::projectile_entity_hits` counts hits for the tests (as `torch_burnouts`).
