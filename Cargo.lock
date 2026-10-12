@@ -317,6 +317,7 @@ dependencies = [
  "raw-window-handle",
  "render-gl",
  "serde_json",
+ "tempfile",
  "winit",
  "zip",
 ]
