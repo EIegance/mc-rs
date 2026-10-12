@@ -420,8 +420,8 @@ impl Net {
         let eid = self.players[idx].eid;
         let tick = self.ticks;
         let (mut x, mut y, mut z, face) = (pk.x, pk.y, pk.z, pk.face);
-        let (sel, held_id) = match &world.entity_map[&eid] {
-            Entity::Player(p) => (p.selected_slot as usize, p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id)),
+        let (sel, held_id, yaw, sneaking) = match &world.entity_map[&eid] {
+            Entity::Player(p) => (p.selected_slot as usize, p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id), p.base.yaw, p.base.sneaking),
             _ => unreachable!(),
         };
         let mut updates = false;
@@ -440,7 +440,10 @@ impl Net {
             if self.players[idx].teleported && dx * dx + dy * dy + dz * dz < 64.0 {
                 // interactionManager.useBlock (not sneaking): the block's use(), then the item's useOn
                 use mc_core::world::mining::BlockUse;
-                let used = world.block_use(x, y, z);
+                // (not sneaking, or nothing in hand: the block's use() comes first)
+                let used = if !sneaking || held_id.is_none() { world.block_use(x, y, z, self.players[idx].network_id, yaw) } else { BlockUse::Nothing };
+                // (the sounds and events of the use go out as they happen, before the block updates below)
+                self.drain_entity_events(world);
                 if used == BlockUse::OpenCraftingTable {
                     self.open_crafting_table(world, idx, (x, y, z));
                 } else if let BlockUse::OpenChest(inv) = used {

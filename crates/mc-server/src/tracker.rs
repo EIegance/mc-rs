@@ -494,7 +494,7 @@ impl Net {
                     self.send(i, tick, &mc_net::packets_gen::EntityEvent { id: nid, event: status });
                 }
             }
-            EntityEvent::WorldEvent { event, x, y, z, data } => self.world_event(world, None, event, x, y, z, data),
+            EntityEvent::WorldEvent { event, x, y, z, data, except } => self.world_event(world, except, event, x, y, z, data),
             EntityEvent::CritAnimation { player, target } => {
                 // EntityMap.sendPacketToAll(player, ...): the player's trackers and the player
                 let pkt = EntityAnimation { id: target, action: 6 };

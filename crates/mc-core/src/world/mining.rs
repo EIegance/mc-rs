@@ -211,12 +211,33 @@ pub enum BlockUse {
 const PLACEABLE: [&str; 8] = ["Block", "DirtBlock", "GrassBlock", "StoneBlock", "SandBlock", "GravelBlock", "GlassBlock", "OreBlock"];
 
 impl World {
-    /// `Block.BY_ID[id].use(...)` for a block that is right-clicked: nothing for the plain blocks; a crafting table
-    /// opens its menu (`openCraftingTableMenu`, the server's part).
-    pub fn block_use(&mut self, x: i32, y: i32, z: i32) -> BlockUse {
+    /// `Block.BY_ID[id].use(...)` for a block that is right-clicked by the player with network id `nid` and yaw `yaw`:
+    /// nothing for the plain blocks; a crafting table opens its menu (`openCraftingTableMenu`, the server's part);
+    /// doors, trapdoors, fence gates, levers and buttons switch.
+    pub fn block_use(&mut self, x: i32, y: i32, z: i32, nid: i32, yaw: f32) -> BlockUse {
         let id = self.get_block(x, y, z);
         if id > 0 {
             let b = crate::block::by_id(id).expect("a registered block");
+            match b.class {
+                "DoorBlock" | "TrapdoorBlock" if b.material == Material::Iron => return BlockUse::Used,
+                "DoorBlock" => {
+                    self.door_use(x, y, z, Some(nid));
+                    return BlockUse::Used;
+                }
+                "TrapdoorBlock" => {
+                    self.trapdoor_use(x, y, z, Some(nid));
+                    return BlockUse::Used;
+                }
+                "FenceGateBlock" => {
+                    self.fence_gate_use(x, y, z, nid, yaw);
+                    return BlockUse::Used;
+                }
+                "LeverBlock" | "StoneButtonBlock" | "WoodenButtonBlock" => {
+                    self.use_block(x, y, z);
+                    return BlockUse::Used;
+                }
+                _ => {}
+            }
             if b.class == "CraftingTableBlock" {
                 return BlockUse::OpenCraftingTable;
             }
