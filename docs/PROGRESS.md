@@ -3,6 +3,20 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 38e — 2026-10-12: fundamentals wave, Normal profile (D125, D127-D136; D137 in flight)
+Profile normal: at most 2 Sonnet porters plus Haiku agents; usage paced to the 5-hour window (42% -> ~90%).
+### What changed (all verified with `verify.py`, pushed)
+- D125 beds (finished from the parked branch), D127 a walking player body (vanilla physics, `oracle_walk` bit-identical) in the client, D128 player damage and death (`oracle_survival`), D129 client container screens, D130 client survival mining, D131 client survival (damage, HUD bars, death screen, respawn, eating), D132 armour / sword blocking / equipping + the D128 gaps (`oracle_survival2`), D133 natural monster spawning, slimes, endermen, spiders (`oracle_nightspawn`), D135 block placement part I (Haiku), D136 right-click on air (Haiku), D134 part I mining hooks (Haiku, from a triage brief).
+- `docs/NOT_PORTED.md`: the 151 not-ported panics ranked by how soon survival play hits them (Haiku).
+- Haiku as a test-guarded porter worked well (D134 / D135 / D136 identical, each found real bugs); triage briefs saved Sonnet reading time.
+### Open
+- Capture non-determinism at the autosave ticks 900 / 1800 (D133 entry): three slices hit it; needs an architect look.
+- Mutation results: D125 18/30, D127 6/30 (client-only survivors), D128 23/30 with survival2, D122 15/22; D133 / D134 / D135 / D136 mutants not run yet.
+### Next 3 steps
+1. Merge D137 (client entity models) when it lands; then the architect on the autosave non-determinism.
+2. From NOT_PORTED's top list: placement part II (torches, logs, stairs, slabs, ladders, chests, furnaces ...), wolves / horses / mooshrooms (natural spawning panics in forests and plains), item use part II (buckets, snowballs, eggs, fishing rod).
+3. Mining part II (cake, dragon egg, skull, infested + silverfish) and the piston retract on placement.
+
 ## Session 38d — 2026-10-12: second Aggressive wave (D119-D124, D121 client GUIs; D125 / D126 parked)
 
 - Done, verified, pushed: D119 zombie wall scenario (D117 mutants 17 -> 27/40), D120 skeletons shooting players

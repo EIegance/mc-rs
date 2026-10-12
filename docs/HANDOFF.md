@@ -1,6 +1,6 @@
 # Handoff — state of the Rust rewrite and how to continue
 
-Written 2026-10-10, last updated 2026-10-12 (session 38d, through D124 - D125 / D126 parked as wip branches: the original client can join `mc_serve`, see PROGRESS; sections 1-4 below were last fully revised in
+Written 2026-10-10, last updated 2026-10-12 (session 38e, through D136 - D126 enchanting parked as a wip branch, D137 client entity models in flight; next steps in PROGRESS and docs/NOT_PORTED.md: the original client can join `mc_serve`, see PROGRESS; sections 1-4 below were last fully revised in
 session 18 - the newest state is the top of PROGRESS.md). Read in this order: `CLAUDE.md` (hard rules + commands),
 this file, `docs/PROGRESS.md` (session log), `docs/DECISIONS.md` (D1–D59, the why behind everything),
 `docs/FIDELITY.md` (what is verified and how). `docs/PROJECT_BRIEF.md` has the long-term roadmap.
