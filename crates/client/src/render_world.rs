@@ -929,3 +929,38 @@ pub fn draw_outline(bounds: [f32; 6]) {
         gl::Enable(gl::TEXTURE_2D);
     }
 }
+
+/// `WorldRenderer.renderMiningProgress` for one block: the `destroy_stage_N` sprite over the faces of the box `bounds`
+/// (at `offset` from the camera), blended `(DST_COLOR, SRC_COLOR)` with alpha 0.5 and polygon offset (-3, -3), after
+/// `GameRenderer` set the blend on. Unlike the block renderer it does not cull the faces next to opaque blocks (they
+/// are hidden by depth anyway).
+pub fn draw_mining_progress(layout: &AtlasLayout, atlas: u32, stage: i32, offset: (f64, f64, f64), bounds: [f32; 6]) {
+    let Some(slot) = layout.lookup(&format!("destroy_stage_{stage}")) else { return };
+    let (u0, v0, u1, v1) = AtlasLayout::uv(slot);
+    unsafe {
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::DST_COLOR, gl::SRC_COLOR);
+        gl::BindTexture(gl::TEXTURE_2D, atlas);
+        gl::Color4f(1.0, 1.0, 1.0, 0.5);
+        gl::PushMatrix();
+        gl::Enable(gl::ALPHA_TEST);
+        gl::PolygonOffset(-3.0, -3.0);
+        gl::Enable(gl::POLYGON_OFFSET_FILL);
+        gl::Translated(offset.0, offset.1, offset.2);
+        gl::Begin(gl::QUADS);
+        for d in 0..6 {
+            for p in face_quad(d, bounds) {
+                let (u, v) = face_uv(d, p);
+                gl::TexCoord2f(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v);
+                gl::Vertex3f(p[0], p[1], p[2]);
+            }
+        }
+        gl::End();
+        gl::PolygonOffset(0.0, 0.0);
+        gl::Disable(gl::POLYGON_OFFSET_FILL);
+        gl::PopMatrix();
+        gl::Disable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+    }
+}

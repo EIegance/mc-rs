@@ -325,17 +325,7 @@ impl World {
         p.living.tilt += (tilt - p.living.tilt) * 0.8f32;
         // (a client-driven body (D127) picks nothing up: the sandbox has its own inventory)
         if p.living.health > 0.0 && input.is_none() {
-            // the entities in the box grown by (1, 0.5, 1) collide with the player (items are picked up)
-            let b = p.base.shape.grown(1.0, 0.5, 1.0);
-            for id in self.entities_in_box(Some(p.base.id), &b) {
-                if matches!(self.entity_map.get(&id), Some(Entity::Item(it)) if !it.base.removed) {
-                    self.item_on_player_collision(id, p);
-                } else if matches!(self.entity_map.get(&id), Some(Entity::XpOrb(o)) if !o.base.removed) {
-                    self.orb_on_player_collision(id, p);
-                } else if matches!(self.entity_map.get(&id), Some(Entity::Arrow(a)) if !a.base.removed) {
-                    self.arrow_on_player_collision(id, p);
-                }
-            }
+            self.player_collide_entities(p);
         }
         // LivingEntity.tick's walk progress, body yaw and angle ranges
         self.living_tick_rest(&mut p.base, &mut p.living, None);
@@ -346,6 +336,21 @@ impl World {
         let (x, y, z) = (p.base.x, p.base.y, p.base.z);
         p.cape_tick(x, y, z);
         self.hunger_tick(p);
+    }
+
+    /// `PlayerEntity.tickMovement`'s collision loop: the entities in the box grown by (1, 0.5, 1) collide with the player
+    /// (items and experience orbs are picked up, arrows too). The client's body (D130) calls it in survival.
+    pub fn player_collide_entities(&mut self, p: &mut PlayerEntity) {
+        let b = p.base.shape.grown(1.0, 0.5, 1.0);
+        for id in self.entities_in_box(Some(p.base.id), &b) {
+            if matches!(self.entity_map.get(&id), Some(Entity::Item(it)) if !it.base.removed) {
+                self.item_on_player_collision(id, p);
+            } else if matches!(self.entity_map.get(&id), Some(Entity::XpOrb(o)) if !o.base.removed) {
+                self.orb_on_player_collision(id, p);
+            } else if matches!(self.entity_map.get(&id), Some(Entity::Arrow(a)) if !a.base.removed) {
+                self.arrow_on_player_collision(id, p);
+            }
+        }
     }
 
     /// `Entity.setSneaking(sneaking)`: flag 1.

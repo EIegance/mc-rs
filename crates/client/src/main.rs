@@ -18,6 +18,7 @@ mod item_gui_table;
 mod item_render;
 mod keys;
 mod lang;
+mod mining;
 mod multiplayer;
 mod options;
 mod options_screens;
