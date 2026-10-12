@@ -90,6 +90,11 @@ impl World {
         self.day_time += 1;
         self.do_scheduled_ticks(false);
         self.tick_chunks();
+        // ServerWorld.tick: the chunk map (block changes go out to the players)
+        if let Some(mut h) = self.hooks.take() {
+            h.chunk_map_tick(self);
+            self.hooks = Some(h);
+        }
         self.village_siege_tick();
         self.do_block_events();
     }

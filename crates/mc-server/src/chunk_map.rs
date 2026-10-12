@@ -1,0 +1,290 @@
+//! `ChunkMap` and its `ChunkHolder`s: which players see which chunks, the block changes sent to them.
+
+use crate::data;
+use crate::{Net, ServerHooks};
+use mc_core::world::World;
+use std::collections::HashMap;
+
+/// `ChunkMap.ChunkHolder`.
+#[derive(Debug)]
+pub struct Holder {
+    /// The players (entity ids) in the order they were added.
+    pub players: Vec<u64>,
+    pub pos: (i32, i32),
+    dirty_blocks: [i16; 64],
+    blocks_changed: usize,
+    dirty_sections: i32,
+    last_update_time: i64,
+}
+
+/// `ChunkMap`. Holders are identified by their chunk position (at most one holder per position exists at a time; a
+/// holder leaves the `dirty` list when it is removed).
+#[derive(Debug)]
+pub struct ChunkMap {
+    pub players: Vec<u64>,
+    pub holders: HashMap<(i32, i32), Holder>,
+    /// `chunks`: the holders in creation order.
+    chunks: Vec<(i32, i32)>,
+    dirty: Vec<(i32, i32)>,
+    pub view_distance: i32,
+    last_update_time: i64,
+}
+
+const ADJACENT: [[i32; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+
+impl ChunkMap {
+    pub fn new(view_distance: i32) -> Self {
+        assert!(view_distance <= 15, "Too big view radius!");
+        assert!(view_distance >= 3, "Too small view radius!");
+        Self { players: Vec::new(), holders: HashMap::new(), chunks: Vec::new(), dirty: Vec::new(), view_distance, last_update_time: 0 }
+    }
+
+    /// `ChunkMap.onBlockChanged(x, y, z)`.
+    pub fn on_block_changed(&mut self, x: i32, y: i32, z: i32) {
+        let key = (x >> 4, z >> 4);
+        let Some(h) = self.holders.get_mut(&key) else { return };
+        let (lx, lz) = (x & 15, z & 15);
+        if h.blocks_changed == 0 {
+            self.dirty.push(key);
+        }
+        h.dirty_sections |= 1 << (y >> 4);
+        if h.blocks_changed < 64 {
+            let v = (lx << 12 | lz << 8 | y) as i16;
+            for i in 0..h.blocks_changed {
+                if h.dirty_blocks[i] == v {
+                    return;
+                }
+            }
+            h.dirty_blocks[h.blocks_changed] = v;
+            h.blocks_changed += 1;
+        }
+    }
+}
+
+impl Net {
+    /// Applies the world's logged block changes to the holders (the order and the holders' existence are what
+    /// vanilla's immediate `notifyBlockChanged` calls saw: call before any operation that adds or removes holders).
+    pub(crate) fn drain_changes(&mut self, world: &mut World) {
+        for (x, y, z) in std::mem::take(&mut world.changed_blocks) {
+            self.chunk_map.on_block_changed(x, y, z);
+        }
+    }
+
+    /// `ChunkMap.getChunk(x, z, add)`: a new holder loads its chunk through the chunk cache.
+    fn get_holder(&mut self, world: &mut World, x: i32, z: i32, add: bool) -> bool {
+        let key = (x, z);
+        if self.chunk_map.holders.contains_key(&key) {
+            return true;
+        }
+        if !add {
+            return false;
+        }
+        world.load_chunk(x, z);
+        self.chunk_map.holders.insert(
+            key,
+            Holder { players: Vec::new(), pos: key, dirty_blocks: [0; 64], blocks_changed: 0, dirty_sections: 0, last_update_time: 0 },
+        );
+        self.chunk_map.chunks.push(key);
+        true
+    }
+
+    /// `ChunkHolder.addPlayer`.
+    fn holder_add_player(&mut self, world: &World, key: (i32, i32), eid: u64) {
+        let h = self.chunk_map.holders.get_mut(&key).unwrap();
+        assert!(!h.players.contains(&eid), "Failed to add player. already is in chunk");
+        if h.players.is_empty() {
+            h.last_update_time = world.time;
+        }
+        h.players.push(eid);
+        let idx = self.players.iter().position(|p| p.eid == eid).unwrap();
+        self.players[idx].pending_chunks.push(key);
+    }
+
+    /// `ChunkHolder.removePlayer`: the client is told to drop the chunk; an empty holder goes away (and its chunk is
+    /// queued for unloading by the chunk cache).
+    #[allow(dead_code)]
+    fn holder_remove_player(&mut self, world: &mut World, key: (i32, i32), eid: u64) {
+        let Some(h) = self.chunk_map.holders.get(&key) else { return };
+        if !h.players.contains(&eid) {
+            return;
+        }
+        let idx = self.players.iter().position(|p| p.eid == eid).unwrap();
+        let tick = self.ticks;
+        let pkt = data::chunk_packet(world, key.0, key.1, true, 0);
+        self.send(idx, tick, &pkt);
+        let h = self.chunk_map.holders.get_mut(&key).unwrap();
+        h.players.retain(|&p| p != eid);
+        if let Some(i) = self.players[idx].pending_chunks.iter().position(|&c| c == key) {
+            self.players[idx].pending_chunks.remove(i);
+        }
+        if self.chunk_map.holders[&key].players.is_empty() {
+            self.update_inhabited_time(world, key);
+            let h = self.chunk_map.holders.remove(&key).unwrap();
+            if let Some(i) = self.chunk_map.chunks.iter().position(|&c| c == key) {
+                self.chunk_map.chunks.remove(i);
+            }
+            if h.blocks_changed > 0 {
+                if let Some(i) = self.chunk_map.dirty.iter().position(|&c| c == key) {
+                    self.chunk_map.dirty.remove(i);
+                }
+            }
+            // chunkCache.unloadChunk: queued (the cache unloads chunks outside the spawn area on later ticks)
+            let _ = &world;
+            panic!("chunk unloading (ServerChunkCache.unloadChunk) is not ported");
+        }
+    }
+
+    /// `ChunkHolder.updateInhabitedTime(chunk)`.
+    fn update_inhabited_time(&mut self, world: &mut World, key: (i32, i32)) {
+        let now = world.time;
+        let h = self.chunk_map.holders.get_mut(&key).unwrap();
+        let add = now - h.last_update_time;
+        h.last_update_time = now;
+        let c = world.chunk_mut(key.0, key.1).expect("a held chunk is loaded");
+        c.inhabited_time += add;
+    }
+
+    /// `ChunkHolder.sendPacket`: to the holder's players that have the chunk (it is not pending for them).
+    fn holder_send(&mut self, key: (i32, i32), tick: i32, packet: &dyn mc_net::Packet) {
+        let players = self.chunk_map.holders[&key].players.clone();
+        for eid in players {
+            let idx = self.players.iter().position(|p| p.eid == eid).unwrap();
+            if !self.players[idx].pending_chunks.contains(&key) {
+                self.send(idx, tick, packet);
+            }
+        }
+    }
+
+    /// `ChunkHolder.sendChanges`.
+    fn holder_send_changes(&mut self, world: &mut World, key: (i32, i32)) {
+        let tick = self.ticks;
+        let (n, dirty, sections, blocks) = {
+            let h = &self.chunk_map.holders[&key];
+            (h.blocks_changed, h.dirty_sections, h.dirty_sections, h.dirty_blocks)
+        };
+        let _ = dirty;
+        if n != 0 {
+            if n == 1 {
+                let x = key.0 * 16 + ((blocks[0] >> 12) as i32 & 15);
+                let y = blocks[0] as i32 & 255;
+                let z = key.1 * 16 + ((blocks[0] >> 8) as i32 & 15);
+                let pkt = data::block_update(world, x, y, z);
+                self.holder_send(key, tick, &pkt);
+                self.send_block_entity_update(world, key, tick, x, y, z);
+            } else if n == 64 {
+                let (x0, z0) = (key.0 * 16, key.1 * 16);
+                let pkt = data::chunk_packet(world, key.0, key.1, false, sections);
+                self.holder_send(key, tick, &pkt);
+                for s in 0..16 {
+                    if sections & 1 << s != 0 {
+                        let y0 = s << 4;
+                        for (bx, by, bz) in data::block_entities_in(world, x0, y0, z0, x0 + 16, y0 + 16, z0 + 16) {
+                            self.send_block_entity_update(world, key, tick, bx, by, bz);
+                        }
+                    }
+                }
+            } else {
+                let pkt = data::blocks_update(world, key.0, key.1, &blocks[..n]);
+                self.holder_send(key, tick, &pkt);
+                for &b in blocks[..n].iter() {
+                    let x = key.0 * 16 + ((b >> 12) as i32 & 15);
+                    let y = b as i32 & 255;
+                    let z = key.1 * 16 + ((b >> 8) as i32 & 15);
+                    self.send_block_entity_update(world, key, tick, x, y, z);
+                }
+            }
+            let h = self.chunk_map.holders.get_mut(&key).unwrap();
+            h.blocks_changed = 0;
+            h.dirty_sections = 0;
+        }
+    }
+
+    /// `ChunkHolder.sendBlockEntityUpdate` for the block entity at the position, if there is one with an update packet.
+    fn send_block_entity_update(&mut self, world: &mut World, key: (i32, i32), tick: i32, x: i32, y: i32, z: i32) {
+        if let Some(pkt) = data::block_entity_packet(world, x, y, z) {
+            self.holder_send(key, tick, pkt.as_ref());
+        }
+    }
+
+    /// `ChunkMap.tick()`.
+    pub(crate) fn chunk_map_tick_impl(&mut self, world: &mut World) {
+        self.drain_changes(world);
+        let t = world.time;
+        if t - self.chunk_map.last_update_time > 8000 {
+            self.chunk_map.last_update_time = t;
+            for key in self.chunk_map.chunks.clone() {
+                self.holder_send_changes(world, key);
+                self.update_inhabited_time(world, key);
+            }
+        } else {
+            for key in self.chunk_map.dirty.clone() {
+                self.holder_send_changes(world, key);
+            }
+        }
+        self.chunk_map.dirty.clear();
+        // (the overworld has a spawn point: its chunks stay loaded without players)
+    }
+
+    /// `ChunkMap.addPlayer(player)`.
+    pub(crate) fn chunk_map_add_player(&mut self, world: &mut World, eid: u64, x: f64, z: f64) {
+        self.drain_changes(world);
+        let (cx, cz) = ((x as i32) >> 4, (z as i32) >> 4);
+        let v = self.chunk_map.view_distance;
+        for gx in cx - v..=cx + v {
+            for gz in cz - v..=cz + v {
+                self.get_holder(world, gx, gz, true);
+                self.holder_add_player(world, (gx, gz), eid);
+            }
+        }
+        self.chunk_map.players.push(eid);
+        self.track_new_loaded_chunks(world, eid, x, z);
+    }
+
+    /// `ChunkMap.trackNewLoadedChunks(player)`: the player's pending chunks, re-ordered nearest first (a spiral).
+    pub(crate) fn track_new_loaded_chunks(&mut self, world: &mut World, eid: u64, x: f64, z: f64) {
+        let idx = self.players.iter().position(|p| p.eid == eid).unwrap();
+        let old = self.players[idx].pending_chunks.clone();
+        let (mut k, v) = (0usize, self.chunk_map.view_distance);
+        let (px, pz) = ((x as i32) >> 4, (z as i32) >> 4);
+        let (mut dx, mut dz) = (0, 0);
+        self.players[idx].pending_chunks.clear();
+        let visit = |net: &mut Net, world: &mut World, gx: i32, gz: i32| {
+            net.get_holder(world, gx, gz, true);
+            if old.contains(&(gx, gz)) {
+                net.players[idx].pending_chunks.push((gx, gz));
+            }
+        };
+        visit(self, world, px, pz);
+        for ring in 1..=v * 2 {
+            for _ in 0..2 {
+                let d = ADJACENT[k % 4];
+                k += 1;
+                for _ in 0..ring {
+                    dx += d[0];
+                    dz += d[1];
+                    visit(self, world, px + dx, pz + dz);
+                }
+            }
+        }
+        let d = ADJACENT[k % 4];
+        for _ in 0..v * 2 {
+            dx += d[0];
+            dz += d[1];
+            visit(self, world, px + dx, pz + dz);
+        }
+    }
+}
+
+impl ServerHooks for Net {
+    fn player_tick(&mut self, world: &mut World, p: &mut mc_core::entity::PlayerEntity) {
+        self.server_player_tick(world, p);
+    }
+
+    fn chunk_map_tick(&mut self, world: &mut World) {
+        self.chunk_map_tick_impl(world);
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}

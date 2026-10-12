@@ -71,5 +71,6 @@ pub fn start_with(seed: i64, generator_type: WorldGeneratorType, structures: boo
     world.source = Some(Box::new(ChunkSource::new(seed, generator_type, structures)));
     let spawn = init_spawn_point(&mut world, seed);
     prepare_spawn_area(&mut world, spawn);
+    world.spawn_point = spawn;
     StartedWorld { world, spawn }
 }

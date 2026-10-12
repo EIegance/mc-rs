@@ -74,6 +74,8 @@ public final class ServerProbe {
             tickLines.addAll(runTicks(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 && args[3].equals("fire"),
                     args.length > 3 && (args[3].equals("player") || args[3].equals("plants")), args.length > 3 && args[3].equals("plants"),
                     args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers") || args[3].equals("bats") || args[3].equals("chickens") || args[3].equals("animals") || args[3].equals("zombies") || args[3].equals("monsters") || args[3].equals("redstone") || args[3].equals("spiders") || args[3].equals("hazards") || args[3].equals("squids")) ? args[3] : "")));
+        if (args.length > 2 && args[1].equals("players"))
+            tickLines.addAll(PlayerProbe.run(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 ? args[3] : ""));
         boolean endWorld = args.length > 1 && args[1].equals("endworld");
         if (endWorld) {
             // Mode "endworld" (suite worldend): raw chunks from a fresh TheEndChunkGenerator (endraw), then the End's

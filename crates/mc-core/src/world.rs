@@ -25,6 +25,7 @@ mod village_blocks;
 mod tick;
 mod drops;
 mod entities;
+mod players;
 mod explosion;
 mod hoppers;
 mod projectiles;
@@ -165,6 +166,24 @@ fn in_world(x: i32, z: i32) -> bool {
     (-30000000..30000000).contains(&x) && (-30000000..30000000).contains(&z)
 }
 
+/// What `ServerWorld`'s `notifyEntityAdded` / `notifyEntityRemoved` saw (the entity tracker's input).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityEvent {
+    Added(u64),
+    Removed(u64),
+}
+
+/// The server-side behaviour that hangs off entities the world ticks. A player's `ServerPlayerEntity.tick()` (the
+/// menu, the chunk packets) runs inside `World.tickEntities`, so the server's state (which owns the packets) is
+/// reached from there.
+pub trait ServerHooks: std::any::Any {
+    /// `ServerPlayerEntity.tick()`. `p` is the player being ticked (the world's own copy is stale until it is stored).
+    fn player_tick(&mut self, world: &mut World, p: &mut crate::entity::PlayerEntity);
+    /// `ServerWorld.tick()`'s `chunkMap.tick()`.
+    fn chunk_map_tick(&mut self, world: &mut World);
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+}
+
 pub struct World {
     chunks: HashMap<(i32, i32), Chunk>,
     /// `!dimension.noSky`.
@@ -223,6 +242,20 @@ pub struct World {
     /// it to rebuild the meshes of the changed sections; nothing in the port reads it).
     pub dirty: Vec<(i32, i32, i32)>,
     pub track_dirty: bool,
+    /// Whether the listeners' notifications are logged (`notifyBlockChanged` with flag 2, `notifyEntityAdded` /
+    /// `Removed`): the server drains [`World::changed_blocks`] and [`World::entity_events`] (the chunk map and the
+    /// entity tracker are `ServerWorld`'s event listeners).
+    pub log_changes: bool,
+    pub changed_blocks: Vec<(i32, i32, i32)>,
+    pub entity_events: Vec<EntityEvent>,
+    /// The entities removed since the last drain of [`World::entity_events`] (while `log_changes`).
+    pub removed_entities: HashMap<u64, crate::entity::Entity>,
+    /// The server's side of the entities that need one (players: their connection): see [`ServerHooks`].
+    pub hooks: Option<Box<dyn ServerHooks>>,
+    /// `Entity.nextNetworkId` (the static counter): the next constructed entity's network id.
+    pub next_network_id: i32,
+    /// `WorldData`'s spawn point (x, y, z).
+    pub spawn_point: (i32, i32, i32),
     /// `ServerWorld.blockEvents` (two queues) and `nextBlockEventQueueIndex`.
     pub block_events: [Vec<pistons::BlockEvent>; 2],
     pub block_event_index: usize,
@@ -342,6 +375,13 @@ impl World {
             entities_ticked: false,
             dirty: Vec::new(),
             track_dirty: false,
+            log_changes: false,
+            changed_blocks: Vec::new(),
+            entity_events: Vec::new(),
+            removed_entities: HashMap::new(),
+            hooks: None,
+            next_network_id: 0,
+            spawn_point: (0, 64, 0),
             block_events: [Vec::new(), Vec::new()],
             block_event_index: 0,
             ticking_block_entities: false,
@@ -946,7 +986,10 @@ impl World {
         let old = if flags & 1 != 0 { self.chunk_at(x >> 4, z >> 4).get_block(x & 15, y, z & 15) } else { 0 };
         let changed = self.set_block_in_chunk(x >> 4, z >> 4, x & 15, y, z & 15, id, metadata);
         self.check_light(x, y, z);
-        // flag 2: notifyBlockChanged (listeners only)
+        // flag 2: notifyBlockChanged (the server's chunk map), before the neighbours are told
+        if changed && flags & 2 != 0 && self.log_changes {
+            self.changed_blocks.push((x, y, z));
+        }
         if changed && flags & 1 != 0 {
             self.update_neighbors(x, y, z, old);
             if block::by_id(id).is_some_and(|b| b.is_analog_signal_source) {
@@ -1013,6 +1056,9 @@ impl World {
         if id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
             // getBlockEntityAt creates a missing block entity; clearBlockCache / the cached metadata are not modelled
             self.get_block_entity(x, y, z);
+        }
+        if flags & 2 != 0 && self.log_changes {
+            self.changed_blocks.push((x, y, z));
         }
         if flags & 1 != 0 {
             self.update_neighbors(x, y, z, id);

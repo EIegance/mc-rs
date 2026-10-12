@@ -188,6 +188,8 @@ impl Aabb {
 pub struct EntityBase {
     /// Identity in the world (stands in for the Java object reference), assigned by `World::add_entity`.
     pub id: u64,
+    /// `Entity.networkId` (the static counter's value at construction; what packets name the entity by).
+    pub network_id: i32,
     pub yaw: f32,
     pub first_tick: bool,
     /// `inChunk`, `chunkX`, `chunkY` (the section, clamped to 0..15 when added), `chunkZ`.
@@ -235,6 +237,7 @@ impl EntityBase {
     pub fn new() -> Self {
         let mut e = Self {
             id: 0,
+            network_id: 0,
             yaw: 0.0,
             first_tick: true,
             in_chunk: false,
@@ -380,6 +383,7 @@ pub enum Entity {
     Arrow(ArrowEntity),
     Bat(BatEntity),
     PathMob(PathMob),
+    Player(Box<PlayerEntity>),
 }
 
 /// A goal of a mob's goal selector, with its own state.
@@ -496,6 +500,45 @@ pub struct PathMob {
     pub old_path: Option<crate::world::ai::Path>,
     pub fast_movement_cooldown: i32,
     pub squid: SquidState,
+}
+
+/// `PlayerAbilities`.
+#[derive(Clone, Debug)]
+pub struct PlayerAbilities {
+    pub invulnerable: bool,
+    pub flying: bool,
+    pub allow_flying: bool,
+    pub creative_mode: bool,
+    pub may_build: bool,
+    pub fly_speed: f32,
+    pub walk_speed: f32,
+}
+
+impl Default for PlayerAbilities {
+    fn default() -> Self {
+        Self { invulnerable: false, flying: false, allow_flying: false, creative_mode: false, may_build: true, fly_speed: 0.05, walk_speed: 0.1 }
+    }
+}
+
+/// `PlayerEntity` / `ServerPlayerEntity` (the game state; the connection's state is the server's). 0.6 x 1.8, 20 health,
+/// eye height 1.62 (0 on the server: `ServerPlayerEntity.setEyeHeight`).
+#[derive(Clone, Debug)]
+pub struct PlayerEntity {
+    pub base: EntityBase,
+    pub living: LivingBase,
+    pub name: String,
+    pub abilities: PlayerAbilities,
+    /// `inventory.selectedSlot`.
+    pub selected_slot: i32,
+    /// `interactionManager.getGameMode().getId()`.
+    pub game_mode: i32,
+    pub food_level: i32,
+    pub saturation: f32,
+    pub xp_level: i32,
+    pub xp: i32,
+    pub xp_progress: f32,
+    /// `ServerPlayerEntity.spawnProtectionTicks`.
+    pub spawn_protection_ticks: i32,
 }
 
 /// What a living entity drops when it dies (`dropItems`), with the state it depends on.
@@ -878,6 +921,7 @@ impl Entity {
             Entity::Arrow(a) => &a.base,
             Entity::Bat(b) => &b.base,
             Entity::PathMob(c) => &c.base,
+            Entity::Player(p) => &p.base,
         }
     }
 
@@ -890,6 +934,7 @@ impl Entity {
             Entity::Arrow(a) => &mut a.base,
             Entity::Bat(b) => &mut b.base,
             Entity::PathMob(c) => &mut c.base,
+            Entity::Player(p) => &mut p.base,
         }
     }
 
@@ -901,6 +946,7 @@ impl Entity {
             Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) => false,
             Entity::Bat(b) => !b.base.removed,
             Entity::PathMob(c) => !c.base.removed,
+            Entity::Player(p) => !p.base.removed,
         }
     }
 
@@ -908,6 +954,7 @@ impl Entity {
     pub fn is_pushable(&self) -> bool {
         match self {
             Entity::PathMob(c) => !c.base.removed,
+            Entity::Player(p) => !p.base.removed,
             _ => false,
         }
     }

@@ -1599,3 +1599,29 @@ _(Numbered D58 in parallel with the stairs / shapes entry above; refer to them a
   written again, sized and dumped by reflection; 40 variants each plus truncations of the valid bytes. `oracle_packets.rs`
   compares 3931 records (bytes, rewritten bytes, `getSize`, every field, truncation error class): **0 differ**.
 
+## D85. A player joins: `mc-server`, the chunk map, the packet stream
+- **What:** new crate `mc-server` (depends on `mc-core` and `mc-net`): `Net` (the server's state: `MinecraftServer.ticks`,
+  `PlayerManager.players`, `ChunkMap`, each connection's handler counters and the log of packets sent) lives in the
+  world's `hooks` slot (`mc_core::world::ServerHooks`), because `ServerPlayerEntity.tick()` runs inside `World.tickEntities`
+  (it sends the pending chunks, 5 per tick) and `ChunkMap.tick()` inside `ServerWorld.tick` (after `tickChunks`, before the
+  village code): the world calls back at those two points. `Server::tick` is `MinecraftServer.tick()` for the overworld
+  (time sync every 20 ticks, world tick, entities, connection tick = keep-alive id every 21st handler tick from
+  `ServerPlayNetworkHandler.random`, `PlayerManager.tick`). `PlayerManager.onLogin` is ported statement by statement
+  (Login, MC|Brand, spawn point, abilities, held slot, time, player info, teleport, time again, the player menu's 45 empty
+  slots and cursor). `World::new_server_player` is `new ServerPlayerEntity(...)` (the entity Random takes the next seed, three
+  `Math.random()` draws, the spawn search within `max(5, spawn-protection - 6)` with two draws of the entity's own Random,
+  moving up out of blocks). The world logs `notifyBlockChanged` (`flags & 2`, before the neighbours are told) and entity
+  add / remove events (`log_changes`); the chunk map drains them before every operation that can add or remove a holder, so
+  its holders see what vanilla's immediate listener calls saw. Chunk data (`writeChunkData`, the one-call `Deflater` into a
+  buffer of the input's length, so an incompressible chunk is truncated), block updates (1 change: `BlockUpdate`, 2-63:
+  `BlocksUpdate`, 64: whole sections + block entities) and block entity packets (sign, spawner without `SpawnPotentials`,
+  command block, beacon, skull) are built from the world.
+- **Oracle:** suite `worldjoin` (`PlayerProbe.java`, mode `players`): a player joins through an in-process `Connection` that
+  records every packet (id, length, FNV-1a 64 of the bytes, and the bytes when short), `MinecraftServer.tick()` runs 300
+  times (seed 3, the world warmed up and its entities dropped first, the item pinner and the keep-alive Random pinned).
+  `oracle_join.rs`: the 4429 packets that are not the entity tracker's (chunks, 7316 / 1098 block updates, keep-alives, time)
+  are identical, as are `World.random` after every tick.
+- **Not ported yet:** the entity tracker (`EntityMap` / `TrackedEntity`: ids 23, 28, 31, 34, 40, 44 are filtered out of the
+  comparison), chunk unloading (`ServerChunkCache.unloadChunk` panics), player movement / input packets, sounds and world
+  events as packets, anything that needs a second dimension.
+

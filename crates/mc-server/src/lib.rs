@@ -1,0 +1,339 @@
+//! The server side of multiplayer, bug-for-bug: `PlayerManager` (a player joining), `ChunkMap` (which chunks a player
+//! has, block changes sent to them), the connection's keep-alive, and the packet stream a player's connection receives.
+//! Packets are encoded as the original does (`mc-net`); what the tests compare is the stream (tick, id, length, hash).
+//!
+//! The server's state lives in a [`Net`] owned by the world's hook slot (a player's `tick()` runs inside
+//! `World.tickEntities`, the chunk map's inside `ServerWorld.tick`); [`Server`] is the handle.
+
+pub mod chunk_map;
+pub mod data;
+
+use mc_core::entity::{Entity, PlayerAbilities as Abilities, PlayerEntity};
+use mc_core::world::{ServerHooks, World};
+use mc_jvm::JavaRandom;
+use mc_net::packets::*;
+use mc_net::packets_gen::*;
+use mc_net::{JString, Out, Packet};
+
+pub use chunk_map::ChunkMap;
+
+/// A packet a connection was sent: when, what, and a hash of its bytes (the bytes themselves when short).
+#[derive(Clone, Debug)]
+pub struct Sent {
+    pub tick: i32,
+    pub id: u8,
+    pub len: usize,
+    pub hash: i64,
+    pub bytes: Option<Vec<u8>>,
+}
+
+/// FNV-1a 64 over the bytes (the oracle's packet hash).
+pub fn fnv(b: &[u8]) -> i64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &x in b {
+        h = (h ^ x as u64).wrapping_mul(0x100000001b3);
+    }
+    h as i64
+}
+
+/// `ServerPlayerEntity`'s connection side and `ServerPlayNetworkHandler`'s state.
+#[derive(Debug)]
+pub struct ServerPlayer {
+    /// The entity's id in the world.
+    pub eid: u64,
+    pub name: String,
+    /// `pendingChunks` (a `LinkedList<ChunkPos>`).
+    pub pending_chunks: Vec<(i32, i32)>,
+    pub tracked_x: f64,
+    pub tracked_z: f64,
+    pub ping: i32,
+    /// `ServerPlayNetworkHandler.ticks` and `lastKeepAliveUpdateTime`.
+    pub handler_ticks: i32,
+    pub last_keepalive: i32,
+    /// Entities to tell the client about the removal of (`removedEntities`).
+    pub removed_entities: Vec<i32>,
+    pub sent: Vec<Sent>,
+}
+
+/// The server's state (see the module comment).
+pub struct Net {
+    /// `MinecraftServer.ticks`.
+    pub ticks: i32,
+    pub players: Vec<ServerPlayer>,
+    pub chunk_map: ChunkMap,
+    /// `server.properties`: `max-players`, `spawn-protection`.
+    pub max_players: i32,
+    pub spawn_protection: i32,
+    /// `ServerPlayNetworkHandler.random` (static, unseeded in vanilla).
+    pub keepalive_random: JavaRandom,
+    ping_update_time: i32,
+    /// Keep the bytes of packets up to this length in the log.
+    pub keep_bytes_up_to: usize,
+}
+
+fn js(s: &str) -> JString {
+    JString::from(s)
+}
+
+fn abilities_packet(a: &Abilities) -> PlayerAbilities {
+    PlayerAbilities { invulnerable: a.invulnerable, flying: a.flying, allowFlying: a.allow_flying, creativeMode: a.creative_mode, flySpeed: a.fly_speed, walkSpeed: a.walk_speed }
+}
+
+/// `GameMode.apply(abilities)`.
+fn apply_game_mode(p: &mut PlayerEntity) {
+    let a = &mut p.abilities;
+    if p.game_mode == 1 {
+        a.allow_flying = true;
+        a.creative_mode = true;
+        a.invulnerable = true;
+    } else {
+        a.allow_flying = false;
+        a.creative_mode = false;
+        a.invulnerable = false;
+        a.flying = false;
+    }
+    a.may_build = p.game_mode != 2;
+}
+
+impl Net {
+    pub fn new(view_distance: i32, max_players: i32, spawn_protection: i32) -> Self {
+        Self {
+            ticks: 0,
+            players: Vec::new(),
+            chunk_map: ChunkMap::new(view_distance),
+            max_players,
+            spawn_protection,
+            keepalive_random: JavaRandom::new(0),
+            ping_update_time: 0,
+            keep_bytes_up_to: 300,
+        }
+    }
+
+    pub(crate) fn player_index(&self, eid: u64) -> usize {
+        self.players.iter().position(|p| p.eid == eid).expect("a connected player")
+    }
+
+    /// `ServerPlayNetworkHandler.sendPacket`: encode and log (the stream a client would read).
+    pub fn send(&mut self, player: usize, tick: i32, packet: &dyn Packet) {
+        let mut o = Out::new();
+        packet.write(&mut o).expect("a server packet encodes");
+        let keep = o.buf.len() <= self.keep_bytes_up_to;
+        let p = &mut self.players[player];
+        p.sent.push(Sent { tick, id: packet.id(), len: o.buf.len(), hash: fnv(&o.buf), bytes: keep.then(|| o.buf.clone()) });
+    }
+
+    /// `PlayerManager.sendPacket(packet)` to every player.
+    pub fn broadcast(&mut self, tick: i32, packet: &dyn Packet) {
+        for i in 0..self.players.len() {
+            self.send(i, tick, packet);
+        }
+    }
+
+    fn world_time_packet(world: &World) -> WorldTime {
+        // (doDaylightCycle is on: the time of day is sent as it is)
+        WorldTime { time: world.time, timeOfDay: world.day_time }
+    }
+
+    /// `PlayerManager.sendWorldInfo`: the time, and rain.
+    fn send_world_info(&mut self, world: &World, idx: usize, tick: i32) {
+        self.send(idx, tick, &Self::world_time_packet(world));
+        if world.weather.raining {
+            self.send(idx, tick, &GameEvent { event: 1, data: 0 });
+        }
+    }
+
+    /// `ServerPlayNetworkHandler.teleport` when the player stands at (x, y, z): the client is told where it is.
+    fn teleport_packet(x: f64, y: f64, z: f64, yaw: f32, pitch: f32) -> PlayerMovePositionAndAngles {
+        PlayerMovePositionAndAngles { x, minY: y + 1.62f32 as f64, z, y, yaw, pitch, onGround: false, hasPos: true, hasAngles: true }
+    }
+
+    /// `PlayerManager.onLogin` for a player created by `new ServerPlayerEntity`: the packets of the login, the player
+    /// joining the lists and the chunk map.
+    fn on_login(&mut self, world: &mut World, mut p: PlayerEntity) -> usize {
+        let spawn = world.spawn_point;
+        // copyGameMode: the level's default game mode; the abilities follow it (no connection yet: nothing is sent)
+        apply_game_mode(&mut p);
+        let (x, y, z) = (p.base.x, p.base.y, p.base.z);
+        let (yaw, pitch) = (p.base.yaw, p.living.pitch);
+        let name = p.name.clone();
+        let idx = self.players.len();
+        // the entity gets its network id when it is added; the login packet carries it, so add it first (the lists are
+        // joined in vanilla's order below: nothing is observable in between)
+        let network_id = world.next_network_id;
+        let tick = 0;
+        self.players.push(ServerPlayer {
+            eid: 0,
+            name: name.clone(),
+            pending_chunks: Vec::new(),
+            tracked_x: 0.0,
+            tracked_z: 0.0,
+            ping: 0,
+            handler_ticks: 0,
+            last_keepalive: 0,
+            removed_entities: Vec::new(),
+            sent: Vec::new(),
+        });
+        let login = Login {
+            gameVersion: network_id,
+            generatorType: Some(GEN_DEFAULT),
+            hardcore: false,
+            gameMode: Some(GameMode::by_id(p.game_mode)),
+            dimension: 0,
+            difficulty: world.difficulty as i8,
+            worldHeight: 256i32 as i8,
+            maxPlayerCount: self.max_players as i8,
+        };
+        let abilities = abilities_packet(&p.abilities);
+        let selected = p.selected_slot;
+        self.send(idx, tick, &login);
+        self.send(idx, tick, &CustomPayload { channel: js("MC|Brand"), size: 7, data: Some(b"vanilla".to_vec()) });
+        self.send(idx, tick, &SpawnPoint { x: spawn.0, y: spawn.1, z: spawn.2 });
+        self.send(idx, tick, &abilities);
+        self.send(idx, tick, &SelectSlot { slot: selected });
+        // (no scoreboard teams or display objectives)
+        self.send_world_info(world, idx, tick);
+        // sendSystemMessage(joined): the player is not in the list yet, nobody hears it
+        // add(player): everyone already online is told
+        let info = PlayerInfo { playerName: js(&name), online: true, ping: 1000 };
+        for i in 0..idx {
+            self.send(i, tick, &info);
+        }
+        world.players.push((x, y, z));
+        world.add_entity(Entity::Player(Box::new(p)));
+        let eid = *world.entity_order.last().expect("the player was added");
+        self.players[idx].eid = eid;
+        // onChangedDimension -> chunkMap.addPlayer
+        self.chunk_map_add_player(world, eid, x, z);
+        self.players[idx].tracked_x = x;
+        self.players[idx].tracked_z = z;
+        for i in 0..self.players.len() {
+            let info = PlayerInfo { playerName: js(&self.players[i].name), online: true, ping: self.players[i].ping };
+            self.send(idx, tick, &info);
+        }
+        self.send(idx, tick, &Self::teleport_packet(x, y, z, yaw, pitch));
+        self.send(idx, tick, &Self::world_time_packet(world));
+        // initMenu: the player menu's listener is told the 45 empty slots, then the (empty) cursor
+        self.send(idx, tick, &InventoryMenuContent { menuId: 0, items: Some(vec![None; 45]) });
+        self.send(idx, tick, &InventoryMenuSlotContent { menuId: -1, slot: -1, item: None });
+        idx
+    }
+
+    /// `ServerPlayerEntity.tick()`, called inside `World.tickEntities` for the player.
+    pub(crate) fn server_player_tick(&mut self, world: &mut World, p: &mut PlayerEntity) {
+        let idx = self.player_index(p.base.id);
+        let tick = self.ticks;
+        // interactionManager.tick(): nothing is being mined
+        p.spawn_protection_ticks -= 1;
+        // menu.updateListeners(): the menu has not changed
+        while !self.players[idx].removed_entities.is_empty() {
+            let n = self.players[idx].removed_entities.len().min(127);
+            let ids: Vec<i32> = self.players[idx].removed_entities.drain(..n).collect();
+            self.send(idx, tick, &RemoveEntities { ids: Some(ids) });
+        }
+        if !self.players[idx].pending_chunks.is_empty() {
+            let mut list: Vec<(i32, i32)> = Vec::new();
+            let mut entities: Vec<(i32, i32, i32)> = Vec::new();
+            while !self.players[idx].pending_chunks.is_empty() && list.len() < 5 {
+                let pos = self.players[idx].pending_chunks.remove(0);
+                if world.is_chunk_loaded_at(pos.0, pos.1) {
+                    list.push(pos);
+                    entities.extend(data::block_entities_in(world, pos.0 * 16, 0, pos.1 * 16, pos.0 * 16 + 16, 256, pos.1 * 16 + 16));
+                }
+            }
+            if !list.is_empty() {
+                let pkt = data::chunks_packet(world, &list);
+                self.send(idx, tick, &pkt);
+                for (x, y, z) in entities {
+                    if let Some(pkt) = data::block_entity_packet(world, x, y, z) {
+                        self.send(idx, tick, pkt.as_ref());
+                    }
+                }
+                // entityMap.addPlayer(player, chunk): the tracked entities in each chunk (not ported yet)
+            }
+        }
+    }
+
+    /// `ServerPlayNetworkHandler.tick()` (called by the connection listener each server tick).
+    fn handler_tick(&mut self, idx: usize) {
+        let tick = self.ticks;
+        self.players[idx].handler_ticks += 1;
+        if self.players[idx].handler_ticks - self.players[idx].last_keepalive > 20 {
+            self.players[idx].last_keepalive = self.players[idx].handler_ticks;
+            let id = self.keepalive_random.next_int();
+            self.send(idx, tick, &KeepAlive { timeMillis: id });
+        }
+    }
+
+    /// `PlayerManager.tick()`: one player's ping is re-sent every 600 ticks.
+    fn player_manager_tick(&mut self) {
+        self.ping_update_time += 1;
+        if self.ping_update_time > 600 {
+            self.ping_update_time = 0;
+        }
+        let i = self.ping_update_time as usize;
+        if i < self.players.len() {
+            let info = PlayerInfo { playerName: js(&self.players[i].name), online: true, ping: self.players[i].ping };
+            let tick = self.ticks;
+            self.broadcast(tick, &info);
+        }
+    }
+}
+
+/// The server: a world whose hook slot holds the [`Net`].
+pub struct Server {
+    pub world: World,
+}
+
+impl Server {
+    pub fn new(mut world: World, view_distance: i32, max_players: i32, spawn_protection: i32) -> Self {
+        world.log_changes = true;
+        world.hooks = Some(Box::new(Net::new(view_distance, max_players, spawn_protection)));
+        Self { world }
+    }
+
+    pub fn net(&mut self) -> &mut Net {
+        self.world.hooks.as_mut().expect("the server's state").as_any_mut().downcast_mut::<Net>().expect("a Net")
+    }
+
+    /// Runs `f` on the server's state and the world (the state is taken out of the world meanwhile: do not tick the
+    /// world inside).
+    pub fn with_net<R>(&mut self, f: impl FnOnce(&mut Net, &mut World) -> R) -> R {
+        let mut h = self.world.hooks.take().expect("the server's state");
+        let net = h.as_any_mut().downcast_mut::<Net>().expect("a Net");
+        let r = f(net, &mut self.world);
+        self.world.hooks = Some(h);
+        r
+    }
+
+    /// `PlayerManager.onLogin(connection, new ServerPlayerEntity(...))`: returns the player's index.
+    pub fn login(&mut self, name: &str) -> usize {
+        self.with_net(|net, world| {
+            let spawn = world.spawn_point;
+            let p = world.new_server_player(name, spawn, net.spawn_protection, 0);
+            net.on_login(world, p)
+        })
+    }
+
+    /// `MinecraftServer.tick()` for the overworld.
+    pub fn tick(&mut self) {
+        let ticks = self.with_net(|net, world| {
+            net.ticks += 1;
+            if net.ticks % 20 == 0 {
+                let pkt = Net::world_time_packet(world);
+                let t = net.ticks;
+                net.broadcast(t, &pkt);
+            }
+            net.ticks
+        });
+        let _ = ticks;
+        self.world.tick_server();
+        self.world.tick_entities();
+        // entityMap.tick(): the entity tracker (not ported yet)
+        self.with_net(|net, _world| {
+            for i in 0..net.players.len() {
+                net.handler_tick(i);
+            }
+            net.player_manager_tick();
+        });
+    }
+}

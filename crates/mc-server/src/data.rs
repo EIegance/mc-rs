@@ -1,0 +1,178 @@
+//! The packets built from world data: chunks (`WorldChunkPacket`, `WorldChunksPacket`), block updates, block entity
+//! updates.
+
+use mc_core::block_entity::BlockEntity;
+use mc_core::chunk::Chunk;
+use mc_core::nbt::NamedCompound;
+use mc_core::world::World;
+use mc_net::packets::*;
+use mc_net::packets_gen::BlockUpdate;
+use mc_net::{JString, Packet};
+
+/// `WorldChunkPacket.writeChunkData(chunk, full, dirtySections)`: (bytes, sections, sections with an "add" array).
+pub fn write_chunk_data(chunk: &Chunk, full: bool, dirty_sections: i32, has_sky: bool) -> (Vec<u8>, i32, i32) {
+    let wanted = |i: usize| chunk.sections[i].as_ref().filter(|s| (!full || !s.is_empty()) && dirty_sections & (1 << i) != 0);
+    let (mut sections, mut upper, mut add_count) = (0, 0, 0);
+    for i in 0..16 {
+        if let Some(s) = wanted(i) {
+            sections |= 1 << i;
+            if s.add.is_some() {
+                upper |= 1 << i;
+                add_count += 1;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for i in 0..16 {
+        if let Some(s) = wanted(i) {
+            out.extend_from_slice(&s.blocks);
+        }
+    }
+    for i in 0..16 {
+        if let Some(s) = wanted(i) {
+            out.extend_from_slice(&s.data);
+        }
+    }
+    for i in 0..16 {
+        if let Some(s) = wanted(i) {
+            out.extend_from_slice(&s.block_light);
+        }
+    }
+    if has_sky {
+        for i in 0..16 {
+            if let Some(s) = wanted(i) {
+                out.extend_from_slice(s.sky_light.as_ref().expect("NullPointerException: sky light storage"));
+            }
+        }
+    }
+    if add_count > 0 {
+        for i in 0..16 {
+            if let Some(s) = wanted(i) {
+                if let Some(a) = &s.add {
+                    out.extend_from_slice(a);
+                }
+            }
+        }
+    }
+    if full {
+        out.extend_from_slice(&chunk.biomes);
+    }
+    (out, sections, upper)
+}
+
+/// `new Deflater(-1)`, `setInput`, `finish`, one `deflate` into a buffer of the input's length.
+fn deflate_into_input_sized(bytes: &[u8]) -> Vec<u8> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let mut c = mc_core::compression::zlib_compress(bytes);
+    c.truncate(bytes.len());
+    c
+}
+
+/// `new WorldChunkPacket(chunk, full, sections)`.
+pub fn chunk_packet(world: &World, cx: i32, cz: i32, full: bool, sections: i32) -> WorldChunk {
+    let chunk = world.chunk(cx, cz).expect("a chunk sent to a player is loaded");
+    let (bytes, secs, upper) = write_chunk_data(chunk, full, sections, true);
+    let compressed = deflate_into_input_sized(&bytes);
+    WorldChunk {
+        chunkX: cx,
+        chunkZ: cz,
+        sectionsWithData: secs,
+        sectionsWithBlockIdsUpper: upper,
+        compressedSize: compressed.len() as i32,
+        compressedData: Some(compressed),
+        data: Some(bytes),
+        full,
+    }
+}
+
+/// `new WorldChunksPacket(chunks)`.
+pub fn chunks_packet(world: &World, chunks: &[(i32, i32)]) -> WorldChunks {
+    let n = chunks.len();
+    let (mut cx, mut cz, mut secs, mut upper) = (vec![0; n], vec![0; n], vec![0; n], vec![0; n]);
+    let mut data = Vec::new();
+    let mut all = Vec::new();
+    for (i, &(x, z)) in chunks.iter().enumerate() {
+        let chunk = world.chunk(x, z).expect("a chunk sent to a player is loaded");
+        let (bytes, s, u) = write_chunk_data(chunk, true, 65535, true);
+        all.extend_from_slice(&bytes);
+        cx[i] = x;
+        cz[i] = z;
+        secs[i] = s;
+        upper[i] = u;
+        data.push(Some(bytes));
+    }
+    let compressed = deflate_into_input_sized(&all);
+    WorldChunks {
+        chunkX: Some(cx),
+        chunkZ: Some(cz),
+        sections: Some(secs),
+        sectionsWithBlockIdsUpper: Some(upper),
+        size: compressed.len() as i32,
+        compressedData: Some(compressed),
+        data: Some(data),
+        light: n > 0,
+    }
+}
+
+/// `new BlockUpdatePacket(x, y, z, world)`.
+pub fn block_update(world: &mut World, x: i32, y: i32, z: i32) -> BlockUpdate {
+    BlockUpdate { x, y, z, block: world.get_block(x, y, z), metadata: world.get_block_metadata(x, y, z) }
+}
+
+/// `new BlocksUpdatePacket(chunkX, chunkZ, positions, count, world)` (fewer than 64 changes).
+pub fn blocks_update(world: &mut World, cx: i32, cz: i32, positions: &[i16]) -> BlocksUpdate {
+    let chunk = world.chunk(cx, cz).expect("loaded");
+    let mut updates = Vec::with_capacity(positions.len() * 4);
+    for &p in positions {
+        let (x, z, y) = ((p >> 12) as i32 & 15, (p >> 8) as i32 & 15, p as i32 & 255);
+        updates.extend_from_slice(&p.to_be_bytes());
+        let v = ((chunk.get_block(x, y, z) & 4095) << 4 | chunk.get_metadata(x, y, z) & 15) as i16;
+        updates.extend_from_slice(&v.to_be_bytes());
+    }
+    BlocksUpdate { chunkX: cx, chunkZ: cz, updates: Some(updates), blockChangeCount: positions.len() as i32 }
+}
+
+/// `ServerWorld.getBlockEntities(minX, minY, minZ, maxX, maxY, maxZ)`: the positions of the block entities in the
+/// world's list order inside the box.
+pub fn block_entities_in(world: &World, min_x: i32, min_y: i32, min_z: i32, max_x: i32, max_y: i32, max_z: i32) -> Vec<(i32, i32, i32)> {
+    world
+        .be_list
+        .iter()
+        .copied()
+        .filter(|&(x, y, z)| x >= min_x && y >= min_y && z >= min_z && x < max_x && y < max_y && z < max_z)
+        .collect()
+}
+
+/// `BlockEntity.createUpdatePacket()` of the block entity at the position (None: none, or a kind without one).
+pub fn block_entity_packet(world: &mut World, x: i32, y: i32, z: i32) -> Option<Box<dyn Packet>> {
+    let be = world.get_block_entity(x, y, z)?;
+    match be {
+        BlockEntity::Sign(lines) => {
+            Some(Box::new(SignUpdate { x, y, z, lines: Some(lines.to_vec()) }))
+        }
+        BlockEntity::MobSpawner(_) => {
+            let mut nbt = be.write_nbt(x, y, z);
+            nbt.remove("SpawnPotentials");
+            Some(update(x, y, z, 1, nbt))
+        }
+        BlockEntity::Command { .. } => {
+            let nbt = be.write_nbt(x, y, z);
+            Some(update(x, y, z, 2, nbt))
+        }
+        BlockEntity::Beacon { .. } => {
+            let nbt = be.write_nbt(x, y, z);
+            Some(update(x, y, z, 3, nbt))
+        }
+        BlockEntity::Skull { .. } => {
+            let nbt = be.write_nbt(x, y, z);
+            Some(update(x, y, z, 4, nbt))
+        }
+        _ => None,
+    }
+}
+
+fn update(x: i32, y: i32, z: i32, kind: i32, nbt: mc_core::nbt::NbtCompound) -> Box<dyn Packet> {
+    Box::new(BlockEntityUpdate { x, y, z, type_: kind, nbt: Some(NamedCompound { name: JString::new(), compound: nbt }) })
+}

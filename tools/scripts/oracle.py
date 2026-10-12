@@ -121,6 +121,10 @@ WORLDS = {
     "worldspiders": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 1100 spiders", "boot": True},
     "worldhazards": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 1100 hazards", "boot": True},
     "worldsquids": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 1100 squids", "boot": True},
+    # a player joins through an in-process connection and MinecraftServer.tick() runs 300 times: the packets the server
+    # sends (id, length, hash) every tick (D85)
+    "worldjoin": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 300 join", "boot": True,
+                  "spawn-animals": "false", "spawn-monsters": "false"},
     # Nether raw chunks (terrain, surfaces, caves) from a fresh NetherChunkGenerator (D65)
     "worldnether": {"level-seed": "42", "level-type": "DEFAULT", "mode": "nether"},
     # the Nether generated and populated by the server (chunks -10..10, World.random pinned): saved chunks (D67)
