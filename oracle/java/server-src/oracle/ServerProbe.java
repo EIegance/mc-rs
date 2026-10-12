@@ -32,6 +32,14 @@ import net.minecraft.world.chunk.storage.RegionFile;
  *   leveldat <x: level.dat Data compound with LastPlayed removed>
  */
 public final class ServerProbe {
+    private static final String[] MOB2_ENTITY = {"lastX", "lastY", "lastZ", "lastYaw", "lastPitch", "fallDistance", "walkDistance",
+            "distanceMoved", "onFireTimer", "ticks", "inWater", "collidingHorizontally", "collidingVertically", "colliding", "invulnerableTimer"};
+    private static final String[] MOB2_LIVING = {"prevHealth", "damagedTimer", "damagedTime", "damagedSwingDir", "deathTicks",
+            "attackTimer", "lastAttackAnimationProgress", "attackAnimationProgress", "lastWalkAnimationSpeed", "walkAnimationSpeed",
+            "walkAnimationProgress", "lastTilt", "tilt", "lastBodyYaw", "lastHeadYaw", "dead", "farFromPlayerTicks", "lastWalkProgress",
+            "walkProgress", "totalWalkDistance", "lastTotalWalkDistance", "lastDamageTaken", "jumping", "sidewaysSpeed", "forwardSpeed",
+            "rotationSpeed", "speed", "jumpingCooldown", "absorption"};
+
 
     public static void main(String[] args) {
         try {
@@ -2546,6 +2554,35 @@ public final class ServerProbe {
             throw new RuntimeException(ex);
         }
         out.add("mobstate i:" + tick + " i:" + mn + " l:" + mh);
+        // the rest of the living entities' tick state (animation, timers, fall / fire, controls), one hash per mob (D85)
+        long m2 = 0;
+        int m2n = 0;
+        try {
+            for (Object o : world.entities) {
+                if (o instanceof net.minecraft.entity.living.LivingEntity && !((net.minecraft.entity.Entity) o).removed) {
+                    long one = 0;
+                    for (String[] grp : new String[][]{MOB2_ENTITY, MOB2_LIVING}) {
+                        for (String nm : grp) {
+                            Class<?> c = grp == MOB2_ENTITY ? net.minecraft.entity.Entity.class : net.minecraft.entity.living.LivingEntity.class;
+                            java.lang.reflect.Field f = Names.field(c, nm);
+                            Object v = f.get(o);
+                            long x = v instanceof Float ? Float.floatToRawIntBits((Float) v)
+                                    : v instanceof Double ? Double.doubleToRawLongBits((Double) v)
+                                    : v instanceof Boolean ? ((Boolean) v ? 1 : 0)
+                                    : ((Number) v).longValue();
+                            one = one * 31 + x;
+                        }
+                    }
+                    one = one * 31 + ((net.minecraft.entity.living.LivingEntity) o).getBreath();
+                    out.add("mobtwo i:" + tick + " i:" + m2n + " l:" + one);
+                    m2 = m2 * 31 + one;
+                    m2n++;
+                }
+            }
+        } catch (ReflectiveOperationException ex) {
+            throw new RuntimeException(ex);
+        }
+        out.add("mobstate2 i:" + tick + " i:" + m2n + " l:" + m2);
         long th = 0;
         int tn = 0;
         for (Object o : world.entities) {

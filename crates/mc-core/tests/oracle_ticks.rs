@@ -900,6 +900,43 @@ fn mob_state(world: &mc_core::world::World) -> (i32, i64) {
     (n, h)
 }
 
+/// The probe's `mobstate2`: the rest of the living entities' tick state, one hash per mob (D85). The field order is the
+/// probe's `MOB2_ENTITY`, `MOB2_LIVING`, then `getBreath()`.
+fn mob_state2(world: &mc_core::world::World) -> (i32, i64, Vec<i64>) {
+    let (mut n, mut h) = (0i32, 0i64);
+    let mut ones = Vec::new();
+    for id in &world.entity_order {
+        let (e, l) = match &world.entity_map[id] {
+            mc_core::entity::Entity::Bat(b) => (&b.base, &b.living),
+            mc_core::entity::Entity::PathMob(c) => (&c.base, &c.living),
+            _ => continue,
+        };
+        if e.removed {
+            continue;
+        }
+        n += 1;
+        let f = |v: f32| v.to_bits() as i32 as i64;
+        let d = |v: f64| v.to_bits() as i64;
+        let b = |v: bool| v as i64;
+        let vals: Vec<i64> = vec![
+            d(l.last_x), d(l.last_y), d(l.last_z), f(l.last_yaw), f(l.last_pitch), f(e.fall_distance), f(e.walk_distance),
+            f(e.distance_moved), e.on_fire_timer as i64, e.ticks as i64, b(l.in_water), b(e.colliding_horizontally),
+            b(e.colliding_vertically), b(e.colliding), l.invulnerable_timer as i64,
+            f(l.prev_health), l.damaged_timer as i64, l.damaged_time as i64, f(l.damaged_swing_dir), l.death_ticks as i64,
+            l.attack_timer as i64, f(l.last_attack_animation_progress), f(l.attack_animation_progress),
+            f(l.last_walk_animation_speed), f(l.walk_animation_speed), f(l.walk_animation_progress), f(l.last_tilt), f(l.tilt),
+            f(l.last_body_yaw), f(l.last_head_yaw), b(l.dead), l.far_from_player_ticks as i64, f(l.last_walk_progress),
+            f(l.walk_progress), f(l.total_walk_distance), f(l.last_total_walk_distance), f(l.last_damage_taken), b(l.jumping),
+            f(l.sideways_speed), f(l.forward_speed), f(l.rotation_speed), f(l.speed), l.jumping_cooldown as i64, f(l.absorption),
+            l.breath as i64,
+        ];
+        let one = vals.iter().fold(0i64, |a, v| a.wrapping_mul(31).wrapping_add(*v));
+        ones.push(one);
+        h = h.wrapping_mul(31).wrapping_add(one);
+    }
+    (n, h, ones)
+}
+
 fn tnt_state(world: &mc_core::world::World) -> (i32, i64) {
     let mut h: i64 = 0;
     let mut n = 0;
@@ -1518,6 +1555,16 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
                     }
                 }
                 assert_eq!((n, h), (r.v(1).i(), r.v(2).l()), "tick {}: living entities (count, hash)", k + 1);
+                if let Some(r2) = records.iter().find(|r| r.op == "mobstate2" && r.v(0).i() == k as i32 + 1) {
+                    let (n2, h2, ones) = mob_state2(&world);
+                    if (n2, h2) != (r2.v(1).i(), r2.v(2).l()) {
+                        for g in records.iter().filter(|g| g.op == "mobtwo" && g.v(0).i() == k as i32 + 1) {
+                            let i = g.v(1).i() as usize;
+                            assert_eq!(ones.get(i).copied(), Some(g.v(2).l()), "tick {}: mob {i}'s animation / timer state differs", k + 1);
+                        }
+                    }
+                    assert_eq!((n2, h2), (r2.v(1).i(), r2.v(2).l()), "tick {}: living entities (animation, timers, fall / fire; count, hash)", k + 1);
+                }
                 max_mobs = max_mobs.max(n);
                 mob_ticks += 1;
                 hurt_bats = hurt_bats.max(
