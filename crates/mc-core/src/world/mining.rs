@@ -754,9 +754,22 @@ pub fn food(id: i32) -> Option<(i32, f32, i32, f32, bool)> {
     FOODS.iter().find(|f| f.0 == id).map(|f| (f.1, f.2, f.3, f.4, f.5))
 }
 
-/// The items `use` (right-clicking the air) does something for that are not ported.
+/// The items `use` (right-clicking the air) does something for that are not ported. The ids let through do nothing:
+/// `Item.startUsing` (no override in their class chain), or an override that does nothing for the air (none of the
+/// subclasses below with an override is among them). Audited against `Item.java` and each `startUsing` override (D136).
+/// Handled before this check in `interact.rs`: the bow (261), the swords (267, 268, 272, 276, 283: `setItemInUse`
+/// 72000) and the milk bucket (335: `setItemInUse` 32). The armour (298..=317, D132) is let through as before.
+/// Everything else (the other overrides, the stew and the golden apple, which are food) panics.
 pub fn use_not_ported(id: i32) -> bool {
-    id >= 256 && food(id).is_none() && !matches!(id, 256..=259 | 267..=279 | 283..=286 | 290..=294 | 298..=317 | 280 | 281 | 287..=289 | 295 | 296 | 318 | 323 | 334 | 336..=341 | 344 | 348 | 351 | 352 | 353 | 359 | 369..=372 | 375 | 376 | 377 | 378 | 382 | 388 | 399 | 405 | 406)
+    id >= 256
+        && food(id).is_none()
+        && !matches!(
+            id,
+        256..=259 | 262..=266 | 269..=271 | 273..=275 | 277..=281 | 284..=296 | 318 | 321 | 323..=324 | 328..=331 |
+        334 | 336..=343 | 345 | 347..=348 | 351..=356 | 359 | 361..=362 | 369..=372 | 376..=380 | 382 | 385 |
+        388..=390 | 397 | 399 | 401..=408 | 417..=421 | 2256..=2267
+            | 261 | 267 | 268 | 272 | 276 | 283 | 298..=317 | 335
+        )
 }
 
 impl World {
@@ -779,11 +792,41 @@ impl World {
         false
     }
 
+    /// `SwordItem.startUsing` / `MilkBucketItem.startUsing`: `setItemInUse(stack, duration)` with no animation (the use
+    /// action is BLOCK or DRINK; only EAT sends one, `ServerPlayerEntity.setItemInUse`). The stack stays where it is.
+    pub fn player_start_using(p: &mut PlayerEntity, duration: i32) {
+        let sel = p.selected_slot as usize;
+        if p.item_in_use != Some(sel) {
+            p.item_in_use = Some(sel);
+            p.item_use_timer = duration;
+            p.base.using_item = true;
+        }
+    }
+
     /// `clearItemInUse`.
     pub fn player_clear_item_in_use(p: &mut PlayerEntity) {
         p.item_in_use = None;
         p.item_use_timer = 0;
         p.base.using_item = false;
+    }
+
+    /// `PlayerEntity.onConsumeItem(stack, particles)` by the stack in `slot`: EAT (food) the particles and the eating
+    /// sound, DRINK (the milk bucket) the drinking sound, BLOCK (a sword) and BOW nothing.
+    pub(super) fn player_on_consume(&mut self, p: &mut PlayerEntity, slot: usize, particles: i32) {
+        let Some(id) = p.inventory.items[slot].as_ref().map(|s| s.id) else { return };
+        if food(id).is_some() {
+            self.player_consume(p, particles);
+        } else if id == 335 {
+            self.player_drink_sound(p);
+        }
+    }
+
+    /// `PlayerEntity.onConsumeItem` for DRINK: `playSound("random.drink", 0.5F, world.random.nextFloat() * 0.1F + 0.9F)`,
+    /// to the others.
+    fn player_drink_sound(&mut self, p: &mut PlayerEntity) {
+        let pitch = self.random.next_float() * 0.1f32 + 0.9f32;
+        let (x, y, z, nid) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z, p.base.network_id);
+        self.entity_notify(EntityEvent::Sound { name: "random.drink", x, y, z, volume: 0.5f32, pitch, except: Some(nid) });
     }
 
     /// `PlayerEntity.onConsumeItem(stack, particles)` for food: each particle's draws (the player's Random, Math.random),
@@ -809,8 +852,27 @@ impl World {
         let id = p.base.id;
         self.entity_notify(EntityEvent::SelfStatus { player: id, status: 9 });
         let sel = p.item_in_use.expect("an item in use");
+        if p.inventory.items[sel].as_ref().is_some_and(|s| s.id == 335) {
+            // PlayerEntity.finishUsingItem: onConsumeItem (DRINK: the sound), then MilkBucketItem.finishUsing: one fewer
+            // (not in creative), the status effects cleared (none are ever applied in this port: every source of one
+            // panics), an empty bucket left (`new ItemStack(Item.BUCKET)`, the slot is set to it), clearItemInUse
+            self.player_drink_sound(p);
+            let creative = p.abilities.creative_mode;
+            let left = {
+                let st = p.inventory.items[sel].as_mut().expect("the stack in use");
+                if !creative {
+                    st.size -= 1;
+                }
+                st.size
+            };
+            if left <= 0 {
+                p.inventory.items[sel] = Some(crate::item::ItemStack::new(325, 1, 0));
+            }
+            Self::player_clear_item_in_use(p);
+            return;
+        }
         if p.inventory.items[sel].as_ref().is_some_and(|s| food(s.id).is_none()) {
-            // a bow held for 72000 ticks: onConsumeItem does nothing, BowItem.finishUsing returns the stack unchanged
+            // a bow (or a sword) held for 72000 ticks: onConsumeItem does nothing, Item.finishUsing returns the stack unchanged
             Self::player_clear_item_in_use(p);
             return;
         }

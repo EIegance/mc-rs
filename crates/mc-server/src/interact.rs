@@ -432,18 +432,26 @@ impl Net {
         let mut updates = false;
         if face == 255 {
             let Some(id) = held_id else { return };
-            // interactionManager.useItem: a block item's use() changes nothing; food starts being eaten, a bow drawn
+            // interactionManager.useItem: a block item's use() changes nothing; food starts being eaten, a bow drawn, a
+            // sword blocks (setItemInUse 72000) and a milk bucket is drunk (setItemInUse 32); the rest of the ids let
+            // through by use_not_ported do nothing
             let food = mc_core::world::mining::food(id).is_some();
+            let sword = matches!(id, 267 | 268 | 272 | 276 | 283);
+            let milk = id == 335;
             if food {
                 with_player(world, eid, |w, p| w.player_start_eating(p));
                 self.drain_entity_events(world);
             } else if id == 261 {
                 with_player(world, eid, |w, p| w.player_start_bow(p));
                 self.drain_entity_events(world);
+            } else if sword {
+                with_player(world, eid, |_w, p| mc_core::world::World::player_start_using(p, 72000));
+            } else if milk {
+                with_player(world, eid, |_w, p| mc_core::world::World::player_start_using(p, 32));
             } else if mc_core::world::mining::use_not_ported(id) {
                 panic!("using item {id} is not ported");
             }
-            if food || id == 261 {
+            if food || id == 261 || sword || milk {
                 // getUseDuration() > 0 (32, 72000): the stack counts as used; without an item in use the player's menu is
                 // sent again (setMenu(playerMenu)); the slot sync below is for items with no duration only
                 let using = with_player(world, eid, |_w, p| p.item_in_use.is_some());
