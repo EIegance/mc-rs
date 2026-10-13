@@ -702,6 +702,10 @@ impl Game {
     /// creepers, spider, slime, enderman, squid, bat; `all` sets the camera back to see the three rows.
     fn scripted_mobs(&mut self, mode: &str) {
         use mc_core::entity::{ArrowEntity, Entity, ItemEntity, Loot, MobKind, PrimedTntEntity, XpOrbEntity};
+        // `trade`: a right click on the villager in front of the camera (its trade screen opens)
+        if mode == "trade" && self.age == 40 {
+            self.use_item();
+        }
         if self.age == 20 {
             let Some(w) = self.world.as_mut() else { return };
             let (x0, z0) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
@@ -908,6 +912,9 @@ impl Game {
                     }
                 }
             }
+            if mode == "trade" {
+                row(w, &mut line, 2.5, vec![(MobKind::Villager, Box::new(|m| m.vil.profession = 3), 0.0)]);
+            }
             if matches!(mode, "row7" | "villagers") {
                 // villagers of each profession, a child, zombie villagers (the last shaking: a swing of 1200 + speed)
                 let prof = |n: i32| -> MobSetup { Box::new(move |m| m.vil.profession = n) };
@@ -1046,7 +1053,7 @@ impl Game {
             }
             self.mob_line = line;
             let cam_z = if mode == "all" { cz - 1.5 } else { cz - 1.0 };
-            self.pos = (cx, gy + 1.62 + if mode == "all" { 2.0 } else { 0.8 }, cam_z);
+            self.pos = (cx, gy + 1.62 + if mode == "all" { 2.0 } else if mode == "trade" { 0.0 } else { 0.8 }, cam_z);
             self.prev = self.pos;
             // `MC_SANDBOX_MOBS_FOCUS=<index in the line-up>[,<distance>]`: a close-up of one entity
             if let Ok(f) = std::env::var("MC_SANDBOX_MOBS_FOCUS") {
@@ -1060,7 +1067,7 @@ impl Game {
             self.prev = self.pos;
             self.sync_body();
             self.yaw = 0.0;
-            self.pitch = if mode == "all" { 14.0 } else { 6.0 };
+            self.pitch = if mode == "all" { 14.0 } else if mode == "trade" { 0.0 } else { 6.0 };
             self.remesh_now();
         } else if self.age > 20 {
             self.pin_mobs();
@@ -1508,6 +1515,72 @@ impl Game {
         }
     }
 
+    /// `GameRenderer.updateTargetedEntity` for the villagers: the nearest one the view ray meets within the entity reach
+    /// (3 blocks, 6 in creative; its box grown by the collision border 0.1) and before the targeted block.
+    fn pick_villager(&mut self) -> Option<u64> {
+        use mc_core::entity::{Entity, MobKind};
+        let creative = self.player.borrow().creative;
+        let o = self.pos;
+        let (yaw, pitch) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
+        let d = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
+        let reach = if creative { 6.0 } else { 3.0 };
+        let block = self.target.map(|h| {
+            let p = (h.x as f64 + h.fx as f64, h.y as f64 + h.fy as f64, h.z as f64 + h.fz as f64);
+            ((p.0 - o.0).powi(2) + (p.1 - o.1).powi(2) + (p.2 - o.2).powi(2)).sqrt()
+        });
+        let limit = block.map_or(reach, |b| b.min(reach));
+        let end = (o.0 + d.0 * reach, o.1 + d.1 * reach, o.2 + d.2 * reach);
+        let w = self.world.as_ref()?;
+        let mut best: Option<(f64, u64)> = None;
+        for (id, e) in w.entity_map.iter() {
+            let Entity::PathMob(m) = e else { continue };
+            if m.kind != MobKind::Villager || m.base.removed || m.living.health <= 0.0 {
+                continue;
+            }
+            let bb = m.base.shape.grown(0.1, 0.1, 0.1);
+            let inside = o.0 > bb.min_x && o.0 < bb.max_x && o.1 > bb.min_y && o.1 < bb.max_y && o.2 > bb.min_z && o.2 < bb.max_z;
+            let dist = if inside {
+                Some(0.0)
+            } else {
+                bb.clip(o, end).map(|p| ((p.0 - o.0).powi(2) + (p.1 - o.1).powi(2) + (p.2 - o.2).powi(2)).sqrt())
+            };
+            if let Some(dist) = dist {
+                if dist < limit && best.is_none_or(|(b, _)| dist < b) {
+                    best = Some((dist, *id));
+                }
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// `VillagerEntity.interactMob` and `ServerPlayerEntity.openTraderMenu`: a living, adult villager opens its trades
+    /// (made on first use). The sandbox does not make the player its customer (the walking body is not an entity of the
+    /// world the villager's goals could look at), so the villager keeps walking while the screen is open. True when a
+    /// screen was asked for.
+    fn open_trade(&mut self, vid: u64) -> bool {
+        use mc_core::entity::{Entity, MobKind};
+        let Some(w) = self.world.as_mut() else { return false };
+        if self.player.borrow().open.is_some() {
+            return false;
+        }
+        let name = match w.entity_map.get(&vid) {
+            Some(Entity::PathMob(v)) if v.kind == MobKind::Villager && !v.base.removed && v.living.health > 0.0 && !v.living.baby && v.age >= 0 => v.living.custom_name.to_string(),
+            _ => return false,
+        };
+        let offers = match catch_unwind(AssertUnwindSafe(|| w.villager_get_offers(vid))) {
+            Ok(o) => o,
+            Err(e) => {
+                let t = panic_text(e);
+                self.say(format!("Not ported: {t}"));
+                return false;
+            }
+        };
+        let kind = MenuKind::Trade(mc_core::menu::TradeCtx { villager: vid, offers, offer_index: 0, current: None });
+        self.player.borrow_mut().open = Some(OpenContainer::new(kind, &name));
+        self.screen_request = true;
+        true
+    }
+
     // ---- breaking and placing
 
     /// The body with the player's inventory in it, for `f`: the sandbox's `PlayerInventory` (HUD, screens) and the
@@ -1662,6 +1735,12 @@ impl Game {
 
     /// Right click: use the targeted block (levers, flint and steel on TNT), else place what the hotbar holds.
     pub fn use_item(&mut self) {
+        // `interactWithEntity` first: a villager under the crosshair (nearer than the block) opens its trades
+        if let Some(vid) = self.pick_villager() {
+            if self.open_trade(vid) {
+                return;
+            }
+        }
         // `sendUseItem` (after the block did not take the click): food starts to be eaten
         let blocked = self.target.is_some_and(|h| {
             let hit = self.world.as_mut().map_or(0, |w| w.get_block(h.x, h.y, h.z));
@@ -1893,6 +1972,19 @@ impl Game {
     fn store_container(&mut self) {
         let Some(w) = self.world.as_mut() else { return };
         let mut p = self.player.borrow_mut();
+        // what a trade menu asked of its villager (the server's `MenuEvent` handling): the yes / no sound, the trade, the
+        // villager forgetting its customer
+        for e in std::mem::take(&mut p.trade_events) {
+            let r = catch_unwind(AssertUnwindSafe(|| match e {
+                mc_core::menu::MenuEvent::TradeUpdate { villager, has_result } => w.villager_update_offer(villager, has_result),
+                mc_core::menu::MenuEvent::Trade { villager, offer } => w.villager_trade(villager, offer),
+                mc_core::menu::MenuEvent::TradeClosed { villager } => w.villager_set_customer(villager, None),
+                _ => {}
+            }));
+            if let Err(err) = r {
+                p.errors.push(panic_text(err));
+            }
+        }
         let Some(o) = p.open.as_mut() else { return };
         if o.dirty {
             o.dirty = false;
@@ -1951,7 +2043,9 @@ impl Game {
                 w.enchant_prepare(&mut o.menu);
                 w.get_block(*x, *y, *z) == 116 && near(*x, *y, *z)
             }
-            MenuKind::Player | MenuKind::Trade(_) => true,
+            // the villager still there and alive (a trade screen over one that died or left closes)
+            MenuKind::Trade(ctx) => matches!(w.entity_map.get(&ctx.villager), Some(mc_core::entity::Entity::PathMob(v)) if !v.base.removed && v.living.health > 0.0),
+            MenuKind::Player => true,
         };
         o.invalid = !valid;
     }
@@ -1959,6 +2053,9 @@ impl Game {
     /// `--gui crafting|chest|doublechest|furnace|dispenser|dropper|hopper` (screenshots): builds that block in front
     /// of the camera, with something in it, and opens its menu.
     pub fn open_demo_container(&mut self, kind: &str) -> bool {
+        if kind == "trade" {
+            return self.open_demo_trade();
+        }
         let Some(w) = self.world.as_mut() else { return false };
         let (x, y, z) = (self.pos.0.floor() as i32 + 2, self.pos.1.floor() as i32 - 1, self.pos.2.floor() as i32);
         let (id, meta) = match kind {
@@ -2025,6 +2122,48 @@ impl Game {
             p.inv.items[0] = Some(ItemStack::new(276, 1, 0));
             p.xp_level = 30;
             p.click_open_menu(28, 0, 1);
+        }
+        true
+    }
+
+    /// `--gui trade` (screenshots): a farmer (`MC_SANDBOX_TRADE_PROF`) in front of the camera, its trade menu open with wheat and emeralds from the
+    /// hotbar shift-clicked into the payment slots.
+    fn open_demo_trade(&mut self) -> bool {
+        use mc_core::entity::Entity;
+        let Some(w) = self.world.as_mut() else { return false };
+        let (x, y, z) = (self.pos.0 + 2.0, self.pos.1 - 1.62, self.pos.2);
+        let prof: i32 = std::env::var("MC_SANDBOX_TRADE_PROF").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let m = w.new_villager(prof, x, y, z);
+        let Some(vid) = w.add_entity_id(Entity::PathMob(m)) else { return false };
+        if !self.open_trade(vid) {
+            return false;
+        }
+        // `MC_SANDBOX_TRADE_PAGE=<n>`: the offer shown; its payments are taken from the hotbar into the payment slots
+        // (menu slot 30 is hotbar slot 0, 31 slot 1); `MC_SANDBOX_TRADE_USED=1` uses the offer up (the red cross)
+        let page: i32 = std::env::var("MC_SANDBOX_TRADE_PAGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        // (a villager starts with one offer: the demo adds two of its own, for the page buttons)
+        if let Some(MenuKind::Trade(ctx)) = self.player.borrow_mut().open.as_mut().map(|o| &mut o.menu.kind) {
+            if page > 0 && ctx.offers.len() < 3 {
+                ctx.offers.push(mc_core::village::TradeOffer::new(ItemStack::new(388, 1, 0), None, ItemStack::new(264, 1, 0)));
+                ctx.offers.push(mc_core::village::TradeOffer::new(ItemStack::new(265, 9, 0), Some(ItemStack::new(388, 2, 0)), ItemStack::new(276, 1, 0)));
+            }
+        }
+        let offers = crate::container_screens::trade::offers(&self.player);
+        let Some(offer) = offers.get(page as usize) else { return true };
+        let mut p = self.player.borrow_mut();
+        p.trade_select(page);
+        p.inv.items[0] = Some(ItemStack::new(offer.primary.id, 64, offer.primary.metadata));
+        p.click_open_menu(30, 0, 0);
+        p.click_open_menu(0, 0, 0);
+        if let Some(sec) = &offer.secondary {
+            p.inv.items[1] = Some(ItemStack::new(sec.id, 64, sec.metadata));
+            p.click_open_menu(31, 0, 0);
+            p.click_open_menu(1, 0, 0);
+        }
+        if std::env::var("MC_SANDBOX_TRADE_USED").is_ok() {
+            if let Some(mc_core::menu::MenuKind::Trade(ctx)) = p.open.as_mut().map(|o| &mut o.menu.kind) {
+                ctx.offers[page as usize].uses = ctx.offers[page as usize].max_uses;
+            }
         }
         true
     }
