@@ -9,6 +9,7 @@
 
 use crate::animal_models::{Horse, HorseAnim, Wolf, WolfAnim};
 use crate::entity_model::{Anim, Bat, Chicken, Creeper, Humanoid, Part, Quadruped, Slime, Spider, Squid, DEG};
+use crate::mob_models::{self, Blaze, Ghast, GolemAnim, IronGolem, MagmaCube, SnowGolem, Villager};
 use crate::equipment_render::{armor_piece, armor_texture, mob_equip, player_equip, render_held, render_helmet, set_armor_visibility, Equip, Holder};
 use crate::item_render::{self, lighting, RESCALE_NORMAL};
 use crate::skins;
@@ -58,10 +59,19 @@ struct Renderers {
     player: Humanoid,
     wolf: Wolf,
     horse: Horse,
+    villager: Villager,
+    zombie_villager: Humanoid,
+    iron_golem: IronGolem,
+    snow_golem: SnowGolem,
+    ghast: Ghast,
+    magma_cube: MagmaCube,
+    blaze: Blaze,
     /// `UndeadMobRenderer.model1` / `model2` and `PlayerRenderer.armor1` / `armor2` (inflation 1.0 and 0.5): the plain
     /// humanoid ones (skeletons, players) and the zombie's.
     armor_biped: [Humanoid; 2],
     armor_zombie: [Humanoid; 2],
+    /// `ZombieRenderer.zombieVillagerModel2` / `3`: `ZombieVillagerModel(1.0, 0.0, true)` and `(0.5, 0.0, true)`.
+    armor_zombie_villager: [Humanoid; 2],
     /// `HumanoidModel.cape`: the 10x16x1 box at (0,0) of the cape sheet.
     cape: Part,
 }
@@ -89,8 +99,16 @@ impl Renderers {
             player: Humanoid::biped(0.0),
             wolf: Wolf::new(),
             horse: Horse::new(),
+            villager: Villager::new(0.0),
+            zombie_villager: mob_models::zombie_villager(0.0, 0.0, false),
+            iron_golem: IronGolem::new(),
+            snow_golem: SnowGolem::new(),
+            ghast: Ghast::new(),
+            magma_cube: MagmaCube::new(),
+            blaze: Blaze::new(),
             armor_biped: [Humanoid::biped(1.0), Humanoid::biped(0.5)],
             armor_zombie: [Humanoid::zombie_armor(1.0), Humanoid::zombie_armor(0.5)],
+            armor_zombie_villager: [mob_models::zombie_villager(1.0, 0.0, true), mob_models::zombie_villager(0.5, 0.0, true)],
             cape: cape_part(),
         }
     }
@@ -237,7 +255,15 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                     let fs = lerp_f(m.last_flap_speed, m.flap_speed, v.partial);
                     (Kind::Chicken { bob: (sin(fp) + 1.0) * fs }, m.age < 0)
                 }
+                MobKind::Zombie if m.zombie_villager => (Kind::ZombieVillager { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
                 MobKind::Zombie => (Kind::Zombie, m.zombie_baby),
+                MobKind::ZombiePigman => (Kind::ZombiePigman, m.zombie_baby),
+                MobKind::Villager => (Kind::Villager { profession: m.vil.profession }, m.age < 0),
+                MobKind::IronGolem => (Kind::IronGolem { attack_ticks: m.vil.golem_attack_ticks, looking_ticks: m.vil.golem_looking_ticks }, false),
+                MobKind::SnowGolem => (Kind::SnowGolem, false),
+                MobKind::MagmaCube => (Kind::MagmaCube { size: m.slime.size }, false),
+                MobKind::Ghast => (Kind::Ghast { charging: m.ghast.charging != 0 }, false),
+                MobKind::Blaze => (Kind::Blaze, false),
                 MobKind::Skeleton => (Kind::Skeleton { wither: m.skeleton_type == 1 }, false),
                 MobKind::Creeper => {
                     let fuse = m.living.creeper_fuse.unwrap_or(0) as f32 / (m.creeper_fuse_time - 2) as f32;
@@ -292,9 +318,10 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                     };
                     (Kind::Horse(HorseKind { anim, variant: hs.variant, armor: hs.armor }), m.age < 0)
                 }
-                MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::ZombiePigman | MobKind::MagmaCube | MobKind::Ghast | MobKind::Blaze => return,
             };
             let eq = mob_equip(&m.living);
+            // BlazeEntity / MagmaCubeEntity.getLightLevel: 15728880 (full bright)
+            let bright = if matches!(kind, Kind::Blaze | Kind::MagmaCube { .. }) { 1.0 } else { bright };
             render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright, &eq);
         }
         Entity::Bat(b) => render_living(ctx, Kind::Bat { roosting: b.roosting }, &b.base, &b.living, false, d, v, bright, &Equip::default()),
@@ -325,8 +352,7 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
         Entity::PrimedTnt(t) => render_tnt(ctx, t, d, v, bright),
         Entity::Thrown(t) => render_thrown(ctx, t, d, v),
         Entity::FallingBlock(_) => {}
-        // (fireballs are not drawn yet)
-        Entity::Fireball(_) => {}
+        Entity::Fireball(f) => render_fireball(ctx, f, d, v),
     }
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
 }
@@ -338,6 +364,10 @@ enum Kind {
     Sheep { sheared: bool, color: i32, neck: f32, head: f32 },
     Chicken { bob: f32 },
     Zombie,
+    /// `ZombieEntity.isVillager()`; `converting`: `isConverting()` (the body shakes).
+    ZombieVillager { converting: bool },
+    /// `ZombiePigmanEntity`: a `ZombieEntity` drawn by `ZombieRenderer` with its own texture.
+    ZombiePigman,
     Skeleton { wither: bool },
     Creeper { fuse: f32, powered: bool },
     Spider,
@@ -349,6 +379,14 @@ enum Kind {
     Mooshroom,
     Wolf(WolfKind),
     Horse(HorseKind),
+    Villager { profession: i32 },
+    /// `getAttackTicksLeft`, `getLookingAtVillagerTicks`.
+    IronGolem { attack_ticks: i32, looking_ticks: i32 },
+    SnowGolem,
+    MagmaCube { size: i32 },
+    /// `isCharging()` (synced data 16): the shooting face.
+    Ghast { charging: bool },
+    Blaze,
 }
 
 /// What `WolfRenderer` / `WolfModel` need of one wolf this frame.
@@ -389,6 +427,23 @@ impl Kind {
             Kind::Sheep { .. } => "textures/entity/sheep/sheep.png",
             Kind::Chicken { .. } => "textures/entity/chicken.png",
             Kind::Zombie => "textures/entity/zombie/zombie.png",
+            Kind::ZombieVillager { .. } => "textures/entity/zombie/zombie_villager.png",
+            Kind::ZombiePigman => "textures/entity/zombie_pigman.png",
+            // VillagerRenderer.getTextureLocation
+            Kind::Villager { profession } => match profession {
+                0 => "textures/entity/villager/farmer.png",
+                1 => "textures/entity/villager/librarian.png",
+                2 => "textures/entity/villager/priest.png",
+                3 => "textures/entity/villager/smith.png",
+                4 => "textures/entity/villager/butcher.png",
+                _ => "textures/entity/villager/villager.png",
+            },
+            Kind::IronGolem { .. } => "textures/entity/iron_golem.png",
+            Kind::SnowGolem => "textures/entity/snowman.png",
+            Kind::MagmaCube { .. } => "textures/entity/slime/magmacube.png",
+            Kind::Ghast { charging: true } => "textures/entity/ghast/ghast_shooting.png",
+            Kind::Ghast { charging: false } => "textures/entity/ghast/ghast.png",
+            Kind::Blaze => "textures/entity/blaze.png",
             Kind::Skeleton { wither: true } => "textures/entity/skeleton/wither_skeleton.png",
             Kind::Skeleton { .. } => "textures/entity/skeleton/skeleton.png",
             Kind::Creeper { .. } => "textures/entity/creeper/creeper.png",
@@ -408,6 +463,11 @@ impl Kind {
         } else {
             90.0
         }
+    }
+
+    /// The kinds `ZombieRenderer` draws (`UndeadMobRenderer`: armour, held item, helmet).
+    fn is_zombie(&self) -> bool {
+        matches!(self, Kind::Zombie | Kind::ZombieVillager { .. } | Kind::ZombiePigman)
     }
 }
 
@@ -582,7 +642,14 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
         Kind::Horse(_) => r.horse.render(a, SCALE),
         Kind::Sheep { .. } => r.sheep.render(a, SCALE),
         Kind::Chicken { .. } => r.chicken.render(a, SCALE),
-        Kind::Zombie => r.zombie.render(a, SCALE),
+        Kind::Zombie | Kind::ZombiePigman => r.zombie.render(a, SCALE),
+        Kind::ZombieVillager { .. } => r.zombie_villager.render(a, SCALE),
+        Kind::Villager { .. } => r.villager.render(a, SCALE),
+        Kind::IronGolem { .. } => r.iron_golem.render(a, SCALE),
+        Kind::SnowGolem => r.snow_golem.render(a, SCALE),
+        Kind::MagmaCube { .. } => r.magma_cube.render(a, SCALE),
+        Kind::Ghast { .. } => r.ghast.render(a, SCALE),
+        Kind::Blaze => r.blaze.render(a, SCALE),
         Kind::Skeleton { .. } => r.skeleton.render(a, SCALE),
         Kind::Creeper { .. } => r.creeper.render(a, SCALE),
         Kind::Spider => r.spider.render(a, SCALE),
@@ -741,7 +808,7 @@ fn draw_overlay_layers(r: &mut Renderers, k: &Kind, a: &Anim, eq: &Equip, color:
 
 /// The kinds drawn with `UndeadMobRenderer` / `PlayerRenderer`'s armour layers.
 fn armored(k: &Kind) -> bool {
-    matches!(k, Kind::Zombie | Kind::Skeleton { .. } | Kind::Player)
+    k.is_zombie() || matches!(k, Kind::Skeleton { .. } | Kind::Player)
 }
 
 /// The armour model of one layer with its parts shown as `bindTexture(mob, layer, ...)` sets them, when the entity
@@ -749,7 +816,11 @@ fn armored(k: &Kind) -> bool {
 fn armor_model<'a>(r: &'a mut Renderers, k: &Kind, layer: i32, eq: &Equip) -> Option<&'a mut Humanoid> {
     let stack = eq.armor[(3 - layer) as usize].as_ref()?;
     armor_piece(stack)?;
-    let pair = if matches!(k, Kind::Zombie) { &mut r.armor_zombie } else { &mut r.armor_biped };
+    let pair = match k {
+        Kind::ZombieVillager { .. } => &mut r.armor_zombie_villager,
+        _ if k.is_zombie() => &mut r.armor_zombie,
+        _ => &mut r.armor_biped,
+    };
     let m = &mut pair[if layer == 2 { 1 } else { 0 }];
     set_armor_visibility(m, layer);
     Some(m)
@@ -797,7 +868,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     let t = v.partial;
     // UndeadMobRenderer.render / PlayerRenderer.render: the model hangs from the eyes
     let mut dy = d.1;
-    if matches!(k, Kind::Zombie | Kind::Skeleton { .. }) {
+    if k.is_zombie() || matches!(k, Kind::Skeleton { .. }) {
         dy -= base.eye_height as f64;
         if base.sneaking {
             dy -= 0.125;
@@ -843,7 +914,12 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                         gl::Translatef(0.0, -0.1, 0.0);
                     }
                 }
-                gl::Rotatef(180.0 - body_yaw, 0.0, 1.0, 0.0);
+                // ZombieRenderer.applyRotation: a converting zombie villager shakes its body
+                let mut rot_yaw = body_yaw;
+                if let Kind::ZombieVillager { converting: true } = k {
+                    rot_yaw += (mc_jvm::strict_trig::cos(base.ticks as f64 * 3.25) * std::f64::consts::PI * 0.25) as f32;
+                }
+                gl::Rotatef(180.0 - rot_yaw, 0.0, 1.0, 0.0);
                 if l.death_ticks > 0 {
                     let var5 = (l.death_ticks as f32 + t - 1.0) / 20.0 * 1.6;
                     let mut var6 = var5.sqrt();
@@ -851,6 +927,15 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                         var6 = 1.0;
                     }
                     gl::Rotatef(var6 * k.death_yaw(), 0.0, 0.0, 1.0);
+                }
+                // IronGolemRenderer.applyRotation: the body rolls from side to side while it walks
+                if let Kind::IronGolem { .. } = k {
+                    if l.walk_animation_speed >= 0.01 {
+                        let var5 = 13.0f32;
+                        let var6 = l.walk_animation_progress - l.walk_animation_speed * (1.0 - t) + 6.0;
+                        let var7 = ((var6 % var5 - var5 * 0.5).abs() - var5 * 0.25) / (var5 * 0.25);
+                        gl::Rotatef(6.5 * var7, 0.0, 0.0, 1.0);
+                    }
                 }
             }
         }
@@ -862,6 +947,30 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         match k {
             Kind::Skeleton { wither: true } => gl::Scalef(1.2, 1.2, 1.2),
             Kind::Player => gl::Scalef(0.9375, 0.9375, 0.9375),
+            Kind::Villager { .. } => {
+                // VillagerRenderer.applyScale: 0.9375, halved for a child
+                let mut s = 0.9375f32;
+                if baby {
+                    s = (s as f64 * 0.5) as f32;
+                }
+                gl::Scalef(s, s, s);
+            }
+            Kind::Ghast { .. } => {
+                // GhastRenderer.applyScale: the client never ticks a ghast's AI, so lastChargeTicks and chargeTicks stay 0
+                let (last_charge, charge_ticks) = (0i32, 0i32);
+                let charge = (last_charge as f32 + (charge_ticks - last_charge) as f32 * t) / 20.0;
+                let var4 = 1.0 / (charge * charge * charge * charge * charge * 2.0 + 1.0);
+                let var5 = (8.0 + var4) / 2.0;
+                let var6 = (8.0 + 1.0 / var4) / 2.0;
+                gl::Scalef(var6, var5, var6);
+            }
+            Kind::MagmaCube { size } => {
+                // MagmaCubeRenderer.applyScale (the stretch is not kept by the port: a resting cube)
+                let size = size as f32;
+                let var4 = 0.0f32 / (size * 0.5 + 1.0);
+                let var5 = 1.0 / (var4 + 1.0);
+                gl::Scalef(var5 * size, 1.0 / var5 * size, var5 * size);
+            }
             Kind::Bat { .. } => gl::Scalef(0.35, 0.35, 0.35),
             Kind::Horse(h) => {
                 // HorseRenderer.applyScale: a donkey 0.87, a mule 0.92
@@ -918,6 +1027,9 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         sneaking: base.sneaking,
         ..Default::default()
     };
+    if let Kind::IronGolem { attack_ticks, looking_ticks } = k {
+        a.golem = GolemAnim { attack_ticks, looking_ticks, partial: t };
+    }
     if let Kind::Sheep { neck, head, .. } = k {
         a.sheep_neck = neck;
         a.sheep_head = head;
@@ -935,7 +1047,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     if let Kind::Horse(h) = k {
         a.horse = h.anim;
     }
-    if matches!(k, Kind::Zombie | Kind::Skeleton { .. } | Kind::Player) {
+    if k.is_zombie() || matches!(k, Kind::Skeleton { .. } | Kind::Player) {
         // UndeadMobRenderer.setupAnimation / PlayerRenderer.render: itemInRightHand is 1 with an item in hand, 3
         // while blocking with a sword; a bow in use aims
         a.item_right = if eq.held.is_some() { 1 } else { 0 };
@@ -983,7 +1095,8 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         // item in the right hand
         unsafe { gl::Color4f(bright, bright, bright, 1.0) };
         let model = match k {
-            Kind::Zombie => &r.zombie,
+            Kind::Zombie | Kind::ZombiePigman => &r.zombie,
+            Kind::ZombieVillager { .. } => &r.zombie_villager,
             Kind::Skeleton { .. } => &r.skeleton,
             _ => &r.player,
         };
@@ -998,6 +1111,40 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
             };
             render_held(ctx, &model.right_arm, held, holder, eq, bright);
         }
+    }
+    if let Kind::IronGolem { looking_ticks, .. } = k {
+        // IronGolemRenderer.renderMore: the rose held out in the right arm
+        if looking_ticks != 0 {
+            unsafe {
+                gl::Enable(RESCALE_NORMAL);
+                gl::PushMatrix();
+                gl::Rotatef(5.0 + 180.0 * r.iron_golem.right_arm.rotation_x / std::f32::consts::PI, 1.0, 0.0, 0.0);
+                gl::Translatef(-0.6875, 1.25, -0.9375);
+                gl::Rotatef(90.0, 1.0, 0.0, 0.0);
+                let s = 0.8f32;
+                gl::Scalef(s, -s, s);
+                gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            }
+            item_render::render_block_as_item(ctx, 38, 0, 1.0);
+            unsafe {
+                gl::PopMatrix();
+                gl::Disable(RESCALE_NORMAL);
+            }
+        }
+    }
+    if let Kind::SnowGolem = k {
+        // SnowGolemRenderer.renderMore: the pumpkin on the head
+        unsafe { gl::PushMatrix() };
+        r.snow_golem.head.transform(0.0625);
+        let s = 0.625f32;
+        unsafe {
+            gl::Translatef(0.0, -0.34375, 0.0);
+            gl::Rotatef(90.0, 0.0, 1.0, 0.0);
+            gl::Scalef(s, -s, s);
+            gl::Color4f(bright, bright, bright, 1.0);
+        }
+        crate::equipment_render::item_in_hand(ctx, &mc_core::item::ItemStack::new(86, 1, 0), 0, None);
+        unsafe { gl::PopMatrix() };
     }
     if let Kind::Enderman { block, .. } = k {
         if block > 0 {
@@ -1516,9 +1663,41 @@ fn render_thrown(ctx: &mut Ctx, t: &mc_core::entity::ThrownEntity, d: (f64, f64,
     }
 }
 
+/// `ProjectileRenderer.render`: the fire charge sprite as a billboard, scaled 2.0 for a ghast's fireball and 0.5 for a
+/// blaze's small one (`ProjectileEntity.getLightLevel` is full bright).
+fn render_fireball(ctx: &mut Ctx, f: &mc_core::entity::FireballEntity, d: (f64, f64, f64), v: &View) {
+    ctx.bind_sprite(1, Some("fireball"));
+    let speed = fireball_scale(f.small);
+    unsafe {
+        gl::PushMatrix();
+        gl::Translatef(d.0 as f32, d.1 as f32, d.2 as f32);
+        gl::Enable(RESCALE_NORMAL);
+        gl::Scalef(speed / 1.0, speed / 1.0, speed / 1.0);
+        gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
+        gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
+        billboard_quad(0.0, 1.0, 1.0, 0.0);
+        gl::Disable(RESCALE_NORMAL);
+        gl::PopMatrix();
+    }
+}
+
+/// `new ProjectileRenderer(2.0F)` for `FireballEntity`, `(0.5F)` for `SmallFireballEntity`.
+fn fireball_scale(small: bool) -> f32 {
+    if small {
+        0.5
+    } else {
+        2.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fireball_scales() {
+        assert_eq!((fireball_scale(false), fireball_scale(true)), (2.0, 0.5));
+    }
 
     #[test]
     fn orb_sizes_follow_the_thresholds() {

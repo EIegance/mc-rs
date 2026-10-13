@@ -26,6 +26,7 @@ mod item_render;
 mod keys;
 mod lang;
 mod mining;
+mod mob_models;
 mod multiplayer;
 mod options;
 mod options_screens;

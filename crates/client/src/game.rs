@@ -908,6 +908,106 @@ impl Game {
                     }
                 }
             }
+            if matches!(mode, "row7" | "villagers") {
+                // villagers of each profession, a child, zombie villagers (the last shaking: a swing of 1200 + speed)
+                let prof = |n: i32| -> MobSetup { Box::new(move |m| m.vil.profession = n) };
+                let zv: fn() -> MobSetup = || Box::new(|m| m.zombie_villager = true);
+                row(
+                    w,
+                    &mut line,
+                    6.0,
+                    vec![
+                        (MobKind::Villager, prof(0), 0.6),
+                        (MobKind::Villager, prof(1), 0.0),
+                        (MobKind::Villager, prof(2), 0.0),
+                        (MobKind::Villager, prof(3), 0.0),
+                        (MobKind::Villager, prof(4), 0.0),
+                        (MobKind::Villager, prof(5), 0.0),
+                        (MobKind::Villager, Box::new(|m| m.age = -24000), 0.6),
+                        (MobKind::Zombie, zv(), 0.6),
+                        (MobKind::Zombie, Box::new(|m| m.zombie_villager = true), 1200.0),
+                        (MobKind::Zombie, Box::new(|m| {
+                            m.zombie_villager = true;
+                            m.zombie_baby = true;
+                        }), 0.6),
+                        (MobKind::Zombie, Box::new(|m| {
+                            m.zombie_villager = true;
+                            m.living.equipment[0] = Some(mc_core::item::ItemStack::new(267, 1, 0));
+                            m.living.equipment[3] = Some(mc_core::item::ItemStack::new(311, 1, 0));
+                            m.living.equipment[4] = Some(mc_core::item::ItemStack::new(310, 1, 0));
+                        }), 0.6),
+                    ],
+                );
+            }
+            if matches!(mode, "row8" | "golems") {
+                // iron golems (walking, attacking: 900, holding the rose: 1000, still) and a snow golem (a golem would
+                // attack a monster beside it)
+                row(
+                    w,
+                    &mut line,
+                    6.0,
+                    vec![
+                        (MobKind::IronGolem, nf(), 0.6),
+                        (MobKind::IronGolem, nf(), 900.0),
+                        (MobKind::IronGolem, nf(), 1000.0),
+                        (MobKind::IronGolem, nf(), 0.0),
+                        (MobKind::SnowGolem, nf(), 0.6),
+                    ],
+                );
+            }
+            if matches!(mode, "row10" | "pigmen") {
+                // pigmen with a golden sword (one a child, one hurt: 100), a wither skeleton
+                use mc_core::item::ItemStack;
+                row(
+                    w,
+                    &mut line,
+                    6.0,
+                    vec![
+                        (MobKind::ZombiePigman, Box::new(|m| m.living.equipment[0] = Some(ItemStack::new(283, 1, 0))), 0.6),
+                        (MobKind::ZombiePigman, Box::new(|m| m.living.equipment[0] = Some(ItemStack::new(283, 1, 0))), 100.0),
+                        (MobKind::ZombiePigman, Box::new(|m| {
+                            m.zombie_baby = true;
+                            m.living.equipment[0] = Some(ItemStack::new(283, 1, 0));
+                        }), 0.6),
+                        (MobKind::Skeleton, Box::new(|m| {
+                            m.skeleton_type = 1;
+                            m.living.equipment[0] = Some(ItemStack::new(272, 1, 0));
+                        }), 0.6),
+                    ],
+                );
+            }
+            if matches!(mode, "row9" | "nether") {
+                // blazes, magma cubes of three sizes, fireballs (a ghast's large one and a blaze's small), and two ghasts
+                // behind (the second with the shooting face: 1100)
+                use mc_core::entity::FireballEntity;
+                row(
+                    w,
+                    &mut line,
+                    6.0,
+                    vec![
+                        (MobKind::Blaze, nf(), 0.0),
+                        (MobKind::Blaze, nf(), 0.6),
+                        (MobKind::MagmaCube, Box::new(|m| m.slime.size = 1), 0.0),
+                        (MobKind::MagmaCube, Box::new(|m| m.slime.size = 2), 0.0),
+                        (MobKind::MagmaCube, Box::new(|m| m.slime.size = 3), 0.0),
+                    ],
+                );
+                for (i, small) in [false, true].into_iter().enumerate() {
+                    let (x, y, z) = (cx + 4.5 + i as f64 * 2.0, gy + 1.0, cz + 6.0);
+                    let mut f = FireballEntity::new(small, 1);
+                    f.base.set_position(x, y, z);
+                    if let Some(id) = w.add_entity_id(Entity::Fireball(f)) {
+                        line.push((id, (x, y, z), 0.0, -1.0, 0));
+                    }
+                }
+                for (i, special) in [0u8, 11].into_iter().enumerate() {
+                    let (x, y, z) = (cx - 4.0 + i as f64 * 8.0, gy + 2.0, cz + 14.0);
+                    let m = w.new_animal(MobKind::Ghast, x, y, z);
+                    if let Some(id) = w.add_entity_id(Entity::PathMob(m)) {
+                        line.push((id, (x, y, z), 180.0, 0.0, special));
+                    }
+                }
+            }
             if matches!(mode, "all" | "items") {
                 let z = if mode == "all" { 3.5 } else { 4.0 };
                 let stacks = [(1, 1, 0), (17, 12, 0), (276, 1, 0), (260, 30, 0), (50, 1, 0), (383, 1, 50)];
@@ -1019,6 +1119,12 @@ impl Game {
                         }
                     }
                     (8, Entity::Player(p)) => p.item_use_timer = 40,
+                    // 9 an iron golem attacking, 10 holding the rose, 11 a ghast with the shooting face, 12 a converting
+                    // zombie villager
+                    (9, Entity::PathMob(m)) => m.vil.golem_attack_ticks = 5,
+                    (10, Entity::PathMob(m)) => m.vil.golem_looking_ticks = 200,
+                    (11, Entity::PathMob(m)) => m.ghast.charging = 1,
+                    (12, Entity::PathMob(m)) => m.zombie_conversion = 100,
                     _ => {}
                 }
                 if special == 3 {

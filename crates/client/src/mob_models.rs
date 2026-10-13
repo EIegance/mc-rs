@@ -1,0 +1,635 @@
+//! The models of D159 from `client/render/model/entity`: `VillagerModel`, `ZombieVillagerModel`, `IronGolemModel`,
+//! `SnowGolemModel`, `GhastModel`, `MagmaCubeModel` and `BlazeModel`, with their `prepare` / `setupAnimation` /
+//! `render`. The state they read of the entity comes in through `Anim` (`golem`, `stretch`).
+
+// (the Java literals are kept as written)
+#![allow(clippy::approx_constant, clippy::manual_clamp)]
+
+use crate::entity_model::{Anim, Humanoid, HumanoidKind, Part, DEG};
+use mc_core::math_helper::{cos, sin};
+use mc_jvm::JavaRandom;
+use render_gl::gl;
+
+const PI: f32 = std::f32::consts::PI;
+const T64X32: (i32, i32) = (64, 32);
+const T64X64: (i32, i32) = (64, 64);
+
+/// What `IronGolemModel.prepare` reads of the golem: `getAttackTicksLeft`, `getLookingAtVillagerTicks` and the frame's
+/// `tickDelta`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GolemAnim {
+    pub attack_ticks: i32,
+    pub looking_ticks: i32,
+    pub partial: f32,
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// VillagerModel
+
+pub struct Villager {
+    pub head: Part,
+    pub body: Part,
+    pub arms: Part,
+    pub right_leg: Part,
+    pub left_leg: Part,
+}
+
+impl Villager {
+    /// `VillagerModel(reduction)`: `(reduction, 0.0F, 64, 64)`.
+    pub fn new(r: f32) -> Self {
+        Self::with(r, 0.0, T64X64)
+    }
+
+    /// `VillagerModel(reduction, pivotPoint, textureWidth, textureHeight)`.
+    pub fn with(r: f32, pivot: f32, t: (i32, i32)) -> Self {
+        let mut head = Part::new(t, 0, 0);
+        head.set_pos(0.0, 0.0 + pivot, 0.0);
+        head.tex(0, 0).add_box(-4.0, -10.0, -4.0, 8, 10, 8, r);
+        let mut nose = Part::new(t, 0, 0);
+        nose.set_pos(0.0, pivot - 2.0, 0.0);
+        nose.tex(24, 0).add_box(-1.0, -1.0, -6.0, 2, 4, 2, r);
+        head.children.push(nose);
+        let mut body = Part::new(t, 0, 0);
+        body.set_pos(0.0, 0.0 + pivot, 0.0);
+        body.tex(16, 20).add_box(-4.0, 0.0, -3.0, 8, 12, 6, r);
+        body.tex(0, 38).add_box(-4.0, 0.0, -3.0, 8, 18, 6, r + 0.5);
+        let mut arms = Part::new(t, 0, 0);
+        arms.set_pos(0.0, 0.0 + pivot + 2.0, 0.0);
+        arms.tex(44, 22).add_box(-8.0, -2.0, -2.0, 4, 8, 4, r);
+        arms.tex(44, 22).add_box(4.0, -2.0, -2.0, 4, 8, 4, r);
+        arms.tex(40, 38).add_box(-4.0, 2.0, -2.0, 8, 4, 4, r);
+        let mut right_leg = Part::new(t, 0, 22);
+        right_leg.set_pos(-2.0, 12.0 + pivot, 0.0);
+        right_leg.add_box(-2.0, 0.0, -2.0, 4, 12, 4, r);
+        let mut left_leg = Part::new(t, 0, 22);
+        left_leg.flipped = true;
+        left_leg.set_pos(2.0, 12.0 + pivot, 0.0);
+        left_leg.add_box(-2.0, 0.0, -2.0, 4, 12, 4, r);
+        Self { head, body, arms, right_leg, left_leg }
+    }
+
+    /// `VillagerModel.setupAnimation`.
+    pub fn setup(&mut self, a: &Anim) {
+        self.head.rotation_y = a.yaw / DEG;
+        self.head.rotation_x = a.pitch / DEG;
+        self.arms.y = 3.0;
+        self.arms.z = -1.0;
+        self.arms.rotation_x = -0.75;
+        self.right_leg.rotation_x = cos(a.walk * 0.6662) * 1.4 * a.speed * 0.5;
+        self.left_leg.rotation_x = cos(a.walk * 0.6662 + PI) * 1.4 * a.speed * 0.5;
+        self.right_leg.rotation_y = 0.0;
+        self.left_leg.rotation_y = 0.0;
+    }
+
+    /// `VillagerModel.render`.
+    pub fn render(&mut self, a: &Anim, scale: f32) {
+        self.setup(a);
+        self.head.render(scale);
+        self.body.render(scale);
+        self.right_leg.render(scale);
+        self.left_leg.render(scale);
+        self.arms.render(scale);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// ZombieVillagerModel
+
+/// `ZombieVillagerModel(reduction, rotationAngle, texture)` (`new ZombieVillagerModel()` is `(0, 0, false)`): a
+/// `HumanoidModel` of 64 x 32 (the armour models, `texture`) or 64 x 64 whose head is replaced. The arms are raised by
+/// `Humanoid`'s zombie `setupAnimation` (the same code).
+pub fn zombie_villager(r: f32, rotation_angle: f32, texture: bool) -> Humanoid {
+    let t = if texture { T64X32 } else { T64X64 };
+    let mut m = Humanoid::base(HumanoidKind::Zombie, r, 0.0, t.0, t.1);
+    if texture {
+        m.head = Part::new(t, 0, 0);
+        m.head.add_box(-4.0, -10.0, -4.0, 8, 6, 8, r);
+        m.head.set_pos(0.0, 0.0 + rotation_angle, 0.0);
+    } else {
+        m.head = Part::new(t, 0, 0);
+        m.head.set_pos(0.0, 0.0 + rotation_angle, 0.0);
+        m.head.tex(0, 32).add_box(-4.0, -10.0, -4.0, 8, 10, 8, r);
+        m.head.tex(24, 32).add_box(-1.0, -3.0, -6.0, 2, 4, 2, r);
+    }
+    m
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// IronGolemModel
+
+pub struct IronGolem {
+    pub head: Part,
+    pub body: Part,
+    pub right_arm: Part,
+    pub left_arm: Part,
+    pub right_leg: Part,
+    pub left_leg: Part,
+}
+
+/// `IronGolemModel.getRotation(rotation, tickDelta)` (its second parameter is the period).
+pub fn golem_rotation(rotation: f32, period: f32) -> f32 {
+    ((rotation % period - period * 0.5).abs() - period * 0.25) / (period * 0.25)
+}
+
+impl IronGolem {
+    /// `IronGolemModel()` = `(0.0F, -7.0F)`: the first parameter (named `pivotPoint` in these mappings) is the box
+    /// inflation, the second (`reduction`) the vertical offset.
+    pub fn new() -> Self {
+        let (r, off) = (0.0f32, -7.0f32);
+        let t = (128, 128);
+        let mut head = Part::new(t, 0, 0);
+        head.set_pos(0.0, 0.0 + off, -2.0);
+        head.tex(0, 0).add_box(-4.0, -12.0, -5.5, 8, 10, 8, r);
+        head.tex(24, 0).add_box(-1.0, -5.0, -7.5, 2, 4, 2, r);
+        let mut body = Part::new(t, 0, 0);
+        body.set_pos(0.0, 0.0 + off, 0.0);
+        body.tex(0, 40).add_box(-9.0, -2.0, -6.0, 18, 12, 11, r);
+        body.tex(0, 70).add_box(-4.5, 10.0, -3.0, 9, 5, 6, r + 0.5);
+        let mut right_arm = Part::new(t, 0, 0);
+        right_arm.set_pos(0.0, -7.0, 0.0);
+        right_arm.tex(60, 21).add_box(-13.0, -2.5, -3.0, 4, 30, 6, r);
+        let mut left_arm = Part::new(t, 0, 0);
+        left_arm.set_pos(0.0, -7.0, 0.0);
+        left_arm.tex(60, 58).add_box(9.0, -2.5, -3.0, 4, 30, 6, r);
+        let mut right_leg = Part::new(t, 0, 22);
+        right_leg.set_pos(-4.0, 18.0 + off, 0.0);
+        right_leg.tex(37, 0).add_box(-3.5, -3.0, -3.0, 6, 16, 5, r);
+        let mut left_leg = Part::new(t, 0, 22);
+        left_leg.flipped = true;
+        left_leg.tex(60, 0).set_pos(5.0, 18.0 + off, 0.0);
+        left_leg.add_box(-3.5, -3.0, -3.0, 6, 16, 5, r);
+        Self { head, body, right_arm, left_arm, right_leg, left_leg }
+    }
+
+    /// `IronGolemModel.prepare`: the arms (attacking, holding the rose, walking).
+    pub fn prepare(&mut self, a: &Anim) {
+        let g = a.golem;
+        let attack = g.attack_ticks;
+        if attack > 0 {
+            self.right_arm.rotation_x = -2.0 + 1.5 * golem_rotation(attack as f32 - g.partial, 10.0);
+            self.left_arm.rotation_x = -2.0 + 1.5 * golem_rotation(attack as f32 - g.partial, 10.0);
+        } else {
+            let looking = g.looking_ticks;
+            if looking > 0 {
+                self.right_arm.rotation_x = -0.8 + 0.025 * golem_rotation(looking as f32, 70.0);
+                self.left_arm.rotation_x = 0.0;
+            } else {
+                self.right_arm.rotation_x = (-0.2 + 1.5 * golem_rotation(a.walk, 13.0)) * a.speed;
+                self.left_arm.rotation_x = (-0.2 - 1.5 * golem_rotation(a.walk, 13.0)) * a.speed;
+            }
+        }
+    }
+
+    /// `IronGolemModel.setupAnimation`.
+    pub fn setup(&mut self, a: &Anim) {
+        self.head.rotation_y = a.yaw / DEG;
+        self.head.rotation_x = a.pitch / DEG;
+        self.right_leg.rotation_x = -1.5 * golem_rotation(a.walk, 13.0) * a.speed;
+        self.left_leg.rotation_x = 1.5 * golem_rotation(a.walk, 13.0) * a.speed;
+        self.right_leg.rotation_y = 0.0;
+        self.left_leg.rotation_y = 0.0;
+    }
+
+    /// `IronGolemModel.render` (`prepare` has run).
+    pub fn render(&mut self, a: &Anim, scale: f32) {
+        self.prepare(a);
+        self.setup(a);
+        self.head.render(scale);
+        self.body.render(scale);
+        self.right_leg.render(scale);
+        self.left_leg.render(scale);
+        self.right_arm.render(scale);
+        self.left_arm.render(scale);
+    }
+}
+
+impl Default for IronGolem {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// SnowGolemModel
+
+pub struct SnowGolem {
+    pub top: Part,
+    pub bottom: Part,
+    pub head: Part,
+    pub right_arm: Part,
+    pub left_arm: Part,
+}
+
+impl SnowGolem {
+    pub fn new() -> Self {
+        let var1 = 4.0f32;
+        let var2 = 0.0f32;
+        let mut head = Part::new(T64X64, 0, 0);
+        head.add_box(-4.0, -8.0, -4.0, 8, 8, 8, var2 - 0.5);
+        head.set_pos(0.0, 0.0 + var1, 0.0);
+        let mut right_arm = Part::new(T64X64, 32, 0);
+        right_arm.add_box(-1.0, 0.0, -1.0, 12, 2, 2, var2 - 0.5);
+        right_arm.set_pos(0.0, 0.0 + var1 + 9.0 - 7.0, 0.0);
+        let mut left_arm = Part::new(T64X64, 32, 0);
+        left_arm.add_box(-1.0, 0.0, -1.0, 12, 2, 2, var2 - 0.5);
+        left_arm.set_pos(0.0, 0.0 + var1 + 9.0 - 7.0, 0.0);
+        let mut top = Part::new(T64X64, 0, 16);
+        top.add_box(-5.0, -10.0, -5.0, 10, 10, 10, var2 - 0.5);
+        top.set_pos(0.0, 0.0 + var1 + 9.0, 0.0);
+        let mut bottom = Part::new(T64X64, 0, 36);
+        bottom.add_box(-6.0, -12.0, -6.0, 12, 12, 12, var2 - 0.5);
+        bottom.set_pos(0.0, 0.0 + var1 + 20.0, 0.0);
+        Self { top, bottom, head, right_arm, left_arm }
+    }
+
+    /// `SnowGolemModel.setupAnimation`.
+    pub fn setup(&mut self, a: &Anim) {
+        self.head.rotation_y = a.yaw / DEG;
+        self.head.rotation_x = a.pitch / DEG;
+        self.top.rotation_y = a.yaw / DEG * 0.25;
+        let var8 = sin(self.top.rotation_y);
+        let var9 = cos(self.top.rotation_y);
+        self.right_arm.rotation_z = 1.0;
+        self.left_arm.rotation_z = -1.0;
+        self.right_arm.rotation_y = 0.0 + self.top.rotation_y;
+        self.left_arm.rotation_y = PI + self.top.rotation_y;
+        self.right_arm.x = var9 * 5.0;
+        self.right_arm.z = -var8 * 5.0;
+        self.left_arm.x = -var9 * 5.0;
+        self.left_arm.z = var8 * 5.0;
+    }
+
+    /// `SnowGolemModel.render`.
+    pub fn render(&mut self, a: &Anim, scale: f32) {
+        self.setup(a);
+        self.top.render(scale);
+        self.bottom.render(scale);
+        self.head.render(scale);
+        self.right_arm.render(scale);
+        self.left_arm.render(scale);
+    }
+}
+
+impl Default for SnowGolem {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// GhastModel
+
+pub struct Ghast {
+    pub body: Part,
+    pub tentacles: [Part; 9],
+}
+
+impl Ghast {
+    pub fn new() -> Self {
+        let var1 = -16i32;
+        let mut body = Part::new(T64X32, 0, 0);
+        body.add_box(-8.0, -8.0, -8.0, 16, 16, 16, 0.0);
+        body.y += (24 + var1) as f32;
+        let random = JavaRandom::new(1660);
+        let tentacles = std::array::from_fn(|i| {
+            let i = i as i32;
+            let mut t = Part::new(T64X32, 0, 0);
+            let var4 = (((i % 3) as f32 - (i / 3 % 2) as f32 * 0.5 + 0.25) / 2.0 * 2.0 - 1.0) * 5.0;
+            let var5 = ((i / 3) as f32 / 2.0 * 2.0 - 1.0) * 5.0;
+            let var6 = random.next_int_bounded(7) + 8;
+            t.add_box(-1.0, 0.0, -1.0, 2, var6, 2, 0.0);
+            t.x = var4;
+            t.z = var5;
+            t.y = (31 + var1) as f32;
+            t
+        });
+        Self { body, tentacles }
+    }
+
+    /// `GhastModel.setupAnimation`.
+    pub fn setup(&mut self, a: &Anim) {
+        for (i, t) in self.tentacles.iter_mut().enumerate() {
+            t.rotation_x = 0.2 * sin(a.bob * 0.3 + i as f32) + 0.4;
+        }
+    }
+
+    /// `GhastModel.render`.
+    pub fn render(&mut self, a: &Anim, scale: f32) {
+        self.setup(a);
+        unsafe {
+            gl::PushMatrix();
+            gl::Translatef(0.0, 0.6, 0.0);
+        }
+        self.body.render(scale);
+        for t in &self.tentacles {
+            t.render(scale);
+        }
+        unsafe { gl::PopMatrix() };
+    }
+}
+
+impl Default for Ghast {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// MagmaCubeModel
+
+pub struct MagmaCube {
+    pub slices: [Part; 8],
+    pub body: Part,
+}
+
+impl MagmaCube {
+    pub fn new() -> Self {
+        let slices = std::array::from_fn(|i| {
+            let i = i as i32;
+            let (mut u, mut v) = (0, i);
+            if i == 2 {
+                u = 24;
+                v = 10;
+            } else if i == 3 {
+                u = 24;
+                v = 19;
+            }
+            let mut s = Part::new(T64X32, u, v);
+            s.add_box(-4.0, (16 + i) as f32, -4.0, 8, 1, 8, 0.0);
+            s
+        });
+        let mut body = Part::new(T64X32, 0, 16);
+        body.add_box(-2.0, 18.0, -2.0, 4, 4, 4, 0.0);
+        Self { slices, body }
+    }
+
+    /// `MagmaCubeModel.prepare`: the slices spread with the interpolated stretch.
+    pub fn prepare(&mut self, a: &Anim) {
+        let mut var6 = a.stretch;
+        if var6 < 0.0 {
+            var6 = 0.0;
+        }
+        for (i, s) in self.slices.iter_mut().enumerate() {
+            s.y = -((4 - i as i32) as f32) * var6 * 1.7;
+        }
+    }
+
+    /// `MagmaCubeModel.render` (`prepare` first, as `LivingEntityRenderer` calls it).
+    pub fn render(&mut self, a: &Anim, scale: f32) {
+        self.prepare(a);
+        self.body.render(scale);
+        for s in &self.slices {
+            s.render(scale);
+        }
+    }
+}
+
+impl Default for MagmaCube {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// BlazeModel
+
+pub struct Blaze {
+    pub rods: [Part; 12],
+    pub head: Part,
+}
+
+impl Blaze {
+    pub fn new() -> Self {
+        let rods = std::array::from_fn(|_| {
+            let mut r = Part::new(T64X32, 0, 16);
+            r.add_box(0.0, 0.0, 0.0, 2, 8, 2, 0.0);
+            r
+        });
+        let mut head = Part::new(T64X32, 0, 0);
+        head.add_box(-4.0, -4.0, -4.0, 8, 8, 8, 0.0);
+        Self { rods, head }
+    }
+
+    /// `BlazeModel.setupAnimation`: three rings of rods turning at different speeds, and the head.
+    pub fn setup(&mut self, a: &Anim) {
+        let bob = a.bob;
+        let mut var8 = bob * PI * -0.1;
+        for i in 0..4 {
+            self.rods[i].y = -2.0 + cos((i as f32 * 2.0 + bob) * 0.25);
+            self.rods[i].x = cos(var8) * 9.0;
+            self.rods[i].z = sin(var8) * 9.0;
+            var8 += (std::f64::consts::PI / 2.0) as f32;
+        }
+        let mut var10 = (std::f64::consts::PI / 4.0) as f32 + bob * PI * 0.03;
+        for i in 4..8 {
+            self.rods[i].y = 2.0 + cos((i as f32 * 2.0 + bob) * 0.25);
+            self.rods[i].x = cos(var10) * 7.0;
+            self.rods[i].z = sin(var10) * 7.0;
+            var10 += (std::f64::consts::PI / 2.0) as f32;
+        }
+        let mut var11 = 0.47123894f32 + bob * PI * -0.05;
+        for i in 8..12 {
+            self.rods[i].y = 11.0 + cos((i as f32 * 1.5 + bob) * 0.5);
+            self.rods[i].x = cos(var11) * 5.0;
+            self.rods[i].z = sin(var11) * 5.0;
+            var11 += (std::f64::consts::PI / 2.0) as f32;
+        }
+        self.head.rotation_y = a.yaw / DEG;
+        self.head.rotation_x = a.pitch / DEG;
+    }
+
+    /// `BlazeModel.render`.
+    pub fn render(&mut self, a: &Anim, scale: f32) {
+        self.setup(a);
+        self.head.render(scale);
+        for r in &self.rods {
+            r.render(scale);
+        }
+    }
+}
+
+impl Default for Blaze {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-5
+    }
+
+    /// The villager: the head (0,0) -4..4 x -10..0, the nose child at (0,-2,0) with `addBox(-1, -1, -6, 2, 4, 2)`, the
+    /// body's second (coat) box inflated by 0.5, the arms' three boxes and the mirrored left leg.
+    #[test]
+    fn villager_boxes() {
+        let v = Villager::new(0.0);
+        assert_eq!(v.head.boxes[0].min, [-4.0, -10.0, -4.0]);
+        assert_eq!(v.head.boxes[0].max, [4.0, 0.0, 4.0]);
+        let nose = &v.head.children[0];
+        assert_eq!((nose.x, nose.y, nose.z), (0.0, -2.0, 0.0));
+        assert_eq!(nose.boxes[0].min, [-1.0, -1.0, -6.0]);
+        assert_eq!(nose.boxes[0].max, [1.0, 3.0, -4.0]);
+        // the nose's texture offset (24, 0): its front face (z min) is u 26..28, v 2..6 of the 64 x 64 sheet
+        assert_eq!(nose.boxes[0].quads[4].uv[1], [26.0 / 64.0, 2.0 / 64.0]);
+        assert_eq!(v.body.boxes.len(), 2);
+        assert_eq!(v.body.boxes[0].max, [4.0, 12.0, 3.0]);
+        // the coat: 8 x 18 x 6 inflated by 0.5
+        assert_eq!(v.body.boxes[1].quads[4].pos[0], [4.5, -0.5, -3.5]);
+        assert_eq!(v.body.boxes[1].quads[4].uv[1], [6.0 / 64.0, 44.0 / 64.0]);
+        assert_eq!(v.arms.boxes.len(), 3);
+        assert_eq!(v.arms.boxes[0].min, [-8.0, -2.0, -2.0]);
+        assert_eq!(v.arms.boxes[1].min, [4.0, -2.0, -2.0]);
+        assert_eq!(v.arms.boxes[2].min, [-4.0, 2.0, -2.0]);
+        assert_eq!((v.arms.x, v.arms.y), (0.0, 2.0));
+        assert_eq!((v.right_leg.x, v.right_leg.y, v.left_leg.x), (-2.0, 12.0, 2.0));
+        // a flipped left leg swaps its x extent
+        assert_eq!(v.left_leg.boxes[0].quads[4].pos[0], [-2.0, 12.0, -2.0]);
+        assert_eq!(v.right_leg.boxes[0].quads[4].pos[0], [2.0, 0.0, -2.0]);
+    }
+
+    /// `setupAnimation`: the folded arms are fixed at (y 3, z -1, -0.75 rad); the legs swing at half the biped's amplitude.
+    #[test]
+    fn villager_animation() {
+        let mut v = Villager::new(0.0);
+        v.setup(&Anim { walk: 1.0, speed: 1.0, yaw: 90.0, pitch: 45.0, ..Default::default() });
+        assert_eq!((v.arms.y, v.arms.z, v.arms.rotation_x), (3.0, -1.0, -0.75));
+        assert!(near(v.head.rotation_y, std::f32::consts::FRAC_PI_2) && near(v.head.rotation_x, std::f32::consts::FRAC_PI_4));
+        assert!(near(v.right_leg.rotation_x, cos(0.6662) * 0.7));
+        assert!(near(v.left_leg.rotation_x, cos(0.6662 + PI) * 0.7));
+    }
+
+    /// The zombie villager's head: two boxes on the 64 x 64 sheet at (0,32) and (24,32); the armour variant one 8 x 6 x 8
+    /// box on 64 x 32.
+    #[test]
+    fn zombie_villager_heads() {
+        let z = zombie_villager(0.0, 0.0, false);
+        assert_eq!(z.head.boxes.len(), 2);
+        assert_eq!(z.head.boxes[0].min, [-4.0, -10.0, -4.0]);
+        assert_eq!(z.head.boxes[1].min, [-1.0, -3.0, -6.0]);
+        assert_eq!(z.head.boxes[1].quads[4].uv[1], [26.0 / 64.0, 34.0 / 64.0]);
+        let a = zombie_villager(1.0, 0.0, true);
+        assert_eq!(a.head.boxes.len(), 1);
+        assert_eq!(a.head.boxes[0].max, [4.0, -4.0, 4.0]);
+        assert_eq!(a.head.boxes[0].quads[4].pos[0], [5.0, -11.0, -5.0]);
+        assert_eq!(a.head.tex_h, 32.0);
+    }
+
+    #[test]
+    fn iron_golem_boxes() {
+        let g = IronGolem::new();
+        assert_eq!((g.head.x, g.head.y, g.head.z), (0.0, -7.0, -2.0));
+        assert_eq!(g.head.boxes[0].min, [-4.0, -12.0, -5.5]);
+        assert_eq!(g.head.boxes[1].min, [-1.0, -5.0, -7.5]);
+        assert_eq!(g.body.boxes[0].max, [9.0, 10.0, 5.0]);
+        assert_eq!(g.body.boxes[1].quads[4].pos[0], [5.0, 9.5, -3.5]);
+        assert_eq!((g.right_arm.y, g.left_arm.y), (-7.0, -7.0));
+        assert_eq!(g.right_arm.boxes[0].min, [-13.0, -2.5, -3.0]);
+        assert_eq!(g.right_arm.boxes[0].max, [-9.0, 27.5, 3.0]);
+        assert_eq!(g.left_arm.boxes[0].min, [9.0, -2.5, -3.0]);
+        assert_eq!((g.right_leg.x, g.right_leg.y, g.left_leg.x, g.left_leg.y), (-4.0, 11.0, 5.0, 11.0));
+        assert_eq!(g.right_leg.boxes[0].max, [2.5, 13.0, 2.0]);
+        assert_eq!(g.right_leg.tex_w, 128.0);
+        // the leg texture offsets: 37,0 and 60,0 -> the front face starts at u + 5
+        assert_eq!(g.right_leg.boxes[0].quads[4].uv[1], [42.0 / 128.0, 5.0 / 128.0]);
+        assert_eq!(g.left_leg.boxes[0].quads[4].uv[3], [(60.0 + 5.0 + 6.0) / 128.0, 5.0 / 128.0]);
+    }
+
+    /// The rotation helper is a triangle wave of period 13 (10 for the attack) between -1 and 1.
+    #[test]
+    fn iron_golem_arm_states() {
+        assert!(near(golem_rotation(13.0 * 0.5, 13.0), -1.0 + 0.0) || near(golem_rotation(6.5, 13.0), -1.0));
+        assert!(near(golem_rotation(0.0, 13.0), 1.0));
+        let mut g = IronGolem::new();
+        // walking at rest: both arms hang (speed 0)
+        g.prepare(&Anim::default());
+        assert_eq!((g.right_arm.rotation_x, g.left_arm.rotation_x), (0.0, 0.0));
+        // attacking: both arms up, -2 + 1.5 * wave(ticks - tickDelta, 10)
+        g.prepare(&Anim { golem: GolemAnim { attack_ticks: 10, looking_ticks: 0, partial: 0.5 }, ..Default::default() });
+        assert!(near(g.right_arm.rotation_x, -2.0 + 1.5 * golem_rotation(9.5, 10.0)));
+        assert_eq!(g.right_arm.rotation_x, g.left_arm.rotation_x);
+        // holding the rose: the right arm raised by -0.8 + 0.025 * wave(ticks, 70), the left at 0
+        g.prepare(&Anim { golem: GolemAnim { attack_ticks: 0, looking_ticks: 70, partial: 0.0 }, ..Default::default() });
+        assert!(near(g.right_arm.rotation_x, -0.8 + 0.025 * golem_rotation(70.0, 70.0)));
+        assert_eq!(g.left_arm.rotation_x, 0.0);
+    }
+
+    #[test]
+    fn snow_golem_boxes() {
+        let s = SnowGolem::new();
+        // every box is 0.5 smaller on each side
+        assert_eq!(s.head.boxes[0].quads[4].pos[0], [3.5, -7.5, -3.5]);
+        assert_eq!((s.head.y, s.top.y, s.bottom.y, s.right_arm.y), (4.0, 13.0, 24.0, 6.0));
+        assert_eq!(s.right_arm.boxes[0].max, [11.0, 2.0, 1.0]);
+        assert_eq!(s.top.boxes[0].min, [-5.0, -10.0, -5.0]);
+        assert_eq!(s.bottom.boxes[0].max, [6.0, 0.0, 6.0]);
+        let mut s = s;
+        s.setup(&Anim { yaw: 40.0, ..Default::default() });
+        assert!(near(s.top.rotation_y, 40.0 / DEG * 0.25));
+        assert_eq!((s.right_arm.rotation_z, s.left_arm.rotation_z), (1.0, -1.0));
+        assert!(near(s.right_arm.x, cos(s.top.rotation_y) * 5.0) && near(s.left_arm.x, -cos(s.top.rotation_y) * 5.0));
+    }
+
+    /// The ghast: a 16 cube lifted 8, nine tentacles on a 3 x 3 grid at y 15 whose lengths come from `Random(1660)`.
+    #[test]
+    fn ghast_layout() {
+        let g = Ghast::new();
+        assert_eq!(g.body.y, 8.0);
+        assert_eq!(g.body.boxes[0].min, [-8.0, -8.0, -8.0]);
+        assert_eq!(g.tentacles[0].y, 15.0);
+        // i = 0: x = ((0 - 0 + 0.25) / 2 * 2 - 1) * 5 = -3.75, z = -5; i = 4: x = (1 - 0.5 + 0.25) - 1 -> -1.25, z = 0
+        assert_eq!((g.tentacles[0].x, g.tentacles[0].z), (-3.75, -5.0));
+        assert_eq!((g.tentacles[4].x, g.tentacles[4].z), (-1.25, 0.0));
+        assert_eq!((g.tentacles[8].x, g.tentacles[8].z), (6.25, 5.0));
+        let r = JavaRandom::new(1660);
+        for t in &g.tentacles {
+            let len = r.next_int_bounded(7) + 8;
+            assert_eq!(t.boxes[0].max, [1.0, len as f32, 1.0]);
+            assert!((8..=14).contains(&len));
+        }
+        let mut g = g;
+        g.setup(&Anim { bob: 0.0, ..Default::default() });
+        assert!(near(g.tentacles[0].rotation_x, 0.4));
+        assert!(near(g.tentacles[3].rotation_x, 0.2 * (3.0f32).sin() + 0.4));
+    }
+
+    /// The magma cube: eight 1-high slices (the third and fourth at other texture offsets) and a 4 cube core; the
+    /// slices spread by the stretch.
+    #[test]
+    fn magma_cube_layout() {
+        let mut m = MagmaCube::new();
+        assert_eq!(m.slices[0].boxes[0].min, [-4.0, 16.0, -4.0]);
+        assert_eq!(m.slices[7].boxes[0].min, [-4.0, 23.0, -4.0]);
+        assert_eq!(m.slices[7].boxes[0].max, [4.0, 24.0, 4.0]);
+        assert_eq!(m.body.boxes[0].min, [-2.0, 18.0, -2.0]);
+        // slice 2 reads (24, 10), slice 3 (24, 19), the others (0, i): the top face starts at u + depth
+        assert_eq!(m.slices[2].boxes[0].quads[2].uv[1], [(24.0 + 8.0) / 64.0, 10.0 / 32.0]);
+        assert_eq!(m.slices[3].boxes[0].quads[2].uv[1], [(24.0 + 8.0) / 64.0, 19.0 / 32.0]);
+        assert_eq!(m.slices[5].boxes[0].quads[2].uv[1], [8.0 / 64.0, 5.0 / 32.0]);
+        m.prepare(&Anim { stretch: 1.0, ..Default::default() });
+        assert!(near(m.slices[0].y, -4.0 * 1.7) && near(m.slices[4].y, 0.0) && near(m.slices[7].y, 3.0 * 1.7));
+        // a negative stretch is clamped to 0
+        m.prepare(&Anim { stretch: -0.5, ..Default::default() });
+        assert!(m.slices.iter().all(|s| s.y == 0.0));
+    }
+
+    /// The blaze's rods: ring 0 (rods 0-3) at radius 9, y around -2; ring 1 at 7, y around 2; ring 2 at 5, y around 11.
+    #[test]
+    fn blaze_rods() {
+        let mut b = Blaze::new();
+        assert_eq!(b.rods[0].boxes[0].max, [2.0, 8.0, 2.0]);
+        assert_eq!(b.head.boxes[0].min, [-4.0, -4.0, -4.0]);
+        b.setup(&Anim { bob: 0.0, ..Default::default() });
+        assert!(near(b.rods[0].x, 9.0) && near(b.rods[0].z, 0.0) && near(b.rods[0].y, -1.0));
+        // the next rod of the ring is a quarter turn on
+        assert!(near(b.rods[1].x, 0.0) && near(b.rods[1].z, 9.0));
+        assert!(near(b.rods[4].x, cos(std::f32::consts::FRAC_PI_4) * 7.0) && near(b.rods[4].y, 2.0 + cos(2.0)));
+        assert!(near(b.rods[8].x, cos(0.47123894) * 5.0) && near(b.rods[8].y, 11.0 + cos(8.0 * 1.5 * 0.5)));
+        b.setup(&Anim { bob: 10.0, yaw: 20.0, pitch: -10.0, ..Default::default() });
+        assert!(near(b.rods[0].x, cos(10.0 * PI * -0.1) * 9.0));
+        assert!(near(b.head.rotation_y, 20.0 / DEG) && near(b.head.rotation_x, -10.0 / DEG));
+    }
+}
