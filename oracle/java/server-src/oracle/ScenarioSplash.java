@@ -56,5 +56,11 @@ final class ScenarioSplash extends Scenario {
             }
             if (i == g + 2) PotionUtil.use(c, 373, 1, THROWS[k][0]);
         }
+        // a potion and a glass bottle used on a block (their useOn does nothing; the client's air packet is not sent)
+        int px = net.minecraft.util.math.MathHelper.floor(c.p.x), py = net.minecraft.util.math.MathHelper.floor(c.p.y), pz = net.minecraft.util.math.MathHelper.floor(c.p.z);
+        if (i == 770) PotionUtil.give(c, 0, 373, 1, 16389);
+        if (i == 772) PlayerProbe.queue(c.conn, c.lines, i, PlayerProbe.use(px, py - 1, pz + 1, 1, 373, 1, 16389, 0.5F, 1.0F, 0.5F));
+        if (i == 776) PotionUtil.give(c, 0, 374, 1, 0);
+        if (i == 778) PlayerProbe.queue(c.conn, c.lines, i, PlayerProbe.use(px, py - 1, pz + 1, 1, 374, 1, 0, 0.5F, 1.0F, 0.5F));
     }
 }
