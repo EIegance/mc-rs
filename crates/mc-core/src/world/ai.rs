@@ -268,6 +268,14 @@ fn can_walk_through(w: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
 }
 
 impl World {
+    /// `PathFinder.getBlockingType(entity, x, y, z, bounds, canFloat, canOpenDoors, canWalkThroughDoors)` as a caller outside a
+    /// search makes it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pathfinder_blocking_type(&mut self, e: &EntityBase, x: i32, y: i32, z: i32, bounds: (i32, i32, i32), can_float: bool, can_open_doors: bool, can_walk_through_doors: bool) -> i32 {
+        let s = Search { nodes: Vec::new(), by_hash: std::collections::HashMap::new(), heap: Vec::new(), can_float, can_open_doors, can_walk_through_doors };
+        self.blocking_type(e, &s, x, y, z, bounds)
+    }
+
     /// `PathFinder.getBlockingType`: 0 blocked, 1 open, 2 open with water / a trapdoor, -1 water when floating, -2
     /// lava, -3 rails (from off rails) / fences / gates / walls, -4 a closed trapdoor.
     fn blocking_type(&mut self, e: &EntityBase, s: &Search, x: i32, y: i32, z: i32, bounds: (i32, i32, i32)) -> i32 {

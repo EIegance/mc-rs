@@ -71,6 +71,7 @@ pub use tick::Weather;
 mod rails;
 mod vehicles;
 mod boats;
+mod pig_ride;
 pub use vehicles::is_rail;
 
 /// `LightType`.

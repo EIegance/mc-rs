@@ -596,6 +596,7 @@ impl World {
                 self.living_sound(e, s.step_sound, s.volume * 0.5f32, s.pitch * 0.75f32);
             }
         }
+        assert!(e.rider.is_none() || d <= 0, "the fall of a ridden mob (the rider takes it too) is not ported");
         if let Some(fuse) = l.creeper_fuse.as_mut() {
             // CreeperEntity.takeFallDamage: the fall feeds the fuse, at most fuseTime - 5
             *fuse = (*fuse as f32 + distance * 1.5f32) as i32;
@@ -884,7 +885,7 @@ impl World {
     }
 
     /// `LivingEntity.moveRelative` (travel), for an entity with the new AI (`aiEnabled`), not a player.
-    fn living_travel(&mut self, e: &mut EntityBase, l: &mut LivingBase, sideways: f32, forwards: f32, pt: Option<super::PlayerTravel>) {
+    pub(super) fn living_travel(&mut self, e: &mut EntityBase, l: &mut LivingBase, sideways: f32, forwards: f32, pt: Option<super::PlayerTravel>) {
         match pt {
             // PlayerEntity.moveRelative: flying (no vehicle) uses the fly speed in the air and damps vertical speed by 0.6
             Some(p) if p.flying => {
@@ -1665,7 +1666,7 @@ impl World {
             MobKind::Pig => vec![
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger { speed: 1.25, target: (0.0, 0.0, 0.0) }),
-                (2, Goal::PlayerControl),
+                (2, Goal::PlayerControl { speed: 0.0, moving: false, moving_ticks: 0, max_moving_ticks: 0 }),
                 (3, Goal::AnimalBreed { speed: 1.0, mate: None, timer: 0 }),
                 (4, Goal::Tempt { delay: 0, speed: 1.2, item: 398, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
                 (4, Goal::Tempt { delay: 0, speed: 1.2, item: 391, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
@@ -2606,6 +2607,7 @@ impl World {
                 Goal::FollowOwner { .. } | Goal::WolfBeg { .. } => {
                     self.pets_goal_tick(e, l, nav, look, &mut g.goals[i].1, ax);
                 }
+                Goal::PlayerControl { .. } => self.player_control_tick(e, l, m, &mut g.goals[i].1),
                 Goal::ProjectileAttack { target, ticks_until_next_attack, speed, seen_target_ticks, min_cooldown, max_cooldown, attack_range } => {
                     let t = target.expect("active with a target");
                     let (tx, ty, tz, eye, min_y, _) = self.target_body(t).expect("a ranged attack's target that left the world is not ported");
@@ -2889,8 +2891,8 @@ impl World {
                 true
             }
             // no rider; not in love; an adult
-            // no rider
-            Goal::PlayerControl => false,
+            // a player rides it and holds a carrot on a stick (or the boost runs)
+            Goal::PlayerControl { moving, .. } => self.player_control_can_start(e, l, *moving),
             Goal::AnimalBreed { mate, .. } => {
                 if ax.in_love <= 0 {
                     return false;
@@ -3084,6 +3086,7 @@ impl World {
                 *look_time > 0
             }
             Goal::Swim => l.in_water || self.is_in_lava(e),
+            Goal::PlayerControl { moving, .. } => self.player_control_can_start(e, l, *moving),
             Goal::Sit | Goal::Pounce { .. } | Goal::FollowOwner { .. } | Goal::WolfBeg { .. } => self.pets_goal_should_continue(e, l, nav, goal, ax),
             // Goal.shouldContinue: canStart again
             Goal::CreeperIgnite { .. } => self.creeper_ignite_can_start(e, l, ax),
@@ -3107,6 +3110,10 @@ impl World {
                 *timer = 0;
             }
             Goal::FollowParent { parent, .. } => *parent = None,
+            Goal::PlayerControl { speed, moving, .. } => {
+                *moving = false;
+                *speed = 0.0;
+            }
             Goal::Tempt { delay, player, active, in_water, .. } => {
                 *player = None;
                 nav.path = None;
@@ -3132,6 +3139,7 @@ impl World {
         match goal {
             Goal::Sit | Goal::Pounce { .. } | Goal::FollowOwner { .. } | Goal::WolfBeg { .. } => self.pets_goal_start(e, l, nav, goal, ax),
             Goal::AnimalBreed { .. } => {}
+            Goal::PlayerControl { speed, .. } => *speed = 0.0,
             Goal::FollowParent { delay, .. } => *delay = 0,
             Goal::Tempt { player, target, active, in_water, .. } => {
                 let (x, y, z, _) = self.player_state(player.expect("started with a player"));

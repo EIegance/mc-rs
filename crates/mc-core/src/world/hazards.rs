@@ -198,6 +198,12 @@ impl World {
                 }
             }
             p.base.on_fire_timer = 0;
+            // a rider of a living entity is thrown off when its head is under water
+            if let Some(v) = p.base.vehicle {
+                if matches!(self.entity_map.get(&v), Some(Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_))) {
+                    self.player_start_riding(p, None);
+                }
+            }
         } else {
             p.living.breath = 300;
         }

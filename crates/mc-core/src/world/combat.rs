@@ -57,7 +57,7 @@ impl World {
             knockback += 1;
         }
         if dmg > 0.0 || extra > 0.0 {
-            let crit = p.base.fall_distance > 0.0 && !p.base.on_ground && !self.is_climbing(&p.base, &p.living) && !p.living.in_water;
+            let crit = p.base.fall_distance > 0.0 && !p.base.on_ground && !self.is_climbing(&p.base, &p.living) && !p.living.in_water && p.base.vehicle.is_none();
             if crit && dmg > 0.0 {
                 dmg *= 1.5f32;
             }
@@ -274,7 +274,11 @@ impl World {
         // PigEntity.interactMob: a saddled pig that nobody else rides is ridden by the player
         let pig_saddled = matches!(m.living.loot, Loot::Pig { saddled: true });
         let pig_baby = m.living.baby;
-        assert!(!(kind == MobKind::Pig && pig_saddled), "riding a pig is not ported");
+        if kind == MobKind::Pig && pig_saddled && (m.base.rider.is_none() || m.base.rider == Some(p.base.id)) {
+            // PigEntity.interactMob: a saddled pig that nobody else rides is ridden by the player
+            self.player_start_riding(p, Some(target));
+            return;
+        }
         assert!(held != Some(383), "spawn eggs on mobs are not ported");
         // the held item's interact(player, living): SaddleItem on a pig (true for any pig). In creative it works on a
         // copy of the stack, so nothing is used up.

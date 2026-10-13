@@ -677,7 +677,8 @@ pub enum Goal {
     Swim,
     /// `EscapeDangerGoal(speed)`: a spot within 5 x 4 to run to when attacked or burning.
     EscapeDanger { speed: f64, target: (f64, f64, f64) },
-    PlayerControl,
+    /// `PlayerControlGoal(mob, 0.3F)`: the speed it has built up, the carrot's boost (`moving`, its tick and length).
+    PlayerControl { speed: f32, moving: bool, moving_ticks: i32, max_moving_ticks: i32 },
     /// `AnimalBreedGoal(animal, speed)`: the mate (an entity id) and the breed timer.
     AnimalBreed { speed: f64, mate: Option<u64>, timer: i32 },
     /// `TemptGoal(mob, speed, item, false)`: the player it follows (an entity id), where that player was when it
@@ -794,7 +795,7 @@ impl Goal {
             Goal::HorseBond => 1,
             Goal::WolfBeg { .. } => 2,
             Goal::FollowOwner { .. } => 3,
-            Goal::PlayerControl | Goal::EatGrass { .. } => 7,
+            Goal::PlayerControl { .. } | Goal::EatGrass { .. } => 7,
             Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. } => 3,
             Goal::FollowParent { .. } | Goal::BreakDoor { .. } | Goal::AvoidSunlight => 0,
             Goal::LookAtPlayer { .. } => 2,
