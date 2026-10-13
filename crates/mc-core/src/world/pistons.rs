@@ -407,6 +407,15 @@ impl World {
         for id in list {
             let mut e = self.entity_map[&id].clone();
             let (dx, dy, dz) = ((amount * DX[f] as f32) as f64, (amount * DY[f] as f32) as f64, (amount * DZ[f] as f32) as f64);
+            if let crate::entity::Entity::Hanging(h) = &mut e {
+                // DecorationEntity.move: removed (its items dropped) by any movement
+                if !h.base.removed && dx * dx + dy * dy + dz * dz > 0.0 {
+                    h.base.removed = true;
+                    self.hanging_on_attack(h, None);
+                }
+                self.entity_map.insert(id, e);
+                continue;
+            }
             let (damage, fizz) = self.move_entity(e.base_mut(), dx, dy, dz, false);
             assert!(damage.is_empty() && !fizz, "an entity hurt or put out while a piston moves it is not ported");
             self.entity_map.insert(id, e);

@@ -82,6 +82,10 @@ fn save_id(e: &Entity) -> &'static str {
             v => panic!("minecart variant {v} is not ported"),
         },
         Entity::Boat(_) => "Boat",
+        Entity::Hanging(h) => match h.kind {
+            crate::entity::HangingKind::Painting { .. } => "Painting",
+            crate::entity::HangingKind::ItemFrame { .. } => "ItemFrame",
+        },
     }
 }
 
@@ -390,6 +394,34 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
         }
         // BoatEntity.writeCustomNbt: nothing
         Entity::Boat(_) => {}
+        Entity::Hanging(h) => {
+            match &h.kind {
+                crate::entity::HangingKind::Painting { motive } => {
+                    n.put("Motive", Nbt::String(js(crate::entity::MOTIVES[motive.expect("NullPointerException: no motive")].0)));
+                }
+                crate::entity::HangingKind::ItemFrame { item, rotation, drop_chance, .. } => {
+                    if let Some(it) = item {
+                        let mut c = NbtCompound::new();
+                        it.write_nbt(&mut c);
+                        n.put("Item", Nbt::Compound(c));
+                        n.put("ItemRotation", Nbt::Byte(*rotation as i8));
+                        n.put("ItemDropChance", Nbt::Float(*drop_chance));
+                    }
+                }
+            }
+            // DecorationEntity.writeCustomNbt
+            n.put("Direction", Nbt::Byte(h.dir as i8));
+            n.put("TileX", Nbt::Int(h.block_x));
+            n.put("TileY", Nbt::Int(h.block_y));
+            n.put("TileZ", Nbt::Int(h.block_z));
+            match h.dir {
+                0 => n.put("Dir", Nbt::Byte(2)),
+                1 => n.put("Dir", Nbt::Byte(1)),
+                2 => n.put("Dir", Nbt::Byte(0)),
+                3 => n.put("Dir", Nbt::Byte(3)),
+                _ => {}
+            }
+        }
     }
     Some(n)
 }
@@ -897,6 +929,53 @@ impl World {
                 let py = read_base(&mut b.base, &mut last, n)?;
                 (Entity::Boat(b), py)
             }
+            "Painting" | "ItemFrame" => {
+                use crate::entity::{HangingEntity, HangingKind, MOTIVES};
+                let mut h = HangingEntity::bare(id == "Painting", seed);
+                let py = read_base(&mut h.base, &mut last, n)?;
+                if id == "Painting" {
+                    // PaintingEntity.readCustomNbt: the last motive of that name, Kebab by default
+                    let name = get_string(n, "Motive").ok()?.to_string();
+                    let mut motive = None;
+                    for (i, m) in MOTIVES.iter().enumerate() {
+                        if m.0 == name {
+                            motive = Some(i);
+                        }
+                    }
+                    h.kind = HangingKind::Painting { motive: Some(motive.unwrap_or(0)) };
+                } else {
+                    // ItemFrameEntity.readCustomNbt
+                    let item = if n.contains("Item") { get_compound(n, "Item").ok()? } else { NbtCompound::new() };
+                    if !item.is_empty() {
+                        let stack = read_item_stack_pub(&item).ok()?.expect("NullPointerException: an item frame holding an unknown item");
+                        assert!(stack.id != 358, "a map in an item frame is not ported");
+                        h.set_display_item(&stack);
+                        if let HangingKind::ItemFrame { rotation, drop_chance, .. } = &mut h.kind {
+                            *rotation = (get_byte(n, "ItemRotation").ok()? as i32) % 4;
+                            if n.contains("ItemDropChance") {
+                                *drop_chance = get_float(n, "ItemDropChance").ok()?;
+                            }
+                        }
+                    }
+                }
+                // DecorationEntity.readCustomNbt
+                h.dir = if n.contains("Direction") {
+                    get_byte(n, "Direction").ok()? as i32
+                } else {
+                    match get_byte(n, "Dir").unwrap_or(0) {
+                        0 => 2,
+                        1 => 1,
+                        2 => 0,
+                        3 => 3,
+                        _ => h.dir,
+                    }
+                };
+                h.block_x = get_int(n, "TileX").ok()?;
+                h.block_y = get_int(n, "TileY").ok()?;
+                h.block_z = get_int(n, "TileZ").ok()?;
+                h.set_direction(h.dir);
+                (Entity::Hanging(h), py)
+            }
             _ => return None,
         };
         // Entity.readNbt: the previous positions and angles, the rotation
@@ -951,6 +1030,8 @@ impl World {
                 b.last_pitch = pitch;
                 b.pitch = pitch % 360.0f32;
             }
+            // (setDirection set the yaw and its previous value)
+            Entity::Hanging(_) => {}
             Entity::Player(_) => unreachable!(),
         }
         // the constructor took the next entity Random seed and network id

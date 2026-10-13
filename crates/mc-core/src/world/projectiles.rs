@@ -606,6 +606,14 @@ impl World {
                 assert!(!a.shooter.is_some_and(|s| matches!(self.entity_map.get(&s), Some(Entity::Player(p)) if p.abilities.creative_mode)), "a creative player's arrow hitting a boat is not ported");
                 self.boat_take_damage(b, amount, None)
             }
+            // DecorationEntity.takeDamage(arrow source): the shooter is the attacker (a player's creative mode drops nothing)
+            Entity::Hanging(h) => {
+                let creative = a.shooter.and_then(|s| match self.entity_map.get(&s) {
+                    Some(Entity::Player(p)) => Some(p.abilities.creative_mode),
+                    _ => None,
+                });
+                self.hanging_take_damage(h, creative)
+            }
             _ => unreachable!("an entity without collision"),
         };
         self.entity_map.insert(hid, t);

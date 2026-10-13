@@ -26,6 +26,9 @@ impl World {
         if matches!(self.entity_map.get(&target), Some(Entity::Minecart(_) | Entity::Boat(_))) {
             return self.player_attack_vehicle(p, target);
         }
+        if matches!(self.entity_map.get(&target), Some(Entity::Hanging(_))) {
+            return self.player_attack_hanging(p, target);
+        }
         let Some(mut t) = self.entity_map.remove(&target) else { return };
         // canBePunched: living entities (minecarts and boats are not ported); onPunched: false
         let living = matches!(t, Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_));
@@ -192,6 +195,10 @@ impl World {
             }
             Some(Entity::Boat(_)) => {
                 self.boat_interact(p, target);
+                return;
+            }
+            Some(Entity::Hanging(_)) => {
+                self.hanging_interact(p, target);
                 return;
             }
             _ => {}

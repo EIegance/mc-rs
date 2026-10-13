@@ -265,6 +265,14 @@ impl World {
                     }
                     self.entity_map.insert(id, Entity::PathMob(m));
                 }
+                // DecorationEntity.takeDamage(explosion source): removed, its items dropped unless the blast is a creative
+                // player's (the TNT's igniter)
+                Entity::Hanging(_) => {
+                    let creative = igniter_pos.map(|(ig, _, _)| matches!(self.entity_map.get(&ig), Some(Entity::Player(p)) if p.abilities.creative_mode));
+                    let Some(Entity::Hanging(mut h)) = self.entity_map.remove(&id) else { unreachable!() };
+                    self.hanging_take_damage(&mut h, creative);
+                    self.entity_map.insert(id, Entity::Hanging(h));
+                }
                 Entity::PathMob(_) | Entity::Bat(_) => panic!("an explosion hurting a mob but a creeper, ghast, blaze or magma cube (or by a player-lit TNT) is not ported"),
                 // Entity.takeDamage: markDamaged
                 _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,

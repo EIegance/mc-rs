@@ -122,6 +122,8 @@ fn track_params(e: &Entity) -> Option<(i32, i32, bool)> {
         Entity::Minecart(_) | Entity::Boat(_) => (80, 3, true),
         Entity::FallingBlock(_) => (160, 20, true),
         Entity::XpOrb(_) => (160, 20, true),
+        // DecorationEntity: tracked once (the interval is Integer.MAX_VALUE)
+        Entity::Hanging(_) => (160, i32::MAX, false),
     })
 }
 
@@ -173,7 +175,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
             v.extend(living);
             v.extend([(16, Byte(0)), (17, Float(0.0)), (18, Int(0))]);
         }
-        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) => {}
+        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) | Entity::Hanging(_) => {}
         Entity::Arrow(_) => v.push((16, Byte(0))),
         Entity::Minecart(_) => v.extend([(17, Int(0)), (18, Int(1)), (19, Float(0.0)), (20, Int(0)), (21, Int(6)), (22, Byte(0))]),
         Entity::Boat(_) => v.extend([(17, Int(0)), (18, Int(1)), (19, Float(0.0))]),
@@ -234,6 +236,12 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
         Entity::Boat(m) => {
             v.push((1, Short(300)));
             v.extend([(17, Int(m.damaged_timer)), (18, Int(m.swing_direction)), (19, Float(m.damage))]);
+        }
+        Entity::Hanging(h) => {
+            v.push((1, Short(300)));
+            if let mc_core::entity::HangingKind::ItemFrame { rotation, .. } = &h.kind {
+                v.push((3, Byte(*rotation as i8)));
+            }
         }
         Entity::Bat(b) => {
             v.extend(living(&b.living));
@@ -812,6 +820,18 @@ impl Net {
             synced.register(id, v).unwrap();
         }
         let mut item_version = 0;
+        // ItemFrameEntity.registerSyncedData: add(2, 5) (the item, no value yet), register(3, (byte) 0) (the rotation)
+        if let Entity::Hanging(h) = e {
+            if let mc_core::entity::HangingKind::ItemFrame { item, item_version: v, .. } = &h.kind {
+                synced.add(2, 5);
+                synced.register(3, SyncedValue::Byte(0)).unwrap();
+                if let Some(it) = item {
+                    synced.update(2, SyncedValue::Item(Some(net_item(it))), true);
+                    synced.mark_dirty(2);
+                }
+                item_version = *v;
+            }
+        }
         let tame_version = match e {
             Entity::PathMob(m) => m.tame.flags_version,
             _ => 0,
@@ -1075,6 +1095,23 @@ impl Net {
             Entity::FallingBlock(f) => Box::new(add(70, f.block | f.metadata << 16)),
             Entity::Minecart(m) => Box::new(add(10, m.variant)),
             Entity::Boat(_) => Box::new(add(1, 0)),
+            Entity::Hanging(h) => match &h.kind {
+                mc_core::entity::HangingKind::Painting { motive } => Box::new(AddPainting {
+                    id: b.network_id,
+                    x: h.block_x,
+                    y: h.block_y,
+                    z: h.block_z,
+                    facing: h.dir,
+                    motive: js(mc_core::entity::MOTIVES[motive.expect("a motive")].0),
+                }),
+                mc_core::entity::HangingKind::ItemFrame { .. } => {
+                    let mut p = add(71, h.dir);
+                    p.x = h.block_x.wrapping_mul(32);
+                    p.y = h.block_y.wrapping_mul(32);
+                    p.z = h.block_z.wrapping_mul(32);
+                    Box::new(p)
+                }
+            },
             Entity::PrimedTnt(_) => Box::new(add(50, 0)),
             Entity::Arrow(a) => {
                 // the arrow names its shooter (itself when dispensed)
@@ -1196,6 +1233,16 @@ impl Net {
                     t.synced.mark_dirty(16);
                 }
             }
+            if let Entity::Hanging(h) = e {
+                // ItemFrameEntity.setDisplayItem: update(2, copy) and markDirty(2), each time
+                if let mc_core::entity::HangingKind::ItemFrame { item: Some(it), item_version, .. } = &h.kind {
+                    if *item_version != t.item_version {
+                        t.item_version = *item_version;
+                        t.synced.update(2, SyncedValue::Item(Some(net_item(it))), true);
+                        t.synced.mark_dirty(2);
+                    }
+                }
+            }
             if let Entity::Item(it) = e {
                 // the entry is the item's own stack: it shows the stack as it is now
                 t.synced.set_silent(10, SyncedValue::Item(Some(net_item(&it.stack))));
@@ -1224,7 +1271,6 @@ impl Net {
             t.moved = true;
             self.tracker_update_players(world, nid);
         }
-        // (no item frames)
         let (ticks, interval) = {
             let t = self.tracked_mut(nid);
             (t.ticks, t.interval)
@@ -1244,7 +1290,11 @@ impl Net {
         }
         let dirty = self.tracked_mut(nid).synced.is_dirty();
         let is_arrow = matches!(world.entity_map[&eid], Entity::Arrow(_));
-        if (ticks % interval == 0 || b.velocity_dirty || dirty) && b.vehicle.is_some() {
+        // an item frame every 10th tick: only the map update (maps are not ported) and the data
+        let frame_tick = ticks % 10 == 0 && matches!(&world.entity_map[&eid], Entity::Hanging(h) if matches!(h.kind, mc_core::entity::HangingKind::ItemFrame { .. }));
+        if frame_tick {
+            self.send_data_and_attributes(world, eid, nid);
+        } else if (ticks % interval == 0 || b.velocity_dirty || dirty) && b.vehicle.is_some() {
             // a rider: only its angles, its position is its vehicle's
             let yaw = floor_f(b.yaw * 256.0f32 / 360.0f32);
             let pitch = floor_f(e_pitch * 256.0f32 / 360.0f32);

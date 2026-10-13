@@ -154,6 +154,7 @@ impl World {
                 Entity::Player(_) => "Player",
                 Entity::Minecart(_) => "Minecart",
                 Entity::Boat(_) => "Boat",
+                Entity::Hanging(_) => "Hanging",
             };
             self.entity_add_log.push((e.base().network_id, kind));
         }
@@ -456,6 +457,7 @@ impl World {
                 Entity::Player(p) => self.player_server_tick(p, &mut player_tick),
                 Entity::Minecart(m) => self.minecart_tick(m),
                 Entity::Boat(b) => self.boat_tick(b),
+                Entity::Hanging(h) => self.hanging_tick(h),
                 Entity::FallingBlock(f) => self.falling_block_tick(f),
                 Entity::Item(it) => self.item_tick(it),
                 Entity::PrimedTnt(t) => self.tnt_tick(t),

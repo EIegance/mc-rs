@@ -1,0 +1,203 @@
+//! The scenario runner of the D164 tests (hanging entities, anvil, ender chest, beacon): a generic replay of a
+//! `Scenario` golden (ScenarioHanging ...): the stage the probe built (`wfill`), what it gave the player (`give`,
+//! `givecolor`, `health`), items it dropped (`itemat`), the client's packets (both players), then every tick compared:
+//! both connections' packets, every entity's state, the first player's state and finally its save data.
+
+#![allow(dead_code)]
+
+use super::*;
+use mc_core::entity::Entity;
+use mc_core::item::ItemStack;
+
+/// Scenario hooks: `before(run, t)` runs after the standard replay of tick `t`'s records and before the tick;
+/// `after(run, t)` after the tick's world checks.
+pub struct Hooks<'a> {
+    pub before: Box<dyn FnMut(&mut Run, i32) + 'a>,
+    pub after: Box<dyn FnMut(&mut Run, i32) + 'a>,
+}
+
+impl Hooks<'_> {
+    pub fn none() -> Self {
+        Hooks { before: Box::new(|_, _| {}), after: Box::new(|_, _| {}) }
+    }
+}
+
+/// Replays the golden `golden` (`ticks_expected` ticks); returns the number of packets compared.
+pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks: Hooks) -> usize {
+    let mut run = start(golden);
+    run.server.world.spawn_animals = true;
+    // the scenario turns the gamerule doMobSpawning off before the first tick
+    run.server.world.do_mob_spawning = false;
+    if let Some(r) = run.records.iter().find(|r| r.op == "itemrandom") {
+        run.server.world.item_random = Some(mc_jvm::JavaRandom::new(r.v(0).l()));
+    }
+    for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
+        run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
+    }
+    compare(&mut run, 0, &[]);
+    let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
+    assert_eq!(ticks, ticks_expected);
+    let states: Vec<_> = run.records.iter().filter(|r| r.op == "pstate").cloned().collect();
+    assert_eq!(states.len(), ticks);
+    let mut second: Option<(usize, u64)> = None;
+    let mut total = 0usize;
+    #[allow(clippy::needless_range_loop)]
+    for k in 0..ticks {
+        let t = k as i32 + 1;
+        if t == 40 {
+            let i = run.server.login_at("probe2", t);
+            let eid = run.server.net().players[i].eid;
+            for r in run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect::<Vec<_>>() {
+                run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
+            }
+            second = Some((i, eid));
+        }
+        // the stage the probe built at this tick (flags 2: no neighbour updates), in record order
+        for r in run.records.iter().filter(|r| r.op == "wfill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            for x in r.v(1).i()..=r.v(4).i() {
+                for y in r.v(2).i()..=r.v(5).i() {
+                    for z in r.v(3).i()..=r.v(6).i() {
+                        set_block_at(&mut run, t, x, y, z, r.v(7).i(), r.v(8).i(), r.v(9).i());
+                    }
+                }
+            }
+        }
+        // item entities the probe dropped into the world
+        for r in run.records.iter().filter(|r| r.op == "itemat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let it = mc_core::entity::ItemEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d(), ItemStack::new(r.v(4).i(), r.v(5).i(), r.v(6).i()));
+            assert!(run.server.add_entity_at(Entity::Item(it), t));
+        }
+        // what the probe gave the player or set (health) before this tick
+        let eid = run.eid;
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "give" | "givecolor" | "health" | "wweather") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            if r.op == "wweather" {
+                run.server.world.weather.raining = r.v(1).i() != 0;
+                run.server.world.weather.rain_time = r.v(2).i();
+                continue;
+            }
+            if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
+                if r.op == "give" {
+                    let (slot, id) = (r.v(1).i() as usize, r.v(2).i());
+                    p.inventory.items[slot] = if id < 0 { None } else { Some(ItemStack::new(id, r.v(3).i(), r.v(4).i())) };
+                } else if r.op == "givecolor" {
+                    // ArmorItem.setColor: the tag's "display" holds the "color"
+                    let mut st = ItemStack::new(r.v(2).i(), 1, 0);
+                    let mut tag = mc_core::nbt::NbtCompound::new();
+                    let mut display = mc_core::nbt::NbtCompound::new();
+                    display.put("color", mc_core::nbt::Nbt::Int(r.v(3).i()));
+                    tag.put("display", mc_core::nbt::Nbt::Compound(display));
+                    st.nbt = Some(tag);
+                    p.inventory.items[r.v(1).i() as usize] = Some(st);
+                } else {
+                    p.living.health = r.v(1).f();
+                }
+            }
+        }
+        (hooks.before)(&mut run, t);
+        set_identities(&mut run, k);
+        run.server.tick();
+        // MinecraftServer.tick: every 900 ticks the worlds and players are saved (after the tick)
+        if t % 900 == 0 {
+            run.server.world.touch_saved_tags();
+        }
+        check_world(&mut run, k);
+        compare_estates(&run.records, &run.server.world, t);
+        (hooks.after)(&mut run, t);
+        check_player_state(&run, &states[k], t);
+        compare(&mut run, t, &[]);
+        if let Some((_, eid)) = second {
+            let net = run.server.net();
+            let sent2 = net.players.iter().chain(net.departed.iter()).find(|p| p.eid == eid).expect("the second player").sent.clone();
+            compare_sent(&run.records, &sent2, t, "sent2", &[]);
+        }
+        total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
+    }
+    // the first player's save data (players/NAME.dat)
+    let want = run.records.iter().find(|r| r.op == "playernbt").expect("playernbt").bytes(0).to_vec();
+    let eid = run.eid;
+    let mut have = match &run.server.world.entity_map[&eid] {
+        Entity::Player(p) => mc_core::entity_nbt::write_player(p),
+        _ => unreachable!(),
+    };
+    // the probe zeroes the random UUIDs of the attribute modifiers
+    if let Some(mc_core::nbt::Nbt::List(mut attrs)) = have.get("Attributes").cloned() {
+        for e in attrs.elements.iter_mut() {
+            if let mc_core::nbt::Nbt::Compound(c) = e {
+                if let Some(mc_core::nbt::Nbt::List(mut ml)) = c.get("Modifiers").cloned() {
+                    for m in ml.elements.iter_mut() {
+                        if let mc_core::nbt::Nbt::Compound(mc) = m {
+                            mc.put("UUIDMost", mc_core::nbt::Nbt::Long(0));
+                            mc.put("UUIDLeast", mc_core::nbt::Nbt::Long(0));
+                        }
+                    }
+                    c.put("Modifiers", mc_core::nbt::Nbt::List(ml));
+                }
+            }
+        }
+        have.put("Attributes", mc_core::nbt::Nbt::List(attrs));
+    }
+    let ours = mc_core::nbt::write_ref(&mc_jvm::JString::from(""), &have).expect("encodes");
+    if ours != want {
+        let w = mc_core::nbt::read(&want).unwrap().compound;
+        for (k, v) in w.iter() {
+            match have.get_j(k) {
+                None => eprintln!("missing {k}"),
+                Some(o) if format!("{o:?}") != format!("{v:?}") => eprintln!("{k}: want {v:?} have {o:?}"),
+                _ => {}
+            }
+        }
+        for (k, _) in have.iter() {
+            if w.get_j(k).is_none() {
+                eprintln!("extra {k}");
+            }
+        }
+        panic!("the player's NBT differs");
+    }
+    eprintln!("{label}: {total} packets in {ticks} ticks identical");
+    total
+}
+
+/// The first player's state after tick `t`: position, velocity, fall distance, health, food, saturation, exhaustion.
+fn check_player_state(run: &Run, s: &mc_golden::Record, t: i32) {
+    match &run.server.world.entity_map[&run.eid] {
+        Entity::Player(p) => {
+            let have: Vec<u64> = vec![
+                p.base.x.to_bits(),
+                p.base.y.to_bits(),
+                p.base.z.to_bits(),
+                p.base.yaw.to_bits() as u64,
+                p.living.pitch.to_bits() as u64,
+                p.base.velocity_x.to_bits(),
+                p.base.velocity_y.to_bits(),
+                p.base.velocity_z.to_bits(),
+                p.base.fall_distance.to_bits() as u64,
+                p.base.on_ground as u64,
+                p.living.health.to_bits() as u64,
+                p.food_level as u64,
+                p.saturation.to_bits() as u64,
+                p.exhaustion.to_bits() as u64,
+            ];
+            let want: Vec<u64> = vec![
+                s.v(1).d_bits(),
+                s.v(2).d_bits(),
+                s.v(3).d_bits(),
+                s.v(4).f_bits() as u64,
+                s.v(5).f_bits() as u64,
+                s.v(7).d_bits(),
+                s.v(8).d_bits(),
+                s.v(9).d_bits(),
+                s.v(10).f_bits() as u64,
+                s.v(11).z() as u64,
+                s.v(12).f_bits() as u64,
+                s.v(13).i() as u64,
+                s.v(14).f_bits() as u64,
+                s.v(15).f_bits() as u64,
+            ];
+            let names = ["x", "y", "z", "yaw", "pitch", "vx", "vy", "vz", "fall", "onGround", "health", "food", "saturation", "exhaustion"];
+            for i in 0..have.len() {
+                assert_eq!(have[i], want[i], "tick {t}: the player state field {} (f32 / f64 as raw bits)", names[i]);
+            }
+        }
+        _ => unreachable!(),
+    }
+}

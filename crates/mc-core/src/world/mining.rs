@@ -1224,6 +1224,7 @@ impl World {
             351 => return self.dye_item_use_on(p, stack, x, y, z, face),
             259 => return self.flint_and_steel_use_on(p, stack, x, y, z, face),
             328 | 342 => return self.minecart_item_use_on(stack, x, y, z),
+            321 | 389 => return self.decoration_item_use_on(p, stack, x, y, z, face),
             290..=294 => return self.hoe_use_on(p, stack, x, y, z, face),
             // PotionItem.useOn (false) and the glass bottle's Item.useOn: they act through startUsing only
             373 | 374 => return false,

@@ -652,6 +652,178 @@ impl BoatEntity {
     }
 }
 
+/// `PaintingEntity.Motive`: name, width, height (in sixteenths of a block), texture u and v.
+pub const MOTIVES: [(&str, i32, i32, i32, i32); 26] = [
+    ("Kebab", 16, 16, 0, 0),
+    ("Aztec", 16, 16, 16, 0),
+    ("Alban", 16, 16, 32, 0),
+    ("Aztec2", 16, 16, 48, 0),
+    ("Bomb", 16, 16, 64, 0),
+    ("Plant", 16, 16, 80, 0),
+    ("Wasteland", 16, 16, 96, 0),
+    ("Pool", 32, 16, 0, 32),
+    ("Courbet", 32, 16, 32, 32),
+    ("Sea", 32, 16, 64, 32),
+    ("Sunset", 32, 16, 96, 32),
+    ("Creebet", 32, 16, 128, 32),
+    ("Wanderer", 16, 32, 0, 64),
+    ("Graham", 16, 32, 16, 64),
+    ("Match", 32, 32, 0, 128),
+    ("Bust", 32, 32, 32, 128),
+    ("Stage", 32, 32, 64, 128),
+    ("Void", 32, 32, 96, 128),
+    ("SkullAndRoses", 32, 32, 128, 128),
+    ("Wither", 32, 32, 160, 128),
+    ("Fighters", 64, 32, 0, 96),
+    ("Pointer", 64, 64, 0, 192),
+    ("Pigscene", 64, 64, 64, 192),
+    ("BurningSkull", 64, 64, 128, 192),
+    ("Skeleton", 64, 48, 192, 64),
+    ("DonkeyKong", 64, 48, 192, 112),
+];
+
+/// What a `DecorationEntity` is.
+#[derive(Clone, Debug)]
+pub enum HangingKind {
+    /// `PaintingEntity`: the motive (an index into [`MOTIVES`]; None until the constructor or `readCustomNbt` chose one).
+    Painting { motive: Option<usize> },
+    /// `ItemFrameEntity`: the displayed item (synced data 2), its rotation (synced data 3), `setDropChance`, and a counter
+    /// of the `setDisplayItem` calls (each one marks the synced entry dirty, whatever it holds).
+    ItemFrame { item: Option<crate::item::ItemStack>, rotation: i32, drop_chance: f32, item_version: u32 },
+}
+
+/// `DecorationEntity` (`PaintingEntity`, `ItemFrameEntity`): hangs on the face of a wall block.
+#[derive(Clone, Debug)]
+pub struct HangingEntity {
+    pub base: EntityBase,
+    pub kind: HangingKind,
+    pub ticks_since_validation: i32,
+    pub dir: i32,
+    pub block_x: i32,
+    pub block_y: i32,
+    pub block_z: i32,
+    pub last_yaw: f32,
+    pub random: mc_jvm::JavaRandom,
+}
+
+impl HangingEntity {
+    /// `new PaintingEntity(world)` / `new ItemFrameEntity(world)`: 0.5 x 0.5, eye height 0.
+    pub fn bare(painting: bool, seed: i64) -> Self {
+        let mut base = EntityBase::new();
+        base.eye_height = 0.0;
+        base.set_size(0.5, 0.5);
+        Self {
+            base,
+            kind: if painting {
+                HangingKind::Painting { motive: None }
+            } else {
+                HangingKind::ItemFrame { item: None, rotation: 0, drop_chance: 1.0, item_version: 0 }
+            },
+            ticks_since_validation: 0,
+            dir: 0,
+            block_x: 0,
+            block_y: 0,
+            block_z: 0,
+            last_yaw: 0.0,
+            random: mc_jvm::JavaRandom::new(seed),
+        }
+    }
+
+    /// `getWidth()` in sixteenths of a block.
+    pub fn width_px(&self) -> i32 {
+        match &self.kind {
+            HangingKind::Painting { motive } => MOTIVES[motive.expect("NullPointerException: no motive")].1,
+            HangingKind::ItemFrame { .. } => 9,
+        }
+    }
+
+    pub fn height_px(&self) -> i32 {
+        match &self.kind {
+            HangingKind::Painting { motive } => MOTIVES[motive.expect("NullPointerException: no motive")].2,
+            HangingKind::ItemFrame { .. } => 9,
+        }
+    }
+
+    /// `getPositionOffset(length)`.
+    fn position_offset(length: i32) -> f32 {
+        if length == 32 || length == 64 {
+            0.5
+        } else {
+            0.0
+        }
+    }
+
+    /// `DecorationEntity.setDirection(dir)`: the yaw, the position against the wall and the thin box.
+    pub fn set_direction(&mut self, dir: i32) {
+        self.dir = dir;
+        self.base.yaw = (dir * 90) as f32;
+        self.last_yaw = self.base.yaw;
+        let (w, h) = (self.width_px(), self.height_px());
+        let mut var2 = w as f32;
+        let var3 = h as f32;
+        let mut var4 = w as f32;
+        if dir != 2 && dir != 0 {
+            var2 = 0.5;
+        } else {
+            var4 = 0.5;
+            self.base.yaw = (([2, 3, 0, 1][dir as usize]) * 90) as f32;
+            self.last_yaw = self.base.yaw;
+        }
+        let var10 = var2 / 32.0f32;
+        let var11 = var3 / 32.0f32;
+        let var12 = var4 / 32.0f32;
+        let mut var5 = self.block_x as f32 + 0.5f32;
+        let mut var6 = self.block_y as f32 + 0.5f32;
+        let mut var7 = self.block_z as f32 + 0.5f32;
+        let var8 = 0.5625f32;
+        if dir == 2 {
+            var7 -= var8;
+        }
+        if dir == 1 {
+            var5 -= var8;
+        }
+        if dir == 0 {
+            var7 += var8;
+        }
+        if dir == 3 {
+            var5 += var8;
+        }
+        if dir == 2 {
+            var5 -= Self::position_offset(w);
+        }
+        if dir == 1 {
+            var7 += Self::position_offset(w);
+        }
+        if dir == 0 {
+            var5 += Self::position_offset(w);
+        }
+        if dir == 3 {
+            var7 -= Self::position_offset(w);
+        }
+        var6 += Self::position_offset(h);
+        self.base.set_position(var5 as f64, var6 as f64, var7 as f64);
+        let var9 = -0.03125f32;
+        self.base.shape = Aabb::new(
+            (var5 - var10 - var9) as f64,
+            (var6 - var11 - var9) as f64,
+            (var7 - var12 - var9) as f64,
+            (var5 + var10 + var9) as f64,
+            (var6 + var11 + var9) as f64,
+            (var7 + var12 + var9) as f64,
+        );
+    }
+
+    /// `ItemFrameEntity.setDisplayItem(item)`: a copy of size 1.
+    pub fn set_display_item(&mut self, item: &crate::item::ItemStack) {
+        if let HangingKind::ItemFrame { item: slot, item_version, .. } = &mut self.kind {
+            let mut c = item.copy();
+            c.size = 1;
+            *slot = Some(c);
+            *item_version += 1;
+        }
+    }
+}
+
 /// The entities the port ticks.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
@@ -669,6 +841,7 @@ pub enum Entity {
     Player(Box<PlayerEntity>),
     Minecart(MinecartEntity),
     Boat(BoatEntity),
+    Hanging(HangingEntity),
 }
 
 /// A goal of a mob's goal selector, with its own state.
@@ -2117,6 +2290,7 @@ impl Entity {
             Entity::Player(p) => &p.base,
             Entity::Minecart(m) => &m.base,
             Entity::Boat(b) => &b.base,
+            Entity::Hanging(h) => &h.base,
         }
     }
 
@@ -2134,6 +2308,7 @@ impl Entity {
             Entity::Player(p) => &mut p.base,
             Entity::Minecart(m) => &mut m.base,
             Entity::Boat(b) => &mut b.base,
+            Entity::Hanging(h) => &mut h.base,
         }
     }
 
@@ -2150,6 +2325,8 @@ impl Entity {
             Entity::Player(p) => !p.base.removed,
             Entity::Minecart(m) => !m.base.removed,
             Entity::Boat(b) => !b.base.removed,
+            // DecorationEntity.hasCollision(): true
+            Entity::Hanging(_) => true,
         }
     }
 

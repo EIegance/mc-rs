@@ -212,6 +212,8 @@ fn synced_write_entry(w: &mut Out, e: &Option<SyncedEntry>) -> Result<(), NetErr
         (3, Some(SyncedValue::Float(v))) => w.float(*v),
         (4, Some(SyncedValue::Str(v))) => w.string(v)?,
         (5, Some(SyncedValue::Item(v))) => w.item(v)?,
+        // an item entry with no value yet (an empty item frame): Packet.writeItem(null)
+        (5, None) => w.item(&None)?,
         (6, Some(SyncedValue::Vec3i(x, y, z))) => {
             w.int(*x);
             w.int(*y);

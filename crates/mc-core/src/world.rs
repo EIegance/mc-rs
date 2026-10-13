@@ -73,6 +73,7 @@ pub use tick::Weather;
 mod rails;
 mod vehicles;
 mod boats;
+mod hanging;
 mod pig_ride;
 mod horse_ride;
 pub use vehicles::is_rail;
