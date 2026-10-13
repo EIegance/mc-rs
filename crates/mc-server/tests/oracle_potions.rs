@@ -1,4 +1,5 @@
-//! Differential tests (D162): potions. `potions`: the player drinks potions (healing, harming, regeneration, swiftness,
+//! Differential tests (D162): potions, splash potions and brewing stands (`brewing`: two stands fed through the menu,
+//! brews of 400 ticks one after another, ScenarioBrewing). Potions. `potions`: the player drinks potions (healing, harming, regeneration, swiftness,
 //! slowness, fire resistance, night vision, invisibility, an effect over the same one, a water bottle and an awkward
 //! potion), milk clears them, a zombie is fought under Weakness and Strength, a last poison. `splash`: splash potions
 //! thrown at the player's own feet, at a zombie and at a pig (instant effects scaled by the distance, the undead hurt by
@@ -11,7 +12,7 @@ use common::*;
 use mc_core::entity::{Entity, MobKind};
 use mc_core::item::ItemStack;
 
-fn run_scenario(golden: &str, ticks_expected: usize, label: &str) {
+fn run_scenario(golden: &str, ticks_expected: usize, label: &str, night: bool) {
     let mut run = start(golden);
     run.server.world.spawn_animals = true;
     // the scenario turns the gamerule doMobSpawning off before the first tick
@@ -32,7 +33,7 @@ fn run_scenario(golden: &str, ticks_expected: usize, label: &str) {
     #[allow(clippy::needless_range_loop)]
     for k in 0..ticks {
         let t = k as i32 + 1;
-        if t == 1 {
+        if t == 1 && night {
             // setTimeOfDay(15000) before the first tick (the ambient darkness follows in the tick)
             run.server.world.day_time = 15000;
         }
@@ -180,10 +181,15 @@ fn run_scenario(golden: &str, ticks_expected: usize, label: &str) {
 
 #[test]
 fn potions_match_oracle() {
-    run_scenario("worldpotions.golden", 1100, "potions");
+    run_scenario("worldpotions.golden", 1100, "potions", true);
 }
 
 #[test]
 fn splash_match_oracle() {
-    run_scenario("worldsplash.golden", 800, "splash");
+    run_scenario("worldsplash.golden", 800, "splash", true);
+}
+
+#[test]
+fn brewing_match_oracle() {
+    run_scenario("worldbrewing.golden", 1900, "brewing", false);
 }
