@@ -437,7 +437,7 @@ pub fn is_placeable_item(id: i32) -> bool {
 /// places or plants something (seeds, carrots, potatoes, nether wart, sugar cane, string, cake, repeater, comparator,
 /// redstone, dye). Bone meal (dye 15) panics when used.
 pub fn is_item_use_on_ported(id: i32) -> bool {
-    is_placeable_item(id) || matches!(id, 295 | 361 | 362 | 372 | 391 | 392 | 338 | 354 | 287 | 356 | 404 | 379 | 380 | 331 | 351 | 259 | 290..=294 | 328 | 342)
+    is_placeable_item(id) || matches!(id, 295 | 361 | 362 | 372 | 391 | 392 | 338 | 354 | 287 | 356 | 404 | 379 | 380 | 390 | 331 | 351 | 259 | 290..=294 | 328 | 342)
 }
 
 /// `BlockItem.getBlockMetadata(damage)` of a placed block item: the damage for the VariantBlockItems (planks, saplings,
@@ -706,6 +706,8 @@ impl World {
             55 => self.has_solid_top(x, y - 1, z) || below == 89,
             // DiodeBlock.canBePlaced
             93 | 94 | 149 | 150 => self.has_solid_top(x, y - 1, z) && free,
+            // FlowerPotBlock.canBePlaced
+            140 => free && self.has_solid_top(x, y - 1, z),
             // CakeBlock.canBePlaced
             92 => free && self.get_material(x, y - 1, z).props().solid,
             // PumpkinBlock.canBePlaced
@@ -1118,6 +1120,8 @@ impl World {
             356 => 93,
             379 => 117,
             380 => 118,
+            // PlaceableItem(134, FLOWER_POT)
+            390 => 140,
             _ => 149,
         };
         let clicked = self.get_block(x, y, z);
@@ -1274,7 +1278,7 @@ impl World {
         let block = stack.id;
         match block {
             295 | 361 | 362 | 372 | 391 | 392 => return self.seeds_item_use_on(p, stack, x, y, z, face),
-            338 | 354 | 287 | 356 | 404 | 379 | 380 => return self.placeable_item_use_on(p, stack, x, y, z, face, face_y),
+            338 | 354 | 287 | 356 | 404 | 379 | 380 | 390 => return self.placeable_item_use_on(p, stack, x, y, z, face, face_y),
             331 => return self.redstone_item_use_on(p, stack, x, y, z, face),
             351 => return self.dye_item_use_on(p, stack, x, y, z, face),
             259 => return self.flint_and_steel_use_on(p, stack, x, y, z, face),
