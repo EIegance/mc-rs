@@ -192,6 +192,47 @@ impl World {
                 *target = (x as f64, y as f64, z as f64);
                 true
             }
+            Goal::WanderThroughVillageAtNight { friendly, path, next_door, visited, .. } => {
+                // forgetOneVisitedDoor
+                if visited.len() > 15 {
+                    visited.remove(0);
+                }
+                if *friendly && self.ambient_darkness < 4 {
+                    return false;
+                }
+                let Some(v) = self.villages.nearest_village(fx, fy, fz, 0) else { return false };
+                // findUnvisitedDoor: the nearest door not visited (compared by position)
+                let mut best = None;
+                let mut best_d = i32::MAX;
+                for &d in &self.villages.arena[v].doors {
+                    let door = &self.villages.doors[d];
+                    let sq = door.squared_distance_to(fx, fy, fz);
+                    let seen = visited.iter().any(|&o| {
+                        let od = &self.villages.doors[o];
+                        od.x == door.x && od.y == door.y && od.z == door.z
+                    });
+                    if sq < best_d && !seen {
+                        best = Some(d);
+                        best_d = sq;
+                    }
+                }
+                *next_door = best;
+                let Some(d) = best else { return false };
+                let door = self.villages.doors[d].clone();
+                // the doors are not opened for these paths
+                let mut closed = nav.clone();
+                closed.can_open_doors = false;
+                *path = self.nav_find_path_xyz(e, l, &closed, door.x as f64, door.y as f64, door.z as f64, ax.safe_fall);
+                if path.is_some() {
+                    return true;
+                }
+                let so = (door.x as f64 - e.x, door.y as f64 - e.y, door.z as f64 - e.z);
+                let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 10, 7, Some(so), |w, x, y, z| w.monster_pathfinding_favor(x, y, z)) else {
+                    return false;
+                };
+                *path = self.nav_find_path_xyz(e, l, &closed, x as f64, y as f64, z as f64, ax.safe_fall);
+                path.is_some()
+            }
             Goal::VillagerMating { mate, village, .. } => {
                 if ax.age != 0 {
                     return false;
@@ -278,6 +319,14 @@ impl World {
         match goal {
             // FleeEntityGoal, StayIndoorsGoal, WanderThroughVillageGoal: the navigation still runs
             Goal::FleeZombie { .. } | Goal::StayIndoors { .. } | Goal::WanderThroughVillage { .. } => !nav.is_done(),
+            Goal::WanderThroughVillageAtNight { next_door, .. } => {
+                if nav.is_done() {
+                    return false;
+                }
+                let d = &self.villages.doors[next_door.expect("started with a door")];
+                let r = e.width + 4.0f32;
+                sq_dist(e, d.x as f64, d.y as f64, d.z as f64) > (r * r) as f64
+            }
             // Goal.shouldContinue: canStart again
             Goal::StopFollowingCustomer => self.vil_goal_can_start(e, l, nav, goal, ax),
             Goal::RestrictOpenDoor { door } => {
@@ -342,6 +391,11 @@ impl World {
                 let (t, s) = (*target, *speed);
                 self.nav_move_to(e, l, nav, t.0, t.1, t.2, s, ax.safe_fall);
             }
+            Goal::WanderThroughVillageAtNight { speed, path, .. } => {
+                let p = path.clone().expect("started with a path");
+                let s = *speed;
+                self.nav_move_along(e, l, nav, p, s);
+            }
             Goal::VillagerMating { breed_timer, .. } => {
                 *breed_timer = 300;
                 ax.vil.mating = true;
@@ -357,7 +411,8 @@ impl World {
         }
     }
 
-    pub(super) fn vil_goal_stop(&mut self, goal: &mut Goal, nav: &mut Navigation, ax: &mut AnimalCtx) {
+    pub(super) fn vil_goal_stop(&mut self, e: &EntityBase, goal: &mut Goal, nav: &mut Navigation, ax: &mut AnimalCtx) {
+        let _ = &ax;
         match goal {
             Goal::FleeZombie { target, .. } => *target = None,
             Goal::StopFollowingCustomer => ax.vil.customer = None,
@@ -379,6 +434,13 @@ impl World {
                 }
             }
             Goal::WanderThroughVillage { .. } | Goal::FollowGolem => {}
+            Goal::WanderThroughVillageAtNight { next_door, visited, .. } => {
+                let d = next_door.expect("started with a door");
+                let door = &self.villages.doors[d];
+                if nav.is_done() || sq_dist(e, door.x as f64, door.y as f64, door.z as f64) < 16.0 {
+                    visited.push(d);
+                }
+            }
             Goal::VillagerMating { mate, village, .. } => {
                 *village = None;
                 *mate = None;
@@ -451,7 +513,7 @@ impl World {
                 look.look_at(x, y + eye as f64, z, 10.0, ax.pitch_speed());
                 *look_time -= 1;
             }
-            Goal::StopFollowingCustomer | Goal::StayIndoors { .. } | Goal::WanderThroughVillage { .. } | Goal::FollowGolem => {}
+            Goal::StopFollowingCustomer | Goal::StayIndoors { .. } | Goal::WanderThroughVillage { .. } | Goal::WanderThroughVillageAtNight { .. } | Goal::FollowGolem => {}
             other => unreachable!("{other:?} is not a villager goal"),
         }
     }

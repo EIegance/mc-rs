@@ -207,8 +207,8 @@ impl World {
     }
 
     /// `World.tickAmbienceAndLight`: once the cooldown is over, an LCG position; in a dark, sky-less air block with a
-    /// player within 8 (but more than 2) blocks the cave sound plays (pitch and the next cooldown draw
-    /// `World.random`).
+    /// player within 8 (but more than 2) blocks the cave sound plays (the pitch and the next cooldown draw
+    /// `World.random`; the sound goes to the players within 16).
     fn tick_ambience(&mut self, x0: i32, z0: i32, pos: ChunkPos) {
         if self.ambient_sound_cooldown != 0 {
             return;
@@ -227,7 +227,9 @@ impl World {
                 }
             }
             if best.is_some_and(|d| d > 4.0) {
-                self.random.next_float();
+                // playSound(x, y, z, "ambient.cave.cave", 0.7F, 0.8F + nextFloat() * 0.2F): to the players within 16
+                let pitch = 0.8f32 + self.random.next_float() * 0.2f32;
+                self.entity_notify(EntityEvent::Sound { name: "ambient.cave.cave", x: cx, y: cy, z: cz, volume: 0.7f32, pitch, except: None });
                 self.ambient_sound_cooldown = self.random.next_int_bounded(12000) + 6000;
             }
         }

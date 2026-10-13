@@ -506,9 +506,9 @@ pub enum Goal {
     /// (kept while the navigation runs on, even once the mob's attack target is gone), `ticksUntilNextAttack` (-1
     /// between runs) and `seenTargetTicks`.
     ProjectileAttack { target: Option<u64>, ticks_until_next_attack: i32, speed: f64, seen_target_ticks: i32, min_cooldown: i32, max_cooldown: i32, attack_range: f32 },
-    /// `WanderThroughVillageGoal` (move towards the restriction).
-    MoveTowardsRestriction,
-    WanderThroughVillageAtNight,
+    /// `WanderThroughVillageAtNightGoal(entity, speed, friendly)`: the path and the door it heads for, the doors visited
+    /// (arena indices).
+    WanderThroughVillageAtNight { speed: f64, friendly: bool, path: Option<crate::world::ai::Path>, next_door: Option<usize>, visited: Vec<usize> },
     AvoidSunlight,
     EscapeSunlight { target: (f64, f64, f64) },
     /// `CreeperIgniteGoal`: the target it took in `start`.
@@ -570,6 +570,7 @@ impl Goal {
                 | Goal::RestrictOpenDoor { .. }
                 | Goal::LongDoorInteract { .. }
                 | Goal::WanderThroughVillage { .. }
+                | Goal::WanderThroughVillageAtNight { .. }
                 | Goal::VillagerMating { .. }
                 | Goal::FollowGolem
                 | Goal::FormCaravan { .. }
@@ -583,8 +584,7 @@ impl Goal {
             Goal::Swim => 4,
             Goal::EscapeDanger { .. }
             | Goal::WanderAround { .. }
-            | Goal::MoveTowardsRestriction
-            | Goal::WanderThroughVillageAtNight
+            | Goal::WanderThroughVillageAtNight { .. }
             | Goal::EscapeSunlight { .. }
             | Goal::CreeperIgnite { .. }
             | Goal::FleeOcelot => 1,
@@ -1092,6 +1092,8 @@ pub struct LivingBase {
     pub eye_factor: f32,
     /// A wolf's `takeDamage`: `sitGoal.setEnabledWithOwner(false)`, and a non-player attacker's damage is halved.
     pub is_wolf: bool,
+    /// A villager (its attacker and death hooks are not ported).
+    pub is_villager: bool,
     pub sit_enabled: bool,
     /// `getStuckArrows()` (synced data 9, a byte) and `arrowDespawnTimer`.
     pub stuck_arrows: i32,
@@ -1293,6 +1295,7 @@ impl LivingBase {
             movement_blocked: false,
             eye_factor: 0.85f32,
             is_wolf: false,
+            is_villager: false,
             sit_enabled: false,
             stuck_arrows: 0,
             arrow_despawn_timer: 0,

@@ -325,6 +325,9 @@ impl World {
     /// towards it; on death the kill is the player's (`takeKillScore`: the mobs-killed stat; `onKill`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn living_take_damage_from(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, mut amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>, attacker: Option<Attacker>) -> bool {
+        if l.is_villager && attacker.is_some() {
+            panic!("a villager hurt by an attacker (VillagerEntity.setAttacker: reputations) is not ported");
+        }
         if l.is_wolf {
             // WolfEntity.takeDamage: sitGoal.setEnabledWithOwner(false); an attacker that is not a player halves it
             l.sit_enabled = false;
@@ -443,6 +446,7 @@ impl World {
     /// monster: the killEnemy achievement - not ported), the drops (looting 0) and, when a player hit it, the rare drop's
     /// roll; entity event 3.
     fn living_die(&mut self, e: &EntityBase, l: &mut LivingBase, attacker: Option<Attacker>) {
+        assert!(!l.is_villager, "a villager dying (VillagerEntity.die: the village's mating, reputations) is not ported");
         let killer = l.attacking_player.or(l.attacker);
         if let Some(k) = killer {
             if matches!(self.entity_map.get(&k), Some(Entity::Player(_))) || attacker.is_some_and(|a| a.player && a.id == k) {
@@ -1463,6 +1467,9 @@ impl World {
             living.horse = Some(crate::entity::HorseState::default());
             living.ambient_interval = 400;
         }
+        if kind == MobKind::Villager {
+            living.is_villager = true;
+        }
         if kind == MobKind::Wolf {
             // WolfEntity: getEyeHeight() = height * 0.8F; takeDamage resets the sit goal and halves foreign damage
             living.eye_factor = 0.8f32;
@@ -1598,8 +1605,8 @@ impl World {
                 (1, Goal::BreakDoor),
                 (2, melee(Some(TargetKind::Player), 1.0, false)),
                 (3, melee(Some(TargetKind::Villager), 1.0, true)),
-                (4, Goal::MoveTowardsRestriction),
-                (5, Goal::WanderThroughVillageAtNight),
+                (4, Goal::WanderThroughVillage { speed: 1.0, target: (0.0, 0.0, 0.0) }),
+                (5, Goal::WanderThroughVillageAtNight { speed: 1.0, friendly: false, path: None, next_door: None, visited: Vec::new() }),
                 (6, wander(1.0)),
                 (7, Goal::LookAtPlayer { range: 8.0, target: None, look_time: 0 }),
                 (7, look_around()),
@@ -2200,7 +2207,7 @@ impl World {
                     if Self::goal_can_use(g, i) && self.goal_should_continue(e, l, nav, &mut g.goals[i].1, ax) {
                         continue;
                     }
-                    self.goal_stop_any(&mut g.goals[i].1, nav, ax);
+                    self.goal_stop_any(e, &mut g.goals[i].1, nav, ax);
                     g.active.remove(pos);
                 }
                 if Self::goal_can_use(g, i) && self.goal_can_start(e, l, nav, &mut g.goals[i].1, ax) {
@@ -2213,7 +2220,7 @@ impl World {
             while k < g.active.len() {
                 let i = g.active[k];
                 if !self.goal_should_continue(e, l, nav, &mut g.goals[i].1, ax) {
-                    self.goal_stop_any(&mut g.goals[i].1, nav, ax);
+                    self.goal_stop_any(e, &mut g.goals[i].1, nav, ax);
                     g.active.remove(k);
                 } else {
                     k += 1;
@@ -2380,9 +2387,9 @@ impl World {
     }
 
     /// `Goal.stop()`: the villager's goals run theirs on the world.
-    fn goal_stop_any(&mut self, goal: &mut Goal, nav: &mut Navigation, ax: &mut AnimalCtx) {
+    fn goal_stop_any(&mut self, e: &EntityBase, goal: &mut Goal, nav: &mut Navigation, ax: &mut AnimalCtx) {
         if goal.is_villager() {
-            self.vil_goal_stop(goal, nav, ax);
+            self.vil_goal_stop(e, goal, nav, ax);
         } else {
             Self::goal_stop(goal, nav, ax);
         }
@@ -2671,7 +2678,10 @@ impl World {
                 if !self.entity_alive(t) {
                     return false;
                 }
-                let assignable = matches!((*target_type, self.entity_map.get(&t)), (None, _) | (Some(TargetKind::Player), Some(Entity::Player(_))));
+                let assignable = matches!(
+                    (*target_type, self.entity_map.get(&t)),
+                    (None, _) | (Some(TargetKind::Player), Some(Entity::Player(_))) | (Some(TargetKind::Villager), Some(Entity::PathMob(PathMob { kind: MobKind::Villager, .. })))
+                );
                 if !assignable {
                     return false;
                 }
@@ -2687,14 +2697,15 @@ impl World {
             }
             // CreeperIgniteGoal.canStart: already igniting, or a target within 3 blocks
             Goal::CreeperIgnite { .. } => self.creeper_ignite_can_start(e, l, ax),
-            // in the (absent) village restriction; no villages; no ocelots
-            Goal::MoveTowardsRestriction | Goal::WanderThroughVillageAtNight | Goal::FleeOcelot => false,
+            // no ocelots
+            Goal::FleeOcelot => false,
             Goal::FleeZombie { .. }
             | Goal::StopFollowingCustomer
             | Goal::StayIndoors { .. }
             | Goal::RestrictOpenDoor { .. }
             | Goal::LongDoorInteract { .. }
             | Goal::WanderThroughVillage { .. }
+            | Goal::WanderThroughVillageAtNight { .. }
             | Goal::VillagerMating { .. }
             | Goal::FollowGolem
             | Goal::FormCaravan { .. }
