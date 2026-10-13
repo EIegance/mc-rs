@@ -2754,6 +2754,19 @@ impl Game {
             use crate::block_renderer::BlockView;
             cells.get_block(x, y, z)
         };
+        let vehicle = |id: u64| -> Option<(f32, f32)> {
+            use mc_core::entity::Entity;
+            let e = match self.world.as_ref() {
+                Some(w) => w.entity_map.get(&id),
+                None => self.scene_entities.iter().find(|e| e.base().id == id),
+            };
+            match e? {
+                Entity::PathMob(m) => Some((m.living.last_body_yaw, m.living.body_yaw)),
+                Entity::Bat(m) => Some((m.living.last_body_yaw, m.living.body_yaw)),
+                Entity::Player(p) => Some((p.living.last_body_yaw, p.living.body_yaw)),
+                _ => None,
+            }
+        };
         let raw = |x: i32, y: i32, z: i32| -> i32 { self.raw_brightness(x, y, z) };
         let dimension = self.world.as_ref().map_or(self.sky.dimension, |w| w.dimension);
         let table = crate::sky::brightness_table(dimension);
@@ -2771,6 +2784,7 @@ impl Game {
             atlas: Some(&self.atlas),
             atlas_id: self.renderer.atlas_id(),
             display_gui: !self.hide_gui || self.scene_name_tags,
+            vehicle: &vehicle,
         };
         let Some(w) = self.world.as_ref() else {
             // a viewed scene: its frozen entities

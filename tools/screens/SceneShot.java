@@ -248,6 +248,12 @@ public final class SceneShot extends Minecraft {
                     throw new IllegalStateException("scene entity " + sp.index + " (" + sp.kind + ") was not added: chunk not loaded?");
                 }
             }
+            for (SceneEntities.Spec sp : specs) {
+                if (sp.has("ride")) {
+                    // startRiding(entity N)
+                    sp.entity.startRiding(specs.get(sp.i("ride", 1) - 1).entity);
+                }
+            }
         }
         if (entitiesCreated) {
             for (SceneEntities.Spec sp : specs) {

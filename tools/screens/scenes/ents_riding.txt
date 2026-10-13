@@ -1,0 +1,17 @@
+# D170: riders (the sitting pose, the body following a living vehicle's within 85 degrees of the head), day light
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+e1=pig 12.0 4 8.5 yaw=150 body=150 lbody=150 saddled=1
+e2=zombie 12.0 4.6 8.5 yaw=150 head=200 lhead=200 body=170 lbody=170 ride=1 held=267
+e3=pig 15.5 4 8.5 yaw=180 body=180 lbody=180 saddled=1
+e4=player 15.5 4.6 8.5 yaw=180 head=190 ride=3 helmet=306 chest=307
+e5=horse 19.0 4 8.5 yaw=180 body=120 lbody=120 flags=6 variant=2
+e6=skeleton 19.0 4.9 8.5 yaw=180 head=100 body=200 ride=5 held=261

@@ -81,7 +81,18 @@ pub fn build(lines: &[String]) -> Vec<Entity> {
         let mut e = make(&mut w, &s);
         pin(&mut e, &s);
         e.base_mut().id = s.index as u64;
+        // `ride=<N>`: startRiding(entity N)
+        if s.has("ride") {
+            e.base_mut().vehicle = Some(s.i("ride", 0) as u64);
+        }
         out.push(e);
+    }
+    // the vehicles know their riders (`startRiding` sets `vehicle.rider`)
+    let riders: Vec<(u64, u64)> = out.iter().filter_map(|e| e.base().vehicle.map(|v| (v, e.base().id))).collect();
+    for (vehicle, rider) in riders {
+        if let Some(v) = out.iter_mut().find(|e| e.base().id == vehicle) {
+            v.base_mut().rider = Some(rider);
+        }
     }
     out
 }

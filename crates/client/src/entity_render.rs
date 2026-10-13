@@ -45,6 +45,8 @@ pub struct View<'a> {
     pub atlas_id: u32,
     /// `Minecraft.isDisplayGui()` (not `options.hideGui`): name tags are drawn only then.
     pub display_gui: bool,
+    /// `(lastBodyYaw, bodyYaw)` of the living entity with this world id (what a rider's body follows).
+    pub vehicle: &'a dyn Fn(u64) -> Option<(f32, f32)>,
 }
 
 struct Renderers {
@@ -343,7 +345,7 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                         eating,
                         saddled: hs.flag(4),
                         chest: hs.flag(8),
-                        rider: false,
+                        rider: m.base.rider.is_some(),
                         old_enough: m.age >= 0,
                         size,
                     };
@@ -1159,8 +1161,23 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         attack += 1.0;
     }
     let attack = l.last_attack_animation_progress + attack * t;
-    let body_yaw = rotated_angle(l.last_body_yaw, l.body_yaw, t);
+    let mut body_yaw = rotated_angle(l.last_body_yaw, l.body_yaw, t);
     let head_yaw = rotated_angle(l.last_head_yaw, l.head_yaw, t);
+    // a rider on a living vehicle: the body follows the vehicle's, within 85 degrees of the head
+    if let Some((last, now)) = base.vehicle.and_then(|id| (v.vehicle)(id)) {
+        body_yaw = rotated_angle(last, now, t);
+        let mut var13 = mc_core::math_helper::wrap_degrees_f(head_yaw - body_yaw);
+        if var13 < -85.0 {
+            var13 = -85.0;
+        }
+        if var13 >= 85.0 {
+            var13 = 85.0;
+        }
+        body_yaw = head_yaw - var13;
+        if var13 * var13 > 2500.0 {
+            body_yaw += var13 * 0.2;
+        }
+    }
     let pitch = l.last_pitch + (l.pitch - l.last_pitch) * t;
     // applyTranslation
     unsafe { gl::Translatef(d.0 as f32, dy as f32, d.2 as f32) };
@@ -1314,6 +1331,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         attack,
         baby,
         sneaking: base.sneaking,
+        riding: base.vehicle.is_some(),
         ..Default::default()
     };
     if let Kind::IronGolem { attack_ticks, looking_ticks } = k {
