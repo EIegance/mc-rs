@@ -612,6 +612,7 @@ impl Net {
                 }
             }
             EntityEvent::WorldEvent { event, x, y, z, data, except } => self.world_event(world, except, event, x, y, z, data),
+            EntityEvent::MiningProgress { id, x, y, z, progress } => self.mining_progress(world, id, x, y, z, progress),
             // (D125 work in progress: nothing emits these yet)
             EntityEvent::Message { player, key } => {
                 // ServerPlayerEntity.addMessage: ChatMessagePacket(Text.translatable(key))

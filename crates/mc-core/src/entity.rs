@@ -498,7 +498,8 @@ pub enum Goal {
     LookAtPlayer { range: f32, target: Option<u64>, look_time: i32 },
     LookAround { dx: f64, dz: f64, time: i32 },
     EatGrass { timer: i32 },
-    BreakDoor,
+    /// `BreakDoorGoal(mob)` (`AbstractDoorInteractGoal`'s fields; `previousBreakProgress` starts at -1 and is not reset).
+    BreakDoor { door: (i32, i32, i32), should_stop: bool, offset_x: f32, offset_z: f32, break_progress: i32, previous_break_progress: i32 },
     /// `MeleeAttackGoal(mob, targetType, speed, pauseWhenMobIdle)`: the target class it accepts (None: any), the
     /// attack cooldown (not reset by start / stop), the path-update countdown and the path found by `canStart`.
     MeleeAttack { target_type: Option<TargetKind>, speed: f64, pause_when_idle: bool, attack_cooldown: i32, update_countdown: i32, path: Option<crate::world::ai::Path> },
@@ -603,7 +604,7 @@ impl Goal {
             Goal::FollowOwner { .. } => 3,
             Goal::PlayerControl | Goal::EatGrass { .. } => 7,
             Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. } => 3,
-            Goal::FollowParent { .. } | Goal::BreakDoor | Goal::AvoidSunlight => 0,
+            Goal::FollowParent { .. } | Goal::BreakDoor { .. } | Goal::AvoidSunlight => 0,
             Goal::LookAtPlayer { .. } => 2,
             Goal::FleeZombie { .. } | Goal::StayIndoors { .. } | Goal::WanderThroughVillage { .. } | Goal::FormCaravan { .. } => 1,
             Goal::StopFollowingCustomer => 5,

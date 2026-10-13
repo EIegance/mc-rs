@@ -422,3 +422,102 @@ impl World {
         }
     }
 }
+
+impl World {
+    /// `PumpkinBlock.onAdded` (a pumpkin or a jack o'lantern was set at the position): two snow blocks below make a snow golem,
+    /// two iron blocks below with one more on each side of the lower one (along x, else along z) an iron golem made by a
+    /// player. The blocks go (flags 2), the golem appears, the particles draw `World.random` 360 times.
+    pub(super) fn pumpkin_on_added(&mut self, x: i32, y: i32, z: i32) {
+        if self.get_block(x, y - 1, z) == 80 && self.get_block(x, y - 2, z) == 80 {
+            self.set_block_with_metadata(x, y, z, 0, 0, 2);
+            self.set_block_with_metadata(x, y - 1, z, 0, 0, 2);
+            self.set_block_with_metadata(x, y - 2, z, 0, 0, 2);
+            let mut g = self.new_snow_golem(0.0, 0.0, 0.0);
+            Self::set_position_and_angles(&mut g.base, &mut g.living, x as f64 + 0.5, y as f64 - 1.95, z as f64 + 0.5, 0.0, 0.0);
+            self.add_entity(Entity::PathMob(g));
+            self.update_neighbors(x, y, z, 0);
+            self.update_neighbors(x, y - 1, z, 0);
+            self.update_neighbors(x, y - 2, z, 0);
+            // 120 x addParticle("snowshovel", x + nextDouble(), y - 2 + nextDouble() * 2.5, z + nextDouble(), 0, 0, 0)
+            for _ in 0..120 {
+                self.random.next_double();
+                self.random.next_double();
+                self.random.next_double();
+            }
+        } else if self.get_block(x, y - 1, z) == 42 && self.get_block(x, y - 2, z) == 42 {
+            let along_x = self.get_block(x - 1, y - 1, z) == 42 && self.get_block(x + 1, y - 1, z) == 42;
+            let along_z = self.get_block(x, y - 1, z - 1) == 42 && self.get_block(x, y - 1, z + 1) == 42;
+            if along_x || along_z {
+                self.set_block_with_metadata(x, y, z, 0, 0, 2);
+                self.set_block_with_metadata(x, y - 1, z, 0, 0, 2);
+                self.set_block_with_metadata(x, y - 2, z, 0, 0, 2);
+                if along_x {
+                    self.set_block_with_metadata(x - 1, y - 1, z, 0, 0, 2);
+                    self.set_block_with_metadata(x + 1, y - 1, z, 0, 0, 2);
+                } else {
+                    self.set_block_with_metadata(x, y - 1, z - 1, 0, 0, 2);
+                    self.set_block_with_metadata(x, y - 1, z + 1, 0, 0, 2);
+                }
+                let mut g = self.new_iron_golem(0.0, 0.0, 0.0);
+                g.living.golem_player_created = true;
+                Self::set_position_and_angles(&mut g.base, &mut g.living, x as f64 + 0.5, y as f64 - 1.95, z as f64 + 0.5, 0.0, 0.0);
+                self.add_entity(Entity::PathMob(g));
+                // 120 x addParticle("snowballpoof", x + nextDouble(), y - 2 + nextDouble() * 3.9, z + nextDouble(), 0, 0, 0)
+                for _ in 0..120 {
+                    self.random.next_double();
+                    self.random.next_double();
+                    self.random.next_double();
+                }
+                self.update_neighbors(x, y, z, 0);
+                self.update_neighbors(x, y - 1, z, 0);
+                self.update_neighbors(x, y - 2, z, 0);
+                if along_x {
+                    self.update_neighbors(x - 1, y - 1, z, 0);
+                    self.update_neighbors(x + 1, y - 1, z, 0);
+                } else {
+                    self.update_neighbors(x, y - 1, z - 1, 0);
+                    self.update_neighbors(x, y - 1, z + 1, 0);
+                }
+            }
+        }
+    }
+}
+
+impl World {
+    /// `new SnowballEntity(world, thrower)` for a mob thrower (`ThrownEntity(world, living)`): at its eyes, 0.16 back and 0.1
+    /// lower, aimed by its yaw and pitch with speed 0.4 and `dispense(..., 1.5, 1.0)` (the entity's own Random).
+    fn new_snowball_by_mob(&self, thrower: u64, e: &EntityBase, l: &LivingBase) -> crate::entity::ThrownEntity {
+        let mut t = crate::entity::ThrownEntity::new(crate::entity::ThrownKind::Snowball, 0.0, 0.0, 0.0, self.entity_randoms);
+        let pi = std::f32::consts::PI;
+        let (yaw, pitch) = (e.yaw, l.pitch);
+        t.thrower = Some(thrower);
+        t.base.yaw = yaw;
+        t.pitch = pitch;
+        let x = e.x - (crate::math_helper::cos(yaw / 180.0f32 * pi) * 0.16f32) as f64;
+        let y = e.y + l.eye_height(e) as f64 - 0.1f32 as f64;
+        let z = e.z - (crate::math_helper::sin(yaw / 180.0f32 * pi) * 0.16f32) as f64;
+        t.base.set_position(x, y, z);
+        t.base.eye_height = 0.0;
+        let var3 = 0.4f32;
+        let vx = -crate::math_helper::sin(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi) * var3;
+        let vz = crate::math_helper::cos(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi) * var3;
+        let vy = -crate::math_helper::sin(pitch / 180.0f32 * pi) * var3;
+        t.dispense(vx as f64, vy as f64, vz as f64, 1.5f32, 1.0f32);
+        t
+    }
+
+    /// `SnowGolemEntity.doRangedAttack(target, range)`: a snowball thrown at the target's chest, lobbed up by a fifth of the
+    /// distance (speed 1.6, divergence 12), the bow sound, the snowball added.
+    pub(super) fn snow_golem_ranged_attack(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64) {
+        let mut ball = self.new_snowball_by_mob(e.id, e, l);
+        let (tx, ty, tz, eye, ..) = self.target_body(target).expect("the target of a snow golem");
+        let dx = tx - e.x;
+        let dy = ty + eye as f64 - 1.1f32 as f64 - ball.base.y;
+        let dz = tz - e.z;
+        let f = crate::math_helper::sqrt_d(dx * dx + dz * dz) * 0.2f32;
+        ball.dispense(dx, dy + f as f64, dz, 1.6f32, 12.0f32);
+        let pitch = 1.0f32 / (l.random.next_float() * 0.4f32 + 0.8f32);
+        self.living_sound(e, "random.bow", 1.0f32, pitch);
+        self.add_entity(Entity::Thrown(ball));
+    }
+}

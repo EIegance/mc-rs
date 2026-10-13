@@ -1657,7 +1657,7 @@ impl World {
             // (its target goals - revenge, players, villagers - never start without players or attackers)
             MobKind::Zombie => vec![
                 (0, Goal::Swim),
-                (1, Goal::BreakDoor),
+                (1, Goal::BreakDoor { door: (0, 0, 0), should_stop: false, offset_x: 0.0, offset_z: 0.0, break_progress: 0, previous_break_progress: -1 }),
                 (2, melee(Some(TargetKind::Player), 1.0, false)),
                 (3, melee(Some(TargetKind::Villager), 1.0, true)),
                 (4, Goal::WanderThroughVillage { speed: 1.0, target: (0.0, 0.0, 0.0) }),
@@ -2443,7 +2443,11 @@ impl World {
                         }
                         let f = sqrt_d(d) / *attack_range;
                         let power = f.max(0.1f32).min(1.0f32);
-                        self.skeleton_ranged_attack(e, l, t, power);
+                        if ax.kind == MobKind::SnowGolem {
+                            self.snow_golem_ranged_attack(e, l, t);
+                        } else {
+                            self.skeleton_ranged_attack(e, l, t, power);
+                        }
                         *ticks_until_next_attack = crate::math_helper::floor_f(f * (*max_cooldown - *min_cooldown) as f32 + *min_cooldown as f32);
                     } else if *ticks_until_next_attack < 0 {
                         let f = sqrt_d(d) / *attack_range;
@@ -2459,6 +2463,7 @@ impl World {
                         l.creeper_dir = if dx * dx + dy * dy + dz * dz > 49.0 || !self.mob_can_see(e, l, t) { -1 } else { 1 };
                     }
                 },
+                Goal::BreakDoor { .. } => self.break_door_tick(e, l, &mut g.goals[i].1),
                 Goal::LookAround { dx, dz, time } => {
                     *time -= 1;
                     let eye = l.eye_height(e) as f64;
@@ -2492,6 +2497,11 @@ impl World {
 
     /// `Goal.stop()`: the villager's goals run theirs on the world.
     fn goal_stop_any(&mut self, e: &EntityBase, goal: &mut Goal, nav: &mut Navigation, ax: &mut AnimalCtx) {
+        if let Goal::BreakDoor { door, .. } = goal {
+            // stop(): the cracks go
+            self.entity_notify(EntityEvent::MiningProgress { id: e.network_id, x: door.0, y: door.1, z: door.2, progress: -1 });
+            return;
+        }
         if goal.is_villager() {
             self.vil_goal_stop(e, goal, nav, ax);
         } else {
@@ -2734,9 +2744,9 @@ impl World {
                     return false;
                 }
                 let monster = matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper);
-                let villager = ax.kind == MobKind::Villager;
-                let restriction = if villager { Some(&ax.vil) } else { None };
-                // (a villager is no AnimalEntity: PathFinderMobEntity.getPathfindingFavor is 0)
+                // (a villager or a golem is no AnimalEntity: PathFinderMobEntity.getPathfindingFavor is 0)
+                let villager = matches!(ax.kind, MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem);
+                let restriction = Some(&ax.vil);
                 let Some((x, y, z)) = self.target_finder_ext(e, l, restriction, 10, 7, None, |w, x, y, z| {
                     if villager {
                         0.0f32
@@ -2760,22 +2770,7 @@ impl World {
                 target.is_some()
             }
             Goal::LookAround { .. } => l.random.next_float() < 0.02f32,
-            // AbstractDoorInteractGoal: blocked sideways, a wooden door on the next path nodes or above the feet
-            Goal::BreakDoor => {
-                if !e.colliding_horizontally {
-                    return false;
-                }
-                let Some(p) = nav.path.as_ref().filter(|p| !p.is_done() && nav.can_open_doors) else { return false };
-                let n = (p.current + 2).min(p.len());
-                for &(x, y, z) in &p.nodes[..n] {
-                    let (dx, dz) = (x as f64 - e.x, z as f64 - e.z);
-                    if !(dx * dx + dz * dz > 2.25) && self.get_block(x, y + 1, z) == 64 {
-                        panic!("a zombie breaking a door is not ported");
-                    }
-                }
-                assert!(self.get_block(floor_d(e.x), floor_d(e.y + 1.0), floor_d(e.z)) != 64, "a zombie breaking a door is not ported");
-                false
-            }
+            Goal::BreakDoor { .. } => self.break_door_can_start(e, nav, goal),
             // MeleeAttackGoal.canStart: an alive attack target of the goal's class, and a path to it
             Goal::MeleeAttack { target_type, path, .. } => {
                 let Some(t) = ax.attack_target else { return false };
@@ -2909,6 +2904,7 @@ impl World {
             Goal::EatGrass { timer } => *timer > 0,
             Goal::AvoidSunlight => self.ambient_darkness < 4,
             Goal::EscapeSunlight { .. } => !nav.is_done(),
+            Goal::BreakDoor { .. } => self.break_door_should_continue(e, goal),
             other if other.is_villager() => self.vil_goal_should_continue(e, l, nav, other, ax),
             other => unreachable!("{other:?} is never active"),
         }
@@ -2973,6 +2969,13 @@ impl World {
                 *time = 20 + l.random.next_int_bounded(20);
             }
             Goal::AvoidSunlight => nav.avoid_sunlight = true,
+            Goal::BreakDoor { door, should_stop, offset_x, offset_z, break_progress, .. } => {
+                // AbstractDoorInteractGoal.start, then the progress
+                *should_stop = false;
+                *offset_x = ((door.0 as f32 + 0.5f32) as f64 - e.x) as f32;
+                *offset_z = ((door.2 as f32 + 0.5f32) as f64 - e.z) as f32;
+                *break_progress = 0;
+            }
             Goal::MeleeAttack { speed, update_countdown, path, .. } => {
                 let p = path.clone().expect("started with a path");
                 let s = *speed;

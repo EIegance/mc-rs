@@ -50,7 +50,7 @@ pub fn run(file: &str, opts: Opts) {
     let mut villagers: Vec<u64> = Vec::new();
     let mut zvils: Vec<u64> = Vec::new();
     let mut last_mob: u64 = 0;
-    let ops = ["wfill", "vil", "vilbaby", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "effect"];
+    let ops = ["wfill", "vil", "vilbaby", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect"];
     #[allow(clippy::needless_range_loop)]
     for k in 0..limit {
         let t = k as i32 + 1;
@@ -148,6 +148,12 @@ pub fn run(file: &str, opts: Opts) {
                         p.inventory.items[slot] = Some(st);
                     }
                 }
+                "give" => {
+                    let (slot, id, count, meta) = (r.v(1).i() as usize, r.v(2).i(), r.v(3).i(), r.v(4).i());
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
+                        p.inventory.items[slot] = Some(mc_core::item::ItemStack::new(id, count, meta));
+                    }
+                }
                 "effect" => {
                     let (id, dur, amp) = (r.v(1).i(), r.v(2).i(), r.v(3).i());
                     run.server.world_edit_at(t, |w| {
@@ -175,12 +181,22 @@ pub fn run(file: &str, opts: Opts) {
                             m.mob.attack_target,
                             m.goals.active.iter().map(|&i| format!("{:?}", m.goals.goals[i].1).chars().take(24).collect::<String>()).collect::<Vec<_>>(),
                             m.targets.active,
-                            m.nav.path.as_ref().map(|p| (p.current, p.length)),
+                            m.nav.path.as_ref().map(|p| (p.current, p.length, p.nodes.clone())),
                             m.base.x,
                             m.base.y,
                             m.base.z
                         );
                     }
+                }
+            }
+        }
+        if let Ok(v) = std::env::var("GOLEM_BLOCKS") {
+            // GOLEM_BLOCKS=tick,x0,x1,z0,z1,y: the block ids (and metadata) of a region after that tick
+            let a: Vec<i32> = v.split(',').map(|x| x.parse().unwrap()).collect();
+            if a[0] == t {
+                for z in a[3]..=a[4] {
+                    let row: Vec<String> = (a[1]..=a[2]).map(|x| format!("{}:{}", run.server.world.get_block(x, a[5], z), run.server.world.get_block_metadata(x, a[5], z))).collect();
+                    eprintln!("blocks z={z}: {}", row.join(" "));
                 }
             }
         }

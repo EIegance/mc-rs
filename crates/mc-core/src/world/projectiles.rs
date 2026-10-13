@@ -263,22 +263,29 @@ impl World {
         let Some(mut target) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return };
         let attacker = thrower.map(|tid| match self.entity_map.get(&tid) {
             Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true },
-            _ => panic!("a throwable whose thrower is gone is not ported"),
+            Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false },
+            // a thrower that died keeps its last position
+            _ => match self.removed_positions.get(&tid) {
+                Some(p) => Attacker { id: tid, x: p.0, y: p.1, z: p.2, player: false },
+                None => panic!("a throwable whose thrower is gone is not ported"),
+            },
         });
         match &mut target {
             Entity::Player(p) => {
                 self.player_take_damage(p, super::mining::PlayerDamage::Thrown, 0.0);
             }
             Entity::PathMob(m) => {
-                if !matches!(m.kind, MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::Squid) {
-                    panic!("a thrown item hitting a {:?} is not ported", m.kind);
+                if matches!(m.kind, MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::Squid) {
+                    if m.kind != MobKind::Squid {
+                        // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
+                        m.fast_movement_cooldown = 60;
+                        m.in_love = 0;
+                    }
+                    Self::living_take_damage_from(self, &mut m.base, &mut m.living, 0.0, false, false, None, attacker);
+                } else {
+                    let a = attacker.unwrap_or_else(|| panic!("a dispensed throwable hitting a {:?} is not ported", m.kind));
+                    self.pathmob_take_damage(m, a, 0.0);
                 }
-                if m.kind != MobKind::Squid {
-                    // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
-                    m.fast_movement_cooldown = 60;
-                    m.in_love = 0;
-                }
-                Self::living_take_damage_from(self, &mut m.base, &mut m.living, 0.0, false, false, None, attacker);
             }
             Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {}
             _ => unreachable!("an entity without collision"),

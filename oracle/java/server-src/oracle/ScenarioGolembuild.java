@@ -21,6 +21,7 @@ final class ScenarioGolembuild extends Scenario {
         standStill(c);
         if (c.i == 1) {
             c.world.getData().setTimeOfDay(13800L);
+            c.lines.add("wtime i:1 l:13800");
         }
         if (c.i == 2) {
             px = net.minecraft.util.math.MathHelper.floor(c.p.x);

@@ -248,6 +248,8 @@ pub enum EntityEvent {
     SelfEffect { player: u64, effect: i8, amplifier: i8, duration: i16 },
     /// `ServerPlayerEntity.onStatusEffectRemoved`: an `EntityRemoveStatusEffectPacket` (42) to the player itself.
     SelfEffectRemoved { player: u64, effect: i8 },
+    /// `World.updateBlockMiningProgress(id, x, y, z, progress)`: a `BlockMiningProgressPacket` to the players within 32.
+    MiningProgress { id: i32, x: i32, y: i32, z: i32, progress: i32 },
 }
 
 /// What an `ExplosionPacket` carries: the position, the power, the destroyed blocks and the velocity change of each
@@ -1489,15 +1491,8 @@ impl World {
             self.dirty.push((wx, y, wz));
         }
         if id == 86 || id == 91 {
-            // PumpkinBlock.onAdded (pumpkin and jack o'lantern): two snow blocks below make a snow golem; two iron blocks below with two more
-            // across make an iron golem. Entities are not ported: refuse rather than diverge.
-            let (b1, b2) = (self.get_block(wx, y - 1, wz), self.get_block(wx, y - 2, wz));
-            assert!(!(b1 == 80 && b2 == 80), "snow golem creation not ported yet");
-            if b1 == 42 && b2 == 42 {
-                let across_x = self.get_block(wx - 1, y - 1, wz) == 42 && self.get_block(wx + 1, y - 1, wz) == 42;
-                let across_z = self.get_block(wx, y - 1, wz - 1) == 42 && self.get_block(wx, y - 1, wz + 1) == 42;
-                assert!(!(across_x || across_z), "iron golem creation not ported yet");
-            }
+            // PumpkinBlock.onAdded: the golems
+            self.pumpkin_on_added(wx, y, wz);
         }
         true
     }

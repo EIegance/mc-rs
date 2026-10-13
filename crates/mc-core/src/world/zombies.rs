@@ -4,6 +4,7 @@
 //! timer has run down (faster near iron bars and beds), becomes a villager again (`convertToVillager`).
 
 use super::*;
+use crate::math_helper::floor_d;
 use crate::entity::{EffectInstance, Entity, EntityBase, LivingBase, MobKind, PathMob, PlayerEntity};
 
 /// The status effect ids.
@@ -105,8 +106,11 @@ impl World {
             self.set_breeding_age(base, living, k, age, -24000);
         }
         c.base.removed = true;
+        // (the effect comes after addEntity: the trackers' start-tracking packets list the effects present then)
+        let id = self.add_entity_id(Entity::PathMob(v)).expect("the villager was added");
+        let Some(Entity::PathMob(mut v)) = self.entity_map.remove(&id) else { unreachable!() };
         self.mob_add_effect(&mut v.living, EffectInstance::new(NAUSEA, 200, 0));
-        self.add_entity(Entity::PathMob(v));
+        self.entity_map.insert(id, Entity::PathMob(v));
         self.entity_notify(EntityEvent::WorldEvent { event: 1017, x: c.base.x as i32, y: c.base.y as i32, z: c.base.z as i32, data: 0, except: None });
     }
 
@@ -137,6 +141,74 @@ impl World {
         }
         self.add_entity(Entity::PathMob(z));
         self.entity_notify(EntityEvent::WorldEvent { event: 1016, x: killer.x as i32, y: killer.y as i32, z: killer.z as i32, data: 0, except: None });
+    }
+
+    // ---- BreakDoorGoal
+
+    /// `AbstractDoorInteractGoal.canStart` (the door fields are set as it scans) and `BreakDoorGoal.canStart`: blocked
+    /// sideways with a path that may open doors, a wooden door within 1.5 of the next path nodes or at the head, and (with
+    /// mobGriefing) closed.
+    pub(super) fn break_door_can_start(&mut self, e: &EntityBase, nav: &super::ai::Navigation, goal: &mut crate::entity::Goal) -> bool {
+        let crate::entity::Goal::BreakDoor { door, .. } = goal else { unreachable!() };
+        if !e.colliding_horizontally {
+            return false;
+        }
+        let Some(p) = nav.path.as_ref().filter(|p| !p.is_done() && nav.can_open_doors) else { return false };
+        let n = (p.current + 2).min(p.len());
+        let mut found = false;
+        for &(nx, ny, nz) in &p.nodes[..n] {
+            *door = (nx, ny + 1, nz);
+            let (dx, dz) = (nx as f64 - e.x, nz as f64 - e.z);
+            if !(dx * dx + dz * dz > 2.25) && self.get_block(door.0, door.1, door.2) == 64 {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            *door = (floor_d(e.x), floor_d(e.y + 1.0), floor_d(e.z));
+            if self.get_block(door.0, door.1, door.2) != 64 {
+                return false;
+            }
+        }
+        if !self.mob_griefing {
+            return false;
+        }
+        self.door_combined_metadata(door.0, door.1, door.2) & 4 == 0
+    }
+
+    /// `BreakDoorGoal.shouldContinue`.
+    pub(super) fn break_door_should_continue(&mut self, e: &EntityBase, goal: &mut crate::entity::Goal) -> bool {
+        let crate::entity::Goal::BreakDoor { door, break_progress, .. } = goal else { unreachable!() };
+        let (dx, dy, dz) = (e.x - door.0 as f64, e.y - door.1 as f64, e.z - door.2 as f64);
+        let d = dx * dx + dy * dy + dz * dz;
+        *break_progress <= 240 && self.door_combined_metadata(door.0, door.1, door.2) & 4 == 0 && d < 4.0
+    }
+
+    /// `BreakDoorGoal.tick`.
+    pub(super) fn break_door_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, goal: &mut crate::entity::Goal) {
+        let crate::entity::Goal::BreakDoor { door, should_stop, offset_x, offset_z, break_progress, previous_break_progress } = goal else { unreachable!() };
+        // AbstractDoorInteractGoal.tick
+        let vx = ((door.0 as f32 + 0.5f32) as f64 - e.x) as f32;
+        let vz = ((door.2 as f32 + 0.5f32) as f64 - e.z) as f32;
+        if *offset_x * vx + *offset_z * vz < 0.0f32 {
+            *should_stop = true;
+        }
+        let (x, y, z) = *door;
+        if l.random.next_int_bounded(20) == 0 {
+            self.entity_notify(EntityEvent::WorldEvent { event: 1010, x, y, z, data: 0, except: None });
+        }
+        *break_progress += 1;
+        let stage = (*break_progress as f32 / 240.0f32 * 10.0f32) as i32;
+        if stage != *previous_break_progress {
+            self.entity_notify(EntityEvent::MiningProgress { id: e.network_id, x, y, z, progress: stage });
+            *previous_break_progress = stage;
+        }
+        if *break_progress == 240 && self.difficulty == 3 {
+            let block = self.get_block(x, y, z);
+            self.set_block_with_metadata(x, y, z, 0, 0, 3);
+            self.entity_notify(EntityEvent::WorldEvent { event: 1012, x, y, z, data: 0, except: None });
+            self.entity_notify(EntityEvent::WorldEvent { event: 2001, x, y, z, data: block, except: None });
+        }
     }
 
     // ---- what the probe does to a zombie it placed (the test replays it)
