@@ -1,0 +1,22 @@
+"""Survivors of an earlier run, re-run with more tests (from D158_nether_mobs.py)."""
+MUTS = [
+    ('crates/mc-core/src/entity.rs', '        base.set_size(1.0, 1.0);', '        base.set_size(1.1, 1.0);'),
+    ('crates/mc-core/src/entity_nbt.rs', '                f.block_x = get_short(n, "xTile").ok()? as i32;', '                // (mutant: deleted)'),
+    ('crates/mc-core/src/entity_nbt.rs', '                if !small && n.contains("ExplosionPower") {', '                if !small || n.contains("ExplosionPower") {'),
+    ('crates/mc-core/src/world/explosion.rs', '        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90) {', '        if matches!(id, 79 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90) {'),
+    ('crates/mc-core/src/world/mobs.rs', '        if kind == MobKind::Blaze {', '        if kind != MobKind::Blaze {'),
+    ('crates/mc-core/src/world/mobs.rs', '                }\n                let n = r.next_int_bounded(3) + r.next_int_bounded(1);', '                }\n                let n = r.next_int_bounded(4) + r.next_int_bounded(1);'),
+    ('crates/mc-core/src/world/nether_mobs.rs', '        } else if self.is_in_lava(e) {\n            Self::update_velocity(e, sideways, forwards, 0.02f32);', '        } else if self.is_in_lava(e) {\n            Self::update_velocity(e, sideways, forwards, 0.03f32);'),
+    ('crates/mc-core/src/world/nether_mobs.rs', '            s = 1.0;', '            s = 1.1;'),
+    ('crates/mc-core/src/world/nether_mobs.rs', '                t <= 0', '                t <= 1'),
+    ('crates/mc-core/src/world/nether_mobs.rs', '            } else if g.charge_ticks > 0 {\n                g.charge_ticks -= 1;', '            } else if g.charge_ticks > 0 {\n                g.charge_ticks -= 2;'),
+    ('crates/mc-core/src/world/nether_mobs.rs', '                self.entity_notify(EntityEvent::Sound { name: "liquid.splash", x: f.base.x, y: f.base.y - f.base.eye_height as f64, z: f.base.z, volume, pitch, except: None });', '                self.entity_notify(EntityEvent::Sound { name: "liquid.splash", x: f.base.x, y: f.base.y + f.base.eye_height as f64, z: f.base.z, volume, pitch, except: None });'),
+    ('crates/mc-core/src/world/nether_mobs.rs', '            f.base.fall_distance = 0.0;', '            f.base.fall_distance = 0.1;'),
+    ('crates/mc-core/src/world/nether_mobs.rs', '            s.min_x + 0.1f32 as f64,', '            s.min_x + 0.2f32 as f64,'),
+    ('crates/mc-core/src/world/nether_mobs.rs', '            f.base.removed = true;\n        }', '            f.base.removed = false;\n        }'),
+    ('crates/mc-core/src/world/nether_mobs.rs', '                f.in_block_ticks += 1;', '                f.in_block_ticks += 2;'),
+    ('crates/mc-core/src/world/nether_mobs.rs', '        while f.base.yaw - f.last_yaw < -180.0f32 {', '        while f.base.yaw - f.last_yaw < -180.1f32 {'),
+    ('crates/mc-core/src/world/nether_mobs.rs', '        let Some((id, look)) = attacker else { return false };', '        let Some((id, look)) = attacker else { return true };'),
+    ('crates/mc-core/src/world/nether_mobs.rs', '        if dmg > 0.0 {', '        if dmg > 0.1 {'),
+    ('crates/mc-core/src/world/nether_mobs.rs', '                if dmg >= 18.0f32 {', '                if dmg > 18.0f32 {'),
+]
