@@ -1,0 +1,15 @@
+# D170: arrows stuck in players (positions drawn from a Random seeded with the network id), day light
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+e1=player 11.0 4 6.5 yaw=170 stuck=1 nid=1001
+e2=player 14.0 4 6.5 yaw=190 stuck=3 nid=77
+e3=player 17.0 4 6.5 yaw=180 stuck=7 nid=5 helmet=306 chest=307
+e4=player 20.0 4 6.5 yaw=160 stuck=12 nid=424242 swing=2.0 amount=0.6

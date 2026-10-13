@@ -232,6 +232,9 @@ fn pin(e: &mut Entity, s: &Spec) {
         b.velocity_z = 0.0;
         b.yaw = yaw;
         b.ticks = s.i("ticks", 100);
+        if s.has("nid") {
+            b.network_id = s.i("nid", 0);
+        }
         b.on_ground = !s.b("air");
         b.fall_distance = 0.0;
         if s.has("onfire") {
@@ -268,6 +271,9 @@ fn pin(e: &mut Entity, s: &Spec) {
         l.last_attack_animation_progress = s.f("lattack", l.attack_animation_progress);
         if s.has("health") {
             l.health = s.f("health", 1.0);
+        }
+        if s.has("stuck") {
+            l.stuck_arrows = s.i("stuck", 0);
         }
         if let Some(n) = s.kv.get("cname") {
             l.custom_name = mc_jvm::JString::from(n.as_str());

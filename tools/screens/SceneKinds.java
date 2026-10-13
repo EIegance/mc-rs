@@ -246,6 +246,12 @@ final class SceneKinds {
             ((MobEntity) e).setCustomName(s.s("cname", ""));
             ((MobEntity) e).setCustomNameVisibility(s.b("cnamevisible"));
         }
+        if (s.has("nid")) {
+            e.networkId = s.i("nid", 0);
+        }
+        if (e instanceof LivingEntity && s.has("stuck")) {
+            ((LivingEntity) e).setStuckArrows(s.i("stuck", 0));
+        }
         if (e instanceof LivingEntity && s.has("health")) {
             ((LivingEntity) e).setHealth(s.f("health", 1.0F));
         }

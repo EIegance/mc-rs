@@ -1397,6 +1397,10 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
             render_mooshroom_mushrooms(ctx, &r.cow.head, bright);
         }
     }
+    if let Kind::Player = k {
+        // PlayerRenderer.renderMore: the arrows stuck in the player come first
+        render_stuck_arrows(ctx, r, base, l.stuck_arrows, v);
+    }
     if armored(&k) {
         // UndeadMobRenderer.renderMore / PlayerRenderer.renderMore: the helmet block, then the cape (above), then the
         // item in the right hand
@@ -1535,6 +1539,63 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         }
     }
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+}
+
+/// `LivingEntityRenderer.renderStuckArrows`: each arrow sits at a random point of a random box of the player model (a `Random`
+/// seeded with the entity's network id), pointing out of the body.
+fn render_stuck_arrows(ctx: &mut Ctx, r: &mut Renderers, base: &EntityBase, count: i32, v: &View) {
+    if count <= 0 {
+        return;
+    }
+    let mut arrow = mc_core::entity::ArrowEntity::new(base.x, base.y, base.z, 0);
+    let random = mc_jvm::JavaRandom::new(base.network_id as i64);
+    lighting::turn_off();
+    // Model.parts in construction order: the cape, the deadmau5 ears (parts without a pose here), then the body parts
+    let cape = ([-5.0f32, 0.0, -1.0], [5.0f32, 16.0, 0.0]);
+    let ears = ([-3.0f32, -6.0, -1.0], [3.0f32, 0.0, 0.0]);
+    for _ in 0..count {
+        unsafe { gl::PushMatrix() };
+        let part = random.next_int_bounded(9);
+        let model = &r.player;
+        let (min, max) = match part {
+            0 => cape,
+            1 => ears,
+            n => {
+                let p = match n {
+                    2 => &model.head,
+                    3 => &model.hat,
+                    4 => &model.body,
+                    5 => &model.right_arm,
+                    6 => &model.left_arm,
+                    7 => &model.right_leg,
+                    _ => &model.left_leg,
+                };
+                let b = &p.boxes[random.next_int_bounded(p.boxes.len() as i32) as usize];
+                p.transform(0.0625);
+                (b.min, b.max)
+            }
+        };
+        if part < 2 {
+            // (a part with one box: the draw is still made)
+            random.next_int_bounded(1);
+        }
+        let (var9, var10, var11) = (random.next_float(), random.next_float(), random.next_float());
+        let var12 = (min[0] + (max[0] - min[0]) * var9) / 16.0;
+        let var13 = (min[1] + (max[1] - min[1]) * var10) / 16.0;
+        let var14 = (min[2] + (max[2] - min[2]) * var11) / 16.0;
+        unsafe { gl::Translatef(var12, var13, var14) };
+        let (var9, var10, var11) = ((var9 * 2.0 - 1.0) * -1.0, (var10 * 2.0 - 1.0) * -1.0, (var11 * 2.0 - 1.0) * -1.0);
+        let var15 = mc_core::math_helper::sqrt_f(var9 * var9 + var11 * var11);
+        let yaw = (mc_jvm::strict_trig::atan2(var9 as f64, var11 as f64) * 180.0 / std::f32::consts::PI as f64) as f32;
+        let pitch = (mc_jvm::strict_trig::atan2(var10 as f64, var15 as f64) * 180.0 / std::f32::consts::PI as f64) as f32;
+        arrow.base.yaw = yaw;
+        arrow.last_yaw = yaw;
+        arrow.pitch = pitch;
+        arrow.last_pitch = pitch;
+        render_arrow(ctx, &arrow, (0.0, 0.0, 0.0), v);
+        unsafe { gl::PopMatrix() };
+    }
+    lighting::turn_on();
 }
 
 /// `Formatting.strip`: the text without its `§x` colour codes.
