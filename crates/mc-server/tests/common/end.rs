@@ -72,9 +72,14 @@ pub type TickHook<'a> = &'a mut dyn FnMut(&mut Run, i32);
 /// Runs an End golden. `ticks_expected` is the number of ticks the probe ran. `before` runs before each tick (the run, the
 /// tick). Returns the packets compared.
 pub fn run_end(golden: &str, ticks_expected: usize, before: TickHook, after: TickHook) -> usize {
+    run_end_world(golden, false, ticks_expected, before, after)
+}
+
+/// [`run_end`] for a world whose `spawn-monsters` is `spawn_monsters`.
+pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, before: TickHook, after: TickHook) -> usize {
     let mut run = start_seeded(golden, 3);
     run.server.world.spawn_animals = true;
-    run.server.world.spawn_monsters = false;
+    run.server.world.spawn_monsters = spawn_monsters;
     // the probe turns the gamerule doMobSpawning off before the first tick
     run.server.world.do_mob_spawning = false;
     let item_seed = run.records.iter().find(|r| r.op == "itemrandom").expect("the pinned seed").v(0).l();
@@ -169,14 +174,24 @@ pub fn run_end(golden: &str, ticks_expected: usize, before: TickHook, after: Tic
             set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i());
         }
         before(&mut run, t);
+        // the gamerule doMobSpawning, as the probe set it (it is shared by the worlds)
+        for r in run.records.iter().filter(|r| r.op == "xgamerule" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let on = r.v(1).z();
+            run.server.world.do_mob_spawning = on;
+            run.server.with_end(|w| w.do_mob_spawning = on);
+        }
         set_identities(&mut run, k);
-        // the identity hashes of the End's ticking chunks, as the original had them
+        // the identity hashes of the End's ticking chunks, as the original had them, and of its spawner's chunk map
         let order = run.records.iter().find(|r| r.op == "xtickorder" && r.v(0).i() == t).cloned();
+        let spawn_order = run.records.iter().find(|r| r.op == "xspawnorder" && r.v(0).i() == t).cloned();
         run.server.with_end(|w| {
             w.identity_override = Some(match &order {
                 Some(o) => (0..(o.tokens.len() - 1) / 3).map(|j| ((o.v(1 + 3 * j).i(), o.v(2 + 3 * j).i()), o.v(3 + 3 * j).i())).collect(),
                 None => Default::default(),
             });
+            if let Some(o) = &spawn_order {
+                w.spawn_identity_override = Some((0..(o.tokens.len() - 1) / 3).map(|j| ((o.v(1 + 3 * j).i(), o.v(2 + 3 * j).i()), o.v(3 + 3 * j).i())).collect());
+            }
         });
         // (an entity the original never made has no recorded attribute hashes: let the run reach the comparison of what was added)
         for nid in 2400..5000 {

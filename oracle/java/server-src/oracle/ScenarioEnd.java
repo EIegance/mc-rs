@@ -17,7 +17,26 @@ import net.minecraft.util.math.MathHelper;
  * ({@code held i:tick i:slot i:id i:count i:damage}), {@link #xmob} ({@code xmob}), {@link #click} (a use packet).
  */
 abstract class ScenarioEnd extends Scenario {
-    java.lang.reflect.Field fSeed, fPending, fLcg, fTicking, fRandom;
+    java.lang.reflect.Field fSeed, fPending, fLcg, fTicking, fRandom, fNs, fSpawnMap;
+
+    /** The End spawner's chunk map is recorded after every tick ({@code xspawnorder i:tick (i:x i:z i:identityHash)*}, as for the
+     * Nether's {@code nspawnorder}): a subclass whose End spawns mobs sets this. */
+    boolean recordSpawnOrder = false;
+
+    void spawnOrder(Ctx c, int tick) throws Exception {
+        StringBuilder so = new StringBuilder("xspawnorder i:" + tick);
+        for (Object o : ((java.util.Map<?, ?>) fSpawnMap.get(fNs.get(c.server.worlds[2]))).keySet()) {
+            net.minecraft.util.math.ChunkPos cp = (net.minecraft.util.math.ChunkPos) o;
+            so.append(" i:").append(cp.x).append(" i:").append(cp.z).append(" i:").append(System.identityHashCode(cp));
+        }
+        c.lines.add(so.toString());
+    }
+
+    /** The gamerule doMobSpawning set (all worlds share it), recorded as {@code xgamerule i:tick z:value}. */
+    void mobSpawning(Ctx c, boolean on) {
+        c.world.getGameRules().set("doMobSpawning", on ? "true" : "false");
+        c.lines.add("xgamerule i:" + c.i + " z:" + (on ? 1 : 0));
+    }
 
     boolean secondPlayer() {
         return false;
@@ -203,6 +222,10 @@ abstract class ScenarioEnd extends Scenario {
             fLcg.setAccessible(true);
             fTicking = Names.field(net.minecraft.world.World.class, "tickingChunks");
             fTicking.setAccessible(true);
+            fNs = Names.field(net.minecraft.server.world.ServerWorld.class, "naturalSpawner");
+            fNs.setAccessible(true);
+            fSpawnMap = Names.field(net.minecraft.world.NaturalSpawner.class, "mobSpawningChunks");
+            fSpawnMap.setAccessible(true);
             ((java.util.Random) fRandom.get(xw)).setSeed(77L);
             c.lines.add("endrandom l:77");
             fLcg.setInt(xw, ServerProbe.TICK_LCG);
@@ -224,6 +247,7 @@ abstract class ScenarioEnd extends Scenario {
             c.lines.add("itemrandom l:145");
         } else {
             recordEnd(c, i - 1);
+            if (recordSpawnOrder) spawnOrder(c, i - 1);
             for (int t : dumpAt) if (t == i - 1) dumpEnd(c, t, 6, 0, 2);
         }
         script(c);

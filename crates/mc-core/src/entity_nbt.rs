@@ -347,6 +347,11 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                 (MobKind::Ghast, _) => n.put("ExplosionPower", Nbt::Int(c.ghast.fireball_strength)),
                 // SlimeEntity.writeCustomNbt
                 (MobKind::Slime | MobKind::MagmaCube, _) => n.put("Size", Nbt::Int(c.slime.size - 1)),
+                // EndermanEntity.writeCustomNbt
+                (MobKind::Enderman, _) => {
+                    n.put("carried", Nbt::Short(c.ender.carried_block as i16));
+                    n.put("carriedData", Nbt::Short(c.ender.carried_meta as i16));
+                }
                 (MobKind::Creeper, _) => {
                     if c.creeper_powered {
                         put_bool(&mut n, "powered", true);
@@ -678,7 +683,7 @@ impl World {
                 b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
                 (Entity::Bat(b), py)
             }
-            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" | "EnderDragon" => {
+            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" | "EnderDragon" | "Enderman" => {
                 let kind = match id.as_str() {
                     "Villager" => MobKind::Villager,
                     "VillagerGolem" => MobKind::IronGolem,
@@ -700,6 +705,7 @@ impl World {
                     "Ghast" => MobKind::Ghast,
                     "Blaze" => MobKind::Blaze,
                     "EnderDragon" => MobKind::EnderDragon,
+                    "Enderman" => MobKind::Enderman,
                     _ => MobKind::Squid,
                 };
                 let mut m: PathMob = self.new_animal(kind, 0.0, 0.0, 0.0);
@@ -823,6 +829,10 @@ impl World {
                         }
                         let sword = m.living.equipment[0].clone();
                         Self::mob_set_equipment(&mut m, 0, sword);
+                    }
+                    MobKind::Enderman => {
+                        m.ender.carried_block = get_short(n, "carried").ok()? as i32;
+                        m.ender.carried_meta = get_short(n, "carriedData").ok()? as i32;
                     }
                     MobKind::Creeper => {
                         m.creeper_powered = get_boolean(n, "powered").ok()?;
