@@ -75,7 +75,7 @@ impl World {
     }
 
     /// `DoorBlock.updateOpenState`: flips the open bit of the lower half (flags 2; event 1003).
-    fn door_update_open_state(&mut self, x: i32, y: i32, z: i32, open: bool) {
+    pub(super) fn door_update_open_state(&mut self, x: i32, y: i32, z: i32, open: bool) {
         let m = self.get_block_metadata(x, y, z);
         let upper = m & 8 != 0;
         let (lower, top) = if upper { (self.get_block_metadata(x, y - 1, z), m) } else { (m, self.get_block_metadata(x, y + 1, z)) };

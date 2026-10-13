@@ -28,6 +28,7 @@ fn save(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
     if let Err(e) = server.world.save_all_chunks() {
         eprintln!("Saving the chunks failed: {e}");
     }
+    save_villages(server, dir);
     let bytes = server.world.level_dat(level);
     // (WorldData save: the previous file becomes level.dat_old)
     let dat = dir.join("level.dat");
@@ -36,6 +37,45 @@ fn save(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
     }
     if let Err(e) = std::fs::write(&dat, bytes) {
         eprintln!("Saving level.dat failed: {e}");
+    }
+}
+
+/// `SavedDataStorage.saveAllData` for the villages: `data/villages.dat` (gzip, `{data: ...}`) when it changed.
+fn save_villages(server: &mut Server, dir: &std::path::Path) {
+    if !server.world.villages.dirty {
+        return;
+    }
+    use mc_core::nbt::{Nbt, NbtCompound};
+    let mut root = NbtCompound::new();
+    root.put("data", Nbt::Compound(server.world.villages.to_nbt()));
+    let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("Saving the villages failed: {e:?}");
+            return;
+        }
+    };
+    let gz = mc_core::compression::gzip_compress(&raw);
+    let data = dir.join("data");
+    let tmp = data.join("villages.dat.tmp");
+    let result = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, data.join("villages.dat")));
+    match result {
+        Ok(()) => server.world.villages.dirty = false,
+        Err(e) => eprintln!("Saving the villages failed: {e}"),
+    }
+}
+
+/// `World.<init>`: `savedDataStorage.load(SavedVillageData.class, "villages")`.
+fn load_villages(world: &mut World, dir: &std::path::Path) {
+    if let Ok(bytes) = std::fs::read(dir.join("data").join("villages.dat")) {
+        match mc_core::nbt::read_compressed(&bytes) {
+            Ok(root) => {
+                if let Some(d) = root.compound.get_compound("data") {
+                    world.villages = mc_core::village::VillageSet::from_nbt(d);
+                }
+            }
+            Err(e) => eprintln!("Failed to load villages.dat: {e:?}"),
+        }
     }
 }
 
@@ -73,6 +113,7 @@ fn main() {
             world.seed_unpinned(t);
             world.source = Some(Box::new(mc_core::world::ChunkSource::new(data.seed, generator_type(&name), data.map_features)));
             world.storage = Some(RegionStorage::new(&dir));
+            load_villages(&mut world, &dir);
             world.spawn_point = data.spawn;
             world.time = data.time;
             world.day_time = data.day_time;

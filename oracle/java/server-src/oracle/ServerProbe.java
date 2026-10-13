@@ -2433,6 +2433,13 @@ public final class ServerProbe {
         long state = ((java.util.concurrent.atomic.AtomicLong) seedField.get(rf.get(world))).get();
         lines.add("worldrandom l:" + state);
         for (Object o : world.entities) {
+            if (!(o instanceof net.minecraft.entity.living.mob.passive.VillagerEntity)) continue;
+            net.minecraft.entity.Entity e = (net.minecraft.entity.Entity) o;
+            lines.add("worldvillager d:" + Long.toHexString(Double.doubleToRawLongBits(e.x))
+                    + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.y)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(e.z))
+                    + " f:" + Integer.toHexString(Float.floatToRawIntBits(e.yaw)) + " i:" + ((net.minecraft.entity.living.mob.passive.VillagerEntity) o).getProfession());
+        }
+        for (Object o : world.entities) {
             if (!(o instanceof net.minecraft.entity.living.mob.passive.animal.AnimalEntity)) continue;
             net.minecraft.entity.Entity e = (net.minecraft.entity.Entity) o;
             int extra = o instanceof net.minecraft.entity.living.mob.passive.animal.SheepEntity

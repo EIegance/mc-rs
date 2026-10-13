@@ -1831,7 +1831,7 @@ impl Game {
                 w.enchant_prepare(&mut o.menu);
                 w.get_block(*x, *y, *z) == 116 && near(*x, *y, *z)
             }
-            MenuKind::Player => true,
+            MenuKind::Player | MenuKind::Trade(_) => true,
         };
         o.invalid = !valid;
     }

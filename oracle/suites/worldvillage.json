@@ -1,0 +1,4 @@
+{"worldvillage": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 880 village", "boot": true,
+                  "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldvillagenight": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 800 villagenight", "boot": true,
+                       "spawn-animals": "true", "spawn-monsters": "false"}}

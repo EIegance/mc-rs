@@ -2,8 +2,9 @@
 //! blocking types, fall limits), `Path`, `PathNavigation` (`moveTo`, `tick`: path shortcuts by `canMoveDirectly`, the
 //! 100-tick stuck check), `TargetFinder.getTarget` and the movement / look controls.
 //!
-//! Not ported (panics): paths by entity (breeding, tempting, following), village restrictions, sunlight avoidance,
-//! doors that are opened, path finding near unloaded chunks (vanilla's `WorldRegion` would load them).
+//! Doors are walked through when they are open (`DoorBlock.canWalkThrough`) and, for a navigation that opens them, when
+//! closed; the village restriction (`TargetFinder` with a village and a start offset) is `target_finder_ext`.
+//! Not ported (panics): path finding near unloaded chunks (vanilla's `WorldRegion` would load them).
 // `!(a < b)` as vanilla writes it: NaN weights compare as vanilla's do
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::too_many_arguments)]
 
@@ -258,7 +259,8 @@ fn can_walk_through(w: &mut World, id: i32, x: i32, y: i32, z: i32) -> bool {
         // fence gates: open; trapdoors: closed
         107 => w.get_block_metadata(x, y, z) & 4 != 0,
         96 => w.get_block_metadata(x, y, z) & 4 == 0,
-        64 | 71 => panic!("doors in path finding are not ported"),
+        // DoorBlock.canWalkThrough: the combined metadata's open bit
+        64 | 71 => w.door_combined_metadata(x, y, z) & 4 != 0,
         8 | 9 => true,
         10 | 11 => false,
         _ => !block::by_id(id).expect("registered").material.props().blocks_movement,
@@ -557,6 +559,15 @@ impl World {
         true
     }
 
+    /// `PathNavigation.findPath(x, y, z)`: no path unless on the ground (or swimming); else the search to the block.
+    pub(super) fn nav_find_path_xyz(&mut self, e: &EntityBase, l: &LivingBase, nav: &Navigation, x: f64, y: f64, z: f64, safe_fall: i32) -> Option<Path> {
+        if !self.nav_can_update(e, l, nav) {
+            return None;
+        }
+        let range = nav.follow_range as f32;
+        self.find_path_to(e, l.in_water, nav, floor_d(x), y as i32, floor_d(z), range, safe_fall)
+    }
+
     /// `PathNavigation.moveTo(entity, speed)`: `findPath(entity)`; no path changes nothing (unlike `moveTo(x, y, z)`),
     /// else `moveAlong`.
     #[allow(clippy::too_many_arguments)]
@@ -779,20 +790,50 @@ impl World {
 
     /// `TargetFinder.getTarget(mob, h, v)` (no village, no start offset): 10 random positions, the most favoured.
     pub(super) fn target_finder(&mut self, e: &EntityBase, l: &LivingBase, h: i32, v: i32, favor: impl Fn(&mut World, i32, i32, i32) -> f32) -> Option<(i32, i32, i32)> {
+        self.target_finder_ext(e, l, None, h, v, None, favor)
+    }
+
+    /// `TargetFinder.getTarget(mob, h, v, startOffset)` with the mob's village restriction (`restriction`: the villager's
+    /// state; None: unrestricted) and the start offset (`getTargetAwayFromPosition`: the position less the mob's;
+    /// `getTargetAwayFromEntity`: the mob's less the entity's): positions behind the offset are skipped (after their
+    /// draws).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn target_finder_ext(
+        &mut self,
+        e: &EntityBase,
+        l: &LivingBase,
+        restriction: Option<&crate::village::VillagerState>,
+        h: i32,
+        v: i32,
+        start_offset: Option<(f64, f64, f64)>,
+        favor: impl Fn(&mut World, i32, i32, i32) -> f32,
+    ) -> Option<(i32, i32, i32)> {
         let r = &l.random;
         let mut found = None;
         let mut best = -99999.0f32;
+        let restricted = match restriction {
+            Some(vs) if vs.in_village() => {
+                let d = (crate::village::vec3i_squared_distance(vs.home, floor_d(e.x), floor_d(e.y), floor_d(e.z)) + 4.0f32) as f64;
+                let r = (vs.home_radius + h as f32) as f64;
+                d < r * r
+            }
+            _ => false,
+        };
         for _ in 0..10 {
             let dx = r.next_int_bounded(2 * h) - h;
             let dy = r.next_int_bounded(2 * v) - v;
             let dz = r.next_int_bounded(2 * h) - h;
-            let x = dx + floor_d(e.x);
-            let y = dy + floor_d(e.y);
-            let z = dz + floor_d(e.z);
-            let f = favor(self, x, y, z);
-            if f > best {
-                best = f;
-                found = Some((x, y, z));
+            if start_offset.is_none_or(|so| !(dx as f64 * so.0 + dz as f64 * so.2 < 0.0)) {
+                let x = dx + floor_d(e.x);
+                let y = dy + floor_d(e.y);
+                let z = dz + floor_d(e.z);
+                if !restricted || restriction.is_some_and(|vs| vs.is_valid_goal_target(x, y, z)) {
+                    let f = favor(self, x, y, z);
+                    if f > best {
+                        best = f;
+                        found = Some((x, y, z));
+                    }
+                }
             }
         }
         found

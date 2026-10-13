@@ -24,6 +24,8 @@ mod redstone;
 mod redstone_io;
 mod block_use;
 mod village_blocks;
+mod villagers;
+mod trade;
 mod tick;
 mod drops;
 mod entities;
@@ -229,6 +231,9 @@ pub enum EntityEvent {
     /// `ServerWorld.explode`: an `ExplosionPacket` to every player within 64 blocks, with the destroyed blocks and that
     /// player's own velocity change (the oldest entry of [`World::explosions`]).
     Explosion,
+    /// `ServerPlayerEntity.openTraderMenu(villager, name)` after `villager.setCustomer(player)`: the server opens the trade
+    /// menu (the player's entity id, the villager's).
+    OpenTrader { player: u64, villager: u64 },
     /// `ServerPlayerEntity.addMessage(key)`: a chat packet with the translated key, to the player.
     Message { player: u64, key: &'static str },
     /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)`, its network part (the entity was already moved).
@@ -302,8 +307,13 @@ pub struct World {
     /// Chest minecarts placed by mineshaft corridors (x, y, z of the rail). Entities are not ported; their loot is
     /// drawn from the population Random all the same.
     pub spawned_chest_minecarts: Vec<(i32, i32, i32)>,
-    /// Villagers placed by village houses (x, y, z, profession). Entities are not ported.
+    /// Villagers placed by village houses (block x, y, z, profession), logged whether or not their entities are made
+    /// (`populate_entities`).
     pub spawned_villagers: Vec<(i32, i32, i32, i32)>,
+    /// `World.villages` (`SavedVillageData`).
+    pub villages: crate::village::VillageSet,
+    /// The `Random` behind `Collections.shuffle(list)` (a static, unseeded in vanilla; the oracle pins it).
+    pub shuffle_random: mc_jvm::JavaRandom,
     /// Animals added by `NaturalSpawner.populateChunk` in spawn order (entities are not ported, D47): registry name,
     /// position, yaw, and the sheep colour (else -1).
     pub spawned_animals: Vec<(&'static str, f64, f64, f64, f32, i32)>,
@@ -505,6 +515,8 @@ impl World {
             self.item_random = Some(JavaRandom::new(seed ^ 0x0005_DEEC_E66D));
         }
         self.live_seed = Some(seed);
+        // the static Random behind Collections.shuffle(list) (the villagers' offers): clock-seeded in vanilla
+        self.shuffle_random = JavaRandom::new(seed ^ 0x0005_DEEC_E66D ^ 0x7A11);
     }
 
     /// The next seed for a lazily made unseeded Random (live play only).
@@ -534,6 +546,8 @@ impl World {
             spawned_chest_minecarts: Vec::new(),
             spawned_witches: Vec::new(),
             spawned_villagers: Vec::new(),
+            villages: crate::village::VillageSet::default(),
+            shuffle_random: mc_jvm::JavaRandom::new(0),
             spawned_animals: Vec::new(),
             entity_order: Vec::new(),
             entity_map: HashMap::new(),

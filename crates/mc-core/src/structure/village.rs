@@ -663,7 +663,7 @@ impl VillagePiece {
                 }
                 self.village_count += 1;
                 let profession = self.profession(i);
-                world.spawned_villagers.push((wx, wy, wz, profession));
+                world.village_spawn_villager(wx, wy, wz, profession);
             }
         }
     }

@@ -6,7 +6,7 @@ use crate::handler::with_player;
 use crate::Net;
 use mc_core::entity::Entity;
 use mc_core::item::ItemStack;
-use mc_core::menu::{Menu, MenuEvent, MenuKind, PlayerMenu};
+use mc_core::menu::{Menu, MenuEvent, MenuKind, PlayerMenu, TradeCtx};
 use mc_core::world::World;
 use mc_net::packets::{InventoryMenuContent, OpenInventoryMenu};
 use mc_net::packets_gen::{CloseInventoryMenu, InventoryMenuConfirm, InventoryMenuSlotContent, Stat};
@@ -139,6 +139,15 @@ impl Net {
                     self.drain_entity_events(world);
                 }
                 MenuEvent::UpdateListeners => self.menu_update_listeners(world, idx),
+                MenuEvent::TradeUpdate { villager, has_result } => {
+                    world.villager_update_offer(villager, has_result);
+                    self.drain_entity_events(world);
+                }
+                MenuEvent::Trade { villager, offer } => {
+                    world.villager_trade(villager, offer);
+                    self.drain_entity_events(world);
+                }
+                MenuEvent::TradeClosed { villager } => world.villager_set_customer(villager, None),
                 MenuEvent::EnchantUpdate { slots, costs } => {
                     // EnchantingTableMenu.updateListeners() inside onContentsChanged: not held back by useItemCooldown
                     let cur: Vec<Option<&ItemStack>> = slots.iter().map(|s| s.as_ref()).collect();
@@ -375,6 +384,68 @@ impl Net {
         self.menu_update_listeners(world, idx);
     }
 
+    /// `ServerPlayerEntity.openTraderMenu(villager, name)`: the menu is made and listened to (the contents, the cursor),
+    /// then `OpenInventoryMenu` (type 6, the villager's custom name - an empty string, but a name nonetheless - and 3
+    /// slots), then the villager's offers (made now if it has none) as the `MC|TrList` plugin message.
+    pub(crate) fn open_trader(&mut self, world: &mut World, idx: usize, villager: u64) {
+        let tick = self.ticks;
+        let sp = &mut self.players[idx];
+        // incrementSyncId (the open menu is not closed first)
+        sp.menu_counter = sp.menu_counter % 100 + 1;
+        let id = sp.menu_counter;
+        let eid = self.players[idx].eid;
+        assert!(self.players[idx].open_id == 0, "opening a trade menu over an open menu is not ported");
+        let name = match world.entity_map.get(&villager) {
+            Some(Entity::PathMob(v)) => v.living.custom_name.clone(),
+            _ => panic!("a trader that left the world is not ported"),
+        };
+        with_player(world, eid, |_w, p| {
+            p.open_menu = Some(PlayerMenu::new(MenuKind::Trade(TradeCtx { villager, offers: Vec::new(), offer_index: 0, current: None })));
+        });
+        let sp = &mut self.players[idx];
+        sp.own_synced = sp.menu_synced;
+        sp.menu_synced = true;
+        sp.open_id = id;
+        sp.open_tracked = vec![None; 39];
+        // addListener: onMenuChanged (every slot, the cursor), then updateListeners (each slot not yet tracked)
+        self.send_menu_contents(world, idx);
+        self.menu_update_listeners(world, idx);
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 6, displayName: name, size: 3, hasCustomName: true, ownerId: 0 });
+        let offers = world.villager_get_offers(villager);
+        with_player(world, eid, |_w, p| {
+            if let Some(PlayerMenu { kind: MenuKind::Trade(ctx), .. }) = p.open_menu.as_mut() {
+                ctx.offers = offers.clone();
+            }
+        });
+        // TradeOffers.serialize
+        let mut out = mc_net::Out::new();
+        out.int(id);
+        out.byte((offers.len() & 0xFF) as i8);
+        for o in &offers {
+            out.item(&Some(crate::tracker::net_item(&o.primary))).expect("a registered item");
+            out.item(&Some(crate::tracker::net_item(&o.result))).expect("a registered item");
+            out.boolean(o.secondary.is_some());
+            if let Some(s) = &o.secondary {
+                out.item(&Some(crate::tracker::net_item(s))).expect("a registered item");
+            }
+            out.boolean(o.is_disabled());
+        }
+        let data = out.buf;
+        self.send(idx, tick, &mc_net::packets::CustomPayload { channel: mc_net::JString::from("MC|TrList"), size: data.len() as i32, data: Some(data) });
+    }
+
+    /// `MC|TrSel`: the client selected an offer of an open trader menu.
+    pub(crate) fn trade_select(&mut self, world: &mut World, idx: usize, index: i32) {
+        let eid = self.players[idx].eid;
+        let open = match &world.entity_map[&eid] {
+            Entity::Player(p) => matches!(p.open_menu.as_ref().map(|m| &m.kind), Some(MenuKind::Trade(_))),
+            _ => false,
+        };
+        if open {
+            self.with_menu(world, idx, |m| m.trade_select(index));
+        }
+    }
+
     /// `ServerPlayerEntity.openChestMenu(inventory)`: any other open menu closes first; `OpenInventoryMenu` (type 0, the
     /// inventory's name and size), `new ChestMenu` (the chests' `onOpen`), then `addListener`.
     pub(crate) fn open_chest(&mut self, world: &mut World, idx: usize, inv: mc_core::world::chests::ChestInventory) {
@@ -504,6 +575,8 @@ impl Net {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 58 && dx * dx + dy * dy + dz * dz <= 64.0
             }
+            // TraderMenu.isValid: the villager's customer is the player
+            Some(MenuKind::Trade(ctx)) => world.villager_customer(ctx.villager) == Some(p.base.id),
             // FurnaceBlockEntity.isValid: its block entity is still there, within 8
             Some(MenuKind::Furnace(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));

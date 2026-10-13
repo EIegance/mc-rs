@@ -143,6 +143,7 @@ fn mob_type_id(e: &Entity) -> i32 {
             K::MushroomCow => 96,
             K::Wolf => 95,
             K::Horse => 100,
+            K::Villager => 120,
         },
         _ => unreachable!("not a mob"),
     }
@@ -177,6 +178,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 // is done: 1.0F), 19, 20 (the white collar's block metadata 14)
                 K::Wolf => v.extend([(12, Int(0)), (16, Byte(0)), (17, Str(mc_net::JString::new())), (18, Float(1.0)), (19, Byte(0)), (20, Byte(14))]),
                 K::Horse => v.extend([(12, Int(0)), (16, Int(0)), (19, Byte(0)), (20, Int(0)), (21, Str(mc_net::JString::new())), (22, Int(0))]),
+                K::Villager => v.extend([(12, Int(0)), (16, Int(0))]),
                 K::Squid => {}
                 K::Zombie => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
@@ -252,6 +254,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                         (22, Int(h.armor)),
                     ]);
                 }
+                K::Villager => v.extend([(12, Int(c.age)), (16, Int(c.vil.profession))]),
                 K::Squid => {}
                 K::Zombie => v.extend([(12, Byte(c.zombie_baby as i8)), (13, Byte(c.zombie_villager as i8)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
@@ -610,6 +613,10 @@ impl Net {
                     let tick = self.ticks;
                     self.send_chat(i, tick, &ChatMessage { message: js(&crate::chat::translatable(key, None, &[])), system: true });
                 }
+            }
+            EntityEvent::OpenTrader { player, villager } => {
+                let idx = self.player_index(player);
+                self.open_trader(world, idx, villager);
             }
             EntityEvent::Teleport { player, x, y, z, yaw, pitch } => {
                 let idx = self.player_index(player);

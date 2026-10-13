@@ -313,7 +313,15 @@ impl Net {
                 let mut p = mc_net::packets::CustomPayload::default();
                 p.read(&mut r).expect("a well-formed packet");
                 let ch = p.channel.to_string_lossy();
-                if matches!(ch.as_str(), "MC|BEdit" | "MC|BSign" | "MC|TrSel" | "MC|AdvCdm" | "MC|Beacon" | "MC|ItemName") {
+                if ch == "MC|TrSel" {
+                    // handleCustomPayload: the trade offer the client selected, for a trader menu
+                    if let Some(d) = p.data.as_ref().filter(|d| d.len() >= 4) {
+                        let index = i32::from_be_bytes([d[0], d[1], d[2], d[3]]);
+                        self.trade_select(world, idx, index);
+                    }
+                    return;
+                }
+                if matches!(ch.as_str(), "MC|BEdit" | "MC|BSign" | "MC|AdvCdm" | "MC|Beacon" | "MC|ItemName") {
                     panic!("the {ch} plugin channel is not ported");
                 }
                 return;

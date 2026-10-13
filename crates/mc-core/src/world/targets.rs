@@ -163,16 +163,18 @@ impl World {
                     return false;
                 }
                 match kind {
-                    TargetKind::Player | TargetKind::Sheep => {
+                    TargetKind::Player | TargetKind::Sheep | TargetKind::Villager => {
                         let range = nav.follow_range;
                         let b = e.shape.grown(range, 4.0, range);
                         let mut found: Vec<(u64, f64)> = Vec::new();
                         let cv = *check_visibility;
                         let want_sheep = *kind == TargetKind::Sheep;
+                        let want_villager = *kind == TargetKind::Villager;
                         for id in self.entities_in_box(None, &b) {
                             match self.entity_map.get(&id) {
-                                Some(Entity::Player(_)) if !want_sheep => {}
+                                Some(Entity::Player(_)) if !want_sheep && !want_villager => {}
                                 Some(Entity::PathMob(m)) if want_sheep && m.kind == MobKind::Sheep => {}
+                                Some(Entity::PathMob(m)) if want_villager && m.kind == MobKind::Villager => {}
                                 _ => continue,
                             }
                             if !self.track_can_target(e, l, tame, Some(id), cv) {
@@ -200,8 +202,6 @@ impl World {
                             None => false,
                         }
                     }
-                    // the port has no villagers: nothing to find (and no draw)
-                    TargetKind::Villager => false,
                 }
             }
         }
