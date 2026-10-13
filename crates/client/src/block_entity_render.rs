@@ -606,6 +606,7 @@ fn render_spawner(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), d: (f64, f64, f
         let block = |_: i32, _: i32, _: i32| (0, 0);
         let brightness = |_: &mc_core::entity::EntityBase| 1.0f32;
         let crystal = |_: u64| None;
+        let map = |_: i32| None;
         let ev = crate::entity_render::View {
             cam: v.cam,
             partial: v.partial,
@@ -616,6 +617,7 @@ fn render_spawner(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), d: (f64, f64, f
             block: &block,
             brightness: &brightness,
             crystal: &crystal,
+            map: &map,
         };
         crate::entity_render::render_entity_with(ctx, entity, &ev, Some((0.0, 0.0, 0.0)));
         unsafe { gl::PopMatrix() };

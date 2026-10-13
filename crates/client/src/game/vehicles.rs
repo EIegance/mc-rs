@@ -385,7 +385,7 @@ impl Game {
     /// thrown ones. True when the item was one of them.
     pub(super) fn use_in_air(&mut self) -> bool {
         let Some(id) = self.player.borrow().selected_stack().map(|s| s.id) else { return false };
-        if !matches!(id, 332 | 333 | 344 | 368 | 381 | 384 | 398) {
+        if !matches!(id, 332 | 333 | 344 | 368 | 381 | 384 | 395 | 398) {
             return false;
         }
         // an eye of ender pointed at a frame goes into it (`useOn` took the click)
@@ -401,6 +401,8 @@ impl Game {
             333 => w.player_use_boat(b),
             398 => w.player_use_carrot_stick(b),
             381 => w.player_use_ender_eye(b),
+            // `EmptyMapItem.startUsing`: a new map around the player
+            395 => w.player_use_empty_map(b),
             _ => w.player_throw(b, id),
         });
         true

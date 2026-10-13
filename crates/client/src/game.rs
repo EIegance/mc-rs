@@ -163,6 +163,16 @@ pub struct Game {
     ride_input: vehicles::RideInput,
     horse_jump_timer: i32,
     horse_jump_size: f32,
+    /// `ItemInHandRenderer`: the stack shown in the hand and the equip animation.
+    hand: crate::map_render::HandState,
+    /// The camera's angles at the start of the tick (`prevYaw`, `prevPitch`) and `InputClientPlayerEntity.easedYaw / easedPitch` with
+    /// their last values: the hand lags behind the head.
+    last_yaw: f32,
+    last_pitch: f32,
+    eased_yaw: f32,
+    eased_pitch: f32,
+    last_eased_yaw: f32,
+    last_eased_pitch: f32,
     last_ride_jump: bool,
     /// `options.viewDistance` as of the last tick (a new world's renderer needs it).
     view_distance: i32,
@@ -282,6 +292,13 @@ impl Game {
             ride_input: vehicles::RideInput::default(),
             horse_jump_timer: 0,
             horse_jump_size: 0.0,
+            hand: Default::default(),
+            last_yaw: 0.0,
+            last_pitch: 0.0,
+            eased_yaw: 0.0,
+            eased_pitch: 0.0,
+            last_eased_yaw: 0.0,
+            last_eased_pitch: 0.0,
             last_ride_jump: false,
             view_distance: ctx.options.view_distance,
             scripted_keys: None,
@@ -557,9 +574,27 @@ impl Game {
         }
     }
 
+    /// `ItemInHandRenderer.tick()` (`GameRenderer.tick`): the equip animation moves `handHeight` towards 1 while the stack in the
+    /// hand is the selected one (the same slot, or another with the same item and damage), towards 0 while it is not; below 0.1 the
+    /// hand takes the new stack. And the body's angles of this tick (`Entity.baseTick`) and `InputClientPlayerEntity`'s eased ones.
+    fn tick_hand(&mut self) {
+        self.last_yaw = self.yaw;
+        self.last_pitch = self.pitch;
+        self.last_eased_yaw = self.eased_yaw;
+        self.last_eased_pitch = self.eased_pitch;
+        self.eased_pitch = (self.eased_pitch as f64 + (self.pitch - self.eased_pitch) as f64 * 0.5) as f32;
+        self.eased_yaw = (self.eased_yaw as f64 + (self.yaw - self.eased_yaw) as f64 * 0.5) as f32;
+        let (selected, slot) = {
+            let p = self.player.borrow();
+            (p.selected_stack().cloned(), p.selected)
+        };
+        self.hand.tick(selected.as_ref(), slot);
+    }
+
     fn tick_world(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
         self.age += 1;
         self.prev = self.pos;
+        self.tick_hand();
         if let Some((_, t)) = self.message.as_mut() {
             *t -= 1;
         }
@@ -633,6 +668,9 @@ impl Game {
         }
         if let Ok(mode) = std::env::var("MC_SANDBOX_VEHICLES") {
             self.scripted_vehicles(&mode);
+        }
+        if let Ok(mode) = std::env::var("MC_SANDBOX_MAP") {
+            self.scripted_map(&mode);
         }
         self.simulate();
         // the client's tick of the mob spawners (the spinning display mob)
@@ -1524,6 +1562,7 @@ impl Game {
             None
         };
         let start = std::time::Instant::now();
+        let frame_tick = self.sim_ticks.is_multiple_of(10);
         let w = self.world.as_mut().unwrap();
         w.idle_timeout = 0;
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -1538,6 +1577,19 @@ impl Game {
             }
             w.lightning_strikes.clear();
             w.tick_entities();
+            // an item frame holding a map, every 10th tick (`EntityTracker`): the frame's marker on the map, the update of each player
+            if let (true, Some(id)) = (frame_tick, pid) {
+                let frames: Vec<u64> = w
+                    .entities()
+                    .filter_map(|e| match e {
+                        Entity::Hanging(h) if matches!(&h.kind, mc_core::entity::HangingKind::ItemFrame { item: Some(s), .. } if s.id == mc_core::world::maps::FILLED_MAP) => Some(h.base.id),
+                        _ => None,
+                    })
+                    .collect();
+                for f in frames {
+                    w.map_frame_tick(f, &[id]);
+                }
+            }
         }));
         w.players.clear();
         w.player_ids.clear();
@@ -2691,6 +2743,70 @@ impl Game {
         if cam.1 >= 128.0 {
             self.render_clouds(ctx, cam, partial);
         }
+        self.render_hand(ctx, partial, fov, far as f32);
+    }
+
+    /// `GameRenderer.renderItemInHand` and `ItemInHandRenderer.renderHand` for a filled map (the only held item the port draws): the
+    /// depth cleared, the hand's own projection, the view bobbing, the lightmap, the head's lag, then the two arms holding the map.
+    fn render_hand(&mut self, ctx: &mut Ctx, partial: f32, fov: f32, far: f32) {
+        let Some(stack) = self.hand.item.clone().filter(|s| s.id == mc_core::world::maps::FILLED_MAP) else { return };
+        if self.hide_gui {
+            return;
+        }
+        let Some(b) = self.body.as_ref() else { return };
+        let (last, cur) = (b.living.last_attack_animation_progress, b.living.attack_animation_progress);
+        let mut swing = cur - last;
+        if swing < 0.0 {
+            swing += 1.0;
+        }
+        let pose = crate::map_render::HandPose {
+            height: self.hand.last_height + (self.hand.height - self.hand.last_height) * partial,
+            pitch: self.last_pitch + (self.pitch - self.last_pitch) * partial,
+            swing: last + swing * partial,
+        };
+        let yaw = self.last_yaw + (self.yaw - self.last_yaw) * partial;
+        let eased_pitch = self.last_eased_pitch + (self.eased_pitch - self.last_eased_pitch) * partial;
+        let eased_yaw = self.last_eased_yaw + (self.eased_yaw - self.last_eased_yaw) * partial;
+        unsafe {
+            gl::Clear(gl::DEPTH_BUFFER_BIT);
+            gl::MatrixMode(gl::PROJECTION);
+            gl::PushMatrix();
+            gl::LoadIdentity();
+            glu_perspective(fov, ctx.display_width as f32 / ctx.display_height.max(1) as f32, 0.05, far * 2.0);
+            gl::MatrixMode(gl::MODELVIEW);
+            gl::PushMatrix();
+            gl::LoadIdentity();
+        }
+        if ctx.options.view_bobbing {
+            self.apply_view_bobbing(partial);
+        }
+        self.lightmap.enable();
+        unsafe {
+            gl::PushMatrix();
+            gl::Rotatef(pose.pitch, 1.0, 0.0, 0.0);
+            gl::Rotatef(yaw, 0.0, 1.0, 0.0);
+        }
+        lighting::turn_on();
+        unsafe {
+            gl::PopMatrix();
+            gl::Rotatef((self.pitch - eased_pitch) * 0.1, 1.0, 0.0, 0.0);
+            gl::Rotatef((self.yaw - eased_yaw) * 0.1, 0.0, 1.0, 0.0);
+        }
+        let level = self.light_color(self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+        render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
+        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+        let data = self.world.as_ref().and_then(|w| w.maps.get(&stack.metadata));
+        crate::map_render::render_held_map(ctx, &pose, data);
+        lighting::turn_off();
+        render_gl::LightMapTexture::disable();
+        unsafe {
+            gl::Disable(RESCALE_NORMAL);
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            gl::PopMatrix();
+            gl::MatrixMode(gl::PROJECTION);
+            gl::PopMatrix();
+            gl::MatrixMode(gl::MODELVIEW);
+        }
     }
 
     /// `GameRenderer.setupClearColor(tickDelta)`: the fog colour of this frame from the sky, the dimension's fog,
@@ -2956,6 +3072,7 @@ impl Game {
                 _ => None,
             }
         };
+        let map = |id: i32| w.maps.get(&id);
         let view = crate::entity_render::View {
             cam,
             partial,
@@ -2966,6 +3083,7 @@ impl Game {
             block: &block,
             brightness: &brightness,
             crystal: &crystal,
+            map: &map,
         };
         let culling = unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0;
         crate::entity_render::begin();

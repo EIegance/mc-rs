@@ -8,7 +8,7 @@ use mc_core::entity::{Entity, MobKind};
 impl Game {
     /// A flat grass patch around the camera (loaded chunks only), `x0 - 12 ..= x0 + 12` by `z0 - 4 ..= z0 + 18`: returns
     /// `(x0, ground, z0)`.
-    fn flat_patch(&mut self) -> Option<(i32, i32, i32)> {
+    pub(super) fn flat_patch(&mut self) -> Option<(i32, i32, i32)> {
         let w = self.world.as_mut()?;
         let (x0, z0) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
         let ground = (0..256).rev().find(|&y| matches!(w.get_block(x0, y, z0), 1 | 2 | 3 | 12 | 13)).unwrap_or(64);

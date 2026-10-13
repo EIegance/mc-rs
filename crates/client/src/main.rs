@@ -29,6 +29,7 @@ mod item_gui_table;
 mod item_render;
 mod keys;
 mod lang;
+mod map_render;
 mod mining;
 mod mob_models;
 mod multiplayer;

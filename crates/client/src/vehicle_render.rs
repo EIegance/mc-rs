@@ -599,7 +599,7 @@ fn render_frame(ctx: &mut Ctx, h: &HangingEntity) {
     unsafe { gl::PopMatrix() };
 }
 
-/// `ItemFrameRenderer.renderDisplayItem` (a map shows its background and contents: not drawn).
+/// `ItemFrameRenderer.renderDisplayItem`: a map shows its background sheet and its contents (`MapRenderer.render`).
 fn render_display_item(ctx: &mut Ctx, h: &HangingEntity, stack: &mc_core::item::ItemStack, rotation: i32, v: &View) {
     let mut one = stack.clone();
     one.size = 1;
@@ -618,7 +618,19 @@ fn render_display_item(ctx: &mut Ctx, h: &HangingEntity, stack: &mc_core::item::
         }
     }
     if stack.id == 358 {
-        // a filled map: its background and the map data are not ported to the client
+        // a filled map: the background sheet, then the map's colours and decorations a hair in front of it
+        ctx.bind("textures/map/map_background.png");
+        unsafe {
+            gl::Rotatef(180.0, 0.0, 1.0, 0.0);
+            gl::Rotatef(180.0, 0.0, 0.0, 1.0);
+            gl::Scalef(0.00390625, 0.00390625, 0.00390625);
+            gl::Translatef(-65.0, -107.0, -3.0);
+        }
+        crate::map_render::render_background(ctx);
+        unsafe { gl::Translatef(0.0, 0.0, -1.0) };
+        if let Some(data) = (v.map)(stack.metadata) {
+            crate::map_render::render(ctx, data);
+        }
     } else {
         render_item_forced(ctx, &it, (0.0, 0.0, 0.0), v, 1.0, true);
     }
