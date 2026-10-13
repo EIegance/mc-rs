@@ -45,8 +45,10 @@ impl Net {
         self.chunk_map_remove_player(world, old);
         // players.remove; world.removeEntityNow (removed; the world's player list)
         let mut sp = self.players.remove(idx);
-        world.players.remove(idx);
-        world.player_ids.remove(idx);
+        if let Some(k) = world.player_ids.iter().position(|&e| e == old) {
+            world.players.remove(k);
+            world.player_ids.remove(k);
+        }
         let (game_mode, old_spawn, old_forced) = match world.remove_entity_now(old) {
             Some(Entity::Player(p)) => (p.game_mode, p.spawn_point, p.respawn_forced),
             _ => unreachable!("the dead player's entity"),

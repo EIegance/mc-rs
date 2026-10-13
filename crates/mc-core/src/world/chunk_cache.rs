@@ -7,6 +7,11 @@ impl World {
     /// `ServerChunkCache.unloadChunk(x, z)` for a dimension with a spawn point: chunks within 128 blocks of the spawn
     /// point (by their centre) stay.
     pub fn queue_chunk_unload(&mut self, cx: i32, cz: i32) {
+        // (the Nether and the End have no spawn area: every chunk nobody needs is queued)
+        if self.dimension != 0 {
+            self.chunks_to_unload.insert(chunk_pos_to_long(cx, cz), ());
+            return;
+        }
         let dx = cx * 16 + 8 - self.spawn_point.0;
         let dz = cz * 16 + 8 - self.spawn_point.2;
         let r = 128;

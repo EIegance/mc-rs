@@ -58,6 +58,7 @@ mod pets;
 mod horses;
 mod fire;
 mod portal;
+pub mod dimension;
 pub mod effects;
 pub mod pistons;
 mod random_ticks;

@@ -96,7 +96,7 @@ impl Net {
     fn mining_progress(&mut self, world: &World, nid: i32, x: i32, y: i32, z: i32, progress: i32) {
         let tick = self.ticks;
         for i in 0..self.players.len() {
-            if self.players[i].network_id == nid {
+            if self.players[i].network_id == nid || !self.in_world(world, i) {
                 continue;
             }
             let (px, py, pz) = Self::player_pos(world, self.players[i].eid);
@@ -113,7 +113,7 @@ impl Net {
     pub(crate) fn world_event(&mut self, world: &World, source: Option<i32>, event: i32, x: i32, y: i32, z: i32, data: i32) {
         let tick = self.ticks;
         for i in 0..self.players.len() {
-            if Some(self.players[i].network_id) == source {
+            if Some(self.players[i].network_id) == source || !self.in_world(world, i) {
                 continue;
             }
             let (px, py, pz) = Self::player_pos(world, self.players[i].eid);

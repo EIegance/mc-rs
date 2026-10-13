@@ -98,9 +98,12 @@ impl World {
         if dark != self.ambient_darkness {
             self.ambient_darkness = dark;
         }
-        self.time += 1;
-        // gamerule doDaylightCycle (default true)
-        self.day_time += 1;
+        // (the Nether and the End read the overworld's time: `DerivedWorldData.setTime` does nothing; the server copies it)
+        if self.dimension == 0 {
+            self.time += 1;
+            // gamerule doDaylightCycle (default true)
+            self.day_time += 1;
+        }
         self.do_scheduled_ticks(false);
         self.tick_chunks();
         // ServerWorld.tick: the chunk map (block changes go out to the players)
@@ -318,6 +321,10 @@ impl World {
 
     /// `World.tickWeather()` (overworld).
     fn tick_weather(&mut self) {
+        // (`World.tickWeather` does nothing in a dimension without sky)
+        if !self.has_sky_light {
+            return;
+        }
         // ServerWorld.tickWeather: the players are told when raining starts or stops (rain strength over 0.2)
         let was_raining = self.is_raining();
         self.tick_weather_data();

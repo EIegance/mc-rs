@@ -485,7 +485,7 @@ impl Net {
         let pkt = mc_net::packets_gen::SoundEvent { name: js(name), x: (x * 8.0) as i32, y: (y * 8.0) as i32, z: (z * 8.0) as i32, volume, pitch: p8 };
         let tick = self.ticks;
         for i in 0..self.players.len() {
-            if Some(self.players[i].network_id) == except {
+            if Some(self.players[i].network_id) == except || !self.in_world(world, i) {
                 continue;
             }
             let (px, py, pz) = match world.entity_map.get(&self.players[i].eid) {
@@ -673,6 +673,9 @@ impl Net {
                 let tick = self.ticks;
                 let pkt = BlockEvent { x, y, z, r#type: kind, data, block };
                 for i in 0..self.players.len() {
+                    if !self.in_world(world, i) {
+                        continue;
+                    }
                     if let Some(Entity::Player(p)) = world.entity_map.get(&self.players[i].eid) {
                         let (dx, dy, dz) = (x as f64 - p.base.x, y as f64 - p.base.y, z as f64 - p.base.z);
                         if dx * dx + dy * dy + dz * dz < 64.0 * 64.0 {
@@ -699,6 +702,9 @@ impl Net {
                 // ServerWorld.explode: every player within 64 (squared distance < 4096) gets the packet with its own velocity
                 let tick = self.ticks;
                 for i in 0..self.players.len() {
+                    if !self.in_world(world, i) {
+                        continue;
+                    }
                     let eid = self.players[i].eid;
                     let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { panic!("an explosion while a player is taken out of the world") };
                     let (dx, dy, dz) = (p.base.x - x, p.base.y - y, p.base.z - z);
@@ -811,7 +817,7 @@ impl Net {
         };
         self.entity_map.entities.insert(nid, Some(t));
         // startTracking: updatePlayers(world.players)
-        let players: Vec<i32> = self.players.iter().map(|p| p.network_id).filter(|&p| p != 0).collect();
+        let players: Vec<i32> = self.players.iter().filter(|p| world.player_ids.contains(&p.eid)).map(|p| p.network_id).filter(|&p| p != 0).collect();
         if is_player {
             // onEntityAdded(player): every other tracked entity is offered to the new player
             // (done below, after this entity itself is tracked)
@@ -956,7 +962,7 @@ impl Net {
 
     /// `TrackedEntity.updatePlayers(players)`.
     fn tracker_update_players(&mut self, world: &mut World, nid: i32) {
-        let players: Vec<i32> = self.players.iter().map(|p| p.network_id).collect();
+        let players: Vec<i32> = self.players.iter().filter(|p| world.player_ids.contains(&p.eid)).map(|p| p.network_id).collect();
         for p in players {
             self.tracker_update_player(world, nid, p);
         }
