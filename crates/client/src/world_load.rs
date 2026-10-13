@@ -252,7 +252,12 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
             let Some(stream) = region.chunk_stream(cx & 31, cz & 31) else { continue };
             match stream.read_nbt().map_err(|e| e.java_name()) {
                 Ok(root) => match Chunk::load_nbt_view_only(&root.compound, cx, cz, true) {
-                    Ok(Some(c)) => {
+                    Ok(Some(mut c)) => {
+                        if scene.is_some() {
+                            // a scene draws the block entities (chests, signs, skulls, ...): the view-only load drops
+                            // them, so the few kinds the renderers read are rebuilt from the stored list
+                            attach_block_entities(&mut c, &root.compound);
+                        }
                         chunks.insert((cx, cz), c);
                     }
                     _ => failed += 1,
@@ -319,4 +324,51 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
             temperature: 0.8,
         },
     })
+}
+
+/// `TileEntities` of a chunk file for the block entities `block_entity_render` draws (`BlockEntity.readNbt` of
+/// the chest, ender chest, sign, skull and enchanting table; the sign's lines are cut to 15 UTF-16 units).
+fn attach_block_entities(c: &mut Chunk, root: &mc_core::nbt::NbtCompound) {
+    use mc_core::block_entity::BlockEntity;
+    use mc_core::nbt::Nbt;
+    let Some(Nbt::Compound(level)) = root.get("Level") else { return };
+    let Some(Nbt::List(list)) = level.get("TileEntities") else { return };
+    for e in &list.elements {
+        let Nbt::Compound(t) = e else { continue };
+        let int = |k: &str| match t.get(k) {
+            Some(Nbt::Int(v)) => *v,
+            _ => 0,
+        };
+        let byte = |k: &str| match t.get(k) {
+            Some(Nbt::Byte(v)) => *v as i32,
+            _ => 0,
+        };
+        let string = |k: &str| match t.get(k) {
+            Some(Nbt::String(s)) => s.clone(),
+            _ => mc_jvm::JString::new(),
+        };
+        let id = match t.get("id") {
+            Some(Nbt::String(s)) => s.to_string_lossy(),
+            _ => continue,
+        };
+        let (x, y, z) = (int("x"), int("y"), int("z"));
+        let be = match id.as_str() {
+            "Chest" => BlockEntity::create(c.get_block(x & 15, y, z & 15)),
+            "EnderChest" => BlockEntity::create(130),
+            "EnchantTable" => Some(BlockEntity::EnchantTable(None)),
+            "Skull" => Some(BlockEntity::Skull { skull_type: byte("SkullType"), rotation: byte("Rot"), extra_type: string("ExtraType") }),
+            "Sign" => {
+                let line = |k: &str| {
+                    let s = string(k);
+                    let u: Vec<u16> = s.to_string_lossy().encode_utf16().take(15).collect();
+                    mc_jvm::JString::from(String::from_utf16_lossy(&u).as_str())
+                };
+                Some(BlockEntity::Sign { lines: [line("Text1"), line("Text2"), line("Text3"), line("Text4")], editable: false, player: None })
+            }
+            _ => None,
+        };
+        if let Some(be) = be {
+            let _ = c.add_block_entity(be, x, y, z);
+        }
+    }
 }

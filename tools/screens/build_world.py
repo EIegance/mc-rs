@@ -493,6 +493,65 @@ def zone_misc2(w, z0):
     w.set(16, 4, z0 + 17, 60, 7)
 
 
+def chest(w, x, y, z, bid, meta):
+    w.set(x, y, z, bid, meta)
+    w.tile(x, y, z, "Chest", Items=lst(COMPOUND, []))
+
+
+def zone_chests(w, z0):
+    for n, m in enumerate((2, 3, 4, 5)):
+        chest(w, 8 + n * 2, 4, z0, 54, m)
+        chest(w, 16 + n * 2, 4, z0, 146, m)
+    # double chests along x (the west one renders, facing 2 / 3), trapped and not
+    for n, (x, m, bid) in enumerate([(8, 3, 54), (11, 2, 54), (14, 3, 54), (17, 2, 54), (20, 3, 146), (23, 2, 146)]):
+        chest(w, x, 4, z0 + 3, bid, m)
+        chest(w, x + 1, 4, z0 + 3, bid, m)
+    # double chests along z (the north one renders, facing 4 / 5)
+    for n, (x, m, bid) in enumerate([(8, 4, 54), (10, 5, 54), (12, 4, 146), (14, 5, 146)]):
+        chest(w, x, 4, z0 + 6, bid, m)
+        chest(w, x, 4, z0 + 7, bid, m)
+    for n, m in enumerate((2, 3, 4, 5)):
+        w.set(18 + n * 2, 4, z0 + 7, 130, m)
+        w.tile(18 + n * 2, 4, z0 + 7, "EnderChest")
+
+
+def sign(w, x, y, z, bid, meta, lines):
+    w.set(x, y, z, bid, meta)
+    w.tile(x, y, z, "Sign", **{f"Text{k + 1}": s(lines[k]) for k in range(4)})
+
+
+def zone_signs(w, z0):
+    texts = [["Hello", "World", "", "1.6.4"], ["\u00a7aGreen", "\u00a7lBold", "\u00a7nUnder", "\u00a7cRed"], ["", "", "centered", ""], ["MMMMMMMMMMMMMMM", "iiiiiiiiiiiiiii", "0123456789abcde", "wide text here!"]]
+    for n in range(16):
+        sign(w, 8 + (n % 8) * 2, 4, z0 + (n // 8) * 3, 63, n, texts[n % 4])
+    for n, m in enumerate((2, 3, 4, 5)):
+        sign(w, 8 + n * 2, 4, z0 + 7, 68, m, texts[n % 4])
+    for k in range(6):
+        w.set(18 + k, 4, z0 + 7, 0)
+
+
+def skull(w, x, y, z, meta, typ, rot, extra=""):
+    w.set(x, y, z, 144, meta)
+    w.tile(x, y, z, "Skull", SkullType=b_(typ), Rot=b_(rot), ExtraType=s(extra))
+
+
+def zone_skulls(w, z0):
+    for n in range(16):
+        skull(w, 8 + (n % 8) * 2, 4, z0 + (n // 8) * 3, 1, n % 5, n)
+    for n, m in enumerate((2, 3, 4, 5)):
+        for typ in range(5):
+            skull(w, 8 + n * 2 + typ * 8 * (0), 4, z0 + 6 + typ * 2, m, typ, 0)
+
+
+def zone_tables(w, z0):
+    for n in range(4):
+        w.set(10 + n * 3, 4, z0, 116)
+        w.tile(10 + n * 3, 4, z0, "EnchantTable")
+    w.set(10, 4, z0 + 3, 116)
+    w.tile(10, 4, z0 + 3, "EnchantTable", CustomName=s("Named"))
+    w.set(13, 4, z0 + 3, 1)
+
+
 def world_blocks1():
     """The scene world of D155 step 6: every special render type in rows (see the scenes blocks1a ...)."""
     w = World()
@@ -504,6 +563,10 @@ def world_blocks1():
     zone_pistons(w, 132)
     zone_panes(w, 156)
     zone_misc2(w, 180)
+    zone_chests(w, 204)
+    zone_signs(w, 220)
+    zone_skulls(w, 320)
+    zone_tables(w, 252)
     return w
 
 

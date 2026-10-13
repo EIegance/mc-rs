@@ -246,6 +246,7 @@ public final class SceneShot extends Minecraft {
         pt.setAccessible(true);
         pt.setFloat(timer, 0.0F);
         pinSprites(anim);
+        pinBlockEntities();
         List<?> dirty = (List<?>) Names.field(WorldRenderer.class, "dirtyChunks").get(this.worldRenderer);
         if (ticksInWorld % 100 == 0) {
             System.out.println("SceneShot: tick " + ticksInWorld + " dirty " + dirty.size() + " quiet " + quietTicks + " save " + savePhase);
@@ -276,6 +277,19 @@ public final class SceneShot extends Minecraft {
             quietTicks = 0;
         }
         pinnedThisFrame = true;
+    }
+
+    /** The client ticks its block entities: an enchanting table's book animation is pinned to the resting state. */
+    private void pinBlockEntities() throws Exception {
+        for (Object o : new ArrayList<Object>(this.world.blockEntities)) {
+            if (o instanceof net.minecraft.block.entity.EnchantingTableBlockEntity) {
+                for (String n : new String[] {"pageAngle", "lastPageAngle", "flip", "lastFlip", "pageTurningSpeed", "lastPageTurningSpeed",
+                    "pageRotation", "lastPageRotation", "rotation"}) {
+                    Names.field(o.getClass(), n).setFloat(o, 0.0F);
+                }
+                Names.field(o.getClass(), "ticks").setInt(o, 0);
+            }
+        }
     }
 
     /** Every animated sprite of the block atlas shows frame anim % frames and never advances. */

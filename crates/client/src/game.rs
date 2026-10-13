@@ -2388,6 +2388,17 @@ impl Game {
         unsafe { gl::ShadeModel(gl::FLAT) };
         self.lightmap.enable();
         self.render_entities(ctx, cam, partial);
+        {
+            // WorldRenderer.renderEntities' tile entity loop (Lighting.turnOn, the lightmap still enabled)
+            let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
+            let chunks = match self.world.as_ref() {
+                Some(w) => w.chunk_map(),
+                None => &self.view_chunks,
+            };
+            crate::entity_render::begin();
+            crate::block_entity_render::render_all(ctx, &crate::block_entity_render::View { chunks, cam, partial, has_sky });
+            crate::entity_render::end();
+        }
         lighting::turn_off();
         self.setup_fog(ctx, 0, cam);
         render_gl::LightMapTexture::disable();
