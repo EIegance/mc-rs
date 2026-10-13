@@ -84,8 +84,8 @@ impl World {
                             m.mob.walk_target = Some(attacker.id);
                             // ZombieEntity: the attack target, else the walk target (just set, alive), else the attacker:
                             // always a target here. Reinforcements: hard difficulty only (no draw before)
-                            if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman) && self.difficulty >= 3 && m.living.random.next_float() < m.living.reinforcements as f32 {
-                                panic!("zombie reinforcements are not ported");
+                            if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman) {
+                                self.zombie_reinforcements(m, Some(attacker));
                             }
                         }
                         hit

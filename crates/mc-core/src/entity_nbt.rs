@@ -113,7 +113,7 @@ fn pitch_of(e: &Entity) -> f32 {
 /// order they were registered in): name, base, modifiers.
 fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, Vec<AttrMod>)> {
     let mut all: Vec<(&'static str, f64, Vec<AttrMod>)> = vec![
-        ("generic.maxHealth", l.horse.as_ref().and_then(|h| h.max_health_base).unwrap_or(l.max_health as f64), Vec::new()),
+        ("generic.maxHealth", l.horse.as_ref().and_then(|h| h.max_health_base).or(l.health_base).unwrap_or(l.max_health as f64), l.health_mods.clone()),
         ("generic.knockbackResistance", 0.0, l.kb_mods.clone()),
         ("generic.movementSpeed", l.movement_speed, l.speed_mods.clone()),
         ("generic.followRange", l.follow_base, l.follow_mods.clone()),
@@ -122,7 +122,7 @@ fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, 
         all.push(("generic.attackDamage", d, l.attack_mods.clone()));
     }
     if matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman)) {
-        all.push(("zombie.spawnReinforcements", l.reinforcements, Vec::new()));
+        all.push(("zombie.spawnReinforcements", l.reinforcements, l.reinforce_mods.clone()));
     }
     if let Some(h) = &l.horse {
         all.push(("horse.jumpStrength", h.jump_base, Vec::new()));
@@ -532,8 +532,11 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
             }
             match name.as_str() {
                 "generic.maxHealth" => {
-                    assert!(mods.is_empty(), "a max health modifier (a leader zombie) is not ported");
-                    l.max_health = base.clamp(0.0, f64::MAX) as f32;
+                    l.max_health = crate::entity::attribute_value(base.clamp(0.0, f64::MAX), &mods) as f32;
+                    if !mods.is_empty() {
+                        l.health_base = Some(base);
+                        l.health_mods = mods;
+                    }
                     if let Some(h) = l.horse.as_mut() {
                         // (a horse keeps the double: a foal's base is a third of a sum)
                         h.max_health_base = Some(base);
@@ -559,8 +562,8 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
                     l.attack_mods = mods;
                 }
                 "zombie.spawnReinforcements" => {
-                    assert!(mods.is_empty(), "a reinforcement modifier is not ported");
-                    l.reinforcements = base
+                    l.reinforcements = base;
+                    l.reinforce_mods = mods;
                 }
                 "horse.jumpStrength" => {
                     if let Some(h) = l.horse.as_mut() {

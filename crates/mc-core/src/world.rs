@@ -81,6 +81,7 @@ mod vehicles;
 mod boats;
 mod hanging;
 mod anvil;
+mod reinforce;
 mod beacon;
 mod pig_ride;
 mod horse_ride;
@@ -408,6 +409,9 @@ pub struct World {
     /// Entities added while their Added event waits in [`World::entity_events`]: the oracle's pin (after the server's
     /// listener) is applied when the event has been handled (entity id, unpinned item velocity).
     pub pending_pins: Vec<(u64, bool)>,
+    /// A mob added while a packet handler runs (its `Added` event waits) and initialized at once: the entity as it was when it
+    /// was added, which is what the tracker sees when the event is handled (vanilla's tracker handles it inside `addEntity`).
+    pub add_snapshots: std::collections::HashMap<u64, crate::entity::Entity>,
     /// Velocity added to an item right after `addEntity`, waiting for its pin (item id, dx, dy, dz).
     pub pending_item_deltas: Vec<(u64, f64, f64, f64)>,
     /// The network id the next added entity keeps instead of its constructor's (`PlayerManager.respawn`).
@@ -662,6 +666,7 @@ impl World {
             changed_blocks: Vec::new(),
             entity_events: Vec::new(),
             pending_pins: Vec::new(),
+            add_snapshots: std::collections::HashMap::new(),
             pending_item_deltas: Vec::new(),
             preset_network_id: None,
             container_randoms: HashMap::new(),

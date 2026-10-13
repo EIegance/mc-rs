@@ -664,9 +664,11 @@ impl World {
                 let z = m.living.random.next_double() * 1.5;
                 Self::add_follow_modifier(m, "Random zombie-spawn bonus", z, 2);
                 if m.living.random.next_float() < diff * 0.05f32 {
-                    let _ = m.living.random.next_double();
-                    let _ = m.living.random.next_double();
-                    panic!("a leader zombie is not ported");
+                    // the reinforcement chance's "Leader zombie bonus" (operation 0), the max health's (operation 2)
+                    let bonus = m.living.random.next_double() * 0.25 + 0.5;
+                    m.living.reinforce_mods.push(AttrMod { name: mc_jvm::JString::from("Leader zombie bonus"), amount: bonus, operation: 0, id: (0, 0) });
+                    let health = m.living.random.next_double() * 3.0 + 1.0;
+                    Self::add_health_modifier(&mut m.living, "Leader zombie bonus", health, 2);
                 }
                 if m.kind == MobKind::ZombiePigman {
                     // ZombiePigmanEntity.initialize: setType(false) after the zombie's

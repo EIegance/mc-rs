@@ -238,8 +238,8 @@ impl World {
                 let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker));
                 if hit {
                     m.mob.walk_target = Some(attacker.id);
-                    if m.kind == MobKind::Zombie && self.difficulty >= 3 && m.living.random.next_float() < m.living.reinforcements as f32 {
-                        panic!("zombie reinforcements are not ported");
+                    if m.kind == MobKind::Zombie {
+                        self.zombie_reinforcements(m, Some(attacker));
                     }
                 }
                 hit

@@ -58,6 +58,22 @@ impl World {
         }
     }
 
+    /// Before the server handles an event: a mob added while a packet handler ran and initialized at once is shown to the
+    /// tracker as it was when it was added (vanilla's tracker handles the addition inside `addEntity`).
+    pub fn begin_entity_event(&mut self, ev: EntityEvent) -> Option<(u64, Entity)> {
+        match ev {
+            EntityEvent::Added(id) => self.add_snapshots.remove(&id).and_then(|snap| self.entity_map.get_mut(&id).map(|live| (id, std::mem::replace(live, snap)))),
+            _ => None,
+        }
+    }
+
+    /// After the server handled the event: the mob as it is now.
+    pub fn end_entity_event(&mut self, swapped: Option<(u64, Entity)>) {
+        if let Some((id, live)) = swapped {
+            self.entity_map.insert(id, live);
+        }
+    }
+
     /// Hands the queued entity events to the server, in order.
     pub fn flush_entity_events(&mut self) {
         if self.entity_events.is_empty() {
@@ -66,7 +82,9 @@ impl World {
         if let Some(mut h) = self.hooks.take() {
             while !self.entity_events.is_empty() {
                 let ev = self.entity_events.remove(0);
+                let swapped = self.begin_entity_event(ev);
                 h.entity_event(self, ev);
+                self.end_entity_event(swapped);
                 self.after_entity_event(ev);
             }
             self.hooks = Some(h);

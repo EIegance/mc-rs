@@ -1901,7 +1901,13 @@ pub struct LivingBase {
     pub speed_dirty: bool,
     /// The maximum health attribute changed since the tracker last sent it (a wolf being tamed).
     pub max_health_dirty: bool,
+    /// The maximum health attribute's base when it has modifiers (a leader zombie's "Leader zombie bonus"), and those
+    /// modifiers; `max_health` is the computed value.
+    pub health_base: Option<f64>,
+    pub health_mods: Vec<AttrMod>,
+    /// The base of the `zombie.spawnReinforcements` attribute and its modifiers (the leader bonus, the reinforcement charges).
     pub reinforcements: f64,
+    pub reinforce_mods: Vec<AttrMod>,
     pub attack_damage: Option<f64>,
     /// The attack damage modifiers of the held tool or weapon (a mob's `LivingEntity.tick` equipment sync applies them).
     pub attack_mods: Vec<AttrMod>,
@@ -1953,6 +1959,16 @@ pub struct LivingBase {
 }
 
 impl LivingBase {
+    /// The `zombie.spawnReinforcements` attribute's value (`RangedEntityAttribute` 0 .. 1).
+    pub fn reinforcement_value(&self) -> f64 {
+        let v = attribute_value(self.reinforcements, &self.reinforce_mods);
+        if v > 1.0 {
+            1.0
+        } else {
+            v
+        }
+    }
+
     /// `getMobType() == UNDEAD` (zombies, pigmen, skeletons, wither skeletons).
     pub fn is_undead(&self) -> bool {
         matches!(self.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::WitherSkeleton)
@@ -2125,9 +2141,12 @@ impl LivingBase {
             speed_mods: Vec::new(),
             speed_dirty: false,
             max_health_dirty: false,
+            health_base: None,
+            health_mods: Vec::new(),
             kb_resist: 0.0,
             kb_mods: Vec::new(),
             reinforcements: 0.0,
+            reinforce_mods: Vec::new(),
             attack_damage: None,
             attack_mods: Vec::new(),
             pickup_loot: false,
