@@ -67,7 +67,7 @@ impl World {
                         m.ender.angry = true;
                         m.ender.attacked_by_player = true;
                     }
-                    if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Enderman) {
+                    if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Enderman | MobKind::Blaze) {
                         if m.kind == MobKind::ZombiePigman {
                             // ZombiePigmanEntity.takeDamage: a player's blow angers the pigmen around (and this one)
                             self.pigman_anger_around(m, attacker.id);
@@ -318,7 +318,7 @@ impl World {
             // CreeperEntity.tryDamage: true, no damage (the explosion is its attack)
             return true;
         }
-        assert!(matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Spider | MobKind::Enderman), "a {kind:?} attacking is not ported");
+        assert!(matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Spider | MobKind::Enderman | MobKind::Blaze), "a {kind:?} attacking is not ported");
         // the ATTACK_DAMAGE attribute: the base plus the modifiers (the held weapon's, Weakness and Strength)
         let mut amount = l.attack_damage_value().expect("a monster has an attack damage") as f32;
         let held = l.equipment[0].as_ref();

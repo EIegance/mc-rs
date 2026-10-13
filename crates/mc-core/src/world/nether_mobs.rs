@@ -10,8 +10,8 @@
 use super::explosion::RayHit;
 use super::mobs::Attacker;
 use super::*;
-use crate::entity::{Entity, EntityBase, FireballEntity, GhastState, LivingBase, MobKind, PlayerEntity};
-use crate::math_helper::{cos, sin, sqrt_d};
+use crate::entity::{Entity, EntityBase, FireballEntity, GhastState, LivingBase, MobKind, PathMob, PlayerEntity};
+use crate::math_helper::{cos, floor_d, sin, sqrt_d};
 
 const PI_F: f64 = std::f32::consts::PI as f64;
 const DEG_TO_RAD_F: f32 = (std::f64::consts::PI / 180.0) as f32;
@@ -24,6 +24,82 @@ impl World {
         let c = -cos(-pitch * DEG_TO_RAD_F);
         let d = sin(-pitch * DEG_TO_RAD_F);
         ((b * c) as f64, d as f64, (a * c) as f64)
+    }
+
+    /// `BlazeEntity.mobTick()` before `super.mobTick()`: water or rain hurts it (DROWN 1), the hover height offset is
+    /// re-rolled every 100 ticks, a walk target above its eyes lifts it, the fire sound now and then, the fall slowed, the
+    /// smoke particles' draws.
+    pub(super) fn blaze_mob_tick_pre(&mut self, c: &mut PathMob) {
+        let (e, l) = (&mut c.base, &mut c.living);
+        let in_rain = l.in_water || self.is_raining_at(floor_d(e.x), floor_d(e.y), floor_d(e.z)) || self.is_raining_at(floor_d(e.x), floor_d(e.y + e.height as f64), floor_d(e.z));
+        if in_rain {
+            Self::living_take_damage(self, e, l, 1.0f32, true, true, None);
+        }
+        c.blaze.eye_offset_cooldown -= 1;
+        if c.blaze.eye_offset_cooldown <= 0 {
+            c.blaze.eye_offset_cooldown = 100;
+            c.blaze.eye_offset = 0.5f32 + l.random.next_gaussian() as f32 * 3.0f32;
+        }
+        if let Some(t) = c.mob.walk_target {
+            if let Some((_, ty, _, eye, ..)) = self.target_body(t) {
+                if ty + eye as f64 > e.y + l.eye_height(e) as f64 + c.blaze.eye_offset as f64 {
+                    e.velocity_y += (0.3f32 as f64 - e.velocity_y) * 0.3f32 as f64;
+                }
+            }
+        }
+        if l.random.next_int_bounded(24) == 0 {
+            let volume = 1.0f32 + l.random.next_float();
+            let pitch = l.random.next_float() * 0.7f32 + 0.3f32;
+            self.entity_notify(EntityEvent::Sound { name: "fire.fire", x: e.x + 0.5, y: e.y + 0.5, z: e.z + 0.5, volume, pitch, except: None });
+        }
+        if !e.on_ground && e.velocity_y < 0.0 {
+            e.velocity_y *= 0.6;
+        }
+        // two "largesmoke" particles: x, y, z from three nextDouble each
+        for _ in 0..2 {
+            for _ in 0..3 {
+                l.random.next_double();
+            }
+        }
+    }
+
+    /// `BlazeEntity.targetInSight(target, distance)`: a melee hit when touching, else within 30 the fire cycle (a charge of 60
+    /// ticks with the fire flag, three small fireballs 6 ticks apart - the first step only lights it -, then 100 ticks off),
+    /// turning to the target and standing still (`stoppedMoving`).
+    pub(super) fn blaze_target_in_sight(&mut self, e: &mut EntityBase, l: &mut LivingBase, b: &mut crate::entity::BlazeState, stopped_moving: &mut bool, target: u64, distance: f32) {
+        let tb = self.entity_map[&target].base().clone();
+        if l.attack_timer <= 0 && distance < 2.0f32 && tb.shape.max_y > e.shape.min_y && tb.shape.min_y < e.shape.max_y {
+            l.attack_timer = 20;
+            self.monster_try_damage(e, l, MobKind::Blaze, target);
+        } else if distance < 30.0f32 {
+            let var3 = tb.x - e.x;
+            let var5 = tb.shape.min_y + (tb.height / 2.0f32) as f64 - (e.y + (e.height / 2.0f32) as f64);
+            let var7 = tb.z - e.z;
+            if l.attack_timer == 0 {
+                b.fire_activation += 1;
+                if b.fire_activation == 1 {
+                    l.attack_timer = 60;
+                    b.fire_active = true;
+                } else if b.fire_activation <= 4 {
+                    l.attack_timer = 6;
+                } else {
+                    l.attack_timer = 100;
+                    b.fire_activation = 0;
+                    b.fire_active = false;
+                }
+                if b.fire_activation > 1 {
+                    let var9 = crate::math_helper::sqrt_f(distance) * 0.5f32;
+                    self.entity_notify(EntityEvent::WorldEvent { event: 1009, x: e.x as i32, y: e.y as i32, z: e.z as i32, data: 0, except: None });
+                    let gx = l.random.next_gaussian() * var9 as f64;
+                    let gz = l.random.next_gaussian() * var9 as f64;
+                    let mut f = self.new_fireball_by_mob(true, e, l.pitch, var3 + gx, var5, var7 + gz);
+                    f.base.y = e.y + (e.height / 2.0f32) as f64 + 0.5;
+                    self.add_entity(Entity::Fireball(f));
+                }
+            }
+            e.yaw = (mc_jvm::strict_trig::atan2(var7, var3) * 180.0 / PI_F) as f32 - 90.0f32;
+            *stopped_moving = true;
+        }
     }
 
     /// `FlyingMobEntity.moveRelative(sideways, forwards)`: in water or lava a slow swim, else flight with the ground's friction
@@ -245,8 +321,9 @@ impl World {
                 }
             } else {
                 if f.base.on_fire_timer % 20 == 0 {
-                    // takeDamage(ON_FIRE, 1): ProjectileEntity.takeDamage marks it damaged and refuses (no attacker)
-                    f.base.damaged = true;
+                    // takeDamage(ON_FIRE, 1): ProjectileEntity.takeDamage marks it damaged and refuses (no attacker); a small
+                    // fireball's override refuses at once
+                    f.base.damaged |= !f.small;
                 }
                 f.base.on_fire_timer -= 1;
             }
@@ -263,7 +340,7 @@ impl World {
         if self.contains_material_pub(&lava_box, Material::Lava) {
             // takeLavaDamage: LAVA 4 (marks it damaged), on fire for 15 seconds
             if !f.base.immune_to_fire {
-                f.base.damaged = true;
+                f.base.damaged |= !f.small;
                 if f.base.on_fire_timer < 300 {
                     f.base.on_fire_timer = 300;
                 }
@@ -499,7 +576,8 @@ impl World {
     /// `getLookVector()` is null): marks it damaged; the velocity becomes the look vector, the acceleration a tenth of it,
     /// a living attacker becomes the shooter. True if there is an attacker.
     pub(super) fn fireball_take_damage(f: &mut FireballEntity, attacker: Option<(u64, (f64, f64, f64))>, attacker_network_id: i32) -> bool {
-        if f.base.invulnerable {
+        // SmallFireballEntity.takeDamage: false
+        if f.small || f.base.invulnerable {
             return false;
         }
         f.base.damaged = true;

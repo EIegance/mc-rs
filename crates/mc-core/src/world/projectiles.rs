@@ -138,7 +138,7 @@ impl World {
             if let Some(hid) = hit_entity {
                 self.projectile_entity_hits += 1;
                 // onCollision: the entity takes the throwable's damage (nothing happens to falling blocks or TNT)
-                self.thrown_damage_entity(hid, thrower);
+                self.thrown_damage_entity(hid, thrower, t.kind);
             } else {
                 let h = block_hit.as_ref().unwrap();
                 assert!(self.get_block(h.x, h.y, h.z) != 90, "a throwable entering a nether portal is not ported");
@@ -257,7 +257,7 @@ impl World {
     /// sleeping player (`PlayerEntity.takeDamage` returns at 0; pvp is on in the probe). An animal or squid: the
     /// `AnimalEntity.takeDamage` prelude (the flee cooldown, out of love; not for a squid), then `LivingEntity.takeDamage`
     /// with the thrower as the attacker (none when dispensed: no knockback, a random swing). Other kinds panic.
-    fn thrown_damage_entity(&mut self, hid: u64, thrower: Option<u64>) {
+    fn thrown_damage_entity(&mut self, hid: u64, thrower: Option<u64>, kind: ThrownKind) {
         // (a player stays in the map while it is hurt: the hurt copy replaces it)
         let hit_player = matches!(self.entity_map.get(&hid), Some(Entity::Player(_)));
         let Some(mut target) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return };
@@ -284,7 +284,9 @@ impl World {
                     Self::living_take_damage_from(self, &mut m.base, &mut m.living, 0.0, false, false, None, attacker);
                 } else {
                     let a = attacker.unwrap_or_else(|| panic!("a dispensed throwable hitting a {:?} is not ported", m.kind));
-                    self.pathmob_take_damage(m, a, 0.0);
+                    // SnowballEntity.onCollision: 3 damage to a blaze, else 0
+                    let amount = if kind == ThrownKind::Snowball && m.kind == MobKind::Blaze { 3.0f32 } else { 0.0f32 };
+                    self.pathmob_take_damage(m, a, amount);
                 }
             }
             Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {}

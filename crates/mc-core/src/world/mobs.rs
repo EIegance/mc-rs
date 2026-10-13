@@ -1982,6 +1982,11 @@ impl World {
         let kind = c.kind;
         match kind {
             MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton => self.zombie_mob_tick_head(&mut c.base, &mut c.living, true),
+            // BlazeEntity.mobTick, then MonsterEntity.mobTick's head (getBrightness is 1.0F)
+            MobKind::Blaze => {
+                self.blaze_mob_tick_pre(c);
+                self.zombie_mob_tick_head_ex(&mut c.base, &mut c.living, false, true);
+            }
             MobKind::Creeper | MobKind::Spider => self.zombie_mob_tick_head(&mut c.base, &mut c.living, false),
             MobKind::Enderman => {
                 // EndermanEntity.mobTick, then MonsterEntity.mobTick
@@ -2003,7 +2008,7 @@ impl World {
             Self::horse_mob_tick_pre(&mut c.living);
             c.living.movement_blocked = c.living.horse.as_ref().expect("a horse").movement_blocked();
         }
-        let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, pigman, ghast, tame, vil, .. } = c;
+        let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, pigman, ghast, blaze, tame, vil, .. } = c;
         self.living_mob_tick(base, living, |w, e, l| {
             if l.water_mob {
                 // SquidEntity.aiTick (ending with checkDespawn), then headYaw = yaw
@@ -2019,7 +2024,7 @@ impl World {
                 } else if kind == MobKind::Ghast {
                     w.ghast_ai_tick(e, l, ghast);
                 } else {
-                    w.old_ai_tick(e, l, mob, kind, ender, pigman, old_path, fast_movement_cooldown);
+                    w.old_ai_tick(e, l, mob, kind, ender, pigman, blaze, old_path, fast_movement_cooldown);
                 }
                 l.head_yaw = e.yaw;
                 return;
@@ -2070,7 +2075,7 @@ impl World {
             self.slime_landing(b, l, s, slime_was_on_ground);
             return;
         }
-        if matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Enderman) {
+        if matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Enderman | MobKind::Blaze) {
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
             // MonsterEntity.tick: peaceful removes monsters
             if self.difficulty == 0 {
@@ -3176,6 +3181,11 @@ impl World {
     /// than 0.5, `nextFloat() * 30 < (b - 0.4) * 2`, under the open sky, no helmet: on fire for 8 seconds), then
     /// `MonsterEntity.mobTick`'s arm swing (none) and, brighter than 0.5, `farFromPlayerTicks += 2`.
     fn zombie_mob_tick_head(&mut self, e: &mut EntityBase, l: &mut LivingBase, burns: bool) {
+        self.zombie_mob_tick_head_ex(e, l, burns, false);
+    }
+
+    /// [`World::zombie_mob_tick_head`]; `full_bright`: `getBrightness(1.0F)` is 1 (a blaze's override).
+    pub(super) fn zombie_mob_tick_head_ex(&mut self, e: &mut EntityBase, l: &mut LivingBase, burns: bool, full_bright: bool) {
         if burns && !l.baby && self.ambient_darkness < 4 {
             let b = self.entity_brightness(e);
             if b > 0.5f32
@@ -3200,7 +3210,7 @@ impl World {
             l.arm_swinging_ticks = 0;
         }
         l.attack_animation_progress = l.arm_swinging_ticks as f32 / duration as f32;
-        if self.entity_brightness(e) > 0.5f32 {
+        if full_bright || self.entity_brightness(e) > 0.5f32 {
             l.far_from_player_ticks += 2;
         }
     }

@@ -84,6 +84,15 @@ impl World {
                     None
                 }
             }
+            // MonsterEntity.findTarget: the nearest player within 16 that it sees
+            MobKind::Blaze => {
+                let p = self.nearest_player_to_attack(e.x, e.y, e.z, 16.0)?;
+                if self.mob_can_see(e, l, p) {
+                    Some(p)
+                } else {
+                    None
+                }
+            }
             MobKind::Spider => {
                 let b = self.entity_brightness(e);
                 if b < 0.5f32 {
@@ -159,7 +168,11 @@ impl World {
     }
 
     /// `MonsterEntity.targetInSight(target, distance)` (and a spider's leap over it).
-    fn old_target_in_sight(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, kind: MobKind, target: u64, distance: f32) {
+    fn old_target_in_sight(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, kind: MobKind, blaze: &mut crate::entity::BlazeState, stopped_moving: &mut bool, target: u64, distance: f32) {
+        if kind == MobKind::Blaze {
+            self.blaze_target_in_sight(e, l, blaze, stopped_moving, target, distance);
+            return;
+        }
         if kind == MobKind::Spider {
             let b = self.entity_brightness(e);
             if b > 0.5f32 && l.random.next_int_bounded(100) == 0 {
@@ -189,12 +202,13 @@ impl World {
     }
 
     /// `PathFinderMobEntity.aiTick()` of a spider or an enderman.
-    pub(super) fn old_ai_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, kind: MobKind, ender: &mut EnderState, pigman: &crate::entity::PigmanState, path: &mut Option<Path>, fast_cooldown: &mut i32) {
+    pub(super) fn old_ai_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, kind: MobKind, ender: &mut EnderState, pigman: &crate::entity::PigmanState, blaze: &mut crate::entity::BlazeState, path: &mut Option<Path>, fast_cooldown: &mut i32) {
         if *fast_cooldown > 0 {
             *fast_cooldown -= 1;
             assert!(*fast_cooldown != 0, "a fleeing mob's speed bonus ending is not ported");
         }
-        // (stoppedMoving is false)
+        // stoppedMoving = hasStoppedMoving() (false); a blaze's targetInSight sets it
+        let mut stopped_moving = false;
         if m.walk_target.is_none() {
             m.walk_target = self.old_find_target(e, l, kind, ender, pigman);
             if let Some(t) = m.walk_target {
@@ -206,20 +220,20 @@ impl World {
             let (dx, dy, dz) = ((e.x - tx) as f32, (e.y - ty) as f32, (e.z - tz) as f32);
             let distance = sqrt_d((dx * dx + dy * dy + dz * dz) as f64);
             if self.mob_can_see(e, l, t) {
-                self.old_target_in_sight(e, l, m, kind, t, distance);
+                self.old_target_in_sight(e, l, m, kind, blaze, &mut stopped_moving, t, distance);
             }
         } else {
             m.walk_target = None;
         }
         let walk_target = match m.walk_target {
-            Some(t) if !(path.is_some() && l.random.next_int_bounded(20) != 0) => Some(t),
+            Some(t) if !stopped_moving && !(path.is_some() && l.random.next_int_bounded(20) != 0) => Some(t),
             _ => None,
         };
         if let Some(t) = walk_target {
             *path = self.old_path_to_entity(e, l, t);
         } else {
             // the wandering path: a new one on 1 tick in 180 (none yet) or 120, unless away from players for 100 ticks
-            let rolled = (path.is_none() && l.random.next_int_bounded(180) == 0) || l.random.next_int_bounded(120) == 0 || *fast_cooldown > 0;
+            let rolled = !stopped_moving && ((path.is_none() && l.random.next_int_bounded(180) == 0) || l.random.next_int_bounded(120) == 0 || *fast_cooldown > 0);
             if rolled && l.far_from_player_ticks < 100 {
                 self.old_ai_update_wandering_path(e, l, kind, path);
             }
@@ -260,6 +274,17 @@ impl World {
                     turn = -30.0f32;
                 }
                 e.yaw += turn;
+                if stopped_moving && m.walk_target.is_some() {
+                    // strafing: face the target, move sideways and forwards by the angle between the two headings
+                    let t = m.walk_target.expect("some");
+                    let (tx, _, tz, ..) = self.target_body(t).expect("a target body");
+                    let (dx, dz) = (tx - e.x, tz - e.z);
+                    let before = e.yaw;
+                    e.yaw = (mc_jvm::strict_trig::atan2(dz, dx) * 180.0 / PI_F) as f32 - 90.0f32;
+                    let a = (before - e.yaw + 90.0f32) * std::f32::consts::PI / 180.0f32;
+                    l.sideways_speed = -crate::math_helper::sin(a) * l.forward_speed * 1.0f32;
+                    l.forward_speed = crate::math_helper::cos(a) * l.forward_speed * 1.0f32;
+                }
                 if dy > 0.0 {
                     l.jumping = true;
                 }
