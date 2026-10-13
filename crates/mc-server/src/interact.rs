@@ -473,6 +473,15 @@ impl Net {
                         self.send_menu_contents(world, idx);
                     }
                 }
+            } else if matches!(id, 325..=327) {
+                // BucketItem.startUsing (D145), then ServerPlayerInteractionManager.useItem: a changed stack is stored and,
+                // with no item in use, the player's menu is sent again
+                let used = with_player(world, eid, |w, p| w.player_use_bucket(p));
+                self.drain_entity_events(world);
+                if used {
+                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a bucket with a menu open or an item in use is not ported");
+                    self.send_menu_contents(world, idx);
+                }
             } else if sword {
                 with_player(world, eid, |_w, p| mc_core::world::World::player_start_using(p, 72000));
             } else if milk {
@@ -526,7 +535,15 @@ impl Net {
                 } else if let BlockUse::OpenHopper(hx, hy, hz) = used {
                     self.open_hopper(world, idx, (hx, hy, hz));
                 } else if used == BlockUse::Used {
-                    // (the block's use took the click)
+                    // (the block's use took the click; TntBlock.use with flint and steel wears the item: a broken one counts)
+                    if let Some(id) = held_id.filter(|&i| i == 259) {
+                        let gone = with_player(world, eid, |_w, p| p.inventory.items[sel].as_ref().is_none_or(|s| s.size == 0));
+                        if gone {
+                            if let Some(stat) = broken_stat(id) {
+                                self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                            }
+                        }
+                    }
                 } else if held_id.is_some() {
                     if self.is_creative(world, idx) {
                         panic!("creative placement is not ported");
@@ -550,6 +567,15 @@ impl Net {
                     // ServerPlayerEntity.openSignEditor: OpenSignEditorPacket(0, x, y, z) (before the item-used statistic)
                     if let Some((ex, ey, ez)) = editing {
                         self.send(idx, tick, &mc_net::packets_gen::OpenSignEditor { action: 0, x: ex, y: ey, z: ez });
+                    }
+                    // ItemStack.takeDamageAndBreak: a broken tool counts as broken (before the used-item stat)
+                    if let Some(id) = held_id {
+                        let gone = with_player(world, eid, |_w, p| p.inventory.items[sel].as_ref().is_none_or(|s| s.size == 0));
+                        if gone && used.is_some() {
+                            if let Some(stat) = broken_stat(id) {
+                                self.send(idx, tick, &Stat { statId: stat, value: 1 });
+                            }
+                        }
                     }
                     // ItemStack.useOn: the used-item stat (the stack's id)
                     if let Some(id) = held_id {

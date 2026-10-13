@@ -283,7 +283,11 @@ impl World {
         } else if p.living.in_water {
             p.tracker.next_fall_location = Some("water");
         }
-        let attacker = source.attacker().map(|id| (self.attacker_name(id), true, false));
+        // (a player attacker, D145: a placeholder name; a death message that would use it is not ported)
+        let attacker = source.attacker().map(|id| match self.entity_map.get(&id) {
+            Some(Entity::Player(_)) => ("<player>", true, true),
+            _ => (self.attacker_name(id), true, false),
+        });
         let rec = DamageRecord { source, time: p.base.ticks, health, damage, fall_location: p.tracker.next_fall_location, fall_distance: p.base.fall_distance, attacker };
         let combat = rec.attacker.is_some_and(|a| a.1);
         p.tracker.records.push(rec);
@@ -353,6 +357,7 @@ impl World {
         if t.records.is_empty() {
             return ("death.attack.generic", None);
         }
+        assert!(!t.records.iter().any(|r| r.attacker.is_some_and(|a| a.0 == "<player>")), "a death after damage by a player is not ported");
         let before = Self::damage_before_largest_fall(p).map(|i| &t.records[i]);
         let last = t.records.last().expect("a record");
         let last_name = last.attacker.map(|a| a.0);

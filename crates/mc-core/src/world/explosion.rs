@@ -68,13 +68,24 @@ impl World {
 
     /// `TntBlock.use` with flint and steel: the block is primed (`ignite(.., 1)`) and removed (`removeBlock`).
     pub fn light_tnt_block(&mut self, x: i32, y: i32, z: i32) {
-        self.tnt_ignite(x, y, z);
+        self.light_tnt_block_by(x, y, z, None);
+    }
+
+    /// `TntBlock.use` with the player (entity id) who lit it as the igniter.
+    pub fn light_tnt_block_by(&mut self, x: i32, y: i32, z: i32, igniter: Option<u64>) {
+        self.tnt_ignite_by(x, y, z, igniter);
         self.set_block_with_metadata(x, y, z, 0, 0, 3);
     }
 
     /// `TntBlock.ignite` with metadata 1 (`onBroken` from a signal): a primed TNT at the block centre, fuse 80.
     pub(super) fn tnt_ignite(&mut self, x: i32, y: i32, z: i32) {
-        let t = PrimedTntEntity::new((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);
+        self.tnt_ignite_by(x, y, z, None);
+    }
+
+    /// `TntBlock.ignite(world, x, y, z, 1, igniter)`.
+    pub(super) fn tnt_ignite_by(&mut self, x: i32, y: i32, z: i32, igniter: Option<u64>) {
+        let mut t = PrimedTntEntity::new((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);
+        t.igniter = igniter;
         // world.playSound(entity, "random.fuse", 1, 1) after addEntity: at the entity, its yOffset (eye height here)
         let (sx, sy, sz) = (t.base.x, t.base.y - t.base.eye_height as f64, t.base.z);
         self.add_entity(Entity::PrimedTnt(t));
@@ -180,6 +191,15 @@ impl World {
                 Some(Entity::PathMob(m)) => Some((sid, m.base.x, m.base.z)),
                 _ => None,
             });
+            // Explosion.getSource() of a primed TNT: its igniter (a player lit it with flint and steel), with its position
+            let tnt_igniter = source.and_then(|sid| match self.entity_map.get(&sid) {
+                Some(Entity::PrimedTnt(t)) => t.igniter,
+                _ => None,
+            });
+            let igniter_pos = tnt_igniter.map(|ig| match self.entity_map.get(&ig) {
+                Some(Entity::Player(p)) => (ig, p.base.x, p.base.z),
+                _ => panic!("an explosion credited to a player who left is not ported"),
+            });
             match self.entity_map.get(&id).expect("entity") {
                 Entity::Item(it) => {
                     // ItemEntity.takeDamage (explosions spare only nether stars)
@@ -194,7 +214,11 @@ impl World {
                 Entity::Player(pl) => {
                     // the player is in the map: hurt a copy of it and put it back
                     let mut p = pl.clone();
-                    self.player_take_damage(&mut p, super::mining::PlayerDamage::Explosion { source: attacker }, damage as f32);
+                    let dmg = match igniter_pos {
+                        Some((ig, ax, az)) => super::mining::PlayerDamage::PlayerExplosion { id: ig, x: ax, z: az },
+                        None => super::mining::PlayerDamage::Explosion { source: attacker },
+                    };
+                    self.player_take_damage(&mut p, dmg, damage as f32);
                     self.entity_map.insert(id, Entity::Player(p));
                     // (Vec3d's constructor turns a -0.0 component into 0.0)
                     let z = |v: f64| if v == 0.0 { 0.0 } else { v };
@@ -202,7 +226,7 @@ impl World {
                 }
                 // a monster (MonsterEntity.takeDamage: the walk target becomes the attacker) hurt by the explosion of a
                 // creeper: LivingEntity.takeDamage with a living, non-player attacker
-                Entity::PathMob(m) if m.kind == MobKind::Creeper => {
+                Entity::PathMob(m) if m.kind == MobKind::Creeper && igniter_pos.is_none() => {
                     let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
                     let who = attacker.map(|(aid, ax, az)| Attacker { id: aid, x: ax, z: az, player: false });
                     let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, damage as f32, false, false, None, who);
@@ -213,7 +237,7 @@ impl World {
                     }
                     self.entity_map.insert(id, Entity::PathMob(m));
                 }
-                Entity::PathMob(_) | Entity::Bat(_) => panic!("an explosion hurting a mob but a creeper is not ported"),
+                Entity::PathMob(_) | Entity::Bat(_) => panic!("an explosion hurting a mob but a creeper (or by a player-lit TNT) is not ported"),
                 // Entity.takeDamage: markDamaged
                 _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,
             }
@@ -326,13 +350,19 @@ impl World {
     /// `World.rayTrace(from, to, false, ignoreBlocksWithoutCollision)`: with the flag, a block whose
     /// `getCollisionShape` is null (asked first: it may update the block's bounds) is passed through.
     pub fn ray_trace_ext(&mut self, from: (f64, f64, f64), to: (f64, f64, f64), ignore_no_collision: bool) -> Option<RayHit> {
+        self.ray_trace_full(from, to, false, ignore_no_collision)
+    }
+
+    /// `World.rayTrace(from, to, allowLiquids, ignoreBlocksWithoutCollision)`: with `allowLiquids`, a source block of
+    /// water or lava (metadata 0) can be hit (`LiquidBlock.canRayTrace`).
+    pub fn ray_trace_full(&mut self, from: (f64, f64, f64), to: (f64, f64, f64), liquids: bool, ignore_no_collision: bool) -> Option<RayHit> {
         let (mut fx, mut fy, mut fz) = from;
         if fx.is_nan() || fy.is_nan() || fz.is_nan() || to.0.is_nan() || to.1.is_nan() || to.2.is_nan() {
             return None;
         }
         let (tx, ty, tz) = (floor_d(to.0), floor_d(to.1), floor_d(to.2));
         let (mut bx, mut by, mut bz) = (floor_d(fx), floor_d(fy), floor_d(fz));
-        if let Some(h) = self.block_ray_hit_if(bx, by, bz, (fx, fy, fz), to, ignore_no_collision) {
+        if let Some(h) = self.block_ray_hit_if(bx, by, bz, (fx, fy, fz), to, liquids, ignore_no_collision) {
             return Some(h);
         }
         let mut n = 200;
@@ -411,25 +441,26 @@ impl World {
             if face == 3 {
                 bz -= 1;
             }
-            if let Some(h) = self.block_ray_hit_if(bx, by, bz, (fx, fy, fz), to, ignore_no_collision) {
+            if let Some(h) = self.block_ray_hit_if(bx, by, bz, (fx, fy, fz), to, liquids, ignore_no_collision) {
                 return Some(h);
             }
         }
     }
 
-    fn block_ray_hit_if(&mut self, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64), ignore: bool) -> Option<RayHit> {
+    #[allow(clippy::too_many_arguments)]
+    fn block_ray_hit_if(&mut self, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64), liquids: bool, ignore: bool) -> Option<RayHit> {
         if ignore {
             let id = self.get_block(x, y, z);
             if id > 0 && block::by_id(id).is_some() && self.collision_shape(id, x, y, z).is_none() {
                 return None;
             }
         }
-        self.block_ray_hit(x, y, z, from, to)
+        self.block_ray_hit(x, y, z, from, to, liquids)
     }
 
     /// The block at a position: `canRayTrace(metadata, false)` and its `rayTrace` (`updateShape`, then the six face
     /// planes of its bounds).
-    fn block_ray_hit(&mut self, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<RayHit> {
+    fn block_ray_hit(&mut self, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64), liquids: bool) -> Option<RayHit> {
         let id = self.get_block(x, y, z);
         if id <= 0 {
             return None;
@@ -437,7 +468,14 @@ impl World {
         let props = block::by_id(id)?;
         let meta = self.get_block_metadata(x, y, z);
         // canRayTrace: liquids only with allowLiquids (false here); stairs override it (refused below)
-        if (8..=11).contains(&id) || !props.can_ray_trace {
+        if (8..=11).contains(&id) {
+            // LiquidBlock.canRayTrace: only with allowLiquids and a source (metadata 0); the bounds are the full cube
+            if !(liquids && meta == 0) {
+                return None;
+            }
+            return ray_hit_point(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], x, y, z, from, to).map(|(face, point)| RayHit { x, y, z, face, point });
+        }
+        if !props.can_ray_trace {
             return None;
         }
         if props.class == "StairsBlock" {

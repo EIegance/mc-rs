@@ -37,6 +37,7 @@ pub mod storage;
 pub mod mining;
 pub mod chests;
 mod explosion;
+mod tools;
 mod hoppers;
 pub mod signs;
 mod projectiles;

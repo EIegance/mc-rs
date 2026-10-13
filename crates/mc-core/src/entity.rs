@@ -446,6 +446,8 @@ impl XpOrbEntity {
 pub struct PrimedTntEntity {
     pub base: EntityBase,
     pub fuse: i32,
+    /// `PrimedTntEntity.igniter` (the player who lit it with flint and steel): the explosion's credit.
+    pub igniter: Option<u64>,
 }
 
 impl PrimedTntEntity {
@@ -455,7 +457,7 @@ impl PrimedTntEntity {
         base.eye_height = base.height / 2.0;
         base.set_position(x, y, z);
         base.velocity_y = 0.2f32 as f64;
-        Self { base, fuse: 80 }
+        Self { base, fuse: 80, igniter: None }
     }
 }
 
