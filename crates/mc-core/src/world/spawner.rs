@@ -55,7 +55,7 @@ impl Category {
     fn contains(self, e: &Entity) -> bool {
         match e {
             Entity::PathMob(m) => match self {
-                Category::Monster => matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze | MobKind::EnderDragon),
+                Category::Monster => matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze | MobKind::EnderDragon),
                 Category::Creature => matches!(m.kind, MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse),
                 Category::Ambient => false,
                 Category::WaterCreature => m.kind == MobKind::Squid,
@@ -265,6 +265,9 @@ impl World {
             "Skeleton" => Some(MobKind::Skeleton),
             "Creeper" => Some(MobKind::Creeper),
             "Spider" => Some(MobKind::Spider),
+            "CaveSpider" => Some(MobKind::CaveSpider),
+            "Silverfish" => Some(MobKind::Silverfish),
+            "Witch" => Some(MobKind::Witch),
             "Slime" => Some(MobKind::Slime),
             "LavaSlime" => Some(MobKind::MagmaCube),
             "Ghast" => Some(MobKind::Ghast),
@@ -292,7 +295,7 @@ impl World {
         }
         self.add_entity(e);
         let id = *self.entity_order.last().expect("the mob was added");
-        if matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze)) {
+        if matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze)) {
             let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
             self.monster_initialize(&mut m, data);
             self.entity_map.insert(id, Entity::PathMob(m));
@@ -328,12 +331,19 @@ impl World {
     /// `canSpawn()` of the ported kinds: animals on grass in light above 8 where they favour the spot; bats below 63,
     /// dark enough (their own Random: a coin and the light, or only the light around Halloween); squid between 45 and
     /// 63 with nothing in the way; then `MobEntity.canSpawn` (no blocking entity, no collision, no liquid).
-    fn mob_can_spawn(&mut self, e: &mut Entity) -> bool {
+    pub(super) fn mob_can_spawn(&mut self, e: &mut Entity) -> bool {
         let b = e.base().clone();
         let (x, y, z) = (floor_d(b.x), floor_d(b.shape.min_y), floor_d(b.z));
         match e {
             Entity::PathMob(m) if m.kind == MobKind::Squid => b.y > 45.0 && b.y < 63.0 && self.is_unobstructed_pub(&b.shape),
-            Entity::PathMob(m) if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Enderman) => {
+            // SilverfishEntity.canSpawn: MonsterEntity.canSpawn (its light check always passes), and no player within 5
+            Entity::PathMob(m) if m.kind == MobKind::Silverfish => {
+                self.difficulty > 0
+                    && self.mob_entity_can_spawn(&b)
+                    && self.monster_pathfinding_favor_for(MobKind::Silverfish, x, y, z) >= 0.0
+                    && self.nearest_player(b.x, b.y, b.z, 5.0).is_none()
+            }
+            Entity::PathMob(m) if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Witch | MobKind::Enderman) => {
                 // MonsterEntity.canSpawn: not peaceful, dark enough, then PathFinderMobEntity.canSpawn
                 self.difficulty > 0
                     && self.monster_light_ok(&b, &m.living)

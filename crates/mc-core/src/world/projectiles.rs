@@ -608,7 +608,7 @@ impl World {
                 took
             }
             Entity::PathMob(m) => {
-                if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::Skeleton | crate::entity::MobKind::Creeper | crate::entity::MobKind::Spider) {
+                if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::Skeleton | crate::entity::MobKind::Creeper | crate::entity::MobKind::Spider | crate::entity::MobKind::CaveSpider | crate::entity::MobKind::Silverfish) {
                     // MonsterEntity.takeDamage (a zombie's reinforcements too) with the shooter as the attacker
                     let at = attacker(self);
                     let took = self.pathmob_take_damage(m, at, amount);

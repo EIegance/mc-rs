@@ -1133,6 +1133,14 @@ pub enum MobKind {
     Blaze,
     /// `EnderDragonEntity` (63): a 16 x 8 `MobEntity` with seven hit boxes ([`DragonState`]).
     EnderDragon,
+    /// `WitchEntity` (66): a goal-AI monster that throws potions.
+    Witch,
+    /// `OcelotEntity` (98): a tameable cat.
+    Ocelot,
+    /// `SilverfishEntity` (60): an old-AI monster that hides in stone.
+    Silverfish,
+    /// `CaveSpiderEntity` (59): a small, poisonous spider.
+    CaveSpider,
 }
 
 /// One `EnderDragonPart` of the dragon: its position (`setPositionAndAngles(x, y, z, 0, 0)`), its size and its box.
@@ -1295,6 +1303,8 @@ pub struct TameState {
     pub last_head_roll: f32,
     /// `SitGoal.enabledWithOwner`.
     pub sit_enabled: bool,
+    /// An ocelot's cat type (synced data 18): 0 wild, 1 tuxedo, 2 tabby, 3 siamese.
+    pub variant: i32,
     /// Counts the changes of the flags byte (synced data 16): the tracker resends it after a change and back.
     pub flags_version: u32,
 }
@@ -1339,6 +1349,7 @@ impl Default for TameState {
             head_roll: 0.0,
             last_head_roll: 0.0,
             sit_enabled: false,
+            variant: 0,
             flags_version: 0,
         }
     }
@@ -1531,6 +1542,9 @@ pub struct PathMob {
     pub tame: TameState,
     /// A villager's own state (default for the other kinds).
     pub vil: crate::village::VillagerState,
+    /// `SilverfishEntity.delay`: the call for help counting down.
+    pub silverfish_delay: i32,
+    pub witch: WitchState,
 }
 
 /// `PlayerAbilities`.
@@ -1695,6 +1709,10 @@ pub enum Loot {
     SnowGolem,
     /// A horse's drop (`getDropItem` with its draw by the type, then `nextInt(3)` of them).
     Horse,
+    /// `WitchEntity.dropItems`: `nextInt(3) + 1` rolls of one of eight items, each `nextInt(3)` times.
+    Witch,
+    /// `SilverfishEntity`: `getDropItem` is 0, nothing drops (a monster all the same).
+    Silverfish,
 }
 
 /// An `AttributeModifier` (operation 0: add to the base, 1: add base times the amount, 2: multiply the total by 1 +
@@ -2209,6 +2227,13 @@ pub struct MobBase {
     /// `MobEntity.lookTarget` and `lookTimer` (the old AI looks at a player nearby).
     pub look_target: Option<u64>,
     pub look_timer: i32,
+}
+
+/// `WitchEntity`'s own state: `drinkTimeLeft` and the synced "aggressive" (drinking) flag (data 21).
+#[derive(Clone, Debug, Default)]
+pub struct WitchState {
+    pub drink_time_left: i32,
+    pub aggressive: bool,
 }
 
 /// `BatEntity`: 0.5 x 0.9, 6 health; roosts under a solid block, else flies at a random hang position.

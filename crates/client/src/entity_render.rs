@@ -270,6 +270,8 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                 MobKind::Blaze => (Kind::Blaze, false),
                 // (the ender dragon is not drawn yet)
                 MobKind::EnderDragon => return,
+                // (the witch, the ocelot, the silverfish and the cave spider are not drawn yet)
+                MobKind::Witch | MobKind::Ocelot | MobKind::Silverfish | MobKind::CaveSpider => return,
                 MobKind::Skeleton => (Kind::Skeleton { wither: m.skeleton_type == 1 }, false),
                 MobKind::Creeper => {
                     let fuse = m.living.creeper_fuse.unwrap_or(0) as f32 / (m.creeper_fuse_time - 2) as f32;

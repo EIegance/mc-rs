@@ -247,6 +247,7 @@ impl Net {
             world.player_start_mining(x, y, z);
             speed = with_player(world, eid, |w, p| w.player_mining_speed_of(p, id));
         }
+        eprintln!("DBGMINE id {id} speed {speed}");
         if id > 0 && speed >= 1.0f32 {
             self.try_mine_block(world, idx, x, y, z);
         } else {

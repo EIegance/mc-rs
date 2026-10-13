@@ -5,7 +5,7 @@
 //! Not ported (panic): the eggs of cave spiders, silverfish, bats, witches and ocelots, named eggs.
 
 use super::*;
-use crate::entity::{Entity, Loot, MobKind, PlayerEntity};
+use crate::entity::{Entity, Loot, MobKind, PathMob, PlayerEntity};
 use crate::item::ItemStack;
 use crate::math_helper::wrap_degrees_f;
 
@@ -65,6 +65,9 @@ impl World {
             56 => MobKind::Ghast,
             57 => MobKind::ZombiePigman,
             58 => MobKind::Enderman,
+            59 => MobKind::CaveSpider,
+            60 => MobKind::Silverfish,
+            66 => MobKind::Witch,
             61 => MobKind::Blaze,
             62 => MobKind::MagmaCube,
             90 => MobKind::Pig,
@@ -76,7 +79,7 @@ impl World {
             96 => MobKind::MushroomCow,
             100 => MobKind::Horse,
             120 => MobKind::Villager,
-            59 | 60 | 65 | 66 | 98 => panic!("spawning entity {id} from an egg is not ported"),
+            65 | 98 => panic!("spawning entity {id} from an egg is not ported"),
             _ => return false,
         };
         // Entities.create(id, world): the constructor at the origin
@@ -85,36 +88,7 @@ impl World {
         Self::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
         m.living.head_yaw = m.base.yaw;
         m.living.body_yaw = m.base.yaw;
-        // initialize(null)
-        match kind {
-            MobKind::Creeper
-            | MobKind::Skeleton
-            | MobKind::Spider
-            | MobKind::Zombie
-            | MobKind::Slime
-            | MobKind::Ghast
-            | MobKind::ZombiePigman
-            | MobKind::Enderman
-            | MobKind::Blaze
-            | MobKind::MagmaCube => self.initialize_mob(&mut m),
-            MobKind::Horse => {
-                // the group's data starts empty: initialize(null) makes its own
-                let saved = self.horse_group.take();
-                self.horse_initialize(&mut m);
-                self.horse_group = saved;
-            }
-            MobKind::Sheep => {
-                Self::mob_initialize(&mut m);
-                // SheepEntity.initialize: setColor(pickColor(world.random))
-                let color = crate::populate::sheep_color(self);
-                m.living.loot = Loot::Sheep { sheared: false, color };
-            }
-            MobKind::Villager => {
-                Self::mob_initialize(&mut m);
-                m.vil.profession = self.random.next_int_bounded(5);
-            }
-            _ => Self::mob_initialize(&mut m),
-        }
+        self.initialize_kind(&mut m);
         let mut sound_copy = m.clone();
         match self.add_entity_id(Entity::PathMob(m)) {
             Some(eid) => {
@@ -130,6 +104,43 @@ impl World {
             None => self.mob_play_ambient_sound(&mut sound_copy),
         }
         true
+    }
+
+    /// `initialize(null)` of a mob of any kind of the port (a spawn egg's, a spawner's).
+    pub(super) fn initialize_kind(&mut self, m: &mut PathMob) {
+        let kind = m.kind;
+        match kind {
+            MobKind::Creeper
+            | MobKind::Skeleton
+            | MobKind::Spider
+            | MobKind::CaveSpider
+            | MobKind::Silverfish
+            | MobKind::Witch
+            | MobKind::Zombie
+            | MobKind::Slime
+            | MobKind::Ghast
+            | MobKind::ZombiePigman
+            | MobKind::Enderman
+            | MobKind::Blaze
+            | MobKind::MagmaCube => self.initialize_mob(m),
+            MobKind::Horse => {
+                // the group's data starts empty: initialize(null) makes its own
+                let saved = self.horse_group.take();
+                self.horse_initialize(m);
+                self.horse_group = saved;
+            }
+            MobKind::Sheep => {
+                Self::mob_initialize(m);
+                // SheepEntity.initialize: setColor(pickColor(world.random))
+                let color = crate::populate::sheep_color(self);
+                m.living.loot = Loot::Sheep { sheared: false, color };
+            }
+            MobKind::Villager => {
+                Self::mob_initialize(m);
+                m.vil.profession = self.random.next_int_bounded(5);
+            }
+            _ => Self::mob_initialize(m),
+        }
     }
 
     /// `playAmbientSound()` of the mob with this entity id.

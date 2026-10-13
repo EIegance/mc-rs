@@ -152,6 +152,10 @@ fn mob_type_id(e: &Entity) -> i32 {
             K::Skeleton => 51,
             K::Creeper => 50,
             K::Spider => 52,
+            K::CaveSpider => 59,
+            K::Silverfish => 60,
+            K::Witch => 66,
+            K::Ocelot => 98,
             K::Squid => 94,
             K::Slime => 55,
             K::MagmaCube => 62,
@@ -210,7 +214,11 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Zombie | K::ZombiePigman => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
                 K::Creeper => v.extend([(16, Byte(-1)), (17, Byte(0))]),
-                K::Spider => v.push((16, Byte(0))),
+                K::Spider | K::CaveSpider => v.push((16, Byte(0))),
+                K::Silverfish => {}
+                K::Witch => v.push((21, Byte(0))),
+                // PassiveEntity 12; TameableEntity 16, 17; OcelotEntity 18
+                K::Ocelot => v.extend([(12, Int(0)), (16, Byte(0)), (17, Str(mc_net::JString::new())), (18, Byte(0))]),
                 K::Slime | K::MagmaCube => v.push((16, Byte(1))),
                 K::Ghast | K::Blaze => v.push((16, Byte(0))),
                 K::Enderman => v.extend([(16, Byte(0)), (17, Byte(0)), (18, Byte(0))]),
@@ -304,7 +312,14 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Zombie | K::ZombiePigman => v.extend([(12, Byte(c.zombie_baby as i8)), (13, Byte(c.zombie_villager as i8)), (14, Byte((c.zombie_conversion >= 0) as i8))]),
                 K::Skeleton => v.push((13, Byte(c.skeleton_type as i8))),
                 K::Creeper => v.extend([(16, Byte(c.living.creeper_dir as i8)), (17, Byte(c.creeper_powered as i8))]),
-                K::Spider => v.push((16, Byte(c.living.climbing_wall as i8))),
+                K::Spider | K::CaveSpider => v.push((16, Byte(c.living.climbing_wall as i8))),
+                K::Silverfish => {}
+                K::Witch => v.push((21, Byte(c.witch.aggressive as i8))),
+                K::Ocelot => {
+                    let t = &c.tame;
+                    let flags = (c.tame.sitting as i8) | (c.tame.angry as i8) << 1 | (c.tame.tamed as i8) << 2;
+                    v.extend([(12, Int(c.age)), (16, Byte(flags)), (17, Str(mc_net::JString::from(t.owner.as_str()))), (18, Byte(t.variant as i8))]);
+                }
                 K::Slime | K::MagmaCube => v.push((16, Byte(c.slime.size as i8))),
                 K::Ghast => v.push((16, Byte(c.ghast.charging))),
                 K::Blaze => v.push((16, Byte(c.blaze.fire_active as i8))),

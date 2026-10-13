@@ -14,7 +14,7 @@ use crate::math_helper::floor_d;
 /// stone (a silverfish), skull (block entity drop) and piston head (not verified: a piston base placed extended is
 /// retracted by vanilla at placement, tile.piston.in at the next tick, which the port does not do; see the D134 report)
 /// stay.
-const OVERRIDING: [&str; 5] = ["CakeBlock", "DragonEggBlock", "InfestedBlock", "PistonHeadBlock", "SkullBlock"];
+const OVERRIDING: [&str; 4] = ["CakeBlock", "DragonEggBlock", "PistonHeadBlock", "SkullBlock"];
 
 fn props(id: i32) -> &'static crate::block::BlockProps {
     let b = crate::block::by_id(id).expect("a registered block");
@@ -308,6 +308,8 @@ impl World {
                         self.tnt_ignite(x, y, z);
                     }
                 }
+                // InfestedBlock.onBroken: a silverfish comes out
+                "InfestedBlock" => self.infested_on_broken(x, y, z),
                 // DiodeBlock.onBroken: a powered diode (94, 150) updates the six neighbours of its position
                 "RepeaterBlock" | "ComparatorBlock" if id == 94 || id == 150 => {
                     self.update_neighbors(x + 1, y, z, id);

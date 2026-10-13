@@ -351,21 +351,6 @@ impl World {
     /// `World.tickEntities` - the entities in list order (one removed is taken out where the loop reaches it), then
     /// the block entities' ticks (checked to change nothing, see [`World::check_block_entity_ticks`]).
     pub fn tick_entities(&mut self) {
-        // with players: spawners spawn (World.random), ender chests queue block events - not ported
-        for c in self.chunks.values() {
-            for (pos, be) in c.block_entities.iter() {
-                if let crate::block_entity::BlockEntity::MobSpawner(_) = be {
-                    let (cx, cz) = (c.x * 16 + pos.x, c.z * 16 + pos.z);
-                    assert!(
-                        !self.players.iter().any(|&(px, py, pz)| {
-                            let (dx, dy, dz) = (px - (cx as f64 + 0.5), py - (pos.y as f64 + 0.5), pz - (cz as f64 + 0.5));
-                            dx * dx + dy * dy + dz * dz <= 16.0 * 16.0
-                        }),
-                        "a spawner with a player in range (spawning near players) is not ported"
-                    );
-                }
-            }
-        }
         self.entities_ticked = true;
         // the global entities tick first: a lightning bolt strikes the entities around it
         assert!(self.lightning_strikes.is_empty(), "ticking lightning bolts is not ported");

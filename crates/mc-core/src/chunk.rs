@@ -701,10 +701,20 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
             }
         }
         "MobSpawner" => {
-            if t.contains("SpawnPotentials") || t.contains("SpawnData") {
-                return Err(ChunkError::EntitiesNotPorted);
-            }
             let mut s = MobSpawner { entity_type: get_string(t, "EntityId")?.to_string(), delay: get_short(t, "Delay")? as i32, ..MobSpawner::default() };
+            if t.contains("SpawnPotentials") {
+                let list = get_list(t, "SpawnPotentials")?;
+                let mut v = Vec::new();
+                for e in &list.elements {
+                    let Nbt::Compound(c) = e else { return Err(ChunkError::EntitiesNotPorted) };
+                    v.push(crate::block_entity::SpawnEntry::from_potential(c));
+                }
+                s.potentials = Some(v);
+            }
+            if t.contains("SpawnData") {
+                let c = get_compound(t, "SpawnData")?;
+                s.next_entry = Some(crate::block_entity::SpawnEntry::from_data(&c, &s.entity_type));
+            }
             if t.contains("MinSpawnDelay") {
                 s.min_spawn_delay = get_short(t, "MinSpawnDelay")? as i32;
                 s.max_spawn_delay = get_short(t, "MaxSpawnDelay")? as i32;

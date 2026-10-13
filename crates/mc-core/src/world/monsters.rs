@@ -159,7 +159,7 @@ pub(super) fn ench_extra_damage(stack: Option<&ItemStack>, mob_type: i32) -> f32
 pub(super) fn mob_type_of(kind: Option<MobKind>) -> i32 {
     match kind {
         Some(MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton) => 1,
-        Some(MobKind::Spider) => 2,
+        Some(MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish) => 2,
         _ => 0,
     }
 }
@@ -622,7 +622,9 @@ impl World {
     /// `initialize(data)` of a spawned monster: returns the data for the next mob of the group.
     pub(super) fn monster_initialize(&mut self, m: &mut PathMob, data: &mut Option<SpawnData>) {
         match m.kind {
-            MobKind::Creeper | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze => Self::mob_initialize(m),
+            MobKind::Creeper | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze | MobKind::Silverfish | MobKind::Witch => Self::mob_initialize(m),
+            // CaveSpiderEntity.initialize returns the data it was given: not even the follow-range bonus
+            MobKind::CaveSpider => {}
             MobKind::Zombie | MobKind::ZombiePigman => {
                 // ZombiePigmanEntity.initialize returns the data it was given, not the zombie's: the next pigman of the group
                 // starts without (and draws the baby / villager rolls again)

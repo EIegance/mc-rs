@@ -82,6 +82,8 @@ mod boats;
 mod hanging;
 mod anvil;
 mod reinforce;
+mod silverfish;
+mod mob_spawner;
 mod beacon;
 mod pig_ride;
 mod horse_ride;

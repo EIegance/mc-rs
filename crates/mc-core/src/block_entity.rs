@@ -49,8 +49,61 @@ pub struct EnderChestBlockEntity {
     pub ticks: i32,
 }
 
-/// `MobSpawner` (the spawner logic of `MobSpawnerBlockEntity`) with its defaults; spawn potentials and the next
-/// entry are not ported (dungeons never set them).
+/// `MobSpawner.Entry`: a weighted spawn potential, or the next entry (`SpawnData`): the entity's NBT properties merged into
+/// the new entity, and its type.
+#[derive(Clone, Debug)]
+pub struct SpawnEntry {
+    pub weight: i32,
+    pub properties: Option<NbtCompound>,
+    pub kind: String,
+}
+
+impl SpawnEntry {
+    /// `MobSpawner.Entry(nbt)`: from a `SpawnPotentials` element.
+    pub fn from_potential(n: &NbtCompound) -> Self {
+        let weight = n.get_int("Weight").unwrap_or(0);
+        let properties = n.get_compound("Properties").cloned();
+        let mut kind = n.get_string("Type").map_or(String::new(), |s| s.to_string());
+        if kind == "Minecart" {
+            kind = Self::minecart_kind(properties.as_ref());
+        }
+        Self { weight, properties, kind }
+    }
+
+    /// `MobSpawner.Entry(nbt, type)`: from `SpawnData`.
+    pub fn from_data(n: &NbtCompound, kind: &str) -> Self {
+        let mut kind = kind.to_string();
+        if kind == "Minecart" {
+            kind = Self::minecart_kind(Some(n));
+        }
+        Self { weight: 1, properties: Some(n.clone()), kind }
+    }
+
+    fn minecart_kind(properties: Option<&NbtCompound>) -> String {
+        match properties {
+            Some(p) => match p.get_int("Type").unwrap_or(0) {
+                0 => "MinecartRideable".into(),
+                1 => "MinecartChest".into(),
+                2 => "MinecartFurnace".into(),
+                _ => "Minecart".into(),
+            },
+            None => "MinecartRideable".into(),
+        }
+    }
+
+    /// `Entry.toNbt()`.
+    pub fn to_nbt(&self) -> NbtCompound {
+        let mut n = NbtCompound::new();
+        if let Some(p) = &self.properties {
+            n.put("Properties", Nbt::Compound(p.clone()));
+        }
+        n.put("Type", Nbt::String(JString::from(self.kind.as_str())));
+        n.put("Weight", Nbt::Int(self.weight));
+        n
+    }
+}
+
+/// `MobSpawner` (the spawner logic of `MobSpawnerBlockEntity`) with its defaults, spawn potentials and the next entry.
 #[derive(Clone, Debug)]
 pub struct MobSpawner {
     pub delay: i32,
@@ -61,6 +114,9 @@ pub struct MobSpawner {
     pub max_nearby_entities: i32,
     pub required_player_range: i32,
     pub spawn_range: i32,
+    /// `spawnPotentials` (None: null) and `nextEntry`.
+    pub potentials: Option<Vec<SpawnEntry>>,
+    pub next_entry: Option<SpawnEntry>,
 }
 
 impl Default for MobSpawner {
@@ -74,6 +130,23 @@ impl Default for MobSpawner {
             max_nearby_entities: 6,
             required_player_range: 16,
             spawn_range: 4,
+            potentials: None,
+            next_entry: None,
+        }
+    }
+}
+
+impl MobSpawner {
+    /// `MobSpawner.getType()`: the next entry's type, else the spawner's own ("Minecart" becomes "MinecartRideable", stored).
+    pub fn get_type(&mut self) -> String {
+        match &self.next_entry {
+            None => {
+                if self.entity_type == "Minecart" {
+                    self.entity_type = "MinecartRideable".into();
+                }
+                self.entity_type.clone()
+            }
+            Some(e) => e.kind.clone(),
         }
     }
 }
@@ -371,10 +444,8 @@ impl BlockEntity {
             }
             BlockEntity::MobSpawner(s) => {
                 // getType(): with no next entry, "Minecart" becomes "MinecartRideable" (stored back)
-                if s.entity_type == "Minecart" {
-                    s.entity_type = "MinecartRideable".into();
-                }
-                nbt.put("EntityId", Nbt::String(JString::from(s.entity_type.as_str())));
+                let kind = s.get_type();
+                nbt.put("EntityId", Nbt::String(JString::from(kind.as_str())));
                 nbt.put("Delay", Nbt::Short(s.delay as i16));
                 nbt.put("MinSpawnDelay", Nbt::Short(s.min_spawn_delay as i16));
                 nbt.put("MaxSpawnDelay", Nbt::Short(s.max_spawn_delay as i16));
@@ -382,6 +453,24 @@ impl BlockEntity {
                 nbt.put("MaxNearbyEntities", Nbt::Short(s.max_nearby_entities as i16));
                 nbt.put("RequiredPlayerRange", Nbt::Short(s.required_player_range as i16));
                 nbt.put("SpawnRange", Nbt::Short(s.spawn_range as i16));
+                if let Some(e) = &s.next_entry {
+                    if let Some(p) = &e.properties {
+                        nbt.put("SpawnData", Nbt::Compound(p.copy()));
+                    }
+                }
+                let has_potentials = s.potentials.as_ref().is_some_and(|p| !p.is_empty());
+                if s.next_entry.is_some() || has_potentials {
+                    let mut list = NbtList::new();
+                    match &s.potentials {
+                        Some(p) if !p.is_empty() => {
+                            for e in p {
+                                list.add(Nbt::Compound(e.to_nbt()));
+                            }
+                        }
+                        _ => list.add(Nbt::Compound(s.next_entry.as_ref().expect("a next entry").to_nbt())),
+                    }
+                    nbt.put("SpawnPotentials", Nbt::List(list));
+                }
             }
         }
         nbt

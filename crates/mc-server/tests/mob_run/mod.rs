@@ -26,6 +26,10 @@ fn new_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64) -> 
         51 => w.new_animal(MobKind::Skeleton, x, y, z),
         52 => w.new_animal(MobKind::Spider, x, y, z),
         54 => w.new_animal(MobKind::Zombie, x, y, z),
+        59 => w.new_animal(MobKind::CaveSpider, x, y, z),
+        60 => w.new_animal(MobKind::Silverfish, x, y, z),
+        66 => w.new_animal(MobKind::Witch, x, y, z),
+        98 => w.new_animal(MobKind::Ocelot, x, y, z),
         99 => w.new_iron_golem(x, y, z),
         97 => w.new_snow_golem(x, y, z),
         k => panic!("placed entity {k} is not known"),
@@ -105,7 +109,7 @@ pub fn run(file: &str, opts: Opts) {
     let mut villagers: Vec<u64> = Vec::new();
     let mut zvils: Vec<u64> = Vec::new();
     let mut last_mob: u64 = 0;
-    let ops = ["wfill", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget"];
+    let ops = ["wfill", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget"];
     #[allow(clippy::needless_range_loop)]
     for k in 0..limit {
         let t = k as i32 + 1;
@@ -148,6 +152,33 @@ pub fn run(file: &str, opts: Opts) {
                 "vilbaby" => {
                     let id = villagers[r.v(1).i() as usize];
                     run.server.world_edit_at(t, |w| w.entity_set_breeding_age(id, -24000));
+                }
+                "wspawner" => {
+                    // a spawner block with its fields set through readNbt (D172: ScenarioCavespider.spawner)
+                    let (x, y, z, kind) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i());
+                    let name = match kind {
+                        51 => "Skeleton",
+                        52 => "Spider",
+                        54 => "Zombie",
+                        59 => "CaveSpider",
+                        60 => "Silverfish",
+                        66 => "Witch",
+                        k => panic!("a spawner of entity {k} is not known"),
+                    };
+                    let f = [r.v(5).i(), r.v(6).i(), r.v(7).i(), r.v(8).i(), r.v(9).i(), r.v(10).i()];
+                    set_block_at(&mut run, t, x, y, z, 52, 0, 2);
+                    run.server.world_edit_at(t, |w| match w.get_block_entity(x, y, z) {
+                        Some(mc_core::block_entity::BlockEntity::MobSpawner(s)) => {
+                            s.entity_type = name.into();
+                            s.min_spawn_delay = f[0];
+                            s.max_spawn_delay = f[1];
+                            s.spawn_count = f[2];
+                            s.max_nearby_entities = f[3];
+                            s.required_player_range = f[4];
+                            s.spawn_range = f[5];
+                        }
+                        other => panic!("no spawner: {other:?}"),
+                    });
                 }
                 "minit" => {
                     last_mob = make_mob(&mut run, t, &r).unwrap_or(last_mob);
