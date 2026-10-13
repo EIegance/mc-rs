@@ -2294,6 +2294,7 @@ impl Game {
                 None => false,
             },
             MenuKind::Anvil(..) | MenuKind::Beacon(..) => panic!("the anvil and beacon screens are not ported"),
+            MenuKind::Horse(_) => panic!("the horse screen is not ported"),
             MenuKind::Player => true,
         };
         o.invalid = !valid;

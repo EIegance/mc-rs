@@ -7,7 +7,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path("U:/Minecraft Rewrite")
+ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "reference/src/server/net/minecraft/network/packet"
 
 TYPES = {"int": "i32", "byte": "i8", "short": "i16", "long": "i64", "float": "f32", "double": "f64", "boolean": "bool",
