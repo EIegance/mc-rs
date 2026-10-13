@@ -60,7 +60,8 @@ pub fn start(
         .spawn(move || {
             let mut result = match what {
                 WorldStart::Create(s) => create(&saves, &s, &tx),
-                WorldStart::Load { folder, name } => load(&saves.join(folder), &name, &tx),
+                WorldStart::Load { folder, name } => load(&saves.join(folder), &name, &tx, None),
+                WorldStart::Scene(spec) => load(&spec.dir, "scene", &tx, Some(&spec)),
             };
             if let Ok(w) = &mut result {
                 stage(&tx, "Preparing terrain");
@@ -194,7 +195,8 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
 /// Chunks within this many chunks of the player are read from an existing save.
 const LOAD_RADIUS: i32 = 12;
 
-fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>) -> Result<LoadedWorld, String> {
+/// A scene (D155) loads exactly its listed chunks, pins its camera and has no live world (nothing may tick).
+fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crate::worlds::SceneSpec>) -> Result<LoadedWorld, String> {
     stage(tx, "Loading level");
     let bytes = std::fs::read(dir.join("level.dat"))
         .or_else(|_| std::fs::read(dir.join("level.dat_old")))
@@ -222,12 +224,19 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>) -> Result<LoadedWor
         }
     }
     stage(tx, "Loading chunks");
+    if let Some(s) = scene {
+        camera = s.camera;
+    }
     let (ccx, ccz) = ((camera.0.floor() as i32) >> 4, (camera.2.floor() as i32) >> 4);
+    let wanted: Vec<(i32, i32)> = match scene {
+        Some(s) => s.chunks.clone(),
+        None => (ccx - LOAD_RADIUS..=ccx + LOAD_RADIUS).flat_map(|cx| (ccz - LOAD_RADIUS..=ccz + LOAD_RADIUS).map(move |cz| (cx, cz))).collect(),
+    };
     let mut regions: HashMap<(i32, i32), Option<RegionFile<MemFile>>> = HashMap::new();
     let mut chunks = HashMap::new();
     let mut failed = 0;
-    for cx in ccx - LOAD_RADIUS..=ccx + LOAD_RADIUS {
-        for cz in ccz - LOAD_RADIUS..=ccz + LOAD_RADIUS {
+    for (cx, cz) in wanted {
+        {
             let region = regions.entry((cx >> 5, cz >> 5)).or_insert_with(|| {
                 let path = dir.join("region").join(format!("r.{}.{}.mca", cx >> 5, cz >> 5));
                 let bytes = std::fs::read(path).ok()?;
@@ -261,6 +270,7 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>) -> Result<LoadedWor
         _ => None,
     };
     let world = match (gen_type, d.dimension) {
+        (_, _) if scene.is_some() => None,
         (Some(t), 0) => {
             let mut w = mc_core::world::World::new(true);
             // live play: vanilla's unseeded Randoms (Item.random, dispensers) from the clock
