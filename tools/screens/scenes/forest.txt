@@ -1,0 +1,9 @@
+seed=13
+x=60.5
+y=75.0
+z=136.5
+yaw=0
+pitch=15
+time=6000
+weather=clear
+wait=200

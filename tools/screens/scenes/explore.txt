@@ -1,0 +1,12 @@
+# exploration: high above the spawn, looking down
+seed=13
+x=spawn
+y=spawn+60
+z=spawn
+yaw=0
+pitch=90
+time=6000
+weather=clear
+wait=100
+opt.clouds=false
+opt.viewDistance=0
