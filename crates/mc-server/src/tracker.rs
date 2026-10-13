@@ -604,6 +604,10 @@ impl Net {
                     self.send_chat(i, tick, &ChatMessage { message: js(&crate::chat::translatable(key, None, &[])), system: true });
                 }
             }
+            EntityEvent::OpenTrader { player, villager } => {
+                let idx = self.player_index(player);
+                self.open_trader(world, idx, villager);
+            }
             EntityEvent::Teleport { player, x, y, z, yaw, pitch } => {
                 let idx = self.player_index(player);
                 self.teleport_net(idx, x, y, z, yaw, pitch);

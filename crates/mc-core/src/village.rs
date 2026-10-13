@@ -325,6 +325,68 @@ impl TradeOffer {
     }
 }
 
+impl TradeOffer {
+    /// `TradeOffer.toNbt()`.
+    pub fn to_nbt(&self) -> crate::nbt::NbtCompound {
+        use crate::nbt::{Nbt, NbtCompound};
+        let mut c = NbtCompound::new();
+        let mut buy = NbtCompound::new();
+        self.primary.write_nbt(&mut buy);
+        c.put("buy", Nbt::Compound(buy));
+        let mut sell = NbtCompound::new();
+        self.result.write_nbt(&mut sell);
+        c.put("sell", Nbt::Compound(sell));
+        if let Some(s) = &self.secondary {
+            let mut b = NbtCompound::new();
+            s.write_nbt(&mut b);
+            c.put("buyB", Nbt::Compound(b));
+        }
+        c.put("uses", Nbt::Int(self.uses));
+        c.put("maxUses", Nbt::Int(self.max_uses));
+        c
+    }
+
+    /// `TradeOffer.readNbt(nbt)`.
+    pub fn from_nbt(n: &crate::nbt::NbtCompound) -> Option<Self> {
+        let stack = |key: &str| -> Option<ItemStack> {
+            let empty = crate::nbt::NbtCompound::new();
+            let c = n.get_compound(key).unwrap_or(&empty);
+            crate::chunk::read_item_stack_pub(c).ok().flatten()
+        };
+        let primary = stack("buy")?;
+        let result = stack("sell")?;
+        let secondary = if n.contains("buyB") { Some(stack("buyB")?) } else { None };
+        let uses = if n.contains("uses") { n.get_int("uses").unwrap_or(0) } else { 0 };
+        let max_uses = if n.contains("maxUses") { n.get_int("maxUses").unwrap_or(0) } else { 7 };
+        Some(Self { primary, secondary, result, uses, max_uses })
+    }
+}
+
+/// `TradeOffers.toNbt()`: `{Recipes: [...]}`.
+pub fn offers_to_nbt(offers: &[TradeOffer]) -> crate::nbt::NbtCompound {
+    use crate::nbt::{Nbt, NbtCompound, NbtList};
+    let mut list = NbtList::new();
+    for o in offers {
+        list.add(Nbt::Compound(o.to_nbt()));
+    }
+    let mut c = NbtCompound::new();
+    c.put("Recipes", Nbt::List(list));
+    c
+}
+
+/// `new TradeOffers(nbt)`; None when an item of it is not registered.
+pub fn offers_from_nbt(n: &crate::nbt::NbtCompound) -> Option<Vec<TradeOffer>> {
+    let list = n.get_list("Recipes")?;
+    let mut out = Vec::new();
+    for e in &list.elements {
+        match e {
+            crate::nbt::Nbt::Compound(c) => out.push(TradeOffer::from_nbt(c)?),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
 /// `TradeOffers.get(primary, secondary, index)`: the offer at `index` when the payments fit it, else the first that
 /// fits.
 pub fn offers_get(offers: &[TradeOffer], primary: &ItemStack, secondary: Option<&ItemStack>, index: i32) -> Option<usize> {

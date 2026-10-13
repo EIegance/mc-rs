@@ -271,18 +271,15 @@ mod tests {
     fn sample(cx: i32) -> (NbtCompound, Vec<NbtCompound>, NbtCompound) {
         let (ox, bx) = ((cx * 16) as f64, cx * 16);
         let pig = entity("Pig", ox + 1.5, 64.0, 1.5);
-        let villager = {
-            let mut v = entity("Villager", ox + 3.5, 64.0, 3.5);
-            v.put("Profession", Nbt::Int(1));
-            v
-        };
+        // (a villager is the port's own now)
+        let boat = entity("Boat", ox + 3.5, 64.0, 3.5);
         let mut frame = entity("ItemFrame", ox + 2.0, 65.0, 2.0);
         frame.put("Facing", Nbt::Byte(1));
         frame.put("TileX", Nbt::Int(bx + 2));
         frame.put("TileY", Nbt::Int(65));
         frame.put("TileZ", Nbt::Int(2));
         let minecart = entity("MinecartRideable", ox + 4.5, 64.0, 4.5);
-        let foreign = vec![villager, frame, painting(bx + 6, 64, 6), minecart];
+        let foreign = vec![boat, frame, painting(bx + 6, 64, 6), minecart];
         let tile = unknown_tile(bx + 5, 64, 7);
         let mut entities = vec![pig];
         entities.extend(foreign.iter().cloned());

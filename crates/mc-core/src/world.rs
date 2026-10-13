@@ -226,6 +226,9 @@ pub enum EntityEvent {
     /// `ServerWorld.explode`: an `ExplosionPacket` to every player within 64 blocks, with the destroyed blocks and that
     /// player's own velocity change (the oldest entry of [`World::explosions`]).
     Explosion,
+    /// `ServerPlayerEntity.openTraderMenu(villager, name)` after `villager.setCustomer(player)`: the server opens the trade
+    /// menu (the player's entity id, the villager's).
+    OpenTrader { player: u64, villager: u64 },
     /// `ServerPlayerEntity.addMessage(key)`: a chat packet with the translated key, to the player.
     Message { player: u64, key: &'static str },
     /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)`, its network part (the entity was already moved).
@@ -507,6 +510,8 @@ impl World {
             self.item_random = Some(JavaRandom::new(seed ^ 0x0005_DEEC_E66D));
         }
         self.live_seed = Some(seed);
+        // the static Random behind Collections.shuffle(list) (the villagers' offers): clock-seeded in vanilla
+        self.shuffle_random = JavaRandom::new(seed ^ 0x0005_DEEC_E66D ^ 0x7A11);
     }
 
     /// The next seed for a lazily made unseeded Random (live play only).

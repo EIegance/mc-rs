@@ -169,6 +169,15 @@ impl World {
         if let Some(id) = held {
             assert!(id != 420 && id != 421, "leads and name tags on mobs are not ported");
         }
+        // VillagerEntity.interactMob: a living, adult villager with no customer opens its trades (not for a spawn egg)
+        if kind == MobKind::Villager && held != Some(383) {
+            let Some(Entity::PathMob(v)) = self.entity_map.get_mut(&target) else { unreachable!("the target") };
+            if !v.base.removed && v.living.health > 0.0 && v.vil.customer.is_none() && !v.living.baby {
+                v.vil.customer = Some(p.base.id);
+                self.entity_notify(EntityEvent::OpenTrader { player: p.base.id, villager: target });
+                return;
+            }
+        }
         if kind == MobKind::MushroomCow && self.mooshroom_interact(p, target, held, sel) {
             return;
         }

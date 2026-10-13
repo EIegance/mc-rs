@@ -2,7 +2,7 @@
 //! amounts, `Collections.shuffle`, `TradeOffers.improve`).
 
 use super::*;
-use crate::entity::LivingBase;
+use crate::entity::{Entity, LivingBase};
 use crate::item::ItemStack;
 use crate::math_helper::sqrt_f;
 use crate::village::{offers_improve, TradeOffer, VillagerState};
@@ -289,5 +289,84 @@ impl World {
         for offer in list.into_iter().take(count.max(0) as usize) {
             offers_improve(offers, offer);
         }
+    }
+}
+
+impl World {
+    /// The villager `vid` (a copy: put back with `put_villager`).
+    fn take_villager(&self, vid: u64) -> crate::entity::PathMob {
+        match self.entity_map.get(&vid) {
+            Some(Entity::PathMob(v)) if v.kind == crate::entity::MobKind::Villager => v.clone(),
+            _ => panic!("a trader that left the world is not ported"),
+        }
+    }
+
+    fn put_villager(&mut self, vid: u64, v: crate::entity::PathMob) {
+        self.entity_map.insert(vid, Entity::PathMob(v));
+    }
+
+    /// `VillagerEntity.getOffers(player)`: made on first use (`addTradeOffers(1)`).
+    pub fn villager_get_offers(&mut self, vid: u64) -> Vec<TradeOffer> {
+        let mut v = self.take_villager(vid);
+        if v.vil.offers.is_none() {
+            self.villager_add_trade_offers(&mut v.living, &mut v.vil, 1);
+        }
+        let offers = v.vil.offers.clone().expect("offers exist now");
+        self.put_villager(vid, v);
+        offers
+    }
+
+    /// `VillagerEntity.getCustomer()`.
+    pub fn villager_customer(&self, vid: u64) -> Option<u64> {
+        match self.entity_map.get(&vid) {
+            Some(Entity::PathMob(v)) => v.vil.customer,
+            _ => None,
+        }
+    }
+
+    /// `VillagerEntity.setCustomer(player)`.
+    pub fn villager_set_customer(&mut self, vid: u64, customer: Option<u64>) {
+        if let Some(Entity::PathMob(v)) = self.entity_map.get_mut(&vid) {
+            v.vil.customer = customer;
+        }
+    }
+
+    /// `VillagerEntity.trade(offer)`: the offer is used, the villager says yes, a trade of the last offer's kind levels it
+    /// up soon, emeralds paid add to its riches.
+    pub fn villager_trade(&mut self, vid: u64, offer: usize) {
+        let mut v = self.take_villager(vid);
+        let name = v.vil.customer.and_then(|c| match self.entity_map.get(&c) {
+            Some(Entity::Player(p)) => Some(p.name.clone()),
+            _ => None,
+        });
+        let offers = v.vil.offers.as_mut().expect("a trade needs offers");
+        offers[offer].uses += 1;
+        v.mob.ambient_sound_delay = -v.living.ambient_interval;
+        let volume = v.living.sound_volume;
+        let pitch = Self::living_sound_pitch(&mut v.living);
+        self.living_sound(&v.base, "mob.villager.yes", volume, pitch);
+        let offers = v.vil.offers.as_ref().expect("offers");
+        if offers[offer].matches_payment_items(offers.last().expect("an offer")) {
+            v.vil.level_up_countdown = 40;
+            v.vil.level_up = true;
+            v.vil.last_customer = name;
+        }
+        let primary = &offers[offer].primary;
+        if primary.id == EMERALD {
+            v.vil.riches += primary.size;
+        }
+        self.put_villager(vid, v);
+    }
+
+    /// `VillagerEntity.updateOffer(item)`: yes (a result) or no, when its sound delay allows.
+    pub fn villager_update_offer(&mut self, vid: u64, has_result: bool) {
+        let mut v = self.take_villager(vid);
+        if v.mob.ambient_sound_delay > -v.living.ambient_interval + 20 {
+            v.mob.ambient_sound_delay = -v.living.ambient_interval;
+            let volume = v.living.sound_volume;
+            let pitch = Self::living_sound_pitch(&mut v.living);
+            self.living_sound(&v.base, if has_result { "mob.villager.yes" } else { "mob.villager.no" }, volume, pitch);
+        }
+        self.put_villager(vid, v);
     }
 }

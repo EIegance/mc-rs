@@ -15,6 +15,8 @@ pub enum MenuKind {
     #[default]
     Player,
     CraftingTable(i32, i32, i32),
+    /// `TraderMenu` over a villager (the two payments and the result: `grid`).
+    Trade(TradeCtx),
     Chest(crate::world::chests::ChestInventory),
     /// `FurnaceMenu` over the furnace at a block (input, fuel, result: kept in `grid` while a click runs).
     Furnace(i32, i32, i32),
@@ -22,6 +24,22 @@ pub enum MenuKind {
     Dispenser(i32, i32, i32),
     /// `HopperMenu` over the hopper at a block (5 slots, kept in `grid` while a click runs).
     Hopper(i32, i32, i32),
+}
+
+/// What `TraderMenu` / `TraderInventory` keep: the villager (its entity id), a copy of its offers (the menu runs without
+/// the world; a trade changes both copies alike), the offer index the client selected and the offer in use.
+#[derive(Clone, Debug)]
+pub struct TradeCtx {
+    pub villager: u64,
+    pub offers: Vec<crate::village::TradeOffer>,
+    pub offer_index: i32,
+    pub current: Option<usize>,
+}
+
+impl PartialEq for TradeCtx {
+    fn eq(&self, other: &Self) -> bool {
+        self.villager == other.villager
+    }
 }
 
 /// A menu's own state (the grid and result inventories, dragging, `CraftingResultSlot.removeAmount`).
@@ -47,6 +65,7 @@ impl PlayerMenu {
         let n = match &kind {
             MenuKind::Player => 4,
             MenuKind::CraftingTable(..) => 9,
+            MenuKind::Trade(_) => 3,
             MenuKind::Chest(inv) => 27 * inv.parts.len(),
             MenuKind::Furnace(..) => 3,
             MenuKind::Dispenser(..) => 9,
@@ -70,13 +89,13 @@ impl PlayerMenu {
         match &self.kind {
             MenuKind::Player => 9,
             MenuKind::CraftingTable(..) => 10,
-            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) => self.grid.len(),
+            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Trade(_) => self.grid.len(),
         }
     }
 
     /// Slot 0 is a crafting result.
     pub fn has_result(&self) -> bool {
-        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..))
+        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Trade(_))
     }
 
     /// Slot 2 of a furnace menu (`FurnaceResultSlot`).
@@ -110,6 +129,13 @@ pub enum MenuEvent {
     /// `FurnaceResultSlot.checkAchievements`: the experience for `amount` smelted `item`s (`Math.random` rounds it;
     /// orbs are spawned at the player).
     SmeltXp { item: i32, amount: i32 },
+    /// `TraderInventory.updateOffer`'s last step, `trader.updateOffer(result)`: the villager's yes / no sound (when its
+    /// delay allows).
+    TradeUpdate { villager: u64, has_result: bool },
+    /// `trader.trade(offer)` (`TradeResultSlot.onItemRemoved`): the offer (an index in the villager's offers).
+    Trade { villager: u64, offer: usize },
+    /// `trader.setCustomer(null)` (`TraderMenu.close`).
+    TradeClosed { villager: u64 },
 }
 
 
@@ -222,9 +248,127 @@ impl Menu<'_> {
 
     /// `slot.setItem(item)`.
     fn set(&mut self, slot: usize, item: Option<ItemStack>) {
+        let trade = self.is_trade_slot(slot);
+        let mut item = item;
+        if trade {
+            // TraderInventory.setItem: the stack is cut to 64 in place
+            if let Some(i) = item.as_mut() {
+                if i.size > 64 {
+                    i.size = 64;
+                }
+            }
+        }
         *self.raw(slot) = item;
         if self.is_grid(slot) {
             self.update_result();
+        }
+        if trade {
+            // inventory.setItem (an input slot: updateOffer), then InventorySlot.setItem -> markDirty -> updateOffer
+            if slot < 2 {
+                self.trade_update_offer();
+            }
+            self.trade_update_offer();
+        }
+    }
+
+    /// A slot of the trader menu's own inventory (the payments and the result).
+    fn is_trade_slot(&self, slot: usize) -> bool {
+        slot < 3 && matches!(self.menu.kind, MenuKind::Trade(_))
+    }
+
+    /// `InventorySlot.markDirty()`: only the trader's inventory reacts (`updateOffer`).
+    fn mark_dirty_slot(&mut self, slot: usize) {
+        if self.is_trade_slot(slot) {
+            self.trade_update_offer();
+        }
+    }
+
+    /// `TraderInventory.updateOffer()`: the offer the payments fit (the selected one, else the first), its result in the
+    /// result slot, then the villager is told (`trader.updateOffer(result)`).
+    fn trade_update_offer(&mut self) {
+        let m = &mut *self.menu;
+        let MenuKind::Trade(ctx) = &mut m.kind else { return };
+        ctx.current = None;
+        let (mut a, mut b) = (m.grid[0].clone(), m.grid[1].clone());
+        if a.is_none() {
+            a = b.take();
+        }
+        let find = |ctx: &TradeCtx, first: &ItemStack, second: Option<&ItemStack>| {
+            crate::village::offers_get(&ctx.offers, first, second, ctx.offer_index).filter(|&i| !ctx.offers[i].is_disabled())
+        };
+        let mut result = None;
+        if let Some(first) = &a {
+            if let Some(i) = find(ctx, first, b.as_ref()) {
+                ctx.current = Some(i);
+                result = Some(ctx.offers[i].result.copy());
+            } else if let Some(second) = &b {
+                if let Some(i) = find(ctx, second, Some(first)) {
+                    ctx.current = Some(i);
+                    result = Some(ctx.offers[i].result.copy());
+                }
+            }
+        }
+        if let Some(r) = result.as_mut() {
+            if r.size > 64 {
+                r.size = 64;
+            }
+        }
+        m.grid[2] = result;
+        let (villager, has_result) = (ctx.villager, m.grid[2].is_some());
+        self.events.push(MenuEvent::TradeUpdate { villager, has_result });
+    }
+
+    /// `TraderMenu.setRecipeIndex(index)` (`MC|TrSel`).
+    pub fn trade_select(&mut self, index: i32) {
+        if let MenuKind::Trade(ctx) = &mut self.menu.kind {
+            ctx.offer_index = index;
+            self.trade_update_offer();
+        }
+    }
+
+    /// `TradeResultSlot.onItemRemoved`: the trade, if the payments still fit the offer in use.
+    fn trade_result_removed(&mut self, item_id: i32) {
+        // checkAchievements: item.onResult (the crafted statistic only)
+        self.events.push(MenuEvent::Crafted { item: item_id, amount: self.menu.remove_amount });
+        self.menu.remove_amount = 0;
+        let m = &mut *self.menu;
+        let MenuKind::Trade(ctx) = &mut m.kind else { return };
+        let Some(oi) = ctx.current else { return };
+        let accept = |offer: &crate::village::TradeOffer, p: &mut Option<ItemStack>, q: &mut Option<ItemStack>| -> bool {
+            let (o1, o2) = (&offer.primary, &offer.secondary);
+            if let Some(pp) = p.as_mut().filter(|pp| pp.id == o1.id) {
+                if let (Some(o2), Some(qq)) = (o2, q.as_mut()) {
+                    if o2.id == qq.id {
+                        pp.size -= o1.size;
+                        qq.size -= o2.size;
+                        return true;
+                    }
+                }
+                if o2.is_none() && q.is_none() {
+                    pp.size -= o1.size;
+                    return true;
+                }
+            }
+            false
+        };
+        let offer = ctx.offers[oi].clone();
+        let (mut a, mut b) = (m.grid[0].clone(), m.grid[1].clone());
+        if accept(&offer, &mut a, &mut b) || accept(&offer, &mut b, &mut a) {
+            // trader.trade(offer): offer.use() on both copies
+            ctx.offers[oi].uses += 1;
+            let villager = ctx.villager;
+            self.events.push(MenuEvent::Trade { villager, offer: oi });
+            if a.as_ref().is_some_and(|x| x.size <= 0) {
+                a = None;
+            }
+            if b.as_ref().is_some_and(|x| x.size <= 0) {
+                b = None;
+            }
+            // traderInventory.setItem(0 / 1, ..): each updates the offer
+            self.menu.grid[0] = a;
+            self.trade_update_offer();
+            self.menu.grid[1] = b;
+            self.trade_update_offer();
         }
     }
 
@@ -235,6 +379,13 @@ impl Menu<'_> {
             if let Some(r) = &self.menu.grid[2] {
                 self.menu.remove_amount += amount.min(r.size);
             }
+        }
+        if self.is_trade_slot(slot) && slot == 2 {
+            // TradeResultSlot.removeItem counts, then TraderInventory.removeItem hands over the whole stack
+            if let Some(r) = &self.menu.grid[2] {
+                self.menu.remove_amount += amount.min(r.size);
+            }
+            return self.menu.grid[2].take();
         }
         if self.is_result(slot) {
             // CraftingResultSlot.removeItem counts, then ResultInventory hands over the whole stack
@@ -258,6 +409,10 @@ impl Menu<'_> {
         if self.is_grid(slot) {
             self.update_result();
         }
+        if out.is_some() && self.is_trade_slot(slot) {
+            // TraderInventory.removeItem: an input slot updates the offer
+            self.trade_update_offer();
+        }
         out
     }
 
@@ -274,6 +429,7 @@ impl Menu<'_> {
         match slot {
             0 if self.menu.has_result() => false,
             2 if self.menu.is_furnace_result(2) => false,
+            2 if matches!(self.menu.kind, MenuKind::Trade(_)) => false,
             5..=8 if self.menu.kind == MenuKind::Player => match armor_slot(item.id) {
                 Some(a) => a == slot - 5,
                 // a pumpkin or a skull goes on the head
@@ -308,6 +464,15 @@ impl Menu<'_> {
 
     /// `slot.onItemRemoved(player, item)`: for the result, the craft takes one of each grid item.
     fn on_item_removed(&mut self, slot: usize, item_id: i32) {
+        if self.is_trade_slot(slot) {
+            if slot == 2 {
+                self.trade_result_removed(item_id);
+            } else {
+                // InventorySlot.onItemRemoved: markDirty
+                self.trade_update_offer();
+            }
+            return;
+        }
         if self.menu.is_furnace_result(slot) {
             self.furnace_check_achievements(item_id);
             return;
@@ -328,6 +493,15 @@ impl Menu<'_> {
 
     /// `slot.onQuickMoved(old, new)`.
     fn on_quick_moved(&mut self, slot: usize, old: &ItemStack, new: &ItemStack) {
+        if self.is_trade_slot(slot) && slot == 2 {
+            if old.id == new.id && new.size - old.size > 0 {
+                // TradeResultSlot.onQuickMoved(item, amount): removeAmount += amount, then checkAchievements
+                self.menu.remove_amount += new.size - old.size;
+                self.events.push(MenuEvent::Crafted { item: old.id, amount: self.menu.remove_amount });
+                self.menu.remove_amount = 0;
+            }
+            return;
+        }
         if self.menu.is_furnace_result(slot) && old.id == new.id {
             let n = new.size - old.size;
             if n > 0 {
@@ -358,6 +532,7 @@ impl Menu<'_> {
                 let (id, meta) = (item.id, item.metadata);
                 let item_size = item.size;
                 let nbt_ok = self.get(i as usize).is_none_or(|s| matches_nbt(item, s));
+                let mut dirty = false;
                 if let Some(s) = self.get_mut(i as usize) {
                     if s.id == id && (!custom || meta == s.metadata) && nbt_ok {
                         let total = s.size + item_size;
@@ -365,12 +540,17 @@ impl Menu<'_> {
                             item.size = 0;
                             s.size = total;
                             moved = true;
+                            dirty = true;
                         } else if s.size < max {
                             item.size -= max - s.size;
                             s.size = max;
                             moved = true;
+                            dirty = true;
                         }
                     }
+                }
+                if dirty {
+                    self.mark_dirty_slot(i as usize);
                 }
                 i += if reverse { -1 } else { 1 };
             }
@@ -380,6 +560,7 @@ impl Menu<'_> {
             while !reverse && i < to as isize || reverse && i >= from as isize {
                 if self.get(i as usize).is_none() {
                     self.set(i as usize, Some(copy(item)));
+                    self.mark_dirty_slot(i as usize);
                     item.size = 0;
                     moved = true;
                     break;
@@ -410,6 +591,26 @@ impl Menu<'_> {
                 } else if crate::world::World::furnace_fuel_time(&Some(orig.clone())) > 0 {
                     self.move_item_from_slot(slot, &mut st, 1, 2, false)
                 } else if (3..30).contains(&slot) {
+                    self.move_item_from_slot(slot, &mut st, 30, 39, false)
+                } else if (30..39).contains(&slot) {
+                    self.move_item_from_slot(slot, &mut st, 3, 30, false)
+                } else {
+                    true
+                }
+            } else {
+                self.move_item_from_slot(slot, &mut st, 3, 39, false)
+            }
+        } else if let MenuKind::Trade(_) = self.menu.kind {
+            // TraderMenu.quickMoveItem: the result to the player (from the end); a payment to the player; the player's
+            // main slots to the hotbar and back
+            if slot == 2 {
+                let r = self.move_item_from_slot(slot, &mut st, 3, 39, true);
+                if r {
+                    self.on_quick_moved(slot, &st, &orig);
+                }
+                r
+            } else if slot != 0 && slot != 1 {
+                if (3..30).contains(&slot) {
                     self.move_item_from_slot(slot, &mut st, 30, 39, false)
                 } else if (30..39).contains(&slot) {
                     self.move_item_from_slot(slot, &mut st, 3, 30, false)
@@ -464,6 +665,9 @@ impl Menu<'_> {
         }
         if st.size == 0 {
             self.set(slot, None);
+        } else if self.is_trade_slot(slot) {
+            // slot.markDirty()
+            self.mark_dirty_slot(slot);
         }
         // (HopperMenu.quickMoveItem has no such check and returns the copy)
         if st.size == orig.size && !matches!(self.menu.kind, MenuKind::Hopper(..)) {
@@ -675,6 +879,8 @@ impl Menu<'_> {
                         }
                     }
                 }
+                // slot.markDirty()
+                self.mark_dirty_slot(slot);
             }
         } else if action == 2 && (0..9).contains(&click_data) {
             let slot = id as usize;
@@ -766,6 +972,17 @@ impl Menu<'_> {
     pub fn close(&mut self) {
         if let Some(c) = self.inv.cursor.take() {
             self.events.push(MenuEvent::Drop(c));
+        }
+        if let MenuKind::Trade(ctx) = &self.menu.kind {
+            // TraderMenu.close: the villager forgets its customer, then both payments are dropped (removeItemQuietly)
+            let villager = ctx.villager;
+            self.events.push(MenuEvent::TradeClosed { villager });
+            for i in 0..2 {
+                if let Some(s) = self.menu.grid[i].take() {
+                    self.events.push(MenuEvent::Drop(s));
+                }
+            }
+            return;
         }
         let grid = if self.menu.has_result() { self.menu.grid.len() } else { 0 };
         for i in 0..grid {

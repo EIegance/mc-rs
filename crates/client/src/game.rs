@@ -1678,7 +1678,7 @@ impl Game {
                 }
                 None => false,
             },
-            MenuKind::Player => true,
+            MenuKind::Player | MenuKind::Trade(_) => true,
         };
         o.invalid = !valid;
     }

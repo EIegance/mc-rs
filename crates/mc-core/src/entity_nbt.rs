@@ -258,6 +258,15 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                     n.put("Age", Nbt::Int(c.age));
                     n.put("InLove", Nbt::Int(c.in_love));
                 }
+                MobKind::Villager => {
+                    // PassiveEntity.writeCustomNbt, VillagerEntity.writeCustomNbt
+                    n.put("Age", Nbt::Int(c.age));
+                    n.put("Profession", Nbt::Int(c.vil.profession));
+                    n.put("Riches", Nbt::Int(c.vil.riches));
+                    if let Some(o) = &c.vil.offers {
+                        n.put("Offers", Nbt::Compound(crate::village::offers_to_nbt(o)));
+                    }
+                }
                 _ => {}
             }
             if let Some(h) = &c.living.horse {
@@ -553,8 +562,9 @@ impl World {
                 b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
                 (Entity::Bat(b), py)
             }
-            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" => {
+            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" => {
                 let kind = match id.as_str() {
+                    "Villager" => MobKind::Villager,
                     "Chicken" => MobKind::Chicken,
                     "Pig" => MobKind::Pig,
                     "MushroomCow" => MobKind::MushroomCow,
@@ -605,6 +615,19 @@ impl World {
                         }
                     }
                     _ => {}
+                }
+                if kind == MobKind::Villager {
+                    // PassiveEntity.readCustomNbt: setBreedingAge (the baby's size); VillagerEntity.readCustomNbt
+                    m.age = get_int(n, "Age").ok()?;
+                    m.living.baby = m.age < 0;
+                    let scale = if m.living.baby { 0.5f32 } else { 1.0f32 };
+                    m.base.set_size(0.6f32 * scale, 1.8f32 * scale);
+                    m.vil.profession = get_int(n, "Profession").ok()?;
+                    m.vil.riches = get_int(n, "Riches").ok()?;
+                    if n.contains("Offers") {
+                        m.vil.offers = crate::village::offers_from_nbt(n.get_compound("Offers")?);
+                        assert!(m.vil.offers.is_some(), "a villager's offers with an unregistered item are not ported");
+                    }
                 }
                 match kind {
                     MobKind::Sheep => {
