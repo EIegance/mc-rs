@@ -468,7 +468,7 @@ impl Net {
             } else if id == 261 {
                 with_player(world, eid, |w, p| w.player_start_bow(p));
                 self.drain_entity_events(world);
-            } else if matches!(id, 332 | 344 | 368) {
+            } else if matches!(id, 332 | 344 | 368 | 384) {
                 // SnowballItem / EggItem / EnderPearlItem.startUsing (D141), then ServerPlayerInteractionManager.useItem:
                 // the slot is set (an emptied stack leaves it) and, with no item in use, the player's menu is sent again
                 // (setMenu); a duration-less item then gets the slot sync below
@@ -516,6 +516,14 @@ impl Net {
                 self.drain_entity_events(world);
                 if used {
                     assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a carrot on a stick with a menu open or an item in use is not ported");
+                    self.send_menu_contents(world, idx);
+                }
+            } else if id == 383 {
+                // SpawnEggItem.startUsing (an egg used on water), then ServerPlayerInteractionManager.useItem
+                let used = with_player(world, eid, |w, p| w.player_use_spawn_egg(p));
+                self.drain_entity_events(world);
+                if used {
+                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a spawn egg with a menu open or an item in use is not ported");
                     self.send_menu_contents(world, idx);
                 }
             } else if id == 333 {

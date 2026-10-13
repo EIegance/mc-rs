@@ -5,10 +5,54 @@
 //! Not ported (panic): the eggs of cave spiders, silverfish, bats, witches and ocelots, named eggs.
 
 use super::*;
-use crate::entity::{Entity, Loot, MobKind};
+use crate::entity::{Entity, Loot, MobKind, PlayerEntity};
+use crate::item::ItemStack;
 use crate::math_helper::wrap_degrees_f;
 
+const DX: [i32; 6] = [0, 0, 0, 0, -1, 1];
+const DY: [i32; 6] = [-1, 1, 0, 0, 0, 0];
+const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
+
 impl World {
+    /// `SpawnEggItem.useOn`: the mob stands at the centre of the cell next to the clicked face (half a block higher on a
+    /// fence); the egg is used up (not in creative) when a mob was made. Always true on the server.
+    pub fn spawn_egg_item_use_on(&mut self, p: &PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, face: i32) -> bool {
+        let clicked = self.get_block(x, y, z);
+        let f = face as usize;
+        let (nx, ny, nz) = (x + DX[f], y + DY[f], z + DZ[f]);
+        let mut off = 0.0;
+        if face == 1 && clicked > 0 && crate::block::by_id(clicked).is_some_and(|b| b.render_type == 11) {
+            off = 0.5;
+        }
+        assert!(stack.nbt.is_none(), "a named spawn egg is not ported");
+        if self.spawn_egg_entity(stack.metadata, nx as f64 + 0.5, ny as f64 + off, nz as f64 + 0.5) && !p.abilities.creative_mode {
+            stack.size -= 1;
+        }
+        true
+    }
+
+    /// `SpawnEggItem.startUsing` through `ServerPlayerInteractionManager.useItem`: the block (or water) looked at within 5
+    /// blocks; on water the mob appears at that block's corner. True when the stack changed (the caller sends the menu).
+    pub fn player_use_spawn_egg(&mut self, p: &mut PlayerEntity) -> bool {
+        let sel = p.selected_slot as usize;
+        let mut stack = p.inventory.items[sel].take().expect("the held spawn egg");
+        let old_size = stack.size;
+        if let Some(h) = self.player_use_target(p, true) {
+            if !p.abilities.may_build {
+                panic!("adventure-mode placement is not ported");
+            }
+            if self.get_material(h.x, h.y, h.z) == crate::block_table::Material::Water {
+                assert!(stack.nbt.is_none(), "a named spawn egg is not ported");
+                if self.spawn_egg_entity(stack.metadata, h.x as f64, h.y as f64, h.z as f64) && !p.abilities.creative_mode {
+                    stack.size -= 1;
+                }
+            }
+        }
+        let changed = stack.size != old_size;
+        p.inventory.items[sel] = if stack.size == 0 { None } else { Some(stack) };
+        changed
+    }
+
     /// `SpawnEggItem.spawnEntity(world, id, x, y, z)`: false when `id` has no spawn egg (nothing is made); else the mob is
     /// made, placed, initialized and added.
     pub fn spawn_egg_entity(&mut self, id: i32, x: f64, y: f64, z: f64) -> bool {
@@ -74,13 +118,24 @@ impl World {
         let mut sound_copy = m.clone();
         match self.add_entity_id(Entity::PathMob(m)) {
             Some(eid) => {
-                let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&eid) else { unreachable!() };
-                self.mob_play_ambient_sound(&mut m);
-                self.entity_map.insert(eid, Entity::PathMob(m));
+                // the server's tracker sees the mob as it is when it is added: while its event is still queued (a packet
+                // handler is running) the sound waits for it
+                if self.entity_events.contains(&EntityEvent::Added(eid)) {
+                    self.pending_ambient.push(eid);
+                } else {
+                    self.entity_ambient_sound(eid);
+                }
             }
             // not added (its chunk is not loaded): the sound plays all the same
             None => self.mob_play_ambient_sound(&mut sound_copy),
         }
         true
+    }
+
+    /// `playAmbientSound()` of the mob with this entity id.
+    pub(super) fn entity_ambient_sound(&mut self, eid: u64) {
+        let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&eid) else { return };
+        self.mob_play_ambient_sound(&mut m);
+        self.entity_map.insert(eid, Entity::PathMob(m));
     }
 }

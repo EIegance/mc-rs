@@ -236,11 +236,15 @@ final class ScenarioDispense extends Scenario {
                 else dfill(c, p[1], p[2], p[3], p[1], p[2], p[3], 0, 0, 3);
             }
         }
-        // the identity hash of a horse's jump strength attribute (the tracker's set order), recorded once it exists
+        recordHorses(c, horsesSeen);
+    }
+
+    /** The identity hash of a horse's jump strength attribute (the tracker's set order), recorded once the horse exists. */
+    static void recordHorses(Ctx c, java.util.Set<Integer> seen) {
         for (Object o : c.world.entities) {
             if (o instanceof net.minecraft.entity.living.mob.passive.animal.HorseBaseEntity) {
                 net.minecraft.entity.living.LivingEntity e = (net.minecraft.entity.living.LivingEntity) o;
-                if (horsesSeen.add(e.networkId)) {
+                if (seen.add(e.networkId)) {
                     try {
                         java.lang.reflect.Field f = Names.field(net.minecraft.entity.living.mob.passive.animal.HorseBaseEntity.class, "JUMP_STRENGTH_ATTRIBUTE");
                         f.setAccessible(true);

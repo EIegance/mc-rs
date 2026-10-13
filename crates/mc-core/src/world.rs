@@ -508,6 +508,10 @@ pub struct World {
     /// The flint-and-steel dispense behaviour's `ignited` and the dye behaviour's `dyed` (fields of the registry's single
     /// instances: a failure clears them for good).
     pub dispense_ignited: bool,
+    /// Spawn-egg mobs whose ambient sound waits for the server to handle their `Added` event (see `spawn_egg_entity`).
+    pub pending_ambient: Vec<u64>,
+    /// Firework rockets whose shared stack changed before the server handled their `Added` event.
+    pub pending_rocket_items: Vec<(u64, crate::item::ItemStack)>,
     pub dispense_dyed: bool,
     /// Outside the oracle (a live server or the client), the seed source of vanilla's unseeded `new Random()`s that
     /// are made lazily here (a dispenser's): set by [`World::seed_unpinned`]. None under the oracle, which pins them.
@@ -689,6 +693,8 @@ impl World {
             be_list: Vec::new(),
             item_random: None,
             dispense_ignited: true,
+            pending_ambient: Vec::new(),
+            pending_rocket_items: Vec::new(),
             dispense_dyed: true,
             live_seed: None,
             end_entities: Vec::new(),

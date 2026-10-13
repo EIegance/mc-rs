@@ -43,6 +43,14 @@ impl World {
     /// After the server handled an entity event: a pin that waited for it is applied.
     pub fn after_entity_event(&mut self, ev: EntityEvent) {
         if let EntityEvent::Added(id) = ev {
+            if let Some(i) = self.pending_rocket_items.iter().position(|p| p.0 == id) {
+                let (_, stack) = self.pending_rocket_items.remove(i);
+                self.firework_share_item(Some(id), &stack);
+            }
+            if let Some(i) = self.pending_ambient.iter().position(|&p| p == id) {
+                self.pending_ambient.remove(i);
+                self.entity_ambient_sound(id);
+            }
             if let Some(i) = self.pending_pins.iter().position(|p| p.0 == id) {
                 let (_, unpinned) = self.pending_pins.remove(i);
                 self.pin_after_notify(id, unpinned);

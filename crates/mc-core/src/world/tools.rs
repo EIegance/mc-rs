@@ -144,6 +144,33 @@ impl World {
         true
     }
 
+    /// `FireChargeItem.useOn`: fire in the air cell next to the clicked face (the sound with the static `Item.random`), the
+    /// stack one fewer (not in creative). True on the server; false where the player may not build.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fire_charge_use_on(&mut self, p: &mut PlayerEntity, stack: &mut ItemStack, mut x: i32, mut y: i32, mut z: i32, face: i32) -> bool {
+        match face {
+            0 => y -= 1,
+            1 => y += 1,
+            2 => z -= 1,
+            3 => z += 1,
+            4 => x -= 1,
+            5 => x += 1,
+            _ => {}
+        }
+        if !p.abilities.may_build {
+            panic!("adventure-mode placement is not ported");
+        }
+        if self.get_block(x, y, z) == 0 {
+            let pitch = self.item_random.as_ref().expect("Item.random (unseeded, static) is not pinned").next_float() * 0.4f32 + 0.8f32;
+            self.entity_notify(EntityEvent::Sound { name: "fire.ignite", x: x as f64 + 0.5, y: y as f64 + 0.5, z: z as f64 + 0.5, volume: 1.0f32, pitch, except: None });
+            self.set_block_with_metadata(x, y, z, 51, 0, 3);
+        }
+        if !p.abilities.creative_mode {
+            stack.size -= 1;
+        }
+        true
+    }
+
     /// `HoeItem.useOn`: grass or dirt with air above (not the bottom face) becomes farmland.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn hoe_use_on(&mut self, p: &mut PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, face: i32) -> bool {

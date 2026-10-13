@@ -245,6 +245,7 @@ impl World {
             332 => ThrownKind::Snowball,
             344 => ThrownKind::Egg,
             368 => ThrownKind::EnderPearl,
+            384 => ThrownKind::XpBottle,
             _ => unreachable!("not a throwable"),
         };
         let sel = p.selected_slot as usize;

@@ -592,6 +592,11 @@ impl World {
             if b.class == "EnderChestBlock" {
                 return if self.ender_chest_use(x, y, z) { BlockUse::OpenEnderChest(x, y, z) } else { BlockUse::Used };
             }
+            if b.class == "FenceBlock" {
+                // FenceBlock.use -> LeadItem.attachLead: the knot there is only looked up (never made), and no mob within 7
+                // is leashed to the player (leashes are not ported, so no mob can be): false
+                return BlockUse::Nothing;
+            }
             if USABLE.contains(&b.class) {
                 panic!("using a {} is not ported", b.class);
             }
@@ -1274,9 +1279,12 @@ impl World {
     /// `BlockItem.useOn(stack, player, world, x, y, z, face, faceX, faceY, faceZ)` for the block items listed in
     /// `PLACEABLE_ITEMS` (the item's id is the block's; `SlabItem` merges first).
     #[allow(clippy::too_many_arguments)]
-    pub fn block_item_use_on(&mut self, p: &mut PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, mut face: i32, _face_x: f32, face_y: f32, _face_z: f32) -> bool {
+    pub fn block_item_use_on(&mut self, p: &mut PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, mut face: i32, face_x: f32, face_y: f32, face_z: f32) -> bool {
         let block = stack.id;
         match block {
+            383 => return self.spawn_egg_item_use_on(p, stack, x, y, z, face),
+            385 => return self.fire_charge_use_on(p, stack, x, y, z, face),
+            401 => return self.firework_use_on(p, stack, x, y, z, face_x, face_y, face_z),
             295 | 361 | 362 | 372 | 391 | 392 => return self.seeds_item_use_on(p, stack, x, y, z, face),
             338 | 354 | 287 | 356 | 404 | 379 | 380 | 390 => return self.placeable_item_use_on(p, stack, x, y, z, face, face_y),
             331 => return self.redstone_item_use_on(p, stack, x, y, z, face),

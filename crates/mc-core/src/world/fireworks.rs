@@ -127,7 +127,13 @@ impl World {
     /// the entity's synced item shows the new size (the tracker sends it with the dirty entry on its first look; the
     /// spawn packets went out with the size before).
     pub(super) fn firework_share_item(&mut self, id: Option<u64>, stack: &ItemStack) {
-        if let Some(Entity::Firework(f)) = id.and_then(|i| self.entity_map.get_mut(&i)) {
+        let Some(id) = id else { return };
+        // (while the tracker has not yet seen the rocket added - a packet handler is running - the new size waits for it)
+        if self.entity_events.contains(&EntityEvent::Added(id)) {
+            self.pending_rocket_items.push((id, stack.clone()));
+            return;
+        }
+        if let Some(Entity::Firework(f)) = self.entity_map.get_mut(&id) {
             if f.item.is_some() {
                 f.item = Some(stack.clone());
             }
