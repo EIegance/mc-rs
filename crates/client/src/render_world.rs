@@ -1,59 +1,18 @@
-//! A simplified world renderer for the preview (not a port of `WorldRenderer`/`BlockRenderer` yet, and not verified
-//! against the original): full and partial cubes, crossed plants, flat rails and lily pads, liquids; flat lighting
-//! from the stored light values with vanilla's face shading; biome grass, foliage and water colours from the
-//! colormaps; a block-texture atlas stitched from `textures/blocks/*.png` (first animation frame).
-//! Meshes are built on the loading thread and compiled into one display list per 16x16x16 section and pass.
+//! The world renderer (D155 part 2b, step 4): `WorldRenderer`'s chunk windows over `BlockRenderer`. Every 16x16x16
+//! section is compiled as `RenderChunk.compile` does it (two layers, a display list each: the render offset, the
+//! 1.000001 scale about the centre, the `Tesselator` batch), the window of render chunks is placed as
+//! `WorldRenderer.sortChunks` places it (`chunkCount` slots per axis, wrapping round the camera), ordered by
+//! `DistanceChunkSorter` and drawn through `ChunkRenderer` (up to four groups of chunks sharing a 1024-block render
+//! origin, each with one translation). Meshes are tesselated off the GL thread ([`compile_chunk`]); only the display
+//! lists are made on the GL thread.
 
+use crate::atlas::Atlas;
+use crate::block_render_table as table;
+use crate::block_renderer::{BlockRenderer, BlockView, ChunkMapView};
 use mc_core::biome::Biome;
-use mc_core::block;
 use mc_core::chunk::Chunk;
-use render_gl::{gl, Image, Tesselator, Texture};
+use render_gl::{gl, Image, TessBuffer, Texture};
 use std::collections::HashMap;
-
-/// Slots per atlas row; slots are 16x16 pixels.
-const ATLAS_SLOTS: u32 = 32;
-
-/// The atlas layout built while meshing (name -> slot); the images are loaded on the GL thread.
-#[derive(Default, Clone)]
-pub struct AtlasLayout {
-    pub names: Vec<String>,
-    index: HashMap<String, u32>,
-}
-
-impl AtlasLayout {
-    /// A layout with these sprite names already in it (so that sections meshed later never need a new slot).
-    pub fn seeded(names: &[String]) -> Self {
-        let mut l = Self::default();
-        for n in names {
-            l.slot(n);
-        }
-        l
-    }
-
-    /// The slot of a sprite, if it is in the atlas.
-    pub fn lookup(&self, name: &str) -> Option<u32> {
-        self.index.get(name).copied()
-    }
-
-    pub fn slot(&mut self, name: &str) -> u32 {
-        if let Some(&i) = self.index.get(name) {
-            return i;
-        }
-        let i = self.names.len() as u32;
-        self.names.push(name.to_string());
-        self.index.insert(name.to_string(), i);
-        i
-    }
-
-    /// (u0, v0, u1, v1) of a slot.
-    pub fn uv(slot: u32) -> (f32, f32, f32, f32) {
-        let s = 1.0 / ATLAS_SLOTS as f32;
-        let (x, y) = ((slot % ATLAS_SLOTS) as f32, (slot / ATLAS_SLOTS) as f32);
-        // half-texel inset against bleeding with nearest filtering
-        let e = s / 64.0;
-        (x * s + e, y * s + e, (x + 1.0) * s - e, (y + 1.0) * s - e)
-    }
-}
 
 /// The grass and foliage colour maps (`textures/colormap/*.png`), ARGB 256x256.
 pub struct Colormaps {
@@ -96,424 +55,374 @@ impl Colormaps {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Vertex {
-    pub pos: [f32; 3],
-    pub uv: [f32; 2],
-    pub color: [u8; 4],
-    /// The lightmap coordinate (`skyLight << 20 | blockLight << 4`, as `WorldView.getLightColor`).
-    pub brightness: i32,
+/// The tesselated layers of one section (`RenderChunk.compile`): a batch only for a layer that drew something.
+pub struct CompiledChunk {
+    /// Section coordinates (chunk x, section y, chunk z).
+    pub key: (i32, i32, i32),
+    pub layers: [Option<TessBuffer>; 2],
 }
 
-pub struct SectionMesh {
-    pub cx: i32,
-    pub sy: i32,
-    pub cz: i32,
-    /// Opaque and cut-out geometry (alpha test), then translucent geometry (blended).
-    pub passes: [Vec<Vertex>; 2],
+/// Render types the port draws from an approximation, reported once.
+fn report_approximated(set: &std::collections::BTreeSet<i32>) {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap();
+    let new: Vec<i32> = set.iter().copied().filter(|t| !seen.contains(t)).collect();
+    if !new.is_empty() {
+        eprintln!("render types drawn from the approximation: {new:?}");
+        seen.extend(new);
+    }
 }
 
-/// The mesher's view of the loaded chunks.
-struct View<'a> {
-    chunks: &'a HashMap<(i32, i32), Chunk>,
-    colors: &'a Colormaps,
+/// `RenderChunk.compile` for the section `key`: the blocks y, z, x over the section into the tesselator, layer by layer
+/// (the second only when a block of another layer was met), with the chunk map as the `WorldRegion`. None where the
+/// section draws nothing.
+pub fn compile_chunk(
+    chunks: &HashMap<(i32, i32), Chunk>,
+    atlas: &Atlas,
+    colors: &Colormaps,
     fancy: bool,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Tint {
-    None,
-    Grass,
-    Foliage,
-    Water,
-    Fixed(u32),
-}
-
-impl View<'_> {
-    fn chunk(&self, x: i32, z: i32) -> Option<&Chunk> {
-        self.chunks.get(&(x >> 4, z >> 4))
+    ao: i32,
+    key: (i32, i32, i32),
+) -> Option<CompiledChunk> {
+    let (cx, sy, cz) = key;
+    if !(0..16).contains(&sy) {
+        return None;
     }
-
-    /// The block id; outside the loaded area: None.
-    fn block(&self, x: i32, y: i32, z: i32) -> Option<i32> {
-        if !(0..256).contains(&y) {
-            return Some(0);
-        }
-        self.chunk(x, z).map(|c| c.get_block(x & 15, y, z & 15))
+    // a section that is not there is all air: the compile finds no block and begins no batch
+    if chunks.get(&(cx, cz)).map_or(true, |c| c.sections[sy as usize].is_none()) {
+        return None;
     }
-
-    /// `WorldRegion.getLightColor(x, y, z, 0)`: `skyLight << 20 | blockLight << 4` at a position (the lightmap
-    /// texture darkens the sky light by the time of day). Outside the loaded area and above the world: full sky light.
-    fn light(&self, x: i32, y: i32, z: i32) -> i32 {
-        let y = y.clamp(0, 255);
-        let Some(c) = self.chunk(x, z) else { return 15 << 20 };
-        match &c.sections[(y >> 4) as usize] {
-            None => {
-                if c.has_sky_access_at(x & 15, y, z & 15) {
-                    15 << 20
-                } else {
-                    0
-                }
-            }
-            Some(s) => {
-                let sky = if s.sky_light.is_some() { s.get_sky_light(x & 15, y & 15, z & 15) } else { 0 };
-                sky << 20 | s.get_block_light(x & 15, y & 15, z & 15) << 4
-            }
-        }
-    }
-
-    fn biome(&self, x: i32, z: i32) -> &'static Biome {
-        let id = self.chunk(x, z).map_or(1, |c| c.biomes.get(((z & 15) << 4 | (x & 15)) as usize).copied().unwrap_or(1));
-        Biome::by_id(id as i32).unwrap_or(Biome::get(1))
-    }
-
-    /// A biome colour averaged over the 3x3 columns around (x, z), as `GrassBlock`/`LeavesBlock.colorMultiplier`.
-    fn tint(&self, tint: Tint, x: i32, z: i32) -> u32 {
-        let one = |b: &Biome| -> u32 {
-            match tint {
-                Tint::Grass | Tint::Foliage => {
-                    let map = if tint == Tint::Grass { &self.colors.grass } else { &self.colors.foliage };
-                    let c = Colormaps::lookup(map, b.temperature, b.downfall) & 0xFFFFFF;
-                    if b.id == 6 {
-                        ((c & 0xFEFEFE) + 0x4E0E4E) / 2 // swampland
-                    } else {
-                        c
+    let view = ChunkMapView { chunks, has_sky: true };
+    let mut r = BlockRenderer::new(&view, atlas, colors, fancy, ao);
+    let (ox, oy, oz) = (cx * 16, sy * 16, cz * 16);
+    let mut layers: [Option<TessBuffer>; 2] = [None, None];
+    for layer in 0..2 {
+        let (mut other, mut drew, mut begun) = (false, false, false);
+        for y in oy..oy + 16 {
+            for z in oz..oz + 16 {
+                for x in ox..ox + 16 {
+                    let id = view.get_block(x, y, z);
+                    if id > 0 {
+                        if !begun {
+                            begun = true;
+                            r.tess.begin();
+                            r.tess.offset(-ox as f64, -oy as f64, -oz as f64);
+                        }
+                        if let Some(b) = table::by_id(id) {
+                            if b.render_layer != layer {
+                                other = true;
+                            } else {
+                                drew |= r.tesselate_in_world(id, x, y, z);
+                            }
+                        }
                     }
                 }
-                Tint::Water => {
-                    if b.id == 6 {
-                        0xE0FFAE
-                    } else {
-                        0xFFFFFF
-                    }
-                }
-                Tint::Fixed(c) => c,
-                Tint::None => 0xFFFFFF,
             }
+        }
+        if begun {
+            let buf = r.tess.take();
+            r.tess.offset(0.0, 0.0, 0.0);
+            if drew {
+                layers[layer as usize] = Some(buf);
+            }
+        }
+        if !other {
+            break;
+        }
+    }
+    report_approximated(&r.approximated);
+    if layers[0].is_none() && layers[1].is_none() {
+        return None;
+    }
+    Some(CompiledChunk { key, layers })
+}
+
+/// Compiles the given sections; None where a section draws nothing. (One thread: the chunks hold `Cell`s.)
+pub fn compile_chunks(
+    chunks: &HashMap<(i32, i32), Chunk>,
+    atlas: &Atlas,
+    colors: &Colormaps,
+    fancy: bool,
+    ao: i32,
+    keys: &[(i32, i32, i32)],
+) -> Vec<((i32, i32, i32), Option<CompiledChunk>)> {
+    keys.iter().map(|&k| (k, compile_chunk(chunks, atlas, colors, fancy, ao, k))).collect()
+}
+
+/// Compiles every section of the loaded chunks.
+pub fn compile_all(chunks: &HashMap<(i32, i32), Chunk>, atlas: &Atlas, colors: &Colormaps, fancy: bool, ao: i32) -> Vec<CompiledChunk> {
+    let mut cols: Vec<_> = chunks.keys().copied().collect();
+    cols.sort();
+    let keys: Vec<(i32, i32, i32)> = cols.iter().flat_map(|&(cx, cz)| (0..16).map(move |sy| (cx, sy, cz))).collect();
+    compile_chunks(chunks, atlas, colors, fancy, ao, &keys).into_iter().filter_map(|(_, c)| c).collect()
+}
+
+/// A section's display lists (0: none).
+struct Lists([u32; 2]);
+
+/// `RenderChunk.compile`'s `glNewList` .. `glEndList` for one layer.
+fn make_list(key: (i32, i32, i32), buf: &TessBuffer) -> u32 {
+    let (ox, oy, oz) = (key.0 * 16, key.1 * 16, key.2 * 16);
+    unsafe {
+        let id = gl::GenLists(1);
+        gl::NewList(id, gl::COMPILE);
+        gl::PushMatrix();
+        // RenderChunk.glTranslate: renderOffset = (x & 1023, y, z & 1023)
+        gl::Translatef((ox & 1023) as f32, oy as f32, (oz & 1023) as f32);
+        let s = 1.000001f32;
+        gl::Translatef(-8.0, -8.0, -8.0);
+        gl::Scalef(s, s, s);
+        gl::Translatef(8.0, 8.0, 8.0);
+        buf.draw();
+        gl::PopMatrix();
+        gl::EndList();
+        id
+    }
+}
+
+/// One slot of the render chunk window (`WorldRenderer.chunks`).
+struct Slot {
+    origin: (i32, i32, i32),
+}
+
+/// `WorldRenderer`: the compiled sections and the camera-centred window over them.
+pub struct WorldRenderer {
+    atlas: Texture,
+    atlas_anim: i32,
+    sections: HashMap<(i32, i32, i32), Lists>,
+    view_distance: i32,
+    count_x: i32,
+    count_z: i32,
+    /// `chunks`, indexed `(z * 16 + y) * count_x + x`.
+    slots: Vec<Slot>,
+    /// `sortedChunks`: slot indices, kept between sorts (a stable sort starts from the last order).
+    sorted: Vec<usize>,
+    prev_cam: (f64, f64, f64),
+}
+
+/// `WorldRenderer.reload`'s window size: `64 << 3 - viewDistance` blocks (at most 400), `/ 16 + 1` chunks.
+fn chunk_count(view_distance: i32) -> i32 {
+    let mut n = 64i32 << (3 - view_distance);
+    if n > 400 {
+        n = 400;
+    }
+    n / 16 + 1
+}
+
+impl WorldRenderer {
+    /// Uploads the atlas (at animation tick `anim`) and compiles the given sections' lists.
+    pub fn new(atlas: &Atlas, anim: i32, view_distance: i32, meshes: &[CompiledChunk]) -> Self {
+        let mut r = Self {
+            atlas: atlas.upload(anim),
+            atlas_anim: anim,
+            sections: HashMap::with_capacity(meshes.len()),
+            view_distance: -1,
+            count_x: 0,
+            count_z: 0,
+            slots: Vec::new(),
+            sorted: Vec::new(),
+            prev_cam: (-9999.0, -9999.0, -9999.0),
         };
-        if matches!(tint, Tint::None | Tint::Fixed(_) | Tint::Water) {
-            return one(self.biome(x, z));
+        r.reload(view_distance);
+        for m in meshes {
+            r.replace(m.key, Some(m));
         }
-        let (mut r, mut g, mut bl) = (0, 0, 0);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let c = one(self.biome(x + dx, z + dz));
-                r += c >> 16 & 255;
-                g += c >> 8 & 255;
-                bl += c & 255;
-            }
-        }
-        ((r / 9) & 255) << 16 | ((g / 9) & 255) << 8 | ((bl / 9) & 255)
+        r
     }
 
-    /// Whether a neighbour hides the face of `id` next to it.
-    fn hides(&self, id: i32, nb: Option<i32>) -> bool {
-        let Some(nb) = nb else { return true };
-        if nb == 0 {
-            return false;
+    /// `reload()`: the window for a view distance; every slot at its first origin, the sort in array order.
+    fn reload(&mut self, view_distance: i32) {
+        self.view_distance = view_distance;
+        self.count_x = chunk_count(view_distance);
+        self.count_z = self.count_x;
+        let n = (self.count_x * 16 * self.count_z) as usize;
+        self.slots.clear();
+        for i in 0..n as i32 {
+            let x = i % self.count_x;
+            let y = i / self.count_x % 16;
+            let z = i / (self.count_x * 16);
+            self.slots.push(Slot { origin: (x * 16, y * 16, z * 16) });
         }
-        if nb == 18 {
-            return !self.fancy;
+        self.sorted = (0..n).collect();
+        self.prev_cam = (-9999.0, -9999.0, -9999.0);
+    }
+
+    /// The atlas at another animation tick (a scene pins the animated sprites' frames).
+    pub fn set_atlas(&mut self, atlas: &Atlas, anim: i32) {
+        if anim == self.atlas_anim {
+            return;
         }
-        if block::is_solid_render(nb) {
-            return true;
+        self.atlas_anim = anim;
+        unsafe { gl::DeleteTextures(1, &self.atlas.0) };
+        self.atlas = atlas.upload(anim);
+    }
+
+    /// Replaces (or removes) the compiled lists of one section.
+    pub fn replace(&mut self, key: (i32, i32, i32), mesh: Option<&CompiledChunk>) {
+        if let Some(old) = self.sections.remove(&key) {
+            for l in old.0 {
+                if l != 0 {
+                    unsafe { gl::DeleteLists(l, 1) };
+                }
+            }
         }
-        // glass, ice and liquids hide their own kind
-        let same = |a: i32, b: i32| a == b || (matches!(a, 8 | 9) && matches!(b, 8 | 9)) || (matches!(a, 10 | 11) && matches!(b, 10 | 11));
-        matches!(id, 20 | 79 | 8 | 9 | 10 | 11) && same(id, nb)
+        if let Some(m) = mesh {
+            let mut lists = [0u32; 2];
+            for (l, buf) in m.layers.iter().enumerate() {
+                if let Some(b) = buf {
+                    lists[l] = make_list(key, b);
+                }
+            }
+            self.sections.insert(key, Lists(lists));
+        }
+    }
+
+    /// The GL name of the atlas (entities are drawn from it).
+    pub fn atlas_id(&self) -> u32 {
+        self.atlas.0
+    }
+
+    /// `sortChunks(cameraX, cameraY, cameraZ)`: where the slots go, round the camera.
+    fn sort_chunks(&mut self, cx: i32, cy: i32, cz: i32) {
+        let _ = cy;
+        let (x0, z0) = (cx - 8, cz - 8);
+        let span = self.count_x * 16;
+        let half = span / 2;
+        let wrap = |i: i32, c: i32| -> i32 {
+            let o = i * 16;
+            let mut d = o + half - c;
+            if d < 0 {
+                d -= span - 1;
+            }
+            d /= span;
+            o - d * span
+        };
+        for x in 0..self.count_x {
+            let ox = wrap(x, x0);
+            for z in 0..self.count_z {
+                let oz = wrap(z, z0);
+                for y in 0..16 {
+                    self.slots[((z * 16 + y) * self.count_x + x) as usize].origin = (ox, y * 16, oz);
+                }
+            }
+        }
+    }
+
+    /// `Arrays.sort(sortedChunks, new DistanceChunkSorter(camera))` (a stable merge sort).
+    fn sort_by_distance(&mut self, cam: (f64, f64, f64)) {
+        let slots = &self.slots;
+        let cmp = |a: usize, b: usize| -> i32 {
+            let d = |s: usize| {
+                let o = slots[s].origin;
+                let (x, y, z) = (o.0 as f64 + 8.0 + -cam.0, o.1 as f64 + 8.0 + -cam.1, o.2 as f64 + 8.0 + -cam.2);
+                x * x + y * y + z * z
+            };
+            ((d(a) - d(b)) * 1024.0) as i32
+        };
+        let mut v = std::mem::take(&mut self.sorted);
+        let mut tmp = v.clone();
+        let n = v.len();
+        let mut width = 1;
+        while width < n {
+            let mut i = 0;
+            while i < n {
+                let mid = (i + width).min(n);
+                let hi = (i + 2 * width).min(n);
+                let (mut l, mut r, mut k) = (i, mid, i);
+                while l < mid && r < hi {
+                    if cmp(v[r], v[l]) < 0 {
+                        tmp[k] = v[r];
+                        r += 1;
+                    } else {
+                        tmp[k] = v[l];
+                        l += 1;
+                    }
+                    k += 1;
+                }
+                while l < mid {
+                    tmp[k] = v[l];
+                    l += 1;
+                    k += 1;
+                }
+                while r < hi {
+                    tmp[k] = v[r];
+                    r += 1;
+                    k += 1;
+                }
+                i += 2 * width;
+            }
+            std::mem::swap(&mut v, &mut tmp);
+            width *= 2;
+        }
+        self.sorted = v;
+    }
+
+    /// `WorldRenderer.render(camera, layer)` + `renderChunks`: draws one layer (0 opaque and cut-out, 1 translucent)
+    /// with the GL state the caller set up; returns how many render chunks had something in that layer.
+    pub fn render_pass(&mut self, cam: (f64, f64, f64), view_distance: i32, pass: usize) -> i32 {
+        if view_distance != self.view_distance {
+            self.reload(view_distance);
+        }
+        let d = (cam.0 - self.prev_cam.0, cam.1 - self.prev_cam.1, cam.2 - self.prev_cam.2);
+        if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 > 16.0 {
+            self.prev_cam = cam;
+            self.sort_chunks(cam.0.floor() as i32, cam.1.floor() as i32, cam.2.floor() as i32);
+            self.sort_by_distance(cam);
+        }
+        // the chunks of this layer in sorted order, grouped by render origin (the four ChunkRenderers)
+        let mut groups: Vec<((i32, i32), Vec<u32>)> = Vec::new();
+        let mut count = 0;
+        for &s in &self.sorted {
+            let o = self.slots[s].origin;
+            let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
+            let Some(l) = self.sections.get(&key) else { continue };
+            if l.0[pass] == 0 {
+                continue;
+            }
+            count += 1;
+            let rx = (o.0 - (o.0 & 1023), o.2 - (o.2 & 1023));
+            match groups.iter_mut().find(|g| g.0 == rx) {
+                Some(g) => g.1.push(l.0[pass]),
+                None => groups.push((rx, vec![l.0[pass]])),
+            }
+        }
+        self.atlas_bind();
+        for ((rx, rz), lists) in groups {
+            unsafe {
+                gl::PushMatrix();
+                gl::Translatef((rx as f64 - cam.0) as f32, (0.0 - cam.1) as f32, (rz as f64 - cam.2) as f32);
+                gl::CallLists(lists.len() as i32, gl::UNSIGNED_INT, lists.as_ptr() as *const _);
+                gl::PopMatrix();
+            }
+        }
+        count
+    }
+
+    fn atlas_bind(&self) {
+        self.atlas.bind();
     }
 }
 
-/// Face directions: down, up, north (-z), south (+z), west (-x), east (+x) - vanilla's side order.
-const DIRS: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
+impl Drop for WorldRenderer {
+    fn drop(&mut self) {
+        unsafe {
+            for l in self.sections.values() {
+                for &id in &l.0 {
+                    if id != 0 {
+                        gl::DeleteLists(id, 1);
+                    }
+                }
+            }
+            gl::DeleteTextures(1, &self.atlas.0);
+        }
+    }
+}
+
+// ---- entities (immediate mode, from the atlas)
+
 /// Face shading (`BlockRenderer`): bottom 0.5, top 1.0, z faces 0.8, x faces 0.6.
 const SHADE: [f32; 6] = [0.5, 1.0, 0.8, 0.8, 0.6, 0.6];
-
-enum Model {
-    Cube { tex: [&'static str; 6], tint: [Tint; 6], shape: [f32; 6] },
-    /// Several boxes (stairs, a piston head, thin blocks), each with its six textures (down, up, north, south, west, east).
-    Boxes(Vec<([&'static str; 6], [f32; 6])>),
-    Cross { tex: &'static str, tint: Tint },
-    Flat { tex: &'static str, tint: Tint },
-    Liquid { tex: &'static str, tint: Tint },
-}
-
-const WOOD: [&str; 4] = ["oak", "spruce", "birch", "jungle"];
-const WOOL: [&str; 16] = [
-    "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "silver", "cyan", "purple", "blue",
-    "brown", "green", "red", "black",
-];
-
-fn leak(s: String) -> &'static str {
-    // a small, bounded set of names (memoised so repeated blocks do not allocate)
-    use std::sync::{Mutex, OnceLock};
-    static NAMES: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
-    let mut m = NAMES.get_or_init(Default::default).lock().unwrap();
-    if let Some(v) = m.get(&s) {
-        return v;
-    }
-    let v: &'static str = Box::leak(s.clone().into_boxed_str());
-    m.insert(s, v);
-    v
-}
-
-fn cube(all: &'static str) -> Model {
-    Model::Cube { tex: [all; 6], tint: [Tint::None; 6], shape: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0] }
-}
-
-/// top, bottom, side.
-fn pillar(top: &'static str, bottom: &'static str, side: &'static str) -> Model {
-    Model::Cube { tex: [bottom, top, side, side, side, side], tint: [Tint::None; 6], shape: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0] }
-}
-
-/// The model of a block (a simplified `BlockRenderer.render` dispatch); None: not drawn by the preview.
-fn model(id: i32, meta: i32, fancy: bool) -> Option<Model> {
-    let m = match id {
-        0 => return None,
-        1 => cube("stone"),
-        2 => Model::Cube {
-            tex: ["dirt", "grass_top", "grass_side", "grass_side", "grass_side", "grass_side"],
-            tint: [Tint::None, Tint::Grass, Tint::None, Tint::None, Tint::None, Tint::None],
-            shape: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-        },
-        3 => cube("dirt"),
-        4 => cube("cobblestone"),
-        5 => cube(leak(format!("planks_{}", WOOD[(meta & 3) as usize]))),
-        6 => Model::Cross { tex: leak(format!("sapling_{}", WOOD[(meta & 3) as usize])), tint: Tint::None },
-        7 => cube("bedrock"),
-        8 | 9 => Model::Liquid { tex: "water_still", tint: Tint::Water },
-        10 | 11 => Model::Liquid { tex: "lava_still", tint: Tint::None },
-        12 => cube("sand"),
-        13 => cube("gravel"),
-        14 => cube("gold_ore"),
-        15 => cube("iron_ore"),
-        16 => cube("coal_ore"),
-        17 => {
-            let w = WOOD[(meta & 3) as usize];
-            let (side, top) = (leak(format!("log_{w}")), leak(format!("log_{w}_top")));
-            match meta & 12 {
-                4 => Model::Cube { tex: [side, side, side, side, top, top], tint: [Tint::None; 6], shape: full() },
-                8 => Model::Cube { tex: [side, side, top, top, side, side], tint: [Tint::None; 6], shape: full() },
-                12 => cube(side),
-                _ => pillar(top, top, side),
-            }
-        }
-        18 => {
-            let w = WOOD[(meta & 3) as usize];
-            let tex = leak(if fancy { format!("leaves_{w}") } else { format!("leaves_{w}_opaque") });
-            let tint = match meta & 3 {
-                1 => Tint::Fixed(0x619961),
-                2 => Tint::Fixed(0x80A755),
-                _ => Tint::Foliage,
-            };
-            Model::Cube { tex: [tex; 6], tint: [tint; 6], shape: full() }
-        }
-        19 => cube("sponge"),
-        20 => cube("glass"),
-        21 => cube("lapis_ore"),
-        22 => cube("lapis_block"),
-        24 => {
-            let side = ["sandstone_normal", "sandstone_carved", "sandstone_smooth"][(meta as usize).min(2)];
-            pillar("sandstone_top", "sandstone_bottom", side)
-        }
-        30 => Model::Cross { tex: "web", tint: Tint::None },
-        31 => match meta {
-            0 => Model::Cross { tex: "deadbush", tint: Tint::None },
-            2 => Model::Cross { tex: "fern", tint: Tint::Grass },
-            _ => Model::Cross { tex: "tallgrass", tint: Tint::Grass },
-        },
-        32 => Model::Cross { tex: "deadbush", tint: Tint::None },
-        35 => cube(leak(format!("wool_colored_{}", WOOL[(meta & 15) as usize]))),
-        37 => Model::Cross { tex: "flower_dandelion", tint: Tint::None },
-        38 => Model::Cross { tex: "flower_rose", tint: Tint::None },
-        39 => Model::Cross { tex: "mushroom_brown", tint: Tint::None },
-        40 => Model::Cross { tex: "mushroom_red", tint: Tint::None },
-        41 => cube("gold_block"),
-        42 => cube("iron_block"),
-        43 => pillar("stone_slab_top", "stone_slab_top", "stone_slab_side"),
-        44 => Model::Cube {
-            tex: ["stone_slab_top", "stone_slab_top", "stone_slab_side", "stone_slab_side", "stone_slab_side", "stone_slab_side"],
-            tint: [Tint::None; 6],
-            shape: if meta & 8 != 0 { [0.0, 0.5, 0.0, 1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0, 1.0, 0.5, 1.0] },
-        },
-        45 => cube("brick"),
-        46 => pillar("tnt_top", "tnt_bottom", "tnt_side"),
-        47 => pillar("planks_oak", "planks_oak", "bookshelf"),
-        48 => cube("cobblestone_mossy"),
-        49 => cube("obsidian"),
-        50 => Model::Cross { tex: "torch_on", tint: Tint::None },
-        52 => cube("mob_spawner"),
-        54 => Model::Cube { tex: ["planks_oak"; 6], tint: [Tint::None; 6], shape: [0.0625, 0.0, 0.0625, 0.9375, 0.875, 0.9375] },
-        56 => cube("diamond_ore"),
-        57 => cube("diamond_block"),
-        58 => pillar("crafting_table_top", "planks_oak", "crafting_table_side"),
-        59 => Model::Cross { tex: leak(format!("wheat_stage_{}", meta.clamp(0, 7))), tint: Tint::None },
-        60 => Model::Cube {
-            tex: ["dirt", "farmland_dry", "dirt", "dirt", "dirt", "dirt"],
-            tint: [Tint::None; 6],
-            shape: [0.0, 0.0, 0.0, 1.0, 0.9375, 1.0],
-        },
-        66 => Model::Flat { tex: if meta >= 6 { "rail_normal_turned" } else { "rail_normal" }, tint: Tint::None },
-        73 | 74 => cube("redstone_ore"),
-        78 => Model::Cube {
-            tex: ["snow"; 6],
-            tint: [Tint::None; 6],
-            shape: [0.0, 0.0, 0.0, 1.0, ((meta & 7) + 1) as f32 / 8.0, 1.0],
-        },
-        79 => cube("ice"),
-        80 => cube("snow"),
-        81 => Model::Cube {
-            tex: ["cactus_bottom", "cactus_top", "cactus_side", "cactus_side", "cactus_side", "cactus_side"],
-            tint: [Tint::None; 6],
-            shape: [0.0625, 0.0, 0.0625, 0.9375, 1.0, 0.9375],
-        },
-        82 => cube("clay"),
-        83 => Model::Cross { tex: "reeds", tint: Tint::None },
-        86 => pillar("pumpkin_top", "pumpkin_top", "pumpkin_side"),
-        87 => cube("netherrack"),
-        88 => cube("soul_sand"),
-        89 => cube("glowstone"),
-        97 => cube(["stone", "cobblestone", "stonebrick"][(meta as usize).min(2)]),
-        98 => cube(["stonebrick", "stonebrick_mossy", "stonebrick_cracked", "stonebrick_carved"][(meta & 3) as usize]),
-        99 => cube("mushroom_block_skin_brown"),
-        100 => cube("mushroom_block_skin_red"),
-        103 => pillar("melon_top", "melon_top", "melon_side"),
-        110 => Model::Cube {
-            tex: ["dirt", "mycelium_top", "mycelium_side", "mycelium_side", "mycelium_side", "mycelium_side"],
-            tint: [Tint::None; 6],
-            shape: full(),
-        },
-        111 => Model::Flat { tex: "waterlily", tint: Tint::Fixed(0x208030) },
-        112 => cube("nether_brick"),
-        121 => cube("end_stone"),
-        129 => cube("emerald_ore"),
-        133 => cube("emerald_block"),
-        152 => cube("redstone_block"),
-        155 => pillar("quartz_block_top", "quartz_block_bottom", "quartz_block_side"),
-        159 => cube(leak(format!("hardened_clay_stained_{}", WOOL[(meta & 15) as usize]))),
-        170 => pillar("hay_block_top", "hay_block_top", "hay_block_side"),
-        172 => cube("hardened_clay"),
-        173 => cube("coal_block"),
-        // pistons: the piston face towards the facing, the plate (or the inner face when extended) shows
-        29 | 33 => {
-            let f = (meta & 7) as usize;
-            let top = if id == 29 { "piston_top_sticky" } else { "piston_top_normal" };
-            let mut tex = ["piston_side"; 6];
-            tex[f.min(5)] = if meta & 8 != 0 { "piston_inner" } else { top };
-            tex[[1, 0, 3, 2, 5, 4][f.min(5)]] = "piston_bottom";
-            let mut shape = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-            if meta & 8 != 0 {
-                match f {
-                    0 => shape[1] = 0.25,
-                    1 => shape[4] = 0.75,
-                    2 => shape[2] = 0.25,
-                    3 => shape[5] = 0.75,
-                    4 => shape[0] = 0.25,
-                    _ => shape[3] = 0.75,
-                }
-            }
-            Model::Cube { tex, tint: [Tint::None; 6], shape }
-        }
-        34 => {
-            let f = (meta & 7) as usize;
-            let top = if meta & 8 != 0 { "piston_top_sticky" } else { "piston_top_normal" };
-            let (plate, rod): ([f32; 6], [f32; 6]) = match f {
-                0 => ([0.0, 0.0, 0.0, 1.0, 0.25, 1.0], [0.375, 0.25, 0.375, 0.625, 1.0, 0.625]),
-                1 => ([0.0, 0.75, 0.0, 1.0, 1.0, 1.0], [0.375, 0.0, 0.375, 0.625, 0.75, 0.625]),
-                2 => ([0.0, 0.0, 0.0, 1.0, 1.0, 0.25], [0.25, 0.375, 0.25, 0.75, 0.625, 1.0]),
-                3 => ([0.0, 0.0, 0.75, 1.0, 1.0, 1.0], [0.25, 0.375, 0.0, 0.75, 0.625, 0.75]),
-                4 => ([0.0, 0.0, 0.0, 0.25, 1.0, 1.0], [0.375, 0.25, 0.25, 0.625, 0.75, 1.0]),
-                _ => ([0.75, 0.0, 0.0, 1.0, 1.0, 1.0], [0.0, 0.375, 0.25, 0.75, 0.625, 0.75]),
-            };
-            let mut p = ["piston_side"; 6];
-            p[f.min(5)] = top;
-            p[[1, 0, 3, 2, 5, 4][f.min(5)]] = "piston_inner";
-            Model::Boxes(vec![(p, plate), (["piston_side"; 6], rod)])
-        }
-        // a block in transit is not drawn (it lasts two ticks)
-        36 => return None,
-        // stairs
-        53 => stairs("planks_oak", meta),
-        67 => stairs("cobblestone", meta),
-        108 => stairs("brick", meta),
-        109 => stairs("stonebrick", meta),
-        114 => stairs("nether_brick", meta),
-        128 => stairs("sandstone_normal", meta),
-        134 => stairs("planks_spruce", meta),
-        135 => stairs("planks_birch", meta),
-        136 => stairs("planks_jungle", meta),
-        156 => stairs("quartz_block_side", meta),
-        85 => Model::Boxes(vec![(["planks_oak"; 6], [0.375, 0.0, 0.375, 0.625, 1.0, 0.625])]),
-        113 => Model::Boxes(vec![(["nether_brick"; 6], [0.375, 0.0, 0.375, 0.625, 1.0, 0.625])]),
-        75 => Model::Cross { tex: "redstone_torch_off", tint: Tint::None },
-        76 => Model::Cross { tex: "redstone_torch_on", tint: Tint::None },
-        69 => Model::Cross { tex: "lever", tint: Tint::None },
-        51 => Model::Cross { tex: "fire_layer_0", tint: Tint::None },
-        55 => Model::Flat { tex: "redstone_dust_line", tint: Tint::Fixed(if meta > 0 { 0xFF3030 } else { 0x800000 }) },
-        27 => Model::Flat { tex: if meta & 8 != 0 { "rail_golden_powered" } else { "rail_golden" }, tint: Tint::None },
-        28 => Model::Flat { tex: if meta & 8 != 0 { "rail_detector_powered" } else { "rail_detector" }, tint: Tint::None },
-        157 => Model::Flat { tex: if meta & 8 != 0 { "rail_activator_powered" } else { "rail_activator" }, tint: Tint::None },
-        93 | 94 => {
-            let t = if id == 94 { "repeater_on" } else { "repeater_off" };
-            Model::Boxes(vec![(["stone_slab_top", t, "stone_slab_side", "stone_slab_side", "stone_slab_side", "stone_slab_side"], [0.0, 0.0, 0.0, 1.0, 0.125, 1.0])])
-        }
-        23 | 158 | 61 | 62 => {
-            let f = (meta & 7) as usize;
-            let front = match id {
-                23 => "dispenser_front_horizontal",
-                158 => "dropper_front_horizontal",
-                61 => "furnace_front_off",
-                _ => "furnace_front_on",
-            };
-            let mut tex = ["furnace_side"; 6];
-            tex[0] = "furnace_top";
-            tex[1] = "furnace_top";
-            if (2..=5).contains(&f) {
-                tex[f] = front;
-            }
-            Model::Cube { tex, tint: [Tint::None; 6], shape: full() }
-        }
-        91 => {
-            let mut tex = ["pumpkin_side"; 6];
-            tex[0] = "pumpkin_top";
-            tex[1] = "pumpkin_top";
-            tex[[3, 4, 2, 5][(meta & 3) as usize]] = "pumpkin_face_on";
-            Model::Cube { tex, tint: [Tint::None; 6], shape: full() }
-        }
-        101 => Model::Boxes(vec![(["iron_bars"; 6], [0.4375, 0.0, 0.0, 0.5625, 1.0, 1.0]), (["iron_bars"; 6], [0.0, 0.0, 0.4375, 1.0, 1.0, 0.5625])]),
-        102 => Model::Boxes(vec![(["glass"; 6], [0.4375, 0.0, 0.0, 0.5625, 1.0, 1.0]), (["glass"; 6], [0.0, 0.0, 0.4375, 1.0, 1.0, 0.5625])]),
-        151 => Model::Boxes(vec![(["daylight_detector_side", "daylight_detector_top", "daylight_detector_side", "daylight_detector_side", "daylight_detector_side", "daylight_detector_side"], [0.0, 0.0, 0.0, 1.0, 0.375, 1.0])]),
-        116 => Model::Boxes(vec![(["enchanting_table_bottom", "enchanting_table_top", "enchanting_table_side", "enchanting_table_side", "enchanting_table_side", "enchanting_table_side"], [0.0, 0.0, 0.0, 1.0, 0.75, 1.0])]),
-        _ => {
-            // other blocks: their sprite as a cube when they render as one, else skipped
-            let p = block::by_id(id)?;
-            let name = p.sprite_name?;
-            match p.render_type {
-                0 => Model::Cube {
-                    tex: [leak(name.to_string()); 6],
-                    tint: [Tint::None; 6],
-                    shape: p.shape.map(|v| v as f32),
-                },
-                1 | 6 => Model::Cross { tex: leak(name.to_string()), tint: Tint::None },
-                _ => return None,
-            }
-        }
-    };
-    Some(m)
-}
-
-/// A stairs block: a half slab and the half step on the high side (`meta & 3`: east, west, south, north; `& 4` upside down).
-fn stairs(tex: &'static str, meta: i32) -> Model {
-    let up = meta & 4 != 0;
-    let (y0, y1, s0, s1) = if up { (0.5, 1.0, 0.0, 0.5) } else { (0.0, 0.5, 0.5, 1.0) };
-    let step = match meta & 3 {
-        0 => [0.5, s0, 0.0, 1.0, s1, 1.0],
-        1 => [0.0, s0, 0.0, 0.5, s1, 1.0],
-        2 => [0.0, s0, 0.5, 1.0, s1, 1.0],
-        _ => [0.0, s0, 0.0, 1.0, s1, 0.5],
-    };
-    Model::Boxes(vec![([tex; 6], [0.0, y0, 0.0, 1.0, y1, 1.0]), ([tex; 6], step)])
-}
 
 fn full() -> [f32; 6] {
     [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
@@ -543,351 +452,35 @@ fn face_uv(d: usize, p: [f32; 3]) -> (f32, f32) {
     }
 }
 
-struct Out<'a> {
-    layout: &'a mut AtlasLayout,
-    passes: [Vec<Vertex>; 2],
-}
-
-impl Out<'_> {
-    #[allow(clippy::too_many_arguments)]
-    fn quad(&mut self, pass: usize, tex: &str, corners: [[f32; 3]; 4], uvs: [(f32, f32); 4], origin: [f32; 3], color: [f32; 3], alpha: u8, brightness: i32) {
-        let (u0, v0, u1, v1) = AtlasLayout::uv(self.layout.slot(tex));
-        let c = [(color[0] * 255.0) as u8, (color[1] * 255.0) as u8, (color[2] * 255.0) as u8, alpha];
-        for (p, (u, v)) in corners.iter().zip(uvs) {
-            self.passes[pass].push(Vertex {
-                pos: [p[0] + origin[0], p[1] + origin[1], p[2] + origin[2]],
-                uv: [u0 + (u1 - u0) * u, v0 + (v1 - v0) * v],
-                color: c,
-                brightness,
-            });
-        }
-    }
-}
-
 fn rgb(c: u32, f: f32) -> [f32; 3] {
     [(c >> 16 & 255) as f32 / 255.0 * f, (c >> 8 & 255) as f32 / 255.0 * f, (c & 255) as f32 / 255.0 * f]
 }
 
-
-/// The faces of one box of a block (`BlockRenderer.renderStandardBlock` for a box): culled against opaque neighbours
-/// where the box reaches the block's edge, lit from the neighbour (or the block itself inside).
-#[allow(clippy::too_many_arguments)]
-fn emit_cube(
-    out: &mut Out,
-    view: &View,
-    id: i32,
-    tex: [&'static str; 6],
-    tint: [Tint; 6],
-    shape: [f32; 6],
-    origin: [f32; 3],
-    (x, y, z): (i32, i32, i32),
-    pass: usize,
-    translucent: bool,
-) {
-    for (d, &(dx, dy, dz)) in DIRS.iter().enumerate() {
-        let at_edge = match d {
-            0 => shape[1] <= 0.0,
-            1 => shape[4] >= 1.0,
-            2 => shape[2] <= 0.0,
-            3 => shape[5] >= 1.0,
-            4 => shape[0] <= 0.0,
-            _ => shape[3] >= 1.0,
-        };
-        let nb = view.block(x + dx, y + dy, z + dz);
-        if at_edge && view.hides(id, nb) {
-            continue;
-        }
-        let light = if at_edge { view.light(x + dx, y + dy, z + dz) } else { view.light(x, y, z) };
-        let f = SHADE[d];
-        let tc = view.tint(tint[d], x, z);
-        let corners = face_quad(d, shape);
-        let uvs = corners.map(|p| face_uv(d, p));
-        out.quad(pass, tex[d], corners, uvs, origin, rgb(tc, f), if translucent { 200 } else { 255 }, light);
-        if id == 2 && d >= 2 && view.fancy {
-            let g = view.tint(Tint::Grass, x, z);
-            out.quad(0, "grass_side_overlay", corners, uvs, origin, rgb(g, f), 255, light);
-        }
+/// The colour a block face is tinted with when no biome is at hand (plains).
+fn tint_color(id: i32, face: usize, colors: &Colormaps) -> u32 {
+    match (id, face) {
+        (2, 1) => Colormaps::lookup(&colors.grass, 0.8, 0.4) & 0xFFFFFF,
+        (18, _) => Colormaps::lookup(&colors.foliage, 0.8, 0.4) & 0xFFFFFF,
+        _ => 0xFFFFFF,
     }
-}
-
-/// Meshes one 16x16x16 section; None when it draws nothing.
-fn mesh_section(view: &View, layout: &mut AtlasLayout, cx: i32, sy: i32, cz: i32) -> Option<SectionMesh> {
-    let chunk = view.chunks.get(&(cx, cz))?;
-    chunk.sections[sy as usize].as_ref()?;
-    let mut out = Out { layout, passes: [Vec::new(), Vec::new()] };
-    for ly in 0..16 {
-        for lz in 0..16 {
-            for lx in 0..16 {
-                let (x, y, z) = (cx * 16 + lx, sy * 16 + ly, cz * 16 + lz);
-                let id = chunk.get_block(lx, y, lz);
-                if id == 0 {
-                    continue;
-                }
-                let meta = chunk.get_metadata(lx, y, lz);
-                let Some(m) = model(id, meta, view.fancy) else { continue };
-                let origin = [lx as f32, ly as f32, lz as f32];
-                let translucent = matches!(id, 8 | 9 | 79);
-                let pass = translucent as usize;
-                match m {
-                    Model::Cube { tex, tint, shape } => {
-                        emit_cube(&mut out, view, id, tex, tint, shape, origin, (x, y, z), pass, translucent);
-                    }
-                    Model::Boxes(parts) => {
-                        for (tex, shape) in parts {
-                            emit_cube(&mut out, view, id, tex, [Tint::None; 6], shape, origin, (x, y, z), pass, translucent);
-                        }
-                    }
-                    Model::Cross { tex, tint } => {
-                        let light = view.light(x, y, z);
-                        let c = rgb(view.tint(tint, x, z), 1.0);
-                        let (a, b) = (0.5 - 0.45, 0.5 + 0.45);
-                        let q1 = [[a, 1.0, a], [a, 0.0, a], [b, 0.0, b], [b, 1.0, b]];
-                        let q2 = [[a, 1.0, b], [a, 0.0, b], [b, 0.0, a], [b, 1.0, a]];
-                        let uv = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)];
-                        for q in [q1, q2] {
-                            out.quad(0, tex, q, uv, origin, c, 255, light);
-                            let mut r = q;
-                            r.reverse();
-                            let mut ruv = uv;
-                            ruv.reverse();
-                            out.quad(0, tex, r, ruv, origin, c, 255, light);
-                        }
-                    }
-                    Model::Flat { tex, tint } => {
-                        let light = view.light(x, y, z);
-                        let c = rgb(view.tint(tint, x, z), 1.0);
-                        let h = 0.0625 / 4.0;
-                        let q = [[1.0, h, 1.0], [1.0, h, 0.0], [0.0, h, 0.0], [0.0, h, 1.0]];
-                        let uv = q.map(|p| (p[0], p[2]));
-                        out.quad(0, tex, q, uv, origin, c, 255, light);
-                    }
-                    Model::Liquid { tex, tint } => {
-                        let level = if meta >= 8 { 0 } else { meta };
-                        let above = view.block(x, y + 1, z).unwrap_or(0);
-                        let same = |b: i32| if matches!(id, 8 | 9) { matches!(b, 8 | 9) } else { matches!(b, 10 | 11) };
-                        let h = if same(above) { 1.0 } else { 1.0 - (level + 1) as f32 / 9.0 };
-                        let shape = [0.0, 0.0, 0.0, 1.0, h, 1.0];
-                        for (d, &(dx, dy, dz)) in DIRS.iter().enumerate() {
-                            let nb = view.block(x + dx, y + dy, z + dz);
-                            let hidden = match nb {
-                                None => true,
-                                Some(n) => same(n) || (d != 1 && block::is_solid_render(n)) || (d == 1 && same(n)),
-                            };
-                            if hidden && !(d == 1 && h < 1.0 && !same(above)) {
-                                continue;
-                            }
-                            let light = view.light(x + dx, y + dy, z + dz).max(view.light(x, y, z));
-                            let f = SHADE[d];
-                            let tc = view.tint(tint, x, z);
-                            let corners = face_quad(d, shape);
-                            let uvs = corners.map(|p| face_uv(d, p));
-                            out.quad(pass, tex, corners, uvs, origin, rgb(tc, f), if translucent { 190 } else { 255 }, light);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if out.passes[0].is_empty() && out.passes[1].is_empty() {
-        return None;
-    }
-    Some(SectionMesh { cx, sy, cz, passes: out.passes })
-}
-
-/// Meshes the given sections (chunk x, section y, chunk z); None where a section draws nothing.
-pub fn mesh_sections(
-    chunks: &HashMap<(i32, i32), Chunk>,
-    colors: &Colormaps,
-    fancy: bool,
-    layout: &mut AtlasLayout,
-    keys: &[(i32, i32, i32)],
-) -> Vec<((i32, i32, i32), Option<SectionMesh>)> {
-    let view = View { chunks, colors, fancy };
-    keys.iter().map(|&(cx, sy, cz)| ((cx, sy, cz), mesh_section(&view, layout, cx, sy, cz))).collect()
-}
-
-/// Meshes every section of the loaded chunks.
-pub fn mesh_all(chunks: &HashMap<(i32, i32), Chunk>, colors: &Colormaps, fancy: bool, mut layout: AtlasLayout) -> (Vec<SectionMesh>, AtlasLayout) {
-    let view = View { chunks, colors, fancy };
-    let mut keys: Vec<_> = chunks.keys().copied().collect();
-    keys.sort();
-    let mut meshes = Vec::new();
-    for (cx, cz) in keys {
-        for sy in 0..16 {
-            if let Some(m) = mesh_section(&view, &mut layout, cx, sy, cz) {
-                meshes.push(m);
-            }
-        }
-    }
-    (meshes, layout)
-}
-
-/// The compiled world: the atlas texture and two display lists per section.
-pub struct WorldRenderer {
-    atlas: Texture,
-    sections: HashMap<(i32, i32, i32), [u32; 2]>,
-}
-
-/// Compiles the passes of a section mesh into display lists (0: none): the tesselator's vertex arrays with the
-/// colour, texture and lightmap coordinates, as `RenderChunk.compile`.
-fn compile(m: &SectionMesh) -> [u32; 2] {
-    let mut lists = [0u32; 2];
-    let mut t = Tesselator::new();
-    for (p, verts) in m.passes.iter().enumerate() {
-        if verts.is_empty() {
-            continue;
-        }
-        unsafe {
-            let id = gl::GenLists(1);
-            gl::NewList(id, gl::COMPILE);
-            t.begin();
-            for v in verts {
-                t.color_i(v.color[0] as i32, v.color[1] as i32, v.color[2] as i32, v.color[3] as i32);
-                t.brightness(v.brightness);
-                t.vertex_uv(v.pos[0] as f64, v.pos[1] as f64, v.pos[2] as f64, v.uv[0] as f64, v.uv[1] as f64);
-            }
-            t.end();
-            gl::EndList();
-            lists[p] = id;
-        }
-    }
-    lists
-}
-
-impl WorldRenderer {
-    /// Stitches the atlas (first frame of each sprite; missing sprites are magenta) and compiles the meshes.
-    pub fn new(res: &mut crate::resources::Resources, layout: &AtlasLayout, meshes: &[SectionMesh]) -> Self {
-        let size = ATLAS_SLOTS * 16;
-        let mut rgba = vec![0u8; (size * size * 4) as usize];
-        for (slot, name) in layout.names.iter().enumerate() {
-            let img = res.get(&format!("textures/blocks/{name}.png")).and_then(|b| Image::decode_png(&b));
-            let (sx, sy) = ((slot as u32 % ATLAS_SLOTS) * 16, (slot as u32 / ATLAS_SLOTS) * 16);
-            for py in 0..16u32 {
-                for px in 0..16u32 {
-                    let p = match &img {
-                        Ok(i) if i.width >= 16 && i.height >= 16 => {
-                            // scale larger sprites down to 16x16 (first frame for animation strips)
-                            let f = i.width / 16;
-                            let o = (((py * f) * i.width + px * f) * 4) as usize;
-                            [i.rgba[o], i.rgba[o + 1], i.rgba[o + 2], i.rgba[o + 3]]
-                        }
-                        _ => {
-                            if (px < 8) == (py < 8) {
-                                [248, 0, 248, 255]
-                            } else {
-                                [0, 0, 0, 255]
-                            }
-                        }
-                    };
-                    let o = (((sy + py) * size + sx + px) * 4) as usize;
-                    rgba[o..o + 4].copy_from_slice(&p);
-                }
-            }
-        }
-        let atlas = Texture::upload(&Image { width: size, height: size, rgba });
-        let mut sections = HashMap::with_capacity(meshes.len());
-        for m in meshes {
-            sections.insert((m.cx, m.sy, m.cz), compile(m));
-        }
-        Self { atlas, sections }
-    }
-
-    /// Replaces (or removes) the compiled lists of one section.
-    pub fn replace(&mut self, key: (i32, i32, i32), mesh: Option<&SectionMesh>) {
-        if let Some(old) = self.sections.remove(&key) {
-            for l in old {
-                if l != 0 {
-                    unsafe { gl::DeleteLists(l, 1) };
-                }
-            }
-        }
-        if let Some(m) = mesh {
-            self.sections.insert(key, compile(m));
-        }
-    }
-
-    /// The GL name of the atlas (icons and entities are drawn from it).
-    pub fn atlas_id(&self) -> u32 {
-        self.atlas.0
-    }
-
-    /// Draws one pass (0 opaque and cut-out, 1 translucent) of the sections within `far` blocks of the camera with
-    /// the GL state the caller set up (`WorldRenderer.render(camera, layer)`); returns how many lists were drawn.
-    pub fn render_pass(&self, cam: (f64, f64, f64), far: f64, pass: usize) -> i32 {
-        self.atlas.bind();
-        let reach = far + 24.0;
-        let mut drawn = 0;
-        for (&(cx, sy, cz), lists) in &self.sections {
-            if lists[pass] == 0 {
-                continue;
-            }
-            let (ox, oy, oz) = ((cx * 16) as f64, (sy * 16) as f64, (cz * 16) as f64);
-            let (dx, dz) = (ox + 8.0 - cam.0, oz + 8.0 - cam.2);
-            if dx.abs() > reach || dz.abs() > reach {
-                continue;
-            }
-            unsafe {
-                gl::PushMatrix();
-                gl::Translated(ox - cam.0, oy - cam.1, oz - cam.2);
-                gl::CallList(lists[pass]);
-                gl::PopMatrix();
-            }
-            drawn += 1;
-        }
-        drawn
-    }
-}
-
-impl Drop for WorldRenderer {
-    fn drop(&mut self) {
-        unsafe {
-            for lists in self.sections.values() {
-                for &l in lists {
-                    if l != 0 {
-                        gl::DeleteLists(l, 1);
-                    }
-                }
-            }
-            gl::DeleteTextures(1, &self.atlas.0);
-        }
-    }
-}
-
-// ---- entities (immediate mode, from the atlas)
-
-/// The colour a tint stands for when no biome is at hand (plains).
-fn tint_color(tint: Tint, colors: &Colormaps) -> u32 {
-    match tint {
-        Tint::Grass => Colormaps::lookup(&colors.grass, 0.8, 0.4) & 0xFFFFFF,
-        Tint::Foliage => Colormaps::lookup(&colors.foliage, 0.8, 0.4) & 0xFFFFFF,
-        Tint::Fixed(c) => c,
-        Tint::None | Tint::Water => 0xFFFFFF,
-    }
-}
-
-fn sprite_uv(layout: &AtlasLayout, tex: &str) -> (f32, f32, f32, f32) {
-    AtlasLayout::uv(layout.lookup(tex).unwrap_or(0))
 }
 
 /// Draws a block as a cube of edge `size` centred on the origin of the current matrix (an entity); the atlas must
 /// be bound. `flash` draws it unshaded (a primed TNT's white flash).
-pub fn draw_block_cube(layout: &AtlasLayout, colors: &Colormaps, id: i32, meta: i32, size: f32, flash: bool) {
-    let (tex, tint, shape): ([&str; 6], [Tint; 6], [f32; 6]) = match model(id, meta, true) {
-        Some(Model::Cube { tex, tint, shape }) => (tex, tint, shape),
-        Some(Model::Boxes(parts)) => (parts[0].0, [Tint::None; 6], parts[0].1),
-        Some(Model::Cross { tex, .. } | Model::Flat { tex, .. } | Model::Liquid { tex, .. }) => ([tex; 6], [Tint::None; 6], full()),
-        None => (["stone"; 6], [Tint::None; 6], full()),
-    };
-    let _ = shape;
+pub fn draw_block_cube(atlas: &Atlas, colors: &Colormaps, id: i32, meta: i32, size: f32, flash: bool) {
+    let info = table::by_id(id);
     unsafe {
         gl::Begin(gl::QUADS);
         for (d, &shade_d) in SHADE.iter().enumerate() {
-            let (u0, v0, u1, v1) = sprite_uv(layout, tex[d]);
+            let sprite = match info.and_then(|b| b.sprite(d as i32, meta)) {
+                Some(n) => atlas.sprite(n),
+                None => atlas.missing(),
+            };
+            let (u0, v0, u1, v1) = (sprite.u_min(), sprite.v_min(), sprite.u_max(), sprite.v_max());
             let shade = if flash { 1.0 } else { shade_d };
-            let c = rgb(tint_color(tint[d], colors), shade);
+            let c = rgb(tint_color(id, d, colors), shade);
             gl::Color3f(c[0], c[1], c[2]);
-            let quad = face_quad(d, full());
-            for p in quad {
+            for p in face_quad(d, full()) {
                 let (u, v) = face_uv(d, p);
                 gl::TexCoord2f(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v);
                 gl::Vertex3f((p[0] - 0.5) * size, (p[1] - 0.5) * size, (p[2] - 0.5) * size);
@@ -942,9 +535,9 @@ pub fn draw_outline(bounds: [f32; 6]) {
 /// (at `offset` from the camera), blended `(DST_COLOR, SRC_COLOR)` with alpha 0.5 and polygon offset (-3, -3), after
 /// `GameRenderer` set the blend on. Unlike the block renderer it does not cull the faces next to opaque blocks (they
 /// are hidden by depth anyway).
-pub fn draw_mining_progress(layout: &AtlasLayout, atlas: u32, stage: i32, offset: (f64, f64, f64), bounds: [f32; 6]) {
-    let Some(slot) = layout.lookup(&format!("destroy_stage_{stage}")) else { return };
-    let (u0, v0, u1, v1) = AtlasLayout::uv(slot);
+pub fn draw_mining_progress(sprites: &Atlas, atlas: u32, stage: i32, offset: (f64, f64, f64), bounds: [f32; 6]) {
+    let sprite = sprites.sprite(&format!("destroy_stage_{stage}"));
+    let (u0, v0, u1, v1) = (sprite.u_min(), sprite.v_min(), sprite.u_max(), sprite.v_max());
     unsafe {
         gl::Enable(gl::BLEND);
         gl::BlendFunc(gl::DST_COLOR, gl::SRC_COLOR);

@@ -31,8 +31,10 @@ pub struct LoadedWorld {
     pub hardcore: bool,
     /// What the preview could not do as vanilla would (shown once in the game view).
     pub notes: Vec<String>,
-    pub meshes: Vec<crate::render_world::SectionMesh>,
-    pub layout: crate::render_world::AtlasLayout,
+    pub meshes: Vec<crate::render_world::CompiledChunk>,
+    pub atlas: Option<std::sync::Arc<crate::atlas::Atlas>>,
+    /// `options.ambientOcclusion` as the meshes were built.
+    pub ao: i32,
     /// The live world (the sandbox ticks and edits it); None where the generator is not ported (superflat).
     pub world: Option<SendWorld>,
     pub colors: Option<std::sync::Arc<crate::render_world::Colormaps>>,
@@ -53,7 +55,8 @@ pub fn start(
     what: WorldStart,
     colors: std::sync::Arc<crate::render_world::Colormaps>,
     fancy: bool,
-    sprites: Vec<String>,
+    atlas: std::sync::Arc<crate::atlas::Atlas>,
+    ao: i32,
 ) -> mpsc::Receiver<Progress> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -67,13 +70,12 @@ pub fn start(
             };
             if let Ok(w) = &mut result {
                 stage(&tx, "Preparing terrain");
-                let layout = crate::render_world::AtlasLayout::seeded(&sprites);
-                let (meshes, layout) = match &w.world {
-                    Some(world) => crate::render_world::mesh_all(world.0.chunk_map(), &colors, fancy, layout),
-                    None => crate::render_world::mesh_all(&w.chunks, &colors, fancy, layout),
+                w.meshes = match &w.world {
+                    Some(world) => crate::render_world::compile_all(world.0.chunk_map(), &atlas, &colors, fancy, ao),
+                    None => crate::render_world::compile_all(&w.chunks, &atlas, &colors, fancy, ao),
                 };
-                w.meshes = meshes;
-                w.layout = layout;
+                w.atlas = Some(atlas.clone());
+                w.ao = ao;
                 w.colors = Some(colors.clone());
                 w.fancy = fancy;
             }
@@ -187,7 +189,8 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
         hardcore: s.hardcore,
         notes,
         meshes: Vec::new(),
-        layout: Default::default(),
+        atlas: None,
+        ao: 2,
         world: Some(SendWorld(Box::new(live))),
         colors: None,
         fancy: true,
@@ -299,7 +302,8 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
         hardcore: d.hardcore,
         notes,
         meshes: Vec::new(),
-        layout: Default::default(),
+        atlas: None,
+        ao: 2,
         world,
         colors: None,
         fancy: true,
