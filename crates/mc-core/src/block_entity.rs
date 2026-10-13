@@ -163,17 +163,21 @@ impl Default for HopperBlockEntity {
     }
 }
 
-/// `BrewingStandBlockEntity` ("Cauldron"): 4 slots and the brew timer (brewing is not ported).
+/// `BrewingStandBlockEntity` ("Cauldron"): 4 slots and the brew timer.
 #[derive(Clone, Debug)]
 pub struct BrewingStandBlockEntity {
     pub inventory: Vec<Option<ItemStack>>,
     pub timer: i32,
     pub custom_name: Option<JString>,
+    /// `ingredient`: the id of the ingredient the running brew started with (not saved).
+    pub ingredient: i32,
+    /// `hasPotion`: the potion slots' bits last written to the block's metadata (not saved: 0 after a load).
+    pub has_potion: i32,
 }
 
 impl Default for BrewingStandBlockEntity {
     fn default() -> Self {
-        Self { inventory: vec![None; 4], timer: 0, custom_name: None }
+        Self { inventory: vec![None; 4], timer: 0, custom_name: None, ingredient: 0, has_potion: 0 }
     }
 }
 

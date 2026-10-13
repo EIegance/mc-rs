@@ -441,8 +441,14 @@ impl Net {
         let eid = self.players[idx].eid;
         let tick = self.ticks;
         let (mut x, mut y, mut z, face) = (pk.x, pk.y, pk.z, pk.face);
-        let (sel, held_id, yaw, sneaking) = match &world.entity_map[&eid] {
-            Entity::Player(p) => (p.selected_slot as usize, p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id), p.base.yaw, p.base.sneaking),
+        let (sel, held_id, held_meta, yaw, sneaking) = match &world.entity_map[&eid] {
+            Entity::Player(p) => (
+                p.selected_slot as usize,
+                p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id),
+                p.inventory.items[p.selected_slot as usize].as_ref().map_or(0, |s| s.metadata),
+                p.base.yaw,
+                p.base.sneaking,
+            ),
             _ => unreachable!(),
         };
         let mut updates = false;
@@ -453,7 +459,9 @@ impl Net {
             // through by use_not_ported do nothing
             let food = mc_core::world::mining::food(id).is_some();
             let sword = matches!(id, 267 | 268 | 272 | 276 | 283);
-            let milk = id == 335;
+            // a potion: a splash potion is thrown (below), a drinkable one drunk for 32 ticks like milk
+            let splash = id == 373 && mc_core::potion::is_splash(held_meta);
+            let milk = id == 335 || id == 373 && !splash;
             if food {
                 with_player(world, eid, |w, p| w.player_start_eating(p));
                 self.drain_entity_events(world);
@@ -472,6 +480,26 @@ impl Net {
                         assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none()), "throwing with a menu open is not ported");
                         self.send_menu_contents(world, idx);
                     }
+                }
+            } else if splash {
+                // PotionItem.startUsing (a splash potion): the stack, the sound, the PotionEntity; then
+                // ServerPlayerInteractionManager.useItem sets the slot and, with no item in use, sends the menu again
+                let used = with_player(world, eid, |w, p| w.player_throw_potion(p));
+                self.drain_entity_events(world);
+                if used {
+                    let in_use = with_player(world, eid, |_w, p| p.item_in_use.is_some());
+                    if !in_use {
+                        assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none()), "throwing with a menu open is not ported");
+                        self.send_menu_contents(world, idx);
+                    }
+                }
+            } else if id == 374 {
+                // GlassBottleItem.startUsing, then useItem: a changed stack is stored and the menu sent again
+                let used = with_player(world, eid, |w, p| w.player_use_glass_bottle(p));
+                self.drain_entity_events(world);
+                if used {
+                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a glass bottle with a menu open or an item in use is not ported");
+                    self.send_menu_contents(world, idx);
                 }
             } else if matches!(id, 325..=327) {
                 // BucketItem.startUsing (D145), then ServerPlayerInteractionManager.useItem: a changed stack is stored and,
@@ -536,6 +564,8 @@ impl Net {
                     self.open_enchant_table(world, idx, (ex, ey, ez), name);
                 } else if let BlockUse::OpenHopper(hx, hy, hz) = used {
                     self.open_hopper(world, idx, (hx, hy, hz));
+                } else if let BlockUse::OpenBrewingStand(bx, by, bz) = used {
+                    self.open_brewing_stand(world, idx, (bx, by, bz));
                 } else if used == BlockUse::Used {
                     // (the block's use took the click; TntBlock.use with flint and steel wears the item: a broken one counts)
                     if let Some(id) = held_id.filter(|&i| i == 259) {
@@ -617,7 +647,7 @@ impl Net {
             p.clone()
         });
         // getUseDuration() != 0 (food such as a carrot used on a block, a bow, a sword, milk): no cooldown sync
-        if pl.inventory.items[sel].as_ref().is_some_and(|s| mc_core::world::mining::food(s.id).is_some() || matches!(s.id, 261 | 267 | 268 | 272 | 276 | 283 | 335)) {
+        if pl.inventory.items[sel].as_ref().is_some_and(|s| mc_core::world::mining::food(s.id).is_some() || matches!(s.id, 261 | 267 | 268 | 272 | 276 | 283 | 335 | 373)) {
             return;
         }
         self.menu_update_player(&pl, idx, false);

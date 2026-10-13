@@ -518,6 +518,7 @@ impl Net {
         Self::refresh_container(world, p);
         self.menu_update_player(p, idx, true);
         self.furnace_properties(world, idx, p, false);
+        self.brewing_properties(world, idx, p, 0);
         if !self.check_open_menu(world, p) {
             world.entity_map.insert(eid, Entity::Player(Box::new(p.clone())));
             self.close_menu(world, idx);

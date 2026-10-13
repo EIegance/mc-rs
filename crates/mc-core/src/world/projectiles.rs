@@ -137,8 +137,11 @@ impl World {
         if hit_entity.is_some() || block_hit.is_some() {
             if let Some(hid) = hit_entity {
                 self.projectile_entity_hits += 1;
-                // onCollision: the entity takes the throwable's damage (nothing happens to falling blocks or TNT)
-                self.thrown_damage_entity(hid, thrower, t.kind);
+                // onCollision: the entity takes the throwable's damage (nothing happens to falling blocks or TNT); a
+                // PotionEntity's onCollision does not damage it
+                if t.kind != ThrownKind::Potion {
+                    self.thrown_damage_entity(hid, thrower, t.kind);
+                }
             } else {
                 let h = block_hit.as_ref().unwrap();
                 assert!(self.get_block(h.x, h.y, h.z) != 90, "a throwable entering a nether portal is not ported");
@@ -147,6 +150,7 @@ impl World {
                 ThrownKind::Snowball => {}
                 ThrownKind::Egg => self.egg_hatch(t),
                 ThrownKind::EnderPearl => self.ender_pearl_land(t, thrower),
+                ThrownKind::Potion => self.potion_impact(t, thrower, hit_entity),
             }
             t.base.removed = true;
         }
@@ -178,7 +182,7 @@ impl World {
         t.base.velocity_x *= drag as f64;
         t.base.velocity_y *= drag as f64;
         t.base.velocity_z *= drag as f64;
-        t.base.velocity_y -= 0.03f32 as f64;
+        t.base.velocity_y -= t.gravity() as f64;
         let (x, y, z) = (t.base.x, t.base.y, t.base.z);
         t.base.set_position(x, y, z);
     }
@@ -214,8 +218,11 @@ impl World {
         let var3 = 0.4f32;
         let vx = -crate::math_helper::sin(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi) * var3;
         let vz = crate::math_helper::cos(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi) * var3;
-        let vy = -crate::math_helper::sin(pitch / 180.0f32 * pi) * var3;
-        t.dispense(vx as f64, vy as f64, vz as f64, 1.5f32, 1.0f32);
+        // (PotionEntity: the vertical velocity is aimed 20 degrees higher, the power is 0.5)
+        let offset = if kind == ThrownKind::Potion { -20.0f32 } else { 0.0f32 };
+        let vy = -crate::math_helper::sin((pitch + offset) / 180.0f32 * pi) * var3;
+        let power = if kind == ThrownKind::Potion { 0.5f32 } else { 1.5f32 };
+        t.dispense(vx as f64, vy as f64, vz as f64, power, 1.0f32);
         t
     }
 

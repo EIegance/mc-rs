@@ -2045,6 +2045,7 @@ impl Game {
             }
             // the villager still there and alive (a trade screen over one that died or left closes)
             MenuKind::Trade(ctx) => matches!(w.entity_map.get(&ctx.villager), Some(mc_core::entity::Entity::PathMob(v)) if !v.base.removed && v.living.health > 0.0),
+            MenuKind::Brewing(..) => panic!("the brewing stand screen is not ported yet"),
             MenuKind::Player => true,
         };
         o.invalid = !valid;

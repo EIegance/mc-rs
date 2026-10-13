@@ -596,12 +596,7 @@ impl World {
     /// player's knockback (`addVelocity`), the last attacked mob, the fatigue. (The held item is not worn: `ItemStack.attack` is for
     /// living targets.)
     pub(super) fn player_attack_fireball(&mut self, p: &mut PlayerEntity, target: u64, f: &mut FireballEntity) {
-        let mut dmg = 1.0f64;
-        for m in &p.attack_mods {
-            assert!(m.operation == 0, "an attack damage modifier of operation {} is not ported", m.operation);
-            dmg += m.amount;
-        }
-        let dmg = dmg as f32;
+        let dmg = crate::entity::attribute_value(1.0, &p.attack_mods) as f32;
         let held = p.inventory.items[p.selected_slot as usize].clone();
         assert!(super::monsters::ench_level(held.as_ref(), 20) == 0, "fire aspect is not ported");
         let mut knockback = 0;

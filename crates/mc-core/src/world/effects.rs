@@ -79,6 +79,20 @@ fn should_apply(id: i32, duration: i32, amplifier: i32) -> bool {
     }
 }
 
+/// `StatusEffect.apply(entity, amplifier)` of instant health (6) and instant damage (7): healing or magic damage
+/// (inverted for the undead), `Some((heal, amount))`.
+fn instant_action(id: i32, undead: bool, amp: i32) -> Option<(bool, f32)> {
+    if (id != 6 || undead) && (id != 7 || !undead) {
+        if id == 7 && !undead || id == 6 && undead {
+            Some((false, 6i32.wrapping_shl(amp as u32) as f32))
+        } else {
+            None
+        }
+    } else {
+        Some((true, 4i32.wrapping_shl(amp as u32).max(0) as f32))
+    }
+}
+
 /// `PotionHelper.getColor(effects)` (float sums in the map's order).
 fn effects_color(effects: &JavaHashMap<EffectInstance, i32>) -> i32 {
     if effects.is_empty() {
@@ -156,15 +170,15 @@ impl LivingBase {
         }
     }
 
-    /// `StatusEffect.addModifiers(entity, attributes, amplifier)` (and the subclasses').
-    fn effect_add_modifiers(&mut self, id: i32, amp: i32, player: bool) {
+    /// `StatusEffect.addModifiers(entity, attributes, amplifier)` (and the subclasses'); a player's attack damage
+    /// modifiers live in `PlayerEntity::attack_mods` (`attack`), a mob's in its own.
+    fn effect_add_modifiers(&mut self, id: i32, amp: i32, player: bool, attack: Option<&mut Vec<crate::entity::AttrMod>>) {
         match id {
             ABSORPTION => {
                 let a = self.absorption + (4 * (amp + 1)) as f32;
                 self.set_absorption(player, a);
             }
             SPEED | SLOWNESS => {
-                assert!(!player, "the speed modifier of a player's status effect is not ported");
                 let (key, base) = if id == SPEED { ("potion.moveSpeed", 0.2f32 as f64) } else { ("potion.moveSlowdown", -0.15f32 as f64) };
                 let uuid = speed_modifier_id(id);
                 self.speed_mods.retain(|m| m.id != uuid);
@@ -178,14 +192,17 @@ impl LivingBase {
             }
             // Strength (+130% per level, operation 2) and Weakness (-0.5 per level, operation 0) on the ATTACK_DAMAGE attribute
             5 | 18 => {
-                assert!(!player, "the attack damage modifier of a player's status effect is not ported");
+                let attack = match attack {
+                    Some(v) => v,
+                    None => &mut self.attack_mods,
+                };
                 let (key, uuid, amount, operation) = if id == 5 {
                     ("potion.damageBoost", ATTACK_STRENGTH_ID, 1.3 * (amp + 1) as f64, 2)
                 } else {
                     ("potion.weakness", ATTACK_WEAKNESS_ID, (-0.5f32 * (amp + 1) as f32) as f64, 0)
                 };
-                self.attack_mods.retain(|m| m.id != uuid);
-                self.attack_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from(format!("{key} {amp}").as_str()), amount, operation, id: uuid });
+                attack.retain(|m| m.id != uuid);
+                attack.push(crate::entity::AttrMod { name: mc_jvm::JString::from(format!("{key} {amp}").as_str()), amount, operation, id: uuid });
             }
             21 => panic!("the attribute modifier of the status effect {id} is not ported"),
             _ => {}
@@ -194,6 +211,11 @@ impl LivingBase {
 
     /// `StatusEffect.removeModifiers(entity, attributes, amplifier)` (and the subclasses').
     pub(crate) fn effect_remove_modifiers(&mut self, id: i32, amp: i32, player: bool) {
+        self.effect_remove_modifiers_to(id, amp, player, None);
+    }
+
+    /// [`LivingBase::effect_remove_modifiers`] with a player's attack damage modifiers.
+    pub(crate) fn effect_remove_modifiers_to(&mut self, id: i32, amp: i32, player: bool, attack: Option<&mut Vec<crate::entity::AttrMod>>) {
         match id {
             ABSORPTION => {
                 let a = self.absorption - (4 * (amp + 1)) as f32;
@@ -206,7 +228,10 @@ impl LivingBase {
             }
             5 | 18 => {
                 let uuid = if id == 5 { ATTACK_STRENGTH_ID } else { ATTACK_WEAKNESS_ID };
-                self.attack_mods.retain(|m| m.id != uuid);
+                match attack {
+                    Some(v) => v.retain(|m| m.id != uuid),
+                    None => self.attack_mods.retain(|m| m.id != uuid),
+                }
             }
             21 => panic!("the attribute modifier of the status effect {id} is not ported"),
             _ => {}
@@ -220,7 +245,7 @@ impl LivingBase {
 
     /// `addStatusEffect`: what happened (for the player's packet): `Some((instance, applied))`, `applied` false for an
     /// upgrade of the one present.
-    fn add_effect(&mut self, undead: bool, inst: EffectInstance, player: bool) -> Option<(EffectInstance, bool)> {
+    fn add_effect(&mut self, undead: bool, inst: EffectInstance, player: bool, mut attack: Option<&mut Vec<crate::entity::AttrMod>>) -> Option<(EffectInstance, bool)> {
         if !Self::can_have_effect(undead, inst.id) {
             return None;
         }
@@ -230,14 +255,14 @@ impl LivingBase {
             let cur = self.effects.get(&id).expect("present").clone();
             // onStatusEffectUpgraded(instance, true)
             self.effects_changed = true;
-            self.effect_remove_modifiers(cur.id, cur.amplifier, player);
-            self.effect_add_modifiers(cur.id, cur.amplifier, player);
+            self.effect_remove_modifiers_to(cur.id, cur.amplifier, player, attack.as_deref_mut());
+            self.effect_add_modifiers(cur.id, cur.amplifier, player, attack);
             Some((cur, false))
         } else {
             self.effects.insert(id, inst.clone());
             // onStatusEffectApplied
             self.effects_changed = true;
-            self.effect_add_modifiers(id, inst.amplifier, player);
+            self.effect_add_modifiers(id, inst.amplifier, player, attack);
             Some((inst, true))
         }
     }
@@ -294,7 +319,7 @@ fn effect_event(player: u64, e: &EffectInstance) -> EntityEvent {
 impl World {
     /// `addStatusEffect` on a player: the modifiers, then the packet.
     pub fn player_add_effect(&mut self, p: &mut PlayerEntity, inst: EffectInstance) {
-        if let Some((cur, _)) = p.living.add_effect(false, inst, true) {
+        if let Some((cur, _)) = p.living.add_effect(false, inst, true, Some(&mut p.attack_mods)) {
             let id = p.base.id;
             self.entity_notify(effect_event(id, &cur));
         }
@@ -303,7 +328,8 @@ impl World {
     /// `addStatusEffect` on a mob (not an undead one: the spider's).
     pub fn mob_add_effect(&mut self, l: &mut LivingBase, inst: EffectInstance) {
         let _ = self;
-        l.add_effect(false, inst, false);
+        let undead = l.is_undead();
+        l.add_effect(undead, inst, false, None);
     }
 
     /// `clearStatusEffects` on a player: each effect removed, with its packet 42.
@@ -317,7 +343,7 @@ impl World {
     /// `onStatusEffectRemoved` (the instance is out of the map already) with `ServerPlayerEntity`'s packet.
     fn player_effect_removed(&mut self, p: &mut PlayerEntity, inst: &EffectInstance) {
         p.living.effects_changed = true;
-        p.living.effect_remove_modifiers(inst.id, inst.amplifier, true);
+        p.living.effect_remove_modifiers_to(inst.id, inst.amplifier, true, Some(&mut p.attack_mods));
         let player = p.base.id;
         self.entity_notify(EntityEvent::SelfEffectRemoved { player, effect: inst.id as i8 });
     }
@@ -345,7 +371,14 @@ impl World {
             20 => {
                 self.player_take_damage(p, PlayerDamage::Wither, 1.0f32);
             }
-            23 | 6 | 7 => panic!("the status effect {id} acting is not ported"),
+            6 | 7 => match instant_action(id, false, amp) {
+                Some((true, a)) => Self::living_heal(&mut p.living, a),
+                Some((false, a)) => {
+                    self.player_take_damage(p, PlayerDamage::Magic, a);
+                }
+                None => {}
+            },
+            23 => panic!("the status effect {id} acting is not ported"),
             _ => {}
         }
     }
@@ -408,7 +441,14 @@ impl World {
                         20 => {
                             Self::living_take_damage(self, e, l, 1.0f32, true, false, roosting.as_deref_mut());
                         }
-                        23 | 6 | 7 => panic!("the status effect {} acting is not ported", inst.id),
+                        6 | 7 => match instant_action(inst.id, l.is_undead(), inst.amplifier) {
+                            Some((true, a)) => Self::living_heal(l, a),
+                            Some((false, a)) => {
+                                Self::living_take_damage(self, e, l, a, true, false, roosting.as_deref_mut());
+                            }
+                            None => {}
+                        },
+                        23 => panic!("the status effect {} acting is not ported", inst.id),
                         _ => {}
                     }
                 }

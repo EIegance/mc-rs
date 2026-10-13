@@ -52,6 +52,7 @@ fn achievement_id(name: &str) -> i32 {
             "buildBetterPickaxe" => 9,
             "buildSword" => 12,
             "enchantments" => 24,
+            "potion" => 21,
             "bookcase" => 26,
             other => panic!("achievement {other}"),
         }
@@ -97,6 +98,12 @@ impl Net {
                     menu.grid = items;
                 }
             }
+            let brewing = if let MenuKind::Brewing(x, y, z) = menu.kind { Some((x, y, z)) } else { None };
+            if let Some((x, y, z)) = brewing {
+                if let Some((items, _)) = w.brewing_state(x, y, z) {
+                    menu.grid = items;
+                }
+            }
             // a dispenser, dropper or hopper menu likewise
             let simple = match menu.kind {
                 MenuKind::Dispenser(x, y, z) | MenuKind::Hopper(x, y, z) => Some((x, y, z)),
@@ -122,6 +129,10 @@ impl Net {
             if let Some((x, y, z)) = furnace {
                 let items = menu.grid.clone();
                 w.furnace_store(x, y, z, &items);
+            }
+            if let Some((x, y, z)) = brewing {
+                let items = menu.grid.clone();
+                w.brewing_store(x, y, z, &items);
             }
             (r, events)
         });
@@ -228,6 +239,7 @@ impl Net {
             };
             self.menu_update_player(&pl, idx, false);
             self.furnace_properties(world, idx, &pl, false);
+            self.brewing_properties(world, idx, &pl, 0);
             // EnchantingTableMenu.updateListeners (the cooldown holds back the slots only): the three costs
             if let Some(m) = pl.open_menu.as_ref().filter(|m| matches!(m.kind, MenuKind::Enchant(..))) {
                 self.enchant_data(idx, m.enchant.costs);
@@ -287,7 +299,70 @@ impl Net {
                     m.grid = items;
                 }
             }
+            if let MenuKind::Brewing(x, y, z) = m.kind {
+                if let Some((items, _)) = world.brewing_state(x, y, z) {
+                    m.grid = items;
+                }
+            }
         }
+    }
+
+    /// `BrewingStandMenu.updateListeners`' property: the brew time (0), sent when it differs from the one the menu last
+    /// saw (`furnace_props[0]`; `onDataChanged` is not held back by `useItemCooldown`). `mode` 0: that;
+    /// 1: `addListener`'s unconditional send as well.
+    pub(crate) fn brewing_properties(&mut self, world: &mut World, idx: usize, p: &mc_core::entity::PlayerEntity, mode: i32) {
+        let Some(MenuKind::Brewing(x, y, z)) = p.open_menu.as_ref().map(|m| m.kind.clone()) else { return };
+        let Some((_, timer)) = world.brewing_state(x, y, z) else { return };
+        let tick = self.ticks;
+        let id = self.players[idx].open_id;
+        if self.players[idx].furnace_props[0] != timer {
+            self.send(idx, tick, &mc_net::packets_gen::InventoryMenuData { menuId: id, dataId: 0, value: timer });
+        }
+        self.players[idx].furnace_props[0] = timer;
+        if mode == 1 {
+            self.send(idx, tick, &mc_net::packets_gen::InventoryMenuData { menuId: id, dataId: 0, value: timer });
+        }
+    }
+
+    /// `ServerPlayerEntity.openBrewingStandMenu(stand)`: `OpenInventoryMenu` (type 5, the stand's name, 4 slots), the menu,
+    /// `addListener` (the slots and cursor, `updateListeners` with the brew time when it is not 0, then the brew time
+    /// again).
+    pub(crate) fn open_brewing_stand(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        // (vanilla replaces the open menu without closing it: its cursor and syncing would carry over)
+        assert!(self.players[idx].open_id == 0, "opening a brewing stand menu over an open menu is not ported");
+        match world.get_block_entity(pos.0, pos.1, pos.2) {
+            Some(mc_core::block_entity::BlockEntity::BrewingStand(b)) if b.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty()) => {
+                panic!("a named brewing stand menu is not ported")
+            }
+            _ => {}
+        }
+        let tick = self.ticks;
+        let sp = &mut self.players[idx];
+        sp.menu_counter = sp.menu_counter % 100 + 1;
+        let id = sp.menu_counter;
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 5, displayName: mc_net::JString::from("container.brewing"), size: 4, hasCustomName: false, ownerId: 0 });
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |w, p| {
+            let mut m = PlayerMenu::new(MenuKind::Brewing(pos.0, pos.1, pos.2));
+            if let Some((items, _)) = w.brewing_state(pos.0, pos.1, pos.2) {
+                m.grid = items;
+            }
+            p.open_menu = Some(m);
+        });
+        let sp = &mut self.players[idx];
+        sp.own_synced = sp.menu_synced;
+        sp.menu_synced = true;
+        sp.open_id = id;
+        sp.open_tracked = vec![None; 40];
+        sp.furnace_props = [0; 3];
+        self.send_menu_contents(world, idx);
+        self.menu_update_listeners(world, idx);
+        let p = match &world.entity_map[&eid] {
+            Entity::Player(p) => p.clone(),
+            _ => unreachable!(),
+        };
+        // addListener: the contents, updateListeners (the timer when it is not 0), then the timer unconditionally
+        self.brewing_properties(world, idx, &p, 1);
     }
 
     /// `FurnaceMenu.updateListeners`' properties: cook time (0), fuel time (1), total fuel time (2), each sent when it
@@ -592,6 +667,11 @@ impl Net {
             Some(MenuKind::Enchant(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 116 && dx * dx + dy * dy + dz * dz <= 64.0
+            }
+            // BrewingStandBlockEntity.isValid: its block entity is still there, within 8
+            Some(MenuKind::Brewing(x, y, z)) => {
+                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                world.get_block(x, y, z) == 117 && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }
             Some(MenuKind::Hopper(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));

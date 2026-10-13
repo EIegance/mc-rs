@@ -395,6 +395,8 @@ pub enum BlockUse {
     OpenHopper(i32, i32, i32),
     /// `EnchantingTableBlock.use`: true, `openEnchantingTableMenu(x, y, z, name)` with the block entity's custom name.
     OpenEnchantTable(i32, i32, i32, Option<mc_jvm::JString>),
+    /// `BrewingStandBlock.use`: true, `openBrewingStandMenu(blockEntity)`.
+    OpenBrewingStand(i32, i32, i32),
 }
 
 /// The block item ids `BlockItem.useOn` places (D135 part I): the blocks whose classes override none of
@@ -427,7 +429,7 @@ pub fn is_placeable_item(id: i32) -> bool {
 /// places or plants something (seeds, carrots, potatoes, nether wart, sugar cane, string, cake, repeater, comparator,
 /// redstone, dye). Bone meal (dye 15) panics when used.
 pub fn is_item_use_on_ported(id: i32) -> bool {
-    is_placeable_item(id) || matches!(id, 295 | 361 | 362 | 372 | 391 | 392 | 338 | 354 | 287 | 356 | 404 | 331 | 351 | 259 | 290..=294)
+    is_placeable_item(id) || matches!(id, 295 | 361 | 362 | 372 | 391 | 392 | 338 | 354 | 287 | 356 | 404 | 379 | 380 | 331 | 351 | 259 | 290..=294)
 }
 
 /// `BlockItem.getBlockMetadata(damage)` of a placed block item: the damage for the VariantBlockItems (planks, saplings,
@@ -448,7 +450,7 @@ impl World {
     /// Whether `block_use` at this position needs the player entity (the blocks that read or change it).
     pub fn block_use_needs_player(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
-        id > 0 && matches!(crate::block::by_id(id).map(|b| b.class), Some("CakeBlock" | "FlowerPotBlock" | "BedBlock" | "TntBlock"))
+        id > 0 && matches!(crate::block::by_id(id).map(|b| b.class), Some("CakeBlock" | "FlowerPotBlock" | "BedBlock" | "TntBlock" | "CauldronBlock"))
     }
 
     /// `Block.BY_ID[id].use(...)` for a block that is right-clicked by the player with network id `nid` and yaw `yaw`:
@@ -487,6 +489,18 @@ impl World {
                 "FlowerPotBlock" => {
                     let used = self.flower_pot_use(x, y, z, player.expect("the player (block_use_needs_player)"));
                     return if used { BlockUse::Used } else { BlockUse::Nothing };
+                }
+                "CauldronBlock" => {
+                    self.cauldron_use(x, y, z, player.expect("the player (block_use_needs_player)"));
+                    return BlockUse::Used;
+                }
+                "BrewingStandBlock" => {
+                    // BrewingStandBlock.use: true; the menu opens if there is a block entity
+                    return match self.get_block_entity(x, y, z) {
+                        Some(crate::block_entity::BlockEntity::BrewingStand(_)) => BlockUse::OpenBrewingStand(x, y, z),
+                        None => BlockUse::Used,
+                        other => panic!("a brewing stand over {other:?} is not ported"),
+                    };
                 }
                 "JukeboxBlock" => {
                     return if self.jukebox_use(x, y, z) { BlockUse::Used } else { BlockUse::Nothing };
@@ -993,6 +1007,8 @@ impl World {
             }
             // HopperBlock.onPlaced (BlockWithBlockEntity: nothing; a custom name)
             154 => assert!(stack.nbt.is_none(), "a named hopper is not ported"),
+            // BrewingStandBlock.onPlaced: a custom name
+            117 => assert!(stack.nbt.is_none(), "a named brewing stand is not ported"),
             _ => {}
         }
     }
@@ -1045,6 +1061,8 @@ impl World {
             354 => 92,
             287 => 132,
             356 => 93,
+            379 => 117,
+            380 => 118,
             _ => 149,
         };
         let clicked = self.get_block(x, y, z);
@@ -1201,7 +1219,7 @@ impl World {
         let block = stack.id;
         match block {
             295 | 361 | 362 | 372 | 391 | 392 => return self.seeds_item_use_on(p, stack, x, y, z, face),
-            338 | 354 | 287 | 356 | 404 => return self.placeable_item_use_on(p, stack, x, y, z, face, face_y),
+            338 | 354 | 287 | 356 | 404 | 379 | 380 => return self.placeable_item_use_on(p, stack, x, y, z, face, face_y),
             331 => return self.redstone_item_use_on(p, stack, x, y, z, face),
             351 => return self.dye_item_use_on(p, stack, x, y, z, face),
             259 => return self.flint_and_steel_use_on(p, stack, x, y, z, face),
@@ -1384,6 +1402,10 @@ pub enum PlayerDamage {
     Cactus,
     /// `DamageSource.MAGIC` (poison): bypasses armour (no exhaustion).
     Magic,
+    /// `DamageSource.magic(target, thrower)` ("indirectMagic", a splash potion of harming, D162): bypasses armour, the
+    /// attacker is the thrower, a player (its id and position; the knockback points away from it); not scaled with the
+    /// difficulty (the attacker is a player).
+    IndirectMagic { thrower: u64, x: f64, z: f64 },
     /// `DamageSource.WITHER`: bypasses armour (no exhaustion), no attacker.
     Wither,
 }
@@ -1409,13 +1431,14 @@ impl PlayerDamage {
             PlayerDamage::Starve => "starve",
             PlayerDamage::Cactus => "cactus",
             PlayerDamage::Magic => "magic",
+            PlayerDamage::IndirectMagic { .. } => "indirectMagic",
             PlayerDamage::Wither => "wither",
         }
     }
 
     /// `DamageSource.bypassesArmor()` (those also have exhaustion 0 instead of 0.3).
     pub fn bypasses_armor(self) -> bool {
-        matches!(self, PlayerDamage::OutOfWorld | PlayerDamage::Fall | PlayerDamage::OnFire | PlayerDamage::InWall | PlayerDamage::Drown | PlayerDamage::Starve | PlayerDamage::Magic | PlayerDamage::Wither)
+        matches!(self, PlayerDamage::OutOfWorld | PlayerDamage::Fall | PlayerDamage::OnFire | PlayerDamage::InWall | PlayerDamage::Drown | PlayerDamage::Starve | PlayerDamage::Magic | PlayerDamage::IndirectMagic { .. } | PlayerDamage::Wither)
     }
 
     /// `DamageSource.isFire()`.
@@ -1431,6 +1454,7 @@ impl PlayerDamage {
             PlayerDamage::Fireball { shooter, .. } => Some(shooter),
             PlayerDamage::Explosion { source: Some((id, _, _)) } => Some(id),
             PlayerDamage::PlayerExplosion { id, .. } => Some(id),
+            PlayerDamage::IndirectMagic { thrower, .. } => Some(thrower),
             _ => None,
         }
     }
@@ -1502,12 +1526,12 @@ impl World {
         }
         p.living.damaged_swing_dir = 0.0;
         // setAttacker(the attacking mob, or an arrow's shooter): a mob is not a player (no hit timer)
-        if let PlayerDamage::Mob { id: a, .. } | PlayerDamage::Arrow { shooter: a, .. } | PlayerDamage::Fireball { shooter: a, .. } | PlayerDamage::Explosion { source: Some((a, _, _)) } | PlayerDamage::PlayerExplosion { id: a, .. } = source {
+        if let PlayerDamage::Mob { id: a, .. } | PlayerDamage::Arrow { shooter: a, .. } | PlayerDamage::Fireball { shooter: a, .. } | PlayerDamage::Explosion { source: Some((a, _, _)) } | PlayerDamage::PlayerExplosion { id: a, .. } | PlayerDamage::IndirectMagic { thrower: a, .. } = source {
             p.living.attacker = Some(a);
             p.living.last_attacked_time = p.base.ticks;
         }
         // a player attacker: the hit timer and the attacking player
-        if let PlayerDamage::PlayerExplosion { id: a, .. } = source {
+        if let PlayerDamage::PlayerExplosion { id: a, .. } | PlayerDamage::IndirectMagic { thrower: a, .. } = source {
             p.living.player_hit_timer = 100;
             p.living.attacking_player = Some(a);
         }
@@ -1519,7 +1543,7 @@ impl World {
                 p.base.damaged = p.living.random.next_double() >= 0.0;
             }
             match source {
-                PlayerDamage::Mob { x, z, .. } | PlayerDamage::Arrow { x, z, .. } | PlayerDamage::Fireball { x, z, .. } | PlayerDamage::Explosion { source: Some((_, x, z)) } | PlayerDamage::PlayerExplosion { x, z, .. } => {
+                PlayerDamage::Mob { x, z, .. } | PlayerDamage::Arrow { x, z, .. } | PlayerDamage::Fireball { x, z, .. } | PlayerDamage::Explosion { source: Some((_, x, z)) } | PlayerDamage::PlayerExplosion { x, z, .. } | PlayerDamage::IndirectMagic { x, z, .. } => {
                     let mut dx = x - p.base.x;
                     let mut dz = z - p.base.z;
                     while dx * dx + dz * dz < 1.0E-4 {
@@ -1536,7 +1560,7 @@ impl World {
             if fresh {
                 self.player_sound(p, "damage.hit");
             }
-            assert!(!matches!(source, PlayerDamage::PlayerExplosion { .. }), "dying in an explosion credited to a player is not ported");
+            assert!(!matches!(source, PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { .. }), "dying by a player's explosion or potion is not ported");
             self.player_die(p, source);
         } else if fresh {
             self.player_sound(p, "damage.hit");
@@ -1737,14 +1761,14 @@ impl World {
         let Some(id) = p.inventory.items[slot].as_ref().map(|s| s.id) else { return };
         if food(id).is_some() {
             self.player_consume(p, particles);
-        } else if id == 335 {
+        } else if id == 335 || id == 373 {
             self.player_drink_sound(p);
         }
     }
 
     /// `PlayerEntity.onConsumeItem` for DRINK: `playSound("random.drink", 0.5F, world.random.nextFloat() * 0.1F + 0.9F)`,
     /// to the others.
-    fn player_drink_sound(&mut self, p: &mut PlayerEntity) {
+    pub(super) fn player_drink_sound(&mut self, p: &mut PlayerEntity) {
         let pitch = self.random.next_float() * 0.1f32 + 0.9f32;
         let (x, y, z, nid) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z, p.base.network_id);
         self.entity_notify(EntityEvent::Sound { name: "random.drink", x, y, z, volume: 0.5f32, pitch, except: Some(nid) });
@@ -1773,6 +1797,11 @@ impl World {
         let id = p.base.id;
         self.entity_notify(EntityEvent::SelfStatus { player: id, status: 9 });
         let sel = p.item_in_use.expect("an item in use");
+        if p.inventory.items[sel].as_ref().is_some_and(|s| s.id == 373) {
+            // PotionItem.finishUsing (D162)
+            self.player_finish_potion(p, sel);
+            return;
+        }
         if p.inventory.items[sel].as_ref().is_some_and(|s| s.id == 335) {
             // PlayerEntity.finishUsingItem: onConsumeItem (DRINK: the sound), then MilkBucketItem.finishUsing: one fewer
             // (not in creative), the status effects cleared (`clearStatusEffects`), an empty bucket left (`new ItemStack(Item.BUCKET)`, the slot is set to it), clearItemInUse

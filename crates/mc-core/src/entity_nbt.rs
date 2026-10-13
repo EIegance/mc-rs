@@ -47,6 +47,7 @@ fn save_id(e: &Entity) -> &'static str {
         Entity::Thrown(t) => match t.kind {
             ThrownKind::Snowball => "Snowball",
             ThrownKind::EnderPearl => "ThrownEnderpearl",
+            ThrownKind::Potion => "ThrownPotion",
             // (EggEntity is not registered in `Entities`: writeNbt is false, see write_entity)
             ThrownKind::Egg => unreachable!("an egg is not saved"),
         },
@@ -120,7 +121,7 @@ fn attribute_list(attrs: &[(&'static str, f64, Vec<AttrMod>)]) -> Nbt {
         if !mods.is_empty() {
             let mut ml = NbtList::new();
             // (a modifier set with only unsaved ones writes an empty list)
-            for m in mods.iter().filter(|m| m.serialized()) {
+            for m in crate::entity::java_modifier_order(mods).iter().filter(|m| m.serialized()) {
                 let mut mc = NbtCompound::new();
                 mc.put("Name", Nbt::String(m.name.clone()));
                 mc.put("Amount", Nbt::Double(m.amount));
@@ -267,6 +268,12 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
             n.put("inGround", Nbt::Byte(t.in_ground as i8));
             // writeCustomNbt: the thrower's name (a player's throw), else empty
             n.put("ownerName", Nbt::String(js(&t.thrower_name)));
+            if t.kind == ThrownKind::Potion {
+                // PotionEntity.writeCustomNbt: the potion's stack
+                let mut st = NbtCompound::new();
+                crate::item::ItemStack::new(373, 1, t.potion).write_nbt(&mut st);
+                n.put("Potion", Nbt::Compound(st));
+            }
         }
         Entity::Bat(bat) => {
             write_living(&mut n, &bat.living, None);
@@ -616,8 +623,12 @@ impl World {
                 }
                 (Entity::Fireball(f), py)
             }
-            "Snowball" | "ThrownEnderpearl" => {
-                let kind = if id == "Snowball" { ThrownKind::Snowball } else { ThrownKind::EnderPearl };
+            "Snowball" | "ThrownEnderpearl" | "ThrownPotion" => {
+                let kind = match id.as_str() {
+                    "Snowball" => ThrownKind::Snowball,
+                    "ThrownPotion" => ThrownKind::Potion,
+                    _ => ThrownKind::EnderPearl,
+                };
                 let mut t = ThrownEntity::new(kind, 0.0, 0.0, 0.0, seed);
                 let py = read_base(&mut t.base, &mut last, n)?;
                 t.block_x = get_short(n, "xTile").ok()? as i32;
@@ -628,6 +639,19 @@ impl World {
                 t.in_ground = get_byte(n, "inGround").ok()? == 1;
                 // readCustomNbt: the owner's name; its entity is looked up when needed (ThrownEntity.getThrower)
                 t.thrower_name = get_string(n, "ownerName").ok()?.to_string();
+                if kind == ThrownKind::Potion {
+                    // PotionEntity.readCustomNbt: the "Potion" stack, else the old "potionValue"
+                    if n.contains("Potion") {
+                        let c = get_compound(n, "Potion").ok()?;
+                        match read_item_stack_pub(&c).ok()? {
+                            Some(st) => t.potion = st.metadata,
+                            // (a potion with no item: the entity removes itself)
+                            None => t.base.removed = true,
+                        }
+                    } else {
+                        t.potion = get_int(n, "potionValue").ok()?;
+                    }
+                }
                 (Entity::Thrown(t), py)
             }
             "Bat" => {
@@ -873,19 +897,11 @@ pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
     let attrs = vec![
         ("generic.maxHealth", l.max_health as f64, Vec::new()),
         ("generic.knockbackResistance", 0.0, Vec::new()),
-        ("generic.movementSpeed", l.movement_speed, Vec::new()),
+        // (the sprinting boost is not serialized (`setSerialize(false)`): a Modifiers list is written, without it)
+        ("generic.movementSpeed", l.movement_speed, l.speed_mods.clone()),
         ("generic.attackDamage", 1.0, p.attack_mods.clone()),
     ];
-    let mut list = attribute_list(&attrs);
-    if !l.speed_mods.is_empty() {
-        // the instance has modifiers, so a Modifiers list is written; the sprinting boost is not serialized
-        // (`setSerialize(false)`): it stays empty
-        if let Nbt::List(ref mut ls) = list {
-            if let Some(Nbt::Compound(c)) = ls.elements.get_mut(2) {
-                c.put("Modifiers", Nbt::List(NbtList::new()));
-            }
-        }
-    }
+    let list = attribute_list(&attrs);
     n.put("Attributes", list);
     put_active_effects(&mut n, l);
     // PlayerEntity.writeCustomNbt

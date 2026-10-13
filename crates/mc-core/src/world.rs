@@ -46,6 +46,8 @@ mod tools;
 mod hoppers;
 pub mod signs;
 mod projectiles;
+mod potions;
+mod brewing;
 mod mobs;
 pub mod ai;
 pub use explosion::RayHit;
@@ -254,6 +256,9 @@ pub enum EntityEvent {
     SelfEffectRemoved { player: u64, effect: i8 },
     /// `World.updateBlockMiningProgress(id, x, y, z, progress)`: a `BlockMiningProgressPacket` to the players within 32.
     MiningProgress { id: i32, x: i32, y: i32, z: i32, progress: i32 },
+    /// `ServerPlayerEntity.setMenu(playerMenu)` (a cauldron filling a bottle): the player's own menu is sent as it was
+    /// (the oldest entry of [`World::menu_snapshots`]).
+    PlayerMenuContents { player: u64 },
 }
 
 /// What an `ExplosionPacket` carries: the position, the power, the destroyed blocks and the velocity change of each
@@ -353,6 +358,8 @@ pub struct World {
     /// Block bounds that vanilla mutates on the shared block object while computing collisions (fences, slabs: their
     /// `setShape` / `updateShape` calls), read back by `getCollisionShape`; missing = the initial bounds.
     pub block_bounds: HashMap<i32, [f64; 6]>,
+    /// The player menus [`EntityEvent::PlayerMenuContents`] sends: the slots 0.. and the cursor.
+    pub menu_snapshots: std::collections::VecDeque<(Vec<Option<crate::item::ItemStack>>, Option<crate::item::ItemStack>)>,
     /// `ServerWorld.idleTimeout`: with no players, entities stop ticking after 1200 calls.
     pub idle_timeout: i32,
     /// Whether entities have been ticked (container drops are refused from then on).
@@ -599,6 +606,7 @@ impl World {
             tnt_serial: 0,
             item_spawns: Vec::new(),
             block_bounds: HashMap::new(),
+            menu_snapshots: std::collections::VecDeque::new(),
             idle_timeout: 0,
             entities_ticked: false,
             dirty: Vec::new(),

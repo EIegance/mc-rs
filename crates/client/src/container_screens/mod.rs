@@ -43,6 +43,7 @@ impl Kind {
             MenuKind::Hopper(..) => Kind::Hopper,
             MenuKind::Trade(_) => Kind::Trade,
             MenuKind::Enchant(..) => Kind::Enchant,
+            MenuKind::Brewing(..) => panic!("the brewing stand screen is not ported yet"),
         }
     }
 

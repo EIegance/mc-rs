@@ -227,9 +227,15 @@ impl World {
     /// makes the attacker its walk target, an animal flees (`AnimalEntity.takeDamage`), the rest is
     /// `LivingEntity.takeDamage`.
     pub(super) fn pathmob_take_damage(&mut self, m: &mut PathMob, attacker: Attacker, amount: f32) -> bool {
+        self.pathmob_take_damage_src(m, attacker, amount, false)
+    }
+
+    /// [`World::pathmob_take_damage`] for a source that bypasses armour or not (`DamageSource.magic(target, thrower)`
+    /// does).
+    pub(super) fn pathmob_take_damage_src(&mut self, m: &mut PathMob, attacker: Attacker, amount: f32, bypasses_armor: bool) -> bool {
         match m.kind {
             MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper | MobKind::Blaze => {
-                let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, Some(attacker));
+                let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker));
                 if hit {
                     m.mob.walk_target = Some(attacker.id);
                     if m.kind == MobKind::Zombie && self.difficulty >= 3 && m.living.random.next_float() < m.living.reinforcements as f32 {
@@ -239,11 +245,11 @@ impl World {
                 hit
             }
             // (a slime is no MonsterEntity: no walk target)
-            MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast => Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, Some(attacker)),
+            MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast => Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker)),
             MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::MushroomCow | MobKind::Sheep => {
                 m.fast_movement_cooldown = 60;
                 m.in_love = 0;
-                Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, Some(attacker))
+                Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker))
             }
             other => panic!("a mob hurting a {other:?} is not ported"),
         }
