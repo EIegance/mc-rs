@@ -709,8 +709,8 @@ pub enum Goal {
     CreeperIgnite { target: Option<u64> },
     /// `FleeEntityGoal(OcelotEntity)`.
     FleeOcelot,
-    /// `HorseBondWithPlayerGoal` (only starts with a rider).
-    HorseBond,
+    /// `HorseBondWithPlayerGoal` (only starts with a rider): the spot it runs to.
+    HorseBond { target: (f64, f64, f64) },
     /// `SitGoal` (controls 5).
     Sit,
     /// `PounceAtTargetGoal(mob, speed)`: the target it took in `canStart`.
@@ -792,7 +792,7 @@ impl Goal {
             | Goal::CreeperIgnite { .. }
             | Goal::FleeOcelot => 1,
             Goal::Sit | Goal::Pounce { .. } => 5,
-            Goal::HorseBond => 1,
+            Goal::HorseBond { .. } => 1,
             Goal::WolfBeg { .. } => 2,
             Goal::FollowOwner { .. } => 3,
             Goal::PlayerControl { .. } | Goal::EatGrass { .. } => 7,
@@ -1029,6 +1029,17 @@ pub struct HorseState {
     pub jump_base: f64,
     /// The attribute instances `changed` (insertion order) since the tracker last sent them.
     pub changed: Vec<&'static str>,
+    /// Somebody rides it (set at the start of its tick: `isDead()` reads it).
+    pub ridden: bool,
+    /// `soundTicks` (the gallop), `jumpStrength`, `jumping`, `inAir`, the angry animation (`lastAngryAnimationProgress`
+    /// moves the rider) and the saddle in the inventory's slot 0.
+    pub sound_ticks: i32,
+    pub jump_strength: f32,
+    pub jumping: bool,
+    pub in_air: bool,
+    pub angry_anim: f32,
+    pub last_angry_anim: f32,
+    pub saddle: Option<crate::item::ItemStack>,
 }
 
 impl Default for HorseState {
@@ -1048,6 +1059,14 @@ impl Default for HorseState {
             has_bred: false,
             jump_base: 0.7,
             changed: vec!["generic.maxHealth", "generic.movementSpeed"],
+            ridden: false,
+            sound_ticks: 0,
+            jump_strength: 0.0,
+            jumping: false,
+            in_air: false,
+            angry_anim: 0.0,
+            last_angry_anim: 0.0,
+            saddle: None,
         }
     }
 }
@@ -1065,9 +1084,13 @@ impl HorseState {
         }
     }
 
-    /// `HorseBaseEntity.isDead()` (movement blocked): eating hay or rearing (no rider here).
+    /// `HorseBaseEntity.isDead()` (movement blocked): ridden and saddled, or eating hay, or rearing.
     pub fn movement_blocked(&self) -> bool {
-        self.flag(32) || self.flag(64)
+        if self.ridden && self.flag(4) {
+            true
+        } else {
+            self.flag(32) || self.flag(64)
+        }
     }
 
     pub fn note_changed(&mut self, name: &'static str) {
@@ -2074,7 +2097,8 @@ impl Entity {
     /// `isPushable()`: living entities while alive, except bats; minecarts and boats always.
     pub fn is_pushable(&self) -> bool {
         match self {
-            Entity::PathMob(c) => !c.base.removed,
+            // (HorseBaseEntity.isPushable: nobody rides it)
+            Entity::PathMob(c) => !c.base.removed && !(c.living.horse.is_some() && c.base.rider.is_some()),
             Entity::Player(p) => !p.base.removed,
             Entity::Minecart(_) | Entity::Boat(_) => true,
             _ => false,

@@ -72,6 +72,7 @@ mod rails;
 mod vehicles;
 mod boats;
 mod pig_ride;
+mod horse_ride;
 pub use vehicles::is_rail;
 
 /// `LightType`.

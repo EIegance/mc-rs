@@ -100,9 +100,28 @@ impl World {
             }
             Entity::PathMob(m) => {
                 // Entity.getMountHeight: height * 0.75
-                (m.base.x, m.base.y + m.base.height as f64 * 0.75 + ride, m.base.z)
+                let mount = m.base.height as f64 * 0.75;
+                match m.living.horse.as_ref().filter(|h| h.last_angry_anim > 0.0f32) {
+                    // HorseBaseEntity.updateRiderPositon: a rearing horse lifts and sets its rider back
+                    Some(h) => {
+                        let var1 = crate::math_helper::sin(m.living.body_yaw * std::f32::consts::PI / 180.0f32);
+                        let var2 = crate::math_helper::cos(m.living.body_yaw * std::f32::consts::PI / 180.0f32);
+                        let var3 = 0.7f32 * h.last_angry_anim;
+                        let var4 = 0.15f32 * h.last_angry_anim;
+                        (m.base.x + (var3 * var1) as f64, m.base.y + mount + ride + var4 as f64, m.base.z - (var3 * var2) as f64)
+                    }
+                    None => (m.base.x, m.base.y + mount + ride, m.base.z),
+                }
             }
             other => panic!("riding {:?} is not ported", std::mem::discriminant(other)),
+        }
+    }
+
+    /// The body yaw a rearing horse gives its rider (`HorseBaseEntity.updateRiderPositon`).
+    pub fn vehicle_rider_body_yaw(&self, vehicle: &Entity) -> Option<f32> {
+        match vehicle {
+            Entity::PathMob(m) if m.living.horse.as_ref().is_some_and(|h| h.last_angry_anim > 0.0f32) => Some(m.living.body_yaw),
+            _ => None,
         }
     }
 
@@ -221,6 +240,9 @@ impl World {
                     self.vehicle_rider_position(ve, &p.base, true, false)
                 };
                 p.base.set_position(px, py, pz);
+                if let Some(by) = self.vehicle_rider_body_yaw(&self.entity_map[&v]) {
+                    p.living.body_yaw = by;
+                }
                 let (vyaw, vlast_yaw, vpitch, vlast_pitch) = {
                     match &self.entity_map[&v] {
                         Entity::Minecart(m) => (m.base.yaw, m.last_yaw, m.pitch, m.last_pitch),

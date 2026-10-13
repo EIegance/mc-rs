@@ -97,7 +97,12 @@ impl World {
                         // (the walk target is cleared by AnimalEntity.takeDamage too: wolves have none)
                         m.mob.walk_target = None;
                     }
-                    Self::living_take_damage_from(self, &mut m.base, &mut m.living, total, false, false, None, Some(attacker))
+                    if m.kind == MobKind::Horse && m.base.rider == Some(attacker.id) {
+                        // HorseBaseEntity.takeDamage: its rider's blows do nothing
+                        false
+                    } else {
+                        Self::living_take_damage_from(self, &mut m.base, &mut m.living, total, false, false, None, Some(attacker))
+                    }
                     }
                 }
                 Entity::Bat(b) => Self::living_take_damage_from(self, &mut b.base, &mut b.living, total, false, false, Some(&mut b.roosting), Some(attacker)),

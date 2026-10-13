@@ -310,7 +310,12 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                 n.put("Temper", Nbt::Int(h.temper));
                 put_bool(&mut n, "Tame", h.flag(2));
                 n.put("OwnerName", Nbt::String(JString::from(h.owner.as_str())));
-                assert!(h.flag(8) && false || !h.flag(8) && !h.flag(4) && h.armor == 0, "a horse with a chest, saddle or armour is not ported");
+                assert!(!h.flag(8) && h.armor == 0, "a horse with a chest or armour is not ported");
+                if let Some(st) = &h.saddle {
+                    let mut c = NbtCompound::new();
+                    st.write_nbt(&mut c);
+                    n.put("SaddleItem", Nbt::Compound(c));
+                }
             }
             if c.kind == MobKind::Wolf {
                 // TameableEntity.writeCustomNbt, WolfEntity.writeCustomNbt
@@ -752,7 +757,18 @@ impl World {
                         h.set_flag(32, get_boolean(n, "EatingHaystack").ok()?);
                         h.set_flag(16, get_boolean(n, "Bred").ok()?);
                         let chest = get_boolean(n, "ChestedHorse").ok()?;
-                        assert!(!chest && !n.contains("ArmorItem") && !n.contains("SaddleItem") && !get_boolean(n, "Saddle").unwrap_or(false), "a horse with a chest, saddle or armour is not ported");
+                        assert!(!chest && !n.contains("ArmorItem"), "a horse with a chest or armour is not ported");
+                        if n.contains("SaddleItem") {
+                            let c = get_compound(n, "SaddleItem").ok()?;
+                            if let Some(st) = read_item_stack_pub(&c).ok()? {
+                                if st.id == 329 {
+                                    h.saddle = Some(st);
+                                }
+                            }
+                        } else if get_boolean(n, "Saddle").unwrap_or(false) {
+                            h.saddle = Some(crate::item::ItemStack::new(329, 1, 0));
+                        }
+                        h.set_flag(4, h.saddle.is_some());
                         h.has_bred = get_boolean(n, "HasReproduced").ok()?;
                         h.htype = get_int(n, "Type").ok()?;
                         h.variant = get_int(n, "Variant").ok()?;

@@ -364,6 +364,19 @@ impl Net {
                 match p.action {
                     1 | 2 => with_player(world, eid, |_w, pl| World::player_set_sneaking(pl, p.action == 1)),
                     4 | 5 => with_player(world, eid, |_w, pl| World::player_set_sprinting(pl, p.action == 4)),
+                    // a ridden horse's jump strength (the client's jump bar), and its inventory (not ported)
+                    6 => {
+                        if let Some(v) = world.entity_map[&eid].base().vehicle {
+                            if matches!(world.entity_map.get(&v), Some(Entity::PathMob(m)) if m.living.horse.is_some()) {
+                                world.horse_set_jump_strength(v, p.data);
+                            }
+                        }
+                    }
+                    7 => {
+                        if let Some(v) = world.entity_map[&eid].base().vehicle {
+                            assert!(!matches!(world.entity_map.get(&v), Some(Entity::PathMob(m)) if m.living.horse.is_some()), "opening a horse's inventory from the saddle is not ported");
+                        }
+                    }
                     3 => {
                         with_player(world, eid, |w, pl| w.player_wake_up(pl, false, true, true));
                         self.drain_entity_events(world);
