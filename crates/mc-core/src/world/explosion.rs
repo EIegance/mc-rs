@@ -107,6 +107,7 @@ impl World {
     /// `ServerWorld.explode(source, x, y, z, power, createFire, destructive)`: as [`World::explode_ext`], and with `createFire`
     /// every position the blast reached that is air over a block that renders solid catches fire on `nextInt(3) == 0` of
     /// `Explosion`'s own unseeded Random (a fireball's explosion).
+    #[allow(clippy::too_many_arguments)]
     pub fn explode_full(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool, create_fire: bool) {
         let (mut blocks, hurt) = self.explosion_damage_entities(source, x, y, z, power);
         self.explosion_damage_blocks(&blocks, power, destructive, (x, y, z));

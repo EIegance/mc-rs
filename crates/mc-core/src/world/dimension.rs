@@ -125,6 +125,20 @@ impl World {
         self.entity_map.insert(id, e);
     }
 
+    /// What is left of the tick of a mob or an item that called `Entity.changeDimension` from its base tick: the call returns
+    /// (the original has been placed in the destination, a copy made, and is flagged removed) and the tick goes on in THIS
+    /// world - the destination: `PlayerManager.changeDimension` ends with `entity.setWorld(toWorld)` - at the position the
+    /// `PortalForcer` gave it.
+    pub fn resume_after_portal(&mut self, e: &mut Entity) {
+        self.portal_resume = true;
+        match e {
+            Entity::PathMob(m) => self.animal_tick(m),
+            Entity::Item(i) => self.item_tick(i),
+            _ => unreachable!("only mobs and items are carried over"),
+        }
+        self.portal_resume = false;
+    }
+
     /// How many chunks are loaded (statistics for the tests).
     pub fn loaded_chunk_count(&self) -> usize {
         self.chunks.len()

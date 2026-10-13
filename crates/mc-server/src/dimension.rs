@@ -197,9 +197,20 @@ impl Net {
         // (the old object is flagged removed at the end of changeDimension; the destination removes it on its next pass)
         old.base_mut().removed = true;
         if let Some(id) = added {
-            world.entity_map.insert(id, old);
+            world.entity_map.insert(id, old.clone());
         }
         world.add_existing_entity(new);
+        self.drain_entity_events(world);
+        // changeDimension returns into the entity's base tick, whose world is now the destination (`setWorld(toWorld)`): the
+        // rest of the tick runs there, at the position the forcer gave it, flagged removed
+        let mut old = match added {
+            Some(id) => world.entity_map.remove(&id).expect("the old object"),
+            None => old,
+        };
+        world.resume_after_portal(&mut old);
+        if let Some(id) = added {
+            world.entity_map.insert(id, old);
+        }
         self.drain_entity_events(world);
         self.swap_world(world);
     }

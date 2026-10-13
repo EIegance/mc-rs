@@ -274,9 +274,8 @@ impl World {
                     turn = -30.0f32;
                 }
                 e.yaw += turn;
-                if stopped_moving && m.walk_target.is_some() {
+                if let (true, Some(t)) = (stopped_moving, m.walk_target) {
                     // strafing: face the target, move sideways and forwards by the angle between the two headings
-                    let t = m.walk_target.expect("some");
                     let (tx, _, tz, ..) = self.target_body(t).expect("a target body");
                     let (dx, dz) = (tx - e.x, tz - e.z);
                     let before = e.yaw;

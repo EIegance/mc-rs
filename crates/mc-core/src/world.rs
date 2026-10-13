@@ -469,6 +469,9 @@ pub struct World {
     /// Mobs and items whose `Entity.baseTick` called `changeDimension` this tick: the entity as it was then (its destination as
     /// `dimension`), to be carried over by the server between the worlds' ticks.
     pub pending_transfers: Vec<(crate::entity::Entity, i32)>,
+    /// Set while the rest of a transferred entity's tick runs (see [`World::resume_after_portal`]): its tick goes on after
+    /// the portal step, without repeating what came before it.
+    pub portal_resume: bool,
     /// How many times a projectile hit an entity (statistics for the tests).
     pub projectile_entity_hits: u32,
     /// How many times a sheep ate grass (statistics for the tests).
@@ -650,6 +653,7 @@ impl World {
             math_random: JavaRandom::new(0),
             explosion_random: JavaRandom::new(0x5DEECE66D),
             pending_transfers: Vec::new(),
+            portal_resume: false,
             projectile_entity_hits: 0,
             grass_eaten: 0,
             ignore_furnace_removal: false,

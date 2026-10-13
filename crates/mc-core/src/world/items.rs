@@ -13,7 +13,9 @@ use crate::math_helper::{floor_d, sqrt_d};
 impl World {
     /// `ItemEntity.tick`.
     pub(super) fn item_tick(&mut self, it: &mut ItemEntity) {
-        if self.small_base_tick(&mut it.base, &mut it.health) {
+        let changing = self.small_base_tick(&mut it.base, &mut it.health);
+        self.portal_resume = false;
+        if changing {
             // Entity.changeDimension: the item as it is now goes over, this one is removed
             let to = if self.dimension == -1 { 0 } else { -1 };
             let mut old = it.clone();
@@ -80,7 +82,7 @@ impl World {
     /// halved), the void below y -64. (Portals: not ported; no sprint particles.)
     pub(super) fn small_base_tick(&mut self, base: &mut crate::entity::EntityBase, health: &mut i32) -> bool {
         // the portal step comes first: true when `changeDimension` is due (the tick ends there)
-        if Self::portal_step(base, false) {
+        if !self.portal_resume && Self::portal_step(base, false) {
             return true;
         }
         let shape = base.shape;

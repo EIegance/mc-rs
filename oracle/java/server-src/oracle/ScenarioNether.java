@@ -64,6 +64,45 @@ class ScenarioNether extends ScenarioPortal {
         c.lines.add("ngamerule i:" + c.i + " z:" + (on ? 1 : 0));
     }
 
+    int dumpMobId = -1, dumpMobFrom = 0, dumpMobTo = 0;
+
+    void dumpMob(Ctx c, int t) throws Exception {
+        if (dumpMobId < 0 || t < dumpMobFrom || t > dumpMobTo) return;
+        for (Object o : c.server.worlds[1].entities) {
+            net.minecraft.entity.Entity e = (net.minecraft.entity.Entity) o;
+            if (e.networkId != dumpMobId) continue;
+            net.minecraft.entity.living.mob.MobEntity m = (net.minecraft.entity.living.mob.MobEntity) e;
+            net.minecraft.entity.ai.pathing.PathNavigation nav = m.getNavigation();
+            java.lang.reflect.Field pf = Names.field(net.minecraft.entity.ai.pathing.PathNavigation.class, "path");
+            pf.setAccessible(true);
+            Object path = pf.get(nav);
+            StringBuilder sb = new StringBuilder("nnav i:" + t + " i:" + dumpMobId);
+            if (path == null) {
+                sb.append(" i:-1");
+            } else {
+                java.lang.reflect.Field nf = Names.field(net.minecraft.entity.ai.pathing.Path.class, "nodes");
+                java.lang.reflect.Field cf = Names.field(net.minecraft.entity.ai.pathing.Path.class, "currentIndex");
+                java.lang.reflect.Field lf = Names.field(net.minecraft.entity.ai.pathing.Path.class, "length");
+                nf.setAccessible(true);
+                cf.setAccessible(true);
+                lf.setAccessible(true);
+                sb.append(" i:").append(cf.getInt(path)).append(" i:").append(lf.getInt(path));
+                for (net.minecraft.entity.ai.pathing.PathNode n : (net.minecraft.entity.ai.pathing.PathNode[]) nf.get(path)) sb.append(" i:").append(n.x).append(" i:").append(n.y).append(" i:").append(n.z);
+            }
+            net.minecraft.entity.ai.control.MovementControl mc = m.getMovementControl();
+            for (String fn : new String[]{"x", "y", "z", "speed"}) {
+                java.lang.reflect.Field f = Names.field(net.minecraft.entity.ai.control.MovementControl.class, fn);
+                f.setAccessible(true);
+                sb.append(" d:").append(d(f.getDouble(mc)));
+            }
+            java.lang.reflect.Field mvf = Names.field(net.minecraft.entity.ai.control.MovementControl.class, "moving");
+            mvf.setAccessible(true);
+            sb.append(" i:").append(mvf.getBoolean(mc) ? 1 : 0);
+            sb.append(" f:").append(f(m.yaw)).append(" d:").append(d(m.x)).append(" d:").append(d(m.z)).append(" i:").append(m.onGround ? 1 : 0);
+            c.lines.add(sb.toString());
+        }
+    }
+
     /** Ticks after which the Nether's pending scheduled ticks are dumped, in their order (a debugging record). */
     int[] dumpTicks = {};
 
@@ -84,9 +123,15 @@ class ScenarioNether extends ScenarioPortal {
     int[] dumpBlocks = {};
     int dumpRadius = 2;
 
+    int dumpCx = Integer.MIN_VALUE, dumpCz = 0;
+
     void dumpAround(Ctx c, int t) {
         ServerWorld nw = c.server.worlds[1];
         int pcx = MathHelper.floor(c.p.x) >> 4, pcz = MathHelper.floor(c.p.z) >> 4;
+        if (dumpCx != Integer.MIN_VALUE) {
+            pcx = dumpCx;
+            pcz = dumpCz;
+        }
         for (int cx = pcx - dumpRadius; cx <= pcx + dumpRadius; cx++)
             for (int cz = pcz - dumpRadius; cz <= pcz + dumpRadius; cz++) {
                 StringBuilder b = new StringBuilder(), m = new StringBuilder(), l = new StringBuilder();
@@ -115,6 +160,32 @@ class ScenarioNether extends ScenarioPortal {
     double offZ(double ahead, double side) {
         double fx = Math.signum(awayX), fz = Math.signum(awayZ);
         return fz * ahead + Math.abs(fx) * side;
+    }
+
+    /** Records what is added to the Nether ({@code nadd i:tick i:networkId}), in order: the Nether's own list. */
+    static final class NetherAdds implements net.minecraft.world.WorldEventListener {
+        final java.util.List<String> lines;
+        final int[] tick;
+
+        NetherAdds(java.util.List<String> lines, int[] tick) {
+            this.lines = lines;
+            this.tick = tick;
+        }
+
+        @Override public void notifyEntityAdded(net.minecraft.entity.Entity e) {
+            lines.add("nadd i:" + tick[0] + " i:" + e.networkId);
+        }
+        @Override public void notifyBlockChanged(int x, int y, int z) {}
+        @Override public void notifyLightChanged(int x, int y, int z) {}
+        @Override public void notifyRegionChanged(int a, int b, int c, int d, int e, int f) {}
+        @Override public void playSound(String n, double x, double y, double z, float v, float p) {}
+        @Override public void playSound(net.minecraft.entity.living.player.PlayerEntity s, String n, double x, double y, double z, float v, float p) {}
+        @Override public void addParticle(String t, double x, double y, double z, double a, double b, double c) {}
+        @Override public void notifyEntityRemoved(net.minecraft.entity.Entity e) {}
+        @Override public void playRecordMusic(String r, int x, int y, int z) {}
+        @Override public void doGlobalEvent(int t, int x, int y, int z, int d) {}
+        @Override public void doEvent(net.minecraft.entity.living.player.PlayerEntity s, int t, int x, int y, int z, int d) {}
+        @Override public void updateBlockMiningProgress(int id, int x, int y, int z, int p) {}
     }
 
     /** Called every tick from the arrival on (not on the arrival tick itself), before the client's packet of the tick. */
@@ -183,6 +254,7 @@ class ScenarioNether extends ScenarioPortal {
             java.util.List<Object> listeners = (java.util.List<Object>) Names.field(net.minecraft.world.World.class, "eventListeners").get(nw);
             listeners.add(new ServerProbe.ItemPinner());
             listeners.add(new PlayerProbe.AttrRecorder(c.lines, c.conn.tick));
+            listeners.add(new NetherAdds(c.lines, c.conn.tick));
             try {
                 java.lang.reflect.Field itemRandom = Names.field(net.minecraft.item.Item.class, "random");
                 itemRandom.setAccessible(true);
@@ -195,6 +267,7 @@ class ScenarioNether extends ScenarioPortal {
             recordNether(c, i - 1);
             if (recordSpawnOrder) spawnOrder(c, i - 1);
             for (int d : dumpTicks) if (d == i - 1) dumpPending(c, i - 1);
+            dumpMob(c, i - 1);
             for (int d : dumpBlocks) if (d == i - 1) dumpAround(c, i - 1);
         }
         if (i == 1) {

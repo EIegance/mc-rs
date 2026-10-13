@@ -186,18 +186,20 @@ impl World {
 
     /// `Entity.baseTick` and `LivingEntity.baseTick` for a living entity.
     pub(super) fn living_base_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, mut roosting: Option<&mut bool>) {
-        l.last_attack_animation_progress = l.attack_animation_progress;
-        // Entity.baseTick
-        l.last_x = e.x;
-        l.last_y = e.y;
-        l.last_z = e.z;
-        l.last_pitch = l.pitch;
-        l.last_yaw = e.yaw;
-        // the portal timers; a mob that stood in a portal changes dimension (the caller carries it over). Not sprinting.
-        let change = Self::portal_step(e, false);
-        if change {
-            e.pending_dimension = Some(if self.dimension == -1 { 0 } else { -1 });
-            return;
+        if !self.portal_resume {
+            l.last_attack_animation_progress = l.attack_animation_progress;
+            // Entity.baseTick
+            l.last_x = e.x;
+            l.last_y = e.y;
+            l.last_z = e.z;
+            l.last_pitch = l.pitch;
+            l.last_yaw = e.yaw;
+            // the portal timers; a mob that stood in a portal changes dimension (the caller carries it over). Not sprinting.
+            let change = Self::portal_step(e, false);
+            if change {
+                e.pending_dimension = Some(if self.dimension == -1 { 0 } else { -1 });
+                return;
+            }
         }
         self.living_check_water(e, l);
         if e.on_fire_timer > 0 {
@@ -1902,42 +1904,45 @@ impl World {
 
     /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
     pub(super) fn animal_tick(&mut self, c: &mut PathMob) {
-        if c.kind == MobKind::Zombie {
-            // ZombieEntity.tick: a converting zombie counts down (before Entity.tick)
-            self.zombie_tick_conversion(c);
-        }
-        // SlimeEntity.tick: peaceful removes it, and the ground contact before the tick decides the landing
         let slime_was_on_ground = c.base.on_ground;
-        if matches!(c.kind, MobKind::Slime | MobKind::MagmaCube) && self.difficulty == 0 && c.slime.size > 0 {
-            c.base.removed = true;
-        }
-        if let Some(mut fuse) = c.living.creeper_fuse {
-            // CreeperEntity.tick: the fuse follows the direction the ignite goal set (the hiss at the start)
-            if c.living.is_alive(&c.base) {
-                let dir = c.living.creeper_dir;
-                if dir > 0 && fuse == 0 {
-                    self.living_sound(&c.base, "random.fuse", 1.0f32, 0.5f32);
-                }
-                fuse += dir;
-                if fuse < 0 {
-                    fuse = 0;
-                }
-                if fuse >= c.creeper_fuse_time {
-                    fuse = c.creeper_fuse_time;
-                    let griefing = self.mob_griefing;
-                    let radius = if c.creeper_powered { c.creeper_radius * 2 } else { c.creeper_radius };
-                    let (x, y, z, id) = (c.base.x, c.base.y, c.base.z, c.base.id);
-                    self.explode_ext(Some(id), x, y, z, radius as f32, griefing);
-                    c.base.removed = true;
-                }
-                c.living.creeper_fuse = Some(fuse);
+        if !self.portal_resume {
+            if c.kind == MobKind::Zombie {
+                // ZombieEntity.tick: a converting zombie counts down (before Entity.tick)
+                self.zombie_tick_conversion(c);
             }
-        }
-        if c.kind == MobKind::ZombiePigman {
-            self.pigman_tick_pre(c);
+            // SlimeEntity.tick: peaceful removes it, and the ground contact before the tick decides the landing
+            if matches!(c.kind, MobKind::Slime | MobKind::MagmaCube) && self.difficulty == 0 && c.slime.size > 0 {
+                c.base.removed = true;
+            }
+            if let Some(mut fuse) = c.living.creeper_fuse {
+                // CreeperEntity.tick: the fuse follows the direction the ignite goal set (the hiss at the start)
+                if c.living.is_alive(&c.base) {
+                    let dir = c.living.creeper_dir;
+                    if dir > 0 && fuse == 0 {
+                        self.living_sound(&c.base, "random.fuse", 1.0f32, 0.5f32);
+                    }
+                    fuse += dir;
+                    if fuse < 0 {
+                        fuse = 0;
+                    }
+                    if fuse >= c.creeper_fuse_time {
+                        fuse = c.creeper_fuse_time;
+                        let griefing = self.mob_griefing;
+                        let radius = if c.creeper_powered { c.creeper_radius * 2 } else { c.creeper_radius };
+                        let (x, y, z, id) = (c.base.x, c.base.y, c.base.z, c.base.id);
+                        self.explode_ext(Some(id), x, y, z, radius as f32, griefing);
+                        c.base.removed = true;
+                    }
+                    c.living.creeper_fuse = Some(fuse);
+                }
+            }
+            if c.kind == MobKind::ZombiePigman {
+                self.pigman_tick_pre(c);
+            }
         }
         let breath_before = c.living.breath;
         self.living_base_tick(&mut c.base, &mut c.living, None);
+        self.portal_resume = false;
         if let Some(to) = c.base.pending_dimension.take() {
             // Entity.changeDimension(to): `dimension` is the destination at once; the entity leaves this world (removed). The
             // rest of its tick would run in the destination (and be thrown away with the old object): it is not run.
@@ -2919,7 +2924,7 @@ impl World {
                 if l.random.next_int_bounded(120) != 0 {
                     return false;
                 }
-                let monster = matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper);
+                let monster = matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::WitherSkeleton | Loot::Creeper);
                 // (a villager or a golem is no AnimalEntity: PathFinderMobEntity.getPathfindingFavor is 0)
                 let villager = matches!(ax.kind, MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem);
                 let restriction = Some(&ax.vil);

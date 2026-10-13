@@ -21,6 +21,7 @@ pub struct Run {
 }
 
 /// Starts seed 3's world, warms it up, drops its entities, and logs "probe" in.
+#[allow(dead_code)]
 pub fn start(file: &str) -> Run {
     start_seeded(file, 3)
 }
@@ -187,7 +188,7 @@ pub fn compare_estates_op(records: &[Record], world: &mc_core::world::World, t: 
     if std::env::var("ESTATE_DEBUG").is_ok() {
         for e in &have {
             let b = e.base();
-            eprintln!("have {t} {} {:?} {:?} {:?} {:?} {:?} {:?} yaw {}", b.network_id, b.x, b.y, b.z, b.velocity_x, b.velocity_y, b.velocity_z, b.yaw);
+            eprintln!("have {t} {} {:?} {:?} {:?} {:?} {:?} {:?} yaw {} {}", b.network_id, b.x, b.y, b.z, b.velocity_x, b.velocity_y, b.velocity_z, b.yaw, if let Entity::PathMob(m) = e { format!("{:?}", m.kind) } else { String::new() });
         }
     }
     for (r, e) in want.iter().zip(&have) {

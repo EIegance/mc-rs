@@ -21,6 +21,7 @@ pub fn player_of(run: &mut Run) -> mc_core::entity::PlayerEntity {
 
 /// A mob the probe made with `Entities.create(kind, world)`, `setSize` (slimes), `setPositionAndAngles`, `initialize(null)`
 /// and `addEntity`.
+#[allow(clippy::too_many_arguments)]
 pub fn make_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64, yaw: f32, init: bool, size: i32) {
     let k = match kind {
         57 => MobKind::ZombiePigman,
@@ -29,6 +30,7 @@ pub fn make_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64
         61 => MobKind::Blaze,
         51 => MobKind::Skeleton,
         90 => MobKind::Pig,
+        93 => MobKind::Chicken,
         55 => MobKind::Slime,
         other => panic!("the probe made an entity of type {other}, which is not ported"),
     };
@@ -75,8 +77,11 @@ pub fn run_nether_world(golden: &str, seed: i64, spawn_monsters: bool, ticks_exp
     let mut in_nether = 0;
     // (the last tick is not run: the probe records the Nether's ticking chunks - with their identity hashes - at the start of the
     // next iteration, which does not exist for it)
+    #[allow(clippy::needless_range_loop)]
     for k in 0..ticks - 1 {
         let t = k as i32 + 1;
+        // (what is added to the Nether from here to the end of the tick is compared below)
+        run.server.with_nether(|w| w.entity_add_log.clear());
         if t == 2 {
             // the iron-free part of the probe's tick 2: flint and steel in the first slot, a diamond sword in the second
             let eid = run.server.net().players[run.idx].eid;
@@ -166,24 +171,11 @@ pub fn run_nether_world(golden: &str, seed: i64, spawn_monsters: bool, ticks_exp
         for nid in 2400..5000 {
             run.server.net().attr_hashes.entry(nid).or_insert((1, 2));
         }
-        run.server.with_nether(|w| w.entity_add_log.clear());
         run.server.tick();
         // the entities added to the Nether this tick, in order (the original's `entadd` of the Nether's listener: not the player)
-        if t >= 97 {
-            // (what the probe made in the overworld at this tick is in the records too: the same position)
-            let overworld: Vec<[u64; 3]> = run.records.iter().filter(|r| (r.op == "oitem" || r.op == "omob") && r.v(0).i() == t).map(|r| {
-                let o = if r.op == "oitem" { 1 } else { 2 };
-                [r.v(o).d_bits(), r.v(o + 1).d_bits(), r.v(o + 2).d_bits()]
-            }).collect();
-            let want: Vec<i32> = run
-                .records
-                .iter()
-                .filter(|r| r.op == "entadd" && r.v(0).i() == t && !matches!(r.tokens.get(2), Some(mc_golden::Token::Word(w)) if w == "null"))
-                .filter(|r| !overworld.contains(&[r.v(3).d_bits(), r.v(4).d_bits(), r.v(5).d_bits()]))
-                .map(|r| r.v(1).i())
-                .collect();
-            let have: Vec<i32> = run.server.with_nether(|w| w.entity_add_log.iter().filter(|(_, k)| *k != "Player").map(|(n, _)| *n).collect());
-            // (items and the like the overworld's listener saw are in `want` too: the overworld adds nothing in the Nether runs)
+        {
+            let want: Vec<i32> = run.records.iter().filter(|r| r.op == "nadd" && r.v(0).i() == t).map(|r| r.v(1).i()).collect();
+            let have: Vec<i32> = run.server.with_nether(|w| w.entity_add_log.iter().map(|(n, _)| *n).collect());
             if have != want {
                 let log: Vec<String> = run.server.with_nether(|w| {
                     w.entity_add_log

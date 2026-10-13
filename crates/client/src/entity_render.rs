@@ -292,7 +292,7 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                     };
                     (Kind::Horse(HorseKind { anim, variant: hs.variant, armor: hs.armor }), m.age < 0)
                 }
-                MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::ZombiePigman | MobKind::MagmaCube => return,
+                MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::ZombiePigman | MobKind::MagmaCube | MobKind::Ghast | MobKind::Blaze => return,
             };
             let eq = mob_equip(&m.living);
             render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright, &eq);
@@ -325,6 +325,8 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
         Entity::PrimedTnt(t) => render_tnt(ctx, t, d, v, bright),
         Entity::Thrown(t) => render_thrown(ctx, t, d, v),
         Entity::FallingBlock(_) => {}
+        // (fireballs are not drawn yet)
+        Entity::Fireball(_) => {}
     }
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
 }
