@@ -26,6 +26,7 @@ fn new_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64) -> 
         51 => w.new_animal(MobKind::Skeleton, x, y, z),
         52 => w.new_animal(MobKind::Spider, x, y, z),
         54 => w.new_animal(MobKind::Zombie, x, y, z),
+        93 => w.new_animal(MobKind::Chicken, x, y, z),
         59 => w.new_animal(MobKind::CaveSpider, x, y, z),
         60 => w.new_animal(MobKind::Silverfish, x, y, z),
         66 => w.new_animal(MobKind::Witch, x, y, z),
@@ -109,7 +110,7 @@ pub fn run(file: &str, opts: Opts) {
     let mut villagers: Vec<u64> = Vec::new();
     let mut zvils: Vec<u64> = Vec::new();
     let mut last_mob: u64 = 0;
-    let ops = ["wfill", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget"];
+    let ops = ["wfill", "otame", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget"];
     #[allow(clippy::needless_range_loop)]
     for k in 0..limit {
         let t = k as i32 + 1;
@@ -152,6 +153,16 @@ pub fn run(file: &str, opts: Opts) {
                 "vilbaby" => {
                     let id = villagers[r.v(1).i() as usize];
                     run.server.world_edit_at(t, |w| w.entity_set_breeding_age(id, -24000));
+                }
+                "otame" => {
+                    // OcelotEntity: setTamed(true), setOwnerName(the player), setCatVariant(skin)
+                    let (nid, skin) = (r.v(1).i(), r.v(2).i());
+                    let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the entity");
+                    if let Some(Entity::PathMob(m)) = run.server.world.entity_map.get_mut(&id) {
+                        m.tame.set_tamed(true);
+                        m.tame.owner = "probe".into();
+                        m.tame.variant = skin;
+                    }
                 }
                 "mfire" => {
                     // Entity.setOnFireFor(seconds)
@@ -258,12 +269,24 @@ pub fn run(file: &str, opts: Opts) {
             }
         }
         set_identities(&mut run, k);
+        if let Ok(v) = std::env::var("TRACE_SEED_AT") {
+            // TRACE_SEED_AT=tick,network id: trace the draws of that mob's Random in that tick
+            let a: Vec<i32> = v.split(',').map(|x| x.parse().unwrap()).collect();
+            if a[0] == t {
+                let w = &run.server.world;
+                let seed = w.entity_map.values().find_map(|e| match e {
+                    Entity::PathMob(m) if m.base.network_id == a[1] => Some(m.living.random.internal_seed()),
+                    _ => None,
+                });
+                mc_jvm::random::TRACE.store(seed.expect("the mob"), std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         run.server.tick();
         check_world(&mut run, k);
         if opts.debug || std::env::var("GOLEM_DEBUG").is_ok() {
             for e in run.server.world.entities() {
                 if let Entity::PathMob(m) = e {
-                    if matches!(m.kind, MobKind::Villager | MobKind::Zombie | MobKind::IronGolem | MobKind::SnowGolem) {
+                    if true {
                         eprintln!(
                             "dbg {t} {} {:?} seed {} hp {} target {:?} active {:?} tgt {:?} nav {:?} pos {:.3} {:.3} {:.3}",
                             m.base.network_id,

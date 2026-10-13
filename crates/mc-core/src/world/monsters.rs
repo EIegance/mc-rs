@@ -180,35 +180,6 @@ fn add_enchantment(stack: &mut ItemStack, id: i32, level: i32) {
 }
 
 impl World {
-    /// A jungle's "monster" ocelot (`JungleBiome` adds it to the monster entries): constructed (its three
-    /// `Math.random()` draws, an id and a Random seed spent), placed with a yaw, `OcelotEntity.canSpawn` - a third of the
-    /// time no, else free space on grass or leaves from sea level up. One that can spawn is not ported.
-    pub(super) fn natural_spawn_ocelot(&mut self, x: f64, y: f64, z: f64) -> bool {
-        for _ in 0..3 {
-            let _ = self.math_random.next_double();
-        }
-        let _yaw = self.random.next_float() * 360.0f32;
-        let mut b = crate::entity::EntityBase::new();
-        b.set_size(0.6, 0.8);
-        b.set_position(x, y, z);
-        self.next_network_id += 1;
-        self.entity_randoms += 1;
-        if self.random.next_int_bounded(3) == 0 {
-            return false;
-        }
-        if self.is_unobstructed_pub(&b.shape) && self.get_collisions(&b.shape).is_empty() && !self.contains_liquid_pub(&b.shape) {
-            let (bx, by, bz) = (floor_d(b.x), floor_d(b.shape.min_y), floor_d(b.z));
-            if by < 63 {
-                return false;
-            }
-            let below = self.get_block(bx, by - 1, bz);
-            if below == 2 || below == 18 {
-                panic!("an ocelot spawning is not ported");
-            }
-        }
-        false
-    }
-
     /// `MobEntity.mobTick`'s looting (after `LivingEntity.mobTick`): a mob that `canPickupLoot` takes the items within one
     /// block sideways whose slot (`getEquipmentSlot`: armour by its piece, a pumpkin on the head, anything else the hand)
     /// is empty or holds a worse one (a better sword or armour; else nothing), drops what it held on a roll, keeps the

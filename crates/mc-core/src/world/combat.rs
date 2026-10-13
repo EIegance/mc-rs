@@ -235,6 +235,9 @@ impl World {
         if kind == MobKind::Wolf && self.wolf_interact(p, target, held, sel) {
             return;
         }
+        if kind == MobKind::Ocelot && self.ocelot_interact(p, target, held, sel) {
+            return;
+        }
         if kind == MobKind::Horse && self.horse_interact(p, target, held, sel) {
             return;
         }
@@ -262,6 +265,7 @@ impl World {
             MobKind::Chicken => matches!(id, 295 | 361 | 362 | 372),
             MobKind::Cow | MobKind::Sheep | MobKind::MushroomCow => id == 296,
             MobKind::Wolf => super::pets::wolf_food_points(id).is_some(),
+            MobKind::Ocelot => id == 349,
             _ => false,
         });
         assert!(!(kind == MobKind::Sheep && held == Some(351)), "dyeing a sheep is not ported");

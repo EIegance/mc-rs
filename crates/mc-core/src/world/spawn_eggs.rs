@@ -68,6 +68,7 @@ impl World {
             59 => MobKind::CaveSpider,
             60 => MobKind::Silverfish,
             66 => MobKind::Witch,
+            98 => MobKind::Ocelot,
             61 => MobKind::Blaze,
             62 => MobKind::MagmaCube,
             90 => MobKind::Pig,
@@ -79,7 +80,7 @@ impl World {
             96 => MobKind::MushroomCow,
             100 => MobKind::Horse,
             120 => MobKind::Villager,
-            65 | 98 => panic!("spawning entity {id} from an egg is not ported"),
+            65 => panic!("spawning entity {id} from an egg is not ported"),
             _ => return false,
         };
         // Entities.create(id, world): the constructor at the origin
@@ -123,6 +124,7 @@ impl World {
             | MobKind::Enderman
             | MobKind::Blaze
             | MobKind::MagmaCube => self.initialize_mob(m),
+            MobKind::Ocelot => self.ocelot_initialize(m),
             MobKind::Horse => {
                 // the group's data starts empty: initialize(null) makes its own
                 let saved = self.horse_group.take();

@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 use crate::strict_math;
 
+pub static TRACE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
 const MULTIPLIER: i64 = 0x5_DEEC_E66D;
 const ADDEND: i64 = 0xB;
 const MASK: i64 = (1 << 48) - 1;
@@ -45,6 +46,10 @@ impl JavaRandom {
 
     /// `next(bits)`: the LCG step. Result is `(int)(seed >>> (48 - bits))`.
     pub fn next(&self, bits: u32) -> i32 {
+        if TRACE.load(std::sync::atomic::Ordering::Relaxed) == self.seed.get() {
+            eprintln!("TRACEDRAW {}\n{}", self.seed.get(), std::backtrace::Backtrace::force_capture());
+            TRACE.store(self.seed.get().wrapping_mul(MULTIPLIER).wrapping_add(ADDEND) & MASK, std::sync::atomic::Ordering::Relaxed);
+        }
         let s = self.seed.get().wrapping_mul(MULTIPLIER).wrapping_add(ADDEND) & MASK;
         self.seed.set(s);
         ((s as u64) >> (48 - bits)) as i32

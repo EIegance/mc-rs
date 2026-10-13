@@ -319,7 +319,7 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
         Entity::PathMob(c) => {
             write_living(&mut n, &c.living, Some(c.kind));
             match c.kind {
-                MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse => {
+                MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse | MobKind::Ocelot => {
                     n.put("Age", Nbt::Int(c.age));
                     n.put("InLove", Nbt::Int(c.in_love));
                 }
@@ -375,6 +375,12 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                 put_bool(&mut n, "Sitting", c.tame.sitting);
                 put_bool(&mut n, "Angry", c.tame.angry);
                 n.put("CollarColor", Nbt::Byte(c.tame.collar as i8));
+            }
+            if c.kind == MobKind::Ocelot {
+                // TameableEntity.writeCustomNbt, OcelotEntity.writeCustomNbt
+                n.put("Owner", Nbt::String(JString::from(c.tame.owner.as_str())));
+                put_bool(&mut n, "Sitting", c.tame.sitting);
+                n.put("CatType", Nbt::Int(c.tame.variant));
             }
             match (c.kind, &c.living.loot) {
                 (MobKind::Sheep, Loot::Sheep { sheared, color }) => {
@@ -808,7 +814,7 @@ impl World {
                 b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
                 (Entity::Bat(b), py)
             }
-            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" | "EnderDragon" | "Enderman" => {
+            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "Ozelot" | "CaveSpider" | "Silverfish" | "Witch" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" | "EnderDragon" | "Enderman" => {
                 let kind = match id.as_str() {
                     "Villager" => MobKind::Villager,
                     "VillagerGolem" => MobKind::IronGolem,
@@ -855,14 +861,14 @@ impl World {
                 };
                 m.living.breath = get_short(n, "Air").ok()? as i32;
                 match kind {
-                    MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse => {
+                    MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse | MobKind::Ocelot => {
                         m.age = get_int(n, "Age").ok()?;
                         m.in_love = get_int(n, "InLove").ok()?;
-                        if matches!(kind, MobKind::Wolf | MobKind::MushroomCow | MobKind::Horse) {
+                        if matches!(kind, MobKind::Wolf | MobKind::Ocelot | MobKind::MushroomCow | MobKind::Horse) {
                             // PassiveEntity.setBreedingAge: the baby's size
                             m.living.baby = m.age < 0;
                             let (w, h) = match kind {
-                                MobKind::Wolf => (0.6f32, 0.8f32),
+                                MobKind::Wolf | MobKind::Ocelot => (0.6f32, 0.8f32),
                                 MobKind::Horse => (1.4f32, 1.6f32),
                                 _ => (0.9f32, 1.3f32),
                             };
@@ -955,6 +961,18 @@ impl World {
                         if n.contains("CollarColor") {
                             m.tame.collar = get_byte(n, "CollarColor").ok()? as i32 & 15;
                         }
+                    }
+                    MobKind::Ocelot => {
+                        // TameableEntity.readCustomNbt, OcelotEntity.readCustomNbt
+                        let owner = get_string(n, "Owner").ok()?.to_string();
+                        if !owner.is_empty() {
+                            m.tame.owner = owner;
+                            m.tame.tamed = true;
+                        }
+                        let sitting = get_boolean(n, "Sitting").ok()?;
+                        m.living.sit_enabled = sitting;
+                        m.tame.sitting = sitting;
+                        m.tame.variant = get_int(n, "CatType").ok()?;
                     }
                     MobKind::IronGolem => m.living.golem_player_created = get_boolean(n, "PlayerCreated").ok()?,
                     MobKind::Ghast => {

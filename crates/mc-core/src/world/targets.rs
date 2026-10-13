@@ -270,16 +270,18 @@ impl World {
                     return false;
                 }
                 match kind {
-                    TargetKind::Player | TargetKind::Sheep | TargetKind::Villager => {
+                    TargetKind::Player | TargetKind::Sheep | TargetKind::Villager | TargetKind::Chicken => {
                         let range = nav.follow_range;
                         let b = e.shape.grown(range, 4.0, range);
                         let mut found: Vec<(u64, f64)> = Vec::new();
                         let cv = *check_visibility;
                         let want_sheep = *kind == TargetKind::Sheep;
                         let want_villager = *kind == TargetKind::Villager;
+                        let want_chicken = *kind == TargetKind::Chicken;
                         for id in self.entities_in_box(None, &b) {
                             match self.entity_map.get(&id) {
-                                Some(Entity::Player(_)) if !want_sheep && !want_villager => {}
+                                Some(Entity::Player(_)) if !want_sheep && !want_villager && !want_chicken => {}
+                                Some(Entity::PathMob(o)) if want_chicken && o.kind == MobKind::Chicken => {}
                                 Some(Entity::PathMob(o)) if want_sheep && o.kind == MobKind::Sheep => {}
                                 Some(Entity::PathMob(o)) if want_villager && o.kind == MobKind::Villager => {}
                                 _ => continue,

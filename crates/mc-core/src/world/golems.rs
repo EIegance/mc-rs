@@ -250,7 +250,7 @@ impl World {
             }
             // (a slime is no MonsterEntity: no walk target)
             MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast => Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker)),
-            MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::MushroomCow | MobKind::Sheep => {
+            MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::MushroomCow | MobKind::Sheep | MobKind::Ocelot => {
                 m.fast_movement_cooldown = 60;
                 m.in_love = 0;
                 Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker))

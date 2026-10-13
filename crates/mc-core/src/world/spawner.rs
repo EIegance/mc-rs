@@ -247,9 +247,6 @@ impl World {
     /// it can, added, then `initialize` (the follow-range bonus from its own Random; a sheep's colour from
     /// `World.random`). A mob that cannot spawn is dropped, its constructor's id and Random seed spent.
     fn natural_spawn_one(&mut self, name: &str, x: f64, y: f64, z: f64, data: &mut Option<SpawnData>) -> bool {
-        if name == "Ocelot" {
-            return self.natural_spawn_ocelot(x, y, z);
-        }
         let kind = match name {
             "Pig" => Some(MobKind::Pig),
             "Cow" => Some(MobKind::Cow),
@@ -268,6 +265,7 @@ impl World {
             "CaveSpider" => Some(MobKind::CaveSpider),
             "Silverfish" => Some(MobKind::Silverfish),
             "Witch" => Some(MobKind::Witch),
+            "Ocelot" => Some(MobKind::Ocelot),
             "Slime" => Some(MobKind::Slime),
             "LavaSlime" => Some(MobKind::MagmaCube),
             "Ghast" => Some(MobKind::Ghast),
@@ -305,6 +303,12 @@ impl World {
             self.initialize_horse(id);
             return true;
         }
+        if kind == Some(MobKind::Ocelot) {
+            let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
+            self.ocelot_initialize(&mut m);
+            self.entity_map.insert(id, Entity::PathMob(m));
+            return true;
+        }
         // initialize(): followRange.addModifier("Random spawn bonus", nextGaussian * 0.05, operation 1)
         let sheep = matches!(&self.entity_map[&id], Entity::PathMob(m) if m.kind == MobKind::Sheep);
         let color = if sheep { Some(crate::populate::sheep_color(self)) } else { None };
@@ -336,6 +340,11 @@ impl World {
         let (x, y, z) = (floor_d(b.x), floor_d(b.shape.min_y), floor_d(b.z));
         match e {
             Entity::PathMob(m) if m.kind == MobKind::Squid => b.y > 45.0 && b.y < 63.0 && self.is_unobstructed_pub(&b.shape),
+            // OcelotEntity.canSpawn
+            Entity::PathMob(m) if m.kind == MobKind::Ocelot => {
+                let _ = m;
+                self.ocelot_can_spawn(&b)
+            }
             // SilverfishEntity.canSpawn: MonsterEntity.canSpawn (its light check always passes), and no player within 5
             Entity::PathMob(m) if m.kind == MobKind::Silverfish => {
                 self.difficulty > 0

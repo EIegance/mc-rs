@@ -923,7 +923,8 @@ pub enum Goal {
     AnimalBreed { speed: f64, mate: Option<u64>, timer: i32 },
     /// `TemptGoal(mob, speed, item, false)`: the player it follows (an entity id), where that player was when it
     /// started, the navigation's float flag it put aside.
-    Tempt { delay: i32, speed: f64, item: i32, player: Option<u64>, target: (f64, f64, f64), active: bool, in_water: bool },
+    /// With `scared` (`scaredByMovement`) it also gives up when the player moves or turns: `look` is the player's pitch and yaw.
+    Tempt { delay: i32, speed: f64, item: i32, player: Option<u64>, target: (f64, f64, f64), active: bool, in_water: bool, scared: bool, look: (f64, f64) },
     /// `FollowParentGoal(child, speed)`: the parent (an entity id) and the path delay.
     FollowParent { speed: f64, parent: Option<u64>, delay: i32 },
     WanderAround { speed: f64, target: (f64, f64, f64) },
@@ -947,8 +948,10 @@ pub enum Goal {
     EscapeSunlight { target: (f64, f64, f64) },
     /// `CreeperIgniteGoal`: the target it took in `start`.
     CreeperIgnite { target: Option<u64> },
-    /// `FleeEntityGoal(OcelotEntity)`.
-    FleeOcelot,
+    /// `OcelotSitOnBlockGoal(ocelot, speed)`: the timers, the stay time, the block it sits on.
+    OcelotSitOnBlock { speed: f64, timer: i32, sitting_timer: i32, max_stay_time: i32, target: (i32, i32, i32) },
+    /// `AttackGoal(mob)` (an ocelot's): the attack target taken in `canStart`, the attack cooldown.
+    CatAttack { target: Option<u64>, cooldown: i32 },
     /// `HorseBondWithPlayerGoal` (only starts with a rider): the spot it runs to.
     HorseBond { target: (f64, f64, f64) },
     /// `SitGoal` (controls 5).
@@ -959,8 +962,9 @@ pub enum Goal {
     FollowOwner { speed: f64, min_distance: f32, max_distance: f32, owner: Option<u64>, update_timer: i32, in_water: bool },
     /// `WolfBegGoal(wolf, distance)`: the player and the timer.
     WolfBeg { distance: f32, player: Option<u64>, timer: i32 },
-    /// `FleeEntityGoal(villager, ZombieEntity.class, range, slow, fast)`: the zombie and the path `canStart` found.
-    FleeZombie { range: f32, slow: f64, fast: f64, target: Option<u64>, path: Option<crate::world::ai::Path> },
+    /// `FleeEntityGoal(mob, class, range, slow, fast)` (a villager's from zombies, a creeper's from ocelots, an ocelot's from players):
+    /// the entity run from and the path `canStart` found.
+    FleeZombie { class: FleeClass, range: f32, slow: f64, fast: f64, target: Option<u64>, path: Option<crate::world::ai::Path> },
     /// `StopFollowingCustomerGoal` (the trade goal; controls 5).
     StopFollowingCustomer,
     /// `StayIndoorsGoal`: the door it took and the spot it last left (`x`, `y` is the z).
@@ -985,6 +989,17 @@ pub enum Goal {
     /// `LookAtEntityGoal` / `GoToEntityGoal` (controls 3) / `LookAtCustomerGoal`: the class looked for, the range, the chance,
     /// the entity looked at and the look timer.
     LookAtEntity { class: LookClass, range: f32, chance: f32, controls: i32, target: Option<u64>, look_time: i32 },
+}
+
+/// What a `FleeEntityGoal` runs from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FleeClass {
+    /// `ZombieEntity.class` (a zombie pigman is one too).
+    Zombie,
+    /// `OcelotEntity.class`.
+    Ocelot,
+    /// `PlayerEntity.class`.
+    Player,
 }
 
 /// The class a `LookAtEntityGoal` looks for.
@@ -1030,13 +1045,13 @@ impl Goal {
             | Goal::WanderThroughVillageAtNight { .. }
             | Goal::EscapeSunlight { .. }
             | Goal::CreeperIgnite { .. }
-            | Goal::FleeOcelot => 1,
-            Goal::Sit | Goal::Pounce { .. } => 5,
+            => 1,
+            Goal::Sit | Goal::Pounce { .. } | Goal::OcelotSitOnBlock { .. } => 5,
             Goal::HorseBond { .. } => 1,
             Goal::WolfBeg { .. } => 2,
             Goal::FollowOwner { .. } => 3,
             Goal::PlayerControl { .. } | Goal::EatGrass { .. } => 7,
-            Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. } => 3,
+            Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. } | Goal::CatAttack { .. } => 3,
             Goal::FollowParent { .. } | Goal::BreakDoor { .. } | Goal::AvoidSunlight => 0,
             Goal::LookAtPlayer { .. } => 2,
             Goal::FleeZombie { .. } | Goal::StayIndoors { .. } | Goal::WanderThroughVillage { .. } | Goal::FormCaravan { .. } => 1,
@@ -1055,6 +1070,7 @@ pub enum TargetKind {
     Player,
     Villager,
     Sheep,
+    Chicken,
     /// `MobEntity` filtered by `Monster.FILTER` (a golem's).
     Monster,
 }
@@ -1923,6 +1939,8 @@ pub struct LivingBase {
     /// flags describe the damage being taken (set by its source, cleared when it is applied).
     pub is_witch: bool,
     pub damage_magic: bool,
+    /// `OcelotEntity.takeDamage` stops the sitting (like a wolf's).
+    pub is_ocelot: bool,
     /// The maximum health attribute's base when it has modifiers (a leader zombie's "Leader zombie bonus"), and those
     /// modifiers; `max_health` is the computed value.
     pub health_base: Option<f64>,
@@ -2165,6 +2183,7 @@ impl LivingBase {
             max_health_dirty: false,
             is_witch: false,
             damage_magic: false,
+            is_ocelot: false,
             health_base: None,
             health_mods: Vec::new(),
             kb_resist: 0.0,

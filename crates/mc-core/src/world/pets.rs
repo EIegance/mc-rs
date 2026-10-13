@@ -286,7 +286,7 @@ impl World {
     // ---- goals
 
     /// `squaredDistanceTo(other)` between the goal's mob and another living entity.
-    fn dist2_to(&self, e: &EntityBase, other: u64) -> f64 {
+    pub(super) fn dist2_to(&self, e: &EntityBase, other: u64) -> f64 {
         let (tx, ty, tz, ..) = self.target_body(other).expect("the entity a pet goal follows left the world: not ported");
         let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
         dx * dx + dy * dy + dz * dz
