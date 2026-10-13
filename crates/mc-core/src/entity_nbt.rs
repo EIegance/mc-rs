@@ -199,6 +199,10 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
     if b.removed || matches!(e, Entity::Thrown(t) if t.kind == ThrownKind::Egg) {
         return None;
     }
+    // writeNbtIfNotMount (the chunk's save): an entity somebody rides is not written
+    if b.rider.is_some() {
+        return None;
+    }
     let mut n = NbtCompound::new();
     n.put("id", Nbt::String(js(save_id(e))));
     n.put("Pos", doubles(&[b.x, b.y + b.eye_height_sneak_offset as f64, b.z]));
@@ -543,6 +547,7 @@ impl World {
     /// adds it (`add_loaded_entity`).
     pub fn read_entity(&mut self, n: &NbtCompound) -> Option<Entity> {
         let id = get_string(n, "id").ok()?.to_string();
+        assert!(!n.contains("Riding"), "an entity riding another (the Riding compound) is not ported");
         let seed = self.entity_randoms;
         let mut last = [0.0f64; 3];
         let (entity, pitch_yaw) = match id.as_str() {
