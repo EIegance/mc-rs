@@ -7,7 +7,7 @@
 use mc_core::biome::Biome;
 use mc_core::block;
 use mc_core::chunk::Chunk;
-use render_gl::{gl, Image, Texture};
+use render_gl::{gl, Image, Tesselator, Texture};
 use std::collections::HashMap;
 
 /// Slots per atlas row; slots are 16x16 pixels.
@@ -89,6 +89,8 @@ pub struct Vertex {
     pub pos: [f32; 3],
     pub uv: [f32; 2],
     pub color: [u8; 4],
+    /// The lightmap coordinate (`skyLight << 20 | blockLight << 4`, as `WorldView.getLightColor`).
+    pub brightness: i32,
 }
 
 pub struct SectionMesh {
@@ -128,20 +130,22 @@ impl View<'_> {
         self.chunk(x, z).map(|c| c.get_block(x & 15, y, z & 15))
     }
 
-    /// `max(skyLight, blockLight)` at a position (daytime: no sky darkening).
+    /// `WorldRegion.getLightColor(x, y, z, 0)`: `skyLight << 20 | blockLight << 4` at a position (the lightmap
+    /// texture darkens the sky light by the time of day). Outside the loaded area and above the world: full sky light.
     fn light(&self, x: i32, y: i32, z: i32) -> i32 {
-        if y >= 256 {
-            return 15;
-        }
-        if y < 0 {
-            return 0;
-        }
-        let Some(c) = self.chunk(x, z) else { return 15 };
+        let y = y.clamp(0, 255);
+        let Some(c) = self.chunk(x, z) else { return 15 << 20 };
         match &c.sections[(y >> 4) as usize] {
-            None => 15,
+            None => {
+                if c.has_sky_access_at(x & 15, y, z & 15) {
+                    15 << 20
+                } else {
+                    0
+                }
+            }
             Some(s) => {
-                let sky = if s.sky_light.is_some() { s.get_sky_light(x & 15, y & 15, z & 15) } else { 15 };
-                sky.max(s.get_block_light(x & 15, y & 15, z & 15))
+                let sky = if s.sky_light.is_some() { s.get_sky_light(x & 15, y & 15, z & 15) } else { 0 };
+                sky << 20 | s.get_block_light(x & 15, y & 15, z & 15) << 4
             }
         }
     }
@@ -212,13 +216,6 @@ impl View<'_> {
 const DIRS: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
 /// Face shading (`BlockRenderer`): bottom 0.5, top 1.0, z faces 0.8, x faces 0.6.
 const SHADE: [f32; 6] = [0.5, 1.0, 0.8, 0.8, 0.6, 0.6];
-
-/// `lightBrightnessTable` (overworld, no ambient light) mapped to the day-time lightmap.
-fn brightness(level: i32) -> f32 {
-    let f = 1.0 - level as f32 / 15.0;
-    let b = (1.0 - f) / (f * 3.0 + 1.0);
-    b * 0.95 + 0.05
-}
 
 enum Model {
     Cube { tex: [&'static str; 6], tint: [Tint; 6], shape: [f32; 6] },
@@ -541,7 +538,7 @@ struct Out<'a> {
 
 impl Out<'_> {
     #[allow(clippy::too_many_arguments)]
-    fn quad(&mut self, pass: usize, tex: &str, corners: [[f32; 3]; 4], uvs: [(f32, f32); 4], origin: [f32; 3], color: [f32; 3], alpha: u8) {
+    fn quad(&mut self, pass: usize, tex: &str, corners: [[f32; 3]; 4], uvs: [(f32, f32); 4], origin: [f32; 3], color: [f32; 3], alpha: u8, brightness: i32) {
         let (u0, v0, u1, v1) = AtlasLayout::uv(self.layout.slot(tex));
         let c = [(color[0] * 255.0) as u8, (color[1] * 255.0) as u8, (color[2] * 255.0) as u8, alpha];
         for (p, (u, v)) in corners.iter().zip(uvs) {
@@ -549,6 +546,7 @@ impl Out<'_> {
                 pos: [p[0] + origin[0], p[1] + origin[1], p[2] + origin[2]],
                 uv: [u0 + (u1 - u0) * u, v0 + (v1 - v0) * v],
                 color: c,
+                brightness,
             });
         }
     }
@@ -588,14 +586,14 @@ fn emit_cube(
             continue;
         }
         let light = if at_edge { view.light(x + dx, y + dy, z + dz) } else { view.light(x, y, z) };
-        let f = SHADE[d] * brightness(light);
+        let f = SHADE[d];
         let tc = view.tint(tint[d], x, z);
         let corners = face_quad(d, shape);
         let uvs = corners.map(|p| face_uv(d, p));
-        out.quad(pass, tex[d], corners, uvs, origin, rgb(tc, f), if translucent { 200 } else { 255 });
+        out.quad(pass, tex[d], corners, uvs, origin, rgb(tc, f), if translucent { 200 } else { 255 }, light);
         if id == 2 && d >= 2 && view.fancy {
             let g = view.tint(Tint::Grass, x, z);
-            out.quad(0, "grass_side_overlay", corners, uvs, origin, rgb(g, f), 255);
+            out.quad(0, "grass_side_overlay", corners, uvs, origin, rgb(g, f), 255, light);
         }
     }
 }
@@ -628,28 +626,28 @@ fn mesh_section(view: &View, layout: &mut AtlasLayout, cx: i32, sy: i32, cz: i32
                         }
                     }
                     Model::Cross { tex, tint } => {
-                        let f = brightness(view.light(x, y, z));
-                        let c = rgb(view.tint(tint, x, z), f);
+                        let light = view.light(x, y, z);
+                        let c = rgb(view.tint(tint, x, z), 1.0);
                         let (a, b) = (0.5 - 0.45, 0.5 + 0.45);
                         let q1 = [[a, 1.0, a], [a, 0.0, a], [b, 0.0, b], [b, 1.0, b]];
                         let q2 = [[a, 1.0, b], [a, 0.0, b], [b, 0.0, a], [b, 1.0, a]];
                         let uv = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)];
                         for q in [q1, q2] {
-                            out.quad(0, tex, q, uv, origin, c, 255);
+                            out.quad(0, tex, q, uv, origin, c, 255, light);
                             let mut r = q;
                             r.reverse();
                             let mut ruv = uv;
                             ruv.reverse();
-                            out.quad(0, tex, r, ruv, origin, c, 255);
+                            out.quad(0, tex, r, ruv, origin, c, 255, light);
                         }
                     }
                     Model::Flat { tex, tint } => {
-                        let f = brightness(view.light(x, y, z));
-                        let c = rgb(view.tint(tint, x, z), f);
+                        let light = view.light(x, y, z);
+                        let c = rgb(view.tint(tint, x, z), 1.0);
                         let h = 0.0625 / 4.0;
                         let q = [[1.0, h, 1.0], [1.0, h, 0.0], [0.0, h, 0.0], [0.0, h, 1.0]];
                         let uv = q.map(|p| (p[0], p[2]));
-                        out.quad(0, tex, q, uv, origin, c, 255);
+                        out.quad(0, tex, q, uv, origin, c, 255, light);
                     }
                     Model::Liquid { tex, tint } => {
                         let level = if meta >= 8 { 0 } else { meta };
@@ -667,11 +665,11 @@ fn mesh_section(view: &View, layout: &mut AtlasLayout, cx: i32, sy: i32, cz: i32
                                 continue;
                             }
                             let light = view.light(x + dx, y + dy, z + dz).max(view.light(x, y, z));
-                            let f = SHADE[d] * brightness(light);
+                            let f = SHADE[d];
                             let tc = view.tint(tint, x, z);
                             let corners = face_quad(d, shape);
                             let uvs = corners.map(|p| face_uv(d, p));
-                            out.quad(pass, tex, corners, uvs, origin, rgb(tc, f), if translucent { 190 } else { 255 });
+                            out.quad(pass, tex, corners, uvs, origin, rgb(tc, f), if translucent { 190 } else { 255 }, light);
                         }
                     }
                 }
@@ -718,9 +716,11 @@ pub struct WorldRenderer {
     sections: HashMap<(i32, i32, i32), [u32; 2]>,
 }
 
-/// Compiles the passes of a section mesh into display lists (0: none).
+/// Compiles the passes of a section mesh into display lists (0: none): the tesselator's vertex arrays with the
+/// colour, texture and lightmap coordinates, as `RenderChunk.compile`.
 fn compile(m: &SectionMesh) -> [u32; 2] {
     let mut lists = [0u32; 2];
+    let mut t = Tesselator::new();
     for (p, verts) in m.passes.iter().enumerate() {
         if verts.is_empty() {
             continue;
@@ -728,13 +728,13 @@ fn compile(m: &SectionMesh) -> [u32; 2] {
         unsafe {
             let id = gl::GenLists(1);
             gl::NewList(id, gl::COMPILE);
-            gl::Begin(gl::QUADS);
+            t.begin();
             for v in verts {
-                gl::Color4ub(v.color[0], v.color[1], v.color[2], v.color[3]);
-                gl::TexCoord2f(v.uv[0], v.uv[1]);
-                gl::Vertex3f(v.pos[0], v.pos[1], v.pos[2]);
+                t.color_i(v.color[0] as i32, v.color[1] as i32, v.color[2] as i32, v.color[3] as i32);
+                t.brightness(v.brightness);
+                t.vertex_uv(v.pos[0] as f64, v.pos[1] as f64, v.pos[2] as f64, v.uv[0] as f64, v.uv[1] as f64);
             }
-            gl::End();
+            t.end();
             gl::EndList();
             lists[p] = id;
         }
@@ -799,35 +799,30 @@ impl WorldRenderer {
         self.atlas.0
     }
 
-    /// Draws the sections within `far` blocks of the camera (pass 0 with alpha test, then pass 1 blended).
-    pub fn render(&self, cam: (f64, f64, f64), far: f64) {
+    /// Draws one pass (0 opaque and cut-out, 1 translucent) of the sections within `far` blocks of the camera with
+    /// the GL state the caller set up (`WorldRenderer.render(camera, layer)`); returns how many lists were drawn.
+    pub fn render_pass(&self, cam: (f64, f64, f64), far: f64, pass: usize) -> i32 {
         self.atlas.bind();
         let reach = far + 24.0;
-        for pass in 0..2 {
-            if pass == 1 {
-                unsafe {
-                    gl::Enable(gl::BLEND);
-                    gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
-                }
+        let mut drawn = 0;
+        for (&(cx, sy, cz), lists) in &self.sections {
+            if lists[pass] == 0 {
+                continue;
             }
-            for (&(cx, sy, cz), lists) in &self.sections {
-                if lists[pass] == 0 {
-                    continue;
-                }
-                let (ox, oy, oz) = ((cx * 16) as f64, (sy * 16) as f64, (cz * 16) as f64);
-                let (dx, dz) = (ox + 8.0 - cam.0, oz + 8.0 - cam.2);
-                if dx.abs() > reach || dz.abs() > reach {
-                    continue;
-                }
-                unsafe {
-                    gl::PushMatrix();
-                    gl::Translated(ox - cam.0, oy - cam.1, oz - cam.2);
-                    gl::CallList(lists[pass]);
-                    gl::PopMatrix();
-                }
+            let (ox, oy, oz) = ((cx * 16) as f64, (sy * 16) as f64, (cz * 16) as f64);
+            let (dx, dz) = (ox + 8.0 - cam.0, oz + 8.0 - cam.2);
+            if dx.abs() > reach || dz.abs() > reach {
+                continue;
             }
+            unsafe {
+                gl::PushMatrix();
+                gl::Translated(ox - cam.0, oy - cam.1, oz - cam.2);
+                gl::CallList(lists[pass]);
+                gl::PopMatrix();
+            }
+            drawn += 1;
         }
-        unsafe { gl::Disable(gl::BLEND) };
+        drawn
     }
 }
 

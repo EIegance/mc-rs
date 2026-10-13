@@ -17,26 +17,26 @@ pub fn load(loader: impl FnMut(&'static str) -> *const std::ffi::c_void) {
     gl::load_with(loader);
 }
 
-/// `Tesselator.INSTANCE`: buffers one primitive batch (`begin(mode)` .. `end()`), with optional per-vertex colour
-/// and texture coordinates, then draws it. Vanilla draws with vertex arrays; this draws the same vertices in
-/// immediate mode and restores the current colour afterwards (a colour array leaves it unchanged in practice).
+/// `Tesselator.INSTANCE`: buffers one primitive batch (`begin(mode)` .. `end()`) in vanilla's interleaved layout -
+/// 32 bytes per vertex: position (3 floats), texture coordinates (2 floats), colour (4 unsigned bytes), normal
+/// (3 signed bytes), the lightmap coordinate (2 shorts: block light, sky light) - and draws it with vertex arrays
+/// (`glDrawArrays`) exactly as the original does, so the GL converts the very same bytes.
 pub struct Tesselator {
+    buf: Vec<u32>,
+    vertex_count: i32,
     mode: u32,
-    drawing: bool,
-    has_color: bool,
-    has_texture: bool,
-    color: [u8; 4],
+    tesselating: bool,
+    colored: bool,
+    textured: bool,
+    has_brightness: bool,
+    has_normals: bool,
+    uncolored: bool,
     u: f64,
     v: f64,
+    brightness: i32,
+    color: u32,
+    normals: u32,
     offset: (f64, f64, f64),
-    vertices: Vec<Vertex>,
-}
-
-#[derive(Clone, Copy)]
-struct Vertex {
-    pos: [f32; 3],
-    uv: [f32; 2],
-    color: [u8; 4],
 }
 
 impl Default for Tesselator {
@@ -48,15 +48,21 @@ impl Default for Tesselator {
 impl Tesselator {
     pub fn new() -> Self {
         Self {
+            buf: Vec::new(),
+            vertex_count: 0,
             mode: gl::QUADS,
-            drawing: false,
-            has_color: false,
-            has_texture: false,
-            color: [255; 4],
+            tesselating: false,
+            colored: false,
+            textured: false,
+            has_brightness: false,
+            has_normals: false,
+            uncolored: false,
             u: 0.0,
             v: 0.0,
+            brightness: 0,
+            color: 0,
+            normals: 0,
             offset: (0.0, 0.0, 0.0),
-            vertices: Vec::new(),
         }
     }
 
@@ -65,14 +71,31 @@ impl Tesselator {
         self.begin_mode(gl::QUADS);
     }
 
-    /// `begin(mode)`: resets the colour and texture flags.
+    /// `begin(mode)`: resets the colour, texture, brightness and normal flags.
     pub fn begin_mode(&mut self, mode: u32) {
-        assert!(!self.drawing, "Already tesselating!");
-        self.drawing = true;
+        assert!(!self.tesselating, "Already tesselating!");
+        self.tesselating = true;
+        self.buf.clear();
+        self.vertex_count = 0;
         self.mode = mode;
-        self.has_color = false;
-        self.has_texture = false;
-        self.vertices.clear();
+        self.has_normals = false;
+        self.colored = false;
+        self.textured = false;
+        self.has_brightness = false;
+        self.uncolored = false;
+    }
+
+    /// `texture(u, v)`.
+    pub fn texture(&mut self, u: f64, v: f64) {
+        self.textured = true;
+        self.u = u;
+        self.v = v;
+    }
+
+    /// `brightness(int)`: the lightmap coordinate (`skyLight << 20 | blockLight << 4`), two `GL_SHORT`s on unit 1.
+    pub fn brightness(&mut self, brightness: i32) {
+        self.has_brightness = true;
+        self.brightness = brightness;
     }
 
     /// `color(int rgb)` = alpha 255.
@@ -85,68 +108,214 @@ impl Tesselator {
         self.color_i(rgb >> 16 & 0xFF, rgb >> 8 & 0xFF, rgb & 0xFF, alpha);
     }
 
-    /// `color(float r, float g, float b, float a)` -> `(int)(r * 255.0F)` ...
+    /// `color(float r, float g, float b)` -> `(int)(r * 255.0F)` ...
+    pub fn color_f3(&mut self, r: f32, g: f32, b: f32) {
+        self.color_i((r * 255.0) as i32, (g * 255.0) as i32, (b * 255.0) as i32, 255);
+    }
+
+    /// `color(float r, float g, float b, float a)`.
     pub fn color_f(&mut self, r: f32, g: f32, b: f32, a: f32) {
         self.color_i((r * 255.0) as i32, (g * 255.0) as i32, (b * 255.0) as i32, (a * 255.0) as i32);
     }
 
-    /// `color(int r, int g, int b, int a)`: clamped to 0..255; ignored outside `begin` .. `end` (vanilla's `begin`
-    /// resets it anyway).
+    /// `color(int r, int g, int b, int a)`: clamped to 0..255; ignored after `uncolored()`.
     pub fn color_i(&mut self, r: i32, g: i32, b: i32, a: i32) {
-        let c = |v: i32| v.clamp(0, 255) as u8;
-        self.has_color = true;
-        self.color = [c(r), c(g), c(b), c(a)];
+        if self.uncolored {
+            return;
+        }
+        let c = |v: i32| v.clamp(0, 255) as u32;
+        self.colored = true;
+        // little endian: the bytes r, g, b, a in memory
+        self.color = c(a) << 24 | c(b) << 16 | c(g) << 8 | c(r);
     }
 
-    /// `offset(x, y, z)`: added to every vertex.
+    /// `uncolored()`: later colour calls are ignored for this batch.
+    pub fn uncolored(&mut self) {
+        self.uncolored = true;
+    }
+
+    /// `normal(x, y, z)`: three signed bytes.
+    pub fn normal(&mut self, x: f32, y: f32, z: f32) {
+        self.has_normals = true;
+        let (a, b, c) = ((x * 127.0) as i8 as u32, (y * 127.0) as i8 as u32, (z * 127.0) as i8 as u32);
+        self.normals = a & 255 | (b & 255) << 8 | (c & 255) << 16;
+    }
+
+    /// `offset(x, y, z)`: added to every vertex (in double precision, before the float conversion).
     pub fn offset(&mut self, x: f64, y: f64, z: f64) {
         self.offset = (x, y, z);
     }
 
+    /// `addOffset(x, y, z)`.
+    pub fn add_offset(&mut self, x: f32, y: f32, z: f32) {
+        self.offset.0 += x as f64;
+        self.offset.1 += y as f64;
+        self.offset.2 += z as f64;
+    }
+
     /// `vertex(x, y, z, u, v)`.
     pub fn vertex_uv(&mut self, x: f64, y: f64, z: f64, u: f64, v: f64) {
-        self.has_texture = true;
-        self.u = u;
-        self.v = v;
+        self.texture(u, v);
         self.vertex(x, y, z);
     }
 
     /// `vertex(x, y, z)`.
     pub fn vertex(&mut self, x: f64, y: f64, z: f64) {
-        self.vertices.push(Vertex {
-            pos: [(x + self.offset.0) as f32, (y + self.offset.1) as f32, (z + self.offset.2) as f32],
-            uv: [self.u as f32, self.v as f32],
-            color: self.color,
-        });
+        let mut v = [0u32; 8];
+        if self.textured {
+            v[3] = (self.u as f32).to_bits();
+            v[4] = (self.v as f32).to_bits();
+        }
+        if self.has_brightness {
+            v[7] = self.brightness as u32;
+        }
+        if self.colored {
+            v[5] = self.color;
+        }
+        if self.has_normals {
+            v[6] = self.normals;
+        }
+        v[0] = ((x + self.offset.0) as f32).to_bits();
+        v[1] = ((y + self.offset.1) as f32).to_bits();
+        v[2] = ((z + self.offset.2) as f32).to_bits();
+        self.buf.extend_from_slice(&v);
+        self.vertex_count += 1;
     }
 
-    /// `end()` (vanilla `draw()`).
-    pub fn end(&mut self) {
-        assert!(self.drawing, "Not tesselating!");
-        self.drawing = false;
-        unsafe {
-            let mut saved = [0f32; 4];
-            if self.has_color {
-                gl::GetFloatv(gl::CURRENT_COLOR, saved.as_mut_ptr());
-            }
-            gl::Begin(self.mode);
-            for v in &self.vertices {
-                if self.has_color {
-                    gl::Color4ub(v.color[0], v.color[1], v.color[2], v.color[3]);
+    /// `end()` (vanilla `draw()`): draws the batch with vertex arrays and returns the bytes it held.
+    pub fn end(&mut self) -> i32 {
+        assert!(self.tesselating, "Not tesselating!");
+        self.tesselating = false;
+        if self.vertex_count > 0 {
+            let base = self.buf.as_ptr() as *const u8;
+            unsafe {
+                if self.textured {
+                    gl::TexCoordPointer(2, gl::FLOAT, 32, base.add(12) as *const _);
+                    gl::EnableClientState(gl::TEXTURE_COORD_ARRAY);
                 }
-                if self.has_texture {
-                    gl::TexCoord2f(v.uv[0], v.uv[1]);
+                if self.has_brightness {
+                    gl::ClientActiveTexture(gl::TEXTURE1);
+                    gl::TexCoordPointer(2, gl::SHORT, 32, base.add(28) as *const _);
+                    gl::EnableClientState(gl::TEXTURE_COORD_ARRAY);
+                    gl::ClientActiveTexture(gl::TEXTURE0);
                 }
-                gl::Vertex3f(v.pos[0], v.pos[1], v.pos[2]);
-            }
-            gl::End();
-            if self.has_color {
-                gl::Color4f(saved[0], saved[1], saved[2], saved[3]);
+                if self.colored {
+                    gl::ColorPointer(4, gl::UNSIGNED_BYTE, 32, base.add(20) as *const _);
+                    gl::EnableClientState(gl::COLOR_ARRAY);
+                }
+                if self.has_normals {
+                    gl::NormalPointer(gl::BYTE, 32, base.add(24) as *const _);
+                    gl::EnableClientState(gl::NORMAL_ARRAY);
+                }
+                gl::VertexPointer(3, gl::FLOAT, 32, base as *const _);
+                gl::EnableClientState(gl::VERTEX_ARRAY);
+                gl::DrawArrays(self.mode, 0, self.vertex_count);
+                gl::DisableClientState(gl::VERTEX_ARRAY);
+                if self.textured {
+                    gl::DisableClientState(gl::TEXTURE_COORD_ARRAY);
+                }
+                if self.has_brightness {
+                    gl::ClientActiveTexture(gl::TEXTURE1);
+                    gl::DisableClientState(gl::TEXTURE_COORD_ARRAY);
+                    gl::ClientActiveTexture(gl::TEXTURE0);
+                }
+                if self.colored {
+                    gl::DisableClientState(gl::COLOR_ARRAY);
+                }
+                if self.has_normals {
+                    gl::DisableClientState(gl::NORMAL_ARRAY);
+                }
             }
         }
-        self.vertices.clear();
+        let bytes = self.buf.len() as i32 * 4;
+        self.buf.clear();
+        self.vertex_count = 0;
+        bytes
     }
 }
+
+/// The lightmap texture (`GameRenderer.lightmapTexture`, a 16 x 16 `DynamicTexture`): block light along x, sky
+/// light along y, sampled through texture unit 1.
+pub struct LightMapTexture(pub Texture);
+
+impl LightMapTexture {
+    pub fn new() -> Self {
+        Self(Texture::blank(16, 16))
+    }
+
+    /// `DynamicTexture.upload()`: the ARGB pixels as `GL_BGRA` / `GL_UNSIGNED_INT_8_8_8_8_REV`.
+    pub fn upload(&self, pixels: &[u32; 256]) {
+        unsafe {
+            gl::BindTexture(gl::TEXTURE_2D, self.0 .0);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST as i32);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST as i32);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::REPEAT as i32);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::REPEAT as i32);
+            gl::TexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 16, 16, gl::BGRA, gl::UNSIGNED_INT_8_8_8_8_REV, pixels.as_ptr() as *const _);
+        }
+    }
+
+    /// `GameRenderer.enableLightMap`: unit 1 with the texture matrix scale 1/256 and translate 8 (so a coordinate
+    /// `16 * level + 8` lands on the texel centre), linear filtering, clamped, texturing on; back to unit 0.
+    pub fn enable(&self) {
+        unsafe {
+            gl::ActiveTexture(gl::TEXTURE1);
+            gl::MatrixMode(gl::TEXTURE);
+            gl::LoadIdentity();
+            let s = 0.00390625f32;
+            gl::Scalef(s, s, s);
+            gl::Translatef(8.0, 8.0, 8.0);
+            gl::MatrixMode(gl::MODELVIEW);
+            gl::BindTexture(gl::TEXTURE_2D, self.0 .0);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as i32);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::LINEAR as i32);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as i32);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::LINEAR as i32);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP as i32);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP as i32);
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            gl::Enable(gl::TEXTURE_2D);
+            gl::ActiveTexture(gl::TEXTURE0);
+        }
+    }
+
+    /// `GameRenderer.disableLightMap`.
+    pub fn disable() {
+        unsafe {
+            gl::ActiveTexture(gl::TEXTURE1);
+            gl::Disable(gl::TEXTURE_2D);
+            gl::ActiveTexture(gl::TEXTURE0);
+        }
+    }
+}
+
+impl Default for LightMapTexture {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `OpenGlHelper.setLightmapTextureCoords(GL_TEXTURE1, u, v)` (`glMultiTexCoord2f`).
+pub fn set_lightmap_coords(u: f32, v: f32) {
+    unsafe { gl::MultiTexCoord2f(gl::TEXTURE1, u, v) };
+}
+
+/// Whether the context exposes `GL_NV_fog_distance` (vanilla then asks for radial fog: `GL_EYE_RADIAL_NV`).
+pub fn has_nv_fog_distance() -> bool {
+    use std::sync::OnceLock;
+    static HAS: OnceLock<bool> = OnceLock::new();
+    *HAS.get_or_init(|| unsafe {
+        let p = gl::GetString(gl::EXTENSIONS);
+        if p.is_null() {
+            return false;
+        }
+        std::ffi::CStr::from_ptr(p as *const _).to_string_lossy().split(' ').any(|e| e == "GL_NV_fog_distance")
+    })
+}
+
+/// `GL_FOG_DISTANCE_MODE_NV` and `GL_EYE_RADIAL_NV`.
+pub const FOG_DISTANCE_MODE_NV: u32 = 0x855A;
+pub const EYE_RADIAL_NV: u32 = 0x855B;
 
 /// LWJGL `Project.gluPerspective(fovy, aspect, zNear, zFar)`: multiplies the current matrix.
 pub fn glu_perspective(fovy: f32, aspect: f32, z_near: f32, z_far: f32) {

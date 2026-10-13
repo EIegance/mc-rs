@@ -34,8 +34,8 @@ pub struct View<'a> {
     pub pitch: f32,
     /// `Options.fancyGraphics` (dropped items are extruded).
     pub fancy: bool,
-    /// The light factor (0..1) at an entity.
-    pub light: &'a dyn Fn(&EntityBase) -> f32,
+    /// `Entity.getLightLevel(tickDelta)` at an entity: `skyLight << 20 | blockLight << 4`, the lightmap coordinate.
+    pub light: &'a dyn Fn(&EntityBase) -> i32,
 }
 
 struct Renderers {
@@ -216,7 +216,11 @@ fn position(e: &Entity, partial: f32) -> (f64, f64, f64) {
 pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
     let p = position(e, v.partial);
     let d = (p.0 - v.cam.0, p.1 - v.cam.1, p.2 - v.cam.2);
-    let bright = (v.light)(e.base());
+    // LivingEntityRenderer.render / the other renderers: the entity's light level as the lightmap coordinate
+    // (OpenGlHelper.setLightmapTextureCoords); the vertex colour stays white
+    let level = (v.light)(e.base());
+    render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
+    let bright = 1.0f32;
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
     match e {
         Entity::PathMob(m) => {
@@ -321,7 +325,9 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
             };
             let eq = mob_equip(&m.living);
             // BlazeEntity / MagmaCubeEntity.getLightLevel: 15728880 (full bright)
-            let bright = if matches!(kind, Kind::Blaze | Kind::MagmaCube { .. }) { 1.0 } else { bright };
+            if matches!(kind, Kind::Blaze | Kind::MagmaCube { .. }) {
+                render_gl::set_lightmap_coords(240.0, 240.0);
+            }
             render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright, &eq);
         }
         Entity::Bat(b) => render_living(ctx, Kind::Bat { roosting: b.roosting }, &b.base, &b.living, false, d, v, bright, &Equip::default()),
@@ -714,6 +720,7 @@ fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, 
                 gl::Disable(gl::LIGHTING);
                 gl::Color4f(1.0, 1.0, 1.0, 1.0);
             }
+            render_gl::set_lightmap_coords(240.0, 240.0);
             r.spider_eyes.render(a, SCALE);
             unsafe { gl::Enable(gl::LIGHTING) };
         }
