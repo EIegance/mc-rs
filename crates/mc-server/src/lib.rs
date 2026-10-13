@@ -845,6 +845,7 @@ impl Server {
         });
         self.world.tick_server();
         self.world.tick_entities();
+        self.with_net(|net, world| net.process_transfers(world));
         self.with_net(|net, world| net.entity_map_tick(world));
         if self.net().has_other_dimension() {
             // the Nether takes the slot (and the Net with it) for its tick; its time is the overworld's, just ticked
@@ -858,6 +859,7 @@ impl Server {
             });
             self.world.tick_server();
             self.world.tick_entities();
+            self.with_net(|net, world| net.process_transfers(world));
             self.with_net(|net, world| net.entity_map_tick(world));
             self.with_net(|net, world| net.swap_world(world));
         }

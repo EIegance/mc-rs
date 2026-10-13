@@ -101,6 +101,7 @@ impl World {
     pub(super) fn bat_tick(&mut self, b: &mut BatEntity) {
         // LivingEntity.tick: Entity.tick (baseTick: MobEntity -> LivingEntity -> Entity)
         self.living_base_tick(&mut b.base, &mut b.living, Some(&mut b.roosting));
+        assert!(b.base.pending_dimension.is_none(), "a bat changing dimension is not ported");
         // MobEntity.baseTick: the ambient sound
         if b.living.is_alive(&b.base) {
             let delay = b.mob.ambient_sound_delay;
@@ -192,9 +193,12 @@ impl World {
         l.last_z = e.z;
         l.last_pitch = l.pitch;
         l.last_yaw = e.yaw;
-        // the portal timers (a mob that stood in a portal would change dimension: not ported). Not sprinting.
+        // the portal timers; a mob that stood in a portal changes dimension (the caller carries it over). Not sprinting.
         let change = Self::portal_step(e, false);
-        assert!(!change, "a mob changing dimension is not ported");
+        if change {
+            e.pending_dimension = Some(if self.dimension == -1 { 0 } else { -1 });
+            return;
+        }
         self.living_check_water(e, l);
         if e.on_fire_timer > 0 {
             if e.immune_to_fire {
@@ -1934,6 +1938,15 @@ impl World {
         }
         let breath_before = c.living.breath;
         self.living_base_tick(&mut c.base, &mut c.living, None);
+        if let Some(to) = c.base.pending_dimension.take() {
+            // Entity.changeDimension(to): `dimension` is the destination at once; the entity leaves this world (removed). The
+            // rest of its tick would run in the destination (and be thrown away with the old object): it is not run.
+            let mut old = c.clone();
+            old.base.dimension = to;
+            self.pending_transfers.push((Entity::PathMob(old), to));
+            c.base.removed = true;
+            return;
+        }
         // MobEntity.baseTick: the ambient sound (its pitch is drawn only if there is one: a creeper has none)
         if c.living.is_alive(&c.base) {
             let delay = c.mob.ambient_sound_delay;

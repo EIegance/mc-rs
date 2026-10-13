@@ -13,7 +13,15 @@ use crate::math_helper::{floor_d, sqrt_d};
 impl World {
     /// `ItemEntity.tick`.
     pub(super) fn item_tick(&mut self, it: &mut ItemEntity) {
-        self.small_base_tick(&mut it.base, &mut it.health);
+        if self.small_base_tick(&mut it.base, &mut it.health) {
+            // Entity.changeDimension: the item as it is now goes over, this one is removed
+            let to = if self.dimension == -1 { 0 } else { -1 };
+            let mut old = it.clone();
+            old.base.dimension = to;
+            self.pending_transfers.push((Entity::Item(old), to));
+            it.base.removed = true;
+            return;
+        }
         if it.pickup_delay > 0 {
             it.pickup_delay -= 1;
         }
@@ -23,8 +31,13 @@ impl World {
         let (x, z) = (it.base.x, it.base.z);
         it.base.no_clip = self.push_away_from(&mut it.base, &mut it.random, x, mid_y, z);
         let (vx, vy, vz) = (it.base.velocity_x, it.base.velocity_y, it.base.velocity_z);
-        let (damage, fizz) = self.move_entity(&mut it.base, vx, vy, vz, false);
-        for _ in damage {
+        let (damage, fizz) = self.move_entity_ex(&mut it.base, vx, vy, vz, false, true);
+        for op in damage {
+            if op == crate::entity::HazardOp::Portal {
+                // PortalBlock.onEntityCollision: Entity.onPortalCollision (facing from the position it came from)
+                it.base.on_portal_collision(lx, lz);
+                continue;
+            }
             small_take_damage(&mut it.base, &mut it.health, 1.0);
         }
         if fizz {
@@ -65,7 +78,11 @@ impl World {
     /// `Entity.baseTick` for an item: water drag (`ItemEntity.checkWaterCollisions`: the full box, and it does not
     /// set `inWater`), the fire timer (1 damage every 20 ticks), lava (4 damage, on fire for 15 s, fall distance
     /// halved), the void below y -64. (Portals: not ported; no sprint particles.)
-    pub(super) fn small_base_tick(&mut self, base: &mut crate::entity::EntityBase, health: &mut i32) {
+    pub(super) fn small_base_tick(&mut self, base: &mut crate::entity::EntityBase, health: &mut i32) -> bool {
+        // the portal step comes first: true when `changeDimension` is due (the tick ends there)
+        if Self::portal_step(base, false) {
+            return true;
+        }
         let shape = base.shape;
         self.apply_liquid_drag(&shape, Material::Water, base);
         if base.on_fire_timer > 0 {
@@ -95,6 +112,7 @@ impl World {
         }
         base.set_fire_flag(base.on_fire_timer > 0);
         base.first_tick = false;
+        false
     }
 
     /// `World.containsMaterial(box, material)` (no loaded check).

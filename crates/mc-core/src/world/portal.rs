@@ -9,6 +9,53 @@ pub(crate) const NETHER_PORTAL: i32 = 90;
 const OBSIDIAN: i32 = 49;
 const FIRE: i32 = 51;
 
+/// An entity the `PortalForcer` places (`findNetherPortal(entity, ...)` / `generateNetherPortal(entity)`): a player, a mob or an
+/// item - its box and motion, and `setPositionAndAngles`.
+pub trait PortalSubject {
+    fn base_mut(&mut self) -> &mut crate::entity::EntityBase;
+    fn pitch(&self) -> f32;
+    /// `Entity.setPositionAndAngles(x, y, z, yaw, pitch)`.
+    fn place(&mut self, x: f64, y: f64, z: f64, yaw: f32, pitch: f32);
+}
+
+impl PortalSubject for crate::entity::PlayerEntity {
+    fn base_mut(&mut self) -> &mut crate::entity::EntityBase {
+        &mut self.base
+    }
+    fn pitch(&self) -> f32 {
+        self.living.pitch
+    }
+    fn place(&mut self, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        World::set_position_and_angles(&mut self.base, &mut self.living, x, y, z, yaw, pitch);
+    }
+}
+
+impl PortalSubject for crate::entity::PathMob {
+    fn base_mut(&mut self) -> &mut crate::entity::EntityBase {
+        &mut self.base
+    }
+    fn pitch(&self) -> f32 {
+        self.living.pitch
+    }
+    fn place(&mut self, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        World::set_position_and_angles(&mut self.base, &mut self.living, x, y, z, yaw, pitch);
+    }
+}
+
+impl PortalSubject for crate::entity::ItemEntity {
+    fn base_mut(&mut self) -> &mut crate::entity::EntityBase {
+        &mut self.base
+    }
+    fn pitch(&self) -> f32 {
+        0.0
+    }
+    fn place(&mut self, x: f64, y: f64, z: f64, yaw: f32, _pitch: f32) {
+        let y = y + self.base.eye_height as f64;
+        self.base.yaw = yaw;
+        self.base.set_position(x, y, z);
+    }
+}
+
 /// `PortalForcer.PortalPos`: a portal found, remembered with the world time it was last used.
 #[derive(Clone, Debug)]
 pub struct PortalPos {
@@ -139,7 +186,7 @@ impl World {
 
     /// `PortalForcer.onDimensionChanged(entity, x, y, z, yaw)` for a player that arrived in this world (not the End):
     /// the nearest portal within 128 blocks takes it, else one is built (and found) at the nearest fitting place.
-    pub fn portal_on_dimension_changed(&mut self, p: &mut crate::entity::PlayerEntity, x: f64, y: f64, z: f64, yaw: f32) {
+    pub fn portal_on_dimension_changed<S: PortalSubject>(&mut self, p: &mut S, x: f64, y: f64, z: f64, yaw: f32) {
         assert!(self.dimension != 1, "arriving in the End is not ported");
         if !self.portal_find(p, x, y, z, yaw) {
             self.portal_generate(p);
@@ -148,7 +195,7 @@ impl World {
     }
 
     /// `PortalForcer.findNetherPortal(entity, x, y, z, yaw)`.
-    pub fn portal_find(&mut self, p: &mut crate::entity::PlayerEntity, _x: f64, _y: f64, _z: f64, yaw: f32) -> bool {
+    pub fn portal_find<S: PortalSubject>(&mut self, p: &mut S, _x: f64, _y: f64, _z: f64, yaw: f32) -> bool {
         const X_OFFSET: [i32; 4] = [0, -1, 0, 1];
         const Z_OFFSET: [i32; 4] = [1, 0, -1, 0];
         const OPPOSITE: [usize; 4] = [2, 3, 0, 1];
@@ -157,7 +204,10 @@ impl World {
         let range = 128;
         let mut best = -1.0f64;
         let (mut bx, mut by, mut bz) = (0, 0, 0);
-        let (ex, ey, ez) = (p.base.x, p.base.y, p.base.z);
+        let (ex, ey, ez) = {
+            let b = p.base_mut();
+            (b.x, b.y, b.z)
+        };
         let cx = crate::math_helper::floor_d(ex);
         let cz = crate::math_helper::floor_d(ez);
         let key = chunk_pos_to_long(cx, cz);
@@ -225,7 +275,7 @@ impl World {
         if self.get_block(ix, iy, iz + 1) == NETHER_PORTAL {
             dir = 1;
         }
-        let last = p.base.facing as usize;
+        let last = p.base_mut().facing as usize;
         if dir > -1 {
             let mut d = dir as usize;
             let mut a = ANTICLOCKWISE[d];
@@ -275,28 +325,33 @@ impl World {
                 m2 = -1.0;
                 m3 = 1.0;
             }
-            let vx = p.base.velocity_x;
-            let vz = p.base.velocity_z;
-            p.base.velocity_x = vx * m0 as f64 + vz * m3 as f64;
-            p.base.velocity_z = vx * m2 as f64 + vz * m1 as f64;
-            p.base.yaw = yaw - (last as i32 * 90) as f32 + (d as i32 * 90) as f32;
+            let b = p.base_mut();
+            let vx = b.velocity_x;
+            let vz = b.velocity_z;
+            b.velocity_x = vx * m0 as f64 + vz * m3 as f64;
+            b.velocity_z = vx * m2 as f64 + vz * m1 as f64;
+            b.yaw = yaw - (last as i32 * 90) as f32 + (d as i32 * 90) as f32;
         } else {
-            p.base.velocity_x = 0.0;
-            p.base.velocity_y = 0.0;
-            p.base.velocity_z = 0.0;
+            let b = p.base_mut();
+            b.velocity_x = 0.0;
+            b.velocity_y = 0.0;
+            b.velocity_z = 0.0;
         }
-        let (yaw, pitch) = (p.base.yaw, p.living.pitch);
-        Self::set_position_and_angles(&mut p.base, &mut p.living, fx, fy, fz, yaw, pitch);
+        let (yaw, pitch) = (p.base_mut().yaw, p.pitch());
+        p.place(fx, fy, fz, yaw, pitch);
         true
     }
 
     /// `PortalForcer.generateNetherPortal(entity)`: looks within 16 blocks for the nearest floor with room for a portal
     /// (two orientations, the three cells deep), else for room for one facing a single way, else makes a platform at
     /// the entity's column (y 70 to 118); then builds the frame with its portal blocks and updates the neighbours.
-    pub fn portal_generate(&mut self, p: &mut crate::entity::PlayerEntity) -> bool {
+    pub fn portal_generate<S: PortalSubject>(&mut self, p: &mut S) -> bool {
         let range = 16;
         let mut best = -1.0f64;
-        let (ex, ey, ez) = (p.base.x, p.base.y, p.base.z);
+        let (ex, ey, ez) = {
+            let b = p.base_mut();
+            (b.x, b.y, b.z)
+        };
         let ix = crate::math_helper::floor_d(ex);
         let iy = crate::math_helper::floor_d(ey);
         let iz = crate::math_helper::floor_d(ez);

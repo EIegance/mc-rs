@@ -62,6 +62,7 @@ mod horses;
 mod fire;
 mod portal;
 mod nether_mobs;
+pub use portal::PortalSubject;
 pub mod dimension;
 pub mod effects;
 pub mod pistons;
@@ -465,6 +466,9 @@ pub struct World {
     /// `Explosion.random` (`new Random()`, unseeded in vanilla: the fire an explosion starts is not reproducible; the oracle
     /// scenarios keep explosions away from solid ground so that it never rolls).
     pub explosion_random: JavaRandom,
+    /// Mobs and items whose `Entity.baseTick` called `changeDimension` this tick: the entity as it was then (its destination as
+    /// `dimension`), to be carried over by the server between the worlds' ticks.
+    pub pending_transfers: Vec<(crate::entity::Entity, i32)>,
     /// How many times a projectile hit an entity (statistics for the tests).
     pub projectile_entity_hits: u32,
     /// How many times a sheep ate grass (statistics for the tests).
@@ -645,6 +649,7 @@ impl World {
             torch_burnouts: 0,
             math_random: JavaRandom::new(0),
             explosion_random: JavaRandom::new(0x5DEECE66D),
+            pending_transfers: Vec::new(),
             projectile_entity_hits: 0,
             grass_eaten: 0,
             ignore_furnace_removal: false,

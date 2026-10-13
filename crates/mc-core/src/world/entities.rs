@@ -89,7 +89,18 @@ impl World {
         }
         // and its constructor's Math.random() calls were made (D73): they set the values the entity has when it is
         // added (an item's yaw and, unless the creator gave it a velocity, x / z velocity; a TNT's)
+        self.add_entity_constructed(e, true)
+    }
+
+    /// `World.addEntity` of an entity that already exists (one carried over from another world, or just read from NBT with
+    /// its constructor's effects made): the chunk check, the lists, the listeners; nothing is constructed.
+    pub fn add_existing_entity(&mut self, e: Entity) -> Option<u64> {
+        self.add_entity_constructed(e, false)
+    }
+
+    fn add_entity_constructed(&mut self, mut e: Entity, construct: bool) -> Option<u64> {
         match &mut e {
+            _ if !construct => {}
             Entity::Item(it) => {
                 let _bob = self.math_random.next_double();
                 it.base.yaw = (self.math_random.next_double() * 360.0) as f32;
@@ -547,6 +558,11 @@ impl World {
     /// Returns the damage the entity took on the way, in order (cactus 1, fire 1) - `takeDamage` is the caller's - and
     /// whether a burning entity was put out by water / rain (its fizz sound draws two `nextFloat` from its own Random).
     pub(super) fn move_entity(&mut self, e: &mut EntityBase, dx: f64, dy: f64, dz: f64, makes_steps: bool) -> (Vec<crate::entity::HazardOp>, bool) {
+        self.move_entity_ex(e, dx, dy, dz, makes_steps, false)
+    }
+
+    /// [`World::move_entity`]; with `portal_ok` a touch of a nether portal is returned (the caller calls `onPortalCollision`).
+    pub(super) fn move_entity_ex(&mut self, e: &mut EntityBase, dx: f64, dy: f64, dz: f64, makes_steps: bool, portal_ok: bool) -> (Vec<crate::entity::HazardOp>, bool) {
         if e.no_clip {
             Self::move_no_clip(e, dx, dy, dz);
             return (Vec::new(), false);
@@ -556,7 +572,7 @@ impl World {
         Self::move_zero_velocity(e, &m);
         assert!(!makes_steps, "step sounds / onSteppedOn not ported");
         let r = self.move_tail(e, false);
-        assert!(!r.0.contains(&crate::entity::HazardOp::Portal), "a non-living entity touching a nether portal is not ported");
+        assert!(portal_ok || !r.0.contains(&crate::entity::HazardOp::Portal), "a non-living entity but an item touching a nether portal is not ported");
         r
     }
 

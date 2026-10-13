@@ -249,6 +249,9 @@ pub struct EntityBase {
     pub on_fire_timer: i32,
     pub safe_on_fire_time: i32,
     pub immune_to_fire: bool,
+    /// `Entity.baseTick`'s portal step found `changeDimension(dimension)` due (a mob or an item): the entity's tick ends there and
+    /// the transfer follows ([`crate::world::World::pending_transfers`]).
+    pub pending_dimension: Option<i32>,
     /// `isInLava()` is false (a magma cube's override): no lava damage, no lava movement.
     pub lava_blind: bool,
     pub removed: bool,
@@ -322,6 +325,7 @@ impl EntityBase {
             on_fire_timer: 0,
             safe_on_fire_time: 1,
             immune_to_fire: false,
+            pending_dimension: None,
             lava_blind: false,
             removed: false,
             ticks: 0,

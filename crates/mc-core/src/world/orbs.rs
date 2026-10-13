@@ -11,7 +11,7 @@ use crate::math_helper::floor_d;
 impl World {
     /// `ExperienceOrbEntity.tick`.
     pub(super) fn orb_tick(&mut self, o: &mut XpOrbEntity) {
-        self.small_base_tick(&mut o.base, &mut o.health);
+        assert!(!self.small_base_tick(&mut o.base, &mut o.health), "an experience orb changing dimension is not ported");
         if o.pickup_delay > 0 {
             o.pickup_delay -= 1;
         }
