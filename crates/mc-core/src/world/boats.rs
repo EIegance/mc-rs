@@ -83,7 +83,7 @@ impl World {
         let mut var2 = 0.0f64;
         for k in 0..slices {
             let s = b.base.shape;
-            let y0 = s.min_y + (s.max_y - s.min_y) * (k + 0) as f64 / slices as f64 - 0.125;
+            let y0 = s.min_y + (s.max_y - s.min_y) * k as f64 / slices as f64 - 0.125;
             let y1 = s.min_y + (s.max_y - s.min_y) * (k + 1) as f64 / slices as f64 - 0.125;
             let bx = Aabb::new(s.min_x, y0, s.min_z, s.max_x, y1, s.max_z);
             if self.contains_liquid_material(&bx, Material::Water) {
@@ -175,12 +175,7 @@ impl World {
             var33 = ((mc_jvm::strict_trig::atan2(var12, var37) * 180.0 / std::f64::consts::PI) as f32) as f64;
         }
         let mut var14 = wrap_degrees_d(var33 - b.base.yaw as f64);
-        if var14 > 20.0 {
-            var14 = 20.0;
-        }
-        if var14 < -20.0 {
-            var14 = -20.0;
-        }
+        var14 = var14.clamp(-20.0, 20.0);
         b.base.yaw = (b.base.yaw as f64 + var14) as f32;
         b.base.yaw %= 360.0f32;
         b.pitch %= 360.0f32;
@@ -270,7 +265,7 @@ impl World {
 
     /// `BoatEntity.takeDamage(source, amount)`: the swing; past 40 (or at once for a creative player) the boat is
     /// destroyed: its rider put back on it, a boat item dropped (not for a creative player), removed.
-    pub fn boat_take_damage(&mut self, b: &mut BoatEntity, amount: f32, mut attacker: Option<&mut PlayerEntity>) -> bool {
+    pub fn boat_take_damage(&mut self, b: &mut BoatEntity, amount: f32, attacker: Option<&mut PlayerEntity>) -> bool {
         let creative = attacker.as_ref().is_some_and(|a| a.abilities.creative_mode);
         if b.base.invulnerable {
             return false;
@@ -282,7 +277,7 @@ impl World {
             b.base.damaged = true;
             if creative || b.damage > 40.0f32 {
                 if let Some(r) = b.base.rider {
-                    self.rider_remount(r, b.base.id, attacker.as_deref_mut());
+                    self.rider_remount(r, b.base.id, attacker);
                 }
                 if !creative {
                     let base = b.base.clone();

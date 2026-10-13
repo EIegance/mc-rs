@@ -406,8 +406,9 @@ impl World {
     }
 
     /// What a save leaves behind in the live stacks: `ItemStack.writeNbt` puts the stack's tag under "tag", which renames
-    /// it. Every saved entity's equipment and every saved item entity's stack (the entities of the loaded chunks) have
-    /// their tags renamed, so the equipment sync of the next tick sees a difference and sends the stacks again.
+    /// it. Every saved entity's equipment, every saved item entity's stack (the entities of the loaded chunks) and every
+    /// player's inventory have their tags renamed, so the equipment and menu syncs of the next tick see a difference and
+    /// send the stacks again.
     pub fn touch_saved_tags(&mut self) {
         let keys: Vec<(i32, i32)> = self.chunks.keys().copied().collect();
         for (cx, cz) in keys {
@@ -430,6 +431,12 @@ impl World {
                     Some(Entity::Item(it)) if !it.base.removed => {
                         if let Some(n) = it.stack.nbt.as_mut() {
                             n.name = mc_jvm::JString::from("tag");
+                        }
+                    }
+                    // a player's save data (`PlayerInventory.writeNbt`): the main slots and the armour (not the cursor)
+                    Some(Entity::Player(p)) if !p.base.removed => {
+                        for s in p.inventory.items.iter_mut().chain(p.inventory.armor.iter_mut()) {
+                            rename(s);
                         }
                     }
                     _ => {}

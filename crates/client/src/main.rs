@@ -26,6 +26,7 @@ mod item_render;
 mod keys;
 mod lang;
 mod mining;
+mod mob_models;
 mod multiplayer;
 mod options;
 mod options_screens;
@@ -494,7 +495,7 @@ impl App {
                         creative::set_selected_tab(t);
                     }
                     g.player.borrow_mut().creative = gui == "creative";
-                    if matches!(gui, "crafting" | "chest" | "doublechest" | "furnace" | "dispenser" | "dropper" | "hopper" | "enchant") {
+                    if matches!(gui, "crafting" | "chest" | "doublechest" | "furnace" | "dispenser" | "dropper" | "hopper" | "enchant" | "brewing" | "trade") {
                         // a container screen over a block built in front of the camera
                         g.player.borrow_mut().creative = false;
                         if let Some(g) = self.game.as_mut() {
@@ -708,6 +709,10 @@ impl App {
             let (score, hardcore) = (self.game.as_ref().map_or(0, |g| g.score()), ctx.world_hardcore);
             self.set_grab(false);
             self.handle(Action::Open(Box::new(death::DeathScreen::new(score, hardcore))), event_loop);
+        }
+        // a use that opened a container (scripted: `MC_SANDBOX_MOBS=trade`; a click is handled with the input)
+        if playing && self.game.as_mut().is_some_and(|g| g.take_screen_request()) {
+            self.open_container_screen(event_loop);
         }
         self.poll_loading(event_loop);
         self.sync_options();

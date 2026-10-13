@@ -318,6 +318,14 @@ impl NbtCompound {
         self.get(key).is_some()
     }
 
+    /// The compound child `key`, to change in place (`getCompound(key)` on an existing one).
+    pub fn get_compound_mut(&mut self, key: &str) -> Option<&mut NbtCompound> {
+        match self.map.get_mut(&JString::from(key)) {
+            Some(Nbt::Compound(c)) => Some(c),
+            _ => None,
+        }
+    }
+
     /// `put(key, element)` (and the typed `putX` helpers).
     pub fn put(&mut self, key: impl Into<JString>, tag: Nbt) {
         self.map.insert(key.into(), tag);

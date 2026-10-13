@@ -166,6 +166,9 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         155 => Drop::Item(155, if meta == 3 || meta == 4 { 2 } else { meta }),
         // OreBlock: nether quartz
         153 => Drop::Ore { item: 406, damage: 0, lapis: false, xp: Some((2, 5)) },
+        // BrewingStandBlock / CauldronBlock.getDropItem: their items
+        117 => Drop::Item(379, 0),
+        118 => Drop::Item(380, 0),
         other => panic!("dropItems of block {other} not ported yet"),
     }
 }

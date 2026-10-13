@@ -304,7 +304,7 @@ fn attr_modifiers(name: &str, l: &mc_core::entity::LivingBase, e: &Entity) -> Ve
     if name != "generic.movementSpeed" || matches!(e, Entity::Player(_)) {
         return Vec::new();
     }
-    l.speed_mods.iter().map(|m| AttrModifier { value: m.amount, operation: m.operation, id: m.id }).collect()
+    mc_core::entity::java_modifier_order(&l.speed_mods).iter().map(|m| AttrModifier { value: m.amount, operation: m.operation, id: m.id }).collect()
 }
 
 /// `java.util.HashMap` / `HashSet` bucket of an identity hash in a table of 16.
@@ -620,6 +620,16 @@ impl Net {
                     let tick = self.ticks;
                     let nid = self.players[i].network_id;
                     self.send(i, tick, &mc_net::packets_gen::EntityEvent { id: nid, event: status });
+                }
+            }
+            EntityEvent::PlayerMenuContents { player } => {
+                // ServerPlayerEntity.setMenu(playerMenu): the contents of menu 0 as they were, then the cursor
+                if let Some(i) = self.players.iter().position(|p| p.eid == player) {
+                    let tick = self.ticks;
+                    let (items, cursor) = world.menu_snapshots.pop_front().expect("a menu snapshot");
+                    let items = items.iter().map(|s| s.as_ref().map(net_item)).collect::<Vec<_>>();
+                    self.send(i, tick, &mc_net::packets::InventoryMenuContent { menuId: 0, items: Some(items) });
+                    self.send(i, tick, &mc_net::packets_gen::InventoryMenuSlotContent { menuId: -1, slot: -1, item: cursor.as_ref().map(net_item) });
                 }
             }
             EntityEvent::SelfEffect { player, effect, amplifier, duration } => {
@@ -1112,8 +1122,10 @@ impl Net {
                     ThrownKind::Snowball => 61,
                     ThrownKind::Egg => 62,
                     ThrownKind::EnderPearl => 65,
+                    ThrownKind::Potion => 73,
                 };
-                Box::new(add(type_, 0))
+                // a PotionEntity names its potion as the packet's data (non-zero: the velocity goes along)
+                Box::new(add(type_, if t.kind == ThrownKind::Potion { t.potion } else { 0 }))
             }
         }
     }
@@ -1375,7 +1387,7 @@ impl Net {
                 _ => None,
             };
             if let Some((base, mods)) = changed {
-                let modifiers = mods.iter().map(|m| AttrModifier { value: m.amount, operation: m.operation, id: m.id }).collect();
+                let modifiers = mc_core::entity::java_modifier_order(&mods).iter().map(|m| AttrModifier { value: m.amount, operation: m.operation, id: m.id }).collect();
                 let e = AttrEntry { id: js("generic.movementSpeed"), baseValue: base, modifiers };
                 match entries.iter().position(|x| x.id == js("generic.movementSpeed")) {
                     Some(i) => entries[i] = e,

@@ -1077,11 +1077,10 @@ impl World {
                             let snow = self.get_block(x, y + 1, z) == 78;
                             let s = if snow { &block::by_id(78).expect("registered").sounds } else { &b.sounds };
                             if snow || !b.material.props().liquid {
-                                if l.horse.is_some() {
-                                    let ty = l.horse.as_ref().expect("a horse").htype;
+                                if let Some(h) = l.horse.as_mut() {
+                                    let ty = h.htype;
                                     if e.rider.is_some() && ty != 1 && ty != 2 {
                                         // HorseBaseEntity.playStepSound with a rider: the gallop after five steps
-                                        let h = l.horse.as_mut().expect("a horse");
                                         h.sound_ticks += 1;
                                         let st = h.sound_ticks;
                                         if st > 5 && st % 3 == 0 {

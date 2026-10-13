@@ -230,6 +230,10 @@ pub trait Container {
     fn click_slot(&mut self, slot: Option<usize>, id: i32, click_data: i32, action: i32);
     fn render_menu_background(&mut self, ctx: &mut Ctx, delta: f32, mouse_x: i32, mouse_y: i32);
     fn render_labels(&mut self, _ctx: &mut Ctx, _mouse_x: i32, _mouse_y: i32) {}
+    /// `Screen.render`'s buttons (drawn before the slots; the screens with buttons of their own override this).
+    fn render_buttons(&mut self, _ctx: &mut Ctx, _mouse_x: i32, _mouse_y: i32) {}
+    /// What a subclass draws after `InventoryMenuScreen.render` (`VillagerScreen.render`'s offer items and tooltips).
+    fn render_overlay(&mut self, _ctx: &mut Ctx, _mouse_x: i32, _mouse_y: i32) {}
     /// `renderTooltip(ItemStack, x, y)`.
     fn render_item_tooltip(&mut self, ctx: &mut Ctx, stack: &ItemStack, x: i32, y: i32) {
         let lines = item_tooltip_lines(ctx, stack);
@@ -260,7 +264,8 @@ pub trait Container {
             gl::Disable(gl::LIGHTING);
             gl::Disable(gl::DEPTH_TEST);
         }
-        // super.render: no buttons
+        // super.render: the buttons
+        self.render_buttons(ctx, mouse_x, mouse_y);
         lighting::turn_on_gui();
         unsafe {
             gl::PushMatrix();
@@ -312,6 +317,7 @@ pub trait Container {
             gl::Enable(gl::DEPTH_TEST);
         }
         lighting::turn_on();
+        self.render_overlay(ctx, mouse_x, mouse_y);
     }
 
     /// `drawItem(item, x, y, itemInfo)`: the stack under the cursor.

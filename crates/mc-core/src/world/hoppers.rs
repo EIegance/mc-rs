@@ -69,6 +69,7 @@ impl World {
                 Some(BlockEntity::Hopper(_)) => 2,
                 Some(BlockEntity::DaylightDetector) => 3,
                 Some(BlockEntity::Chest(_)) => 4,
+                Some(BlockEntity::BrewingStand(_)) => 5,
                 _ => 0,
             };
             match kind {
@@ -78,6 +79,7 @@ impl World {
                 // ChestBlockEntity.tick: updateShape (the four neighbours are read - an unloaded chunk is loaded by
                 // that - and a chest of the same type next to it is looked up), the viewers, the lid
                 4 => self.chest_tick(x, y, z),
+                5 => self.brewing_tick(x, y, z),
                 _ => {}
             }
         }

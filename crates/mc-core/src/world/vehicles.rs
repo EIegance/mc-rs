@@ -22,7 +22,6 @@ const ADJACENT: [[[i32; 3]; 2]; 10] = [
 ];
 
 const MINECART_ITEM: i32 = 328;
-const BOAT_ITEM: i32 = 333;
 
 /// What a vehicle's tick reads of its rider.
 #[derive(Clone, Copy, Debug)]
@@ -30,8 +29,6 @@ pub(super) struct RiderInfo {
     pub living: bool,
     pub forward_speed: f32,
     pub yaw: f32,
-    pub removed: bool,
-    pub player: bool,
 }
 
 /// `AbstractRailBlock.isRail(block)`.
@@ -64,10 +61,10 @@ impl World {
     pub(super) fn rider_info(&self, id: Option<u64>) -> Option<RiderInfo> {
         let e = self.entity_map.get(&id?)?;
         Some(match e {
-            Entity::Player(p) => RiderInfo { living: true, forward_speed: p.living.forward_speed, yaw: p.base.yaw, removed: p.base.removed, player: true },
-            Entity::PathMob(m) => RiderInfo { living: true, forward_speed: m.living.forward_speed, yaw: m.base.yaw, removed: m.base.removed, player: false },
-            Entity::Bat(m) => RiderInfo { living: true, forward_speed: m.living.forward_speed, yaw: m.base.yaw, removed: m.base.removed, player: false },
-            other => RiderInfo { living: false, forward_speed: 0.0, yaw: other.base().yaw, removed: other.base().removed, player: false },
+            Entity::Player(p) => RiderInfo { living: true, forward_speed: p.living.forward_speed, yaw: p.base.yaw },
+            Entity::PathMob(m) => RiderInfo { living: true, forward_speed: m.living.forward_speed, yaw: m.base.yaw },
+            Entity::Bat(m) => RiderInfo { living: true, forward_speed: m.living.forward_speed, yaw: m.base.yaw },
+            other => RiderInfo { living: false, forward_speed: 0.0, yaw: other.base().yaw },
         })
     }
 
@@ -351,7 +348,6 @@ impl World {
             y = (y8 + 1) as f64;
         }
         let a = ADJACENT[meta as usize];
-        let var13;
         let var15 = x7 as f64 + 0.5 + a[0][0] as f64 * 0.5;
         let var17 = y8 as f64 + 0.5 + a[0][1] as f64 * 0.5;
         let var19 = z7_plus(z9, a[0][2]);
@@ -361,17 +357,15 @@ impl World {
         let var27 = var21 - var15;
         let var29 = (var23 - var17) * 2.0;
         let var31 = var25 - var19;
-        if var27 == 0.0 {
-            x = x7 as f64 + 0.5;
-            var13 = z - z9 as f64;
+        let var13 = if var27 == 0.0 {
+            z - z9 as f64
         } else if var31 == 0.0 {
-            z = z9 as f64 + 0.5;
-            var13 = x - x7 as f64;
+            x - x7 as f64
         } else {
             let var33 = x - var15;
             let var35 = z - var19;
-            var13 = (var33 * var27 + var35 * var31) * 2.0;
-        }
+            (var33 * var27 + var35 * var31) * 2.0
+        };
         x = var15 + var27 * var13;
         let mut var41 = var17 + var29 * var13;
         z = var19 + var31 * var13;
@@ -514,18 +508,17 @@ impl World {
         let var32 = z as f64 + 0.5 + a[1][2] as f64 * 0.5;
         var14 = var54 - var52;
         var16 = var32 - var53;
-        let var50;
-        if var14 == 0.0 {
+        let var50 = if var14 == 0.0 {
             m.base.x = x as f64 + 0.5;
-            var50 = m.base.z - z as f64;
+            m.base.z - z as f64
         } else if var16 == 0.0 {
             m.base.z = z as f64 + 0.5;
-            var50 = m.base.x - x as f64;
+            m.base.x - x as f64
         } else {
             let var34 = m.base.x - var52;
             let var36 = m.base.z - var53;
-            var50 = (var34 * var14 + var36 * var16) * 2.0;
-        }
+            (var34 * var14 + var36 * var16) * 2.0
+        };
         m.base.x = var52 + var14 * var50;
         m.base.z = var53 + var16 * var50;
         let (bx, by, bz) = (m.base.x, m.base.y + m.base.eye_height as f64, m.base.z);
@@ -733,7 +726,7 @@ impl World {
 
     /// `MinecartEntity.takeDamage(source, amount)` (a server): the swing and the damage; broken (dropped) by a creative
     /// player's hit at once or past 40. `creative`: the attacker is a creative-mode player.
-    pub fn minecart_take_damage(&mut self, m: &mut MinecartEntity, amount: f32, mut attacker: Option<&mut PlayerEntity>) -> bool {
+    pub fn minecart_take_damage(&mut self, m: &mut MinecartEntity, amount: f32, attacker: Option<&mut PlayerEntity>) -> bool {
         let creative = attacker.as_ref().is_some_and(|a| a.abilities.creative_mode);
         if m.base.removed {
             return true;
@@ -747,7 +740,7 @@ impl World {
         m.damage += amount * 10.0f32;
         if creative || m.damage > 40.0f32 {
             if let Some(r) = m.base.rider {
-                self.rider_remount(r, m.base.id, attacker.as_deref_mut());
+                self.rider_remount(r, m.base.id, attacker);
             }
             if creative && m.custom_name.is_none() {
                 self.minecart_remove(m);

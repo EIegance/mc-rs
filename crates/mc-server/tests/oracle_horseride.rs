@@ -8,6 +8,7 @@ use common::*;
 use mc_core::entity::{Entity, MobKind};
 
 #[test]
+#[allow(clippy::needless_range_loop)]
 fn horseride_matches_oracle() {
     let mut run = start("worldhorseride.golden");
     run.server.world.spawn_animals = true;

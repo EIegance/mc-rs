@@ -30,6 +30,7 @@ pub mod nether;
 pub mod noise;
 pub mod overworld;
 pub mod populate;
+pub mod potion;
 pub mod region;
 pub mod server;
 pub mod structure;

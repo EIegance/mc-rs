@@ -404,9 +404,8 @@ impl World {
                     // hoppers tick for real (tick_be_list)
                     crate::block_entity::BlockEntity::Hopper(_) => {}
                     crate::block_entity::BlockEntity::Beacon { .. } => panic!("a beacon's tick (pyramid scan, effects) is not ported"),
-                    crate::block_entity::BlockEntity::BrewingStand(b) => {
-                        assert!(b.timer == 0 && b.inventory[3].is_none(), "a brewing stand's tick with an ingredient is not ported");
-                    }
+                    // brewing stands tick for real (tick_be_list)
+                    crate::block_entity::BlockEntity::BrewingStand(_) => {}
                     // furnaces tick for real (tick_be_list)
                     crate::block_entity::BlockEntity::Furnace(_) => {}
                     // nothing happens when these tick (the ones with animation need a player nearby)
@@ -876,6 +875,10 @@ impl World {
                             self.head_collisions(x, y, z, b, &mut out);
                         } else if id == 154 {
                             self.hopper_collisions(x, y, z, b, &mut out);
+                        } else if id == 117 {
+                            self.brewing_collisions(x, y, z, b, &mut out);
+                        } else if id == 118 {
+                            self.cauldron_collisions(x, y, z, b, &mut out);
                         } else if id > 0 && block::by_id(id).is_some() {
                             if let Some(c) = self.collision_box(id, x, y, z) {
                                 if b.intersects(&c) {
@@ -1318,7 +1321,7 @@ impl World {
     /// as in [`World::collision_box`].
     pub fn collision_shape(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<Aabb> {
         match id {
-            85 | 113 | 43 | 44 | 125 | 126 | 34 | 101 | 102 | 154 => {
+            85 | 113 | 43 | 44 | 125 | 126 | 34 | 101 | 102 | 154 | 117 | 118 => {
                 let s = self.block_bounds.get(&id).copied().unwrap_or(block::by_id(id).expect("registered").shape);
                 Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]))
             }

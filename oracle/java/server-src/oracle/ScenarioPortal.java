@@ -158,7 +158,9 @@ class ScenarioPortal extends Scenario {
         // The server saves unloaded chunks on a "File IO Thread" that writes one per 10 ms; a chunk that is loaded again while
         // its save is still queued is read from the queue, else from the file, and the two differ in the order of the ticks it
         // schedules. The probe ticks faster than that thread writes (the Nether unloads 441 chunks), so the run would depend
-        // on the clock: the queue is emptied before every tick (the chunks always come from the files).
+        // on the clock: the queue is emptied before every tick (the chunks always come from the files). PlayerProbe.drainIo
+        // now does this for every scenario (the probe's own ChunkIo); this call stays because it loads ChunkIo on this
+        // thread at tick 1, which draws two identity hashes the kept goldens' tickorder records are built on.
         net.minecraft.world.chunk.storage.io.ChunkIo.INSTANCE.waitUntilFinished();
         if (i == 1) {
             // the Nether's unseeded fields, pinned; its listeners as the overworld's

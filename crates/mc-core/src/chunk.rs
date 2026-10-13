@@ -783,7 +783,7 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
             let inventory = read_inventory(t, 4, false)?;
             let timer = get_short(t, "BrewTime")? as i32;
             let custom_name = if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None };
-            BlockEntity::BrewingStand(BrewingStandBlockEntity { inventory, timer, custom_name })
+            BlockEntity::BrewingStand(BrewingStandBlockEntity { inventory, timer, custom_name, ingredient: 0, has_potion: 0 })
         }
         _ => return Ok(None),
     };

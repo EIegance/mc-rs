@@ -4,12 +4,14 @@
 //! object (the `InventoryMenuScreen` subclass); each module holds one screen's slot positions (the menu's
 //! constructor), background and labels.
 
+pub mod brewing_stand;
 pub mod chest;
 pub mod crafting_table;
 pub mod dispenser;
 pub mod enchanting_table;
 pub mod furnace;
 pub mod hopper;
+pub mod trade;
 
 use crate::container::{Container, ContainerState};
 use crate::player::SharedPlayer;
@@ -27,6 +29,10 @@ pub enum Kind {
     Dispenser,
     Hopper,
     Enchant,
+    /// `BrewingStandScreen` over `BrewingStandMenu`.
+    Brewing,
+    /// `VillagerScreen` over `TraderMenu`.
+    Trade,
 }
 
 impl Kind {
@@ -38,8 +44,9 @@ impl Kind {
             MenuKind::Furnace(..) => Kind::Furnace,
             MenuKind::Dispenser(..) => Kind::Dispenser,
             MenuKind::Hopper(..) => Kind::Hopper,
-            MenuKind::Trade(_) => panic!("the trade screen is not ported"),
+            MenuKind::Trade(_) => Kind::Trade,
             MenuKind::Enchant(..) => Kind::Enchant,
+            MenuKind::Brewing(..) => Kind::Brewing,
         }
     }
 
@@ -61,6 +68,8 @@ impl Kind {
             Kind::Dispenser => dispenser::slot_pos(i),
             Kind::Hopper => hopper::slot_pos(i),
             Kind::Enchant => enchanting_table::slot_pos(i),
+            Kind::Brewing => brewing_stand::slot_pos(i),
+            Kind::Trade => trade::slot_pos(i),
         }
     }
 
@@ -73,6 +82,8 @@ impl Kind {
             Kind::Dispenser => 9 + 36,
             Kind::Hopper => 5 + 36,
             Kind::Enchant => 1 + 36,
+            Kind::Brewing => 4 + 36,
+            Kind::Trade => 3 + 36,
         }
     }
 
@@ -94,11 +105,14 @@ impl Kind {
         }
     }
 
-    /// The slot's `isItemAllowed`: only the result slots refuse (`InventorySlot` allows everything).
-    pub fn slot_allows(self, i: usize) -> bool {
+    /// The slot's `isItemAllowed`: the result slots refuse (`InventorySlot` allows everything else), a brewing stand's
+    /// potion slots take potions and glass bottles and its ingredient slot the potion ingredients.
+    pub fn slot_allows(self, i: usize, s: &ItemStack) -> bool {
         match self {
             Kind::CraftingTable => i != 0,
-            Kind::Furnace => i != 2,
+            Kind::Furnace | Kind::Trade => i != 2,
+            Kind::Brewing if i < 3 => s.id == 373 || s.id == 374,
+            Kind::Brewing if i == 3 => mc_core::potion::is_potion_ingredient(s.id),
             _ => true,
         }
     }
@@ -119,6 +133,8 @@ pub struct ContainerScreen {
     player: SharedPlayer,
     kind: Kind,
     phrases: enchanting_table::Phrases,
+    /// The trade screen's page and buttons.
+    trade: trade::State,
 }
 
 impl ContainerScreen {
@@ -127,7 +143,12 @@ impl ContainerScreen {
         let kind = Kind::of(&player.borrow().open.as_ref().expect("an open container menu").menu.kind);
         let mut st = ContainerState::new();
         st.background_height = kind.background_height();
-        Self { st, player, kind, phrases: enchanting_table::Phrases::new() }
+        // (a trade menu opens on its first offer; the demo may select another before the screen shows)
+        let page = match &player.borrow().open.as_ref().map(|o| &o.menu.kind) {
+            Some(MenuKind::Trade(ctx)) => ctx.offer_index,
+            _ => 0,
+        };
+        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), trade: trade::State { page, ..Default::default() } }
     }
 
     /// `getInventoryName()` of the container, translated.
@@ -163,8 +184,8 @@ impl Container for ContainerScreen {
     fn slot_index(&self, i: usize) -> i32 {
         i as i32
     }
-    fn slot_allows(&self, i: usize, _s: &ItemStack) -> bool {
-        self.kind.slot_allows(i)
+    fn slot_allows(&self, i: usize, s: &ItemStack) -> bool {
+        self.kind.slot_allows(i, s)
     }
     /// `CraftingTableMenu.canRemoveForPickupAll`: not from the result.
     fn menu_can_remove_for_pickup_all(&self, i: usize) -> bool {
@@ -190,6 +211,24 @@ impl Container for ContainerScreen {
             Kind::Dispenser => dispenser::render_background(ctx, &self.st),
             Kind::Hopper => hopper::render_background(ctx, &self.st),
             Kind::Enchant => enchanting_table::render_background(ctx, &self.st, &self.player, &mut self.phrases, mouse_x, mouse_y),
+            // (the brew time is the stand's window property 0, kept in the first of the furnace fields)
+            Kind::Brewing => {
+                let timer = self.player.borrow().open.as_ref().map_or(0, |o| o.furnace.0);
+                brewing_stand::render_background(ctx, &self.st, timer)
+            }
+            Kind::Trade => trade::render_background(ctx, &self.st, &self.player, &self.trade),
+        }
+    }
+
+    fn render_buttons(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) {
+        if self.kind == Kind::Trade {
+            trade::render_buttons(ctx, &self.st, &self.trade, mouse_x, mouse_y);
+        }
+    }
+
+    fn render_overlay(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) {
+        if self.kind == Kind::Trade {
+            trade::render_overlay(ctx, &mut self.st, &self.player, &self.trade, mouse_x, mouse_y);
         }
     }
 
@@ -198,13 +237,19 @@ impl Container for ContainerScreen {
         match self.kind {
             Kind::CraftingTable => crafting_table::render_labels(ctx, &self.st),
             Kind::Chest { .. } => chest::render_labels(ctx, &self.st, &title),
-            Kind::Furnace | Kind::Dispenser => furnace::render_centered_labels(ctx, &self.st, &title),
+            Kind::Furnace | Kind::Dispenser | Kind::Brewing => furnace::render_centered_labels(ctx, &self.st, &title),
             Kind::Hopper => hopper::render_labels(ctx, &self.st, &title),
             Kind::Enchant => {
                 // a custom name is shown as it is; the default is translated
                 let name = self.player.borrow().open.as_ref().map(|o| o.name.clone()).unwrap_or_default();
                 let shown = if name == "container.enchant" { title } else { name };
                 enchanting_table::render_labels(ctx, &self.st, &shown)
+            }
+            Kind::Trade => {
+                // VillagerScreen: a custom name as it is, else "entity.Villager.name" translated
+                let name = self.player.borrow().open.as_ref().map(|o| o.name.clone()).unwrap_or_default();
+                let shown = if name.is_empty() { ctx.lang.translate("entity.Villager.name") } else { name };
+                trade::render_labels(ctx, &self.st, &shown)
             }
         }
     }
@@ -220,7 +265,20 @@ impl Screen for ContainerScreen {
         self.render_container(ctx, mouse_x, mouse_y, delta);
     }
 
+    fn tick(&mut self, _ctx: &mut Ctx) {
+        if self.kind == Kind::Trade {
+            trade::tick(&self.player, &mut self.trade);
+        }
+    }
+
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        if self.kind == Kind::Trade && button == 0 {
+            // Screen.mouseClicked: the buttons first; buttonClicked changes the page and sends MC|TrSel
+            if let Some(b) = trade::button_at(&self.st, &self.trade, mouse_x, mouse_y) {
+                self.trade.page += if b == 1 { 1 } else { -1 };
+                self.player.borrow_mut().trade_select(self.trade.page);
+            }
+        }
         self.container_mouse_clicked(ctx, mouse_x, mouse_y, button);
         if self.kind == Kind::Enchant {
             // EnchantingTableScreen.mouseClicked: a click in a button is the menu's onButtonClick (clickMenuButton)
@@ -303,6 +361,28 @@ mod tests {
                     v.push((8 + c * 18, 161 + off));
                 }
             }
+            Kind::Trade => {
+                v.extend([(36, 53), (62, 53), (120, 53)]);
+                for r in 0..3 {
+                    for c in 0..9 {
+                        v.push((8 + c * 18, 84 + r * 18));
+                    }
+                }
+                for c in 0..9 {
+                    v.push((8 + c * 18, 142));
+                }
+            }
+            Kind::Brewing => {
+                v.extend([(56, 46), (79, 53), (102, 46), (79, 17)]);
+                for r in 0..3 {
+                    for c in 0..9 {
+                        v.push((8 + c * 18, 84 + r * 18));
+                    }
+                }
+                for c in 0..9 {
+                    v.push((8 + c * 18, 142));
+                }
+            }
             Kind::Enchant => {
                 v.push((25, 47));
                 for r in 0..3 {
@@ -346,7 +426,7 @@ mod tests {
 
     #[test]
     fn slot_layouts_match_the_menu_constructors() {
-        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant] {
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade] {
             let want = vanilla(kind);
             assert_eq!(want.len(), kind.slot_count(), "{kind:?}");
             for (i, w) in want.iter().enumerate() {
@@ -368,6 +448,8 @@ mod tests {
             (MenuKind::Dispenser(0, 0, 0), Kind::Dispenser),
             (MenuKind::Hopper(0, 0, 0), Kind::Hopper),
             (MenuKind::Enchant(0, 0, 0), Kind::Enchant),
+            (MenuKind::Brewing(0, 0, 0), Kind::Brewing),
+            (MenuKind::Trade(mc_core::menu::TradeCtx { villager: 0, offers: Vec::new(), offer_index: 0, current: None }), Kind::Trade),
         ];
         for (mk, kind) in cases {
             assert_eq!(Kind::of(&mk), kind);
@@ -378,7 +460,7 @@ mod tests {
     /// A click at a slot's pixel position hits that slot (and only it).
     #[test]
     fn a_point_in_a_slot_maps_to_its_id() {
-        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant] {
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade] {
             let mut st = ContainerState::new();
             st.background_height = kind.background_height();
             st.init(320, 240);
@@ -398,11 +480,19 @@ mod tests {
 
     #[test]
     fn inventories_and_result_slots() {
-        assert!(!Kind::CraftingTable.slot_allows(0));
-        assert!(!Kind::Furnace.slot_allows(2));
-        assert!(Kind::Furnace.slot_allows(1));
+        let stone = ItemStack::new(1, 1, 0);
+        assert!(!Kind::CraftingTable.slot_allows(0, &stone));
+        assert!(!Kind::Furnace.slot_allows(2, &stone));
+        assert!(Kind::Furnace.slot_allows(1, &stone));
+        // the brewing stand: potions and bottles in the potion slots, ingredients in the ingredient slot
+        assert!(!Kind::Brewing.slot_allows(0, &stone) && Kind::Brewing.slot_allows(0, &ItemStack::new(373, 1, 0)) && Kind::Brewing.slot_allows(2, &ItemStack::new(374, 1, 0)));
+        assert!(Kind::Brewing.slot_allows(3, &ItemStack::new(372, 1, 0)) && !Kind::Brewing.slot_allows(3, &stone) && Kind::Brewing.slot_allows(4, &stone));
         assert_ne!(Kind::CraftingTable.slot_inventory(0), Kind::CraftingTable.slot_inventory(1));
         assert_eq!(Kind::Hopper.slot_inventory(4), Kind::Hopper.slot_inventory(0));
         assert_ne!(Kind::Hopper.slot_inventory(5), Kind::Hopper.slot_inventory(4));
+        // the trade menu: the result slot refuses items, the payments and the result are one inventory
+        assert!(!Kind::Trade.slot_allows(2, &stone) && Kind::Trade.slot_allows(0, &stone) && Kind::Trade.slot_allows(1, &stone));
+        assert_eq!(Kind::Trade.slot_inventory(2), Kind::Trade.slot_inventory(0));
+        assert_ne!(Kind::Trade.slot_inventory(3), Kind::Trade.slot_inventory(2));
     }
 }

@@ -104,6 +104,8 @@ pub struct SandboxPlayer {
     pub xp_level: i32,
     /// Levels the menus took (`player.addXp(-cost)`), which the game applies to its body at the next tick.
     pub pending_levels: i32,
+    /// What an open trade menu asked of its villager (`TradeUpdate`, `Trade`, `TradeClosed`), for the game to apply.
+    pub trade_events: Vec<MenuEvent>,
 }
 
 pub type SharedPlayer = Rc<RefCell<SandboxPlayer>>;
@@ -129,6 +131,7 @@ impl SandboxPlayer {
             selected_item: None,
             xp_level: 0,
             pending_levels: 0,
+            trade_events: Vec::new(),
         }
     }
 
@@ -278,10 +281,28 @@ impl SandboxPlayer {
         }
     }
 
+    /// `MC|TrSel` (the trade screen's page buttons): `TraderMenu.setRecipeIndex(index)` on the open menu.
+    pub fn trade_select(&mut self, index: i32) {
+        let creative = self.creative;
+        let Some(open) = self.open.as_mut() else { return };
+        let inv = &mut self.inv;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new() };
+            m.trade_select(index);
+            m.events
+        }));
+        open.dirty = true;
+        match result {
+            Ok(events) => self.take_events(events),
+            Err(p) => self.errors.push(panic_text(p)),
+        }
+    }
+
     fn take_events(&mut self, events: Vec<MenuEvent>) {
         for e in events {
             match e {
                 MenuEvent::Drop(s) => self.drops.push(s),
+                MenuEvent::TradeUpdate { .. } | MenuEvent::Trade { .. } | MenuEvent::TradeClosed { .. } => self.trade_events.push(e),
                 MenuEvent::AddLevels(n) => {
                     self.pending_levels += n;
                     self.xp_level = (self.xp_level + n).max(0);

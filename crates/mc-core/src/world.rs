@@ -46,6 +46,8 @@ mod tools;
 mod hoppers;
 pub mod signs;
 mod projectiles;
+mod potions;
+mod brewing;
 mod mobs;
 pub mod ai;
 pub use explosion::RayHit;
@@ -262,6 +264,9 @@ pub enum EntityEvent {
     /// `ServerPlayerEntity.startRiding`: an `AttachEntityPacket(0, player, vehicle)` to the player itself (`vehicle`: the
     /// vehicle's network id, none: -1).
     Attach { player: u64, vehicle: Option<i32> },
+    /// `ServerPlayerEntity.setMenu(playerMenu)` (a cauldron filling a bottle): the player's own menu is sent as it was
+    /// (the oldest entry of [`World::menu_snapshots`]).
+    PlayerMenuContents { player: u64 },
 }
 
 /// What an `ExplosionPacket` carries: the position, the power, the destroyed blocks and the velocity change of each
@@ -361,6 +366,8 @@ pub struct World {
     /// Block bounds that vanilla mutates on the shared block object while computing collisions (fences, slabs: their
     /// `setShape` / `updateShape` calls), read back by `getCollisionShape`; missing = the initial bounds.
     pub block_bounds: HashMap<i32, [f64; 6]>,
+    /// The player menus [`EntityEvent::PlayerMenuContents`] sends: the slots 0.. and the cursor.
+    pub menu_snapshots: std::collections::VecDeque<(Vec<Option<crate::item::ItemStack>>, Option<crate::item::ItemStack>)>,
     /// `ServerWorld.idleTimeout`: with no players, entities stop ticking after 1200 calls.
     pub idle_timeout: i32,
     /// A boat or a minecart was added at some time: entities' collision boxes count in `getCollisions`.
@@ -609,6 +616,7 @@ impl World {
             tnt_serial: 0,
             item_spawns: Vec::new(),
             block_bounds: HashMap::new(),
+            menu_snapshots: std::collections::VecDeque::new(),
             idle_timeout: 0,
             has_vehicles: false,
             entities_ticked: false,

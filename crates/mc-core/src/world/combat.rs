@@ -38,12 +38,7 @@ impl World {
             return;
         }
         // the ATTACK_DAMAGE attribute: base 1, the held item's modifiers (operation 0: added)
-        let mut dmg = 1.0f64;
-        for m in &p.attack_mods {
-            assert!(m.operation == 0, "an attack damage modifier of operation {} is not ported", m.operation);
-            dmg += m.amount;
-        }
-        let mut dmg = dmg as f32;
+        let mut dmg = crate::entity::attribute_value(1.0, &p.attack_mods) as f32;
         // the target is living: the held item's damage enchantments (by the target's mob type) and knockback
         let held = p.inventory.items[p.selected_slot as usize].clone();
         let target_kind = match &t {

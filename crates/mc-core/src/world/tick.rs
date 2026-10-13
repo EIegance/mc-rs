@@ -198,7 +198,9 @@ impl World {
                 if self.is_raining() && self.get_biome(x, z).is_rainy() {
                     let b = self.get_block(x, y - 1, z);
                     // Block.randomPrecipitationTick: only the cauldron does something (fills up)
-                    assert!(b != 118, "rain filling a cauldron is not ported yet");
+                    if b == 118 {
+                        self.cauldron_rain(x, y - 1, z);
+                    }
                 }
             }
             for sy in 0..16 {

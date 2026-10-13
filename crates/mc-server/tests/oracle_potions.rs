@@ -1,0 +1,224 @@
+//! Differential tests (D162): potions, splash potions and brewing stands (`brewing`: two stands fed through the menu,
+//! brews of 400 ticks one after another, ScenarioBrewing). Potions. `potions`: the player drinks potions (healing, harming, regeneration, swiftness,
+//! slowness, fire resistance, night vision, invisibility, an effect over the same one, a water bottle and an awkward
+//! potion), milk clears them, a zombie is fought under Weakness and Strength, a last poison. `splash`: splash potions
+//! thrown at the player's own feet, at a zombie and at a pig (instant effects scaled by the distance, the undead hurt by
+//! healing and immune to poison and regeneration). A second player (joined at 40) watches. Both connections, every
+//! entity's state, the first player's state and its save data (the active effects and attribute modifiers) match the
+//! original's (oracle/golden/world{potions,splash}.golden, ScenarioPotions / ScenarioSplash).
+
+mod common;
+use common::*;
+use mc_core::entity::{Entity, MobKind};
+use mc_core::item::ItemStack;
+
+fn run_scenario(golden: &str, ticks_expected: usize, label: &str, night: bool) {
+    let mut run = start(golden);
+    run.server.world.spawn_animals = true;
+    // the scenario turns the gamerule doMobSpawning off before the first tick
+    run.server.world.do_mob_spawning = false;
+    if let Some(r) = run.records.iter().find(|r| r.op == "itemrandom") {
+        run.server.world.item_random = Some(mc_jvm::JavaRandom::new(r.v(0).l()));
+    }
+    for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
+        run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
+    }
+    compare(&mut run, 0, &[]);
+    let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
+    assert_eq!(ticks, ticks_expected);
+    let states: Vec<_> = run.records.iter().filter(|r| r.op == "pstate").cloned().collect();
+    assert_eq!(states.len(), ticks);
+    let mut second: Option<(usize, u64)> = None;
+    let mut total = 0usize;
+    #[allow(clippy::needless_range_loop)]
+    for k in 0..ticks {
+        let t = k as i32 + 1;
+        if t == 1 && night {
+            // setTimeOfDay(15000) before the first tick (the ambient darkness follows in the tick)
+            run.server.world.day_time = 15000;
+        }
+        if t == 40 {
+            let i = run.server.login_at("probe2", t);
+            let eid = run.server.net().players[i].eid;
+            for r in run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect::<Vec<_>>() {
+                run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
+            }
+            second = Some((i, eid));
+        }
+        // the stage the probe built at this tick (flags 2: no neighbour updates), in record order
+        for r in run.records.iter().filter(|r| r.op == "wfill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            for x in r.v(1).i()..=r.v(4).i() {
+                for y in r.v(2).i()..=r.v(5).i() {
+                    for z in r.v(3).i()..=r.v(6).i() {
+                        set_block_at(&mut run, t, x, y, z, r.v(7).i(), r.v(8).i(), r.v(9).i());
+                    }
+                }
+            }
+        }
+        // the mobs the probe placed, before their tick
+        for r in run.records.iter().filter(|r| r.op == "mobat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (kind, x, y, z, yaw) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
+            let mk = match kind {
+                54 => MobKind::Zombie,
+                90 => MobKind::Pig,
+                other => panic!("placed entity {other} is not known"),
+            };
+            let w = &mut run.server.world;
+            let mut m = w.new_animal(mk, x, y, z);
+            mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+            assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+        }
+        // item entities the probe dropped into the world
+        for r in run.records.iter().filter(|r| r.op == "itemat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let it = mc_core::entity::ItemEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d(), ItemStack::new(r.v(4).i(), r.v(5).i(), r.v(6).i()));
+            assert!(run.server.add_entity_at(Entity::Item(it), t));
+        }
+        // what the probe gave the player or set (health) before this tick
+        let eid = run.eid;
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "give" | "givecolor" | "health" | "wweather") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            if r.op == "wweather" {
+                run.server.world.weather.raining = r.v(1).i() != 0;
+                run.server.world.weather.rain_time = r.v(2).i();
+                continue;
+            }
+            if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
+                if r.op == "give" {
+                    let (slot, id) = (r.v(1).i() as usize, r.v(2).i());
+                    p.inventory.items[slot] = if id < 0 { None } else { Some(ItemStack::new(id, r.v(3).i(), r.v(4).i())) };
+                } else if r.op == "givecolor" {
+                    // ArmorItem.setColor: the tag's "display" holds the "color"
+                    let mut st = ItemStack::new(r.v(2).i(), 1, 0);
+                    let mut tag = mc_core::nbt::NbtCompound::new();
+                    let mut display = mc_core::nbt::NbtCompound::new();
+                    display.put("color", mc_core::nbt::Nbt::Int(r.v(3).i()));
+                    tag.put("display", mc_core::nbt::Nbt::Compound(display));
+                    st.nbt = Some(tag);
+                    p.inventory.items[r.v(1).i() as usize] = Some(st);
+                } else {
+                    p.living.health = r.v(1).f();
+                }
+            }
+        }
+        set_identities(&mut run, k);
+        run.server.tick();
+        // MinecraftServer.tick: every 900 ticks the worlds and players are saved (after the tick): the saved stacks' tags
+        // are renamed ("tag"), so the next tick's syncs see them as changed
+        if t % 900 == 0 {
+            run.server.world.touch_saved_tags();
+        }
+        check_world(&mut run, k);
+        compare_estates(&run.records, &run.server.world, t);
+        // the first player's state: position, velocity, fall distance, health, food, saturation, exhaustion
+        let s = &states[k];
+        match &run.server.world.entity_map[&run.eid] {
+            Entity::Player(p) => {
+                let have: Vec<u64> = vec![
+                    p.base.x.to_bits(),
+                    p.base.y.to_bits(),
+                    p.base.z.to_bits(),
+                    p.base.yaw.to_bits() as u64,
+                    p.living.pitch.to_bits() as u64,
+                    p.base.velocity_x.to_bits(),
+                    p.base.velocity_y.to_bits(),
+                    p.base.velocity_z.to_bits(),
+                    p.base.fall_distance.to_bits() as u64,
+                    p.base.on_ground as u64,
+                    p.living.health.to_bits() as u64,
+                    p.food_level as u64,
+                    p.saturation.to_bits() as u64,
+                    p.exhaustion.to_bits() as u64,
+                ];
+                let want: Vec<u64> = vec![
+                    s.v(1).d_bits(),
+                    s.v(2).d_bits(),
+                    s.v(3).d_bits(),
+                    s.v(4).f_bits() as u64,
+                    s.v(5).f_bits() as u64,
+                    s.v(7).d_bits(),
+                    s.v(8).d_bits(),
+                    s.v(9).d_bits(),
+                    s.v(10).f_bits() as u64,
+                    s.v(11).z() as u64,
+                    s.v(12).f_bits() as u64,
+                    s.v(13).i() as u64,
+                    s.v(14).f_bits() as u64,
+                    s.v(15).f_bits() as u64,
+                ];
+                let names = ["x", "y", "z", "yaw", "pitch", "vx", "vy", "vz", "fall", "onGround", "health", "food", "saturation", "exhaustion"];
+                for i in 0..have.len() {
+                    assert_eq!(have[i], want[i], "tick {t}: the player state field {} (f32 / f64 as raw bits)", names[i]);
+                }
+            }
+            _ => unreachable!(),
+        }
+        compare(&mut run, t, &[]);
+        if let Some((_, eid)) = second {
+            let net = run.server.net();
+            let sent2 = net.players.iter().chain(net.departed.iter()).find(|p| p.eid == eid).expect("the second player").sent.clone();
+            compare_sent(&run.records, &sent2, t, "sent2", &[]);
+        }
+        total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
+    }
+    // the first player's save data (players/NAME.dat): the ActiveEffects and the attribute modifiers
+    let want = run.records.iter().find(|r| r.op == "playernbt").expect("playernbt").bytes(0).to_vec();
+    let eid = run.eid;
+    let mut have = match &run.server.world.entity_map[&eid] {
+        Entity::Player(p) => mc_core::entity_nbt::write_player(p),
+        _ => unreachable!(),
+    };
+    // the probe zeroes the random UUIDs of the attribute modifiers
+    if let Some(mc_core::nbt::Nbt::List(mut attrs)) = have.get("Attributes").cloned() {
+        for e in attrs.elements.iter_mut() {
+            if let mc_core::nbt::Nbt::Compound(c) = e {
+                if let Some(mc_core::nbt::Nbt::List(mut ml)) = c.get("Modifiers").cloned() {
+                    for m in ml.elements.iter_mut() {
+                        if let mc_core::nbt::Nbt::Compound(mc) = m {
+                            mc.put("UUIDMost", mc_core::nbt::Nbt::Long(0));
+                            mc.put("UUIDLeast", mc_core::nbt::Nbt::Long(0));
+                        }
+                    }
+                    c.put("Modifiers", mc_core::nbt::Nbt::List(ml));
+                }
+            }
+        }
+        have.put("Attributes", mc_core::nbt::Nbt::List(attrs));
+    }
+    let ours = mc_core::nbt::write_ref(&mc_jvm::JString::from(""), &have).expect("encodes");
+    if ours != want {
+        let w = mc_core::nbt::read(&want).unwrap().compound;
+        for (k, v) in w.iter() {
+            match have.get_j(k) {
+                None => eprintln!("missing {k}"),
+                Some(o) if format!("{o:?}") != format!("{v:?}") => eprintln!("{k}: want {v:?} have {o:?}"),
+                _ => {}
+            }
+        }
+        for (k, _) in have.iter() {
+            if w.get_j(k).is_none() {
+                eprintln!("extra {k}");
+            }
+        }
+        panic!("the player's NBT differs");
+    }
+    eprintln!("{label}: {total} packets in {ticks} ticks identical");
+}
+
+#[test]
+fn potions_match_oracle() {
+    run_scenario("worldpotions.golden", 1100, "potions", true);
+}
+
+#[test]
+fn splash_match_oracle() {
+    run_scenario("worldsplash.golden", 800, "splash", true);
+}
+
+#[test]
+fn brewing_match_oracle() {
+    run_scenario("worldbrewing.golden", 1900, "brewing", false);
+}
+
+#[test]
+fn cauldron_match_oracle() {
+    run_scenario("worldcauldron.golden", 1000, "cauldron", false);
+}

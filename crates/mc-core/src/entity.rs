@@ -1362,6 +1362,49 @@ pub struct AttrMod {
     pub id: (i64, i64),
 }
 
+/// `UUID.hashCode()`.
+fn uuid_hash(id: (i64, i64)) -> i32 {
+    let hilo = id.0 ^ id.1;
+    ((hilo >> 32) as i32) ^ (hilo as i32)
+}
+
+/// The order `ModifiableEntityAttributeInstance.getModifiers()` gives the modifiers in (the order a packet or the NBT
+/// lists them in): a new `HashSet` filled with the operation 0 set, then the operation 1 and the operation 2 sets, each
+/// a `HashSet` of its own. Buckets of a table of 16 by `AttributeModifier.hashCode()` (the UUID's), a bucket in insertion
+/// order; `mods` is the instance's insertion order (a modifier removed and added again is last).
+pub fn java_modifier_order(mods: &[AttrMod]) -> Vec<AttrMod> {
+    let bucket = |m: &AttrMod| {
+        let h = uuid_hash(m.id);
+        ((h ^ ((h as u32) >> 16) as i32) & 15) as usize
+    };
+    assert!(mods.len() <= 12, "an attribute with more than 12 modifiers is not ported");
+    let mut v: Vec<&AttrMod> = Vec::new();
+    for op in 0..3 {
+        v.extend(mods.iter().filter(|m| m.operation == op));
+    }
+    // the stable sort by bucket: ties stay in the filling order
+    v.sort_by_key(|m| bucket(m));
+    v.into_iter().cloned().collect()
+}
+
+/// `ModifiableAttributeInstance.computeValue()` clamped at 0 by a `RangedAttribute` (modifiers of one operation in the
+/// order given): the base plus the modifiers of operation 0, then operation 1 (times that base) and operation 2
+/// (multiplying the total).
+pub fn attribute_value(base: f64, mods: &[AttrMod]) -> f64 {
+    let mut base = base;
+    for m in mods.iter().filter(|m| m.operation == 0) {
+        base += m.amount;
+    }
+    let mut r = base;
+    for m in mods.iter().filter(|m| m.operation == 1) {
+        r += base * m.amount;
+    }
+    for m in mods.iter().filter(|m| m.operation == 2) {
+        r *= 1.0 + m.amount;
+    }
+    r.max(0.0)
+}
+
 impl AttrMod {
     /// `AttributeModifier.isSerialized()`: false (`setSerialized(false)`) for the sprinting speed boost, a fleeing animal's
     /// speed bonus, a zombie pigman's and an enderman's attacking speed boosts and a witch's drinking penalty: they are not saved.
@@ -1563,6 +1606,11 @@ pub struct LivingBase {
 }
 
 impl LivingBase {
+    /// `getMobType() == UNDEAD` (zombies, pigmen, skeletons, wither skeletons).
+    pub fn is_undead(&self) -> bool {
+        matches!(self.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::WitherSkeleton)
+    }
+
     /// The `ATTACK_DAMAGE` attribute's value (`computeValue`) of a monster.
     pub fn attack_damage_value(&self) -> Option<f64> {
         let d = self.attack_damage?;
@@ -1961,6 +2009,9 @@ pub enum ThrownKind {
     Snowball,
     Egg,
     EnderPearl,
+    /// `PotionEntity` (gravity 0.05, power 0.5, start pitch offset -20); the potion's damage value is
+    /// [`ThrownEntity::potion`].
+    Potion,
 }
 
 /// `ThrownEntity` (snowballs, eggs): 0.25 x 0.25, gravity 0.03, with its own Random (`Entity.random`, seeded by
@@ -1986,6 +2037,8 @@ pub struct ThrownEntity {
     pub thrower: Option<u64>,
     /// `throwerName`: the thrower's name, set when it is saved (`writeCustomNbt`); empty when dispensed.
     pub thrower_name: String,
+    /// A `PotionEntity`'s potion (the damage value of its `ItemStack`).
+    pub potion: i32,
 }
 
 impl ThrownEntity {
@@ -2013,7 +2066,13 @@ impl ThrownEntity {
             random: mc_jvm::JavaRandom::new(seed),
             thrower: None,
             thrower_name: String::new(),
+            potion: 0,
         }
+    }
+
+    /// `ThrownEntity.getGravity()`.
+    pub fn gravity(&self) -> f32 {
+        if self.kind == ThrownKind::Potion { 0.05f32 } else { 0.03f32 }
     }
 
     /// `ThrownEntity.dispense(vx, vy, vz, force, variation)` (`setThrowableHeading`): normalized (float length), a

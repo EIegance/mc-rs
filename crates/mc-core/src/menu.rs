@@ -26,6 +26,9 @@ pub enum MenuKind {
     Hopper(i32, i32, i32),
     /// `EnchantingTableMenu` at a block: the one item slot is `grid[0]`; its state is [`PlayerMenu::enchant`].
     Enchant(i32, i32, i32),
+    /// `BrewingStandMenu` over the brewing stand at a block (three potion slots and the ingredient, kept in `grid`
+    /// while a click runs).
+    Brewing(i32, i32, i32),
 }
 
 /// `EnchantingTableMenu`'s fields besides the item slot: its own `Random` (`new Random()` in vanilla: the oracle pins it,
@@ -85,6 +88,7 @@ impl PlayerMenu {
             MenuKind::Dispenser(..) => 9,
             MenuKind::Hopper(..) => 5,
             MenuKind::Enchant(..) => 1,
+            MenuKind::Brewing(..) => 4,
         };
         Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default() }
     }
@@ -104,13 +108,13 @@ impl PlayerMenu {
         match &self.kind {
             MenuKind::Player => 9,
             MenuKind::CraftingTable(..) => 10,
-            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) => self.grid.len(),
+            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) => self.grid.len(),
         }
     }
 
     /// Slot 0 is a crafting result.
     pub fn has_result(&self) -> bool {
-        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_))
+        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..))
     }
 
     /// Slot 2 of a furnace menu (`FurnaceResultSlot`).
@@ -301,6 +305,11 @@ impl Menu<'_> {
             }
             self.trade_update_offer();
         }
+    }
+
+    /// One of a brewing stand menu's three potion slots (`BrewingStandMenu.PotionSlot`).
+    fn is_potion_slot(&self, slot: usize) -> bool {
+        slot < 3 && matches!(self.menu.kind, MenuKind::Brewing(..))
     }
 
     /// A slot of the trader menu's own inventory (the payments and the result).
@@ -519,7 +528,8 @@ impl Menu<'_> {
     }
 
     fn max_stack(&self, slot: usize) -> i32 {
-        if self.menu.kind == MenuKind::Player && (5..=8).contains(&slot) || self.is_enchant_slot(slot) {
+        // (BrewingStandMenu.PotionSlot.getMaxStackSize() is 1; the ingredient slot's 64)
+        if self.menu.kind == MenuKind::Player && (5..=8).contains(&slot) || self.is_enchant_slot(slot) || self.is_potion_slot(slot) {
             1
         } else {
             64
@@ -528,6 +538,10 @@ impl Menu<'_> {
 
     /// `slot.isItemAllowed(item)`.
     fn allowed(&self, slot: usize, item: &ItemStack) -> bool {
+        if matches!(self.menu.kind, MenuKind::Brewing(..)) && slot < 4 {
+            // PotionSlot.isItemAllowed: a potion or a glass bottle; IngredientSlot: a potion ingredient
+            return if slot < 3 { item.id == 373 || item.id == 374 } else { crate::potion::is_potion_ingredient(item.id) };
+        }
         match slot {
             0 if self.menu.has_result() => false,
             2 if self.menu.is_furnace_result(2) => false,
@@ -565,7 +579,11 @@ impl Menu<'_> {
     }
 
     /// `slot.onItemRemoved(player, item)`: for the result, the craft takes one of each grid item.
-    fn on_item_removed(&mut self, slot: usize, item_id: i32) {
+    fn on_item_removed(&mut self, slot: usize, item_id: i32, item_meta: i32) {
+        if self.is_potion_slot(slot) && item_id == 373 && item_meta > 0 {
+            // BrewingStandMenu.PotionSlot.onItemRemoved: the "potion" achievement (the super's markDirty follows)
+            self.events.push(MenuEvent::Achievement("potion"));
+        }
         if self.is_trade_slot(slot) {
             if slot == 2 {
                 self.trade_result_removed(item_id);
@@ -704,6 +722,28 @@ impl Menu<'_> {
             } else {
                 self.move_item_from_slot(slot, &mut st, 3, 39, false)
             }
+        } else if let MenuKind::Brewing(..) = self.menu.kind {
+            // BrewingStandMenu.quickMoveItem: the stand's slots to the player (from the end); an ingredient into the empty
+            // ingredient slot, a potion or bottle into the potion slots, else between the main slots and the hotbar
+            if slot > 3 {
+                if self.menu.grid[3].is_none() && crate::potion::is_potion_ingredient(orig.id) {
+                    self.move_item_from_slot(slot, &mut st, 3, 4, false)
+                } else if orig.id == 373 || orig.id == 374 {
+                    self.move_item_from_slot(slot, &mut st, 0, 3, false)
+                } else if (4..31).contains(&slot) {
+                    self.move_item_from_slot(slot, &mut st, 31, 40, false)
+                } else if (31..40).contains(&slot) {
+                    self.move_item_from_slot(slot, &mut st, 4, 31, false)
+                } else {
+                    self.move_item_from_slot(slot, &mut st, 4, 40, false)
+                }
+            } else {
+                let r = self.move_item_from_slot(slot, &mut st, 4, 40, true);
+                if r {
+                    self.on_quick_moved(slot, &st, &orig);
+                }
+                r
+            }
         } else if let MenuKind::Trade(_) = self.menu.kind {
             // TraderMenu.quickMoveItem: the result to the player (from the end); a payment to the player; the player's
             // main slots to the hotbar and back
@@ -798,7 +838,7 @@ impl Menu<'_> {
         if st.size == orig.size && !matches!(self.menu.kind, MenuKind::Hopper(..)) {
             return None;
         }
-        self.on_item_removed(slot, st.id);
+        self.on_item_removed(slot, st.id, st.metadata);
         Some(orig)
     }
 
@@ -968,7 +1008,8 @@ impl Menu<'_> {
                         // `if (slotStack.size == 0) slot.setItem(null)`: a split left the rest behind
                         let _ = whole;
                         let id = self.inv.cursor.as_ref().map(|c| c.id).unwrap_or(h.id);
-                        self.on_item_removed(slot, id);
+                        let meta = self.inv.cursor.as_ref().map_or(h.metadata, |c| c.metadata);
+                        self.on_item_removed(slot, id, meta);
                     }
                     (Some(h), Some(cur)) => {
                         if self.allowed(slot, &cur) {
@@ -1003,7 +1044,7 @@ impl Menu<'_> {
                                 if rest.is_some_and(|r| r.size == 0) {
                                     self.set(slot, None);
                                 }
-                                self.on_item_removed(slot, h.id);
+                                self.on_item_removed(slot, h.id, h.metadata);
                             }
                         }
                     }
@@ -1034,12 +1075,12 @@ impl Menu<'_> {
                         self.inv.add_item(&mut h, self.creative);
                         self.remove(slot, st.size);
                         self.set(slot, None);
-                        self.on_item_removed(slot, st.id);
+                        self.on_item_removed(slot, st.id, st.metadata);
                     }
                 } else {
                     self.remove(slot, st.size);
                     self.set(slot, hot_item);
-                    self.on_item_removed(slot, st.id);
+                    self.on_item_removed(slot, st.id, st.metadata);
                 }
             } else if self.get(slot).is_none() && hot_item.as_ref().is_some_and(|h| self.allowed(slot, h)) {
                 self.inv.items[hot] = None;
@@ -1056,7 +1097,7 @@ impl Menu<'_> {
             if let Some(s) = self.get(slot).cloned() {
                 let n = if click_data == 0 { 1 } else { s.size };
                 let taken = self.remove(slot, n);
-                self.on_item_removed(slot, s.id);
+                self.on_item_removed(slot, s.id, s.metadata);
                 if let Some(t) = taken {
                     self.events.push(MenuEvent::Drop(t));
                 }
@@ -1085,7 +1126,7 @@ impl Menu<'_> {
                             if taken.size <= 0 {
                                 self.set(s, None);
                             }
-                            self.on_item_removed(s, taken.id);
+                            self.on_item_removed(s, taken.id, taken.metadata);
                         }
                         i += step;
                     }

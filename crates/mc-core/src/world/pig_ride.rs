@@ -37,12 +37,7 @@ impl World {
             _ => panic!("a pig ridden by something but a player is not ported"),
         };
         let mut var3 = wrap_degrees_f(rider_yaw - e.yaw) * 0.5f32;
-        if var3 > 5.0f32 {
-            var3 = 5.0f32;
-        }
-        if var3 < -5.0f32 {
-            var3 = -5.0f32;
-        }
+        var3 = var3.clamp(-5.0f32, 5.0f32);
         e.yaw = wrap_degrees_f(e.yaw + var3);
         if *speed < MAX_VELOCITY {
             *speed += (MAX_VELOCITY - *speed) * 0.01f32;
