@@ -200,3 +200,80 @@ impl World {
         h.base.shape
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nbt::{Nbt, NbtCompound, NbtList};
+    use mc_jvm::JString;
+
+    fn entity(id: &str, x: f64, y: f64, z: f64) -> NbtCompound {
+        let doubles = |v: &[f64]| {
+            let mut l = NbtList::new();
+            for &d in v {
+                l.add(Nbt::Double(d));
+            }
+            Nbt::List(l)
+        };
+        let mut n = NbtCompound::new();
+        n.put("id", Nbt::String(JString::from(id)));
+        n.put("Pos", doubles(&[x, y, z]));
+        n.put("Motion", doubles(&[0.0, 0.0, 0.0]));
+        let mut rot = NbtList::new();
+        rot.add(Nbt::Float(0.0));
+        rot.add(Nbt::Float(0.0));
+        n.put("Rotation", Nbt::List(rot));
+        n.put("FallDistance", Nbt::Float(0.0));
+        n.put("Fire", Nbt::Short(-1));
+        n.put("Air", Nbt::Short(300));
+        n.put("OnGround", Nbt::Byte(0));
+        n.put("Dimension", Nbt::Int(0));
+        n.put("Invulnerable", Nbt::Byte(0));
+        n.put("PortalCooldown", Nbt::Int(0));
+        n
+    }
+
+    #[test]
+    fn a_painting_with_the_old_dir_tag_and_an_unknown_motive_is_read() {
+        let mut w = World::new(true);
+        let mut n = entity("Painting", 10.0, 70.0, 10.0);
+        // an old save: "Dir" only (0 = Direction 2), no known motive name
+        n.put("Dir", Nbt::Byte(0));
+        n.put("Motive", Nbt::String(JString::from("NoSuchPainting")));
+        n.put("TileX", Nbt::Int(10));
+        n.put("TileY", Nbt::Int(70));
+        n.put("TileZ", Nbt::Int(11));
+        let Some(Entity::Hanging(h)) = w.read_entity(&n) else { panic!("a hanging entity") };
+        assert_eq!(h.dir, 2);
+        assert!(matches!(h.kind, HangingKind::Painting { motive: Some(0) }), "Kebab by default");
+        // the position is set from the wall block, not from Pos
+        assert_eq!(h.base.z, (11.5f32 - 0.5625f32) as f64);
+        let back = crate::entity_nbt::write_entity(&Entity::Hanging(h)).expect("saved");
+        assert_eq!(back.get("Direction").map(|n| format!("{n:?}")), Some("Byte(2)".to_string()));
+        assert_eq!(back.get("Dir").map(|n| format!("{n:?}")), Some("Byte(0)".to_string()));
+    }
+
+    #[test]
+    fn an_item_frame_keeps_its_item_rotation_and_drop_chance() {
+        let mut w = World::new(true);
+        let mut n = entity("ItemFrame", 5.0, 64.0, 5.0);
+        n.put("Direction", Nbt::Byte(1));
+        n.put("TileX", Nbt::Int(6));
+        n.put("TileY", Nbt::Int(64));
+        n.put("TileZ", Nbt::Int(5));
+        let mut item = NbtCompound::new();
+        ItemStack::new(280, 1, 0).write_nbt(&mut item);
+        n.put("Item", Nbt::Compound(item));
+        n.put("ItemRotation", Nbt::Byte(3));
+        n.put("ItemDropChance", Nbt::Float(0.25));
+        let Some(Entity::Hanging(h)) = w.read_entity(&n) else { panic!("a hanging entity") };
+        match &h.kind {
+            HangingKind::ItemFrame { item: Some(i), rotation, drop_chance, .. } => {
+                assert_eq!((i.id, i.size, *rotation, *drop_chance), (280, 1, 3, 0.25));
+            }
+            other => panic!("{other:?}"),
+        }
+        let back = crate::entity_nbt::write_entity(&Entity::Hanging(h)).expect("saved");
+        assert!(back.contains("Item") && back.contains("ItemRotation") && back.contains("ItemDropChance"));
+    }
+}
