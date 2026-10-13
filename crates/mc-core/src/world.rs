@@ -85,6 +85,8 @@ mod beacon;
 mod pig_ride;
 mod horse_ride;
 mod horse_inv;
+pub mod maps;
+pub use maps::{MapData, MapDecoration, MapFrame, MapHolder};
 pub use horse_inv::is_horse_armor;
 pub use vehicles::is_rail;
 
@@ -384,6 +386,9 @@ pub struct World {
     pub block_bounds: HashMap<i32, [f64; 6]>,
     /// The player menus [`EntityEvent::PlayerMenuContents`] sends: the slots 0.. and the cursor.
     pub menu_snapshots: std::collections::VecDeque<(Vec<Option<crate::item::ItemStack>>, Option<crate::item::ItemStack>)>,
+    /// `SavedMapData` of `map_<id>` (`world.savedDataStorage`) and the `idcounts.dat` entry "map" (the last id handed out).
+    pub maps: std::collections::BTreeMap<i32, MapData>,
+    pub map_count: Option<i16>,
     /// `ServerWorld.idleTimeout`: with no players, entities stop ticking after 1200 calls.
     pub idle_timeout: i32,
     /// A boat or a minecart was added at some time: entities' collision boxes count in `getCollisions`.
@@ -646,6 +651,8 @@ impl World {
             item_spawns: Vec::new(),
             block_bounds: HashMap::new(),
             menu_snapshots: std::collections::VecDeque::new(),
+            maps: std::collections::BTreeMap::new(),
+            map_count: None,
             idle_timeout: 0,
             has_vehicles: false,
             entities_ticked: false,

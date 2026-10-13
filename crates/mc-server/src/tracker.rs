@@ -1337,6 +1337,13 @@ impl Net {
         // an item frame every 10th tick: only the map update (maps are not ported) and the data
         let frame_tick = ticks % 10 == 0 && matches!(&world.entity_map[&eid], Entity::Hanging(h) if matches!(h.kind, mc_core::entity::HangingKind::ItemFrame { .. }));
         if frame_tick {
+            // ItemFrameEntity holding a map: every player of the world is a holder and gets the map's update packet
+            let eids: Vec<u64> = self.players.iter().map(|p| p.eid).collect();
+            for (pid, id, data) in world.map_frame_tick(eid, &eids) {
+                let i = self.player_index(pid);
+                let tick = self.ticks;
+                self.send(i, tick, &MapData { type_: mc_core::world::maps::FILLED_MAP as i16, id, data: Some(data) });
+            }
             self.send_data_and_attributes(world, eid, nid);
         } else if (ticks % interval == 0 || b.velocity_dirty || dirty) && b.vehicle.is_some() {
             // a rider: only its angles, its position is its vehicle's

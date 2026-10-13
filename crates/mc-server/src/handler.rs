@@ -95,6 +95,13 @@ impl Net {
         with_player(world, eid, |w, p| w.player_tick_rest(p, start, None));
         // (what the player's tick made the listeners see: sounds, pickups, entities)
         self.drain_entity_events(world);
+        // ServerPlayerEntity.tickPlayer: the network-synced items (filled maps) send their update packets
+        for slot in 0..36 {
+            let upd = with_player(world, eid, |w, p| if p.inventory.items[slot].as_ref().is_some_and(|s| s.id == mc_core::world::maps::FILLED_MAP) { w.map_update_data(p, slot) } else { None });
+            if let Some((id, data)) = upd {
+                self.send(idx, tick, &mc_net::packets::MapData { type_: mc_core::world::maps::FILLED_MAP as i16, id, data: Some(data) });
+            }
+        }
         let (health, food, saturation, xp, xp_progress, xp_level) = match &world.entity_map[&eid] {
             Entity::Player(p) => (p.living.health, p.food_level, p.saturation, p.xp, p.xp_progress, p.xp_level),
             _ => unreachable!(),
