@@ -912,6 +912,14 @@ fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, 
         }
         return;
     }
+    // CreeperRenderer.bindTexture: a charged creeper sets the depth mask first (off while invisible)
+    if let Kind::Creeper { powered: true, .. } = k {
+        unsafe { gl::DepthMask(if a.invisible { gl::FALSE } else { gl::TRUE }) };
+    }
+    // SlimeRenderer.bindTexture: an invisible slime has no shell (nothing is set)
+    if a.invisible && matches!(k, Kind::Slime { .. }) {
+        return;
+    }
     match (k, layer) {
         (Kind::Wolf(w), 0) if w.wet => {
             // WolfRenderer.bindTexture: layer 0 while wet - the wild wolf skin shaded by the shake progress
@@ -942,7 +950,7 @@ fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, 
                 gl::Enable(gl::BLEND);
                 gl::Disable(gl::ALPHA_TEST);
                 gl::BlendFunc(gl::ONE, gl::ONE);
-                gl::DepthMask(gl::TRUE);
+                gl::DepthMask(if a.invisible { gl::FALSE } else { gl::TRUE });
                 gl::Color4f(1.0, 1.0, 1.0, 1.0);
             }
             // SpiderRenderer.bindTexture: the lightmap coordinate '' (61680, 0); the lighting stays on
@@ -955,7 +963,7 @@ fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, 
                 gl::Enable(gl::BLEND);
                 gl::Disable(gl::ALPHA_TEST);
                 gl::BlendFunc(gl::ONE, gl::ONE);
-                gl::DepthMask(gl::TRUE);
+                gl::DepthMask(if a.invisible { gl::FALSE } else { gl::TRUE });
                 gl::Color4f(1.0, 1.0, 1.0, 1.0);
             }
             // EndermanRenderer.bindTexture: lighting off while the state is set, back on before the layer is drawn
@@ -1332,6 +1340,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         baby,
         sneaking: base.sneaking,
         riding: base.vehicle.is_some(),
+        invisible: base.invisible,
         ..Default::default()
     };
     if let Kind::IronGolem { attack_ticks, looking_ticks } = k {
@@ -1378,7 +1387,20 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         (Kind::Horse(h), _) => bind_horse(ctx, &h),
         _ => ctx.bind(k.texture()),
     }
-    draw_main(r, &k, &a);
+    if base.invisible {
+        // LivingEntityRenderer.renderModel: only `setupAnimation` (the pose the layers and held items use); nothing is drawn
+        unsafe {
+            gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE);
+            gl::DepthMask(gl::FALSE);
+        }
+        draw_main(r, &k, &a);
+        unsafe {
+            gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE);
+            gl::DepthMask(gl::TRUE);
+        }
+    } else {
+        draw_main(r, &k, &a);
+    }
     // the decoration layers
     for layer in 0..4 {
         unsafe { gl::Color4f(bright, bright, bright, 1.0) };
@@ -1386,7 +1408,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     }
     // PlayerRenderer.renderSpecials: the cape
     if let (Kind::Player, Some(look)) = (k, ctx.look) {
-        if look.cape {
+        if look.cape && !base.invisible {
             draw_cape(ctx, r, &look, l, base.sneaking, t);
         }
     }

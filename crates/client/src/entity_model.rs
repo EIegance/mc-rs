@@ -261,6 +261,8 @@ pub struct Anim {
     pub attack: f32,
     pub baby: bool,
     pub riding: bool,
+    /// `Entity.isInvisible()`: the model is posed but not drawn, a few layers change their state.
+    pub invisible: bool,
     pub sneaking: bool,
     pub item_right: i32,
     pub aiming_bow: bool,

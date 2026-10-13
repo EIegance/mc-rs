@@ -203,6 +203,9 @@ final class SceneEntities {
         e.ticks = s.i("ticks", 100);
         e.onGround = !s.b("air");
         e.fallDistance = 0.0F;
+        if (s.has("invisible")) {
+            e.setInvisible(s.b("invisible"));
+        }
         if (s.has("onfire")) {
             set(e, "onFireTimer", s.i("onfire", 0));
         }

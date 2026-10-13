@@ -1,0 +1,23 @@
+# D170: invisible entities (nothing drawn but what their layers, armour and held items add), day light
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+nametags=1
+wait=200
+e1=pig 8.5 4 8.5 yaw=180 invisible=1 saddled=1
+e2=creeper 10.5 4 8.5 yaw=180 invisible=1 powered=1
+e3=spider 12.5 4 8.5 yaw=180 invisible=1
+e4=enderman 14.5 4 8.5 yaw=180 invisible=1 block=2
+e5=slime 16.5 4 8.5 yaw=180 invisible=1 size=2
+e6=horse 18.5 4 8.5 yaw=180 invisible=1 flags=6 armor=2
+e7=zombie 20.5 4 8.5 yaw=180 invisible=1 held=267 helmet=310 chest=311
+e8=player 22.5 4 8.5 yaw=180 invisible=1 held=276 helmet=306 name=Ghost
+e9=sheep 24.5 4 8.5 yaw=180 invisible=1 color=4 cname=Shy cnamevisible=1
+e10=wolf 14.5 4 5.5 yaw=180 invisible=1 tamed=1 collar=3 wet=1
+e11=skeleton 18.5 4 5.5 yaw=180 invisible=1 held=261 hurt=10

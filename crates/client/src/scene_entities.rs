@@ -237,6 +237,7 @@ fn pin(e: &mut Entity, s: &Spec) {
         }
         b.on_ground = !s.b("air");
         b.fall_distance = 0.0;
+        b.invisible = s.b("invisible");
         if s.has("onfire") {
             b.on_fire_timer = s.i("onfire", 0);
         }
