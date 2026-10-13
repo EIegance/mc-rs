@@ -883,4 +883,24 @@ mod tests {
         let mut ticks = Vec::new();
         assert_eq!(Chunk::load_nbt(&root, 0, 0, true, &mut ticks).unwrap_err(), ChunkError::EntitiesNotPorted);
     }
+
+    /// `WorldChunk.addBlockEntity` -> `setBlockEntityAt` (D147): the block entity is stored only where the block there is
+    /// a BlockEntityProvider. Under stone it is dropped: not in the map, not kept as foreign, so not written back. Under a
+    /// chest it is stored (an entity already there is replaced).
+    #[test]
+    fn a_block_entity_under_a_block_without_one_is_dropped() {
+        use crate::block_entity::ChestBlockEntity;
+        let mut c = Chunk::empty(0, 0);
+        c.sections[0] = Some(Box::new(Section::new(0, true)));
+        c.sections[0].as_mut().unwrap().set_block(3, 5, 4, 1);
+        c.add_block_entity(BlockEntity::Chest(ChestBlockEntity::default()), 3, 5, 4).unwrap();
+        assert!(c.block_entities.is_empty(), "stone has no block entity: the loaded one is dropped");
+        assert!(c.kept_block_entities.is_empty());
+
+        c.sections[0].as_mut().unwrap().set_block(3, 5, 4, 54);
+        c.add_block_entity(BlockEntity::Chest(ChestBlockEntity::default()), 3, 5, 4).unwrap();
+        assert_eq!(c.block_entities.len(), 1, "a chest has one");
+        c.add_block_entity(BlockEntity::Chest(ChestBlockEntity::default()), 3, 5, 4).unwrap();
+        assert_eq!(c.block_entities.len(), 1, "a second one at the same place replaces the first");
+    }
 }
