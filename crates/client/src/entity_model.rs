@@ -200,8 +200,30 @@ impl Part {
         }
     }
 
+    /// `ModelPart.renderForceTransform(scale)`: always pushes, translates and rotates (Y, X, Z - not the order of
+    /// `render`), no children.
+    pub fn render_force_transform(&self, scale: f32) {
+        if !self.visible {
+            return;
+        }
+        unsafe {
+            gl::PushMatrix();
+            gl::Translatef(self.x * scale, self.y * scale, self.z * scale);
+            if self.rotation_y != 0.0 {
+                gl::Rotatef(self.rotation_y * DEG, 0.0, 1.0, 0.0);
+            }
+            if self.rotation_x != 0.0 {
+                gl::Rotatef(self.rotation_x * DEG, 1.0, 0.0, 0.0);
+            }
+            if self.rotation_z != 0.0 {
+                gl::Rotatef(self.rotation_z * DEG, 0.0, 0.0, 1.0);
+            }
+            self.call_list(scale);
+            gl::PopMatrix();
+        }
+    }
+
     /// `ModelPart.transform(scale)`: only the pivot and rotation (held items, helmets).
-    #[allow(dead_code)] // held items and helmets
     pub fn transform(&self, scale: f32) {
         if !self.visible {
             return;
@@ -247,6 +269,9 @@ pub struct Anim {
     /// Enderman: `carryingBlock`, `angry`.
     pub carrying: bool,
     pub angry: bool,
+    /// Wolf / horse state for `WolfModel.prepare` / `HorseModel.prepare` (D149).
+    pub wolf: crate::animal_models::WolfAnim,
+    pub horse: crate::animal_models::HorseAnim,
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -561,6 +586,11 @@ impl Humanoid {
     /// `ZombieModel()`.
     pub fn zombie() -> Self {
         Self::base(HumanoidKind::Zombie, 0.0, 0.0, 64, 64)
+    }
+
+    /// `ZombieModel(reduction, true)`: the zombie's armour models (a 64 x 32 sheet, the zombie arms).
+    pub fn zombie_armor(r: f32) -> Self {
+        Self::base(HumanoidKind::Zombie, r, 0.0, 64, 32)
     }
 
     /// `SkeletonModel(f)`.
