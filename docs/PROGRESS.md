@@ -3,6 +3,11 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 38h — 2026-10-13: rendering pixel-identical, the client plays everything (D167-D171)
+- D167 horse inventory / breeding / maps; D168 Hard-difficulty zombie doors; D169 the client sandbox plays vehicles, portals, the Nether / End and the dragon (new renderers for carts, boats, crystals, the dragon, frames, spawners, beacon beams, end portals); **D170 the screenshot oracle covers entities - all 46 scenes (world and every mob / item / player) pixel-identical to the original client**; D171 public-release audit (repo stays private: the port transcribes decompiled code - keep it that way, see memory).
+- In flight at this point: D172 remaining mobs (witches, ocelots, silverfish, cave spiders, jockeys, leader zombies), D173 client screens (horse, anvil, beacon, maps).
+- Next: merge D172 / D173; mutation checks of D167-D173; leashes, enchantment glint, dyed leather / skull helmets in the client; furnace / TNT / hopper minecarts; a long `mc_serve` play test with the original client.
+
 ## Session 38g — 2026-10-13: overnight Aggressive run (D155-D166)
 Unattended overnight; Fable, Sonnet and Haiku agents; usage paced per 5-hour window (the weekly limit became binding: 82 % with 10 h left).
 ### What changed (all verified with `verify.py`, pushed)
