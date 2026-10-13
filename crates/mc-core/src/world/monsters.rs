@@ -8,7 +8,7 @@ use super::*;
 use crate::entity::{AttrMod, Entity, MobKind, PathMob};
 use crate::item::ItemStack;
 use crate::math_helper::floor_d;
-use crate::nbt::{Nbt, NbtCompound, NbtList};
+use crate::nbt::{Nbt, NbtCompound};
 
 /// `Biome.getSpawnEntries(MONSTER)`: name, weight, minimum and maximum group size. The default list; swamps add a
 /// second (rare) slime entry, jungles an ocelot; mushroom islands clear it; the nether and the end have their own.
@@ -75,177 +75,6 @@ fn armor_protection(id: i32) -> Option<i32> {
     Some(TIERS[((id - 298) / 4) as usize][((id - 298) % 4) as usize])
 }
 
-/// `Item.getEnchantability()` of the equipment a mob can have.
-fn enchantability(id: i32) -> i32 {
-    match id {
-        261 => 1,
-        298..=301 => 15,
-        302..=305 => 12,
-        306..=309 => 9,
-        310..=313 => 10,
-        314..=317 => 25,
-        256 | 267 => 14,
-        other => panic!("the enchantability of item {other} is not ported"),
-    }
-}
-
-/// `EnchantmentCategory`: 0 all, 1 armor, 2 feet, 3 legs, 4 torso, 5 head, 6 weapon, 7 digger, 8 bow.
-fn category_can_enchant(category: i32, item: i32) -> bool {
-    if category == 0 {
-        return true;
-    }
-    match item {
-        298..=317 => {
-            if category == 1 {
-                return true;
-            }
-            match (item - 298) % 4 {
-                0 => category == 5,
-                1 => category == 4,
-                2 => category == 3,
-                _ => category == 2,
-            }
-        }
-        267 => category == 6,
-        256 => category == 7,
-        261 => category == 8,
-        other => panic!("the enchantment category of item {other} is not ported"),
-    }
-}
-
-/// An `Enchantment`: id, weight, category, the levels' minimum / maximum xp requirement, its max level.
-struct Ench {
-    weight: i32,
-    category: i32,
-}
-
-fn ench(id: i32) -> Ench {
-    let (weight, category) = match id {
-        0 => (10, 1),
-        1 => (5, 1),
-        2 => (5, 2),
-        3 => (2, 1),
-        4 => (5, 1),
-        5 => (2, 5),
-        6 => (2, 5),
-        7 => (1, 4),
-        16 => (10, 6),
-        17 => (5, 6),
-        18 => (5, 6),
-        19 => (5, 6),
-        20 => (2, 6),
-        21 => (2, 6),
-        32 => (10, 7),
-        33 => (1, 7),
-        34 => (5, 7),
-        35 => (2, 7),
-        48 => (10, 8),
-        49 => (2, 8),
-        50 => (2, 8),
-        51 => (1, 8),
-        _ => unreachable!(),
-    };
-    Ench { weight, category }
-}
-
-const ENCH_IDS: [i32; 22] = [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 32, 33, 34, 35, 48, 49, 50, 51];
-
-/// `getMaxLevel()`.
-fn max_level(id: i32) -> i32 {
-    match id {
-        0..=4 => 4,
-        5 => 3,
-        6 => 1,
-        7 => 3,
-        16..=18 => 5,
-        19 | 20 => 2,
-        21 => 3,
-        32 => 5,
-        33 => 1,
-        34 => 3,
-        35 => 3,
-        48 => 5,
-        49 => 2,
-        50 | 51 => 1,
-        _ => unreachable!(),
-    }
-}
-
-/// `getMinXpRequirement(level)`.
-fn min_xp(id: i32, level: i32) -> i32 {
-    match id {
-        0..=4 => {
-            const MIN: [i32; 5] = [1, 10, 5, 5, 3];
-            const MOD: [i32; 5] = [11, 8, 6, 8, 6];
-            MIN[id as usize] + (level - 1) * MOD[id as usize]
-        }
-        5 => 10 * level,
-        6 => 1,
-        7 => 10 + 20 * (level - 1),
-        16..=18 => {
-            const MIN: [i32; 3] = [1, 5, 5];
-            const MOD: [i32; 3] = [11, 8, 8];
-            let t = (id - 16) as usize;
-            MIN[t] + (level - 1) * MOD[t]
-        }
-        19 => 5 + 20 * (level - 1),
-        20 => 10 + 20 * (level - 1),
-        21 | 35 => 15 + (level - 1) * 9,
-        32 => 1 + (level - 1) * 10,
-        33 => 15,
-        34 => 5 + (level - 1) * 8,
-        48 => 1 + (level - 1) * 10,
-        49 => 12 + (level - 1) * 20,
-        50 | 51 => 20,
-        _ => unreachable!(),
-    }
-}
-
-/// `getMaxXpRequirement(level)`.
-fn max_xp(id: i32, level: i32) -> i32 {
-    match id {
-        0..=4 => {
-            const MAX: [i32; 5] = [20, 12, 10, 12, 15];
-            min_xp(id, level) + MAX[id as usize]
-        }
-        5 => min_xp(id, level) + 30,
-        6 => min_xp(id, level) + 40,
-        7 => min_xp(id, level) + 50,
-        16..=18 => min_xp(id, level) + 20,
-        // Knockback, fire aspect, looting, unbreaking: `super.getMinXpRequirement(level)` = 1 + level * 10, plus 50
-        19..=21 | 34 | 35 => 1 + level * 10 + 50,
-        32 => min_xp(id, level) + 50,
-        33 => 1 + level * 10 + 50,
-        48 => min_xp(id, level) + 15,
-        49 => min_xp(id, level) + 25,
-        50 | 51 => 50,
-        _ => unreachable!(),
-    }
-}
-
-/// `chosen.isCompatible(other)` (`chosen` is the enchantment already picked).
-fn compatible(chosen: i32, other: i32) -> bool {
-    let protection = |i: i32| (0..=4).contains(&i);
-    let damage = |i: i32| (16..=18).contains(&i);
-    if protection(chosen) {
-        if protection(other) {
-            // ProtectionEnchantment.isCompatible: the same type is out, else only feather falling mixes
-            return chosen != other && (chosen == 2 || other == 2);
-        }
-        return chosen != other;
-    }
-    if damage(chosen) {
-        return !damage(other);
-    }
-    if chosen == 21 || chosen == 35 {
-        return chosen != other && other != 33;
-    }
-    if chosen == 33 {
-        return chosen != other && other != 35;
-    }
-    chosen != other
-}
-
 /// `ItemStack.matches`' tag test: `this.nbt == null && other.nbt != null ? false : this.nbt == null || this.nbt.equals(other.nbt)`.
 pub(super) fn nbt_matches(this: Option<&NbtCompound>, other: Option<&NbtCompound>) -> bool {
     match (this, other) {
@@ -279,81 +108,73 @@ fn nbt_value_eq(a: &Nbt, b: &Nbt) -> bool {
     }
 }
 
-/// `EnchantmentHelper.addRandomEnchantment(random, item, xpLevel)` (not a book). The available entries are a
-/// `HashMap<Integer, EnchantmentEntry>` keyed by the enchantment id: with at most eight entries of ids that are
-/// distinct mod 16 its iteration order is by id.
+/// `EnchantmentHelper.addRandomEnchantment(random, item, xpLevel)`: the one implementation lives in `crate::enchant`.
 pub(super) fn add_random_enchantment(random: &mc_jvm::JavaRandom, stack: &mut ItemStack, xp_level: i32) {
-    let ability = enchantability(stack.id);
-    if ability <= 0 {
-        return;
+    crate::enchant::add_random_enchantment(random, stack, xp_level);
+}
+
+/// The `ench` entries of a stack as (id, level), in list order (`ItemStack.getEnchantments`; `getShort` of a missing key
+/// is 0).
+fn ench_entries(stack: Option<&ItemStack>) -> Vec<(i32, i32)> {
+    let Some(Nbt::List(l)) = stack.and_then(|s| s.nbt.as_ref()).and_then(|t| t.get("ench")) else { return Vec::new() };
+    l.elements
+        .iter()
+        .map(|e| {
+            let Nbt::Compound(c) = e else { panic!("an enchantment entry that is not a compound is not ported") };
+            let short = |k: &str| match c.get(k) {
+                Some(Nbt::Short(v)) => *v as i32,
+                None => 0,
+                _ => panic!("an enchantment tag of another type is not ported"),
+            };
+            (short("id"), short("lvl"))
+        })
+        .collect()
+}
+
+/// `EnchantmentHelper.getLevel(id, stack)`: the first entry with the id.
+pub(super) fn ench_level(stack: Option<&ItemStack>, id: i32) -> i32 {
+    ench_entries(stack).into_iter().find(|e| e.0 == id).map_or(0, |e| e.1)
+}
+
+/// `EnchantmentHelper.modifyDamage(attacker, target)` for the attacker's held stack: sharpness (16) `level * 1.25F`,
+/// smite (17) and bane of arthropods (18) `level * 2.5F` against the undead / arthropods, summed in the list's order.
+/// `mob_type`: 1 undead, 2 arthropod, 0 anything else.
+pub(super) fn ench_extra_damage(stack: Option<&ItemStack>, mob_type: i32) -> f32 {
+    let mut damage = 0.0f32;
+    for (id, level) in ench_entries(stack) {
+        let extra = match id {
+            16 => level as f32 * 1.25f32,
+            17 if mob_type == 1 => level as f32 * 2.5f32,
+            18 if mob_type == 2 => level as f32 * 2.5f32,
+            _ => 0.0f32,
+        };
+        damage += extra;
     }
-    let mut v = ability / 2;
-    v = 1 + random.next_int_bounded((v >> 1) + 1) + random.next_int_bounded((v >> 1) + 1);
-    let level = v + xp_level;
-    let f = (random.next_float() + random.next_float() - 1.0f32) * 0.15f32;
-    let mut xp = (level as f32 * (1.0f32 + f) + 0.5f32) as i32;
-    if xp < 1 {
-        xp = 1;
-    }
-    // getAvailableEnchantmentEntries: later levels overwrite earlier ones of the same enchantment
-    let mut map: Vec<(i32, i32)> = Vec::new();
-    for id in ENCH_IDS {
-        if !category_can_enchant(ench(id).category, stack.id) {
-            continue;
-        }
-        for l in 1..=max_level(id) {
-            if xp >= min_xp(id, l) && xp <= max_xp(id, l) {
-                match map.iter_mut().find(|e| e.0 == id) {
-                    Some(e) => e.1 = l,
-                    None => map.push((id, l)),
-                }
-            }
-        }
-    }
-    if map.is_empty() {
-        return;
-    }
-    let pick = |map: &[(i32, i32)]| -> (i32, i32) {
-        let total: i32 = map.iter().map(|e| ench(e.0).weight).sum();
-        let mut r = random.next_int_bounded(total);
-        for e in map {
-            r -= ench(e.0).weight;
-            if r < 0 {
-                return *e;
-            }
-        }
-        unreachable!("a picked enchantment")
-    };
-    let first = pick(&map);
-    let mut chosen = vec![first];
-    let mut x = xp;
-    while random.next_int_bounded(50) <= x {
-        map.retain(|e| chosen.iter().all(|c| compatible(c.0, e.0)));
-        if !map.is_empty() {
-            chosen.push(pick(&map));
-        }
-        x >>= 1;
-    }
-    for (id, lvl) in chosen {
-        add_enchantment(stack, id, lvl);
+    damage
+}
+
+/// `LivingEntity.getMobType()` as [`ench_extra_damage`] takes it.
+pub(super) fn mob_type_of(kind: Option<MobKind>) -> i32 {
+    match kind {
+        Some(MobKind::Zombie | MobKind::Skeleton) => 1,
+        Some(MobKind::Spider) => 2,
+        _ => 0,
     }
 }
 
-/// `ItemStack.addEnchantment(enchantment, level)`: `{id: short, lvl: short (the level as a byte)}` in the `ench` list.
-fn add_enchantment(stack: &mut ItemStack, id: i32, level: i32) {
-    let tag = stack.nbt.get_or_insert_with(NbtCompound::new);
-    if !tag.contains("ench") {
-        tag.put("ench", Nbt::List(NbtList::new()));
+impl World {
+    /// `ItemStack.addEnchantment(Enchantment.BY_ID[id], level)` (the probes' hand-made stacks).
+    pub fn item_nbt_matches(a: Option<&NbtCompound>, b: Option<&NbtCompound>) -> bool {
+        nbt_matches(a, b)
     }
-    let mut list = match tag.get("ench") {
-        Some(Nbt::List(l)) => l.clone(),
-        _ => unreachable!(),
-    };
-    let mut c = NbtCompound::new();
-    c.put("id", Nbt::Short(id as i16));
-    c.put("lvl", Nbt::Short((level as i8) as i16));
-    list.add(Nbt::Compound(c));
-    tag.put("ench", Nbt::List(list));
+
+    pub fn item_add_enchantment(stack: &mut ItemStack, id: i32, level: i32) {
+        add_enchantment(stack, id, level);
+    }
+}
+
+fn add_enchantment(stack: &mut ItemStack, id: i32, level: i32) {
+    crate::enchant::add_enchantment(stack, id, level);
 }
 
 impl World {

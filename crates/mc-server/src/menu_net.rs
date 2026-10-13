@@ -60,7 +60,13 @@ fn achievement_id(name: &str) -> i32 {
 fn same(a: Option<&ItemStack>, b: &Option<NetItem>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => a.size == b.size && a.id == b.id && a.metadata == b.metadata && a.nbt.is_none() && b.nbt.is_none(),
+        // ItemStack.matches(packet.item, picked): the client's stack is `this`
+        (Some(a), Some(b)) => {
+            a.size == b.size
+                && a.id == b.id
+                && a.metadata == b.metadata
+                && World::item_nbt_matches(b.nbt.as_ref().map(|n| &n.compound), a.nbt.as_ref())
+        }
         _ => false,
     }
 }
@@ -101,6 +107,7 @@ impl Net {
                     menu.grid = items;
                 }
             }
+            w.enchant_prepare(menu);
             let mut m = Menu { inv: &mut p.inventory, menu, creative, events: Vec::new() };
             let r = f(&mut m);
             let events = m.events;
@@ -141,6 +148,18 @@ impl Net {
                     self.drain_entity_events(world);
                 }
                 MenuEvent::TradeClosed { villager } => world.villager_set_customer(villager, None),
+                MenuEvent::EnchantUpdate { slots, costs } => {
+                    // EnchantingTableMenu.updateListeners() inside onContentsChanged: not held back by useItemCooldown
+                    let cur: Vec<Option<&ItemStack>> = slots.iter().map(|s| s.as_ref()).collect();
+                    self.menu_update_slots(idx, &cur, false, true, true);
+                    self.enchant_data(idx, costs);
+                }
+                MenuEvent::AddLevels(n) => {
+                    with_player(world, eid, |w, p| w.player_add_levels(p, n));
+                    // ServerPlayerEntity.addXp: lastSentXp = -1 (the experience packet follows in the player's tick)
+                    self.players[idx].last_sent_xp = -1;
+                    self.drain_entity_events(world);
+                }
                 MenuEvent::SmeltXp { item, amount } => {
                     // the experience: whole parts, a fraction by Math.random; orbs at the player
                     let xp = mc_core::world::World::smelting_xp(item);
@@ -209,6 +228,10 @@ impl Net {
             };
             self.menu_update_player(&pl, idx, false);
             self.furnace_properties(world, idx, &pl, false);
+            // EnchantingTableMenu.updateListeners (the cooldown holds back the slots only): the three costs
+            if let Some(m) = pl.open_menu.as_ref().filter(|m| matches!(m.kind, MenuKind::Enchant(..))) {
+                self.enchant_data(idx, m.enchant.costs);
+            }
         } else {
             self.players[idx].transactions.retain(|t| t.0 != id);
             self.players[idx].transactions.push((id, pk.interactionId));
@@ -471,6 +494,57 @@ impl Net {
         self.handle_menu_close(world, idx);
     }
 
+    /// `EnchantingTableMenu.updateListeners`' properties: the three costs, each `onDataChanged(menu, id, cost)` (window
+    /// property 0..2), sent every time.
+    pub(crate) fn enchant_data(&mut self, idx: usize, costs: [i32; 3]) {
+        let tick = self.ticks;
+        let id = self.players[idx].open_id;
+        for (k, v) in costs.into_iter().enumerate() {
+            self.send(idx, tick, &mc_net::packets_gen::InventoryMenuData { menuId: id, dataId: k as i32, value: v });
+        }
+    }
+
+    /// `ServerPlayerEntity.openEnchantingTableMenu(x, y, z, name)`: `OpenInventoryMenu` (type 4, the custom name or "", 9
+    /// slots), the menu, `addListener` (the slots and cursor, `updateListeners` with the three costs, then the three
+    /// costs again).
+    pub(crate) fn open_enchant_table(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32), name: Option<mc_net::JString>) {
+        // (vanilla replaces the open menu without closing it: its cursor and syncing would carry over)
+        assert!(self.players[idx].open_id == 0, "opening an enchanting table menu over an open menu is not ported");
+        let tick = self.ticks;
+        let sp = &mut self.players[idx];
+        sp.menu_counter = sp.menu_counter % 100 + 1;
+        let id = sp.menu_counter;
+        let custom = name.is_some();
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 4, displayName: name.unwrap_or_else(|| mc_net::JString::from("")), size: 9, hasCustomName: custom, ownerId: 0 });
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |w, p| {
+            let mut m = PlayerMenu::new(MenuKind::Enchant(pos.0, pos.1, pos.2));
+            w.enchant_prepare(&mut m);
+            p.open_menu = Some(m);
+        });
+        let sp = &mut self.players[idx];
+        sp.own_synced = sp.menu_synced;
+        sp.menu_synced = true;
+        sp.open_id = id;
+        sp.open_tracked = vec![None; 37];
+        self.send_menu_contents(world, idx);
+        self.menu_update_listeners(world, idx);
+        self.enchant_data(idx, [0; 3]);
+    }
+
+    /// `handleMenuClickButton(packet)`: `menu.onButtonClick(player, buttonId)`, then `menu.updateListeners()`.
+    pub(crate) fn handle_menu_click_button(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets_gen::MenuClickButton) {
+        if pk.menuId != self.menu_id(idx) || !self.players[idx].menu_synced {
+            return;
+        }
+        let xp = match &world.entity_map[&self.players[idx].eid] {
+            Entity::Player(p) => p.xp_level,
+            _ => unreachable!(),
+        };
+        self.with_menu(world, idx, |m| m.button_click(pk.buttonId, xp));
+        self.menu_update_listeners(world, idx);
+    }
+
     /// `ServerPlayerEntity.openCraftingTableMenu(x, y, z)`.
     pub(crate) fn open_crafting_table(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
         let tick = self.ticks;
@@ -513,6 +587,11 @@ impl Net {
             Some(MenuKind::Dispenser(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
                 matches!(world.get_block(x, y, z), 23 | 158) && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
+            }
+            // EnchantingTableMenu.isValid: the block is still an enchanting table, within 8
+            Some(MenuKind::Enchant(x, y, z)) => {
+                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                world.get_block(x, y, z) == 116 && dx * dx + dy * dy + dz * dz <= 64.0
             }
             Some(MenuKind::Hopper(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));

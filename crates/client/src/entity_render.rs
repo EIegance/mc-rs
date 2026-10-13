@@ -7,7 +7,9 @@
 //! Differences from the original (no lightmap texture unit here): the light at the entity scales the vertex colour;
 //! "full bright" layers (spider and enderman eyes) switch the lighting off.
 
+use crate::animal_models::{Horse, HorseAnim, Wolf, WolfAnim};
 use crate::entity_model::{Anim, Bat, Chicken, Creeper, Humanoid, Part, Quadruped, Slime, Spider, Squid, DEG};
+use crate::equipment_render::{armor_piece, armor_texture, mob_equip, player_equip, render_held, render_helmet, set_armor_visibility, Equip, Holder};
 use crate::item_render::{self, lighting, RESCALE_NORMAL};
 use crate::skins;
 use crate::Ctx;
@@ -54,6 +56,12 @@ struct Renderers {
     bat: Bat,
     enderman: Humanoid,
     player: Humanoid,
+    wolf: Wolf,
+    horse: Horse,
+    /// `UndeadMobRenderer.model1` / `model2` and `PlayerRenderer.armor1` / `armor2` (inflation 1.0 and 0.5): the plain
+    /// humanoid ones (skeletons, players) and the zombie's.
+    armor_biped: [Humanoid; 2],
+    armor_zombie: [Humanoid; 2],
     /// `HumanoidModel.cape`: the 10x16x1 box at (0,0) of the cape sheet.
     cape: Part,
 }
@@ -79,6 +87,10 @@ impl Renderers {
             bat: Bat::new(),
             enderman: Humanoid::enderman(),
             player: Humanoid::biped(0.0),
+            wolf: Wolf::new(),
+            horse: Horse::new(),
+            armor_biped: [Humanoid::biped(1.0), Humanoid::biped(0.5)],
+            armor_zombie: [Humanoid::zombie_armor(1.0), Humanoid::zombie_armor(0.5)],
             cape: cape_part(),
         }
     }
@@ -235,13 +247,57 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                 MobKind::Squid => (Kind::Squid { tentacle: m.squid.tentacle_rotation, pitch: m.squid.body_pitch, roll: m.squid.body_roll }, false),
                 MobKind::Slime => (Kind::Slime { size: m.slime.size }, false),
                 MobKind::Enderman => (Kind::Enderman { block: m.ender.carried_block, angry: m.ender.angry }, false),
-                // (stopgap until their renderers are ported: the mooshroom as a cow, wolves and horses not drawn)
-                MobKind::MushroomCow => (Kind::Cow, m.age < 0),
-                MobKind::Wolf | MobKind::Horse | MobKind::Villager => return,
+                MobKind::MushroomCow => (Kind::Mooshroom, m.age < 0),
+                MobKind::Wolf => {
+                    let t = &m.tame;
+                    let pt = v.partial;
+                    let shake = t.last_shake_progress + (t.shake_progress - t.last_shake_progress) * pt;
+                    // WolfEntity.getTailBob
+                    let tail = if t.angry {
+                        1.5393804f32
+                    } else if t.tamed {
+                        (0.55f32 - (20.0f32 - t.health_data) * 0.02f32) * std::f32::consts::PI
+                    } else {
+                        (std::f64::consts::PI / 5.0) as f32
+                    };
+                    let wolf = WolfKind {
+                        tamed: t.tamed,
+                        angry: t.angry,
+                        sitting: t.sitting,
+                        wet: t.wet,
+                        tail,
+                        collar: t.collar,
+                        shake,
+                        // getHeadRollAngle
+                        head_roll: (t.last_head_roll + (t.head_roll - t.last_head_roll) * pt) * 0.15f32 * std::f32::consts::PI,
+                    };
+                    (Kind::Wolf(wolf), m.age < 0)
+                }
+                MobKind::Horse => {
+                    let hs = m.living.horse.clone().unwrap_or_default();
+                    let (grass0, grass, angry, eating) = horse_progress(m.base.id, m.base.ticks, &hs, v.partial);
+                    let size = if m.age >= 0 { 1.0f32 } else { 0.5f32 + ((-24000 - m.age) as f32) / -24000.0f32 * 0.5f32 };
+                    let anim = HorseAnim {
+                        htype: hs.htype,
+                        rear_counter: hs.rear_counter,
+                        grass0,
+                        grass,
+                        angry,
+                        eating,
+                        saddled: hs.flag(4),
+                        chest: hs.flag(8),
+                        rider: false,
+                        old_enough: m.age >= 0,
+                        size,
+                    };
+                    (Kind::Horse(HorseKind { anim, variant: hs.variant, armor: hs.armor }), m.age < 0)
+                }
+                MobKind::Villager => return,
             };
-            render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright);
+            let eq = mob_equip(&m.living);
+            render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright, &eq);
         }
-        Entity::Bat(b) => render_living(ctx, Kind::Bat { roosting: b.roosting }, &b.base, &b.living, false, d, v, bright),
+        Entity::Bat(b) => render_living(ctx, Kind::Bat { roosting: b.roosting }, &b.base, &b.living, false, d, v, bright, &Equip::default()),
         Entity::Player(pl) => {
             // The cape: `PlayerRenderer.renderSpecials`' conditions (a cape exists for this name, the cape bit of the
             // synced flags byte 16 is clear) and `capeX - x` with the interpolation both ends use.
@@ -259,7 +315,8 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                 bob: lerp_f(pl.last_bob, pl.bob, t),
                 walk: lerp_f(pl.base.walk_distance, pl.base.walk_distance, t),
             });
-            render_living(ctx, Kind::Player, &pl.base, &pl.living, false, d, v, bright);
+            let eq = player_equip(pl);
+            render_living(ctx, Kind::Player, &pl.base, &pl.living, false, d, v, bright, &eq);
             ctx.look = None;
         }
         Entity::Item(it) => render_item(ctx, it, d, v, bright),
@@ -287,11 +344,44 @@ enum Kind {
     Enderman { block: i32, angry: bool },
     Bat { roosting: bool },
     Player,
+    Mooshroom,
+    Wolf(WolfKind),
+    Horse(HorseKind),
+}
+
+/// What `WolfRenderer` / `WolfModel` need of one wolf this frame.
+#[derive(Clone, Copy)]
+struct WolfKind {
+    tamed: bool,
+    angry: bool,
+    sitting: bool,
+    wet: bool,
+    /// `getTailBob`.
+    tail: f32,
+    collar: i32,
+    /// The interpolated shake progress.
+    shake: f32,
+    /// `getHeadRollAngle(tickDelta)`.
+    head_roll: f32,
+}
+
+/// What `HorseRenderer` / `HorseModel` need of one horse this frame.
+#[derive(Clone, Copy)]
+struct HorseKind {
+    anim: HorseAnim,
+    variant: i32,
+    /// `getArmorTier`.
+    armor: i32,
 }
 
 impl Kind {
     fn texture(&self) -> &'static str {
         match self {
+            Kind::Mooshroom => "textures/entity/cow/mooshroom.png",
+            Kind::Wolf(w) if w.tamed => "textures/entity/wolf/wolf_tame.png",
+            Kind::Wolf(w) if w.angry => "textures/entity/wolf/wolf_angry.png",
+            Kind::Wolf(_) => "textures/entity/wolf/wolf.png",
+            Kind::Horse(_) => "textures/entity/horse/horse_white.png",
             Kind::Pig { .. } => "textures/entity/pig/pig.png",
             Kind::Cow => "textures/entity/cow/cow.png",
             Kind::Sheep { .. } => "textures/entity/sheep/sheep.png",
@@ -331,10 +421,163 @@ fn rotated_angle(prev: f32, ang: f32, t: f32) -> f32 {
     prev + t * d
 }
 
+/// `MooshroomRenderer.renderMore`: two red mushrooms on the back and one on the head (a baby has none).
+fn render_mooshroom_mushrooms(ctx: &mut Ctx, head: &Part, bright: f32) {
+    const RED_MUSHROOM: i32 = 40;
+    unsafe {
+        gl::Color4f(bright, bright, bright, 1.0);
+        gl::Enable(gl::CULL_FACE);
+        gl::PushMatrix();
+        gl::Scalef(1.0, -1.0, 1.0);
+        gl::Translatef(0.2, 0.4, 0.5);
+        gl::Rotatef(42.0, 0.0, 1.0, 0.0);
+    }
+    item_render::render_block_as_item(ctx, RED_MUSHROOM, 0, 1.0);
+    unsafe {
+        gl::Translatef(0.1, 0.0, -0.6);
+        gl::Rotatef(42.0, 0.0, 1.0, 0.0);
+    }
+    item_render::render_block_as_item(ctx, RED_MUSHROOM, 0, 1.0);
+    unsafe {
+        gl::PopMatrix();
+        gl::PushMatrix();
+    }
+    head.transform(0.0625);
+    unsafe {
+        gl::Scalef(1.0, -1.0, 1.0);
+        gl::Translatef(0.0, 0.75, -0.2);
+        gl::Rotatef(12.0, 0.0, 1.0, 0.0);
+    }
+    item_render::render_block_as_item(ctx, RED_MUSHROOM, 0, 1.0);
+    unsafe {
+        gl::PopMatrix();
+        gl::Disable(gl::CULL_FACE);
+    }
+}
+
+/// The three animation progresses `HorseBaseEntity.onLivingUpdate` keeps (eating grass, rearing, eating), stepped
+/// once per entity tick seen here: mc-core keeps no such fields (the server does not need them). Returns the grass
+/// progress of the previous tick (`getGrassAnimationProgress(0.0F)`, what `HorseModel.render` reads) and the three
+/// interpolated at `t`.
+fn horse_progress(id: u64, ticks: i32, hs: &mc_core::entity::HorseState, t: f32) -> (f32, f32, f32, f32) {
+    #[derive(Clone, Copy, Default)]
+    struct Track {
+        ticks: i32,
+        /// [previous tick, this tick]
+        grass: [f32; 2],
+        angry: [f32; 2],
+        eating: [f32; 2],
+    }
+    thread_local! {
+        static TRACKS: RefCell<std::collections::HashMap<u64, Track>> = RefCell::new(std::collections::HashMap::new());
+    }
+    TRACKS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let tr = map.entry(id).or_insert(Track { ticks: ticks - 1, ..Default::default() });
+        let steps = if ticks == tr.ticks { 0 } else { (ticks - tr.ticks).clamp(1, 30) };
+        tr.ticks = ticks;
+        for _ in 0..steps {
+            tr.grass[0] = tr.grass[1];
+            let g = &mut tr.grass[1];
+            if hs.flag(32) {
+                *g += (1.0 - *g) * 0.4 + 0.05;
+                if *g > 1.0 {
+                    *g = 1.0;
+                }
+            } else {
+                *g += (0.0 - *g) * 0.4 - 0.05;
+                if *g < 0.0 {
+                    *g = 0.0;
+                }
+            }
+            tr.angry[0] = tr.angry[1];
+            if hs.flag(64) {
+                tr.grass = [0.0, 0.0];
+                let a = &mut tr.angry[1];
+                *a += (1.0 - *a) * 0.4 + 0.05;
+                if *a > 1.0 {
+                    *a = 1.0;
+                }
+            } else {
+                let a = &mut tr.angry[1];
+                *a += (0.8 * *a * *a * *a - *a) * 0.6 - 0.05;
+                if *a < 0.0 {
+                    *a = 0.0;
+                }
+            }
+            tr.eating[0] = tr.eating[1];
+            let e = &mut tr.eating[1];
+            if hs.flag(128) {
+                *e += (1.0 - *e) * 0.7 + 0.05;
+                if *e > 1.0 {
+                    *e = 1.0;
+                }
+            } else {
+                *e += (0.0 - *e) * 0.7 - 0.05;
+                if *e < 0.0 {
+                    *e = 0.0;
+                }
+            }
+        }
+        let mix = |p: [f32; 2]| p[0] + (p[1] - p[0]) * t;
+        (tr.grass[0], mix(tr.grass), mix(tr.angry), mix(tr.eating))
+    })
+}
+
+/// `HorseRenderer.getTextureLocation`: a horse (type 0) or any armoured one is a `LayeredTexture` of the coat, the
+/// markings and the armour; the other types have their own texture.
+fn bind_horse(ctx: &mut Ctx, h: &HorseKind) {
+    const COATS: [&str; 7] = [
+        "textures/entity/horse/horse_white.png",
+        "textures/entity/horse/horse_creamy.png",
+        "textures/entity/horse/horse_chestnut.png",
+        "textures/entity/horse/horse_brown.png",
+        "textures/entity/horse/horse_black.png",
+        "textures/entity/horse/horse_gray.png",
+        "textures/entity/horse/horse_darkbrown.png",
+    ];
+    const MARKINGS: [Option<&str>; 5] = [
+        None,
+        Some("textures/entity/horse/horse_markings_white.png"),
+        Some("textures/entity/horse/horse_markings_whitefield.png"),
+        Some("textures/entity/horse/horse_markings_whitedots.png"),
+        Some("textures/entity/horse/horse_markings_blackdots.png"),
+    ];
+    const ARMOR: [Option<&str>; 4] = [
+        None,
+        Some("textures/entity/horse/armor/horse_armor_iron.png"),
+        Some("textures/entity/horse/armor/horse_armor_gold.png"),
+        Some("textures/entity/horse/armor/horse_armor_diamond.png"),
+    ];
+    let t = h.anim.htype;
+    if t == 0 {
+        let coat = (h.variant & 0xFF) as usize;
+        let marking = ((h.variant & 0xFF00) >> 8) as usize;
+        let armor = h.armor as usize;
+        let key = format!("#horse/{coat}/{marking}/{armor}");
+        ctx.bind_layered(&key, &[Some(COATS[coat]), MARKINGS[marking], ARMOR[armor]]);
+        return;
+    }
+    if h.armor > 0 {
+        // the layer list is ["", null, armour]: the empty path cannot be read, so the original never uploads the
+        // texture; the type's own texture is used here
+        eprintln!("[render] an armoured donkey / mule / undead horse has no texture in the original; drawn unarmoured");
+    }
+    ctx.bind(match t {
+        1 => "textures/entity/horse/donkey.png",
+        2 => "textures/entity/horse/mule.png",
+        3 => "textures/entity/horse/horse_zombie.png",
+        4 => "textures/entity/horse/horse_skeleton.png",
+        _ => "textures/entity/horse/horse_white.png",
+    });
+}
+
 fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
     match k {
         Kind::Pig { .. } => r.pig.render(a, SCALE),
-        Kind::Cow => r.cow.render(a, SCALE),
+        Kind::Cow | Kind::Mooshroom => r.cow.render(a, SCALE),
+        Kind::Wolf(_) => r.wolf.render(a, SCALE),
+        Kind::Horse(_) => r.horse.render(a, SCALE),
         Kind::Sheep { .. } => r.sheep.render(a, SCALE),
         Kind::Chicken { .. } => r.chicken.render(a, SCALE),
         Kind::Zombie => r.zombie.render(a, SCALE),
@@ -350,8 +593,29 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
 }
 
 /// `bindTexture(mob, layer, tickDelta)` and the decoration model's render for one layer, in the normal pass.
-fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, ticks: f32, bright: f32) {
+#[allow(clippy::too_many_arguments)]
+fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, ticks: f32, bright: f32, eq: &Equip) {
+    if armored(k) && draw_armor_layer(ctx, r, k, layer, a, bright, eq) {
+        unsafe {
+            gl::Disable(gl::BLEND);
+            gl::Enable(gl::ALPHA_TEST);
+        }
+        return;
+    }
     match (k, layer) {
+        (Kind::Wolf(w), 0) if w.wet => {
+            // WolfRenderer.bindTexture: layer 0 while wet - the wild wolf skin shaded by the shake progress
+            let shade = bright * (0.75f32 + w.shake / 2.0f32 * 0.25f32);
+            ctx.bind("textures/entity/wolf/wolf.png");
+            unsafe { gl::Color3f(shade, shade, shade) };
+            r.wolf.render(a, SCALE);
+        }
+        (Kind::Wolf(w), 1) if w.tamed => {
+            ctx.bind("textures/entity/wolf/wolf_collar.png");
+            let c = DYE_COLORS[(w.collar & 15) as usize];
+            unsafe { gl::Color3f(bright * c[0], bright * c[1], bright * c[2]) };
+            r.wolf.render(a, SCALE);
+        }
         (Kind::Pig { saddled: true }, 0) => {
             ctx.bind("textures/entity/pig/pig_saddle.png");
             r.pig_saddle.render(a, SCALE);
@@ -434,6 +698,8 @@ fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, 
             | (Kind::Enderman { .. }, 0)
             | (Kind::Slime { .. }, 0)
             | (Kind::Creeper { powered: true, .. }, 1)
+            | (Kind::Wolf(WolfKind { wet: true, .. }), 0)
+            | (Kind::Wolf(WolfKind { tamed: true, .. }), 1)
     );
     if drawn {
         unsafe {
@@ -444,25 +710,88 @@ fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, 
 }
 
 /// The decoration models that `bindDecorationTexture` accepts in the overlay passes (sheep fur, pig saddle, slime shell).
-fn draw_overlay_layers(r: &mut Renderers, k: &Kind, a: &Anim) {
+fn draw_overlay_layers(r: &mut Renderers, k: &Kind, a: &Anim, eq: &Equip, color: [f32; 4]) {
     match k {
         Kind::Pig { saddled: true } => r.pig_saddle.render(a, SCALE),
         Kind::Sheep { sheared: false, .. } => r.sheep_fur.render(a, SCALE),
+        Kind::Wolf(w) => {
+            // layers 0 (wet) and 1 (collar) bind a texture: both are drawn again in the overlay colour
+            for drawn in [w.wet, w.tamed] {
+                if drawn {
+                    unsafe { gl::Color4f(color[0], color[1], color[2], color[3]) };
+                    r.wolf.render(a, SCALE);
+                }
+            }
+        }
+        _ if armored(k) => {
+            for layer in 0..4 {
+                if let Some(m) = armor_model(r, k, layer, eq) {
+                    unsafe { gl::Color4f(color[0], color[1], color[2], color[3]) };
+                    let mut aa = a.clone();
+                    aa.aiming_bow = false;
+                    m.render(&aa, SCALE);
+                }
+            }
+        }
         _ => {}
     }
 }
 
+/// The kinds drawn with `UndeadMobRenderer` / `PlayerRenderer`'s armour layers.
+fn armored(k: &Kind) -> bool {
+    matches!(k, Kind::Zombie | Kind::Skeleton { .. } | Kind::Player)
+}
+
+/// The armour model of one layer with its parts shown as `bindTexture(mob, layer, ...)` sets them, when the entity
+/// wears an `ArmorItem` there (`getArmor(3 - layer)`).
+fn armor_model<'a>(r: &'a mut Renderers, k: &Kind, layer: i32, eq: &Equip) -> Option<&'a mut Humanoid> {
+    let stack = eq.armor[(3 - layer) as usize].as_ref()?;
+    armor_piece(stack)?;
+    let pair = if matches!(k, Kind::Zombie) { &mut r.armor_zombie } else { &mut r.armor_biped };
+    let m = &mut pair[if layer == 2 { 1 } else { 0 }];
+    set_armor_visibility(m, layer);
+    Some(m)
+}
+
+/// One armour layer in the normal pass: the material's texture, the cloth colour, the model; a leather piece then
+/// draws its overlay texture uncoloured. (The enchantment glint is not drawn.) True when something was drawn.
+fn draw_armor_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, bright: f32, eq: &Equip) -> bool {
+    if layer > 3 {
+        return false;
+    }
+    let Some(stack) = eq.armor[(3 - layer) as usize].as_ref() else { return false };
+    let Some(piece) = armor_piece(stack) else { return false };
+    let Some(m) = armor_model(r, k, layer, eq) else { return false };
+    ctx.bind(&armor_texture(piece.material, layer, false));
+    let c = match piece.color {
+        Some(rgb) => [(rgb >> 16 & 0xFF) as f32 / 255.0, (rgb >> 8 & 0xFF) as f32 / 255.0, (rgb & 0xFF) as f32 / 255.0],
+        None => [1.0, 1.0, 1.0],
+    };
+    // (the light at the entity scales the colour here: there is no lightmap unit)
+    unsafe { gl::Color3f(bright * c[0], bright * c[1], bright * c[2]) };
+    let mut aa = a.clone();
+    aa.aiming_bow = false;
+    m.render(&aa, SCALE);
+    if piece.color.is_some() {
+        ctx.bind(&armor_texture(piece.material, layer, true));
+        unsafe { gl::Color3f(bright, bright, bright) };
+        let m = armor_model(r, k, layer, eq).expect("the armour model of a drawn layer");
+        m.render(&aa, SCALE);
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
-fn render_living(ctx: &mut Ctx, k: Kind, base: &EntityBase, l: &LivingBase, baby: bool, d: (f64, f64, f64), v: &View, bright: f32) {
+fn render_living(ctx: &mut Ctx, k: Kind, base: &EntityBase, l: &LivingBase, baby: bool, d: (f64, f64, f64), v: &View, bright: f32, eq: &Equip) {
     RENDERERS.with(|cell| {
         let mut guard = cell.borrow_mut();
         let r = guard.get_or_insert_with(Renderers::new);
-        render_living_with(ctx, r, k, base, l, baby, d, v, bright);
+        render_living_with(ctx, r, k, base, l, baby, d, v, bright, eq);
     });
 }
 
 #[allow(clippy::too_many_arguments, clippy::manual_clamp)] // (Java's ifs leave a NaN alone)
-fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBase, l: &LivingBase, baby: bool, d: (f64, f64, f64), v: &View, bright: f32) {
+fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBase, l: &LivingBase, baby: bool, d: (f64, f64, f64), v: &View, bright: f32, eq: &Equip) {
     let t = v.partial;
     // UndeadMobRenderer.render / PlayerRenderer.render: the model hangs from the eyes
     let mut dy = d.1;
@@ -490,6 +819,8 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     let bob = match k {
         Kind::Chicken { bob } => bob,
         Kind::Squid { tentacle, .. } => tentacle,
+        // WolfRenderer.getBob
+        Kind::Wolf(w) => w.tail,
         _ => ticks,
     };
     // applyRotation
@@ -530,6 +861,16 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
             Kind::Skeleton { wither: true } => gl::Scalef(1.2, 1.2, 1.2),
             Kind::Player => gl::Scalef(0.9375, 0.9375, 0.9375),
             Kind::Bat { .. } => gl::Scalef(0.35, 0.35, 0.35),
+            Kind::Horse(h) => {
+                // HorseRenderer.applyScale: a donkey 0.87, a mule 0.92
+                let mut s = 1.0f32;
+                if h.anim.htype == 1 {
+                    s *= 0.87;
+                } else if h.anim.htype == 2 {
+                    s *= 0.92;
+                }
+                gl::Scalef(s, s, s);
+            }
             Kind::Slime { size } => {
                 let size = size as f32;
                 // stretch / lastStretch are not kept by the port: a resting slime
@@ -586,25 +927,41 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         a.carrying = block > 0;
         a.angry = angry;
     }
-    if let Kind::Skeleton { .. } = k {
-        // SkeletonModel.prepare: aimingBow = getType() == 1 (the wither skeleton)... for a plain skeleton: itemInHand
-        a.item_right = 0;
+    if let Kind::Wolf(w) = k {
+        a.wolf = WolfAnim { angry: w.angry, sitting: w.sitting, head_roll: w.head_roll, shake: w.shake };
+    }
+    if let Kind::Horse(h) = k {
+        a.horse = h.anim;
+    }
+    if matches!(k, Kind::Zombie | Kind::Skeleton { .. } | Kind::Player) {
+        // UndeadMobRenderer.setupAnimation / PlayerRenderer.render: itemInRightHand is 1 with an item in hand, 3
+        // while blocking with a sword; a bow in use aims
+        a.item_right = if eq.held.is_some() { 1 } else { 0 };
+        if eq.use_action == 1 {
+            a.item_right = 3;
+        } else if eq.use_action == 2 {
+            a.aiming_bow = true;
+        }
+    }
+    if let Kind::Skeleton { wither } = k {
+        // SkeletonModel.prepare: aimingBow = getType() == 1 (the wither skeleton)
+        a.aiming_bow = wither;
     }
     unsafe {
         gl::Enable(gl::ALPHA_TEST);
         gl::Color4f(bright, bright, bright, 1.0);
     }
     // renderModel
-    let texture = match (k, ctx.look) {
-        (Kind::Player, Some(look)) => look.skin,
-        _ => k.texture(),
-    };
-    ctx.bind(texture);
+    match (k, ctx.look) {
+        (Kind::Player, Some(look)) => ctx.bind(look.skin),
+        (Kind::Horse(h), _) => bind_horse(ctx, &h),
+        _ => ctx.bind(k.texture()),
+    }
     draw_main(r, &k, &a);
     // the decoration layers
     for layer in 0..4 {
         unsafe { gl::Color4f(bright, bright, bright, 1.0) };
-        draw_layer(ctx, r, &k, layer, &a, ticks, bright);
+        draw_layer(ctx, r, &k, layer, &a, ticks, bright, eq);
     }
     // PlayerRenderer.renderSpecials: the cape
     if let (Kind::Player, Some(look)) = (k, ctx.look) {
@@ -614,6 +971,32 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     }
     unsafe { gl::DepthMask(gl::TRUE) };
     // renderMore
+    if let Kind::Mooshroom = k {
+        if !baby {
+            render_mooshroom_mushrooms(ctx, &r.cow.head, bright);
+        }
+    }
+    if armored(&k) {
+        // UndeadMobRenderer.renderMore / PlayerRenderer.renderMore: the helmet block, then the cape (above), then the
+        // item in the right hand
+        unsafe { gl::Color4f(bright, bright, bright, 1.0) };
+        let model = match k {
+            Kind::Zombie => &r.zombie,
+            Kind::Skeleton { .. } => &r.skeleton,
+            _ => &r.player,
+        };
+        if let Some(helmet) = &eq.armor[3] {
+            render_helmet(ctx, &model.head, helmet);
+        }
+        if let Some(held) = &eq.held {
+            let holder = match k {
+                Kind::Player => Holder::Player,
+                Kind::Skeleton { .. } => Holder::Mob { baby, skeleton: true },
+                _ => Holder::Mob { baby, skeleton: false },
+            };
+            render_held(ctx, &model.right_arm, held, holder, eq, bright);
+        }
+    }
     if let Kind::Enderman { block, .. } = k {
         if block > 0 {
             unsafe {
@@ -657,12 +1040,13 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
             unsafe { gl::Color4f(bright, 0.0, 0.0, 0.4) };
             draw_main(r, &k, &a);
             unsafe { gl::Color4f(bright, 0.0, 0.0, 0.4) };
-            draw_overlay_layers(r, &k, &a);
+            draw_overlay_layers(r, &k, &a, eq, [bright, 0.0, 0.0, 0.4]);
         }
         if (overlay >> 24) & 0xFF > 0 {
             let c = |s: u32| (overlay >> s & 0xFF) as f32 / 255.0;
             unsafe { gl::Color4f(c(16), c(8), c(0), c(24)) };
             draw_main(r, &k, &a);
+            draw_overlay_layers(r, &k, &a, eq, [c(16), c(8), c(0), c(24)]);
         }
         unsafe {
             gl::DepthFunc(gl::LEQUAL);
@@ -721,7 +1105,7 @@ fn draw_cape(ctx: &mut Ctx, r: &mut Renderers, look: &PlayerLook, l: &LivingBase
     unsafe { gl::PopMatrix() };
 }
 
-fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, height: i32, depth: f32) {
+pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, height: i32, depth: f32) {
     unsafe {
         gl::Begin(gl::QUADS);
         gl::Normal3f(0.0, 0.0, 1.0);

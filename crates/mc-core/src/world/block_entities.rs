@@ -151,18 +151,21 @@ impl World {
         *self.container_random(block) = r;
     }
 
-    /// `onRemoved` of the blocks with a block entity: `ChestBlock.onRemoved` (if its block entity is there: drops the
-    /// items as entities - with the block object's own unseeded Random, not modelled - and
-    /// `updateNeighborComparators` with the old block), then `BlockWithBlockEntity.onRemoved` -> `removeBlockEntity`.
-    pub(super) fn block_entity_on_removed(&mut self, x: i32, y: i32, z: i32, old: i32) {
+    /// `onRemoved` of the blocks with a block entity (`Chunk.setBlockIdWithMetadata` calls it for the old block whatever
+    /// the new one is): the ones that drop their stored items (`ChestBlock`, `DispenserBlock`, `FurnaceBlock`,
+    /// `HopperBlock`, `BrewingStandBlock`: each item scatters as entities with the block object's own Random; the
+    /// chests, dispensers, furnaces and hoppers then `updateNeighborComparators` with the old block), the skull (`SkullBlock`:
+    /// its item drops when the metadata's bit 8 is clear), the jukebox (`removeRecord`), and then
+    /// `BlockWithBlockEntity.onRemoved` -> `removeBlockEntity`, which every provider's `onRemoved` reaches.
+    pub(super) fn block_entity_on_removed(&mut self, x: i32, y: i32, z: i32, old: i32, old_meta: i32) {
         if old == 84 {
             // JukeboxBlock.onRemoved: removeRecord, then BlockWithBlockEntity.onRemoved
             self.jukebox_remove_record(x, y, z);
         }
         // FurnaceBlock.onRemoved with ignoreBlockRemoval set (a lit-state swap) drops nothing
         let skip_drops = (old == 61 || old == 62) && self.ignore_furnace_removal;
-        if !skip_drops && (old == CHEST || old == 146 || old == DISPENSER || old == 158 || old == 61 || old == 62 || old == 154) {
-            // DispenserBlock.onRemoved: the same (its own unseeded Random places the item entities)
+        if !skip_drops && matches!(old, CHEST | 146 | DISPENSER | 158 | 61 | 62 | 154 | 117) {
+            // the stored stacks of the block entity there, when one is (vanilla: `getBlockEntity` then `instanceof`)
             let items = match self.get_block_entity(x, y, z) {
                 None => None,
                 Some(BlockEntity::Chest(c)) if old == CHEST || old == 146 => Some(c.inventory.clone()),
@@ -170,6 +173,7 @@ impl World {
                 Some(BlockEntity::Dropper(d)) if old == 158 => Some(d.inventory.clone()),
                 Some(BlockEntity::Furnace(f)) if old == 61 || old == 62 => Some(f.inventory.clone()),
                 Some(BlockEntity::Hopper(h)) if old == 154 => Some(h.inventory.clone()),
+                Some(BlockEntity::BrewingStand(b)) if old == 117 => Some(b.inventory.clone()),
                 Some(other) => panic!("ClassCastException: block entity of {old} expected, got {other:?}"),
             };
             if let Some(items) = items {
@@ -185,8 +189,20 @@ impl World {
                         self.dropped_items.push((x, y, z, s));
                     }
                 }
-                self.update_neighbor_comparators(x, y, z, old);
+                // BrewingStandBlock.onRemoved has no updateNeighborComparators; the others do
+                if old != 117 {
+                    self.update_neighbor_comparators(x, y, z, old);
+                }
             }
+        }
+        if old == 144 && old_meta & 8 == 0 {
+            // SkullBlock.onRemoved (not multiplayer): the skull item of the stored type drops (its metadata is the type)
+            let (skull_type, owned) = match self.get_block_entity(x, y, z) {
+                Some(BlockEntity::Skull { skull_type, extra_type, .. }) => (*skull_type, *skull_type == 3 && !extra_type.0.is_empty()),
+                other => panic!("ClassCastException: skull block entity expected, got {other:?}"),
+            };
+            assert!(!owned, "a skull with an owner name (its tag on the dropped item) is not ported");
+            self.drop_item(x, y, z, 397, skull_type);
         }
         // World.removeBlockEntity: getBlockEntity first (which creates one if the new block has a block entity and
         // none is stored), then WorldChunk.removeBlockEntityAt (the chunk is loaded); a chest's markRemoved tells its

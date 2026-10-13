@@ -370,9 +370,22 @@ impl Game {
     /// world's tick, and the re-meshing of what changed.
     /// `paused`: the open screen pauses the game (`shouldPauseGame`); the inventory screens do not.
     pub fn tick(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
+        self.sync_levels();
         self.store_container();
         self.tick_world(ctx, playing, paused);
         self.load_container();
+    }
+
+    /// The levels a menu took (`addXp(-cost)`) go to the body, and the body's level to the player (the enchanting table
+    /// reads it).
+    fn sync_levels(&mut self) {
+        let pending = std::mem::take(&mut self.player.borrow_mut().pending_levels);
+        if pending != 0 {
+            self.with_body(|w, b, _m| w.player_add_levels(b, pending));
+        }
+        if let Some(b) = self.body.as_ref() {
+            self.player.borrow_mut().xp_level = b.xp_level;
+        }
     }
 
     fn tick_world(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
@@ -772,6 +785,115 @@ impl Game {
                     line.push((id, (x, gy + 2.0, cz + 6.0), 180.0, 0.0, 0));
                 }
             }
+            if matches!(mode, "row4" | "wolves") {
+                // wolves (a swing of 100 * k + speed: 4 shaking, 5 sitting) and mooshrooms
+                use mc_core::entity::TameState;
+                let tame = |sitting: bool, collar: i32, health: f32| -> MobSetup {
+                    Box::new(move |m| {
+                        m.tame = TameState { tamed: true, sitting, collar, health_data: health, sit_enabled: sitting, ..TameState::default() };
+                    })
+                };
+                row(
+                    w,
+                    &mut line,
+                    6.0,
+                    vec![
+                        (MobKind::Wolf, nf(), 0.6),
+                        (MobKind::Wolf, Box::new(|m| m.tame.angry = true), 0.0),
+                        (MobKind::Wolf, tame(false, 14, 20.0), 0.6),
+                        (MobKind::Wolf, tame(false, 11, 6.0), 0.0),
+                        (MobKind::Wolf, tame(true, 1, 20.0), 500.0),
+                        (MobKind::Wolf, Box::new(|m| m.age = -24000), 0.6),
+                        (MobKind::Wolf, tame(false, 5, 20.0), 400.0),
+                        (MobKind::Wolf, Box::new(|m| m.tame = TameState { tamed: true, begging: true, head_roll: 1.0, last_head_roll: 1.0, collar: 14, ..TameState::default() }), 0.0),
+                        (MobKind::MushroomCow, nf(), 0.6),
+                        (MobKind::MushroomCow, Box::new(|m| m.age = -24000), 0.6),
+                    ],
+                );
+            }
+            if matches!(mode, "row5" | "horses") {
+                use mc_core::entity::HorseState;
+                // flags: 2 tame, 4 saddled, 8 chest; a swing of 600 rears, 700 grazes
+                let horse = |htype: i32, variant: i32, flags: i32, armor: i32, baby: bool| -> MobSetup {
+                    Box::new(move |m| {
+                        m.living.horse = Some(HorseState { htype, variant, flags, armor, ..HorseState::default() });
+                        if baby {
+                            m.age = -24000;
+                        }
+                    })
+                };
+                row(
+                    w,
+                    &mut line,
+                    6.0,
+                    vec![
+                        (MobKind::Horse, horse(0, 0, 0, 0, false), 0.6),
+                        (MobKind::Horse, horse(0, 3 | (1 << 8), 2, 0, false), 0.6),
+                        (MobKind::Horse, horse(0, 4 | (2 << 8), 2 | 4, 0, false), 0.6),
+                        (MobKind::Horse, horse(0, 2 | (3 << 8), 2 | 4, 3, false), 0.0),
+                        (MobKind::Horse, horse(0, 5 | (4 << 8), 0, 0, true), 0.6),
+                        (MobKind::Horse, horse(1, 0, 2 | 4 | 8, 0, false), 0.6),
+                        (MobKind::Horse, horse(2, 0, 2 | 8, 0, false), 0.0),
+                        (MobKind::Horse, horse(3, 0, 0, 0, false), 0.6),
+                        (MobKind::Horse, horse(4, 0, 0, 0, false), 0.6),
+                        (MobKind::Horse, horse(0, 6, 2, 0, false), 600.0),
+                        (MobKind::Horse, horse(0, 1 | (1 << 8), 2, 0, false), 700.0),
+                        (MobKind::Horse, horse(1, 0, 0, 0, true), 0.6),
+                    ],
+                );
+            }
+            if matches!(mode, "row6" | "gear") {
+                use mc_core::item::ItemStack;
+                let gear = |held: Option<i32>, armor: [i32; 4]| -> MobSetup {
+                    // armor: boots, leggings, chestplate, helmet (0 none)
+                    Box::new(move |m| {
+                        m.living.equipment[0] = held.map(|id| ItemStack::new(id, 1, 0));
+                        for (i, id) in armor.iter().enumerate() {
+                            m.living.equipment[i + 1] = if *id > 0 { Some(ItemStack::new(*id, 1, 0)) } else { None };
+                        }
+                    })
+                };
+                row(
+                    w,
+                    &mut line,
+                    6.0,
+                    vec![
+                        (MobKind::Zombie, gear(Some(267), [313, 312, 311, 310]), 0.6),
+                        (MobKind::Zombie, gear(Some(2), [301, 300, 299, 298]), 0.6),
+                        (MobKind::Zombie, gear(Some(280), [309, 308, 307, 86]), 0.6),
+                        (MobKind::Zombie, gear(Some(278), [305, 304, 303, 302]), 0.0),
+                        (MobKind::Zombie, gear(Some(261), [317, 316, 315, 314]), 0.6),
+                        (MobKind::Skeleton, gear(Some(261), [0, 0, 0, 306]), 0.6),
+                        (MobKind::Skeleton, gear(Some(261), [313, 312, 311, 310]), 0.0),
+                        (MobKind::Skeleton, Box::new(|m| {
+                            m.skeleton_type = 1;
+                            m.living.equipment[0] = Some(ItemStack::new(352, 1, 0));
+                        }), 0.6),
+                        (MobKind::Zombie, Box::new(|m| {
+                            m.zombie_baby = true;
+                            m.living.equipment[0] = Some(ItemStack::new(2, 1, 0));
+                        }), 0.6),
+                    ],
+                );
+                // players: a gold sword and armour, a bow in use, a block in hand, a pickaxe with leather
+                let cases: [(i32, [i32; 4], i32); 4] = [(283, [317, 316, 315, 314], 0), (261, [0, 0, 0, 0], 40), (1, [0, 0, 0, 86], 0), (257, [301, 300, 299, 298], 0)];
+                for (i, (held, armor, using)) in cases.into_iter().enumerate() {
+                    let x = cx - 3.0 + i as f64 * 2.0;
+                    let z = cz + 3.0;
+                    let mut p = survival::make_body(w, "Player", (x as i32, ground, z as i32), true);
+                    p.base.eye_height = 0.0;
+                    survival::place(&mut p, x, gy, z, 180.0, 0.0);
+                    p.inventory.items[0] = Some(ItemStack::new(held, 1, 0));
+                    p.selected_slot = 0;
+                    for (j, id) in armor.iter().enumerate() {
+                        p.inventory.armor[j] = if *id > 0 { Some(ItemStack::new(*id, 1, 0)) } else { None };
+                    }
+                    p.item_use_timer = using;
+                    if let Some(eid) = w.add_entity_id(Entity::Player(p)) {
+                        line.push((eid, (x, gy, z), 180.0, 0.6, if using > 0 { 8 } else { 0 }));
+                    }
+                }
+            }
             if matches!(mode, "all" | "items") {
                 let z = if mode == "all" { 3.5 } else { 4.0 };
                 let stacks = [(1, 1, 0), (17, 12, 0), (276, 1, 0), (260, 30, 0), (50, 1, 0), (383, 1, 50)];
@@ -862,6 +984,28 @@ impl Game {
                     // the fuse is held (`swing`): 12 flashes at full size, 6 does not flash
                     t.fuse = swing as i32;
                     continue;
+                }
+                // 4 a shaking wolf, 5 a sitting one, 6 a rearing horse, 7 a grazing one, 8 a player drawing a bow
+                match (special, &mut *e) {
+                    (4, Entity::PathMob(m)) => {
+                        m.tame.wet = true;
+                        m.tame.shaking = true;
+                        m.tame.shake_progress = 0.7;
+                        m.tame.last_shake_progress = 0.7;
+                    }
+                    (5, Entity::PathMob(m)) => m.tame.sitting = true,
+                    (6, Entity::PathMob(m)) => {
+                        if let Some(h) = m.living.horse.as_mut() {
+                            h.set_flag(64, true);
+                        }
+                    }
+                    (7, Entity::PathMob(m)) => {
+                        if let Some(h) = m.living.horse.as_mut() {
+                            h.set_flag(32, true);
+                        }
+                    }
+                    (8, Entity::Player(p)) => p.item_use_timer = 40,
+                    _ => {}
                 }
                 if special == 3 {
                     if let Entity::PathMob(m) = e {
@@ -1598,6 +1742,11 @@ impl Game {
                 }
                 o
             }
+            BlockUse::OpenEnchantTable(x, y, z, name) => {
+                let mut o = OpenContainer::new(MenuKind::Enchant(x, y, z), name.as_ref().map_or("container.enchant".to_string(), |n| n.to_string()).as_str());
+                w.enchant_prepare(&mut o.menu);
+                o
+            }
             BlockUse::OpenHopper(x, y, z) => {
                 if matches!(w.get_block_entity(x, y, z), Some(mc_core::block_entity::BlockEntity::Hopper(h)) if h.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty())) {
                     panic!("a named hopper menu is not ported");
@@ -1678,6 +1827,10 @@ impl Game {
                 }
                 None => false,
             },
+            MenuKind::Enchant(x, y, z) => {
+                w.enchant_prepare(&mut o.menu);
+                w.get_block(*x, *y, *z) == 116 && near(*x, *y, *z)
+            }
             MenuKind::Player | MenuKind::Trade(_) => true,
         };
         o.invalid = !valid;
@@ -1695,9 +1848,24 @@ impl Game {
             "dispenser" => (23, 4),
             "dropper" => (158, 4),
             "hopper" => (154, 0),
+            "enchant" => (116, 0),
             _ => return false,
         };
         w.set_block_with_metadata(x, y, z, id, meta, 3);
+        if kind == "enchant" {
+            // the table with air around it and bookshelves in the ring two blocks out (the bookshelf count)
+            for dx in -2i32..=2 {
+                for dz in -2i32..=2 {
+                    for dy in 0..=1 {
+                        if (dx, dz) == (0, 0) && dy == 0 {
+                            continue;
+                        }
+                        let shelf = dx.abs() == 2 || dz.abs() == 2;
+                        w.set_block_with_metadata(x + dx, y + dy, z + dz, if shelf && (dx + dz + dy) % 3 != 0 { 47 } else { 0 }, 0, 3);
+                    }
+                }
+            }
+        }
         if kind == "doublechest" {
             w.set_block_with_metadata(x + 1, y, z, 54, 2, 3);
         }
@@ -1731,6 +1899,13 @@ impl Game {
         }
         let used = w.block_use(x, y, z, 0, 0.0, None);
         self.open_container(used, (x, y, z));
+        if kind == "enchant" {
+            // a sword from the hotbar goes into the table's slot (a shift-click)
+            let mut p = self.player.borrow_mut();
+            p.inv.items[0] = Some(ItemStack::new(276, 1, 0));
+            p.xp_level = 30;
+            p.click_open_menu(28, 0, 1);
+        }
         true
     }
 

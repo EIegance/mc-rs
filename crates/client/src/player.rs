@@ -100,6 +100,10 @@ pub struct SandboxPlayer {
     /// `GameGui.itemSelectedTimer` and `selectedItem`.
     pub item_selected_timer: i32,
     pub selected_item: Option<ItemStack>,
+    /// `xpLevel` (the enchanting table's level check); the game keeps it equal to its body's.
+    pub xp_level: i32,
+    /// Levels the menus took (`player.addXp(-cost)`), which the game applies to its body at the next tick.
+    pub pending_levels: i32,
 }
 
 pub type SharedPlayer = Rc<RefCell<SandboxPlayer>>;
@@ -123,6 +127,8 @@ impl SandboxPlayer {
             gui_ticks: 0,
             item_selected_timer: 0,
             selected_item: None,
+            xp_level: 0,
+            pending_levels: 0,
         }
     }
 
@@ -254,10 +260,33 @@ impl SandboxPlayer {
         mc_core::menu::slot_of(&self.inv, &o.menu, slot).cloned()
     }
 
+    /// `menu.onButtonClick(player, id)` of the open enchanting table (the screen's `clickMenuButton`).
+    pub fn click_open_menu_button(&mut self, id: i32) {
+        let creative = self.creative;
+        let xp = self.xp_level;
+        let Some(open) = self.open.as_mut() else { return };
+        let inv = &mut self.inv;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new() };
+            m.button_click(id, xp);
+            m.events
+        }));
+        open.dirty = true;
+        match result {
+            Ok(events) => self.take_events(events),
+            Err(p) => self.errors.push(panic_text(p)),
+        }
+    }
+
     fn take_events(&mut self, events: Vec<MenuEvent>) {
         for e in events {
-            if let MenuEvent::Drop(s) = e {
-                self.drops.push(s);
+            match e {
+                MenuEvent::Drop(s) => self.drops.push(s),
+                MenuEvent::AddLevels(n) => {
+                    self.pending_levels += n;
+                    self.xp_level = (self.xp_level + n).max(0);
+                }
+                _ => {}
             }
         }
     }
@@ -297,6 +326,30 @@ pub fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An enchanting table menu: a sword shift-clicked into the slot gets costs, a button click enchants it and takes the
+    /// levels (applied to the body by the game later), the costs are gone afterwards.
+    #[test]
+    fn enchanting_table_menu_button() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.xp_level = 30;
+        p.inv.items[0] = Some(ItemStack::new(276, 1, 0));
+        let mut o = OpenContainer::new(MenuKind::Enchant(0, 0, 0), "container.enchant");
+        o.menu.enchant.random = Some(mc_jvm::JavaRandom::new(5));
+        o.menu.enchant.bookshelves = 15;
+        p.open = Some(o);
+        p.click_open_menu(28, 0, 1);
+        let costs = p.open.as_ref().unwrap().menu.enchant.costs;
+        assert!(costs[0] > 0 && costs[2] >= 30, "{costs:?}");
+        assert_eq!(p.open_slot(0).map(|s| s.id), Some(276));
+        p.click_open_menu_button(1);
+        assert!(p.open_slot(0).unwrap().nbt.as_ref().is_some_and(|t| t.contains("ench")));
+        assert_eq!(p.xp_level, 30 - costs[1]);
+        assert_eq!(p.pending_levels, -costs[1]);
+        assert_eq!(p.open.as_ref().unwrap().menu.enchant.costs, [0, 0, 0]);
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+    }
 
     /// A crafting table menu: clicks move stacks between the hotbar and the 3x3 grid (the table menu's slot ids), the
     /// result follows the grid, and closing drops the cursor stack and what is left in the grid.

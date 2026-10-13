@@ -37,7 +37,13 @@ pub struct TextRenderer {
 
 impl TextRenderer {
     pub fn new(res: &mut Resources, seed: i64) -> Result<Self, String> {
-        let image = Image::decode_png(&res.get("textures/font/ascii.png")?)?;
+        Self::new_from(res, seed, "textures/font/ascii.png")
+    }
+
+    /// `new TextRenderer(options, fontTexture, engine, false)`: the default font is `textures/font/ascii.png`, the
+    /// enchanting table's `enchantingPhraseRenderer` uses `textures/font/ascii_sga.png`.
+    pub fn new_from(res: &mut Resources, seed: i64, path: &str) -> Result<Self, String> {
+        let image = Image::decode_png(&res.get(path)?)?;
         let font = Texture::upload(&image);
         let mut colors = [0; 32];
         for (i, c) in colors.iter_mut().enumerate() {
@@ -344,6 +350,60 @@ impl TextRenderer {
             self.x += w as i32 as f32;
             i += 1;
         }
+    }
+
+    /// `splitAndDraw(text, x, y, width, color)`: the text wrapped at `width`, one line per `fontHeight`, in one colour
+    /// (no shadow). Formatting codes are not ported.
+    pub fn split_and_draw(&mut self, res: &mut Resources, tess: &mut Tesselator, text: &str, x: i32, y: i32, width: i32, color: i32) {
+        assert!(!text.contains('\u{a7}'), "wrapping text with formatting codes is not ported");
+        self.reset();
+        let text = text.trim_end_matches('\n');
+        let mut y = y;
+        for line in self.insert_line_breaks(text, width).split('\n') {
+            self.draw_layer_at(res, tess, line, x, y, color, false);
+            y += self.font_height;
+        }
+    }
+
+    /// `insertLineBreaks(text, width)` for text without formatting codes.
+    fn insert_line_breaks(&self, text: &str, width: i32) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let at = self.index_at_width(&chars, width);
+        if chars.len() <= at {
+            return text.to_string();
+        }
+        let head: String = chars[..at].iter().collect();
+        let breaker = chars[at] == ' ' || chars[at] == '\n';
+        let rest: String = chars[at + usize::from(breaker)..].iter().collect();
+        format!("{head}\n{}", self.insert_line_breaks(&rest, width))
+    }
+
+    /// `indexAtWidth(text, width)` for text without formatting codes.
+    fn index_at_width(&self, chars: &[char], width: i32) -> usize {
+        let len = chars.len() as isize;
+        let (mut total, mut i, mut space) = (0, 0isize, -1isize);
+        while i < len {
+            let c = chars[i as usize];
+            match c {
+                '\n' => i -= 1,
+                _ => {
+                    if c == ' ' {
+                        space = i;
+                    }
+                    total += self.char_width(c);
+                }
+            }
+            if c == '\n' {
+                i += 1;
+                space = i;
+                break;
+            }
+            if total > width {
+                break;
+            }
+            i += 1;
+        }
+        (if i != len && space != -1 && space < i { space } else { i }) as usize
     }
 
     /// `getWidth(text)`: formatting codes count 0; bold (`§l`) adds 1 per character until `§r`.

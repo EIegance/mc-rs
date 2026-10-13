@@ -136,8 +136,24 @@ impl World {
         if !(props.max_damage > 0 && !props.has_custom_data) {
             return false;
         }
-        if st.nbt.is_some() {
-            panic!("damaging an enchanted item is not ported");
+        // ItemStack.takeDamage: unbreaking (34) lets each point of damage be ignored by chance (the holder's Random)
+        let mut amount = amount;
+        if amount > 0 {
+            let level = super::monsters::ench_level(Some(&*st), 34);
+            let mut reduced = 0;
+            let mut n = 0;
+            while level > 0 && n < amount {
+                // UnbreakingEnchantment.shouldReduceDamage: armour ignores 40%... (a 0.6 roll first), then 1 in level + 1
+                let skip = armor_item(st.id).is_some() && p.living.random.next_float() < 0.6f32;
+                if !skip && p.living.random.next_int_bounded(level + 1) > 0 {
+                    reduced += 1;
+                }
+                n += 1;
+            }
+            amount -= reduced;
+            if amount <= 0 {
+                return false;
+            }
         }
         st.metadata += amount;
         if st.metadata <= props.max_damage {
@@ -377,6 +393,8 @@ pub enum BlockUse {
     OpenDispenser(i32, i32, i32, bool),
     /// `HopperBlock.use`: true, `openHopperMenu` over its block entity.
     OpenHopper(i32, i32, i32),
+    /// `EnchantingTableBlock.use`: true, `openEnchantingTableMenu(x, y, z, name)` with the block entity's custom name.
+    OpenEnchantTable(i32, i32, i32, Option<mc_jvm::JString>),
 }
 
 /// The block item ids `BlockItem.useOn` places (D135 part I): the blocks whose classes override none of
@@ -498,6 +516,15 @@ impl World {
             }
             if b.class == "CraftingTableBlock" {
                 return BlockUse::OpenCraftingTable;
+            }
+            if b.class == "EnchantingTableBlock" {
+                // EnchantingTableBlock.use: the block entity's custom name (if it has one) goes to the menu
+                return match self.get_block_entity(x, y, z) {
+                    Some(crate::block_entity::BlockEntity::EnchantTable(name)) => {
+                        BlockUse::OpenEnchantTable(x, y, z, name.clone().filter(|n| !n.0.is_empty()))
+                    }
+                    other => panic!("NullPointerException / ClassCastException: an enchanting table over {other:?} is not ported"),
+                };
             }
             if b.class == "FurnaceBlock" {
                 // FurnaceBlock.use: true; the menu opens over its block entity

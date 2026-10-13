@@ -72,6 +72,16 @@ pub fn start(file: &str) -> Run {
     Run { records, server, idx, eid, conn }
 }
 
+/// A block set of the probe between ticks (`World.setBlockWithMetadata`, the probe's flags), through `world_edit_at`: the
+/// packets it causes (an item the removal drops: SpawnObject, metadata, the velocity; a neighbour's update) are logged at
+/// tick `t`, the tick the original sends them in (D151: a direct set loses them).
+#[allow(clippy::too_many_arguments, dead_code)]
+pub fn set_block_at(run: &mut Run, t: i32, x: i32, y: i32, z: i32, id: i32, meta: i32, flags: i32) {
+    run.server.world_edit_at(t, |w| {
+        w.set_block_with_metadata(x, y, z, id, meta, flags);
+    });
+}
+
 type Want = (u8, usize, i64, Option<Vec<u8>>);
 
 /// The packets the original sent at a tick, in order.

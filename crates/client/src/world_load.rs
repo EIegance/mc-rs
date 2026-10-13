@@ -174,6 +174,9 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     std::fs::write(dir.join("level.dat"), level.to_bytes()).map_err(|e| e.to_string())?;
     let (sx, _, sz) = started.spawn;
     let feet = ground(&chunks, sx, sz);
+    // live play: vanilla's unseeded Randoms (Item.random, dispensers, enchanting tables) from the clock
+    let mut live = started.world;
+    live.seed_unpinned(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1));
     Ok(LoadedWorld {
         name: s.name.clone(),
         chunks: HashMap::new(),
@@ -182,7 +185,7 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
         notes,
         meshes: Vec::new(),
         layout: Default::default(),
-        world: Some(SendWorld(Box::new(started.world))),
+        world: Some(SendWorld(Box::new(live))),
         colors: None,
         fancy: true,
     })

@@ -35,7 +35,7 @@ fn chest_matches_oracle() {
             }
             let at = run.records.iter().find(|r| r.op == "chestat").expect("chestat").clone();
             let (x, y, z) = (at.v(0).i(), at.v(1).i(), at.v(2).i());
-            run.server.world.set_block_with_metadata(x, y, z, 54, 0, 3);
+            set_block_at(&mut run, t, x, y, z, 54, 0, 3);
             run.server.world.chest_set_item(x, y, z, 0, mc_core::item::ItemStack::new(4, 5, 0));
             run.server.world.chest_set_item(x, y, z, 26, mc_core::item::ItemStack::new(3, 1, 0));
             if false {
@@ -45,7 +45,7 @@ fn chest_matches_oracle() {
             // a second chest south of the first; then it goes away (emptied) under the open double-chest menu
             let at = run.records.iter().find(|r| r.op == "chestat").expect("chestat").clone();
             let id = if t == 62 { 54 } else { 0 };
-            run.server.world.set_block_with_metadata(at.v(0).i(), at.v(1).i(), at.v(2).i() + 1, id, 0, 3);
+            set_block_at(&mut run, t, at.v(0).i(), at.v(1).i(), at.v(2).i() + 1, id, 0, 3);
         }
         set_identities(&mut run, k);
         run.server.tick();

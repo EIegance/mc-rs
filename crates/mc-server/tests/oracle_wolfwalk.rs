@@ -52,11 +52,10 @@ fn wolfwalk_matches_oracle() {
             }
         }
         for r in run.records.iter().filter(|r| r.op == "wfill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
-            let w = &mut run.server.world;
             for x in r.v(1).i()..=r.v(4).i() {
                 for y in r.v(2).i()..=r.v(5).i() {
                     for z in r.v(3).i()..=r.v(6).i() {
-                        w.set_block_with_metadata(x, y, z, r.v(7).i(), r.v(8).i(), 2);
+                        set_block_at(&mut run, t, x, y, z, r.v(7).i(), r.v(8).i(), 2);
                     }
                 }
             }

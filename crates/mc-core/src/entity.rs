@@ -1114,6 +1114,9 @@ pub struct LivingBase {
     pub invulnerable_timer: i32,
     pub attack_animation_progress: f32,
     pub last_attack_animation_progress: f32,
+    /// `armSwinging`, `armSwingingTicks` of a mob (a monster holding an item swings when it attacks).
+    pub arm_swinging: bool,
+    pub arm_swinging_ticks: i32,
     pub walk_animation_speed: f32,
     pub last_walk_animation_speed: f32,
     pub walk_animation_progress: f32,
@@ -1168,6 +1171,8 @@ pub struct LivingBase {
     pub max_health_dirty: bool,
     pub reinforcements: f64,
     pub attack_damage: Option<f64>,
+    /// The attack damage modifiers of the held tool or weapon (a mob's `LivingEntity.tick` equipment sync applies them).
+    pub attack_mods: Vec<AttrMod>,
     pub pickup_loot: bool,
     /// The `KNOCKBACK_RESISTANCE` attribute's value (a zombie's spawn bonus).
     pub kb_resist: f64,
@@ -1311,6 +1316,8 @@ impl LivingBase {
             invulnerable_timer: 0,
             attack_animation_progress: 0.0,
             last_attack_animation_progress: 0.0,
+            arm_swinging: false,
+            arm_swinging_ticks: 0,
             walk_animation_speed: 0.0,
             last_walk_animation_speed: 0.0,
             walk_animation_progress: 0.0,
@@ -1352,6 +1359,7 @@ impl LivingBase {
             kb_resist: 0.0,
             reinforcements: 0.0,
             attack_damage: None,
+            attack_mods: Vec::new(),
             pickup_loot: false,
             custom_name: mc_jvm::JString::new(),
             custom_name_visible: false,

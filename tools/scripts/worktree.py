@@ -7,10 +7,14 @@ junctions (Windows) or symlinks to the main tree's gitignored inputs (`LINKS`: g
 reference, the project-local toolchains).
 
   python -I tools/scripts/worktree.py link     in any worktree (e.g. an agent's): link those inputs from the main tree
+
+lock_worktree(start) / unlock_worktree(lock): a numbered worktree U:/mcwt/w<N> held by one process at a time
+(mutate.py uses them, so two runs never reset or build in the same worktree).
 """
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +30,64 @@ def main_root():
 WT = Path(os.environ.get("MCR_WT", "U:/mcwt" if os.name == "nt" else str(ROOT.parent / "mcwt")))
 # gitignored inputs a worktree needs: goldens, game files, the decompiled reference, the project-local toolchains
 LINKS = ("oracle/golden", "vendor-private", "reference", "tools/rust", "tools/jdk", "tools/bin")
+
+
+def pid_alive(pid):
+    """Whether process `pid` runs (Windows: OpenProcess + GetExitCodeProcess == STILL_ACTIVE)."""
+    if os.name == "nt":
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return bool(ok) and code.value == 259
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def lock_worktree(start):
+    """Locks the first free numbered worktree U:/mcwt/w<N> with N >= start: an O_EXCL lock file w<N>.lock holding the
+    pid. A lock whose pid is gone (or an empty one older than 10 s) is stale and taken over; a busy number is skipped.
+    Returns (N, lock path); release with unlock_worktree."""
+    WT.mkdir(parents=True, exist_ok=True)
+    n = start
+    while True:
+        lock = WT / f"w{n}.lock"
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                text = lock.read_text().strip()
+                age = time.time() - lock.stat().st_mtime
+            except OSError:
+                continue  # released between the two calls: retry this number
+            stale = (text.isdigit() and not pid_alive(int(text))) or (not text and age > 10)
+            if stale:
+                try:
+                    lock.unlink()
+                except OSError:
+                    pass
+                continue
+            n += 1
+            continue
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        return n, lock
+
+
+def unlock_worktree(lock):
+    """Releases a lock taken by lock_worktree (only if it still holds this process's pid)."""
+    try:
+        if lock.read_text().strip() == str(os.getpid()):
+            lock.unlink()
+    except OSError:
+        pass
 
 
 def git(*args, cwd=ROOT, check=True):

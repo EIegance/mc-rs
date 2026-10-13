@@ -35,7 +35,7 @@ fn furnace_matches_oracle() {
                 p.inventory.items[1] = Some(mc_core::item::ItemStack::new(263, 2, 0));
             }
             let at = run.records.iter().find(|r| r.op == "furnaceat").expect("furnaceat").clone();
-            run.server.world.set_block_with_metadata(at.v(0).i(), at.v(1).i(), at.v(2).i(), 61, 0, 3);
+            set_block_at(&mut run, t, at.v(0).i(), at.v(1).i(), at.v(2).i(), 61, 0, 3);
         }
         set_identities(&mut run, k);
         run.server.tick();

@@ -1,5 +1,5 @@
 //! The container screens a right-clicked block opens in the sandbox: `CraftingTableScreen`, `ChestScreen`,
-//! `FurnaceScreen`, `DispenserScreen` and `HopperScreen`, over the open container menu of `SandboxPlayer` (mc-core's
+//! `FurnaceScreen`, `DispenserScreen`, `HopperScreen` and `EnchantingTableScreen`, over the open container menu of `SandboxPlayer` (mc-core's
 //! `PlayerMenu` of that kind: the clicks are its verified `onClickSlot`). `ContainerScreen` is the shared screen
 //! object (the `InventoryMenuScreen` subclass); each module holds one screen's slot positions (the menu's
 //! constructor), background and labels.
@@ -7,6 +7,7 @@
 pub mod chest;
 pub mod crafting_table;
 pub mod dispenser;
+pub mod enchanting_table;
 pub mod furnace;
 pub mod hopper;
 
@@ -25,6 +26,7 @@ pub enum Kind {
     Furnace,
     Dispenser,
     Hopper,
+    Enchant,
 }
 
 impl Kind {
@@ -37,6 +39,7 @@ impl Kind {
             MenuKind::Dispenser(..) => Kind::Dispenser,
             MenuKind::Hopper(..) => Kind::Hopper,
             MenuKind::Trade(_) => panic!("the trade screen is not ported"),
+            MenuKind::Enchant(..) => Kind::Enchant,
         }
     }
 
@@ -57,6 +60,7 @@ impl Kind {
             Kind::Furnace => furnace::slot_pos(i),
             Kind::Dispenser => dispenser::slot_pos(i),
             Kind::Hopper => hopper::slot_pos(i),
+            Kind::Enchant => enchanting_table::slot_pos(i),
         }
     }
 
@@ -68,6 +72,7 @@ impl Kind {
             Kind::Furnace => 3 + 36,
             Kind::Dispenser => 9 + 36,
             Kind::Hopper => 5 + 36,
+            Kind::Enchant => 1 + 36,
         }
     }
 
@@ -113,6 +118,7 @@ pub struct ContainerScreen {
     st: ContainerState,
     player: SharedPlayer,
     kind: Kind,
+    phrases: enchanting_table::Phrases,
 }
 
 impl ContainerScreen {
@@ -121,7 +127,7 @@ impl ContainerScreen {
         let kind = Kind::of(&player.borrow().open.as_ref().expect("an open container menu").menu.kind);
         let mut st = ContainerState::new();
         st.background_height = kind.background_height();
-        Self { st, player, kind }
+        Self { st, player, kind, phrases: enchanting_table::Phrases::new() }
     }
 
     /// `getInventoryName()` of the container, translated.
@@ -173,7 +179,7 @@ impl Container for ContainerScreen {
         self.player.borrow_mut().click_open_menu(id, click_data, action);
     }
 
-    fn render_menu_background(&mut self, ctx: &mut Ctx, _delta: f32, _mouse_x: i32, _mouse_y: i32) {
+    fn render_menu_background(&mut self, ctx: &mut Ctx, _delta: f32, mouse_x: i32, mouse_y: i32) {
         match self.kind {
             Kind::CraftingTable => crafting_table::render_background(ctx, &self.st),
             Kind::Chest { rows } => chest::render_background(ctx, &self.st, rows),
@@ -183,6 +189,7 @@ impl Container for ContainerScreen {
             }
             Kind::Dispenser => dispenser::render_background(ctx, &self.st),
             Kind::Hopper => hopper::render_background(ctx, &self.st),
+            Kind::Enchant => enchanting_table::render_background(ctx, &self.st, &self.player, &mut self.phrases, mouse_x, mouse_y),
         }
     }
 
@@ -193,6 +200,12 @@ impl Container for ContainerScreen {
             Kind::Chest { .. } => chest::render_labels(ctx, &self.st, &title),
             Kind::Furnace | Kind::Dispenser => furnace::render_centered_labels(ctx, &self.st, &title),
             Kind::Hopper => hopper::render_labels(ctx, &self.st, &title),
+            Kind::Enchant => {
+                // a custom name is shown as it is; the default is translated
+                let name = self.player.borrow().open.as_ref().map(|o| o.name.clone()).unwrap_or_default();
+                let shown = if name == "container.enchant" { title } else { name };
+                enchanting_table::render_labels(ctx, &self.st, &shown)
+            }
         }
     }
 }
@@ -209,6 +222,12 @@ impl Screen for ContainerScreen {
 
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
         self.container_mouse_clicked(ctx, mouse_x, mouse_y, button);
+        if self.kind == Kind::Enchant {
+            // EnchantingTableScreen.mouseClicked: a click in a button is the menu's onButtonClick (clickMenuButton)
+            if let Some(k) = enchanting_table::button_at(&self.st, mouse_x, mouse_y) {
+                self.player.borrow_mut().click_open_menu_button(k);
+            }
+        }
         if self.invalid() {
             Action::Close
         } else {
@@ -284,6 +303,17 @@ mod tests {
                     v.push((8 + c * 18, 161 + off));
                 }
             }
+            Kind::Enchant => {
+                v.push((25, 47));
+                for r in 0..3 {
+                    for c in 0..9 {
+                        v.push((8 + c * 18, 84 + r * 18));
+                    }
+                }
+                for c in 0..9 {
+                    v.push((8 + c * 18, 142));
+                }
+            }
             Kind::Furnace | Kind::Dispenser | Kind::Hopper => {
                 match kind {
                     Kind::Furnace => v.extend([(56, 17), (56, 53), (116, 35)]),
@@ -316,7 +346,7 @@ mod tests {
 
     #[test]
     fn slot_layouts_match_the_menu_constructors() {
-        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper] {
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant] {
             let want = vanilla(kind);
             assert_eq!(want.len(), kind.slot_count(), "{kind:?}");
             for (i, w) in want.iter().enumerate() {
@@ -337,6 +367,7 @@ mod tests {
             (MenuKind::Furnace(0, 0, 0), Kind::Furnace),
             (MenuKind::Dispenser(0, 0, 0), Kind::Dispenser),
             (MenuKind::Hopper(0, 0, 0), Kind::Hopper),
+            (MenuKind::Enchant(0, 0, 0), Kind::Enchant),
         ];
         for (mk, kind) in cases {
             assert_eq!(Kind::of(&mk), kind);
@@ -347,7 +378,7 @@ mod tests {
     /// A click at a slot's pixel position hits that slot (and only it).
     #[test]
     fn a_point_in_a_slot_maps_to_its_id() {
-        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper] {
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant] {
             let mut st = ContainerState::new();
             st.background_height = kind.background_height();
             st.init(320, 240);

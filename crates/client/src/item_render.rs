@@ -651,6 +651,16 @@ impl Shape {
 /// `BlockRenderer.renderAsItem(block, metadata, brightness)` for the entity renderers (dropped blocks, primed TNT, the
 /// enderman's block): false when the table has no such block.
 pub fn render_block_as_item(ctx: &mut Ctx, id: i32, meta: i32, brightness: f32) -> bool {
+    // the cross-shaped mushrooms are not in the table (it only lists blocks drawn as 3D items) but the mooshroom
+    // draws the red one with `renderAsItem`
+    static MUSHROOMS: [BlockGui; 2] = [
+        BlockGui { id: 39, meta: 0, render_type: 1, color: 0xFFFFFF, bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], sprites_meta: [Some("mushroom_brown"); 6], sprites: [Some("mushroom_brown"); 6] },
+        BlockGui { id: 40, meta: 0, render_type: 1, color: 0xFFFFFF, bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], sprites_meta: [Some("mushroom_red"); 6], sprites: [Some("mushroom_red"); 6] },
+    ];
+    if let Some(m) = MUSHROOMS.iter().find(|m| m.id == id) {
+        render_as_item(ctx, m, brightness);
+        return true;
+    }
     match block_gui(id, meta) {
         Some(b) => {
             render_as_item(ctx, b, brightness);
@@ -731,6 +741,40 @@ fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32) {
                 s.face(face);
             }
             translate(0.5, 0.5, 0.5);
+        }
+        1 => {
+            // `tesselateCross(block, metadata, -0.5, -0.5, -0.5, 1.0F)` under `normal(0, -1, 0)` (the mooshroom's
+            // mushrooms): two crossed planes of the block's sprite
+            ctx.bind_sprite(0, b.sprites_meta[0]);
+            let (x, y, z, size) = (-0.5f64, -0.5f64, -0.5f64, 1.0f32);
+            let r = 0.45 * size as f64;
+            let (x0, x1, z0, z1) = (x + 0.5 - r, x + 0.5 + r, z + 0.5 - r, z + 0.5 + r);
+            let (y0, y1) = (y, y + size as f64);
+            let v = |px: f64, py: f64, pz: f64, u: f32, w: f32| unsafe {
+                gl::TexCoord2f(u, w);
+                gl::Vertex3f(px as f32, py as f32, pz as f32);
+            };
+            unsafe {
+                gl::Begin(gl::QUADS);
+                gl::Normal3f(0.0, -1.0, 0.0);
+            }
+            v(x0, y1, z0, 0.0, 0.0);
+            v(x0, y0, z0, 0.0, 1.0);
+            v(x1, y0, z1, 1.0, 1.0);
+            v(x1, y1, z1, 1.0, 0.0);
+            v(x1, y1, z1, 0.0, 0.0);
+            v(x1, y0, z1, 0.0, 1.0);
+            v(x0, y0, z0, 1.0, 1.0);
+            v(x0, y1, z0, 1.0, 0.0);
+            v(x0, y1, z1, 0.0, 0.0);
+            v(x0, y0, z1, 0.0, 1.0);
+            v(x1, y0, z0, 1.0, 1.0);
+            v(x1, y1, z0, 1.0, 0.0);
+            v(x1, y1, z0, 0.0, 0.0);
+            v(x1, y0, z0, 0.0, 1.0);
+            v(x0, y0, z1, 1.0, 1.0);
+            v(x0, y1, z1, 1.0, 0.0);
+            unsafe { gl::End() };
         }
         22 => {
             unsafe { gl::Rotatef(90.0, 0.0, 1.0, 0.0) };
