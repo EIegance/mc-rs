@@ -33,17 +33,16 @@ fn place2_match_oracle() {
         }
         // the stage the probe built at this tick (flags 2: no neighbour updates), in record order
         for r in run.records.iter().filter(|r| (r.op == "fill" || r.op == "put") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
-            let w = &mut run.server.world;
             if r.op == "fill" {
                 for x in r.v(1).i()..=r.v(4).i() {
                     for y in r.v(2).i()..=r.v(5).i() {
                         for z in r.v(3).i()..=r.v(6).i() {
-                            w.set_block_with_metadata(x, y, z, r.v(7).i(), 0, 2);
+                            set_block_at(&mut run, t, x, y, z, r.v(7).i(), 0, 2);
                         }
                     }
                 }
             } else {
-                w.set_block_with_metadata(r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), 2);
+                set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), 2);
             }
         }
         // the stack in the selected slot (0) for this tick's right-click

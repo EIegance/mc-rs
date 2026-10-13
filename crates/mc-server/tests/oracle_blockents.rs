@@ -48,8 +48,7 @@ fn blockents_matches_oracle() {
         let t = k as i32 + 1;
         // the probe's block sets of this iteration (flags 2), in order, before the tick
         for r in run.records.iter().filter(|r| r.op == "put" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
-            let w = &mut run.server.world;
-            w.set_block_with_metadata(r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), 2);
+            set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), 2);
             sets += 1;
         }
         // the saved chunks of the row as the probe wrote them at this iteration (the state before this tick)
