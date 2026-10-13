@@ -147,6 +147,18 @@ pub struct CreateSettings {
 pub enum WorldStart {
     Create(CreateSettings),
     Load { folder: String, name: String },
+    /// A screenshot-oracle scene (D155): the save, exactly these chunks, the camera (eye x, y, z, yaw, pitch).
+    Scene(SceneSpec),
+}
+
+/// `mc-client --scene`: the world copy of an oracle capture and what to render of it.
+#[derive(Clone, Debug)]
+pub struct SceneSpec {
+    pub dir: std::path::PathBuf,
+    pub chunks: Vec<(i32, i32)>,
+    pub camera: (f64, f64, f64, f32, f32),
+    /// The pinned animation counter (`WorldRenderer.ticks`, `GameRenderer.ticks`).
+    pub anim: i32,
 }
 
 pub struct SelectWorldScreen {

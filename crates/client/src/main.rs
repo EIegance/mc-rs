@@ -293,6 +293,8 @@ struct App {
     held_button: i32,
     /// `--no-tips`: no sandbox controls tip in the top left (screenshots).
     no_tips: bool,
+    /// `--scene FILE`: render an oracle scene (D155) and capture it with `--screenshot`.
+    scene: Option<worlds::SceneSpec>,
     /// `--mouse X,Y` (window pixels from the top left): the cursor stays there (screenshots of hover states).
     fixed_mouse: bool,
     frames: u32,
@@ -422,6 +424,7 @@ impl App {
                 let title = match &what {
                     worlds::WorldStart::Create(_) => ctx.lang.translate("menu.generatingLevel"),
                     worlds::WorldStart::Load { .. } => ctx.lang.translate("menu.loadingLevel"),
+                    worlds::WorldStart::Scene(_) => ctx.lang.translate("menu.loadingLevel"),
                 };
                 let saves = worlds::saves_dir(ctx);
                 let sprites = ctx.res.sprite_names("textures/blocks");
@@ -475,6 +478,11 @@ impl App {
                 ctx.world_hardcore = w.hardcore;
                 let mut g = game::Game::new(ctx, w);
                 g.show_tips = !self.no_tips && self.gui.is_none();
+                if let Some(s) = self.scene.as_ref() {
+                    g.hide_gui = true;
+                    g.fov_scale = 1.1;
+                    g.pin_camera(s.camera);
+                }
                 self.game = Some(g);
                 self.resume();
                 // --gui ... / MC_SANDBOX_INVENTORY=1: open an inventory at once (for screenshots)
@@ -726,6 +734,9 @@ impl App {
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
             gl::Enable(gl::TEXTURE_2D);
         }
+        if let (Some(g), Some(s)) = (self.game.as_mut(), self.scene.as_ref()) {
+            g.pin_camera(s.camera);
+        }
         if let Some(g) = self.game.as_ref() {
             g.render_world(ctx, partial);
         }
@@ -745,7 +756,7 @@ impl App {
             gl::Translatef(0.0, 0.0, -2000.0);
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
-        if let Some(g) = self.game.as_ref() {
+        if let Some(g) = self.game.as_ref().filter(|g| !g.hide_gui) {
             g.render_hud(ctx, sw, sh, partial);
         }
         if let Some(s) = self.stack.last_mut() {
@@ -781,6 +792,10 @@ impl App {
 
     /// `--open NAME`: opens a menu screen at start (for screenshots and quick checks); `play:<folder>` opens a save.
     fn open_initial(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(s) = self.scene.clone() {
+            self.handle(Action::StartWorld(worlds::WorldStart::Scene(s)), event_loop);
+            return;
+        }
         let Some(open) = self.open.clone() else { return };
         let ctx = self.ctx.as_mut().unwrap();
         let action = match open.as_str() {
@@ -814,6 +829,39 @@ impl App {
             _ => Action::None,
         };
         self.handle(action, event_loop);
+    }
+}
+
+/// `--scene FILE`: the scene's key=value file (x y z = the eye, yaw, pitch, save, anim) and the chunk list
+/// (`chunks.txt` in the game dir, as the oracle capture wrote it; the save is `saves/<save>`).
+fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
+    let text = std::fs::read_to_string(file).unwrap_or_else(|e| fatal(&format!("{file}: {e}")));
+    let mut keys = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            keys.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    let num = |k: &str, d: f64| keys.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
+    let chunks_file = game_dir.join("chunks.txt");
+    let chunks = std::fs::read_to_string(&chunks_file)
+        .unwrap_or_else(|e| fatal(&format!("{}: {e}", chunks_file.display())))
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+        })
+        .collect();
+    worlds::SceneSpec {
+        dir: game_dir.join("saves").join(keys.get("save").cloned().unwrap_or_else(|| "scene".into())),
+        chunks,
+        camera: (num("x", 0.0), num("y", 64.0), num("z", 0.0), num("yaw", 0.0) as f32, num("pitch", 0.0) as f32),
+        anim: num("anim", 0.0) as i32,
     }
 }
 
@@ -1050,6 +1098,7 @@ fn main() {
     let width = arg("--width").and_then(|s| s.parse().ok()).unwrap_or(854);
     let height = arg("--height").and_then(|s| s.parse().ok()).unwrap_or(480);
     let game_dir = arg("--gameDir").map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let game_dir_for_scene = game_dir.clone();
     let event_loop = EventLoop::new().unwrap_or_else(|e| fatal(&e.to_string()));
     let setup = skins::Setup {
         name: arg("--username").unwrap_or_else(|| "Player".into()),
@@ -1080,6 +1129,7 @@ fn main() {
         gui: arg("--gui"),
         held_button: -1,
         no_tips: args.iter().any(|a| a == "--no-tips"),
+        scene: arg("--scene").map(|f| read_scene(&f, &game_dir_for_scene)),
         fixed_mouse: false,
         frames: 0,
     };
