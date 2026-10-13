@@ -21,6 +21,7 @@ Usage:
   --fail-fast     start no new test after the first failure (mutation testing)
   --nice          below-normal CPU priority (background runs: verify.py and mutate.py always use it)
   --report FILE   write the JSON report there (default: <target-dir>/testpar/report.json)
+  --show-builds   print cargo's "Compiling <crate>" lines (mutate.py uses it to check that a mutant was rebuilt)
 
 Prints one line per finished test, failures with their output's tail, a summary, the slowest tests; exit status 0 when
 everything passed. Outputs of every test go to <target-dir>/testpar/<profile>/.
@@ -102,8 +103,9 @@ def peak_mb(proc):
     return 0
 
 
-def build(profile, root, target_dir, packages, env):
-    """`cargo test --no-run` for the profile: the test executables (package, target, kind, exe, manifest dir)."""
+def build(profile, root, target_dir, packages, env, show_builds=False):
+    """`cargo test --no-run` for the profile: the test executables (package, target, kind, exe, manifest dir).
+    show_builds: cargo's "Compiling <crate>" lines are printed (mutate.py checks which crates a mutant rebuilt)."""
     cmd = [cargo_exe(env), "test", "--profile", profile, "--no-run", "--message-format=json-render-diagnostics"]
     cmd += [x for p in packages for x in ("-p", p)] if packages else ["--workspace"]
     if target_dir:
@@ -126,6 +128,10 @@ def build(profile, root, target_dir, packages, env):
             rendered = m.get("message", {}).get("rendered")
             if rendered and m["message"].get("level") == "error":
                 sys.stderr.write(rendered)
+    if show_builds:
+        for line in proc.stderr.splitlines():
+            if "Compiling " in line:
+                print(line.strip(), flush=True)
     if proc.returncode != 0:
         sys.stderr.write(proc.stderr[-4000:])
         raise SystemExit(f"[testpar] build of profile {profile} failed")
@@ -152,6 +158,7 @@ def main(argv):
     ap.add_argument("--fail-fast", action="store_true")
     ap.add_argument("--nice", action="store_true")
     ap.add_argument("--report")
+    ap.add_argument("--show-builds", action="store_true", help="print cargo's Compiling lines (mutate.py)")
     a = ap.parse_args(argv)
     if a.nice:
         lower_priority()
@@ -170,7 +177,7 @@ def main(argv):
     t_start = time.time()
     jobs = []
     for prof in profiles:
-        exes = build(prof, root, a.target_dir, a.p, env)
+        exes = build(prof, root, a.target_dir, a.p, env, a.show_builds)
         (out_root / prof).mkdir(parents=True, exist_ok=True)
         for exe in exes:
             for name in list_tests(exe, env):
