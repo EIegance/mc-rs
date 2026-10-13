@@ -129,7 +129,7 @@ impl World {
 
     /// `LivingEntity.tick`'s equipment sync of a mob (after the stuck arrows, before `mobTick`): every slot whose stack
     /// no longer matches what the trackers saw (`ItemStack.matches`) is sent to them (and its attribute modifiers
-    /// swapped: none of a mob's equipment has any yet).
+    /// swapped: a tool's or weapon's attack damage).
     pub(super) fn living_sync_equipment(&mut self, e: &EntityBase, l: &mut LivingBase) {
         for slot in 0..5 {
             let cur = l.equipment[slot].clone();
@@ -145,7 +145,14 @@ impl World {
                 if let Some(t) = tag {
                     self.equipment_tags.push_back(t);
                 }
-                assert!(cur.as_ref().is_none_or(|c| crate::entity::item_attack_modifier(c.id).is_none()), "a mob's equipment with attribute modifiers is not ported");
+                // removeModifiers(old), addModifiers(new) (an attribute the mob does not have ignores them)
+                if let Some(m) = l.last_equipment[slot].as_ref().and_then(|s| crate::entity::item_attack_modifier(s.id)) {
+                    l.attack_mods.retain(|x| x.id != m.id);
+                }
+                if let Some(m) = cur.as_ref().and_then(|s| crate::entity::item_attack_modifier(s.id)) {
+                    l.attack_mods.retain(|x| x.id != m.id);
+                    l.attack_mods.push(m);
+                }
                 let (id, size, meta) = cur.as_ref().map_or((-1, 0, 0), |c| (c.id, c.size, c.metadata));
                 self.entity_notify(EntityEvent::Equipment { entity: e.network_id, slot: slot as i32, id, size, meta, tag: has_tag });
                 l.last_equipment[slot] = cur.map(|c| c.copy());
@@ -2258,7 +2265,14 @@ impl World {
                     let (dx, dy, dz) = (e.x - tx, e.y - min_y, e.z - tz);
                     if !(dx * dx + dy * dy + dz * dz > reach) && *attack_cooldown <= 0 {
                         *attack_cooldown = 20;
-                        assert!(l.equipment[0].is_none(), "a zombie / skeleton attacking with an item in hand (swing, enchantments) is not ported");
+                        if l.equipment[0].is_some() {
+                            // swingArm: the animation goes to the trackers
+                            if !l.arm_swinging || l.arm_swinging_ticks >= l.arm_swing_duration() / 2 || l.arm_swinging_ticks < 0 {
+                                l.arm_swinging_ticks = -1;
+                                l.arm_swinging = true;
+                                self.entity_notify(EntityEvent::Animation { entity: e.network_id, action: 1 });
+                            }
+                        }
                         if ax.kind == MobKind::Wolf {
                             let tame = ax.tame.clone();
                             self.wolf_try_damage(e, &tame, t);
@@ -2845,8 +2859,18 @@ impl World {
                 }
             }
         }
-        // updateArmSwing: not swinging
-        l.attack_animation_progress = 0.0;
+        // updateArmSwing
+        let duration = l.arm_swing_duration();
+        if l.arm_swinging {
+            l.arm_swinging_ticks += 1;
+            if l.arm_swinging_ticks >= duration {
+                l.arm_swinging_ticks = 0;
+                l.arm_swinging = false;
+            }
+        } else {
+            l.arm_swinging_ticks = 0;
+        }
+        l.attack_animation_progress = l.arm_swinging_ticks as f32 / duration as f32;
         if self.entity_brightness(e) > 0.5f32 {
             l.far_from_player_ticks += 2;
         }

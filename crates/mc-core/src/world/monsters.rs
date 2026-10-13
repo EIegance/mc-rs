@@ -339,6 +339,66 @@ pub(super) fn add_random_enchantment(random: &mc_jvm::JavaRandom, stack: &mut It
     }
 }
 
+/// The `ench` entries of a stack as (id, level), in list order (`ItemStack.getEnchantments`; `getShort` of a missing key
+/// is 0).
+fn ench_entries(stack: Option<&ItemStack>) -> Vec<(i32, i32)> {
+    let Some(Nbt::List(l)) = stack.and_then(|s| s.nbt.as_ref()).and_then(|t| t.get("ench")) else { return Vec::new() };
+    l.elements
+        .iter()
+        .map(|e| {
+            let Nbt::Compound(c) = e else { panic!("an enchantment entry that is not a compound is not ported") };
+            let short = |k: &str| match c.get(k) {
+                Some(Nbt::Short(v)) => *v as i32,
+                None => 0,
+                _ => panic!("an enchantment tag of another type is not ported"),
+            };
+            (short("id"), short("lvl"))
+        })
+        .collect()
+}
+
+/// `EnchantmentHelper.getLevel(id, stack)`: the first entry with the id.
+pub(super) fn ench_level(stack: Option<&ItemStack>, id: i32) -> i32 {
+    ench_entries(stack).into_iter().find(|e| e.0 == id).map_or(0, |e| e.1)
+}
+
+/// `EnchantmentHelper.modifyDamage(attacker, target)` for the attacker's held stack: sharpness (16) `level * 1.25F`,
+/// smite (17) and bane of arthropods (18) `level * 2.5F` against the undead / arthropods, summed in the list's order.
+/// `mob_type`: 1 undead, 2 arthropod, 0 anything else.
+pub(super) fn ench_extra_damage(stack: Option<&ItemStack>, mob_type: i32) -> f32 {
+    let mut damage = 0.0f32;
+    for (id, level) in ench_entries(stack) {
+        let extra = match id {
+            16 => level as f32 * 1.25f32,
+            17 if mob_type == 1 => level as f32 * 2.5f32,
+            18 if mob_type == 2 => level as f32 * 2.5f32,
+            _ => 0.0f32,
+        };
+        damage += extra;
+    }
+    damage
+}
+
+/// `LivingEntity.getMobType()` as [`ench_extra_damage`] takes it.
+pub(super) fn mob_type_of(kind: Option<MobKind>) -> i32 {
+    match kind {
+        Some(MobKind::Zombie | MobKind::Skeleton) => 1,
+        Some(MobKind::Spider) => 2,
+        _ => 0,
+    }
+}
+
+impl World {
+    /// `ItemStack.addEnchantment(Enchantment.BY_ID[id], level)` (the probes' hand-made stacks).
+    pub fn item_nbt_matches(a: Option<&NbtCompound>, b: Option<&NbtCompound>) -> bool {
+        nbt_matches(a, b)
+    }
+
+    pub fn item_add_enchantment(stack: &mut ItemStack, id: i32, level: i32) {
+        add_enchantment(stack, id, level);
+    }
+}
+
 /// `ItemStack.addEnchantment(enchantment, level)`: `{id: short, lvl: short (the level as a byte)}` in the `ench` list.
 fn add_enchantment(stack: &mut ItemStack, id: i32, level: i32) {
     let tag = stack.nbt.get_or_insert_with(NbtCompound::new);

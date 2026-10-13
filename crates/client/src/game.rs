@@ -845,11 +845,10 @@ impl Game {
                     &mut line,
                     6.0,
                     vec![
-                        // (a sword or tool in a mob's hand panics in mc-core: its attribute modifiers are not ported)
-                        (MobKind::Zombie, gear(Some(352), [313, 312, 311, 310]), 0.6),
+                        (MobKind::Zombie, gear(Some(267), [313, 312, 311, 310]), 0.6),
                         (MobKind::Zombie, gear(Some(2), [301, 300, 299, 298]), 0.6),
                         (MobKind::Zombie, gear(Some(280), [309, 308, 307, 86]), 0.6),
-                        (MobKind::Zombie, gear(Some(260), [305, 304, 303, 302]), 0.0),
+                        (MobKind::Zombie, gear(Some(278), [305, 304, 303, 302]), 0.0),
                         (MobKind::Zombie, gear(Some(261), [317, 316, 315, 314]), 0.6),
                         (MobKind::Skeleton, gear(Some(261), [0, 0, 0, 306]), 0.6),
                         (MobKind::Skeleton, gear(Some(261), [313, 312, 311, 310]), 0.0),
