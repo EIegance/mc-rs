@@ -608,7 +608,17 @@ impl World {
                 took
             }
             Entity::PathMob(m) => {
-                if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::ZombiePigman | crate::entity::MobKind::Skeleton | crate::entity::MobKind::Creeper | crate::entity::MobKind::Spider) {
+                if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::Skeleton | crate::entity::MobKind::Creeper | crate::entity::MobKind::Spider | crate::entity::MobKind::CaveSpider | crate::entity::MobKind::Silverfish | crate::entity::MobKind::Witch) {
+                    // MonsterEntity.takeDamage (a zombie's reinforcements too) with the shooter as the attacker
+                    let at = attacker(self);
+                    let took = self.pathmob_take_damage(m, at, amount);
+                    if took {
+                        m.living.stuck_arrows = ((m.living.stuck_arrows + 1) as i8) as i32;
+                    }
+                    self.entity_map.insert(hid, t);
+                    return took;
+                }
+                if matches!(m.kind, crate::entity::MobKind::ZombiePigman) {
                     panic!("an arrow hitting a monster is not ported");
                 }
                 if m.kind != crate::entity::MobKind::Squid {

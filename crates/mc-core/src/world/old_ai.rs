@@ -93,7 +93,7 @@ impl World {
                     None
                 }
             }
-            MobKind::Spider => {
+            MobKind::Spider | MobKind::CaveSpider => {
                 let b = self.entity_brightness(e);
                 if b < 0.5f32 {
                     self.nearest_player_to_attack(e.x, e.y, e.z, 16.0)
@@ -101,6 +101,8 @@ impl World {
                     None
                 }
             }
+            // SilverfishEntity.findTarget: the nearest player within 8 (no line of sight needed)
+            MobKind::Silverfish => self.nearest_player_to_attack(e.x, e.y, e.z, 8.0),
             MobKind::Enderman => {
                 let p = self.nearest_player_to_attack(e.x, e.y, e.z, 64.0)?;
                 if self.enderman_looked_at_by(e, p) {
@@ -173,7 +175,17 @@ impl World {
             self.blaze_target_in_sight(e, l, blaze, stopped_moving, target, distance);
             return;
         }
-        if kind == MobKind::Spider {
+        if kind == MobKind::Silverfish {
+            // SilverfishEntity.targetInSight: within 1.2 and overlapping vertically
+            let Some((_, _, _, _, t_min_y, _)) = self.target_body(target) else { return };
+            let t_max_y = self.entity_map[&target].base().shape.max_y;
+            if l.attack_timer <= 0 && distance < 1.2f32 && t_max_y > e.shape.min_y && t_min_y < e.shape.max_y {
+                l.attack_timer = 20;
+                self.monster_try_damage(e, l, kind, target);
+            }
+            return;
+        }
+        if matches!(kind, MobKind::Spider | MobKind::CaveSpider) {
             let b = self.entity_brightness(e);
             if b > 0.5f32 && l.random.next_int_bounded(100) == 0 {
                 m.walk_target = None;
@@ -349,6 +361,11 @@ impl World {
         }
     }
 
+    /// [`World::old_ai_update_wandering_path`] for the silverfish's hiding code.
+    pub(super) fn old_ai_update_wandering_path_pub(&mut self, e: &mut EntityBase, l: &mut LivingBase, kind: MobKind, path: &mut Option<Path>) {
+        self.old_ai_update_wandering_path(e, l, kind, path);
+    }
+
     /// `PathFinderMobEntity.updateWanderingPath`: 10 random spots within 6 (x, z) and 3 (y), the most favoured (strictly
     /// better), a path to it of range 10 (doors passable, not floating, swimming).
     fn old_ai_update_wandering_path(&mut self, e: &mut EntityBase, l: &mut LivingBase, kind: MobKind, path: &mut Option<Path>) {
@@ -358,9 +375,8 @@ impl World {
             let x = floor_d(e.x + l.random.next_int_bounded(13) as f64 - 6.0);
             let y = floor_d(e.y + l.random.next_int_bounded(7) as f64 - 3.0);
             let z = floor_d(e.z + l.random.next_int_bounded(13) as f64 - 6.0);
-            // MonsterEntity.getPathfindingFavor: 0.5 - brightness
-            let _ = kind;
-            let f = self.monster_pathfinding_favor(x, y, z);
+            // MonsterEntity.getPathfindingFavor: 0.5 - brightness (a silverfish prefers the spot above stone)
+            let f = if kind == MobKind::Silverfish && self.get_block(x, y - 1, z) == 1 { 10.0f32 } else { self.monster_pathfinding_favor(x, y, z) };
             if f > best {
                 best = f;
                 found = Some((x, y, z));

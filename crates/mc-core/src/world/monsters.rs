@@ -159,7 +159,7 @@ pub(super) fn ench_extra_damage(stack: Option<&ItemStack>, mob_type: i32) -> f32
 pub(super) fn mob_type_of(kind: Option<MobKind>) -> i32 {
     match kind {
         Some(MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton) => 1,
-        Some(MobKind::Spider) => 2,
+        Some(MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish) => 2,
         _ => 0,
     }
 }
@@ -180,35 +180,6 @@ fn add_enchantment(stack: &mut ItemStack, id: i32, level: i32) {
 }
 
 impl World {
-    /// A jungle's "monster" ocelot (`JungleBiome` adds it to the monster entries): constructed (its three
-    /// `Math.random()` draws, an id and a Random seed spent), placed with a yaw, `OcelotEntity.canSpawn` - a third of the
-    /// time no, else free space on grass or leaves from sea level up. One that can spawn is not ported.
-    pub(super) fn natural_spawn_ocelot(&mut self, x: f64, y: f64, z: f64) -> bool {
-        for _ in 0..3 {
-            let _ = self.math_random.next_double();
-        }
-        let _yaw = self.random.next_float() * 360.0f32;
-        let mut b = crate::entity::EntityBase::new();
-        b.set_size(0.6, 0.8);
-        b.set_position(x, y, z);
-        self.next_network_id += 1;
-        self.entity_randoms += 1;
-        if self.random.next_int_bounded(3) == 0 {
-            return false;
-        }
-        if self.is_unobstructed_pub(&b.shape) && self.get_collisions(&b.shape).is_empty() && !self.contains_liquid_pub(&b.shape) {
-            let (bx, by, bz) = (floor_d(b.x), floor_d(b.shape.min_y), floor_d(b.z));
-            if by < 63 {
-                return false;
-            }
-            let below = self.get_block(bx, by - 1, bz);
-            if below == 2 || below == 18 {
-                panic!("an ocelot spawning is not ported");
-            }
-        }
-        false
-    }
-
     /// `MobEntity.mobTick`'s looting (after `LivingEntity.mobTick`): a mob that `canPickupLoot` takes the items within one
     /// block sideways whose slot (`getEquipmentSlot`: armour by its piece, a pumpkin on the head, anything else the hand)
     /// is empty or holds a worse one (a better sword or armour; else nothing), drops what it held on a roll, keeps the
@@ -622,7 +593,9 @@ impl World {
     /// `initialize(data)` of a spawned monster: returns the data for the next mob of the group.
     pub(super) fn monster_initialize(&mut self, m: &mut PathMob, data: &mut Option<SpawnData>) {
         match m.kind {
-            MobKind::Creeper | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze => Self::mob_initialize(m),
+            MobKind::Creeper | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze | MobKind::Silverfish | MobKind::Witch => Self::mob_initialize(m),
+            // CaveSpiderEntity.initialize returns the data it was given: not even the follow-range bonus
+            MobKind::CaveSpider => {}
             MobKind::Zombie | MobKind::ZombiePigman => {
                 // ZombiePigmanEntity.initialize returns the data it was given, not the zombie's: the next pigman of the group
                 // starts without (and draws the baby / villager rolls again)
@@ -664,9 +637,11 @@ impl World {
                 let z = m.living.random.next_double() * 1.5;
                 Self::add_follow_modifier(m, "Random zombie-spawn bonus", z, 2);
                 if m.living.random.next_float() < diff * 0.05f32 {
-                    let _ = m.living.random.next_double();
-                    let _ = m.living.random.next_double();
-                    panic!("a leader zombie is not ported");
+                    // the reinforcement chance's "Leader zombie bonus" (operation 0), the max health's (operation 2)
+                    let bonus = m.living.random.next_double() * 0.25 + 0.5;
+                    m.living.reinforce_mods.push(AttrMod { name: mc_jvm::JString::from("Leader zombie bonus"), amount: bonus, operation: 0, id: (0, 0) });
+                    let health = m.living.random.next_double() * 3.0 + 1.0;
+                    Self::add_health_modifier(&mut m.living, "Leader zombie bonus", health, 2);
                 }
                 if m.kind == MobKind::ZombiePigman {
                     // ZombiePigmanEntity.initialize: setType(false) after the zombie's
@@ -698,7 +673,21 @@ impl World {
             MobKind::Spider => {
                 Self::mob_initialize(m);
                 if self.random.next_int_bounded(100) == 0 {
-                    panic!("a spider jockey is not ported");
+                    // a skeleton: positioned like the spider, initialized, added, then it rides the spider
+                    assert!(m.base.id != 0, "a spider jockey initialized before its spider is added is not ported");
+                    let mut skeleton = self.new_animal(MobKind::Skeleton, 0.0, 0.0, 0.0);
+                    Self::set_position_and_angles(&mut skeleton.base, &mut skeleton.living, m.base.x, m.base.y, m.base.z, m.base.yaw, 0.0);
+                    self.monster_initialize(&mut skeleton, &mut None);
+                    let spider = m.base.id;
+                    // addEntity, then startRiding(spider)
+                    let rider = self.add_mob_then(skeleton, |_, s| {
+                        s.base.riding_pitch_delta = 0.0;
+                        s.base.riding_yaw_delta = 0.0;
+                        s.base.vehicle = Some(spider);
+                    });
+                    if rider.is_some() {
+                        m.base.rider = rider;
+                    }
                 }
                 if data.is_none() {
                     let mut effect = 0;

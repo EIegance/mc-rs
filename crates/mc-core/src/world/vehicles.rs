@@ -213,6 +213,77 @@ impl World {
         self.entity_notify(EntityEvent::Teleport { player: p.base.id, x, y, z, yaw: p.base.yaw, pitch: p.living.pitch });
     }
 
+    /// `Entity.rideTick()` of a mob that rides something (a skeleton on a spider), then `LivingEntity.rideTick` and
+    /// `SkeletonEntity.rideTick`: the vehicle that is gone lets it go; else its velocity is cleared, it ticks, and the vehicle puts
+    /// it back on itself and the angle differences are eased.
+    pub(super) fn mob_ride_tick(&mut self, c: &mut crate::entity::PathMob) {
+        let v = c.base.vehicle.expect("a vehicle");
+        if self.entity_map.get(&v).is_none_or(|e| e.base().removed) {
+            c.base.vehicle = None;
+        } else {
+            c.base.velocity_x = 0.0;
+            c.base.velocity_y = 0.0;
+            c.base.velocity_z = 0.0;
+            self.animal_tick(c);
+            if let Some(v) = c.base.vehicle {
+                let skeleton = c.kind == crate::entity::MobKind::Skeleton;
+                let (px, py, pz) = {
+                    let ve = &self.entity_map[&v];
+                    self.vehicle_rider_position(ve, &c.base, false, skeleton)
+                };
+                c.base.set_position(px, py, pz);
+                let (vyaw, vlast_yaw, vpitch, vlast_pitch) = match &self.entity_map[&v] {
+                    Entity::Minecart(m) => (m.base.yaw, m.last_yaw, m.pitch, m.last_pitch),
+                    Entity::Boat(m) => (m.base.yaw, m.last_yaw, m.pitch, m.last_pitch),
+                    Entity::PathMob(m) => (m.base.yaw, m.living.last_yaw, m.living.pitch, m.living.last_pitch),
+                    _ => panic!("a mob riding that entity is not ported"),
+                };
+                let b = &mut c.base;
+                b.riding_yaw_delta += (vyaw - vlast_yaw) as f64;
+                b.riding_pitch_delta += (vpitch - vlast_pitch) as f64;
+                while b.riding_yaw_delta >= 180.0 {
+                    b.riding_yaw_delta -= 360.0;
+                }
+                while b.riding_yaw_delta < -180.0 {
+                    b.riding_yaw_delta += 360.0;
+                }
+                while b.riding_pitch_delta >= 180.0 {
+                    b.riding_pitch_delta -= 360.0;
+                }
+                while b.riding_pitch_delta < -180.0 {
+                    b.riding_pitch_delta += 360.0;
+                }
+                let mut d1 = b.riding_yaw_delta * 0.5;
+                let mut d3 = b.riding_pitch_delta * 0.5;
+                let lim = 10.0f32 as f64;
+                if d1 > lim {
+                    d1 = lim;
+                }
+                if d1 < -lim {
+                    d1 = -lim;
+                }
+                if d3 > lim {
+                    d3 = lim;
+                }
+                if d3 < -lim {
+                    d3 = -lim;
+                }
+                b.riding_yaw_delta -= d1;
+                b.riding_pitch_delta -= d3;
+            }
+        }
+        // LivingEntity.rideTick
+        c.living.last_walk_progress = c.living.walk_progress;
+        c.living.walk_progress = 0.0;
+        c.base.fall_distance = 0.0;
+        // SkeletonEntity.rideTick: the body turns with a mob it rides
+        if c.kind == crate::entity::MobKind::Skeleton {
+            if let Some(Entity::PathMob(m)) = c.base.vehicle.and_then(|v| self.entity_map.get(&v)) {
+                c.living.body_yaw = m.living.body_yaw;
+            }
+        }
+    }
+
     /// `PlayerEntity.rideTick()` (the player rides something): sneaking dismounts; else `LivingEntity.rideTick` over
     /// `Entity.rideTick` (the server's `tick()` is `tick`), then the riding statistics.
     pub fn player_ride_tick(&mut self, p: &mut PlayerEntity, tick: &mut dyn FnMut(&mut World, &mut PlayerEntity)) {

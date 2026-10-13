@@ -102,6 +102,8 @@ impl World {
                 true
             }
             54 | 146 => self.chest_do_event(e.x, e.y, e.z, e.kind, e.data),
+            // MobSpawnerBlockEntity.doEvent: only a client's spawner reacts to event 1
+            52 => false,
             130 => self.ender_chest_do_event(e.x, e.y, e.z, e.kind, e.data),
             other => panic!("Block.doEvent of block {other} not ported yet"),
         }

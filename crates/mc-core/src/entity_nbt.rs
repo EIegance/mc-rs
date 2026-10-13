@@ -66,6 +66,10 @@ fn save_id(e: &Entity) -> &'static str {
             MobKind::Skeleton => "Skeleton",
             MobKind::Creeper => "Creeper",
             MobKind::Spider => "Spider",
+            MobKind::CaveSpider => "CaveSpider",
+            MobKind::Silverfish => "Silverfish",
+            MobKind::Witch => "Witch",
+            MobKind::Ocelot => "Ozelot",
             MobKind::Squid => "Squid",
             MobKind::Slime => "Slime",
             MobKind::MagmaCube => "LavaSlime",
@@ -113,7 +117,7 @@ fn pitch_of(e: &Entity) -> f32 {
 /// order they were registered in): name, base, modifiers.
 fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, Vec<AttrMod>)> {
     let mut all: Vec<(&'static str, f64, Vec<AttrMod>)> = vec![
-        ("generic.maxHealth", l.horse.as_ref().and_then(|h| h.max_health_base).unwrap_or(l.max_health as f64), Vec::new()),
+        ("generic.maxHealth", l.horse.as_ref().and_then(|h| h.max_health_base).or(l.health_base).unwrap_or(l.max_health as f64), l.health_mods.clone()),
         ("generic.knockbackResistance", 0.0, l.kb_mods.clone()),
         ("generic.movementSpeed", l.movement_speed, l.speed_mods.clone()),
         ("generic.followRange", l.follow_base, l.follow_mods.clone()),
@@ -122,7 +126,7 @@ fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, 
         all.push(("generic.attackDamage", d, l.attack_mods.clone()));
     }
     if matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman)) {
-        all.push(("zombie.spawnReinforcements", l.reinforcements, Vec::new()));
+        all.push(("zombie.spawnReinforcements", l.reinforcements, l.reinforce_mods.clone()));
     }
     if let Some(h) = &l.horse {
         all.push(("horse.jumpStrength", h.jump_base, Vec::new()));
@@ -315,7 +319,7 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
         Entity::PathMob(c) => {
             write_living(&mut n, &c.living, Some(c.kind));
             match c.kind {
-                MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse => {
+                MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse | MobKind::Ocelot => {
                     n.put("Age", Nbt::Int(c.age));
                     n.put("InLove", Nbt::Int(c.in_love));
                 }
@@ -371,6 +375,12 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                 put_bool(&mut n, "Sitting", c.tame.sitting);
                 put_bool(&mut n, "Angry", c.tame.angry);
                 n.put("CollarColor", Nbt::Byte(c.tame.collar as i8));
+            }
+            if c.kind == MobKind::Ocelot {
+                // TameableEntity.writeCustomNbt, OcelotEntity.writeCustomNbt
+                n.put("Owner", Nbt::String(JString::from(c.tame.owner.as_str())));
+                put_bool(&mut n, "Sitting", c.tame.sitting);
+                n.put("CatType", Nbt::Int(c.tame.variant));
             }
             match (c.kind, &c.living.loot) {
                 (MobKind::Sheep, Loot::Sheep { sheared, color }) => {
@@ -532,8 +542,11 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
             }
             match name.as_str() {
                 "generic.maxHealth" => {
-                    assert!(mods.is_empty(), "a max health modifier (a leader zombie) is not ported");
-                    l.max_health = base.clamp(0.0, f64::MAX) as f32;
+                    l.max_health = crate::entity::attribute_value(base.clamp(0.0, f64::MAX), &mods) as f32;
+                    if !mods.is_empty() {
+                        l.health_base = Some(base);
+                        l.health_mods = mods;
+                    }
                     if let Some(h) = l.horse.as_mut() {
                         // (a horse keeps the double: a foal's base is a third of a sum)
                         h.max_health_base = Some(base);
@@ -559,8 +572,8 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
                     l.attack_mods = mods;
                 }
                 "zombie.spawnReinforcements" => {
-                    assert!(mods.is_empty(), "a reinforcement modifier is not ported");
-                    l.reinforcements = base
+                    l.reinforcements = base;
+                    l.reinforce_mods = mods;
                 }
                 "horse.jumpStrength" => {
                     if let Some(h) = l.horse.as_mut() {
@@ -801,7 +814,7 @@ impl World {
                 b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
                 (Entity::Bat(b), py)
             }
-            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" | "EnderDragon" | "Enderman" => {
+            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "Ozelot" | "CaveSpider" | "Silverfish" | "Witch" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" | "EnderDragon" | "Enderman" => {
                 let kind = match id.as_str() {
                     "Villager" => MobKind::Villager,
                     "VillagerGolem" => MobKind::IronGolem,
@@ -818,6 +831,10 @@ impl World {
                     "Skeleton" => MobKind::Skeleton,
                     "Creeper" => MobKind::Creeper,
                     "Spider" => MobKind::Spider,
+                    "CaveSpider" => MobKind::CaveSpider,
+                    "Silverfish" => MobKind::Silverfish,
+                    "Witch" => MobKind::Witch,
+                    "Ozelot" => MobKind::Ocelot,
                     "Slime" => MobKind::Slime,
                     "LavaSlime" => MobKind::MagmaCube,
                     "Ghast" => MobKind::Ghast,
@@ -844,14 +861,14 @@ impl World {
                 };
                 m.living.breath = get_short(n, "Air").ok()? as i32;
                 match kind {
-                    MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse => {
+                    MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse | MobKind::Ocelot => {
                         m.age = get_int(n, "Age").ok()?;
                         m.in_love = get_int(n, "InLove").ok()?;
-                        if matches!(kind, MobKind::Wolf | MobKind::MushroomCow | MobKind::Horse) {
+                        if matches!(kind, MobKind::Wolf | MobKind::Ocelot | MobKind::MushroomCow | MobKind::Horse) {
                             // PassiveEntity.setBreedingAge: the baby's size
                             m.living.baby = m.age < 0;
                             let (w, h) = match kind {
-                                MobKind::Wolf => (0.6f32, 0.8f32),
+                                MobKind::Wolf | MobKind::Ocelot => (0.6f32, 0.8f32),
                                 MobKind::Horse => (1.4f32, 1.6f32),
                                 _ => (0.9f32, 1.3f32),
                             };
@@ -944,6 +961,18 @@ impl World {
                         if n.contains("CollarColor") {
                             m.tame.collar = get_byte(n, "CollarColor").ok()? as i32 & 15;
                         }
+                    }
+                    MobKind::Ocelot => {
+                        // TameableEntity.readCustomNbt, OcelotEntity.readCustomNbt
+                        let owner = get_string(n, "Owner").ok()?.to_string();
+                        if !owner.is_empty() {
+                            m.tame.owner = owner;
+                            m.tame.tamed = true;
+                        }
+                        let sitting = get_boolean(n, "Sitting").ok()?;
+                        m.living.sit_enabled = sitting;
+                        m.tame.sitting = sitting;
+                        m.tame.variant = get_int(n, "CatType").ok()?;
                     }
                     MobKind::IronGolem => m.living.golem_player_created = get_boolean(n, "PlayerCreated").ok()?,
                     MobKind::Ghast => {

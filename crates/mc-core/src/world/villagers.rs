@@ -98,27 +98,50 @@ impl World {
     pub(super) fn vil_goal_can_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &mut Goal, ax: &AnimalCtx) -> bool {
         let (fx, fy, fz) = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
         match goal {
-            Goal::FleeZombie { range, target, path, .. } => {
-                let b = e.shape.grown(*range as f64, 3.0, *range as f64);
-                let list: Vec<u64> = self
-                    .entities_in_box(None, &b)
-                    .into_iter()
-                    .filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(m)) if m.kind == MobKind::Zombie))
-                    .collect();
-                // the entity filter: alive and seen (the visibility cache only holds this tick's answers)
-                let mut seen = Vec::new();
-                for id in list {
-                    if self.entity_alive(id) && self.mob_can_see(e, l, id) {
-                        seen.push(id);
+            Goal::FleeZombie { class, range, target, path, .. } => {
+                let first = if *class == crate::entity::FleeClass::Player {
+                    // a tamed pet does not flee; else the nearest player within the range (no filter)
+                    if ax.tame.tamed {
+                        return false;
                     }
-                }
-                let Some(&first) = seen.first() else { return false };
-                *target = Some(first);
+                    *target = self.nearest_player(e.x, e.y, e.z, *range as f64);
+                    let Some(p) = *target else { return false };
+                    p
+                } else {
+                    let b = e.shape.grown(*range as f64, 3.0, *range as f64);
+                    let want = *class;
+                    let list: Vec<u64> = self
+                        .entities_in_box(None, &b)
+                        .into_iter()
+                        .filter(|id| match (want, self.entity_map.get(id)) {
+                            // getEntitiesOfType(ZombieEntity.class): a zombie pigman is a zombie too
+                            (crate::entity::FleeClass::Zombie, Some(Entity::PathMob(m))) => matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman),
+                            (crate::entity::FleeClass::Ocelot, Some(Entity::PathMob(m))) => m.kind == MobKind::Ocelot,
+                            _ => false,
+                        })
+                        .collect();
+                    // the entity filter: alive and seen (the visibility cache only holds this tick's answers)
+                    let mut seen = Vec::new();
+                    for id in list {
+                        if self.entity_alive(id) && self.mob_can_see(e, l, id) {
+                            seen.push(id);
+                        }
+                    }
+                    let Some(&first) = seen.first() else { return false };
+                    *target = Some(first);
+                    first
+                };
                 let t = self.entity_map[&first].base();
                 let (tx, ty, tz) = (t.x, t.y, t.z);
                 // getTargetAwayFromEntity: the offset is the mob's position less the zombie's
                 let so = (e.x - tx, e.y - ty, e.z - tz);
-                let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 16, 7, Some(so), |_w, _x, _y, _z| 0.0f32) else {
+                // (the mob's own getPathfindingFavor: a villager's is 0, a creeper's a monster's, an ocelot's an animal's)
+                let kind = ax.kind;
+                let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 16, 7, Some(so), move |w, x, y, z| match kind {
+                    MobKind::Creeper => w.monster_pathfinding_favor(x, y, z),
+                    MobKind::Ocelot => w.animal_pathfinding_favor(x, y, z),
+                    _ => 0.0f32,
+                }) else {
                     return false;
                 };
                 let (px, py, pz) = (x as f64, y as f64, z as f64);

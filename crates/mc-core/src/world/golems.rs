@@ -234,19 +234,23 @@ impl World {
     /// does).
     pub(super) fn pathmob_take_damage_src(&mut self, m: &mut PathMob, attacker: Attacker, amount: f32, bypasses_armor: bool) -> bool {
         match m.kind {
-            MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper | MobKind::Blaze => {
+            MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Creeper | MobKind::Blaze => {
+                Self::silverfish_hurt(m);
                 let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker));
                 if hit {
-                    m.mob.walk_target = Some(attacker.id);
-                    if m.kind == MobKind::Zombie && self.difficulty >= 3 && m.living.random.next_float() < m.living.reinforcements as f32 {
-                        panic!("zombie reinforcements are not ported");
+                    // MonsterEntity.takeDamage: its rider and its vehicle (and itself) do not become the walk target
+                    if m.base.rider != Some(attacker.id) && m.base.vehicle != Some(attacker.id) && m.base.id != attacker.id {
+                        m.mob.walk_target = Some(attacker.id);
+                    }
+                    if m.kind == MobKind::Zombie {
+                        self.zombie_reinforcements(m, Some(attacker));
                     }
                 }
                 hit
             }
             // (a slime is no MonsterEntity: no walk target)
             MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast => Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker)),
-            MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::MushroomCow | MobKind::Sheep => {
+            MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::MushroomCow | MobKind::Sheep | MobKind::Ocelot => {
                 m.fast_movement_cooldown = 60;
                 m.in_love = 0;
                 Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker))

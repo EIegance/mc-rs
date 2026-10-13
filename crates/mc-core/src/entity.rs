@@ -923,7 +923,8 @@ pub enum Goal {
     AnimalBreed { speed: f64, mate: Option<u64>, timer: i32 },
     /// `TemptGoal(mob, speed, item, false)`: the player it follows (an entity id), where that player was when it
     /// started, the navigation's float flag it put aside.
-    Tempt { delay: i32, speed: f64, item: i32, player: Option<u64>, target: (f64, f64, f64), active: bool, in_water: bool },
+    /// With `scared` (`scaredByMovement`) it also gives up when the player moves or turns: `look` is the player's pitch and yaw.
+    Tempt { delay: i32, speed: f64, item: i32, player: Option<u64>, target: (f64, f64, f64), active: bool, in_water: bool, scared: bool, look: (f64, f64) },
     /// `FollowParentGoal(child, speed)`: the parent (an entity id) and the path delay.
     FollowParent { speed: f64, parent: Option<u64>, delay: i32 },
     WanderAround { speed: f64, target: (f64, f64, f64) },
@@ -947,8 +948,10 @@ pub enum Goal {
     EscapeSunlight { target: (f64, f64, f64) },
     /// `CreeperIgniteGoal`: the target it took in `start`.
     CreeperIgnite { target: Option<u64> },
-    /// `FleeEntityGoal(OcelotEntity)`.
-    FleeOcelot,
+    /// `OcelotSitOnBlockGoal(ocelot, speed)`: the timers, the stay time, the block it sits on.
+    OcelotSitOnBlock { speed: f64, timer: i32, sitting_timer: i32, max_stay_time: i32, target: (i32, i32, i32) },
+    /// `AttackGoal(mob)` (an ocelot's): the attack target taken in `canStart`, the attack cooldown.
+    CatAttack { target: Option<u64>, cooldown: i32 },
     /// `HorseBondWithPlayerGoal` (only starts with a rider): the spot it runs to.
     HorseBond { target: (f64, f64, f64) },
     /// `SitGoal` (controls 5).
@@ -959,8 +962,9 @@ pub enum Goal {
     FollowOwner { speed: f64, min_distance: f32, max_distance: f32, owner: Option<u64>, update_timer: i32, in_water: bool },
     /// `WolfBegGoal(wolf, distance)`: the player and the timer.
     WolfBeg { distance: f32, player: Option<u64>, timer: i32 },
-    /// `FleeEntityGoal(villager, ZombieEntity.class, range, slow, fast)`: the zombie and the path `canStart` found.
-    FleeZombie { range: f32, slow: f64, fast: f64, target: Option<u64>, path: Option<crate::world::ai::Path> },
+    /// `FleeEntityGoal(mob, class, range, slow, fast)` (a villager's from zombies, a creeper's from ocelots, an ocelot's from players):
+    /// the entity run from and the path `canStart` found.
+    FleeZombie { class: FleeClass, range: f32, slow: f64, fast: f64, target: Option<u64>, path: Option<crate::world::ai::Path> },
     /// `StopFollowingCustomerGoal` (the trade goal; controls 5).
     StopFollowingCustomer,
     /// `StayIndoorsGoal`: the door it took and the spot it last left (`x`, `y` is the z).
@@ -985,6 +989,17 @@ pub enum Goal {
     /// `LookAtEntityGoal` / `GoToEntityGoal` (controls 3) / `LookAtCustomerGoal`: the class looked for, the range, the chance,
     /// the entity looked at and the look timer.
     LookAtEntity { class: LookClass, range: f32, chance: f32, controls: i32, target: Option<u64>, look_time: i32 },
+}
+
+/// What a `FleeEntityGoal` runs from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FleeClass {
+    /// `ZombieEntity.class` (a zombie pigman is one too).
+    Zombie,
+    /// `OcelotEntity.class`.
+    Ocelot,
+    /// `PlayerEntity.class`.
+    Player,
 }
 
 /// The class a `LookAtEntityGoal` looks for.
@@ -1030,13 +1045,13 @@ impl Goal {
             | Goal::WanderThroughVillageAtNight { .. }
             | Goal::EscapeSunlight { .. }
             | Goal::CreeperIgnite { .. }
-            | Goal::FleeOcelot => 1,
-            Goal::Sit | Goal::Pounce { .. } => 5,
+            => 1,
+            Goal::Sit | Goal::Pounce { .. } | Goal::OcelotSitOnBlock { .. } => 5,
             Goal::HorseBond { .. } => 1,
             Goal::WolfBeg { .. } => 2,
             Goal::FollowOwner { .. } => 3,
             Goal::PlayerControl { .. } | Goal::EatGrass { .. } => 7,
-            Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. } => 3,
+            Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. } | Goal::CatAttack { .. } => 3,
             Goal::FollowParent { .. } | Goal::BreakDoor { .. } | Goal::AvoidSunlight => 0,
             Goal::LookAtPlayer { .. } => 2,
             Goal::FleeZombie { .. } | Goal::StayIndoors { .. } | Goal::WanderThroughVillage { .. } | Goal::FormCaravan { .. } => 1,
@@ -1055,6 +1070,7 @@ pub enum TargetKind {
     Player,
     Villager,
     Sheep,
+    Chicken,
     /// `MobEntity` filtered by `Monster.FILTER` (a golem's).
     Monster,
 }
@@ -1133,6 +1149,14 @@ pub enum MobKind {
     Blaze,
     /// `EnderDragonEntity` (63): a 16 x 8 `MobEntity` with seven hit boxes ([`DragonState`]).
     EnderDragon,
+    /// `WitchEntity` (66): a goal-AI monster that throws potions.
+    Witch,
+    /// `OcelotEntity` (98): a tameable cat.
+    Ocelot,
+    /// `SilverfishEntity` (60): an old-AI monster that hides in stone.
+    Silverfish,
+    /// `CaveSpiderEntity` (59): a small, poisonous spider.
+    CaveSpider,
 }
 
 /// One `EnderDragonPart` of the dragon: its position (`setPositionAndAngles(x, y, z, 0, 0)`), its size and its box.
@@ -1295,6 +1319,8 @@ pub struct TameState {
     pub last_head_roll: f32,
     /// `SitGoal.enabledWithOwner`.
     pub sit_enabled: bool,
+    /// An ocelot's cat type (synced data 18): 0 wild, 1 tuxedo, 2 tabby, 3 siamese.
+    pub variant: i32,
     /// Counts the changes of the flags byte (synced data 16): the tracker resends it after a change and back.
     pub flags_version: u32,
 }
@@ -1339,6 +1365,7 @@ impl Default for TameState {
             head_roll: 0.0,
             last_head_roll: 0.0,
             sit_enabled: false,
+            variant: 0,
             flags_version: 0,
         }
     }
@@ -1531,6 +1558,9 @@ pub struct PathMob {
     pub tame: TameState,
     /// A villager's own state (default for the other kinds).
     pub vil: crate::village::VillagerState,
+    /// `SilverfishEntity.delay`: the call for help counting down.
+    pub silverfish_delay: i32,
+    pub witch: WitchState,
 }
 
 /// `PlayerAbilities`.
@@ -1695,6 +1725,10 @@ pub enum Loot {
     SnowGolem,
     /// A horse's drop (`getDropItem` with its draw by the type, then `nextInt(3)` of them).
     Horse,
+    /// `WitchEntity.dropItems`: `nextInt(3) + 1` rolls of one of eight items, each `nextInt(3)` times.
+    Witch,
+    /// `SilverfishEntity`: `getDropItem` is 0, nothing drops (a monster all the same).
+    Silverfish,
 }
 
 /// An `AttributeModifier` (operation 0: add to the base, 1: add base times the amount, 2: multiply the total by 1 +
@@ -1901,7 +1935,19 @@ pub struct LivingBase {
     pub speed_dirty: bool,
     /// The maximum health attribute changed since the tracker last sent it (a wolf being tamed).
     pub max_health_dirty: bool,
+    /// `WitchEntity`: damage from itself is 0 and magic damage 0.15 times (`getDamageAfterEffectsAndEnchantments`); the two
+    /// flags describe the damage being taken (set by its source, cleared when it is applied).
+    pub is_witch: bool,
+    pub damage_magic: bool,
+    /// `OcelotEntity.takeDamage` stops the sitting (like a wolf's).
+    pub is_ocelot: bool,
+    /// The maximum health attribute's base when it has modifiers (a leader zombie's "Leader zombie bonus"), and those
+    /// modifiers; `max_health` is the computed value.
+    pub health_base: Option<f64>,
+    pub health_mods: Vec<AttrMod>,
+    /// The base of the `zombie.spawnReinforcements` attribute and its modifiers (the leader bonus, the reinforcement charges).
     pub reinforcements: f64,
+    pub reinforce_mods: Vec<AttrMod>,
     pub attack_damage: Option<f64>,
     /// The attack damage modifiers of the held tool or weapon (a mob's `LivingEntity.tick` equipment sync applies them).
     pub attack_mods: Vec<AttrMod>,
@@ -1953,6 +1999,16 @@ pub struct LivingBase {
 }
 
 impl LivingBase {
+    /// The `zombie.spawnReinforcements` attribute's value (`RangedEntityAttribute` 0 .. 1).
+    pub fn reinforcement_value(&self) -> f64 {
+        let v = attribute_value(self.reinforcements, &self.reinforce_mods);
+        if v > 1.0 {
+            1.0
+        } else {
+            v
+        }
+    }
+
     /// `getMobType() == UNDEAD` (zombies, pigmen, skeletons, wither skeletons).
     pub fn is_undead(&self) -> bool {
         matches!(self.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::WitherSkeleton)
@@ -2125,9 +2181,15 @@ impl LivingBase {
             speed_mods: Vec::new(),
             speed_dirty: false,
             max_health_dirty: false,
+            is_witch: false,
+            damage_magic: false,
+            is_ocelot: false,
+            health_base: None,
+            health_mods: Vec::new(),
             kb_resist: 0.0,
             kb_mods: Vec::new(),
             reinforcements: 0.0,
+            reinforce_mods: Vec::new(),
             attack_damage: None,
             attack_mods: Vec::new(),
             pickup_loot: false,
@@ -2190,6 +2252,13 @@ pub struct MobBase {
     /// `MobEntity.lookTarget` and `lookTimer` (the old AI looks at a player nearby).
     pub look_target: Option<u64>,
     pub look_timer: i32,
+}
+
+/// `WitchEntity`'s own state: `drinkTimeLeft` and the synced "aggressive" (drinking) flag (data 21).
+#[derive(Clone, Debug, Default)]
+pub struct WitchState {
+    pub drink_time_left: i32,
+    pub aggressive: bool,
 }
 
 /// `BatEntity`: 0.5 x 0.9, 6 health; roosts under a solid block, else flies at a random hang position.

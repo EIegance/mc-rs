@@ -329,6 +329,8 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                     }
                     return;
                 }
+                // (the witch, the ocelot, the silverfish and the cave spider are not drawn yet)
+                MobKind::Witch | MobKind::Ocelot | MobKind::Silverfish | MobKind::CaveSpider => return,
                 MobKind::Skeleton => (Kind::Skeleton { wither: m.skeleton_type == 1 }, false),
                 MobKind::Creeper => {
                     // CreeperEntity.getFuse(tickDelta)
@@ -475,6 +477,8 @@ fn shadow_of(e: &Entity) -> (f32, f32) {
                 MobKind::Villager => (if m.age < 0 { 0.25 } else { 0.5 }, m.age < 0),
                 // (the dragon is not drawn)
                 MobKind::EnderDragon => (0.0, false),
+                // (not drawn yet: D172's witch / ocelot / silverfish / cave spider)
+                MobKind::Witch | MobKind::Ocelot | MobKind::Silverfish | MobKind::CaveSpider => (0.0, false),
             };
             (if baby { size * 0.5 } else { size }, 1.0)
         }

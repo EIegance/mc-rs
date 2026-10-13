@@ -58,6 +58,22 @@ impl World {
         }
     }
 
+    /// Before the server handles an event: a mob added while a packet handler ran and initialized at once is shown to the
+    /// tracker as it was when it was added (vanilla's tracker handles the addition inside `addEntity`).
+    pub fn begin_entity_event(&mut self, ev: EntityEvent) -> Option<(u64, Entity)> {
+        match ev {
+            EntityEvent::Added(id) => self.add_snapshots.remove(&id).and_then(|snap| self.entity_map.get_mut(&id).map(|live| (id, std::mem::replace(live, snap)))),
+            _ => None,
+        }
+    }
+
+    /// After the server handled the event: the mob as it is now.
+    pub fn end_entity_event(&mut self, swapped: Option<(u64, Entity)>) {
+        if let Some((id, live)) = swapped {
+            self.entity_map.insert(id, live);
+        }
+    }
+
     /// Hands the queued entity events to the server, in order.
     pub fn flush_entity_events(&mut self) {
         if self.entity_events.is_empty() {
@@ -66,7 +82,9 @@ impl World {
         if let Some(mut h) = self.hooks.take() {
             while !self.entity_events.is_empty() {
                 let ev = self.entity_events.remove(0);
+                let swapped = self.begin_entity_event(ev);
                 h.entity_event(self, ev);
+                self.end_entity_event(swapped);
                 self.after_entity_event(ev);
             }
             self.hooks = Some(h);
@@ -333,21 +351,6 @@ impl World {
     /// `World.tickEntities` - the entities in list order (one removed is taken out where the loop reaches it), then
     /// the block entities' ticks (checked to change nothing, see [`World::check_block_entity_ticks`]).
     pub fn tick_entities(&mut self) {
-        // with players: spawners spawn (World.random), ender chests queue block events - not ported
-        for c in self.chunks.values() {
-            for (pos, be) in c.block_entities.iter() {
-                if let crate::block_entity::BlockEntity::MobSpawner(_) = be {
-                    let (cx, cz) = (c.x * 16 + pos.x, c.z * 16 + pos.z);
-                    assert!(
-                        !self.players.iter().any(|&(px, py, pz)| {
-                            let (dx, dy, dz) = (px - (cx as f64 + 0.5), py - (pos.y as f64 + 0.5), pz - (cz as f64 + 0.5));
-                            dx * dx + dy * dy + dz * dz <= 16.0 * 16.0
-                        }),
-                        "a spawner with a player in range (spawning near players) is not ported"
-                    );
-                }
-            }
-        }
         self.entities_ticked = true;
         // the global entities tick first: a lightning bolt strikes the entities around it
         assert!(self.lightning_strikes.is_empty(), "ticking lightning bolts is not ported");
@@ -460,7 +463,8 @@ impl World {
         if !self.spawn_animals {
             use crate::entity::MobKind as K;
             if let Entity::PathMob(c) = &self.entity_map[&id] {
-                if matches!(c.kind, K::Chicken | K::Pig | K::Cow | K::Sheep | K::Squid) {
+                // (every AnimalEntity - tameable ones and horses too - and water mob)
+                if matches!(c.kind, K::Chicken | K::Pig | K::Cow | K::MushroomCow | K::Sheep | K::Wolf | K::Horse | K::Ocelot | K::Squid) {
                     self.entity_map.get_mut(&id).unwrap().base_mut().removed = true;
                 }
             }
@@ -492,6 +496,7 @@ impl World {
                 Entity::Fireball(f) => self.fireball_tick(f),
                 Entity::XpOrb(o) => self.orb_tick(o),
                 Entity::Bat(b) => self.bat_tick(b),
+                Entity::PathMob(c) if c.base.vehicle.is_some() => self.mob_ride_tick(c),
                 Entity::PathMob(c) => self.animal_tick(c),
                 Entity::EnderEye(e) => self.ender_eye_tick(e),
                 Entity::Crystal(c) => self.crystal_tick(c),

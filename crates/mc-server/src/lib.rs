@@ -513,7 +513,9 @@ impl Net {
     pub(crate) fn drain_entity_events(&mut self, world: &mut World) {
         while !world.entity_events.is_empty() {
             let ev = world.entity_events.remove(0);
+            let swapped = world.begin_entity_event(ev);
             self.entity_event_impl(world, ev);
+            world.end_entity_event(swapped);
             world.after_entity_event(ev);
         }
     }

@@ -152,6 +152,10 @@ fn mob_type_id(e: &Entity) -> i32 {
             K::Skeleton => 51,
             K::Creeper => 50,
             K::Spider => 52,
+            K::CaveSpider => 59,
+            K::Silverfish => 60,
+            K::Witch => 66,
+            K::Ocelot => 98,
             K::Squid => 94,
             K::Slime => 55,
             K::MagmaCube => 62,
@@ -210,7 +214,11 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Zombie | K::ZombiePigman => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
                 K::Creeper => v.extend([(16, Byte(-1)), (17, Byte(0))]),
-                K::Spider => v.push((16, Byte(0))),
+                K::Spider | K::CaveSpider => v.push((16, Byte(0))),
+                K::Silverfish => {}
+                K::Witch => v.push((21, Byte(0))),
+                // PassiveEntity 12; TameableEntity 16, 17; OcelotEntity 18
+                K::Ocelot => v.extend([(12, Int(0)), (16, Byte(0)), (17, Str(mc_net::JString::new())), (18, Byte(0))]),
                 K::Slime | K::MagmaCube => v.push((16, Byte(1))),
                 K::Ghast | K::Blaze => v.push((16, Byte(0))),
                 K::Enderman => v.extend([(16, Byte(0)), (17, Byte(0)), (18, Byte(0))]),
@@ -304,7 +312,14 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Zombie | K::ZombiePigman => v.extend([(12, Byte(c.zombie_baby as i8)), (13, Byte(c.zombie_villager as i8)), (14, Byte((c.zombie_conversion >= 0) as i8))]),
                 K::Skeleton => v.push((13, Byte(c.skeleton_type as i8))),
                 K::Creeper => v.extend([(16, Byte(c.living.creeper_dir as i8)), (17, Byte(c.creeper_powered as i8))]),
-                K::Spider => v.push((16, Byte(c.living.climbing_wall as i8))),
+                K::Spider | K::CaveSpider => v.push((16, Byte(c.living.climbing_wall as i8))),
+                K::Silverfish => {}
+                K::Witch => v.push((21, Byte(c.witch.aggressive as i8))),
+                K::Ocelot => {
+                    let t = &c.tame;
+                    let flags = (c.tame.sitting as i8) | (c.tame.angry as i8) << 1 | (c.tame.tamed as i8) << 2;
+                    v.extend([(12, Int(c.age)), (16, Byte(flags)), (17, Str(mc_net::JString::from(t.owner.as_str()))), (18, Byte(t.variant as i8))]);
+                }
                 K::Slime | K::MagmaCube => v.push((16, Byte(c.slime.size as i8))),
                 K::Ghast => v.push((16, Byte(c.ghast.charging))),
                 K::Blaze => v.push((16, Byte(c.blaze.fire_active as i8))),
@@ -323,6 +338,9 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
 /// The modifiers a mob's tracked attribute is sent with: the movement speed's (a baby zombie's boost). A player's go
 /// out when they change (`speed_dirty`).
 fn attr_modifiers(name: &str, l: &mc_core::entity::LivingBase, e: &Entity) -> Vec<AttrModifier> {
+    if name == "generic.maxHealth" {
+        return mc_core::entity::java_modifier_order(&l.health_mods).iter().map(|m| AttrModifier { value: m.amount, operation: m.operation, id: m.id }).collect();
+    }
     if name != "generic.movementSpeed" || matches!(e, Entity::Player(_)) {
         return Vec::new();
     }
@@ -387,7 +405,7 @@ impl Net {
         }
         let mut v: Vec<(&'static str, f64)> = Vec::new();
         let speed = l.movement_speed;
-        let health = l.max_health as f64;
+        let health = l.health_base.unwrap_or(l.max_health as f64);
         if !l.ai_enabled {
             v.push(("generic.movementSpeed", 0.1f32 as f64));
         }
@@ -395,7 +413,7 @@ impl Net {
             // WolfEntity.initAttributes: the speed's setBase comes before the health's
             v.push(("generic.movementSpeed", speed));
         }
-        if (health != 20.0 || l.is_wolf) && !v.iter().any(|x| x.0 == "generic.maxHealth") {
+        if (health != 20.0 || l.is_wolf || !l.health_mods.is_empty()) && !v.iter().any(|x| x.0 == "generic.maxHealth") {
             v.push(("generic.maxHealth", health));
         }
         if speed != 0.7f32 as f64 && l.ai_enabled || speed != 0.1f32 as f64 && !l.ai_enabled {
@@ -436,7 +454,7 @@ impl Net {
         }
         // byName is a LinkedHashMap: the trackable attributes in the order they were registered
         let speed = if l.ai_enabled || l.movement_speed != 0.7f32 as f64 { l.movement_speed } else { 0.1f32 as f64 };
-        let v = vec![("generic.maxHealth", l.max_health as f64), ("generic.movementSpeed", speed)];
+        let v = vec![("generic.maxHealth", l.health_base.unwrap_or(l.max_health as f64)), ("generic.movementSpeed", speed)];
         self.identity_order(nid, v)
     }
 }
@@ -1499,12 +1517,13 @@ impl Net {
             let hp_changed = match world.entity_map.get_mut(&eid) {
                 Some(Entity::PathMob(m)) if m.living.max_health_dirty => {
                     m.living.max_health_dirty = false;
-                    Some(m.living.max_health as f64)
+                    Some((m.living.health_base.unwrap_or(m.living.max_health as f64), mc_core::entity::java_modifier_order(&m.living.health_mods)))
                 }
                 _ => None,
             };
-            if let Some(base) = hp_changed {
-                let e = AttrEntry { id: js("generic.maxHealth"), baseValue: base, modifiers: Vec::new() };
+            if let Some((base, mods)) = hp_changed {
+                let modifiers = mods.iter().map(|m| AttrModifier { value: m.amount, operation: m.operation, id: m.id }).collect();
+                let e = AttrEntry { id: js("generic.maxHealth"), baseValue: base, modifiers };
                 match entries.iter().position(|x| x.id == js("generic.maxHealth")) {
                     Some(i) => entries[i] = e,
                     None => entries.push(e),

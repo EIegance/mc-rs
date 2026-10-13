@@ -68,6 +68,7 @@ impl World {
                 Some(BlockEntity::BrewingStand(_)) => 5,
                 Some(BlockEntity::EnderChest(_)) => 6,
                 Some(BlockEntity::Beacon { .. }) => 7,
+                Some(BlockEntity::MobSpawner(_)) => 8,
                 _ => 0,
             };
             match kind {
@@ -80,6 +81,7 @@ impl World {
                 5 => self.brewing_tick(x, y, z),
                 6 => self.ender_chest_tick(x, y, z),
                 7 => self.beacon_tick(x, y, z),
+                8 => self.mob_spawner_tick(x, y, z),
                 _ => {}
             }
         }

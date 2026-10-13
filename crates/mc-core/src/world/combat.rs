@@ -72,7 +72,8 @@ impl World {
                         m.ender.angry = true;
                         m.ender.attacked_by_player = true;
                     }
-                    if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Enderman | MobKind::Blaze) {
+                    if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Enderman | MobKind::Blaze) {
+                        Self::silverfish_hurt(m);
                         if m.kind == MobKind::ZombiePigman {
                             // ZombiePigmanEntity.takeDamage: a player's blow angers the pigmen around (and this one)
                             self.pigman_anger_around(m, attacker.id);
@@ -84,8 +85,8 @@ impl World {
                             m.mob.walk_target = Some(attacker.id);
                             // ZombieEntity: the attack target, else the walk target (just set, alive), else the attacker:
                             // always a target here. Reinforcements: hard difficulty only (no draw before)
-                            if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman) && self.difficulty >= 3 && m.living.random.next_float() < m.living.reinforcements as f32 {
-                                panic!("zombie reinforcements are not ported");
+                            if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman) {
+                                self.zombie_reinforcements(m, Some(attacker));
                             }
                         }
                         hit
@@ -234,6 +235,9 @@ impl World {
         if kind == MobKind::Wolf && self.wolf_interact(p, target, held, sel) {
             return;
         }
+        if kind == MobKind::Ocelot && self.ocelot_interact(p, target, held, sel) {
+            return;
+        }
         if kind == MobKind::Horse && self.horse_interact(p, target, held, sel) {
             return;
         }
@@ -261,6 +265,7 @@ impl World {
             MobKind::Chicken => matches!(id, 295 | 361 | 362 | 372),
             MobKind::Cow | MobKind::Sheep | MobKind::MushroomCow => id == 296,
             MobKind::Wolf => super::pets::wolf_food_points(id).is_some(),
+            MobKind::Ocelot => id == 349,
             _ => false,
         });
         assert!(!(kind == MobKind::Sheep && held == Some(351)), "dyeing a sheep is not ported");
@@ -347,7 +352,7 @@ impl World {
             // CreeperEntity.tryDamage: true, no damage (the explosion is its attack)
             return true;
         }
-        assert!(matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Spider | MobKind::Enderman | MobKind::Blaze), "a {kind:?} attacking is not ported");
+        assert!(matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Enderman | MobKind::Blaze), "a {kind:?} attacking is not ported");
         // the ATTACK_DAMAGE attribute: the base plus the modifiers (the held weapon's, Weakness and Strength)
         let mut amount = l.attack_damage_value().expect("a monster has an attack damage") as f32;
         let held = l.equipment[0].as_ref();
@@ -376,11 +381,23 @@ impl World {
                     if l.wither_attack {
                         self.player_add_effect(&mut p, crate::entity::EffectInstance::new(20, 200, 0));
                     }
+                    // CaveSpiderEntity.tryDamage: poison for 7 seconds on normal, 15 on hard
+                    if kind == MobKind::CaveSpider {
+                        let seconds = match self.difficulty {
+                            2 => 7,
+                            3 => 15,
+                            _ => 0,
+                        };
+                        if seconds > 0 {
+                            self.player_add_effect(&mut p, crate::entity::EffectInstance::new(19, seconds * 20, 0));
+                        }
+                    }
                 }
                 self.entity_map.insert(target, Entity::Player(p));
                 hit
             }
             Some(Entity::PathMob(m)) => {
+                assert!(kind != MobKind::CaveSpider, "a cave spider poisoning a mob is not ported");
                 let target_kind = m.kind;
                 amount += super::monsters::ench_extra_damage(held, super::monsters::mob_type_of(Some(target_kind)));
                 assert!(super::monsters::ench_level(held, 19) == 0 && super::monsters::ench_level(held, 20) == 0, "knockback and fire aspect on a mob's weapon hitting a mob are not ported");

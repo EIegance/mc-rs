@@ -81,7 +81,9 @@ impl World {
                         if hit {
                             // MonsterEntity.takeDamage: the attacker is none, the walk target becomes none
                             m.mob.walk_target = None;
-                            assert!(!(m.kind == MobKind::Zombie && self.difficulty >= 3), "zombie reinforcements are not ported");
+                            if m.kind == MobKind::Zombie {
+                                self.zombie_reinforcements(&mut m, None);
+                            }
                         }
                     }
                     MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken => {

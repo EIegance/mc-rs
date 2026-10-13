@@ -1007,11 +1007,11 @@ impl World {
             None => return None,
             other => panic!("ClassCastException: not a chest ({other:?})"),
         }
-        if self.is_solid_block(x, y + 1, z) {
-            return None; // isLockedByOcelot: no entities
+        if self.is_solid_block(x, y + 1, z) || self.locked_by_ocelot(x, y, z) {
+            return None;
         }
         for (nx, nz) in [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)] {
-            if self.get_block(nx, y, nz) == id && self.is_solid_block(nx, y + 1, nz) {
+            if self.get_block(nx, y, nz) == id && (self.is_solid_block(nx, y + 1, nz) || self.locked_by_ocelot(nx, y, nz)) {
                 return None;
             }
         }

@@ -112,7 +112,8 @@ impl World {
     fn potion_affect(&mut self, id: u64, thrower: Option<u64>, effects: &[PotionEffect], prox: f64) {
         let attacker = thrower.map(|tid| match self.entity_map.get(&tid) {
             Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true },
-            _ => panic!("a potion thrown by something other than a player is not ported"),
+            Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false },
+            _ => panic!("a potion thrown by something other than a player or a mob is not ported"),
         });
         let is_player = matches!(self.entity_map.get(&id), Some(Entity::Player(_)));
         let Some(mut target) = (if is_player { self.entity_map.get(&id).cloned() } else { self.entity_map.remove(&id) }) else { return };
@@ -155,6 +156,7 @@ impl World {
                         self.player_take_damage(p, src, n as f32);
                     }
                     Entity::PathMob(m) => {
+                        m.living.damage_magic = true;
                         match attacker {
                             Some(a) => {
                                 self.pathmob_take_damage_src(m, a, n as f32, true);
@@ -163,6 +165,7 @@ impl World {
                                 Self::living_take_damage(self, &mut m.base, &mut m.living, n as f32, true, false, None);
                             }
                         }
+                        m.living.damage_magic = false;
                     }
                     _ => unreachable!(),
                 }

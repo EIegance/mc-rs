@@ -396,7 +396,10 @@ impl World {
         let (ex, ez) = (floor_d(e.x), floor_d(e.z));
         for cx in (ex - r) >> 4..=(ex + r) >> 4 {
             for cz in (ez - r) >> 4..=(ez + r) >> 4 {
-                assert!(self.is_chunk_loaded_at(cx, cz), "path finding reaching an unloaded chunk is not ported");
+                // (ChunkCache's constructor: getChunkAt loads or generates the chunk)
+                if !self.is_chunk_loaded_at(cx, cz) {
+                    self.chunk_at(cx, cz);
+                }
             }
         }
         let (tx, ty, tz) = target;
