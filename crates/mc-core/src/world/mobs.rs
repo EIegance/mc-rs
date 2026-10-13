@@ -49,7 +49,7 @@ fn animal_size(kind: MobKind) -> (f32, f32) {
         MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper => (0.6, 1.8),
         MobKind::Spider => (1.4, 0.9),
         MobKind::Squid => (0.95, 0.95),
-        MobKind::Slime => (0.6, 0.6),
+        MobKind::Slime | MobKind::MagmaCube => (0.6, 0.6),
         MobKind::Enderman => (0.6, 2.9),
         MobKind::Villager => (0.6, 1.8),
         MobKind::IronGolem => (1.4, 2.9),
@@ -489,7 +489,7 @@ impl World {
         if let Some(a) = attacker {
             // Entity.onKill of the attacker: PlayerEntity.onKill - a monster victim earns the killEnemy achievement
             // (statistic 5242880 + 13); a spider is not attacked yet
-            if matches!(l.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Slime { .. } | Loot::Enderman) && a.player {
+            if matches!(l.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Slime { .. } | Loot::MagmaCube { .. } | Loot::Enderman) && a.player {
                 self.entity_notify(EntityEvent::Stat { player: a.id, stat: 5242880 + 13, amount: 1 });
             }
         }
@@ -645,9 +645,9 @@ impl World {
                 }
             }
             // SlimeEntity.remove(): a big slime that died splits (2 to 4 half-size slimes), then Entity.remove()
-            if let Loot::Slime { size } = l.loot {
+            if let Loot::Slime { size } | Loot::MagmaCube { size } = l.loot {
                 if size > 1 && l.health <= 0.0 {
-                    self.slime_split(e, l, size);
+                    self.slime_split(e, l, size, matches!(l.loot, Loot::MagmaCube { .. }));
                 }
             }
             e.removed = true;
@@ -664,6 +664,9 @@ impl World {
 
     /// `Entity.isInLava`.
     pub(super) fn is_in_lava(&mut self, e: &EntityBase) -> bool {
+        if e.lava_blind {
+            return false;
+        }
         let b = e.shape.grown(-0.1f32 as f64, -0.4f32 as f64, -0.1f32 as f64);
         self.contains_material_pub(&b, Material::Lava)
     }
@@ -748,7 +751,10 @@ impl World {
             } else if e.on_ground && l.jumping_cooldown == 0 {
                 // jump: no jump boost; sprinting pushes along the yaw
                 e.velocity_y = 0.42f32 as f64;
-                if e.sprinting {
+                if l.magma_jump_size > 0 {
+                    // MagmaCubeEntity.jump(): velocityY = 0.42F + size * 0.1F, nothing else
+                    e.velocity_y = (0.42f32 + l.magma_jump_size as f32 * 0.1f32) as f64;
+                } else if e.sprinting {
                     let a = e.yaw * (std::f64::consts::PI / 180.0) as f32;
                     e.velocity_x -= (sin(a) * 0.2f32) as f64;
                     e.velocity_z += (cos(a) * 0.2f32) as f64;
@@ -1406,6 +1412,8 @@ impl World {
             MobKind::Squid => (10.0, 0.1f32 as f64, 0.95, 0.95),
             // the slime's real health and size are set below from its Random (size 1 here)
             MobKind::Slime => (1.0, 0.1f32 as f64, 0.6, 0.6),
+            // MagmaCubeEntity.initAttributes: the movement speed 0.2F
+            MobKind::MagmaCube => (1.0, 0.2f32 as f64, 0.6, 0.6),
             MobKind::Enderman => (40.0, 0.3f32 as f64, 0.6, 2.9),
             MobKind::Villager => (20.0, 0.5, 0.6, 1.8),
             MobKind::IronGolem => (100.0, 0.25, 1.4, 2.9),
@@ -1413,13 +1421,18 @@ impl World {
         };
         let mut living = LivingBase::new(health, base.yaw, f1, f2, self.entity_randoms);
         living.movement_speed = speed;
-        let monster = matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::Enderman);
-        if matches!(kind, MobKind::Slime | MobKind::Enderman | MobKind::ZombiePigman) {
+        let monster = matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman);
+        if matches!(kind, MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::ZombiePigman) {
             living.ai_enabled = false;
         }
         if kind == MobKind::ZombiePigman {
             // ZombiePigmanEntity(): immuneToFire
             base.immune_to_fire = true;
+        }
+        if kind == MobKind::MagmaCube {
+            // MagmaCubeEntity(): immuneToFire; isInLava() is false
+            base.immune_to_fire = true;
+            base.lava_blind = true;
         }
         if kind == MobKind::Enderman {
             base.step_height = 1.0;
@@ -1451,7 +1464,7 @@ impl World {
             MobKind::Spider => (Some("mob.spider.say"), Some("mob.spider.death"), 1.0f32),
             MobKind::Creeper => (Some("mob.creeper.say"), Some("mob.creeper.death"), 1.0f32),
             MobKind::Squid => (None, None, 0.4f32),
-            MobKind::Slime => (Some("mob.slime.small"), Some("mob.slime.small"), 0.4f32),
+            MobKind::Slime | MobKind::MagmaCube => (Some("mob.slime.small"), Some("mob.slime.small"), 0.4f32),
             MobKind::Enderman => (Some("mob.endermen.hit"), Some("mob.endermen.death"), 1.0f32),
             MobKind::Villager => (Some("mob.villager.hit"), Some("mob.villager.death"), 1.0f32),
             MobKind::IronGolem => (Some("mob.irongolem.hit"), Some("mob.irongolem.death"), 1.0f32),
@@ -1480,14 +1493,14 @@ impl World {
             MobKind::Zombie | MobKind::ZombiePigman => Some("mob.zombie.step"),
             MobKind::Skeleton => Some("mob.skeleton.step"),
             MobKind::Spider => Some("mob.spider.step"),
-            MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::Enderman | MobKind::Villager | MobKind::SnowGolem => None,
+            MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Villager | MobKind::SnowGolem => None,
             MobKind::IronGolem => Some("mob.irongolem.walk"),
         };
         if kind == MobKind::IronGolem {
             living.step_volume = 1.0f32;
             living.is_iron_golem = true;
         }
-        if kind == MobKind::Slime {
+        if matches!(kind, MobKind::Slime | MobKind::MagmaCube) {
             living.has_ambient_sound = false;
         }
         if kind == MobKind::Creeper {
@@ -1518,12 +1531,13 @@ impl World {
             MobKind::Spider => Loot::Spider,
             MobKind::Squid => Loot::Squid,
             MobKind::Slime => Loot::Slime { size: 1 },
+            MobKind::MagmaCube => Loot::MagmaCube { size: 1 },
             MobKind::Enderman => Loot::Enderman,
             MobKind::Villager => Loot::None,
             MobKind::IronGolem => Loot::IronGolem,
             MobKind::SnowGolem => Loot::SnowGolem,
         };
-        if monster && kind != MobKind::Slime {
+        if monster && !matches!(kind, MobKind::Slime | MobKind::MagmaCube) {
             // MonsterEntity registers the attack damage (2); the zombie raises it to 3 and the follow range to 40
             living.attack_damage = Some(match kind {
                 MobKind::Zombie => 3.0,
@@ -1535,8 +1549,8 @@ impl World {
         if matches!(kind, MobKind::Zombie | MobKind::ZombiePigman) {
             living.follow_base = 40.0;
         }
-        // (ChickenEntity and GolemEntity.takeFallDamage do nothing)
-        living.fall_damage = !matches!(kind, MobKind::Chicken | MobKind::IronGolem | MobKind::SnowGolem);
+        // (ChickenEntity, GolemEntity and MagmaCubeEntity.takeFallDamage do nothing)
+        living.fall_damage = !matches!(kind, MobKind::Chicken | MobKind::IronGolem | MobKind::SnowGolem | MobKind::MagmaCube);
         // AnimalEntity.canDespawn() is false, so are a villager's and a golem's
         living.can_despawn = !matches!(kind, MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::MushroomCow | MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem);
         if kind == MobKind::Horse {
@@ -1557,7 +1571,7 @@ impl World {
             lay_egg_cooldown = living.random.next_int_bounded(6000) + 6000;
         }
         let mut slime = crate::entity::SlimeState::default();
-        if kind == MobKind::Slime {
+        if matches!(kind, MobKind::Slime | MobKind::MagmaCube) {
             // SlimeEntity(): size 1 << nextInt(3), eyeHeight 0, jumpTimer nextInt(20) + 10, setSize(size)
             let size = 1 << living.random.next_int_bounded(3);
             base.eye_height = 0.0;
@@ -1569,6 +1583,12 @@ impl World {
             living.xp_drop = size;
             living.loot = Loot::Slime { size };
             Self::slime_sounds(&mut living, size);
+            if kind == MobKind::MagmaCube {
+                slime.magma = true;
+                living.magma_jump_size = size;
+                living.armor = size * 3;
+                living.loot = Loot::MagmaCube { size };
+            }
         }
         let mut squid = crate::entity::SquidState::default();
         if kind == MobKind::Squid {
@@ -1657,7 +1677,7 @@ impl World {
                 (8, look_around()),
             ],
             // the spider uses the old AI: no goals
-            MobKind::Spider | MobKind::Squid | MobKind::Slime | MobKind::Enderman => Vec::new(),
+            MobKind::Spider | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman => Vec::new(),
             MobKind::IronGolem => vec![
                 (1, melee(None, 1.0, true)),
                 (2, Goal::MoveTowardsTarget { speed: 0.9, max_distance: 32.0, target: None, pos: (0.0, 0.0, 0.0) }),
@@ -1854,7 +1874,7 @@ impl World {
         }
         // SlimeEntity.tick: peaceful removes it, and the ground contact before the tick decides the landing
         let slime_was_on_ground = c.base.on_ground;
-        if c.kind == MobKind::Slime && self.difficulty == 0 && c.slime.size > 0 {
+        if matches!(c.kind, MobKind::Slime | MobKind::MagmaCube) && self.difficulty == 0 && c.slime.size > 0 {
             c.base.removed = true;
         }
         if let Some(mut fuse) = c.living.creeper_fuse {
@@ -1907,7 +1927,7 @@ impl World {
                         MobKind::Villager => (if c.vil.customer.is_some() { "mob.villager.haggle" } else { "mob.villager.idle" }, 1.0f32),
                         // GolemEntity.getAmbientSound: the string "none"
                         MobKind::IronGolem | MobKind::SnowGolem => ("none", 1.0f32),
-                        MobKind::Creeper | MobKind::Squid | MobKind::Slime => unreachable!("no ambient sound"),
+                        MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube => unreachable!("no ambient sound"),
                     };
                     let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + if c.living.baby { 1.5f32 } else { 1.0f32 };
                     let (x, y, z) = (c.base.x, c.base.y - c.base.eye_height as f64, c.base.z);
@@ -1964,7 +1984,7 @@ impl World {
             }
             if !l.ai_enabled {
                 // LivingEntity.mobTick's old AI: aiTick(), then headYaw = yaw
-                if kind == MobKind::Slime {
+                if matches!(kind, MobKind::Slime | MobKind::MagmaCube) {
                     w.slime_ai_tick(e, l, mob, slime);
                 } else {
                     w.old_ai_tick(e, l, mob, kind, ender, pigman, old_path, fast_movement_cooldown);
@@ -2007,7 +2027,7 @@ impl World {
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
             return;
         }
-        if kind == MobKind::Slime {
+        if matches!(kind, MobKind::Slime | MobKind::MagmaCube) {
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
             let (b, l, s) = (&mut c.base, &mut c.living, &c.slime);
             self.slime_landing(b, l, s, slime_was_on_ground);
@@ -2186,6 +2206,15 @@ impl World {
                     let n = r.next_int_bounded(3);
                     for _ in 0..n {
                         drops.push(crate::item::ItemStack::new(341, 1, 0));
+                    }
+                }
+            }
+            Loot::MagmaCube { size } => {
+                // MagmaCubeEntity.dropItems (looting 0): nextInt(4) - 2 magma cream, only above size 1
+                if size > 1 {
+                    let n = r.next_int_bounded(4) - 2;
+                    for _ in 0..n {
+                        drops.push(crate::item::ItemStack::new(378, 1, 0));
                     }
                 }
             }

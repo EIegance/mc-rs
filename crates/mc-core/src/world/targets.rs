@@ -18,7 +18,7 @@ use crate::math_helper::floor_d;
 
 /// `Monster.FILTER`: the mobs that implement `Monster`.
 pub(super) fn is_monster_kind(k: MobKind) -> bool {
-    matches!(k, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::Enderman)
+    matches!(k, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman)
 }
 
 impl World {

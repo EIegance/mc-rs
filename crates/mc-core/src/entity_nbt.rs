@@ -62,6 +62,7 @@ fn save_id(e: &Entity) -> &'static str {
             MobKind::Spider => "Spider",
             MobKind::Squid => "Squid",
             MobKind::Slime => "Slime",
+            MobKind::MagmaCube => "LavaSlime",
             MobKind::Enderman => "Enderman",
             MobKind::MushroomCow => "MushroomCow",
             MobKind::Wolf => "Wolf",
@@ -313,6 +314,8 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                     }
                 }
                 (MobKind::Skeleton, _) => n.put("SkeletonType", Nbt::Byte(c.skeleton_type as i8)),
+                // SlimeEntity.writeCustomNbt
+                (MobKind::Slime | MobKind::MagmaCube, _) => n.put("Size", Nbt::Int(c.slime.size - 1)),
                 (MobKind::Creeper, _) => {
                     if c.creeper_powered {
                         put_bool(&mut n, "powered", true);
@@ -588,7 +591,7 @@ impl World {
                 b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
                 (Entity::Bat(b), py)
             }
-            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" => {
+            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" => {
                 let kind = match id.as_str() {
                     "Villager" => MobKind::Villager,
                     "VillagerGolem" => MobKind::IronGolem,
@@ -605,6 +608,8 @@ impl World {
                     "Skeleton" => MobKind::Skeleton,
                     "Creeper" => MobKind::Creeper,
                     "Spider" => MobKind::Spider,
+                    "Slime" => MobKind::Slime,
+                    "LavaSlime" => MobKind::MagmaCube,
                     _ => MobKind::Squid,
                 };
                 let mut m: PathMob = self.new_animal(kind, 0.0, 0.0, 0.0);
@@ -695,6 +700,8 @@ impl World {
                         }
                     }
                     MobKind::IronGolem => m.living.golem_player_created = get_boolean(n, "PlayerCreated").ok()?,
+                    // SlimeEntity.readCustomNbt: setSize(Size + 1)
+                    MobKind::Slime | MobKind::MagmaCube => Self::slime_set_size(&mut m, get_int(n, "Size").ok()? + 1),
                     MobKind::Zombie | MobKind::ZombiePigman => {
                         // ZombieEntity.readCustomNbt: setBaby / setType / setConversionTime (the status event 16 reaches nobody: the
                         // entity is not tracked yet)

@@ -281,6 +281,12 @@ impl World {
         m.living.health = m.living.max_health;
         m.living.xp_drop = size;
         m.living.loot = crate::entity::Loot::Slime { size };
+        if m.slime.magma {
+            m.living.loot = crate::entity::Loot::MagmaCube { size };
+            m.living.magma_jump_size = size;
+            // MagmaCubeEntity.getArmorProtection(): size * 3
+            m.living.armor = size * 3;
+        }
         Self::slime_sounds(&mut m.living, size);
     }
 
@@ -294,14 +300,15 @@ impl World {
 
     /// `SlimeEntity.remove()` of a dead big slime: `2 + nextInt(3)` new slimes of half the size, placed around it at
     /// half a block above (`(i % 2 - 0.5F) * size / 4` and `(i / 2 - 0.5F) * size / 4` sideways), a yaw from its Random.
-    pub(super) fn slime_split(&mut self, e: &crate::entity::EntityBase, l: &mut crate::entity::LivingBase, size: i32) {
+    pub(super) fn slime_split(&mut self, e: &crate::entity::EntityBase, l: &mut crate::entity::LivingBase, size: i32, magma: bool) {
         let count = 2 + l.random.next_int_bounded(3);
         for i in 0..count {
             let dx = (i % 2) as f32 - 0.5f32;
             let dz = (i / 2) as f32 - 0.5f32;
             let dx = (dx * size as f32 / 4.0f32) as f64;
             let dz = (dz * size as f32 / 4.0f32) as f64;
-            let mut child = self.new_slime(0.0, 0.0, 0.0);
+            // getInstance(): a slime or a magma cube
+            let mut child = if magma { self.new_animal(MobKind::MagmaCube, 0.0, 0.0, 0.0) } else { self.new_slime(0.0, 0.0, 0.0) };
             Self::slime_set_size(&mut child, size / 2);
             let yaw = l.random.next_float() * 360.0f32;
             Self::set_position_and_angles(&mut child.base, &mut child.living, e.x + dx, e.y + 0.5, e.z + dz, yaw, 0.0);
@@ -314,7 +321,9 @@ impl World {
     pub(super) fn slime_on_player_collision(&mut self, id: u64, p: &mut crate::entity::PlayerEntity) {
         let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { return };
         let size = m.slime.size;
-        if size <= 1 {
+        let magma = m.slime.magma;
+        // isBig(): a slime above size 1; always for a magma cube
+        if size <= 1 && !magma {
             return;
         }
         let (base, eye) = (m.base.clone(), m.living.eye_height(&m.base));
@@ -328,7 +337,7 @@ impl World {
         if !(dx * dx + dy * dy + dz * dz < reach * reach) {
             return;
         }
-        if self.player_take_damage(p, super::mining::PlayerDamage::Mob { id: base.id, x: base.x, z: base.z }, size as f32) {
+        if self.player_take_damage(p, super::mining::PlayerDamage::Mob { id: base.id, x: base.x, z: base.z }, if magma { (size + 2) as f32 } else { size as f32 }) {
             let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { return };
             let pitch = (m.living.random.next_float() - m.living.random.next_float()) * 0.2f32 + 1.0f32;
             self.living_sound(&base, "mob.attack", 1.0, pitch);
@@ -590,7 +599,7 @@ impl World {
     /// `initialize(data)` of a spawned monster: returns the data for the next mob of the group.
     pub(super) fn monster_initialize(&mut self, m: &mut PathMob, data: &mut Option<SpawnData>) {
         match m.kind {
-            MobKind::Creeper | MobKind::Slime | MobKind::Enderman => Self::mob_initialize(m),
+            MobKind::Creeper | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman => Self::mob_initialize(m),
             MobKind::Zombie | MobKind::ZombiePigman => {
                 Self::mob_initialize(m);
                 let diff = self.local_difficulty(floor_d(m.base.x), floor_d(m.base.y), floor_d(m.base.z));

@@ -4,6 +4,9 @@ use mc_core::biome_layer::WorldGeneratorType;
 use mc_golden::{load, Record};
 use mc_server::Server;
 
+#[allow(dead_code)]
+pub mod nether;
+
 pub const TICK_LCG: i32 = 0x5DEECE6;
 pub const TICK_SOUND_COOLDOWN: i32 = 300;
 pub const KEEPALIVE_SEED: i64 = 4711;

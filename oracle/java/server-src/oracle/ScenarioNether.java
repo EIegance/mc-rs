@@ -1,0 +1,166 @@
+package oracle;
+
+import net.minecraft.item.ItemStack;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.math.MathHelper;
+
+/**
+ * Base of the Nether scenarios of D158 (ghasts, magma cubes, blazes, fortress spawning, entities through portals): the
+ * {@link ScenarioPortal} journey (an obsidian frame lit with flint and steel at tick 5, the walk into it, the arrival after
+ * about 98 ticks), then the client stands for 16 ticks after the arrival, walks 3 blocks away from the portal (12 ticks) and
+ * stands for the rest of the run. Subclass hooks: {@link #netherPrep} (tick 60, edits to the Nether before the arrival: boxes
+ * of blocks as {@code nfill}), {@link #netherTick} (every tick from the arrival on: {@code since} is the ticks since the
+ * arrival; the helpers {@link #nspawn}, {@link #nheld}, {@link #nsetb} record what they do).
+ *
+ * <p>Records: as ScenarioPortal ({@code netherrandom}, {@code ntickstate}, {@code ntickorder}, {@code nunloadq},
+ * {@code nestate}, {@code clientpkt}, {@code setb}, {@code nfill}), plus {@code nmob i:tick i:kind d:x d:y d:z f:yaw i:init
+ * i:size} (a mob made in the Nether; init 1: {@code initialize(null)} was called; size: a slime's size or -1),
+ * {@code nheld i:tick i:slot i:id i:count i:damage} (a stack given to the player), {@code nsetb i:tick x y z id meta flags}
+ * (a block set in the Nether).
+ */
+class ScenarioNether extends ScenarioPortal {
+    ScenarioNether() {
+        spawnPig = false;
+    }
+
+    /** Ticks of walking away from the portal (0.25 a tick) from 16 ticks after the arrival (subclass hook). */
+    int walkTicks = 12;
+
+    /** The offset from the player, {@code ahead} blocks away from the portal and {@code side} blocks to the side. */
+    double offX(double ahead, double side) {
+        double fx = Math.signum(awayX), fz = Math.signum(awayZ);
+        return fx * ahead + Math.abs(fz) * side;
+    }
+
+    double offZ(double ahead, double side) {
+        double fx = Math.signum(awayX), fz = Math.signum(awayZ);
+        return fz * ahead + Math.abs(fx) * side;
+    }
+
+    /** Called every tick from the arrival on (not on the arrival tick itself), before the client's packet of the tick. */
+    void netherTick(Ctx c, int since) throws Exception {
+    }
+
+    /** A mob of an entity id made in the Nether, recorded as {@code nmob}; returns its network id. */
+    int nspawn(Ctx c, int kind, double x, double y, double z, float yaw, boolean init, int size) throws Exception {
+        ServerWorld nw = c.server.worlds[1];
+        net.minecraft.entity.Entity e = net.minecraft.entity.Entities.create(kind, nw);
+        if (size >= 0) {
+            java.lang.reflect.Method setSize = Names.method(net.minecraft.entity.living.mob.monster.SlimeEntity.class, "setSize", int.class);
+            setSize.setAccessible(true);
+            setSize.invoke(e, size);
+        }
+        e.setPositionAndAngles(x, y, z, yaw, 0.0F);
+        if (init) ((net.minecraft.entity.living.mob.MobEntity) e).initialize(null);
+        nw.addEntity(e);
+        c.lines.add("nmob i:" + c.i + " i:" + kind + " d:" + d(x) + " d:" + d(y) + " d:" + d(z) + " f:" + f(yaw) + " i:" + (init ? 1 : 0) + " i:" + size);
+        return e.networkId;
+    }
+
+    /** A stack put into a hotbar slot of the player, recorded as {@code nheld}. */
+    void nheld(Ctx c, int slot, int id, int count, int damage) {
+        c.p.inventory.items[slot] = new ItemStack(id, count, damage);
+        c.lines.add("nheld i:" + c.i + " i:" + slot + " i:" + id + " i:" + count + " i:" + damage);
+    }
+
+    /** A block set in the Nether (flags 3), recorded as {@code nsetb}. */
+    void nsetb(Ctx c, int x, int y, int z, int id, int meta, int flags) {
+        c.server.worlds[1].setBlockWithMetadata(x, y, z, id, meta, flags);
+        c.lines.add("nsetb i:" + c.i + " i:" + x + " i:" + y + " i:" + z + " i:" + id + " i:" + meta + " i:" + flags);
+    }
+
+    /** The entity with a network id in the Nether, or null. */
+    net.minecraft.entity.Entity nentity(Ctx c, int networkId) {
+        for (Object o : c.server.worlds[1].entities) {
+            if (((net.minecraft.entity.Entity) o).networkId == networkId) return (net.minecraft.entity.Entity) o;
+        }
+        return null;
+    }
+
+    void before(Ctx c) throws Exception {
+        int i = c.i;
+        // (see ScenarioPortal.before: the File IO thread's queue is emptied before every tick)
+        net.minecraft.world.chunk.storage.io.ChunkIo.INSTANCE.waitUntilFinished();
+        if (i == 1) {
+            ServerWorld nw = c.server.worlds[1];
+            fRandom = Names.field(net.minecraft.world.World.class, "random");
+            fRandom.setAccessible(true);
+            fSeed = java.util.Random.class.getDeclaredField("seed");
+            fSeed.setAccessible(true);
+            fPending = Names.field(ServerWorld.class, "scheduledTicksInOrder");
+            fPending.setAccessible(true);
+            fLcg = Names.field(net.minecraft.world.World.class, "randomTickLCG");
+            fLcg.setAccessible(true);
+            fTicking = Names.field(net.minecraft.world.World.class, "tickingChunks");
+            fTicking.setAccessible(true);
+            ((java.util.Random) fRandom.get(nw)).setSeed(77L);
+            c.lines.add("netherrandom l:77");
+            fLcg.setInt(nw, ServerProbe.TICK_LCG);
+            java.lang.reflect.Field cool = Names.field(net.minecraft.world.World.class, "ambientSoundCooldown");
+            cool.setAccessible(true);
+            cool.setInt(nw, ServerProbe.TICK_SOUND_COOLDOWN);
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> listeners = (java.util.List<Object>) Names.field(net.minecraft.world.World.class, "eventListeners").get(nw);
+            listeners.add(new ServerProbe.ItemPinner());
+            listeners.add(new PlayerProbe.AttrRecorder(c.lines, c.conn.tick));
+            try {
+                java.lang.reflect.Field itemRandom = Names.field(net.minecraft.item.Item.class, "random");
+                itemRandom.setAccessible(true);
+                itemRandom.set(null, new java.util.Random(145));
+            } catch (ReflectiveOperationException e) {
+                throw new RuntimeException(e);
+            }
+            c.lines.add("itemrandom l:145");
+        } else {
+            recordNether(c, i - 1);
+        }
+        if (i == 1) {
+            standStill(c);
+            return;
+        }
+        if (i == 2) {
+            px = MathHelper.floor(c.p.x);
+            py = MathHelper.floor(c.p.y);
+            pz = MathHelper.floor(c.p.z);
+            cx = px;
+            cz = pz + 3;
+            fill(c, cx - 4, py - 3, cz - 3, cx + 5, py + 8, cz + 3, 0);
+            fill(c, cx - 4, py - 3, cz - 3, cx + 5, py - 1, cz + 3, 1);
+            fill(c, cx, py - 1, cz, cx + 1, py - 1, cz, 49);
+            fill(c, cx - 1, py, cz, cx - 1, py + 2, cz, 49);
+            fill(c, cx + 2, py, cz, cx + 2, py + 2, cz, 49);
+            fill(c, cx, py + 3, cz, cx + 1, py + 3, cz, 49);
+            c.p.inventory.items[0] = new ItemStack(259, 1, 0);
+            c.lines.add("held i:2 i:259 i:1 i:0");
+            c.p.inventory.items[1] = new ItemStack(276, 1, 0);
+        }
+        if (i == 5) PlayerProbe.queue(c.conn, c.lines, i, PlayerProbe.use(cx, py - 1, cz, 1, 259, 1, 0, 0.5F, 1.0F, 0.5F));
+        if (i == 60) netherPrep(c, MathHelper.floor(c.p.x / 8.0), MathHelper.floor(c.p.z / 8.0));
+        int dim = c.p.dimension;
+        if (dim != lastDim) {
+            lastDim = dim;
+            phaseStart = i;
+            if (dim == -1) {
+                arrival = i;
+                phase = 1;
+            } else {
+                phase = 6;
+            }
+            step(c, 0, 0, false);
+            return;
+        }
+        double dx = 0, dz = 0;
+        if (phase == 0) {
+            if (i >= 8 && i < 20) dz = 0.25;
+        } else if (phase >= 1 && phase <= 3) {
+            int since = i - arrival;
+            if (since == 8) computeAway(c);
+            if (since >= 16 && since < 16 + walkTicks) {
+                dx = awayX;
+                dz = awayZ;
+            }
+            netherTick(c, since);
+        }
+        step(c, dx, dz, true);
+    }
+}

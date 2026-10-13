@@ -81,7 +81,7 @@ impl World {
                         }
                         hit
                     } else {
-                    if !matches!(m.kind, MobKind::Squid | MobKind::Slime | MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem) {
+                    if !matches!(m.kind, MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem) {
                         // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
                         m.fast_movement_cooldown = 60;
                         m.in_love = 0;

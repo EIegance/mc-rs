@@ -140,6 +140,7 @@ fn mob_type_id(e: &Entity) -> i32 {
             K::Spider => 52,
             K::Squid => 94,
             K::Slime => 55,
+            K::MagmaCube => 62,
             K::Enderman => 58,
             K::MushroomCow => 96,
             K::Wolf => 95,
@@ -189,7 +190,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Skeleton => v.push((13, Byte(0))),
                 K::Creeper => v.extend([(16, Byte(-1)), (17, Byte(0))]),
                 K::Spider => v.push((16, Byte(0))),
-                K::Slime => v.push((16, Byte(1))),
+                K::Slime | K::MagmaCube => v.push((16, Byte(1))),
                 K::Enderman => v.extend([(16, Byte(0)), (17, Byte(0)), (18, Byte(0))]),
             }
         }
@@ -267,7 +268,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Skeleton => v.push((13, Byte(0))),
                 K::Creeper => v.extend([(16, Byte(c.living.creeper_dir as i8)), (17, Byte(c.creeper_powered as i8))]),
                 K::Spider => v.push((16, Byte(c.living.climbing_wall as i8))),
-                K::Slime => v.push((16, Byte(c.slime.size as i8))),
+                K::Slime | K::MagmaCube => v.push((16, Byte(c.slime.size as i8))),
                 K::Enderman => v.extend([(16, Byte(c.ender.carried_block as i8)), (17, Byte(c.ender.carried_meta as i8)), (18, Byte(c.ender.angry as i8))]),
             }
         }

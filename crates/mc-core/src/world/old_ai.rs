@@ -349,6 +349,16 @@ impl World {
         }
     }
 
+    /// `getSoundName()` of a slime or a magma cube.
+    fn slime_sound_name(s: &SlimeState) -> &'static str {
+        match (s.magma, s.size > 1) {
+            (false, true) => "mob.slime.big",
+            (false, false) => "mob.slime.small",
+            (true, true) => "mob.magmacube.big",
+            (true, false) => "mob.magmacube.small",
+        }
+    }
+
     /// `SlimeEntity.aiTick()`.
     pub(super) fn slime_ai_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, s: &mut SlimeState) {
         // (MobEntity.aiTick is not called: the counter is not advanced)
@@ -364,13 +374,17 @@ impl World {
             t <= 0
         };
         if jump {
+            // getTicksUntilNextJump(): a magma cube's is four times the slime's
             s.jump_timer = l.random.next_int_bounded(20) + 10;
+            if s.magma {
+                s.jump_timer *= 4;
+            }
             if player.is_some() {
                 s.jump_timer /= 3;
             }
             l.jumping = true;
             if s.size > 0 {
-                let name = if s.size > 1 { "mob.slime.big" } else { "mob.slime.small" };
+                let name = Self::slime_sound_name(s);
                 let pitch = ((l.random.next_float() - l.random.next_float()) * 0.2f32 + 1.0f32) * 0.8f32;
                 self.living_sound(e, name, 0.4f32 * s.size as f32, pitch);
             }
@@ -394,8 +408,9 @@ impl World {
                 let _ = l.random.next_float();
                 let _ = l.random.next_float();
             }
-            if size > 2 {
-                let name = if size > 1 { "mob.slime.big" } else { "mob.slime.small" };
+            // makesLandSound(): size above 2; a magma cube always
+            if size > 2 || s.magma {
+                let name = Self::slime_sound_name(s);
                 let pitch = ((l.random.next_float() - l.random.next_float()) * 0.2f32 + 1.0f32) / 0.8f32;
                 self.living_sound(e, name, 0.4f32 * size as f32, pitch);
             }

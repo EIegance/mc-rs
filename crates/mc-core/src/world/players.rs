@@ -334,7 +334,7 @@ impl World {
                 self.orb_on_player_collision(id, p);
             } else if matches!(self.entity_map.get(&id), Some(Entity::Arrow(a)) if !a.base.removed) {
                 self.arrow_on_player_collision(id, p);
-            } else if matches!(self.entity_map.get(&id), Some(Entity::PathMob(m)) if m.kind == crate::entity::MobKind::Slime && !m.base.removed) {
+            } else if matches!(self.entity_map.get(&id), Some(Entity::PathMob(m)) if matches!(m.kind, crate::entity::MobKind::Slime | crate::entity::MobKind::MagmaCube) && !m.base.removed) {
                 self.slime_on_player_collision(id, p);
             }
         }

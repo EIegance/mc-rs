@@ -55,7 +55,7 @@ impl Category {
     fn contains(self, e: &Entity) -> bool {
         match e {
             Entity::PathMob(m) => match self {
-                Category::Monster => matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::Enderman),
+                Category::Monster => matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman),
                 Category::Creature => matches!(m.kind, MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse),
                 Category::Ambient => false,
                 Category::WaterCreature => m.kind == MobKind::Squid,
@@ -254,6 +254,7 @@ impl World {
             "Creeper" => Some(MobKind::Creeper),
             "Spider" => Some(MobKind::Spider),
             "Slime" => Some(MobKind::Slime),
+            "LavaSlime" => Some(MobKind::MagmaCube),
             "Enderman" => Some(MobKind::Enderman),
             other => panic!("natural spawning of {other} entities is not ported"),
         };
@@ -277,7 +278,7 @@ impl World {
         }
         self.add_entity(e);
         let id = *self.entity_order.last().expect("the mob was added");
-        if matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::Enderman)) {
+        if matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman)) {
             let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
             self.monster_initialize(&mut m, data);
             self.entity_map.insert(id, Entity::PathMob(m));
@@ -330,6 +331,10 @@ impl World {
                 self.difficulty > 0 && self.is_unobstructed_pub(&b.shape) && self.get_collisions(&b.shape).is_empty() && !self.contains_liquid(&b.shape)
             }
             Entity::PathMob(m) if m.kind == MobKind::Slime => self.slime_can_spawn(m),
+            // MagmaCubeEntity.canSpawn: not peaceful, nothing in the way, no liquid
+            Entity::PathMob(m) if m.kind == MobKind::MagmaCube => {
+                self.difficulty > 0 && self.is_unobstructed_pub(&b.shape) && self.get_collisions(&b.shape).is_empty() && !self.contains_liquid(&b.shape)
+            }
             Entity::PathMob(_) => {
                 self.get_block(x, y - 1, z) == 2 && self.get_actual_light(x, y, z) > 8 && self.mob_entity_can_spawn(&b) && self.animal_pathfinding_favor(x, y, z) >= 0.0
             }

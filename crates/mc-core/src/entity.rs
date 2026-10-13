@@ -249,6 +249,8 @@ pub struct EntityBase {
     pub on_fire_timer: i32,
     pub safe_on_fire_time: i32,
     pub immune_to_fire: bool,
+    /// `isInLava()` is false (a magma cube's override): no lava damage, no lava movement.
+    pub lava_blind: bool,
     pub removed: bool,
     /// `ticks` (`ticksExisted`).
     pub ticks: i32,
@@ -320,6 +322,7 @@ impl EntityBase {
             on_fire_timer: 0,
             safe_on_fire_time: 1,
             immune_to_fire: false,
+            lava_blind: false,
             removed: false,
             ticks: 0,
             ignores_cobweb: false,
@@ -723,6 +726,8 @@ pub enum MobKind {
     Spider,
     Squid,
     Slime,
+    /// `MagmaCubeEntity` (62): a slime that is immune to fire, jumps higher and splits into magma cubes.
+    MagmaCube,
     Enderman,
     /// `MooshroomEntity` (entity id 96): a cow that can be sheared.
     MushroomCow,
@@ -892,11 +897,13 @@ impl HorseState {
 pub struct SlimeState {
     pub size: i32,
     pub jump_timer: i32,
+    /// A magma cube (`MagmaCubeEntity`).
+    pub magma: bool,
 }
 
 impl Default for SlimeState {
     fn default() -> Self {
-        Self { size: 1, jump_timer: 0 }
+        Self { size: 1, jump_timer: 0, magma: false }
     }
 }
 
@@ -1114,6 +1121,8 @@ pub enum Loot {
     Squid,
     /// A size 1 slime's slimeballs (`getDropItem`), `nextInt(3)`; larger ones drop nothing.
     Slime { size: i32 },
+    /// `MagmaCubeEntity.dropItems`: `nextInt(4) - 2` magma cream for a size above 1 (no draw below).
+    MagmaCube { size: i32 },
     /// `nextInt(2)` ender pearls.
     Enderman,
     /// `IronGolemEntity.dropItems`: `nextInt(3)` poppies, `3 + nextInt(3)` iron ingots.
@@ -1236,6 +1245,8 @@ pub struct LivingBase {
     /// A player with `abilities.invulnerable` (`PlayerEntity.damage` refuses everything but the void); set by the player's tick.
     pub damage_immune: bool,
     pub jumping_cooldown: i32,
+    /// A magma cube's size (0: not one): `MagmaCubeEntity.jump()` sets `velocityY = 0.42F + size * 0.1F`.
+    pub magma_jump_size: i32,
     pub sideways_speed: f32,
     pub forward_speed: f32,
     pub rotation_speed: f32,
@@ -1462,6 +1473,7 @@ impl LivingBase {
             jumping: false,
             damage_immune: false,
             jumping_cooldown: 0,
+            magma_jump_size: 0,
             sideways_speed: 0.0,
             forward_speed: 0.0,
             rotation_speed: 0.0,
