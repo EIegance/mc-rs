@@ -34,17 +34,16 @@ fn placeblocks_match_oracle() {
         if t == 2 {
             // the stage the probe built (flags 2: no neighbour updates)
             for r in run.records.iter().filter(|r| r.op == "fill" || r.op == "put").cloned().collect::<Vec<_>>() {
-                let w = &mut run.server.world;
                 if r.op == "fill" {
                     for x in r.v(0).i()..=r.v(3).i() {
                         for y in r.v(1).i()..=r.v(4).i() {
                             for z in r.v(2).i()..=r.v(5).i() {
-                                w.set_block_with_metadata(x, y, z, r.v(6).i(), 0, 2);
+                                set_block_at(&mut run, t, x, y, z, r.v(6).i(), 0, 2);
                             }
                         }
                     }
                 } else {
-                    w.set_block_with_metadata(r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), 2);
+                    set_block_at(&mut run, t, r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), 2);
                 }
             }
         }

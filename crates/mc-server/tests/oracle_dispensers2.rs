@@ -35,17 +35,16 @@ fn dispensers2_match_oracle() {
         if t == 2 {
             // the stage the probe built (flags 2: no neighbour updates), and what the player carries
             for r in run.records.iter().filter(|r| r.op == "fill" || r.op == "put").cloned().collect::<Vec<_>>() {
-                let w = &mut run.server.world;
                 if r.op == "fill" {
                     for x in r.v(0).i()..=r.v(3).i() {
                         for y in r.v(1).i()..=r.v(4).i() {
                             for z in r.v(2).i()..=r.v(5).i() {
-                                w.set_block_with_metadata(x, y, z, r.v(6).i(), 0, 2);
+                                set_block_at(&mut run, t, x, y, z, r.v(6).i(), 0, 2);
                             }
                         }
                     }
                 } else {
-                    w.set_block_with_metadata(r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), 2);
+                    set_block_at(&mut run, t, r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), 2);
                 }
             }
             let eid = run.eid;
@@ -61,7 +60,7 @@ fn dispensers2_match_oracle() {
         }
         for r in run.records.iter().filter(|r| r.op == "gone" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             // the dropper goes away under the open menu (World.setBlock: id 0, flags 3)
-            run.server.world.set_block_with_metadata(r.v(1).i(), r.v(2).i(), r.v(3).i(), 0, 0, 3);
+            set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), 0, 0, 3);
         }
         set_identities(&mut run, k);
         run.server.tick();

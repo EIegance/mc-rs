@@ -34,7 +34,7 @@ fn breakchest_matches_oracle() {
             }
             let at = run.records.iter().find(|r| r.op == "chestat").expect("chestat").clone();
             let (x, y, z) = (at.v(0).i(), at.v(1).i(), at.v(2).i());
-            run.server.world.set_block_with_metadata(x, y, z, 54, 0, 3);
+            set_block_at(&mut run, t, x, y, z, 54, 0, 3);
             run.server.world.chest_set_item(x, y, z, 0, mc_core::item::ItemStack::new(4, 40, 0));
             run.server.world.chest_set_item(x, y, z, 5, mc_core::item::ItemStack::new(17, 3, 0));
             run.server.world.chest_set_item(x, y, z, 13, mc_core::item::ItemStack::new(267, 1, 17));
