@@ -532,6 +532,8 @@ impl Net {
                     self.open_furnace(world, idx, (fx, fy, fz));
                 } else if let BlockUse::OpenDispenser(dx, dy, dz, dropper) = used {
                     self.open_dispenser(world, idx, (dx, dy, dz), dropper);
+                } else if let BlockUse::OpenEnchantTable(ex, ey, ez, name) = used {
+                    self.open_enchant_table(world, idx, (ex, ey, ez), name);
                 } else if let BlockUse::OpenHopper(hx, hy, hz) = used {
                     self.open_hopper(world, idx, (hx, hy, hz));
                 } else if used == BlockUse::Used {

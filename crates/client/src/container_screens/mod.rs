@@ -36,6 +36,7 @@ impl Kind {
             MenuKind::Furnace(..) => Kind::Furnace,
             MenuKind::Dispenser(..) => Kind::Dispenser,
             MenuKind::Hopper(..) => Kind::Hopper,
+            MenuKind::Enchant(..) => panic!("the enchanting screen is not ported"),
         }
     }
 

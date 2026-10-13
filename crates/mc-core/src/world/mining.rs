@@ -393,6 +393,8 @@ pub enum BlockUse {
     OpenDispenser(i32, i32, i32, bool),
     /// `HopperBlock.use`: true, `openHopperMenu` over its block entity.
     OpenHopper(i32, i32, i32),
+    /// `EnchantingTableBlock.use`: true, `openEnchantingTableMenu(x, y, z, name)` with the block entity's custom name.
+    OpenEnchantTable(i32, i32, i32, Option<mc_jvm::JString>),
 }
 
 /// The block item ids `BlockItem.useOn` places (D135 part I): the blocks whose classes override none of
@@ -514,6 +516,15 @@ impl World {
             }
             if b.class == "CraftingTableBlock" {
                 return BlockUse::OpenCraftingTable;
+            }
+            if b.class == "EnchantingTableBlock" {
+                // EnchantingTableBlock.use: the block entity's custom name (if it has one) goes to the menu
+                return match self.get_block_entity(x, y, z) {
+                    Some(crate::block_entity::BlockEntity::EnchantTable(name)) => {
+                        BlockUse::OpenEnchantTable(x, y, z, name.clone().filter(|n| !n.0.is_empty()))
+                    }
+                    other => panic!("NullPointerException / ClassCastException: an enchanting table over {other:?} is not ported"),
+                };
             }
             if b.class == "FurnaceBlock" {
                 // FurnaceBlock.use: true; the menu opens over its block entity

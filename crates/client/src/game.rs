@@ -1809,6 +1809,7 @@ impl Game {
                 }
                 None => false,
             },
+            MenuKind::Enchant(x, y, z) => w.get_block(*x, *y, *z) == 116 && near(*x, *y, *z),
             MenuKind::Player => true,
         };
         o.invalid = !valid;

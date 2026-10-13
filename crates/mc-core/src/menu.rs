@@ -22,6 +22,19 @@ pub enum MenuKind {
     Dispenser(i32, i32, i32),
     /// `HopperMenu` over the hopper at a block (5 slots, kept in `grid` while a click runs).
     Hopper(i32, i32, i32),
+    /// `EnchantingTableMenu` at a block: the one item slot is `grid[0]`; its state is [`PlayerMenu::enchant`].
+    Enchant(i32, i32, i32),
+}
+
+/// `EnchantingTableMenu`'s fields besides the item slot: its own `Random` (`new Random()` in vanilla: the oracle pins it,
+/// live play seeds it from the world), the last `seed`, the three `enchantingCosts`, and the bookshelf count the caller
+/// measured around the table (the world does not change during a click).
+#[derive(Clone, Debug, Default)]
+pub struct EnchantState {
+    pub random: Option<mc_jvm::JavaRandom>,
+    pub seed: i64,
+    pub costs: [i32; 3],
+    pub bookshelves: i32,
 }
 
 /// A menu's own state (the grid and result inventories, dragging, `CraftingResultSlot.removeAmount`).
@@ -34,6 +47,7 @@ pub struct PlayerMenu {
     pub drag_mode: i32,
     pub drag_slots: Vec<usize>,
     pub remove_amount: i32,
+    pub enchant: EnchantState,
 }
 
 impl Default for PlayerMenu {
@@ -51,8 +65,9 @@ impl PlayerMenu {
             MenuKind::Furnace(..) => 3,
             MenuKind::Dispenser(..) => 9,
             MenuKind::Hopper(..) => 5,
+            MenuKind::Enchant(..) => 1,
         };
-        Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0 }
+        Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default() }
     }
 
     /// The crafting grid's width.
@@ -70,13 +85,13 @@ impl PlayerMenu {
         match &self.kind {
             MenuKind::Player => 9,
             MenuKind::CraftingTable(..) => 10,
-            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) => self.grid.len(),
+            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) => self.grid.len(),
         }
     }
 
     /// Slot 0 is a crafting result.
     pub fn has_result(&self) -> bool {
-        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..))
+        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..))
     }
 
     /// Slot 2 of a furnace menu (`FurnaceResultSlot`).
@@ -110,6 +125,12 @@ pub enum MenuEvent {
     /// `FurnaceResultSlot.checkAchievements`: the experience for `amount` smelted `item`s (`Math.random` rounds it;
     /// orbs are spawned at the player).
     SmeltXp { item: i32, amount: i32 },
+    /// `EnchantingTableMenu.updateListeners()` inside `onContentsChanged` (not held back by `useItemCooldown`): the
+    /// slots as they were at that moment (the listener sends the ones that differ from what it tracks), then the three
+    /// costs as window properties 0..2.
+    EnchantUpdate { slots: Vec<Option<ItemStack>>, costs: [i32; 3] },
+    /// `player.addXp(levels)` (`addExperienceLevel`).
+    AddLevels(i32),
 }
 
 
@@ -125,12 +146,9 @@ fn split(s: &mut ItemStack, amount: i32) -> ItemStack {
     out
 }
 
+/// `ItemStack.matchesNbt(a, b)` of two stacks.
 fn matches_nbt(a: &ItemStack, b: &ItemStack) -> bool {
-    match (&a.nbt, &b.nbt) {
-        (None, None) => true,
-        (None, Some(_)) => false,
-        _ => panic!("comparing item tags is not ported"),
-    }
+    crate::world::World::item_nbt_matches(a.nbt.as_ref(), b.nbt.as_ref())
 }
 
 fn props(id: i32) -> &'static crate::item_table::ItemProps {
@@ -222,10 +240,101 @@ impl Menu<'_> {
 
     /// `slot.setItem(item)`.
     fn set(&mut self, slot: usize, item: Option<ItemStack>) {
+        let mut item = item;
+        let enchant = self.is_enchant_slot(slot);
+        if enchant {
+            // SimpleInventory.setItem: the stack is cut to getMaxStackSize() (1) in place
+            if let Some(i) = item.as_mut() {
+                if i.size > 1 {
+                    i.size = 1;
+                }
+            }
+        }
         *self.raw(slot) = item;
         if self.is_grid(slot) {
             self.update_result();
         }
+        if enchant {
+            // inventory.setItem -> markDirty, then InventorySlot.setItem -> markDirty
+            self.enchant_dirty();
+            self.enchant_dirty();
+        }
+    }
+
+    /// The enchanting table's item slot.
+    fn is_enchant_slot(&self, slot: usize) -> bool {
+        slot == 0 && matches!(self.menu.kind, MenuKind::Enchant(..))
+    }
+
+    /// `InventorySlot.markDirty()` (only the table's inventory reacts).
+    fn mark_dirty_slot(&mut self, slot: usize) {
+        if self.is_enchant_slot(slot) {
+            self.enchant_dirty();
+        }
+    }
+
+    /// `EnchantingTableMenu.onContentsChanged(inventory)` on the server: an enchantable item draws a new seed
+    /// (`nextLong`) and the three costs (`getRequiredXpLevel`) from the menu's Random and updates the listeners; anything
+    /// else zeroes the costs.
+    fn enchant_dirty(&mut self) {
+        let stack = self.menu.grid[0].as_ref().filter(|s| crate::enchant::is_enchantable(s)).cloned();
+        match stack {
+            Some(st) => {
+                let shelves = self.menu.enchant.bookshelves;
+                let r = self.menu.enchant.random.as_ref().expect("the enchanting table menu's unseeded Random is not pinned");
+                let seed = r.next_long();
+                let mut costs = [0; 3];
+                for (i, c) in costs.iter_mut().enumerate() {
+                    *c = crate::enchant::required_xp_level(r, i as i32, shelves, st.id);
+                }
+                self.menu.enchant.seed = seed;
+                self.menu.enchant.costs = costs;
+                let slots = (0..self.menu.slots()).map(|s| self.get(s).cloned()).collect();
+                self.events.push(MenuEvent::EnchantUpdate { slots, costs });
+            }
+            None => self.menu.enchant.costs = [0; 3],
+        }
+    }
+
+    /// `EnchantingTableMenu.onButtonClick(player, id)`: the level check, the enchantments picked with the menu's Random,
+    /// the cost in levels, a book turning into an enchanted book with one of them.
+    pub fn button_click(&mut self, id: i32, xp_level: i32) -> bool {
+        assert!(matches!(self.menu.kind, MenuKind::Enchant(..)), "a button click in a menu that is not the enchanting table is not ported");
+        let cost = self.menu.enchant.costs[id as usize];
+        let Some(stack) = self.menu.grid[0].clone() else { return false };
+        if !(cost > 0 && (xp_level >= cost || self.creative)) {
+            return false;
+        }
+        let entries = {
+            let r = self.menu.enchant.random.as_ref().expect("the enchanting table menu's unseeded Random is not pinned");
+            crate::enchant::enchantment_entries(r, stack.id, cost)
+        };
+        let book = stack.id == 340;
+        if let Some(entries) = entries {
+            self.events.push(MenuEvent::AddLevels(-cost));
+            let it = self.menu.grid[0].as_mut().expect("the item");
+            if book {
+                it.id = 403;
+            }
+            let pick = if book {
+                let r = self.menu.enchant.random.as_ref().expect("the enchanting table menu's unseeded Random is not pinned");
+                r.next_int_bounded(entries.len() as i32)
+            } else {
+                -1
+            };
+            let it = self.menu.grid[0].as_mut().expect("the item");
+            for (i, e) in entries.iter().enumerate() {
+                if !book || i as i32 == pick {
+                    if book {
+                        crate::enchant::add_stored_enchantment(it, e.id, e.level);
+                    } else {
+                        crate::enchant::add_enchantment(it, e.id, e.level);
+                    }
+                }
+            }
+            self.enchant_dirty();
+        }
+        true
     }
 
     /// `slot.removeItem(amount)` with each inventory's rules.
@@ -258,11 +367,13 @@ impl Menu<'_> {
         if self.is_grid(slot) {
             self.update_result();
         }
+        // SimpleInventory.removeItem marks the inventory dirty after taking
+        self.mark_dirty_slot(slot);
         out
     }
 
     fn max_stack(&self, slot: usize) -> i32 {
-        if self.menu.kind == MenuKind::Player && (5..=8).contains(&slot) {
+        if self.menu.kind == MenuKind::Player && (5..=8).contains(&slot) || self.is_enchant_slot(slot) {
             1
         } else {
             64
@@ -308,6 +419,8 @@ impl Menu<'_> {
 
     /// `slot.onItemRemoved(player, item)`: for the result, the craft takes one of each grid item.
     fn on_item_removed(&mut self, slot: usize, item_id: i32) {
+        // InventorySlot.onItemRemoved -> markDirty
+        self.mark_dirty_slot(slot);
         if self.menu.is_furnace_result(slot) {
             self.furnace_check_achievements(item_id);
             return;
@@ -358,6 +471,7 @@ impl Menu<'_> {
                 let (id, meta) = (item.id, item.metadata);
                 let item_size = item.size;
                 let nbt_ok = self.get(i as usize).is_none_or(|s| matches_nbt(item, s));
+                let mut merged = false;
                 if let Some(s) = self.get_mut(i as usize) {
                     if s.id == id && (!custom || meta == s.metadata) && nbt_ok {
                         let total = s.size + item_size;
@@ -365,12 +479,17 @@ impl Menu<'_> {
                             item.size = 0;
                             s.size = total;
                             moved = true;
+                            merged = true;
                         } else if s.size < max {
                             item.size -= max - s.size;
                             s.size = max;
                             moved = true;
+                            merged = true;
                         }
                     }
+                }
+                if merged {
+                    self.mark_dirty_slot(i as usize);
                 }
                 i += if reverse { -1 } else { 1 };
             }
@@ -380,6 +499,7 @@ impl Menu<'_> {
             while !reverse && i < to as isize || reverse && i >= from as isize {
                 if self.get(i as usize).is_none() {
                     self.set(i as usize, Some(copy(item)));
+                    self.mark_dirty_slot(i as usize);
                     item.size = 0;
                     moved = true;
                     break;
@@ -427,6 +547,28 @@ impl Menu<'_> {
             } else {
                 self.move_item_from_slot(slot, &mut st, 0, n, false)
             }
+        } else if let MenuKind::Enchant(..) = self.menu.kind {
+            // EnchantingTableMenu.quickMoveItem: the item to the player (from the end); one of a stack, or a tagged single
+            // one, into the table's slot when it is empty
+            if slot == 0 {
+                self.move_item_from_slot(slot, &mut st, 1, 37, true)
+            } else {
+                if self.menu.grid[0].is_some() {
+                    return None;
+                }
+                if st.nbt.is_some() && st.size == 1 {
+                    self.set(0, Some(copy(&st)));
+                    st.size = 0;
+                } else if st.size >= 1 {
+                    self.set(0, Some(ItemStack::new(st.id, 1, st.metadata)));
+                    st.size -= 1;
+                }
+                // (the slot's own stack is `st` in Java)
+                if let Some(h) = self.raw(slot).as_mut() {
+                    h.size = st.size;
+                }
+                true
+            }
         } else if let MenuKind::CraftingTable(..) = self.menu.kind {
             // CraftingTableMenu.quickMoveItem
             if slot == 0 {
@@ -464,6 +606,8 @@ impl Menu<'_> {
         }
         if st.size == 0 {
             self.set(slot, None);
+        } else {
+            self.mark_dirty_slot(slot);
         }
         // (HopperMenu.quickMoveItem has no such check and returns the copy)
         if st.size == orig.size && !matches!(self.menu.kind, MenuKind::Hopper(..)) {
@@ -531,6 +675,10 @@ impl Menu<'_> {
                     self.menu.drag_slots.push(slot);
                 }
             } else if self.menu.drag_stage == 2 {
+                if matches!(self.menu.kind, MenuKind::Enchant(..)) && self.menu.drag_slots.len() > 1 && self.menu.drag_slots.contains(&0) {
+                    // (the slots are set in the iteration order of a HashSet of InventorySlot objects: identity hashes)
+                    panic!("dragging over the enchanting table's slot and others is not ported");
+                }
                 if !self.menu.drag_slots.is_empty() {
                     let base = self.inv.cursor.clone().unwrap();
                     let mut left = base.size;
@@ -675,6 +823,7 @@ impl Menu<'_> {
                         }
                     }
                 }
+                self.mark_dirty_slot(slot);
             }
         } else if action == 2 && (0..9).contains(&click_data) {
             let slot = id as usize;
@@ -767,7 +916,8 @@ impl Menu<'_> {
         if let Some(c) = self.inv.cursor.take() {
             self.events.push(MenuEvent::Drop(c));
         }
-        let grid = if self.menu.has_result() { self.menu.grid.len() } else { 0 };
+        // (EnchantingTableMenu.close: removeItemQuietly(0), dropped after the cursor)
+        let grid = if self.menu.has_result() || matches!(self.menu.kind, MenuKind::Enchant(..)) { self.menu.grid.len() } else { 0 };
         for i in 0..grid {
             if let Some(s) = self.menu.grid[i].take() {
                 self.events.push(MenuEvent::Drop(s));

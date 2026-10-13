@@ -510,10 +510,20 @@ impl Net {
     pub(crate) fn menu_update_player(&mut self, pl: &mc_core::entity::PlayerEntity, idx: usize, send: bool) {
         let open = pl.open_menu.as_ref();
         let menu = open.unwrap_or(&pl.menu);
+        let cur: Vec<Option<&mc_core::item::ItemStack>> = (0..menu.slots()).map(|slot| mc_core::menu::slot_of(&pl.inventory, menu, slot)).collect();
+        self.menu_update_slots(idx, &cur, menu.has_result(), open.is_some(), send);
+        if send && matches!(menu.kind, mc_core::menu::MenuKind::Enchant(..)) {
+            // EnchantingTableMenu.updateListeners: the three costs after the slots, every time
+            self.enchant_data(idx, menu.enchant.costs);
+        }
+    }
+
+    /// `InventoryMenu.updateListeners()`' slot loop over the given current slot contents.
+    pub(crate) fn menu_update_slots(&mut self, idx: usize, cur: &[Option<&mc_core::item::ItemStack>], has_result: bool, open: bool, send: bool) {
         let id = self.players[idx].open_id;
         let tick = self.ticks;
-        for slot in 0..menu.slots() {
-            let cur = mc_core::menu::slot_of(&pl.inventory, menu, slot);
+        let open = open.then_some(());
+        for (slot, &cur) in cur.iter().enumerate() {
             let tracked = if open.is_some() { &self.players[idx].open_tracked } else { &self.players[idx].menu_tracked };
             let same = match (&tracked[slot], cur) {
                 (None, None) => true,
@@ -530,7 +540,7 @@ impl Net {
                     self.players[idx].menu_tracked[slot] = cur.map(|s| s.copy());
                 }
                 // onSlotUpdate: not the crafting result
-                if (slot != 0 || !menu.has_result()) && send {
+                if (slot != 0 || !has_result) && send {
                     let item = cur.map(net_item);
                     self.send(idx, tick, &mc_net::packets_gen::InventoryMenuSlotContent { menuId: id, slot: slot as i32, item });
                 }

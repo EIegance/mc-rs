@@ -1,5 +1,5 @@
 //! `EnchantmentHelper` (the enchanting table's costs and picks) and the `Enchantment` classes' cost formulas,
-//! categories and compatibility. Not yet wired into the table's menu (D126 work in progress).
+//! categories and compatibility; the enchanting table's menu (`crate::menu`) and mobs' equipment use it.
 
 use crate::item::ItemStack;
 use mc_jvm::JavaRandom;
@@ -263,13 +263,82 @@ pub fn enchantment_entries(random: &JavaRandom, item_id: i32, xp_level: i32) -> 
 pub fn add_enchantment(stack: &mut ItemStack, id: i32, level: i32) {
     use crate::nbt::{Nbt, NbtCompound, NbtList};
     let tag = stack.nbt.get_or_insert_with(NbtCompound::new);
+    if !tag.contains("ench") {
+        tag.put("ench", Nbt::List(NbtList::new()));
+    }
     let mut list = match tag.get("ench") {
         Some(Nbt::List(l)) => l.clone(),
-        _ => NbtList::new(),
+        _ => panic!("ClassCastException: an ench tag that is not a list is not ported"),
     };
     let mut c = NbtCompound::new();
     c.put("id", Nbt::Short(id as i16));
     c.put("lvl", Nbt::Short(level as i8 as i16));
     list.add(Nbt::Compound(c));
     tag.put("ench", Nbt::List(list));
+}
+
+/// `EnchantedBookItem.addEnchantment(stack, entry)`: into `StoredEnchantments` (a better level replaces the lower one
+/// of the same enchantment).
+pub fn add_stored_enchantment(stack: &mut ItemStack, id: i32, level: i32) {
+    use crate::nbt::{Nbt, NbtCompound, NbtList};
+    let mut list = match stack.nbt.as_ref().and_then(|t| t.get("StoredEnchantments")) {
+        Some(Nbt::List(l)) => l.clone(),
+        None => NbtList::new(),
+        Some(_) => panic!("ClassCastException: a StoredEnchantments tag that is not a list is not ported"),
+    };
+    let mut fresh = true;
+    for e in list.elements.iter_mut() {
+        let Nbt::Compound(c) = e else { panic!("ClassCastException: a stored enchantment that is not a compound is not ported") };
+        let short = |c: &NbtCompound, k: &str| match c.get(k) {
+            Some(Nbt::Short(v)) => *v as i32,
+            None => 0,
+            _ => panic!("a stored enchantment tag of another type is not ported"),
+        };
+        if short(c, "id") == id {
+            if short(c, "lvl") < level {
+                c.put("lvl", Nbt::Short(level as i16));
+            }
+            fresh = false;
+            break;
+        }
+    }
+    if fresh {
+        let mut c = NbtCompound::new();
+        c.put("id", Nbt::Short(id as i16));
+        c.put("lvl", Nbt::Short(level as i16));
+        list.add(Nbt::Compound(c));
+    }
+    let tag = stack.nbt.get_or_insert_with(NbtCompound::new);
+    tag.put("StoredEnchantments", Nbt::List(list));
+}
+
+/// `ItemStack.isEnchantable()`: `item.isEnchantable(stack)` (a stack of one that can take damage; a book of one; an
+/// enchanted book never) and no `ench` tag yet.
+pub fn is_enchantable(stack: &ItemStack) -> bool {
+    let p = crate::item::by_id(stack.id).expect("NullPointerException: unregistered item");
+    let item_ok = match stack.id {
+        340 => stack.size == 1,
+        403 => false,
+        _ => p.max_stack_size == 1 && p.max_damage > 0 && !p.has_custom_data,
+    };
+    item_ok && !stack.nbt.as_ref().is_some_and(|t| t.contains("ench"))
+}
+
+/// `EnchantmentHelper.addRandomEnchantment(random, item, xpLevel)`: a book becomes an enchanted book, which gets every
+/// entry (stored); anything else gets them as `ench`.
+pub fn add_random_enchantment(random: &JavaRandom, stack: &mut ItemStack, xp_level: i32) {
+    let entries = enchantment_entries(random, stack.id, xp_level);
+    let book = stack.id == 340;
+    if book {
+        stack.id = 403;
+    }
+    if let Some(entries) = entries {
+        for e in entries {
+            if book {
+                add_stored_enchantment(stack, e.id, e.level);
+            } else {
+                add_enchantment(stack, e.id, e.level);
+            }
+        }
+    }
 }

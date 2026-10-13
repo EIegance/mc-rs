@@ -334,6 +334,11 @@ impl Net {
                 p.read(&mut r).expect("a well-formed packet");
                 return self.handle_menu_click(world, idx, &p);
             }
+            108 => {
+                let mut p = mc_net::packets_gen::MenuClickButton::default();
+                p.read(&mut r).expect("a well-formed packet");
+                return self.handle_menu_click_button(world, idx, &p);
+            }
             106 => {
                 let mut p = mc_net::packets_gen::InventoryMenuConfirm::default();
                 p.read(&mut r).expect("a well-formed packet");

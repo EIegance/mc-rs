@@ -48,6 +48,7 @@ mod items;
 mod orbs;
 mod spawner;
 mod monsters;
+mod enchanting;
 mod old_ai;
 mod combat;
 mod targets;
