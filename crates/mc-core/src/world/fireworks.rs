@@ -1,0 +1,136 @@
+//! Firework rockets (`FireworksEntity`, D165): the flight (`tick`: the speed grows by 15 % a tick, rising ever faster),
+//! the launch sound, the end of the flight (entity event 17, which only a client turns into particles), and the item
+//! that launches one (`FireworksItem.useOn`; the dispenser's behaviour is in `dispense.rs`).
+//!
+//! Not ported (panic): a rocket in a nether portal, step sounds of a rocket that touches the ground.
+
+use super::*;
+use crate::entity::{Entity, FireworkEntity, PlayerEntity};
+use crate::item::ItemStack;
+
+const PI_F: f64 = std::f32::consts::PI as f64;
+
+impl World {
+    /// `Entity.baseTick` of a rocket (the same as a throwable's): the water check (the splash draws from the entity's
+    /// Random), the fire timer, lava, the void.
+    fn firework_base_tick(&mut self, t: &mut FireworkEntity) {
+        t.last_pitch = t.pitch;
+        t.last_yaw = t.base.yaw;
+        let b = t.base.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);
+        if self.apply_liquid_drag_pub(&b, Material::Water, &mut t.base) {
+            if !t.in_water && !t.base.first_tick {
+                t.random.next_float();
+                t.random.next_float();
+                let n = 1.0f32 + t.base.width * 20.0f32;
+                let mut k = 0;
+                while (k as f32) < n {
+                    t.random.next_float();
+                    t.random.next_float();
+                    t.random.next_float();
+                    k += 1;
+                }
+                let mut k = 0;
+                while (k as f32) < n {
+                    t.random.next_float();
+                    t.random.next_float();
+                    k += 1;
+                }
+            }
+            t.base.fall_distance = 0.0;
+            t.in_water = true;
+            t.base.on_fire_timer = 0;
+        } else {
+            t.in_water = false;
+        }
+        if t.base.on_fire_timer > 0 {
+            // takeDamage(ON_FIRE) does nothing to a rocket
+            t.base.on_fire_timer -= 1;
+        }
+        let s = t.base.shape;
+        let lava_box = crate::entity::Aabb::new(
+            s.min_x + 0.1f32 as f64,
+            s.min_y + 0.4f32 as f64,
+            s.min_z + 0.1f32 as f64,
+            s.max_x - 0.1f32 as f64,
+            s.max_y - 0.4f32 as f64,
+            s.max_z - 0.1f32 as f64,
+        );
+        if self.contains_material_pub(&lava_box, Material::Lava) {
+            if t.base.on_fire_timer < 300 {
+                t.base.on_fire_timer = 300;
+            }
+            t.base.fall_distance *= 0.5f32;
+        }
+        if t.base.y < -64.0 {
+            t.base.removed = true;
+        }
+        t.base.set_fire_flag(t.base.on_fire_timer > 0);
+        t.base.first_tick = false;
+    }
+
+    /// `FireworksEntity.tick`.
+    pub(super) fn firework_tick(&mut self, f: &mut FireworkEntity) {
+        self.firework_base_tick(f);
+        f.base.velocity_x *= 1.15;
+        f.base.velocity_z *= 1.15;
+        f.base.velocity_y += 0.04;
+        let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
+        // (`makesSteps()` is true: the step logic only plays a sound for a block under it once `distanceMoved` passes
+        // `blocksWalkedOn`, which the horizontal flight of a rocket does not reach near a block)
+        let (damage, _) = self.move_entity(&mut f.base, vx, vy, vz, false);
+        // takeDamage of a rocket (fire, lava): Entity.takeDamage marks it damaged and nothing else
+        if !damage.is_empty() {
+            f.base.damaged = true;
+        }
+        let h = (f.base.velocity_x * f.base.velocity_x + f.base.velocity_z * f.base.velocity_z).sqrt() as f32;
+        f.base.yaw = (mc_jvm::strict_trig::atan2(f.base.velocity_x, f.base.velocity_z) * 180.0 / PI_F) as f32;
+        f.pitch = (mc_jvm::strict_trig::atan2(f.base.velocity_y, h as f64) * 180.0 / PI_F) as f32;
+        while f.pitch - f.last_pitch < -180.0f32 {
+            f.last_pitch -= 360.0f32;
+        }
+        while f.pitch - f.last_pitch >= 180.0f32 {
+            f.last_pitch += 360.0f32;
+        }
+        while f.base.yaw - f.last_yaw < -180.0f32 {
+            f.last_yaw -= 360.0f32;
+        }
+        while f.base.yaw - f.last_yaw >= 180.0f32 {
+            f.last_yaw += 360.0f32;
+        }
+        f.pitch = f.last_pitch + (f.pitch - f.last_pitch) * 0.2f32;
+        f.base.yaw = f.last_yaw + (f.base.yaw - f.last_yaw) * 0.2f32;
+        if f.age == 0 {
+            let (x, y, z) = (f.base.x, f.base.y - f.base.eye_height as f64, f.base.z);
+            self.entity_notify(EntityEvent::Sound { name: "fireworks.launch", x, y, z, volume: 3.0f32, pitch: 1.0f32, except: None });
+        }
+        f.age += 1;
+        if f.age > f.max_age {
+            self.entity_notify(EntityEvent::Status { entity: f.base.network_id, status: 17 });
+            f.base.removed = true;
+        }
+    }
+
+    /// `FireworksItem.useOn`: a rocket at the clicked point (the block plus the click's offsets), the stack one fewer
+    /// (not in creative; the rocket's shared stack shows it). Always true on the server.
+    #[allow(clippy::too_many_arguments)]
+    pub fn firework_use_on(&mut self, p: &PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, fx: f32, fy: f32, fz: f32) -> bool {
+        let rocket = FireworkEntity::new((x as f32 + fx) as f64, (y as f32 + fy) as f64, (z as f32 + fz) as f64, Some(stack), self.entity_randoms);
+        let rid = self.add_entity_id(Entity::Firework(rocket));
+        if !p.abilities.creative_mode {
+            stack.size -= 1;
+        }
+        self.firework_share_item(rid, stack);
+        true
+    }
+
+    /// The rocket keeps the very stack it was made from (`syncedData.update(8, item)`): once the creator has used one up,
+    /// the entity's synced item shows the new size (the tracker sends it with the dirty entry on its first look; the
+    /// spawn packets went out with the size before).
+    pub(super) fn firework_share_item(&mut self, id: Option<u64>, stack: &ItemStack) {
+        if let Some(Entity::Firework(f)) = id.and_then(|i| self.entity_map.get_mut(&i)) {
+            if f.item.is_some() {
+                f.item = Some(stack.clone());
+            }
+        }
+    }
+}

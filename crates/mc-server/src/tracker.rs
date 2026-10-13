@@ -87,6 +87,7 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Arrow(a) => a.pitch,
         Entity::Fireball(f) => f.pitch,
         Entity::Thrown(t) => t.pitch,
+        Entity::Firework(f) => f.pitch,
         Entity::Minecart(m) => m.pitch,
         Entity::Boat(b) => b.pitch,
         _ => 0.0,
@@ -114,6 +115,7 @@ fn track_params(e: &Entity) -> Option<(i32, i32, bool)> {
         // SmallFireballEntity and ProjectileEntity: 64, 10, no velocity sync
         Entity::Fireball(_) => (64, 10, false),
         Entity::Thrown(_) => (64, 10, true),
+        Entity::Firework(_) => (64, 10, true),
         Entity::Item(_) => (64, 20, true),
         Entity::Bat(_) => (80, 3, false),
         Entity::PathMob(c) if c.kind == mc_core::entity::MobKind::Squid => (64, 3, true),
@@ -175,7 +177,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
             v.extend(living);
             v.extend([(16, Byte(0)), (17, Float(0.0)), (18, Int(0))]);
         }
-        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) | Entity::Hanging(_) => {}
+        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) | Entity::Hanging(_) | Entity::Firework(_) => {}
         Entity::Arrow(_) => v.push((16, Byte(0))),
         Entity::Minecart(_) => v.extend([(17, Int(0)), (18, Int(1)), (19, Float(0.0)), (20, Int(0)), (21, Int(6)), (22, Byte(0))]),
         Entity::Boat(_) => v.extend([(17, Int(0)), (18, Int(1)), (19, Float(0.0))]),
@@ -836,6 +838,15 @@ impl Net {
             Entity::PathMob(m) => m.tame.flags_version,
             _ => 0,
         };
+        // FireworksEntity.registerSyncedData: add(8, 5) (the item); the constructor updates it when the stack has a tag
+        if let Entity::Firework(f) = e {
+            synced.add(8, 5);
+            if let Some(it) = &f.item {
+                synced.update(8, SyncedValue::Item(Some(net_item(it))), true);
+                synced.mark_dirty(8);
+            }
+            item_version = f.item_version;
+        }
         if let Entity::Item(it) = e {
             synced.add(10, 5);
             synced.update(10, SyncedValue::Item(Some(net_item(&it.stack))), true);
@@ -1113,6 +1124,7 @@ impl Net {
                 }
             },
             Entity::PrimedTnt(_) => Box::new(add(50, 0)),
+            Entity::Firework(_) => Box::new(add(76, 0)),
             Entity::Arrow(a) => {
                 // the arrow names its shooter (itself when dispensed)
                 Box::new(add(60, if a.shooter.is_some() { a.shooter_network_id } else { b.network_id }))
@@ -1160,6 +1172,7 @@ impl Net {
                     ThrownKind::Egg => 62,
                     ThrownKind::EnderPearl => 65,
                     ThrownKind::Potion => 73,
+                    ThrownKind::XpBottle => 75,
                 };
                 // a PotionEntity names its potion as the packet's data (non-zero: the velocity goes along)
                 Box::new(add(type_, if t.kind == ThrownKind::Potion { t.potion } else { 0 }))
@@ -1241,6 +1254,12 @@ impl Net {
                         t.synced.update(2, SyncedValue::Item(Some(net_item(it))), true);
                         t.synced.mark_dirty(2);
                     }
+                }
+            }
+            if let Entity::Firework(f) = e {
+                // the entry is the rocket's stack, shared with whoever made it: it shows the stack as it is now
+                if let Some(it) = &f.item {
+                    t.synced.set_silent(8, SyncedValue::Item(Some(net_item(it))));
                 }
             }
             if let Entity::Item(it) = e {

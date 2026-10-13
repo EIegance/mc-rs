@@ -23,10 +23,6 @@ const DX: [i32; 6] = [0, 0, 0, 0, -1, 1];
 const DY: [i32; 6] = [-1, 1, 0, 0, 0, 0];
 const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 const OPPOSITE: [i32; 6] = [1, 0, 3, 2, 5, 4];
-/// `Direction` offsets by id (the same as `Directions`; `byId` wraps 6 and 7 to 0 and 1).
-const DIR_X: [i32; 6] = DX;
-const DIR_Y: [i32; 6] = DY;
-const DIR_Z: [i32; 6] = DZ;
 
 /// An `Inventory`: the container blocks it is made of, in slot order (one, or a double chest's halves).
 type Inv = Vec<(i32, i32, i32)>;
@@ -393,9 +389,17 @@ impl World {
 
     // ---- dispensers and droppers firing
 
+    /// Sets a dispenser's (or dropper's) own Random, `new Random()` in vanilla, to a recorded seed (the oracle pins it).
+    pub fn pin_dispenser_random(&mut self, x: i32, y: i32, z: i32, seed: i64) {
+        match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Dispenser(d)) | Some(BlockEntity::Dropper(d)) => d.random = Some(mc_jvm::JavaRandom::new(seed)),
+            other => panic!("ClassCastException: not a dispenser ({other:?})"),
+        }
+    }
+
     /// `DispenserBlockEntity.pickNonEmptySlot`: reservoir sampling over the used slots with the block entity's own
     /// Random (`new Random()` in vanilla: the oracle pins it, see `DispenserBlockEntity::random`).
-    fn dispenser_pick_slot(&mut self, x: i32, y: i32, z: i32) -> i32 {
+    pub(super) fn dispenser_pick_slot(&mut self, x: i32, y: i32, z: i32) -> i32 {
         // live play: the block entity's own `new Random()`, made on first use
         if let Some(seed) = self.next_live_seed() {
             if let Some(BlockEntity::Dispenser(d)) | Some(BlockEntity::Dropper(d)) = self.get_block_entity(x, y, z) {
@@ -423,94 +427,34 @@ impl World {
         pick
     }
 
-    /// `DispenseItemBehavior.dispenseItem` + `spawnItem(world, item, 6, facing, pos)`: one item flies out of the face
-    /// (World.random: a speed and three Gaussians); returns the rest of the stack.
-    fn dispense_default(&mut self, x: i32, y: i32, z: i32, mut item: ItemStack) -> ItemStack {
-        let f = (self.get_block_metadata(x, y, z) & 7) % 6; // Direction.byId(id % 6)
-        let (ox, oy, oz) = (DIR_X[f as usize], DIR_Y[f as usize], DIR_Z[f as usize]);
-        let px = x as f64 + 0.5 + 0.7 * ox as f64;
-        let py = y as f64 + 0.5 + 0.7 * oy as f64;
-        let pz = z as f64 + 0.5 + 0.7 * oz as f64;
-        let mut one = item.copy();
-        one.size = 1;
-        item.size -= 1;
-        let mut e = crate::entity::ItemEntity::new(px, py - 0.3, pz, one);
-        let speed = self.random.next_double() * 0.1 + 0.2;
-        let spread = 0.0075f32 as f64;
-        e.base.velocity_x = ox as f64 * speed;
-        e.base.velocity_y = 0.2f32 as f64;
-        e.base.velocity_z = oz as f64 * speed;
-        e.base.velocity_x += self.random.next_gaussian() * spread * 6.0;
-        e.base.velocity_y += self.random.next_gaussian() * spread * 6.0;
-        e.base.velocity_z += self.random.next_gaussian() * spread * 6.0;
-        self.add_entity(Entity::Item(e));
-        item
-    }
-
-    /// The behaviour of `DispenserBlock.BEHAVIORS` for an item: the default (drop it), TNT (a primed TNT in front), flint
-    /// and steel (fire in front, or a TNT there primed); the others are refused.
-    fn dispense_behaviour(&mut self, x: i32, y: i32, z: i32, mut item: ItemStack) -> ItemStack {
-        let f = ((self.get_block_metadata(x, y, z) & 7) % 6) as usize;
-        let (tx, ty, tz) = (x + DIR_X[f], y + DIR_Y[f], z + DIR_Z[f]);
-        match item.id {
-            46 => {
-                let t = crate::entity::PrimedTntEntity::new(
-                    (tx as f32 + 0.5f32) as f64,
-                    (ty as f32 + 0.5f32) as f64,
-                    (tz as f32 + 0.5f32) as f64,
-                );
-                self.add_entity(Entity::PrimedTnt(t));
-                item.size -= 1;
-                item
+    /// `DispenserBlockEntity.insertItem(stack)`: the first empty slot (or one holding id 0) takes it (`setItem`); its index, or
+    /// -1 when none is free.
+    pub(super) fn dispenser_insert_item(&mut self, x: i32, y: i32, z: i32, stack: ItemStack) -> i32 {
+        let me: Inv = vec![(x, y, z)];
+        for i in 0..self.inv_size(&me) {
+            let free = match self.inv_get(&me, i) {
+                None => true,
+                Some(s) => s.id == 0,
+            };
+            if free {
+                self.inv_set(&me, i, Some(stack));
+                return i as i32;
             }
-            259 => {
-                if self.get_block(tx, ty, tz) == 0 {
-                    self.set_block_with_metadata(tx, ty, tz, 51, 0, 3);
-                    // ItemStack.takeDamage(1, World.random): no Unbreaking without a tag, so no draw
-                    assert!(item.nbt.is_none(), "dispensing an enchanted flint and steel is not ported");
-                    item.metadata += 1;
-                    if item.metadata > item.max_damage() {
-                        item.size = 0;
-                    }
-                } else if self.get_block(tx, ty, tz) == 46 {
-                    self.tnt_ignite(tx, ty, tz);
-                    self.set_block_with_metadata(tx, ty, tz, 0, 0, 3);
-                }
-                item
-            }
-            // DyeItem: bone meal fertilises the block in front; other dyes are dropped
-            351 if item.metadata == 15 => {
-                self.fertilize(&mut item, tx, ty, tz);
-                item
-            }
-            351 => self.dispense_default(x, y, z, item),
-            332 => {
-                self.dispense_thrown(crate::entity::ThrownKind::Snowball, x, y, z, &mut item);
-                item
-            }
-            344 => {
-                self.dispense_thrown(crate::entity::ThrownKind::Egg, x, y, z, &mut item);
-                item
-            }
-            262 => {
-                self.dispense_arrow(x, y, z, &mut item);
-                item
-            }
-            384 | 373 | 383 | 401 | 385 | 333 | 325 | 326 | 327 | 298..=317 | 328 | 342 | 343 | 407
-            | 408 => panic!("dispensing item {} is not ported", item.id),
-            _ => self.dispense_default(x, y, z, item),
         }
+        -1
     }
 
     /// `DispenserBlock.tick` -> `dispense` / `DropperBlock.dispense`. A dropper pushes one item into an inventory in
-    /// front (`HopperBlockEntity.pushItem` with the opposite side) or else drops it as the default behaviour does.
+    /// front (`HopperBlockEntity.pushItem` with the opposite side) or else drops it as the default behaviour does (with its
+    /// sound and smoke); an empty dispenser clicks (world event 1001).
     pub(super) fn dispenser_tick(&mut self, id: i32, x: i32, y: i32, z: i32) {
         if !matches!(self.get_block_entity(x, y, z), Some(BlockEntity::Dispenser(_)) | Some(BlockEntity::Dropper(_))) {
             return;
         }
         let slot = self.dispenser_pick_slot(x, y, z);
         if slot < 0 {
-            return; // doEvent(1001): a click
+            self.do_event(None, 1001, x, y, z, 0);
+            return;
         }
         let me: Inv = vec![(x, y, z)];
         let stack = self.inv_get(&me, slot as usize).expect("picked slot");
@@ -532,7 +476,10 @@ impl World {
                     }
                 }
                 None => {
+                    // this.dispenseBehavior.dispense(source, item): the default drop, sound 1000, smoke
                     let r = self.dispense_default(x, y, z, stack);
+                    self.do_event(None, 1000, x, y, z, 0);
+                    self.do_event(None, 2000, x, y, z, DX[f] + 1 + (DZ[f] + 1) * 3);
                     if r.size == 0 { None } else { Some(r) }
                 }
             }

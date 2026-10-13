@@ -359,8 +359,8 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
             }
             // (item frames are not drawn: `BlockRenderer.prepareItemFrame`'s wooden frame is not ported)
         }
-        // (minecarts and boats are not drawn yet)
-        Entity::Minecart(_) | Entity::Boat(_) => return,
+        // (minecarts and boats are not drawn yet; firework rockets: D165, the client draws none)
+        Entity::Minecart(_) | Entity::Boat(_) | Entity::Firework(_) => return,
     }
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
 }
@@ -1730,6 +1730,8 @@ fn render_thrown(ctx: &mut Ctx, t: &mc_core::entity::ThrownEntity, d: (f64, f64,
         mc_core::entity::ThrownKind::EnderPearl => "enderpearl",
         // (D162: the splash potion's bottle)
         mc_core::entity::ThrownKind::Potion => "potion_bottle_splash",
+        // (D165: the experience bottle's sprite)
+        mc_core::entity::ThrownKind::XpBottle => "experience_bottle",
     };
     // a splash potion: the overlay sprite tinted with the potion's colour is drawn under the bottle
     let overlay = (t.kind == mc_core::entity::ThrownKind::Potion).then(|| mc_core::potion::color(t.potion));

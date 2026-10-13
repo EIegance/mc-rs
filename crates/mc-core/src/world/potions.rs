@@ -13,7 +13,7 @@ use crate::item::ItemStack;
 use crate::potion::{self, PotionEffect};
 
 /// `Math.round(double)` as an int (`floor(a + 0.5)`).
-fn round_int(a: f64) -> i32 {
+pub(super) fn round_int(a: f64) -> i32 {
     if a == 0.49999999999999994 { 0 } else { (a + 0.5).floor() as i64 as i32 }
 }
 

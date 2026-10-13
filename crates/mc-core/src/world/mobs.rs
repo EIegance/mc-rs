@@ -1440,6 +1440,36 @@ fn body_clamp(a: f32, b: f32, max: f32) -> f32 {
 }
 
 impl World {
+    /// `MobEntity.playAmbientSound()`: nothing for a mob without an ambient sound; else the sound at `getSoundVolume()`
+    /// and `getSoundPitch()` (not a baby: 1.0, a baby 1.5), the pitch drawn from the entity's Random.
+    pub(super) fn mob_play_ambient_sound(&mut self, c: &mut PathMob) {
+        if !c.living.has_ambient_sound {
+            return;
+        }
+        let (name, volume) = match c.kind {
+            MobKind::Pig => ("mob.pig.say", 1.0f32),
+            MobKind::Cow | MobKind::MushroomCow => ("mob.cow.say", 0.4f32),
+            MobKind::Wolf => (Self::wolf_ambient_sound(&c.tame, &c.living), 0.4f32),
+            MobKind::Horse => (Self::horse_ambient_sound(&mut c.living), 0.8f32),
+            MobKind::Sheep => ("mob.sheep.say", 1.0f32),
+            MobKind::Chicken => ("mob.chicken.say", 1.0f32),
+            MobKind::Zombie => ("mob.zombie.say", 1.0f32),
+            MobKind::ZombiePigman => ("mob.zombiepig.zpig", 1.0f32),
+            MobKind::Skeleton => ("mob.skeleton.say", 1.0f32),
+            MobKind::Spider => ("mob.spider.say", 1.0f32),
+            MobKind::Enderman => (if c.ender.angry { "mob.endermen.scream" } else { "mob.endermen.idle" }, 1.0f32),
+            MobKind::Villager => (if c.vil.customer.is_some() { "mob.villager.haggle" } else { "mob.villager.idle" }, 1.0f32),
+            // GolemEntity.getAmbientSound: the string "none"
+            MobKind::IronGolem | MobKind::SnowGolem => ("none", 1.0f32),
+            MobKind::Ghast => ("mob.ghast.moan", 10.0f32),
+            MobKind::Blaze => ("mob.blaze.breathe", 1.0f32),
+            MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube => unreachable!("no ambient sound"),
+        };
+        let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + if c.living.baby { 1.5f32 } else { 1.0f32 };
+        let (x, y, z) = (c.base.x, c.base.y - c.base.eye_height as f64, c.base.z);
+        self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except: None });
+    }
+
     /// `new <Kind>Entity(world)` at a position (`setPosition`): the living constructor's `Math.random()` (D73); the
     /// kind's size, attributes and goals; a chicken's egg cooldown from the entity's Random; the navigation swims
     /// (`SwimGoal`) and, but for chickens, floats.
@@ -2001,31 +2031,7 @@ impl World {
             c.mob.ambient_sound_delay += 1;
             if c.living.random.next_int_bounded(1000) < delay {
                 c.mob.ambient_sound_delay = -c.living.ambient_interval;
-                if c.living.has_ambient_sound {
-                    // playAmbientSound: getSoundVolume, getSoundPitch (not a baby)
-                    let (name, volume) = match c.kind {
-                        MobKind::Pig => ("mob.pig.say", 1.0f32),
-                        MobKind::Cow | MobKind::MushroomCow => ("mob.cow.say", 0.4f32),
-                        MobKind::Wolf => (Self::wolf_ambient_sound(&c.tame, &c.living), 0.4f32),
-                        MobKind::Horse => (Self::horse_ambient_sound(&mut c.living), 0.8f32),
-                        MobKind::Sheep => ("mob.sheep.say", 1.0f32),
-                        MobKind::Chicken => ("mob.chicken.say", 1.0f32),
-                        MobKind::Zombie => ("mob.zombie.say", 1.0f32),
-                        MobKind::ZombiePigman => ("mob.zombiepig.zpig", 1.0f32),
-                        MobKind::Skeleton => ("mob.skeleton.say", 1.0f32),
-                        MobKind::Spider => ("mob.spider.say", 1.0f32),
-                        MobKind::Enderman => (if c.ender.angry { "mob.endermen.scream" } else { "mob.endermen.idle" }, 1.0f32),
-                        MobKind::Villager => (if c.vil.customer.is_some() { "mob.villager.haggle" } else { "mob.villager.idle" }, 1.0f32),
-                        // GolemEntity.getAmbientSound: the string "none"
-                        MobKind::IronGolem | MobKind::SnowGolem => ("none", 1.0f32),
-                        MobKind::Ghast => ("mob.ghast.moan", 10.0f32),
-                        MobKind::Blaze => ("mob.blaze.breathe", 1.0f32),
-                        MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube => unreachable!("no ambient sound"),
-                    };
-                    let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + if c.living.baby { 1.5f32 } else { 1.0f32 };
-                    let (x, y, z) = (c.base.x, c.base.y - c.base.eye_height as f64, c.base.z);
-                    self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except: None });
-                }
+                self.mob_play_ambient_sound(c);
             }
         }
         if c.living.water_mob {

@@ -539,6 +539,59 @@ impl PrimedTntEntity {
     }
 }
 
+/// `FireworksEntity` (a firework rocket): 0.25 x 0.25, rises with growing speed for `max_age` ticks, then ends in the
+/// explosion (entity event 17, which only the client turns into particles). Synced data 8 is its item (the stack that
+/// made it: shared with the dispenser's slot in vanilla, see `World::dispense_firework`).
+#[derive(Clone, Debug)]
+pub struct FireworkEntity {
+    pub base: EntityBase,
+    pub age: i32,
+    pub max_age: i32,
+    pub pitch: f32,
+    pub last_yaw: f32,
+    pub last_pitch: f32,
+    pub in_water: bool,
+    /// Synced data 8 (`item`): None until set (a rocket made without a tag).
+    pub item: Option<crate::item::ItemStack>,
+    /// How many times the item was set (each `syncedData.update` dirties the entry).
+    pub item_version: u32,
+    pub random: mc_jvm::JavaRandom,
+}
+
+impl FireworkEntity {
+    /// `new FireworksEntity(world)`: only the size.
+    pub fn bare(seed: i64) -> Self {
+        let mut base = EntityBase::new();
+        base.set_size(0.25, 0.25);
+        Self { base, age: 0, max_age: 0, pitch: 0.0, last_yaw: 0.0, last_pitch: 0.0, in_water: false, item: None, item_version: 0, random: mc_jvm::JavaRandom::new(seed) }
+    }
+
+    /// `new FireworksEntity(world, x, y, z, item)`: the stack is kept when it has a tag (its `Flight` byte lengthens the
+    /// flight); a gaussian each for the x and z velocity, 0.05 up, then the lifetime `10 * flight + nextInt(6) + nextInt(7)`.
+    pub fn new(x: f64, y: f64, z: f64, item: Option<&crate::item::ItemStack>, seed: i64) -> Self {
+        let mut e = Self::bare(seed);
+        e.base.set_position(x, y, z);
+        e.base.eye_height = 0.0;
+        let mut flight = 1;
+        if let Some(it) = item {
+            if let Some(tag) = &it.nbt {
+                e.item = Some(it.clone());
+                e.item_version = 1;
+                if let Some(crate::nbt::Nbt::Compound(fw)) = tag.get("Fireworks") {
+                    if let Some(crate::nbt::Nbt::Byte(b)) = fw.get("Flight") {
+                        flight += *b as i32;
+                    }
+                }
+            }
+        }
+        e.base.velocity_x = e.random.next_gaussian() * 0.001;
+        e.base.velocity_z = e.random.next_gaussian() * 0.001;
+        e.base.velocity_y = 0.05;
+        e.max_age = 10 * flight + e.random.next_int_bounded(6) + e.random.next_int_bounded(7);
+        e
+    }
+}
+
 /// `MinecartEntity` (`RideableMinecartEntity` variant 0, `ChestMinecartEntity` variant 1): 0.98 x 0.7, eye height half of
 /// it, rides rails. Synced data 17 (damaged timer), 18 (swing direction, 1), 19 (damage); 20 - 22 (the custom display
 /// block) are not ported. Its own Random takes the next entity seed.
@@ -839,6 +892,8 @@ pub enum Entity {
     FallingBlock(FallingBlockEntity),
     Item(ItemEntity),
     PrimedTnt(PrimedTntEntity),
+    /// `FireworksEntity`: a firework rocket.
+    Firework(FireworkEntity),
     Thrown(ThrownEntity),
     Arrow(ArrowEntity),
     /// `FireballEntity` / `SmallFireballEntity` (`ProjectileEntity`): a ghast's or a blaze's fireball.
@@ -2195,6 +2250,8 @@ pub enum ThrownKind {
     /// `PotionEntity` (gravity 0.05, power 0.5, start pitch offset -20); the potion's damage value is
     /// [`ThrownEntity::potion`].
     Potion,
+    /// `ExperienceBottleEntity` (gravity 0.07, power 0.7, start pitch offset -20).
+    XpBottle,
 }
 
 /// `ThrownEntity` (snowballs, eggs): 0.25 x 0.25, gravity 0.03, with its own Random (`Entity.random`, seeded by
@@ -2255,7 +2312,11 @@ impl ThrownEntity {
 
     /// `ThrownEntity.getGravity()`.
     pub fn gravity(&self) -> f32 {
-        if self.kind == ThrownKind::Potion { 0.05f32 } else { 0.03f32 }
+        match self.kind {
+            ThrownKind::Potion => 0.05f32,
+            ThrownKind::XpBottle => 0.07f32,
+            _ => 0.03f32,
+        }
     }
 
     /// `ThrownEntity.dispense(vx, vy, vz, force, variation)` (`setThrowableHeading`): normalized (float length), a
@@ -2291,6 +2352,7 @@ impl Entity {
             Entity::FallingBlock(f) => &f.base,
             Entity::Item(i) => &i.base,
             Entity::PrimedTnt(t) => &t.base,
+            Entity::Firework(t) => &t.base,
             Entity::Thrown(t) => &t.base,
             Entity::Arrow(a) => &a.base,
             Entity::Fireball(f) => &f.base,
@@ -2309,6 +2371,7 @@ impl Entity {
             Entity::FallingBlock(f) => &mut f.base,
             Entity::Item(i) => &mut i.base,
             Entity::PrimedTnt(t) => &mut t.base,
+            Entity::Firework(t) => &mut t.base,
             Entity::Thrown(t) => &mut t.base,
             Entity::Arrow(a) => &mut a.base,
             Entity::Fireball(f) => &mut f.base,
@@ -2327,7 +2390,7 @@ impl Entity {
         match self {
             Entity::FallingBlock(f) => !f.base.removed,
             Entity::PrimedTnt(t) => !t.base.removed,
-            Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) | Entity::XpOrb(_) => false,
+            Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) | Entity::XpOrb(_) | Entity::Firework(_) => false,
             // ProjectileEntity.hasCollision() is true, SmallFireballEntity's false
             Entity::Fireball(f) => !f.small,
             Entity::Bat(b) => !b.base.removed,

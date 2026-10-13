@@ -139,7 +139,7 @@ impl World {
                 self.projectile_entity_hits += 1;
                 // onCollision: the entity takes the throwable's damage (nothing happens to falling blocks or TNT); a
                 // PotionEntity's onCollision does not damage it
-                if t.kind != ThrownKind::Potion {
+                if !matches!(t.kind, ThrownKind::Potion | ThrownKind::XpBottle) {
                     self.thrown_damage_entity(hid, thrower, t.kind);
                 }
             } else {
@@ -151,6 +151,7 @@ impl World {
                 ThrownKind::Egg => self.egg_hatch(t),
                 ThrownKind::EnderPearl => self.ender_pearl_land(t, thrower),
                 ThrownKind::Potion => self.potion_impact(t, thrower, hit_entity),
+                ThrownKind::XpBottle => self.xp_bottle_impact(t),
             }
             t.base.removed = true;
         }
@@ -218,10 +219,14 @@ impl World {
         let var3 = 0.4f32;
         let vx = -crate::math_helper::sin(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi) * var3;
         let vz = crate::math_helper::cos(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi) * var3;
-        // (PotionEntity: the vertical velocity is aimed 20 degrees higher, the power is 0.5)
-        let offset = if kind == ThrownKind::Potion { -20.0f32 } else { 0.0f32 };
+        // (PotionEntity and ExperienceBottleEntity: the vertical velocity is aimed 20 degrees higher, the power is 0.5 / 0.7)
+        let offset = if matches!(kind, ThrownKind::Potion | ThrownKind::XpBottle) { -20.0f32 } else { 0.0f32 };
         let vy = -crate::math_helper::sin((pitch + offset) / 180.0f32 * pi) * var3;
-        let power = if kind == ThrownKind::Potion { 0.5f32 } else { 1.5f32 };
+        let power = match kind {
+            ThrownKind::Potion => 0.5f32,
+            ThrownKind::XpBottle => 0.7f32,
+            _ => 1.5f32,
+        };
         t.dispense(vx as f64, vy as f64, vz as f64, power, 1.0f32);
         t
     }
@@ -310,6 +315,19 @@ impl World {
         self.entity_map.insert(hid, target);
     }
 
+    /// `ExperienceBottleEntity.onCollision`: the world event 2002 (data 0) at the rounded position, then orbs worth
+    /// `3 + nextInt(5) + nextInt(5)` (World.random) in all, split by `roundSize`, each at the bottle's position.
+    fn xp_bottle_impact(&mut self, t: &mut ThrownEntity) {
+        self.do_event(None, 2002, super::potions::round_int(t.base.x), super::potions::round_int(t.base.y), super::potions::round_int(t.base.z), 0);
+        let mut n = 3 + self.random.next_int_bounded(5) + self.random.next_int_bounded(5);
+        while n > 0 {
+            let r = crate::entity::XpOrbEntity::round_size(n);
+            n -= r;
+            let o = crate::entity::XpOrbEntity::new(t.base.x, t.base.y, t.base.z, r, self.entity_randoms);
+            self.add_entity(Entity::XpOrb(o));
+        }
+    }
+
     /// `EggEntity.onCollision` after the damage: when `nextInt(8) == 0` (the egg's Random, not on a multiplayer
     /// world) one chicken, or four when `nextInt(32) == 0`: baby chickens (age -24000) at the egg's position facing its
     /// yaw, pitch 0, added. The 8 snowball-poof particles are the server's no-op.
@@ -360,7 +378,8 @@ impl World {
 
     /// `DispenseProjectileBehavior.dispenseItem` for snowballs and eggs: the projectile at the dispense position, aimed
     /// along the face (y + 0.1F) with force 1.1 and variation 6, added; one item used.
-    pub(super) fn dispense_thrown(&mut self, kind: ThrownKind, x: i32, y: i32, z: i32, item: &mut crate::item::ItemStack) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dispense_thrown(&mut self, kind: ThrownKind, x: i32, y: i32, z: i32, item: &mut crate::item::ItemStack, force: f32, variation: f32) {
         let f = ((self.get_block_metadata(x, y, z) & 7) % 6) as usize;
         const DX: [i32; 6] = [0, 0, 0, 0, -1, 1];
         const DY: [i32; 6] = [-1, 1, 0, 0, 0, 0];
@@ -370,7 +389,7 @@ impl World {
         let pz = z as f64 + 0.5 + 0.7 * DZ[f] as f64;
         // constructed now: its Random takes the next entity seed (World::add_entity counts it)
         let mut t = ThrownEntity::new(kind, px, py, pz, self.entity_randoms);
-        t.dispense(DX[f] as f64, (DY[f] as f32 + 0.1f32) as f64, DZ[f] as f64, 1.1f32, 6.0f32);
+        t.dispense(DX[f] as f64, (DY[f] as f32 + 0.1f32) as f64, DZ[f] as f64, force, variation);
         self.add_entity(Entity::Thrown(t));
         item.size -= 1;
     }

@@ -41,6 +41,7 @@ fn save_id(e: &Entity) -> &'static str {
         Entity::Item(_) => "Item",
         Entity::FallingBlock(_) => "FallingSand",
         Entity::PrimedTnt(_) => "PrimedTnt",
+        Entity::Firework(_) => "FireworksRocketEntity",
         Entity::Arrow(_) => "Arrow",
         Entity::Fireball(f) => if f.small { "SmallFireball" } else { "Fireball" },
         Entity::XpOrb(_) => "XPOrb",
@@ -48,6 +49,7 @@ fn save_id(e: &Entity) -> &'static str {
             ThrownKind::Snowball => "Snowball",
             ThrownKind::EnderPearl => "ThrownEnderpearl",
             ThrownKind::Potion => "ThrownPotion",
+            ThrownKind::XpBottle => "ThrownExpBottle",
             // (EggEntity is not registered in `Entities`: writeNbt is false, see write_entity)
             ThrownKind::Egg => unreachable!("an egg is not saved"),
         },
@@ -246,6 +248,15 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
             n.put("FallHurtMax", Nbt::Int(f.max_fall_hurt));
         }
         Entity::PrimedTnt(t) => n.put("Fuse", Nbt::Byte(t.fuse as i8)),
+        Entity::Firework(f) => {
+            n.put("Life", Nbt::Int(f.age));
+            n.put("LifeTime", Nbt::Int(f.max_age));
+            if let Some(it) = &f.item {
+                let mut c = NbtCompound::new();
+                it.write_nbt(&mut c);
+                n.put("FireworksItem", Nbt::Compound(c));
+            }
+        }
         Entity::Arrow(a) => {
             n.put("xTile", Nbt::Short(a.block_x as i16));
             n.put("yTile", Nbt::Short(a.block_y as i16));
@@ -640,6 +651,20 @@ impl World {
                 o.xp = get_short(n, "Value").ok()? as i32;
                 (Entity::XpOrb(o), py)
             }
+            "FireworksRocketEntity" => {
+                let mut f = crate::entity::FireworkEntity::bare(seed);
+                let py = read_base(&mut f.base, &mut last, n)?;
+                f.age = get_int(n, "Life").ok()?;
+                f.max_age = get_int(n, "LifeTime").ok()?;
+                if n.contains("FireworksItem") {
+                    let c = get_compound(n, "FireworksItem").ok()?;
+                    if let Some(s) = read_item_stack_pub(&c).ok()? {
+                        f.item = Some(s);
+                        f.item_version = 1;
+                    }
+                }
+                (Entity::Firework(f), py)
+            }
             "PrimedTnt" => {
                 // PrimedTntEntity(World): size, eye height
                 let mut t = PrimedTntEntity::new(0.0, 0.0, 0.0);
@@ -695,10 +720,11 @@ impl World {
                 }
                 (Entity::Fireball(f), py)
             }
-            "Snowball" | "ThrownEnderpearl" | "ThrownPotion" => {
+            "Snowball" | "ThrownEnderpearl" | "ThrownPotion" | "ThrownExpBottle" => {
                 let kind = match id.as_str() {
                     "Snowball" => ThrownKind::Snowball,
                     "ThrownPotion" => ThrownKind::Potion,
+                    "ThrownExpBottle" => ThrownKind::XpBottle,
                     _ => ThrownKind::EnderPearl,
                 };
                 let mut t = ThrownEntity::new(kind, 0.0, 0.0, 0.0, seed);
@@ -984,6 +1010,11 @@ impl World {
         let (yaw, pitch) = pitch_yaw;
         match &mut entity {
             Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::XpOrb(_) => {}
+            Entity::Firework(f) => {
+                f.last_yaw = yaw;
+                f.last_pitch = pitch;
+                f.pitch = pitch % 360.0f32;
+            }
             Entity::PathMob(c) => {
                 c.living.last_x = last[0];
                 c.living.last_y = last[1];

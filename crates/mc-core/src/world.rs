@@ -44,6 +44,9 @@ pub mod chests;
 mod explosion;
 mod tools;
 mod hoppers;
+mod dispense;
+mod fireworks;
+mod spawn_eggs;
 pub mod signs;
 mod projectiles;
 mod potions;
@@ -502,6 +505,10 @@ pub struct World {
     pub be_list: Vec<(i32, i32, i32)>,
     /// The static `Item.random` (`new Random()`, unseeded): None until the oracle pins it.
     pub item_random: Option<JavaRandom>,
+    /// The flint-and-steel dispense behaviour's `ignited` and the dye behaviour's `dyed` (fields of the registry's single
+    /// instances: a failure clears them for good).
+    pub dispense_ignited: bool,
+    pub dispense_dyed: bool,
     /// Outside the oracle (a live server or the client), the seed source of vanilla's unseeded `new Random()`s that
     /// are made lazily here (a dispenser's): set by [`World::seed_unpinned`]. None under the oracle, which pins them.
     pub live_seed: Option<i64>,
@@ -681,6 +688,8 @@ impl World {
             ignore_furnace_removal: false,
             be_list: Vec::new(),
             item_random: None,
+            dispense_ignited: true,
+            dispense_dyed: true,
             live_seed: None,
             end_entities: Vec::new(),
             entity_randoms: 0,

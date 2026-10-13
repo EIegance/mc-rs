@@ -141,7 +141,7 @@ impl World {
                 n = stack.size;
             }
             stack.size -= n;
-            let mut it = crate::entity::ItemEntity::new(x as f64 + fx as f64, y as f64 + fy as f64, z as f64 + fz as f64, ItemStack::new(stack.id, n, stack.metadata));
+            let mut it = crate::entity::ItemEntity::new((x as f32 + fx) as f64, (y as f32 + fy) as f64, (z as f32 + fz) as f64, ItemStack::new(stack.id, n, stack.metadata));
             it.base.velocity_x = (r.next_gaussian() as f32 * 0.05f32) as f64;
             it.base.velocity_y = (r.next_gaussian() as f32 * 0.05f32 + 0.2f32) as f64;
             it.base.velocity_z = (r.next_gaussian() as f32 * 0.05f32) as f64;

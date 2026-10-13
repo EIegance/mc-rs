@@ -34,7 +34,7 @@ impl World {
     }
 
     /// `BucketItem.place(world, x, y, z)` for a filled bucket (`liquid` the flowing block's id).
-    fn bucket_place(&mut self, liquid: i32, x: i32, y: i32, z: i32) -> bool {
+    pub(super) fn bucket_place(&mut self, liquid: i32, x: i32, y: i32, z: i32) -> bool {
         if liquid <= 0 {
             return false;
         }
