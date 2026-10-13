@@ -1407,6 +1407,13 @@ impl Game {
         if food && !blocked && !self.is_dead() {
             self.with_body(|w, b, _m| w.player_start_eating(b));
         }
+        // a bucket: the server's `BucketItem.startUsing` (mc-core): the liquid ray trace from the eyes, filling from a source,
+        // emptying against the face looked at (D145); without a walking body the sandbox's own rule below
+        let bucket = self.player.borrow().selected_stack().is_some_and(|s| matches!(s.id, 325..=327));
+        if bucket && !blocked && !self.is_dead() && self.body.is_some() {
+            self.with_body(|w, b, _m| w.player_use_bucket(b));
+            return;
+        }
         self.use_on_block();
     }
 
@@ -1471,6 +1478,26 @@ impl Game {
                 stack = Stack::Block { id: block, meta };
             }
             match stack {
+                Stack::FlintAndSteel if self.body.is_some() => {
+                    // TntBlock.use with flint and steel in hand, else FlintAndSteelItem.useOn (D145)
+                    let creative = self.player.borrow().creative;
+                    let yaw = self.yaw;
+                    self.with_body(|w, b, _m| {
+                        if hit_id == 46 && !(b.base.sneaking) {
+                            w.block_use(h.x, h.y, h.z, 0, yaw, Some(b));
+                            return;
+                        }
+                        let sel = b.selected_slot as usize;
+                        let Some(mut st) = b.inventory.items[sel].take() else { return };
+                        let (size, damage) = (st.size, st.metadata);
+                        w.block_item_use_on(b, &mut st, h.x, h.y, h.z, h.face as i32, h.fx, h.fy, h.fz);
+                        if creative {
+                            st.size = size;
+                            st.metadata = damage;
+                        }
+                        b.inventory.items[sel] = if st.size == 0 { None } else { Some(st) };
+                    });
+                }
                 Stack::FlintAndSteel => {
                     let w = self.world.as_mut().unwrap();
                     if hit_id == 46 {

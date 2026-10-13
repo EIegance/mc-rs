@@ -447,6 +447,7 @@ impl World {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn block_ray_hit_if(&mut self, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64), liquids: bool, ignore: bool) -> Option<RayHit> {
         if ignore {
             let id = self.get_block(x, y, z);
