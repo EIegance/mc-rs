@@ -85,8 +85,13 @@ pub fn biome_sky_color(temperature: f32, dimension: i32) -> i32 {
 }
 
 impl SkyEnv {
-    /// `Dimension.getTimeOfDay(time, tickDelta)`.
+    /// `Dimension.getTimeOfDay(time, tickDelta)` (the Nether is always at 0.5, the End at 0.0).
     pub fn time_of_day(&self, tick_delta: f32) -> f32 {
+        match self.dimension {
+            -1 => return 0.5,
+            1 => return 0.0,
+            _ => {}
+        }
         let var4 = (self.day_time % 24000) as i32;
         let mut var5 = (var4 as f32 + tick_delta) / 24000.0 - 0.25;
         if var5 < 0.0 {

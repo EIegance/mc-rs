@@ -83,6 +83,7 @@ pub fn compile_chunk(
     colors: &Colormaps,
     fancy: bool,
     ao: i32,
+    has_sky: bool,
     key: (i32, i32, i32),
 ) -> Option<CompiledChunk> {
     let (cx, sy, cz) = key;
@@ -93,7 +94,8 @@ pub fn compile_chunk(
     if chunks.get(&(cx, cz)).is_none_or(|c| c.sections[sy as usize].is_none()) {
         return None;
     }
-    let view = ChunkMapView { chunks, has_sky: true };
+    // (`has_sky`: the dimension has sky light; the Nether's and the End's sections store none)
+    let view = ChunkMapView { chunks, has_sky };
     let mut r = BlockRenderer::new(&view, atlas, colors, fancy, ao);
     let (ox, oy, oz) = (cx * 16, sy * 16, cz * 16);
     let mut layers: [Option<TessBuffer>; 2] = [None, None];
@@ -145,17 +147,18 @@ pub fn compile_chunks(
     colors: &Colormaps,
     fancy: bool,
     ao: i32,
+    has_sky: bool,
     keys: &[(i32, i32, i32)],
 ) -> Vec<((i32, i32, i32), Option<CompiledChunk>)> {
-    keys.iter().map(|&k| (k, compile_chunk(chunks, atlas, colors, fancy, ao, k))).collect()
+    keys.iter().map(|&k| (k, compile_chunk(chunks, atlas, colors, fancy, ao, has_sky, k))).collect()
 }
 
 /// Compiles every section of the loaded chunks.
-pub fn compile_all(chunks: &HashMap<(i32, i32), Chunk>, atlas: &Atlas, colors: &Colormaps, fancy: bool, ao: i32) -> Vec<CompiledChunk> {
+pub fn compile_all(chunks: &HashMap<(i32, i32), Chunk>, atlas: &Atlas, colors: &Colormaps, fancy: bool, ao: i32, has_sky: bool) -> Vec<CompiledChunk> {
     let mut cols: Vec<_> = chunks.keys().copied().collect();
     cols.sort();
     let keys: Vec<(i32, i32, i32)> = cols.iter().flat_map(|&(cx, cz)| (0..16).map(move |sy| (cx, sy, cz))).collect();
-    compile_chunks(chunks, atlas, colors, fancy, ao, &keys).into_iter().filter_map(|(_, c)| c).collect()
+    compile_chunks(chunks, atlas, colors, fancy, ao, has_sky, &keys).into_iter().filter_map(|(_, c)| c).collect()
 }
 
 /// A section's display lists (0: none).

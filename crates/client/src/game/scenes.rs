@@ -45,6 +45,10 @@ impl Game {
     pub(super) fn scripted_vehicles(&mut self, mode: &str) {
         if self.age == 20 && mode == "show" {
             self.scene_show();
+        } else if mode == "cart" || mode == "boat" || mode == "pig" || mode == "horse" {
+            self.scene_ride(mode);
+        } else if mode == "portal" || mode == "end" {
+            self.scene_travel(mode);
         } else if self.age == 20 && mode == "blocks" {
             self.scene_blocks();
         } else if self.age == 20 && mode == "dragon" {
@@ -200,6 +204,340 @@ impl Game {
         self.pitch = 18.0;
         self.focus_camera((cx, gy, cz));
         self.remesh_now();
+    }
+
+    /// The eye at `from`, looking at `to` (`Entity.getLookVector`: `(-sin yaw cos pitch, -sin pitch, cos yaw cos pitch)`).
+    fn aim_at(&mut self, from: (f64, f64, f64), to: (f64, f64, f64)) {
+        let (dx, dy, dz) = (to.0 - from.0, to.1 - from.1, to.2 - from.2);
+        self.pos = from;
+        self.prev = from;
+        self.yaw = (-dx).atan2(dz).to_degrees() as f32;
+        self.pitch = (-(dy / (dx * dx + dy * dy + dz * dz).sqrt()).asin()).to_degrees() as f32;
+        self.sync_body();
+    }
+
+    /// The first entity of a kind in the world: its id and position.
+    fn find_entity(&self, f: impl Fn(&Entity) -> bool) -> Option<(u64, (f64, f64, f64))> {
+        let w = self.world.as_ref()?;
+        w.entity_map.iter().filter(|(_, e)| f(e) && !e.base().removed).map(|(id, e)| (*id, (e.base().x, e.base().y, e.base().z))).min_by_key(|(id, _)| *id)
+    }
+
+    /// `MC_SANDBOX_VEHICLES=cart|boat|pig|horse`: the whole input path by script - the vehicle is placed with the item (a cart on a
+    /// rail, a boat on the water) or is there (a saddled pig, a tame horse), the right click mounts it, the keys drive it, the camera
+    /// goes with it. Prints `[ride]` lines with the camera's position. `MC_SANDBOX_RIDE_SNEAK=<tick>` gets off at that tick.
+    fn scene_ride(&mut self, mode: &str) {
+        use mc_core::entity::{HorseState, Loot, PathMob};
+        let t = self.age - 20;
+        let sneak_at: i32 = std::env::var("MC_SANDBOX_RIDE_SNEAK").ok().and_then(|v| v.parse().ok()).unwrap_or(-1);
+        if t == 0 {
+            let Some((x0, ground, z0)) = self.flat_patch() else { return };
+            self.scene_anchor = Some((x0, ground, z0));
+            let (cx, cz) = (x0 as f64 + 0.5, z0 as f64 + 0.5);
+            let gy = ground as f64 + 1.0;
+            {
+                let w = self.world.as_mut().unwrap();
+                match mode {
+                    "cart" => {
+                        // a loop of rails, 9 x 7 (corners 6..9: south-east, south-west, north-west, north-east), a redstone block
+                        // under a powered rail on each long side
+                        let (xa, xb, za, zb) = (x0 - 4, x0 + 4, z0 + 4, z0 + 10);
+                        for x in xa..=xb {
+                            for z in za..=zb {
+                                let edge_x = x == xa || x == xb;
+                                let edge_z = z == za || z == zb;
+                                if !edge_x && !edge_z {
+                                    continue;
+                                }
+                                let meta = match (x == xa, x == xb, z == za, z == zb) {
+                                    (true, _, true, _) => 6,
+                                    (_, true, true, _) => 7,
+                                    (_, true, _, true) => 8,
+                                    (true, _, _, true) => 9,
+                                    (_, _, true, _) | (_, _, _, true) => 1,
+                                    _ => 0,
+                                };
+                                let powered = meta == 1 && (x == x0 || x == x0 + 1);
+                                if powered {
+                                    w.set_block_with_metadata(x, ground, z, 152, 0, 3);
+                                    w.set_block_with_metadata(x, ground + 1, z, 27, meta, 3);
+                                } else {
+                                    w.set_block_with_metadata(x, ground + 1, z, 66, meta, 3);
+                                }
+                            }
+                        }
+                    }
+                    "boat" => {
+                        for dx in -5..=5 {
+                            for dz in 3..=14 {
+                                w.set_block_with_metadata(x0 + dx, ground, z0 + dz, 9, 0, 3);
+                                w.set_block_with_metadata(x0 + dx, ground - 1, z0 + dz, 9, 0, 3);
+                            }
+                        }
+                    }
+                    "pig" => {
+                        let mut pig: PathMob = w.new_animal(mc_core::entity::MobKind::Pig, cx, gy, cz + 5.0);
+                        pig.living.loot = Loot::Pig { saddled: true };
+                        // (a pig that has walked about: steering reads the speed its last walk left, which is 0 on a new one)
+                        pig.living.speed = 0.25;
+                        w.add_entity_id(Entity::PathMob(pig));
+                    }
+                    _ => {
+                        let mut horse: PathMob = w.new_animal(mc_core::entity::MobKind::Horse, cx, gy, cz + 5.0);
+                        horse.living.horse = Some(HorseState { htype: 0, variant: 3, flags: 2 | 4, ..HorseState::default() });
+                        w.add_entity_id(Entity::PathMob(horse));
+                    }
+                }
+            }
+            {
+                let mut p = self.player.borrow_mut();
+                p.creative = true;
+                p.inv.items[0] = Some(ItemStack::new(if mode == "cart" { 328 } else if mode == "pig" { 398 } else { 333 }, 8, 0));
+                p.select(0);
+            }
+            self.pos = (cx, gy + 1.62, cz);
+            self.prev = self.pos;
+            self.sync_body();
+            self.remesh_now();
+            return;
+        }
+        let Some((x0, ground, z0)) = self.scene_anchor else { return };
+        let gy = ground as f64 + 1.0;
+        match (mode, t) {
+            // the cart: aim at the rail's cell and use the item
+            ("cart", 2) => self.aim_at((x0 as f64 + 0.5, gy + 1.62, z0 as f64 + 0.5), (x0 as f64 + 0.5, gy, z0 as f64 + 4.5)),
+            ("cart", 4) => self.use_item(),
+            ("cart", 6) => {
+                // the cart is on the rail: aim at it
+                if let Some((_, p)) = self.find_entity(|e| matches!(e, Entity::Minecart(_))) {
+                    self.aim_at((p.0, p.1 + 1.0, p.2 - 2.5), p);
+                }
+            }
+            ("cart", 8) => self.use_item(),
+            // the boat: aim at the water three blocks ahead, use the item (the boat is put on the water), then aim at the boat
+            ("boat", 2) => self.aim_at((x0 as f64 + 0.5, gy + 1.62, z0 as f64 + 0.5), (x0 as f64 + 0.5, gy - 0.5, z0 as f64 + 6.5)),
+            ("boat", 4) => self.use_item(),
+            ("boat", 8) => {
+                if let Some((_, p)) = self.find_entity(|e| matches!(e, Entity::Boat(_))) {
+                    self.aim_at((p.0, p.1 + 1.6, p.2 - 2.0), p);
+                }
+            }
+            ("boat", 10) => self.use_item(),
+            ("pig" | "horse", 2) => {
+                // (the world has its own animals: the one of the scene is the saddled pig / the tame horse)
+                let mine = |e: &Entity| match e {
+                    Entity::PathMob(m) => matches!(m.living.loot, mc_core::entity::Loot::Pig { saddled: true }) || m.living.horse.as_ref().is_some_and(|h| h.flags & 2 != 0),
+                    _ => false,
+                };
+                if let Some((_, p)) = self.find_entity(mine) {
+                    self.aim_at((p.0, p.1 + 1.6, p.2 - 2.5), (p.0, p.1 + 0.7, p.2));
+                }
+            }
+            ("pig" | "horse", 4) => self.use_item(),
+            _ => {}
+        }
+        // after mounting: the keys drive (forward; the boat turns left slowly), `MC_SANDBOX_RIDE_SNEAK` gets off
+        let mounted_at = match mode {
+            "cart" => 10,
+            "boat" => 12,
+            _ => 6,
+        };
+        if t >= mounted_at {
+            let sneak = t >= sneak_at && sneak_at >= 0;
+            let keys = WalkKeys { forward: !sneak, jump: mode == "horse" && t % 30 < 12 && t > mounted_at + 6, sneak, ..Default::default() };
+            self.scripted_keys = Some(keys);
+            if mode == "boat" {
+                self.yaw -= 1.5;
+            }
+            if mode == "pig" || mode == "horse" {
+                // look at the road ahead
+                self.pitch = 8.0;
+            }
+            if mode == "pig" && t > mounted_at + 4 && t % 12 == 0 {
+                // the carrot on a stick lures it (a freshly saddled pig reads a stale speed and stands still until then)
+                self.use_item();
+            }
+            if t % 10 == 0 {
+                let v = self.body.as_ref().and_then(|b| b.base.vehicle);
+                eprintln!("[ride] t={t} camera {:.2} {:.2} {:.2} vehicle={:?} riding={}", self.pos.0, self.pos.1, self.pos.2, v, self.riding());
+            }
+        }
+    }
+
+    /// The frame of the end portal around nine portal blocks at `(px, y, pz)` (the middle), the frames' eyes in.
+    fn build_end_portal(&mut self, px: i32, y: i32, pz: i32) {
+        let Some(w) = self.world.as_mut() else { return };
+        for dx in -2i32..=2 {
+            for dz in -2i32..=2 {
+                let edge = dx.abs() == 2 || dz.abs() == 2;
+                let corner = dx.abs() == 2 && dz.abs() == 2;
+                if corner {
+                    continue;
+                }
+                if edge {
+                    // the frame faces the portal (metadata 0..3: south, west, north, east) with an eye (+4)
+                    let facing = if dz == -2 {
+                        0
+                    } else if dz == 2 {
+                        2
+                    } else if dx == -2 {
+                        3
+                    } else {
+                        1
+                    };
+                    w.set_block_with_metadata(px + dx, y, pz + dz, 120, facing | 4, 3);
+                } else {
+                    w.set_block_with_metadata(px + dx, y, pz + dz, 119, 0, 3);
+                }
+            }
+        }
+    }
+
+    /// `MC_SANDBOX_VEHICLES=portal`: an obsidian frame is lit with flint and steel (the item path), the body walks into the portal
+    /// and arrives in the Nether (the `PortalForcer` builds the other portal); after 20 ticks it walks out of the portal, turns and
+    /// walks in again: back in the overworld. `end`: the same through a ring of end portal frames into the End, where the dragon is
+    /// hit by script. Prints `[travel]` lines.
+    fn scene_travel(&mut self, mode: &str) {
+        let t = self.age - 20;
+        let dim = self.world.as_ref().map_or(0, |w| w.dimension);
+        let mark = self.scene_mark;
+        if t == 0 {
+            let Some((x0, ground, z0)) = self.flat_patch() else { return };
+            self.scene_anchor = Some((x0, ground, z0));
+            let g = ground + 1;
+            if mode == "portal" {
+                let w = self.world.as_mut().unwrap();
+                // an obsidian frame in the x-y plane at z0 + 5: 4 wide, 5 high
+                for dx in 0..4 {
+                    for dy in 0..5 {
+                        let edge = dx == 0 || dx == 3 || dy == 0 || dy == 4;
+                        if edge {
+                            // (the frame's bottom row replaces the floor: its top is level with it)
+                            w.set_block_with_metadata(x0 + dx, ground + dy, z0 + 5, 49, 0, 3);
+                        }
+                    }
+                }
+            } else {
+                self.build_end_portal(x0, g, z0 + 6);
+            }
+            {
+                let mut p = self.player.borrow_mut();
+                p.creative = mode == "portal";
+                p.inv.items[0] = Some(ItemStack::new(259, 1, 0));
+                p.inv.items[1] = Some(ItemStack::new(276, 1, 0));
+                p.select(0);
+            }
+            self.pos = (x0 as f64 + 2.0, g as f64 + 1.62, z0 as f64 + 1.5);
+            self.prev = self.pos;
+            self.yaw = 0.0;
+            self.pitch = 0.0;
+            self.sync_body();
+            self.remesh_now();
+            return;
+        }
+        let Some((x0, ground, z0)) = self.scene_anchor else { return };
+        let g = ground + 1;
+        if t % 10 == 0 && t > 0 {
+            let st = self.body.as_ref().map(|b| (b.base.in_portal, b.base.portal_time, b.base.portal_cooldown, b.abilities.invulnerable, b.living.health));
+            if dim != 0 || std::env::var("MC_SANDBOX_MIRROR").is_ok() {
+                if let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_ref()) {
+                    let (x, y, z) = (b.base.x.floor() as i32, b.base.shape.min_y.floor() as i32, b.base.z.floor() as i32);
+                    let below: Vec<i32> = (0..4).map(|d| w.get_block(x, y - d, z)).collect();
+                    eprintln!("[travel] body feet {:.2} on_ground {} vy {:.3} blocks below {below:?} loaded chunks {} flying {}", b.base.shape.min_y, b.base.on_ground, b.base.velocity_y, w.chunk_map().len(), b.abilities.flying);
+                }
+            }
+            eprintln!("[travel] t={t} dimension {dim} camera {:.2} {:.2} {:.2} portal {st:?} msg={:?}", self.pos.0, self.pos.1, self.pos.2, self.message.as_ref().map(|m| m.0.clone()));
+        }
+        if dim == 0 && mark.is_none() {
+            if mode == "portal" {
+                match t {
+                    2 => self.aim_at((x0 as f64 + 1.5, g as f64 + 1.62 + 0.5, z0 as f64 + 3.0), (x0 as f64 + 1.5, g as f64, z0 as f64 + 5.5)),
+                    4 => self.use_item(),
+                    10 => {
+                        self.pos = (x0 as f64 + 2.0, g as f64 + 1.62, z0 as f64 + 1.5);
+                        self.prev = self.pos;
+                        self.yaw = 0.0;
+                        self.pitch = 0.0;
+                        self.sync_body();
+                    }
+                    _ => {}
+                }
+                if t >= 24 {
+                    self.scripted_keys = Some(WalkKeys { forward: true, ..Default::default() });
+                }
+            } else if t >= 6 {
+                // the player jumps over the ring's frames (0.8125 high) onto the portal blocks
+                self.scripted_keys = Some(WalkKeys { forward: true, jump: t % 12 < 6, ..Default::default() });
+            }
+        }
+        if dim != 0 && mark.is_none() {
+            self.scene_mark = Some(self.age);
+            self.scripted_keys = None;
+            eprintln!("[travel] arrived in dimension {dim} at tick {} (camera {:.2} {:.2} {:.2})", self.age, self.pos.0, self.pos.1, self.pos.2);
+        }
+        let Some(a) = self.scene_mark.map(|m| self.age - m) else { return };
+        if mode == "portal" && dim == -1 {
+            // after the arrival: stand, walk on a little, turn around and walk back into the portal
+            match a {
+                20..=34 => self.scripted_keys = Some(WalkKeys { forward: true, ..Default::default() }),
+                35..=49 => self.scripted_keys = None,
+                50 => {
+                    self.yaw += 180.0;
+                    self.scripted_keys = None;
+                }
+                52..=200 => self.scripted_keys = Some(WalkKeys { forward: true, ..Default::default() }),
+                _ => {}
+            }
+        }
+        if mode == "portal" && dim == 0 && a > 20 {
+            self.scripted_keys = None;
+        }
+        if mode == "end" && dim == 1 {
+            // the dragon and the crystals appear as the chunks around the origin are generated: the body goes to the dragon
+            // (a teleport, at 100 ticks after the arrival), aims at its body and hits it with the sword: `Picked::DragonPart`
+            let dragon = self.find_entity(|e| matches!(e, Entity::PathMob(m) if m.kind == MobKind::EnderDragon));
+            if a == 102 {
+                self.player.borrow_mut().select(1);
+            }
+            if a == 30 && std::env::var("MC_SANDBOX_END_EXIT").is_ok() {
+                // the way out: the exit portal block's touch (the world refuses to place one outside the dragon's death, so the
+                // flag its `onEntityCollision` sets is raised by script)
+                if let Some(w) = self.world.as_mut() {
+                    w.end_portal_hit = true;
+                }
+                self.end_portal_after_tick();
+                eprintln!("[travel] left the End: dimension {}", self.world.as_ref().map_or(99, |w| w.dimension));
+            }
+            if a < 100 {
+                // from the obsidian platform towards the island: the pillars, the crystals, the dragon
+                self.yaw = 90.0;
+                self.pitch = -14.0;
+            }
+            if let Some((did, dp)) = dragon {
+                if a % 20 == 0 {
+                    eprintln!("[travel] dragon {did} at {:.1} {:.1} {:.1}", dp.0, dp.1, dp.2);
+                }
+                if (100..112).contains(&a) && a % 2 == 0 {
+                    let body = self.world.as_ref().and_then(|w| mc_core::world::dragon_part_shape(w, mc_core::world::dragon_part_id(did, 1)));
+                    if let Some((shape, _)) = body {
+                        let c = ((shape.min_x + shape.max_x) / 2.0, (shape.min_y + shape.max_y) / 2.0, (shape.min_z + shape.max_z) / 2.0);
+                        let eye = (c.0, c.1 + 0.5, c.2 - 4.0);
+                        self.aim_at(eye, c);
+                        // the world ticks after this: the next hit is on a new frame; look now
+                        let health = |g: &Game| match g.world.as_ref()?.entity_map.get(&did) {
+                            Some(Entity::PathMob(m)) => Some(m.living.health),
+                            _ => None,
+                        };
+                        let before = health(self);
+                        let picked = self.pick_entity();
+                        eprintln!("[travel] a={a} picked {picked:?} dragon health {before:?}");
+                        if let Some(p) = picked {
+                            self.attack_picked(p);
+                            eprintln!("[travel] after the hit: dragon health {:?}", health(self));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// `MC_SANDBOX_VEHICLES=dragon`: an ender dragon above a crystal that heals it (the beam), pinned in front of the camera.

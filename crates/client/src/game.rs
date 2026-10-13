@@ -31,7 +31,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod dimensions;
 mod scenes;
+mod vehicles;
 
 /// `ClientPlayerInteractionManager.getReach()`: 5 blocks in creative, 4.5 in survival.
 fn reach(creative: bool) -> f64 {
@@ -147,6 +149,27 @@ pub struct Game {
     last_sim_ms: f32,
     /// `MC_SANDBOX_SURVIVAL`: the scripted scenario (hearts, air, death, eat) holds the right button.
     scripted_use: bool,
+    /// The dimensions the body is not in (D169): the overworld, the Nether and the End, one of them in the `world` slot.
+    #[allow(clippy::vec_box)] // (the worlds are swapped with the `world` slot's box)
+    others: Vec<Box<World>>,
+    /// The overworld's time and day time when the body left it, and the tick it left at.
+    overworld_clock: (i64, i64),
+    left_overworld_at: u64,
+    /// The id of the body as an entity of the world (riding, the Nether, the End: see `vehicles.rs`).
+    mirror_id: Option<u64>,
+    /// The keys of the tick as a rider's input, the horse jump bar (`horseJumpTimer`, `horseJumpSize`) and the jump key of the
+    /// last tick.
+    ride_input: vehicles::RideInput,
+    horse_jump_timer: i32,
+    horse_jump_size: f32,
+    last_ride_jump: bool,
+    /// `options.viewDistance` as of the last tick (a new world's renderer needs it).
+    view_distance: i32,
+    /// A scripted scene's patch: x, ground, z; and the tick a scene noted an event (arriving in another dimension).
+    scene_anchor: Option<(i32, i32, i32)>,
+    scene_mark: Option<i32>,
+    /// The scripted scenes hold keys down (`MC_SANDBOX_VEHICLES`): used in place of the real ones.
+    scripted_keys: Option<WalkKeys>,
 }
 
 /// The sandbox's inventory and the body's trade places (and the selected slot goes to the body): done before and after
@@ -238,6 +261,18 @@ impl Game {
             sim_ticks: 0,
             last_sim_ms: 0.0,
             scripted_use: false,
+            others: Vec::new(),
+            overworld_clock: (0, 0),
+            left_overworld_at: 0,
+            mirror_id: None,
+            ride_input: vehicles::RideInput::default(),
+            horse_jump_timer: 0,
+            horse_jump_size: 0.0,
+            last_ride_jump: false,
+            view_distance: ctx.options.view_distance,
+            scripted_keys: None,
+            scene_anchor: None,
+            scene_mark: None,
         }
     }
 
@@ -421,6 +456,7 @@ impl Game {
     /// world's tick, and the re-meshing of what changed.
     /// `paused`: the open screen pauses the game (`shouldPauseGame`); the inventory screens do not.
     pub fn tick(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
+        self.view_distance = ctx.options.view_distance;
         self.reload_renderers(ctx);
         self.sync_levels();
         self.store_container();
@@ -455,7 +491,7 @@ impl Game {
                 }
             }
             None => {
-                for m in render_world::compile_all(&self.view_chunks, &self.atlas, &self.colors, self.fancy, self.ao) {
+                for m in render_world::compile_all(&self.view_chunks, &self.atlas, &self.colors, self.fancy, self.ao, self.sky.dimension != -1 && self.sky.dimension != 1) {
                     self.renderer.replace(m.key, Some(&m));
                 }
             }
@@ -524,7 +560,7 @@ impl Game {
             return;
         }
         let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
-        let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: ctx.ctrl };
+        let keys = self.scripted_keys.unwrap_or(WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: ctx.ctrl });
         self.sneaking = keys.sneak;
         if let Some(w) = self.world.as_mut() {
             // the integrated server's difficulty is the options' (hunger damage, mob damage)
@@ -611,6 +647,13 @@ impl Game {
             self.body = Some(survival::make_body(w, &self.local_name, spawn, creative));
             self.sync_body();
         }
+        // on a vehicle the body does not walk: its keys are the rider's input, the vehicle's tick carries it (D169)
+        if self.riding() {
+            self.set_ride_keys(keys);
+            return;
+        }
+        // the portal step of `Entity.baseTick` is the server's, hoisted before the tick: the rest of the tick may be in the Nether
+        self.portal_before_tick();
         let Some(w) = self.world.as_mut() else { return };
         let Some(b) = self.body.as_mut() else { return };
         if !w.is_chunk_loaded_at((b.base.x.floor() as i32) >> 4, (b.base.z.floor() as i32) >> 4) {
@@ -629,6 +672,8 @@ impl Game {
             return;
         }
         self.pos = (b.base.x, b.base.y, b.base.z);
+        // an end portal block touched in the move: the way into the End, or out of it
+        self.end_portal_after_tick();
     }
 
     /// The body has no health left (`getHealth() <= 0`): the death screen opens.
@@ -1388,9 +1433,13 @@ impl Game {
             return;
         }
         let (cx, cz) = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
-        // chunks around the camera, nearest first, two per tick
+        // chunks around the camera, nearest first, two per tick (more while the area a dimension change left is empty)
+        let max_loads = if self.ticking_area_loaded() { 2 } else { 6 };
         let mut loaded = 0;
-        'load: for r in 0..=VIEW_CHUNKS {
+        // (the other dimensions load what the integrated server's view distance of 10 does: a dragon far from the player ticks
+        // only where the 65 x 65 blocks around it are loaded)
+        let radius = if self.world.as_ref().is_some_and(|w| w.dimension != 0) { 10 } else { VIEW_CHUNKS };
+        'load: for r in 0..=radius {
             for dx in -r..=r {
                 for dz in -r..=r {
                     if dx.abs().max(dz.abs()) != r {
@@ -1408,7 +1457,7 @@ impl Game {
                         return;
                     }
                     loaded += 1;
-                    if loaded == 2 {
+                    if loaded == max_loads {
                         break 'load;
                     }
                 }
@@ -1429,18 +1478,37 @@ impl Game {
         }
         let ticking = self.ticking_area_loaded();
         let eye = self.pos;
+        // riding and the other dimensions: the body is a player entity of the world for the tick (see `vehicles.rs`)
+        // (the spawner and the mobs need the loaded area around a player: until it is, the world ticks without the body)
+        let pid = if self.wants_mirror() && self.body.is_some() && ticking {
+            self.mirror_in()
+        } else {
+            if !self.wants_mirror() {
+                self.drop_player_entity();
+            }
+            None
+        };
         let start = std::time::Instant::now();
         let w = self.world.as_mut().unwrap();
         w.idle_timeout = 0;
         let result = catch_unwind(AssertUnwindSafe(|| {
-            // random ticks need a player; entities do not tick with one (not ported), so it is only there for the tick
-            w.players = if ticking { vec![(eye.0, eye.1 - 1.62, eye.2)] } else { Vec::new() };
+            // random ticks need a player; the entities tick without one in the overworld (a mirrored body is one for them)
+            w.players = if ticking || pid.is_some() { vec![(eye.0, eye.1 - 1.62, eye.2)] } else { Vec::new() };
+            if let Some(id) = pid {
+                w.player_ids = vec![id];
+            }
             w.tick_server();
-            w.players.clear();
+            if pid.is_none() {
+                w.players.clear();
+            }
             w.lightning_strikes.clear();
             w.tick_entities();
         }));
         w.players.clear();
+        w.player_ids.clear();
+        if let Some(id) = pid {
+            self.mirror_out(id);
+        }
         self.last_sim_ms = start.elapsed().as_secs_f32() * 1000.0;
         self.sim_ticks += 1;
         match result {
@@ -1501,7 +1569,7 @@ impl Game {
                 queue.remove(k);
             }
             let w = self.world.as_ref().unwrap();
-            let meshed = render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, &take);
+            let meshed = render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, &take);
             for (key, mesh) in meshed {
                 self.renderer.replace(key, mesh.as_ref());
             }
@@ -1695,11 +1763,17 @@ impl Game {
     /// body's are swapped for the call, so the tool wear, the pickup and the drops act on the one inventory the
     /// player sees. A panic of the port (not ported) is caught and shown.
     fn with_body<R>(&mut self, f: impl FnOnce(&mut World, &mut PlayerEntity, &mut crate::mining::Mining) -> R) -> Option<R> {
+        // (the body is out of the world's entity map while the server acts on it, as `with_player` does)
+        let mirror = self.mirror_id;
+        let book = mirror.and_then(|id| self.world.as_mut()?.entity_map.remove(&id)).map(|e| Self::section_of(&e));
         let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) else { return None };
         swap_inventory(&self.player, b);
         let mining = &mut self.mining;
         let r = catch_unwind(AssertUnwindSafe(|| f(w, b, mining)));
         swap_inventory(&self.player, b);
+        if let (Some(id), Some(book)) = (mirror, book) {
+            self.put_mirror(id, Some(book));
+        }
         match r {
             Ok(v) => Some(v),
             Err(e) => {
@@ -1716,6 +1790,11 @@ impl Game {
     /// Left click: `startMiningBlock` on the targeted block (survival: the crack starts, an instant block goes at once;
     /// creative: the block goes, 5 ticks of cooldown). Holding the button goes on in the tick.
     pub fn break_block(&mut self) {
+        // `ClientPlayerInteractionManager.attack`: an entity under the crosshair (before the block) is hit
+        if let Some(what) = self.pick_entity() {
+            self.attack_picked(what);
+            return;
+        }
         let Some(h) = self.target else { return };
         let creative = self.player.borrow().creative;
         self.with_body(|w, b, m| m.start(w, b, creative, h.x, h.y, h.z, h.face));
@@ -1849,6 +1928,11 @@ impl Game {
                 return;
             }
         }
+        // `interactWithEntity`: carts, boats, pigs, horses, item frames, animals take the click (a villager did above)
+        if let Some(vehicles::Picked::Entity(id)) = self.pick_entity() {
+            self.interact_entity(id);
+            return;
+        }
         // `sendUseItem` (after the block did not take the click): food starts to be eaten
         let blocked = self.target.is_some_and(|h| {
             let hit = self.world.as_mut().map_or(0, |w| w.get_block(h.x, h.y, h.z));
@@ -1857,6 +1941,10 @@ impl Game {
         let food = self.player.borrow().selected_stack().is_some_and(|s| mc_core::world::mining::food(s.id).is_some());
         if food && !blocked && !self.is_dead() {
             self.with_body(|w, b, _m| w.player_start_eating(b));
+        }
+        // a boat on the water ahead, a carrot on a stick, an eye of ender in the air, the thrown items
+        if !blocked && !self.is_dead() && self.body.is_some() && self.use_in_air() {
+            return;
         }
         // a bucket: the server's `BucketItem.startUsing` (mc-core): the liquid ray trace from the eyes, filling from a source,
         // emptying against the face looked at (D145); without a walking body the sandbox's own rule below
@@ -2639,6 +2727,11 @@ impl Game {
                 }
                 if render_gl::has_nv_fog_distance() {
                     gl::Fogi(render_gl::FOG_DISTANCE_MODE_NV, render_gl::EYE_RADIAL_NV as i32);
+                }
+                // `Dimension.isFogThick`: the Nether and the End
+                if self.world.as_ref().is_some_and(|w| w.dimension != 0) || (self.world.is_none() && self.sky.dimension != 0) {
+                    gl::Fogf(gl::FOG_START, var10 * 0.05);
+                    gl::Fogf(gl::FOG_END, var10.min(192.0) * 0.5);
                 }
             }
         }

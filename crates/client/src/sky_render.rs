@@ -122,6 +122,10 @@ impl SkyRenderer {
             self.render_end_sky(ctx);
             return;
         }
+        // (the Nether's dimension is not natural: no sky, no sun, no stars)
+        if env.dimension != 0 {
+            return;
+        }
         let mut t = Tesselator::new();
         let [var3, var4, var5] = env.sky_color(partial);
         unsafe {
