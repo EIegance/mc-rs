@@ -626,6 +626,31 @@ pub struct TameState {
     pub last_head_roll: f32,
     /// `SitGoal.enabledWithOwner`.
     pub sit_enabled: bool,
+    /// Counts the changes of the flags byte (synced data 16): the tracker resends it after a change and back.
+    pub flags_version: u32,
+}
+
+impl TameState {
+    pub fn set_angry(&mut self, v: bool) {
+        if self.angry != v {
+            self.angry = v;
+            self.flags_version += 1;
+        }
+    }
+
+    pub fn set_sitting(&mut self, v: bool) {
+        if self.sitting != v {
+            self.sitting = v;
+            self.flags_version += 1;
+        }
+    }
+
+    pub fn set_tamed(&mut self, v: bool) {
+        if self.tamed != v {
+            self.tamed = v;
+            self.flags_version += 1;
+        }
+    }
 }
 
 impl Default for TameState {
@@ -645,6 +670,7 @@ impl Default for TameState {
             head_roll: 0.0,
             last_head_roll: 0.0,
             sit_enabled: false,
+            flags_version: 0,
         }
     }
 }

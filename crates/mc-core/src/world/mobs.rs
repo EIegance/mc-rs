@@ -2368,6 +2368,12 @@ impl World {
     /// of 1 to 7.
     fn animal_breed(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, mate: u64) {
         let mut child = self.new_animal(ax.kind, 0.0, 0.0, 0.0);
+        if ax.kind == MobKind::Wolf && !ax.tame.owner.trim().is_empty() {
+            // WolfEntity.makeChild: the owner's name, tamed
+            child.tame.owner = ax.tame.owner.clone();
+            child.tame.set_tamed(true);
+            child.living.max_health = 20.0;
+        }
         if ax.kind == MobKind::Sheep {
             let color = |l: &Loot| match l {
                 Loot::Sheep { color, .. } => *color,

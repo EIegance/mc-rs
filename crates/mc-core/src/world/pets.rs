@@ -101,10 +101,10 @@ impl World {
         m.attack_target = target;
         if wolf {
             match target {
-                None => t.angry = false,
+                None => t.set_angry(false),
                 Some(_) => {
                     if !t.tamed {
-                        t.angry = true;
+                        t.set_angry(true);
                     }
                 }
             }
@@ -258,7 +258,7 @@ impl World {
             let tamed = m.living.random.next_int_bounded(3) == 0;
             if tamed {
                 // setTamed(true): the maximum health 20
-                m.tame.tamed = true;
+                m.tame.set_tamed(true);
                 m.living.max_health = 20.0;
                 m.living.max_health_dirty = true;
                 m.old_path = None;
@@ -389,7 +389,7 @@ impl World {
         match goal {
             Goal::Sit => {
                 nav.path = None;
-                ax.tame.sitting = true;
+                ax.tame.set_sitting(true);
             }
             Goal::Pounce { speed, target } => {
                 let t = target.expect("started with a target");
@@ -416,7 +416,7 @@ impl World {
 
     pub(super) fn pets_goal_stop(goal: &mut Goal, nav: &mut super::ai::Navigation, ax: &mut AnimalCtx) {
         match goal {
-            Goal::Sit => ax.tame.sitting = false,
+            Goal::Sit => ax.tame.set_sitting(false),
             Goal::FollowOwner { owner, in_water, .. } => {
                 *owner = None;
                 nav.path = None;

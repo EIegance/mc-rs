@@ -316,7 +316,7 @@ impl Net {
             // WolfEntity.initAttributes: the speed's setBase comes before the health's
             v.push(("generic.movementSpeed", speed));
         }
-        if health != 20.0 && !v.iter().any(|x| x.0 == "generic.maxHealth") {
+        if (health != 20.0 || l.is_wolf) && !v.iter().any(|x| x.0 == "generic.maxHealth") {
             v.push(("generic.maxHealth", health));
         }
         if speed != 0.7f32 as f64 && l.ai_enabled || speed != 0.1f32 as f64 && !l.ai_enabled {
@@ -374,6 +374,8 @@ pub struct Tracked {
     synced: SyncedData,
     /// The item stack version the synced entry has seen.
     item_version: u32,
+    /// A wolf's flags version the synced entry has seen.
+    tame_version: u32,
     /// The attributes changed since the last packet (name, base): `getTracked()`.
     tracked_attrs: Vec<(&'static str, f64)>,
 }
@@ -682,6 +684,10 @@ impl Net {
             synced.register(id, v).unwrap();
         }
         let mut item_version = 0;
+        let tame_version = match e {
+            Entity::PathMob(m) => m.tame.flags_version,
+            _ => 0,
+        };
         if let Entity::Item(it) = e {
             synced.add(10, 5);
             synced.update(10, SyncedValue::Item(Some(net_item(&it.stack))), true);
@@ -726,6 +732,7 @@ impl Net {
             players: JavaHashMap::new(),
             synced,
             item_version,
+            tame_version,
             tracked_attrs,
         };
         self.entity_map.entities.insert(nid, Some(t));
@@ -1004,6 +1011,13 @@ impl Net {
             }
             for (id, v) in current(e) {
                 t.synced.update(id, v, false);
+            }
+            if let Entity::PathMob(m) = e {
+                // the flags byte went through changes since: it is dirty even when it is back at the value it had
+                if m.tame.flags_version != t.tame_version {
+                    t.tame_version = m.tame.flags_version;
+                    t.synced.mark_dirty(16);
+                }
             }
             if let Entity::Item(it) = e {
                 // the entry is the item's own stack: it shows the stack as it is now
