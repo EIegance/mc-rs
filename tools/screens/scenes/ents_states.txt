@@ -1,0 +1,25 @@
+# D170: burning, dying, hurt, a creeper about to blow, sneaking / sprinting poses, stuck at the client's tick state, day light
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+e1=zombie 8.5 4 8.5 yaw=180 onfire=100
+e2=pig 10.5 4 8.5 yaw=180 onfire=100 age=-24000
+e3=player 12.5 4 8.5 yaw=180 onfire=100 held=276
+e4=skeleton 14.5 4 8.5 yaw=180 onfire=100 held=261
+e5=creeper 16.5 4 8.5 yaw=180 fuse=20
+e6=creeper 18.5 4 8.5 yaw=180 fuse=27
+e7=zombie 20.5 4 8.5 yaw=180 death=8
+e8=cow 22.5 4 8.5 yaw=180 death=15
+e9=spider 24.5 4 8.5 yaw=180 death=12
+e10=sheep 10.5 4 5.5 yaw=180 hurt=10 color=3
+e11=villager 13.0 4 5.5 yaw=180 death=5
+e12=enderman 16.0 4 5.5 yaw=180 hurt=10 death=3
+e13=zombie 19.5 4 5.5 yaw=180 pitch=30 head=220 body=150 swing=3.0 amount=1.0
+e14=chicken 22.0 4 5.5 yaw=180 air=1 flap=7 flapspeed=1.0

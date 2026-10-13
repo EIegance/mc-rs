@@ -193,6 +193,9 @@ final class SceneEntities {
         e.ticks = s.i("ticks", 100);
         e.onGround = !s.b("air");
         e.fallDistance = 0.0F;
+        if (s.has("onfire")) {
+            set(e, "onFireTimer", s.i("onfire", 0));
+        }
         if (e instanceof LivingEntity) {
             LivingEntity l = (LivingEntity) e;
             l.bodyYaw = l.lastBodyYaw = s.f("body", yaw);

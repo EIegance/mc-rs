@@ -1,0 +1,21 @@
+# D170: fast graphics: no shadows, flat dropped items as billboards
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=25
+pitch=12
+time=6000
+weather=clear
+wait=200
+opt.fancyGraphics=false
+e1=item 11.0 4.1 7.0 id=276 count=1 age=40 hover=3.5
+e2=item 12.5 4.1 7.0 id=260 count=10 age=50 hover=4.5
+e3=item 14.0 4.1 7.0 id=17 count=45 age=60 hover=5.5
+e4=item 15.5 4.1 7.0 id=298 count=3 age=100 hover=3.2
+e5=pig 17.0 4 7.0 yaw=180
+e6=zombie 19.0 4 7.0 yaw=180 held=267
+e7=xporb 20.5 4.6 7.0 xp=17 rt=20
+e8=snowball 21.5 4.5 7.0
+e9=arrow 22.5 4.4 7.0 yaw=30 pitch=20

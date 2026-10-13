@@ -25,6 +25,13 @@ import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.PrimedTntEntity;
 import net.minecraft.entity.decoration.PaintingEntity;
 import net.minecraft.entity.projectile.ArrowEntity;
+import net.minecraft.entity.projectile.EggEntity;
+import net.minecraft.entity.projectile.EnderPearlEntity;
+import net.minecraft.entity.projectile.ExperienceBottleEntity;
+import net.minecraft.entity.projectile.FireballEntity;
+import net.minecraft.entity.projectile.PotionEntity;
+import net.minecraft.entity.projectile.SmallFireballEntity;
+import net.minecraft.entity.projectile.SnowballEntity;
 import net.minecraft.entity.living.mob.passive.animal.HorseBaseEntity;
 import net.minecraft.entity.living.player.PlayerEntity;
 import net.minecraft.entity.living.mob.passive.animal.CowEntity;
@@ -84,6 +91,20 @@ final class SceneKinds {
                 return new SquidEntity(w);
             case "bat":
                 return new BatEntity(w);
+            case "snowball":
+                return new SnowballEntity(w, s.x, s.y, s.z);
+            case "egg":
+                return new EggEntity(w, s.x, s.y, s.z);
+            case "pearl":
+                return new EnderPearlEntity(w, s.x, s.y, s.z);
+            case "xpbottle":
+                return new ExperienceBottleEntity(w, s.x, s.y, s.z);
+            case "potion":
+                return new PotionEntity(w, s.x, s.y, s.z, s.i("potion", 16385));
+            case "fireball":
+                return new FireballEntity(w, s.x, s.y, s.z, 0.1, 0.0, 0.0);
+            case "smallfireball":
+                return new SmallFireballEntity(w, s.x, s.y, s.z, 0.1, 0.0, 0.0);
             case "item":
                 return new ItemEntity(w, s.x, s.y, s.z, new ItemStack(s.i("id", 1), s.i("count", 1), s.i("dmg", 0)));
             case "xporb":

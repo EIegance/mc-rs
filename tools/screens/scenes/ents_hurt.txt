@@ -1,0 +1,32 @@
+# D170: every kind hurt (the red overlay pass and the decoration layers it redraws), day light
+world=ents
+seed=1
+x=16.5
+y=7.0
+z=-3.0
+yaw=0
+pitch=12
+time=6000
+weather=clear
+wait=200
+e1=pig 6.5 4 7.0 yaw=180 hurt=10 saddled=1
+e2=sheep 8.5 4 7.0 yaw=180 hurt=10 color=5
+e3=wolf 10.5 4 7.0 yaw=180 hurt=10 tamed=1 collar=3 wet=1 shake=0.5
+e4=spider 12.5 4 7.0 yaw=180 hurt=10
+e5=enderman 14.5 4 7.0 yaw=180 hurt=10
+e6=slime 16.5 4 7.0 yaw=180 hurt=10 size=2
+e7=creeper 18.5 4 7.0 yaw=180 hurt=10 powered=1
+e8=zombie 20.5 4 7.0 yaw=180 hurt=10 helmet=310 chest=311 legs=312 boots=313 held=276
+e9=skeleton 22.5 4 7.0 yaw=180 hurt=10 helmet=302 held=261
+e10=player 24.5 4 7.0 yaw=180 hurt=10 helmet=314 chest=315 legs=316 boots=317 held=283
+e11=villager 6.5 4 11.0 yaw=180 hurt=10 profession=2
+e12=irongolem 9.5 4 11.0 yaw=180 hurt=10
+e13=snowgolem 12.0 4 11.0 yaw=180 hurt=10
+e14=magmacube 14.5 4 11.0 yaw=180 hurt=10 size=2
+e15=blaze 17.0 4 11.0 yaw=180 hurt=10
+e16=horse 20.0 4 11.0 yaw=180 hurt=10 flags=6 armor=2 variant=258
+e17=cow 23.0 4 11.0 yaw=180 hurt=10
+e18=chicken 25.0 4 11.0 yaw=180 hurt=10
+e19=ghast 16.0 8 18.0 yaw=180 hurt=10
+e20=squid 8.0 6 15.0 yaw=180 hurt=10
+e21=bat 12.0 6 15.0 yaw=180 hurt=10

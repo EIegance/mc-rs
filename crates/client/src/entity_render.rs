@@ -1005,6 +1005,44 @@ fn draw_overlay_layers(r: &mut Renderers, k: &Kind, a: &Anim, eq: &Equip, color:
     match k {
         Kind::Pig { saddled: true } => r.pig_saddle.render(a, SCALE),
         Kind::Sheep { sheared: false, .. } => r.sheep_fur.render(a, SCALE),
+        Kind::Spider => {
+            // SpiderRenderer.bindTexture(0): additive blending, the lightmap coordinate ''; the colour is the overlay's
+            unsafe {
+                gl::Enable(gl::BLEND);
+                gl::Disable(gl::ALPHA_TEST);
+                gl::BlendFunc(gl::ONE, gl::ONE);
+                gl::DepthMask(gl::TRUE);
+            }
+            render_gl::set_lightmap_coords(61680.0, 0.0);
+            unsafe { gl::Color4f(color[0], color[1], color[2], color[3]) };
+            r.spider_eyes.render(a, SCALE);
+        }
+        Kind::Enderman { .. } => {
+            // EndermanRenderer.bindTexture(0): additive blending (lighting off while set, on when drawn)
+            unsafe {
+                gl::Enable(gl::BLEND);
+                gl::Disable(gl::ALPHA_TEST);
+                gl::BlendFunc(gl::ONE, gl::ONE);
+                gl::DepthMask(gl::TRUE);
+            }
+            render_gl::set_lightmap_coords(61680.0, 0.0);
+            unsafe { gl::Color4f(color[0], color[1], color[2], color[3]) };
+            r.enderman.render(a, SCALE);
+        }
+        Kind::Slime { .. } => {
+            // SlimeRenderer.bindTexture: layer 0 the shell (blending on), layer 1 ends it (blending off, white)
+            unsafe {
+                gl::Enable(GL_NORMALIZE);
+                gl::Enable(gl::BLEND);
+                gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+                gl::Color4f(color[0], color[1], color[2], color[3]);
+            }
+            r.slime_outer.render(SCALE);
+            unsafe {
+                gl::Disable(gl::BLEND);
+                gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            }
+        }
         Kind::Wolf(w) => {
             // layers 0 (wet) and 1 (collar) bind a texture: both are drawn again in the overlay colour
             for drawn in [w.wet, w.tamed] {
@@ -1963,7 +2001,7 @@ fn render_thrown(ctx: &mut Ctx, t: &mc_core::entity::ThrownEntity, d: (f64, f64,
         mc_core::entity::ThrownKind::Snowball => "snowball",
         mc_core::entity::ThrownKind::Egg => "egg",
         // (D141: the ender pearl's sprite; the only client change of that slice, forced by the enum)
-        mc_core::entity::ThrownKind::EnderPearl => "enderpearl",
+        mc_core::entity::ThrownKind::EnderPearl => "ender_pearl",
         // (D162: the splash potion's bottle)
         mc_core::entity::ThrownKind::Potion => "potion_bottle_splash",
         // (D165: the experience bottle's sprite)

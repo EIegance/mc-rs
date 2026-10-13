@@ -1,0 +1,24 @@
+# D170: mobs at night by torch light (the lightmap's block light at entities)
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=18000
+weather=clear
+wait=200
+e1=pig 9.5 4 6.5 yaw=180
+e2=cow 12.0 4 6.5 yaw=180
+e3=sheep 14.5 4 6.5 yaw=180 color=11
+e4=zombie 17.0 4 6.5 yaw=180 held=267
+e5=skeleton 19.5 4 6.5 yaw=180 held=261
+e6=creeper 22.0 4 6.5 yaw=180
+e7=spider 24.5 4 6.5 yaw=180
+e8=villager 10.5 4 10.0 yaw=180 profession=1
+e9=wolf 13.0 4 10.0 yaw=180 tamed=1
+e10=player 15.5 4 10.0 yaw=180 helmet=306 chest=307 held=257
+e11=item 18.0 4.1 10.0 id=276 age=40 hover=1.0
+e12=xporb 19.5 4.6 10.0 xp=17 rt=20
+e13=blaze 22.0 4 10.0 yaw=180

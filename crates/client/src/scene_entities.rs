@@ -108,6 +108,24 @@ fn make(w: &mut World, s: &Spec) -> Entity {
         "squid" => animal(w, MobKind::Squid),
         "bat" => Entity::Bat(w.new_bat(x, y, z)),
         "horse" => animal(w, MobKind::Horse),
+        "snowball" | "egg" | "pearl" | "xpbottle" | "potion" => {
+            use mc_core::entity::ThrownKind;
+            let kind = match s.kind.as_str() {
+                "snowball" => ThrownKind::Snowball,
+                "egg" => ThrownKind::Egg,
+                "pearl" => ThrownKind::EnderPearl,
+                "xpbottle" => ThrownKind::XpBottle,
+                _ => ThrownKind::Potion,
+            };
+            let mut t = mc_core::entity::ThrownEntity::new(kind, x, y, z, 0);
+            t.potion = s.i("potion", 16385);
+            Entity::Thrown(t)
+        }
+        "fireball" | "smallfireball" => {
+            let mut f = mc_core::entity::FireballEntity::new(s.kind == "smallfireball", 0);
+            f.base.set_position(x, y, z);
+            Entity::Fireball(f)
+        }
         "item" => Entity::Item(mc_core::entity::ItemEntity::new(x, y, z, ItemStack::new(s.i("id", 1), s.i("count", 1), s.i("dmg", 0)))),
         "xporb" => Entity::XpOrb(mc_core::entity::XpOrbEntity::new(x, y, z, s.i("xp", 1), 0)),
         "arrow" => Entity::Arrow(mc_core::entity::ArrowEntity::new(x, y, z, 0)),
@@ -201,6 +219,13 @@ fn pin(e: &mut Entity, s: &Spec) {
         b.ticks = s.i("ticks", 100);
         b.on_ground = !s.b("air");
         b.fall_distance = 0.0;
+        if s.has("onfire") {
+            b.on_fire_timer = s.i("onfire", 0);
+        }
+    }
+    if let Entity::Fireball(f) = e {
+        // ProjectileEntity.tick: setOnFireFor(1) every tick
+        f.base.on_fire_timer = 20;
     }
     let l = match e {
         Entity::PathMob(m) => Some(&mut m.living),
