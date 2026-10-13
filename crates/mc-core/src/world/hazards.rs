@@ -88,9 +88,39 @@ impl World {
         }
     }
 
+    /// The portal part of `Entity.baseTick` (the nether is allowed; nothing is ridden): inside a portal the time
+    /// counts up and, at `getMaxNetherPortalTime()` (80; 0 when invulnerable; 0 for other entities), `changeDimension`
+    /// is due (the return value; the cooldown is set); outside it decays by 4. The cooldown counts down.
+    pub fn portal_step(e: &mut crate::entity::EntityBase, invulnerable: bool) -> bool {
+        let max = if e.portal_player && !invulnerable { 80 } else { 0 };
+        let mut change = false;
+        if e.in_portal {
+            let t = e.portal_time;
+            e.portal_time += 1;
+            if t >= max {
+                e.portal_time = max;
+                e.portal_cooldown = e.portal_cooldown_len();
+                change = true;
+            }
+            e.in_portal = false;
+        } else {
+            if e.portal_time > 0 {
+                e.portal_time -= 4;
+            }
+            if e.portal_time < 0 {
+                e.portal_time = 0;
+            }
+        }
+        if e.portal_cooldown > 0 {
+            e.portal_cooldown -= 1;
+        }
+        change
+    }
+
     /// `PlayerEntity.baseTick` as the server runs it: `Entity.baseTick` (burning, lava, the void) and
     /// `LivingEntity.baseTick` (suffocation, drowning, the timers), each damage through `player_take_damage`.
     pub(super) fn player_base_tick(&mut self, p: &mut PlayerEntity) {
+        let p_invulnerable = p.abilities.invulnerable;
         {
             let (e, l) = (&mut p.base, &mut p.living);
             l.last_attack_animation_progress = l.attack_animation_progress;
@@ -99,8 +129,17 @@ impl World {
             l.last_y = e.y;
             l.last_z = e.z;
             l.last_pitch = l.pitch;
-            l.last_yaw = e.yaw;
-            // (portal: not in one; cooldown 0. Not sprinting.)
+            if !self.portal_step_done {
+                l.last_yaw = e.yaw;
+            }
+            // the portal timers (`changeDimension` itself is the network layer's, hoisted before the tick:
+            // `portal_step_done`). Not sprinting.
+            if self.portal_step_done {
+                self.portal_step_done = false;
+            } else {
+                let change = Self::portal_step(e, p_invulnerable);
+                assert!(!change, "a player changing dimension outside the server's tick is not ported");
+            }
             self.living_check_water_pub(e, l);
         }
         if p.base.on_fire_timer > 0 {
@@ -221,6 +260,10 @@ impl World {
                 }
                 HazardOp::Fire => {
                     self.player_take_damage(p, PlayerDamage::Fire, 1.0);
+                }
+                HazardOp::Portal => {
+                    let (lx, lz) = (p.living.last_x, p.living.last_z);
+                    p.base.on_portal_collision(lx, lz);
                 }
                 HazardOp::Fizz => {
                     let r = &p.living.random;

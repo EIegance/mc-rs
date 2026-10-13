@@ -510,6 +510,7 @@ impl World {
         a.base.set_position(x, y, z);
         let mut damage = Vec::new();
         self.check_block_collisions(&mut a.base, &mut damage); // damage does nothing to an arrow
+        assert!(!damage.contains(&crate::entity::HazardOp::Portal), "an arrow touching a nether portal is not ported");
     }
 
     /// `Entity.baseTick` for an arrow (as for throwables).

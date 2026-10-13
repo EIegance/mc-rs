@@ -187,7 +187,9 @@ impl World {
         l.last_z = e.z;
         l.last_pitch = l.pitch;
         l.last_yaw = e.yaw;
-        // (portal: not in one; cooldown 0. Not sprinting.)
+        // the portal timers (a mob that stood in a portal would change dimension: not ported). Not sprinting.
+        let change = Self::portal_step(e, false);
+        assert!(!change, "a mob changing dimension is not ported");
         self.living_check_water(e, l);
         if e.on_fire_timer > 0 {
             // not immune to fire: 1 damage (ON_FIRE, bypasses armor) every 20 ticks
@@ -1020,7 +1022,11 @@ impl World {
             }
             return;
         }
-        for _ in damage {
+        for op in damage {
+            if op == crate::entity::HazardOp::Portal {
+                // PortalBlock.onEntityCollision on a mob: its baseTick would change its dimension
+                panic!("a mob touching a nether portal is not ported");
+            }
             Self::living_take_damage(self, e, l, 1.0, false, false, None);
         }
         if fizz {

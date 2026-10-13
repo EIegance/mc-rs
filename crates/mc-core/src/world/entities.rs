@@ -543,7 +543,9 @@ impl World {
         Self::entity_check_fall(e, m.dy);
         Self::move_zero_velocity(e, &m);
         assert!(!makes_steps, "step sounds / onSteppedOn not ported");
-        self.move_tail(e, false)
+        let r = self.move_tail(e, false);
+        assert!(!r.0.contains(&crate::entity::HazardOp::Portal), "a non-living entity touching a nether portal is not ported");
+        r
     }
 
     /// `Entity.move` with `noClip`: the box moved, the position from it.
@@ -1264,7 +1266,9 @@ impl World {
                         id @ (70 | 72 | 147 | 148) => self.plate_entity_collision(id, x, y, z),
                         132 => self.tripwire_entity_collision(x, y, z),
                         143 => self.button_entity_collision(143, x, y, z),
-                        id @ (28 | 90 | 119) => {
+                        // PortalBlock.onEntityCollision: onPortalCollision (nothing rides it, it rides nothing)
+                        90 => damage.push(crate::entity::HazardOp::Portal),
+                        id @ (28 | 119) => {
                             panic!("an entity touching block {id} (onEntityCollision) is not ported")
                         }
                         77 => {} // stone button: only wooden ones (143) react

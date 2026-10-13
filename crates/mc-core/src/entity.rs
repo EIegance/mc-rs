@@ -207,6 +207,13 @@ pub struct EntityBase {
     pub invulnerable: bool,
     pub portal_cooldown: i32,
     pub dimension: i32,
+    /// `inPortal`, `portalTime` and `facing` (`getLastPortalFacing`: the side the entity first touched a portal from),
+    /// and whether this is a player (`getMaxNetherPortalTime` 80, or 0 when invulnerable; `getPortalCooldown` 10;
+    /// other entities 0 and 900).
+    pub in_portal: bool,
+    pub portal_time: i32,
+    pub facing: i32,
+    pub portal_player: bool,
     pub yaw: f32,
     pub first_tick: bool,
     /// `inChunk`, `chunkX`, `chunkY` (the section, clamped to 0..15 when added), `chunkZ`.
@@ -277,6 +284,10 @@ impl EntityBase {
             invulnerable: false,
             portal_cooldown: 0,
             dimension: 0,
+            in_portal: false,
+            portal_time: 0,
+            facing: 0,
+            portal_player: false,
             yaw: 0.0,
             first_tick: true,
             in_chunk: false,
@@ -318,6 +329,41 @@ impl EntityBase {
         };
         e.set_position(0.0, 0.0, 0.0);
         e
+    }
+
+    /// `Entity.getPortalCooldown`: 10 for a player, 900 for the rest.
+    pub fn portal_cooldown_len(&self) -> i32 {
+        if self.portal_player {
+            10
+        } else {
+            900
+        }
+    }
+
+    /// `Entity.onPortalCollision` (nothing rides it and it rides nothing): a cooldown still running is renewed; else
+    /// the entity is in a portal, facing the side it came from (`last_x`, `last_z`: `lastX`, `lastZ`; set when it first
+    /// touches the portal).
+    pub fn on_portal_collision(&mut self, last_x: f64, last_z: f64) {
+        if self.portal_cooldown > 0 {
+            self.portal_cooldown = self.portal_cooldown_len();
+        } else {
+            let (dx, dz) = (last_x - self.x, last_z - self.z);
+            if !self.in_portal {
+                // Facings.fromRelativePosition
+                self.facing = if (dx as f32).abs() > (dz as f32).abs() {
+                    if dx > 0.0 {
+                        1
+                    } else {
+                        3
+                    }
+                } else if dz > 0.0 {
+                    2
+                } else {
+                    0
+                };
+            }
+            self.in_portal = true;
+        }
     }
 
     /// `setSize(width, height)` before the first tick (the growing case's `move` only runs after it).
@@ -1245,6 +1291,8 @@ pub enum HazardOp {
     Fire,
     /// A burning entity put out by water or rain: the fizz sound.
     Fizz,
+    /// `PortalBlock.onEntityCollision`: `onPortalCollision()` (needs the `lastX` / `lastZ` the entity code has).
+    Portal,
 }
 
 /// One `DamageRecord` of the `DamageTracker`: the source, when, the health before, the damage, where a fall started

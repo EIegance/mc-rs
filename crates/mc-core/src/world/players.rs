@@ -89,6 +89,7 @@ impl World {
         let f2 = self.math_random.next_double() as f32 * 12398.0f32;
         base.yaw = (self.math_random.next_double() * PI_F * 2.0) as f32;
         base.step_height = 0.5;
+        base.portal_player = true;
         let mut living = LivingBase::new(20.0, base.yaw, f1, f2, self.entity_randoms);
         living.ai_enabled = false;
         // step, swim and fall sounds (to the other players)

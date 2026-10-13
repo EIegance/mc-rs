@@ -1,8 +1,8 @@
 //! `FireBlock`, bug-for-bug: `onAdded` (the tick delay draws `World.random`), `neighborChanged`, and `tick`
 //! (ageing, burning neighbours by their burn chance, spreading into air next to flammable blocks with the age-scaled
 //! chance; rain, humidity and difficulty included). Vanilla's typo is kept: one rain check of the spread uses the
-//! fire's z instead of the target's. TNT reached by fire is primed (D52). Not ported (panics): a fire completing a nether
-//! portal frame. The `doFireTick` gamerule and the difficulty are the defaults (on, 1).
+//! fire's z instead of the target's. TNT reached by fire is primed (D52). A fire on obsidian completing a nether
+//! portal frame makes the portal (portal.rs). The `doFireTick` gamerule and the difficulty are the defaults (on, 1).
 
 use super::*;
 
@@ -57,53 +57,17 @@ impl World {
             || self.fire_is_flammable(x, y, z + 1)
     }
 
-    /// `FireBlock.onAdded` (overworld): a portal check on obsidian (not ported), else gone without support, else a
-    /// tick in `30 + World.random.nextInt(10)`.
+    /// `FireBlock.onAdded`: on obsidian (outside the End) a complete frame becomes a nether portal (`PortalBlock.create`);
+    /// else the fire is gone without support, else it ticks in `30 + World.random.nextInt(10)`.
     pub(super) fn fire_on_added(&mut self, x: i32, y: i32, z: i32) {
-        if self.get_block(x, y - 1, z) == OBSIDIAN {
-            assert!(!self.portal_frame_complete(x, y, z), "a nether portal would be created: portals are not ported yet");
-        }
-        if !self.has_solid_top(x, y - 1, z) && !self.fire_has_flammable_neighbor(x, y, z) {
-            self.set_block_with_metadata(x, y, z, 0, 0, 3);
-        } else {
-            let d = 30 + self.random.next_int_bounded(10);
-            self.schedule_tick(x, y, z, FIRE, d, 0);
-        }
-    }
-
-    /// `PortalBlock.create`'s checks (reads only): an obsidian frame around a 2x3 opening along x or z, holding only
-    /// air or fire. True means vanilla would fill it with portal blocks.
-    fn portal_frame_complete(&mut self, mut x: i32, y: i32, mut z: i32) -> bool {
-        let (mut dx, mut dz) = (0, 0);
-        if self.get_block(x - 1, y, z) == OBSIDIAN || self.get_block(x + 1, y, z) == OBSIDIAN {
-            dx = 1;
-        }
-        if self.get_block(x, y, z - 1) == OBSIDIAN || self.get_block(x, y, z + 1) == OBSIDIAN {
-            dz = 1;
-        }
-        if dx == dz {
-            return false;
-        }
-        if self.get_block(x - dx, y, z - dz) == 0 {
-            x -= dx;
-            z -= dz;
-        }
-        for i in -1..=2 {
-            for j in -1..=3 {
-                let edge = i == -1 || i == 2 || j == -1 || j == 3;
-                if (i != -1 && i != 2) || (j != -1 && j != 3) {
-                    let b = self.get_block(x + dx * i, y + j, z + dz * i);
-                    if edge {
-                        if b != OBSIDIAN {
-                            return false;
-                        }
-                    } else if b != 0 && b != FIRE {
-                        return false;
-                    }
-                }
+        if self.dimension > 0 || self.get_block(x, y - 1, z) != OBSIDIAN || !self.portal_create(x, y, z) {
+            if !self.has_solid_top(x, y - 1, z) && !self.fire_has_flammable_neighbor(x, y, z) {
+                self.set_block_with_metadata(x, y, z, 0, 0, 3);
+            } else {
+                let d = 30 + self.random.next_int_bounded(10);
+                self.schedule_tick(x, y, z, FIRE, d, 0);
             }
         }
-        true
     }
 
     /// `FireBlock.neighborChanged`.

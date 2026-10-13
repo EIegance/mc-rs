@@ -79,6 +79,7 @@ impl World {
     pub(super) fn random_tick_block(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
         match id {
             LEAVES => self.leaves_tick(x, y, z),
+            90 => self.portal_tick(x, y, z),
             GRASS | MYCELIUM => self.grass_tick(id, x, y, z),
             // PlantBlock.tick -> canSurviveOrBreak (flowers, tall grass, dead bush, mushrooms have their own)
             31 | 32 | 37 | 38 | 111 => self.plant_survive_or_break(id, x, y, z),
