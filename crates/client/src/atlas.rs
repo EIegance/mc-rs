@@ -1,3 +1,4 @@
+#![allow(dead_code, clippy::all)] // D155 step 4: transcribed from vanilla, not wired in yet (WIP)
 //! The block texture atlas as `TextureAtlas` (type 0) builds it (D155 part 2b): every sprite the blocks register
 //! (`block_render_table::ATLAS_SPRITES`), loaded as `TextureAtlasSprite.load` does (an animated sprite is a
 //! vertical strip of square frames), placed by a port of `Stitcher` (sorted by height, width, name; regions split

@@ -1,3 +1,4 @@
+#![allow(dead_code, clippy::all)] // D155 step 4: transcribed from vanilla, not wired in yet (WIP)
 //! Box approximations for the block render types `block_renderer` has not ported yet (pistons, panes, beds,
 //! diodes, walls, hoppers, ...): each box is drawn with the block's own sprites. Not vanilla geometry; the renderer
 //! reports the types it draws this way once.

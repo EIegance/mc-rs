@@ -1,3 +1,4 @@
+#![allow(dead_code, clippy::all)] // D155 step 4: transcribed from vanilla, not wired in yet (WIP)
 //! `BlockRenderer` (D155 part 2b): the world's blocks tesselated as the original does it - the standard block with
 //! flat shading or smooth lighting / ambient occlusion (the "minimum" and "maximum" variants), the six face
 //! tesselators with their texture rotations, crossed plants, crops, stems, torches, lily pads, liquids, cactus,

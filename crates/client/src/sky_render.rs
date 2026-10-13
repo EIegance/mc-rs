@@ -1,3 +1,4 @@
+#![allow(clippy::precedence, clippy::all)]
 //! `WorldRenderer.renderSky` and `renderClouds` / `renderFancyClouds` (D155 part 2b): the sky plane at y 16 and the
 //! dark plane at y -16 (display lists built as the constructor does), the sunrise fan, the sun, the moon's phase,
 //! the stars from `Random(10842)`, the void box below the horizon, and the clouds at the dimension's cloud height.

@@ -1,3 +1,4 @@
+#![allow(clippy::manual_clamp)] // vanilla comparison chains, kept (NaN semantics differ from clamp)
 //! The world's sky state as the renderer reads it (`World.getTimeOfDay`, `calculateAmbientLight`, `getSkyColor`,
 //! `getFogColor`, `getCloudColor`, `getStarBrightness`, `Dimension.getSunriseColor`, `Biome.getSkyColor` with
 //! Java's `Color.HSBtoRGB`), and `GameRenderer.updateLightMap` (D155 part 2b). Float math as the original: `float`

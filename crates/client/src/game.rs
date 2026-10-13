@@ -2561,7 +2561,7 @@ impl Game {
             self.chunk_at(x >> 4, z >> 4).map_or((0, 0), |c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15)))
         };
         let (mut id, meta) = at(x, y, z);
-        if matches!(id, 8 | 9 | 10 | 11) {
+        if (8..=11).contains(&id) {
             let state = if meta >= 8 { 0 } else { meta };
             let var6 = (state + 1) as f32 / 9.0 - 0.11111111;
             let var7 = (y + 1) as f32 - var6;
