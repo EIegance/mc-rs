@@ -52,6 +52,7 @@ mod old_ai;
 mod combat;
 mod targets;
 mod fire;
+pub mod effects;
 pub mod pistons;
 mod random_ticks;
 pub use tick::Weather;
@@ -228,6 +229,10 @@ pub enum EntityEvent {
     /// `ServerPlayerEntity.trySleep` succeeded: the `PlayerSleepPacket` to the trackers, the teleport, the packet again
     /// to the player.
     Sleep { player: u64, x: i32, y: i32, z: i32, px: f64, py: f64, pz: f64, yaw: f32, pitch: f32 },
+    /// `ServerPlayerEntity.onStatusEffectApplied / Upgraded`: an `EntityStatusEffectPacket` (41) to the player itself.
+    SelfEffect { player: u64, effect: i8, amplifier: i8, duration: i16 },
+    /// `ServerPlayerEntity.onStatusEffectRemoved`: an `EntityRemoveStatusEffectPacket` (42) to the player itself.
+    SelfEffectRemoved { player: u64, effect: i8 },
 }
 
 /// What an `ExplosionPacket` carries: the position, the power, the destroyed blocks and the velocity change of each

@@ -127,7 +127,7 @@ impl World {
         }
         let invulnerable = p.abilities.invulnerable;
         if p.living.is_alive(&p.base) && self.is_submerged_in_water(&p.base, &p.living) {
-            if !invulnerable {
+            if !invulnerable && !p.living.has_effect(super::effects::WATER_BREATHING) {
                 // updateBreathUnderwater (no respiration, no water breathing): one less per tick; at -20 the air is
                 // reset, 8 bubbles' positions are drawn (3 float differences each) and DROWN 2 hurts
                 p.living.breath -= 1;
@@ -173,7 +173,8 @@ impl World {
                 l.last_attacked_time = e.ticks;
             }
         }
-        // (no status effects: their synced data only)
+        self.player_tick_effects(p);
+        let (e, l) = (&mut p.base, &mut p.living);
         l.last_total_walk_distance = l.total_walk_distance;
         l.last_body_yaw = l.body_yaw;
         l.last_head_yaw = l.head_yaw;

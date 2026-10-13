@@ -69,6 +69,12 @@ impl World {
         if speed > 1.0f32 && held.is_some_and(|h| h.nbt.is_some()) {
             panic!("enchanted tools are not ported");
         }
+        if let Some(amp) = p.living.effect_amplifier(super::effects::HASTE) {
+            speed *= 1.0f32 + (amp + 1) as f32 * 0.2f32;
+        }
+        if let Some(amp) = p.living.effect_amplifier(super::effects::MINING_FATIGUE) {
+            speed *= 1.0f32 - (amp + 1) as f32 * 0.2f32;
+        }
         if self.player_submerged_in_water(p) {
             speed /= 5.0f32;
         }
@@ -1346,6 +1352,8 @@ pub enum PlayerDamage {
     Starve,
     /// `DamageSource.CACTUS`: armour applies.
     Cactus,
+    /// `DamageSource.MAGIC` (poison): bypasses armour (no exhaustion).
+    Magic,
 }
 
 impl PlayerDamage {
@@ -1367,12 +1375,18 @@ impl PlayerDamage {
             PlayerDamage::Drown => "drown",
             PlayerDamage::Starve => "starve",
             PlayerDamage::Cactus => "cactus",
+            PlayerDamage::Magic => "magic",
         }
     }
 
     /// `DamageSource.bypassesArmor()` (those also have exhaustion 0 instead of 0.3).
     pub fn bypasses_armor(self) -> bool {
-        matches!(self, PlayerDamage::OutOfWorld | PlayerDamage::Fall | PlayerDamage::OnFire | PlayerDamage::InWall | PlayerDamage::Drown | PlayerDamage::Starve)
+        matches!(self, PlayerDamage::OutOfWorld | PlayerDamage::Fall | PlayerDamage::OnFire | PlayerDamage::InWall | PlayerDamage::Drown | PlayerDamage::Starve | PlayerDamage::Magic)
+    }
+
+    /// `DamageSource.isFire()`.
+    pub fn is_fire(self) -> bool {
+        matches!(self, PlayerDamage::Fire | PlayerDamage::OnFire | PlayerDamage::Lava)
     }
 
     /// `source.getAttacker()`: the attacking entity's id (the mob, the arrow's shooter, the explosion's source).
@@ -1429,6 +1443,10 @@ impl World {
         self.entity_notify(EntityEvent::Stat { player: id, stat: 2021, amount: (amount * 10.0f32 + 0.5f32).floor() as i32 });
         let l = &mut p.living;
         l.far_from_player_ticks = 0;
+        // LivingEntity.takeDamage: fire resistance
+        if source.is_fire() && l.has_effect(super::effects::FIRE_RESISTANCE) {
+            return false;
+        }
         l.walk_animation_speed = 1.5;
         let mut fresh = true;
         if l.invulnerable_timer as f32 > 20.0f32 / 2.0f32 {
@@ -1517,7 +1535,12 @@ impl World {
             self.player_damage_armor(p, damage);
             damage = f / 25.0f32;
         }
-        // the effects and enchantment protection: none (its static Random's nextInt(1) is unobservable)
+        // getDamageAfterEffectsAndEnchantments: resistance; the enchantment protection is none (its static Random's
+        // nextInt(1) is unobservable)
+        damage = p.living.damage_after_resistance(source == PlayerDamage::OutOfWorld, damage);
+        if damage <= 0.0f32 {
+            damage = 0.0f32;
+        }
         let l = &mut p.living;
         let rest = (damage - l.absorption).max(0.0);
         l.absorption = (l.absorption - (damage - rest)).max(0.0);
@@ -1573,13 +1596,15 @@ impl World {
 
 
 /// `FoodItem`s: (item, hunger points, saturation modifier, status effect, effect chance, always edible). The stew (282,
-/// `StewItem`: a FoodItem 6 / 0.6F that leaves a bowl, see `player_finish_using`) is in; the golden apple is left out.
-const FOODS: [(i32, i32, f32, i32, f32, bool); 21] = [
+/// `StewItem`: a FoodItem 6 / 0.6F that leaves a bowl, see `player_finish_using`) and the golden apple (322, D148) are in.
+const FOODS: [(i32, i32, f32, i32, f32, bool); 22] = [
     (260, 4, 0.3, 0, 0.0, false),
     (282, 6, 0.6, 0, 0.0, false),
     (297, 5, 0.6, 0, 0.0, false),
     (319, 3, 0.3, 0, 0.0, false),
     (320, 8, 0.8, 0, 0.0, false),
+    // GoldenAppleItem 4 / 1.2F, always edible; its own `addEatEffects` (see `player_finish_using`)
+    (322, 4, 1.2, 10, 1.0, true),
     (349, 2, 0.3, 0, 0.0, false),
     (350, 5, 0.6, 0, 0.0, false),
     (357, 2, 0.1, 0, 0.0, false),
@@ -1598,6 +1623,17 @@ const FOODS: [(i32, i32, f32, i32, f32, bool); 21] = [
     (400, 8, 0.3, 0, 0.0, false),
 ];
 
+/// `FoodItem.setStatusEffect`'s duration (seconds) and multiplier (the amplifier) of a food.
+fn food_effect_params(id: i32) -> (i32, i32) {
+    match id {
+        365 | 367 => (30, 0),
+        375 | 394 => (5, 0),
+        // the golden apple: regeneration, 5 seconds, multiplier 1
+        322 => (5, 1),
+        _ => panic!("the food {id} has no status effect"),
+    }
+}
+
 /// The food properties of an item, if it is one of [`FOODS`].
 pub fn food(id: i32) -> Option<(i32, f32, i32, f32, bool)> {
     FOODS.iter().find(|f| f.0 == id).map(|f| (f.1, f.2, f.3, f.4, f.5))
@@ -1609,7 +1645,7 @@ pub fn food(id: i32) -> Option<(i32, f32, i32, f32, bool)> {
 /// Handled before this check in `interact.rs`: the bow (261), the swords (267, 268, 272, 276, 283: `setItemInUse`
 /// 72000) and the milk bucket (335: `setItemInUse` 32), the throwables (332, 344, 368: D141). The armour (298..=317,
 /// D132) is let through as before.
-/// Everything else (the other overrides, the golden apple, which is food but not ported) panics.
+/// Everything else (the other overrides) panics.
 pub fn use_not_ported(id: i32) -> bool {
     id >= 256
         && food(id).is_none()
@@ -1704,10 +1740,10 @@ impl World {
         let sel = p.item_in_use.expect("an item in use");
         if p.inventory.items[sel].as_ref().is_some_and(|s| s.id == 335) {
             // PlayerEntity.finishUsingItem: onConsumeItem (DRINK: the sound), then MilkBucketItem.finishUsing: one fewer
-            // (not in creative), the status effects cleared (none are ever applied in this port: every source of one
-            // panics), an empty bucket left (`new ItemStack(Item.BUCKET)`, the slot is set to it), clearItemInUse
+            // (not in creative), the status effects cleared (`clearStatusEffects`), an empty bucket left (`new ItemStack(Item.BUCKET)`, the slot is set to it), clearItemInUse
             self.player_drink_sound(p);
             let creative = p.abilities.creative_mode;
+            self.player_clear_effects(p);
             let left = {
                 let st = p.inventory.items[sel].as_mut().expect("the stack in use");
                 if !creative {
@@ -1737,8 +1773,22 @@ impl World {
         let pitch = self.random.next_float() * 0.1f32 + 0.9f32;
         let (x, y, z) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z);
         self.entity_notify(EntityEvent::Sound { name: "random.burp", x, y, z, volume: 0.5f32, pitch, except: None });
-        if effect > 0 && self.random.next_float() < chance {
-            panic!("status effects (eating food {effect}) are not ported");
+        // FoodItem.addEatEffects (GoldenAppleItem overrides it: the absorption always, an enchanted apple's four effects,
+        // else the food's own roll)
+        let meta = p.inventory.items[sel].as_ref().map_or(0, |s| s.metadata);
+        let mut rolled = true;
+        if eaten == 322 {
+            self.player_add_effect(p, crate::entity::EffectInstance::new(super::effects::ABSORPTION, 2400, 0));
+            if meta > 0 {
+                self.player_add_effect(p, crate::entity::EffectInstance::new(super::effects::REGENERATION, 600, 4));
+                self.player_add_effect(p, crate::entity::EffectInstance::new(super::effects::RESISTANCE, 6000, 0));
+                self.player_add_effect(p, crate::entity::EffectInstance::new(super::effects::FIRE_RESISTANCE, 6000, 0));
+                rolled = false;
+            }
+        }
+        if rolled && effect > 0 && self.random.next_float() < chance {
+            let (seconds, amplifier) = food_effect_params(eaten);
+            self.player_add_effect(p, crate::entity::EffectInstance::new(effect, seconds * 20, amplifier));
         }
         if eaten == 282 {
             // StewItem.finishUsing: the food's stack (one fewer) is replaced by a new bowl, whatever is left of it

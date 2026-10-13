@@ -238,12 +238,12 @@ impl World {
             Self::living_take_damage(self, e, l, 1.0, true, false, roosting.as_deref_mut());
         }
         if l.is_alive(e) && self.is_submerged_in_water(e, l) {
-            // updateBreathUnderwater (no respiration, no water breathing): one less per tick; at -20 the air is
+            // updateBreathUnderwater (no respiration): one less per tick; at -20 the air is
             // reset, 8 bubbles' positions are drawn (3 float differences each) and DROWN 2 hurts
-            if !l.water_mob {
+            if !l.water_mob && !l.has_effect(super::effects::WATER_BREATHING) {
                 l.breath -= 1;
             }
-            if !l.water_mob && l.breath == -20 {
+            if !l.water_mob && !l.has_effect(super::effects::WATER_BREATHING) && l.breath == -20 {
                 l.breath = 0;
                 for _ in 0..8 {
                     for _ in 0..3 {
@@ -251,7 +251,7 @@ impl World {
                         l.random.next_float();
                     }
                 }
-                Self::living_take_damage(self, e, l, 2.0, true, true, roosting);
+                Self::living_take_damage(self, e, l, 2.0, true, true, roosting.as_deref_mut());
             }
             e.on_fire_timer = 0;
         } else {
@@ -281,7 +281,7 @@ impl World {
                 l.last_attacked_time = e.ticks;
             }
         }
-        // (no status effects: their synced data only)
+        self.mob_tick_effects(e, l, roosting);
         l.last_total_walk_distance = l.total_walk_distance;
         l.last_body_yaw = l.body_yaw;
         l.last_head_yaw = l.head_yaw;
