@@ -124,6 +124,7 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | Status effects, food effects, golden apples, milk (D148) | `mc_core::world::effects` | `worldeffects` (600 ticks) | **identical** on both connections |
 | Block entities removed with their block (D147) | `mc_core::{world, chunk}`, `world::block_entities` | `worldblockents` (saved chunks) | **identical** |
 | Client renderers: wolves, horses, mooshrooms, held items, armour (D149) | client `animal_models`, `equipment_render` | unit tests, screenshots | looks vanilla by eye |
+| Weapons and tools: attack-damage modifiers, enchantment damage, crits (D152) | `mc_core::world::{combat, mobs, monsters}` | `worldarmed` (540 ticks) | **identical** on both connections |
 | Client survival mining: break progress, crack overlay, drops, pickup (D130) | client `mining` over `mc_core::world::mining` | unit tests (break ticks), screenshots | server half oracle-tested (packet 14); client timing by unit tests |
 | Client container screens: crafting table, chest, furnace, dispenser, hopper (D129) | client `container_screens` over `mc_core::menu` | screenshots + unit tests (layout, click mapping) | layout matches by eye; no pixel diff |
 | Dispenser, dropper and hopper menus (D124) | `mc_core::{menu, world::hoppers}`, `mc_server::menu_net` | `worlddispensers2` (200 ticks, entity states) | **identical** on both connections; mutants pending |
