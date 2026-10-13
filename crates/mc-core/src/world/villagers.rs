@@ -6,6 +6,9 @@
 //! Not ported (panics): an iron golem spawning in a village (the entity), the village siege's zombies (vanilla never
 //! finds a spawn position either), villagers killed or hurt (reputations), zombie conversion.
 
+// `!(a > b)` as vanilla writes it (floats); the iron golem search takes the goal's six numbers
+#![allow(clippy::neg_cmp_op_on_partial_ord, clippy::too_many_arguments)]
+
 use super::mobs::AnimalCtx;
 use super::*;
 use crate::entity::{Entity, EntityBase, Goal, LivingBase, LookClass, MobKind, PathMob};
@@ -459,7 +462,7 @@ impl World {
         match goal {
             Goal::FleeZombie { target, slow, fast, .. } => {
                 let t = target.expect("active with a target");
-                if self.entity_map.get(&t).is_none() {
+                if !self.entity_map.contains_key(&t) {
                     panic!("a zombie that left the world while a villager flees it is not ported");
                 }
                 nav.speed = if self.sq_dist_to_id(e, t) < 49.0 { *fast } else { *slow };

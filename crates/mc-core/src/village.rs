@@ -5,6 +5,9 @@
 //! place in the collection (a village emptied of doors leaves the list but its villagers still point at it; a door
 //! removed from its village stays in the goal that took it). Both live in arenas here and are named by index.
 
+// `!(a < b)` as vanilla writes it (floats)
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use crate::item::ItemStack;
 use std::collections::BTreeMap;
 
@@ -289,6 +292,95 @@ impl VillageSet {
     }
 }
 
+impl VillageSet {
+    /// `SavedVillageData.writeNbt(nbt)`: `{Tick, Villages: [{PopSize, Radius, Golems, Stable, Tick, MTick, CX, CY, CZ, ACX,
+    /// ACY, ACZ, Doors: [{X, Y, Z, IDX, IDZ, TS}], Players: [{Name, S}]}]}`.
+    pub fn to_nbt(&self) -> crate::nbt::NbtCompound {
+        use crate::nbt::{Nbt, NbtCompound, NbtList};
+        let mut root = NbtCompound::new();
+        root.put("Tick", Nbt::Int(self.ticks));
+        let mut villages = NbtList::new();
+        for &v in &self.list {
+            let village = &self.arena[v];
+            let mut c = NbtCompound::new();
+            c.put("PopSize", Nbt::Int(village.population_size));
+            c.put("Radius", Nbt::Int(village.radius));
+            c.put("Golems", Nbt::Int(village.golems));
+            c.put("Stable", Nbt::Int(village.last_update_tick));
+            c.put("Tick", Nbt::Int(village.ticks));
+            c.put("MTick", Nbt::Int(village.last_mating_ticks));
+            c.put("CX", Nbt::Int(village.center.0));
+            c.put("CY", Nbt::Int(village.center.1));
+            c.put("CZ", Nbt::Int(village.center.2));
+            c.put("ACX", Nbt::Int(village.combined.0));
+            c.put("ACY", Nbt::Int(village.combined.1));
+            c.put("ACZ", Nbt::Int(village.combined.2));
+            let mut doors = NbtList::new();
+            for &d in &village.doors {
+                let door = &self.doors[d];
+                let mut dc = NbtCompound::new();
+                dc.put("X", Nbt::Int(door.x));
+                dc.put("Y", Nbt::Int(door.y));
+                dc.put("Z", Nbt::Int(door.z));
+                dc.put("IDX", Nbt::Int(door.indoors_offset_x));
+                dc.put("IDZ", Nbt::Int(door.indoors_offset_z));
+                dc.put("TS", Nbt::Int(door.last_update_tick));
+                doors.add(Nbt::Compound(dc));
+            }
+            c.put("Doors", Nbt::List(doors));
+            let mut players = NbtList::new();
+            for (name, score) in &village.reputations {
+                let mut pc = NbtCompound::new();
+                pc.put("Name", Nbt::String(mc_jvm::JString::from(name.as_str())));
+                pc.put("S", Nbt::Int(*score));
+                players.add(Nbt::Compound(pc));
+            }
+            c.put("Players", Nbt::List(players));
+            villages.add(Nbt::Compound(c));
+        }
+        root.put("Villages", Nbt::List(villages));
+        root
+    }
+
+    /// `SavedVillageData.readNbt(nbt)` (a missing number is 0, a missing list empty).
+    pub fn from_nbt(n: &crate::nbt::NbtCompound) -> Self {
+        let mut set = VillageSet { ticks: n.get_int("Tick").unwrap_or(0), ..Default::default() };
+        let int = |c: &crate::nbt::NbtCompound, k: &str| c.get_int(k).unwrap_or(0);
+        if let Some(list) = n.get_list("Villages") {
+            for e in &list.elements {
+                let crate::nbt::Nbt::Compound(c) = e else { continue };
+                let mut v = Village::new();
+                v.population_size = int(c, "PopSize");
+                v.radius = int(c, "Radius");
+                v.golems = int(c, "Golems");
+                v.last_update_tick = int(c, "Stable");
+                v.ticks = int(c, "Tick");
+                v.last_mating_ticks = int(c, "MTick");
+                v.center = (int(c, "CX"), int(c, "CY"), int(c, "CZ"));
+                v.combined = (int(c, "ACX"), int(c, "ACY"), int(c, "ACZ"));
+                if let Some(doors) = c.get_list("Doors") {
+                    for de in &doors.elements {
+                        let crate::nbt::Nbt::Compound(dc) = de else { continue };
+                        let d = VillageDoor::new(int(dc, "X"), int(dc, "Y"), int(dc, "Z"), int(dc, "IDX"), int(dc, "IDZ"), int(dc, "TS"));
+                        set.doors.push(d);
+                        v.doors.push(set.doors.len() - 1);
+                    }
+                }
+                if let Some(players) = c.get_list("Players") {
+                    for pe in &players.elements {
+                        let crate::nbt::Nbt::Compound(pc) = pe else { continue };
+                        let name = pc.get_string("Name").map(|s| s.to_string()).unwrap_or_default();
+                        v.reputations.insert(name, int(pc, "S"));
+                    }
+                }
+                set.arena.push(v);
+                set.list.push(set.arena.len() - 1);
+            }
+        }
+        set
+    }
+}
+
 /// `TradeOffer`.
 #[derive(Clone, Debug)]
 pub struct TradeOffer {
@@ -416,10 +508,10 @@ pub fn offers_get(offers: &[TradeOffer], primary: &ItemStack, secondary: Option<
 
 /// `TradeOffers.improve(offer)`.
 pub fn offers_improve(offers: &mut Vec<TradeOffer>, offer: TradeOffer) {
-    for i in 0..offers.len() {
-        if offer.matches_payment_items(&offers[i]) {
-            if offer.is_cheaper_than(&offers[i]) {
-                offers[i] = offer;
+    for existing in offers.iter_mut() {
+        if offer.matches_payment_items(existing) {
+            if offer.is_cheaper_than(existing) {
+                *existing = offer;
             }
             return;
         }
@@ -479,5 +571,32 @@ impl VillagerState {
 
     pub fn in_village(&self) -> bool {
         self.home_radius != -1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_village_data_round_trips() {
+        let mut set = VillageSet { ticks: 1234, ..Default::default() };
+        let v = set.new_village();
+        for (x, z) in [(10, 20), (14, 20), (10, 26)] {
+            let d = set.new_door(VillageDoor::new(x, 64, z, 0, -2, 1200));
+            set.village_add_door(v, d);
+        }
+        set.list.push(v);
+        set.arena[v].update_reputation("alex", -3);
+        set.arena[v].update_reputation("bob", 7);
+        set.arena[v].population_size = 5;
+        let n = set.to_nbt();
+        let back = VillageSet::from_nbt(&n);
+        assert_eq!(back.ticks, 1234);
+        assert_eq!(back.list.len(), 1);
+        let b = &back.arena[back.list[0]];
+        assert_eq!((b.center, b.radius, b.doors.len(), b.population_size), (set.arena[v].center, set.arena[v].radius, 3, 5));
+        assert_eq!(b.reputations, set.arena[v].reputations);
+        assert_eq!(back.to_nbt().get_list("Villages").unwrap().elements.len(), 1);
     }
 }
