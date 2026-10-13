@@ -1606,7 +1606,7 @@ fn render_stuck_arrows(ctx: &mut Ctx, r: &mut Renderers, base: &EntityBase, coun
         let var13 = (min[1] + (max[1] - min[1]) * var10) / 16.0;
         let var14 = (min[2] + (max[2] - min[2]) * var11) / 16.0;
         unsafe { gl::Translatef(var12, var13, var14) };
-        let (var9, var10, var11) = ((var9 * 2.0 - 1.0) * -1.0, (var10 * 2.0 - 1.0) * -1.0, (var11 * 2.0 - 1.0) * -1.0);
+        let (var9, var10, var11) = (-(var9 * 2.0 - 1.0), -(var10 * 2.0 - 1.0), -(var11 * 2.0 - 1.0));
         let var15 = mc_core::math_helper::sqrt_f(var9 * var9 + var11 * var11);
         let yaw = (mc_jvm::strict_trig::atan2(var9 as f64, var11 as f64) * 180.0 / std::f32::consts::PI as f64) as f32;
         let pitch = (mc_jvm::strict_trig::atan2(var10 as f64, var15 as f64) * 180.0 / std::f32::consts::PI as f64) as f32;
@@ -1861,9 +1861,12 @@ thread_local! {
     static NAME: RefCell<Option<NameInfo>> = const { RefCell::new(None) };
 }
 
+/// A squid's tracked values: (tick, previous, current).
+type SquidTrack = (i32, [f32; 3], [f32; 3]);
+
 thread_local! {
     /// A squid's `lastTentacleRotation`, `lastBodyPitch`, `lastBodyRoll` per entity: [tick, last, current].
-    static SQUIDS: RefCell<std::collections::HashMap<u64, (i32, [f32; 3], [f32; 3])>> = RefCell::new(std::collections::HashMap::new());
+    static SQUIDS: RefCell<std::collections::HashMap<u64, SquidTrack>> = RefCell::new(std::collections::HashMap::new());
 }
 
 /// A scene's last values for the squid with this world id.

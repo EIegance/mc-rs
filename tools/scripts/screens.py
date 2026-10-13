@@ -9,6 +9,21 @@ and compare them pixel by pixel.
 Scenes are tools/screens/scenes/<name>.txt (key=value): seed, x y z (the player position = the eye), yaw, pitch,
 time, weather (clear|rain|thunder), wait (ticks before the capture), anim (the pinned animation counter), and
 opt.<key>=<value> lines for options.txt (vanilla's own option names; both clients read the same file).
+Also: partial (the pinned partial tick, default 0), nametags=1 (the GUI counts as displayed, so name tags are drawn; no HUD,
+no hand), world=<name> (a synthetic world of tools/screens/build_world.py), and entities (D170):
+
+    e<N>=<kind> <x> <y> <z> key=value ...      N counts from 1; x y z = the feet (a painting: its wall block)
+
+Kinds: pig cow mooshroom sheep chicken wolf zombie pigman skeleton creeper spider slime magmacube enderman ghast blaze
+villager irongolem snowgolem squid bat horse player item xporb arrow tnt painting snowball egg pearl xpbottle potion
+fireball smallfireball. Keys (both SceneEntities.java / SceneKinds.java and crates/client/src/scene_entities.rs read them):
+yaw pitch body head swing amount attack hurt death ticks air onfire invisible age (negative: baby), px py pz and lyaw lbody
+lhead lpitch lamount lattack (the previous tick's values, for partial > 0), held boots legs chest helmet (item ids),
+kind state (saddled color sheared eat flap flapspeed tamed sitting angry begging collar hp wet shaking shake roll baby
+villager converting powered fuse wither size block charging fire profession attackticks rose tentacle bodypitch bodyroll
+roosting htype variant armor flags rear sneak name bob stuck nid cname cnamevisible ride id count dmg hover xp rt shake
+motive dir potion). The entity is built client-side from the original's classes, pinned after every client tick, and the
+port builds frozen entities from the same lines. `entities.txt` of a capture lists the original's light level per entity.
 
 The oracle capture (tools/screens/SceneShot.java, compiled against the named jar and remapped to official names like
 the oracle probes) starts a creative singleplayer world on the integrated server (offline session, loopback only),
