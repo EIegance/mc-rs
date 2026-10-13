@@ -107,6 +107,7 @@ impl World {
             h.chunk_map_tick(self);
             self.hooks = Some(h);
         }
+        self.villages_tick();
         self.village_siege_tick();
         self.do_block_events();
     }

@@ -140,7 +140,7 @@ pub fn enchanted_book_loot_with(random: &JavaRandom, min: i32, max: i32, weight:
 
 /// `EnchantedBookItem.addEnchantment(stack, entry)`: raises the level of a stored entry with the same id, or appends
 /// `{id, lvl}` (shorts); then (re)puts the list as `StoredEnchantments` in the stack's tag.
-fn enchanted_book_add(stack: &mut ItemStack, id: i32, level: i32) {
+pub(crate) fn enchanted_book_add(stack: &mut ItemStack, id: i32, level: i32) {
     let mut list = match stack.nbt.as_ref().and_then(|n| n.get("StoredEnchantments")) {
         Some(Nbt::List(l)) => l.clone(),
         _ => NbtList::new(),

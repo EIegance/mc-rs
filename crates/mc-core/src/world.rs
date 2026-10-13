@@ -24,6 +24,8 @@ mod redstone;
 mod redstone_io;
 mod block_use;
 mod village_blocks;
+mod villagers;
+mod trade;
 mod tick;
 mod drops;
 mod entities;
@@ -297,8 +299,13 @@ pub struct World {
     /// Chest minecarts placed by mineshaft corridors (x, y, z of the rail). Entities are not ported; their loot is
     /// drawn from the population Random all the same.
     pub spawned_chest_minecarts: Vec<(i32, i32, i32)>,
-    /// Villagers placed by village houses (x, y, z, profession). Entities are not ported.
+    /// Villagers placed by village houses (block x, y, z, profession), logged whether or not their entities are made
+    /// (`populate_entities`).
     pub spawned_villagers: Vec<(i32, i32, i32, i32)>,
+    /// `World.villages` (`SavedVillageData`).
+    pub villages: crate::village::VillageSet,
+    /// The `Random` behind `Collections.shuffle(list)` (a static, unseeded in vanilla; the oracle pins it).
+    pub shuffle_random: mc_jvm::JavaRandom,
     /// Animals added by `NaturalSpawner.populateChunk` in spawn order (entities are not ported, D47): registry name,
     /// position, yaw, and the sheep colour (else -1).
     pub spawned_animals: Vec<(&'static str, f64, f64, f64, f32, i32)>,
@@ -529,6 +536,8 @@ impl World {
             spawned_chest_minecarts: Vec::new(),
             spawned_witches: Vec::new(),
             spawned_villagers: Vec::new(),
+            villages: crate::village::VillageSet::default(),
+            shuffle_random: mc_jvm::JavaRandom::new(0),
             spawned_animals: Vec::new(),
             entity_order: Vec::new(),
             entity_map: HashMap::new(),

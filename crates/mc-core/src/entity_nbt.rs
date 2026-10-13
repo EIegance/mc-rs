@@ -65,6 +65,7 @@ fn save_id(e: &Entity) -> &'static str {
             MobKind::MushroomCow => "MushroomCow",
             MobKind::Wolf => "Wolf",
             MobKind::Horse => "EntityHorse",
+            MobKind::Villager => "Villager",
         },
         Entity::Player(_) => panic!("a player is saved with its own data"),
     }

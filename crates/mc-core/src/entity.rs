@@ -525,9 +525,58 @@ pub enum Goal {
     FollowOwner { speed: f64, min_distance: f32, max_distance: f32, owner: Option<u64>, update_timer: i32, in_water: bool },
     /// `WolfBegGoal(wolf, distance)`: the player and the timer.
     WolfBeg { distance: f32, player: Option<u64>, timer: i32 },
+    /// `FleeEntityGoal(villager, ZombieEntity.class, range, slow, fast)`: the zombie and the path `canStart` found.
+    FleeZombie { range: f32, slow: f64, fast: f64, target: Option<u64>, path: Option<crate::world::ai::Path> },
+    /// `StopFollowingCustomerGoal` (the trade goal; controls 5).
+    StopFollowingCustomer,
+    /// `StayIndoorsGoal`: the door it took and the spot it last left (`x`, `y` is the z).
+    StayIndoors { door: Option<usize>, x: i32, y: i32 },
+    /// `RestrictOpenDoorGoal`.
+    RestrictOpenDoor { door: Option<usize> },
+    /// `LongDoorInteractGoal(mob, shouldCloseDoor)` (`AbstractDoorInteractGoal`'s fields; start never calls the super's).
+    LongDoorInteract { should_close: bool, ticks_left: i32, door: (i32, i32, i32), should_stop: bool, offset_x: f32, offset_z: f32 },
+    /// `WanderThroughVillageGoal(entity, speed)` (towards the village restriction).
+    WanderThroughVillage { speed: f64, target: (f64, f64, f64) },
+    /// `VillagerMatingGoal`.
+    VillagerMating { mate: Option<u64>, village: Option<usize>, breed_timer: i32 },
+    /// `FollowGolemGoal` (no iron golems exist in the port: it never starts).
+    FollowGolem,
+    /// `FormCaravanGoal(villager, speed)`.
+    FormCaravan { speed: f64, target: Option<u64>, countdown: i32 },
+    /// `LookAtEntityGoal` / `GoToEntityGoal` (controls 3) / `LookAtCustomerGoal`: the class looked for, the range, the chance,
+    /// the entity looked at and the look timer.
+    LookAtEntity { class: LookClass, range: f32, chance: f32, controls: i32, target: Option<u64>, look_time: i32 },
+}
+
+/// The class a `LookAtEntityGoal` looks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookClass {
+    Player,
+    Villager,
+    /// `MobEntity`.
+    Mob,
+    /// The villager's customer (`LookAtCustomerGoal`).
+    Customer,
 }
 
 impl Goal {
+    /// The villager's own goals (their logic is in `world/villagers.rs`).
+    pub fn is_villager(&self) -> bool {
+        matches!(
+            self,
+            Goal::FleeZombie { .. }
+                | Goal::StopFollowingCustomer
+                | Goal::StayIndoors { .. }
+                | Goal::RestrictOpenDoor { .. }
+                | Goal::LongDoorInteract { .. }
+                | Goal::WanderThroughVillage { .. }
+                | Goal::VillagerMating { .. }
+                | Goal::FollowGolem
+                | Goal::FormCaravan { .. }
+                | Goal::LookAtEntity { .. }
+        )
+    }
+
     /// `getControls()`.
     pub fn controls(&self) -> i32 {
         match self {
@@ -547,6 +596,11 @@ impl Goal {
             Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. } => 3,
             Goal::FollowParent { .. } | Goal::BreakDoor | Goal::AvoidSunlight => 0,
             Goal::LookAtPlayer { .. } => 2,
+            Goal::FleeZombie { .. } | Goal::StayIndoors { .. } | Goal::WanderThroughVillage { .. } | Goal::FormCaravan { .. } => 1,
+            Goal::StopFollowingCustomer => 5,
+            Goal::RestrictOpenDoor { .. } | Goal::LongDoorInteract { .. } => 0,
+            Goal::VillagerMating { .. } | Goal::FollowGolem => 3,
+            Goal::LookAtEntity { controls, .. } => *controls,
         }
     }
 }
@@ -612,6 +666,8 @@ pub enum MobKind {
     Wolf,
     /// `EntityHorse` (100; `HorseBaseEntity` in these mappings).
     Horse,
+    /// `VillagerEntity` (120).
+    Villager,
 }
 
 /// The tameable state of a wolf (`TameableEntity`, `WolfEntity`): the synced data 16 flags (1 sitting, 2 angry, 4
@@ -835,6 +891,8 @@ pub struct PathMob {
     pub zombie_villager: bool,
     pub zombie_conversion: i32,
     pub tame: TameState,
+    /// A villager's own state (default for the other kinds).
+    pub vil: crate::village::VillagerState,
 }
 
 /// `PlayerAbilities`.

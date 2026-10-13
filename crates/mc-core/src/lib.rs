@@ -33,4 +33,5 @@ pub mod region;
 pub mod server;
 pub mod structure;
 pub mod tree;
+pub mod village;
 pub mod world;

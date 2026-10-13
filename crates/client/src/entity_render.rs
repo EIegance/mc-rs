@@ -237,7 +237,7 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                 MobKind::Enderman => (Kind::Enderman { block: m.ender.carried_block, angry: m.ender.angry }, false),
                 // (stopgap until their renderers are ported: the mooshroom as a cow, wolves and horses not drawn)
                 MobKind::MushroomCow => (Kind::Cow, m.age < 0),
-                MobKind::Wolf | MobKind::Horse => return,
+                MobKind::Wolf | MobKind::Horse | MobKind::Villager => return,
             };
             render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright);
         }
