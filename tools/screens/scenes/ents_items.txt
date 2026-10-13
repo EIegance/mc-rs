@@ -20,7 +20,7 @@ e8=item 19.0 4.1 6.5 id=6 count=2 age=80 hover=1.2
 e9=item 20.5 4.1 6.5 id=35 dmg=14 count=7 age=90 hover=2.2
 e10=item 22.0 4.1 6.5 id=298 count=1 age=100 hover=3.2
 e11=item 23.5 4.1 6.5 id=383 dmg=50 count=1 age=110 hover=4.2
-e12=item 9.0 4.1 4.5 id=373 dmg=8193 count=1 age=5 hover=0.9
+e12=item 9.0 4.1 4.5 id=373 dmg=0 count=1 age=5 hover=0.9
 e13=item 10.5 4.1 4.5 id=54 count=1 age=15 hover=1.9
 e14=xporb 12.5 4.6 4.5 xp=1 rt=10
 e15=xporb 13.5 4.6 4.5 xp=3 rt=20

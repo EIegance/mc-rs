@@ -122,7 +122,7 @@ pub fn item_in_hand(ctx: &mut Ctx, stack: &ItemStack, layer: usize, bow_sprite: 
             gl::Rotatef(335.0, 0.0, 0.0, 1.0);
             gl::Translatef(-0.9375, -0.0625, 0.0);
         }
-        crate::entity_render::draw_extruded(1.0, 0.0, 0.0, 1.0, 16, 16, 0.0625);
+        crate::entity_render::draw_extruded(item_render::UMAX, item_render::UMIN, item_render::UMIN, item_render::UMAX, 16, 16, 0.0625);
         unsafe { gl::Disable(RESCALE_NORMAL) };
     }
     unsafe { gl::PopMatrix() };

@@ -279,9 +279,15 @@ struct Shape {
     offset: (f64, f64, f64),
 }
 
-/// `Sprite.getU(d)` / `getV(d)` of a whole-texture sprite: `min + (max - min) * ((float)d / 16.0F)`.
+/// The texture coordinates of a sprite of its own texture, pulled in as the stitched atlas pulls them in
+/// (`TextureAtlasSprite.init`: `uMin = x / w + 0.01 / w` ..., 0.01 texel at each edge): the sprite is 16 texels wide here.
+pub(crate) const UMIN: f32 = 0.01f32 / 16.0f32;
+pub(crate) const UMAX: f32 = 1.0f32 - 0.01f32 / 16.0f32;
+
+/// `Sprite.getU(d)` / `getV(d)`: `min + (max - min) * d / 16`.
 fn uv(d: f64) -> f64 {
-    ((d as f32) / 16.0f32) as f64
+    let span = UMAX - UMIN;
+    (UMIN + span * d as f32 / 16.0f32) as f64
 }
 
 impl Shape {
@@ -307,12 +313,12 @@ impl Shape {
     fn bottom(&self) {
         let (mut u10, mut u12, mut v14, mut v16) = (uv(self.min_x * 16.0), uv(self.max_x * 16.0), uv(self.min_z * 16.0), uv(self.max_z * 16.0));
         if self.min_x < 0.0 || self.max_x > 1.0 {
-            u10 = 0.0;
-            u12 = 1.0;
+            u10 = UMIN as f64;
+            u12 = UMAX as f64;
         }
         if self.min_z < 0.0 || self.max_z > 1.0 {
-            v14 = 0.0;
-            v16 = 1.0;
+            v14 = UMIN as f64;
+            v16 = UMAX as f64;
         }
         let (mut u18, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
         match self.bottom_rot {
@@ -360,12 +366,12 @@ impl Shape {
     fn top(&self) {
         let (mut u10, mut u12, mut v14, mut v16) = (uv(self.min_x * 16.0), uv(self.max_x * 16.0), uv(self.min_z * 16.0), uv(self.max_z * 16.0));
         if self.min_x < 0.0 || self.max_x > 1.0 {
-            u10 = 0.0;
-            u12 = 1.0;
+            u10 = UMIN as f64;
+            u12 = UMAX as f64;
         }
         if self.min_z < 0.0 || self.max_z > 1.0 {
-            v14 = 0.0;
-            v16 = 1.0;
+            v14 = UMIN as f64;
+            v16 = UMAX as f64;
         }
         let (mut u18, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
         match self.top_rot {
@@ -414,12 +420,12 @@ impl Shape {
         let (mut u10, mut u12, mut v14, mut v16) =
             (uv(self.min_x * 16.0), uv(self.max_x * 16.0), uv(16.0 - self.max_y * 16.0), uv(16.0 - self.min_y * 16.0));
         if self.min_x < 0.0 || self.max_x > 1.0 {
-            u10 = 0.0;
-            u12 = 1.0;
+            u10 = UMIN as f64;
+            u12 = UMAX as f64;
         }
         if self.min_y < 0.0 || self.max_y > 1.0 {
-            v14 = 0.0;
-            v16 = 1.0;
+            v14 = UMIN as f64;
+            v16 = UMAX as f64;
         }
         let (mut u40, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
         match self.north_rot {
@@ -468,12 +474,12 @@ impl Shape {
         let (mut u10, mut u12, mut v14, mut v16) =
             (uv(self.min_x * 16.0), uv(self.max_x * 16.0), uv(16.0 - self.max_y * 16.0), uv(16.0 - self.min_y * 16.0));
         if self.min_x < 0.0 || self.max_x > 1.0 {
-            u10 = 0.0;
-            u12 = 1.0;
+            u10 = UMIN as f64;
+            u12 = UMAX as f64;
         }
         if self.min_y < 0.0 || self.max_y > 1.0 {
-            v14 = 0.0;
-            v16 = 1.0;
+            v14 = UMIN as f64;
+            v16 = UMAX as f64;
         }
         let (mut u40, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
         match self.south_rot {
@@ -522,12 +528,12 @@ impl Shape {
         let (mut u10, mut u12, mut v14, mut v16) =
             (uv(self.min_z * 16.0), uv(self.max_z * 16.0), uv(16.0 - self.max_y * 16.0), uv(16.0 - self.min_y * 16.0));
         if self.min_z < 0.0 || self.max_z > 1.0 {
-            u10 = 0.0;
-            u12 = 1.0;
+            u10 = UMIN as f64;
+            u12 = UMAX as f64;
         }
         if self.min_y < 0.0 || self.max_y > 1.0 {
-            v14 = 0.0;
-            v16 = 1.0;
+            v14 = UMIN as f64;
+            v16 = UMAX as f64;
         }
         let (mut u40, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
         match self.west_rot {
@@ -576,12 +582,12 @@ impl Shape {
         let (mut u10, mut u12, mut v14, mut v16) =
             (uv(self.min_z * 16.0), uv(self.max_z * 16.0), uv(16.0 - self.max_y * 16.0), uv(16.0 - self.min_y * 16.0));
         if self.min_z < 0.0 || self.max_z > 1.0 {
-            u10 = 0.0;
-            u12 = 1.0;
+            u10 = UMIN as f64;
+            u12 = UMAX as f64;
         }
         if self.min_y < 0.0 || self.max_y > 1.0 {
-            v14 = 0.0;
-            v16 = 1.0;
+            v14 = UMIN as f64;
+            v16 = UMAX as f64;
         }
         let (mut u40, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
         match self.east_rot {
@@ -752,22 +758,22 @@ fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32) {
             let v = |px: f64, py: f64, pz: f64, u: f32, w: f32| crate::entity_render::tvd(px, py, pz, u, w);
             crate::entity_render::tb_begin();
             crate::entity_render::tb_normal(0.0, -1.0, 0.0);
-            v(x0, y1, z0, 0.0, 0.0);
-            v(x0, y0, z0, 0.0, 1.0);
-            v(x1, y0, z1, 1.0, 1.0);
-            v(x1, y1, z1, 1.0, 0.0);
-            v(x1, y1, z1, 0.0, 0.0);
-            v(x1, y0, z1, 0.0, 1.0);
-            v(x0, y0, z0, 1.0, 1.0);
-            v(x0, y1, z0, 1.0, 0.0);
-            v(x0, y1, z1, 0.0, 0.0);
-            v(x0, y0, z1, 0.0, 1.0);
-            v(x1, y0, z0, 1.0, 1.0);
-            v(x1, y1, z0, 1.0, 0.0);
-            v(x1, y1, z0, 0.0, 0.0);
-            v(x1, y0, z0, 0.0, 1.0);
-            v(x0, y0, z1, 1.0, 1.0);
-            v(x0, y1, z1, 1.0, 0.0);
+            v(x0, y1, z0, UMIN, UMIN);
+            v(x0, y0, z0, UMIN, UMAX);
+            v(x1, y0, z1, UMAX, UMAX);
+            v(x1, y1, z1, UMAX, UMIN);
+            v(x1, y1, z1, UMIN, UMIN);
+            v(x1, y0, z1, UMIN, UMAX);
+            v(x0, y0, z0, UMAX, UMAX);
+            v(x0, y1, z0, UMAX, UMIN);
+            v(x0, y1, z1, UMIN, UMIN);
+            v(x0, y0, z1, UMIN, UMAX);
+            v(x1, y0, z0, UMAX, UMAX);
+            v(x1, y1, z0, UMAX, UMIN);
+            v(x1, y1, z0, UMIN, UMIN);
+            v(x1, y0, z0, UMIN, UMAX);
+            v(x0, y0, z1, UMAX, UMAX);
+            v(x0, y1, z1, UMAX, UMIN);
             crate::entity_render::tb_end();
         }
         22 => {

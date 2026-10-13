@@ -1696,7 +1696,7 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
                         gl::Translatef(0.0, 0.0, depth + 0.021875);
                         gl::Color4f(c[0], c[1], c[2], 1.0);
                         // draw(tess, uMax, vMin, uMin, vMax, w, h, depth) with a sprite of its own texture
-                        draw_extruded(1.0, 0.0, 0.0, 1.0, 16, 16, depth);
+                        draw_extruded(item_render::UMAX, item_render::UMIN, item_render::UMIN, item_render::UMAX, 16, 16, depth);
                     }
                     gl::PopMatrix();
                 }
@@ -1713,7 +1713,7 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
                         }
                         gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
                         gl::Color4f(c[0], c[1], c[2], 1.0);
-                        billboard_quad(0.0, 1.0, 1.0, 0.0);
+                        billboard_quad(item_render::UMIN, item_render::UMAX, item_render::UMAX, item_render::UMIN);
                         gl::PopMatrix();
                     }
                 }
@@ -1992,7 +1992,7 @@ fn render_thrown(ctx: &mut Ctx, t: &mc_core::entity::ThrownEntity, d: (f64, f64,
             gl::PushMatrix();
             gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
             gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
-            billboard_quad(0.0, 1.0, 1.0, 0.0);
+            billboard_quad(item_render::UMIN, item_render::UMAX, item_render::UMAX, item_render::UMIN);
             gl::PopMatrix();
             gl::Color3f(1.0, 1.0, 1.0);
         }
@@ -2001,7 +2001,7 @@ fn render_thrown(ctx: &mut Ctx, t: &mc_core::entity::ThrownEntity, d: (f64, f64,
     unsafe {
         gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
         gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
-        billboard_quad(0.0, 1.0, 1.0, 0.0);
+        billboard_quad(item_render::UMIN, item_render::UMAX, item_render::UMAX, item_render::UMIN);
         gl::Disable(RESCALE_NORMAL);
         gl::PopMatrix();
     }
@@ -2019,7 +2019,7 @@ fn render_fireball(ctx: &mut Ctx, f: &mc_core::entity::FireballEntity, d: (f64, 
         gl::Scalef(speed / 1.0, speed / 1.0, speed / 1.0);
         gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
         gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
-        billboard_quad(0.0, 1.0, 1.0, 0.0);
+        billboard_quad(item_render::UMIN, item_render::UMAX, item_render::UMAX, item_render::UMIN);
         gl::Disable(RESCALE_NORMAL);
         gl::PopMatrix();
     }
