@@ -219,15 +219,17 @@ impl World {
             let prev = &p.last_equipment[slot];
             let same = match (&cur, prev) {
                 (None, None) => true,
-                (Some(a), Some(b)) => a.size == b.size && a.id == b.id && a.metadata == b.metadata && a.nbt.is_none() && b.nbt.is_none(),
+                (Some(a), Some(b)) => a.size == b.size && a.id == b.id && a.metadata == b.metadata && super::monsters::nbt_matches(a.nbt.as_ref(), b.nbt.as_ref()),
                 _ => false,
             };
             if !same {
-                if cur.as_ref().is_some_and(|c| c.nbt.is_some()) {
-                    panic!("equipment with tags is not ported");
+                let tag = cur.as_ref().and_then(|c| c.nbt.clone());
+                let has_tag = tag.is_some();
+                if let Some(t) = tag {
+                    self.equipment_tags.push_back(t);
                 }
                 let (id, size, meta) = cur.as_ref().map_or((-1, 0, 0), |c| (c.id, c.size, c.metadata));
-                self.entity_notify(EntityEvent::Equipment { entity: p.base.network_id, slot: slot as i32, id, size, meta, tag: false });
+                self.entity_notify(EntityEvent::Equipment { entity: p.base.network_id, slot: slot as i32, id, size, meta, tag: has_tag });
                 if let Some(m) = prev.as_ref().and_then(|s| crate::entity::item_attack_modifier(s.id)) {
                     p.attack_mods.retain(|x| x.id != m.id);
                 }

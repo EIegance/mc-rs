@@ -519,7 +519,7 @@ impl Net {
                 (None, None) => true,
                 (Some(a), Some(b)) => {
                     // ItemStack.matches -> equalsAll: size, id, metadata, tag
-                    a.size == b.size && a.id == b.id && a.metadata == b.metadata && a.nbt.is_none() && b.nbt.is_none()
+                    a.size == b.size && a.id == b.id && a.metadata == b.metadata && mc_core::world::World::item_nbt_matches(a.nbt.as_ref(), b.nbt.as_ref())
                 }
                 _ => false,
             };
@@ -615,9 +615,9 @@ impl Net {
                 let tick = self.ticks;
                 self.send(idx, tick, &pkt);
             }
-            EntityEvent::CritAnimation { player, target } => {
+            EntityEvent::CritAnimation { player, target, action } => {
                 // EntityMap.sendPacketToAll(player, ...): the player's trackers and the player
-                let pkt = EntityAnimation { id: target, action: 6 };
+                let pkt = EntityAnimation { id: target, action };
                 let idx = self.player_index(player);
                 let nid = self.players[idx].network_id;
                 if matches!(self.entity_map.entities.get(&nid), Some(Some(_))) {

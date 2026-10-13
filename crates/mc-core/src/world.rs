@@ -219,8 +219,9 @@ pub enum EntityEvent {
     RainChanged { begin: bool },
     /// `EntityMap.sendPacketToAll(entity, EntityAnimationPacket)`: the trackers and the player itself.
     Animation { entity: i32, action: i32 },
-    /// `ServerPlayerEntity.addCritParticles(target)`: animation 6 of the target, to the player's trackers and itself.
-    CritAnimation { player: u64, target: i32 },
+    /// `ServerPlayerEntity.addCritParticles(target)` (animation 6) or `addEnchantedCritParticles` (7) of the target, to
+    /// the player's trackers and itself.
+    CritAnimation { player: u64, target: i32, action: i32 },
     /// `World.doEvent(source, event, x, y, z, data)`: to the players within 64 but the source player (`except`: its
     /// network id).
     WorldEvent { event: i32, x: i32, y: i32, z: i32, data: i32, except: Option<i32> },

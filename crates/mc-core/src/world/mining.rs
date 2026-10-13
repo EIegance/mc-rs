@@ -136,8 +136,24 @@ impl World {
         if !(props.max_damage > 0 && !props.has_custom_data) {
             return false;
         }
-        if st.nbt.is_some() {
-            panic!("damaging an enchanted item is not ported");
+        // ItemStack.takeDamage: unbreaking (34) lets each point of damage be ignored by chance (the holder's Random)
+        let mut amount = amount;
+        if amount > 0 {
+            let level = super::monsters::ench_level(Some(&*st), 34);
+            let mut reduced = 0;
+            let mut n = 0;
+            while level > 0 && n < amount {
+                // UnbreakingEnchantment.shouldReduceDamage: armour ignores 40%... (a 0.6 roll first), then 1 in level + 1
+                let skip = armor_item(st.id).is_some() && p.living.random.next_float() < 0.6f32;
+                if !skip && p.living.random.next_int_bounded(level + 1) > 0 {
+                    reduced += 1;
+                }
+                n += 1;
+            }
+            amount -= reduced;
+            if amount <= 0 {
+                return false;
+            }
         }
         st.metadata += amount;
         if st.metadata <= props.max_damage {
