@@ -26,6 +26,7 @@ impl World {
 
     /// `WitchEntity.mobTick()` before `super.mobTick()` (server): a drinking witch finishes after `drinkTimeLeft` ticks (the
     /// potion's effects are added, the penalty removed); otherwise it may start to drink on a roll.
+    #[allow(clippy::if_same_then_else)]
     pub(super) fn witch_mob_tick(&mut self, c: &mut PathMob) {
         if c.witch.aggressive {
             let left = c.witch.drink_time_left;

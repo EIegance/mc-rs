@@ -301,7 +301,7 @@ impl World {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::neg_cmp_op_on_partial_ord)]
     pub(super) fn ocelot_goal_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut super::ai::Navigation, look: &mut super::ai::LookControl, goal: &mut Goal, ax: &mut AnimalCtx) {
         match goal {
             Goal::OcelotSitOnBlock { speed, timer, sitting_timer, target, .. } => {
