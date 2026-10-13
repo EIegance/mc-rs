@@ -15,13 +15,13 @@ no hand), world=<name> (a synthetic world of tools/screens/build_world.py), and 
     e<N>=<kind> <x> <y> <z> key=value ...      N counts from 1; x y z = the feet (a painting: its wall block)
 
 Kinds: pig cow mooshroom sheep chicken wolf zombie pigman skeleton creeper spider slime magmacube enderman ghast blaze
-villager irongolem snowgolem squid bat horse player item xporb arrow tnt painting snowball egg pearl xpbottle potion
+villager irongolem snowgolem squid bat horse witch ocelot silverfish cavespider player item xporb arrow tnt painting snowball egg pearl xpbottle potion
 fireball smallfireball. Keys (both SceneEntities.java / SceneKinds.java and crates/client/src/scene_entities.rs read them):
 yaw pitch body head swing amount attack hurt death ticks air onfire invisible age (negative: baby), px py pz and lyaw lbody
 lhead lpitch lamount lattack (the previous tick's values, for partial > 0), held boots legs chest helmet (item ids),
 kind state (saddled color sheared eat flap flapspeed tamed sitting angry begging collar hp wet shaking shake roll baby
 villager converting powered fuse wither size block charging fire profession attackticks rose tentacle bodypitch bodyroll
-roosting htype variant armor flags rear sneak name bob stuck nid cname cnamevisible ride id count dmg hover xp rt shake
+roosting htype variant armor flags rear sneak sprint cat name bob stuck nid cname cnamevisible ride id count dmg hover xp rt shake
 motive dir potion). The entity is built client-side from the original's classes, pinned after every client tick, and the
 port builds frozen entities from the same lines. `entities.txt` of a capture lists the original's light level per entity.
 

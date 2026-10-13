@@ -99,6 +99,8 @@ pub struct Part {
     pub rotation_z: f32,
     pub flipped: bool,
     pub visible: bool,
+    /// `ModelPart.translateX/Y/Z`: applied (unscaled) around the part and its children by `render`.
+    pub translate: [f32; 3],
     pub boxes: Vec<CuboidBox>,
     pub children: Vec<Part>,
 }
@@ -119,6 +121,7 @@ impl Part {
             rotation_z: 0.0,
             flipped: false,
             visible: true,
+            translate: [0.0; 3],
             boxes: Vec::new(),
             children: Vec::new(),
         }
@@ -168,7 +171,13 @@ impl Part {
         if !self.visible {
             return;
         }
+        let [tx, ty, tz] = self.translate;
+        let translated = tx != 0.0 || ty != 0.0 || tz != 0.0;
         unsafe {
+            // (a zero translation is the identity: the original always issues it)
+            if translated {
+                gl::Translatef(tx, ty, tz);
+            }
             if self.rotation_x != 0.0 || self.rotation_y != 0.0 || self.rotation_z != 0.0 {
                 gl::PushMatrix();
                 gl::Translatef(self.x * scale, self.y * scale, self.z * scale);
@@ -198,6 +207,9 @@ impl Part {
                     c.render(scale);
                 }
                 gl::Translatef(-self.x * scale, -self.y * scale, -self.z * scale);
+            }
+            if translated {
+                gl::Translatef(-tx, -ty, -tz);
             }
         }
     }
@@ -279,6 +291,12 @@ pub struct Anim {
     /// Iron golem state for `IronGolemModel.prepare` and the slime / magma cube's interpolated `stretch` (D159).
     pub golem: crate::mob_models::GolemAnim,
     pub stretch: f32,
+    /// `Entity.ticks` and `Entity.networkId` (the witch's nose wobbles with them).
+    pub entity_ticks: i32,
+    pub network_id: i32,
+    /// `Entity.isSprinting()` and `TameableEntity.isSitting()` (the ocelot's poses; `sneaking` is above).
+    pub sprinting: bool,
+    pub sitting: bool,
 }
 
 // ---------------------------------------------------------------------------------------------------------------

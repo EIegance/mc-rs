@@ -86,7 +86,7 @@ pub fn set_armor_visibility(m: &mut Humanoid, layer: i32) {
 
 /// The wielded / flipped flags of `Item.isWielded()` / `isFlippedWhenWielded()`: sticks, bones, swords, shovels,
 /// pickaxes, axes and hoes are wielded; fishing rods and carrots on a stick also flipped.
-fn wielded(id: i32) -> (bool, bool) {
+pub fn wielded(id: i32) -> (bool, bool) {
     match id {
         346 | 398 => (true, true),
         256..=258 | 267..=279 | 280 | 283..=286 | 290..=294 | 352 => (true, false),
@@ -95,7 +95,7 @@ fn wielded(id: i32) -> (bool, bool) {
 }
 
 /// `BlockRenderer.isItem3d(Block.BY_ID[id].getRenderType())` of a block item.
-fn is_3d_block(stack: &ItemStack) -> bool {
+pub fn is_3d_block(stack: &ItemStack) -> bool {
     item_render::gui(stack).is_some_and(|g| g.atlas == 0 && g.is_3d) && item_render::block_gui(stack.id, stack.metadata).is_some()
 }
 
@@ -123,9 +123,56 @@ pub fn item_in_hand(ctx: &mut Ctx, stack: &ItemStack, layer: usize, bow_sprite: 
             gl::Translatef(-0.9375, -0.0625, 0.0);
         }
         crate::entity_render::draw_extruded(item_render::UMAX, item_render::UMIN, item_render::UMIN, item_render::UMAX, 16, 16, 0.0625);
+        if layer == 0 && gui.is_some_and(|g| g.glint) {
+            hand_glint(ctx);
+        }
         unsafe { gl::Disable(RESCALE_NORMAL) };
     }
     unsafe { gl::PopMatrix() };
+}
+
+/// The enchantment glint of `ItemInHandRenderer.render` (layer 0 of an item with `hasEnchantmentGlint()`): two scrolling
+/// passes of the glint texture over the extruded sprite, in the colour (0.5, 0.25, 0.8) * 0.76. (`Minecraft.getTime()`
+/// scrolls it: not a pixel-checked path.)
+fn hand_glint(ctx: &mut Ctx) {
+    const GL_TEXTURE: u32 = 0x1702;
+    const GL_MODELVIEW: u32 = 0x1700;
+    let time = ctx.time_ms();
+    unsafe {
+        gl::DepthFunc(gl::EQUAL);
+        gl::Disable(gl::LIGHTING);
+    }
+    ctx.bind("textures/misc/enchanted_item_glint.png");
+    let var14 = 0.76f32;
+    let var15 = 0.125f32;
+    unsafe {
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_COLOR, gl::ONE);
+        gl::Color4f(0.5 * var14, 0.25 * var14, 0.8 * var14, 1.0);
+        gl::MatrixMode(GL_TEXTURE);
+        gl::PushMatrix();
+        gl::Scalef(var15, var15, var15);
+        let var16 = (time % 3000) as f32 / 3000.0f32 * 8.0f32;
+        gl::Translatef(var16, 0.0, 0.0);
+        gl::Rotatef(-50.0, 0.0, 0.0, 1.0);
+    }
+    crate::entity_render::draw_extruded(0.0, 0.0, 1.0, 1.0, 256, 256, 0.0625);
+    unsafe {
+        gl::PopMatrix();
+        gl::PushMatrix();
+        gl::Scalef(var15, var15, var15);
+        let var16 = (time % 4873) as f32 / 4873.0f32 * 8.0f32;
+        gl::Translatef(-var16, 0.0, 0.0);
+        gl::Rotatef(10.0, 0.0, 0.0, 1.0);
+    }
+    crate::entity_render::draw_extruded(0.0, 0.0, 1.0, 1.0, 256, 256, 0.0625);
+    unsafe {
+        gl::PopMatrix();
+        gl::MatrixMode(GL_MODELVIEW);
+        gl::Disable(gl::BLEND);
+        gl::Enable(gl::LIGHTING);
+        gl::DepthFunc(gl::LEQUAL);
+    }
 }
 
 /// The helmet of `renderMore` (`UndeadMobRenderer` and `PlayerRenderer`): a block (a pumpkin) on the head, turned and
@@ -254,13 +301,23 @@ pub fn render_held(ctx: &mut Ctx, arm: &Part, stack: &ItemStack, holder: Holder,
         Holder::Mob { .. } => {
             // UndeadMobRenderer: the current colour (white), layer 0 and, for a layered item, layer 1
             unsafe { gl::Color4f(bright, bright, bright, 1.0) };
-            item_in_hand(ctx, stack, 0, None);
-            if layered {
-                item_in_hand(ctx, stack, 1, None);
-            }
+            mob_item_in_hand(ctx, stack);
         }
     }
     unsafe { gl::PopMatrix() };
+}
+
+/// `ItemInHandRenderer.render(mob, stack, layer)` for a mob (`LivingEntity.getItemSprite` ignores the layer and returns
+/// `getSprite()`, the item's main sprite): layer 0 and, for a layered item, layer 1, both drawn with that sprite.
+pub fn mob_item_in_hand(ctx: &mut Ctx, stack: &ItemStack) {
+    let gui = item_render::gui(stack);
+    let layered = gui.is_some_and(|g| g.layered);
+    // (the potion's layer 0 is its overlay; its main sprite is the bottle: layer 1. Every other layered item's is layer 0)
+    let main = if layered { gui.and_then(|g| g.sprite[usize::from(stack.id == 373)]) } else { None };
+    item_in_hand(ctx, stack, 0, main);
+    if layered {
+        item_in_hand(ctx, stack, 1, main);
+    }
 }
 
 #[cfg(test)]

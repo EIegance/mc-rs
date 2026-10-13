@@ -1,0 +1,28 @@
+# D174: witches (bare / water bottle: a potion with effects glints with the wall clock / block / sword), ocelots (wild, cats of each skin standing / sitting, kittens, sneaking, sprinting), silverfish, cave spiders, day light
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+e1=witch 10.5 4 8.5 yaw=170 nid=3
+e2=witch 12.5 4 8.5 yaw=190 nid=7 held=373 swing=1.0 amount=0.5
+e3=ocelot 14.5 4 8.5 yaw=180 swing=1.5 amount=0.6
+e4=ocelot 16.0 4 8.5 yaw=200 tamed=1 cat=1 sitting=1
+e5=ocelot 17.5 4 8.5 yaw=160 tamed=1 cat=2 sitting=1
+e6=ocelot 19.0 4 8.5 yaw=180 tamed=1 cat=3 sitting=1
+e7=silverfish 20.5 4 8.5 yaw=150 ticks=37
+e8=cavespider 22.5 4 8.5 yaw=210 swing=1.0 amount=0.5
+e9=witch 11.0 4 5.5 yaw=180 nid=9 held=4
+e10=witch 13.0 4 5.5 yaw=180 nid=15 held=276
+e11=ocelot 14.8 4 5.5 yaw=180 age=-24000
+e12=ocelot 16.0 4 5.5 yaw=180 sneak=1 swing=0.8 amount=0.4
+e13=ocelot 17.3 4 5.5 yaw=180 sprint=1 swing=2.0 amount=0.7
+e14=ocelot 18.6 4 5.5 yaw=180 tamed=1 cat=1 swing=1.0 amount=0.5
+e15=ocelot 19.7 4 5.5 yaw=180 tamed=1 cat=2 age=-24000
+e16=silverfish 20.9 4 5.5 yaw=200 ticks=81 swing=1.0 amount=0.5
+e17=cavespider 22.0 4 5.5 yaw=150 hurt=10

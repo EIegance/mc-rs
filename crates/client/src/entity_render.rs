@@ -9,7 +9,7 @@
 
 use crate::animal_models::{Horse, HorseAnim, Wolf, WolfAnim};
 use crate::entity_model::{Anim, Bat, Chicken, Creeper, Humanoid, Part, Quadruped, Slime, Spider, Squid, DEG};
-use crate::mob_models::{self, Blaze, Ghast, GolemAnim, IronGolem, MagmaCube, SnowGolem, Villager};
+use crate::mob_models::{self, Blaze, Ghast, GolemAnim, IronGolem, MagmaCube, Ocelot, Silverfish, SnowGolem, Villager, Witch};
 use crate::equipment_render::{armor_piece, armor_texture, mob_equip, player_equip, render_held, render_helmet, set_armor_visibility, Equip, Holder};
 use crate::item_render::{self, lighting, RESCALE_NORMAL};
 use crate::skins;
@@ -85,6 +85,9 @@ struct Renderers {
     ghast: Ghast,
     magma_cube: MagmaCube,
     blaze: Blaze,
+    witch: Witch,
+    silverfish: Silverfish,
+    ocelot: Ocelot,
     /// `UndeadMobRenderer.model1` / `model2` and `PlayerRenderer.armor1` / `armor2` (inflation 1.0 and 0.5): the plain
     /// humanoid ones (skeletons, players) and the zombie's.
     armor_biped: [Humanoid; 2],
@@ -125,6 +128,9 @@ impl Renderers {
             ghast: Ghast::new(),
             magma_cube: MagmaCube::new(),
             blaze: Blaze::new(),
+            witch: Witch::new(0.0),
+            silverfish: Silverfish::new(),
+            ocelot: Ocelot::new(),
             armor_biped: [Humanoid::biped(1.0), Humanoid::biped(0.5)],
             armor_zombie: [Humanoid::zombie_armor(1.0), Humanoid::zombie_armor(0.5)],
             armor_zombie_villager: [mob_models::zombie_villager(1.0, 0.0, true), mob_models::zombie_villager(0.5, 0.0, true)],
@@ -329,8 +335,10 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                     }
                     return;
                 }
-                // (the witch, the ocelot, the silverfish and the cave spider are not drawn yet)
-                MobKind::Witch | MobKind::Ocelot | MobKind::Silverfish | MobKind::CaveSpider => return,
+                MobKind::Witch => (Kind::Witch { item: m.living.equipment[0].is_some() }, false),
+                MobKind::Ocelot => (Kind::Ocelot { variant: m.tame.variant, tamed: m.tame.tamed, sitting: m.tame.sitting }, m.age < 0),
+                MobKind::Silverfish => (Kind::Silverfish, false),
+                MobKind::CaveSpider => (Kind::CaveSpider, false),
                 MobKind::Skeleton => (Kind::Skeleton { wither: m.skeleton_type == 1 }, false),
                 MobKind::Creeper => {
                     // CreeperEntity.getFuse(tickDelta)
@@ -477,8 +485,12 @@ fn shadow_of(e: &Entity) -> (f32, f32) {
                 MobKind::Villager => (if m.age < 0 { 0.25 } else { 0.5 }, m.age < 0),
                 // (the dragon is not drawn)
                 MobKind::EnderDragon => (0.0, false),
-                // (not drawn yet: D172's witch / ocelot / silverfish / cave spider)
-                MobKind::Witch | MobKind::Ocelot | MobKind::Silverfish | MobKind::CaveSpider => (0.0, false),
+                // WitchRenderer 0.5, OcelotRenderer 0.4 (registered with the model), SilverfishRenderer 0.3, CaveSpiderRenderer
+                // 1.0 * 0.7 (`shadowSize *= 0.7F`)
+                MobKind::Witch => (0.5, false),
+                MobKind::Ocelot => (0.4, m.age < 0),
+                MobKind::Silverfish => (0.3, false),
+                MobKind::CaveSpider => (1.0f32 * 0.7f32, false),
             };
             (if baby { size * 0.5 } else { size }, 1.0)
         }
@@ -679,6 +691,13 @@ enum Kind {
     /// `isCharging()` (synced data 16): the shooting face.
     Ghast { charging: bool },
     Blaze,
+    /// `itemInHand`: `getDisplayItemInHand() != null`.
+    Witch { item: bool },
+    /// `getVariant()` (0 ocelot, 1 black, 2 red, 3 siamese), `isTamed()` (drawn at 0.8), `isSitting()`.
+    Ocelot { variant: i32, tamed: bool, sitting: bool },
+    Silverfish,
+    /// `CaveSpiderRenderer`: the spider model at 0.7 with its own skin and the spider's eyes.
+    CaveSpider,
 }
 
 /// What `WolfRenderer` / `WolfModel` need of one wolf this frame.
@@ -740,6 +759,16 @@ impl Kind {
             Kind::Skeleton { .. } => "textures/entity/skeleton/skeleton.png",
             Kind::Creeper { .. } => "textures/entity/creeper/creeper.png",
             Kind::Spider => "textures/entity/spider/spider.png",
+            Kind::CaveSpider => "textures/entity/spider/cave_spider.png",
+            Kind::Witch { .. } => "textures/entity/witch.png",
+            Kind::Silverfish => "textures/entity/silverfish.png",
+            // OcelotRenderer.getTextureLocation
+            Kind::Ocelot { variant, .. } => match variant {
+                1 => "textures/entity/cat/black.png",
+                2 => "textures/entity/cat/red.png",
+                3 => "textures/entity/cat/siamese.png",
+                _ => "textures/entity/cat/ocelot.png",
+            },
             Kind::Squid { .. } => "textures/entity/squid.png",
             Kind::Slime { .. } => "textures/entity/slime/slime.png",
             Kind::Enderman { .. } => "textures/entity/enderman/enderman.png",
@@ -750,7 +779,7 @@ impl Kind {
 
     /// `getDeathYaw`.
     fn death_yaw(&self) -> f32 {
-        if matches!(self, Kind::Spider) {
+        if matches!(self, Kind::Spider | Kind::CaveSpider | Kind::Silverfish) {
             180.0
         } else {
             90.0
@@ -761,6 +790,65 @@ impl Kind {
     fn is_zombie(&self) -> bool {
         matches!(self, Kind::Zombie | Kind::ZombieVillager { .. } | Kind::ZombiePigman)
     }
+}
+
+/// `WitchRenderer.renderMore`: the item in hand hangs from the nose (the potion she drinks).
+fn render_witch_item(ctx: &mut Ctx, witch: &Witch, item: &mc_core::item::ItemStack, baby: bool) {
+    // (glColor3f(1, 1, 1))
+    unsafe {
+        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        gl::PushMatrix();
+    }
+    if baby {
+        let s = 0.5f32;
+        unsafe {
+            gl::Translatef(0.0, 0.625, 0.0);
+            gl::Rotatef(-20.0, -1.0, 0.0, 0.0);
+            gl::Scalef(s, s, s);
+        }
+    }
+    witch.nose().transform(0.0625);
+    unsafe { gl::Translatef(-0.0625, 0.53125, 0.21875) };
+    let id = item.id;
+    unsafe {
+        if id < 256 && crate::equipment_render::is_3d_block(item) {
+            let mut s = 0.5f32;
+            gl::Translatef(0.0, 0.1875, -0.3125);
+            s *= 0.75;
+            gl::Rotatef(20.0, 1.0, 0.0, 0.0);
+            gl::Rotatef(45.0, 0.0, 1.0, 0.0);
+            gl::Scalef(s, -s, s);
+        } else if id == 261 {
+            let s = 0.625f32;
+            gl::Translatef(0.0, 0.125, 0.3125);
+            gl::Rotatef(-20.0, 0.0, 1.0, 0.0);
+            gl::Scalef(s, -s, s);
+            gl::Rotatef(-100.0, 1.0, 0.0, 0.0);
+            gl::Rotatef(45.0, 0.0, 1.0, 0.0);
+        } else if crate::equipment_render::wielded(id).0 {
+            let s = 0.625f32;
+            if crate::equipment_render::wielded(id).1 {
+                gl::Rotatef(180.0, 0.0, 0.0, 1.0);
+                gl::Translatef(0.0, -0.125, 0.0);
+            }
+            // WitchRenderer.translate
+            gl::Translatef(0.0, 0.1875, 0.0);
+            gl::Scalef(s, -s, s);
+            gl::Rotatef(-100.0, 1.0, 0.0, 0.0);
+            gl::Rotatef(45.0, 0.0, 1.0, 0.0);
+        } else {
+            let s = 0.375f32;
+            gl::Translatef(0.25, 0.1875, -0.1875);
+            gl::Scalef(s, s, s);
+            gl::Rotatef(60.0, 0.0, 0.0, 1.0);
+            gl::Rotatef(-90.0, 1.0, 0.0, 0.0);
+            gl::Rotatef(20.0, 0.0, 0.0, 1.0);
+        }
+        gl::Rotatef(-15.0, 1.0, 0.0, 0.0);
+        gl::Rotatef(40.0, 0.0, 0.0, 1.0);
+    }
+    crate::equipment_render::mob_item_in_hand(ctx, item);
+    unsafe { gl::PopMatrix() };
 }
 
 /// `getRotatedAngle(prev, ang, tickDelta)`.
@@ -945,7 +1033,10 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
         Kind::Blaze => r.blaze.render(a, SCALE),
         Kind::Skeleton { .. } => r.skeleton.render(a, SCALE),
         Kind::Creeper { .. } => r.creeper.render(a, SCALE),
-        Kind::Spider => r.spider.render(a, SCALE),
+        Kind::Spider | Kind::CaveSpider => r.spider.render(a, SCALE),
+        Kind::Witch { item } => r.witch.render(a, *item, SCALE),
+        Kind::Silverfish => r.silverfish.render(a, SCALE),
+        Kind::Ocelot { .. } => r.ocelot.render(a, SCALE),
         Kind::Squid { .. } => r.squid.render(a, SCALE),
         Kind::Slime { .. } => r.slime_inner.render(SCALE),
         Kind::Enderman { .. } => r.enderman.render(a, SCALE),
@@ -996,7 +1087,7 @@ fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, 
             unsafe { gl::Color3f(bright * c[0], bright * c[1], bright * c[2]) };
             r.sheep_fur.render(a, SCALE);
         }
-        (Kind::Spider, 0) => {
+        (Kind::Spider | Kind::CaveSpider, 0) => {
             ctx.bind("textures/entity/spider_eyes.png");
             unsafe {
                 gl::Enable(gl::BLEND);
@@ -1063,7 +1154,7 @@ fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, 
         (k, layer),
         (Kind::Pig { saddled: true }, 0)
             | (Kind::Sheep { sheared: false, .. }, 0)
-            | (Kind::Spider, 0)
+            | (Kind::Spider | Kind::CaveSpider, 0)
             | (Kind::Enderman { .. }, 0)
             | (Kind::Slime { .. }, 0)
             | (Kind::Creeper { powered: true, .. }, 1)
@@ -1083,7 +1174,7 @@ fn draw_overlay_layers(r: &mut Renderers, k: &Kind, a: &Anim, eq: &Equip, color:
     match k {
         Kind::Pig { saddled: true } => r.pig_saddle.render(a, SCALE),
         Kind::Sheep { sheared: false, .. } => r.sheep_fur.render(a, SCALE),
-        Kind::Spider => {
+        Kind::Spider | Kind::CaveSpider => {
             // SpiderRenderer.bindTexture(0): additive blending, the lightmap coordinate ''; the colour is the overlay's
             unsafe {
                 gl::Enable(gl::BLEND);
@@ -1338,6 +1429,9 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                 gl::Scalef(var5 * size, 1.0 / var5 * size, var5 * size);
             }
             Kind::Bat { .. } => gl::Scalef(0.35, 0.35, 0.35),
+            Kind::Witch { .. } => gl::Scalef(0.9375, 0.9375, 0.9375),
+            Kind::CaveSpider => gl::Scalef(0.7, 0.7, 0.7),
+            Kind::Ocelot { tamed: true, .. } => gl::Scalef(0.8, 0.8, 0.8),
             Kind::Horse(h) => {
                 // HorseRenderer.applyScale: a donkey 0.87, a mule 0.92
                 let mut s = 1.0f32;
@@ -1405,6 +1499,12 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     if let Kind::Bat { roosting } = k {
         a.roosting = roosting;
     }
+    a.entity_ticks = base.ticks;
+    a.network_id = base.network_id;
+    if let Kind::Ocelot { sitting, .. } = k {
+        a.sprinting = base.sprinting;
+        a.sitting = sitting;
+    }
     if let Kind::Enderman { block, angry } = k {
         a.carrying = block > 0;
         a.angry = angry;
@@ -1470,6 +1570,9 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         if !baby {
             render_mooshroom_mushrooms(ctx, &r.cow.head, bright);
         }
+    }
+    if let (Kind::Witch { .. }, Some(item)) = (k, &eq.held) {
+        render_witch_item(ctx, &r.witch, item, baby);
     }
     if let Kind::Player = k {
         // PlayerRenderer.renderMore: the arrows stuck in the player come first

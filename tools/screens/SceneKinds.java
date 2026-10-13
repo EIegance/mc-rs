@@ -7,13 +7,16 @@ import net.minecraft.entity.living.mob.SnowGolemEntity;
 import net.minecraft.entity.living.mob.MobEntity;
 import net.minecraft.entity.living.mob.ambient.BatEntity;
 import net.minecraft.entity.living.mob.monster.BlazeEntity;
+import net.minecraft.entity.living.mob.monster.CaveSpiderEntity;
 import net.minecraft.entity.living.mob.monster.CreeperEntity;
 import net.minecraft.entity.living.mob.monster.EndermanEntity;
 import net.minecraft.entity.living.mob.monster.GhastEntity;
 import net.minecraft.entity.living.mob.monster.MagmaCubeEntity;
+import net.minecraft.entity.living.mob.monster.SilverfishEntity;
 import net.minecraft.entity.living.mob.monster.SkeletonEntity;
 import net.minecraft.entity.living.mob.monster.SlimeEntity;
 import net.minecraft.entity.living.mob.monster.SpiderEntity;
+import net.minecraft.entity.living.mob.monster.WitchEntity;
 import net.minecraft.entity.living.mob.monster.ZombieEntity;
 import net.minecraft.entity.living.mob.monster.ZombiePigmanEntity;
 import net.minecraft.entity.living.mob.passive.PassiveEntity;
@@ -38,6 +41,7 @@ import net.minecraft.entity.living.mob.passive.animal.CowEntity;
 import net.minecraft.entity.living.mob.passive.animal.MooshroomEntity;
 import net.minecraft.entity.living.mob.passive.animal.PigEntity;
 import net.minecraft.entity.living.mob.passive.animal.SheepEntity;
+import net.minecraft.entity.living.mob.passive.animal.tameable.OcelotEntity;
 import net.minecraft.entity.living.mob.passive.animal.tameable.WolfEntity;
 import net.minecraft.entity.living.mob.water.SquidEntity;
 import net.minecraft.item.ItemStack;
@@ -71,6 +75,14 @@ final class SceneKinds {
                 return new CreeperEntity(w);
             case "spider":
                 return new SpiderEntity(w);
+            case "cavespider":
+                return new CaveSpiderEntity(w);
+            case "silverfish":
+                return new SilverfishEntity(w);
+            case "witch":
+                return new WitchEntity(w);
+            case "ocelot":
+                return new OcelotEntity(w);
             case "slime":
                 return new SlimeEntity(w);
             case "magmacube":
@@ -178,6 +190,13 @@ final class SceneKinds {
             SceneEntities.set(wf, "lastShakeProgress", s.f("lshake", s.f("shake", 0.0F)));
             SceneEntities.set(wf, "headRollAngle", s.f("roll", 0.0F));
             SceneEntities.set(wf, "lastHeadRollAngle", s.f("lroll", s.f("roll", 0.0F)));
+        } else if (e instanceof OcelotEntity) {
+            OcelotEntity oc = (OcelotEntity) e;
+            oc.setTamed(s.b("tamed"));
+            oc.setSitting(s.b("sitting"));
+            oc.setCatVariant(s.i("cat", 0));
+            oc.setSneaking(s.b("sneak"));
+            oc.setSprinting(s.b("sprint"));
         } else if (e instanceof ZombiePigmanEntity) {
             ((ZombieEntity) e).setBaby(s.b("baby"));
         } else if (e instanceof ZombieEntity) {

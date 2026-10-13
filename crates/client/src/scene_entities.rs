@@ -112,6 +112,10 @@ fn make(w: &mut World, s: &Spec) -> Entity {
         "skeleton" => animal(w, MobKind::Skeleton),
         "creeper" => animal(w, MobKind::Creeper),
         "spider" => animal(w, MobKind::Spider),
+        "cavespider" => animal(w, MobKind::CaveSpider),
+        "silverfish" => animal(w, MobKind::Silverfish),
+        "witch" => animal(w, MobKind::Witch),
+        "ocelot" => animal(w, MobKind::Ocelot),
         "slime" => animal(w, MobKind::Slime),
         "magmacube" => animal(w, MobKind::MagmaCube),
         "enderman" => animal(w, MobKind::Enderman),
@@ -329,6 +333,13 @@ fn pin(e: &mut Entity, s: &Spec) {
                 t.last_shake_progress = s.f("lshake", t.shake_progress);
                 t.head_roll = s.f("roll", 0.0);
                 t.last_head_roll = s.f("lroll", t.head_roll);
+            }
+            MobKind::Ocelot => {
+                m.tame.tamed = s.b("tamed");
+                m.tame.sitting = s.b("sitting");
+                m.tame.variant = s.i("cat", 0);
+                m.base.sneaking = s.b("sneak");
+                m.base.sprinting = s.b("sprint");
             }
             MobKind::Zombie | MobKind::ZombiePigman => {
                 m.zombie_baby = s.b("baby");

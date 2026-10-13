@@ -454,12 +454,397 @@ impl Default for Blaze {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// WitchModel
+
+/// `WitchModel(reduction)`: a `VillagerModel(reduction, 0, 64, 128)` with a mole on the nose and the hat (a brim and three
+/// leaning, narrowing cones) on the head.
+pub struct Witch {
+    pub villager: Villager,
+}
+
+impl Witch {
+    pub fn new(r: f32) -> Self {
+        let t = (64, 128);
+        let mut v = Villager::with(r, 0.0, t);
+        let mut mole = Part::new(t, 0, 0);
+        mole.set_pos(0.0, -2.0, 0.0);
+        mole.tex(0, 0).add_box(0.0, 3.0, -6.75, 1, 1, 1, -0.25);
+        v.head.children[0].children.push(mole);
+        let mut hat = Part::new(t, 0, 0);
+        hat.set_pos(-5.0, -10.03125, -5.0);
+        hat.tex(0, 64).add_box(0.0, 0.0, 0.0, 10, 2, 10, 0.0);
+        let mut var2 = Part::new(t, 0, 0);
+        var2.set_pos(1.75, -4.0, 2.0);
+        var2.tex(0, 76).add_box(0.0, 0.0, 0.0, 7, 4, 7, 0.0);
+        var2.rotation_x = -0.05235988;
+        var2.rotation_z = 0.02617994;
+        let mut var3 = Part::new(t, 0, 0);
+        var3.set_pos(1.75, -4.0, 2.0);
+        var3.tex(0, 87).add_box(0.0, 0.0, 0.0, 4, 4, 4, 0.0);
+        var3.rotation_x = -0.10471976;
+        var3.rotation_z = 0.05235988;
+        let mut var4 = Part::new(t, 0, 0);
+        var4.set_pos(1.75, -2.0, 2.0);
+        var4.tex(0, 95).add_box(0.0, 0.0, 0.0, 1, 2, 1, 0.25);
+        var4.rotation_x = (-std::f64::consts::PI / 15.0) as f32;
+        var4.rotation_z = 0.10471976;
+        var3.children.push(var4);
+        var2.children.push(var3);
+        hat.children.push(var2);
+        v.head.children.push(hat);
+        Self { villager: v }
+    }
+
+    /// `VillagerModel.nose` (the held item hangs from it).
+    pub fn nose(&self) -> &Part {
+        &self.villager.head.children[0]
+    }
+
+    /// `WitchModel.setupAnimation`; `item_in_hand`: `WitchRenderer.render` set `itemInHand` from `getDisplayItemInHand`.
+    pub fn setup(&mut self, a: &Anim, item_in_hand: bool) {
+        self.villager.setup(a);
+        let nose = &mut self.villager.head.children[0];
+        nose.translate = [0.0; 3];
+        let var8 = 0.01f32 * (a.network_id % 10) as f32;
+        nose.rotation_x = sin(a.entity_ticks as f32 * var8) * 4.5 * PI / 180.0;
+        nose.rotation_y = 0.0;
+        nose.rotation_z = cos(a.entity_ticks as f32 * var8) * 2.5 * PI / 180.0;
+        if item_in_hand {
+            nose.rotation_x = -0.9;
+            nose.translate[2] = -0.09375;
+            nose.translate[1] = 0.1875;
+        }
+    }
+
+    /// `VillagerModel.render` (through `WitchModel.setupAnimation`).
+    pub fn render(&mut self, a: &Anim, item_in_hand: bool, scale: f32) {
+        self.setup(a, item_in_hand);
+        let v = &self.villager;
+        v.head.render(scale);
+        v.body.render(scale);
+        v.right_leg.render(scale);
+        v.left_leg.render(scale);
+        v.arms.render(scale);
+    }
+}
+
+impl Default for Witch {
+    fn default() -> Self {
+        Self::new(0.0)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// SilverfishModel
+
+const SEGMENT_LOCATIONS: [[i32; 3]; 7] = [[3, 2, 2], [4, 3, 2], [6, 4, 3], [3, 3, 3], [2, 2, 3], [2, 1, 2], [1, 1, 2]];
+const SEGMENT_SIZES: [[i32; 2]; 7] = [[0, 0], [0, 4], [0, 9], [0, 16], [0, 22], [11, 0], [13, 4]];
+
+/// `SilverfishModel`: seven body segments that wriggle and three scale plates over the 3rd, 5th and 2nd.
+pub struct Silverfish {
+    pub body: [Part; 7],
+    pub scales: [Part; 3],
+}
+
+impl Silverfish {
+    pub fn new() -> Self {
+        let mut radii = [0.0f32; 7];
+        let mut var1 = -3.5f32;
+        let body: [Part; 7] = std::array::from_fn(|i| {
+            let loc = SEGMENT_LOCATIONS[i];
+            let mut p = Part::new(T64X32, SEGMENT_SIZES[i][0], SEGMENT_SIZES[i][1]);
+            p.add_box(loc[0] as f32 * -0.5, 0.0, loc[2] as f32 * -0.5, loc[0], loc[1], loc[2], 0.0);
+            p.set_pos(0.0, (24 - loc[1]) as f32, var1);
+            radii[i] = var1;
+            if i < 6 {
+                var1 += (loc[2] + SEGMENT_LOCATIONS[i + 1][2]) as f32 * 0.5;
+            }
+            p
+        });
+        let l = SEGMENT_LOCATIONS;
+        let mut s0 = Part::new(T64X32, 20, 0);
+        s0.add_box(-5.0, 0.0, l[2][2] as f32 * -0.5, 10, 8, l[2][2], 0.0);
+        s0.set_pos(0.0, 16.0, radii[2]);
+        let mut s1 = Part::new(T64X32, 20, 11);
+        s1.add_box(-3.0, 0.0, l[4][2] as f32 * -0.5, 6, 4, l[4][2], 0.0);
+        s1.set_pos(0.0, 20.0, radii[4]);
+        let mut s2 = Part::new(T64X32, 20, 18);
+        s2.add_box(-3.0, 0.0, l[4][2] as f32 * -0.5, 6, 5, l[1][2], 0.0);
+        s2.set_pos(0.0, 19.0, radii[1]);
+        Self { body, scales: [s0, s1, s2] }
+    }
+
+    /// `SilverfishModel.setupAnimation`.
+    pub fn setup(&mut self, a: &Anim) {
+        for i in 0..7 {
+            let d = (i as i32 - 2).abs();
+            self.body[i].rotation_y = cos(a.bob * 0.9 + i as f32 * 0.15 * PI) * PI * 0.05 * (1 + d) as f32;
+            self.body[i].x = sin(a.bob * 0.9 + i as f32 * 0.15 * PI) * PI * 0.2 * d as f32;
+        }
+        self.scales[0].rotation_y = self.body[2].rotation_y;
+        self.scales[1].rotation_y = self.body[4].rotation_y;
+        self.scales[1].x = self.body[4].x;
+        self.scales[2].rotation_y = self.body[1].rotation_y;
+        self.scales[2].x = self.body[1].x;
+    }
+
+    pub fn render(&mut self, a: &Anim, scale: f32) {
+        self.setup(a);
+        for b in &self.body {
+            b.render(scale);
+        }
+        for s in &self.scales {
+            s.render(scale);
+        }
+    }
+}
+
+impl Default for Silverfish {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// OcelotModel
+
+/// `OcelotModel`: the pose (`state`: 0 sneaking, 1 standing, 2 sprinting, 3 sitting) is set by `prepare` from the
+/// ocelot's flags and read by `setupAnimation`.
+pub struct Ocelot {
+    pub back_left_leg: Part,
+    pub back_right_leg: Part,
+    pub front_left_leg: Part,
+    pub front_right_leg: Part,
+    pub upper_tail: Part,
+    pub lower_tail: Part,
+    pub head: Part,
+    pub body: Part,
+    pub state: i32,
+}
+
+impl Ocelot {
+    pub fn new() -> Self {
+        let mut head = Part::new(T64X32, 0, 0);
+        head.tex(0, 0).add_box(-2.5, -2.0, -3.0, 5, 4, 5, 0.0);
+        head.tex(0, 24).add_box(-1.5, 0.0, -4.0, 3, 2, 2, 0.0);
+        head.tex(0, 10).add_box(-2.0, -3.0, 0.0, 1, 1, 2, 0.0);
+        head.tex(6, 10).add_box(1.0, -3.0, 0.0, 1, 1, 2, 0.0);
+        head.set_pos(0.0, 15.0, -9.0);
+        let mut body = Part::new(T64X32, 20, 0);
+        body.add_box(-2.0, 3.0, -8.0, 4, 16, 6, 0.0);
+        body.set_pos(0.0, 12.0, -10.0);
+        let mut upper_tail = Part::new(T64X32, 0, 15);
+        upper_tail.add_box(-0.5, 0.0, 0.0, 1, 8, 1, 0.0);
+        upper_tail.rotation_x = 0.9;
+        upper_tail.set_pos(0.0, 15.0, 8.0);
+        let mut lower_tail = Part::new(T64X32, 4, 15);
+        lower_tail.add_box(-0.5, 0.0, 0.0, 1, 8, 1, 0.0);
+        lower_tail.set_pos(0.0, 20.0, 14.0);
+        let mut back_left_leg = Part::new(T64X32, 8, 13);
+        back_left_leg.add_box(-1.0, 0.0, 1.0, 2, 6, 2, 0.0);
+        back_left_leg.set_pos(1.1, 18.0, 5.0);
+        let mut back_right_leg = Part::new(T64X32, 8, 13);
+        back_right_leg.add_box(-1.0, 0.0, 1.0, 2, 6, 2, 0.0);
+        back_right_leg.set_pos(-1.1, 18.0, 5.0);
+        let mut front_left_leg = Part::new(T64X32, 40, 0);
+        front_left_leg.add_box(-1.0, 0.0, 0.0, 2, 10, 2, 0.0);
+        front_left_leg.set_pos(1.2, 13.8, -5.0);
+        let mut front_right_leg = Part::new(T64X32, 40, 0);
+        front_right_leg.add_box(-1.0, 0.0, 0.0, 2, 10, 2, 0.0);
+        front_right_leg.set_pos(-1.2, 13.8, -5.0);
+        Self { back_left_leg, back_right_leg, front_left_leg, front_right_leg, upper_tail, lower_tail, head, body, state: 1 }
+    }
+
+    /// `OcelotModel.prepare` (sneaking, sprinting, sitting: `isSneaking`, `isSprinting`, `isSitting`).
+    pub fn prepare(&mut self, sneaking: bool, sprinting: bool, sitting: bool) {
+        self.body.y = 12.0;
+        self.body.z = -10.0;
+        self.head.y = 15.0;
+        self.head.z = -9.0;
+        self.upper_tail.y = 15.0;
+        self.upper_tail.z = 8.0;
+        self.lower_tail.y = 20.0;
+        self.lower_tail.z = 14.0;
+        self.front_left_leg.y = 13.8;
+        self.front_right_leg.y = 13.8;
+        self.front_left_leg.z = -5.0;
+        self.front_right_leg.z = -5.0;
+        self.back_left_leg.y = 18.0;
+        self.back_right_leg.y = 18.0;
+        self.back_left_leg.z = 5.0;
+        self.back_right_leg.z = 5.0;
+        self.upper_tail.rotation_x = 0.9;
+        let half_pi = (std::f64::consts::PI / 2.0) as f32;
+        if sneaking {
+            self.body.y += 1.0;
+            self.head.y += 2.0;
+            self.upper_tail.y += 1.0;
+            self.lower_tail.y += -4.0;
+            self.lower_tail.z += 2.0;
+            self.upper_tail.rotation_x = half_pi;
+            self.lower_tail.rotation_x = half_pi;
+            self.state = 0;
+        } else if sprinting {
+            self.lower_tail.y = self.upper_tail.y;
+            self.lower_tail.z += 2.0;
+            self.upper_tail.rotation_x = half_pi;
+            self.lower_tail.rotation_x = half_pi;
+            self.state = 2;
+        } else if sitting {
+            self.body.rotation_x = (std::f64::consts::PI / 4.0) as f32;
+            self.body.y += -4.0;
+            self.body.z += 5.0;
+            self.head.y += -3.3;
+            self.head.z += 1.0;
+            self.upper_tail.y += 8.0;
+            self.upper_tail.z += -2.0;
+            self.lower_tail.y += 2.0;
+            self.lower_tail.z += -0.8;
+            self.upper_tail.rotation_x = 1.7278761;
+            self.lower_tail.rotation_x = 2.670354;
+            let r = (-std::f64::consts::PI / 20.0) as f32;
+            self.front_left_leg.rotation_x = r;
+            self.front_right_leg.rotation_x = r;
+            self.front_left_leg.y = 15.8;
+            self.front_right_leg.y = 15.8;
+            self.front_left_leg.z = -7.0;
+            self.front_right_leg.z = -7.0;
+            let r = (-std::f64::consts::PI / 2.0) as f32;
+            self.back_left_leg.rotation_x = r;
+            self.back_right_leg.rotation_x = r;
+            self.back_left_leg.y = 21.0;
+            self.back_right_leg.y = 21.0;
+            self.back_left_leg.z = 1.0;
+            self.back_right_leg.z = 1.0;
+            self.state = 3;
+        } else {
+            self.state = 1;
+        }
+    }
+
+    /// `OcelotModel.setupAnimation`.
+    pub fn setup(&mut self, a: &Anim) {
+        self.head.rotation_x = a.pitch / DEG;
+        self.head.rotation_y = a.yaw / DEG;
+        if self.state != 3 {
+            self.body.rotation_x = (std::f64::consts::PI / 2.0) as f32;
+            let (w, s) = (a.walk, a.speed);
+            if self.state == 2 {
+                self.back_left_leg.rotation_x = cos(w * 0.6662) * 1.0 * s;
+                self.back_right_leg.rotation_x = cos(w * 0.6662 + 0.3) * 1.0 * s;
+                self.front_left_leg.rotation_x = cos(w * 0.6662 + PI + 0.3) * 1.0 * s;
+                self.front_right_leg.rotation_x = cos(w * 0.6662 + PI) * 1.0 * s;
+                self.lower_tail.rotation_x = 1.7278761 + (std::f64::consts::PI / 10.0) as f32 * cos(w) * s;
+            } else {
+                self.back_left_leg.rotation_x = cos(w * 0.6662) * 1.0 * s;
+                self.back_right_leg.rotation_x = cos(w * 0.6662 + PI) * 1.0 * s;
+                self.front_left_leg.rotation_x = cos(w * 0.6662 + PI) * 1.0 * s;
+                self.front_right_leg.rotation_x = cos(w * 0.6662) * 1.0 * s;
+                if self.state == 1 {
+                    self.lower_tail.rotation_x = 1.7278761 + (std::f64::consts::PI / 4.0) as f32 * cos(w) * s;
+                } else {
+                    self.lower_tail.rotation_x = 1.7278761 + 0.47123894 * cos(w) * s;
+                }
+            }
+        }
+    }
+
+    /// `OcelotModel.render` (a kitten draws a smaller head and body).
+    pub fn render(&mut self, a: &Anim, scale: f32) {
+        self.prepare(a.sneaking, a.sprinting, a.sitting);
+        self.setup(a);
+        if a.baby {
+            let var8 = 2.0f32;
+            unsafe {
+                gl::PushMatrix();
+                gl::Scalef(1.5 / var8, 1.5 / var8, 1.5 / var8);
+                gl::Translatef(0.0, 10.0 * scale, 4.0 * scale);
+            }
+            self.head.render(scale);
+            unsafe {
+                gl::PopMatrix();
+                gl::PushMatrix();
+                gl::Scalef(1.0 / var8, 1.0 / var8, 1.0 / var8);
+                gl::Translatef(0.0, 24.0 * scale, 0.0);
+            }
+            self.body.render(scale);
+            self.back_left_leg.render(scale);
+            self.back_right_leg.render(scale);
+            self.front_left_leg.render(scale);
+            self.front_right_leg.render(scale);
+            self.upper_tail.render(scale);
+            self.lower_tail.render(scale);
+            unsafe { gl::PopMatrix() };
+        } else {
+            self.head.render(scale);
+            self.body.render(scale);
+            self.upper_tail.render(scale);
+            self.lower_tail.render(scale);
+            self.back_left_leg.render(scale);
+            self.back_right_leg.render(scale);
+            self.front_left_leg.render(scale);
+            self.front_right_leg.render(scale);
+        }
+    }
+}
+
+impl Default for Ocelot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-5
+    }
+
+    /// The witch: the villager's parts on a 64 x 128 sheet, the mole under the nose and the hat (brim, then three cones)
+    /// as children of the head after the nose.
+    #[test]
+    fn witch_parts() {
+        let w = Witch::new(0.0);
+        assert_eq!(w.villager.head.children.len(), 2);
+        assert_eq!(w.nose().children.len(), 1);
+        assert_eq!(w.nose().children[0].boxes[0].min, [0.0, 3.0, -6.75]);
+        let hat = &w.villager.head.children[1];
+        assert_eq!((hat.x, hat.y, hat.z), (-5.0, -10.03125, -5.0));
+        assert_eq!(hat.tex_h, 128.0);
+        assert_eq!(hat.children[0].children[0].children[0].boxes[0].max, [1.0, 2.0, 1.0]);
+    }
+
+    /// The silverfish: seven segments along z, the scale plates on the third, fifth and second.
+    #[test]
+    fn silverfish_segments() {
+        let s = Silverfish::new();
+        assert!(near(s.body[0].z, -3.5));
+        assert!(near(s.body[1].z, -1.5));
+        assert!(near(s.body[2].z, 1.0));
+        assert!(near(s.scales[0].z, s.body[2].z));
+        assert!(near(s.scales[1].z, s.body[4].z));
+        assert!(near(s.scales[2].z, s.body[1].z));
+        assert_eq!((s.body[6].y, s.scales[0].y), (23.0, 16.0));
+    }
+
+    /// The ocelot's `prepare`: sneaking lowers the body one unit and the head two, sitting tilts the body by 45 degrees and
+    /// sets state 3 (which `setupAnimation` leaves alone).
+    #[test]
+    fn ocelot_poses() {
+        let mut o = Ocelot::new();
+        o.prepare(true, false, false);
+        assert_eq!((o.state, o.body.y, o.head.y), (0, 13.0, 17.0));
+        o.prepare(false, true, false);
+        assert_eq!((o.state, o.lower_tail.y), (2, 15.0));
+        o.prepare(false, false, true);
+        assert_eq!(o.state, 3);
+        assert!(near(o.body.rotation_x, std::f32::consts::FRAC_PI_4));
+        assert!(near(o.back_left_leg.y, 21.0));
+        o.prepare(false, false, false);
+        assert_eq!((o.state, o.head.y), (1, 15.0));
     }
 
     /// The villager: the head (0,0) -4..4 x -10..0, the nose child at (0,-2,0) with `addBox(-1, -1, -6, 2, 4, 2)`, the
