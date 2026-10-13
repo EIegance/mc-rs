@@ -264,15 +264,23 @@ impl World {
             } else if meta <= 4 {
                 self.set_block_with_metadata(x, y, z, COBBLESTONE, 0, 3);
             }
-            self.fizz();
+            self.fizz(x, y, z);
         }
     }
 
-    /// `LiquidBlock.fizz`: the sound's pitch draws `World.random` twice; the 8 particles' positions draw
-    /// `Math.random()` twice each (D73).
-    pub(super) fn fizz(&mut self) {
-        self.random.next_float();
-        self.random.next_float();
+    /// `LiquidBlock.fizz`: the sound's pitch draws `World.random` twice (`random.fizz` at the block's centre, volume 0.5,
+    /// to the players in range); the 8 particles' positions draw `Math.random()` twice each (D73).
+    pub(super) fn fizz(&mut self, x: i32, y: i32, z: i32) {
+        let pitch = 2.6f32 + (self.random.next_float() - self.random.next_float()) * 0.8f32;
+        self.entity_notify(EntityEvent::Sound {
+            name: "random.fizz",
+            x: (x as f32 + 0.5f32) as f64,
+            y: (y as f32 + 0.5f32) as f64,
+            z: (z as f32 + 0.5f32) as f64,
+            volume: 0.5f32,
+            pitch,
+            except: None,
+        });
         for _ in 0..16 {
             self.math_random.next_double();
         }
@@ -423,7 +431,7 @@ impl World {
             let old = self.get_block(x, y, z);
             if old > 0 {
                 if material == Material::Lava {
-                    self.fizz();
+                    self.fizz(x, y, z);
                 } else {
                     let meta = self.get_block_metadata(x, y, z);
                     self.drop_items(x, y, z, old, meta);
@@ -613,7 +621,7 @@ impl World {
         if self.liquid_can_spread_to(material, x, y - 1, z) {
             if material == Material::Lava && self.get_material(x, y - 1, z) == Material::Water {
                 self.set_block_with_metadata(x, y - 1, z, STONE, 0, 3);
-                self.fizz();
+                self.fizz(x, y - 1, z);
                 return;
             }
             if state >= 8 {

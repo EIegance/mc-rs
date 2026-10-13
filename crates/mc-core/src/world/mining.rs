@@ -403,7 +403,7 @@ pub fn is_placeable_item(id: i32) -> bool {
 /// places or plants something (seeds, carrots, potatoes, nether wart, sugar cane, string, cake, repeater, comparator,
 /// redstone, dye). Bone meal (dye 15) panics when used.
 pub fn is_item_use_on_ported(id: i32) -> bool {
-    is_placeable_item(id) || matches!(id, 295 | 361 | 362 | 372 | 391 | 392 | 338 | 354 | 287 | 356 | 404 | 331 | 351)
+    is_placeable_item(id) || matches!(id, 295 | 361 | 362 | 372 | 391 | 392 | 338 | 354 | 287 | 356 | 404 | 331 | 351 | 259 | 290..=294)
 }
 
 /// `BlockItem.getBlockMetadata(damage)` of a placed block item: the damage for the VariantBlockItems (planks, saplings,
@@ -424,7 +424,7 @@ impl World {
     /// Whether `block_use` at this position needs the player entity (the blocks that read or change it).
     pub fn block_use_needs_player(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
-        id > 0 && matches!(crate::block::by_id(id).map(|b| b.class), Some("CakeBlock" | "FlowerPotBlock" | "BedBlock"))
+        id > 0 && matches!(crate::block::by_id(id).map(|b| b.class), Some("CakeBlock" | "FlowerPotBlock" | "BedBlock" | "TntBlock"))
     }
 
     /// `Block.BY_ID[id].use(...)` for a block that is right-clicked by the player with network id `nid` and yaw `yaw`:
@@ -455,6 +455,10 @@ impl World {
                 "CakeBlock" => {
                     self.cake_use(x, y, z, player.expect("the player (block_use_needs_player)"));
                     return BlockUse::Used;
+                }
+                "TntBlock" => {
+                    let used = self.tnt_use(x, y, z, player.expect("the player (block_use_needs_player)"));
+                    return if used { BlockUse::Used } else { BlockUse::Nothing };
                 }
                 "FlowerPotBlock" => {
                     let used = self.flower_pot_use(x, y, z, player.expect("the player (block_use_needs_player)"));
@@ -1076,7 +1080,7 @@ impl World {
             panic!("adventure-mode placement is not ported");
         }
         if stack.metadata == 15 {
-            panic!("bone meal is not ported");
+            return self.bone_meal_use_on(stack, x, y, z);
         } else if stack.metadata == 3 {
             let clicked = self.get_block(x, y, z);
             let meta = self.get_block_metadata(x, y, z);
@@ -1160,13 +1164,15 @@ impl World {
     /// `BlockItem.useOn(stack, player, world, x, y, z, face, faceX, faceY, faceZ)` for the block items listed in
     /// `PLACEABLE_ITEMS` (the item's id is the block's; `SlabItem` merges first).
     #[allow(clippy::too_many_arguments)]
-    pub fn block_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, mut face: i32, _face_x: f32, face_y: f32, _face_z: f32) -> bool {
+    pub fn block_item_use_on(&mut self, p: &mut PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, mut face: i32, _face_x: f32, face_y: f32, _face_z: f32) -> bool {
         let block = stack.id;
         match block {
             295 | 361 | 362 | 372 | 391 | 392 => return self.seeds_item_use_on(p, stack, x, y, z, face),
             338 | 354 | 287 | 356 | 404 => return self.placeable_item_use_on(p, stack, x, y, z, face, face_y),
             331 => return self.redstone_item_use_on(p, stack, x, y, z, face),
             351 => return self.dye_item_use_on(p, stack, x, y, z, face),
+            259 => return self.flint_and_steel_use_on(p, stack, x, y, z, face),
+            290..=294 => return self.hoe_use_on(p, stack, x, y, z, face),
             _ => {}
         }
         let b = match crate::block::by_id(block) {
@@ -1318,6 +1324,10 @@ pub enum PlayerDamage {
     /// without a source (primed TNT with no igniter) an anonymous source (also scaled with the difficulty; no
     /// attacker, no knockback).
     Explosion { source: Option<(u64, f64, f64)> },
+    /// `DamageSource.explosion(explosion)` of a primed TNT lit by a player (D145): "explosion.player" with the player as
+    /// the attacker (id and position; the knockback points away from it, from the victim itself when it lit the TNT);
+    /// not scaled with the difficulty (the attacker is a player); exhaustion 0.3.
+    PlayerExplosion { id: u64, x: f64, z: f64 },
     /// `DamageSource.OUT_OF_WORLD`: bypasses armour (no exhaustion) and invulnerability.
     OutOfWorld,
     /// `DamageSource.FALL`: bypasses armour.
@@ -1349,6 +1359,7 @@ impl PlayerDamage {
             PlayerDamage::Thrown => "thrown",
             PlayerDamage::Explosion { source: Some(_) } => "explosion.player",
             PlayerDamage::Explosion { source: None } => "explosion",
+            PlayerDamage::PlayerExplosion { .. } => "explosion.player",
             PlayerDamage::Fire => "inFire",
             PlayerDamage::OnFire => "onFire",
             PlayerDamage::Lava => "lava",
@@ -1370,6 +1381,7 @@ impl PlayerDamage {
             PlayerDamage::Mob { id, .. } => Some(id),
             PlayerDamage::Arrow { shooter, .. } => Some(shooter),
             PlayerDamage::Explosion { source: Some((id, _, _)) } => Some(id),
+            PlayerDamage::PlayerExplosion { id, .. } => Some(id),
             _ => None,
         }
     }
@@ -1437,9 +1449,14 @@ impl World {
         }
         p.living.damaged_swing_dir = 0.0;
         // setAttacker(the attacking mob, or an arrow's shooter): a mob is not a player (no hit timer)
-        if let PlayerDamage::Mob { id: a, .. } | PlayerDamage::Arrow { shooter: a, .. } | PlayerDamage::Explosion { source: Some((a, _, _)) } = source {
+        if let PlayerDamage::Mob { id: a, .. } | PlayerDamage::Arrow { shooter: a, .. } | PlayerDamage::Explosion { source: Some((a, _, _)) } | PlayerDamage::PlayerExplosion { id: a, .. } = source {
             p.living.attacker = Some(a);
             p.living.last_attacked_time = p.base.ticks;
+        }
+        // a player attacker: the hit timer and the attacking player
+        if let PlayerDamage::PlayerExplosion { id: a, .. } = source {
+            p.living.player_hit_timer = 100;
+            p.living.attacking_player = Some(a);
         }
         let nid = p.base.network_id;
         if fresh {
@@ -1449,7 +1466,7 @@ impl World {
                 p.base.damaged = p.living.random.next_double() >= 0.0;
             }
             match source {
-                PlayerDamage::Mob { x, z, .. } | PlayerDamage::Arrow { x, z, .. } | PlayerDamage::Explosion { source: Some((_, x, z)) } => {
+                PlayerDamage::Mob { x, z, .. } | PlayerDamage::Arrow { x, z, .. } | PlayerDamage::Explosion { source: Some((_, x, z)) } | PlayerDamage::PlayerExplosion { x, z, .. } => {
                     let mut dx = x - p.base.x;
                     let mut dz = z - p.base.z;
                     while dx * dx + dz * dz < 1.0E-4 {
@@ -1466,6 +1483,7 @@ impl World {
             if fresh {
                 self.player_sound(p, "damage.hit");
             }
+            assert!(!matches!(source, PlayerDamage::PlayerExplosion { .. }), "dying in an explosion credited to a player is not ported");
             self.player_die(p, source);
         } else if fresh {
             self.player_sound(p, "damage.hit");
