@@ -10,7 +10,7 @@
 
 use super::*;
 use super::ai::Navigation;
-use crate::entity::{Aabb, Entity, EntityBase, LivingBase, MobBase, MobKind, TargetGoal, TargetKind, TargetSelector};
+use crate::entity::{Aabb, Entity, EntityBase, LivingBase, MobBase, MobKind, TameState, TargetGoal, TargetKind, TargetSelector};
 
 impl World {
     /// A living entity's position, eye height (a server player's `getEyeHeight()` is 1.62F), box bottom and width.
@@ -47,7 +47,7 @@ impl World {
     }
 
     /// `TrackTargetGoal.canTarget(target, false)` without `checkCanNavigate`.
-    fn track_can_target(&mut self, e: &EntityBase, l: &LivingBase, target: Option<u64>, check_visibility: bool) -> bool {
+    fn track_can_target(&mut self, e: &EntityBase, l: &LivingBase, tame: &TameState, target: Option<u64>, check_visibility: bool) -> bool {
         let Some(t) = target else { return false };
         if t == e.id {
             return false;
@@ -58,9 +58,19 @@ impl World {
         match self.entity_map.get(&t) {
             // MobEntity.canAttack(class): creepers and ghasts are never attacked
             Some(Entity::PathMob(m)) if m.kind == MobKind::Creeper => return false,
-            // a player with abilities.invulnerable (creative) is not targeted; not tameable
-            Some(Entity::Player(p)) if p.abilities.invulnerable => return false,
             _ => {}
+        }
+        if !tame.owner.is_empty() {
+            // a tameable mob with an owner: not its owner's other pets, not the owner
+            if matches!(self.entity_map.get(&t), Some(Entity::PathMob(m)) if m.kind == MobKind::Wolf && m.tame.owner == tame.owner) {
+                return false;
+            }
+            if self.tame_owner(tame) == Some(t) {
+                return false;
+            }
+        } else if matches!(self.entity_map.get(&t), Some(Entity::Player(p)) if p.abilities.invulnerable) {
+            // a player with abilities.invulnerable (creative) is not targeted
+            return false;
         }
         // isValidGoalTarget: no village restriction
         if check_visibility && !self.mob_can_see(e, l, t) {
@@ -103,8 +113,10 @@ impl World {
 
     fn target_goal_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, nav: &Navigation, goal: &mut TargetGoal) -> bool {
         match goal {
-            TargetGoal::Revenge { time_without_visibility, .. } => self.track_should_continue(e, l, m, nav, false, time_without_visibility),
-            TargetGoal::ActiveTarget { check_visibility, time_without_visibility, .. } => {
+            TargetGoal::Revenge { time_without_visibility, .. }
+            | TargetGoal::AttackWithOwner { time_without_visibility, .. }
+            | TargetGoal::OwnerHurt { time_without_visibility, .. } => self.track_should_continue(e, l, m, nav, false, time_without_visibility),
+            TargetGoal::ActiveTarget { check_visibility, time_without_visibility, .. } | TargetGoal::UntamedActiveTarget { check_visibility, time_without_visibility, .. } => {
                 let cv = *check_visibility;
                 self.track_should_continue(e, l, m, nav, cv, time_without_visibility)
             }
@@ -112,25 +124,61 @@ impl World {
     }
 
     /// `RevengeGoal.canStart` / `ActiveTargetGoal.canStart`.
-    fn target_goal_can_start(&mut self, e: &EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &mut TargetGoal) -> bool {
+    fn target_goal_can_start(&mut self, e: &EntityBase, l: &mut LivingBase, nav: &Navigation, tame: &TameState, goal: &mut TargetGoal) -> bool {
         match goal {
-            TargetGoal::Revenge { last_attacked_time, .. } => l.last_attacked_time != *last_attacked_time && self.track_can_target(e, l, l.attacker, false),
+            TargetGoal::Revenge { last_attacked_time, .. } => l.last_attacked_time != *last_attacked_time && self.track_can_target(e, l, tame, l.attacker, false),
+            TargetGoal::AttackWithOwner { last_time, target, .. } => {
+                if !tame.tamed {
+                    return false;
+                }
+                let Some(owner) = self.tame_owner(tame) else { return false };
+                let Some(Entity::Player(o)) = self.entity_map.get(&owner) else { return false };
+                *target = o.living.attacker;
+                let time = o.living.last_attacked_time;
+                time != *last_time && self.track_can_target(e, l, tame, *target, false) && self.wolf_should_attack(target.expect("a target"), owner)
+            }
+            TargetGoal::OwnerHurt { last_time, target, .. } => {
+                if !tame.tamed {
+                    return false;
+                }
+                let Some(owner) = self.tame_owner(tame) else { return false };
+                let Some(Entity::Player(o)) = self.entity_map.get(&owner) else { return false };
+                *target = o.living.last_attacked_mob;
+                let time = o.living.last_attack_time;
+                time != *last_time && self.track_can_target(e, l, tame, *target, false) && self.wolf_should_attack(target.expect("a target"), owner)
+            }
+            TargetGoal::UntamedActiveTarget { kind, chance, check_visibility, target, time_without_visibility } => {
+                if tame.tamed {
+                    return false;
+                }
+                let mut g = TargetGoal::ActiveTarget { kind: *kind, chance: *chance, check_visibility: *check_visibility, target: *target, time_without_visibility: *time_without_visibility };
+                let started = self.target_goal_can_start(e, l, nav, tame, &mut g);
+                if let TargetGoal::ActiveTarget { target: t, .. } = g {
+                    *target = t;
+                }
+                started
+            }
             TargetGoal::ActiveTarget { kind, chance, check_visibility, target, .. } => {
                 if *chance > 0 && l.random.next_int_bounded(*chance) != 0 {
                     return false;
                 }
                 match kind {
-                    TargetKind::Player => {
+                    TargetKind::Player | TargetKind::Sheep => {
                         let range = nav.follow_range;
                         let b = e.shape.grown(range, 4.0, range);
                         let mut found: Vec<(u64, f64)> = Vec::new();
                         let cv = *check_visibility;
+                        let want_sheep = *kind == TargetKind::Sheep;
                         for id in self.entities_in_box(None, &b) {
-                            let Some(Entity::Player(_)) = self.entity_map.get(&id) else { continue };
-                            if !self.track_can_target(e, l, Some(id), cv) {
+                            match self.entity_map.get(&id) {
+                                Some(Entity::Player(_)) if !want_sheep => {}
+                                Some(Entity::PathMob(m)) if want_sheep && m.kind == MobKind::Sheep => {}
+                                _ => continue,
+                            }
+                            if !self.track_can_target(e, l, tame, Some(id), cv) {
                                 continue;
                             }
-                            let (tx, ty, tz, ..) = self.target_body(id).expect("a player");
+                            let (tx, ty, tz, ..) = self.target_body(id).expect("a candidate");
                             let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
                             found.push((id, dx * dx + dy * dy + dz * dz));
                         }
@@ -160,10 +208,25 @@ impl World {
     }
 
     /// `RevengeGoal.start` / `ActiveTargetGoal.start`, then `TrackTargetGoal.start`.
-    fn target_goal_start(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, nav: &Navigation, kind: MobKind, goal: &mut TargetGoal) {
+    fn target_goal_start(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, nav: &Navigation, kind: MobKind, tame: &mut TameState, goal: &mut TargetGoal) {
+        let wolf = kind == MobKind::Wolf;
         match goal {
+            TargetGoal::AttackWithOwner { last_time, target, time_without_visibility } => {
+                Self::wolf_set_attack_target(m, tame, wolf, *target);
+                if let Some(Entity::Player(o)) = self.tame_owner(tame).and_then(|o| self.entity_map.get(&o)) {
+                    *last_time = o.living.last_attacked_time;
+                }
+                *time_without_visibility = 0;
+            }
+            TargetGoal::OwnerHurt { last_time, target, time_without_visibility } => {
+                Self::wolf_set_attack_target(m, tame, wolf, *target);
+                if let Some(Entity::Player(o)) = self.tame_owner(tame).and_then(|o| self.entity_map.get(&o)) {
+                    *last_time = o.living.last_attack_time;
+                }
+                *time_without_visibility = 0;
+            }
             TargetGoal::Revenge { call_others, last_attacked_time, time_without_visibility } => {
-                m.attack_target = l.attacker;
+                Self::wolf_set_attack_target(m, tame, wolf, l.attacker);
                 *last_attacked_time = l.last_attacked_time;
                 if *call_others {
                     let range = nav.follow_range;
@@ -175,22 +238,22 @@ impl World {
                         // getEntitiesOfType(mob.getClass(), box): this mob's own class; not on the attacker's team (no teams)
                         if let Some(Entity::PathMob(o)) = self.entity_map.get_mut(&id) {
                             if o.kind == kind && o.mob.attack_target.is_none() {
-                                o.mob.attack_target = l.attacker;
+                                Self::wolf_set_attack_target(&mut o.mob, &mut o.tame, o.kind == MobKind::Wolf, l.attacker);
                             }
                         }
                     }
                 }
                 *time_without_visibility = 0;
             }
-            TargetGoal::ActiveTarget { target, time_without_visibility, .. } => {
-                m.attack_target = *target;
+            TargetGoal::ActiveTarget { target, time_without_visibility, .. } | TargetGoal::UntamedActiveTarget { target, time_without_visibility, .. } => {
+                Self::wolf_set_attack_target(m, tame, wolf, *target);
                 *time_without_visibility = 0;
             }
         }
     }
 
     /// `MobEntity.targetSelector.tick()`: `GoalSelector.tick` over the target goals (they have no `tick` of their own).
-    pub(super) fn target_selector_tick(&mut self, e: &EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &Navigation, kind: MobKind, ts: &mut TargetSelector) {
+    pub(super) fn target_selector_tick(&mut self, e: &EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &Navigation, kind: MobKind, tame: &mut TameState, ts: &mut TargetSelector) {
         if ts.goals.is_empty() {
             return;
         }
@@ -204,10 +267,10 @@ impl World {
                         continue;
                     }
                     // TrackTargetGoal.stop
-                    m.attack_target = None;
+                    Self::wolf_set_attack_target(m, tame, kind == MobKind::Wolf, None);
                     ts.active.remove(pos);
                 }
-                if Self::target_can_use(ts, i) && self.target_goal_can_start(e, l, nav, &mut ts.goals[i].1) {
+                if Self::target_can_use(ts, i) && self.target_goal_can_start(e, l, nav, tame, &mut ts.goals[i].1) {
                     to_start.push(i);
                     ts.active.push(i);
                 }
@@ -217,7 +280,7 @@ impl World {
             while k < ts.active.len() {
                 let i = ts.active[k];
                 if !self.target_goal_should_continue(e, l, m, nav, &mut ts.goals[i].1) {
-                    m.attack_target = None;
+                    Self::wolf_set_attack_target(m, tame, kind == MobKind::Wolf, None);
                     ts.active.remove(k);
                 } else {
                     k += 1;
@@ -225,7 +288,7 @@ impl World {
             }
         }
         for i in to_start {
-            self.target_goal_start(e, l, m, nav, kind, &mut ts.goals[i].1);
+            self.target_goal_start(e, l, m, nav, kind, tame, &mut ts.goals[i].1);
         }
     }
 }

@@ -510,6 +510,14 @@ pub enum Goal {
     CreeperIgnite { target: Option<u64> },
     /// `FleeEntityGoal(OcelotEntity)`.
     FleeOcelot,
+    /// `SitGoal` (controls 5).
+    Sit,
+    /// `PounceAtTargetGoal(mob, speed)`: the target it took in `canStart`.
+    Pounce { speed: f32, target: Option<u64> },
+    /// `FollowOwnerGoal(pet, speed, minDistance, maxDistance)`: the owner, the path timer, the navigation's float flag.
+    FollowOwner { speed: f64, min_distance: f32, max_distance: f32, owner: Option<u64>, update_timer: i32, in_water: bool },
+    /// `WolfBegGoal(wolf, distance)`: the player and the timer.
+    WolfBeg { distance: f32, player: Option<u64>, timer: i32 },
 }
 
 impl Goal {
@@ -524,6 +532,9 @@ impl Goal {
             | Goal::EscapeSunlight { .. }
             | Goal::CreeperIgnite { .. }
             | Goal::FleeOcelot => 1,
+            Goal::Sit | Goal::Pounce { .. } => 5,
+            Goal::WolfBeg { .. } => 2,
+            Goal::FollowOwner { .. } => 3,
             Goal::PlayerControl | Goal::EatGrass { .. } => 7,
             Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. } => 3,
             Goal::FollowParent { .. } | Goal::BreakDoor | Goal::AvoidSunlight => 0,
@@ -537,6 +548,7 @@ impl Goal {
 pub enum TargetKind {
     Player,
     Villager,
+    Sheep,
 }
 
 /// A goal of the target selector (`targetSelector`; all have control bits 1): `TrackTargetGoal`'s state
@@ -547,6 +559,12 @@ pub enum TargetGoal {
     Revenge { call_others: bool, last_attacked_time: i32, time_without_visibility: i32 },
     /// `ActiveTargetGoal(mob, class, chance, checkVisibility)`: the remembered candidate.
     ActiveTarget { kind: TargetKind, chance: i32, check_visibility: bool, target: Option<u64>, time_without_visibility: i32 },
+    /// `UntamedActiveTargetGoal`: an `ActiveTargetGoal` that only runs while the pet is untamed.
+    UntamedActiveTarget { kind: TargetKind, chance: i32, check_visibility: bool, target: Option<u64>, time_without_visibility: i32 },
+    /// `AttackWithOwnerGoal`: the owner's attacker; `lasAttackTime`.
+    AttackWithOwner { last_time: i32, target: Option<u64>, time_without_visibility: i32 },
+    /// `OwnerHurtGoal`: what the owner attacked last; `ownerLastAttackedTime`.
+    OwnerHurt { last_time: i32, target: Option<u64>, time_without_visibility: i32 },
 }
 
 /// The target selector: the same `GoalSelector.tick` logic over [`TargetGoal`]s.
@@ -580,6 +598,55 @@ pub enum MobKind {
     Squid,
     Slime,
     Enderman,
+    /// `MooshroomEntity` (entity id 96): a cow that can be sheared.
+    MushroomCow,
+    /// `WolfEntity` (95).
+    Wolf,
+    /// `EntityHorse` (100; `HorseBaseEntity` in these mappings).
+    Horse,
+}
+
+/// The tameable state of a wolf (`TameableEntity`, `WolfEntity`): the synced data 16 flags (1 sitting, 2 angry, 4
+/// tamed), the owner name (17), the health copy (18, set by `mobAiTick`), begging (19), the collar colour (20) and the
+/// shaking animation (server side: `wet`, `shaking`, the progress).
+#[derive(Clone, Debug)]
+pub struct TameState {
+    pub tamed: bool,
+    pub sitting: bool,
+    pub angry: bool,
+    pub owner: String,
+    pub health_data: f32,
+    pub begging: bool,
+    pub collar: i32,
+    pub wet: bool,
+    pub shaking: bool,
+    pub shake_progress: f32,
+    pub last_shake_progress: f32,
+    pub head_roll: f32,
+    pub last_head_roll: f32,
+    /// `SitGoal.enabledWithOwner`.
+    pub sit_enabled: bool,
+}
+
+impl Default for TameState {
+    fn default() -> Self {
+        Self {
+            tamed: false,
+            sitting: false,
+            angry: false,
+            owner: String::new(),
+            health_data: 1.0,
+            begging: false,
+            collar: 14,
+            wet: false,
+            shaking: false,
+            shake_progress: 0.0,
+            last_shake_progress: 0.0,
+            head_roll: 0.0,
+            last_head_roll: 0.0,
+            sit_enabled: false,
+        }
+    }
 }
 
 /// The slime's own state (`SlimeEntity`): its size (synced data 16) and the jump timer.
@@ -664,6 +731,7 @@ pub struct PathMob {
     pub zombie_baby: bool,
     pub zombie_villager: bool,
     pub zombie_conversion: i32,
+    pub tame: TameState,
 }
 
 /// `PlayerAbilities`.
@@ -841,6 +909,14 @@ pub struct LivingBase {
     /// `attacker` (an entity id) with `lastAttackedTime`, `playerHitTimer` and `attackingPlayer`.
     pub attacker: Option<u64>,
     pub last_attacked_time: i32,
+    /// `getLastAttackedMob()` and `getLastAttackTime()` (a player's last victim).
+    pub last_attacked_mob: Option<u64>,
+    pub last_attack_time: i32,
+    /// `getEyeHeight()` as a share of the height (0.85; a wolf's 0.8).
+    pub eye_factor: f32,
+    /// A wolf's `takeDamage`: `sitGoal.setEnabledWithOwner(false)`, and a non-player attacker's damage is halved.
+    pub is_wolf: bool,
+    pub sit_enabled: bool,
     /// `getStuckArrows()` (synced data 9, a byte) and `arrowDespawnTimer`.
     pub stuck_arrows: i32,
     pub arrow_despawn_timer: i32,
@@ -904,6 +980,8 @@ pub struct LivingBase {
     /// tracker last sent it (`ServerAttributeContainer`'s changed set).
     pub speed_mods: Vec<AttrMod>,
     pub speed_dirty: bool,
+    /// The maximum health attribute changed since the tracker last sent it (a wolf being tamed).
+    pub max_health_dirty: bool,
     pub reinforcements: f64,
     pub attack_damage: Option<f64>,
     pub pickup_loot: bool,
@@ -1027,6 +1105,11 @@ impl LivingBase {
             attack_timer: 0,
             attacker: None,
             last_attacked_time: 0,
+            last_attacked_mob: None,
+            last_attack_time: 0,
+            eye_factor: 0.85f32,
+            is_wolf: false,
+            sit_enabled: false,
             stuck_arrows: 0,
             arrow_despawn_timer: 0,
             player_hit_timer: 0,
@@ -1074,6 +1157,7 @@ impl LivingBase {
             follow_mods: Vec::new(),
             speed_mods: Vec::new(),
             speed_dirty: false,
+            max_health_dirty: false,
             kb_resist: 0.0,
             reinforcements: 0.0,
             attack_damage: None,
@@ -1111,7 +1195,7 @@ impl LivingBase {
 
     /// `LivingEntity.getEyeHeight()`: 0.85 of the height.
     pub fn eye_height(&self, e: &EntityBase) -> f32 {
-        e.height * 0.85f32
+        e.height * self.eye_factor
     }
 }
 

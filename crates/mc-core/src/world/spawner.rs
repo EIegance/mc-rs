@@ -53,7 +53,7 @@ impl Category {
         match e {
             Entity::PathMob(m) => match self {
                 Category::Monster => matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::Enderman),
-                Category::Creature => matches!(m.kind, MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken),
+                Category::Creature => matches!(m.kind, MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse),
                 Category::Ambient => false,
                 Category::WaterCreature => m.kind == MobKind::Squid,
             },
@@ -163,8 +163,13 @@ impl World {
                         let name = entry.expect("picked").0;
                         if self.natural_spawn_one(name, fx as f64, fy as f64, fz as f64, &mut data) {
                             spawned += 1;
-                            // getLimitPerChunk: 4 for every ported kind
-                            if spawned >= 4 {
+                            // getLimitPerChunk: 4, a wolf's 8, a horse's 6
+                            let limit = match name {
+                                "Wolf" => 8,
+                                "EntityHorse" => 6,
+                                _ => 4,
+                            };
+                            if spawned >= limit {
                                 continue 'chunks;
                             }
                         }
@@ -218,6 +223,9 @@ impl World {
         let kind = match name {
             "Pig" => Some(MobKind::Pig),
             "Cow" => Some(MobKind::Cow),
+            "MushroomCow" => Some(MobKind::MushroomCow),
+            "Wolf" => Some(MobKind::Wolf),
+            "EntityHorse" => panic!("natural spawning of EntityHorse entities is not ported"),
             "Sheep" => Some(MobKind::Sheep),
             "Chicken" => Some(MobKind::Chicken),
             "Squid" => Some(MobKind::Squid),

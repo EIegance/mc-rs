@@ -50,6 +50,7 @@ mod monsters;
 mod old_ai;
 mod combat;
 mod targets;
+mod pets;
 mod fire;
 pub mod pistons;
 mod random_ticks;

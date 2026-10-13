@@ -140,6 +140,9 @@ fn mob_type_id(e: &Entity) -> i32 {
             K::Squid => 94,
             K::Slime => 55,
             K::Enderman => 58,
+            K::MushroomCow => 96,
+            K::Wolf => 95,
+            K::Horse => 100,
         },
         _ => unreachable!("not a mob"),
     }
@@ -169,7 +172,11 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
             v.extend(mob);
             match c.kind {
                 K::Pig | K::Sheep => v.extend([(12, Int(0)), (16, Byte(0))]),
-                K::Cow | K::Chicken => v.push((12, Int(0))),
+                K::Cow | K::Chicken | K::MushroomCow => v.push((12, Int(0))),
+                // PassiveEntity 12; TameableEntity 16, 17; WolfEntity 18 (its health read before the living registration
+                // is done: 1.0F), 19, 20 (the white collar's block metadata 14)
+                K::Wolf => v.extend([(12, Int(0)), (16, Byte(0)), (17, Str(mc_net::JString::new())), (18, Float(1.0)), (19, Byte(0)), (20, Byte(14))]),
+                K::Horse => panic!("EntityHorse is not tracked yet"),
                 K::Squid => {}
                 K::Zombie => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
@@ -221,7 +228,20 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                     };
                     v.extend([(12, Int(c.age)), (16, Byte(((color & 15) | (sheared as i32) << 4) as i8))]);
                 }
-                K::Cow | K::Chicken => v.push((12, Int(c.age))),
+                K::Cow | K::Chicken | K::MushroomCow => v.push((12, Int(c.age))),
+                K::Wolf => {
+                    let t = &c.tame;
+                    let flags = (c.tame.sitting as i8) | (c.tame.angry as i8) << 1 | (c.tame.tamed as i8) << 2;
+                    v.extend([
+                        (12, Int(c.age)),
+                        (16, Byte(flags)),
+                        (17, Str(mc_net::JString::from(t.owner.as_str()))),
+                        (18, Float(t.health_data)),
+                        (19, Byte(t.begging as i8)),
+                        (20, Byte(t.collar as i8)),
+                    ]);
+                }
+                K::Horse => panic!("EntityHorse is not tracked yet"),
                 K::Squid => {}
                 K::Zombie => v.extend([(12, Byte(c.zombie_baby as i8)), (13, Byte(c.zombie_villager as i8)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
@@ -291,6 +311,10 @@ impl Net {
         let health = l.max_health as f64;
         if !l.ai_enabled {
             v.push(("generic.movementSpeed", 0.1f32 as f64));
+        }
+        if l.is_wolf {
+            // WolfEntity.initAttributes: the speed's setBase comes before the health's
+            v.push(("generic.movementSpeed", speed));
         }
         if health != 20.0 && !v.iter().any(|x| x.0 == "generic.maxHealth") {
             v.push(("generic.maxHealth", health));
@@ -1129,6 +1153,21 @@ impl Net {
                 let modifiers = mods.iter().map(|m| AttrModifier { value: m.amount, operation: m.operation, id: m.id }).collect();
                 let e = AttrEntry { id: js("generic.movementSpeed"), baseValue: base, modifiers };
                 match entries.iter().position(|x| x.id == js("generic.movementSpeed")) {
+                    Some(i) => entries[i] = e,
+                    None => entries.push(e),
+                }
+            }
+            // the maximum health changed (a wolf tamed)
+            let hp_changed = match world.entity_map.get_mut(&eid) {
+                Some(Entity::PathMob(m)) if m.living.max_health_dirty => {
+                    m.living.max_health_dirty = false;
+                    Some(m.living.max_health as f64)
+                }
+                _ => None,
+            };
+            if let Some(base) = hp_changed {
+                let e = AttrEntry { id: js("generic.maxHealth"), baseValue: base, modifiers: Vec::new() };
+                match entries.iter().position(|x| x.id == js("generic.maxHealth")) {
                     Some(i) => entries[i] = e,
                     None => entries.push(e),
                 }
