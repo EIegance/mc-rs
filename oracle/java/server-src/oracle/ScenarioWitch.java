@@ -19,6 +19,8 @@ final class ScenarioWitch extends Scenario {
 
     void before(Ctx c) throws Exception {
         standStill(c);
+        // the end: every mob saved, read back and saved again (the round trip the port's NBT is checked against)
+        if (c.i == 420) D157.dumpNbt(c, 879, net.minecraft.entity.living.mob.monster.WitchEntity.class);
         if (c.i == 1) {
             c.world.getData().setTimeOfDay(16000L);
             c.world.difficulty = 2;

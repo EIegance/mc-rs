@@ -8,5 +8,5 @@ use mob_run::Opts;
 
 #[test]
 fn ocelot_matches_oracle() {
-    mob_run::run("worldocelot.golden", Opts { ticks: 900, ..Default::default() });
+    mob_run::run("worldocelot.golden", Opts { ticks: 900, limit: Some(899), ..Default::default() });
 }

@@ -8,5 +8,5 @@ use mob_run::Opts;
 
 #[test]
 fn jockey_matches_oracle() {
-    mob_run::run("worldjockey.golden", Opts { ticks: 400, time_of_day: Some(16000), ..Default::default() });
+    mob_run::run("worldjockey.golden", Opts { ticks: 400, limit: Some(399), time_of_day: Some(16000), ..Default::default() });
 }

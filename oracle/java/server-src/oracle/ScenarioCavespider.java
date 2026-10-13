@@ -19,6 +19,8 @@ final class ScenarioCavespider extends Scenario {
 
     void before(Ctx c) throws Exception {
         standStill(c);
+        // the end: every mob saved, read back and saved again (the round trip the port's NBT is checked against)
+        if (c.i == 500) D157.dumpNbt(c, 879, net.minecraft.entity.living.mob.monster.CaveSpiderEntity.class);
         if (c.i == 1) {
             c.world.difficulty = 3;
             c.lines.add("hdiff i:1 i:3");

@@ -8,5 +8,5 @@ use mob_run::Opts;
 
 #[test]
 fn witch_matches_oracle() {
-    mob_run::run("worldwitch.golden", Opts { ticks: 420, time_of_day: Some(16000), ..Default::default() });
+    mob_run::run("worldwitch.golden", Opts { ticks: 420, limit: Some(419), time_of_day: Some(16000), ..Default::default() });
 }

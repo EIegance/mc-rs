@@ -17,6 +17,8 @@ final class ScenarioJockey extends Scenario {
 
     void before(Ctx c) throws Exception {
         standStill(c);
+        // the end: every mob saved, read back and saved again (the round trip the port's NBT is checked against)
+        if (c.i == 400) D157.dumpNbt(c, 879, net.minecraft.entity.living.mob.monster.SpiderEntity.class, net.minecraft.entity.living.mob.monster.SkeletonEntity.class);
         if (c.i == 1) {
             c.world.getData().setTimeOfDay(16000L);
             c.world.difficulty = 2;

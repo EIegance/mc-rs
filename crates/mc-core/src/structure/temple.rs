@@ -611,8 +611,9 @@ impl TemplePiece {
             let (x, y, z) = (b.transform_x(2, 5), b.transform_y(2), b.transform_z(2, 5));
             if clip.contains(x, y, z) {
                 self.placed[0] = true;
-                // a WitchEntity at (x + 0.5, y, z + 0.5), initialised: entities are not ported
+                // a WitchEntity at (x + 0.5, y, z + 0.5), initialised and added
                 world.spawned_witches.push((x, y, z));
+                world.spawn_hut_witch(x, y, z);
             }
         }
         true

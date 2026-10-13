@@ -16,6 +16,14 @@ const WEAKNESS: i32 = 18;
 const POISON: i32 = 19;
 
 impl World {
+    /// The witch of a swamp hut (`TemplePieces`): made, placed at the centre of the cell, `initialize(null)`, added.
+    pub fn spawn_hut_witch(&mut self, x: i32, y: i32, z: i32) {
+        let mut w = self.new_animal(crate::entity::MobKind::Witch, 0.0, 0.0, 0.0);
+        Self::set_position_and_angles(&mut w.base, &mut w.living, x as f64 + 0.5, y as f64, z as f64 + 0.5, 0.0, 0.0);
+        self.initialize_kind(&mut w);
+        self.add_entity(Entity::PathMob(w));
+    }
+
     /// `WitchEntity.mobTick()` before `super.mobTick()` (server): a drinking witch finishes after `drinkTimeLeft` ticks (the
     /// potion's effects are added, the penalty removed); otherwise it may start to drink on a roll.
     pub(super) fn witch_mob_tick(&mut self, c: &mut PathMob) {

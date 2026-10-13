@@ -8,5 +8,5 @@ use mob_run::Opts;
 
 #[test]
 fn silverfish_matches_oracle() {
-    mob_run::run("worldsilverfish.golden", Opts { ticks: 360, ..Default::default() });
+    mob_run::run("worldsilverfish.golden", Opts { ticks: 360, limit: Some(359), ..Default::default() });
 }

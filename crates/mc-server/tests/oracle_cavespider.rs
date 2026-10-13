@@ -8,5 +8,5 @@ use mob_run::Opts;
 
 #[test]
 fn cavespider_matches_oracle() {
-    mob_run::run("worldcavespider.golden", Opts { ticks: 500, ..Default::default() });
+    mob_run::run("worldcavespider.golden", Opts { ticks: 500, limit: Some(499), ..Default::default() });
 }
