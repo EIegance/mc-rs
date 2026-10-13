@@ -74,6 +74,8 @@ impl World {
             .map(|l| l.elements.iter().filter_map(|e| if let Nbt::Compound(c) = e { Some(c.clone()) } else { None }).collect())
             .unwrap_or_default();
         level.put("Entities", Nbt::List(NbtList::new()));
+        // the stored list is the chunk's whole truth: the kept entities are read again from it
+        self.foreign_entities.remove(&(cx, cz));
         self.saved_entities.insert((cx, cz), entities);
         Some(level)
     }
@@ -84,6 +86,10 @@ impl World {
         let mut level = self.chunks[&(cx, cz)].write_nbt(self.time, self.has_sky_light, &ticks);
         let mut list = NbtList::new();
         for e in entities {
+            list.elements.push(Nbt::Compound(e.clone()));
+        }
+        // the kept entities of the port's unknown kinds, after the port's own, unchanged
+        for e in self.foreign_entities.get(&(cx, cz)).into_iter().flatten() {
             list.elements.push(Nbt::Compound(e.clone()));
         }
         level.put("Entities", Nbt::List(list));
@@ -144,5 +150,246 @@ impl World {
         root.put("Data", Nbt::Compound(d));
         let raw = crate::nbt::write(&crate::nbt::NamedCompound { name: JString::new(), compound: root }).expect("level.dat");
         crate::compression::gzip_compress(&raw)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Entities and block entities the port cannot read are kept verbatim through load and save (D144): the port's own
+    //! pig is made and saved by the port, the others come back byte-identical, after the port's entities, in order.
+    use super::*;
+    use crate::chunk::Chunk;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mc-kept-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn doubles(v: &[f64]) -> Nbt {
+        let mut l = NbtList::new();
+        for x in v {
+            l.add(Nbt::Double(*x));
+        }
+        Nbt::List(l)
+    }
+
+    fn floats(v: &[f32]) -> Nbt {
+        let mut l = NbtList::new();
+        for x in v {
+            l.add(Nbt::Float(*x));
+        }
+        Nbt::List(l)
+    }
+
+    /// An entity as the original writes it: the `Entity.writeNbt` fields, then the kind's own.
+    fn entity(id: &str, x: f64, y: f64, z: f64) -> NbtCompound {
+        let mut n = NbtCompound::new();
+        n.put("id", Nbt::String(JString::from(id)));
+        n.put("Pos", doubles(&[x, y, z]));
+        n.put("Motion", doubles(&[0.0, 0.0, 0.0]));
+        n.put("Rotation", floats(&[90.0, 0.0]));
+        n.put("FallDistance", Nbt::Float(0.0));
+        n.put("Fire", Nbt::Short(-1));
+        n.put("Air", Nbt::Short(300));
+        n.put("OnGround", Nbt::Byte(1));
+        n.put("Dimension", Nbt::Int(0));
+        n.put("Invulnerable", Nbt::Byte(0));
+        n.put("PortalCooldown", Nbt::Int(0));
+        n.put("UUIDMost", Nbt::Long(7));
+        n.put("UUIDLeast", Nbt::Long(9));
+        n
+    }
+
+    fn painting(x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut n = entity("Painting", x as f64, y as f64, z as f64);
+        n.put("Motive", Nbt::String(JString::from("Kebab")));
+        n.put("Facing", Nbt::Byte(2));
+        n.put("TileX", Nbt::Int(x));
+        n.put("TileY", Nbt::Int(y));
+        n.put("TileZ", Nbt::Int(z));
+        n
+    }
+
+    /// A block entity of an id the port does not read (no 1.6.4 id: `TileEntity` registers 19 others).
+    fn unknown_tile(x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut n = NbtCompound::new();
+        n.put("id", Nbt::String(JString::from("ExampleMod:Thing")));
+        n.put("x", Nbt::Int(x));
+        n.put("y", Nbt::Int(y));
+        n.put("z", Nbt::Int(z));
+        n.put("Charge", Nbt::Int(12));
+        n
+    }
+
+    /// A chunk root as the original saves it: the chunk's own fields (no entities), then the given lists.
+    fn chunk_root(cx: i32, cz: i32, entities: Vec<NbtCompound>, tiles: Vec<NbtCompound>) -> NbtCompound {
+        let mut level = Chunk::empty(cx, cz).write_nbt(0, true, &[]);
+        let mut el = NbtList::new();
+        for e in entities {
+            el.add(Nbt::Compound(e));
+        }
+        level.put("Entities", Nbt::List(el));
+        let mut tl = NbtList::new();
+        for t in tiles {
+            tl.add(Nbt::Compound(t));
+        }
+        level.put("TileEntities", Nbt::List(tl));
+        let mut root = NbtCompound::new();
+        root.put("Level", Nbt::Compound(level));
+        root
+    }
+
+    fn bytes(n: &NbtCompound) -> Vec<u8> {
+        crate::nbt::write_ref(&JString::new(), n).expect("compound encodes")
+    }
+
+    fn list_of(root: &NbtCompound, key: &str) -> Vec<NbtCompound> {
+        let level = root.get_compound("Level").expect("a Level");
+        level
+            .get_list(key)
+            .map(|l| l.elements.iter().filter_map(|e| if let Nbt::Compound(c) = e { Some(c.clone()) } else { None }).collect())
+            .unwrap_or_default()
+    }
+
+    fn id_of(n: &NbtCompound) -> String {
+        match n.get("id") {
+            Some(Nbt::String(s)) => s.to_string(),
+            _ => panic!("no id"),
+        }
+    }
+
+    fn assert_same(got: &[NbtCompound], want: &[NbtCompound]) {
+        assert_eq!(got.len(), want.len(), "count");
+        for (g, w) in got.iter().zip(want) {
+            assert_eq!(bytes(g), bytes(w), "{} changed", id_of(w));
+        }
+    }
+
+    /// Chunk (cx, 0) with blocks' positions inside it: a pig (the port's) and four entities of unported kinds, and one
+    /// unported block entity. Returns the root, the four unported entities and the block entity.
+    fn sample(cx: i32) -> (NbtCompound, Vec<NbtCompound>, NbtCompound) {
+        let (ox, bx) = ((cx * 16) as f64, cx * 16);
+        let pig = entity("Pig", ox + 1.5, 64.0, 1.5);
+        let villager = {
+            let mut v = entity("Villager", ox + 3.5, 64.0, 3.5);
+            v.put("Profession", Nbt::Int(1));
+            v
+        };
+        let mut frame = entity("ItemFrame", ox + 2.0, 65.0, 2.0);
+        frame.put("Facing", Nbt::Byte(1));
+        frame.put("TileX", Nbt::Int(bx + 2));
+        frame.put("TileY", Nbt::Int(65));
+        frame.put("TileZ", Nbt::Int(2));
+        let minecart = entity("MinecartRideable", ox + 4.5, 64.0, 4.5);
+        let foreign = vec![villager, frame, painting(bx + 6, 64, 6), minecart];
+        let tile = unknown_tile(bx + 5, 64, 7);
+        let mut entities = vec![pig];
+        entities.extend(foreign.iter().cloned());
+        (chunk_root(cx, 0, entities, vec![tile.clone()]), foreign, tile)
+    }
+
+    #[test]
+    fn unported_entities_and_block_entities_come_back_byte_identical() {
+        let dir = scratch("save");
+        let (root, foreign, tile) = sample(0);
+        let mut storage = RegionStorage::new(&dir);
+        storage.write(0, 0, &root);
+        storage.flush().unwrap();
+
+        let mut w = World::new(true);
+        w.storage = Some(RegionStorage::new(&dir));
+        w.load_chunk(0, 0);
+        assert!(w.has_chunk(0, 0));
+        assert_eq!(w.foreign_entities[&(0, 0)].len(), 4, "the four unported entities are kept, the pig is the port's");
+        assert_eq!(w.chunks[&(0, 0)].kept_block_entities.len(), 1);
+        w.save_all_chunks().unwrap();
+
+        let back = RegionStorage::new(&dir).read(0, 0).expect("the chunk is saved");
+        let entities = list_of(&back, "Entities");
+        assert_eq!(entities.len(), 5);
+        assert_eq!(id_of(&entities[0]), "Pig", "the port's entity comes first");
+        assert_same(&entities[1..], &foreign);
+        assert_same(&list_of(&back, "TileEntities"), &[tile]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_kept_block_entity_leaves_with_its_block() {
+        let dir = scratch("block");
+        let (root, foreign, _) = sample(0);
+        let mut storage = RegionStorage::new(&dir);
+        storage.write(0, 0, &root);
+        storage.flush().unwrap();
+
+        let mut w = World::new(true);
+        w.storage = Some(RegionStorage::new(&dir));
+        w.load_chunk(0, 0);
+        // a chest is placed on the kept block entity's position, then removed: BlockWithBlockEntity.onRemoved
+        // removes the block entity there, kept or not
+        assert!(w.set_block_with_metadata(5, 64, 7, 54, 0, 3));
+        assert!(w.set_block_with_metadata(5, 64, 7, 0, 0, 3));
+        assert!(w.chunks[&(0, 0)].kept_block_entities.is_empty());
+        w.save_all_chunks().unwrap();
+
+        let back = RegionStorage::new(&dir).read(0, 0).expect("the chunk is saved");
+        assert!(list_of(&back, "TileEntities").is_empty());
+        assert_same(&list_of(&back, "Entities")[1..], &foreign);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kept_entities_survive_an_unload_and_a_reload() {
+        let dir = scratch("unload");
+        // the sample's entities and block entity, in chunk (100, 0) (far from the spawn point, so it unloads)
+        let (root, foreign, tile) = sample(100);
+        let mut storage = RegionStorage::new(&dir);
+        storage.write(100, 0, &root);
+        storage.flush().unwrap();
+
+        let mut w = World::new(true);
+        w.storage = Some(RegionStorage::new(&dir));
+        w.load_chunk(100, 0);
+        w.queue_chunk_unload(100, 0);
+        w.chunk_cache_tick();
+        assert!(!w.has_chunk(100, 0), "the chunk unloaded");
+        w.load_chunk(100, 0);
+        assert_eq!(w.foreign_entities[&(100, 0)].len(), 4, "not doubled by the reload");
+        w.save_all_chunks().unwrap();
+        let back = RegionStorage::new(&dir).read(100, 0).expect("the chunk is saved");
+        assert_same(&list_of(&back, "Entities")[1..], &foreign);
+        assert_same(&list_of(&back, "TileEntities"), &[tile]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kept_entities_survive_an_in_memory_unload() {
+        // without a world directory the unloaded chunk waits in memory (saved_entities / saved_chunks)
+        let dir = scratch("memory");
+        let (root, foreign, tile) = sample(0);
+        let mut storage = RegionStorage::new(&dir);
+        storage.write(0, 0, &root);
+        storage.flush().unwrap();
+
+        let mut w = World::new(true);
+        w.storage = Some(RegionStorage::new(&dir));
+        w.load_chunk(0, 0);
+        w.storage = None;
+        w.spawn_point = (1000, 64, 1000);
+        w.queue_chunk_unload(0, 0);
+        w.chunk_cache_tick();
+        assert!(!w.has_chunk(0, 0));
+        w.load_chunk(0, 0);
+        assert_eq!(w.foreign_entities[&(0, 0)].len(), 4);
+        assert_eq!(w.chunks[&(0, 0)].kept_block_entities.len(), 1);
+        // back on disk: the same as the stored chunk
+        w.storage = Some(RegionStorage::new(&dir));
+        w.save_all_chunks().unwrap();
+        let back = RegionStorage::new(&dir).read(0, 0).expect("the chunk is saved");
+        let entities = list_of(&back, "Entities");
+        assert_eq!(id_of(&entities[0]), "Pig");
+        assert_same(&entities[1..], &foreign);
+        assert_same(&list_of(&back, "TileEntities"), &[tile]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

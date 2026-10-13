@@ -40,7 +40,9 @@ impl World {
         let id = self.get_block(x, y, z);
         if id != 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
             let key = BlockPos { x: x & 15, y, z: z & 15 };
-            self.loaded_mut(x >> 4, z >> 4).block_entities.insert(key, be);
+            let chunk = self.loaded_mut(x >> 4, z >> 4);
+            chunk.block_entities.insert(key, be);
+            chunk.forget_kept_block_entity(x, y, z);
             self.be_list_add(x, y, z);
         }
     }

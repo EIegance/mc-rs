@@ -374,6 +374,11 @@ pub struct World {
     pub storage: Option<storage::RegionStorage>,
     /// The `Entities` lists of the saved chunks (`AnvilChunkStorage.saveEntities`).
     pub saved_entities: HashMap<(i32, i32), Vec<NbtCompound>>,
+    /// The entities of each chunk whose id the port cannot make (`read_entity` gives None: villagers, item frames,
+    /// paintings, minecarts, ...), as stored, in their list order. Inert: never ticked, tracked or sent; written back
+    /// unchanged after the port's own entities whenever the chunk is saved (see `chunk_root`). Kept by position, so a
+    /// chunk that unloads and loads again keeps them.
+    pub foreign_entities: HashMap<(i32, i32), Vec<NbtCompound>>,
     /// `World.entitiesToRemove`.
     pub entities_to_remove: Vec<u64>,
     /// How many chunks were unloaded (statistics for the tests).
@@ -533,6 +538,7 @@ impl World {
             saved_chunks: HashMap::new(),
             storage: None,
             saved_entities: HashMap::new(),
+            foreign_entities: HashMap::new(),
             entities_to_remove: Vec::new(),
             chunks_unloaded_total: 0,
             block_events: [Vec::new(), Vec::new()],
@@ -993,15 +999,24 @@ impl World {
         // AnvilChunkStorage.loadChunk: the saved entities are made (in list order) and put into the chunk's lists; then
         // WorldChunk.load() hands them to the world
         let mut loaded = Vec::new();
+        let mut foreign = Vec::new();
         for n in self.saved_entities.get(&(cx, cz)).cloned().unwrap_or_default() {
-            if let Some(mut e) = self.read_entity(&n) {
-                let id = {
-                    self.next_entity_id += 1;
-                    self.next_entity_id
-                };
-                e.base_mut().id = id;
-                loaded.push(e);
+            match self.read_entity(&n) {
+                Some(mut e) => {
+                    let id = {
+                        self.next_entity_id += 1;
+                        self.next_entity_id
+                    };
+                    e.base_mut().id = id;
+                    loaded.push(e);
+                }
+                // an id the port cannot make (`read_entity` returns before it draws anything for those) or a damaged
+                // tag: kept as stored
+                None => foreign.push(n),
             }
+        }
+        if !foreign.is_empty() {
+            self.foreign_entities.entry((cx, cz)).or_default().extend(foreign);
         }
         for e in loaded {
             self.add_loaded_entity(e);
