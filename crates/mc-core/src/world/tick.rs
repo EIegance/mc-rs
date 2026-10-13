@@ -413,6 +413,10 @@ impl World {
 
     /// `Dimension.getTimeOfDay(time, tickDelta)` (overworld). `Math.cos` is the JIT's; the port uses fdlibm (D29).
     pub fn time_of_day(&self, tick_delta: f32) -> f32 {
+        // NetherDimension.getTimeOfDay: always 0.5F (dark: ambientDarkness 11)
+        if self.dimension == -1 {
+            return 0.5f32;
+        }
         let t = (self.day_time % 24000) as i32;
         let mut f = (t as f32 + tick_delta) / 24000.0 - 0.25;
         if f < 0.0 {

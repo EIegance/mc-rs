@@ -616,6 +616,10 @@ impl World {
         match m.kind {
             MobKind::Creeper | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze => Self::mob_initialize(m),
             MobKind::Zombie | MobKind::ZombiePigman => {
+                // ZombiePigmanEntity.initialize returns the data it was given, not the zombie's: the next pigman of the group
+                // starts without (and draws the baby / villager rolls again)
+                let mut no_data: Option<SpawnData> = None;
+                let data: &mut Option<SpawnData> = if m.kind == MobKind::ZombiePigman { &mut no_data } else { data };
                 Self::mob_initialize(m);
                 let diff = self.local_difficulty(floor_d(m.base.x), floor_d(m.base.y), floor_d(m.base.z));
                 m.living.pickup_loot = m.living.random.next_float() < 0.55f32 * diff;

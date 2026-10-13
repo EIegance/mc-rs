@@ -22,8 +22,13 @@ pub struct Run {
 
 /// Starts seed 3's world, warms it up, drops its entities, and logs "probe" in.
 pub fn start(file: &str) -> Run {
+    start_seeded(file, 3)
+}
+
+/// [`start`] for a world of another seed.
+pub fn start_seeded(file: &str, seed: i64) -> Run {
     let records = load(file);
-    let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+    let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
     let mut world = started.world;
     let generated = records.iter().find(|r| r.op == "worldrandom").expect("worldrandom").v(0).l();
     assert_eq!(world.random.internal_seed(), generated, "World.random after generation");

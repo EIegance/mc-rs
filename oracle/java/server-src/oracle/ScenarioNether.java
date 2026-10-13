@@ -41,6 +41,68 @@ class ScenarioNether extends ScenarioPortal {
         lookPitch = (float) (-Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)) * 180.0 / Math.PI);
     }
 
+    /** The Nether spawner's chunk map is recorded after every tick ({@code nspawnorder i:tick (i:x i:z i:identityHash)*}, as for
+     * "nightspawn"): a subclass whose Nether spawns mobs sets this. */
+    boolean recordSpawnOrder = false;
+
+    void spawnOrder(Ctx c, int tick) throws Exception {
+        java.lang.reflect.Field nsF = Names.field(net.minecraft.server.world.ServerWorld.class, "naturalSpawner");
+        nsF.setAccessible(true);
+        java.lang.reflect.Field mapF = Names.field(net.minecraft.world.NaturalSpawner.class, "mobSpawningChunks");
+        mapF.setAccessible(true);
+        StringBuilder so = new StringBuilder("nspawnorder i:" + tick);
+        for (Object o : ((java.util.Map<?, ?>) mapF.get(nsF.get(c.server.worlds[1]))).keySet()) {
+            net.minecraft.util.math.ChunkPos cp = (net.minecraft.util.math.ChunkPos) o;
+            so.append(" i:").append(cp.x).append(" i:").append(cp.z).append(" i:").append(System.identityHashCode(cp));
+        }
+        c.lines.add(so.toString());
+    }
+
+    /** The gamerule doMobSpawning set (all worlds share it), recorded as {@code ngamerule i:tick z:value}. */
+    void mobSpawning(Ctx c, boolean on) {
+        c.world.getGameRules().set("doMobSpawning", on ? "true" : "false");
+        c.lines.add("ngamerule i:" + c.i + " z:" + (on ? 1 : 0));
+    }
+
+    /** Ticks after which the Nether's pending scheduled ticks are dumped, in their order (a debugging record). */
+    int[] dumpTicks = {};
+
+    void dumpPending(Ctx c, int tick) throws Exception {
+        java.lang.reflect.Field pf = Names.field(ServerWorld.class, "scheduledTicksInOrder");
+        pf.setAccessible(true);
+        Class<?> st = net.minecraft.server.world.ScheduledTick.class;
+        java.lang.reflect.Field fx = Names.field(st, "x"), fy = Names.field(st, "y"), fz = Names.field(st, "z"), fb = Names.field(st, "block"), ft = Names.field(st, "time"), fp = Names.field(st, "priority");
+        StringBuilder sb = new StringBuilder("npending i:" + tick);
+        for (Object o : (java.util.Set<?>) pf.get(c.server.worlds[1])) {
+            sb.append(" i:").append(fx.getInt(o)).append(" i:").append(fy.getInt(o)).append(" i:").append(fz.getInt(o)).append(" i:").append(fb.getInt(o)).append(" l:").append(ft.getLong(o)).append(" i:").append(fp.getInt(o));
+        }
+        c.lines.add(sb.toString());
+    }
+
+    /** Ticks after which the Nether's blocks, metadata and block light around the player are dumped ({@code ndump}, as in
+     * ScenarioPortal), {@code dumpRadius} chunks each way (a debugging record). */
+    int[] dumpBlocks = {};
+    int dumpRadius = 2;
+
+    void dumpAround(Ctx c, int t) {
+        ServerWorld nw = c.server.worlds[1];
+        int pcx = MathHelper.floor(c.p.x) >> 4, pcz = MathHelper.floor(c.p.z) >> 4;
+        for (int cx = pcx - dumpRadius; cx <= pcx + dumpRadius; cx++)
+            for (int cz = pcz - dumpRadius; cz <= pcz + dumpRadius; cz++) {
+                StringBuilder b = new StringBuilder(), m = new StringBuilder(), l = new StringBuilder();
+                for (int x = 0; x < 16; x++)
+                    for (int z = 0; z < 16; z++)
+                        for (int y = 0; y < 128; y++) {
+                            int wx = cx * 16 + x, wz = cz * 16 + z;
+                            int id = nw.getBlock(wx, y, wz) & 255;
+                            b.append(Character.forDigit(id >> 4, 16)).append(Character.forDigit(id & 15, 16));
+                            m.append(Character.forDigit(nw.getBlockMetadata(wx, y, wz) & 15, 16));
+                            l.append(Character.forDigit(nw.getLight(net.minecraft.world.LightType.BLOCK, wx, y, wz) & 15, 16));
+                        }
+                c.lines.add("ndump i:" + t + " i:" + cx + " i:" + cz + " x:" + b + " x:" + m + " x:" + l);
+            }
+    }
+
     /** Ticks of walking away from the portal (0.25 a tick) from 16 ticks after the arrival (subclass hook). */
     int walkTicks = 12;
 
@@ -131,6 +193,9 @@ class ScenarioNether extends ScenarioPortal {
             c.lines.add("itemrandom l:145");
         } else {
             recordNether(c, i - 1);
+            if (recordSpawnOrder) spawnOrder(c, i - 1);
+            for (int d : dumpTicks) if (d == i - 1) dumpPending(c, i - 1);
+            for (int d : dumpBlocks) if (d == i - 1) dumpAround(c, i - 1);
         }
         if (i == 1) {
             standStill(c);

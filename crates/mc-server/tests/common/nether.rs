@@ -48,14 +48,20 @@ pub type TickHook<'a> = &'a mut dyn FnMut(&mut Run, i32);
 /// Runs a Nether golden: `ticks` is the number of ticks the probe ran, `expect_log` the Nether's `PortalForcer` paths.
 /// Returns (packets compared, ticks the player spent in the Nether).
 pub fn run_nether(golden: &str, ticks_expected: usize, expect_log: &[&str], hook: TickHook) -> (usize, usize) {
-    let mut run = start(golden);
+    run_nether_world(golden, 3, false, ticks_expected, expect_log, hook)
+}
+
+/// [`run_nether`] for a world of seed `seed`, with `spawn_monsters` as server.properties had it.
+pub fn run_nether_world(golden: &str, seed: i64, spawn_monsters: bool, ticks_expected: usize, expect_log: &[&str], hook: TickHook) -> (usize, usize) {
+    let mut run = start_seeded(golden, seed);
     run.server.world.spawn_animals = true;
+    run.server.world.spawn_monsters = spawn_monsters;
     // the probe turns the gamerule doMobSpawning off before the first tick
     run.server.world.do_mob_spawning = false;
-    let seed = run.records.iter().find(|r| r.op == "itemrandom").expect("the pinned seed").v(0).l();
-    run.server.world.item_random = Some(mc_jvm::JavaRandom::new(seed));
+    let item_seed = run.records.iter().find(|r| r.op == "itemrandom").expect("the pinned seed").v(0).l();
+    run.server.world.item_random = Some(mc_jvm::JavaRandom::new(item_seed));
     let nether_random = run.records.iter().find(|r| r.op == "netherrandom").expect("netherrandom").v(0).l();
-    run.server.enable_nether(3, nether_random, TICK_LCG, TICK_SOUND_COOLDOWN);
+    run.server.enable_nether(seed, nether_random, TICK_LCG, TICK_SOUND_COOLDOWN);
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }
@@ -124,18 +130,113 @@ pub fn run_nether(golden: &str, ticks_expected: usize, expect_log: &[&str], hook
         for r in run.records.iter().filter(|r| r.op == "setb" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i());
         }
+        // the gamerule doMobSpawning, as the probe set it (it is shared by the worlds)
+        for r in run.records.iter().filter(|r| r.op == "ngamerule" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let on = r.v(1).z();
+            run.server.world.do_mob_spawning = on;
+            run.server.with_nether(|w| w.do_mob_spawning = on);
+        }
         set_identities(&mut run, k);
-        // the identity hashes of the Nether's ticking chunks, as the original had them
+        // the identity hashes of the Nether's ticking chunks, as the original had them, and of its spawner's chunk map
         let order = run.records.iter().find(|r| r.op == "ntickorder" && r.v(0).i() == t).cloned();
+        let spawn_order = run.records.iter().find(|r| r.op == "nspawnorder" && r.v(0).i() == t).cloned();
         run.server.with_nether(|w| {
             w.identity_override = Some(match &order {
                 Some(o) => (0..(o.tokens.len() - 1) / 3).map(|j| ((o.v(1 + 3 * j).i(), o.v(2 + 3 * j).i()), o.v(3 + 3 * j).i())).collect(),
                 None => Default::default(),
-            })
+            });
+            if let Some(o) = &spawn_order {
+                w.spawn_identity_override = Some((0..(o.tokens.len() - 1) / 3).map(|j| ((o.v(1 + 3 * j).i(), o.v(2 + 3 * j).i()), o.v(3 + 3 * j).i())).collect());
+            }
         });
+        // (an entity the original never made has no recorded attribute hashes: let the run reach the comparison of what was added)
+        for nid in 2400..5000 {
+            run.server.net().attr_hashes.entry(nid).or_insert((1, 2));
+        }
+        run.server.with_nether(|w| w.entity_add_log.clear());
         run.server.tick();
+        // the entities added to the Nether this tick, in order (the original's `entadd` of the Nether's listener: not the player)
+        if t >= 97 {
+            let want: Vec<i32> = run.records.iter().filter(|r| r.op == "entadd" && r.v(0).i() == t && !matches!(r.tokens.get(2), Some(mc_golden::Token::Word(w)) if w == "null")).map(|r| r.v(1).i()).collect();
+            let have: Vec<i32> = run.server.with_nether(|w| w.entity_add_log.iter().filter(|(_, k)| *k != "Player").map(|(n, _)| *n).collect());
+            // (items and the like the overworld's listener saw are in `want` too: the overworld adds nothing in the Nether runs)
+            if have != want {
+                let log: Vec<String> = run.server.with_nether(|w| {
+                    w.entity_add_log
+                        .iter()
+                        .map(|(n, k)| {
+                            let e = w.entity_map.values().find(|e| e.base().network_id == *n);
+                            match e {
+                                Some(mc_core::entity::Entity::PathMob(m)) => format!("{n} {k} {:?} at {:.2} {:.2} {:.2}", m.kind, m.base.x, m.base.y, m.base.z),
+                                Some(e) => format!("{n} {k} at {:.2} {:.2} {:.2}", e.base().x, e.base().y, e.base().z),
+                                None => format!("{n} {k} (gone)"),
+                            }
+                        })
+                        .collect()
+                });
+                eprintln!("the port added: {log:#?}");
+            }
+            assert_eq!(have, want, "tick {t}: the entities added to the Nether");
+        }
         check_world(&mut run, k);
         compare_estates(&run.records, &run.server.world, t);
+        // a debugging record: the Nether around the player, block for block (blocks, metadata, block light)
+        let mut bad: Vec<(i32, i32, usize, usize, usize)> = Vec::new();
+        for r in run.records.iter().filter(|r| r.op == "ndump" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (cx, cz) = (r.v(1).i(), r.v(2).i());
+            let (blocks, meta, light) = (r.bytes(3).to_vec(), r.bytes(4).to_vec(), r.bytes(5).to_vec());
+            run.server.with_nether(|w| {
+                let (mut nb, mut nm, mut nl) = (0, 0, 0);
+                for x in 0..16 {
+                    for z in 0..16 {
+                        for y in 0..128 {
+                            let i = (x * 16 + z) * 128 + y;
+                            let (wx, wz) = (cx * 16 + x as i32, cz * 16 + z as i32);
+                            let nib = |a: &Vec<u8>| if i % 2 == 0 { a[i / 2] >> 4 } else { a[i / 2] & 15 } as i32;
+                            let got = (w.get_block(wx, y as i32, wz), w.get_block_metadata(wx, y as i32, wz), w.get_light(mc_core::world::LightType::Block, wx, y as i32, wz));
+                            let want = (blocks[i] as i32, nib(&meta), nib(&light));
+                            if got != want {
+                                if nb + nm + nl < 4 {
+                                    eprintln!("nether chunk {cx},{cz} at {wx},{y},{wz}: vanilla (block, meta, light) {want:?}, port {got:?}");
+                                }
+                                nb += (got.0 != want.0) as usize;
+                                nm += (got.1 != want.1) as usize;
+                                nl += (got.2 != want.2) as usize;
+                            }
+                        }
+                    }
+                }
+                if nb + nm + nl > 0 {
+                    bad.push((cx, cz, nb, nm, nl));
+                }
+            });
+        }
+        assert!(bad.is_empty(), "tick {t}: Nether chunks differ (chunk x, z, blocks, metadata, light): {bad:?}");
+        // a debugging record: the Nether's pending scheduled ticks, in order
+        if let Some(r) = run.records.iter().find(|r| r.op == "npending" && r.v(0).i() == t).cloned() {
+            run.server.with_nether(|w| {
+                let want: Vec<(i32, i32, i32, i32, i64, i32)> = (0..(r.tokens.len() - 1) / 6).map(|j| (r.v(1 + 6 * j).i(), r.v(2 + 6 * j).i(), r.v(3 + 6 * j).i(), r.v(4 + 6 * j).i(), r.v(5 + 6 * j).l(), r.v(6 + 6 * j).i())).collect();
+                let have: Vec<(i32, i32, i32, i32, i64, i32)> = w.scheduled_ticks().map(|e| (e.x, e.y, e.z, e.block, e.time, e.priority)).collect();
+                if want != have {
+                    let first = (0..want.len().max(have.len())).find(|&i| want.get(i) != have.get(i)).unwrap();
+                    let mut by_block = std::collections::BTreeMap::<i32, (i32, i32)>::new();
+                    for e in &want {
+                        by_block.entry(e.3).or_default().0 += 1;
+                    }
+                    for e in &have {
+                        by_block.entry(e.3).or_default().1 += 1;
+                    }
+                    let diff: Vec<_> = by_block.iter().filter(|(_, (a, b))| a != b).collect();
+                    panic!(
+                        "tick {t}: pending ticks differ: {} vs {}; first difference at #{first}: want {:?}, have {:?}; per block (want, have) where they differ: {diff:?}",
+                        want.len(),
+                        have.len(),
+                        want.get(first),
+                        have.get(first)
+                    );
+                }
+            });
+        }
         // the Nether: Random, scheduled ticks, randomTickLCG, entities
         if let Some(s) = run.records.iter().find(|r| r.op == "ntickstate" && r.v(0).i() == t).cloned() {
             run.server.with_nether(|w| {
