@@ -82,11 +82,7 @@ fn round_trip(file: &str) -> usize {
 
 #[test]
 fn golem_and_zombie_nbt_round_trips_like_the_original() {
-    let mut total = 0;
-    for f in ["worldgolemnbt.golden"] {
-        let n = round_trip(f);
-        eprintln!("{f}: {n} entities round-tripped");
-        total += n;
-    }
-    assert!(total >= 8, "the goldens hold entities");
+    let n = round_trip("worldgolemnbt.golden");
+    eprintln!("worldgolemnbt.golden: {n} entities round-tripped");
+    assert!(n >= 8, "the golden holds entities");
 }

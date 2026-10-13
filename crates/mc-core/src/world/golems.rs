@@ -4,6 +4,9 @@
 //! (`VillagerEntity.setAttacker` and `die`, `Village.getNearestAttacker` / `getNearestPlayer`), mobs hurting mobs
 //! (`mob_deal_damage`), `SnowGolemEntity.mobTick` (rain and heat hurt it, it leaves snow).
 
+// `!(a > b)` as vanilla writes it (floats)
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use super::ai::{LookControl, Navigation};
 use super::mobs::{AnimalCtx, Attacker};
 use super::targets::is_monster_kind;

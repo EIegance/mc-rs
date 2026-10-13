@@ -3,6 +3,9 @@
 //! golden apple starts converting back (`interactMob`, `setConversionTime`: Strength, entity event 16) and, when its
 //! timer has run down (faster near iron bars and beds), becomes a villager again (`convertToVillager`).
 
+// `!(a > b)` as vanilla writes it (floats)
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use super::*;
 use crate::math_helper::floor_d;
 use crate::entity::{EffectInstance, Entity, EntityBase, LivingBase, MobKind, PathMob, PlayerEntity};
