@@ -66,6 +66,8 @@ pub struct Ctx {
     pub res: resources::Resources,
     pub tess: Tesselator,
     pub font: font::TextRenderer,
+    /// `enchantingPhraseRenderer` (the standard galactic alphabet).
+    pub galactic: font::TextRenderer,
     pub lang: lang::Lang,
     textures: HashMap<String, Texture>,
     pub timer: timer::TickTimer,
@@ -484,7 +486,7 @@ impl App {
                         creative::set_selected_tab(t);
                     }
                     g.player.borrow_mut().creative = gui == "creative";
-                    if matches!(gui, "crafting" | "chest" | "doublechest" | "furnace" | "dispenser" | "dropper" | "hopper") {
+                    if matches!(gui, "crafting" | "chest" | "doublechest" | "furnace" | "dispenser" | "dropper" | "hopper" | "enchant") {
                         // a container screen over a block built in front of the camera
                         g.player.borrow_mut().creative = false;
                         if let Some(g) = self.game.as_mut() {
@@ -884,6 +886,7 @@ impl ApplicationHandler for App {
         let mut res = resources::Resources::open(&self.jar).unwrap_or_else(|e| fatal(&e));
         let local = self.setup.install(&mut res).unwrap_or_else(|e| fatal(&e));
         let font = font::TextRenderer::new(&mut res, clock_seed()).unwrap_or_else(|e| fatal(&e));
+        let galactic = font::TextRenderer::new_from(&mut res, clock_seed(), "textures/font/ascii_sga.png").unwrap_or_else(|e| fatal(&e));
         let lang = lang::Lang::load(&res.get("lang/en_US.lang").unwrap_or_default());
         let _ = std::fs::create_dir_all(&self.game_dir);
         let options = options::GameOptions::new(&self.game_dir);
@@ -897,6 +900,7 @@ impl ApplicationHandler for App {
             look: None,
             tess: Tesselator::new(),
             font,
+            galactic,
             lang,
             textures: HashMap::new(),
             timer: timer::TickTimer::new(20.0),

@@ -370,9 +370,22 @@ impl Game {
     /// world's tick, and the re-meshing of what changed.
     /// `paused`: the open screen pauses the game (`shouldPauseGame`); the inventory screens do not.
     pub fn tick(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
+        self.sync_levels();
         self.store_container();
         self.tick_world(ctx, playing, paused);
         self.load_container();
+    }
+
+    /// The levels a menu took (`addXp(-cost)`) go to the body, and the body's level to the player (the enchanting table
+    /// reads it).
+    fn sync_levels(&mut self) {
+        let pending = std::mem::take(&mut self.player.borrow_mut().pending_levels);
+        if pending != 0 {
+            self.with_body(|w, b, _m| w.player_add_levels(b, pending));
+        }
+        if let Some(b) = self.body.as_ref() {
+            self.player.borrow_mut().xp_level = b.xp_level;
+        }
     }
 
     fn tick_world(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
@@ -1729,6 +1742,11 @@ impl Game {
                 }
                 o
             }
+            BlockUse::OpenEnchantTable(x, y, z, name) => {
+                let mut o = OpenContainer::new(MenuKind::Enchant(x, y, z), name.as_ref().map_or("container.enchant".to_string(), |n| n.to_string()).as_str());
+                w.enchant_prepare(&mut o.menu);
+                o
+            }
             BlockUse::OpenHopper(x, y, z) => {
                 if matches!(w.get_block_entity(x, y, z), Some(mc_core::block_entity::BlockEntity::Hopper(h)) if h.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty())) {
                     panic!("a named hopper menu is not ported");
@@ -1809,7 +1827,10 @@ impl Game {
                 }
                 None => false,
             },
-            MenuKind::Enchant(x, y, z) => w.get_block(*x, *y, *z) == 116 && near(*x, *y, *z),
+            MenuKind::Enchant(x, y, z) => {
+                w.enchant_prepare(&mut o.menu);
+                w.get_block(*x, *y, *z) == 116 && near(*x, *y, *z)
+            }
             MenuKind::Player => true,
         };
         o.invalid = !valid;
@@ -1827,9 +1848,24 @@ impl Game {
             "dispenser" => (23, 4),
             "dropper" => (158, 4),
             "hopper" => (154, 0),
+            "enchant" => (116, 0),
             _ => return false,
         };
         w.set_block_with_metadata(x, y, z, id, meta, 3);
+        if kind == "enchant" {
+            // the table with air around it and bookshelves in the ring two blocks out (the bookshelf count)
+            for dx in -2i32..=2 {
+                for dz in -2i32..=2 {
+                    for dy in 0..=1 {
+                        if (dx, dz) == (0, 0) && dy == 0 {
+                            continue;
+                        }
+                        let shelf = dx.abs() == 2 || dz.abs() == 2;
+                        w.set_block_with_metadata(x + dx, y + dy, z + dz, if shelf && (dx + dz + dy) % 3 != 0 { 47 } else { 0 }, 0, 3);
+                    }
+                }
+            }
+        }
         if kind == "doublechest" {
             w.set_block_with_metadata(x + 1, y, z, 54, 2, 3);
         }
@@ -1863,6 +1899,13 @@ impl Game {
         }
         let used = w.block_use(x, y, z, 0, 0.0, None);
         self.open_container(used, (x, y, z));
+        if kind == "enchant" {
+            // a sword from the hotbar goes into the table's slot (a shift-click)
+            let mut p = self.player.borrow_mut();
+            p.inv.items[0] = Some(ItemStack::new(276, 1, 0));
+            p.xp_level = 30;
+            p.click_open_menu(28, 0, 1);
+        }
         true
     }
 
