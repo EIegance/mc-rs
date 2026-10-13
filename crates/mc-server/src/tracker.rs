@@ -420,7 +420,7 @@ impl Net {
             .changed
             .iter()
             .map(|&n| match n {
-                "generic.maxHealth" => (n, l.max_health as f64),
+                "generic.maxHealth" => (n, h.max_health_base.unwrap_or(l.max_health as f64)),
                 "generic.movementSpeed" => (n, l.movement_speed),
                 _ => (n, h.jump_base),
             })
@@ -431,7 +431,7 @@ impl Net {
     /// `getTrackable()`: every trackable attribute of the entity, in `HashSet` iteration order.
     fn trackable_all(&self, nid: i32, l: &mc_core::entity::LivingBase) -> Vec<(&'static str, f64)> {
         if let Some(h) = &l.horse {
-            let v = vec![("generic.maxHealth", l.max_health as f64), ("generic.movementSpeed", l.movement_speed), ("horse.jumpStrength", h.jump_base)];
+            let v = vec![("generic.maxHealth", h.max_health_base.unwrap_or(l.max_health as f64)), ("generic.movementSpeed", l.movement_speed), ("horse.jumpStrength", h.jump_base)];
             return self.identity_order(nid, v);
         }
         // byName is a LinkedHashMap: the trackable attributes in the order they were registered
@@ -688,6 +688,10 @@ impl Net {
             EntityEvent::OpenTrader { player, villager } => {
                 let idx = self.player_index(player);
                 self.open_trader(world, idx, villager);
+            }
+            EntityEvent::OpenHorseMenu { player, horse } => {
+                let idx = self.player_index(player);
+                self.open_horse_menu(world, idx, horse);
             }
             EntityEvent::Teleport { player, x, y, z, yaw, pitch } => {
                 let idx = self.player_index(player);
@@ -1333,6 +1337,13 @@ impl Net {
         // an item frame every 10th tick: only the map update (maps are not ported) and the data
         let frame_tick = ticks % 10 == 0 && matches!(&world.entity_map[&eid], Entity::Hanging(h) if matches!(h.kind, mc_core::entity::HangingKind::ItemFrame { .. }));
         if frame_tick {
+            // ItemFrameEntity holding a map: every player of the world is a holder and gets the map's update packet
+            let eids: Vec<u64> = self.players.iter().map(|p| p.eid).collect();
+            for (pid, id, data) in world.map_frame_tick(eid, &eids) {
+                let i = self.player_index(pid);
+                let tick = self.ticks;
+                self.send(i, tick, &MapData { type_: mc_core::world::maps::FILLED_MAP as i16, id, data: Some(data) });
+            }
             self.send_data_and_attributes(world, eid, nid);
         } else if (ticks % interval == 0 || b.velocity_dirty || dirty) && b.vehicle.is_some() {
             // a rider: only its angles, its position is its vehicle's

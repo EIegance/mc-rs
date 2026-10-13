@@ -558,6 +558,15 @@ impl Net {
                     assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a spawn egg with a menu open or an item in use is not ported");
                     self.send_menu_contents(world, idx);
                 }
+            } else if id == 395 {
+                // EmptyMapItem.startUsing, then ServerPlayerInteractionManager.useItem: the slot is set and, with no item in use,
+                // the player's menu is sent again
+                let used = with_player(world, eid, |w, p| w.player_use_empty_map(p));
+                self.drain_entity_events(world);
+                if used {
+                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using an empty map with a menu open or an item in use is not ported");
+                    self.send_menu_contents(world, idx);
+                }
             } else if id == 333 {
                 // BoatItem.startUsing, then ServerPlayerInteractionManager.useItem: a changed stack is stored and, with no item
                 // in use, the player's menu is sent again
