@@ -28,7 +28,6 @@ fn armed_matches_oracle() {
     assert_eq!(mobs.len(), 3);
     let mut second: Option<(usize, u64)> = None;
     let mut total = 0usize;
-    let mut zombie_died = false;
     #[allow(clippy::needless_range_loop)]
     for k in 0..ticks {
         let t = k as i32 + 1;
