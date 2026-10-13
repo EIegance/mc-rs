@@ -272,6 +272,9 @@ pub struct Anim {
     /// Wolf / horse state for `WolfModel.prepare` / `HorseModel.prepare` (D149).
     pub wolf: crate::animal_models::WolfAnim,
     pub horse: crate::animal_models::HorseAnim,
+    /// Iron golem state for `IronGolemModel.prepare` and the slime / magma cube's interpolated `stretch` (D159).
+    pub golem: crate::mob_models::GolemAnim,
+    pub stretch: f32,
 }
 
 // ---------------------------------------------------------------------------------------------------------------

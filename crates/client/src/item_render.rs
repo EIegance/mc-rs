@@ -653,7 +653,9 @@ impl Shape {
 pub fn render_block_as_item(ctx: &mut Ctx, id: i32, meta: i32, brightness: f32) -> bool {
     // the cross-shaped mushrooms are not in the table (it only lists blocks drawn as 3D items) but the mooshroom
     // draws the red one with `renderAsItem`
-    static MUSHROOMS: [BlockGui; 2] = [
+    static MUSHROOMS: [BlockGui; 3] = [
+        // (and the iron golem's rose: `PlantBlock` 38, drawn as the same crossed planes)
+        BlockGui { id: 38, meta: 0, render_type: 1, color: 0xFFFFFF, bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], sprites_meta: [Some("flower_rose"); 6], sprites: [Some("flower_rose"); 6] },
         BlockGui { id: 39, meta: 0, render_type: 1, color: 0xFFFFFF, bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], sprites_meta: [Some("mushroom_brown"); 6], sprites: [Some("mushroom_brown"); 6] },
         BlockGui { id: 40, meta: 0, render_type: 1, color: 0xFFFFFF, bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], sprites_meta: [Some("mushroom_red"); 6], sprites: [Some("mushroom_red"); 6] },
     ];
