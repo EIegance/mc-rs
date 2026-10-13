@@ -2515,8 +2515,10 @@ impl Game {
         let [mut r, mut g, mut b] = env.fog_color(partial);
         if ctx.options.view_distance < 2 {
             let dir = if math_helper::sin(env.sun_angle(partial)) > 0.0 { -1.0f64 } else { 1.0 };
-            // the look vector's x (Entity.getLookVector: -sin(yaw) * cos(pitch)) dotted with (+-1, 0, 0)
-            let look_x = -math_helper::sin(self.yaw * std::f32::consts::PI / 180.0) * math_helper::cos(self.pitch * std::f32::consts::PI / 180.0);
+            // the look vector's x (LivingEntity.getLookVector) dotted with (+-1, 0, 0)
+            let k = (std::f64::consts::PI / 180.0) as f32;
+            let pi = std::f64::consts::PI as f32;
+            let look_x = math_helper::sin(-self.yaw * k - pi) * -math_helper::cos(-self.pitch * k);
             let mut var11 = (look_x as f64 * dir) as f32;
             if var11 < 0.0 {
                 var11 = 0.0;
