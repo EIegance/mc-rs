@@ -20,7 +20,7 @@ fn player_of(run: &mut Run) -> mc_core::entity::PlayerEntity {
     })
 }
 
-fn run_portal(golden: &str, expect_ticks: usize, expect_log: &[&str]) {
+fn run_portal(golden: &str, expect_ticks: usize, expect_log: &[&str], second_player: bool) {
     let mut run = start(golden);
     run.server.world.spawn_animals = true;
     // the probe turns the gamerule doMobSpawning off before the first tick
@@ -39,11 +39,20 @@ fn run_portal(golden: &str, expect_ticks: usize, expect_log: &[&str]) {
     assert_eq!(states.len(), expect_ticks);
     let mut total = 0usize;
     let mut in_nether = 0;
+    let mut second: Option<u64> = None;
     #[allow(clippy::needless_range_loop)]
     // (the last tick is not run: the probe records the Nether's ticking chunks - with their identity hashes - at the start of the
     // next iteration, which does not exist for it)
     for k in 0..ticks - 1 {
         let t = k as i32 + 1;
+        if second_player && t == 40 {
+            let i = run.server.login_at("probe2", t);
+            let eid = run.server.net().players[i].eid;
+            for r in run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect::<Vec<_>>() {
+                run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
+            }
+            second = Some(eid);
+        }
         if t == 2 {
             // the iron-free part of the probe's tick 2: flint and steel in the first slot
             let eid = run.server.net().players[run.idx].eid;
@@ -173,6 +182,12 @@ fn run_portal(golden: &str, expect_ticks: usize, expect_log: &[&str]) {
         for i in 0..have.len() {
             assert_eq!(have[i], want[i], "tick {t}: the player state field {} (f32 / f64 as raw bits)", names[i]);
         }
+        if let Some(eid) = second {
+            let net = run.server.net();
+            let sent2 = net.players.iter().chain(net.departed.iter()).find(|p| p.conn != 1 && p.name == "probe2").map(|p| p.sent.clone()).unwrap_or_else(|| panic!("the second player {eid}"));
+            compare_sent(&run.records, &sent2, t, "sent2", &[]);
+            total += want_for_tag(&run.records, t, "sent2").len();
+        }
         total += want_for(&run.records, t).len();
     }
     let log = run.server.with_nether(|w| w.portal_log.clone());
@@ -184,17 +199,23 @@ fn run_portal(golden: &str, expect_ticks: usize, expect_log: &[&str]) {
 
 #[test]
 fn portal_matches_oracle() {
-    run_portal("worldportal.golden", 400, &["built", "found", "cached"]);
+    run_portal("worldportal.golden", 400, &["built", "found", "cached"], false);
 }
 
 /// The Nether around the arrival is solid rock: no site for a portal, a platform is made.
 #[test]
 fn portal_platform_matches_oracle() {
-    run_portal("worldportalplatform.golden", 140, &["built-platform", "found"]);
+    run_portal("worldportalplatform.golden", 140, &["built-platform", "found"], false);
 }
 
 /// The Nether around the arrival is solid rock but for a corridor 1 wide and 4 long: the second search's site.
 #[test]
 fn portal_narrow_matches_oracle() {
-    run_portal("worldportalnarrow.golden", 140, &["built-narrow", "found"]);
+    run_portal("worldportalnarrow.golden", 140, &["built-narrow", "found"], false);
+}
+
+/// A second player in the overworld sees the first one leave, stay away and come back twice.
+#[test]
+fn portal_with_a_second_player_matches_oracle() {
+    run_portal("worldportal2p.golden", 400, &["built", "found", "cached"], true);
 }
