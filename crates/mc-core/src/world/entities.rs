@@ -77,6 +77,10 @@ impl World {
     pub fn add_entity_id(&mut self, mut e: Entity) -> Option<u64> {
         // the entity was constructed (its own Random took the next seed) whether or not adding succeeds
         self.entity_randoms += 1;
+        // (`Entity.<init>`: `dimension = world.dimension.id`; a player keeps what its file said)
+        if !matches!(e, Entity::Player(_)) {
+            e.base_mut().dimension = self.dimension;
+        }
         e.base_mut().network_id = self.next_network_id;
         self.next_network_id += 1;
         // (a respawned player keeps its old id: the constructor still took the next one)

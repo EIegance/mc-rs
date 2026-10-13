@@ -7,7 +7,10 @@
 //!
 //! Ported kinds: pigs, cows, sheep, chickens, bats, squid and the monsters (D133): zombies, skeletons, creepers, spiders,
 //! slimes, endermen (see `monsters.rs`: the biomes' entries, `canSpawn`, `initialize`). Wolves, horses, mooshrooms,
-//! witches, ocelots (a jungle's "monster") that can spawn, and the nether's and the end's entries panic as not ported.
+//! witches, ocelots (a jungle's "monster") that can spawn, and the end's entries panic as not ported. The Nether (D156): no
+//! creatures, bats or squid; the monster entries are ghasts (50), zombie pigmen (100) and magma cubes (1): a pigman is ported
+//! (its natural spawn is not covered by an oracle run: a ghast is picked a third of the time, and panics as not ported), a
+//! ghast or a magma cube panics, and so does any spawn inside a fortress (blazes).
 
 use super::*;
 use crate::entity::{Entity, MobKind};
