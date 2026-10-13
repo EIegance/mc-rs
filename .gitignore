@@ -16,6 +16,18 @@
 
 # --- Run directories, build output ---
 /run/
+/saves/
+/logs/
+/crash-reports/
+/screenshots/
+/options.txt
+/server.properties
+/eula.txt
+/usercache.json
+/ops.json
+/whitelist.json
+/banned-players.json
+/banned-ips.json
 build/
 out/
 *.log
@@ -30,6 +42,7 @@ __pycache__/
 /tools/rust/
 /target/
 /.claude/active-profile
+/.claude/settings.local.json
 /.claude/worktrees/
 
 # --- Oracle golden data (generated from Mojang code; regenerate with tools/scripts/oracle.py) ---

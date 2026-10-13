@@ -537,9 +537,9 @@ impl World {
             }
         }
         self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 3 });
-        // HorseBaseEntity.die: the inventory (the saddle) drops, then the chest
-        if let Some(st) = l.horse.as_ref().and_then(|h| h.saddle.clone()) {
-            self.entity_drop_stack(e, st, 0.0);
+        // HorseBaseEntity.die: the inventory drops, then the chest
+        if l.horse.is_some() {
+            self.horse_drop_inventory_and_chest(e, l);
         }
     }
 
@@ -2845,14 +2845,23 @@ impl World {
     }
 
     /// `AnimalBreedGoal.findMate`: the nearest of its kind in love within 8 (`canBreedWith`; strictly nearer wins).
-    fn find_mate(&mut self, e: &EntityBase, ax: &AnimalCtx) -> Option<u64> {
+    fn find_mate(&mut self, e: &EntityBase, l: &LivingBase, ax: &AnimalCtx) -> Option<u64> {
         let kind = ax.kind;
         let b = e.shape.grown(8.0, 8.0, 8.0);
         let mut best = f64::MAX;
         let mut found = None;
         for id in self.entities_in_box(Some(e.id), &b) {
             let Some(Entity::PathMob(o)) = self.entity_map.get(&id) else { continue };
-            if o.kind != kind || o.in_love <= 0 {
+            if o.kind != kind {
+                continue;
+            }
+            // HorseBaseEntity.canBreedWith: both can breed (tame adults of full health), the same type or a horse and a donkey;
+            // neither needs to be in love here (the one that looks is)
+            if kind == MobKind::Horse {
+                if !Self::horse_can_breed_with(e, l, ax.age, o) {
+                    continue;
+                }
+            } else if o.in_love <= 0 {
                 continue;
             }
             // WolfEntity.canBreedWith: both tamed, the other not sitting
@@ -2873,7 +2882,12 @@ impl World {
     /// and out of love, the child -24000 at the animal's position, the hearts' draws (the animal's Random) and an orb
     /// of 1 to 7.
     fn animal_breed(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, mate: u64) {
-        let mut child = self.new_animal(ax.kind, 0.0, 0.0, 0.0);
+        let mut child = if ax.kind == MobKind::Horse {
+            let Some(Entity::PathMob(mate_mob)) = self.entity_map.get(&mate).cloned() else { panic!("the mate of a horse left the world") };
+            self.horse_make_child(l, &mate_mob)
+        } else {
+            self.new_animal(ax.kind, 0.0, 0.0, 0.0)
+        };
         if ax.kind == MobKind::Wolf && !ax.tame.owner.trim().is_empty() {
             // WolfEntity.makeChild: the owner's name, tamed
             child.tame.owner = ax.tame.owner.clone();
@@ -2968,7 +2982,7 @@ impl World {
                 if ax.in_love <= 0 {
                     return false;
                 }
-                *mate = self.find_mate(e, ax);
+                *mate = self.find_mate(e, l, ax);
                 mate.is_some()
             }
             // a child: the nearest adult of its kind within 8 x 4 (the last of equals), unless within 3

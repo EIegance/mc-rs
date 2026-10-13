@@ -44,6 +44,8 @@ mod sky;
 mod sky_render;
 mod survival;
 mod time;
+mod vehicle_models;
+mod vehicle_render;
 mod timer;
 mod title;
 mod weather;

@@ -166,16 +166,6 @@ impl World {
     /// The inventory's slot 0 set to a stack (`AnimalInventory.setItem`) and its listener (`onInventoryChanged`):
     /// `updateSaddle`, and past 20 ticks the leather sound for a new saddle.
     pub fn horse_put_saddle(&mut self, horse: u64, stack: Option<crate::item::ItemStack>) {
-        let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&horse) else { panic!("no horse {horse}") };
-        let h = m.living.horse.as_mut().expect("a horse");
-        let was_saddled = h.flag(4);
-        h.saddle = stack;
-        h.set_flag(4, h.saddle.is_some());
-        let now_saddled = h.flag(4);
-        let ticks = m.base.ticks;
-        if ticks > 20 && !was_saddled && now_saddled {
-            let (x, y, z) = (m.base.x, m.base.y - m.base.eye_height as f64, m.base.z);
-            self.entity_notify(EntityEvent::Sound { name: "mob.horse.leather", x, y, z, volume: 0.5f32, pitch: 1.0f32, except: None });
-        }
+        self.horse_set_slot(horse, 0, stack);
     }
 }

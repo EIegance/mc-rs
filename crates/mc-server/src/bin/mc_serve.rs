@@ -37,6 +37,7 @@ fn save(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
         eprintln!("Saving the End's chunks failed: {e}");
     }
     save_villages(server, dir);
+    save_maps(server, dir);
     let bytes = server.world.level_dat(level);
     // (WorldData save: the previous file becomes level.dat_old)
     let dat = dir.join("level.dat");
@@ -70,6 +71,69 @@ fn save_villages(server: &mut Server, dir: &std::path::Path) {
     match result {
         Ok(()) => server.world.villages.dirty = false,
         Err(e) => eprintln!("Saving the villages failed: {e}"),
+    }
+}
+
+/// `SavedDataStorage.saveAllData` for the maps: `data/map_N.dat` (gzip, `{data: ...}`) of each changed one, and
+/// `data/idcounts.dat` (uncompressed: the last id handed out for "map").
+fn save_maps(server: &mut Server, dir: &std::path::Path) {
+    use mc_core::nbt::{Nbt, NbtCompound};
+    let data = dir.join("data");
+    let ids: Vec<i32> = server.world.maps.iter().filter(|(_, m)| m.dirty).map(|(id, _)| *id).collect();
+    for id in ids {
+        let mut root = NbtCompound::new();
+        root.put("data", Nbt::Compound(server.world.maps[&id].to_nbt()));
+        let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("Saving map_{id} failed: {e:?}");
+                continue;
+            }
+        };
+        let gz = mc_core::compression::gzip_compress(&raw);
+        let tmp = data.join(format!("map_{id}.dat.tmp"));
+        let result = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, data.join(format!("map_{id}.dat"))));
+        match result {
+            Ok(()) => server.world.maps.get_mut(&id).expect("the map").dirty = false,
+            Err(e) => eprintln!("Saving map_{id} failed: {e}"),
+        }
+    }
+    if let Some(count) = server.world.map_count {
+        let mut c = NbtCompound::new();
+        c.put("map", Nbt::Short(count));
+        if let Ok(raw) = mc_core::nbt::write_ref(&mc_jvm::JString::new(), &c) {
+            let _ = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(data.join("idcounts.dat"), raw));
+        }
+    }
+}
+
+/// `World.<init>` / `SavedDataStorage`: `idcounts.dat` and every `data/map_N.dat` (the original loads a map when an item asks
+/// for it; the result is the same).
+fn load_maps(world: &mut World, dir: &std::path::Path) {
+    let data = dir.join("data");
+    if let Ok(bytes) = std::fs::read(data.join("idcounts.dat")) {
+        match mc_core::nbt::read(&bytes) {
+            Ok(root) => {
+                if let Some(mc_core::nbt::Nbt::Short(c)) = root.compound.get("map") {
+                    world.map_count = Some(*c);
+                }
+            }
+            Err(e) => eprintln!("Failed to load idcounts.dat: {e:?}"),
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(&data) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(id) = name.strip_prefix("map_").and_then(|n| n.strip_suffix(".dat")).and_then(|n| n.parse::<i32>().ok()) else { continue };
+        let Ok(bytes) = std::fs::read(e.path()) else { continue };
+        match mc_core::nbt::read_compressed(&bytes) {
+            Ok(root) => {
+                if let Some(m) = root.compound.get_compound("data").and_then(mc_core::world::MapData::from_nbt) {
+                    world.maps.insert(id, m);
+                }
+            }
+            Err(e) => eprintln!("Failed to load map_{id}.dat: {e:?}"),
+        }
     }
 }
 
@@ -122,6 +186,7 @@ fn main() {
             world.source = Some(Box::new(mc_core::world::ChunkSource::new(data.seed, generator_type(&name), data.map_features)));
             world.storage = Some(RegionStorage::new(&dir));
             load_villages(&mut world, &dir);
+            load_maps(&mut world, &dir);
             world.spawn_point = data.spawn;
             world.time = data.time;
             world.day_time = data.day_time;

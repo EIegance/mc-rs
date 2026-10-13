@@ -43,7 +43,8 @@ impl Stack {
             259 => Some(Stack::FlintAndSteel),
             326 => Some(Stack::WaterBucket),
             327 => Some(Stack::LavaBucket),
-            id if mc_core::world::mining::is_item_use_on_ported(id) => {
+            // (paintings, item frames, an eye of ender on a frame, spawn eggs, fire charges, fireworks: `block_item_use_on` has them)
+            id if mc_core::world::mining::is_item_use_on_ported(id) || matches!(id, 321 | 381 | 383 | 385 | 389 | 401) => {
                 let fallback = if id < 256 && World::can_place_id(id) {
                     Some((id, s.metadata))
                 } else {

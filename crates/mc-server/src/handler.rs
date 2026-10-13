@@ -95,6 +95,13 @@ impl Net {
         with_player(world, eid, |w, p| w.player_tick_rest(p, start, None));
         // (what the player's tick made the listeners see: sounds, pickups, entities)
         self.drain_entity_events(world);
+        // ServerPlayerEntity.tickPlayer: the network-synced items (filled maps) send their update packets
+        for slot in 0..36 {
+            let upd = with_player(world, eid, |w, p| if p.inventory.items[slot].as_ref().is_some_and(|s| s.id == mc_core::world::maps::FILLED_MAP) { w.map_update_data(p, slot) } else { None });
+            if let Some((id, data)) = upd {
+                self.send(idx, tick, &mc_net::packets::MapData { type_: mc_core::world::maps::FILLED_MAP as i16, id, data: Some(data) });
+            }
+        }
         let (health, food, saturation, xp, xp_progress, xp_level) = match &world.entity_map[&eid] {
             Entity::Player(p) => (p.living.health, p.food_level, p.saturation, p.xp, p.xp_progress, p.xp_level),
             _ => unreachable!(),
@@ -414,7 +421,7 @@ impl Net {
                 match p.action {
                     1 | 2 => with_player(world, eid, |_w, pl| World::player_set_sneaking(pl, p.action == 1)),
                     4 | 5 => with_player(world, eid, |_w, pl| World::player_set_sprinting(pl, p.action == 4)),
-                    // a ridden horse's jump strength (the client's jump bar), and its inventory (not ported)
+                    // a ridden horse's jump strength (the client's jump bar), and its inventory (7)
                     6 => {
                         if let Some(v) = world.entity_map[&eid].base().vehicle {
                             if matches!(world.entity_map.get(&v), Some(Entity::PathMob(m)) if m.living.horse.is_some()) {
@@ -422,9 +429,13 @@ impl Net {
                             }
                         }
                     }
+                    // HorseBaseEntity.openInventory(player) from the saddle
                     7 => {
                         if let Some(v) = world.entity_map[&eid].base().vehicle {
-                            assert!(!matches!(world.entity_map.get(&v), Some(Entity::PathMob(m)) if m.living.horse.is_some()), "opening a horse's inventory from the saddle is not ported");
+                            if matches!(world.entity_map.get(&v), Some(Entity::PathMob(m)) if m.living.horse.is_some()) {
+                                with_player(world, eid, |w, pl| w.horse_open_inventory(pl, v));
+                                self.drain_entity_events(world);
+                            }
                         }
                     }
                     3 => {

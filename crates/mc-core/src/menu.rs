@@ -37,6 +37,17 @@ pub enum MenuKind {
     /// `BeaconMenu` over the beacon at a block: the payment slot is `grid[0]` (the beacon's own inventory, kept in
     /// `grid` while a click runs).
     Beacon(i32, i32, i32),
+    /// `HorseMenu` over a tame horse's inventory (the saddle, the armour, a donkey's or mule's 15 chest slots: kept in
+    /// `grid` while a click runs).
+    Horse(HorseCtx),
+}
+
+/// What `HorseMenu` knows of its horse: the entity id, `canHaveArmor()` and the inventory's size (2 or 17).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HorseCtx {
+    pub horse: u64,
+    pub armor: bool,
+    pub size: usize,
 }
 
 /// `EnchantingTableMenu`'s fields besides the item slot: its own `Random` (`new Random()` in vanilla: the oracle pins it,
@@ -104,6 +115,7 @@ impl PlayerMenu {
             MenuKind::EnderChest(..) => 27,
             MenuKind::Anvil(..) => 3,
             MenuKind::Beacon(..) => 1,
+            MenuKind::Horse(c) => c.size,
         };
         Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default(), anvil: Default::default(), moving: None }
     }
@@ -123,13 +135,13 @@ impl PlayerMenu {
         match &self.kind {
             MenuKind::Player => 9,
             MenuKind::CraftingTable(..) => 10,
-            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) => self.grid.len(),
+            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) => self.grid.len(),
         }
     }
 
     /// Slot 0 is a crafting result.
     pub fn has_result(&self) -> bool {
-        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..))
+        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_))
     }
 
     /// Slot 2 of a furnace menu (`FurnaceResultSlot`).
@@ -689,6 +701,14 @@ impl Menu<'_> {
             // PaymentSlot.isItemAllowed
             return matches!(item.id, 388 | 264 | 266 | 265);
         }
+        if let MenuKind::Horse(c) = &self.menu.kind {
+            // HorseMenu: the saddle slot takes a saddle while it is empty; the armour slot a horse armour, for a horse
+            return match slot {
+                0 => item.id == 329 && self.menu.grid[0].is_none(),
+                1 => c.armor && crate::world::is_horse_armor(item.id),
+                _ => true,
+            };
+        }
         if matches!(self.menu.kind, MenuKind::Brewing(..)) && slot < 4 {
             // PotionSlot.isItemAllowed: a potion or a glass bottle; IngredientSlot: a potion ingredient
             return if slot < 3 { item.id == 373 || item.id == 374 } else { crate::potion::is_potion_ingredient(item.id) };
@@ -949,6 +969,18 @@ impl Menu<'_> {
                 }
             } else {
                 self.move_item_from_slot(slot, &mut st, 3, 39, false)
+            }
+        } else if let MenuKind::Horse(_) = self.menu.kind {
+            // HorseMenu.quickMoveItem: the horse's slots to the player's (from the end); a horse armour into the empty armour
+            // slot, a saddle into the empty saddle slot, anything else into the chest slots (if there are any)
+            if slot < n {
+                self.move_item_from_slot(slot, &mut st, n, n + 36, true)
+            } else if self.allowed(1, &orig) && self.menu.grid[1].is_none() {
+                self.move_item_from_slot(slot, &mut st, 1, 2, false)
+            } else if self.allowed(0, &orig) {
+                self.move_item_from_slot(slot, &mut st, 0, 1, false)
+            } else {
+                n > 2 && self.move_item_from_slot(slot, &mut st, 2, n, false)
             }
         } else if matches!(self.menu.kind, MenuKind::Chest(_) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::EnderChest(..)) {
             // ChestMenu / DispenserMenu / HopperMenu.quickMoveItem: the container's slots to the player's (from the end),

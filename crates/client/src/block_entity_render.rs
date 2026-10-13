@@ -2,13 +2,14 @@
 //! their text, skulls. Immediate mode through the entity model parts, in the original's matrix order.
 //!
 //! The enchanting table's book is drawn in its resting state (`ticks`, the page angles and the rotation 0: the tick
-//! animation of the block entity is not ported). Not ported, and silently absent: the mob spawner's spinning mob, the
-//! beacon beam, the end portal and the moving piston.
+//! animation of the block entity is not ported). The mob spawner's spinning mob, the beacon's beam and the end portal's
+//! layers (D169) are drawn too. Not ported, and silently absent: the moving piston.
 
 use crate::block_renderer::{BlockView, ChunkMapView};
 use crate::entity_model::{Part, DEG};
 use crate::item_render::RESCALE_NORMAL;
 use crate::Ctx;
+use std::cell::RefCell;
 use mc_core::block_entity::BlockEntity;
 use mc_core::chunk::Chunk;
 use render_gl::gl;
@@ -22,6 +23,14 @@ pub struct View<'a> {
     pub cam: (f64, f64, f64),
     pub partial: f32,
     pub has_sky: bool,
+    /// The camera's yaw and pitch, and `options.fancyGraphics` (the entities a spawner shows).
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fancy: bool,
+    /// `World.getTime()` (the beacon's beam).
+    pub time: i64,
+    /// `Camera.x / y / z`: the unprojected centre of the near plane (the end portal's projection).
+    pub unproject: (f32, f32, f32),
 }
 
 impl View<'_> {
@@ -67,7 +76,17 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
 }
 
 fn has_renderer(e: &BlockEntity) -> bool {
-    matches!(e, BlockEntity::Chest(_) | BlockEntity::EnderChest(_) | BlockEntity::Sign { .. } | BlockEntity::Skull { .. } | BlockEntity::EnchantTable(_))
+    matches!(
+        e,
+        BlockEntity::Chest(_)
+            | BlockEntity::EnderChest(_)
+            | BlockEntity::Sign { .. }
+            | BlockEntity::Skull { .. }
+            | BlockEntity::EnchantTable(_)
+            | BlockEntity::MobSpawner(_)
+            | BlockEntity::Beacon { .. }
+            | BlockEntity::EndPortal
+    )
 }
 
 fn render(ctx: &mut Ctx, v: &View, e: &BlockEntity, pos: (i32, i32, i32), d: (f64, f64, f64)) {
@@ -80,6 +99,9 @@ fn render(ctx: &mut Ctx, v: &View, e: &BlockEntity, pos: (i32, i32, i32), d: (f6
             render_skull(ctx, d.0 as f32, d.1 as f32, d.2 as f32, meta, *rotation as f32 * 360.0 / 16.0, *skull_type, &extra_type.to_string_lossy());
         }
         BlockEntity::EnchantTable(_) => render_enchanting_table(ctx, v, d),
+        BlockEntity::MobSpawner(_) => render_spawner(ctx, v, pos, d),
+        BlockEntity::Beacon { active, .. } => render_beacon(ctx, v, pos, *active, d),
+        BlockEntity::EndPortal => render_end_portal(ctx, v, d),
         _ => {}
     }
 }
@@ -456,4 +478,362 @@ fn render_enchanting_table(ctx: &mut Ctx, v: &View, d: (f64, f64, f64)) {
     unsafe { gl::Enable(gl::CULL_FACE) };
     BookModel::new().render(var9, var15, var16, var14, 0.0625);
     unsafe { gl::PopMatrix() };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The mob spawner's spinning mob, the beacon's beam, the end portal's layers
+
+/// The client's state of one mob spawner (`MobSpawner.rotation` / `lastRotation`, `displayEntity`).
+struct SpawnerClient {
+    rotation: f64,
+    last_rotation: f64,
+    entity_type: String,
+    entity: Option<mc_core::entity::Entity>,
+}
+
+/// A block position.
+type Pos = (i32, i32, i32);
+
+thread_local! {
+    static SPAWNERS: RefCell<HashMap<Pos, SpawnerClient>> = RefCell::new(HashMap::new());
+    /// `BeaconBlockEntity.lastBeamRenderTime` and `beamAngle` (`getBeamAngle` is called by every frame's render).
+    static BEACONS: RefCell<HashMap<Pos, (i64, f32)>> = RefCell::new(HashMap::new());
+}
+
+/// What `tick_spawners` reads of a spawner: its position, type, delay and player range.
+type SpawnerInfo = (Pos, String, i32, i32);
+
+/// `Entities.createSilently(type, null)` for the display entity: the mob a spawner of that type shows (its constructor's id and
+/// Random draws are given back: the client's copy is not the world's).
+fn make_display_entity(w: &mut mc_core::world::World, name: &str) -> Option<mc_core::entity::Entity> {
+    use mc_core::entity::{Entity, MobKind};
+    let saved = (w.entity_randoms, w.next_network_id, w.next_entity_id);
+    let kind = match name {
+        "Pig" => MobKind::Pig,
+        "Cow" => MobKind::Cow,
+        "MushroomCow" => MobKind::MushroomCow,
+        "Wolf" => MobKind::Wolf,
+        "EntityHorse" => MobKind::Horse,
+        "Sheep" => MobKind::Sheep,
+        "Chicken" => MobKind::Chicken,
+        "Squid" => MobKind::Squid,
+        "Zombie" => MobKind::Zombie,
+        "PigZombie" => MobKind::ZombiePigman,
+        "Skeleton" => MobKind::Skeleton,
+        "Creeper" => MobKind::Creeper,
+        "Spider" => MobKind::Spider,
+        "Ghast" => MobKind::Ghast,
+        "Blaze" => MobKind::Blaze,
+        "Villager" => MobKind::Villager,
+        "VillagerGolem" => MobKind::IronGolem,
+        "SnowMan" => MobKind::SnowGolem,
+        "Slime" | "Enderman" | "LavaSlime" | "Bat" => MobKind::Pig,
+        _ => return None,
+    };
+    let e = match name {
+        "Slime" => Entity::PathMob(w.new_slime(0.0, 0.0, 0.0)),
+        "Enderman" => Entity::PathMob(w.new_enderman(0.0, 0.0, 0.0)),
+        "Bat" => Entity::Bat(w.new_bat(0.0, 0.0, 0.0)),
+        "LavaSlime" => {
+            let mut m = w.new_animal(MobKind::MagmaCube, 0.0, 0.0, 0.0);
+            m.slime.size = 1;
+            Entity::PathMob(m)
+        }
+        _ => Entity::PathMob(w.new_animal(kind, 0.0, 0.0, 0.0)),
+    };
+    (w.entity_randoms, w.next_network_id, w.next_entity_id) = saved;
+    Some(e)
+}
+
+/// `MobSpawner.tick` on the client, once per game tick for the spawners of the loaded chunks: a spawner with a player in range
+/// (`requiredPlayerRange`) spins faster the shorter its delay (`rotation += 1000.0F / (delay + 200.0F)`); its display entity is
+/// made on first use and again when its type changes.
+pub fn tick_spawners(w: &mut mc_core::world::World, camera: (f64, f64, f64)) {
+    let mut found: Vec<SpawnerInfo> = Vec::new();
+    for (&(cx, cz), c) in w.chunk_map().iter() {
+        for (p, e) in c.block_entities.iter() {
+            if let BlockEntity::MobSpawner(s) = e {
+                found.push(((cx * 16 + p.x, p.y, cz * 16 + p.z), s.entity_type.clone(), s.delay, s.required_player_range));
+            }
+        }
+    }
+    found.sort_by_key(|f| f.0);
+    let present: std::collections::HashSet<_> = found.iter().map(|f| f.0).collect();
+    SPAWNERS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        map.retain(|k, _| present.contains(k));
+        for (pos, ty, delay, range) in found {
+            let st = map.entry(pos).or_insert_with(|| SpawnerClient { rotation: 0.0, last_rotation: 0.0, entity_type: String::new(), entity: None });
+            if st.entity.is_none() || st.entity_type != ty {
+                st.entity = make_display_entity(w, &ty);
+                st.entity_type = ty;
+            }
+            // `isNearPlayer`: `getNearestPlayer(x + 0.5, y + 0.5, z + 0.5, range)`
+            let (dx, dy, dz) = (camera.0 - (pos.0 as f64 + 0.5), camera.1 - (pos.1 as f64 + 0.5), camera.2 - (pos.2 as f64 + 0.5));
+            if dx * dx + dy * dy + dz * dz < (range * range) as f64 {
+                st.last_rotation = st.rotation;
+                st.rotation = (st.rotation + (1000.0f32 / (delay.max(0) + 200) as f32) as f64) % 360.0;
+            }
+        }
+    });
+}
+
+/// `MobSpawnerRenderer.render`: the display entity above the block, turning and tilted, at 0.4375 scale.
+fn render_spawner(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), d: (f64, f64, f64)) {
+    SPAWNERS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let Some(st) = map.get_mut(&pos) else { return };
+        let Some(entity) = st.entity.as_mut() else { return };
+        unsafe {
+            gl::PushMatrix();
+            gl::Translatef(d.0 as f32 + 0.5, d.1 as f32, d.2 as f32 + 0.5);
+        }
+        // renderDisplayEntity
+        let var9 = 0.4375f32;
+        unsafe {
+            gl::Translatef(0.0, 0.4, 0.0);
+            gl::Rotatef((st.last_rotation + (st.rotation - st.last_rotation) * v.partial as f64) as f32 * 10.0, 0.0, 1.0, 0.0);
+            gl::Rotatef(-30.0, 1.0, 0.0, 0.0);
+            gl::Translatef(0.0, -0.4, 0.0);
+            gl::Scalef(var9, var9, var9);
+        }
+        match entity {
+            mc_core::entity::Entity::PathMob(m) => mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, d.0, d.1, d.2, 0.0, 0.0),
+            mc_core::entity::Entity::Bat(m) => mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, d.0, d.1, d.2, 0.0, 0.0),
+            _ => {}
+        }
+        let light = |_: &mc_core::entity::EntityBase| 0;
+        let block = |_: i32, _: i32, _: i32| (0, 0);
+        let brightness = |_: &mc_core::entity::EntityBase| 1.0f32;
+        let crystal = |_: u64| None;
+        let shadow_block = |_: i32, _: i32, _: i32| 0;
+        let shadow_brightness = |_: i32, _: i32, _: i32| 0.0f32;
+        let vehicle = |_: u64| None;
+        let ev = crate::entity_render::View {
+            cam: v.cam,
+            partial: v.partial,
+            yaw: v.yaw,
+            pitch: v.pitch,
+            // (the display mob has no world under it: no shadow blocks, no atlas for fire)
+            fancy: v.fancy,
+            light: &light,
+            shadow_block: &shadow_block,
+            raw_brightness: &shadow_block,
+            shadow_brightness: &shadow_brightness,
+            block: &block,
+            brightness: &brightness,
+            crystal: &crystal,
+            atlas: None,
+            atlas_id: 0,
+            display_gui: false,
+            vehicle: &vehicle,
+        };
+        crate::entity_render::render_entity_with(ctx, entity, &ev, Some((0.0, 0.0, 0.0)));
+        unsafe { gl::PopMatrix() };
+    });
+}
+
+/// `BeaconBlockEntity.getBeamAngle()`: 0 for an inactive beacon; else it grows by 0.025 per call (per rendered frame) up to 1,
+/// and shrinks by `1/40` per tick the beam was not rendered for.
+fn beam_angle(pos: (i32, i32, i32), active: bool, time: i64) -> f32 {
+    if !active {
+        return 0.0;
+    }
+    BEACONS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let st = map.entry(pos).or_insert((0, 0.0));
+        let var1 = (time - st.0) as i32;
+        st.0 = time;
+        if var1 > 1 {
+            st.1 -= var1 as f32 / 40.0;
+            if st.1 < 0.0 {
+                st.1 = 0.0;
+            }
+        }
+        st.1 += 0.025;
+        if st.1 > 1.0 {
+            st.1 = 1.0;
+        }
+        st.1
+    })
+}
+
+/// `BeaconRenderer.render`: the opaque inner beam turning with the time, then the translucent outer one.
+fn render_beacon(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), active: bool, d: (f64, f64, f64)) {
+    use mc_jvm::strict_trig::{cos, sin};
+    let var9 = beam_angle(pos, active, v.time);
+    if var9 <= 0.0 {
+        return;
+    }
+    let (dx, dy, dz) = d;
+    ctx.bind("textures/entity/beacon_beam.png");
+    unsafe {
+        gl::TexParameterf(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::REPEAT as f32);
+        gl::TexParameterf(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::REPEAT as f32);
+        gl::Disable(gl::LIGHTING);
+        gl::Disable(gl::CULL_FACE);
+        gl::Disable(gl::BLEND);
+        gl::DepthMask(gl::TRUE);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE);
+    }
+    let var11 = v.time as f32 + v.partial;
+    let var12 = -var11 * 0.2 - mc_core::math_helper::floor_f(-var11 * 0.1) as f32;
+    let var13 = 1i32;
+    let var14 = var11 as f64 * 0.025 * (1.0 - (var13 & 1) as f64 * 2.5);
+    let var16 = var13 as f64 * 0.2;
+    let pi = std::f64::consts::PI;
+    let var18 = 0.5 + cos(var14 + (pi * 3.0 / 4.0)) * var16;
+    let var20 = 0.5 + sin(var14 + (pi * 3.0 / 4.0)) * var16;
+    let var22 = 0.5 + cos(var14 + (pi / 4.0)) * var16;
+    let var24 = 0.5 + sin(var14 + (pi / 4.0)) * var16;
+    let var26 = 0.5 + cos(var14 + (pi * 5.0 / 4.0)) * var16;
+    let var28 = 0.5 + sin(var14 + (pi * 5.0 / 4.0)) * var16;
+    let var30 = 0.5 + cos(var14 + (pi * 7.0 / 4.0)) * var16;
+    let var32 = 0.5 + sin(var14 + (pi * 7.0 / 4.0)) * var16;
+    let var34 = (256.0f32 * var9) as f64;
+    let (var36, var38) = (0.0f64, 1.0f64);
+    let var40 = (-1.0f32 + var12) as f64;
+    let var42 = (256.0f32 * var9) as f64 * (0.5 / var16) + var40;
+    let quad = |pts: [(f64, f64, f64, f64, f64); 4]| {
+        for (x, y, z, u, w) in pts {
+            unsafe {
+                gl::TexCoord2d(u, w);
+                gl::Vertex3d(x, y, z);
+            }
+        }
+    };
+    unsafe {
+        gl::Begin(gl::QUADS);
+        gl::Color4ub(255, 255, 255, 32);
+    }
+    quad([(dx + var18, dy + var34, dz + var20, var38, var42), (dx + var18, dy, dz + var20, var38, var40), (dx + var22, dy, dz + var24, var36, var40), (dx + var22, dy + var34, dz + var24, var36, var42)]);
+    quad([(dx + var30, dy + var34, dz + var32, var38, var42), (dx + var30, dy, dz + var32, var38, var40), (dx + var26, dy, dz + var28, var36, var40), (dx + var26, dy + var34, dz + var28, var36, var42)]);
+    quad([(dx + var22, dy + var34, dz + var24, var38, var42), (dx + var22, dy, dz + var24, var38, var40), (dx + var30, dy, dz + var32, var36, var40), (dx + var30, dy + var34, dz + var32, var36, var42)]);
+    quad([(dx + var26, dy + var34, dz + var28, var38, var42), (dx + var26, dy, dz + var28, var38, var40), (dx + var18, dy, dz + var20, var36, var40), (dx + var18, dy + var34, dz + var20, var36, var42)]);
+    unsafe {
+        gl::End();
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        gl::DepthMask(gl::FALSE);
+    }
+    let (var44, var15, var17, var19, var21, var23, var25, var27) = (0.2f64, 0.2f64, 0.8f64, 0.2f64, 0.2f64, 0.8f64, 0.8f64, 0.8f64);
+    let var29 = (256.0f32 * var9) as f64;
+    let (var31, var33) = (0.0f64, 1.0f64);
+    let var35 = (-1.0f32 + var12) as f64;
+    let var37 = (256.0f32 * var9) as f64 + var35;
+    unsafe {
+        gl::Begin(gl::QUADS);
+        gl::Color4ub(255, 255, 255, 32);
+    }
+    quad([(dx + var44, dy + var29, dz + var15, var33, var37), (dx + var44, dy, dz + var15, var33, var35), (dx + var17, dy, dz + var19, var31, var35), (dx + var17, dy + var29, dz + var19, var31, var37)]);
+    quad([(dx + var25, dy + var29, dz + var27, var33, var37), (dx + var25, dy, dz + var27, var33, var35), (dx + var21, dy, dz + var23, var31, var35), (dx + var21, dy + var29, dz + var23, var31, var37)]);
+    quad([(dx + var17, dy + var29, dz + var19, var33, var37), (dx + var17, dy, dz + var19, var33, var35), (dx + var25, dy, dz + var27, var31, var35), (dx + var25, dy + var29, dz + var27, var31, var37)]);
+    quad([(dx + var21, dy + var29, dz + var23, var33, var37), (dx + var21, dy, dz + var23, var33, var35), (dx + var44, dy, dz + var15, var31, var35), (dx + var44, dy + var29, dz + var15, var31, var37)]);
+    unsafe {
+        gl::End();
+        gl::Enable(gl::LIGHTING);
+        gl::Enable(gl::TEXTURE_2D);
+        gl::DepthMask(gl::TRUE);
+        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+    }
+}
+
+/// `Minecraft.getTime()` in milliseconds (the portal's texture scrolls with the wall clock).
+fn wall_clock_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// `EndPortalRenderer.render`: sixteen layers of the portal texture projected from the camera by texture generation, the first
+/// the end sky, the second additive, each a different scale, turn and colour (`Random(31100)`).
+fn render_end_portal(ctx: &mut Ctx, v: &View, d: (f64, f64, f64)) {
+    let (var9, var10, var11) = (v.cam.0 as f32, v.cam.1 as f32, v.cam.2 as f32);
+    let (cam_x, cam_y, cam_z) = v.unproject;
+    let (dx, dy, dz) = d;
+    unsafe { gl::Disable(gl::LIGHTING) };
+    let random = mc_jvm::JavaRandom::new(31100);
+    let var12 = 0.75f32;
+    for var13 in 0..16i32 {
+        unsafe { gl::PushMatrix() };
+        let mut var14 = (16 - var13) as f32;
+        let mut var15 = 0.0625f32;
+        let mut var16 = 1.0f32 / (var14 + 1.0);
+        if var13 == 0 {
+            ctx.bind("textures/environment/end_sky.png");
+            var16 = 0.1;
+            var14 = 65.0;
+            var15 = 0.125;
+            unsafe {
+                gl::Enable(gl::BLEND);
+                gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            }
+        }
+        if var13 == 1 {
+            ctx.bind("textures/entity/end_portal.png");
+            unsafe {
+                gl::Enable(gl::BLEND);
+                gl::BlendFunc(gl::ONE, gl::ONE);
+            }
+            var15 = 0.5;
+        }
+        let var17 = (-(dy + var12 as f64)) as f32;
+        let mut var18 = var17 + cam_y;
+        let var19 = var17 + var14 + cam_y;
+        let mut var20 = var18 / var19;
+        var20 += (dy + var12 as f64) as f32;
+        unsafe {
+            gl::Translatef(var9, var20, var11);
+            gl::TexGeni(gl::S, gl::TEXTURE_GEN_MODE, gl::OBJECT_LINEAR as i32);
+            gl::TexGeni(gl::T, gl::TEXTURE_GEN_MODE, gl::OBJECT_LINEAR as i32);
+            gl::TexGeni(gl::R, gl::TEXTURE_GEN_MODE, gl::OBJECT_LINEAR as i32);
+            gl::TexGeni(gl::Q, gl::TEXTURE_GEN_MODE, gl::EYE_LINEAR as i32);
+            gl::TexGenfv(gl::S, gl::OBJECT_PLANE, [1.0f32, 0.0, 0.0, 0.0].as_ptr());
+            gl::TexGenfv(gl::T, gl::OBJECT_PLANE, [0.0f32, 0.0, 1.0, 0.0].as_ptr());
+            gl::TexGenfv(gl::R, gl::OBJECT_PLANE, [0.0f32, 0.0, 0.0, 1.0].as_ptr());
+            gl::TexGenfv(gl::Q, gl::EYE_PLANE, [0.0f32, 1.0, 0.0, 0.0].as_ptr());
+            gl::Enable(gl::TEXTURE_GEN_S);
+            gl::Enable(gl::TEXTURE_GEN_T);
+            gl::Enable(gl::TEXTURE_GEN_R);
+            gl::Enable(gl::TEXTURE_GEN_Q);
+            gl::PopMatrix();
+            gl::MatrixMode(gl::TEXTURE);
+            gl::PushMatrix();
+            gl::LoadIdentity();
+            gl::Translatef(0.0, (wall_clock_ms() % 700000) as f32 / 700000.0, 0.0);
+            gl::Scalef(var15, var15, var15);
+            gl::Translatef(0.5, 0.5, 0.0);
+            gl::Rotatef((var13 * var13 * 4321 + var13 * 9) as f32 * 2.0, 0.0, 0.0, 1.0);
+            gl::Translatef(-0.5, -0.5, 0.0);
+            gl::Translatef(-var9, -var11, -var10);
+        }
+        var18 = var17 + cam_y;
+        unsafe { gl::Translatef(cam_x * var14 / var18, cam_z * var14 / var18, -var10) };
+        let mut var26 = random.next_float() * 0.5 + 0.1;
+        let mut var21 = random.next_float() * 0.5 + 0.4;
+        let mut var22 = random.next_float() * 0.5 + 0.5;
+        if var13 == 0 {
+            var22 = 1.0;
+            var21 = 1.0;
+            var26 = 1.0;
+        }
+        unsafe {
+            gl::Begin(gl::QUADS);
+            gl::Color4f(var26 * var16, var21 * var16, var22 * var16, 1.0);
+            gl::Vertex3d(dx, dy + var12 as f64, dz);
+            gl::Vertex3d(dx, dy + var12 as f64, dz + 1.0);
+            gl::Vertex3d(dx + 1.0, dy + var12 as f64, dz + 1.0);
+            gl::Vertex3d(dx + 1.0, dy + var12 as f64, dz);
+            gl::End();
+            gl::PopMatrix();
+            gl::MatrixMode(gl::MODELVIEW);
+        }
+    }
+    unsafe {
+        gl::Disable(gl::BLEND);
+        gl::Disable(gl::TEXTURE_GEN_S);
+        gl::Disable(gl::TEXTURE_GEN_T);
+        gl::Disable(gl::TEXTURE_GEN_R);
+        gl::Disable(gl::TEXTURE_GEN_Q);
+        gl::Enable(gl::LIGHTING);
+        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+    }
 }

@@ -1368,14 +1368,18 @@ pub struct HorseState {
     /// Somebody rides it (set at the start of its tick: `isDead()` reads it).
     pub ridden: bool,
     /// `soundTicks` (the gallop), `jumpStrength`, `jumping`, `inAir`, the angry animation (`lastAngryAnimationProgress`
-    /// moves the rider) and the saddle in the inventory's slot 0.
+    /// moves the rider) and the inventory (`AnimalInventory`: slot 0 the saddle, slot 1 the armour, 2.. a donkey's or
+    /// mule's chest; 2 slots, 17 with a chest on a donkey or mule).
     pub sound_ticks: i32,
     pub jump_strength: f32,
     pub jumping: bool,
     pub in_air: bool,
     pub angry_anim: f32,
     pub last_angry_anim: f32,
-    pub saddle: Option<crate::item::ItemStack>,
+    pub inventory: Vec<Option<crate::item::ItemStack>>,
+    /// The base of the maximum health attribute, a double (a foal's is a third of a sum): none while it is the float
+    /// `max_health` widened.
+    pub max_health_base: Option<f64>,
 }
 
 impl Default for HorseState {
@@ -1402,7 +1406,8 @@ impl Default for HorseState {
             in_air: false,
             angry_anim: 0.0,
             last_angry_anim: 0.0,
-            saddle: None,
+            inventory: vec![None, None],
+            max_health_base: None,
         }
     }
 }

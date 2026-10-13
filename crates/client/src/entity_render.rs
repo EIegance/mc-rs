@@ -37,9 +37,9 @@ pub struct View<'a> {
     /// `Entity.getLightLevel(tickDelta)` at an entity: `skyLight << 20 | blockLight << 4`, the lightmap coordinate.
     pub light: &'a dyn Fn(&EntityBase) -> i32,
     /// The world the shadows fall on: `getBlock`, `getRawBrightness(x, y, z)` (with the neighbour rule) and `getBrightness(x, y, z)`.
-    pub block: &'a dyn Fn(i32, i32, i32) -> i32,
+    pub shadow_block: &'a dyn Fn(i32, i32, i32) -> i32,
     pub raw_brightness: &'a dyn Fn(i32, i32, i32) -> i32,
-    pub brightness: &'a dyn Fn(i32, i32, i32) -> f32,
+    pub shadow_brightness: &'a dyn Fn(i32, i32, i32) -> f32,
     /// The block atlas (its sprites' coordinates) and its GL texture (the fire sprites).
     pub atlas: Option<&'a crate::atlas::Atlas>,
     pub atlas_id: u32,
@@ -47,6 +47,12 @@ pub struct View<'a> {
     pub display_gui: bool,
     /// `(lastBodyYaw, bodyYaw)` of the living entity with this world id (what a rider's body follows).
     pub vehicle: &'a dyn Fn(u64) -> Option<(f32, f32)>,
+    /// The block (id, metadata) at a cell: the rails a minecart snaps to.
+    pub block: &'a dyn Fn(i32, i32, i32) -> (i32, i32),
+    /// `Entity.getBrightness(tickDelta)`: the brightness table's value at the entity's cell.
+    pub brightness: &'a dyn Fn(&EntityBase) -> f32,
+    /// The position and `renderTicks` of the ender crystal with that entity id (the beam of the dragon).
+    pub crystal: &'a dyn Fn(u64) -> Option<(f64, f64, f64, i32)>,
 }
 
 struct Renderers {
@@ -211,34 +217,45 @@ fn lerp_d(a: f64, b: f64, t: f32) -> f64 {
 /// The interpolated position (`prevX + (x - prevX) * tickDelta`; only living entities keep the previous position).
 fn position(e: &Entity, partial: f32) -> (f64, f64, f64) {
     let b = e.base();
-    let living = match e {
-        Entity::PathMob(m) => Some(&m.living),
-        Entity::Bat(m) => Some(&m.living),
-        Entity::Player(p) => Some(&p.living),
+    let last = match e {
+        Entity::PathMob(m) => Some((m.living.last_x, m.living.last_y, m.living.last_z)),
+        Entity::Bat(m) => Some((m.living.last_x, m.living.last_y, m.living.last_z)),
+        Entity::Player(p) => Some((p.living.last_x, p.living.last_y, p.living.last_z)),
+        Entity::Minecart(m) => Some((m.last_x, m.last_y, m.last_z)),
+        Entity::Boat(m) => Some((m.last_x, m.last_y, m.last_z)),
         _ => None,
     };
-    match living {
-        Some(l) if b.ticks > 0 => (lerp_d(l.last_x, b.x, partial), lerp_d(l.last_y, b.y, partial), lerp_d(l.last_z, b.z, partial)),
+    match last {
+        Some((lx, ly, lz)) if b.ticks > 0 => (lerp_d(lx, b.x, partial), lerp_d(ly, b.y, partial), lerp_d(lz, b.z, partial)),
         _ => (b.x, b.y, b.z),
     }
 }
 
 /// `EntityRenderDispatcher.render(entity, tickDelta)` for everything but falling blocks.
 pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
+    render_entity_with(ctx, e, v, None);
+}
+
+/// `EntityRenderDispatcher.render(entity, tickDelta)`, or with `at` the six-argument `render(entity, dx, dy, dz, 0, tickDelta)`
+/// at that offset from the current matrix (the mob a spawner shows: the light level is whatever the block set).
+pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, f64, f64)>) {
     let p = position(e, v.partial);
-    let d = (p.0 - v.cam.0, p.1 - v.cam.1, p.2 - v.cam.2);
+    let d = at.unwrap_or((p.0 - v.cam.0, p.1 - v.cam.1, p.2 - v.cam.2));
     // LivingEntityRenderer.render / the other renderers: the entity's light level as the lightmap coordinate
     // (OpenGlHelper.setLightmapTextureCoords); the vertex colour stays white
-    let mut level = (v.light)(e.base());
-    if let Entity::XpOrb(_) = e {
-        // ExperienceOrbEntity.getLightLevel: the block light raised by 0.5 * 15 * 16, capped at 240
-        let block = ((level & 0xFF) + 120).min(240);
-        level = block | (level >> 16 & 0xFF) << 16;
+    // (a spawner's mob keeps whatever light the block set)
+    if at.is_none() {
+        let mut level = (v.light)(e.base());
+        if let Entity::XpOrb(_) = e {
+            // ExperienceOrbEntity.getLightLevel: the block light raised by 0.5 * 15 * 16, capped at 240
+            let block = ((level & 0xFF) + 120).min(240);
+            level = block | (level >> 16 & 0xFF) << 16;
+        }
+        if is_on_fire(e) {
+            level = 15728880;
+        }
+        render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
     }
-    if is_on_fire(e) {
-        level = 15728880;
-    }
-    render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
     let bright = 1.0f32;
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
     match e {
@@ -287,8 +304,13 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                 MobKind::MagmaCube => (Kind::MagmaCube { size: m.slime.size }, false),
                 MobKind::Ghast => (Kind::Ghast { charging: m.ghast.charging != 0 }, false),
                 MobKind::Blaze => (Kind::Blaze, false),
-                // (the ender dragon is not drawn yet)
-                MobKind::EnderDragon => return,
+                MobKind::EnderDragon => {
+                    if let Some(state) = m.living.dragon.as_deref() {
+                        let crystal = state.connected_crystal.and_then(|c| (v.crystal)(c));
+                        crate::vehicle_render::render_dragon(ctx, &crate::vehicle_render::DragonView { base: &m.base, living: &m.living, state, crystal }, d, v);
+                    }
+                    return;
+                }
                 MobKind::Skeleton => (Kind::Skeleton { wither: m.skeleton_type == 1 }, false),
                 MobKind::Creeper => {
                     // CreeperEntity.getFuse(tickDelta)
@@ -394,16 +416,22 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
         Entity::Thrown(t) => render_thrown(ctx, t, d, v),
         Entity::FallingBlock(_) => {}
         Entity::Fireball(f) => render_fireball(ctx, f, d, v),
-        // (an eye of ender and an ender crystal are not drawn yet)
-        Entity::EnderEye(_) | Entity::Crystal(_) => {}
-        Entity::Hanging(h) => {
-            if let mc_core::entity::HangingKind::Painting { motive: Some(m) } = h.kind {
-                render_painting(ctx, h, m, d, bright);
-            }
-            // (item frames are not drawn: `BlockRenderer.prepareItemFrame`'s wooden frame is not ported)
+        Entity::EnderEye(_) => crate::vehicle_render::render_item_sprite(ctx, "ender_eye", d, v),
+        Entity::Crystal(c) => crate::vehicle_render::render_crystal(ctx, c, d, v),
+        Entity::Hanging(h) => match h.kind {
+            mc_core::entity::HangingKind::Painting { motive: Some(m) } => render_painting(ctx, h, m, d, bright),
+            mc_core::entity::HangingKind::ItemFrame { .. } => crate::vehicle_render::render_item_frame(ctx, h, d, v),
+            _ => {}
+        },
+        Entity::Minecart(m) => {
+            let yaw = lerp_f(m.last_yaw, m.base.yaw, v.partial);
+            crate::vehicle_render::render_minecart(ctx, m, p, yaw, d, v);
         }
-        // (minecarts and boats are not drawn yet; firework rockets: D165, the client draws none)
-        Entity::Minecart(_) | Entity::Boat(_) | Entity::Firework(_) => return,
+        Entity::Boat(b) => {
+            let yaw = lerp_f(b.last_yaw, b.base.yaw, v.partial);
+            crate::vehicle_render::render_boat(ctx, b, yaw, d, v);
+        }
+        Entity::Firework(_) => crate::vehicle_render::render_item_sprite(ctx, "fireworks", d, v),
     }
     post_render(ctx, e, d, v);
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
@@ -435,7 +463,8 @@ fn shadow_of(e: &Entity) -> (f32, f32) {
         Entity::Bat(_) => (0.25, 1.0),
         Entity::Player(_) => (0.5, 1.0),
         Entity::Item(_) | Entity::XpOrb(_) => (0.15, 0.75),
-        Entity::PrimedTnt(_) => (0.5, 1.0),
+        // (the minecart, boat and ender crystal renderers set 0.5)
+        Entity::PrimedTnt(_) | Entity::Minecart(_) | Entity::Boat(_) | Entity::Crystal(_) => (0.5, 1.0),
         _ => (0.0, 1.0),
     }
 }
@@ -443,7 +472,8 @@ fn shadow_of(e: &Entity) -> (f32, f32) {
 /// `Entity.getShadowHeightOffset()`: half the height (0 for another player on the client: `RemoteClientPlayerEntity`).
 fn shadow_height_offset(e: &Entity) -> f32 {
     match e {
-        Entity::Player(_) => 0.0,
+        // (an ender crystal and a falling block override it with 0)
+        Entity::Player(_) | Entity::Crystal(_) | Entity::FallingBlock(_) => 0.0,
         _ => e.base().height / 2.0,
     }
 }
@@ -550,7 +580,7 @@ fn render_shadow(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), strength: f32, s
     for x in x0..=x1 {
         for y in y0..=y1 {
             for z in z0..=z1 {
-                let id = (v.block)(x, y - 1, z);
+                let id = (v.shadow_block)(x, y - 1, z);
                 if id > 0 && (v.raw_brightness)(x, y, z) > 3 {
                     shadow_on_block(ctx, id, d.0, d.1 + off as f64, d.2, (x, y, z), strength, size, (cx, cy + off as f64, cz), v);
                 }
@@ -572,7 +602,7 @@ fn shadow_on_block(ctx: &mut Ctx, id: i32, dx: f64, dy: f64, dz: f64, at: (i32, 
         return;
     }
     let (x, y, z) = at;
-    let mut a = (strength as f64 - (dy - (y as f64 + c.1)) / 2.0) * 0.5 * (v.brightness)(x, y, z) as f64;
+    let mut a = (strength as f64 - (dy - (y as f64 + c.1)) / 2.0) * 0.5 * (v.shadow_brightness)(x, y, z) as f64;
     if a < 0.0 {
         return;
     }
@@ -1940,9 +1970,14 @@ fn tint_of(c: i32, b: f32) -> [f32; 3] {
 
 /// `ItemRenderer.render(ItemEntity, ...)`.
 fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f64), v: &View, bright: f32) {
+    render_item_forced(ctx, it, d, v, bright, false);
+}
+
+/// `ItemRenderer.render` with `forceRotation` (the item an item frame shows: no spin, no `bobOffset`, a larger scale).
+pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f64), v: &View, bright: f32, force: bool) {
     let stack = &it.stack;
     let t = v.partial;
-    let hover = hover_start(it.base.id);
+    let hover = if force { 0.0 } else { hover_start(it.base.id) };
     let var11 = sin((it.age as f32 + t) / 10.0 + hover) * 0.1 + 0.1;
     let var12 = ((it.age as f32 + t) / 20.0 + hover) * DEG;
     let n = stack.size;
@@ -1970,6 +2005,11 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
     if block.is_some() {
         unsafe {
             gl::Rotatef(var12, 0.0, 1.0, 0.0);
+            if force {
+                gl::Scalef(1.25, 1.25, 1.25);
+                gl::Translatef(0.0, 0.05, 0.0);
+                gl::Rotatef(-90.0, 0.0, 1.0, 0.0);
+            }
             let s = 0.25f32;
             gl::Scalef(s, s, s);
             for i in 0..copies {
@@ -1986,7 +2026,14 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
             }
         }
     } else {
-        unsafe { gl::Scalef(0.5, 0.5, 0.5) };
+        unsafe {
+            if force {
+                gl::Scalef(0.5128205, 0.5128205, 0.5128205);
+                gl::Translatef(0.0, -0.05, 0.0);
+            } else {
+                gl::Scalef(0.5, 0.5, 0.5);
+            }
+        }
         let layered = gui.is_some_and(|g| g.layered);
         for pass in 0..(if layered { 2 } else { 1 }) {
             if layered {
@@ -1999,7 +2046,7 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
             if v.fancy {
                 unsafe {
                     gl::PushMatrix();
-                    gl::Rotatef(var12, 0.0, 1.0, 0.0);
+                    gl::Rotatef(if force { 180.0 } else { var12 }, 0.0, 1.0, 0.0);
                     let depth = 0.0625f32;
                     let layers = if n < 2 {
                         1
@@ -2030,7 +2077,9 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
                             let z = (rnd.next_float() * 2.0 - 1.0) * 0.3;
                             gl::Translatef(x, y, z);
                         }
-                        gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
+                        if !force {
+                            gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
+                        }
                         gl::Color4f(c[0], c[1], c[2], 1.0);
                         billboard_quad(item_render::UMIN, item_render::UMAX, item_render::UMAX, item_render::UMIN);
                         gl::PopMatrix();

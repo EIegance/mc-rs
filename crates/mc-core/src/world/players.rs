@@ -262,6 +262,11 @@ impl World {
             // heal(1)
             p.living.health = (p.living.health + 1.0f32).clamp(0.0, p.living.max_health);
         }
+        // PlayerInventory.tick(): ItemStack.tick of each main slot (a filled map)
+        for slot in 0..p.inventory.items.len() {
+            let selected = p.selected_slot as usize == slot;
+            self.map_item_tick(p, slot, selected);
+        }
         p.last_bob = p.bob;
         let (x0, y0, z0) = (p.base.x, p.base.y, p.base.z);
         p.living.damage_immune = p.abilities.invulnerable;

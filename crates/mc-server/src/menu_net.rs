@@ -6,7 +6,7 @@ use crate::handler::with_player;
 use crate::Net;
 use mc_core::entity::Entity;
 use mc_core::item::ItemStack;
-use mc_core::menu::{Menu, MenuEvent, MenuKind, PlayerMenu, TradeCtx};
+use mc_core::menu::{HorseCtx, Menu, MenuEvent, MenuKind, PlayerMenu, TradeCtx};
 use mc_core::world::World;
 use mc_net::packets::{InventoryMenuContent, OpenInventoryMenu};
 use mc_net::packets_gen::{CloseInventoryMenu, InventoryMenuConfirm, InventoryMenuSlotContent, Stat};
@@ -84,6 +84,7 @@ impl Net {
     /// Runs `f` on the player's current menu and acts on what it asked for, in order.
     fn with_menu<R>(&mut self, world: &mut World, idx: usize, f: impl FnOnce(&mut Menu) -> R) -> R {
         let eid = self.players[idx].eid;
+        let mut was_horse = false;
         let (r, events) = with_player(world, eid, |w, p| {
             let creative = p.abilities.creative_mode;
             let menu = match p.open_menu.as_mut() {
@@ -106,6 +107,13 @@ impl Net {
             let ender = matches!(menu.kind, MenuKind::EnderChest(..));
             if ender {
                 menu.grid = p.ender_items.clone();
+            }
+            // a horse menu works on the horse's inventory
+            let horse = if let MenuKind::Horse(c) = &menu.kind { Some(c.horse) } else { None };
+            if let Some(hid) = horse {
+                if let Some(inv) = w.horse_inventory(hid) {
+                    menu.grid = inv;
+                }
             }
             let furnace = if let MenuKind::Furnace(x, y, z) = menu.kind { Some((x, y, z)) } else { None };
             if let Some((x, y, z)) = furnace {
@@ -158,8 +166,17 @@ impl Net {
                 let items = menu.grid.clone();
                 w.brewing_store(x, y, z, &items);
             }
+            if let Some(hid) = horse {
+                was_horse = true;
+                // (the horse's listener: the leather and armour sounds)
+                let items = menu.grid.clone();
+                w.horse_store_inventory(hid, &items);
+            }
             (r, events)
         });
+        if was_horse {
+            self.drain_entity_events(world);
+        }
         let tick = self.ticks;
         for e in events {
             match e {
@@ -339,6 +356,11 @@ impl Net {
             if let MenuKind::Beacon(x, y, z) = m.kind {
                 if let Some((item, ..)) = world.beacon_state(x, y, z) {
                     m.grid = vec![item];
+                }
+            }
+            if let MenuKind::Horse(c) = &m.kind {
+                if let Some(inv) = world.horse_inventory(c.horse) {
+                    m.grid = inv;
                 }
             }
             if let MenuKind::Furnace(x, y, z) = m.kind {
@@ -571,6 +593,48 @@ impl Net {
         if open {
             self.with_menu(world, idx, |m| m.trade_select(index));
         }
+    }
+
+    /// `ServerPlayerEntity.openHorseMenu(horse, inventory)`: any other open menu closes first; `OpenInventoryMenu` (type 11,
+    /// the inventory's name - the horse's custom name or its kind's - its size, a custom name and the horse's network id),
+    /// `new HorseMenu`, `addListener`.
+    pub(crate) fn open_horse_menu(&mut self, world: &mut World, idx: usize, horse: u64) {
+        if self.players[idx].open_id != 0 {
+            self.close_menu(world, idx);
+        }
+        let tick = self.ticks;
+        let sp = &mut self.players[idx];
+        sp.menu_counter = sp.menu_counter % 100 + 1;
+        let id = sp.menu_counter;
+        let (name, items, nid, armor) = match world.entity_map.get(&horse) {
+            Some(Entity::PathMob(m)) => {
+                let h = m.living.horse.as_ref().expect("a horse");
+                assert!(h.flag(8) == (h.inventory.len() == 17), "a horse menu over a chest that does not fit the animal is not ported");
+                assert!(h.htype <= 2, "the menu of a zombie or skeleton horse is not ported");
+                let name = if m.living.custom_name.to_string().is_empty() {
+                    ["Horse", "Donkey", "Mule"][h.htype as usize].to_string()
+                } else {
+                    m.living.custom_name.to_string()
+                };
+                (name, h.inventory.clone(), m.base.network_id, h.can_have_armor())
+            }
+            _ => panic!("a horse that left the world is not ported"),
+        };
+        let size = items.len();
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 11, displayName: mc_net::JString::from(name.as_str()), size: size as i32, hasCustomName: true, ownerId: nid });
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |_w, p| {
+            let mut m = PlayerMenu::new(MenuKind::Horse(HorseCtx { horse, armor, size }));
+            m.grid = items;
+            p.open_menu = Some(m);
+        });
+        let sp = &mut self.players[idx];
+        sp.own_synced = sp.menu_synced;
+        sp.menu_synced = true;
+        sp.open_id = id;
+        sp.open_tracked = vec![None; size + 36];
+        self.send_menu_contents(world, idx);
+        self.menu_update_listeners(world, idx);
     }
 
     /// `ServerPlayerEntity.openChestMenu(inventory)`: any other open menu closes first; `OpenInventoryMenu` (type 0, the
@@ -868,6 +932,14 @@ impl Net {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 138 && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }
+            // HorseMenu.isValid: the horse is alive and within 8 (a float distance)
+            Some(MenuKind::Horse(c)) => match world.entity_map.get(&c.horse) {
+                Some(Entity::PathMob(m)) => {
+                    let (dx, dy, dz) = ((m.base.x - p.base.x) as f32, (m.base.y - p.base.y) as f32, (m.base.z - p.base.z) as f32);
+                    !m.base.removed && m.living.health > 0.0 && mc_core::math_helper::sqrt_f(dx * dx + dy * dy + dz * dz) < 8.0f32
+                }
+                _ => false,
+            },
             // AnvilMenu.isValid: the block is still an anvil, within 8
             Some(MenuKind::Anvil(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));

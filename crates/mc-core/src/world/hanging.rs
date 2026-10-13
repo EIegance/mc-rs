@@ -1,8 +1,6 @@
 //! Hanging entities (D164): `DecorationItem` placing paintings and item frames, `DecorationEntity` (the wall check, the
 //! 101st-tick revalidation, `takeDamage`), `PaintingEntity` (the motive chosen over the ones that fit) and `ItemFrameEntity`
 //! (the item, its rotation, the drop), bug-for-bug.
-//!
-//! Not ported (panics): a map in an item frame (`FilledMapItem`).
 
 use super::*;
 use crate::entity::{Aabb, Entity, HangingEntity, HangingKind, PlayerEntity, MOTIVES};
@@ -11,7 +9,6 @@ use crate::math_helper::floor_d;
 
 const PAINTING_ITEM: i32 = 321;
 const ITEM_FRAME_ITEM: i32 = 389;
-const FILLED_MAP: i32 = 358;
 
 impl World {
     /// `World.getMaterial(x, y, z).isSolid()`.
@@ -103,16 +100,19 @@ impl World {
                 self.entity_drop_stack(&base, ItemStack::new(PAINTING_ITEM, 1, 0), 0.0);
             }
             HangingKind::ItemFrame { item, drop_chance, .. } => {
-                if let Some(it) = item.as_ref() {
-                    assert!(it.id != FILLED_MAP, "a map in an item frame is not ported");
-                }
                 if attacker_creative == Some(true) {
+                    // removeItem(item): a map's decoration of the frame goes
+                    if let Some(it) = item.as_ref() {
+                        self.map_frame_remove_item(it, base.network_id);
+                    }
                     return;
                 }
                 self.entity_drop_stack(&base, ItemStack::new(ITEM_FRAME_ITEM, 1, 0), 0.0);
                 if let Some(it) = item.as_ref() {
                     if h.random.next_float() < *drop_chance {
                         let stack = it.copy();
+                        // removeItem(copy), dropItem(copy)
+                        self.map_frame_remove_item(&stack, base.network_id);
                         self.entity_drop_stack(&base, stack, 0.0);
                     }
                 }
@@ -127,8 +127,7 @@ impl World {
         self.entity_map.insert(target, Entity::Hanging(h));
     }
 
-    /// `ItemFrameEntity.interact(player)` through `PlayerEntity.interact`: an empty frame takes the held item (one of it; a
-    /// map is not ported), a full one turns by a quarter. True (a painting: false).
+    /// `ItemFrameEntity.interact(player)` through `PlayerEntity.interact`: an empty frame takes the held item (one of it), a full one turns by a quarter. True (a painting: false).
     pub(super) fn hanging_interact(&mut self, p: &mut PlayerEntity, target: u64) {
         let Some(Entity::Hanging(h)) = self.entity_map.get_mut(&target) else { unreachable!("a hanging entity") };
         let empty = match &h.kind {
@@ -138,7 +137,6 @@ impl World {
         let sel = p.selected_slot as usize;
         if empty {
             if let Some(held) = p.inventory.items[sel].as_mut() {
-                assert!(held.id != FILLED_MAP, "a map in an item frame is not ported");
                 let copy = held.clone();
                 h.set_display_item(&copy);
                 if !p.abilities.creative_mode {

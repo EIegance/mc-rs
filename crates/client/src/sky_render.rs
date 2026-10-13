@@ -71,10 +71,59 @@ impl SkyRenderer {
         Self { stars, light_sky, dark_sky }
     }
 
-    /// `renderSky(tickDelta)` for a natural dimension (the End's sky box is not ported: it draws nothing there);
+    /// `renderSky` of dimension 1: the cube of `end_sky.png` around the camera, tinted `0x282828`.
+    fn render_end_sky(&self, ctx: &mut Ctx) {
+        unsafe {
+            gl::Disable(gl::FOG);
+            gl::Disable(gl::ALPHA_TEST);
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        }
+        lighting::turn_off();
+        unsafe { gl::DepthMask(gl::FALSE) };
+        ctx.bind("textures/environment/end_sky.png");
+        for face in 0..6 {
+            unsafe {
+                gl::PushMatrix();
+                match face {
+                    1 => gl::Rotatef(90.0, 1.0, 0.0, 0.0),
+                    2 => gl::Rotatef(-90.0, 1.0, 0.0, 0.0),
+                    3 => gl::Rotatef(180.0, 1.0, 0.0, 0.0),
+                    4 => gl::Rotatef(90.0, 0.0, 0.0, 1.0),
+                    5 => gl::Rotatef(-90.0, 0.0, 0.0, 1.0),
+                    _ => {}
+                }
+                gl::Begin(gl::QUADS);
+                gl::Color4ub(0x28, 0x28, 0x28, 255);
+                gl::TexCoord2d(0.0, 0.0);
+                gl::Vertex3d(-100.0, -100.0, -100.0);
+                gl::TexCoord2d(0.0, 16.0);
+                gl::Vertex3d(-100.0, -100.0, 100.0);
+                gl::TexCoord2d(16.0, 16.0);
+                gl::Vertex3d(100.0, -100.0, 100.0);
+                gl::TexCoord2d(16.0, 0.0);
+                gl::Vertex3d(100.0, -100.0, -100.0);
+                gl::End();
+                gl::PopMatrix();
+            }
+        }
+        unsafe {
+            gl::DepthMask(gl::TRUE);
+            gl::Enable(gl::TEXTURE_2D);
+            gl::Enable(gl::ALPHA_TEST);
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        }
+    }
+
+    /// `renderSky(tickDelta)` for a natural dimension and the End's sky box (six dim quads of `end_sky.png`);
     /// `eye_y` is the player's position y (`getPosition(tickDelta).y`), `rain` the rain gradient.
     pub fn render_sky(&self, ctx: &mut Ctx, env: &SkyEnv, eye_y: f64, partial: f32) {
         if env.dimension == 1 {
+            self.render_end_sky(ctx);
+            return;
+        }
+        // (the Nether's dimension is not natural: no sky, no sun, no stars)
+        if env.dimension != 0 {
             return;
         }
         let mut t = Tesselator::new();

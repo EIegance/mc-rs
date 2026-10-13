@@ -71,8 +71,8 @@ pub fn start(
             if let Ok(w) = &mut result {
                 stage(&tx, "Preparing terrain");
                 w.meshes = match &w.world {
-                    Some(world) => crate::render_world::compile_all(world.0.chunk_map(), &atlas, &colors, fancy, ao),
-                    None => crate::render_world::compile_all(&w.chunks, &atlas, &colors, fancy, ao),
+                    Some(world) => crate::render_world::compile_all(world.0.chunk_map(), &atlas, &colors, fancy, ao, world.0.has_sky_light),
+                    None => crate::render_world::compile_all(&w.chunks, &atlas, &colors, fancy, ao, w.sky.dimension != -1 && w.sky.dimension != 1),
                 };
                 w.atlas = Some(atlas.clone());
                 w.ao = ao;
