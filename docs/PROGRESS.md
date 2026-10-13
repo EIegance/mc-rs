@@ -3,6 +3,22 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 38g — 2026-10-13: overnight Aggressive run (D155-D166)
+Unattended overnight; Fable, Sonnet and Haiku agents; usage paced per 5-hour window (the weekly limit became binding: 82 % with 10 h left).
+### What changed (all verified with `verify.py`, pushed)
+- Gameplay, all oracle-identical: the Nether (D156 portals / second dimension / travel / pigmen; D158 ghasts, magma cubes, blazes, fortresses, wither skeletons, entities through portals), golems and village combat (D157), the End with the dragon fight and exit (D163), vehicles (D160 minecarts, boats, riding pigs and horses), potions / brewing / cauldrons (D162), paintings / item frames / anvils / ender chests / beacons / flower pots (D164), every dispenser behaviour, spawn eggs, fireworks, xp bottles, fire charges (D165).
+- Client: renderers for villagers, golems, Nether mobs, fireballs, the trade screen (D159); the brewing / enchanting screens.
+- **Rendering (D155):** the screenshot oracle on the original client; the lightmap, fog, sky, clouds, a faithful `RenderBlocks` port, the stitched atlas, rain / snow, the Video Settings wired. Exact pixel mismatch vs the original: night 0.000 %, forest without smooth lighting 0.000 %, plains_fast 0.004 %, rain 0.012 %, plains 0.017 %, sunset 0.115 %, forest 0.83 %, explore 1.9 %, ice 2.0 %, water 5.0 %.
+- **D161: the capture non-determinism solved** (Fable): a `HashSet<ChunkPos>` tie-break drawing identity hashes depending on the File IO thread's progress; a clean-room gated `ChunkIo` in the probe. The 880-tick cap is gone.
+### Open
+- Leaf speckles with smooth lighting only (forest / ice): the AO path for leaves - a Fable puzzle.
+- Water edge lines (5 %), the special block render types and block-entity renderers (step 6 running).
+- The tame horse inventory / breeding, maps (D165 parts 2-3), D166 mutation checks D156-D164 and the D164 item-count drift (running).
+### Next 3 steps
+1. Merge D155 step 6 and D166; Fable on the leaf AO speckle when the weekly resets (~03:00 UTC).
+2. The horse inventory and breeding; maps; the client sandbox wiring for vehicles / portals / the newer mobs' rendering (crystal, dragon).
+3. Mutation checks of D156-D165; a long-play smoke test of `mc_serve` with the original client.
+
 ## Session 38f — 2026-10-12: playable-survival wave (D126, D138-D155)
 Normal profile, later two Sonnets + one to three Haikus, one Opus at the end. All merged slices verified with `verify.py` and pushed.
 ### What changed
