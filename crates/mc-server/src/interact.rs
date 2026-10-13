@@ -542,6 +542,23 @@ impl Net {
                     assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a bucket with a menu open or an item in use is not ported");
                     self.send_menu_contents(world, idx);
                 }
+            } else if id == 398 {
+                // CarrotOnAStickItem.startUsing, then ServerPlayerInteractionManager.useItem
+                let used = with_player(world, eid, |w, p| w.player_use_carrot_stick(p));
+                self.drain_entity_events(world);
+                if used {
+                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a carrot on a stick with a menu open or an item in use is not ported");
+                    self.send_menu_contents(world, idx);
+                }
+            } else if id == 333 {
+                // BoatItem.startUsing, then ServerPlayerInteractionManager.useItem: a changed stack is stored and, with no item
+                // in use, the player's menu is sent again
+                let used = with_player(world, eid, |w, p| w.player_use_boat(p));
+                self.drain_entity_events(world);
+                if used {
+                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a boat with a menu open or an item in use is not ported");
+                    self.send_menu_contents(world, idx);
+                }
             } else if sword {
                 with_player(world, eid, |_w, p| mc_core::world::World::player_start_using(p, 72000));
             } else if milk {
@@ -598,6 +615,12 @@ impl Net {
                     self.open_hopper(world, idx, (hx, hy, hz));
                 } else if let BlockUse::OpenBrewingStand(bx, by, bz) = used {
                     self.open_brewing_stand(world, idx, (bx, by, bz));
+                } else if let BlockUse::OpenBeacon(bx, by, bz) = used {
+                    self.open_beacon(world, idx, (bx, by, bz));
+                } else if let BlockUse::OpenAnvil(ax, ay, az) = used {
+                    self.open_anvil(world, idx, (ax, ay, az));
+                } else if let BlockUse::OpenEnderChest(ex, ey, ez) = used {
+                    self.open_ender_chest(world, idx, (ex, ey, ez));
                 } else if used == BlockUse::Used {
                     // (the block's use took the click; TntBlock.use with flint and steel wears the item: a broken one counts)
                     if let Some(id) = held_id.filter(|&i| i == 259) {

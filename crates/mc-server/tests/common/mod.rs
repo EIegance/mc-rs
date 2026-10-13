@@ -202,6 +202,8 @@ pub fn compare_estates_op(records: &[Record], world: &mc_core::world::World, t: 
             Entity::Thrown(a) => (a.pitch, None),
             Entity::Fireball(a) => (a.pitch, None),
             Entity::EnderEye(a) => (a.pitch, None),
+            Entity::Minecart(a) => (a.pitch, None),
+            Entity::Boat(a) => (a.pitch, None),
             _ => (0.0, None),
         };
         let got = [b.x, b.y, b.z, b.velocity_x, b.velocity_y, b.velocity_z];

@@ -204,10 +204,8 @@ mod tests {
         n
     }
 
-    fn painting(x: i32, y: i32, z: i32) -> NbtCompound {
-        let mut n = entity("Painting", x as f64, y as f64, z as f64);
-        n.put("Motive", Nbt::String(JString::from("Kebab")));
-        n.put("Facing", Nbt::Byte(2));
+    fn leash_knot(x: i32, y: i32, z: i32) -> NbtCompound {
+        let mut n = entity("LeashKnot", x as f64, y as f64, z as f64);
         n.put("TileX", Nbt::Int(x));
         n.put("TileY", Nbt::Int(y));
         n.put("TileZ", Nbt::Int(z));
@@ -275,14 +273,10 @@ mod tests {
         let (ox, bx) = ((cx * 16) as f64, cx * 16);
         let pig = entity("Pig", ox + 1.5, 64.0, 1.5);
         // (a villager is the port's own now)
-        let boat = entity("Boat", ox + 3.5, 64.0, 3.5);
-        let mut frame = entity("ItemFrame", ox + 2.0, 65.0, 2.0);
-        frame.put("Facing", Nbt::Byte(1));
-        frame.put("TileX", Nbt::Int(bx + 2));
-        frame.put("TileY", Nbt::Int(65));
-        frame.put("TileZ", Nbt::Int(2));
-        let minecart = entity("MinecartRideable", ox + 4.5, 64.0, 4.5);
-        let foreign = vec![boat, frame, painting(bx + 6, 64, 6), minecart];
+        let boat = entity("WitherBoss", ox + 3.5, 64.0, 3.5);
+        let bottle = entity("ThrownExpBottle", ox + 2.0, 65.0, 2.0);
+        let minecart = entity("MinecartFurnace", ox + 4.5, 64.0, 4.5);
+        let foreign = vec![boat, bottle, leash_knot(bx + 6, 64, 6), minecart];
         let tile = unknown_tile(bx + 5, 64, 7);
         let mut entities = vec![pig];
         entities.extend(foreign.iter().cloned());

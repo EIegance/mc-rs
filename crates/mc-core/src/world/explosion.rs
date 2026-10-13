@@ -291,6 +291,14 @@ impl World {
                 }
                 // EnderDragonEntity.takeDamage is false (its parts are hurt in their own entries)
                 Entity::PathMob(m) if m.kind == MobKind::EnderDragon => {}
+                // DecorationEntity.takeDamage(explosion source): removed, its items dropped unless the blast is a creative
+                // player's (the TNT's igniter)
+                Entity::Hanging(_) => {
+                    let creative = igniter_pos.map(|(ig, _, _)| matches!(self.entity_map.get(&ig), Some(Entity::Player(p)) if p.abilities.creative_mode));
+                    let Some(Entity::Hanging(mut h)) = self.entity_map.remove(&id) else { unreachable!() };
+                    self.hanging_take_damage(&mut h, creative);
+                    self.entity_map.insert(id, Entity::Hanging(h));
+                }
                 Entity::PathMob(_) | Entity::Bat(_) => panic!("an explosion hurting a mob but a creeper, ghast, blaze or magma cube (or by a player-lit TNT) is not ported"),
                 // Entity.takeDamage: markDamaged
                 _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,
@@ -420,27 +428,33 @@ impl World {
     /// `World.rayTrace(from, to, allowLiquids, ignoreBlocksWithoutCollision)`: with `allowLiquids`, a source block of
     /// water or lava (metadata 0) can be hit (`LiquidBlock.canRayTrace`).
     pub fn ray_trace_full(&mut self, from: (f64, f64, f64), to: (f64, f64, f64), liquids: bool, ignore_no_collision: bool) -> Option<RayHit> {
+        self.ray_trace_mutating(from, to, liquids, ignore_no_collision).0
+    }
+
+    /// [`World::ray_trace_full`], also returning what `World.rayTrace` leaves in its `from` vector: the trace steps it along
+    /// (`from.x = ...`), so the caller's start vector ends at the last cell boundary reached.
+    pub fn ray_trace_mutating(&mut self, from: (f64, f64, f64), to: (f64, f64, f64), liquids: bool, ignore_no_collision: bool) -> (Option<RayHit>, (f64, f64, f64)) {
         let (mut fx, mut fy, mut fz) = from;
         if fx.is_nan() || fy.is_nan() || fz.is_nan() || to.0.is_nan() || to.1.is_nan() || to.2.is_nan() {
-            return None;
+            return (None, (fx, fy, fz));
         }
         let (tx, ty, tz) = (floor_d(to.0), floor_d(to.1), floor_d(to.2));
         let (mut bx, mut by, mut bz) = (floor_d(fx), floor_d(fy), floor_d(fz));
         if let Some(h) = self.block_ray_hit_if(bx, by, bz, (fx, fy, fz), to, liquids, ignore_no_collision) {
-            return Some(h);
+            return (Some(h), (fx, fy, fz));
         }
         let mut n = 200;
         loop {
             let left = n;
             n -= 1;
             if left < 0 {
-                return None;
+                return (None, (fx, fy, fz));
             }
             if fx.is_nan() || fy.is_nan() || fz.is_nan() {
-                return None;
+                return (None, (fx, fy, fz));
             }
             if bx == tx && by == ty && bz == tz {
-                return None;
+                return (None, (fx, fy, fz));
             }
             let (mut sx, mut sy, mut sz) = (true, true, true);
             let (mut nx, mut ny, mut nz) = (999.0, 999.0, 999.0);
@@ -506,7 +520,7 @@ impl World {
                 bz -= 1;
             }
             if let Some(h) = self.block_ray_hit_if(bx, by, bz, (fx, fy, fz), to, liquids, ignore_no_collision) {
-                return Some(h);
+                return (Some(h), (fx, fy, fz));
             }
         }
     }
@@ -702,10 +716,26 @@ impl World {
                     [f(0.5f32 - b), 0.0, f(0.5f32 - a), f(0.5f32 + b), 1.0, f(0.5f32 + a)]
                 }
             }
+            // AbstractRailBlock.rayTrace: updateShape (the raw metadata: a powered slope's bit 8 puts it out of 2..5), then the box
+            66 | 27 | 28 | 157 => {
+                if (2..=5).contains(&meta) {
+                    [0.0, 0.0, 0.0, 1.0, 0.625f32 as f64, 1.0]
+                } else {
+                    [0.0, 0.0, 0.0, 1.0, 0.125f32 as f64, 1.0]
+                }
+            }
+            // AnvilBlock.updateShape: 3/4 wide across its facing (floats)
+            145 => {
+                if meta & 3 != 3 && meta & 3 != 1 {
+                    [0.125f32 as f64, 0.0, 0.0, 0.875f32 as f64, 1.0, 1.0]
+                } else {
+                    [0.0, 0.0, 0.125f32 as f64, 1.0, 1.0, 0.875f32 as f64]
+                }
+            }
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
             other => panic!("ray tracing through block {other} ({}) is not ported", props.class),
         };
-        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90) {
+        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90 | 66 | 27 | 28 | 157 | 145) {
             self.block_bounds.insert(id, bounds);
         }
         ray_hit_point(&bounds, x, y, z, from, to).map(|(face, point)| RayHit { x, y, z, face, point })

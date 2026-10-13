@@ -463,6 +463,7 @@ impl Net {
         // remove: the player file is written, the entity is flagged removed and leaves the world's players, the chunk
         // map lets go of it, it leaves the list, the others are told
         let eid = self.players[idx].eid;
+        assert!(world.entity_map[&eid].base().vehicle.is_none(), "a player leaving while riding is not ported");
         self.save_player(world, eid, &name);
         if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
             p.base.removed = true;
@@ -848,6 +849,7 @@ impl Server {
     }
 
     /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)` of player `idx` between ticks (logged at `tick`).
+    #[allow(clippy::too_many_arguments)]
     pub fn teleport_player_at(&mut self, idx: usize, tick: i32, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
         let dim = self.net().players[idx].dim;
         self.with_net_in(dim, |net, world| {

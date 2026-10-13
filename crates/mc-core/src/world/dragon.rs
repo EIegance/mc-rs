@@ -311,12 +311,7 @@ impl World {
         c.base.yaw = wrap_degrees_f(c.base.yaw);
         let aim = 180.0 - mc_jvm::strict_trig::atan2(dx, dz) * 180.0 / PI_FD;
         let mut turn = wrap_degrees_d(aim - c.base.yaw as f64);
-        if turn > 50.0 {
-            turn = 50.0;
-        }
-        if turn < -50.0 {
-            turn = -50.0;
-        }
+        turn = turn.clamp(-50.0, 50.0);
         let to_target = normalize(d.target_x - c.base.x, d.target_y - c.base.y, d.target_z - c.base.z);
         let facing = normalize(sin(c.base.yaw * PI_F / 180.0f32) as f64, c.base.velocity_y, -cos(c.base.yaw * PI_F / 180.0f32) as f64);
         let dot = facing.0 * to_target.0 + facing.1 * to_target.1 + facing.2 * to_target.2;

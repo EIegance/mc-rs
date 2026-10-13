@@ -201,6 +201,8 @@ pub struct EntityBase {
     /// The values `fire_flag` took since the tracker last looked (each change; the synced data entry is marked dirty by
     /// every `update` that changes it, also when the value is back to the one last sent).
     pub fire_flag_history: Vec<bool>,
+    /// The values the sneaking flag took since the tracker last looked (as `fire_flag_history`).
+    pub sneak_history: Vec<bool>,
     /// What `Entity.writeNbt` keeps besides the position: `uuid` (random in the original, unobservable), `invulnerable`,
     /// `portalCooldown`, `dimension`.
     pub uuid: (i64, i64),
@@ -263,6 +265,15 @@ pub struct EntityBase {
     pub walk_distance: f32,
     pub distance_moved: f32,
     pub blocks_walked_on: i32,
+    /// `vehicle` and `rider` (the entities' world ids), `ridingEntityYawDelta` / `PitchDelta`, `blocksBuilding`.
+    pub vehicle: Option<u64>,
+    pub rider: Option<u64>,
+    pub riding_yaw_delta: f64,
+    pub riding_pitch_delta: f64,
+    pub blocks_building: bool,
+    /// The `fallDistance` `checkFallDamage` handed to `takeFallDamage` on the last move (0: none), for the entities that
+    /// override it (a falling anvil).
+    pub landed_fall: f32,
 }
 
 impl EntityBase {
@@ -285,6 +296,7 @@ impl EntityBase {
             fire_flag: false,
             invisible: false,
             fire_flag_history: Vec::new(),
+            sneak_history: Vec::new(),
             uuid: (0, 0),
             invulnerable: false,
             portal_cooldown: 0,
@@ -333,6 +345,12 @@ impl EntityBase {
             walk_distance: 0.0,
             distance_moved: 0.0,
             blocks_walked_on: 1,
+            vehicle: None,
+            rider: None,
+            riding_yaw_delta: 0.0,
+            riding_pitch_delta: 0.0,
+            blocks_building: false,
+            landed_fall: 0.0,
         };
         e.set_position(0.0, 0.0, 0.0);
         e
@@ -413,6 +431,10 @@ pub struct FallingBlockEntity {
     pub hurting_entities: bool,
     pub fall_hurt_amount: f32,
     pub max_fall_hurt: i32,
+    /// `brokeAnvil`: a falling anvil that wore out on its fall does not land.
+    pub broke_anvil: bool,
+    /// The entity's own `Random` (the anvil's wear draws from it).
+    pub random: mc_jvm::JavaRandom,
 }
 
 impl FallingBlockEntity {
@@ -422,7 +444,7 @@ impl FallingBlockEntity {
         base.set_size(0.98, 0.98);
         base.eye_height = base.height / 2.0;
         base.set_position(x, y, z);
-        Self { base, block, metadata, falling_ticks: 0, dropping: true, hurting_entities: false, fall_hurt_amount: 2.0, max_fall_hurt: 40 }
+        Self { base, block, metadata, falling_ticks: 0, dropping: true, hurting_entities: false, fall_hurt_amount: 2.0, max_fall_hurt: 40, broke_anvil: false, random: mc_jvm::JavaRandom::new(0) }
     }
 }
 
@@ -517,6 +539,299 @@ impl PrimedTntEntity {
     }
 }
 
+/// `MinecartEntity` (`RideableMinecartEntity` variant 0, `ChestMinecartEntity` variant 1): 0.98 x 0.7, eye height half of
+/// it, rides rails. Synced data 17 (damaged timer), 18 (swing direction, 1), 19 (damage); 20 - 22 (the custom display
+/// block) are not ported. Its own Random takes the next entity seed.
+#[derive(Clone, Debug)]
+pub struct MinecartEntity {
+    pub base: EntityBase,
+    pub variant: i32,
+    pub pitch: f32,
+    pub last_yaw: f32,
+    pub last_pitch: f32,
+    pub last_x: f64,
+    pub last_y: f64,
+    pub last_z: f64,
+    pub flipped: bool,
+    pub damaged_timer: i32,
+    pub swing_direction: i32,
+    pub damage: f32,
+    pub custom_name: Option<String>,
+    /// A chest cart's 27 slots (`InventoryMinecartEntity`).
+    pub items: Vec<Option<crate::item::ItemStack>>,
+    pub random: mc_jvm::JavaRandom,
+}
+
+impl MinecartEntity {
+    /// `new MinecartEntity(world)` (the constructor `readNbt` uses): 0.98 x 0.7, eye height 0.35, at the origin.
+    pub fn bare(variant: i32, seed: i64) -> Self {
+        let mut base = EntityBase::new();
+        base.blocks_building = true;
+        base.set_size(0.98, 0.7);
+        base.eye_height = base.height / 2.0;
+        Self {
+            base,
+            variant,
+            pitch: 0.0,
+            last_yaw: 0.0,
+            last_pitch: 0.0,
+            last_x: 0.0,
+            last_y: 0.0,
+            last_z: 0.0,
+            flipped: false,
+            damaged_timer: 0,
+            swing_direction: 1,
+            damage: 0.0,
+            custom_name: None,
+            items: if variant == 1 { vec![None; 27] } else { Vec::new() },
+            random: mc_jvm::JavaRandom::new(seed),
+        }
+    }
+
+    /// `new MinecartEntity(world, x, y, z)`: the position, no velocity, `lastX` .. there.
+    pub fn new(variant: i32, x: f64, y: f64, z: f64, seed: i64) -> Self {
+        let mut m = Self::bare(variant, seed);
+        m.base.set_position(x, y, z);
+        m.base.velocity_x = 0.0;
+        m.base.velocity_y = 0.0;
+        m.base.velocity_z = 0.0;
+        m.last_x = x;
+        m.last_y = y;
+        m.last_z = z;
+        m
+    }
+}
+
+/// `BoatEntity`: 1.5 x 0.6, eye height 0.3. Synced data 17 (damaged timer), 18 (swing direction, 1), 19 (damage).
+#[derive(Clone, Debug)]
+pub struct BoatEntity {
+    pub base: EntityBase,
+    pub pitch: f32,
+    pub last_yaw: f32,
+    pub last_pitch: f32,
+    pub last_x: f64,
+    pub last_y: f64,
+    pub last_z: f64,
+    pub speed_boost: f64,
+    /// `inWater` (`Entity.checkWaterCollisions`).
+    pub in_water: bool,
+    pub damaged_timer: i32,
+    pub swing_direction: i32,
+    pub damage: f32,
+    pub random: mc_jvm::JavaRandom,
+}
+
+impl BoatEntity {
+    /// `new BoatEntity(world)`.
+    pub fn bare(seed: i64) -> Self {
+        let mut base = EntityBase::new();
+        base.blocks_building = true;
+        base.set_size(1.5, 0.6);
+        base.eye_height = base.height / 2.0;
+        Self {
+            base,
+            pitch: 0.0,
+            last_yaw: 0.0,
+            last_pitch: 0.0,
+            last_x: 0.0,
+            last_y: 0.0,
+            last_z: 0.0,
+            speed_boost: 0.07,
+            in_water: false,
+            damaged_timer: 0,
+            swing_direction: 1,
+            damage: 0.0,
+            random: mc_jvm::JavaRandom::new(seed),
+        }
+    }
+
+    /// `new BoatEntity(world, x, y, z)`: set at `y + eyeHeight`.
+    pub fn new(x: f64, y: f64, z: f64, seed: i64) -> Self {
+        let mut b = Self::bare(seed);
+        let eh = b.base.eye_height as f64;
+        b.base.set_position(x, y + eh, z);
+        b.base.velocity_x = 0.0;
+        b.base.velocity_y = 0.0;
+        b.base.velocity_z = 0.0;
+        b.last_x = x;
+        b.last_y = y;
+        b.last_z = z;
+        b
+    }
+}
+
+/// `PaintingEntity.Motive`: name, width, height (in sixteenths of a block), texture u and v.
+pub const MOTIVES: [(&str, i32, i32, i32, i32); 26] = [
+    ("Kebab", 16, 16, 0, 0),
+    ("Aztec", 16, 16, 16, 0),
+    ("Alban", 16, 16, 32, 0),
+    ("Aztec2", 16, 16, 48, 0),
+    ("Bomb", 16, 16, 64, 0),
+    ("Plant", 16, 16, 80, 0),
+    ("Wasteland", 16, 16, 96, 0),
+    ("Pool", 32, 16, 0, 32),
+    ("Courbet", 32, 16, 32, 32),
+    ("Sea", 32, 16, 64, 32),
+    ("Sunset", 32, 16, 96, 32),
+    ("Creebet", 32, 16, 128, 32),
+    ("Wanderer", 16, 32, 0, 64),
+    ("Graham", 16, 32, 16, 64),
+    ("Match", 32, 32, 0, 128),
+    ("Bust", 32, 32, 32, 128),
+    ("Stage", 32, 32, 64, 128),
+    ("Void", 32, 32, 96, 128),
+    ("SkullAndRoses", 32, 32, 128, 128),
+    ("Wither", 32, 32, 160, 128),
+    ("Fighters", 64, 32, 0, 96),
+    ("Pointer", 64, 64, 0, 192),
+    ("Pigscene", 64, 64, 64, 192),
+    ("BurningSkull", 64, 64, 128, 192),
+    ("Skeleton", 64, 48, 192, 64),
+    ("DonkeyKong", 64, 48, 192, 112),
+];
+
+/// What a `DecorationEntity` is.
+#[derive(Clone, Debug)]
+pub enum HangingKind {
+    /// `PaintingEntity`: the motive (an index into [`MOTIVES`]; None until the constructor or `readCustomNbt` chose one).
+    Painting { motive: Option<usize> },
+    /// `ItemFrameEntity`: the displayed item (synced data 2), its rotation (synced data 3), `setDropChance`, and a counter
+    /// of the `setDisplayItem` calls (each one marks the synced entry dirty, whatever it holds).
+    ItemFrame { item: Option<crate::item::ItemStack>, rotation: i32, drop_chance: f32, item_version: u32 },
+}
+
+/// `DecorationEntity` (`PaintingEntity`, `ItemFrameEntity`): hangs on the face of a wall block.
+#[derive(Clone, Debug)]
+pub struct HangingEntity {
+    pub base: EntityBase,
+    pub kind: HangingKind,
+    pub ticks_since_validation: i32,
+    pub dir: i32,
+    pub block_x: i32,
+    pub block_y: i32,
+    pub block_z: i32,
+    pub last_yaw: f32,
+    pub random: mc_jvm::JavaRandom,
+}
+
+impl HangingEntity {
+    /// `new PaintingEntity(world)` / `new ItemFrameEntity(world)`: 0.5 x 0.5, eye height 0.
+    pub fn bare(painting: bool, seed: i64) -> Self {
+        let mut base = EntityBase::new();
+        base.eye_height = 0.0;
+        base.set_size(0.5, 0.5);
+        Self {
+            base,
+            kind: if painting {
+                HangingKind::Painting { motive: None }
+            } else {
+                HangingKind::ItemFrame { item: None, rotation: 0, drop_chance: 1.0, item_version: 0 }
+            },
+            ticks_since_validation: 0,
+            dir: 0,
+            block_x: 0,
+            block_y: 0,
+            block_z: 0,
+            last_yaw: 0.0,
+            random: mc_jvm::JavaRandom::new(seed),
+        }
+    }
+
+    /// `getWidth()` in sixteenths of a block.
+    pub fn width_px(&self) -> i32 {
+        match &self.kind {
+            HangingKind::Painting { motive } => MOTIVES[motive.expect("NullPointerException: no motive")].1,
+            HangingKind::ItemFrame { .. } => 9,
+        }
+    }
+
+    pub fn height_px(&self) -> i32 {
+        match &self.kind {
+            HangingKind::Painting { motive } => MOTIVES[motive.expect("NullPointerException: no motive")].2,
+            HangingKind::ItemFrame { .. } => 9,
+        }
+    }
+
+    /// `getPositionOffset(length)`.
+    fn position_offset(length: i32) -> f32 {
+        if length == 32 || length == 64 {
+            0.5
+        } else {
+            0.0
+        }
+    }
+
+    /// `DecorationEntity.setDirection(dir)`: the yaw, the position against the wall and the thin box.
+    pub fn set_direction(&mut self, dir: i32) {
+        self.dir = dir;
+        self.base.yaw = (dir * 90) as f32;
+        self.last_yaw = self.base.yaw;
+        let (w, h) = (self.width_px(), self.height_px());
+        let mut var2 = w as f32;
+        let var3 = h as f32;
+        let mut var4 = w as f32;
+        if dir != 2 && dir != 0 {
+            var2 = 0.5;
+        } else {
+            var4 = 0.5;
+            self.base.yaw = (([2, 3, 0, 1][dir as usize]) * 90) as f32;
+            self.last_yaw = self.base.yaw;
+        }
+        let var10 = var2 / 32.0f32;
+        let var11 = var3 / 32.0f32;
+        let var12 = var4 / 32.0f32;
+        let mut var5 = self.block_x as f32 + 0.5f32;
+        let mut var6 = self.block_y as f32 + 0.5f32;
+        let mut var7 = self.block_z as f32 + 0.5f32;
+        let var8 = 0.5625f32;
+        if dir == 2 {
+            var7 -= var8;
+        }
+        if dir == 1 {
+            var5 -= var8;
+        }
+        if dir == 0 {
+            var7 += var8;
+        }
+        if dir == 3 {
+            var5 += var8;
+        }
+        if dir == 2 {
+            var5 -= Self::position_offset(w);
+        }
+        if dir == 1 {
+            var7 += Self::position_offset(w);
+        }
+        if dir == 0 {
+            var5 += Self::position_offset(w);
+        }
+        if dir == 3 {
+            var7 -= Self::position_offset(w);
+        }
+        var6 += Self::position_offset(h);
+        self.base.set_position(var5 as f64, var6 as f64, var7 as f64);
+        let var9 = -0.03125f32;
+        self.base.shape = Aabb::new(
+            (var5 - var10 - var9) as f64,
+            (var6 - var11 - var9) as f64,
+            (var7 - var12 - var9) as f64,
+            (var5 + var10 + var9) as f64,
+            (var6 + var11 + var9) as f64,
+            (var7 + var12 + var9) as f64,
+        );
+    }
+
+    /// `ItemFrameEntity.setDisplayItem(item)`: a copy of size 1.
+    pub fn set_display_item(&mut self, item: &crate::item::ItemStack) {
+        if let HangingKind::ItemFrame { item: slot, item_version, .. } = &mut self.kind {
+            let mut c = item.copy();
+            c.size = 1;
+            *slot = Some(c);
+            *item_version += 1;
+        }
+    }
+}
+
 /// The entities the port ticks.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
@@ -536,6 +851,9 @@ pub enum Entity {
     EnderEye(EnderEyeEntity),
     /// `EnderCrystalEntity` (D163).
     Crystal(CrystalEntity),
+    Minecart(MinecartEntity),
+    Boat(BoatEntity),
+    Hanging(HangingEntity),
 }
 
 /// A goal of a mob's goal selector, with its own state.
@@ -544,7 +862,8 @@ pub enum Goal {
     Swim,
     /// `EscapeDangerGoal(speed)`: a spot within 5 x 4 to run to when attacked or burning.
     EscapeDanger { speed: f64, target: (f64, f64, f64) },
-    PlayerControl,
+    /// `PlayerControlGoal(mob, 0.3F)`: the speed it has built up, the carrot's boost (`moving`, its tick and length).
+    PlayerControl { speed: f32, moving: bool, moving_ticks: i32, max_moving_ticks: i32 },
     /// `AnimalBreedGoal(animal, speed)`: the mate (an entity id) and the breed timer.
     AnimalBreed { speed: f64, mate: Option<u64>, timer: i32 },
     /// `TemptGoal(mob, speed, item, false)`: the player it follows (an entity id), where that player was when it
@@ -575,8 +894,8 @@ pub enum Goal {
     CreeperIgnite { target: Option<u64> },
     /// `FleeEntityGoal(OcelotEntity)`.
     FleeOcelot,
-    /// `HorseBondWithPlayerGoal` (only starts with a rider).
-    HorseBond,
+    /// `HorseBondWithPlayerGoal` (only starts with a rider): the spot it runs to.
+    HorseBond { target: (f64, f64, f64) },
     /// `SitGoal` (controls 5).
     Sit,
     /// `PounceAtTargetGoal(mob, speed)`: the target it took in `canStart`.
@@ -658,10 +977,10 @@ impl Goal {
             | Goal::CreeperIgnite { .. }
             | Goal::FleeOcelot => 1,
             Goal::Sit | Goal::Pounce { .. } => 5,
-            Goal::HorseBond => 1,
+            Goal::HorseBond { .. } => 1,
             Goal::WolfBeg { .. } => 2,
             Goal::FollowOwner { .. } => 3,
-            Goal::PlayerControl | Goal::EatGrass { .. } => 7,
+            Goal::PlayerControl { .. } | Goal::EatGrass { .. } => 7,
             Goal::AnimalBreed { .. } | Goal::Tempt { .. } | Goal::LookAround { .. } | Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. } => 3,
             Goal::FollowParent { .. } | Goal::BreakDoor { .. } | Goal::AvoidSunlight => 0,
             Goal::LookAtPlayer { .. } => 2,
@@ -991,6 +1310,17 @@ pub struct HorseState {
     pub jump_base: f64,
     /// The attribute instances `changed` (insertion order) since the tracker last sent them.
     pub changed: Vec<&'static str>,
+    /// Somebody rides it (set at the start of its tick: `isDead()` reads it).
+    pub ridden: bool,
+    /// `soundTicks` (the gallop), `jumpStrength`, `jumping`, `inAir`, the angry animation (`lastAngryAnimationProgress`
+    /// moves the rider) and the saddle in the inventory's slot 0.
+    pub sound_ticks: i32,
+    pub jump_strength: f32,
+    pub jumping: bool,
+    pub in_air: bool,
+    pub angry_anim: f32,
+    pub last_angry_anim: f32,
+    pub saddle: Option<crate::item::ItemStack>,
 }
 
 impl Default for HorseState {
@@ -1010,6 +1340,14 @@ impl Default for HorseState {
             has_bred: false,
             jump_base: 0.7,
             changed: vec!["generic.maxHealth", "generic.movementSpeed"],
+            ridden: false,
+            sound_ticks: 0,
+            jump_strength: 0.0,
+            jumping: false,
+            in_air: false,
+            angry_anim: 0.0,
+            last_angry_anim: 0.0,
+            saddle: None,
         }
     }
 }
@@ -1027,9 +1365,13 @@ impl HorseState {
         }
     }
 
-    /// `HorseBaseEntity.isDead()` (movement blocked): eating hay or rearing (no rider here).
+    /// `HorseBaseEntity.isDead()` (movement blocked): ridden and saddled, or eating hay, or rearing.
     pub fn movement_blocked(&self) -> bool {
-        self.flag(32) || self.flag(64)
+        if self.ridden && self.flag(4) {
+            true
+        } else {
+            self.flag(32) || self.flag(64)
+        }
     }
 
     pub fn note_changed(&mut self, name: &'static str) {
@@ -1171,6 +1513,8 @@ pub struct PlayerEntity {
     pub pressed_jump_twice_timer: i32,
     pub bob: f32,
     pub last_bob: f32,
+    /// `minecartTravelStartPos`.
+    pub minecart_travel_start: Option<(i32, i32, i32)>,
     /// `armSwinging`, `armSwingingTicks`.
     pub arm_swinging: bool,
     pub arm_swinging_ticks: i32,
@@ -1205,6 +1549,8 @@ pub struct PlayerEntity {
     pub respawn_forced: bool,
     /// `getDamageTracker()`.
     pub tracker: DamageTracker,
+    /// `getEnderChestInventory()`: the 27 slots (`EnderItems` in the save data).
+    pub ender_items: Vec<Option<crate::item::ItemStack>>,
 }
 
 impl PlayerEntity {
@@ -2118,6 +2464,9 @@ impl Entity {
             Entity::Player(p) => &p.base,
             Entity::EnderEye(e) => &e.base,
             Entity::Crystal(c) => &c.base,
+            Entity::Minecart(m) => &m.base,
+            Entity::Boat(b) => &b.base,
+            Entity::Hanging(h) => &h.base,
         }
     }
 
@@ -2135,6 +2484,9 @@ impl Entity {
             Entity::Player(p) => &mut p.base,
             Entity::EnderEye(e) => &mut e.base,
             Entity::Crystal(c) => &mut c.base,
+            Entity::Minecart(m) => &mut m.base,
+            Entity::Boat(b) => &mut b.base,
+            Entity::Hanging(h) => &mut h.base,
         }
     }
 
@@ -2153,14 +2505,20 @@ impl Entity {
             // EnderEyeEntity: Entity.hasCollision() is false; EnderCrystalEntity: true
             Entity::EnderEye(_) => false,
             Entity::Crystal(c) => !c.base.removed,
+            Entity::Minecart(m) => !m.base.removed,
+            Entity::Boat(b) => !b.base.removed,
+            // DecorationEntity.hasCollision(): true
+            Entity::Hanging(_) => true,
         }
     }
 
-    /// `isPushable()`: living entities while alive, except bats.
+    /// `isPushable()`: living entities while alive, except bats; minecarts and boats always.
     pub fn is_pushable(&self) -> bool {
         match self {
-            Entity::PathMob(c) => !c.base.removed,
+            // (HorseBaseEntity.isPushable: nobody rides it)
+            Entity::PathMob(c) => !c.base.removed && !(c.living.horse.is_some() && c.base.rider.is_some()),
             Entity::Player(p) => !p.base.removed,
+            Entity::Minecart(_) | Entity::Boat(_) => true,
             _ => false,
         }
     }

@@ -1920,6 +1920,12 @@ impl Game {
                 o.menu.grid = grid;
                 o
             }
+            BlockUse::OpenEnderChest(x, y, z) => {
+                w.ender_chest_viewer(x, y, z, true);
+                let mut o = OpenContainer::new(MenuKind::EnderChest(x, y, z), "container.enderchest");
+                o.menu.grid = self.player.borrow().ender_items.clone();
+                o
+            }
             BlockUse::OpenFurnace(x, y, z) => {
                 if matches!(w.get_block_entity(x, y, z), Some(mc_core::block_entity::BlockEntity::Furnace(f)) if f.custom_name.is_some()) {
                     panic!("a named furnace menu is not ported");
@@ -1982,7 +1988,8 @@ impl Game {
     /// once its screen is closed (`ChestMenu.close`: the chests' `onClose`).
     fn store_container(&mut self) {
         let Some(w) = self.world.as_mut() else { return };
-        let mut p = self.player.borrow_mut();
+        let mut guard = self.player.borrow_mut();
+        let p = &mut *guard;
         // what a trade menu asked of its villager (the server's `MenuEvent` handling): the yes / no sound, the trade, the
         // villager forgetting its customer
         for e in std::mem::take(&mut p.trade_events) {
@@ -2001,6 +2008,7 @@ impl Game {
             o.dirty = false;
             match &o.menu.kind {
                 MenuKind::Chest(inv) => w.chest_store(&inv.parts, &o.menu.grid),
+                MenuKind::EnderChest(..) => p.ender_items = o.menu.grid.clone(),
                 MenuKind::Furnace(x, y, z) => w.furnace_store(*x, *y, *z, &o.menu.grid),
                 MenuKind::Brewing(x, y, z) => w.brewing_store(*x, *y, *z, &o.menu.grid),
                 MenuKind::Dispenser(x, y, z) | MenuKind::Hopper(x, y, z) => w.simple_container_store(*x, *y, *z, &o.menu.grid),
@@ -2010,6 +2018,9 @@ impl Game {
         if o.closing {
             if let MenuKind::Chest(inv) = &o.menu.kind {
                 w.chest_viewer(&inv.parts, false);
+            }
+            if let MenuKind::EnderChest(x, y, z) = o.menu.kind {
+                w.ender_chest_viewer(x, y, z, false);
             }
             p.open = None;
         }
@@ -2036,6 +2047,7 @@ impl Game {
                 o.menu.grid = w.chest_contents(&inv.parts);
                 inv.parts.iter().all(|&(x, y, z)| matches!(w.get_block(x, y, z), 54 | 146) && w.has_block_entity_at(x, y, z) && near(x, y, z))
             }
+            MenuKind::EnderChest(x, y, z) => w.get_block(*x, *y, *z) == 130 && w.has_block_entity_at(*x, *y, *z) && near(*x, *y, *z),
             MenuKind::Furnace(x, y, z) => match w.furnace_state(*x, *y, *z) {
                 Some((items, cook, fuel, total)) => {
                     o.menu.grid = items;
@@ -2066,6 +2078,7 @@ impl Game {
                 }
                 None => false,
             },
+            MenuKind::Anvil(..) | MenuKind::Beacon(..) => panic!("the anvil and beacon screens are not ported"),
             MenuKind::Player => true,
         };
         o.invalid = !valid;

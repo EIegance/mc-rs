@@ -57,6 +57,8 @@ fn attack_key(name: &str) -> &'static str {
         "wither" => "death.attack.wither",
         "magic" => "death.attack.magic",
         "explosion.player" => "death.attack.explosion.player",
+        "anvil" => "death.attack.anvil",
+        "fallingBlock" => "death.attack.fallingBlock",
         _ => panic!("the death message of damage source {name} is not ported"),
     }
 }
@@ -105,12 +107,15 @@ impl World {
         let max = if e.portal_player && !invulnerable { 80 } else { 0 };
         let mut change = false;
         if e.in_portal {
-            let t = e.portal_time;
-            e.portal_time += 1;
-            if t >= max {
-                e.portal_time = max;
-                e.portal_cooldown = e.portal_cooldown_len();
-                change = true;
+            // (`vehicle == null && portalTime++ >= max`: a rider does not count up)
+            if e.vehicle.is_none() {
+                let t = e.portal_time;
+                e.portal_time += 1;
+                if t >= max {
+                    e.portal_time = max;
+                    e.portal_cooldown = e.portal_cooldown_len();
+                    change = true;
+                }
             }
             e.in_portal = false;
         } else {
@@ -196,6 +201,12 @@ impl World {
                 }
             }
             p.base.on_fire_timer = 0;
+            // a rider of a living entity is thrown off when its head is under water
+            if let Some(v) = p.base.vehicle {
+                if matches!(self.entity_map.get(&v), Some(Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_))) {
+                    self.player_start_riding(p, None);
+                }
+            }
         } else {
             p.living.breath = 300;
         }

@@ -157,7 +157,7 @@ impl World {
                 self.chest_neighbor_changed(x, y, z);
             }
             // FallingBlock.neighborChanged: scheduleTick(getTickRate() = 2)
-            12 | 13 => self.schedule_tick(x, y, z, id, 2, 0),
+            12 | 13 | 145 => self.schedule_tick(x, y, z, id, 2, 0),
             // DragonEggBlock.neighborChanged: scheduleTick(getTickRate() = 5)
             122 => self.schedule_tick(x, y, z, id, 5, 0),
             // PlantBlock.neighborChanged -> canSurviveOrBreak: dropItems (entities), setBlock(0, flag 2)
@@ -294,7 +294,7 @@ impl World {
             8 | 10 => self.flowing_liquid_tick(id, x, y, z, random),
             // LiquidSourceBlock.tick: nothing for water
             9 => {}
-            12 | 13 => self.falling_block_try_fall(id, x, y, z),
+            12 | 13 | 145 => self.falling_block_try_fall(id, x, y, z),
             122 => self.dragon_egg_try_fall(x, y, z),
             11 => self.lava_source_tick(x, y, z, random),
             131 => self.hook_tick(x, y, z),
@@ -352,13 +352,18 @@ impl World {
                 // stays until the entity's first tick
                 let meta = self.get_block_metadata(x, y, z);
                 self.spawned_falling_blocks.push((x, y, z, id, meta));
-                let e = crate::entity::FallingBlockEntity::new(
+                let mut e = crate::entity::FallingBlockEntity::new(
                     (x as f32 + 0.5f32) as f64,
                     (y as f32 + 0.5f32) as f64,
                     (z as f32 + 0.5f32) as f64,
                     id,
                     meta,
                 );
+                e.random = JavaRandom::new(self.entity_randoms);
+                // AnvilBlock.beforeStartFalling: setHurtingEntities(true)
+                if id == 145 {
+                    e.hurting_entities = true;
+                }
                 self.add_entity(crate::entity::Entity::FallingBlock(e));
             }
         }

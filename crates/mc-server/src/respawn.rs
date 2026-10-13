@@ -61,7 +61,7 @@ impl Net {
             _ if alive => *sp.leaving_stash.take().expect("the player that left the End"),
             _ => unreachable!("the dead player's entity"),
         };
-        let (game_mode, old_spawn, old_forced) = (old_player.game_mode, old_player.spawn_point, old_player.respawn_forced);
+        let (game_mode, old_spawn, old_forced, ender_items) = (old_player.game_mode, old_player.spawn_point, old_player.respawn_forced, old_player.ender_items.clone());
         sp.leaving_the_end = false;
         sp.leaving_stash = None;
         // PlayerManager.respawn(player, 0, ..): the new player lives in the overworld, wherever the old one died
@@ -76,6 +76,7 @@ impl Net {
         let mut p = world.new_server_player(&name, spawn, self.spawn_protection, 0);
         // copyFrom(player, false): keepInventory is off (the ender chest only); lastSentXp, lastHealth, lastHungerLevel
         // reset; the removed-entity list carries over (it is the connection's here)
+        p.ender_items = ender_items;
         sp.last_sent_xp = -1;
         sp.last_health = -1.0;
         sp.last_hunger = -1;

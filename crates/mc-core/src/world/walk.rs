@@ -62,7 +62,7 @@ impl World {
     }
 
     pub(super) fn walk_travel(p: &PlayerEntity) -> PlayerTravel {
-        PlayerTravel { flying: p.abilities.flying, fly_speed: p.abilities.fly_speed, speed: Self::walk_speed(p) }
+        PlayerTravel { flying: p.abilities.flying && p.base.vehicle.is_none(), fly_speed: p.abilities.fly_speed, speed: Self::walk_speed(p) }
     }
 
     /// The part of `InputClientPlayerEntity.mobTick` that touches the body before `super.mobTick`: the eye lowered while

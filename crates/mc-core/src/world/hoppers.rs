@@ -70,6 +70,8 @@ impl World {
                 Some(BlockEntity::DaylightDetector) => 3,
                 Some(BlockEntity::Chest(_)) => 4,
                 Some(BlockEntity::BrewingStand(_)) => 5,
+                Some(BlockEntity::EnderChest(_)) => 6,
+                Some(BlockEntity::Beacon { .. }) => 7,
                 _ => 0,
             };
             match kind {
@@ -80,6 +82,8 @@ impl World {
                 // that - and a chest of the same type next to it is looked up), the viewers, the lid
                 4 => self.chest_tick(x, y, z),
                 5 => self.brewing_tick(x, y, z),
+                6 => self.ender_chest_tick(x, y, z),
+                7 => self.beacon_tick(x, y, z),
                 _ => {}
             }
         }

@@ -29,6 +29,14 @@ pub enum MenuKind {
     /// `BrewingStandMenu` over the brewing stand at a block (three potion slots and the ingredient, kept in `grid`
     /// while a click runs).
     Brewing(i32, i32, i32),
+    /// `ChestMenu` over the player's ender chest inventory (27 slots, the player's `ender_items`, kept in `grid` while a
+    /// click runs) with the ender chest block at these coordinates as its current block entity.
+    EnderChest(i32, i32, i32),
+    /// `AnvilMenu` at an anvil block: the two inputs and the result in `grid[0..3]`; its state is [`PlayerMenu::anvil`].
+    Anvil(i32, i32, i32),
+    /// `BeaconMenu` over the beacon at a block: the payment slot is `grid[0]` (the beacon's own inventory, kept in
+    /// `grid` while a click runs).
+    Beacon(i32, i32, i32),
 }
 
 /// `EnchantingTableMenu`'s fields besides the item slot: its own `Random` (`new Random()` in vanilla: the oracle pins it,
@@ -69,6 +77,10 @@ pub struct PlayerMenu {
     pub drag_slots: Vec<usize>,
     pub remove_amount: i32,
     pub enchant: EnchantState,
+    pub anvil: crate::anvil::AnvilState,
+    /// While a shift-click moves the stack of a slot (`moveItem`), that slot's stack as the moving object is now: the slot
+    /// itself is empty in the model, but the listener's snapshots see the stack (Java moves the slot's own object).
+    pub moving: Option<(usize, ItemStack)>,
 }
 
 impl Default for PlayerMenu {
@@ -89,8 +101,11 @@ impl PlayerMenu {
             MenuKind::Hopper(..) => 5,
             MenuKind::Enchant(..) => 1,
             MenuKind::Brewing(..) => 4,
+            MenuKind::EnderChest(..) => 27,
+            MenuKind::Anvil(..) => 3,
+            MenuKind::Beacon(..) => 1,
         };
-        Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default() }
+        Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default(), anvil: Default::default(), moving: None }
     }
 
     /// The crafting grid's width.
@@ -108,13 +123,13 @@ impl PlayerMenu {
         match &self.kind {
             MenuKind::Player => 9,
             MenuKind::CraftingTable(..) => 10,
-            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) => self.grid.len(),
+            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) => self.grid.len(),
         }
     }
 
     /// Slot 0 is a crafting result.
     pub fn has_result(&self) -> bool {
-        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..))
+        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..))
     }
 
     /// Slot 2 of a furnace menu (`FurnaceResultSlot`).
@@ -161,6 +176,12 @@ pub enum MenuEvent {
     Trade { villager: u64, offer: usize },
     /// `trader.setCustomer(null)` (`TraderMenu.close`).
     TradeClosed { villager: u64 },
+    /// `AnvilMenu.updateListeners()` inside `onContentsChanged` / `updateResult` (not held back by `useItemCooldown`): the
+    /// slots as they were at that moment (the listener sends the ones that differ from what it tracks).
+    AnvilUpdate { slots: Vec<Option<ItemStack>> },
+    /// The end of `AnvilMenu`'s result slot `onItemRemoved`: the anvil at these coordinates is damaged (12 %), destroyed
+    /// or just heard (world events 1020 / 1021), with the player's Random.
+    AnvilUsed { x: i32, y: i32, z: i32 },
 }
 
 
@@ -289,9 +310,23 @@ impl Menu<'_> {
                 }
             }
         }
+        let anvil_in = self.is_anvil_input(slot);
+        if anvil_in {
+            // SimpleInventory.setItem: the stack is cut to getMaxStackSize() (64) in place
+            if let Some(i) = item.as_mut() {
+                if i.size > 64 {
+                    i.size = 64;
+                }
+            }
+        }
         *self.raw(slot) = item;
         if self.is_grid(slot) {
             self.update_result();
+        }
+        if anvil_in {
+            // inventory.setItem -> markDirty, then InventorySlot.setItem -> markDirty
+            self.anvil_dirty();
+            self.anvil_dirty();
         }
         if enchant {
             // inventory.setItem -> markDirty, then InventorySlot.setItem -> markDirty
@@ -310,6 +345,101 @@ impl Menu<'_> {
     /// One of a brewing stand menu's three potion slots (`BrewingStandMenu.PotionSlot`).
     fn is_potion_slot(&self, slot: usize) -> bool {
         slot < 3 && matches!(self.menu.kind, MenuKind::Brewing(..))
+    }
+
+    /// One of an anvil menu's two input slots.
+    fn is_anvil_input(&self, slot: usize) -> bool {
+        slot < 2 && matches!(self.menu.kind, MenuKind::Anvil(..))
+    }
+
+    /// The output slot of an anvil menu.
+    fn is_anvil_result(&self, slot: usize) -> bool {
+        slot == 2 && matches!(self.menu.kind, MenuKind::Anvil(..))
+    }
+
+    /// `slot.canPickUp(player)`: the anvil result needs the levels (or creative mode), a cost, and an item.
+    fn can_pick_up(&self, slot: usize) -> bool {
+        if self.is_anvil_result(slot) {
+            let a = &self.menu.anvil;
+            return (self.creative || a.xp_level >= a.repair_cost) && a.repair_cost > 0 && self.menu.grid[2].is_some();
+        }
+        true
+    }
+
+    /// The slots as the listener would see them now (`updateListeners()` inside the menu).
+    fn push_anvil_update(&mut self) {
+        let slots = (0..self.menu.slots()).map(|s| self.get(s).cloned()).collect();
+        self.events.push(MenuEvent::AnvilUpdate { slots });
+    }
+
+    /// `AnvilMenu.onContentsChanged(repairInventory)`: `updateListeners()` (the slots as they are), then `updateResult()`.
+    fn anvil_dirty(&mut self) {
+        self.push_anvil_update();
+        self.anvil_update_result();
+    }
+
+    /// `AnvilMenu.updateResult()`: the output slot follows the inputs; the listeners are told at its end.
+    fn anvil_update_result(&mut self) {
+        let (a, b) = (self.menu.grid[0].clone(), self.menu.grid[1].clone());
+        let creative = self.creative;
+        let (res, end) = crate::anvil::update_result(&mut self.menu.anvil, &a, &b, creative);
+        self.menu.grid[2] = res;
+        if end {
+            self.push_anvil_update();
+        }
+    }
+
+    /// `MC|Beacon`: the payment slot's `removeItem(1)` if it has an item. True if it had.
+    pub fn beacon_take_payment(&mut self) -> bool {
+        if !self.is_beacon_slot(0) || self.menu.grid[0].is_none() {
+            return false;
+        }
+        self.remove(0, 1);
+        true
+    }
+
+    /// `AnvilMenu.setItemName(name)` (`MC|ItemName`).
+    pub fn anvil_set_item_name(&mut self, name: &str) {
+        if !matches!(self.menu.kind, MenuKind::Anvil(..)) {
+            return;
+        }
+        self.menu.anvil.item_name = Some(name.to_string());
+        if let Some(r) = self.menu.grid[2].as_mut() {
+            crate::anvil::rename_result(r, name);
+        }
+        self.anvil_update_result();
+    }
+
+    /// The result slot's `onItemRemoved(player, item)`: the levels, the inputs used up, the anvil worn.
+    fn anvil_result_removed(&mut self) {
+        let cost = self.menu.anvil.repair_cost;
+        if !self.creative {
+            self.events.push(MenuEvent::AddLevels(-cost));
+        }
+        self.menu.grid[0] = None;
+        self.anvil_dirty();
+        let min = self.menu.anvil.min_repair_item_count;
+        if min > 0 {
+            match self.menu.grid[1].clone() {
+                Some(mut s) if s.size > min => {
+                    s.size -= min;
+                    self.menu.grid[1] = Some(s);
+                }
+                _ => self.menu.grid[1] = None,
+            }
+        } else {
+            self.menu.grid[1] = None;
+        }
+        self.anvil_dirty();
+        self.menu.anvil.repair_cost = 0;
+        if let MenuKind::Anvil(x, y, z) = self.menu.kind {
+            self.events.push(MenuEvent::AnvilUsed { x, y, z });
+        }
+    }
+
+    /// The beacon menu's payment slot.
+    fn is_beacon_slot(&self, slot: usize) -> bool {
+        slot == 0 && matches!(self.menu.kind, MenuKind::Beacon(..))
     }
 
     /// A slot of the trader menu's own inventory (the payments and the result).
@@ -413,6 +543,9 @@ impl Menu<'_> {
 
     /// `InventorySlot.markDirty()` (only the table's inventory reacts).
     fn mark_dirty_slot(&mut self, slot: usize) {
+        if self.is_anvil_input(slot) {
+            self.anvil_dirty();
+        }
         if self.is_enchant_slot(slot) {
             self.enchant_dirty();
         }
@@ -493,6 +626,20 @@ impl Menu<'_> {
                 self.menu.remove_amount += amount.min(r.size);
             }
         }
+        if self.is_anvil_result(slot) {
+            // ResultInventory.removeItem hands over the whole stack
+            return self.menu.grid[2].take();
+        }
+        if self.is_beacon_slot(slot) {
+            // BeaconBlockEntity.removeItem: the whole stack, or `amount` of it as a new stack (the tag is not copied)
+            let inv = self.menu.grid[0].as_mut()?;
+            return if amount >= inv.size {
+                self.menu.grid[0].take()
+            } else {
+                inv.size -= amount;
+                Some(ItemStack::new(inv.id, amount, inv.metadata))
+            };
+        }
         if self.is_trade_slot(slot) && slot == 2 {
             // TradeResultSlot.removeItem counts, then TraderInventory.removeItem hands over the whole stack
             if let Some(r) = &self.menu.grid[2] {
@@ -529,7 +676,7 @@ impl Menu<'_> {
 
     fn max_stack(&self, slot: usize) -> i32 {
         // (BrewingStandMenu.PotionSlot.getMaxStackSize() is 1; the ingredient slot's 64)
-        if self.menu.kind == MenuKind::Player && (5..=8).contains(&slot) || self.is_enchant_slot(slot) || self.is_potion_slot(slot) {
+        if self.menu.kind == MenuKind::Player && (5..=8).contains(&slot) || self.is_enchant_slot(slot) || self.is_potion_slot(slot) || self.is_beacon_slot(slot) {
             1
         } else {
             64
@@ -538,6 +685,10 @@ impl Menu<'_> {
 
     /// `slot.isItemAllowed(item)`.
     fn allowed(&self, slot: usize, item: &ItemStack) -> bool {
+        if self.is_beacon_slot(slot) {
+            // PaymentSlot.isItemAllowed
+            return matches!(item.id, 388 | 264 | 266 | 265);
+        }
         if matches!(self.menu.kind, MenuKind::Brewing(..)) && slot < 4 {
             // PotionSlot.isItemAllowed: a potion or a glass bottle; IngredientSlot: a potion ingredient
             return if slot < 3 { item.id == 373 || item.id == 374 } else { crate::potion::is_potion_ingredient(item.id) };
@@ -545,7 +696,7 @@ impl Menu<'_> {
         match slot {
             0 if self.menu.has_result() => false,
             2 if self.menu.is_furnace_result(2) => false,
-            2 if matches!(self.menu.kind, MenuKind::Trade(_)) => false,
+            2 if matches!(self.menu.kind, MenuKind::Trade(_) | MenuKind::Anvil(..)) => false,
             5..=8 if self.menu.kind == MenuKind::Player => match armor_slot(item.id) {
                 Some(a) => a == slot - 5,
                 // a pumpkin or a skull goes on the head
@@ -583,6 +734,11 @@ impl Menu<'_> {
         if self.is_potion_slot(slot) && item_id == 373 && item_meta > 0 {
             // BrewingStandMenu.PotionSlot.onItemRemoved: the "potion" achievement (the super's markDirty follows)
             self.events.push(MenuEvent::Achievement("potion"));
+        }
+        if self.is_anvil_result(slot) {
+            // (the anonymous slot does not call the super's markDirty)
+            self.anvil_result_removed();
+            return;
         }
         if self.is_trade_slot(slot) {
             if slot == 2 {
@@ -672,6 +828,7 @@ impl Menu<'_> {
                     }
                 }
                 if merged {
+                    self.sync_moving(item);
                     self.mark_dirty_slot(i as usize);
                 }
                 i += if reverse { -1 } else { 1 };
@@ -681,6 +838,7 @@ impl Menu<'_> {
             i = if reverse { to as isize - 1 } else { from as isize };
             while !reverse && i < to as isize || reverse && i >= from as isize {
                 if self.get(i as usize).is_none() {
+                    self.sync_moving(item);
                     self.set(i as usize, Some(copy(item)));
                     self.mark_dirty_slot(i as usize);
                     item.size = 0;
@@ -744,6 +902,34 @@ impl Menu<'_> {
                 }
                 r
             }
+        } else if let MenuKind::Beacon(..) = self.menu.kind {
+            // BeaconMenu.quickMoveItem: the payment to the player (from the end); a single payment item into the empty
+            // slot; the player's main slots to the hotbar and back
+            if slot == 0 {
+                self.move_item_from_slot(slot, &mut st, 1, 37, true)
+            } else if self.menu.grid[0].is_none() && self.allowed(0, &orig) && orig.size == 1 {
+                self.move_item_from_slot(slot, &mut st, 0, 1, false)
+            } else if (1..28).contains(&slot) {
+                self.move_item_from_slot(slot, &mut st, 28, 37, false)
+            } else if (28..37).contains(&slot) {
+                self.move_item_from_slot(slot, &mut st, 1, 28, false)
+            } else {
+                self.move_item_from_slot(slot, &mut st, 1, 37, false)
+            }
+        } else if let MenuKind::Anvil(..) = self.menu.kind {
+            // AnvilMenu.quickMoveItem: the result to the player (from the end); an input to the player; the player's slots
+            // to the inputs
+            if slot == 2 {
+                self.move_item_from_slot(slot, &mut st, 3, 39, true)
+            } else if slot != 0 && slot != 1 {
+                if (3..39).contains(&slot) {
+                    self.move_item_from_slot(slot, &mut st, 0, 2, false)
+                } else {
+                    true
+                }
+            } else {
+                self.move_item_from_slot(slot, &mut st, 3, 39, false)
+            }
         } else if let MenuKind::Trade(_) = self.menu.kind {
             // TraderMenu.quickMoveItem: the result to the player (from the end); a payment to the player; the player's
             // main slots to the hotbar and back
@@ -764,7 +950,7 @@ impl Menu<'_> {
             } else {
                 self.move_item_from_slot(slot, &mut st, 3, 39, false)
             }
-        } else if matches!(self.menu.kind, MenuKind::Chest(_) | MenuKind::Dispenser(..) | MenuKind::Hopper(..)) {
+        } else if matches!(self.menu.kind, MenuKind::Chest(_) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::EnderChest(..)) {
             // ChestMenu / DispenserMenu / HopperMenu.quickMoveItem: the container's slots to the player's (from the end),
             // the player's to the container
             if slot < n {
@@ -842,11 +1028,22 @@ impl Menu<'_> {
         Some(orig)
     }
 
+    /// The moving stack as the listener's snapshots see it (see [`PlayerMenu::moving`]).
+    fn sync_moving(&mut self, item: &ItemStack) {
+        if let Some((_, st)) = self.menu.moving.as_mut() {
+            *st = item.clone();
+        }
+    }
+
     /// `moveItem` of the stack that is in `slot` (the slot keeps the same object in Java: its size follows).
     fn move_item_from_slot(&mut self, slot: usize, st: &mut ItemStack, from: usize, to: usize, reverse: bool) -> bool {
         // the moving stack is the slot's own: take it out while moving (a target is never the source slot), put the rest back
         let held = self.raw(slot).take();
+        if held.is_some() {
+            self.menu.moving = Some((slot, st.clone()));
+        }
         let r = self.move_item(st, from, to, reverse);
+        self.menu.moving = None;
         if let Some(mut h) = held {
             h.size = st.size;
             *self.raw(slot) = Some(h);
@@ -959,7 +1156,7 @@ impl Menu<'_> {
                     return None;
                 }
                 let slot = id as usize;
-                if slot < self.menu.slots() {
+                if slot < self.menu.slots() && self.can_pick_up(slot) {
                     if let Some(moved) = self.quick_move(slot) {
                         let mid = moved.id;
                         picked = Some(copy(&moved));
@@ -982,6 +1179,8 @@ impl Menu<'_> {
                 if let Some(h) = &have {
                     picked = Some(copy(h));
                 }
+                // (the cases of a slot with an item are inside `canPickUp`)
+                let pickable = self.can_pick_up(slot);
                 match (have, cursor) {
                     (None, Some(cur)) => {
                         if self.allowed(slot, &cur) {
@@ -999,8 +1198,8 @@ impl Menu<'_> {
                         }
                     }
                     (None, None) => {}
+                    (Some(_), _) if !pickable => {}
                     (Some(h), None) => {
-                        // canPickUp: always
                         let n = if click_data == 0 { h.size } else { (h.size + 1) / 2 };
                         let whole = self.is_result(slot) || h.size <= n;
                         let taken = self.remove(slot, n);
@@ -1056,6 +1255,9 @@ impl Menu<'_> {
             if slot >= self.menu.slots() {
                 return None;
             }
+            if !self.can_pick_up(slot) {
+                return picked;
+            }
             let hot = click_data as usize;
             let hot_item = self.inv.items[hot].clone();
             // the slot is in the player inventory unless it is the result, the grid or the chest
@@ -1094,7 +1296,7 @@ impl Menu<'_> {
             }
         } else if action == 4 && self.inv.cursor.is_none() && id >= 0 {
             let slot = id as usize;
-            if let Some(s) = self.get(slot).cloned() {
+            if let Some(s) = self.get(slot).cloned().filter(|_| self.can_pick_up(slot)) {
                 let n = if click_data == 0 { 1 } else { s.size };
                 let taken = self.remove(slot, n);
                 self.on_item_removed(slot, s.id, s.metadata);
@@ -1105,7 +1307,7 @@ impl Menu<'_> {
         } else if action == 6 && id >= 0 {
             let slot = id as usize;
             let has_cursor = self.inv.cursor.is_some();
-            if has_cursor && (slot >= self.menu.slots() || self.get(slot).is_none()) {
+            if has_cursor && (slot >= self.menu.slots() || self.get(slot).is_none() || !self.can_pick_up(slot)) {
                 let (start, step) = if click_data == 0 { (0isize, 1isize) } else { (self.menu.slots() as isize - 1, -1) };
                 for pass in 0..2 {
                     let mut i = start;
@@ -1118,6 +1320,7 @@ impl Menu<'_> {
                         let ok = self.get(s).is_some()
                             && self.can_drag_into(Some(s), Some(&cur), true)
                             && !self.is_result(s)
+                            && self.can_pick_up(s)
                             && (pass != 0 || self.get(s).unwrap().size != self.get(s).unwrap().max_size());
                         if ok {
                             let n = (cur.max_size() - cur.size).min(self.get(s).unwrap().size);
@@ -1153,6 +1356,16 @@ impl Menu<'_> {
             }
             return;
         }
+        if let MenuKind::Anvil(..) = self.menu.kind {
+            // AnvilMenu.close: both inputs are dropped (removeItemQuietly), after the cursor
+            for i in 0..2 {
+                if let Some(s) = self.menu.grid[i].take() {
+                    self.events.push(MenuEvent::Drop(s));
+                }
+            }
+            self.menu.grid[2] = None;
+            return;
+        }
         // (EnchantingTableMenu.close: removeItemQuietly(0), dropped after the cursor)
         let grid = if self.menu.has_result() || matches!(self.menu.kind, MenuKind::Enchant(..)) { self.menu.grid.len() } else { 0 };
         for i in 0..grid {
@@ -1166,6 +1379,11 @@ impl Menu<'_> {
 
 /// The stack in menu slot `slot` of a player (for the menu's listener).
 pub fn slot_of<'a>(inv: &'a PlayerInventory, menu: &'a PlayerMenu, slot: usize) -> Option<&'a ItemStack> {
+    if let Some((s, st)) = &menu.moving {
+        if *s == slot {
+            return Some(st);
+        }
+    }
     let g = menu.grid.len();
     let m = menu.main_start();
     if slot >= menu.slots() {

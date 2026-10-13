@@ -537,6 +537,10 @@ impl World {
             }
         }
         self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 3 });
+        // HorseBaseEntity.die: the inventory (the saddle) drops, then the chest
+        if let Some(st) = l.horse.as_ref().and_then(|h| h.saddle.clone()) {
+            self.entity_drop_stack(e, st, 0.0);
+        }
     }
 
     /// `MobEntity.dropEquipment(hitByPlayer, lootingLevel 0)`: each piece of equipment, when a player hit the mob (no
@@ -601,6 +605,7 @@ impl World {
                 self.living_sound(e, s.step_sound, s.volume * 0.5f32, s.pitch * 0.75f32);
             }
         }
+        assert!(e.rider.is_none() || d <= 0, "the fall of a ridden mob (the rider takes it too) is not ported");
         if let Some(fuse) = l.creeper_fuse.as_mut() {
             // CreeperEntity.takeFallDamage: the fall feeds the fuse, at most fuseTime - 5
             *fuse = (*fuse as f32 + distance * 1.5f32) as i32;
@@ -793,7 +798,15 @@ impl World {
             self.living_move(e, l);
         } else if l.flying_mob {
             self.flying_move_relative(e, l, s, f);
+        } else if l.horse.as_ref().is_some_and(|h| h.flag(4)) && e.rider.is_some() {
+            // HorseBaseEntity.moveRelative with a rider and a saddle
+            self.horse_ridden_travel(e, l);
         } else {
+            if l.horse.is_some() {
+                // HorseBaseEntity.moveRelative without: the step height and the air speed are the plain ones
+                e.step_height = 0.5f32;
+                l.speed_in_air = 0.02f32;
+            }
             self.living_travel(e, l, s, f, pt);
         }
         if l.pushes {
@@ -810,12 +823,20 @@ impl World {
             if !other.is_pushable() {
                 continue;
             }
+            if matches!(other, Entity::Minecart(_)) {
+                // MinecartEntity.push(entity)
+                self.minecart_push_living(id, e, l.is_iron_golem || e.portal_player);
+                continue;
+            }
             // IronGolemEntity.pushAway(entity): a monster in the way is attacked now and then
             if l.is_iron_golem && matches!(other, Entity::PathMob(o) if super::targets::is_monster_kind(o.kind)) && l.random.next_int_bounded(20) == 0 {
                 l.push_attack_target = Some(id);
             }
             let o = other.base_mut();
-            // other.push(e): no riders
+            // other.push(e): not between a rider and its vehicle
+            if e.rider == Some(id) || e.vehicle == Some(id) {
+                continue;
+            }
             let mut dx = e.x - o.x;
             let mut dz = e.z - o.z;
             let mut d = crate::math_helper::abs_max(dx, dz);
@@ -877,6 +898,10 @@ impl World {
 
     /// `LivingEntity.isClimbing`: a ladder or vines at the feet.
     pub(super) fn is_climbing(&mut self, e: &EntityBase, l: &LivingBase) -> bool {
+        // HorseBaseEntity.isClimbing: never
+        if l.horse.is_some() {
+            return false;
+        }
         if l.climbs_walls {
             return l.climbing_wall;
         }
@@ -885,7 +910,7 @@ impl World {
     }
 
     /// `LivingEntity.moveRelative` (travel), for an entity with the new AI (`aiEnabled`), not a player.
-    fn living_travel(&mut self, e: &mut EntityBase, l: &mut LivingBase, sideways: f32, forwards: f32, pt: Option<super::PlayerTravel>) {
+    pub(super) fn living_travel(&mut self, e: &mut EntityBase, l: &mut LivingBase, sideways: f32, forwards: f32, pt: Option<super::PlayerTravel>) {
         match pt {
             // PlayerEntity.moveRelative: flying (no vehicle) uses the fly speed in the air and damps vertical speed by 0.6
             Some(p) if p.flying => {
@@ -1031,7 +1056,7 @@ impl World {
             self.living_check_fall_damage(e, l, m.dy);
         }
         Self::move_zero_velocity(e, &m);
-        if l.makes_steps {
+        if l.makes_steps && e.vehicle.is_none() {
             let (dx, mut dy, dz) = (e.x - x0, e.y - y0, e.z - z0);
             let id = self.block_under_feet(e);
             if id != 65 {
@@ -1061,10 +1086,25 @@ impl World {
                             let snow = self.get_block(x, y + 1, z) == 78;
                             let s = if snow { &block::by_id(78).expect("registered").sounds } else { &b.sounds };
                             if snow || !b.material.props().liquid {
-                                if l.horse.is_some() {
-                                    // HorseBaseEntity.playStepSound (no rider): wood sounds are soft, the rest wooden
-                                    let name = if s.key == "wood" { "mob.horse.soft" } else { "mob.horse.wood" };
-                                    self.living_sound(e, name, s.volume * 0.15f32, s.pitch);
+                                if let Some(h) = l.horse.as_mut() {
+                                    let ty = h.htype;
+                                    if e.rider.is_some() && ty != 1 && ty != 2 {
+                                        // HorseBaseEntity.playStepSound with a rider: the gallop after five steps
+                                        h.sound_ticks += 1;
+                                        let st = h.sound_ticks;
+                                        if st > 5 && st % 3 == 0 {
+                                            self.living_sound(e, "mob.horse.gallop", s.volume * 0.15f32, s.pitch);
+                                            if ty == 0 && l.random.next_int_bounded(10) == 0 {
+                                                self.living_sound(e, "mob.horse.breathe", s.volume * 0.6f32, s.pitch);
+                                            }
+                                        } else if st <= 5 {
+                                            self.living_sound(e, "mob.horse.wood", s.volume * 0.15f32, s.pitch);
+                                        }
+                                    } else {
+                                        // wood sounds are soft, the rest wooden
+                                        let name = if s.key == "wood" { "mob.horse.soft" } else { "mob.horse.wood" };
+                                        self.living_sound(e, name, s.volume * 0.15f32, s.pitch);
+                                    }
                                 } else {
                                     self.living_sound(e, s.step_sound, s.volume * 0.15f32, s.pitch);
                                 }
@@ -1680,7 +1720,7 @@ impl World {
             MobKind::Pig => vec![
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger { speed: 1.25, target: (0.0, 0.0, 0.0) }),
-                (2, Goal::PlayerControl),
+                (2, Goal::PlayerControl { speed: 0.0, moving: false, moving_ticks: 0, max_moving_ticks: 0 }),
                 (3, Goal::AnimalBreed { speed: 1.0, mate: None, timer: 0 }),
                 (4, Goal::Tempt { delay: 0, speed: 1.2, item: 398, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
                 (4, Goal::Tempt { delay: 0, speed: 1.2, item: 391, player: None, target: (0.0, 0.0, 0.0), active: false, in_water: false }),
@@ -1726,7 +1766,7 @@ impl World {
             MobKind::Horse => vec![
                 (0, Goal::Swim),
                 (1, Goal::EscapeDanger { speed: 1.2, target: (0.0, 0.0, 0.0) }),
-                (1, Goal::HorseBond),
+                (1, Goal::HorseBond { target: (0.0, 0.0, 0.0) }),
                 (2, Goal::AnimalBreed { speed: 1.0, mate: None, timer: 0 }),
                 (4, Goal::FollowParent { speed: 1.0, parent: None, delay: 0 }),
                 (6, wander(0.7)),
@@ -1928,6 +1968,9 @@ impl World {
     /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
     pub(super) fn animal_tick(&mut self, c: &mut PathMob) {
         let slime_was_on_ground = c.base.on_ground;
+        if let Some(h) = c.living.horse.as_mut() {
+            h.ridden = c.base.rider.is_some();
+        }
         if !self.portal_resume {
             if c.kind == MobKind::Zombie {
                 // ZombieEntity.tick: a converting zombie counts down (before Entity.tick)
@@ -2628,6 +2671,8 @@ impl World {
                 Goal::FollowOwner { .. } | Goal::WolfBeg { .. } => {
                     self.pets_goal_tick(e, l, nav, look, &mut g.goals[i].1, ax);
                 }
+                Goal::PlayerControl { .. } => self.player_control_tick(e, l, m, &mut g.goals[i].1),
+                Goal::HorseBond { .. } => self.horse_bond_tick(e, l),
                 Goal::ProjectileAttack { target, ticks_until_next_attack, speed, seen_target_ticks, min_cooldown, max_cooldown, attack_range } => {
                     let t = target.expect("active with a target");
                     let (tx, ty, tz, eye, min_y, _) = self.target_body(t).expect("a ranged attack's target that left the world is not ported");
@@ -2897,7 +2942,7 @@ impl World {
     fn goal_can_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &mut Goal, ax: &AnimalCtx) -> bool {
         match goal {
             Goal::Swim => l.in_water || self.is_in_lava(e),
-            Goal::HorseBond => false,
+            Goal::HorseBond { target } => self.horse_bond_can_start(e, l, target),
             Goal::Sit | Goal::Pounce { .. } | Goal::FollowOwner { .. } | Goal::WolfBeg { .. } => self.pets_goal_can_start(e, l, goal, ax),
             // no attacker (damage never has one here); burning: a spot within 5 x 4 favoured by the kind
             Goal::EscapeDanger { target, .. } => {
@@ -2911,8 +2956,8 @@ impl World {
                 true
             }
             // no rider; not in love; an adult
-            // no rider
-            Goal::PlayerControl => false,
+            // a player rides it and holds a carrot on a stick (or the boost runs)
+            Goal::PlayerControl { moving, .. } => self.player_control_can_start(e, l, *moving),
             Goal::AnimalBreed { mate, .. } => {
                 if ax.in_love <= 0 {
                     return false;
@@ -3106,6 +3151,8 @@ impl World {
                 *look_time > 0
             }
             Goal::Swim => l.in_water || self.is_in_lava(e),
+            Goal::PlayerControl { moving, .. } => self.player_control_can_start(e, l, *moving),
+            Goal::HorseBond { .. } => !nav.is_done() && e.rider.is_some(),
             Goal::Sit | Goal::Pounce { .. } | Goal::FollowOwner { .. } | Goal::WolfBeg { .. } => self.pets_goal_should_continue(e, l, nav, goal, ax),
             // Goal.shouldContinue: canStart again
             Goal::CreeperIgnite { .. } => self.creeper_ignite_can_start(e, l, ax),
@@ -3129,6 +3176,10 @@ impl World {
                 *timer = 0;
             }
             Goal::FollowParent { parent, .. } => *parent = None,
+            Goal::PlayerControl { speed, moving, .. } => {
+                *moving = false;
+                *speed = 0.0;
+            }
             Goal::Tempt { delay, player, active, in_water, .. } => {
                 *player = None;
                 nav.path = None;
@@ -3154,6 +3205,11 @@ impl World {
         match goal {
             Goal::Sit | Goal::Pounce { .. } | Goal::FollowOwner { .. } | Goal::WolfBeg { .. } => self.pets_goal_start(e, l, nav, goal, ax),
             Goal::AnimalBreed { .. } => {}
+            Goal::PlayerControl { speed, .. } => *speed = 0.0,
+            Goal::HorseBond { target } => {
+                let (x, y, z) = *target;
+                self.nav_move_to(e, l, nav, x, y, z, 1.2, ax.safe_fall);
+            }
             Goal::FollowParent { delay, .. } => *delay = 0,
             Goal::Tempt { player, target, active, in_water, .. } => {
                 let (x, y, z, _) = self.player_state(player.expect("started with a player"));

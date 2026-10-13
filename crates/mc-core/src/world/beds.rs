@@ -223,6 +223,7 @@ impl World {
             return SleepStatus::OtherProblem;
         }
         assert!(self.has_sky_light && !self.yeets_water, "sleeping outside the overworld is not ported");
+        assert!(p.base.vehicle.is_none(), "sleeping while riding is not ported");
         if self.ambient_darkness < 4 {
             return SleepStatus::NotPossibleNow;
         }

@@ -137,6 +137,7 @@ impl World {
             pressed_jump_twice_timer: 0,
             bob: 0.0,
             last_bob: 0.0,
+            minecart_travel_start: None,
             arm_swinging: false,
             arm_swinging_ticks: 0,
             cape: [0.0; 6],
@@ -157,6 +158,7 @@ impl World {
             spawn_point: None,
             respawn_forced: false,
             tracker: Default::default(),
+            ender_items: vec![None; 27],
         }
     }
 
@@ -341,7 +343,14 @@ impl World {
     /// `PlayerEntity.tickMovement`'s collision loop: the entities in the box grown by (1, 0.5, 1) collide with the player
     /// (items and experience orbs are picked up, arrows too). The client's body (D130) calls it in survival.
     pub fn player_collide_entities(&mut self, p: &mut PlayerEntity) {
-        let b = p.base.shape.grown(1.0, 0.5, 1.0);
+        // PlayerEntity.mobTick: a rider reaches around itself and its vehicle
+        let b = match p.base.vehicle.and_then(|v| self.entity_map.get(&v)).filter(|v| !v.base().removed) {
+            Some(v) => {
+                let (a, c) = (p.base.shape, v.base().shape);
+                crate::entity::Aabb::new(a.min_x.min(c.min_x), a.min_y.min(c.min_y), a.min_z.min(c.min_z), a.max_x.max(c.max_x), a.max_y.max(c.max_y), a.max_z.max(c.max_z)).grown(1.0, 0.0, 1.0)
+            }
+            None => p.base.shape.grown(1.0, 0.5, 1.0),
+        };
         for id in self.entities_in_box(Some(p.base.id), &b) {
             if matches!(self.entity_map.get(&id), Some(Entity::Item(it)) if !it.base.removed) {
                 self.item_on_player_collision(id, p);
@@ -357,6 +366,9 @@ impl World {
 
     /// `Entity.setSneaking(sneaking)`: flag 1.
     pub fn player_set_sneaking(p: &mut PlayerEntity, sneaking: bool) {
+        if p.base.sneaking != sneaking {
+            p.base.sneak_history.push(sneaking);
+        }
         p.base.sneaking = sneaking;
     }
 
@@ -412,6 +424,10 @@ impl World {
     /// `PlayerEntity.tickNonRidingMovementRelatedStats(x, y, z)`: the statistics are local (not sent); the fatigue they
     /// add is what matters (`addFatigue`: not when invulnerable).
     pub fn player_movement_stats(&mut self, p: &mut PlayerEntity, x: f64, y: f64, z: f64) {
+        // (riding: tickRidingRelatedStats instead)
+        if p.base.vehicle.is_some() {
+            return;
+        }
         let round = |v: f32| -> i32 { (v + 0.5f32).floor() as i32 };
         let sqrt3 = crate::math_helper::sqrt_d(x * x + y * y + z * z);
         let sqrt2 = crate::math_helper::sqrt_d(x * x + z * z);

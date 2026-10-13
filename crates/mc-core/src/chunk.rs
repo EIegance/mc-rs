@@ -637,7 +637,7 @@ pub(crate) fn get_boolean(c: &NbtCompound, k: &str) -> Result<bool, ChunkError> 
 }
 
 /// `ItemStack.fromNbt`: None for an unregistered item id.
-pub(crate) fn read_item_stack_pub(t: &NbtCompound) -> Result<Option<crate::item::ItemStack>, ChunkError> {
+pub fn read_item_stack_pub(t: &NbtCompound) -> Result<Option<crate::item::ItemStack>, ChunkError> {
     read_item_stack(t)
 }
 
@@ -646,7 +646,14 @@ fn read_item_stack(t: &NbtCompound) -> Result<Option<crate::item::ItemStack>, Ch
     let id = get_short(t, "id")? as i32;
     let size = get_byte(t, "Count")? as i32;
     let metadata = (get_short(t, "Damage")? as i32).max(0);
-    let nbt = if t.contains("tag") { Some(get_compound(t, "tag")?) } else { None };
+    // (a compound read under a key carries the key as its name: the tag of a stack read from NBT is named "tag")
+    let nbt = if t.contains("tag") {
+        let mut tag = get_compound(t, "tag")?;
+        tag.name = mc_jvm::JString::from("tag");
+        Some(tag)
+    } else {
+        None
+    };
     Ok(crate::item::by_id(id).map(|_| crate::item::ItemStack { id, size, metadata, nbt }))
 }
 
@@ -746,7 +753,14 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
             let extra_type = if t.contains("ExtraType") { get_string(t, "ExtraType")? } else { mc_jvm::JString::new() };
             BlockEntity::Skull { skull_type, rotation, extra_type }
         }
-        "Beacon" => BlockEntity::Beacon { primary: get_int(t, "Primary")?, secondary: get_int(t, "Secondary")?, levels: get_int(t, "Levels")? },
+        "Beacon" => BlockEntity::Beacon {
+            primary: get_int(t, "Primary")?,
+            secondary: get_int(t, "Secondary")?,
+            levels: get_int(t, "Levels")?,
+            active: false,
+            inventory: None,
+            custom_name: None,
+        },
         "Control" => {
             let command = get_string(t, "Command")?;
             let success_count = get_int(t, "SuccessCount")?;
@@ -755,7 +769,7 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
         }
         "Comparator" => BlockEntity::Comparator(get_int(t, "OutputSignal")?),
         "EnchantTable" => BlockEntity::EnchantTable(if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None }),
-        "EnderChest" => BlockEntity::EnderChest,
+        "EnderChest" => BlockEntity::EnderChest(Default::default()),
         "DLDetector" => BlockEntity::DaylightDetector,
         "Airportal" => BlockEntity::EndPortal,
         "RecordPlayer" => {

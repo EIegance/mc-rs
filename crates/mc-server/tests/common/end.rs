@@ -123,7 +123,7 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
         // the probe damages a crystal (`takeDamage`): it explodes
         for r in run.records.iter().filter(|r| r.op == "cdmg" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let nid = r.v(1).i();
-            assert_eq!(r.v(2).z(), true);
+            assert!(r.v(2).z());
             run.server.world_edit_at(t, |w| {
                 let id = *w.entity_order.iter().find(|id| w.entity_map[*id].base().network_id == nid).expect("the crystal");
                 assert!(w.crystal_take_damage(id));

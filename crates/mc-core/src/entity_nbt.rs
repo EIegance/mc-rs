@@ -79,6 +79,16 @@ fn save_id(e: &Entity) -> &'static str {
             MobKind::SnowGolem => "SnowMan",
         },
         Entity::Player(_) => panic!("a player is saved with its own data"),
+        Entity::Minecart(m) => match m.variant {
+            0 => "MinecartRideable",
+            1 => "MinecartChest",
+            v => panic!("minecart variant {v} is not ported"),
+        },
+        Entity::Boat(_) => "Boat",
+        Entity::Hanging(h) => match h.kind {
+            crate::entity::HangingKind::Painting { .. } => "Painting",
+            crate::entity::HangingKind::ItemFrame { .. } => "ItemFrame",
+        },
     }
 }
 
@@ -91,6 +101,8 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Thrown(t) => t.pitch,
         Entity::EnderEye(e) => e.pitch,
         Entity::Player(p) => p.living.pitch,
+        Entity::Minecart(m) => m.pitch,
+        Entity::Boat(b) => b.pitch,
         _ => 0.0,
     }
 }
@@ -194,6 +206,10 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
     let b = e.base();
     // Entity.writeNbt: an entity with no registry key (EggEntity, D141) is not written
     if b.removed || matches!(e, Entity::Thrown(t) if t.kind == ThrownKind::Egg) {
+        return None;
+    }
+    // writeNbtIfNotMount (the chunk's save): an entity somebody rides is not written
+    if b.rider.is_some() {
         return None;
     }
     let mut n = NbtCompound::new();
@@ -315,7 +331,12 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                 n.put("Temper", Nbt::Int(h.temper));
                 put_bool(&mut n, "Tame", h.flag(2));
                 n.put("OwnerName", Nbt::String(JString::from(h.owner.as_str())));
-                assert!(h.flag(8) && false || !h.flag(8) && !h.flag(4) && h.armor == 0, "a horse with a chest, saddle or armour is not ported");
+                assert!(!h.flag(8) && h.armor == 0, "a horse with a chest or armour is not ported");
+                if let Some(st) = &h.saddle {
+                    let mut c = NbtCompound::new();
+                    st.write_nbt(&mut c);
+                    n.put("SaddleItem", Nbt::Compound(c));
+                }
             }
             if c.kind == MobKind::Wolf {
                 // TameableEntity.writeCustomNbt, WolfEntity.writeCustomNbt
@@ -363,6 +384,55 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
             }
         }
         Entity::Player(_) => unreachable!(),
+        Entity::Minecart(m) => {
+            // MinecartEntity.writeCustomNbt: the custom display block is not ported; the custom name
+            if let Some(name) = m.custom_name.as_ref().filter(|n| !n.is_empty()) {
+                n.put("CustomName", Nbt::String(js(name)));
+            }
+            if m.variant == 1 {
+                // InventoryMinecartEntity.writeCustomNbt
+                let mut list = NbtList::new();
+                for (i, s) in m.items.iter().enumerate() {
+                    if let Some(s) = s {
+                        let mut c = NbtCompound::new();
+                        c.put("Slot", Nbt::Byte(i as i8));
+                        s.write_nbt(&mut c);
+                        list.add(Nbt::Compound(c));
+                    }
+                }
+                n.put("Items", Nbt::List(list));
+            }
+        }
+        // BoatEntity.writeCustomNbt: nothing
+        Entity::Boat(_) => {}
+        Entity::Hanging(h) => {
+            match &h.kind {
+                crate::entity::HangingKind::Painting { motive } => {
+                    n.put("Motive", Nbt::String(js(crate::entity::MOTIVES[motive.expect("NullPointerException: no motive")].0)));
+                }
+                crate::entity::HangingKind::ItemFrame { item, rotation, drop_chance, .. } => {
+                    if let Some(it) = item {
+                        let mut c = NbtCompound::new();
+                        it.write_nbt(&mut c);
+                        n.put("Item", Nbt::Compound(c));
+                        n.put("ItemRotation", Nbt::Byte(*rotation as i8));
+                        n.put("ItemDropChance", Nbt::Float(*drop_chance));
+                    }
+                }
+            }
+            // DecorationEntity.writeCustomNbt
+            n.put("Direction", Nbt::Byte(h.dir as i8));
+            n.put("TileX", Nbt::Int(h.block_x));
+            n.put("TileY", Nbt::Int(h.block_y));
+            n.put("TileZ", Nbt::Int(h.block_z));
+            match h.dir {
+                0 => n.put("Dir", Nbt::Byte(2)),
+                1 => n.put("Dir", Nbt::Byte(1)),
+                2 => n.put("Dir", Nbt::Byte(0)),
+                3 => n.put("Dir", Nbt::Byte(3)),
+                _ => {}
+            }
+        }
     }
     Some(n)
 }
@@ -527,6 +597,7 @@ impl World {
     /// adds it (`add_loaded_entity`).
     pub fn read_entity(&mut self, n: &NbtCompound) -> Option<Entity> {
         let id = get_string(n, "id").ok()?.to_string();
+        assert!(!n.contains("Riding"), "an entity riding another (the Riding compound) is not ported");
         let seed = self.entity_randoms;
         let mut last = [0.0f64; 3];
         let (entity, pitch_yaw) = match id.as_str() {
@@ -551,6 +622,7 @@ impl World {
             }
             "FallingSand" => {
                 let mut f = FallingBlockEntity::new(0.0, 0.0, 0.0, 0, 0);
+                f.random = mc_jvm::JavaRandom::new(seed);
                 let py = read_base(&mut f.base, &mut last, n)?;
                 f.block = if n.contains("TileID") { get_int(n, "TileID").ok()? } else { get_byte(n, "Tile").ok()? as i32 & 255 };
                 f.metadata = get_byte(n, "Data").ok()? as i32 & 255;
@@ -770,7 +842,18 @@ impl World {
                         h.set_flag(32, get_boolean(n, "EatingHaystack").ok()?);
                         h.set_flag(16, get_boolean(n, "Bred").ok()?);
                         let chest = get_boolean(n, "ChestedHorse").ok()?;
-                        assert!(!chest && !n.contains("ArmorItem") && !n.contains("SaddleItem") && !get_boolean(n, "Saddle").unwrap_or(false), "a horse with a chest, saddle or armour is not ported");
+                        assert!(!chest && !n.contains("ArmorItem"), "a horse with a chest or armour is not ported");
+                        if n.contains("SaddleItem") {
+                            let c = get_compound(n, "SaddleItem").ok()?;
+                            if let Some(st) = read_item_stack_pub(&c).ok()? {
+                                if st.id == 329 {
+                                    h.saddle = Some(st);
+                                }
+                            }
+                        } else if get_boolean(n, "Saddle").unwrap_or(false) {
+                            h.saddle = Some(crate::item::ItemStack::new(329, 1, 0));
+                        }
+                        h.set_flag(4, h.saddle.is_some());
                         h.has_bred = get_boolean(n, "HasReproduced").ok()?;
                         h.htype = get_int(n, "Type").ok()?;
                         h.variant = get_int(n, "Variant").ok()?;
@@ -847,6 +930,80 @@ impl World {
                 }
                 (Entity::PathMob(m), py)
             }
+            "MinecartRideable" | "MinecartChest" => {
+                let variant = if id == "MinecartRideable" { 0 } else { 1 };
+                let mut m = crate::entity::MinecartEntity::bare(variant, seed);
+                let py = read_base(&mut m.base, &mut last, n)?;
+                // MinecartEntity.readCustomNbt
+                assert!(!get_boolean(n, "CustomDisplayTile").unwrap_or(false), "a minecart with a custom display block is not ported");
+                if n.contains("CustomName") && !get_string(n, "CustomName").ok()?.to_string().is_empty() {
+                    m.custom_name = Some(get_string(n, "CustomName").ok()?.to_string());
+                }
+                if variant == 1 {
+                    // InventoryMinecartEntity.readCustomNbt
+                    m.items = vec![None; 27];
+                    for e in &get_list(n, "Items").ok()?.elements {
+                        let Nbt::Compound(c) = e else { return None };
+                        let slot = (get_byte(c, "Slot").ok()? as i32) & 255;
+                        if (0..27).contains(&slot) {
+                            m.items[slot as usize] = read_item_stack_pub(c).ok()?;
+                        }
+                    }
+                }
+                (Entity::Minecart(m), py)
+            }
+            "Boat" => {
+                let mut b = crate::entity::BoatEntity::bare(seed);
+                let py = read_base(&mut b.base, &mut last, n)?;
+                (Entity::Boat(b), py)
+            }
+            "Painting" | "ItemFrame" => {
+                use crate::entity::{HangingEntity, HangingKind, MOTIVES};
+                let mut h = HangingEntity::bare(id == "Painting", seed);
+                let py = read_base(&mut h.base, &mut last, n)?;
+                if id == "Painting" {
+                    // PaintingEntity.readCustomNbt: the last motive of that name, Kebab by default
+                    let name = get_string(n, "Motive").ok()?.to_string();
+                    let mut motive = None;
+                    for (i, m) in MOTIVES.iter().enumerate() {
+                        if m.0 == name {
+                            motive = Some(i);
+                        }
+                    }
+                    h.kind = HangingKind::Painting { motive: Some(motive.unwrap_or(0)) };
+                } else {
+                    // ItemFrameEntity.readCustomNbt
+                    let item = if n.contains("Item") { get_compound(n, "Item").ok()? } else { NbtCompound::new() };
+                    if !item.is_empty() {
+                        let stack = read_item_stack_pub(&item).ok()?.expect("NullPointerException: an item frame holding an unknown item");
+                        assert!(stack.id != 358, "a map in an item frame is not ported");
+                        h.set_display_item(&stack);
+                        if let HangingKind::ItemFrame { rotation, drop_chance, .. } = &mut h.kind {
+                            *rotation = (get_byte(n, "ItemRotation").ok()? as i32) % 4;
+                            if n.contains("ItemDropChance") {
+                                *drop_chance = get_float(n, "ItemDropChance").ok()?;
+                            }
+                        }
+                    }
+                }
+                // DecorationEntity.readCustomNbt
+                h.dir = if n.contains("Direction") {
+                    get_byte(n, "Direction").ok()? as i32
+                } else {
+                    match get_byte(n, "Dir").unwrap_or(0) {
+                        0 => 2,
+                        1 => 1,
+                        2 => 0,
+                        3 => 3,
+                        _ => h.dir,
+                    }
+                };
+                h.block_x = get_int(n, "TileX").ok()?;
+                h.block_y = get_int(n, "TileY").ok()?;
+                h.block_z = get_int(n, "TileZ").ok()?;
+                h.set_direction(h.dir);
+                (Entity::Hanging(h), py)
+            }
             _ => return None,
         };
         // Entity.readNbt: the previous positions and angles, the rotation
@@ -891,6 +1048,24 @@ impl World {
                 e.pitch = pitch % 360.0f32;
             }
             Entity::Crystal(_) => {}
+            Entity::Minecart(m) => {
+                m.last_x = last[0];
+                m.last_y = last[1];
+                m.last_z = last[2];
+                m.last_yaw = yaw;
+                m.last_pitch = pitch;
+                m.pitch = pitch % 360.0f32;
+            }
+            Entity::Boat(b) => {
+                b.last_x = last[0];
+                b.last_y = last[1];
+                b.last_z = last[2];
+                b.last_yaw = yaw;
+                b.last_pitch = pitch;
+                b.pitch = pitch % 360.0f32;
+            }
+            // (setDirection set the yaw and its previous value)
+            Entity::Hanging(_) => {}
             Entity::Player(_) => unreachable!(),
         }
         // the constructor took the next entity Random seed and network id
@@ -906,6 +1081,7 @@ impl World {
 pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
     let b = &p.base;
     let l = &p.living;
+    assert!(b.vehicle.is_none(), "saving a riding player (the Riding compound) is not ported");
     let mut n = NbtCompound::new();
     n.put("Pos", doubles(&[b.x, b.y + b.eye_height_sneak_offset as f64, b.z]));
     n.put("Motion", doubles(&[b.velocity_x, b.velocity_y, b.velocity_z]));
@@ -983,7 +1159,17 @@ pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
     ab.put("flySpeed", Nbt::Float(a.fly_speed));
     ab.put("walkSpeed", Nbt::Float(a.walk_speed));
     n.put("abilities", Nbt::Compound(ab));
-    n.put("EnderItems", Nbt::List(NbtList::new()));
+    // EnderChestInventory.toNbt
+    let mut ender = NbtList::new();
+    for (i, s) in p.ender_items.iter().enumerate() {
+        if let Some(s) = s {
+            let mut c = NbtCompound::new();
+            c.put("Slot", Nbt::Byte(i as i8));
+            s.write_nbt(&mut c);
+            ender.add(Nbt::Compound(c));
+        }
+    }
+    n.put("EnderItems", Nbt::List(ender));
     // ServerPlayerEntity.writeCustomNbt
     n.put("playerGameType", Nbt::Int(p.game_mode));
     n
@@ -1030,6 +1216,21 @@ pub fn read_player(p: &mut crate::entity::PlayerEntity, n: &NbtCompound) -> Opti
     if n.contains("SpawnX") && n.contains("SpawnY") && n.contains("SpawnZ") {
         p.spawn_point = Some((get_int(n, "SpawnX").ok()?, get_int(n, "SpawnY").ok()?, get_int(n, "SpawnZ").ok()?));
         p.respawn_forced = get_boolean(n, "SpawnForced").ok()?;
+    }
+    // PlayerEntity.readCustomNbt: EnderChestInventory.readNbt (setItem caps a stack at the inventory's 64)
+    if n.contains("EnderItems") {
+        p.ender_items = vec![None; 27];
+        for e in &get_list(n, "EnderItems").ok()?.elements {
+            let Nbt::Compound(c) = e else { return None };
+            let slot = (get_byte(c, "Slot").ok()? as i32) & 255;
+            if (0..27).contains(&slot) {
+                let mut st = read_item_stack_pub(c).ok()?;
+                if let Some(s) = st.as_mut() {
+                    s.size = s.size.min(64);
+                }
+                p.ender_items[slot as usize] = st;
+            }
+        }
     }
     // HungerManager.readNbt (when foodLevel is there)
     if n.contains("foodLevel") {
