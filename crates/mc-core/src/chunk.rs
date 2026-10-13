@@ -641,6 +641,11 @@ pub fn read_item_stack_pub(t: &NbtCompound) -> Result<Option<crate::item::ItemSt
     read_item_stack(t)
 }
 
+/// `BlockEntity.createAndLoad(nbt)`: the block entity of a saved tag (and its position), None for an unknown id.
+pub fn block_entity_from_nbt(t: &NbtCompound) -> Option<(BlockEntity, i32, i32, i32)> {
+    read_block_entity(t).ok().flatten()
+}
+
 /// `ItemStack.fromNbt`: None for an unregistered item id.
 fn read_item_stack(t: &NbtCompound) -> Result<Option<crate::item::ItemStack>, ChunkError> {
     let id = get_short(t, "id")? as i32;

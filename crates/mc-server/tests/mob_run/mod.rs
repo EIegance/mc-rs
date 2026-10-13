@@ -110,7 +110,7 @@ pub fn run(file: &str, opts: Opts) {
     let mut villagers: Vec<u64> = Vec::new();
     let mut zvils: Vec<u64> = Vec::new();
     let mut last_mob: u64 = 0;
-    let ops = ["wfill", "otame", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget"];
+    let ops = ["wfill", "wspawnernbt", "otame", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget"];
     #[allow(clippy::needless_range_loop)]
     for k in 0..limit {
         let t = k as i32 + 1;
@@ -153,6 +153,15 @@ pub fn run(file: &str, opts: Opts) {
                 "vilbaby" => {
                     let id = villagers[r.v(1).i() as usize];
                     run.server.world_edit_at(t, |w| w.entity_set_breeding_age(id, -24000));
+                }
+                "wspawnernbt" => {
+                    // a spawner block whose saved tag the original wrote after setting it through readNbt
+                    let (x, y, z) = (r.v(1).i(), r.v(2).i(), r.v(3).i());
+                    let root = mc_core::nbt::read(r.bytes(4)).expect("the spawner's tag");
+                    let (be, bx, by, bz) = mc_core::chunk::block_entity_from_nbt(&root.compound).expect("a spawner");
+                    assert_eq!((bx, by, bz), (x, y, z));
+                    set_block_at(&mut run, t, x, y, z, 52, 0, 2);
+                    run.server.world_edit_at(t, |w| w.set_block_entity(x, y, z, be));
                 }
                 "otame" => {
                     // OcelotEntity: setTamed(true), setOwnerName(the player), setCatVariant(skin)

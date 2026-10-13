@@ -137,8 +137,9 @@ impl World {
                     break;
                 }
             }
-            // setNextEntry (the block entity tells the world the block changed: nothing the server sends)
+            // setNextEntry: the block entity tells the world the block changed (the chunk's watchers get the block and its tag)
             s.next_entry = picked;
+            self.notify_block_changed(x, y, z);
         }
         self.add_block_event(x, y, z, 52, 1, 0);
     }
@@ -158,17 +159,26 @@ impl World {
                 let props = entry.properties.clone().unwrap_or_else(crate::nbt::NbtCompound::new);
                 assert!(!props.contains("Riding"), "a spawner entry whose entity rides a mount is not ported");
                 // entity.writeNbtIfNotMount(nbt), the properties put over it, entity.readNbt(nbt), addEntity
+                let (head_yaw, f1, f2, random) = (m.living.head_yaw, m.living.math_field_1, m.living.math_field_2, m.living.random.clone());
                 let mut nbt = crate::entity_nbt::write_entity(&Entity::PathMob(m)).expect("a new mob is saved");
                 for (k, v) in props.iter() {
                     nbt.put(k.clone(), v.clone());
                 }
                 // (readNbt reads into the entity that was constructed: the port builds a second one and puts the
                 // constructor's draws back)
-                let (math, randoms) = (self.math_random.clone(), self.entity_randoms);
+                let (math, randoms, network_id) = (self.math_random.clone(), self.entity_randoms, self.next_network_id);
                 let read = self.read_entity(&nbt);
                 self.math_random = math;
                 self.entity_randoms = randoms;
-                let Some(e) = read else { panic!("a spawner entry that does not read back is not ported") };
+                self.next_network_id = network_id;
+                let Some(mut e) = read else { panic!("a spawner entry that does not read back is not ported") };
+                // (what the constructor and canSpawn set and readNbt leaves alone: the head's yaw, the Math.random() fields, the Random)
+                if let Entity::PathMob(m) = &mut e {
+                    m.living.random = random;
+                    m.living.head_yaw = head_yaw;
+                    m.living.math_field_1 = f1;
+                    m.living.math_field_2 = f2;
+                }
                 let id = self.add_entity_id(e);
                 self.pending_animate(id);
             }
