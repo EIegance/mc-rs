@@ -144,6 +144,8 @@ fn mob_type_id(e: &Entity) -> i32 {
             K::Wolf => 95,
             K::Horse => 100,
             K::Villager => 120,
+            K::IronGolem => 99,
+            K::SnowGolem => 97,
         },
         _ => unreachable!("not a mob"),
     }
@@ -179,6 +181,8 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Wolf => v.extend([(12, Int(0)), (16, Byte(0)), (17, Str(mc_net::JString::new())), (18, Float(1.0)), (19, Byte(0)), (20, Byte(14))]),
                 K::Horse => v.extend([(12, Int(0)), (16, Int(0)), (19, Byte(0)), (20, Int(0)), (21, Str(mc_net::JString::new())), (22, Int(0))]),
                 K::Villager => v.extend([(12, Int(0)), (16, Int(0))]),
+                K::IronGolem => v.push((16, Byte(0))),
+                K::SnowGolem => {}
                 K::Squid => {}
                 K::Zombie => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
@@ -255,8 +259,10 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                     ]);
                 }
                 K::Villager => v.extend([(12, Int(c.age)), (16, Int(c.vil.profession))]),
+                K::IronGolem => v.push((16, Byte(c.living.golem_player_created as i8))),
+                K::SnowGolem => {}
                 K::Squid => {}
-                K::Zombie => v.extend([(12, Byte(c.zombie_baby as i8)), (13, Byte(c.zombie_villager as i8)), (14, Byte(0))]),
+                K::Zombie => v.extend([(12, Byte(c.zombie_baby as i8)), (13, Byte(c.zombie_villager as i8)), (14, Byte((c.zombie_conversion >= 0) as i8))]),
                 K::Skeleton => v.push((13, Byte(0))),
                 K::Creeper => v.extend([(16, Byte(c.living.creeper_dir as i8)), (17, Byte(c.creeper_powered as i8))]),
                 K::Spider => v.push((16, Byte(c.living.climbing_wall as i8))),

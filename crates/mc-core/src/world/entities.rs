@@ -316,6 +316,7 @@ impl World {
                 self.entity_order.remove(p);
             }
             if let Some(gone) = self.entity_map.remove(&id) {
+                self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
                 if self.log_changes {
                     self.removed_entities.insert(id, gone);
                     self.entity_notify(EntityEvent::Removed(id));
@@ -337,6 +338,7 @@ impl World {
                 }
                 self.entity_order.remove(i);
                 let gone = self.entity_map.remove(&id).unwrap();
+                self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
                 if self.log_changes {
                     // (the tracker looks the removed entity up while it handles the event)
                     self.removed_entities.insert(id, gone);

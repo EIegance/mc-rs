@@ -262,7 +262,7 @@ impl World {
         let hit_player = matches!(self.entity_map.get(&hid), Some(Entity::Player(_)));
         let Some(mut target) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return };
         let attacker = thrower.map(|tid| match self.entity_map.get(&tid) {
-            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, z: sp.base.z, player: true },
+            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true },
             _ => panic!("a throwable whose thrower is gone is not ported"),
         });
         match &mut target {
@@ -539,8 +539,8 @@ impl World {
         let Some(mut t) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return false };
         let attacker = |w: &World| match a.shooter {
             Some(sid) => match w.entity_map.get(&sid) {
-                Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, z: sp.base.z, player: true },
-                Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, z: sm.base.z, player: false },
+                Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true },
+                Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false },
                 _ => panic!("an arrow whose shooter is gone is not ported"),
             },
             None => panic!("an arrow without a shooter hitting a living entity is not ported"),

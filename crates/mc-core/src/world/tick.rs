@@ -12,6 +12,7 @@
 //! tick (`world::pistons`). Entities are not ticked here (vanilla ticks them separately).
 
 use super::*;
+use crate::entity::Entity;
 
 /// `ChunkPos` as a hash-set key: `hashCode()` is `x ^ z`, which collides so often that the ticking set's buckets
 /// become tree bins, ordered among equal hashes by `System.identityHashCode` - carried here as `identity`.
@@ -80,6 +81,13 @@ pub struct Weather {
 impl World {
     /// `ServerWorld.tick()` with no players online.
     pub fn tick_server(&mut self) {
+        for &id in &self.player_ids {
+            if let Some(Entity::Player(p)) = self.entity_map.get(&id) {
+                if self.player_names.get(&id) != Some(&p.name) {
+                    self.player_names.insert(id, p.name.clone());
+                }
+            }
+        }
         self.tick_weather();
         if self.can_skip_night() {
             let t = self.day_time + 24000;
@@ -443,34 +451,5 @@ impl World {
     /// list of ticks being run (false outside `doScheduledTicks`).
     pub fn will_tick_this_tick(&self, x: i32, y: i32, z: i32, block: i32) -> bool {
         self.ticks_this_tick.iter().any(|t| t.x == x && t.y == y && t.z == z && blocks_equal(t.block, block))
-    }
-
-    /// `VillageSiege.tick()`: in daylight (`isSunny`: ambient darkness below 4) it resets; at midnight it decides
-    /// once whether a siege can happen (`World.random.nextInt(10)`). A siege needs a village of ten doors and twenty villagers near a player (not ported: panics).
-    fn village_siege_tick(&mut self) {
-        if self.ambient_darkness < 4 {
-            self.siege_state = 0;
-            return;
-        }
-        if self.siege_state == 2 {
-            return;
-        }
-        if self.siege_state == 0 {
-            let t = self.time_of_day(0.0);
-            if (t as f64) < 0.5 || (t as f64) > 0.501 {
-                return;
-            }
-            self.siege_state = if self.random.next_int_bounded(10) == 0 { 1 } else { 2 };
-        }
-        // state 1: initSiege looks, for each player, at the nearest village (within 1 of its radius): one with ten doors, seen
-        // within 20 ticks and twenty villagers is where the siege would start (its draws, and the zombies' spawn: not ported)
-        for &(px, py, pz) in &self.players {
-            if let Some(v) = self.villages.nearest_village(px as i32, py as i32, pz as i32, 1) {
-                let village = &self.villages.arena[v];
-                if village.doors.len() >= 10 && village.ticks - village.last_update_tick >= 20 && village.population_size >= 20 {
-                    panic!("a village siege (VillageSiege.initSiege) is not ported");
-                }
-            }
-        }
     }
 }

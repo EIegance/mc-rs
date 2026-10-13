@@ -228,7 +228,7 @@ impl World {
                 // creeper: LivingEntity.takeDamage with a living, non-player attacker
                 Entity::PathMob(m) if m.kind == MobKind::Creeper && igniter_pos.is_none() => {
                     let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
-                    let who = attacker.map(|(aid, ax, az)| Attacker { id: aid, x: ax, z: az, player: false });
+                    let who = attacker.map(|(aid, ax, az)| Attacker { id: aid, x: ax, y: 0.0, z: az, player: false });
                     let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, damage as f32, false, false, None, who);
                     if hit {
                         if let Some(a) = who {

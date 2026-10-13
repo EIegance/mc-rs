@@ -16,18 +16,26 @@ pub struct JavaRandom {
     seed: Cell<i64>,
     next_next_gaussian: Cell<f64>,
     have_next_next_gaussian: Cell<bool>,
+    /// `(bound, value)`: a probe's `Random` subclass whose `nextInt(bound)` returns `value` (after making the draw)
+    /// for that bound; bound 0: none. Only the oracle's pinned rolls use it (an iron golem spawning, a siege).
+    pin: Cell<(i32, i32)>,
 }
 
 impl JavaRandom {
     /// `new Random(seed)`.
     pub fn new(seed: i64) -> Self {
-        Self { seed: Cell::new(scramble(seed)), next_next_gaussian: Cell::new(0.0), have_next_next_gaussian: Cell::new(false) }
+        Self { seed: Cell::new(scramble(seed)), next_next_gaussian: Cell::new(0.0), have_next_next_gaussian: Cell::new(false), pin: Cell::new((0, 0)) }
     }
 
     /// `setSeed(seed)`: also clears the cached Gaussian, like the JDK.
     pub fn set_seed(&self, seed: i64) {
         self.seed.set(scramble(seed));
         self.have_next_next_gaussian.set(false);
+    }
+
+    /// Pins `nextInt(bound)` to `value` (bound 0 unpins): the draw is made, its result replaced (see `oracle.PinRandom`).
+    pub fn pin_next_int(&self, bound: i32, value: i32) {
+        self.pin.set((bound, value));
     }
 
     /// The internal 48-bit state (`Random.seed`'s value), for comparing with the original's.
@@ -48,6 +56,16 @@ impl JavaRandom {
 
     /// `nextInt(bound)`. Panics on `bound <= 0` where Java throws `IllegalArgumentException`.
     pub fn next_int_bounded(&self, bound: i32) -> i32 {
+        let r = self.next_int_unpinned(bound);
+        let (pb, pv) = self.pin.get();
+        if pb == bound {
+            pv
+        } else {
+            r
+        }
+    }
+
+    fn next_int_unpinned(&self, bound: i32) -> i32 {
         assert!(bound > 0, "bound must be positive");
         let mut r = self.next(31);
         let m = bound - 1;

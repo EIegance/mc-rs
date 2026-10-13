@@ -66,6 +66,8 @@ fn save_id(e: &Entity) -> &'static str {
             MobKind::Wolf => "Wolf",
             MobKind::Horse => "EntityHorse",
             MobKind::Villager => "Villager",
+            MobKind::IronGolem => "VillagerGolem",
+            MobKind::SnowGolem => "SnowMan",
         },
         Entity::Player(_) => panic!("a player is saved with its own data"),
     }
@@ -92,7 +94,7 @@ fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, 
         ("generic.followRange", l.follow_base, l.follow_mods.clone()),
     ];
     if let Some(d) = l.attack_damage {
-        all.push(("generic.attackDamage", d, Vec::new()));
+        all.push(("generic.attackDamage", d, l.attack_mods.clone()));
     }
     if kind == Some(MobKind::Zombie) {
         all.push(("zombie.spawnReinforcements", l.reinforcements, Vec::new()));
@@ -267,6 +269,7 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                         n.put("Offers", Nbt::Compound(crate::village::offers_to_nbt(o)));
                     }
                 }
+                MobKind::IronGolem => put_bool(&mut n, "PlayerCreated", c.living.golem_player_created),
                 _ => {}
             }
             if let Some(h) = &c.living.horse {
@@ -562,9 +565,11 @@ impl World {
                 b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
                 (Entity::Bat(b), py)
             }
-            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" => {
+            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" => {
                 let kind = match id.as_str() {
                     "Villager" => MobKind::Villager,
+                    "VillagerGolem" => MobKind::IronGolem,
+                    "SnowMan" => MobKind::SnowGolem,
                     "Chicken" => MobKind::Chicken,
                     "Pig" => MobKind::Pig,
                     "MushroomCow" => MobKind::MushroomCow,
@@ -665,11 +670,19 @@ impl World {
                             m.tame.collar = get_byte(n, "CollarColor").ok()? as i32 & 15;
                         }
                     }
+                    MobKind::IronGolem => m.living.golem_player_created = get_boolean(n, "PlayerCreated").ok()?,
                     MobKind::Zombie => {
-                        assert!(!get_boolean(n, "IsBaby").ok()? && !get_boolean(n, "IsVillager").ok()?, "baby and villager zombies are not ported");
-                        if n.contains("ConversionTime") {
-                            m.zombie_conversion = get_int(n, "ConversionTime").ok()?;
-                            assert!(m.zombie_conversion <= -1, "a converting zombie is not ported");
+                        // ZombieEntity.readCustomNbt: setBaby / setType / setConversionTime (the status event 16 reaches nobody: the
+                        // entity is not tracked yet)
+                        if get_boolean(n, "IsBaby").ok()? {
+                            self.zombie_set_baby(&mut m);
+                        }
+                        if get_boolean(n, "IsVillager").ok()? {
+                            m.zombie_villager = true;
+                        }
+                        if n.contains("ConversionTime") && get_int(n, "ConversionTime").ok()? > -1 {
+                            let time = get_int(n, "ConversionTime").ok()?;
+                            self.zombie_start_conversion(&mut m, time, false);
                         }
                     }
                     MobKind::Skeleton => {

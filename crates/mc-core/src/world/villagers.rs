@@ -47,20 +47,21 @@ impl World {
     }
 
     /// The entity ids of a class whose box meets `b`, in `getEntitiesOfType` order.
-    fn entities_of_class(&self, class: LookClass, b: &crate::entity::Aabb) -> Vec<u64> {
+    pub(super) fn entities_of_class(&self, class: LookClass, b: &crate::entity::Aabb) -> Vec<u64> {
         self.entities_in_box(None, b)
             .into_iter()
             .filter(|id| match (class, self.entity_map.get(id)) {
                 (LookClass::Player, Some(Entity::Player(_))) => true,
                 (LookClass::Villager, Some(Entity::PathMob(m))) => m.kind == MobKind::Villager,
                 (LookClass::Mob, Some(Entity::PathMob(_) | Entity::Bat(_))) => true,
+                (LookClass::IronGolem, Some(Entity::PathMob(m))) => m.kind == MobKind::IronGolem,
                 _ => false,
             })
             .collect()
     }
 
     /// `World.getNearestEntity(type, bounds, entity)`: the nearest but the entity itself (the last of equals).
-    fn nearest_entity_of_class(&self, e: &EntityBase, class: LookClass, b: &crate::entity::Aabb) -> Option<u64> {
+    pub(super) fn nearest_entity_of_class(&self, e: &EntityBase, class: LookClass, b: &crate::entity::Aabb) -> Option<u64> {
         let mut best = None;
         let mut best_d = f64::MAX;
         for id in self.entities_of_class(class, b) {
@@ -79,8 +80,17 @@ impl World {
 
     /// `Entity.squaredDistanceTo(entity)` of an entity in the world.
     fn sq_dist_to_id(&self, e: &EntityBase, id: u64) -> f64 {
-        let o = self.entity_map[&id].base();
-        sq_dist(e, o.x, o.y, o.z)
+        match self.entity_map.get(&id) {
+            Some(o) => {
+                let o = o.base();
+                sq_dist(e, o.x, o.y, o.z)
+            }
+            // an entity that left the world keeps its last position
+            None => {
+                let p = self.removed_positions.get(&id).unwrap_or_else(|| panic!("the position of entity {id}, which is gone, is not known"));
+                sq_dist(e, p.0, p.1, p.2)
+            }
+        }
     }
 
     // ---- goals
@@ -253,8 +263,7 @@ impl World {
                 *mate = Some(m);
                 matches!(self.entity_map.get(&m), Some(Entity::PathMob(o)) if o.age == 0)
             }
-            // an adult never follows; a child needs daylight and an iron golem (none exist in the port)
-            Goal::FollowGolem => false,
+            Goal::FollowGolem { .. } | Goal::MoveTowardsTarget { .. } | Goal::IronGolemLook { .. } => self.golem_goal_can_start(e, l, goal, ax),
             Goal::FormCaravan { target, .. } => {
                 if ax.age >= 0 {
                     return false;
@@ -341,7 +350,7 @@ impl World {
             }
             Goal::LongDoorInteract { should_close, ticks_left, should_stop, .. } => *should_close && *ticks_left > 0 && !*should_stop,
             Goal::VillagerMating { village, breed_timer, .. } => *breed_timer >= 0 && self.mating_village_valid(village.expect("started with a village")) && ax.age == 0,
-            Goal::FollowGolem => unreachable!("never starts"),
+            Goal::FollowGolem { .. } | Goal::MoveTowardsTarget { .. } | Goal::IronGolemLook { .. } => self.golem_goal_should_continue(e, nav, goal),
             Goal::FormCaravan { countdown, .. } => *countdown > 0,
             Goal::LookAtEntity { range, target, look_time, .. } => {
                 let t = target.expect("started with a target");
@@ -410,6 +419,7 @@ impl World {
                 *countdown = 1000;
             }
             Goal::LookAtEntity { look_time, .. } => *look_time = 40 + l.random.next_int_bounded(40),
+            Goal::FollowGolem { .. } | Goal::MoveTowardsTarget { .. } | Goal::IronGolemLook { .. } => self.golem_goal_start(e, l, nav, goal, ax),
             other => unreachable!("{other:?} never starts"),
         }
     }
@@ -436,7 +446,8 @@ impl World {
                     self.door_update_open_state(x, y, z, false);
                 }
             }
-            Goal::WanderThroughVillage { .. } | Goal::FollowGolem => {}
+            Goal::WanderThroughVillage { .. } => {}
+            Goal::FollowGolem { .. } | Goal::MoveTowardsTarget { .. } | Goal::IronGolemLook { .. } => self.golem_goal_stop(e, nav, goal, ax),
             Goal::WanderThroughVillageAtNight { next_door, visited, .. } => {
                 let d = next_door.expect("started with a door");
                 let door = &self.villages.doors[d];
@@ -462,9 +473,6 @@ impl World {
         match goal {
             Goal::FleeZombie { target, slow, fast, .. } => {
                 let t = target.expect("active with a target");
-                if !self.entity_map.contains_key(&t) {
-                    panic!("a zombie that left the world while a villager flees it is not ported");
-                }
                 nav.speed = if self.sq_dist_to_id(e, t) < 49.0 { *fast } else { *slow };
             }
             Goal::RestrictOpenDoor { door } => {
@@ -516,7 +524,8 @@ impl World {
                 look.look_at(x, y + eye as f64, z, 10.0, ax.pitch_speed());
                 *look_time -= 1;
             }
-            Goal::StopFollowingCustomer | Goal::StayIndoors { .. } | Goal::WanderThroughVillage { .. } | Goal::WanderThroughVillageAtNight { .. } | Goal::FollowGolem => {}
+            Goal::FollowGolem { .. } | Goal::MoveTowardsTarget { .. } | Goal::IronGolemLook { .. } => self.golem_goal_tick(e, l, nav, look, goal, ax),
+            Goal::StopFollowingCustomer | Goal::StayIndoors { .. } | Goal::WanderThroughVillage { .. } | Goal::WanderThroughVillageAtNight { .. } => {}
             other => unreachable!("{other:?} is not a villager goal"),
         }
     }
@@ -561,6 +570,7 @@ impl World {
             self.villages.mark_for_update(fx, fy, fz);
             ax.vil.divider = 70 + l.random.next_int_bounded(50);
             ax.vil.village = self.villages.nearest_village(fx, fy, fz, 32);
+            l.village = ax.vil.village;
             match ax.vil.village {
                 None => ax.vil.home_radius = -1.0,
                 Some(v) => {
@@ -734,15 +744,21 @@ impl World {
             }
         }
         if ticks % 30 == 0 {
-            // updateIronGolemCount: no iron golems exist in the port
-            self.villages.arena[v].golems = 0;
+            // updateIronGolemCount
+            let (c, r) = (self.villages.arena[v].center, self.villages.arena[v].radius);
+            let b = crate::entity::Aabb::new((c.0 - r) as f64, (c.1 - 4) as f64, (c.2 - r) as f64, (c.0 + r) as f64, (c.1 + 4) as f64, (c.2 + r) as f64);
+            let n = self.entities_in_box(None, &b).into_iter().filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(m)) if m.kind == MobKind::IronGolem)).count();
+            self.villages.arena[v].golems = n as i32;
         }
         let village = &self.villages.arena[v];
         let want = village.population_size / 10;
         if village.golems < want && village.doors.len() > 20 && self.random.next_int_bounded(7000) == 0 {
             let c = self.villages.arena[v].center;
-            if self.iron_golem_spawn_pos(v, floor_d(c.0 as f64), floor_d(c.1 as f64), floor_d(c.2 as f64), 2, 4, 2).is_some() {
-                panic!("an iron golem spawning in a village is not ported");
+            if let Some((x, y, z)) = self.iron_golem_spawn_pos(v, floor_d(c.0 as f64), floor_d(c.1 as f64), floor_d(c.2 as f64), 2, 4, 2) {
+                // new IronGolemEntity(world), setPosition, addEntity
+                let g = self.new_iron_golem(x as f64, y as f64, z as f64);
+                self.add_entity(Entity::PathMob(g));
+                self.villages.arena[v].golems += 1;
             }
         }
     }

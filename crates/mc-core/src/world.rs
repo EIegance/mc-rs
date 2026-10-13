@@ -27,6 +27,9 @@ mod village_blocks;
 mod villagers;
 mod trade;
 mod tick;
+mod siege;
+mod golems;
+mod zombies;
 mod drops;
 mod entities;
 mod chunk_cache;
@@ -495,8 +498,15 @@ pub struct World {
     pub identity_override: Option<HashMap<(i32, i32), i32>>,
     /// `LeavesBlock.decayRegion` (32^3, the block object's: kept between calls, even when stale).
     decay_region: Vec<i32>,
-    /// `VillageSiege.state` (0 none, 1 a siege may start, 2 not tonight).
-    siege_state: i32,
+    /// `VillageSiege`.
+    pub siege: siege::Siege,
+    /// The names of the players by entity id (refreshed every tick: a player out of the map while its packet is handled).
+    pub player_names: HashMap<u64, String>,
+    /// The Random of the zombie that is killing something, lent to the world for `ZombieEntity.onKill`.
+    killer_random: Option<mc_jvm::JavaRandom>,
+    /// Where the entities that left the world were (a goal keeps its target after it is removed: `squaredDistanceTo` still
+    /// reads the dead object's position).
+    pub(super) removed_positions: HashMap<u64, (f64, f64, f64)>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: std::collections::HashSet<(i32, i32)>,
     /// The shared state of the `FlowingLiquidBlock` objects (water 0, lava 1): `adjacentSources`, `spread`,
@@ -622,8 +632,10 @@ impl World {
             day_time: 0,
             weather: Weather::default(),
             ambient_darkness: 0,
-            // VillageSiege.state starts at -1: until the first daylight tick resets it to 0, no midnight draw happens
-            siege_state: -1,
+            siege: siege::Siege::default(),
+            player_names: HashMap::new(),
+            killer_random: None,
+            removed_positions: HashMap::new(),
             decay_region: Vec::new(),
             xp_dropped: 0,
             players: Vec::new(),

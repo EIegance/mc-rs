@@ -55,7 +55,7 @@ impl World {
                 dmg *= 1.5f32;
             }
             let total = dmg + extra;
-            let attacker = Attacker { id: p.base.id, x: p.base.x, z: p.base.z, player: true };
+            let attacker = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true };
             let hit = match &mut t {
                 Entity::PathMob(m) => {
                     if m.kind == MobKind::Enderman {
@@ -77,7 +77,7 @@ impl World {
                         }
                         hit
                     } else {
-                    if !matches!(m.kind, MobKind::Squid | MobKind::Slime) {
+                    if !matches!(m.kind, MobKind::Squid | MobKind::Slime | MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem) {
                         // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
                         m.fast_movement_cooldown = 60;
                         m.in_love = 0;
@@ -223,7 +223,6 @@ impl World {
         if kind == MobKind::Sheep && held == Some(359) && sheep_shearable {
             self.sheep_shear(p, target, sel);
         }
-        let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&target) else { unreachable!("the target") };
         let breeding = held.is_some_and(|id| match kind {
             MobKind::Pig => id == 391,
             MobKind::Chicken => matches!(id, 295 | 361 | 362 | 372),
@@ -232,7 +231,10 @@ impl World {
             _ => false,
         });
         assert!(!(kind == MobKind::Sheep && held == Some(351)), "dyeing a sheep is not ported");
-        assert!(!(kind == MobKind::Zombie && held == Some(322)), "curing a zombie villager is not ported");
+        if kind == MobKind::Zombie && held == Some(322) && self.zombie_interact(p, target, sel) {
+            return;
+        }
+        let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&target) else { unreachable!("the target") };
         if breeding && m.age == 0 && m.in_love <= 0 {
             if !creative {
                 let st = p.inventory.items[sel].as_mut().expect("held");
@@ -309,36 +311,52 @@ impl World {
             return true;
         }
         assert!(matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Enderman), "a {kind:?} attacking is not ported");
-        // the ATTACK_DAMAGE attribute: the base plus the held weapon's modifiers (operation 0)
-        let mut value = l.attack_damage.expect("a monster has an attack damage");
-        for m in &l.attack_mods {
-            assert!(m.operation == 0, "an attack damage modifier of operation {} is not ported", m.operation);
-            value += m.amount;
-        }
-        let mut amount = value as f32;
-        let Some(Entity::Player(pl)) = self.entity_map.get(&target) else { panic!("a monster attacking something but a player is not ported") };
-        // the target is living (a player: no mob type): the held item's damage enchantments and knockback
+        // the ATTACK_DAMAGE attribute: the base plus the modifiers (the held weapon's, Weakness and Strength)
+        let mut amount = l.attack_damage_value().expect("a monster has an attack damage") as f32;
         let held = l.equipment[0].as_ref();
-        amount += super::monsters::ench_extra_damage(held, 0);
-        let knockback = super::monsters::ench_level(held, 19);
-        assert!(super::monsters::ench_level(held, 20) == 0, "fire aspect on a mob's weapon is not ported");
-        // the player is in the map (the world's entity tick): damage a copy of it and put it back
-        let mut p = pl.clone();
-        let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Mob { id: e.id, x: e.x, z: e.z }, amount);
-        if hit {
-            if knockback > 0 {
-                let a = e.yaw * std::f32::consts::PI / 180.0f32;
-                p.base.velocity_x += (-crate::math_helper::sin(a) * knockback as f32 * 0.5f32) as f64;
-                p.base.velocity_y += 0.1;
-                p.base.velocity_z += (crate::math_helper::cos(a) * knockback as f32 * 0.5f32) as f64;
-                p.base.velocity_dirty = true;
-                e.velocity_x *= 0.6;
-                e.velocity_z *= 0.6;
+        let hit = match self.entity_map.get(&target) {
+            Some(Entity::Player(pl)) => {
+                // the target is living (a player: no mob type): the held item's damage enchantments and knockback
+                amount += super::monsters::ench_extra_damage(held, 0);
+                let knockback = super::monsters::ench_level(held, 19);
+                assert!(super::monsters::ench_level(held, 20) == 0, "fire aspect on a mob's weapon is not ported");
+                // the player is in the map (the world's entity tick): damage a copy of it and put it back
+                let mut p = pl.clone();
+                let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Mob { id: e.id, x: e.x, z: e.z }, amount);
+                if hit {
+                    if knockback > 0 {
+                        let a = e.yaw * std::f32::consts::PI / 180.0f32;
+                        p.base.velocity_x += (-crate::math_helper::sin(a) * knockback as f32 * 0.5f32) as f64;
+                        p.base.velocity_y += 0.1;
+                        p.base.velocity_z += (crate::math_helper::cos(a) * knockback as f32 * 0.5f32) as f64;
+                        p.base.velocity_dirty = true;
+                        e.velocity_x *= 0.6;
+                        e.velocity_z *= 0.6;
+                    }
+                    // ThornsEnchantment.applyDamageWildcard: a thorns level on the player's armour draws
+                    assert!(p.inventory.armor.iter().all(|s| super::monsters::ench_level(s.as_ref(), 7) == 0), "thorns on a mob's target is not ported");
+                }
+                self.entity_map.insert(target, Entity::Player(p));
+                hit
             }
-            // ThornsEnchantment.applyDamageWildcard: a thorns level on the player's armour draws
-            assert!(p.inventory.armor.iter().all(|s| super::monsters::ench_level(s.as_ref(), 7) == 0), "thorns on a mob's target is not ported");
-        }
-        self.entity_map.insert(target, Entity::Player(p));
+            Some(Entity::PathMob(m)) => {
+                let target_kind = m.kind;
+                amount += super::monsters::ench_extra_damage(held, super::monsters::mob_type_of(Some(target_kind)));
+                assert!(super::monsters::ench_level(held, 19) == 0 && super::monsters::ench_level(held, 20) == 0, "knockback and fire aspect on a mob's weapon hitting a mob are not ported");
+                assert!(m.living.equipment.iter().all(|s| super::monsters::ench_level(s.as_ref(), 7) == 0), "thorns on a mob is not ported");
+                let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false };
+                // ZombieEntity.onKill draws from the zombie's own Random while the victim dies: lend it to the world
+                if kind == MobKind::Zombie {
+                    self.killer_random = Some(std::mem::replace(&mut l.random, mc_jvm::JavaRandom::new(0)));
+                }
+                let hit = self.mob_deal_damage(attacker, target, amount);
+                if kind == MobKind::Zombie {
+                    l.random = self.killer_random.take().expect("lent");
+                }
+                hit
+            }
+            other => panic!("a monster attacking {other:?} is not ported"),
+        };
         if kind == MobKind::Zombie && hit && l.equipment[0].is_none() && e.on_fire_timer > 0 && l.random.next_float() < self.difficulty as f32 * 0.3f32 {
             panic!("a burning zombie setting its target on fire is not ported");
         }

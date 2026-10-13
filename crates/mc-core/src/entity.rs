@@ -539,8 +539,13 @@ pub enum Goal {
     WanderThroughVillage { speed: f64, target: (f64, f64, f64) },
     /// `VillagerMatingGoal`.
     VillagerMating { mate: Option<u64>, village: Option<usize>, breed_timer: i32 },
-    /// `FollowGolemGoal` (no iron golems exist in the port: it never starts).
-    FollowGolem,
+    /// `FollowGolemGoal(villager)`: the golem that holds out its rose (an entity id), the tick of its look timer at which the
+    /// villager sets off, whether it follows.
+    FollowGolem { golem: Option<u64>, golem_looking_ticks: i32, following: bool },
+    /// `GoToEntityTargetGoal(golem, speed, maxDistance)` (`MoveTowardsTarget`): the attack target and the spot found.
+    MoveTowardsTarget { speed: f64, max_distance: f32, target: Option<u64>, pos: (f64, f64, f64) },
+    /// `IronGolemLookGoal`: the villager and the countdown.
+    IronGolemLook { villager: Option<u64>, countdown: i32 },
     /// `FormCaravanGoal(villager, speed)`.
     FormCaravan { speed: f64, target: Option<u64>, countdown: i32 },
     /// `LookAtEntityGoal` / `GoToEntityGoal` (controls 3) / `LookAtCustomerGoal`: the class looked for, the range, the chance,
@@ -557,6 +562,8 @@ pub enum LookClass {
     Mob,
     /// The villager's customer (`LookAtCustomerGoal`).
     Customer,
+    /// `IronGolemEntity`.
+    IronGolem,
 }
 
 impl Goal {
@@ -572,7 +579,9 @@ impl Goal {
                 | Goal::WanderThroughVillage { .. }
                 | Goal::WanderThroughVillageAtNight { .. }
                 | Goal::VillagerMating { .. }
-                | Goal::FollowGolem
+                | Goal::FollowGolem { .. }
+                | Goal::MoveTowardsTarget { .. }
+                | Goal::IronGolemLook { .. }
                 | Goal::FormCaravan { .. }
                 | Goal::LookAtEntity { .. }
         )
@@ -599,7 +608,8 @@ impl Goal {
             Goal::FleeZombie { .. } | Goal::StayIndoors { .. } | Goal::WanderThroughVillage { .. } | Goal::FormCaravan { .. } => 1,
             Goal::StopFollowingCustomer => 5,
             Goal::RestrictOpenDoor { .. } | Goal::LongDoorInteract { .. } => 0,
-            Goal::VillagerMating { .. } | Goal::FollowGolem => 3,
+            Goal::VillagerMating { .. } | Goal::FollowGolem { .. } | Goal::IronGolemLook { .. } => 3,
+            Goal::MoveTowardsTarget { .. } => 1,
             Goal::LookAtEntity { controls, .. } => *controls,
         }
     }
@@ -611,6 +621,8 @@ pub enum TargetKind {
     Player,
     Villager,
     Sheep,
+    /// `MobEntity` filtered by `Monster.FILTER` (a golem's).
+    Monster,
 }
 
 /// A goal of the target selector (`targetSelector`; all have control bits 1): `TrackTargetGoal`'s state
@@ -627,6 +639,11 @@ pub enum TargetGoal {
     AttackWithOwner { last_time: i32, target: Option<u64>, time_without_visibility: i32 },
     /// `OwnerHurtGoal`: what the owner attacked last; `ownerLastAttackedTime`.
     OwnerHurt { last_time: i32, target: Option<u64>, time_without_visibility: i32 },
+    /// `ActiveTargetGoal<MobEntity>(mob, MobEntity.class, 0, checkVisibility, checkCanNavigate, Monster.FILTER)` (a golem's) with
+    /// `TrackTargetGoal`'s `canNavigateFlag` / `checkCanNavigateCooldown`.
+    ActiveMonster { check_visibility: bool, check_can_navigate: bool, target: Option<u64>, time_without_visibility: i32, nav_flag: i32, nav_cooldown: i32 },
+    /// `TrackIronGolemTargetGoal` (`checkCanNavigate` true).
+    TrackIronGolem { target: Option<u64>, time_without_visibility: i32, nav_flag: i32, nav_cooldown: i32 },
 }
 
 /// The target selector: the same `GoalSelector.tick` logic over [`TargetGoal`]s.
@@ -668,6 +685,10 @@ pub enum MobKind {
     Horse,
     /// `VillagerEntity` (120).
     Villager,
+    /// `IronGolemEntity` (99).
+    IronGolem,
+    /// `SnowGolemEntity` (97).
+    SnowGolem,
 }
 
 /// The tameable state of a wolf (`TameableEntity`, `WolfEntity`): the synced data 16 flags (1 sitting, 2 angry, 4
@@ -1034,6 +1055,10 @@ pub enum Loot {
     Slime { size: i32 },
     /// `nextInt(2)` ender pearls.
     Enderman,
+    /// `IronGolemEntity.dropItems`: `nextInt(3)` poppies, `3 + nextInt(3)` iron ingots.
+    IronGolem,
+    /// `SnowGolemEntity.dropItems`: `nextInt(16)` snowballs.
+    SnowGolem,
     /// A horse's drop (`getDropItem` with its draw by the type, then `nextInt(3)` of them).
     Horse,
 }
@@ -1092,8 +1117,15 @@ pub struct LivingBase {
     pub eye_factor: f32,
     /// A wolf's `takeDamage`: `sitGoal.setEnabledWithOwner(false)`, and a non-player attacker's damage is halved.
     pub is_wolf: bool,
-    /// A villager (its attacker and death hooks are not ported).
+    /// A villager.
     pub is_villager: bool,
+    /// An iron golem (its collisions with monsters pick an attack target; kept in `push_attack_target`).
+    pub is_iron_golem: bool,
+    pub push_attack_target: Option<u64>,
+    /// `VillagerEntity.village` / `IronGolemEntity.village` (an arena index; kept by the village lookup of their AI tick).
+    pub village: Option<usize>,
+    /// `IronGolemEntity.isPlayerCreated()` (synced data 16 bit 1).
+    pub golem_player_created: bool,
     pub sit_enabled: bool,
     /// `getStuckArrows()` (synced data 9, a byte) and `arrowDespawnTimer`.
     pub stuck_arrows: i32,
@@ -1199,6 +1231,8 @@ pub struct LivingBase {
     /// `playStepSound`: the kind's own sound (0.15, pitch 1), or None for the block's (`Entity.playStepSound`). Only
     /// mobs and players send it (`sends_sounds`; a player's to the others only).
     pub step_sound: Option<&'static str>,
+    /// The volume of the kind's own step sound (0.15; an iron golem's 1.0).
+    pub step_volume: f32,
     pub sends_sounds: bool,
     pub checks_fall: bool,
     /// `PlayerEntity.sleeping` (players only): `isDead()` for the movement input, and no suffocation.
@@ -1218,6 +1252,23 @@ pub struct LivingBase {
 }
 
 impl LivingBase {
+    /// The `ATTACK_DAMAGE` attribute's value (`computeValue`) of a monster.
+    pub fn attack_damage_value(&self) -> Option<f64> {
+        let d = self.attack_damage?;
+        let mut base = d;
+        for m in self.attack_mods.iter().filter(|m| m.operation == 0) {
+            base += m.amount;
+        }
+        let mut r = base;
+        for m in self.attack_mods.iter().filter(|m| m.operation == 1) {
+            r += base * m.amount;
+        }
+        for m in self.attack_mods.iter().filter(|m| m.operation == 2) {
+            r *= 1.0 + m.amount;
+        }
+        Some(r.max(0.0))
+    }
+
     /// The `MOVEMENT_SPEED` attribute's value (`computeValue`): the base plus the modifiers of operation 0, then
     /// operation 1 (times the base) and operation 2 (multiplying the total).
     pub fn speed_attribute(&self) -> f64 {
@@ -1301,6 +1352,10 @@ impl LivingBase {
             eye_factor: 0.85f32,
             is_wolf: false,
             is_villager: false,
+            is_iron_golem: false,
+            push_attack_target: None,
+            village: None,
+            golem_player_created: false,
             sit_enabled: false,
             stuck_arrows: 0,
             arrow_despawn_timer: 0,
@@ -1374,6 +1429,7 @@ impl LivingBase {
             has_ambient_sound: true,
             makes_steps: true,
             step_sound: None,
+            step_volume: 0.15f32,
             sends_sounds: false,
             checks_fall: true,
             sleeping: false,

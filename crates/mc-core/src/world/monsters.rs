@@ -658,7 +658,7 @@ impl World {
     }
 
     /// `ZombieEntity.setBaby(true)`: synced data 12 and the baby speed boost (operation 1, 0.5).
-    fn zombie_set_baby(&mut self, m: &mut PathMob) {
+    pub fn zombie_set_baby(&mut self, m: &mut PathMob) {
         m.zombie_baby = true;
         m.living.baby = true;
         m.living.speed_mods.retain(|x| x.id != BABY_SPEED_ID);

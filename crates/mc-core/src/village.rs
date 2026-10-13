@@ -539,6 +539,11 @@ pub struct VillagerState {
     /// `PathFinderMobEntity.pos` / `villageRadius` (-1: unrestricted).
     pub home: (i32, i32, i32),
     pub home_radius: f32,
+    /// An iron golem's fields (`IronGolemEntity`): the village lookup countdown (`mobTickCooldown`), `attackTicksLeft`,
+    /// `lookingAtVillagerTicksLeft`; its village is `village`.
+    pub golem_cooldown: i32,
+    pub golem_attack_ticks: i32,
+    pub golem_looking_ticks: i32,
 }
 
 impl Default for VillagerState {
@@ -559,6 +564,9 @@ impl Default for VillagerState {
             trade_offer_size: 0.0,
             home: (0, 0, 0),
             home_radius: -1.0,
+            golem_cooldown: 0,
+            golem_attack_ticks: 0,
+            golem_looking_ticks: 0,
         }
     }
 }
