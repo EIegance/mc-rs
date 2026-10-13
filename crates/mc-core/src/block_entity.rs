@@ -209,8 +209,9 @@ pub enum BlockEntity {
     Note { note: i8, powered: bool },
     /// `SkullBlockEntity`.
     Skull { skull_type: i32, rotation: i32, extra_type: JString },
-    /// `BeaconBlockEntity`.
-    Beacon { levels: i32, primary: i32, secondary: i32 },
+    /// `BeaconBlockEntity`: `levels` (-1 until the first `updateLevels`), the effects chosen, `active` (sky access and a
+    /// pyramid), the one payment slot and the custom name (the last two are not saved).
+    Beacon { levels: i32, primary: i32, secondary: i32, active: bool, inventory: Option<ItemStack>, custom_name: Option<String> },
     /// `CommandBlockBlockEntity` ("Control").
     Command { command: JString, success_count: i32, name: JString },
     /// `ComparatorBlockEntity`: the output signal.
@@ -263,7 +264,7 @@ impl BlockEntity {
             63 | 68 => Some(BlockEntity::Sign { lines: std::array::from_fn(|_| JString::new()), editable: true, player: None }),
             25 => Some(BlockEntity::Note { note: 0, powered: false }),
             144 => Some(BlockEntity::Skull { skull_type: 0, rotation: 0, extra_type: JString::new() }),
-            138 => Some(BlockEntity::Beacon { levels: -1, primary: 0, secondary: 0 }),
+            138 => Some(BlockEntity::Beacon { levels: -1, primary: 0, secondary: 0, active: false, inventory: None, custom_name: None }),
             137 => Some(BlockEntity::Command { command: JString::new(), success_count: 0, name: JString::from("@") }),
             149 | 150 => Some(BlockEntity::Comparator(0)),
             116 => Some(BlockEntity::EnchantTable(None)),
@@ -325,7 +326,7 @@ impl BlockEntity {
                 nbt.put("Rot", Nbt::Byte((*rotation & 0xFF) as u8 as i8));
                 nbt.put("ExtraType", Nbt::String(extra_type.clone()));
             }
-            BlockEntity::Beacon { levels, primary, secondary } => {
+            BlockEntity::Beacon { levels, primary, secondary, .. } => {
                 nbt.put("Primary", Nbt::Int(*primary));
                 nbt.put("Secondary", Nbt::Int(*secondary));
                 nbt.put("Levels", Nbt::Int(*levels));

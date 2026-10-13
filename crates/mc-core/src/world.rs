@@ -75,6 +75,7 @@ mod vehicles;
 mod boats;
 mod hanging;
 mod anvil;
+mod beacon;
 mod pig_ride;
 mod horse_ride;
 pub use vehicles::is_rail;

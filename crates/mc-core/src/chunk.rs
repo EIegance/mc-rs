@@ -753,7 +753,14 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
             let extra_type = if t.contains("ExtraType") { get_string(t, "ExtraType")? } else { mc_jvm::JString::new() };
             BlockEntity::Skull { skull_type, rotation, extra_type }
         }
-        "Beacon" => BlockEntity::Beacon { primary: get_int(t, "Primary")?, secondary: get_int(t, "Secondary")?, levels: get_int(t, "Levels")? },
+        "Beacon" => BlockEntity::Beacon {
+            primary: get_int(t, "Primary")?,
+            secondary: get_int(t, "Secondary")?,
+            levels: get_int(t, "Levels")?,
+            active: false,
+            inventory: None,
+            custom_name: None,
+        },
         "Control" => {
             let command = get_string(t, "Command")?;
             let success_count = get_int(t, "SuccessCount")?;

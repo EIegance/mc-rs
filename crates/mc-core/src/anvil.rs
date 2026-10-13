@@ -77,7 +77,7 @@ pub fn has_custom_hover_name(s: &ItemStack) -> bool {
 }
 
 /// `ItemStack.getHoverName()` where the stack has a custom name.
-fn custom_hover_name(s: &ItemStack) -> Option<String> {
+pub fn custom_hover_name(s: &ItemStack) -> Option<String> {
     s.nbt.as_ref().and_then(|t| t.get_compound("display")).and_then(|d| d.get_string("Name")).map(|n| n.to_string())
 }
 

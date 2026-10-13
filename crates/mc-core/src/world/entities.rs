@@ -404,7 +404,8 @@ impl World {
                     crate::block_entity::BlockEntity::Chest(_) => {}
                     // hoppers tick for real (tick_be_list)
                     crate::block_entity::BlockEntity::Hopper(_) => {}
-                    crate::block_entity::BlockEntity::Beacon { .. } => panic!("a beacon's tick (pyramid scan, effects) is not ported"),
+                    // beacons tick for real (tick_be_list)
+                    crate::block_entity::BlockEntity::Beacon { .. } => {}
                     // brewing stands tick for real (tick_be_list)
                     crate::block_entity::BlockEntity::BrewingStand(_) => {}
                     // furnaces tick for real (tick_be_list)

@@ -95,6 +95,13 @@ impl Net {
             if let Some(parts) = &chest {
                 menu.grid = w.chest_contents(parts);
             }
+            // a beacon menu works on the beacon's payment slot
+            let beacon = if let MenuKind::Beacon(x, y, z) = menu.kind { Some((x, y, z)) } else { None };
+            if let Some((x, y, z)) = beacon {
+                if let Some((item, ..)) = w.beacon_state(x, y, z) {
+                    menu.grid = vec![item];
+                }
+            }
             // an ender chest menu works on the player's own ender chest inventory
             let ender = matches!(menu.kind, MenuKind::EnderChest(..));
             if ender {
@@ -138,6 +145,10 @@ impl Net {
             }
             if ender {
                 p.ender_items = menu.grid.clone();
+            }
+            if let Some((x, y, z)) = beacon {
+                let item = menu.grid[0].clone();
+                w.beacon_store(x, y, z, item);
             }
             if let Some((x, y, z)) = furnace {
                 let items = menu.grid.clone();
@@ -324,6 +335,11 @@ impl Net {
             }
             if let MenuKind::EnderChest(..) = m.kind {
                 m.grid = p.ender_items.clone();
+            }
+            if let MenuKind::Beacon(x, y, z) = m.kind {
+                if let Some((item, ..)) = world.beacon_state(x, y, z) {
+                    m.grid = vec![item];
+                }
             }
             if let MenuKind::Furnace(x, y, z) = m.kind {
                 if let Some((items, ..)) = world.furnace_state(x, y, z) {
@@ -684,6 +700,65 @@ impl Net {
         self.menu_update_listeners(world, idx);
     }
 
+    /// `MC|Beacon`: the two effects the client chose, for a beacon menu: the payment slot gives one item up (`removeItem(1)`),
+    /// the beacon takes the effects (`setPrimaryEffect`, `setSecondaryEffect`, `markDirty`). A payload that is not two ints
+    /// prints a stack trace and does nothing.
+    pub(crate) fn beacon_payload(&mut self, world: &mut World, idx: usize, data: Option<&[u8]>) {
+        let eid = self.players[idx].eid;
+        let open = match &world.entity_map[&eid] {
+            Entity::Player(p) => match p.open_menu.as_ref().map(|m| &m.kind) {
+                Some(MenuKind::Beacon(x, y, z)) => Some((*x, *y, *z)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((x, y, z)) = open else { return };
+        let Some(d) = data.filter(|d| d.len() >= 8) else { return };
+        let primary = i32::from_be_bytes([d[0], d[1], d[2], d[3]]);
+        let secondary = i32::from_be_bytes([d[4], d[5], d[6], d[7]]);
+        let mut has = false;
+        self.with_menu(world, idx, |m| {
+            has = m.beacon_take_payment();
+        });
+        if has {
+            world.beacon_choose(x, y, z, primary, secondary);
+            self.drain_entity_events(world);
+        }
+    }
+
+    /// `ServerPlayerEntity.openBeaconMenu(beacon)`: `OpenInventoryMenu` (type 7, the beacon's name, 1 slot, a custom name
+    /// or not), the menu, `addListener` (the slots and cursor, the changed slots, then the levels and the two effects as
+    /// window properties 0..2).
+    pub(crate) fn open_beacon(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        // (vanilla replaces the open menu without closing it: its cursor and syncing would carry over)
+        assert!(self.players[idx].open_id == 0, "opening a beacon menu over an open menu is not ported");
+        let Some((item, levels, primary, secondary, name)) = world.beacon_state(pos.0, pos.1, pos.2) else { return };
+        let tick = self.ticks;
+        let sp = &mut self.players[idx];
+        sp.menu_counter = sp.menu_counter % 100 + 1;
+        let id = sp.menu_counter;
+        // BeaconBlockEntity.getInventoryName / hasCustomName: a name of at least one character
+        let named = name.as_ref().filter(|n| !n.is_empty());
+        let display = named.cloned().unwrap_or_else(|| "container.beacon".to_string());
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 7, displayName: mc_net::JString::from(display.as_str()), size: 1, hasCustomName: named.is_some(), ownerId: 0 });
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |_w, p| {
+            let mut m = PlayerMenu::new(MenuKind::Beacon(pos.0, pos.1, pos.2));
+            m.grid = vec![item];
+            p.open_menu = Some(m);
+        });
+        let sp = &mut self.players[idx];
+        sp.own_synced = sp.menu_synced;
+        sp.menu_synced = true;
+        sp.open_id = id;
+        sp.open_tracked = vec![None; 37];
+        self.send_menu_contents(world, idx);
+        self.menu_update_listeners(world, idx);
+        for (k, v) in [levels, primary, secondary].into_iter().enumerate() {
+            self.send(idx, tick, &mc_net::packets_gen::InventoryMenuData { menuId: id, dataId: k as i32, value: v });
+        }
+    }
+
     /// `MC|ItemName`: `AnvilMenu.setItemName(name)` for the name the client typed (`new String(data)` without the invalid
     /// characters; more than 30 characters are ignored; no data is the empty name), if the player's menu is an anvil's.
     pub(crate) fn anvil_item_name(&mut self, world: &mut World, idx: usize, data: Option<&[u8]>) {
@@ -785,6 +860,11 @@ impl Net {
             Some(MenuKind::Hopper(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 154 && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
+            }
+            // BeaconBlockEntity.isValid: its block entity is still there, within 8
+            Some(MenuKind::Beacon(x, y, z)) => {
+                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                world.get_block(x, y, z) == 138 && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // AnvilMenu.isValid: the block is still an anvil, within 8
             Some(MenuKind::Anvil(x, y, z)) => {

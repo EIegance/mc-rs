@@ -49,6 +49,7 @@ impl Kind {
             MenuKind::Brewing(..) => Kind::Brewing,
             MenuKind::EnderChest(..) => Kind::Chest { rows: 3 },
             MenuKind::Anvil(..) => panic!("the anvil screen is not ported"),
+            MenuKind::Beacon(..) => panic!("the beacon screen is not ported"),
         }
     }
 

@@ -1,0 +1,148 @@
+//! `BeaconBlockEntity` (D164): every 80 ticks the pyramid under the beacon is measured (`updateLevels`: sky access above,
+//! up to four layers of emerald, gold, diamond and iron blocks) and the effects are spread over the players within
+//! `levels * 10 + 10`; the effects a player may choose (`setPrimaryEffect` / `setSecondaryEffect`); `BeaconBlock.use`
+//! and the beacon menu's payment slot (the beacon's own inventory).
+//!
+//! Not ported (panics): jump boost as a beacon effect (the status effect is not ported).
+
+use super::*;
+use crate::block_entity::BlockEntity;
+use crate::entity::{Aabb, EffectInstance, Entity};
+
+/// `BeaconBlockEntity.EFFECTS`: the effects of each pyramid row.
+const EFFECTS: [&[i32]; 4] = [&[1, 3], &[11, 8], &[5], &[10]];
+
+impl World {
+    fn beacon_entity(&mut self, x: i32, y: i32, z: i32) -> Option<&mut BlockEntity> {
+        match self.get_block_entity(x, y, z) {
+            Some(be @ BlockEntity::Beacon { .. }) => Some(be),
+            _ => None,
+        }
+    }
+
+    /// `BeaconBlockEntity.tick()`.
+    pub(super) fn beacon_tick(&mut self, x: i32, y: i32, z: i32) {
+        if self.time % 80 == 0 {
+            self.beacon_update_levels(x, y, z);
+            self.beacon_spread_effects(x, y, z);
+        }
+    }
+
+    /// `updateLevels()`: no sky access above means inactive with 0 levels; else the layers below (a full square of the
+    /// four materials at distance `i` around the column, to four) are counted.
+    fn beacon_update_levels(&mut self, x: i32, y: i32, z: i32) {
+        let (active, levels) = if !self.has_sky_access(x, y + 1, z) {
+            (false, 0)
+        } else {
+            let mut levels = 0;
+            let mut i = 1;
+            while i <= 4 {
+                let ly = y - i;
+                if ly < 0 {
+                    break;
+                }
+                let mut ok = true;
+                let mut bx = x - i;
+                while bx <= x + i && ok {
+                    for bz in z - i..=z + i {
+                        let b = self.get_block(bx, ly, bz);
+                        if b != 133 && b != 41 && b != 57 && b != 42 {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    bx += 1;
+                }
+                if !ok {
+                    break;
+                }
+                levels = i;
+                i += 1;
+            }
+            // (the loop's update clause runs after each full layer: `levels = i++`; a failed layer leaves the count)
+            (levels > 0, levels)
+        };
+        if let Some(BlockEntity::Beacon { levels: l, active: a, .. }) = self.beacon_entity(x, y, z) {
+            *l = levels;
+            *a = active;
+        }
+    }
+
+    /// `spreadEffects()`: the primary effect for every player in range (amplifier 1 when the secondary is the same at
+    /// four levels), the secondary for the players too when it is another one.
+    fn beacon_spread_effects(&mut self, x: i32, y: i32, z: i32) {
+        let Some(BlockEntity::Beacon { levels, primary, secondary, active, .. }) = self.beacon_entity(x, y, z).cloned() else { return };
+        if !(active && levels > 0 && primary > 0) {
+            return;
+        }
+        let r = (levels * 10 + 10) as f64;
+        let mut amp = 0;
+        if levels >= 4 && primary == secondary {
+            amp = 1;
+        }
+        let mut b = Aabb::new(x as f64, y as f64, z as f64, (x + 1) as f64, (y + 1) as f64, (z + 1) as f64).grown(r, r, r);
+        b.max_y = 256.0;
+        let players: Vec<u64> = self.entities_in_box(None, &b).into_iter().filter(|id| matches!(self.entity_map.get(id), Some(Entity::Player(_)))).collect();
+        for &id in &players {
+            self.beacon_effect_on(id, EffectInstance { id: primary, duration: 180, amplifier: amp, ambient: true });
+        }
+        if levels >= 4 && primary != secondary && secondary > 0 {
+            for &id in &players {
+                self.beacon_effect_on(id, EffectInstance { id: secondary, duration: 180, amplifier: 0, ambient: true });
+            }
+        }
+    }
+
+    fn beacon_effect_on(&mut self, id: u64, inst: EffectInstance) {
+        assert!(inst.id != 8, "a beacon's jump boost is not ported");
+        let Some(Entity::Player(p)) = self.entity_map.get(&id) else { return };
+        let mut p = p.clone();
+        self.player_add_effect(&mut p, inst);
+        self.entity_map.insert(id, Entity::Player(p));
+    }
+
+    /// `setPrimaryEffect(id)` then `setSecondaryEffect(id)` (`MC|Beacon`), `markDirty`.
+    pub fn beacon_choose(&mut self, x: i32, y: i32, z: i32, primary: i32, secondary: i32) {
+        let Some(BlockEntity::Beacon { levels, primary: p, secondary: s, .. }) = self.beacon_entity(x, y, z) else { return };
+        *p = 0;
+        'a: for row in 0..4 {
+            if row >= *levels || row >= 3 {
+                break;
+            }
+            for &e in EFFECTS[row as usize] {
+                if e == primary {
+                    *p = primary;
+                    break 'a;
+                }
+            }
+        }
+        *s = 0;
+        if *levels >= 4 {
+            'b: for row in 0..4 {
+                for &e in EFFECTS[row] {
+                    if e == secondary {
+                        *s = secondary;
+                        break 'b;
+                    }
+                }
+            }
+        }
+        // markDirty: the neighbouring comparators
+        self.update_neighbor_comparators(x, y, z, 138);
+    }
+
+    /// The beacon's payment slot, levels and chosen effects (the menu's opening state).
+    pub fn beacon_state(&mut self, x: i32, y: i32, z: i32) -> Option<(Option<crate::item::ItemStack>, i32, i32, i32, Option<String>)> {
+        match self.beacon_entity(x, y, z) {
+            Some(BlockEntity::Beacon { levels, primary, secondary, inventory, custom_name, .. }) => Some((inventory.clone(), *levels, *primary, *secondary, custom_name.clone())),
+            _ => None,
+        }
+    }
+
+    /// Puts the payment slot back after a menu worked on it.
+    pub fn beacon_store(&mut self, x: i32, y: i32, z: i32, item: Option<crate::item::ItemStack>) {
+        if let Some(BlockEntity::Beacon { inventory, .. }) = self.beacon_entity(x, y, z) {
+            *inventory = item;
+        }
+    }
+}

@@ -2078,7 +2078,7 @@ impl Game {
                 }
                 None => false,
             },
-            MenuKind::Anvil(..) => panic!("the anvil screen is not ported"),
+            MenuKind::Anvil(..) | MenuKind::Beacon(..) => panic!("the anvil and beacon screens are not ported"),
             MenuKind::Player => true,
         };
         o.invalid = !valid;
