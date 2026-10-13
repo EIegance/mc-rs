@@ -11,9 +11,11 @@ use mc_core::item::ItemStack;
 
 /// Scenario hooks: `before(run, t)` runs after the standard replay of tick `t`'s records and before the tick;
 /// `after(run, t)` after the tick's world checks.
+pub type Hook<'a> = Box<dyn FnMut(&mut Run, i32) + 'a>;
+
 pub struct Hooks<'a> {
-    pub before: Box<dyn FnMut(&mut Run, i32) + 'a>,
-    pub after: Box<dyn FnMut(&mut Run, i32) + 'a>,
+    pub before: Hook<'a>,
+    pub after: Hook<'a>,
 }
 
 impl Hooks<'_> {

@@ -59,11 +59,13 @@ final class ScenarioHanging2 extends Scenario {
             PotionUtil.give(c, 3, 389, 4, 0);
             PotionUtil.give(c, 4, 259, 1, 0);
             PotionUtil.give(c, 5, 280, 8, 0);
+            PotionUtil.give(c, 6, 332, 8, 0);
         }
         if (i == 5) selectSlot(c, 2);
         if (i == 6) useOn(c, px, py + 2, pz + 6, 2);
         if (i == 8) useOn(c, px + 6, py + 1, pz + 3, 4);
         if (i == 10) useOn(c, px - 3, py, pz + 5, 2);
+        if (i == 11) useOn(c, px - 2, py + 2, pz + 6, 2);
         if (i == 13) selectSlot(c, 3);
         if (i == 14) useOn(c, px + 2, py + 1, pz + 6, 2);
         if (i == 16) useOn(c, px + 6, py + 2, pz + 1, 4);
@@ -78,14 +80,18 @@ final class ScenarioHanging2 extends Scenario {
         if (i == 70) ScenarioBow.aim(c, find(c, px + 2, py + 1, pz + 6));
         if (i == 72) PlayerProbe.queue(c.conn, c.lines, c.i, PlayerProbe.use(-1, 255, -1, 255, 261, 1, 0, 0.0F, 0.0F, 0.0F));
         if (i == 94) PlayerProbe.queue(c.conn, c.lines, c.i, PlayerProbe.hand(5, 0, 0, 0, 0));
+        // a snowball at another painting
+        if (i == 110) selectSlot(c, 6);
+        if (i == 112) ScenarioBow.aim(c, find(c, px - 2, py + 2, pz + 6));
+        if (i == 114) PlayerProbe.queue(c.conn, c.lines, c.i, PlayerProbe.use(-1, 255, -1, 255, 332, 8, 0, 0.0F, 0.0F, 0.0F));
         // the TNT, lit with flint and steel
-        if (i == 100) ScenarioBow.look(c, 0.0F, 0.0F);
-        if (i == 102) PotionUtil.fill(c, px + 4, py, pz + 3, px + 4, py, pz + 3, 46, 0);
-        if (i == 104) selectSlot(c, 4);
-        if (i == 106) useOn(c, px + 4, py, pz + 3, 1);
+        if (i == 118) ScenarioBow.look(c, 0.0F, 0.0F);
+        if (i == 120) PotionUtil.fill(c, px + 4, py, pz + 3, px + 4, py, pz + 3, 46, 0);
+        if (i == 122) selectSlot(c, 4);
+        if (i == 124) useOn(c, px + 4, py, pz + 3, 1);
         // the piston with a redstone block beside it
-        if (i == 210) PotionUtil.fill(c, px - 3, py, pz + 3, px - 3, py, pz + 3, 33, 3);
-        if (i == 216) {
+        if (i == 230) PotionUtil.fill(c, px - 3, py, pz + 3, px - 3, py, pz + 3, 33, 3);
+        if (i == 236) {
             c.world.setBlockWithMetadata(px - 4, py, pz + 3, 152, 0, 3);
             c.lines.add("wfill i:" + i + " i:" + (px - 4) + " i:" + py + " i:" + (pz + 3) + " i:" + (px - 4) + " i:" + py + " i:" + (pz + 3) + " i:152 i:0 i:3");
         }

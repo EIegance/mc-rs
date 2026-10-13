@@ -297,6 +297,14 @@ impl World {
                 }
             }
             Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {}
+            // DecorationEntity.takeDamage(DamageSource.thrown(..), 0): even no damage breaks it (the thrower is the attacker)
+            Entity::Hanging(h) => {
+                let creative = thrower.and_then(|t| match self.entity_map.get(&t) {
+                    Some(Entity::Player(p)) => Some(p.abilities.creative_mode),
+                    _ => None,
+                });
+                self.hanging_take_damage(h, creative);
+            }
             _ => unreachable!("an entity without collision"),
         }
         self.entity_map.insert(hid, target);

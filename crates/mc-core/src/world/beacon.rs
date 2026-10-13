@@ -12,6 +12,9 @@ use crate::entity::{Aabb, EffectInstance, Entity};
 /// `BeaconBlockEntity.EFFECTS`: the effects of each pyramid row.
 const EFFECTS: [&[i32]; 4] = [&[1, 3], &[11, 8], &[5], &[10]];
 
+/// What a beacon menu opens with: the payment slot, `levels`, the primary and secondary effects, the custom name.
+pub type BeaconState = (Option<crate::item::ItemStack>, i32, i32, i32, Option<String>);
+
 impl World {
     fn beacon_entity(&mut self, x: i32, y: i32, z: i32) -> Option<&mut BlockEntity> {
         match self.get_block_entity(x, y, z) {
@@ -118,8 +121,8 @@ impl World {
         }
         *s = 0;
         if *levels >= 4 {
-            'b: for row in 0..4 {
-                for &e in EFFECTS[row] {
+            'b: for row in EFFECTS {
+                for &e in row {
                     if e == secondary {
                         *s = secondary;
                         break 'b;
@@ -132,7 +135,7 @@ impl World {
     }
 
     /// The beacon's payment slot, levels and chosen effects (the menu's opening state).
-    pub fn beacon_state(&mut self, x: i32, y: i32, z: i32) -> Option<(Option<crate::item::ItemStack>, i32, i32, i32, Option<String>)> {
+    pub fn beacon_state(&mut self, x: i32, y: i32, z: i32) -> Option<BeaconState> {
         match self.beacon_entity(x, y, z) {
             Some(BlockEntity::Beacon { levels, primary, secondary, inventory, custom_name, .. }) => Some((inventory.clone(), *levels, *primary, *secondary, custom_name.clone())),
             _ => None,

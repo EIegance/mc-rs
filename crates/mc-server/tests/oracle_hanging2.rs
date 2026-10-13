@@ -10,5 +10,5 @@ mod d164;
 
 #[test]
 fn hanging2_match_oracle() {
-    d164::run_scenario("worldhanging2.golden", 280, "hanging2", d164::Hooks::none());
+    d164::run_scenario("worldhanging2.golden", 300, "hanging2", d164::Hooks::none());
 }

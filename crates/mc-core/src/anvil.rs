@@ -35,14 +35,14 @@ pub fn max_damage(id: i32) -> i32 {
 fn repair_ingredient(id: i32) -> Option<i32> {
     Some(match id {
         // swords, shovels, pickaxes, axes by tier: wood (planks), stone (cobblestone), iron, diamond, gold
-        268 | 269 | 270 | 271 => 5,
-        272 | 273 | 274 | 275 => 4,
+        268..=271 => 5,
+        272..=275 => 4,
         267 | 256 | 257 | 258 => 265,
-        276 | 277 | 278 | 279 => 264,
-        283 | 284 | 285 | 286 => 266,
+        276..=279 => 264,
+        283..=286 => 266,
         // armour: cloth, chain, iron, diamond, gold
         298..=301 => 334,
-        302..=305 | 306..=309 => 265,
+        302..=309 => 265,
         310..=313 => 264,
         314..=317 => 266,
         _ => return None,
