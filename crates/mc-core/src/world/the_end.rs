@@ -306,9 +306,52 @@ impl World {
     /// `EnderCrystalEntity.tick()`: it burns where it stands (fire is set in the block its position is in, unless it is there).
     pub(super) fn crystal_tick(&mut self, c: &mut CrystalEntity) {
         c.render_ticks += 1;
+        c.data_countdown = c.explosion_countdown;
         let (x, y, z) = (floor_d(c.base.x), floor_d(c.base.y), floor_d(c.base.z));
         if self.get_block(x, y, z) != 51 {
             self.set_block_with_metadata(x, y, z, 51, 0, 3);
+        }
+    }
+
+    /// `PlayerEntity.attack(crystal)`: the attack damage attribute, the crystal explodes (`takeDamage` is true); the sprint
+    /// knockback, the overkill stat and `setLastAttackedMob` follow; nothing that needs a living target (the critical hit,
+    /// enchantments, the weapon's wear, the damage stat); the fatigue.
+    pub(super) fn player_attack_crystal(&mut self, p: &mut PlayerEntity, target: u64) {
+        let dmg = crate::entity::attribute_value(1.0, &p.attack_mods) as f32;
+        let mut knockback = 0;
+        if p.base.sprinting {
+            knockback += 1;
+        }
+        if dmg > 0.0 {
+            // (the player is out of the map while its packet is handled; the blast must find it there)
+            self.entity_map.insert(p.base.id, Entity::Player(Box::new(p.clone())));
+            let hit = self.crystal_take_damage(target);
+            if let Some(Entity::Player(q)) = self.entity_map.remove(&p.base.id) {
+                *p = *q;
+            }
+            if hit {
+                if knockback > 0 {
+                    let a = p.base.yaw * std::f32::consts::PI / 180.0f32;
+                    if let Some(e) = self.entity_map.get_mut(&target) {
+                        let b = e.base_mut();
+                        b.velocity_x += (-crate::math_helper::sin(a) * knockback as f32 * 0.5f32) as f64;
+                        b.velocity_y += 0.1;
+                        b.velocity_z += (crate::math_helper::cos(a) * knockback as f32 * 0.5f32) as f64;
+                        b.velocity_dirty = true;
+                    }
+                    p.base.velocity_x *= 0.6;
+                    p.base.velocity_z *= 0.6;
+                    Self::player_set_sprinting(p, false);
+                }
+                if dmg >= 18.0f32 {
+                    self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 5242880 + 25, amount: 1 });
+                }
+                p.living.last_attacked_mob = Some(target);
+                p.living.last_attack_time = p.base.ticks;
+            }
+            if !p.abilities.invulnerable {
+                p.exhaustion = (p.exhaustion + 0.3f32).min(40.0f32);
+            }
         }
     }
 

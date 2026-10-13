@@ -8,7 +8,7 @@ import net.minecraft.util.math.MathHelper;
  * Variant "endcrystal" (D163): ender crystals, in the overworld (the End is not needed for them). Four crystals on obsidian
  * pillars capped with bedrock, made as {@code EndPillarFeature} makes them ({@code setPositionAndAngles(x + 0.5, y + height,
  * z + 0.5, yaw, 0)}; recorded as {@code ocrystal i:tick d:x d:y d:z f:yaw}): A and B ten blocks east of the player and four
- * apart, C twelve blocks west, D twelve blocks south. Every crystal sets fire in its block each tick it is not there. The
+ * apart, C eight blocks west, D twelve blocks south. Every crystal sets fire in its block each tick it is not there. The
  * client throws a snowball at A (tick 30): the crystal takes the hit and explodes (power 6, destructive), and B, within 12 blocks,
  * takes the blast and explodes inside it. The client walks west, is made invulnerable ({@code invul i:tick}, so that the
  * blast does not kill it) and punches C (tick 100). D is damaged by the probe ({@code cdmg i:tick i:networkId}, tick 130).
@@ -45,11 +45,11 @@ final class ScenarioEndcrystal extends ScenarioEnd {
             fill(c, px - 16, py, pz - 3, px + 16, py + 8, pz + 16, 0);
             pillar(c, px + 10, pz);
             pillar(c, px + 10, pz + 4);
-            pillar(c, px - 12, pz);
+            setb(c, px - 8, py, pz, 7, 0, 2);
             pillar(c, px, pz + 12);
             a = crystal(c, px + 10.5F, py + 2, pz + 0.5F, 20.0F);
             b = crystal(c, px + 10.5F, py + 2, pz + 4.5F, 110.0F);
-            cc = crystal(c, px - 12 + 0.5F, py + 2, pz + 0.5F, 200.0F);
+            cc = crystal(c, px - 8 + 0.5F, py, pz + 0.5F, 200.0F);
             dd = crystal(c, px + 0.5F, py + 2, pz + 12.5F, 290.0F);
             held(c, 0, 332, 16, 0);
         }
@@ -61,7 +61,7 @@ final class ScenarioEndcrystal extends ScenarioEnd {
         }
         if (i == 30 || i == 36) click(c, -1, 255, -1, 255, new ItemStack(332, 16 - (i == 36 ? 1 : 0), 0));
         double dx = 0;
-        if (i >= 60 && i < 92) {
+        if (i >= 60 && i < 84) {
             lookYaw = 90.0F;
             lookPitch = 0.0F;
             dx = -0.25;

@@ -175,7 +175,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
             v.extend([(16, Byte(0)), (17, Float(0.0)), (18, Int(0))]);
         }
         Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) | Entity::EnderEye(_) => {}
-        Entity::Crystal(_) => v.push((8, Int(5))),
+        Entity::Crystal(_) => v.push((8, Int(0))),
         Entity::Arrow(_) => v.push((16, Byte(0))),
         Entity::Bat(_) => {
             v.extend(living);
@@ -287,7 +287,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
         }
         Entity::Crystal(c) => {
             v.push((1, Short(300)));
-            v.push((8, Int(c.explosion_countdown)));
+            v.push((8, Int(c.data_countdown)));
         }
         _ => v.push((1, Short(300))),
     }

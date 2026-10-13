@@ -1782,6 +1782,8 @@ pub struct CrystalEntity {
     pub base: EntityBase,
     pub render_ticks: i32,
     pub explosion_countdown: i32,
+    /// The synced data entry 8: registered inside `Entity.<init>`, before the field initializer ran (0), then `tick` updates it.
+    pub data_countdown: i32,
 }
 
 impl CrystalEntity {
@@ -1793,7 +1795,14 @@ impl CrystalEntity {
         base.eye_height = base.height / 2.0f32;
         let r = mc_jvm::JavaRandom::new(seed);
         let render_ticks = r.next_int_bounded(100000);
-        Self { base, render_ticks, explosion_countdown: 5 }
+        Self { base, render_ticks, explosion_countdown: 5, data_countdown: 0 }
+    }
+
+    /// `setPositionAndAngles(x, y, z, yaw, 0)`: the position is the box's bottom plus the eye height (1).
+    pub fn place(&mut self, x: f64, y: f64, z: f64, yaw: f32) {
+        let y = y + self.base.eye_height as f64;
+        self.base.yaw = yaw;
+        self.base.set_position(x, y, z);
     }
 }
 

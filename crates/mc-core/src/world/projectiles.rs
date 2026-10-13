@@ -297,6 +297,12 @@ impl World {
                 }
             }
             Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {}
+            // EnderCrystalEntity.takeDamage: any damage (here 0) makes it explode
+            Entity::Crystal(_) => {
+                self.entity_map.insert(hid, target);
+                self.crystal_take_damage(hid);
+                return;
+            }
             _ => unreachable!("an entity without collision"),
         }
         self.entity_map.insert(hid, target);

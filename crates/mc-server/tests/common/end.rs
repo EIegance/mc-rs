@@ -72,6 +72,33 @@ pub fn run_end(golden: &str, ticks_expected: usize, before: TickHook, after: Tic
                 _ => panic!("the player is not in its dimension"),
             });
         }
+        // crystals the probe made in the overworld (`setPositionAndAngles(x, y, z, yaw, 0)`, `addEntity`)
+        for r in run.records.iter().filter(|r| r.op == "ocrystal" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (x, y, z, yaw) = (r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f());
+            run.server.world_edit_at(t, |w| {
+                let mut c = mc_core::entity::CrystalEntity::new(w.entity_randoms);
+                c.place(x, y, z, yaw);
+                assert!(w.add_entity(Entity::Crystal(c)));
+            });
+        }
+        // the probe damages a crystal (`takeDamage`): it explodes
+        for r in run.records.iter().filter(|r| r.op == "cdmg" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let nid = r.v(1).i();
+            assert_eq!(r.v(2).z(), true);
+            run.server.world_edit_at(t, |w| {
+                let id = *w.entity_order.iter().find(|id| w.entity_map[*id].base().network_id == nid).expect("the crystal");
+                assert!(w.crystal_take_damage(id));
+            });
+        }
+        // the player is made invulnerable (`abilities.invulnerable`, server side only)
+        for _ in run.records.iter().filter(|r| r.op == "invul" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let eid = run.server.net().players[run.idx].eid;
+            let dim = run.server.net().players[run.idx].dim;
+            run.server.with_net_in(dim, |_net, w| match w.entity_map.get_mut(&eid) {
+                Some(Entity::Player(p)) => p.abilities.invulnerable = true,
+                _ => panic!("the player is not in its dimension"),
+            });
+        }
         for r in run.records.iter().filter(|r| r.op == "xmob" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (kind, x, y, z, yaw, init) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f(), r.v(6).i() != 0);
             run.server.world_edit_in_at(1, t, |w| make_end_mob(w, kind, x, y, z, yaw, init));
