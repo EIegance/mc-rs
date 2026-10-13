@@ -714,6 +714,17 @@ pub enum MobKind {
     Horse,
     /// `VillagerEntity` (120).
     Villager,
+    /// `ZombiePigmanEntity` (57): a zombie with the old AI, neutral until it is hit.
+    ZombiePigman,
+}
+
+/// The zombie pigman's own state (`ZombiePigmanEntity`): the anger left in ticks (0: neutral), the delay before the angry
+/// sound, and the walk target it had last tick (`angerTarget`: a change adds or removes the attacking speed boost).
+#[derive(Clone, Debug, Default)]
+pub struct PigmanState {
+    pub anger: i32,
+    pub sound_delay: i32,
+    pub last_target: Option<u64>,
 }
 
 /// The tameable state of a wolf (`TameableEntity`, `WolfEntity`): the synced data 16 flags (1 sitting, 2 angry, 4
@@ -927,6 +938,7 @@ pub struct PathMob {
     pub squid: SquidState,
     pub slime: SlimeState,
     pub ender: EnderState,
+    pub pigman: PigmanState,
     /// Persisted kind state: skeleton type, creeper powered / fuse time / explosion radius, zombie baby / villager /
     /// conversion time.
     pub skeleton_type: i32,
@@ -1068,6 +1080,8 @@ pub enum Loot {
     Sheep { sheared: bool, color: i32 },
     /// `MobEntity.dropItems` of `getDropItem` (rotten flesh): `nextInt(3)` of them.
     Zombie,
+    /// `ZombiePigmanEntity.dropItems`: `nextInt(2)` rotten flesh, then `nextInt(2)` gold nuggets (a gold ingot as the rare drop).
+    Pigman,
     /// `nextInt(3)` arrows, then `nextInt(3)` bones.
     Skeleton,
     /// `nextInt(3)` gunpowder.

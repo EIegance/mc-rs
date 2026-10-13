@@ -134,6 +134,7 @@ fn mob_type_id(e: &Entity) -> i32 {
             K::Cow => 92,
             K::Sheep => 91,
             K::Zombie => 54,
+            K::ZombiePigman => 57,
             K::Skeleton => 51,
             K::Creeper => 50,
             K::Spider => 52,
@@ -180,7 +181,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Horse => v.extend([(12, Int(0)), (16, Int(0)), (19, Byte(0)), (20, Int(0)), (21, Str(mc_net::JString::new())), (22, Int(0))]),
                 K::Villager => v.extend([(12, Int(0)), (16, Int(0))]),
                 K::Squid => {}
-                K::Zombie => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
+                K::Zombie | K::ZombiePigman => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
                 K::Creeper => v.extend([(16, Byte(-1)), (17, Byte(0))]),
                 K::Spider => v.push((16, Byte(0))),
@@ -256,7 +257,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 }
                 K::Villager => v.extend([(12, Int(c.age)), (16, Int(c.vil.profession))]),
                 K::Squid => {}
-                K::Zombie => v.extend([(12, Byte(c.zombie_baby as i8)), (13, Byte(c.zombie_villager as i8)), (14, Byte(0))]),
+                K::Zombie | K::ZombiePigman => v.extend([(12, Byte(c.zombie_baby as i8)), (13, Byte(c.zombie_villager as i8)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
                 K::Creeper => v.extend([(16, Byte(c.living.creeper_dir as i8)), (17, Byte(c.creeper_powered as i8))]),
                 K::Spider => v.push((16, Byte(c.living.climbing_wall as i8))),

@@ -56,6 +56,7 @@ fn save_id(e: &Entity) -> &'static str {
             MobKind::Cow => "Cow",
             MobKind::Sheep => "Sheep",
             MobKind::Zombie => "Zombie",
+            MobKind::ZombiePigman => "PigZombie",
             MobKind::Skeleton => "Skeleton",
             MobKind::Creeper => "Creeper",
             MobKind::Spider => "Spider",
@@ -94,7 +95,7 @@ fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, 
     if let Some(d) = l.attack_damage {
         all.push(("generic.attackDamage", d, Vec::new()));
     }
-    if kind == Some(MobKind::Zombie) {
+    if matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman)) {
         all.push(("zombie.spawnReinforcements", l.reinforcements, Vec::new()));
     }
     if let Some(h) = &l.horse {
@@ -295,7 +296,7 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                     n.put("Color", Nbt::Byte(*color as i8));
                 }
                 (MobKind::Pig, Loot::Pig { saddled }) => put_bool(&mut n, "Saddle", *saddled),
-                (MobKind::Zombie, _) => {
+                (MobKind::Zombie | MobKind::ZombiePigman, _) => {
                     if c.zombie_baby {
                         put_bool(&mut n, "IsBaby", true);
                     }
@@ -303,6 +304,9 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                         put_bool(&mut n, "IsVillager", true);
                     }
                     n.put("ConversionTime", Nbt::Int(c.zombie_conversion));
+                    if c.kind == MobKind::ZombiePigman {
+                        n.put("Anger", Nbt::Short(c.pigman.anger as i16));
+                    }
                 }
                 (MobKind::Skeleton, _) => n.put("SkeletonType", Nbt::Byte(c.skeleton_type as i8)),
                 (MobKind::Creeper, _) => {
@@ -562,7 +566,7 @@ impl World {
                 b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
                 (Entity::Bat(b), py)
             }
-            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" => {
+            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" => {
                 let kind = match id.as_str() {
                     "Villager" => MobKind::Villager,
                     "Chicken" => MobKind::Chicken,
@@ -573,6 +577,7 @@ impl World {
                     "Cow" => MobKind::Cow,
                     "Sheep" => MobKind::Sheep,
                     "Zombie" => MobKind::Zombie,
+                    "PigZombie" => MobKind::ZombiePigman,
                     "Skeleton" => MobKind::Skeleton,
                     "Creeper" => MobKind::Creeper,
                     "Spider" => MobKind::Spider,
@@ -665,11 +670,15 @@ impl World {
                             m.tame.collar = get_byte(n, "CollarColor").ok()? as i32 & 15;
                         }
                     }
-                    MobKind::Zombie => {
+                    MobKind::Zombie | MobKind::ZombiePigman => {
                         assert!(!get_boolean(n, "IsBaby").ok()? && !get_boolean(n, "IsVillager").ok()?, "baby and villager zombies are not ported");
                         if n.contains("ConversionTime") {
                             m.zombie_conversion = get_int(n, "ConversionTime").ok()?;
                             assert!(m.zombie_conversion <= -1, "a converting zombie is not ported");
+                        }
+                        if kind == MobKind::ZombiePigman {
+                            // ZombiePigmanEntity.readCustomNbt: getShort("Anger") (0 when missing)
+                            m.pigman.anger = get_short(n, "Anger").unwrap_or(0) as i32;
                         }
                     }
                     MobKind::Skeleton => {

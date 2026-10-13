@@ -714,8 +714,10 @@ impl World {
             || self.is_raining_at(floor_d(e.x), floor_d(e.y), floor_d(e.z))
             || self.is_raining_at(floor_d(e.x), floor_d(e.y + e.height as f64), floor_d(e.z));
         if self.contains_fire_source(&e.shape.contract(0.001, 0.001, 0.001)) {
-            // takeFireDamage(1) (not fire-immune: nothing here is)
-            damage.push(crate::entity::HazardOp::Fire);
+            // takeFireDamage(1)
+            if !e.immune_to_fire {
+                damage.push(crate::entity::HazardOp::Fire);
+            }
             if !wet {
                 e.on_fire_timer += 1;
                 if e.on_fire_timer == 0 {

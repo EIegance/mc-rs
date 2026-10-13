@@ -63,7 +63,11 @@ impl World {
                         m.ender.angry = true;
                         m.ender.attacked_by_player = true;
                     }
-                    if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Enderman) {
+                    if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Enderman) {
+                        if m.kind == MobKind::ZombiePigman {
+                            // ZombiePigmanEntity.takeDamage: a player's blow angers the pigmen around (and this one)
+                            self.pigman_anger_around(m, attacker.id);
+                        }
                         // (ZombieEntity.takeDamage ->) MonsterEntity.takeDamage -> LivingEntity.takeDamage
                         let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, total, false, false, None, Some(attacker));
                         if hit {
@@ -71,7 +75,7 @@ impl World {
                             m.mob.walk_target = Some(attacker.id);
                             // ZombieEntity: the attack target, else the walk target (just set, alive), else the attacker:
                             // always a target here. Reinforcements: hard difficulty only (no draw before)
-                            if m.kind == MobKind::Zombie && self.difficulty >= 3 && m.living.random.next_float() < m.living.reinforcements as f32 {
+                            if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman) && self.difficulty >= 3 && m.living.random.next_float() < m.living.reinforcements as f32 {
                                 panic!("zombie reinforcements are not ported");
                             }
                         }
@@ -308,7 +312,7 @@ impl World {
             // CreeperEntity.tryDamage: true, no damage (the explosion is its attack)
             return true;
         }
-        assert!(matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Enderman), "a {kind:?} attacking is not ported");
+        assert!(matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Spider | MobKind::Enderman), "a {kind:?} attacking is not ported");
         // the ATTACK_DAMAGE attribute: the base plus the held weapon's modifiers (operation 0)
         let mut value = l.attack_damage.expect("a monster has an attack damage");
         for m in &l.attack_mods {

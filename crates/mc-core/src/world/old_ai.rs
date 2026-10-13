@@ -9,7 +9,7 @@
 
 use super::ai::{Navigation, Path};
 use super::*;
-use crate::entity::{EnderState, Entity, EntityBase, LivingBase, MobBase, MobKind, SlimeState};
+use crate::entity::{EnderState, Entity, EntityBase, LivingBase, MobBase, MobKind, PathMob, SlimeState};
 use crate::math_helper::{floor_d, sqrt_d, wrap_degrees_f};
 
 const PI_F: f64 = std::f32::consts::PI as f64;
@@ -70,8 +70,20 @@ impl World {
     }
 
     /// `PathFinderMobEntity.findTarget()` of a spider or an enderman.
-    fn old_find_target(&mut self, e: &EntityBase, l: &mut LivingBase, kind: MobKind, ender: &mut EnderState) -> Option<u64> {
+    fn old_find_target(&mut self, e: &EntityBase, l: &mut LivingBase, kind: MobKind, ender: &mut EnderState, pigman: &crate::entity::PigmanState) -> Option<u64> {
         match kind {
+            // ZombiePigmanEntity.findTarget: nothing until it is angry, then MonsterEntity.findTarget
+            MobKind::ZombiePigman => {
+                if pigman.anger == 0 {
+                    return None;
+                }
+                let p = self.nearest_player_to_attack(e.x, e.y, e.z, 16.0)?;
+                if self.mob_can_see(e, l, p) {
+                    Some(p)
+                } else {
+                    None
+                }
+            }
             MobKind::Spider => {
                 let b = self.entity_brightness(e);
                 if b < 0.5f32 {
@@ -177,14 +189,14 @@ impl World {
     }
 
     /// `PathFinderMobEntity.aiTick()` of a spider or an enderman.
-    pub(super) fn old_ai_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, kind: MobKind, ender: &mut EnderState, path: &mut Option<Path>, fast_cooldown: &mut i32) {
+    pub(super) fn old_ai_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, kind: MobKind, ender: &mut EnderState, pigman: &crate::entity::PigmanState, path: &mut Option<Path>, fast_cooldown: &mut i32) {
         if *fast_cooldown > 0 {
             *fast_cooldown -= 1;
             assert!(*fast_cooldown != 0, "a fleeing mob's speed bonus ending is not ported");
         }
         // (stoppedMoving is false)
         if m.walk_target.is_none() {
-            m.walk_target = self.old_find_target(e, l, kind, ender);
+            m.walk_target = self.old_find_target(e, l, kind, ender, pigman);
             if let Some(t) = m.walk_target {
                 *path = self.old_path_to_entity(e, l, t);
             }
@@ -388,6 +400,56 @@ impl World {
                 self.living_sound(e, name, 0.4f32 * size as f32, pitch);
             }
         }
+    }
+
+    /// `ZombiePigmanEntity.tick()` before `super.tick()`: the attacking speed boost (operation 0, 0.45) follows the walk
+    /// target; the angry sound plays when its delay runs out.
+    pub(super) fn pigman_tick_pre(&mut self, c: &mut PathMob) {
+        const PIGMAN_BOOST_ID: (i64, i64) = (0x49455A497EC545BAu64 as i64, 0xB8863B90B23A1718u64 as i64);
+        let (l, m) = (&mut c.living, &c.mob);
+        if c.pigman.last_target != m.walk_target {
+            l.speed_mods.retain(|x| x.id != PIGMAN_BOOST_ID);
+            if m.walk_target.is_some() {
+                l.speed_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from("Attacking speed boost"), amount: 0.45, operation: 0, id: PIGMAN_BOOST_ID });
+            }
+            l.speed_dirty = true;
+        }
+        c.pigman.last_target = m.walk_target;
+        if c.pigman.sound_delay > 0 {
+            c.pigman.sound_delay -= 1;
+            if c.pigman.sound_delay == 0 {
+                let r = &c.living.random;
+                let pitch = ((r.next_float() - r.next_float()) * 0.2f32 + 1.0f32) * 1.8f32;
+                // (getSoundVolume() * 2.0F; not a baby's pitch: the pitch above is the call's own)
+                self.living_sound(&c.base, "mob.zombiepig.zpigangry", 1.0f32 * 2.0f32, pitch);
+            }
+        }
+    }
+
+    /// `ZombiePigmanEntity.getAngryTo(target)`: it walks to the target, angry for 400 to 799 ticks, the sound after a delay.
+    pub(super) fn pigman_get_angry(c: &mut PathMob, target: u64) {
+        c.mob.walk_target = Some(target);
+        c.pigman.anger = 400 + c.living.random.next_int_bounded(400);
+        c.pigman.sound_delay = c.living.random.next_int_bounded(40);
+    }
+
+    /// `ZombiePigmanEntity.takeDamage` before `super.takeDamage`: a player attacker angers every pigman within 32 blocks
+    /// of this one (in the world's entity lists; each draws its own Random), then this one.
+    pub(super) fn pigman_anger_around(&mut self, c: &mut PathMob, attacker: u64) {
+        let grown = c.base.shape.grown(32.0, 32.0, 32.0);
+        let ids: Vec<u64> = self
+            .entity_order
+            .iter()
+            .copied()
+            .filter(|id| *id != c.base.id)
+            .filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(o)) if o.kind == MobKind::ZombiePigman && o.base.in_chunk && o.base.shape.intersects(&grown)))
+            .collect();
+        for id in ids {
+            if let Some(Entity::PathMob(o)) = self.entity_map.get_mut(&id) {
+                Self::pigman_get_angry(o, attacker);
+            }
+        }
+        Self::pigman_get_angry(c, attacker);
     }
 
     /// `EndermanEntity.mobTick()` up to its `super.mobTick()` call.

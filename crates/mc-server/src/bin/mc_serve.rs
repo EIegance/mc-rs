@@ -28,6 +28,10 @@ fn save(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
     if let Err(e) = server.world.save_all_chunks() {
         eprintln!("Saving the chunks failed: {e}");
     }
+    // (the Nether's chunks: DIM-1/region)
+    if let Err(e) = server.with_nether(|w| w.save_all_chunks()) {
+        eprintln!("Saving the Nether's chunks failed: {e}");
+    }
     save_villages(server, dir);
     let bytes = server.world.level_dat(level);
     // (WorldData save: the previous file becomes level.dat_old)
@@ -168,6 +172,9 @@ fn main() {
     world.calendar = civil_date(t.div_euclid(1_000_000_000).div_euclid(86_400));
     world.init_weather_and_darkness();
     let mut server = Server::new(world, view, max, 16);
+    // the Nether: its Randoms are unseeded in the original
+    server.enable_nether(level.seed, t ^ 0x4E45_5448, r.next_int(), r.next_int_bounded(12000));
+    server.with_nether(|w| w.storage = Some(RegionStorage::new(dir.join("DIM-1"))));
     server.net().net_mode = true;
     server.net().player_dir = Some(dir.join("players"));
     server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);

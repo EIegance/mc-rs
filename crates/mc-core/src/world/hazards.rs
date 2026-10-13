@@ -18,6 +18,7 @@ fn mob_name(k: MobKind) -> &'static str {
         MobKind::Cow => "Cow",
         MobKind::Sheep => "Sheep",
         MobKind::Zombie => "Zombie",
+        MobKind::ZombiePigman => "Zombie Pigman",
         MobKind::Skeleton => "Skeleton",
         MobKind::Creeper => "Creeper",
         MobKind::Spider => "Spider",

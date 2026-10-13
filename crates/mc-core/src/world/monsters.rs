@@ -156,7 +156,7 @@ pub(super) fn ench_extra_damage(stack: Option<&ItemStack>, mob_type: i32) -> f32
 /// `LivingEntity.getMobType()` as [`ench_extra_damage`] takes it.
 pub(super) fn mob_type_of(kind: Option<MobKind>) -> i32 {
     match kind {
-        Some(MobKind::Zombie | MobKind::Skeleton) => 1,
+        Some(MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton) => 1,
         Some(MobKind::Spider) => 2,
         _ => 0,
     }
@@ -579,7 +579,7 @@ impl World {
     pub(super) fn monster_initialize(&mut self, m: &mut PathMob, data: &mut Option<SpawnData>) {
         match m.kind {
             MobKind::Creeper | MobKind::Slime | MobKind::Enderman => Self::mob_initialize(m),
-            MobKind::Zombie => {
+            MobKind::Zombie | MobKind::ZombiePigman => {
                 Self::mob_initialize(m);
                 let diff = self.local_difficulty(floor_d(m.base.x), floor_d(m.base.y), floor_d(m.base.z));
                 m.living.pickup_loot = m.living.random.next_float() < 0.55f32 * diff;
@@ -596,11 +596,16 @@ impl World {
                         self.zombie_set_baby(m);
                     }
                 }
-                self.mob_add_random_equipment(m);
-                // ZombieEntity.addRandomEquipment: a rare iron sword or shovel
-                if m.living.random.next_float() < if self.difficulty == 3 { 0.05f32 } else { 0.01f32 } {
-                    let item = if m.living.random.next_int_bounded(3) == 0 { 267 } else { 256 };
-                    m.living.equipment[0] = Some(ItemStack::new(item, 1, 0));
+                if m.kind == MobKind::ZombiePigman {
+                    // ZombiePigmanEntity.addRandomEquipment: a golden sword (no super call: no draws)
+                    m.living.equipment[0] = Some(ItemStack::new(283, 1, 0));
+                } else {
+                    self.mob_add_random_equipment(m);
+                    // ZombieEntity.addRandomEquipment: a rare iron sword or shovel
+                    if m.living.random.next_float() < if self.difficulty == 3 { 0.05f32 } else { 0.01f32 } {
+                        let item = if m.living.random.next_int_bounded(3) == 0 { 267 } else { 256 };
+                        m.living.equipment[0] = Some(ItemStack::new(item, 1, 0));
+                    }
                 }
                 self.mob_enchant_equipment(m);
                 self.mob_halloween_helmet(m);
@@ -613,6 +618,10 @@ impl World {
                     let _ = m.living.random.next_double();
                     let _ = m.living.random.next_double();
                     panic!("a leader zombie is not ported");
+                }
+                if m.kind == MobKind::ZombiePigman {
+                    // ZombiePigmanEntity.initialize: setType(false) after the zombie's
+                    m.zombie_villager = false;
                 }
             }
             MobKind::Skeleton => {
@@ -655,6 +664,11 @@ impl World {
             }
             other => panic!("initializing a {other:?} is not ported"),
         }
+    }
+
+    /// `initialize(null)` of a mob that was just constructed (a spawn egg, a probe), for the kinds with a port.
+    pub fn initialize_mob(&mut self, m: &mut PathMob) {
+        self.monster_initialize(m, &mut None);
     }
 
     /// `ZombieEntity.setBaby(true)`: synced data 12 and the baby speed boost (operation 1, 0.5).

@@ -369,7 +369,7 @@ impl Net {
             generatorType: Some(GEN_DEFAULT),
             hardcore: false,
             gameMode: Some(GameMode::by_id(p.game_mode)),
-            dimension: 0,
+            dimension: world.dimension,
             difficulty: world.difficulty as i8,
             worldHeight: 256i32 as i8,
             maxPlayerCount: self.max_players as i8,
@@ -750,7 +750,13 @@ impl Server {
                 }
             }
             net.log_tick = Some(tick);
+            // PlayerManager.onLogin: the world of the dimension the player file says (the Nether, when it exists)
+            let dim = p.base.dimension;
+            if dim == -1 {
+                net.enter_dim(world, -1);
+            }
             let idx = net.on_login(world, p, tick);
+            net.enter_dim(world, 0);
             net.log_tick = None;
             idx
         })

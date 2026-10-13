@@ -53,6 +53,11 @@ impl Net {
             Some(Entity::Player(p)) => (p.game_mode, p.spawn_point, p.respawn_forced),
             _ => unreachable!("the dead player's entity"),
         };
+        // PlayerManager.respawn(player, 0, ..): the new player lives in the overworld, wherever the old one died
+        if world.dimension != 0 {
+            self.swap_world(world);
+        }
+        sp.dim = 0;
         // new ServerPlayerEntity (its constructor's spawn search and Random; the network id it takes is replaced)
         let spawn = world.spawn_point;
         let name = sp.name.clone();

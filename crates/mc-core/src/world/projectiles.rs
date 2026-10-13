@@ -557,7 +557,7 @@ impl World {
                 took
             }
             Entity::PathMob(m) => {
-                if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::Skeleton | crate::entity::MobKind::Creeper | crate::entity::MobKind::Spider) {
+                if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::ZombiePigman | crate::entity::MobKind::Skeleton | crate::entity::MobKind::Creeper | crate::entity::MobKind::Spider) {
                     panic!("an arrow hitting a monster is not ported");
                 }
                 if m.kind != crate::entity::MobKind::Squid {
