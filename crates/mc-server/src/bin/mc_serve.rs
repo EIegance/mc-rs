@@ -70,6 +70,7 @@ fn main() {
             eprintln!("Loading {} (seed {})", dir.display(), data.seed);
             let name = data.generator_name.as_ref().map(|s| s.to_string_lossy()).unwrap_or_default();
             let mut world = World::new(true);
+            world.seed_unpinned(t);
             world.source = Some(Box::new(mc_core::world::ChunkSource::new(data.seed, generator_type(&name), data.map_features)));
             world.storage = Some(RegionStorage::new(&dir));
             world.spawn_point = data.spawn;
@@ -99,6 +100,7 @@ fn main() {
             eprintln!("Preparing the spawn area of a new world in {} (seed {seed}) ...", dir.display());
             let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
             let mut world = started.world;
+            world.seed_unpinned(t);
             world.storage = Some(RegionStorage::new(&dir));
             let level = NewLevel {
                 seed,

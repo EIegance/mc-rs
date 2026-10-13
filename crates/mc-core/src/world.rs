@@ -422,6 +422,9 @@ pub struct World {
     pub be_list: Vec<(i32, i32, i32)>,
     /// The static `Item.random` (`new Random()`, unseeded): None until the oracle pins it.
     pub item_random: Option<JavaRandom>,
+    /// Outside the oracle (a live server or the client), the seed source of vanilla's unseeded `new Random()`s that
+    /// are made lazily here (a dispenser's): set by [`World::seed_unpinned`]. None under the oracle, which pins them.
+    pub live_seed: Option<i64>,
     /// The End's entities made by population (ender crystals, the dragon): name, position, yaw. Entities are not ported.
     pub end_entities: Vec<(String, f64, f64, f64, f32)>,
     /// Entities constructed so far (the oracle's `Random.oracleEntityRandoms`, D69): the next entity's own Random seed.
@@ -471,6 +474,26 @@ pub struct World {
     liquid_adjacent_sources: [i32; 2],
     liquid_spread: [[bool; 4]; 2],
     liquid_distance: [[i32; 4]; 2],
+}
+
+impl World {
+    /// For live play (not the oracle): vanilla's unseeded Randoms - the static `Item.random` (seeded once at class
+    /// load) and each dispenser's `new Random()` - seeded from `seed` (a time value, as `new Random()` uses
+    /// `seedUniquifier ^ nanoTime`); the oracle pins them instead and never calls this.
+    pub fn seed_unpinned(&mut self, seed: i64) {
+        if self.item_random.is_none() {
+            self.item_random = Some(JavaRandom::new(seed ^ 0x5DEE_CE66_D));
+        }
+        self.live_seed = Some(seed);
+    }
+
+    /// The next seed for a lazily made unseeded Random (live play only).
+    pub(crate) fn next_live_seed(&mut self) -> Option<i64> {
+        let s = self.live_seed?;
+        let n = s.wrapping_mul(181783497276652981).wrapping_add(1);
+        self.live_seed = Some(n);
+        Some(n)
+    }
 }
 
 impl World {
@@ -555,6 +578,7 @@ impl World {
             ignore_furnace_removal: false,
             be_list: Vec::new(),
             item_random: None,
+            live_seed: None,
             end_entities: Vec::new(),
             entity_randoms: 0,
             torch_burnout_log: Vec::new(),

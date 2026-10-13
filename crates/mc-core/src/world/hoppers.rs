@@ -390,6 +390,14 @@ impl World {
     /// `DispenserBlockEntity.pickNonEmptySlot`: reservoir sampling over the used slots with the block entity's own
     /// Random (`new Random()` in vanilla: the oracle pins it, see `DispenserBlockEntity::random`).
     fn dispenser_pick_slot(&mut self, x: i32, y: i32, z: i32) -> i32 {
+        // live play: the block entity's own `new Random()`, made on first use
+        if let Some(seed) = self.next_live_seed() {
+            if let Some(BlockEntity::Dispenser(d)) | Some(BlockEntity::Dropper(d)) = self.get_block_entity(x, y, z) {
+                if d.random.is_none() {
+                    d.random = Some(mc_jvm::JavaRandom::new(seed));
+                }
+            }
+        }
         let d = match self.get_block_entity(x, y, z) {
             Some(BlockEntity::Dispenser(d)) | Some(BlockEntity::Dropper(d)) => d,
             other => panic!("ClassCastException: not a dispenser ({other:?})"),

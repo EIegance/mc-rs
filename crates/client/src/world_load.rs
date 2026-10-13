@@ -260,6 +260,8 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>) -> Result<LoadedWor
     let world = match (gen_type, d.dimension) {
         (Some(t), 0) => {
             let mut w = mc_core::world::World::new(true);
+            // live play: vanilla's unseeded Randoms (Item.random, dispensers) from the clock
+            w.seed_unpinned(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1));
             w.source = Some(Box::new(mc_core::world::ChunkSource::new(d.seed, t, d.map_features)));
             w.spawn_point = d.spawn;
             w.time = d.time;
