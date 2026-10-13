@@ -414,7 +414,11 @@ impl Net {
                     }
                     return;
                 }
-                if matches!(ch.as_str(), "MC|BEdit" | "MC|BSign" | "MC|AdvCdm" | "MC|Beacon" | "MC|ItemName") {
+                if ch == "MC|ItemName" {
+                    // handleCustomPayload: the name typed into an anvil menu (cut to its valid characters, 30 at most)
+                    return self.anvil_item_name(world, idx, p.data.as_deref());
+                }
+                if matches!(ch.as_str(), "MC|BEdit" | "MC|BSign" | "MC|AdvCdm" | "MC|Beacon") {
                     panic!("the {ch} plugin channel is not ported");
                 }
                 return;

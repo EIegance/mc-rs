@@ -62,6 +62,32 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
                 }
             }
         }
+        // the mobs the probe placed, before their tick
+        for r in run.records.iter().filter(|r| r.op == "mobat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (kind, x, y, z, yaw) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
+            let mk = match kind {
+                54 => mc_core::entity::MobKind::Zombie,
+                90 => mc_core::entity::MobKind::Pig,
+                other => panic!("placed entity {other} is not known"),
+            };
+            let w = &mut run.server.world;
+            let mut m = w.new_animal(mk, x, y, z);
+            mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+            assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+        }
+        // levels the probe gave the player (ServerPlayerEntity.addXp: lastSentXp = -1)
+        for r in run.records.iter().filter(|r| r.op == "xplevels" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let eid = run.eid;
+            let n = r.v(1).i();
+            run.server.world_edit_at(t, |w| {
+                if let Some(Entity::Player(mut p)) = w.entity_map.remove(&eid) {
+                    w.player_add_levels(&mut p, n);
+                    w.entity_map.insert(eid, Entity::Player(p));
+                }
+            });
+            let idx = run.idx;
+            run.server.net().players[idx].last_sent_xp = -1;
+        }
         // item entities the probe dropped into the world
         for r in run.records.iter().filter(|r| r.op == "itemat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let it = mc_core::entity::ItemEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d(), ItemStack::new(r.v(4).i(), r.v(5).i(), r.v(6).i()));
@@ -69,7 +95,7 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
         }
         // what the probe gave the player or set (health) before this tick
         let eid = run.eid;
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "give" | "givecolor" | "health" | "wweather") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "give" | "givecolor" | "givenbt" | "health" | "wweather") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             if r.op == "wweather" {
                 run.server.world.weather.raining = r.v(1).i() != 0;
                 run.server.world.weather.rain_time = r.v(2).i();
@@ -79,6 +105,10 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
                 if r.op == "give" {
                     let (slot, id) = (r.v(1).i() as usize, r.v(2).i());
                     p.inventory.items[slot] = if id < 0 { None } else { Some(ItemStack::new(id, r.v(3).i(), r.v(4).i())) };
+                } else if r.op == "givenbt" {
+                    // an ItemStack with its tag, as ItemStack.writeNbt saved it
+                    let c = mc_core::nbt::read(r.bytes(2)).expect("a compound").compound;
+                    p.inventory.items[r.v(1).i() as usize] = mc_core::chunk::read_item_stack_pub(&c).expect("a stack");
                 } else if r.op == "givecolor" {
                     // ArmorItem.setColor: the tag's "display" holds the "color"
                     let mut st = ItemStack::new(r.v(2).i(), 1, 0);

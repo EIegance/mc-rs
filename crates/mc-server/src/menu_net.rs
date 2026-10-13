@@ -63,10 +63,13 @@ fn same(a: Option<&ItemStack>, b: &Option<NetItem>) -> bool {
         (None, None) => true,
         // ItemStack.matches(packet.item, picked): the client's stack is `this`
         (Some(a), Some(b)) => {
-            a.size == b.size
-                && a.id == b.id
-                && a.metadata == b.metadata
-                && World::item_nbt_matches(b.nbt.as_ref().map(|n| &n.compound), a.nbt.as_ref())
+            // (the tag read from the packet carries the name it was written under)
+            let theirs = b.nbt.as_ref().map(|n| {
+                let mut c = n.compound.clone();
+                c.name = n.name.clone();
+                c
+            });
+            a.size == b.size && a.id == b.id && a.metadata == b.metadata && World::item_nbt_matches(theirs.as_ref(), a.nbt.as_ref())
         }
         _ => false,
     }
@@ -120,6 +123,8 @@ impl Net {
                 }
             }
             w.enchant_prepare(menu);
+            // an anvil's result slot asks whether the player has the levels
+            menu.anvil.xp_level = p.xp_level;
             let mut m = Menu { inv: &mut p.inventory, menu, creative, events: Vec::new() };
             let r = f(&mut m);
             let events = m.events;
@@ -167,6 +172,15 @@ impl Net {
                     self.drain_entity_events(world);
                 }
                 MenuEvent::TradeClosed { villager } => world.villager_set_customer(villager, None),
+                MenuEvent::AnvilUpdate { slots } => {
+                    // AnvilMenu.updateListeners() inside onContentsChanged / updateResult: not held back by useItemCooldown
+                    let cur: Vec<Option<&ItemStack>> = slots.iter().map(|s| s.as_ref()).collect();
+                    self.menu_update_slots(idx, &cur, false, true, true);
+                }
+                MenuEvent::AnvilUsed { x, y, z } => {
+                    with_player(world, eid, |w, p| w.anvil_used(p, x, y, z));
+                    self.drain_entity_events(world);
+                }
                 MenuEvent::EnchantUpdate { slots, costs } => {
                     // EnchantingTableMenu.updateListeners() inside onContentsChanged: not held back by useItemCooldown
                     let cur: Vec<Option<&ItemStack>> = slots.iter().map(|s| s.as_ref()).collect();
@@ -670,6 +684,51 @@ impl Net {
         self.menu_update_listeners(world, idx);
     }
 
+    /// `MC|ItemName`: `AnvilMenu.setItemName(name)` for the name the client typed (`new String(data)` without the invalid
+    /// characters; more than 30 characters are ignored; no data is the empty name), if the player's menu is an anvil's.
+    pub(crate) fn anvil_item_name(&mut self, world: &mut World, idx: usize, data: Option<&[u8]>) {
+        let eid = self.players[idx].eid;
+        let open = matches!(&world.entity_map[&eid], Entity::Player(p) if matches!(p.open_menu.as_ref().map(|m| &m.kind), Some(MenuKind::Anvil(..))));
+        if !open {
+            return;
+        }
+        let name = match data {
+            Some(d) if !d.is_empty() => {
+                let s: String = String::from_utf8_lossy(d).chars().filter(|&c| c != '\u{a7}' && c >= ' ').collect();
+                if s.encode_utf16().count() > 30 {
+                    return;
+                }
+                s
+            }
+            _ => String::new(),
+        };
+        self.with_menu(world, idx, |m| m.anvil_set_item_name(&name));
+    }
+
+    /// `ServerPlayerEntity.openAnvilMenu(x, y, z)`: `OpenInventoryMenu` (type 8, "Repairing", 9 slots, a custom name), the
+    /// menu, `addListener` (the slots and cursor, the changed slots, then the repair cost as window property 0).
+    pub(crate) fn open_anvil(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        // (vanilla replaces the open menu without closing it: its cursor and syncing would carry over)
+        assert!(self.players[idx].open_id == 0, "opening an anvil menu over an open menu is not ported");
+        let tick = self.ticks;
+        let sp = &mut self.players[idx];
+        sp.menu_counter = sp.menu_counter % 100 + 1;
+        let id = sp.menu_counter;
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 8, displayName: mc_net::JString::from("Repairing"), size: 9, hasCustomName: true, ownerId: 0 });
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |_w, p| {
+            p.open_menu = Some(PlayerMenu::new(MenuKind::Anvil(pos.0, pos.1, pos.2)));
+        });
+        let sp = &mut self.players[idx];
+        sp.own_synced = sp.menu_synced;
+        sp.menu_synced = true;
+        sp.open_id = id;
+        sp.open_tracked = vec![None; 39];
+        self.send_menu_contents(world, idx);
+        self.menu_update_listeners(world, idx);
+        self.send(idx, tick, &mc_net::packets_gen::InventoryMenuData { menuId: id, dataId: 0, value: 0 });
+    }
+
     /// `ServerPlayerEntity.openCraftingTableMenu(x, y, z)`.
     pub(crate) fn open_crafting_table(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
         let tick = self.ticks;
@@ -726,6 +785,11 @@ impl Net {
             Some(MenuKind::Hopper(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 154 && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
+            }
+            // AnvilMenu.isValid: the block is still an anvil, within 8
+            Some(MenuKind::Anvil(x, y, z)) => {
+                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                world.get_block(x, y, z) == 145 && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // EnderChestInventory.isValid: its block entity is still there, within 8
             Some(MenuKind::EnderChest(x, y, z)) => {

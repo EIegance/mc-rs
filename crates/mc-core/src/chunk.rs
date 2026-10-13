@@ -637,7 +637,7 @@ pub(crate) fn get_boolean(c: &NbtCompound, k: &str) -> Result<bool, ChunkError> 
 }
 
 /// `ItemStack.fromNbt`: None for an unregistered item id.
-pub(crate) fn read_item_stack_pub(t: &NbtCompound) -> Result<Option<crate::item::ItemStack>, ChunkError> {
+pub fn read_item_stack_pub(t: &NbtCompound) -> Result<Option<crate::item::ItemStack>, ChunkError> {
     read_item_stack(t)
 }
 
@@ -646,7 +646,14 @@ fn read_item_stack(t: &NbtCompound) -> Result<Option<crate::item::ItemStack>, Ch
     let id = get_short(t, "id")? as i32;
     let size = get_byte(t, "Count")? as i32;
     let metadata = (get_short(t, "Damage")? as i32).max(0);
-    let nbt = if t.contains("tag") { Some(get_compound(t, "tag")?) } else { None };
+    // (a compound read under a key carries the key as its name: the tag of a stack read from NBT is named "tag")
+    let nbt = if t.contains("tag") {
+        let mut tag = get_compound(t, "tag")?;
+        tag.name = mc_jvm::JString::from("tag");
+        Some(tag)
+    } else {
+        None
+    };
     Ok(crate::item::by_id(id).map(|_| crate::item::ItemStack { id, size, metadata, nbt }))
 }
 

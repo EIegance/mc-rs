@@ -530,6 +530,11 @@ impl World {
         if !damage.is_empty() {
             f.base.damaged = true;
         }
+        // takeFallDamage (run by checkFallDamage inside move): an anvil hurts what it lands on
+        if f.base.landed_fall > 0.0 {
+            let d = f.base.landed_fall;
+            self.falling_block_fall(f, d);
+        }
         f.base.velocity_x *= 0.98f32 as f64;
         f.base.velocity_y *= 0.98f32 as f64;
         f.base.velocity_z *= 0.98f32 as f64;
@@ -550,19 +555,25 @@ impl World {
             // MOVING_BLOCK (36): a piston's moving block is not ported (it never exists here)
             assert!(self.get_block(x, y, z) != 36, "a falling block landing in a moving piston block is not ported");
             f.base.removed = true;
-            assert!(f.block == 12 || f.block == 13 || f.block == 122, "falling block {} landing (anvil) not ported", f.block);
-            if self.falling_can_place(f.block, x, y, z)
+            assert!(f.block == 12 || f.block == 13 || f.block == 122 || f.block == 145, "falling block {} landing not ported", f.block);
+            if !f.broke_anvil
+                && self.falling_can_place(f.block, x, y, z)
                 && !self.falling_can_fall_through(x, y - 1, z)
                 && self.set_block_with_metadata(x, y, z, f.block, f.metadata, 3)
             {
-                // FallingBlock.onTickFallingBlockEntity: nothing for sand and gravel; no block entity data
-            } else if f.dropping {
-                // dropItem(new ItemStack(block, 1, getDropItemMetadata(metadata)), 0): sand and gravel drop damage 0
-                self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, 0), 0.0);
+                // FallingBlock.onTickFallingBlockEntity: nothing for sand and gravel; the anvil's landing sound; no block entity data
+                if f.block == 145 {
+                    self.do_event(None, 1022, x, y, z, 0);
+                }
+            } else if f.dropping && !f.broke_anvil {
+                // dropItem(new ItemStack(block, 1, getDropItemMetadata(metadata)), 0): sand and gravel drop damage 0, an anvil its wear
+                let damage = if f.block == 145 { f.metadata >> 2 } else { 0 };
+                self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, damage), 0.0);
             }
         } else if f.falling_ticks > 100 && !(1..=256).contains(&y) || f.falling_ticks > 600 {
             if f.dropping {
-                self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, 0), 0.0);
+                let damage = if f.block == 145 { f.metadata >> 2 } else { 0 };
+                self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, damage), 0.0);
             }
             f.base.removed = true;
         }
@@ -590,7 +601,10 @@ impl World {
         let old = self.get_block(x, y, z);
         let replaceable = |id: i32| block::by_id(id).expect("registered").material.props().replaceable;
         let empty = old == 0 || [8, 9, 10, 11, 51].contains(&old) || replaceable(old);
-        // (an old block of material DECORATION only matters for anvils)
+        // an anvil settles over a block of material DECORATION (torches, ..) too
+        if block == 145 && !empty && block::by_id(old).expect("registered").material == Material::Decoration {
+            return true;
+        }
         block > 0 && empty && (old == 0 || replaceable(old))
     }
 
@@ -751,8 +765,10 @@ impl World {
 
     /// `Entity.checkFallDamage` (`takeFallDamage` only passes it to a rider: none).
     pub(super) fn entity_check_fall(e: &mut EntityBase, dy: f64) {
+        e.landed_fall = 0.0;
         if e.on_ground {
             if e.fall_distance > 0.0 {
+                e.landed_fall = e.fall_distance;
                 e.fall_distance = 0.0;
             }
         } else if dy < 0.0 {
@@ -1051,7 +1067,9 @@ impl World {
             // bounds from updateShape state (beds, anvils, daylight sensors)
             // BedBlock: updateShape always sets the default bounds (the constructor's)
             26 => Some(table(&props.shape)),
-            145 | 151 => panic!("collision box of block {id} (bounds from updateShape state) not ported"),
+            // AnvilBlock: the bounds as last set (the constructor's full cube, or updateShape from a ray trace)
+            145 => Some(table(&self.block_bounds.get(&id).copied().unwrap_or(props.shape))),
+            151 => panic!("collision box of block {id} (bounds from updateShape state) not ported"),
             _ if DEFAULT_COLLISION.contains(&id) => Some(table(&props.shape)),
             other => panic!("collision box of block {other} ({}) not ported", props.class),
         }

@@ -399,6 +399,8 @@ pub enum BlockUse {
     OpenBrewingStand(i32, i32, i32),
     /// `EnderChestBlock.use`: true, `openChestMenu(player.getEnderChestInventory())` with this chest as its block entity.
     OpenEnderChest(i32, i32, i32),
+    /// `AnvilBlock.use`: true, `openAnvilMenu(x, y, z)`.
+    OpenAnvil(i32, i32, i32),
 }
 
 /// The block item ids `BlockItem.useOn` places (D135 part I): the blocks whose classes override none of
@@ -408,7 +410,7 @@ pub enum BlockUse {
 /// grass (`PlantBlock.canBePlaced`: grass, dirt or farmland below) and carpets (`CarpetBlock.canBePlaced`: not air
 /// below) have their support checked in `can_place`. Not here (part II): logs, leaves, slabs, stairs, torches, the
 /// cauldron (118: its collision box is not ported, `collision_box` panics), ...
-const PLACEABLE_ITEMS: [i32; 117] = [
+const PLACEABLE_ITEMS: [i32; 118] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 24, 30, 31, 35, 37, 38, 41, 42, 45, 46, 47, 48,
     49, 56, 57, 58, 60, 73, 74, 79, 80, 82, 85, 87, 88, 89, 97, 98, 99, 100, 101, 102, 103, 110, 112, 113, 121, 122, 123,
     124, 129, 132, 133, 139, 152, 153, 159, 171, 172, 173,
@@ -420,8 +422,8 @@ const PLACEABLE_ITEMS: [i32; 117] = [
     32, 39, 40, 81, 78, 106, 111, 27, 28, 66, 157,
     // LeavesItem: the damage | 4 (no decay)
     18,
-    // ender chests (D164)
-    130,
+    // ender chests, anvils (D164)
+    130, 145,
 ];
 
 /// Whether `block_item_use_on` places the block item `id` (the set above).
@@ -446,6 +448,8 @@ fn item_block_meta(id: i32, damage: i32) -> i32 {
         18 => damage | 4,
         // PistonBlockItem.getBlockMetadata: 7 (no facing yet)
         29 | 33 => 7,
+        // AnvilItem.getBlockMetadata: the damage in bits 2 and 3
+        145 => damage << 2,
         _ => 0,
     }
 }
@@ -571,6 +575,9 @@ impl World {
                     Some(inv) => BlockUse::OpenChest(inv),
                     None => BlockUse::Used,
                 };
+            }
+            if b.class == "AnvilBlock" {
+                return BlockUse::OpenAnvil(x, y, z);
             }
             if b.class == "EnderChestBlock" {
                 return if self.ender_chest_use(x, y, z) { BlockUse::OpenEnderChest(x, y, z) } else { BlockUse::Used };
@@ -957,6 +964,18 @@ impl World {
                     self.set_block_metadata(x, y, z, 4, 2);
                 }
                 assert!(stack.nbt.is_none(), "a named furnace is not ported");
+            }
+            // AnvilBlock.onPlaced: the facing from the player, the wear kept
+            145 => {
+                let var7 = ((quarter & 3) + 1) % 4;
+                let var8 = self.get_block_metadata(x, y, z) >> 2;
+                let facing = match var7 {
+                    0 => 2,
+                    1 => 3,
+                    2 => 0,
+                    _ => 1,
+                };
+                self.set_block_metadata(x, y, z, facing | var8 << 2, 2);
             }
             // EnderChestBlock.onPlaced: the facing from the player
             130 => {
@@ -1429,6 +1448,10 @@ pub enum PlayerDamage {
     IndirectMagic { thrower: u64, x: f64, z: f64 },
     /// `DamageSource.WITHER`: bypasses armour (no exhaustion), no attacker.
     Wither,
+    /// `DamageSource.ANVIL` (a falling anvil): armour applies, no attacker.
+    Anvil,
+    /// `DamageSource.FALLING_BLOCK`: armour applies, no attacker.
+    FallingBlock,
 }
 
 impl PlayerDamage {
@@ -1454,6 +1477,8 @@ impl PlayerDamage {
             PlayerDamage::Magic => "magic",
             PlayerDamage::IndirectMagic { .. } => "indirectMagic",
             PlayerDamage::Wither => "wither",
+            PlayerDamage::Anvil => "anvil",
+            PlayerDamage::FallingBlock => "fallingBlock",
         }
     }
 

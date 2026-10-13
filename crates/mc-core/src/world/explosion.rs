@@ -688,10 +688,18 @@ impl World {
                     [0.0, 0.0, 0.0, 1.0, 0.125f32 as f64, 1.0]
                 }
             }
+            // AnvilBlock.updateShape: 3/4 wide across its facing (floats)
+            145 => {
+                if meta & 3 != 3 && meta & 3 != 1 {
+                    [0.125f32 as f64, 0.0, 0.0, 0.875f32 as f64, 1.0, 1.0]
+                } else {
+                    [0.0, 0.0, 0.125f32 as f64, 1.0, 1.0, 0.875f32 as f64]
+                }
+            }
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
             other => panic!("ray tracing through block {other} ({}) is not ported", props.class),
         };
-        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90 | 66 | 27 | 28 | 157) {
+        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90 | 66 | 27 | 28 | 157 | 145) {
             self.block_bounds.insert(id, bounds);
         }
         ray_hit_point(&bounds, x, y, z, from, to).map(|(face, point)| RayHit { x, y, z, face, point })

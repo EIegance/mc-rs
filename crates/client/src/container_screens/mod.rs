@@ -48,6 +48,7 @@ impl Kind {
             MenuKind::Enchant(..) => Kind::Enchant,
             MenuKind::Brewing(..) => Kind::Brewing,
             MenuKind::EnderChest(..) => Kind::Chest { rows: 3 },
+            MenuKind::Anvil(..) => panic!("the anvil screen is not ported"),
         }
     }
 

@@ -355,7 +355,10 @@ fn item_merge_with(this: &mut ItemEntity, item: &mut ItemEntity) -> bool {
     if theirs.nbt.is_some() != mine.nbt.is_some() {
         return false;
     }
-    assert!(theirs.nbt.is_none(), "merging item stacks with NBT (NbtCompound.equals) is not ported");
+    // `!var3.getNbt().equals(var2.getNbt())` (the names count)
+    if theirs.nbt.is_some() && !super::monsters::nbt_matches(theirs.nbt.as_ref(), mine.nbt.as_ref()) {
+        return false;
+    }
     if crate::item::by_id(theirs.id).is_some_and(|p| p.has_custom_data) && theirs.metadata != mine.metadata {
         return false;
     }

@@ -271,6 +271,9 @@ pub struct EntityBase {
     pub riding_yaw_delta: f64,
     pub riding_pitch_delta: f64,
     pub blocks_building: bool,
+    /// The `fallDistance` `checkFallDamage` handed to `takeFallDamage` on the last move (0: none), for the entities that
+    /// override it (a falling anvil).
+    pub landed_fall: f32,
 }
 
 impl EntityBase {
@@ -347,6 +350,7 @@ impl EntityBase {
             riding_yaw_delta: 0.0,
             riding_pitch_delta: 0.0,
             blocks_building: false,
+            landed_fall: 0.0,
         };
         e.set_position(0.0, 0.0, 0.0);
         e
@@ -427,6 +431,10 @@ pub struct FallingBlockEntity {
     pub hurting_entities: bool,
     pub fall_hurt_amount: f32,
     pub max_fall_hurt: i32,
+    /// `brokeAnvil`: a falling anvil that wore out on its fall does not land.
+    pub broke_anvil: bool,
+    /// The entity's own `Random` (the anvil's wear draws from it).
+    pub random: mc_jvm::JavaRandom,
 }
 
 impl FallingBlockEntity {
@@ -436,7 +444,7 @@ impl FallingBlockEntity {
         base.set_size(0.98, 0.98);
         base.eye_height = base.height / 2.0;
         base.set_position(x, y, z);
-        Self { base, block, metadata, falling_ticks: 0, dropping: true, hurting_entities: false, fall_hurt_amount: 2.0, max_fall_hurt: 40 }
+        Self { base, block, metadata, falling_ticks: 0, dropping: true, hurting_entities: false, fall_hurt_amount: 2.0, max_fall_hurt: 40, broke_anvil: false, random: mc_jvm::JavaRandom::new(0) }
     }
 }
 

@@ -611,6 +611,7 @@ impl World {
             }
             "FallingSand" => {
                 let mut f = FallingBlockEntity::new(0.0, 0.0, 0.0, 0, 0);
+                f.random = mc_jvm::JavaRandom::new(seed);
                 let py = read_base(&mut f.base, &mut last, n)?;
                 f.block = if n.contains("TileID") { get_int(n, "TileID").ok()? } else { get_byte(n, "Tile").ok()? as i32 & 255 };
                 f.metadata = get_byte(n, "Data").ok()? as i32 & 255;
