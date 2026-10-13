@@ -19,7 +19,6 @@ final class ScenarioGolembuild extends Scenario {
 
     void before(Ctx c) throws Exception {
         standStill(c);
-        if (c.i == 879) D157.dumpAll(c);
         if (c.i == 1) {
             c.world.getData().setTimeOfDay(13800L);
             c.lines.add("wtime i:1 l:13800");

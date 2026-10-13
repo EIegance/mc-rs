@@ -35,7 +35,6 @@ final class ScenarioGolemspawn extends ScenarioVillage {
     }
 
     void extra(Ctx c) throws Exception {
-        if (c.i == 879) D157.dumpAll(c);
         if (c.i == 300) PinRandom.world(c, 7000, 0);
         if (c.i == 340) PinRandom.world(c, 0, 0);
     }

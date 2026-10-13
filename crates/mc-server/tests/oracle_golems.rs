@@ -75,3 +75,9 @@ fn golemkill_matches_oracle() {
 fn golemrain_matches_oracle() {
     run("worldgolemrain.golden");
 }
+
+/// The saved entities of ScenarioGolemnbt (its last tick is the probe's, not compared).
+#[test]
+fn golemnbt_matches_oracle() {
+    golem_run::run("worldgolemnbt.golden", Opts { ticks: 100, limit: Some(99), time_of_day: Some(12600), ..Default::default() });
+}

@@ -13,7 +13,7 @@ import net.minecraft.item.ItemStack;
  * run ({@code convertToVillager}, nausea, world event 1017); the third has no weakness and is not cured (the apple is
  * refused). Records {@code zvil i:tick i:index d:x d:y d:z f:yaw i:baby i:weak}.
  */
-final class ScenarioZombiecure extends ScenarioVillage {
+class ScenarioZombiecure extends ScenarioVillage {
     int[] zs = new int[3];
 
     long timeOfDay() {
@@ -38,7 +38,6 @@ final class ScenarioZombiecure extends ScenarioVillage {
     }
 
     void extra(Ctx c) throws Exception {
-        if (c.i == 879) D157.dumpAll(c);
         if (c.i == 2) {
             c.p.inventory.items[0] = new ItemStack(322, 4, 0);
             c.lines.add("give i:2 i:0 i:322 i:4 i:0");

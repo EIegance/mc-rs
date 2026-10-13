@@ -23,7 +23,6 @@ final class ScenarioZombievil extends ScenarioVillage {
     }
 
     void extra(Ctx c) throws Exception {
-        if (c.i == 879) D157.dumpAll(c);
         if (c.i == 1) {
             c.world.difficulty = 2;
             c.lines.add("hdiff i:1 i:2");

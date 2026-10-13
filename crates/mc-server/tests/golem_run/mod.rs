@@ -16,6 +16,8 @@ pub struct Opts {
     pub debug: bool,
     /// The time of day the probe sets before the first tick (`ScenarioVillage.timeOfDay`).
     pub time_of_day: Option<i64>,
+    /// Run fewer ticks than the golden has (a scenario whose last tick the probe disturbs).
+    pub limit: Option<usize>,
 }
 
 fn place_mob(run: &mut Run, t: i32, kind: i32, x: f64, y: f64, z: f64, yaw: f32) -> u64 {
@@ -43,7 +45,7 @@ pub fn run(file: &str, opts: Opts) {
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(ticks, opts.ticks);
-    let limit = std::env::var("GOLEM_TICKS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(ticks);
+    let limit = std::env::var("GOLEM_TICKS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(opts.limit.unwrap_or(ticks));
     let mut second: Option<(usize, u64)> = None;
     let mut total = 0usize;
     // the villagers and the zombie villagers placed so far (entity ids), in order

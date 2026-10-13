@@ -268,7 +268,8 @@ impl World {
         if l.is_alive(e) && self.is_submerged_in_water(e, l) {
             // updateBreathUnderwater (no respiration): one less per tick; at -20 the air is
             // reset, 8 bubbles' positions are drawn (3 float differences each) and DROWN 2 hurts
-            if !l.water_mob && !l.has_effect(super::effects::WATER_BREATHING) {
+            // (IronGolemEntity.updateBreathUnderwater returns the air unchanged)
+            if !l.water_mob && !l.has_effect(super::effects::WATER_BREATHING) && !l.is_iron_golem {
                 l.breath -= 1;
             }
             if !l.water_mob && !l.has_effect(super::effects::WATER_BREATHING) && l.breath == -20 {
