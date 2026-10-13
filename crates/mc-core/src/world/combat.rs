@@ -175,6 +175,9 @@ impl World {
         if kind == MobKind::Wolf && self.wolf_interact(p, target, held, sel) {
             return;
         }
+        if kind == MobKind::Horse && self.horse_interact(p, target, held, sel) {
+            return;
+        }
         // CowEntity.interactMob: a bucket (not in creative) becomes a milk bucket; true
         if matches!(kind, MobKind::Cow | MobKind::MushroomCow) && held == Some(325) && !creative {
             let st = p.inventory.items[sel].as_mut().expect("held");

@@ -139,6 +139,7 @@ impl World {
                     let (mut x1, mut y1, mut z1) = (x, y, z);
                     let mut entry: Option<(&'static str, i32, i32, i32)> = None;
                     let mut data: Option<SpawnData> = None;
+                    self.horse_group = None;
                     for _ in 0..4 {
                         x1 += self.random.next_int_bounded(6) - self.random.next_int_bounded(6);
                         y1 += self.random.next_int_bounded(1) - self.random.next_int_bounded(1);
@@ -225,7 +226,7 @@ impl World {
             "Cow" => Some(MobKind::Cow),
             "MushroomCow" => Some(MobKind::MushroomCow),
             "Wolf" => Some(MobKind::Wolf),
-            "EntityHorse" => panic!("natural spawning of EntityHorse entities is not ported"),
+            "EntityHorse" => Some(MobKind::Horse),
             "Sheep" => Some(MobKind::Sheep),
             "Chicken" => Some(MobKind::Chicken),
             "Squid" => Some(MobKind::Squid),
@@ -262,6 +263,10 @@ impl World {
             let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
             self.monster_initialize(&mut m, data);
             self.entity_map.insert(id, Entity::PathMob(m));
+            return true;
+        }
+        if kind == Some(MobKind::Horse) {
+            self.initialize_horse(id);
             return true;
         }
         // initialize(): followRange.addModifier("Random spawn bonus", nextGaussian * 0.05, operation 1)

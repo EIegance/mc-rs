@@ -176,7 +176,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 // PassiveEntity 12; TameableEntity 16, 17; WolfEntity 18 (its health read before the living registration
                 // is done: 1.0F), 19, 20 (the white collar's block metadata 14)
                 K::Wolf => v.extend([(12, Int(0)), (16, Byte(0)), (17, Str(mc_net::JString::new())), (18, Float(1.0)), (19, Byte(0)), (20, Byte(14))]),
-                K::Horse => panic!("EntityHorse is not tracked yet"),
+                K::Horse => v.extend([(12, Int(0)), (16, Int(0)), (19, Byte(0)), (20, Int(0)), (21, Str(mc_net::JString::new())), (22, Int(0))]),
                 K::Squid => {}
                 K::Zombie => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
@@ -241,7 +241,17 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                         (20, Byte(t.collar as i8)),
                     ]);
                 }
-                K::Horse => panic!("EntityHorse is not tracked yet"),
+                K::Horse => {
+                    let h = c.living.horse.as_ref().expect("a horse");
+                    v.extend([
+                        (12, Int(c.age)),
+                        (16, Int(h.flags)),
+                        (19, Byte(h.htype as i8)),
+                        (20, Int(h.variant)),
+                        (21, Str(mc_net::JString::from(h.owner.as_str()))),
+                        (22, Int(h.armor)),
+                    ]);
+                }
                 K::Squid => {}
                 K::Zombie => v.extend([(12, Byte(c.zombie_baby as i8)), (13, Byte(c.zombie_villager as i8)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
@@ -286,6 +296,8 @@ impl Net {
         let (h, sp) = *self.attr_hashes.get(&nid).unwrap_or_else(|| panic!("the identity hashes of entity {nid}'s attribute instances are needed"));
         if name == "generic.maxHealth" {
             h
+        } else if name == "horse.jumpStrength" {
+            *self.jump_hashes.get(&nid).unwrap_or_else(|| panic!("the identity hash of horse {nid}'s jump strength is needed"))
         } else {
             sp
         }
@@ -306,6 +318,9 @@ impl Net {
     /// while it was constructed, in the order of the `setBase` calls (an entity without the new AI sets the movement speed
     /// first: `LivingEntity.initAttributes`).
     fn initial_tracked(&self, nid: i32, l: &mc_core::entity::LivingBase) -> Vec<(&'static str, f64)> {
+        if let Some(h) = &l.horse {
+            return self.horse_changed(nid, l, h);
+        }
         let mut v: Vec<(&'static str, f64)> = Vec::new();
         let speed = l.movement_speed;
         let health = l.max_health as f64;
@@ -335,8 +350,26 @@ impl Net {
         self.identity_order(nid, v)
     }
 
+    /// A horse's changed attributes with their current values (`getTracked()`), in `HashSet` iteration order.
+    fn horse_changed(&self, nid: i32, l: &mc_core::entity::LivingBase, h: &mc_core::entity::HorseState) -> Vec<(&'static str, f64)> {
+        let v = h
+            .changed
+            .iter()
+            .map(|&n| match n {
+                "generic.maxHealth" => (n, l.max_health as f64),
+                "generic.movementSpeed" => (n, l.movement_speed),
+                _ => (n, h.jump_base),
+            })
+            .collect();
+        self.identity_order(nid, v)
+    }
+
     /// `getTrackable()`: every trackable attribute of the entity, in `HashSet` iteration order.
     fn trackable_all(&self, nid: i32, l: &mc_core::entity::LivingBase) -> Vec<(&'static str, f64)> {
+        if let Some(h) = &l.horse {
+            let v = vec![("generic.maxHealth", l.max_health as f64), ("generic.movementSpeed", l.movement_speed), ("horse.jumpStrength", h.jump_base)];
+            return self.identity_order(nid, v);
+        }
         // byName is a LinkedHashMap: the trackable attributes in the order they were registered
         let speed = if l.ai_enabled || l.movement_speed != 0.7f32 as f64 { l.movement_speed } else { 0.1f32 as f64 };
         let v = vec![("generic.maxHealth", l.max_health as f64), ("generic.movementSpeed", speed)];
@@ -1147,7 +1180,13 @@ impl Net {
         if is_living(&world.entity_map[&eid]) {
             let living = living_of(&world.entity_map[&eid]).expect("a living entity").clone();
             let entity = world.entity_map[&eid].clone();
-            let mut entries: Vec<AttrEntry> = std::mem::take(&mut self.tracked_mut(nid).tracked_attrs)
+            let taken = std::mem::take(&mut self.tracked_mut(nid).tracked_attrs);
+            let taken = match (&living.horse, taken.is_empty()) {
+                // the horse's changes since it was tracked (its initialize) are in the set, with the values it has now
+                (Some(h), false) => self.horse_changed(nid, &living, h),
+                _ => taken,
+            };
+            let mut entries: Vec<AttrEntry> = taken
                 .iter()
                 .map(|(n, base)| AttrEntry { id: js(n), baseValue: *base, modifiers: attr_modifiers(n, &living, &entity) })
                 .collect();

@@ -391,16 +391,19 @@ impl World {
         }
         if l.health <= 0.0 {
             if fresh {
+                // (a horse's name is chosen first: it draws, and changes the horse)
+                let horse_name = if l.horse.is_some() { Some(Self::horse_death_sound(l)) } else { None };
                 let pitch = Self::living_sound_pitch(l);
-                if let (Some(name), true) = (l.death_sound, l.sends_sounds) {
+                if let (Some(name), true) = (horse_name.or(l.death_sound), l.sends_sounds) {
                     let v = l.sound_volume;
                     w.living_sound(e, name, v, pitch);
                 }
             }
             w.living_die(e, l, attacker);
         } else if fresh {
+            let horse_name = if l.horse.is_some() { Some(Self::horse_hurt_sound(l)) } else { None };
             let pitch = Self::living_sound_pitch(l);
-            if let (Some(name), true) = (l.hurt_sound, l.sends_sounds) {
+            if let (Some(name), true) = (horse_name.or(l.hurt_sound), l.sends_sounds) {
                 let v = l.sound_volume;
                 w.living_sound(e, name, v, pitch);
             }
@@ -518,6 +521,10 @@ impl World {
     /// `LivingEntity.takeFallDamage(distance)`: no rider, no jump boost; `ceil(distance - 3)` damage of source FALL
     /// (bypasses armor); the fall sound before, the landing block's step sound after.
     pub(super) fn living_take_fall_damage(&mut self, e: &mut EntityBase, l: &mut LivingBase, distance: f32) {
+        if l.horse.is_some() {
+            self.horse_take_fall_damage(e, l, distance);
+            return;
+        }
         let d = crate::math_helper::ceil_f(distance - 3.0f32 - 0.0f32);
         if d > 0 {
             if l.sends_sounds {
@@ -667,7 +674,8 @@ impl World {
             l.jumping_cooldown -= 1;
         }
         // (PlayerEntity.isDead: health 0 or asleep)
-        let dead = l.health <= 0.0 || l.sleeping;
+        // (HorseBaseEntity.isDead() replaces the health check: a dead horse keeps its AI while it is not eating or rearing)
+        let dead = if l.horse.is_some() { l.movement_blocked } else { l.health <= 0.0 || l.sleeping };
         // (no interpolation steps; locally controlled: no 0.98 damping)
         if e.velocity_x.abs() < 0.005 {
             e.velocity_x = 0.0;
@@ -974,7 +982,13 @@ impl World {
                             let snow = self.get_block(x, y + 1, z) == 78;
                             let s = if snow { &block::by_id(78).expect("registered").sounds } else { &b.sounds };
                             if snow || !b.material.props().liquid {
-                                self.living_sound(e, s.step_sound, s.volume * 0.15f32, s.pitch);
+                                if l.horse.is_some() {
+                                    // HorseBaseEntity.playStepSound (no rider): wood sounds are soft, the rest wooden
+                                    let name = if s.key == "wood" { "mob.horse.soft" } else { "mob.horse.wood" };
+                                    self.living_sound(e, name, s.volume * 0.15f32, s.pitch);
+                                } else {
+                                    self.living_sound(e, s.step_sound, s.volume * 0.15f32, s.pitch);
+                                }
                             }
                         }
                     }
@@ -1326,7 +1340,7 @@ impl World {
             MobKind::Cow | MobKind::MushroomCow => (10.0, 0.2f32 as f64, 0.9, 1.3),
             MobKind::Sheep => (8.0, 0.23f32 as f64, 0.9, 1.3),
             MobKind::Wolf => (8.0, 0.3f32 as f64, 0.6, 0.8),
-            MobKind::Horse => panic!("EntityHorse is not ported"),
+            MobKind::Horse => (53.0, 0.225f32 as f64, 1.4, 1.6),
             MobKind::Zombie => (20.0, 0.23f32 as f64, 0.6, 1.8),
             MobKind::Skeleton | MobKind::Creeper => (20.0, 0.25, 0.6, 1.8),
             MobKind::Spider => (16.0, 0.8f32 as f64, 1.4, 0.9),
@@ -1361,7 +1375,8 @@ impl World {
             MobKind::Pig => (Some("mob.pig.say"), Some("mob.pig.death"), 1.0f32),
             MobKind::Cow | MobKind::MushroomCow => (Some("mob.cow.hurt"), Some("mob.cow.hurt"), 0.4f32),
             MobKind::Wolf => (Some("mob.wolf.hurt"), Some("mob.wolf.death"), 0.4f32),
-            MobKind::Horse => unreachable!(),
+            // (the names are the horse's own, by type: see living_take_damage_from)
+            MobKind::Horse => (Some("mob.horse.hit"), Some("mob.horse.death"), 0.8f32),
             MobKind::Sheep => (Some("mob.sheep.say"), Some("mob.sheep.say"), 1.0f32),
             MobKind::Chicken => (Some("mob.chicken.hurt"), Some("mob.chicken.hurt"), 1.0f32),
             MobKind::Zombie => (Some("mob.zombie.hurt"), Some("mob.zombie.death"), 1.0f32),
@@ -1381,7 +1396,7 @@ impl World {
             MobKind::Pig => Some("mob.pig.step"),
             MobKind::Cow | MobKind::MushroomCow => Some("mob.cow.step"),
             MobKind::Wolf => Some("mob.wolf.step"),
-            MobKind::Horse => unreachable!(),
+            MobKind::Horse => None,
             MobKind::Sheep => Some("mob.sheep.step"),
             MobKind::Chicken => Some("mob.chicken.step"),
             MobKind::Zombie => Some("mob.zombie.step"),
@@ -1407,7 +1422,7 @@ impl World {
             MobKind::Pig => Loot::Pig { saddled: false },
             MobKind::Cow | MobKind::MushroomCow => Loot::Cow,
             MobKind::Wolf => Loot::None,
-            MobKind::Horse => unreachable!(),
+            MobKind::Horse => Loot::Horse,
             MobKind::Sheep => Loot::Sheep { sheared: false, color: 0 },
             MobKind::Zombie => Loot::Zombie,
             MobKind::Skeleton => Loot::Skeleton,
@@ -1431,6 +1446,10 @@ impl World {
         living.fall_damage = kind != MobKind::Chicken;
         // AnimalEntity.canDespawn() is false
         living.can_despawn = !matches!(kind, MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::MushroomCow);
+        if kind == MobKind::Horse {
+            living.horse = Some(crate::entity::HorseState::default());
+            living.ambient_interval = 400;
+        }
         if kind == MobKind::Wolf {
             // WolfEntity: getEyeHeight() = height * 0.8F; takeDamage resets the sit goal and halves foreign damage
             living.eye_factor = 0.8f32;
@@ -1531,7 +1550,16 @@ impl World {
                 (9, Goal::LookAtPlayer { range: 8.0, target: None, look_time: 0 }),
                 (9, look_around()),
             ],
-            MobKind::Horse => unreachable!(),
+            MobKind::Horse => vec![
+                (0, Goal::Swim),
+                (1, Goal::EscapeDanger { speed: 1.2, target: (0.0, 0.0, 0.0) }),
+                (1, Goal::HorseBond),
+                (2, Goal::AnimalBreed { speed: 1.0, mate: None, timer: 0 }),
+                (4, Goal::FollowParent { speed: 1.0, parent: None, delay: 0 }),
+                (6, wander(0.7)),
+                (7, Goal::LookAtPlayer { range: 6.0, target: None, look_time: 0 }),
+                (8, look_around()),
+            ],
             // the spider uses the old AI: no goals
             MobKind::Spider | MobKind::Squid | MobKind::Slime | MobKind::Enderman => Vec::new(),
             // (its target goals - revenge, players, villagers - never start without players or attackers)
@@ -1651,10 +1679,17 @@ impl World {
             "Cow" => MobKind::Cow,
             "MushroomCow" => MobKind::MushroomCow,
             "Wolf" => MobKind::Wolf,
+            "EntityHorse" => MobKind::Horse,
             other => panic!("the population of {other} entities is not ported"),
         };
         let mut m = self.new_animal(kind, x, y, z);
         Self::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+        if kind == MobKind::Horse {
+            // addEntity, then initialize (the group's data shared)
+            let id = self.add_entity_id(crate::entity::Entity::PathMob(m)).expect("the horse was added");
+            self.initialize_horse(id);
+            return;
+        }
         if kind == MobKind::Sheep {
             m.living.loot = Loot::Sheep { sheared: false, color: sheep_color };
         }
@@ -1715,7 +1750,7 @@ impl World {
                         MobKind::Pig => ("mob.pig.say", 1.0f32),
                         MobKind::Cow | MobKind::MushroomCow => ("mob.cow.say", 0.4f32),
                         MobKind::Wolf => (Self::wolf_ambient_sound(&c.tame, &c.living), 0.4f32),
-                        MobKind::Horse => unreachable!(),
+                        MobKind::Horse => (Self::horse_ambient_sound(&mut c.living), 0.8f32),
                         MobKind::Sheep => ("mob.sheep.say", 1.0f32),
                         MobKind::Chicken => ("mob.chicken.say", 1.0f32),
                         MobKind::Zombie => ("mob.zombie.say", 1.0f32),
@@ -1758,6 +1793,11 @@ impl World {
         if kind == MobKind::Wolf {
             // WolfEntity.canDespawn: untamed and older than 2400 ticks
             c.living.can_despawn = !c.tame.tamed && c.base.ticks > 2400;
+        }
+        if kind == MobKind::Horse {
+            // HorseBaseEntity.mobTick's first draw, and isDead() (movement blocked) while eating hay or rearing
+            Self::horse_mob_tick_pre(&mut c.living);
+            c.living.movement_blocked = c.living.horse.as_ref().expect("a horse").movement_blocked();
         }
         let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, tame, .. } = c;
         self.living_mob_tick(base, living, |w, e, l| {
@@ -1840,6 +1880,11 @@ impl World {
         } else {
             c.breeding_ticks = 0;
         }
+        if c.kind == MobKind::Horse {
+            let age = c.age;
+            let PathMob { base, living, .. } = &mut *c;
+            self.horse_mob_tick_post(base, living, age);
+        }
         if c.kind == MobKind::Wolf {
             // WolfEntity.mobTick: a wet wolf on the ground starts shaking (hasPath() is the old AI's path: none)
             if c.tame.wet && !c.tame.shaking && c.base.on_ground {
@@ -1874,6 +1919,9 @@ impl World {
         self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
         if c.kind == MobKind::Wolf {
             self.wolf_tick_tail(&mut c.base, &mut c.living, &mut c.tame);
+        }
+        if c.kind == MobKind::Horse {
+            Self::horse_tick_tail(&mut c.living);
         }
     }
 
@@ -1959,6 +2007,28 @@ impl World {
                     let n = r.next_int_bounded(3);
                     for _ in 0..n {
                         drops.push(crate::item::ItemStack::new(341, 1, 0));
+                    }
+                }
+            }
+            Loot::Horse => {
+                // MobEntity.dropItems: getDropItem draws (nextInt(4)), then nextInt(3) of them
+                let h = l.horse.as_ref().expect("a horse");
+                let roll = r.next_int_bounded(4) == 0;
+                let id = match h.htype {
+                    4 => 352,
+                    3 => {
+                        if roll {
+                            0
+                        } else {
+                            367
+                        }
+                    }
+                    _ => 334,
+                };
+                if id > 0 {
+                    let n = r.next_int_bounded(3);
+                    for _ in 0..n {
+                        drops.push(crate::item::ItemStack::new(id, 1, 0));
                     }
                 }
             }
@@ -2329,7 +2399,11 @@ impl World {
         *age = new;
         l.baby = new < 0;
         let (w, h) = animal_size(kind);
-        let scale = if l.baby { 0.5f32 } else { 1.0f32 };
+        let mut scale = if l.baby { 0.5f32 } else { 1.0f32 };
+        if kind == MobKind::Horse && l.baby {
+            // HorseBaseEntity.getSize(): a foal grows with its age
+            scale = 0.5f32 + (-24000 - new) as f32 / -24000.0f32 * 0.5f32;
+        }
         let old = e.width;
         e.set_size(w * scale, h * scale);
         if e.width > old && !e.first_tick {
@@ -2442,6 +2516,7 @@ impl World {
     fn goal_can_start(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &Navigation, goal: &mut Goal, ax: &AnimalCtx) -> bool {
         match goal {
             Goal::Swim => l.in_water || self.is_in_lava(e),
+            Goal::HorseBond => false,
             Goal::Sit | Goal::Pounce { .. } | Goal::FollowOwner { .. } | Goal::WolfBeg { .. } => self.pets_goal_can_start(e, l, goal, ax),
             // no attacker (damage never has one here); burning: a spot within 5 x 4 favoured by the kind
             Goal::EscapeDanger { target, .. } => {

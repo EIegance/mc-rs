@@ -1,0 +1,339 @@
+//! Horses (`HorseBaseEntity`, entity id 100), bug-for-bug as far as a wild horse goes: `initialize` (type, variant,
+//! attributes from the horse's own Random), the random timers of `mobTick` / `tick` (rearing, healing, eating grass),
+//! the sounds with their draws and the anger they cause, feeding (healing, growing up, the temper), falls.
+//!
+//! Not ported (panics): riding, taming (the bond goal runs only with a rider), saddles, armour, chests, the inventory,
+//! leads, breeding (needs a tame horse), zombie / skeleton horses fighting, mules.
+
+use super::*;
+use crate::entity::{Entity, EntityBase, HorseState, LivingBase, MobKind, PathMob, PlayerEntity};
+use crate::math_helper::floor_d;
+
+impl World {
+    /// `HorseBaseEntity.updateAnger()`: rearing for 20 ticks.
+    fn horse_update_anger(h: &mut HorseState) {
+        h.angry_ticks = 1;
+        // setAngry(true): not eating hay any more
+        h.set_flag(32, false);
+        h.set_flag(64, true);
+    }
+
+    /// `HorseBaseEntity.setEating()`.
+    fn horse_set_eating(h: &mut HorseState) {
+        h.eating_ticks = 1;
+        h.set_flag(128, true);
+    }
+
+    /// `getAmbientSound()`.
+    pub(super) fn horse_ambient_sound(l: &mut LivingBase) -> &'static str {
+        let alive_dead = l.horse.as_ref().expect("a horse").movement_blocked();
+        let anger = l.random.next_int_bounded(10) == 0;
+        let h = l.horse.as_mut().expect("a horse");
+        Self::horse_set_eating(h);
+        // (setEating comes first in the Java; it draws nothing, so the draw above is still the first)
+        if anger && !alive_dead_after(h, alive_dead) {
+            Self::horse_update_anger(h);
+        }
+        match h.htype {
+            3 => "mob.horse.zombie.idle",
+            4 => "mob.horse.skeleton.idle",
+            1 | 2 => "mob.horse.donkey.idle",
+            _ => "mob.horse.idle",
+        }
+    }
+
+    /// `getHurtSound()`.
+    pub(super) fn horse_hurt_sound(l: &mut LivingBase) -> &'static str {
+        let h = l.horse.as_mut().expect("a horse");
+        Self::horse_set_eating(h);
+        let anger = l.random.next_int_bounded(3) == 0;
+        let h = l.horse.as_mut().expect("a horse");
+        if anger {
+            Self::horse_update_anger(h);
+        }
+        match h.htype {
+            3 => "mob.horse.zombie.hit",
+            4 => "mob.horse.skeleton.hit",
+            1 | 2 => "mob.horse.donkey.hit",
+            _ => "mob.horse.hit",
+        }
+    }
+
+    /// `getDeathSound()`.
+    pub(super) fn horse_death_sound(l: &mut LivingBase) -> &'static str {
+        let h = l.horse.as_mut().expect("a horse");
+        Self::horse_set_eating(h);
+        match h.htype {
+            3 => "mob.horse.zombie.death",
+            4 => "mob.horse.skeleton.death",
+            1 | 2 => "mob.horse.donkey.death",
+            _ => "mob.horse.death",
+        }
+    }
+
+    /// `playAngrySound()`: anger, the angry sound with the horse's volume and pitch.
+    fn horse_angry_sound(&mut self, e: &EntityBase, l: &mut LivingBase) {
+        let h = l.horse.as_mut().expect("a horse");
+        Self::horse_update_anger(h);
+        // getAngrySound: setEating, updateAnger
+        Self::horse_set_eating(h);
+        Self::horse_update_anger(h);
+        let name = match h.htype {
+            3 | 4 => None,
+            1 | 2 => Some("mob.horse.donkey.angry"),
+            _ => Some("mob.horse.angry"),
+        };
+        if let Some(name) = name {
+            let pitch = Self::living_sound_pitch(l);
+            self.living_sound(e, name, 0.8f32, pitch);
+        }
+    }
+
+    /// `HorseBaseEntity.mobTick` before its `super.mobTick()`.
+    pub(super) fn horse_mob_tick_pre(l: &mut LivingBase) {
+        if l.random.next_int_bounded(200) == 0 {
+            l.horse.as_mut().expect("a horse").rear_counter = 1;
+        }
+    }
+
+    /// `HorseBaseEntity.mobTick` after it: healing, grazing.
+    pub(super) fn horse_mob_tick_post(&mut self, e: &EntityBase, l: &mut LivingBase, age: i32) {
+        if l.random.next_int_bounded(900) == 0 && l.death_ticks == 0 {
+            // heal(1.0F)
+            if l.health > 0.0 {
+                l.health = (l.health + 1.0f32).clamp(0.0, l.max_health);
+            }
+        }
+        let eating = l.horse.as_ref().expect("a horse").flag(32);
+        if !eating && l.random.next_int_bounded(300) == 0 && self.get_block(floor_d(e.x), floor_d(e.y) - 1, floor_d(e.z)) == 2 {
+            l.horse.as_mut().expect("a horse").set_flag(32, true);
+        }
+        let h = l.horse.as_mut().expect("a horse");
+        if h.flag(32) {
+            h.eating_grass_ticks += 1;
+            if h.eating_grass_ticks > 50 {
+                h.eating_grass_ticks = 0;
+                h.set_flag(32, false);
+            }
+        }
+        let bred = h.flag(16);
+        assert!(!(bred && age < 0), "a bred foal looking for its parent is not ported");
+    }
+
+    /// `HorseBaseEntity.tick` after `super.tick()`.
+    pub(super) fn horse_tick_tail(l: &mut LivingBase) {
+        let h = l.horse.as_mut().expect("a horse");
+        if h.eating_ticks > 0 {
+            h.eating_ticks += 1;
+            if h.eating_ticks > 30 {
+                h.eating_ticks = 0;
+                h.set_flag(128, false);
+            }
+        }
+        if h.angry_ticks > 0 {
+            h.angry_ticks += 1;
+            if h.angry_ticks > 20 {
+                h.angry_ticks = 0;
+                h.set_flag(64, false);
+            }
+        }
+        if h.rear_counter > 0 {
+            h.rear_counter += 1;
+            if h.rear_counter > 8 {
+                h.rear_counter = 0;
+            }
+        }
+        if h.cooldown > 0 {
+            h.cooldown += 1;
+            if h.cooldown > 300 {
+                h.cooldown = 0;
+            }
+        }
+    }
+
+    /// `HorseBaseEntity.takeFallDamage(distance)`.
+    pub(super) fn horse_take_fall_damage(&mut self, e: &mut EntityBase, l: &mut LivingBase, distance: f32) {
+        if distance > 1.0f32 {
+            self.living_sound(e, "mob.horse.land", 0.4f32, 1.0f32);
+        }
+        let d = crate::math_helper::ceil_f(distance * 0.5f32 - 3.0f32);
+        if d > 0 {
+            Self::living_take_damage(self, e, l, d as f32, true, false, None);
+            // the block at (y - 0.2 - lastYaw): the yaw in degrees where the y offset belongs
+            let id = self.get_block(floor_d(e.x), floor_d(e.y - 0.2 - l.last_yaw as f64), floor_d(e.z));
+            if id > 0 {
+                let s = &block::by_id(id).expect("registered").sounds;
+                self.living_sound(e, s.step_sound, s.volume * 0.5f32, s.pitch * 0.75f32);
+            }
+        }
+    }
+
+    /// `HorseBaseEntity.getMovementSpeedBonus` / `getChildJumpStrengthBonus` / `getChildHealthBonus`.
+    fn horse_speed_bonus(l: &LivingBase) -> f64 {
+        let r = &l.random;
+        (0.45f32 as f64 + r.next_double() * 0.3 + r.next_double() * 0.3 + r.next_double() * 0.3) * 0.25
+    }
+
+    fn horse_jump_bonus(l: &LivingBase) -> f64 {
+        let r = &l.random;
+        0.4f32 as f64 + r.next_double() * 0.2 + r.next_double() * 0.2 + r.next_double() * 0.2
+    }
+
+    fn horse_health_bonus(l: &LivingBase) -> f32 {
+        15.0f32 + l.random.next_int_bounded(8) as f32 + l.random.next_int_bounded(9) as f32
+    }
+
+    /// `HorseBaseEntity.initialize(data)` (over `MobEntity.initialize`): the shared group data (type, variant) is
+    /// taken from `self.horse_group` or made and stored there.
+    pub fn horse_initialize(&mut self, m: &mut PathMob) {
+        // MobEntity.initialize: the follow range bonus
+        let g = m.living.random.next_gaussian();
+        let amount = g * 0.05;
+        m.living.follow_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from("Random spawn bonus"), amount, operation: 1, id: (0, 0) });
+        let base = m.living.follow_base;
+        m.nav.follow_range = (base + base * amount).clamp(0.0, 2048.0);
+        let l = &mut m.living;
+        let (ty, variant);
+        if let Some((t, v)) = self.horse_group {
+            ty = t;
+            variant = v & 0xFF | (l.random.next_int_bounded(5) << 8);
+        } else {
+            if l.random.next_int_bounded(10) == 0 {
+                ty = 1;
+                variant = 0;
+            } else {
+                let v4 = l.random.next_int_bounded(7);
+                let v5 = l.random.next_int_bounded(5);
+                ty = 0;
+                variant = v4 | v5 << 8;
+            }
+            self.horse_group = Some((ty, variant));
+        }
+        {
+            let h = l.horse.as_mut().expect("a horse");
+            h.htype = ty;
+            h.variant = variant;
+        }
+        if l.random.next_int_bounded(5) == 0 {
+            let PathMob { base, living, age, kind, .. } = m;
+            let k = *kind;
+            self.set_breeding_age(base, living, k, age, -24000);
+        }
+        let l = &mut m.living;
+        if ty != 4 && ty != 3 {
+            l.max_health = Self::horse_health_bonus(l);
+            if ty == 0 {
+                l.movement_speed = Self::horse_speed_bonus(l);
+            } else {
+                l.movement_speed = 0.175f32 as f64;
+            }
+        } else {
+            l.max_health = 15.0;
+            l.movement_speed = 0.2f32 as f64;
+        }
+        let jump = if ty != 2 && ty != 1 { Self::horse_jump_bonus(l) } else { 0.5 };
+        let h = l.horse.as_mut().expect("a horse");
+        h.jump_base = jump;
+        h.note_changed("horse.jumpStrength");
+        l.health = l.max_health;
+    }
+
+    /// `initialize` of the horse with this entity id (the entity is in the map).
+    pub fn initialize_horse(&mut self, id: u64) {
+        let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { panic!("no mob {id}") };
+        self.horse_initialize(&mut m);
+        self.entity_map.insert(id, Entity::PathMob(m));
+    }
+
+    /// `HorseBaseEntity.interactMob` for a horse that nobody rides. True when it consumed the click.
+    pub(super) fn horse_interact(&mut self, p: &mut PlayerEntity, target: u64, held: Option<i32>, sel: usize) -> bool {
+        let creative = p.abilities.creative_mode;
+        assert!(held != Some(383), "spawn eggs on horses are not ported");
+        let Some(Entity::PathMob(m)) = self.entity_map.get(&target) else { return false };
+        let h = m.living.horse.as_ref().expect("a horse");
+        let (tame, ty) = (h.flag(2), h.htype);
+        let angry_horse = ty == 3 || ty == 4;
+        if !tame && angry_horse {
+            return false;
+        }
+        assert!(!tame, "interacting with a tame horse (inventory, saddle, riding) is not ported");
+        let Some(id) = held else {
+            panic!("riding a horse is not ported");
+        };
+        let mut done = false;
+        let mut m = match self.entity_map.remove(&target) {
+            Some(Entity::PathMob(m)) => m,
+            _ => unreachable!(),
+        };
+        if ty == 0 && matches!(id, 417 | 418 | 419) {
+            // a horse armour on a wild horse: the angry sound
+            let PathMob { base, living, .. } = &mut m;
+            self.horse_angry_sound(base, living);
+            self.entity_map.insert(target, Entity::PathMob(m));
+            return true;
+        }
+        if !angry_horse {
+            let (mut heal, mut grow, mut temper) = (0.0f32, 0, 0);
+            match id {
+                296 => (heal, grow, temper) = (2.0, 60, 3),
+                353 => (heal, grow, temper) = (1.0, 30, 3),
+                297 => (heal, grow, temper) = (7.0, 180, 3),
+                170 => (heal, grow, temper) = (20.0, 180, 0),
+                260 => (heal, grow, temper) = (3.0, 60, 3),
+                396 => (heal, grow, temper) = (4.0, 60, 5),
+                322 => (heal, grow, temper) = (10.0, 240, 10),
+                _ => {}
+            }
+            // (a golden carrot / apple make a tame horse fall in love: it is not tame)
+            if m.living.health < m.living.max_health && heal > 0.0 {
+                m.living.health = (m.living.health + heal).clamp(0.0, m.living.max_health);
+                done = true;
+            }
+            if m.age < 0 && grow > 0 {
+                // growUp(grow): at most 0
+                let a = (m.age + grow * 20).min(0);
+                let PathMob { base, living, age, kind, .. } = &mut m;
+                let k = *kind;
+                self.set_breeding_age(base, living, k, age, a);
+                done = true;
+            }
+            if temper > 0 && (done || !tame) && temper < 100 {
+                done = true;
+                let h = m.living.horse.as_mut().expect("a horse");
+                h.temper = (h.temper + temper).clamp(0, 100);
+            }
+            if done {
+                // playEatingAnimation: setEating, the eating sound
+                let h = m.living.horse.as_mut().expect("a horse");
+                Self::horse_set_eating(h);
+                let pitch = 1.0f32 + (m.living.random.next_float() - m.living.random.next_float()) * 0.2f32;
+                self.living_sound(&m.base, "eating", 1.0f32, pitch);
+            }
+        }
+        if !done {
+            // the item's interact(player, horse): nothing does anything with a horse; the horse is angered
+            let PathMob { base, living, .. } = &mut m;
+            self.horse_angry_sound(base, living);
+            self.entity_map.insert(target, Entity::PathMob(m));
+            return true;
+        }
+        self.entity_map.insert(target, Entity::PathMob(m));
+        if !creative {
+            let st = p.inventory.items[sel].as_mut().expect("held");
+            st.size -= 1;
+            if st.size == 0 {
+                p.inventory.items[sel] = None;
+            }
+        }
+        true
+    }
+}
+
+/// `!isDead()` after `setEating()` and before the anger: the horse's flags are unchanged by `setEating` apart from the
+/// eating bit, which `isDead` ignores.
+fn alive_dead_after(_h: &HorseState, was: bool) -> bool {
+    was
+}
+
+#[allow(dead_code)]
+fn unused(_: MobKind) {}

@@ -510,6 +510,8 @@ pub enum Goal {
     CreeperIgnite { target: Option<u64> },
     /// `FleeEntityGoal(OcelotEntity)`.
     FleeOcelot,
+    /// `HorseBondWithPlayerGoal` (only starts with a rider).
+    HorseBond,
     /// `SitGoal` (controls 5).
     Sit,
     /// `PounceAtTargetGoal(mob, speed)`: the target it took in `canStart`.
@@ -533,6 +535,7 @@ impl Goal {
             | Goal::CreeperIgnite { .. }
             | Goal::FleeOcelot => 1,
             Goal::Sit | Goal::Pounce { .. } => 5,
+            Goal::HorseBond => 1,
             Goal::WolfBeg { .. } => 2,
             Goal::FollowOwner { .. } => 3,
             Goal::PlayerControl | Goal::EatGrass { .. } => 7,
@@ -671,6 +674,75 @@ impl Default for TameState {
             last_head_roll: 0.0,
             sit_enabled: false,
             flags_version: 0,
+        }
+    }
+}
+
+/// A horse's own state (`HorseBaseEntity`): the synced data 16 flags (2 tame, 4 saddled, 8 chest, 16 bred, 32 eating
+/// hay, 64 angry, 128 eating), 19 type, 20 variant, 21 owner, 22 armour tier, the timers, the temper and the jump
+/// strength attribute's base (default 0.7).
+#[derive(Clone, Debug)]
+pub struct HorseState {
+    pub flags: i32,
+    pub htype: i32,
+    pub variant: i32,
+    pub owner: String,
+    pub armor: i32,
+    pub eating_grass_ticks: i32,
+    pub eating_ticks: i32,
+    pub angry_ticks: i32,
+    /// The field `type` (the rearing counter, set to 1 now and then).
+    pub rear_counter: i32,
+    pub cooldown: i32,
+    pub temper: i32,
+    pub has_bred: bool,
+    pub jump_base: f64,
+    /// The attribute instances `changed` (insertion order) since the tracker last sent them.
+    pub changed: Vec<&'static str>,
+}
+
+impl Default for HorseState {
+    fn default() -> Self {
+        Self {
+            flags: 0,
+            htype: 0,
+            variant: 0,
+            owner: String::new(),
+            armor: 0,
+            eating_grass_ticks: 0,
+            eating_ticks: 0,
+            angry_ticks: 0,
+            rear_counter: 0,
+            cooldown: 0,
+            temper: 0,
+            has_bred: false,
+            jump_base: 0.7,
+            changed: vec!["generic.maxHealth", "generic.movementSpeed"],
+        }
+    }
+}
+
+impl HorseState {
+    pub fn flag(&self, f: i32) -> bool {
+        self.flags & f != 0
+    }
+
+    pub fn set_flag(&mut self, f: i32, v: bool) {
+        if v {
+            self.flags |= f;
+        } else {
+            self.flags &= !f;
+        }
+    }
+
+    /// `HorseBaseEntity.isDead()` (movement blocked): eating hay or rearing (no rider here).
+    pub fn movement_blocked(&self) -> bool {
+        self.flag(32) || self.flag(64)
+    }
+
+    pub fn note_changed(&mut self, name: &'static str) {
+        if !self.changed.contains(&name) {
+            self.changed.push(name);
         }
     }
 }
@@ -899,6 +971,8 @@ pub enum Loot {
     Slime { size: i32 },
     /// `nextInt(2)` ender pearls.
     Enderman,
+    /// A horse's drop (`getDropItem` with its draw by the type, then `nextInt(3)` of them).
+    Horse,
 }
 
 /// An `AttributeModifier` (operation 0: add to the base, 1: add base times the amount, 2: multiply the total by 1 +
@@ -938,6 +1012,10 @@ pub struct LivingBase {
     /// `getLastAttackedMob()` and `getLastAttackTime()` (a player's last victim).
     pub last_attacked_mob: Option<u64>,
     pub last_attack_time: i32,
+    /// A horse's state.
+    pub horse: Option<HorseState>,
+    /// `isDead()` of a horse that eats hay or rears: its movement is blocked.
+    pub movement_blocked: bool,
     /// `getEyeHeight()` as a share of the height (0.85; a wolf's 0.8).
     pub eye_factor: f32,
     /// A wolf's `takeDamage`: `sitGoal.setEnabledWithOwner(false)`, and a non-player attacker's damage is halved.
@@ -1133,6 +1211,8 @@ impl LivingBase {
             last_attacked_time: 0,
             last_attacked_mob: None,
             last_attack_time: 0,
+            horse: None,
+            movement_blocked: false,
             eye_factor: 0.85f32,
             is_wolf: false,
             sit_enabled: false,

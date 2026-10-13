@@ -51,6 +51,7 @@ mod old_ai;
 mod combat;
 mod targets;
 mod pets;
+mod horses;
 mod fire;
 pub mod pistons;
 mod random_ticks;
@@ -346,6 +347,8 @@ pub struct World {
     pub spawn_point: (i32, i32, i32),
     /// Whether the chunk population makes its animals real entities (they are only logged otherwise).
     pub populate_entities: bool,
+    /// The data a group of horses shares while it is initialized (`HorseBaseEntity.Data`: type, variant).
+    pub horse_group: Option<(i32, i32)>,
     /// `server.properties` `spawn-animals`: when false, `ServerWorld.tickEntity` removes animals and water mobs.
     pub spawn_animals: bool,
     /// `World.spawnMonsters` (the port's default is off: monsters' natural spawning is not ported) and the gamerule
@@ -519,6 +522,7 @@ impl World {
             next_network_id: 0,
             spawn_point: (0, 64, 0),
             populate_entities: false,
+            horse_group: None,
             spawn_animals: true,
             spawn_monsters: false,
             do_mob_spawning: true,

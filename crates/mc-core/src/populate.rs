@@ -176,6 +176,7 @@ fn spawn_animals(world: &mut World, biome: i32, x0: i32, z0: i32, range_x: i32, 
         let mut x = x0 + random.next_int_bounded(range_x);
         let mut z = z0 + random.next_int_bounded(range_z);
         let (gx, gz) = (x, z);
+        world.horse_group = None;
         for _ in 0..count {
             let mut placed = false;
             let mut tries = 0;

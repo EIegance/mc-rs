@@ -94,6 +94,9 @@ fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, 
     if kind == Some(MobKind::Zombie) {
         all.push(("zombie.spawnReinforcements", l.reinforcements, Vec::new()));
     }
+    if let Some(h) = &l.horse {
+        all.push(("horse.jumpStrength", h.jump_base, Vec::new()));
+    }
     all
 }
 
@@ -235,6 +238,19 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                 }
                 _ => {}
             }
+            if let Some(h) = &c.living.horse {
+                // HorseBaseEntity.writeCustomNbt (no chest, saddle or armour: not ported)
+                put_bool(&mut n, "EatingHaystack", h.flag(32));
+                put_bool(&mut n, "ChestedHorse", h.flag(8));
+                put_bool(&mut n, "HasReproduced", h.has_bred);
+                put_bool(&mut n, "Bred", h.flag(16));
+                n.put("Type", Nbt::Int(h.htype));
+                n.put("Variant", Nbt::Int(h.variant));
+                n.put("Temper", Nbt::Int(h.temper));
+                put_bool(&mut n, "Tame", h.flag(2));
+                n.put("OwnerName", Nbt::String(JString::from(h.owner.as_str())));
+                assert!(h.flag(8) && false || !h.flag(8) && !h.flag(4) && h.armor == 0, "a horse with a chest, saddle or armour is not ported");
+            }
             if c.kind == MobKind::Wolf {
                 // TameableEntity.writeCustomNbt, WolfEntity.writeCustomNbt
                 n.put("Owner", Nbt::String(JString::from(c.tame.owner.as_str())));
@@ -349,6 +365,11 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
                 }
                 "generic.attackDamage" => l.attack_damage = Some(base),
                 "zombie.spawnReinforcements" => l.reinforcements = base,
+                "horse.jumpStrength" => {
+                    if let Some(h) = l.horse.as_mut() {
+                        h.jump_base = base;
+                    }
+                }
                 _ => {}
             }
         }
@@ -497,12 +518,13 @@ impl World {
                 b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
                 (Entity::Bat(b), py)
             }
-            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "Sheep" | "Zombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" => {
+            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" => {
                 let kind = match id.as_str() {
                     "Chicken" => MobKind::Chicken,
                     "Pig" => MobKind::Pig,
                     "MushroomCow" => MobKind::MushroomCow,
                     "Wolf" => MobKind::Wolf,
+                    "EntityHorse" => MobKind::Horse,
                     "Cow" => MobKind::Cow,
                     "Sheep" => MobKind::Sheep,
                     "Zombie" => MobKind::Zombie,
@@ -529,14 +551,21 @@ impl World {
                 };
                 m.living.breath = get_short(n, "Air").ok()? as i32;
                 match kind {
-                    MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf => {
+                    MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse => {
                         m.age = get_int(n, "Age").ok()?;
                         m.in_love = get_int(n, "InLove").ok()?;
-                        if kind == MobKind::Wolf || kind == MobKind::MushroomCow {
-                            // PassiveEntity.setBreedingAge: the baby's half size
+                        if matches!(kind, MobKind::Wolf | MobKind::MushroomCow | MobKind::Horse) {
+                            // PassiveEntity.setBreedingAge: the baby's size
                             m.living.baby = m.age < 0;
-                            let (w, h) = if kind == MobKind::Wolf { (0.6f32, 0.8f32) } else { (0.9f32, 1.3f32) };
-                            let scale = if m.living.baby { 0.5f32 } else { 1.0f32 };
+                            let (w, h) = match kind {
+                                MobKind::Wolf => (0.6f32, 0.8f32),
+                                MobKind::Horse => (1.4f32, 1.6f32),
+                                _ => (0.9f32, 1.3f32),
+                            };
+                            let mut scale = if m.living.baby { 0.5f32 } else { 1.0f32 };
+                            if kind == MobKind::Horse && m.living.baby {
+                                scale = 0.5f32 + (-24000 - m.age) as f32 / -24000.0f32 * 0.5f32;
+                            }
                             m.base.set_size(w * scale, h * scale);
                         }
                     }
@@ -547,6 +576,22 @@ impl World {
                         m.living.loot = Loot::Sheep { sheared: get_boolean(n, "Sheared").ok()?, color: get_byte(n, "Color").ok()? as i32 };
                     }
                     MobKind::Pig => m.living.loot = Loot::Pig { saddled: get_boolean(n, "Saddle").ok()? },
+                    MobKind::Horse => {
+                        // HorseBaseEntity.readCustomNbt (no chest, saddle or armour: not ported)
+                        let h = m.living.horse.as_mut().expect("a horse");
+                        h.set_flag(32, get_boolean(n, "EatingHaystack").ok()?);
+                        h.set_flag(16, get_boolean(n, "Bred").ok()?);
+                        let chest = get_boolean(n, "ChestedHorse").ok()?;
+                        assert!(!chest && !n.contains("ArmorItem") && !n.contains("SaddleItem") && !get_boolean(n, "Saddle").unwrap_or(false), "a horse with a chest, saddle or armour is not ported");
+                        h.has_bred = get_boolean(n, "HasReproduced").ok()?;
+                        h.htype = get_int(n, "Type").ok()?;
+                        h.variant = get_int(n, "Variant").ok()?;
+                        h.temper = get_int(n, "Temper").ok()?;
+                        h.set_flag(2, get_boolean(n, "Tame").ok()?);
+                        if n.contains("OwnerName") {
+                            h.owner = get_string(n, "OwnerName").ok()?.to_string();
+                        }
+                    }
                     MobKind::Wolf => {
                         // TameableEntity.readCustomNbt, WolfEntity.readCustomNbt
                         let owner = get_string(n, "Owner").ok()?.to_string();
