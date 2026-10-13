@@ -1651,12 +1651,28 @@ fn render_thrown(ctx: &mut Ctx, t: &mc_core::entity::ThrownEntity, d: (f64, f64,
         // (D162: the splash potion's bottle)
         mc_core::entity::ThrownKind::Potion => "potion_bottle_splash",
     };
-    ctx.bind_sprite(1, Some(sprite));
+    // a splash potion: the overlay sprite tinted with the potion's colour is drawn under the bottle
+    let overlay = (t.kind == mc_core::entity::ThrownKind::Potion).then(|| mc_core::potion::color(t.potion));
     unsafe {
         gl::PushMatrix();
         gl::Translatef(d.0 as f32, d.1 as f32, d.2 as f32);
         gl::Enable(RESCALE_NORMAL);
         gl::Scalef(0.5, 0.5, 0.5);
+    }
+    if let Some(c) = overlay {
+        ctx.bind_sprite(1, Some("potion_overlay"));
+        unsafe {
+            gl::Color3f((c >> 16 & 0xFF) as f32 / 255.0, (c >> 8 & 0xFF) as f32 / 255.0, (c & 0xFF) as f32 / 255.0);
+            gl::PushMatrix();
+            gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
+            gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
+            billboard_quad(0.0, 1.0, 1.0, 0.0);
+            gl::PopMatrix();
+            gl::Color3f(1.0, 1.0, 1.0);
+        }
+    }
+    ctx.bind_sprite(1, Some(sprite));
+    unsafe {
         gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
         gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
         billboard_quad(0.0, 1.0, 1.0, 0.0);

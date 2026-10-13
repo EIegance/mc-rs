@@ -337,6 +337,26 @@ pub fn apply_ingredient(mut metadata: i32, ingredient: &str) -> i32 {
     metadata & 32767
 }
 
+/// `PotionHelper.getColor(metadata, false)`: the mixed colour of the potion's effects (a float sum over the effects, an
+/// effect counted once per amplifier level), 3694022 when it has none.
+pub fn color(metadata: i32) -> i32 {
+    let Some(effects) = status_effects(metadata).filter(|e| !e.is_empty()) else { return 3694022 };
+    let (mut r, mut g, mut b, mut n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for e in &effects {
+        let c = potion_color_of(e.id);
+        for _ in 0..=e.amplifier {
+            r += ((c >> 16) & 0xFF) as f32 / 255.0f32;
+            g += ((c >> 8) & 0xFF) as f32 / 255.0f32;
+            b += (c & 0xFF) as f32 / 255.0f32;
+            n += 1.0f32;
+        }
+    }
+    r = r / n * 255.0f32;
+    g = g / n * 255.0f32;
+    b = b / n * 255.0f32;
+    (r as i32) << 16 | (g as i32) << 8 | (b as i32)
+}
+
 /// `PotionHelper.getColor(effects)`'s per-effect colour: `StatusEffect.getPotionColor()`.
 pub fn potion_color_of(id: i32) -> i32 {
     match id {
