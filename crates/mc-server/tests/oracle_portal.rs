@@ -45,6 +45,15 @@ fn run_portal(golden: &str, expect_ticks: usize, expect_log: &[&str], second_pla
     // next iteration, which does not exist for it)
     for k in 0..ticks - 1 {
         let t = k as i32 + 1;
+        if second_player && t == 50 {
+            // fire resistance for 3600 ticks, given between ticks 49 and 50
+            let eid = run.server.net().players[run.idx].eid;
+            run.server.world_edit_at(t, |w| {
+                let Some(Entity::Player(mut p)) = w.entity_map.remove(&eid) else { panic!("the player") };
+                w.player_add_effect(&mut p, mc_core::entity::EffectInstance::new(12, 3600, 0));
+                w.entity_map.insert(eid, Entity::Player(p));
+            });
+        }
         if second_player && t == 40 {
             let i = run.server.login_at("probe2", t);
             let eid = run.server.net().players[i].eid;
