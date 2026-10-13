@@ -34,6 +34,7 @@ SCENES = SRC / "scenes"
 BUILD = SRC / "build"
 GOLD = o.GOLDEN / "screens"
 RUN = s.ROOT / "run" / "screens"
+VERBOSE = False
 
 # fixed for every capture (scenes may override): no sound, no pause when the window is not focused, no view bobbing,
 # no particles (rain splashes and smoke spawn from unseeded Randoms: not reproducible)
@@ -72,7 +73,7 @@ def compile_shot():
     classes.mkdir(parents=True, exist_ok=True)
     o.nested_tiny()
     libs = [str(p) for p in s.library_jars()]
-    srcs = [str(SRC / "SceneShot.java"), *(str(p) for p in o.COMMON_SRC.rglob("*.java"))]
+    srcs = [*(str(p) for p in sorted(SRC.glob("*.java"))), *(str(p) for p in o.COMMON_SRC.rglob("*.java"))]
     subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn",
                     "-cp", os.pathsep.join([str(o.NAMED), *libs]), "-d", str(classes), *srcs], check=True)
     jar = BUILD / "sceneshot-official.jar"
@@ -140,6 +141,9 @@ def diff(name, tol):
     a, b = GOLD / name / "vanilla.png", RUN / name / "rust.png"
     r = screendiff.compare(a, b, RUN / name / "diff.png", tol)
     print(f"{name:14} mismatch {r['mismatch']:7.3f}%  mean {r['mean']:6.3f}  max {r['max']:3}  {RUN / name / 'diff.png'}")
+    if VERBOSE:
+        for b in r["boxes"][:12]:
+            print(f"    box x {b[0]}-{b[2]} y {b[1]}-{b[3]}: {b[4]} pixels")
     return r
 
 
@@ -148,7 +152,11 @@ def main(argv):
         print(__doc__)
         return 2
     cmd, names = argv[0], argv[1:]
+    global VERBOSE
     tol, jobs = 0, 1
+    if "-v" in names:
+        names.remove("-v")
+        VERBOSE = True
     if "-j" in names:
         i = names.index("-j")
         jobs = int(names[i + 1])

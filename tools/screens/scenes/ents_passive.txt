@@ -1,0 +1,19 @@
+# D170: passive mobs in a row, day light, fancy graphics (shadows)
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+e1=pig 10.5 4 8.5 yaw=170
+e2=pig 12.5 4 8.5 yaw=190 saddled=1 swing=2.5 amount=0.6
+e3=cow 14.5 4 8.5 yaw=180 swing=1.0 amount=0.5
+e4=sheep 16.5 4 8.5 yaw=200 color=14
+e5=sheep 18.5 4 8.5 yaw=160 sheared=1
+e6=chicken 20.5 4 8.5 yaw=180 flap=3.0 flapspeed=0.5
+e7=mooshroom 22.5 4 8.5 yaw=150
+e8=pig 14.0 4 5.5 yaw=180 age=-24000

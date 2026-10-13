@@ -159,6 +159,8 @@ pub struct SceneSpec {
     pub camera: (f64, f64, f64, f32, f32),
     /// The pinned animation counter (`WorldRenderer.ticks`, `GameRenderer.ticks`).
     pub anim: i32,
+    /// The scene's `e<N>` entity lines (D170).
+    pub entities: Vec<String>,
 }
 
 pub struct SelectWorldScreen {

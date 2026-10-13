@@ -570,7 +570,24 @@ def world_blocks1():
     return w
 
 
-WORLDS = {"blocks1": (world_blocks1, (20, 4, 8))}
+def world_ents():
+    """The scene world of D170 (entities): open flat grass with a stone block in the far corner (so the chunks exist)."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    return w
+
+
+def world_ents_torch():
+    """D170 entities under torch light: torches (placed standing on grass) in a row beside the line-up, a stone wall behind."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    for x in (9, 13, 17, 21, 25):
+        w.set(x, 4, 7, 50, 5)
+    w.fill(6, 4, 14, 27, 7, 14, 1)
+    return w
+
+
+WORLDS = {"blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8))}
 
 
 def main():

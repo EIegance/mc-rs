@@ -93,6 +93,7 @@ def compare(a_path, b_path, diff_path=None, tol=0):
     total = 0
     worst = 0
     diff = bytearray(n * 3) if diff_path else None
+    bad_px = []
     for p in range(n):
         o = p * 3
         d0, d1, d2 = abs(a[o] - b[o]), abs(a[o + 1] - b[o + 1]), abs(a[o + 2] - b[o + 2])
@@ -102,6 +103,7 @@ def compare(a_path, b_path, diff_path=None, tol=0):
             worst = m
         if m > tol:
             bad += 1
+            bad_px.append(p)
             if diff is not None:
                 diff[o] = min(255, 96 + m * 2)
         elif diff is not None:
@@ -109,7 +111,34 @@ def compare(a_path, b_path, diff_path=None, tol=0):
             diff[o] = diff[o + 1] = diff[o + 2] = g
     if diff_path:
         write_png(diff_path, wa, ha, diff)
-    return {"mismatch": 100.0 * bad / n, "mean": total / (3 * n), "max": worst}
+    return {"mismatch": 100.0 * bad / n, "mean": total / (3 * n), "max": worst, "pixels": bad, "boxes": clusters(bad_px, wa)}
+
+
+def clusters(pixels, w, gap=6):
+    """Bounding boxes (x0, y0, x1, y1, count) of the mismatching pixels, merged when closer than `gap`, largest first."""
+    cells = {}
+    for p in pixels:
+        cells.setdefault((p % w // gap, p // w // gap), []).append(p)
+    seen, out = set(), []
+    for start in cells:
+        if start in seen:
+            continue
+        stack, members = [start], []
+        seen.add(start)
+        while stack:
+            c = stack.pop()
+            members.append(c)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    n = (c[0] + dx, c[1] + dy)
+                    if n in cells and n not in seen:
+                        seen.add(n)
+                        stack.append(n)
+        px = [p for c in members for p in cells[c]]
+        xs, ys = [p % w for p in px], [p // w for p in px]
+        out.append((min(xs), min(ys), max(xs), max(ys), len(px)))
+    out.sort(key=lambda b: -b[4])
+    return out
 
 
 def main():
@@ -121,6 +150,8 @@ def main():
     args = ap.parse_args()
     r = compare(args.a, args.b, args.diff, args.tol)
     print(f"mismatch {r['mismatch']:.3f}% (tol {args.tol}), mean abs diff {r['mean']:.3f}, max {r['max']}")
+    for b in r["boxes"][:12]:
+        print(f"  box x {b[0]}-{b[2]} y {b[1]}-{b[3]}: {b[4]} pixels")
 
 
 if __name__ == "__main__":

@@ -37,6 +37,7 @@ mod options_screens;
 mod player;
 mod render_world;
 mod resources;
+mod scene_entities;
 mod screen;
 mod skins;
 mod sky;
@@ -493,6 +494,7 @@ impl App {
                     g.hide_gui = true;
                     g.fov_scale = 1.1;
                     g.pin_camera(s.camera);
+                    g.set_scene_entities(scene_entities::build(&s.entities));
                 }
                 self.game = Some(g);
                 self.resume();
@@ -919,6 +921,7 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         chunks,
         camera: (coord("x", 0, 0.0), coord("y", 1, 64.0), coord("z", 2, 0.0), num("yaw", 0.0) as f32, num("pitch", 0.0) as f32),
         anim: num("anim", 0.0) as i32,
+        entities: scene_entities::lines(&text),
     }
 }
 

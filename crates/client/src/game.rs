@@ -117,6 +117,8 @@ pub struct Game {
     pub show_tips: bool,
     /// `options.hideGui` (a scene capture): no HUD, no block outline.
     pub hide_gui: bool,
+    /// The entities of a viewed scene (D170): frozen, drawn by `render_entities`.
+    scene_entities: Vec<mc_core::entity::Entity>,
     /// The FOV multiplier of the camera entity (`getAdjustedMovementSpeed`: 1.1 flying, as the oracle scenes pin it).
     pub fov_scale: f32,
     /// The thrower of the GUI's drops (`player.random` in vanilla; the sandbox has no player entity).
@@ -218,6 +220,7 @@ impl Game {
             mob_line: Vec::new(),
             show_tips: true,
             hide_gui: false,
+            scene_entities: Vec::new(),
             fov_scale: 1.0,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             target: None,
@@ -245,6 +248,11 @@ impl Game {
         self.prev = self.pos;
         self.yaw = cam.3;
         self.pitch = cam.4;
+    }
+
+    /// The entities of a viewed scene (D170).
+    pub fn set_scene_entities(&mut self, e: Vec<mc_core::entity::Entity>) {
+        self.scene_entities = e;
     }
 
     /// Ticks since the world was entered.
@@ -2726,13 +2734,47 @@ impl Game {
     /// The entities: falling blocks as cubes, everything else through `entity_render` (the vanilla renderers and models).
     fn render_entities(&self, ctx: &mut Ctx, cam: (f64, f64, f64), partial: f32) {
         use mc_core::entity::Entity;
-        let Some(w) = self.world.as_ref() else { return };
-        let light = |b: &mc_core::entity::EntityBase| -> i32 {
-            let (x, z) = (b.x.floor() as i32, b.z.floor() as i32);
-            let y = (b.y + b.height as f64 * 0.66).floor() as i32;
-            self.light_color(x, y, z)
+        // Entity.getLightLevel: floor(y - eyeHeight + (maxY - minY) * 0.66) (eyeHeight is vanilla's yOffset)
+        let chunks = match self.world.as_ref() {
+            Some(w) => w.chunk_map(),
+            None => &self.view_chunks,
         };
-        let view = crate::entity_render::View { cam, partial, yaw: self.yaw, pitch: self.pitch, fancy: ctx.options.fancy_graphics, light: &light };
+        let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
+        let cells = crate::block_renderer::ChunkMapView { chunks, has_sky };
+        let light = |b: &mc_core::entity::EntityBase| -> i32 {
+            use crate::block_renderer::BlockView;
+            let (x, z) = (b.x.floor() as i32, b.z.floor() as i32);
+            let y = (b.y - b.eye_height as f64 + (b.shape.max_y - b.shape.min_y) * 0.66).floor() as i32;
+            cells.light_color(x, y, z, 0)
+        };
+        let block = |x: i32, y: i32, z: i32| -> i32 {
+            use crate::block_renderer::BlockView;
+            cells.get_block(x, y, z)
+        };
+        let raw = |x: i32, y: i32, z: i32| -> i32 { self.raw_brightness(x, y, z) };
+        let dimension = self.world.as_ref().map_or(self.sky.dimension, |w| w.dimension);
+        let table = crate::sky::brightness_table(dimension);
+        let brightness = |x: i32, y: i32, z: i32| -> f32 { table[self.raw_brightness(x, y, z).clamp(0, 15) as usize] };
+        let view = crate::entity_render::View {
+            cam,
+            partial,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            fancy: ctx.options.fancy_graphics,
+            light: &light,
+            block: &block,
+            raw_brightness: &raw,
+            brightness: &brightness,
+        };
+        let Some(w) = self.world.as_ref() else {
+            // a viewed scene: its frozen entities
+            crate::entity_render::begin();
+            for e in &self.scene_entities {
+                crate::entity_render::render_entity(ctx, e, &view);
+            }
+            crate::entity_render::end();
+            return;
+        };
         let culling = unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0;
         crate::entity_render::begin();
         for e in w.entities() {

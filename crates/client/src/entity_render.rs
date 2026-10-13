@@ -15,7 +15,7 @@ use crate::item_render::{self, lighting, RESCALE_NORMAL};
 use crate::skins;
 use crate::Ctx;
 use mc_core::entity::{Entity, EntityBase, LivingBase, Loot, MobKind};
-use mc_core::math_helper::{cos, sin};
+use mc_core::math_helper::{cos, floor_d, sin};
 use render_gl::gl;
 use std::cell::RefCell;
 
@@ -36,6 +36,10 @@ pub struct View<'a> {
     pub fancy: bool,
     /// `Entity.getLightLevel(tickDelta)` at an entity: `skyLight << 20 | blockLight << 4`, the lightmap coordinate.
     pub light: &'a dyn Fn(&EntityBase) -> i32,
+    /// The world the shadows fall on: `getBlock`, `getRawBrightness(x, y, z)` (with the neighbour rule) and `getBrightness(x, y, z)`.
+    pub block: &'a dyn Fn(i32, i32, i32) -> i32,
+    pub raw_brightness: &'a dyn Fn(i32, i32, i32) -> i32,
+    pub brightness: &'a dyn Fn(i32, i32, i32) -> f32,
 }
 
 struct Renderers {
@@ -372,7 +376,130 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
         // (minecarts and boats are not drawn yet; firework rockets: D165, the client draws none)
         Entity::Minecart(_) | Entity::Boat(_) | Entity::Firework(_) => return,
     }
+    post_render(ctx, e, d, v);
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+}
+
+/// `EntityRenderer.shadowSize` and `shadowDarkness` of the entity's renderer (the renderer's constructor, `VillagerRenderer.applyScale`),
+/// scaled by `MobEntity.getShadowScale()` (1) and halved for a baby.
+fn shadow_of(e: &Entity) -> (f32, f32) {
+    match e {
+        Entity::PathMob(m) => {
+            let (size, baby) = match m.kind {
+                MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::MushroomCow => (0.7, m.age < 0),
+                MobKind::Squid => (0.7, false),
+                MobKind::Wolf => (0.5, m.age < 0),
+                MobKind::Chicken => (0.3, m.age < 0),
+                MobKind::Horse => (0.75, m.age < 0),
+                MobKind::Zombie | MobKind::ZombiePigman => (0.5, m.zombie_baby),
+                MobKind::Skeleton | MobKind::Creeper | MobKind::Enderman | MobKind::IronGolem | MobKind::SnowGolem => (0.5, false),
+                MobKind::Ghast | MobKind::Blaze => (0.5, false),
+                MobKind::Spider => (1.0, false),
+                MobKind::Slime | MobKind::MagmaCube => (0.25, false),
+                // VillagerRenderer.applyScale sets 0.25 for a child (then halved again by isBaby), else 0.5
+                MobKind::Villager => (if m.age < 0 { 0.25 } else { 0.5 }, m.age < 0),
+                // (the dragon is not drawn)
+                MobKind::EnderDragon => (0.0, false),
+            };
+            (if baby { size * 0.5 } else { size }, 1.0)
+        }
+        Entity::Bat(_) => (0.25, 1.0),
+        Entity::Player(_) => (0.5, 1.0),
+        Entity::Item(_) | Entity::XpOrb(_) => (0.15, 0.75),
+        Entity::PrimedTnt(_) => (0.5, 1.0),
+        _ => (0.0, 1.0),
+    }
+}
+
+/// `Entity.getShadowHeightOffset()`: half the height (0 for another player on the client: `RemoteClientPlayerEntity`).
+fn shadow_height_offset(e: &Entity) -> f32 {
+    match e {
+        Entity::Player(_) => 0.0,
+        _ => e.base().height / 2.0,
+    }
+}
+
+/// `EntityRenderer.postRender`: the shadow (fancy graphics) and the fire.
+fn post_render(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
+    let (size, darkness) = shadow_of(e);
+    let b = e.base();
+    if v.fancy && size > 0.0 && !b.invisible {
+        let (dx, dy, dz) = (b.x - v.cam.0, b.y - v.cam.1, b.z - v.cam.2);
+        let dist = dx * dx + dy * dy + dz * dz;
+        let strength = ((1.0 - dist / 256.0) * darkness as f64) as f32;
+        if strength > 0.0 {
+            render_shadow(ctx, e, d, strength, size, v);
+        }
+    }
+}
+
+/// `EntityRenderer.renderShadow` / `renderShadowOnBlock`: a quad of the shadow texture on top of every cube block under the
+/// entity within the shadow's reach, darker the closer the entity is to it and the brighter the block.
+fn render_shadow(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), strength: f32, size: f32, v: &View) {
+    let b = e.base();
+    unsafe {
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+    }
+    ctx.bind("textures/misc/shadow.png");
+    unsafe { gl::DepthMask(gl::FALSE) };
+    let off = shadow_height_offset(e);
+    // (the position is the interpolated one: prevX + (x - prevX) * tickDelta; only living entities keep the previous one)
+    let p = position(e, v.partial);
+    let (px, py, pz) = (p.0, p.1 + off as f64, p.2);
+    let (x0, x1) = (floor_d(px - size as f64), floor_d(px + size as f64));
+    let (y0, y1) = (floor_d(py - size as f64), floor_d(py));
+    let (z0, z1) = (floor_d(pz - size as f64), floor_d(pz + size as f64));
+    let (cx, cy, cz) = (d.0 - px, d.1 - py, d.2 - pz);
+    ctx.tess.begin();
+    for x in x0..=x1 {
+        for y in y0..=y1 {
+            for z in z0..=z1 {
+                let id = (v.block)(x, y - 1, z);
+                if id > 0 && (v.raw_brightness)(x, y, z) > 3 {
+                    shadow_on_block(ctx, id, d.0, d.1 + off as f64, d.2, (x, y, z), strength, size, (cx, cy + off as f64, cz), v);
+                }
+            }
+        }
+    }
+    ctx.tess.end();
+    unsafe {
+        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        gl::Disable(gl::BLEND);
+        gl::DepthMask(gl::TRUE);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shadow_on_block(ctx: &mut Ctx, id: i32, dx: f64, dy: f64, dz: f64, at: (i32, i32, i32), strength: f32, size: f32, c: (f64, f64, f64), v: &View) {
+    let Some(props) = mc_core::block::by_id(id) else { return };
+    if !props.is_cube {
+        return;
+    }
+    let (x, y, z) = at;
+    let mut a = (strength as f64 - (dy - (y as f64 + c.1)) / 2.0) * 0.5 * (v.brightness)(x, y, z) as f64;
+    if a < 0.0 {
+        return;
+    }
+    if a > 1.0 {
+        a = 1.0;
+    }
+    let t = &mut ctx.tess;
+    t.color_f(1.0, 1.0, 1.0, a as f32);
+    let s = props.shape;
+    let x0 = x as f64 + s[0] + c.0;
+    let x1 = x as f64 + s[3] + c.0;
+    let yy = y as f64 + s[1] + c.1 + 0.015625;
+    let z0 = z as f64 + s[2] + c.2;
+    let z1 = z as f64 + s[5] + c.2;
+    let u0 = ((dx - x0) / 2.0 / size as f64 + 0.5) as f32;
+    let u1 = ((dx - x1) / 2.0 / size as f64 + 0.5) as f32;
+    let v0 = ((dz - z0) / 2.0 / size as f64 + 0.5) as f32;
+    let v1 = ((dz - z1) / 2.0 / size as f64 + 0.5) as f32;
+    t.vertex_uv(x0, yy, z0, u0 as f64, v0 as f64);
+    t.vertex_uv(x0, yy, z1, u0 as f64, v1 as f64);
+    t.vertex_uv(x1, yy, z1, u1 as f64, v1 as f64);
+    t.vertex_uv(x1, yy, z0, u1 as f64, v0 as f64);
 }
 
 #[derive(Clone, Copy)]

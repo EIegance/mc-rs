@@ -83,6 +83,9 @@ public final class SceneShot extends Minecraft {
     private int savePhase;
     private int pausedAt;
     private boolean spritesPinned;
+    /** The scene's entities (D170): built once the world is up, re-pinned after every client tick. */
+    private java.util.List<SceneEntities.Spec> specs;
+    private boolean entitiesCreated;
 
     private SceneShot(Session s, File gameDir, File assets, Properties scene, File out) {
         super(s, Integer.parseInt(scene.getProperty("width", "854")), Integer.parseInt(scene.getProperty("height", "480")),
@@ -216,13 +219,34 @@ public final class SceneShot extends Minecraft {
         p.setPosition(x, y, z);
         // remove every other entity (the Rust side renders the save without them)
         List<Entity> others = new ArrayList<Entity>();
+        if (specs == null) {
+            specs = SceneEntities.parse(scene);
+        }
         for (Object o : this.world.entities) {
-            if (o != this.player) {
+            boolean ours = false;
+            for (SceneEntities.Spec sp : specs) {
+                ours |= sp.entity == o;
+            }
+            if (o != this.player && !ours) {
                 others.add((Entity) o);
             }
         }
         for (Entity e : others) {
             this.world.removeEntity(e.networkId);
+        }
+        if (!entitiesCreated && ticksInWorld >= 30) {
+            entitiesCreated = true;
+            for (SceneEntities.Spec sp : specs) {
+                Entity en = SceneEntities.create(this.world, sp);
+                if (!this.world.addEntity(en)) {
+                    throw new IllegalStateException("scene entity " + sp.index + " (" + sp.kind + ") was not added: chunk not loaded?");
+                }
+            }
+        }
+        if (entitiesCreated) {
+            for (SceneEntities.Spec sp : specs) {
+                SceneEntities.pin(sp);
+            }
         }
         GameRenderer gr = this.gameRenderer;
         for (String n : new String[] {"lightMapFlicker", "lightMapFlickerTotal", "lightMapFlicker2", "lightMapFlickerTotal2"}) {
