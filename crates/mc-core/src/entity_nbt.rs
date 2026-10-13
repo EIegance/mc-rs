@@ -776,9 +776,12 @@ impl World {
                     }
                     MobKind::Skeleton => {
                         if n.contains("SkeletonType") {
-                            m.skeleton_type = get_byte(n, "SkeletonType").ok()? as i32;
-                            assert!(m.skeleton_type == 0, "wither skeletons are not ported");
+                            // SkeletonEntity.readCustomNbt: setType(type), then updateAttackType()
+                            let t = get_byte(n, "SkeletonType").ok()? as i32;
+                            Self::skeleton_set_type(&mut m, t);
                         }
+                        let sword = m.living.equipment[0].clone();
+                        Self::mob_set_equipment(&mut m, 0, sword);
                     }
                     MobKind::Creeper => {
                         m.creeper_powered = get_boolean(n, "powered").ok()?;

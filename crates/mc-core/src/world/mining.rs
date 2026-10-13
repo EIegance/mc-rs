@@ -1384,6 +1384,8 @@ pub enum PlayerDamage {
     Cactus,
     /// `DamageSource.MAGIC` (poison): bypasses armour (no exhaustion).
     Magic,
+    /// `DamageSource.WITHER`: bypasses armour (no exhaustion), no attacker.
+    Wither,
 }
 
 impl PlayerDamage {
@@ -1407,12 +1409,13 @@ impl PlayerDamage {
             PlayerDamage::Starve => "starve",
             PlayerDamage::Cactus => "cactus",
             PlayerDamage::Magic => "magic",
+            PlayerDamage::Wither => "wither",
         }
     }
 
     /// `DamageSource.bypassesArmor()` (those also have exhaustion 0 instead of 0.3).
     pub fn bypasses_armor(self) -> bool {
-        matches!(self, PlayerDamage::OutOfWorld | PlayerDamage::Fall | PlayerDamage::OnFire | PlayerDamage::InWall | PlayerDamage::Drown | PlayerDamage::Starve | PlayerDamage::Magic)
+        matches!(self, PlayerDamage::OutOfWorld | PlayerDamage::Fall | PlayerDamage::OnFire | PlayerDamage::InWall | PlayerDamage::Drown | PlayerDamage::Starve | PlayerDamage::Magic | PlayerDamage::Wither)
     }
 
     /// `DamageSource.isFire()`.

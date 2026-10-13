@@ -341,7 +341,11 @@ impl World {
                     p.exhaustion = (p.exhaustion + 0.025f32 * (amp + 1) as f32).min(40.0f32);
                 }
             }
-            20 | 23 | 6 | 7 => panic!("the status effect {id} acting is not ported"),
+            // StatusEffect.apply: takeDamage(DamageSource.WITHER, 1)
+            20 => {
+                self.player_take_damage(p, PlayerDamage::Wither, 1.0f32);
+            }
+            23 | 6 | 7 => panic!("the status effect {id} acting is not ported"),
             _ => {}
         }
     }
@@ -401,7 +405,10 @@ impl World {
                         }
                         // (a mob's hunger does nothing: only a player is fatigued)
                         HUNGER => {}
-                        20 | 23 | 6 | 7 => panic!("the status effect {} acting is not ported", inst.id),
+                        20 => {
+                            Self::living_take_damage(self, e, l, 1.0f32, true, false, roosting.as_deref_mut());
+                        }
+                        23 | 6 | 7 => panic!("the status effect {} acting is not ported", inst.id),
                         _ => {}
                     }
                 }

@@ -491,7 +491,7 @@ impl World {
         if let Some(a) = attacker {
             // Entity.onKill of the attacker: PlayerEntity.onKill - a monster victim earns the killEnemy achievement
             // (statistic 5242880 + 13); a spider is not attacked yet
-            if matches!(l.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Slime { .. } | Loot::MagmaCube { .. } | Loot::Enderman | Loot::Ghast | Loot::Blaze) && a.player {
+            if matches!(l.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Slime { .. } | Loot::MagmaCube { .. } | Loot::Enderman | Loot::Ghast | Loot::Blaze | Loot::WitherSkeleton) && a.player {
                 self.entity_notify(EntityEvent::Stat { player: a.id, stat: 5242880 + 13, amount: 1 });
             }
         }
@@ -518,6 +518,8 @@ impl World {
                         Loot::Pigman => self.entity_drop_stack(e, crate::item::ItemStack::new(266, 1, 0), 0.0),
                         // SkeletonEntity.dropRareItem: a skull for a wither skeleton only (none exists)
                         Loot::Skeleton => {}
+                        // SkeletonEntity.dropRareItem of a wither skeleton: a skull of damage 1 (dropItem(stack, 0))
+                        Loot::WitherSkeleton => self.entity_drop_stack(e, crate::item::ItemStack::new(397, 1, 1), 0.0),
                         _ => {}
                     }
                 }
@@ -2249,6 +2251,17 @@ impl World {
                     for _ in 0..n {
                         drops.push(crate::item::ItemStack::new(341, 1, 0));
                     }
+                }
+            }
+            Loot::WitherSkeleton => {
+                // SkeletonEntity.dropItems of type 1 (looting 0): nextInt(3) - 1 coal, then nextInt(3) bones
+                let n = r.next_int_bounded(3) - 1;
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(263, 1, 0));
+                }
+                let n = r.next_int_bounded(3);
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(352, 1, 0));
                 }
             }
             Loot::Ghast => {

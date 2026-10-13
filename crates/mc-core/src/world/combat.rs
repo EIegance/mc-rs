@@ -343,6 +343,10 @@ impl World {
                     }
                     // ThornsEnchantment.applyDamageWildcard: a thorns level on the player's armour draws
                     assert!(p.inventory.armor.iter().all(|s| super::monsters::ench_level(s.as_ref(), 7) == 0), "thorns on a mob's target is not ported");
+                    // SkeletonEntity.tryDamage: a wither skeleton's hit adds the wither effect for 200 ticks
+                    if l.wither_attack {
+                        self.player_add_effect(&mut p, crate::entity::EffectInstance::new(20, 200, 0));
+                    }
                 }
                 self.entity_map.insert(target, Entity::Player(p));
                 hit

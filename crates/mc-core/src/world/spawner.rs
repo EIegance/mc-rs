@@ -218,10 +218,20 @@ impl World {
     /// (`WeightedPicker`); none for an empty list. (No witch huts: monsters are not ported.)
     fn pick_spawn_entry(&mut self, category: Category, x: i32, y: i32, z: i32) -> Option<(&'static str, i32, i32, i32)> {
         let biome = self.get_biome(x, z).id;
-        // NetherChunkGenerator.getSpawnEntries: inside a fortress the monsters are its own (blazes, ...: not ported)
-        assert!(!(self.dimension == -1 && category == Category::Monster && self.is_in_fortress(x, y, z)), "natural spawning inside a nether fortress is not ported");
+        // NetherChunkGenerator.getSpawnEntries: inside a fortress (a piece holds the position) or, over its nether bricks, in the
+        // box of the first valid start, the monsters are the fortress's own
+        let in_fortress = self.dimension == -1
+            && category == Category::Monster
+            && (self.is_in_fortress(x, y, z) || (self.is_inside_fortress_bounds(x, y, z) && self.get_block(x, y - 1, z) == 112));
         // OverworldChunkGenerator.getSpawnEntries: inside a witch hut the monsters are its one witch
-        let entries = if category == Category::Monster && self.is_witch_hut(x, y, z) { vec![("Witch", 1, 1, 1)] } else { spawn_entries(category, biome) };
+        let entries = if in_fortress {
+            // FortressStructure.monsterSpawnEntries
+            vec![("Blaze", 10, 2, 3), ("PigZombie", 5, 4, 4), ("Skeleton", 10, 4, 4), ("LavaSlime", 3, 4, 4)]
+        } else if category == Category::Monster && self.is_witch_hut(x, y, z) {
+            vec![("Witch", 1, 1, 1)]
+        } else {
+            spawn_entries(category, biome)
+        };
         if entries.is_empty() {
             return None;
         }

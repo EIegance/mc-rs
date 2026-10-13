@@ -1174,6 +1174,9 @@ pub enum Loot {
     Ghast,
     /// `BlazeEntity.dropItems`: `nextInt(2)` blaze rods, for a player kill only.
     Blaze,
+    /// `SkeletonEntity.dropItems` of a wither skeleton: `nextInt(3) - 1` coal, then `nextInt(3)` bones; the rare drop is a
+    /// skull (damage 1).
+    WitherSkeleton,
     /// `IronGolemEntity.dropItems`: `nextInt(3)` poppies, `3 + nextInt(3)` iron ingots.
     IronGolem,
     /// `SnowGolemEntity.dropItems`: `nextInt(16)` snowballs.
@@ -1298,6 +1301,8 @@ pub struct LivingBase {
     pub magma_jump_size: i32,
     /// `FlyingMobEntity` (a ghast): its own `moveRelative`, no fall damage.
     pub flying_mob: bool,
+    /// A wither skeleton (`SkeletonEntity.getType() == 1`): its hits add the wither effect.
+    pub wither_attack: bool,
     pub sideways_speed: f32,
     pub forward_speed: f32,
     pub rotation_speed: f32,
@@ -1526,6 +1531,7 @@ impl LivingBase {
             jumping_cooldown: 0,
             magma_jump_size: 0,
             flying_mob: false,
+            wither_attack: false,
             sideways_speed: 0.0,
             forward_speed: 0.0,
             rotation_speed: 0.0,

@@ -271,7 +271,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::SnowGolem => {}
                 K::Squid => {}
                 K::Zombie | K::ZombiePigman => v.extend([(12, Byte(c.zombie_baby as i8)), (13, Byte(c.zombie_villager as i8)), (14, Byte((c.zombie_conversion >= 0) as i8))]),
-                K::Skeleton => v.push((13, Byte(0))),
+                K::Skeleton => v.push((13, Byte(c.skeleton_type as i8))),
                 K::Creeper => v.extend([(16, Byte(c.living.creeper_dir as i8)), (17, Byte(c.creeper_powered as i8))]),
                 K::Spider => v.push((16, Byte(c.living.climbing_wall as i8))),
                 K::Slime | K::MagmaCube => v.push((16, Byte(c.slime.size as i8))),

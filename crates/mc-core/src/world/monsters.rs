@@ -370,6 +370,21 @@ impl World {
         })
     }
 
+    /// `FortressStructure.isInsideBounds(x, y, z)`: the box of the first valid start (in the structure map's order) holds the
+    /// column - only that start is asked.
+    pub(super) fn is_inside_fortress_bounds(&self, x: i32, _y: i32, z: i32) -> bool {
+        use crate::structure::StartKind;
+        let Some(src) = self.source.as_ref() else { return false };
+        let Some(feature) = src.structures.iter().flatten().find(|f| f.kind == StartKind::Fortress) else { return false };
+        for i in feature.in_map_order() {
+            let s = &feature.starts[i];
+            if s.is_valid() {
+                return s.bounds.intersects_xz(x, z, x, z);
+            }
+        }
+        false
+    }
+
     /// `new SlimeEntity(world)` at a position.
     pub fn new_slime(&mut self, x: f64, y: f64, z: f64) -> PathMob {
         self.new_animal(MobKind::Slime, x, y, z)
@@ -648,14 +663,22 @@ impl World {
             }
             MobKind::Skeleton => {
                 Self::mob_initialize(m);
-                // the range goal joins the melee goal of the constructor (priority 4 both)
-                m.goals.goals.push((
-                    4,
-                    crate::entity::Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: 1.0, seen_target_ticks: 0, min_cooldown: 20, max_cooldown: 60, attack_range: 15.0 },
-                ));
-                self.mob_add_random_equipment(m);
-                m.living.equipment[0] = Some(ItemStack::new(261, 1, 0));
-                self.mob_enchant_equipment(m);
+                if self.dimension == -1 && m.living.random.next_int_bounded(5) > 0 {
+                    // in the Nether: a wither skeleton - the melee goal (added again by updateAttackType below), setType(1), a
+                    // stone sword, attack damage 4
+                    Self::skeleton_set_type(m, 1);
+                    Self::mob_set_equipment(m, 0, Some(ItemStack::new(272, 1, 0)));
+                    m.living.attack_damage = Some(4.0);
+                } else {
+                    // the range goal joins the melee goal of the constructor (priority 4 both)
+                    m.goals.goals.push((
+                        4,
+                        crate::entity::Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: 1.0, seen_target_ticks: 0, min_cooldown: 20, max_cooldown: 60, attack_range: 15.0 },
+                    ));
+                    self.mob_add_random_equipment(m);
+                    m.living.equipment[0] = Some(ItemStack::new(261, 1, 0));
+                    self.mob_enchant_equipment(m);
+                }
                 let diff = self.local_difficulty(floor_d(m.base.x), floor_d(m.base.y), floor_d(m.base.z));
                 m.living.pickup_loot = m.living.random.next_float() < 0.55f32 * diff;
                 self.mob_halloween_helmet(m);
@@ -685,6 +708,21 @@ impl World {
                 }
             }
             other => panic!("initializing a {other:?} is not ported"),
+        }
+    }
+
+    /// `SkeletonEntity.setType(type)`: synced data 13, immune to fire as a wither skeleton (type 1) and 0.72 x 2.34 instead of
+    /// 0.6 x 1.8 (a growing box moves the entity only after its first tick), the wither skeleton's drops and attack.
+    pub fn skeleton_set_type(m: &mut PathMob, t: i32) {
+        m.skeleton_type = t;
+        m.base.immune_to_fire = t == 1;
+        m.living.wither_attack = t == 1;
+        m.living.loot = if t == 1 { crate::entity::Loot::WitherSkeleton } else { crate::entity::Loot::Skeleton };
+        if t == 1 {
+            assert!(m.base.first_tick, "a skeleton turning into a wither skeleton after its first tick is not ported");
+            m.base.set_size(0.72f32, 2.34f32);
+        } else {
+            m.base.set_size(0.6f32, 1.8f32);
         }
     }
 
