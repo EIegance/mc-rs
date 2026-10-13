@@ -111,6 +111,8 @@ pub struct Net {
     /// Identity hashes of the (maxHealth, movementSpeed) attribute instances of living entities, by network id (the oracle
     /// records them: `HashSet` order of the instances is by identity).
     pub attr_hashes: std::collections::HashMap<i32, (i32, i32)>,
+    /// The identity hash of a horse's jump strength attribute instance, by network id (the probe's `horsehash`).
+    pub jump_hashes: std::collections::HashMap<i32, i32>,
     /// `server.properties`: `max-players`, `spawn-protection`.
     pub max_players: i32,
     pub spawn_protection: i32,
@@ -169,6 +171,7 @@ impl Net {
             chunk_map: ChunkMap::new(view_distance),
             entity_map: tracker::EntityMap::new(view_distance * 16 - 16),
             attr_hashes: std::collections::HashMap::new(),
+            jump_hashes: std::collections::HashMap::new(),
             max_players,
             spawn_protection,
             keepalive_random: JavaRandom::new(0),

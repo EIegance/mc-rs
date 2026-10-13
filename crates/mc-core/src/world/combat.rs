@@ -72,6 +72,10 @@ impl World {
                         m.fast_movement_cooldown = 60;
                         m.in_love = 0;
                     }
+                    if m.kind == MobKind::Wolf {
+                        // (the walk target is cleared by AnimalEntity.takeDamage too: wolves have none)
+                        m.mob.walk_target = None;
+                    }
                     Self::living_take_damage_from(self, &mut m.base, &mut m.living, total, false, false, None, Some(attacker))
                     }
                 }
@@ -81,6 +85,9 @@ impl World {
             };
             let tid = t.base().network_id;
             if hit {
+                // PlayerEntity.attack: setLastAttackedMob(target)
+                p.living.last_attacked_mob = Some(target);
+                p.living.last_attack_time = p.base.ticks;
                 if knockback > 0 {
                     let a = p.base.yaw * std::f32::consts::PI / 180.0f32;
                     let b = t.base_mut();
@@ -158,11 +165,21 @@ impl World {
             return;
         };
         let kind = m.kind;
+        let sheep_shearable = !matches!(m.living.loot, Loot::Sheep { sheared: true, .. }) && !m.living.baby;
         if let Some(id) = held {
             assert!(id != 420 && id != 421, "leads and name tags on mobs are not ported");
         }
+        if kind == MobKind::MushroomCow && self.mooshroom_interact(p, target, held, sel) {
+            return;
+        }
+        if kind == MobKind::Wolf && self.wolf_interact(p, target, held, sel) {
+            return;
+        }
+        if kind == MobKind::Horse && self.horse_interact(p, target, held, sel) {
+            return;
+        }
         // CowEntity.interactMob: a bucket (not in creative) becomes a milk bucket; true
-        if kind == MobKind::Cow && held == Some(325) && !creative {
+        if matches!(kind, MobKind::Cow | MobKind::MushroomCow) && held == Some(325) && !creative {
             let st = p.inventory.items[sel].as_mut().expect("held");
             let was = st.size;
             st.size -= 1;
@@ -177,14 +194,15 @@ impl World {
             return;
         }
         // SheepEntity.interactMob: shears on a sheep with wool that is not a lamb; then AnimalEntity.interactMob
-        if kind == MobKind::Sheep && held == Some(359) && !matches!(m.living.loot, Loot::Sheep { sheared: true, .. }) && !m.living.baby {
+        if kind == MobKind::Sheep && held == Some(359) && sheep_shearable {
             self.sheep_shear(p, target, sel);
         }
         let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&target) else { unreachable!("the target") };
         let breeding = held.is_some_and(|id| match kind {
             MobKind::Pig => id == 391,
             MobKind::Chicken => matches!(id, 295 | 361 | 362 | 372),
-            MobKind::Cow | MobKind::Sheep => id == 296,
+            MobKind::Cow | MobKind::Sheep | MobKind::MushroomCow => id == 296,
+            MobKind::Wolf => super::pets::wolf_food_points(id).is_some(),
             _ => false,
         });
         assert!(!(kind == MobKind::Sheep && held == Some(351)), "dyeing a sheep is not ported");

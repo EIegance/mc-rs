@@ -24,6 +24,9 @@ fn mob_name(k: MobKind) -> &'static str {
         MobKind::Squid => "Squid",
         MobKind::Slime => "Slime",
         MobKind::Enderman => "Enderman",
+        MobKind::MushroomCow => "Mooshroom",
+        MobKind::Wolf => "Wolf",
+        MobKind::Horse => "Horse",
     }
 }
 
@@ -166,6 +169,11 @@ impl World {
             l.player_hit_timer -= 1;
         } else {
             l.attacking_player = None;
+        }
+        if let Some(m) = l.last_attacked_mob {
+            if !self.entity_alive(m) {
+                l.last_attacked_mob = None;
+            }
         }
         if let Some(a) = l.attacker {
             if !self.entity_alive(a) {

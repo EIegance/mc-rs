@@ -53,7 +53,7 @@ impl Category {
         match e {
             Entity::PathMob(m) => match self {
                 Category::Monster => matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::Enderman),
-                Category::Creature => matches!(m.kind, MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken),
+                Category::Creature => matches!(m.kind, MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse),
                 Category::Ambient => false,
                 Category::WaterCreature => m.kind == MobKind::Squid,
             },
@@ -139,6 +139,7 @@ impl World {
                     let (mut x1, mut y1, mut z1) = (x, y, z);
                     let mut entry: Option<(&'static str, i32, i32, i32)> = None;
                     let mut data: Option<SpawnData> = None;
+                    self.horse_group = None;
                     for _ in 0..4 {
                         x1 += self.random.next_int_bounded(6) - self.random.next_int_bounded(6);
                         y1 += self.random.next_int_bounded(1) - self.random.next_int_bounded(1);
@@ -163,8 +164,13 @@ impl World {
                         let name = entry.expect("picked").0;
                         if self.natural_spawn_one(name, fx as f64, fy as f64, fz as f64, &mut data) {
                             spawned += 1;
-                            // getLimitPerChunk: 4 for every ported kind
-                            if spawned >= 4 {
+                            // getLimitPerChunk: 4, a wolf's 8, a horse's 6
+                            let limit = match name {
+                                "Wolf" => 8,
+                                "EntityHorse" => 6,
+                                _ => 4,
+                            };
+                            if spawned >= limit {
                                 continue 'chunks;
                             }
                         }
@@ -218,6 +224,9 @@ impl World {
         let kind = match name {
             "Pig" => Some(MobKind::Pig),
             "Cow" => Some(MobKind::Cow),
+            "MushroomCow" => Some(MobKind::MushroomCow),
+            "Wolf" => Some(MobKind::Wolf),
+            "EntityHorse" => Some(MobKind::Horse),
             "Sheep" => Some(MobKind::Sheep),
             "Chicken" => Some(MobKind::Chicken),
             "Squid" => Some(MobKind::Squid),
@@ -254,6 +263,10 @@ impl World {
             let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
             self.monster_initialize(&mut m, data);
             self.entity_map.insert(id, Entity::PathMob(m));
+            return true;
+        }
+        if kind == Some(MobKind::Horse) {
+            self.initialize_horse(id);
             return true;
         }
         // initialize(): followRange.addModifier("Random spawn bonus", nextGaussian * 0.05, operation 1)
