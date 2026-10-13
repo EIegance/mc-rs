@@ -157,6 +157,24 @@ final class PlayerProbe {
         lines.add("clientpkt2 i:" + tick + " " + ServerProbe.hex(bo.toByteArray()));
     }
 
+    static int ioEpoch;
+
+    /**
+     * Between ticks: when a tick registered a chunk-save task ({@code oracle.iogate.pending}), the gate opens and the
+     * File IO Thread (the probe's ChunkIo) writes everything queued and answers {@code idle:<n>}; the gate shuts again and
+     * the thread confirms it is parked ({@code parked:<n>}) before the next tick starts. String-keyed system properties
+     * only: no identity hash is generated on this thread.
+     */
+    static void drainIo() throws InterruptedException {
+        if (!"1".equals(System.getProperty("oracle.iogate.pending"))) return;
+        String n = Integer.toString(++ioEpoch);
+        System.setProperty("oracle.iogate.pending", "0");
+        System.setProperty("oracle.iogate", "open:" + n);
+        while (!("idle:" + n).equals(System.getProperty("oracle.iogate.state"))) Thread.sleep(1L);
+        System.setProperty("oracle.iogate", "closed:" + n);
+        while (!("parked:" + n).equals(System.getProperty("oracle.iogate.state"))) Thread.sleep(1L);
+    }
+
     static void queue(Fake conn, List<String> lines, int tick, Packet pk) throws Exception {
         conn.incoming.add(new Object[]{tick, pk});
         java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
@@ -484,8 +502,17 @@ final class PlayerProbe {
         sc.world = world;
         sc.conn = conn;
         sc.lines = lines;
+        // The File IO Thread may only write between ticks (the probe's own ChunkIo, oracle/java/server-src/net/minecraft/
+        // world/chunk/storage/io/ChunkIo.java: the capture would otherwise depend on the clock); nothing here may draw an
+        // identity hash on this thread (the goldens record them: tickorder, attrhash) - no class loaded from a jar, no
+        // reflection, only string-keyed system properties. -Doracle.nogate: the original's racy behaviour, to investigate;
+        // -Doracle.diag: queue sizes and identity-hash samples after every tick (IoDiag).
+        boolean gate = System.getProperty("oracle.nogate") == null;
+        boolean diag = System.getProperty("oracle.diag") != null;
+        if (gate) System.setProperty("oracle.iogate", "closed:0");
         for (int i = 1; i <= n; i++) {
             tick[0] = i;
+            if (gate) drainIo();
             if ((variant.equals("pickup") || variant.equals("place")) && i >= 85 && i <= 99) walkToDrop(world, p, conn, lines, i);
             if (variant.equals("place") && i == 100) {
                 // the dirt back on the block the player first stood on; then a click into the player's own position with an
@@ -1218,7 +1245,9 @@ final class PlayerProbe {
                     + " z:" + (p.onGround ? 1 : 0) + " f:" + Integer.toHexString(Float.floatToRawIntBits(p.getHealth()))
                     + " i:" + ((net.minecraft.entity.living.player.HungerManager) hunger.get(p)).getFoodLevel() + " f:" + Integer.toHexString(Float.floatToRawIntBits(((net.minecraft.entity.living.player.HungerManager) hunger.get(p)).getSaturationLevel()))
                     + " f:" + Integer.toHexString(Float.floatToRawIntBits(((Float) exhaustion.get(hunger.get(p))).floatValue())));
+            if (diag) IoDiag.record(world, lines, i);
         }
+        if (gate) System.setProperty("oracle.iogate", "open:end"); // the shutdown's saves run as the original's
         // the first player's save data (AlphaWorldStorage.savePlayerData: writeNbtWithoutId; random UUIDs zeroed)
         net.minecraft.nbt.NbtCompound pc = new net.minecraft.nbt.NbtCompound();
         p.writeNbtWithoutId(pc);

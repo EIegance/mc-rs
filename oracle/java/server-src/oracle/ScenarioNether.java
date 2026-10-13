@@ -230,7 +230,8 @@ class ScenarioNether extends ScenarioPortal {
 
     void before(Ctx c) throws Exception {
         int i = c.i;
-        // (see ScenarioPortal.before: the File IO thread's queue is emptied before every tick)
+        // (see ScenarioPortal.before: the File IO thread's queue is emptied before every tick; the call stays for the
+        // kept goldens' identity-hash stream - it loads ChunkIo on this thread at tick 1)
         net.minecraft.world.chunk.storage.io.ChunkIo.INSTANCE.waitUntilFinished();
         if (i == 1) {
             ServerWorld nw = c.server.worlds[1];
