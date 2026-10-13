@@ -11,8 +11,11 @@ use mc_core::entity::{Entity, MobKind};
 pub fn player_of(run: &mut Run) -> mc_core::entity::PlayerEntity {
     let eid = run.server.net().players[run.idx].eid;
     let dim = run.server.net().players[run.idx].dim;
+    let stash = run.server.net().players[run.idx].leaving_stash.clone();
     run.server.with_net_in(dim, |_net, w| match w.entity_map.get(&eid) {
         Some(Entity::Player(p)) => (**p).clone(),
+        // a player that left the End and waits for its respawn: the entity the handler left (the End's pass has removed it)
+        _ if stash.is_some() => *stash.unwrap(),
         _ => panic!("the player is not in its dimension {dim}"),
     })
 }
@@ -53,10 +56,11 @@ pub fn compare_dragons(records: &[mc_golden::Record], w: &mc_core::world::World,
         assert_eq!(d.restrict_movement, r.v(8).z(), "tick {t}: restrictMovement");
         assert_eq!(d.latest_segment, r.v(9).i(), "tick {t}: latestSegment");
         assert_eq!(d.ticks_since_death, r.v(10).i(), "tick {t}: ticksSinceDeath");
+        assert_eq!(m.living.health.to_bits(), r.v(11).f_bits(), "tick {t}: the dragon's health ({} vs {})", m.living.health, r.v(11).f());
         for (k, part) in d.parts.iter().enumerate() {
             let got = [part.x, part.y, part.z];
             for (j, v) in got.iter().enumerate() {
-                assert_eq!(v.to_bits(), r.v(11 + 3 * k + j).d_bits(), "tick {t}: the dragon's part {k} field {j} ({v} vs {})", r.v(11 + 3 * k + j).d());
+                assert_eq!(v.to_bits(), r.v(12 + 3 * k + j).d_bits(), "tick {t}: the dragon's part {k} field {j} ({v} vs {})", r.v(12 + 3 * k + j).d());
             }
         }
     }
@@ -129,6 +133,28 @@ pub fn run_end(golden: &str, ticks_expected: usize, before: TickHook, after: Tic
                 _ => panic!("the player is not in its dimension"),
             });
         }
+        // the dragon put somewhere (`setPositionAndAngles`) or given other health (`setHealth`) by the probe
+        for r in run.records.iter().filter(|r| r.op == "dmove" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (nid, x, y, z, yaw, pitch) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f(), r.v(6).f());
+            run.server.world_edit_in_at(1, t, |w| {
+                let id = *w.entity_order.iter().find(|id| w.entity_map[*id].base().network_id == nid).expect("the dragon");
+                let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) else { panic!("not a mob") };
+                mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, pitch);
+            });
+        }
+        for r in run.records.iter().filter(|r| r.op == "dhealth" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (nid, health) = (r.v(1).i(), r.v(2).f());
+            run.server.world_edit_in_at(1, t, |w| {
+                let id = *w.entity_order.iter().find(|id| w.entity_map[*id].base().network_id == nid).expect("the dragon");
+                let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) else { panic!("not a mob") };
+                m.living.health = health.clamp(0.0, m.living.max_health);
+            });
+        }
+        // the client is moved by the server (`networkHandler.teleport`)
+        for r in run.records.iter().filter(|r| r.op == "ptp" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let idx = run.idx;
+            run.server.teleport_player_at(idx, t, r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f(), r.v(5).f());
+        }
         for r in run.records.iter().filter(|r| r.op == "xmob" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (kind, x, y, z, yaw, init) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f(), r.v(6).i() != 0);
             run.server.world_edit_in_at(1, t, |w| make_end_mob(w, kind, x, y, z, yaw, init));
@@ -168,6 +194,7 @@ pub fn run_end(golden: &str, ticks_expected: usize, before: TickHook, after: Tic
         // the End: Random, scheduled ticks, randomTickLCG, entities
         if let Some(s) = run.records.iter().find(|r| r.op == "xtickstate" && r.v(0).i() == t).cloned() {
             run.server.with_end(|w| {
+                if std::env::var("END_DEBUG").is_ok() { eprintln!("tick {t}: End chunks {} random {}", w.loaded_chunk_count(), w.random.internal_seed()); }
                 assert_eq!(w.scheduled_ticks().count() as i32, s.v(2).i(), "tick {t}: the End's pending scheduled ticks");
                 assert_eq!(w.random.internal_seed(), s.v(1).l(), "tick {t}: the End's World.random");
                 assert_eq!(w.random_tick_lcg, s.v(3).i(), "tick {t}: the End's randomTickLCG");
@@ -178,6 +205,12 @@ pub fn run_end(golden: &str, ticks_expected: usize, before: TickHook, after: Tic
         compare(&mut run, t, &[]);
         assert!(!run.server.net().players.is_empty(), "tick {t}: the player is gone");
         let p = player_of(&mut run);
+        // (the probe's own player object is the old one after the respawn: its state is not the new player's)
+        if run.records.iter().any(|r| r.op == "respawned" && r.v(0).i() <= t) {
+            after(&mut run, t);
+            total += want_for(&run.records, t).len();
+            continue;
+        }
         let s = &states[k];
         let have: Vec<u64> = vec![
             p.base.x.to_bits(),

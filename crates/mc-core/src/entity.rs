@@ -1598,6 +1598,8 @@ pub enum HazardOp {
     Fizz,
     /// `PortalBlock.onEntityCollision`: `onPortalCollision()` (needs the `lastX` / `lastZ` the entity code has).
     Portal,
+    /// `EndPortalBlock.onEntityCollision` of an entity that is not a player: `changeDimension(1)`.
+    EndPortal,
 }
 
 /// One `DamageRecord` of the `DamageTracker`: the source, when, the health before, the damage, where a fall started

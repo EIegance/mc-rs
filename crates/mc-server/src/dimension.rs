@@ -47,6 +47,12 @@ impl Net {
     /// `EndPortalBlock.onEntityCollision` for a player, carried out after the move that touched the block: `changeDimension(1)`.
     pub(crate) fn end_portal_travel(&mut self, world: &mut World, idx: usize) {
         let eid = self.players[idx].eid;
+        if world.dimension == 1 {
+            // EndPortalBlock.onEntityCollision in the End: the way out
+            // (ServerPlayerEntity.changeDimension has no guard: touching the portal again does it all again)
+            self.leave_the_end(world, idx);
+            return;
+        }
         {
             let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { unreachable!("the player") };
             assert!(world.dimension == 0, "entering the End from the Nether is not ported");
@@ -56,6 +62,25 @@ impl Net {
         }
         assert!(self.has_dimension(world, 1), "the End is not enabled: a portal was used");
         self.change_dimension(world, idx, 1);
+    }
+
+    /// `ServerPlayerEntity.changeDimension(1)` of a player already in the End (the exit portal): the achievement, the player
+    /// removed from the world (`removeEntity`: flagged, off the world's player list) and the credits' game event; the client
+    /// answers with a respawn request.
+    fn leave_the_end(&mut self, world: &mut World, idx: usize) {
+        let tick = self.ticks;
+        let eid = self.players[idx].eid;
+        self.send(idx, tick, &mc_net::packets_gen::Stat { statId: 5242880 + 23, value: 1 });
+        if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
+            p.base.removed = true;
+        }
+        if let Some(k) = world.player_ids.iter().position(|&e| e == eid) {
+            world.players.remove(k);
+            world.player_ids.remove(k);
+        }
+        world.update_players_sleeping_status(None);
+        self.players[idx].leaving_the_end = true;
+        self.send(idx, tick, &mc_net::packets_gen::GameEvent { event: 4, data: 0 });
     }
 
     /// `ServerPlayerEntity.changeDimension(dimension)` (the Nether, the overworld and, from the overworld, the End).
@@ -181,7 +206,58 @@ impl Net {
         }
     }
 
+    /// `Entity.changeDimension(1)` of an item or an experience orb in the End (the exit portal): `PlayerManager.changeDimension`
+    /// puts the object at the overworld's spawn point in the End and does not add it to the destination; a new entity made from its
+    /// NBT is placed on the overworld's surface at the spawn point and added there, and the old one is removed.
+    fn transfer_from_end(&mut self, world: &mut World, mut old: Entity) {
+        assert!(self.has_dimension(world, 0), "the overworld exists");
+        let spawn = self.with_dimension(world, 0, |w| w.spawn_point);
+        old.base_mut().removed = false;
+        // (`Entity.changeDimension` leaves `dimension` 0 here: the "from the overworld" branch scales x and z by 8 and keeps the
+        // yaw; the entity stays in the End, so it is not unobservable only through the NBT copy made from it)
+        let (ox, oy, oz, oyaw) = (old.base().x, old.base().y, old.base().z, old.base().yaw);
+        Self::place_any(&mut old, ox * 8.0, oy, oz * 8.0, oyaw);
+        let nbt = mc_core::entity_nbt::write_entity(&old).expect("the entity is written (not removed)");
+        old.base_mut().removed = true;
+        self.swap_to(world, 0);
+        let surface = world.get_surface_height(spawn.0, spawn.2);
+        let mut new = world.read_entity(&nbt).expect("the entity reads back");
+        new.base_mut().portal_cooldown = old.base().portal_cooldown;
+        new.base_mut().facing = old.base().facing;
+        let yaw = new.base().yaw;
+        Self::place_any(&mut new, spawn.0 as f64, surface as f64, spawn.2 as f64, yaw);
+        world.add_existing_entity(new);
+        self.drain_entity_events(world);
+        self.swap_to(world, 1);
+    }
+
+    /// Runs `f` on dimension `dim` (in the slot or waiting).
+    pub(crate) fn with_dimension<R>(&mut self, world: &mut World, dim: i32, f: impl FnOnce(&mut World) -> R) -> R {
+        if world.dimension == dim {
+            f(world)
+        } else {
+            f(&mut self.others.iter_mut().find(|o| o.world.dimension == dim).expect("the dimension exists").world)
+        }
+    }
+
+    /// `Entity.setPositionAndAngles(x, y, z, yaw, pitch 0)` of an item, an experience orb or a mob.
+    fn place_any(e: &mut Entity, x: f64, y: f64, z: f64, yaw: f32) {
+        match e {
+            Entity::PathMob(_) | Entity::Item(_) => Self::place_entity(e, x, y, z, yaw),
+            Entity::XpOrb(o) => {
+                o.base.yaw = yaw;
+                let ey = y + o.base.eye_height as f64;
+                o.base.set_position(x, ey, z);
+            }
+            _ => unreachable!("only mobs, items and experience orbs are carried over"),
+        }
+    }
+
     fn transfer_entity(&mut self, world: &mut World, mut old: Entity, to: i32) {
+        if world.dimension == 1 {
+            assert_eq!(to, 0, "an entity leaving the End goes to the overworld");
+            return self.transfer_from_end(world, old);
+        }
         assert!(self.has_dimension(world, -1), "the Nether is not enabled: a portal was used");
         let from = world.dimension;
         assert!(matches!((from, to), (0, -1) | (-1, 0)), "changing dimension from {from} to {to} is not ported");

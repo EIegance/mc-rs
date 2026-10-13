@@ -301,12 +301,14 @@ impl Net {
             }
         }
         // the world's player positions (random ticks, spawning) follow
-        let i = world.player_ids.iter().position(|&e| e == eid).unwrap();
-        let (px, py, pz) = match &world.entity_map[&eid] {
-            mc_core::entity::Entity::Player(p) => (p.base.x, p.base.y, p.base.z),
-            _ => unreachable!(),
-        };
-        world.players[i] = (px, py, pz);
+        // (a player that left the End is off the list already)
+        if let Some(i) = world.player_ids.iter().position(|&e| e == eid) {
+            let (px, py, pz) = match &world.entity_map[&eid] {
+                mc_core::entity::Entity::Player(p) => (p.base.x, p.base.y, p.base.z),
+                _ => unreachable!(),
+            };
+            world.players[i] = (px, py, pz);
+        }
     }
 
     /// `ChunkMap.trackNewLoadedChunks(player)`: the player's pending chunks, re-ordered nearest first (a spiral).

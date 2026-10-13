@@ -16,6 +16,11 @@ impl Net {
             return;
         }
         let eid = self.players[idx].eid;
+        if self.players[idx].leaving_the_end {
+            // a player that left through the exit portal: PlayerManager.respawn(player, 0, true)
+            self.respawn(world, idx, true);
+            return;
+        }
         let health = match &world.entity_map[&eid] {
             Entity::Player(p) => p.living.health,
             _ => unreachable!(),
@@ -23,11 +28,12 @@ impl Net {
         if health > 0.0 {
             return;
         }
-        self.respawn(world, idx);
+        self.respawn(world, idx, false);
     }
 
-    /// `PlayerManager.respawn(player, 0, false)`.
-    pub(crate) fn respawn(&mut self, world: &mut World, idx: usize) {
+    /// `PlayerManager.respawn(player, 0, alive)`: `alive` (coming from the End) keeps the inventory, health, food, experience and
+    /// score.
+    pub(crate) fn respawn(&mut self, world: &mut World, idx: usize, alive: bool) {
         let tick = self.ticks;
         let old = self.players[idx].eid;
         let nid = self.players[idx].network_id;
@@ -49,14 +55,20 @@ impl Net {
             world.players.remove(k);
             world.player_ids.remove(k);
         }
-        let (game_mode, old_spawn, old_forced) = match world.remove_entity_now(old) {
-            Some(Entity::Player(p)) => (p.game_mode, p.spawn_point, p.respawn_forced),
+        // (a player that left the End was removed from its world by the pass after it left: the handler's copy stands in)
+        let old_player: mc_core::entity::PlayerEntity = match world.remove_entity_now(old) {
+            Some(Entity::Player(p)) => *p,
+            _ if alive => *sp.leaving_stash.take().expect("the player that left the End"),
             _ => unreachable!("the dead player's entity"),
         };
+        let (game_mode, old_spawn, old_forced) = (old_player.game_mode, old_player.spawn_point, old_player.respawn_forced);
+        sp.leaving_the_end = false;
+        sp.leaving_stash = None;
         // PlayerManager.respawn(player, 0, ..): the new player lives in the overworld, wherever the old one died
         if world.dimension != 0 {
             self.swap_to(world, 0);
         }
+        let old_dim = sp.dim;
         sp.dim = 0;
         // new ServerPlayerEntity (its constructor's spawn search and Random; the network id it takes is replaced)
         let spawn = world.spawn_point;
@@ -67,6 +79,21 @@ impl Net {
         sp.last_sent_xp = -1;
         sp.last_health = -1.0;
         sp.last_hunger = -1;
+        if alive {
+            // copyFrom(player, true): the inventory, health, hunger manager, experience, score and facing
+            p.inventory = old_player.inventory.clone();
+            p.living.health = old_player.living.health;
+            p.food_level = old_player.food_level;
+            p.saturation = old_player.saturation;
+            p.exhaustion = old_player.exhaustion;
+            p.starvation_timer = old_player.starvation_timer;
+            p.last_food_level = old_player.last_food_level;
+            p.xp_level = old_player.xp_level;
+            p.xp = old_player.xp;
+            p.xp_progress = old_player.xp_progress;
+            p.score = old_player.score;
+            p.base.facing = old_player.base.facing;
+        }
         // copyGameMode: setGameMode(the old mode), then setGameModeIfNotSet(the level's): each syncs the abilities
         p.game_mode = game_mode;
         sp.eid = 0;
@@ -129,6 +156,8 @@ impl Net {
             sp.teleport_target = (x, y, z);
         }
         mc_core::world::World::update_position_and_angles(&mut p.base, &mut p.living, x, y, z, yaw, pitch);
+        // (the handler's `player` is still the old object when the teleport is made: it is the one moved)
+        self.with_dimension(world, old_dim, |w| w.set_ghost_position(old, (x, y, z)));
         self.send(i, tick, &Self::teleport_packet(x, y, z, yaw, pitch));
         self.send(i, tick, &SpawnPoint { x: spawn.0, y: spawn.1, z: spawn.2 });
         self.send(i, tick, &PlayerXp { levelProgress: p.xp_progress, xp: p.xp, level: p.xp_level });
@@ -150,9 +179,19 @@ impl Net {
         world.add_entity(Entity::Player(Box::new(p)));
         assert_eq!(*world.entity_order.last().expect("the player was added"), new_eid, "the new player's entity id");
         self.drain_entity_events(world);
-        // initMenu: the 45 empty slots, then the cursor
-        self.send(i, tick, &InventoryMenuContent { menuId: 0, items: Some(vec![None; 45]) });
-        self.send(i, tick, &InventoryMenuSlotContent { menuId: -1, slot: -1, item: None });
+        // initMenu: the 45 slots (empty after a death), then the cursor
+        if alive {
+            self.send_menu_contents(world, i);
+            let pl = match &world.entity_map[&new_eid] {
+                Entity::Player(p) => (**p).clone(),
+                _ => unreachable!(),
+            };
+            // (addListener: the contents, then updateListeners() sends every slot the listener has not seen: all the stacks)
+            self.menu_update_player(&pl, i, true);
+        } else {
+            self.send(i, tick, &InventoryMenuContent { menuId: 0, items: Some(vec![None; 45]) });
+            self.send(i, tick, &InventoryMenuSlotContent { menuId: -1, slot: -1, item: None });
+        }
         // setHealth(getHealth()): unchanged
     }
 }

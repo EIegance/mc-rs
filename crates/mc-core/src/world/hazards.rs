@@ -275,6 +275,7 @@ impl World {
                     let (lx, lz) = (p.living.last_x, p.living.last_z);
                     p.base.on_portal_collision(lx, lz);
                 }
+                HazardOp::EndPortal => unreachable!("a player's touch of an end portal sets end_portal_hit"),
                 HazardOp::Fizz => {
                     let r = &p.living.random;
                     let pitch = 1.6f32 + (r.next_float() - r.next_float()) * 0.4f32;

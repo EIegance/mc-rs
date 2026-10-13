@@ -39,6 +39,7 @@ impl World {
         let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
         // damage does nothing to it; a fizz would draw from its own (unobservable) Random
         let (damage, _) = self.move_entity(&mut t.base, vx, vy, vz, false);
+        assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an entity but an item or an experience orb touching an end portal block is not ported");
         if !damage.is_empty() {
             t.base.damaged = true; // Entity.takeDamage: markDamaged
         }

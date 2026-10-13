@@ -74,6 +74,10 @@ pub struct ServerPlayer {
     pub floating_time: i32,
     /// `Entity.dimension`: which world the player's entity is in (0 the overworld, -1 the Nether).
     pub dim: i32,
+    /// `ServerPlayerEntity.leavingTheEnd`: the player went through the exit portal and waits for the credits to end (the
+    /// client's respawn request brings it back); the entity it had, as the handler left it (`respawn` copies from it).
+    pub leaving_the_end: bool,
+    pub leaving_stash: Option<Box<PlayerEntity>>,
     /// `ServerPlayerEntity`: what the client was last told (`lastHealth` ...).
     pub last_health: f32,
     pub last_hunger: i32,
@@ -364,6 +368,8 @@ impl Net {
             moved: false,
             floating_time: 0,
             dim: world.dimension,
+            leaving_the_end: false,
+            leaving_stash: None,
             last_health: -1.0E8f32,
             last_hunger: -99999999,
             was_hungry: true,
@@ -836,6 +842,17 @@ impl Server {
         self.with_net(|net, world| {
             net.log_tick = Some(tick);
             f(world);
+            net.drain_entity_events(world);
+            net.log_tick = None;
+        });
+    }
+
+    /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)` of player `idx` between ticks (logged at `tick`).
+    pub fn teleport_player_at(&mut self, idx: usize, tick: i32, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        let dim = self.net().players[idx].dim;
+        self.with_net_in(dim, |net, world| {
+            net.log_tick = Some(tick);
+            net.handler_teleport(world, idx, x, y, z, yaw, pitch);
             net.drain_entity_events(world);
             net.log_tick = None;
         });

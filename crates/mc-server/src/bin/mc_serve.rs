@@ -32,6 +32,10 @@ fn save(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
     if let Err(e) = server.with_nether(|w| w.save_all_chunks()) {
         eprintln!("Saving the Nether's chunks failed: {e}");
     }
+    // (the End's chunks: DIM1/region)
+    if let Err(e) = server.with_end(|w| w.save_all_chunks()) {
+        eprintln!("Saving the End's chunks failed: {e}");
+    }
     save_villages(server, dir);
     let bytes = server.world.level_dat(level);
     // (WorldData save: the previous file becomes level.dat_old)
@@ -175,6 +179,9 @@ fn main() {
     // the Nether: its Randoms are unseeded in the original
     server.enable_nether(level.seed, t ^ 0x4E45_5448, r.next_int(), r.next_int_bounded(12000));
     server.with_nether(|w| w.storage = Some(RegionStorage::new(dir.join("DIM-1"))));
+    // the End: likewise (its chunks under DIM1)
+    server.enable_end(level.seed, t ^ 0x454E_4420, r.next_int(), r.next_int_bounded(12000));
+    server.with_end(|w| w.storage = Some(RegionStorage::new(dir.join("DIM1"))));
     server.net().net_mode = true;
     server.net().player_dir = Some(dir.join("players"));
     server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);

@@ -502,7 +502,7 @@ impl World {
         if let Some(a) = attacker {
             // Entity.onKill of the attacker: PlayerEntity.onKill - a monster victim earns the killEnemy achievement
             // (statistic 5242880 + 13); a spider is not attacked yet
-            if matches!(l.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Slime { .. } | Loot::MagmaCube { .. } | Loot::Enderman | Loot::Ghast | Loot::Blaze | Loot::WitherSkeleton) && a.player {
+            if matches!(l.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Slime { .. } | Loot::MagmaCube { .. } | Loot::Enderman | Loot::Ghast | Loot::Blaze | Loot::WitherSkeleton | Loot::EnderDragon) && a.player {
                 self.entity_notify(EntityEvent::Stat { player: a.id, stat: 5242880 + 13, amount: 1 });
             }
         }
@@ -1086,6 +1086,7 @@ impl World {
             return;
         }
         for op in damage {
+            assert!(op != crate::entity::HazardOp::EndPortal, "an entity but an item or an experience orb touching an end portal block is not ported");
             if op == crate::entity::HazardOp::Portal {
                 // PortalBlock.onEntityCollision on a mob: with the cooldown running it is renewed; without, the mob is in the
                 // portal and its next base tick would change its dimension (not ported: see `living_base_tick`)

@@ -76,8 +76,10 @@ impl Net {
         // PlayerEntity.tick up to the movement; an end portal block touched in it makes the player change dimension (in the middle of
         // `Entity.move`), and the rest of the tick runs in the End
         let start = with_player(world, eid, |w, p| w.player_tick_first(p, None));
-        let arrived = world.end_portal_hit;
-        if arrived {
+        let hit = world.end_portal_hit;
+        // (only a player entering the End is stopped by the platform; one leaving it moves on as it did)
+        let arrived = hit && world.dimension == 0;
+        if hit {
             world.end_portal_hit = false;
             self.end_portal_travel(world, idx);
         }
@@ -116,6 +118,10 @@ impl Net {
     pub(crate) fn handle_player_move(&mut self, world: &mut World, idx: usize, pk: &MoveIn) {
         let eid = self.players[idx].eid;
         self.players[idx].moved = true;
+        if self.players[idx].leaving_the_end {
+            // (ServerPlayNetworkHandler.handlePlayerMove does nothing for a player leaving the End)
+            return;
+        }
         if !self.players[idx].teleported {
             let (tx, ty, tz) = self.players[idx].teleport_target;
             let d = pk.min_y - ty;
@@ -275,6 +281,12 @@ impl Net {
             _ => unreachable!(),
         };
         with_player(world, eid, |w, p| w.player_handle_fall(p, cur_y - start_y, pk.on_ground));
+        if self.players[idx].leaving_the_end {
+            // (the entity the player had when it left: the respawn copies from it)
+            if let Some(Entity::Player(p)) = world.entity_map.get(&eid) {
+                self.players[idx].leaving_stash = Some(p.clone());
+            }
+        }
     }
 
     /// `ServerPlayNetworkHandler.disconnect(reason)`: (player.onDisconnect: no rider, not sleeping) the client is told why,

@@ -65,6 +65,11 @@ impl World {
         }
     }
 
+    /// Where the object of the removed entity `id` stands now (a respawned player's old object is moved by the new one's teleport).
+    pub fn set_ghost_position(&mut self, id: u64, pos: (f64, f64, f64)) {
+        self.removed_positions.insert(id, pos);
+    }
+
     /// `World.addEntity`: dropped where its chunk is not loaded; else added to its chunk's section list, then the
     /// entity list. An item entity then gets what vanilla leaves to `Math.random` and its unseeded `Random` pinned as
     /// the oracle does (ServerProbe.ItemPinner): the k-th item's yaw and x / z velocity from `new Random(9000 + k)`,
@@ -496,6 +501,7 @@ impl World {
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
         // (damage does nothing to a falling block but Entity.takeDamage's markDamaged)
         let (damage, _) = self.move_entity(&mut f.base, vx, vy, vz, false);
+        assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an entity but an item or an experience orb touching an end portal block is not ported");
         if !damage.is_empty() {
             f.base.damaged = true;
         }
@@ -1321,7 +1327,7 @@ impl World {
                             if e.portal_player {
                                 self.end_portal_hit = true;
                             } else {
-                                panic!("a mob, an item or a projectile touching an end portal block is not ported");
+                                damage.push(crate::entity::HazardOp::EndPortal);
                             }
                         }
                         77 => {} // stone button: only wooden ones (143) react
