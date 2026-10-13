@@ -265,6 +265,10 @@ impl World {
                     }
                     self.entity_map.insert(id, Entity::PathMob(m));
                 }
+                // EnderCrystalEntity.takeDamage: it explodes in its turn (inside this explosion's damageEntities)
+                Entity::Crystal(_) => {
+                    self.crystal_take_damage(id);
+                }
                 Entity::PathMob(_) | Entity::Bat(_) => panic!("an explosion hurting a mob but a creeper, ghast, blaze or magma cube (or by a player-lit TNT) is not ported"),
                 // Entity.takeDamage: markDamaged
                 _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,

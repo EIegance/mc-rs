@@ -481,6 +481,15 @@ impl Net {
                         self.send_menu_contents(world, idx);
                     }
                 }
+            } else if id == 381 {
+                // EnderEyeItem.startUsing (D163), then ServerPlayerInteractionManager.useItem: a changed stack is stored and,
+                // with no item in use, the player's menu is sent again
+                let used = with_player(world, eid, |w, p| w.player_use_ender_eye(p));
+                self.drain_entity_events(world);
+                if used {
+                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "throwing an eye with a menu open or an item in use is not ported");
+                    self.send_menu_contents(world, idx);
+                }
             } else if splash {
                 // PotionItem.startUsing (a splash potion): the stack, the sound, the PotionEntity; then
                 // ServerPlayerInteractionManager.useItem sets the slot and, with no item in use, sends the menu again

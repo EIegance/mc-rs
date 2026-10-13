@@ -532,6 +532,10 @@ pub enum Entity {
     Bat(BatEntity),
     PathMob(PathMob),
     Player(Box<PlayerEntity>),
+    /// `EnderEyeEntity` (an eye of ender thrown towards the nearest stronghold).
+    EnderEye(EnderEyeEntity),
+    /// `EnderCrystalEntity` (D163).
+    Crystal(CrystalEntity),
 }
 
 /// A goal of a mob's goal selector, with its own state.
@@ -1745,6 +1749,54 @@ impl FireballEntity {
     }
 }
 
+/// `EnderEyeEntity`: 0.25 x 0.25, flies from the thrower towards `target` for 80 ticks, then drops an eye of ender (4 times
+/// in 5, `dropsItem`) or breaks; its own Random (the draw in `setTarget`, the particles' in `tick`).
+#[derive(Clone, Debug)]
+pub struct EnderEyeEntity {
+    pub base: EntityBase,
+    pub pitch: f32,
+    pub last_yaw: f32,
+    pub last_pitch: f32,
+    pub target: (f64, f64, f64),
+    pub lifespan: i32,
+    pub drops_item: bool,
+    pub in_water: bool,
+    pub random: mc_jvm::JavaRandom,
+}
+
+impl EnderEyeEntity {
+    /// `new EnderEyeEntity(world, x, y, z)`: `setSize(0.25F, 0.25F)`, `setPosition`, `eyeHeight = 0`.
+    pub fn new(x: f64, y: f64, z: f64, seed: i64) -> Self {
+        let mut base = EntityBase::new();
+        base.set_size(0.25, 0.25);
+        base.set_position(x, y, z);
+        base.eye_height = 0.0;
+        Self { base, pitch: 0.0, last_yaw: 0.0, last_pitch: 0.0, target: (0.0, 0.0, 0.0), lifespan: 0, drops_item: false, in_water: false, random: mc_jvm::JavaRandom::new(seed) }
+    }
+}
+
+/// `EnderCrystalEntity`: 2 x 2 (its box starts at the position's y minus 1: `eyeHeight = height / 2`), burning fire where it
+/// stands, exploding (power 6) when damaged.
+#[derive(Clone, Debug)]
+pub struct CrystalEntity {
+    pub base: EntityBase,
+    pub render_ticks: i32,
+    pub explosion_countdown: i32,
+}
+
+impl CrystalEntity {
+    /// `new EnderCrystalEntity(world)` at the origin: `blocksBuilding`, 2 x 2, `eyeHeight = 1`, countdown 5, `renderTicks`
+    /// from the entity's Random (`nextInt(100000)`: the only draw it ever makes).
+    pub fn new(seed: i64) -> Self {
+        let mut base = EntityBase::new();
+        base.set_size(2.0, 2.0);
+        base.eye_height = base.height / 2.0f32;
+        let r = mc_jvm::JavaRandom::new(seed);
+        let render_ticks = r.next_int_bounded(100000);
+        Self { base, render_ticks, explosion_countdown: 5 }
+    }
+}
+
 /// `ArrowEntity`: 0.5 x 0.5, gravity 0.05, sticks in blocks, damage 2; its own Random (D69).
 #[derive(Clone, Debug)]
 pub struct ArrowEntity {
@@ -1952,6 +2004,8 @@ impl Entity {
             Entity::Bat(b) => &b.base,
             Entity::PathMob(c) => &c.base,
             Entity::Player(p) => &p.base,
+            Entity::EnderEye(e) => &e.base,
+            Entity::Crystal(c) => &c.base,
         }
     }
 
@@ -1967,6 +2021,8 @@ impl Entity {
             Entity::Bat(b) => &mut b.base,
             Entity::PathMob(c) => &mut c.base,
             Entity::Player(p) => &mut p.base,
+            Entity::EnderEye(e) => &mut e.base,
+            Entity::Crystal(c) => &mut c.base,
         }
     }
 
@@ -1981,6 +2037,9 @@ impl Entity {
             Entity::Bat(b) => !b.base.removed,
             Entity::PathMob(c) => !c.base.removed,
             Entity::Player(p) => !p.base.removed,
+            // EnderEyeEntity: Entity.hasCollision() is false; EnderCrystalEntity: true
+            Entity::EnderEye(_) => false,
+            Entity::Crystal(c) => !c.base.removed,
         }
     }
 

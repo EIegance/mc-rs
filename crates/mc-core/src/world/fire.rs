@@ -101,7 +101,11 @@ impl World {
 
     /// `FireBlock.tick(world, x, y, z, random)` (doFireTick on; `random` is `World.random`).
     pub(super) fn fire_tick(&mut self, x: i32, y: i32, z: i32) {
-        let on_netherrack = self.get_block(x, y - 1, z) == NETHERRACK;
+        let mut on_netherrack = self.get_block(x, y - 1, z) == NETHERRACK;
+        // (the End: fire on bedrock burns forever, as on netherrack)
+        if self.dimension == 1 && self.get_block(x, y - 1, z) == 7 {
+            on_netherrack = true;
+        }
         if !self.has_solid_top(x, y - 1, z) && !self.fire_has_flammable_neighbor(x, y, z) {
             self.set_block_with_metadata(x, y, z, 0, 0, 3);
         }

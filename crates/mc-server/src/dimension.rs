@@ -33,7 +33,7 @@ impl Net {
             assert!(p.item_in_use.is_none() && !p.living.sleeping && p.sleeping_time == 0, "a player eating or sleeping in a portal is not ported");
             assert!(p.open_menu.is_none(), "a player with a menu open changing dimension is not ported");
         }
-        assert!(self.other.is_some(), "the Nether is not enabled: a portal was used");
+        assert!(self.has_dimension(world, -1), "the Nether is not enabled: a portal was used");
         let change = with_player(world, eid, |_w, p| {
             let invulnerable = p.abilities.invulnerable;
             World::portal_step(&mut p.base, invulnerable)
@@ -156,7 +156,7 @@ impl Net {
     }
 
     fn transfer_entity(&mut self, world: &mut World, mut old: Entity, to: i32) {
-        assert!(self.other.is_some(), "the Nether is not enabled: a portal was used");
+        assert!(self.has_dimension(world, -1), "the Nether is not enabled: a portal was used");
         let from = world.dimension;
         assert!(matches!((from, to), (0, -1) | (-1, 0)), "changing dimension from {from} to {to} is not ported");
         assert!(!old.base().removed, "a dead entity changing dimension is not ported");

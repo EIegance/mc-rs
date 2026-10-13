@@ -87,6 +87,7 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Arrow(a) => a.pitch,
         Entity::Fireball(f) => f.pitch,
         Entity::Thrown(t) => t.pitch,
+        Entity::EnderEye(e) => e.pitch,
         _ => 0.0,
     }
 }
@@ -119,6 +120,9 @@ fn track_params(e: &Entity) -> Option<(i32, i32, bool)> {
         Entity::PrimedTnt(_) => (160, 10, true),
         Entity::FallingBlock(_) => (160, 20, true),
         Entity::XpOrb(_) => (160, 20, true),
+        // EnderEyeEntity: 64, 4, velocity; EnderCrystalEntity: 256 (clamped to the view distance), never again
+        Entity::EnderEye(_) => (64, 4, true),
+        Entity::Crystal(_) => (256, i32::MAX, false),
     })
 }
 
@@ -170,7 +174,8 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
             v.extend(living);
             v.extend([(16, Byte(0)), (17, Float(0.0)), (18, Int(0))]);
         }
-        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) => {}
+        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) | Entity::EnderEye(_) => {}
+        Entity::Crystal(_) => v.push((8, Int(5))),
         Entity::Arrow(_) => v.push((16, Byte(0))),
         Entity::Bat(_) => {
             v.extend(living);
@@ -279,6 +284,10 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Blaze => v.push((16, Byte(c.blaze.fire_active as i8))),
                 K::Enderman => v.extend([(16, Byte(c.ender.carried_block as i8)), (17, Byte(c.ender.carried_meta as i8)), (18, Byte(c.ender.angry as i8))]),
             }
+        }
+        Entity::Crystal(c) => {
+            v.push((1, Short(300)));
+            v.push((8, Int(c.explosion_countdown)));
         }
         _ => v.push((1, Short(300))),
     }
@@ -1085,6 +1094,8 @@ impl Net {
                 p.velocityZ = (f.accel.2 * 8000.0) as i32;
                 Box::new(p)
             }
+            Entity::EnderEye(_) => Box::new(add(72, 0)),
+            Entity::Crystal(_) => Box::new(add(51, 0)),
             Entity::XpOrb(o) => Box::new(AddExperienceOrb { id: b.network_id, x: floor_d(b.x * 32.0), y: floor_d(b.y * 32.0), z: floor_d(b.z * 32.0), xp: o.xp }),
             // EntityMap / TrackedEntity: an AddEntityPacket of the throwable's type with no data (no velocity)
             Entity::Thrown(t) => {

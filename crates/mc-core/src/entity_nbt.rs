@@ -52,6 +52,8 @@ fn save_id(e: &Entity) -> &'static str {
             ThrownKind::Egg => unreachable!("an egg is not saved"),
         },
         Entity::Bat(_) => "Bat",
+        Entity::EnderEye(_) => "EyeOfEnderSignal",
+        Entity::Crystal(_) => "EnderCrystal",
         Entity::PathMob(c) => match c.kind {
             MobKind::Chicken => "Chicken",
             MobKind::Pig => "Pig",
@@ -86,6 +88,7 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Arrow(a) => a.pitch,
         Entity::Fireball(f) => f.pitch,
         Entity::Thrown(t) => t.pitch,
+        Entity::EnderEye(e) => e.pitch,
         Entity::Player(p) => p.living.pitch,
         _ => 0.0,
     }
@@ -253,6 +256,8 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                 n.put("ExplosionPower", Nbt::Int(f.explosion_power));
             }
         }
+        // (EnderEyeEntity / EnderCrystalEntity: no custom tags)
+        Entity::EnderEye(_) | Entity::Crystal(_) => {}
         Entity::XpOrb(o) => {
             // putShort((byte) health): the low byte, sign-extended
             n.put("Health", Nbt::Short(o.health as i8 as i16));
@@ -654,6 +659,16 @@ impl World {
                 }
                 (Entity::Thrown(t), py)
             }
+            "EyeOfEnderSignal" => {
+                let mut e = crate::entity::EnderEyeEntity::new(0.0, 0.0, 0.0, seed);
+                let py = read_base(&mut e.base, &mut last, n)?;
+                (Entity::EnderEye(e), py)
+            }
+            "EnderCrystal" => {
+                let mut c = crate::entity::CrystalEntity::new(seed);
+                let py = read_base(&mut c.base, &mut last, n)?;
+                (Entity::Crystal(c), py)
+            }
             "Bat" => {
                 let mut b = self.new_bat(0.0, 0.0, 0.0);
                 let py = read_base(&mut b.base, &mut last, n)?;
@@ -858,6 +873,12 @@ impl World {
                 f.last_pitch = pitch;
                 f.pitch = pitch % 360.0f32;
             }
+            Entity::EnderEye(e) => {
+                e.last_yaw = yaw;
+                e.last_pitch = pitch;
+                e.pitch = pitch % 360.0f32;
+            }
+            Entity::Crystal(_) => {}
             Entity::Player(_) => unreachable!(),
         }
         // the constructor took the next entity Random seed and network id

@@ -55,7 +55,7 @@ impl Net {
         };
         // PlayerManager.respawn(player, 0, ..): the new player lives in the overworld, wherever the old one died
         if world.dimension != 0 {
-            self.swap_world(world);
+            self.swap_to(world, 0);
         }
         sp.dim = 0;
         // new ServerPlayerEntity (its constructor's spawn search and Random; the network id it takes is replaced)

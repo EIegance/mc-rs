@@ -762,6 +762,55 @@ impl StructureFeature {
         }
     }
 
+    /// `StructureFeature.findNearestPosition(world, x, y, z)`: the carver Random is seeded as `place` does for the chunk the
+    /// position is in, that chunk's start is made if it has one, then the nearest valid start's first piece's centre (squared
+    /// distance in `int` arithmetic, the first of equals); failing that the nearest potential position (strongholds: the
+    /// centres of their chunks at y 64).
+    pub fn find_nearest_position(&mut self, ctx: &mut StartContext, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> {
+        let seed = ctx.seed;
+        self.random.set_seed(seed);
+        let a = self.random.next_long();
+        let b = self.random.next_long();
+        let ka = ((x >> 4) as i64).wrapping_mul(a);
+        let kb = ((z >> 4) as i64).wrapping_mul(b);
+        self.random.set_seed(ka ^ kb ^ seed);
+        self.place_start(x >> 4, z >> 4, ctx);
+        let dist2 = |px: i32, py: i32, pz: i32| {
+            let (dx, dy, dz) = (px.wrapping_sub(x), py.wrapping_sub(y), pz.wrapping_sub(z));
+            dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy)).wrapping_add(dz.wrapping_mul(dz)) as f64
+        };
+        let mut best = f64::MAX;
+        let mut found = None;
+        for i in self.in_map_order() {
+            let s = &self.starts[i];
+            if s.is_valid() {
+                let b = &s.pieces[0].base().bounds;
+                let (cx, cy, cz) = (b.center_x(), b.center_y(), b.center_z());
+                let d = dist2(cx, cy, cz);
+                if d < best {
+                    best = d;
+                    found = Some((cx, cy, cz));
+                }
+            }
+        }
+        if found.is_some() {
+            return found;
+        }
+        if self.kind == StartKind::Stronghold {
+            let mut near = None;
+            for &(px, pz) in self.stronghold_positions.as_ref().expect("the positions were found by place") {
+                let (cx, cy, cz) = ((px << 4) + 8, 64, (pz << 4) + 8);
+                let d = dist2(cx, cy, cz);
+                if d < best {
+                    best = d;
+                    near = Some((cx, cy, cz));
+                }
+            }
+            return near;
+        }
+        None
+    }
+
     /// `StructureFeature.place(world, startChunkX, startChunkZ, chunkX, chunkZ, blocks)`.
     fn place_start(&mut self, sx: i32, sz: i32, ctx: &mut StartContext) {
         let key = chunk_key(sx, sz);

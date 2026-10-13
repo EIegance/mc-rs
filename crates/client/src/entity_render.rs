@@ -353,6 +353,8 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
         Entity::Thrown(t) => render_thrown(ctx, t, d, v),
         Entity::FallingBlock(_) => {}
         Entity::Fireball(f) => render_fireball(ctx, f, d, v),
+        // (an eye of ender and an ender crystal are not drawn yet)
+        Entity::EnderEye(_) | Entity::Crystal(_) => {}
     }
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
 }
