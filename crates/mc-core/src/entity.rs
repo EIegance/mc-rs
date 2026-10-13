@@ -1134,6 +1134,21 @@ pub struct AttrMod {
     pub id: (i64, i64),
 }
 
+impl AttrMod {
+    /// `AttributeModifier.isSerialized()`: false (`setSerialized(false)`) for the sprinting speed boost, a fleeing animal's
+    /// speed bonus, a zombie pigman's and an enderman's attacking speed boosts and a witch's drinking penalty: they are not saved.
+    pub fn serialized(&self) -> bool {
+        const NOT_SAVED: [(i64, i64); 5] = [
+            (0x662A_6B8D_DA3E_4C1C_u64 as i64, 0x8813_96EA_6097_278D_u64 as i64),
+            (0xE199_AD21_BA8A_4C53_u64 as i64, 0x8D13_6182_D5C6_9D3A_u64 as i64),
+            (0x4945_5A49_7EC5_45BA_u64 as i64, 0xB886_3B90_B23A_1718_u64 as i64),
+            (0x020E_0DFB_87AE_4653_u64 as i64, 0x9556_8310_10E2_91A0_u64 as i64),
+            (0x5CD1_7E52_A79A_43D3_u64 as i64, 0xA529_90FD_E04B_181E_u64 as i64),
+        ];
+        !NOT_SAVED.contains(&self.id)
+    }
+}
+
 /// A `StatusEffectInstance` (`splash` and `permanent` are never set on the server's entities).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectInstance {

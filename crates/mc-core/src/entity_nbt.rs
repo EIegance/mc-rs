@@ -114,7 +114,8 @@ fn attribute_list(attrs: &[(&'static str, f64, Vec<AttrMod>)]) -> Nbt {
         c.put("Base", Nbt::Double(*base));
         if !mods.is_empty() {
             let mut ml = NbtList::new();
-            for m in mods {
+            // (a modifier set with only unsaved ones writes an empty list)
+            for m in mods.iter().filter(|m| m.serialized()) {
                 let mut mc = NbtCompound::new();
                 mc.put("Name", Nbt::String(m.name.clone()));
                 mc.put("Amount", Nbt::Double(m.amount));
