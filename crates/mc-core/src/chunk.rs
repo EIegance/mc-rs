@@ -240,10 +240,26 @@ pub struct Chunk {
     /// `WorldChunk.blockEntities`: a `HashMap<BlockPos, BlockEntity>` keyed by local coordinates; its iteration
     /// order is the order of the saved `TileEntities`.
     pub block_entities: JavaHashMap<BlockEntity, BlockPos>,
+    /// Stored block entities whose id the port does not read (none of the 19 ids vanilla 1.6.4 registers: a foreign
+    /// or unknown id). Kept as stored, written after the port's own (see [`KeptBlockEntity`]).
+    pub kept_block_entities: Vec<KeptBlockEntity>,
     /// `recheckGap[x + z * 16]` and `recheckGaps`: columns whose sky light is rechecked on the chunk's next tick near
     /// a player (`WorldChunk.lightGaps`). Not saved.
     pub recheck_gap: Vec<bool>,
     pub recheck_gaps: bool,
+}
+
+/// A block entity the chunk loaded with an id the port does not read: its compound verbatim, and its absolute position
+/// (`x`, `y`, `z` as stored; 0 for a missing key, `getInteger`). Inert: never ticked, never sent, never matched to a
+/// block. It leaves when the port removes a block entity at its position (`World.removeBlockEntity` reaches
+/// `WorldChunk.removeBlockEntityAt`, the vanilla path of `BlockWithBlockEntity.onRemoved`), or when the port stores a
+/// block entity there (vanilla's `blockEntities.put` replaces it).
+#[derive(Clone, Debug)]
+pub struct KeptBlockEntity {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub nbt: NbtCompound,
 }
 
 /// `BlockPos` (local coordinates as a chunk's block-entity key): `hashCode() = x * 8976890 + y * 981131 + z`, not
@@ -295,6 +311,11 @@ impl Chunk {
         Ok(())
     }
 
+    /// A block entity stored at (x, y, z) (absolute): the kept one there, if any, is replaced (vanilla's map `put`).
+    pub fn forget_kept_block_entity(&mut self, x: i32, y: i32, z: i32) {
+        self.kept_block_entities.retain(|k| !(k.x == x && k.y == y && k.z == z));
+    }
+
     /// `new WorldChunk(world, chunkX, chunkZ)`.
     pub fn empty(x: i32, z: i32) -> Self {
         Self {
@@ -308,6 +329,7 @@ impl Chunk {
             terrain_populated: false,
             inhabited_time: 0,
             block_entities: JavaHashMap::new(),
+            kept_block_entities: Vec::new(),
             recheck_gap: vec![false; 256],
             recheck_gaps: false,
         }
@@ -442,6 +464,10 @@ impl Chunk {
         for (pos, be) in self.block_entities.iter() {
             let (x, z) = ((self.x << 4).wrapping_add(pos.x), (self.z << 4).wrapping_add(pos.z));
             tile.add(Nbt::Compound(be.clone().write_nbt(x, pos.y, z)));
+        }
+        // the kept ones after the port's, verbatim
+        for k in &self.kept_block_entities {
+            tile.add(Nbt::Compound(k.nbt.clone()));
         }
         nbt.put("TileEntities", Nbt::List(tile));
         let x0 = (self.x << 4).wrapping_sub(2);
@@ -811,8 +837,15 @@ fn create_from_nbt(nbt: &NbtCompound, has_sky_light: bool, ticks: &mut Vec<Store
     }
     for e in &get_list(nbt, "TileEntities")?.elements {
         let t = as_compound(e)?;
-        if let Some((be, x, y, z)) = read_block_entity(t)? {
-            c.add_block_entity(be, x, y, z)?;
+        match read_block_entity(t)? {
+            Some((be, x, y, z)) => c.add_block_entity(be, x, y, z)?,
+            // an id the port does not read: kept verbatim (`TileEntity.getInteger` gives 0 for a missing key)
+            None => c.kept_block_entities.push(KeptBlockEntity {
+                x: get_int(t, "x").unwrap_or(0),
+                y: get_int(t, "y").unwrap_or(0),
+                z: get_int(t, "z").unwrap_or(0),
+                nbt: t.clone(),
+            }),
         }
     }
     if nbt.contains("TileTicks") {
