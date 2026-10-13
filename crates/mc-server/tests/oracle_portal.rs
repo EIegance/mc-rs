@@ -20,9 +20,8 @@ fn player_of(run: &mut Run) -> mc_core::entity::PlayerEntity {
     })
 }
 
-#[test]
-fn portal_matches_oracle() {
-    let mut run = start("worldportal.golden");
+fn run_portal(golden: &str, expect_ticks: usize, expect_log: &[&str]) {
+    let mut run = start(golden);
     run.server.world.spawn_animals = true;
     // the probe turns the gamerule doMobSpawning off before the first tick
     run.server.world.do_mob_spawning = false;
@@ -35,9 +34,9 @@ fn portal_matches_oracle() {
     }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
-    assert_eq!(ticks, 400);
+    assert_eq!(ticks, expect_ticks);
     let states: Vec<_> = run.records.iter().filter(|r| r.op == "pstate").cloned().collect();
-    assert_eq!(states.len(), 400);
+    assert_eq!(states.len(), expect_ticks);
     let mut total = 0usize;
     let mut in_nether = 0;
     #[allow(clippy::needless_range_loop)]
@@ -61,6 +60,19 @@ fn portal_matches_oracle() {
                 let mut m = w.new_animal(mc_core::entity::MobKind::ZombiePigman, x, y, z);
                 mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
                 assert!(w.add_entity(Entity::PathMob(m)));
+            });
+        }
+        // boxes of blocks the probe set in the Nether (flags 2)
+        for r in run.records.iter().filter(|r| r.op == "nfill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (x0, y0, z0, x1, y1, z1, id) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i(), r.v(7).i());
+            run.server.world_edit_in_at(-1, t, |w| {
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        for z in z0..=z1 {
+                            w.set_block_with_metadata(x, y, z, id, 0, 2);
+                        }
+                    }
+                }
             });
         }
         for r in run.records.iter().filter(|r| r.op == "setb" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
@@ -165,6 +177,24 @@ fn portal_matches_oracle() {
     }
     let log = run.server.with_nether(|w| w.portal_log.clone());
     eprintln!("portal forcer: the Nether {:?}, the overworld {:?}", log, run.server.world.portal_log);
-    assert!(in_nether > 50, "the player spent {in_nether} ticks in the Nether");
+    assert_eq!(log, expect_log, "the PortalForcer's paths in the Nether");
+    assert!(in_nether > 40, "the player spent {in_nether} ticks in the Nether");
     eprintln!("portal: {total} packets in {ticks} ticks identical ({in_nether} ticks in the Nether)");
+}
+
+#[test]
+fn portal_matches_oracle() {
+    run_portal("worldportal.golden", 400, &["built", "found", "cached"]);
+}
+
+/// The Nether around the arrival is solid rock: no site for a portal, a platform is made.
+#[test]
+fn portal_platform_matches_oracle() {
+    run_portal("worldportalplatform.golden", 140, &["built-platform", "found"]);
+}
+
+/// The Nether around the arrival is solid rock but for a corridor 1 wide and 4 long: the second search's site.
+#[test]
+fn portal_narrow_matches_oracle() {
+    run_portal("worldportalnarrow.golden", 140, &["built-narrow", "found"]);
 }

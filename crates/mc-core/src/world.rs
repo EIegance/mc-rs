@@ -1280,6 +1280,8 @@ impl World {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return false;
         }
+        // (`getChunkAt`: a chunk that is not loaded is loaded or generated)
+        self.chunk_at(x >> 4, z >> 4);
         // vanilla reads the old block only with flag 1, and passes it (not the new one) to the neighbours
         let old = if flags & 1 != 0 { self.chunk_at(x >> 4, z >> 4).get_block(x & 15, y, z & 15) } else { 0 };
         let changed = self.set_block_in_chunk(x >> 4, z >> 4, x & 15, y, z & 15, id, metadata);

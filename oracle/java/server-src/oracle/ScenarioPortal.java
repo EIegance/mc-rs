@@ -25,6 +25,19 @@ class ScenarioPortal extends Scenario {
     int killAt = -1, respawnAt = -1;
     boolean spawnPig = true;
     boolean respawned = false;
+    /** The client stands still after the answer to the arrival's teleport (subclass hook). */
+    boolean standAfterArrival = false;
+
+    /** Subclass hook at tick 60, the player standing in the portal (Nether column {@code nx}, {@code nz}): edits to the Nether. */
+    void netherPrep(Ctx c, int nx, int nz) {
+    }
+
+    /** A box of blocks set in the Nether (flags 2), recorded as {@code nfill i:tick x0 y0 z0 x1 y1 z1 i:id}. */
+    void nfill(Ctx c, int x0, int y0, int z0, int x1, int y1, int z1, int id) {
+        ServerWorld nw = c.server.worlds[1];
+        for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) nw.setBlockWithMetadata(x, y, z, id, 0, 2);
+        c.lines.add("nfill i:" + c.i + " i:" + x0 + " i:" + y0 + " i:" + z0 + " i:" + x1 + " i:" + y1 + " i:" + z1 + " i:" + id);
+    }
     int px, py, pz, cx, cz;
     int lastDim = 0;
     int phase = 0;
@@ -199,6 +212,7 @@ class ScenarioPortal extends Scenario {
             c.p.inventory.items[1] = new ItemStack(276, 1, 0);
         }
         if (i == 5) PlayerProbe.queue(c.conn, c.lines, i, PlayerProbe.use(cx, py - 1, cz, 1, 259, 1, 0, 0.5F, 1.0F, 0.5F));
+        if (i == 60) netherPrep(c, MathHelper.floor(c.p.x / 8.0), MathHelper.floor(c.p.z / 8.0));
         // the client's movement
         int dim = c.p.dimension;
         boolean arrived = dim != lastDim;
@@ -237,6 +251,10 @@ class ScenarioPortal extends Scenario {
             }
         }
         if (respawned) return;
+        if (standAfterArrival && phase == 1) {
+            step(c, 0, 0, true);
+            return;
+        }
         double dx = 0, dz = 0;
         switch (phase) {
             case 0:
