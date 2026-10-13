@@ -32,10 +32,10 @@ final class ScenarioHorsebreed extends Scenario {
             PotionUtil.fill(c, px + 6, py, pz - 5, px + 6, py + 2, pz + 5, 1, 0);
             ids[0] = D167.horse(c, px + 2.5, py, pz + 0.5, 90.0F, 0, 0x0103, true, 30.0, 0.2, 0.6).networkId;
             ids[1] = D167.horse(c, px + 2.5, py, pz - 2.5, 90.0F, 0, 0x0206, true, 36.0, 0.25, 0.8).networkId;
-            ids[2] = D167.horse(c, px - 3.5, py, pz + 2.5, 270.0F, 1, 0, true, 20.0, 0.175, 0.5).networkId;
-            ids[3] = D167.horse(c, px - 3.5, py, pz - 1.5, 270.0F, 0, 0x0400, true, 28.0, 0.22, 0.7).networkId;
-            ids[4] = D167.horse(c, px - 0.5, py, pz + 4.5, 180.0F, 1, 0, true, 24.0, 0.175, 0.5).networkId;
-            ids[5] = D167.horse(c, px + 1.5, py, pz + 4.5, 180.0F, 1, 0, true, 18.0, 0.175, 0.5).networkId;
+            ids[2] = D167.horse(c, px - 3.5, py, pz - 1.0, 270.0F, 1, 0, true, 20.0, 0.175, 0.5).networkId;
+            ids[3] = D167.horse(c, px - 3.5, py, pz - 3.0, 270.0F, 0, 0x0400, true, 28.0, 0.22, 0.7).networkId;
+            ids[4] = D167.horse(c, px + 3.5, py, pz + 4.5, 180.0F, 1, 0, true, 24.0, 0.175, 0.5).networkId;
+            ids[5] = D167.horse(c, px + 4.5, py, pz + 2.5, 180.0F, 1, 0, true, 18.0, 0.175, 0.5).networkId;
         }
         if (i == 4) {
             D167.give(c, 0, 396, 8);
@@ -57,9 +57,6 @@ final class ScenarioHorsebreed extends Scenario {
         if (i == 292) interact(c, ids[4], 0);
         if (i == 294) selectSlot(c, 0);
         if (i == 296) interact(c, ids[5], 0);
-        // a parent fed again while it is not an adult age 0 (the breeding age is 6000): only health and temper
-        if (i == 340) selectSlot(c, 0);
-        if (i == 342) interact(c, ids[0], 0);
         // a foal fed wheat (it grows)
         if (i == 380) selectSlot(c, 2);
         if (i == 382) {

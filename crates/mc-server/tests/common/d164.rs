@@ -112,9 +112,12 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
                     l.movement_speed = speed;
                 }
                 if jump >= 0.0 {
+                    // (setBase marks the attribute dirty only when the value changes)
                     let h = l.horse.as_mut().expect("a horse");
-                    h.jump_base = jump;
-                    h.note_changed("horse.jumpStrength");
+                    if jump != h.jump_base {
+                        h.jump_base = jump;
+                        h.note_changed("horse.jumpStrength");
+                    }
                 }
             }
         }
@@ -273,4 +276,63 @@ fn check_player_state(run: &Run, s: &mc_golden::Record, t: i32) {
         }
         _ => unreachable!(),
     }
+}
+
+
+/// The horses' save data the probe recorded before tick `t` (`entnbt`, D157.dumpNbt) against the port's, and reading it back
+/// and saving it again against the second record.
+pub fn check_horse_nbt(run: &mut Run, t: i32) {
+            // the horses' save data, recorded by the probe before this tick, and what reading it back makes
+            let wants: Vec<_> = run.records.iter().filter(|r| r.op == "entnbt" && r.v(0).i() == t).cloned().collect();
+            if wants.is_empty() {
+                return;
+            }
+            let have: Vec<_> = run
+                .server
+                .world
+                .entity_order
+                .iter()
+                .filter_map(|id| match &run.server.world.entity_map[id] {
+                    e @ mc_core::entity::Entity::PathMob(m) if m.kind == mc_core::entity::MobKind::Horse => Some(e.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(have.len(), wants.len(), "tick {t}: the horses");
+            let ids: Vec<_> = have.iter().map(|e| e.base().network_id).collect();
+            for (i, r) in wants.iter().enumerate() {
+                let e = &have[i];
+                // Entity.writeNbt writes a ridden entity too (writeNbtIfNotMount, the chunk's save, does not)
+                let mut unmounted = e.clone();
+                unmounted.base_mut().rider = None;
+                let mut n = mc_core::entity_nbt::write_entity(&unmounted).expect("saved");
+                zero_uuids(&mut n);
+                let ours = mc_core::nbt::write_ref(&mc_jvm::JString::from(""), &n).expect("encodes");
+                if ours != r.bytes(2) {
+                    let w = mc_core::nbt::read(r.bytes(2)).unwrap().compound;
+                    for (k, v) in w.iter() {
+                        match n.get_j(k) {
+                            None => eprintln!("missing {k}"),
+                            Some(o) if format!("{o:?}") != format!("{v:?}") => eprintln!("{k}: want {v:?} have {o:?}"),
+                            _ => {}
+                        }
+                    }
+                    for (k, _) in n.iter() {
+                        if w.get_j(k).is_none() {
+                            eprintln!("extra {k}");
+                        }
+                    }
+                    panic!("tick {t}: the saved horse {} differs", ids[i]);
+                }
+                // reading it back and saving it again gives the second record
+                let back = run.server.world.read_entity(&mc_core::nbt::read(r.bytes(2)).unwrap().compound).expect("a horse is read");
+                let mut again = mc_core::entity_nbt::write_entity(&back).expect("saved");
+                zero_uuids(&mut again);
+                let ours2 = mc_core::nbt::write_ref(&mc_jvm::JString::from(""), &again).expect("encodes");
+                assert_eq!(ours2, r.bytes(3), "tick {t}: horse {} read back and saved again", ids[i]);
+            }
+        }
+
+fn zero_uuids(n: &mut mc_core::nbt::NbtCompound) {
+    n.put("UUIDMost", mc_core::nbt::Nbt::Long(0));
+    n.put("UUIDLeast", mc_core::nbt::Nbt::Long(0));
 }

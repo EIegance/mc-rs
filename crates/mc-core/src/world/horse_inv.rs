@@ -210,8 +210,11 @@ impl World {
         let ch = child.living.horse.as_mut().expect("a horse");
         ch.max_health_base = Some(base);
         let var15 = my_jump + mh.jump_base + Self::horse_jump_bonus(l);
-        ch.jump_base = var15 / 3.0;
-        ch.note_changed("horse.jumpStrength");
+        // (setBase marks the attribute dirty only when the value changes)
+        if var15 / 3.0 != ch.jump_base {
+            ch.jump_base = var15 / 3.0;
+            ch.note_changed("horse.jumpStrength");
+        }
         let var11 = my_speed + mate.living.movement_speed + Self::horse_speed_bonus(l);
         child.living.movement_speed = var11 / 3.0;
         child
