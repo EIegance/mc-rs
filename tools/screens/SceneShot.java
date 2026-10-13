@@ -382,7 +382,7 @@ public final class SceneShot extends Minecraft {
             + ", chunk writes drained in " + (System.currentTimeMillis() - t0) + " ms)");
     }
 
-    /** Debug: "x y z block meta sky block" of the client world's chunk light over the box of the scene's "dump" key. */
+    /** Debug: "x y z block meta sky block lightColor" of the client world's chunk light over the box of the scene's "dump" key. */
     private void dumpLight(File file) throws Exception {
         String[] p = scene.getProperty("dump").split(",");
         int[] b = new int[6];
@@ -402,7 +402,7 @@ public final class SceneShot extends Minecraft {
                     int sky = (Integer) getLightAt.invoke(c, net.minecraft.world.LightType.SKY, x & 15, y, z & 15);
                     int blk = (Integer) getLightAt.invoke(c, net.minecraft.world.LightType.BLOCK, x & 15, y, z & 15);
                     w.write(x + " " + y + " " + z + " " + this.world.getBlock(x, y, z) + " " + this.world.getBlockMetadata(x, y, z)
-                        + " " + sky + " " + blk + "\n");
+                        + " " + sky + " " + blk + " " + this.world.getLightColor(x, y, z, 0) + "\n");
                 }
             }
         }
