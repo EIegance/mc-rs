@@ -3114,7 +3114,7 @@ impl Game {
                 _ => None,
             }
         };
-        let map = |id: i32| w.maps.get(&id);
+        let map = |id: i32| self.world.as_ref().and_then(|w| w.maps.get(&id));
         let view = crate::entity_render::View {
             cam,
             partial,
@@ -3128,11 +3128,11 @@ impl Game {
             block: &block_meta,
             brightness: &entity_brightness,
             crystal: &crystal,
-<<<<<<< HEAD
             atlas: Some(&self.atlas),
             atlas_id: self.renderer.atlas_id(),
             display_gui: !self.hide_gui || self.scene_name_tags,
             vehicle: &vehicle,
+            map: &map,
         };
         let Some(w) = self.world.as_ref() else {
             // a viewed scene: its frozen entities
@@ -3148,9 +3148,6 @@ impl Game {
             }
             crate::entity_render::end();
             return;
-=======
-            map: &map,
->>>>>>> worktree-agent-ad161535aed9d2385
         };
         let culling = unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0;
         crate::entity_render::begin();

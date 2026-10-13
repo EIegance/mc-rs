@@ -112,6 +112,9 @@ pub fn render_preview(ctx: &mut Ctx, st: &ContainerState, horse: &mc_core::entit
     let brightness = |_: &mc_core::entity::EntityBase| 1.0f32;
     let crystal = |_: u64| None;
     let map = |_: i32| None;
+    let shadow_block = |_: i32, _: i32, _: i32| 0;
+    let shadow_brightness = |_: i32, _: i32, _: i32| 0.0f32;
+    let vehicle = |_: u64| None;
     let view = crate::entity_render::View {
         cam: (0.0, 0.0, 0.0),
         partial: 1.0,
@@ -122,6 +125,13 @@ pub fn render_preview(ctx: &mut Ctx, st: &ContainerState, horse: &mc_core::entit
         block: &block,
         brightness: &brightness,
         crystal: &crystal,
+        shadow_block: &shadow_block,
+        raw_brightness: &shadow_block,
+        shadow_brightness: &shadow_brightness,
+        atlas: None,
+        atlas_id: 0,
+        display_gui: true,
+        vehicle: &vehicle,
         map: &map,
     };
     crate::entity_render::begin();
