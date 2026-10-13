@@ -353,8 +353,14 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
         Entity::Thrown(t) => render_thrown(ctx, t, d, v),
         Entity::FallingBlock(_) => {}
         Entity::Fireball(f) => render_fireball(ctx, f, d, v),
+        Entity::Hanging(h) => {
+            if let mc_core::entity::HangingKind::Painting { motive: Some(m) } = h.kind {
+                render_painting(ctx, h, m, d, bright);
+            }
+            // (item frames are not drawn: `BlockRenderer.prepareItemFrame`'s wooden frame is not ported)
+        }
         // (minecarts and boats are not drawn yet)
-        Entity::Minecart(_) | Entity::Boat(_) | Entity::Hanging(_) => return,
+        Entity::Minecart(_) | Entity::Boat(_) => return,
     }
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
 }
@@ -1532,6 +1538,78 @@ fn render_xp_orb(ctx: &mut Ctx, o: &mc_core::entity::XpOrbEntity, d: (f64, f64, 
         gl::Vertex3f(0.0 - a, 1.0 - b, 0.0);
         gl::End();
         gl::Disable(gl::BLEND);
+        gl::PopMatrix();
+    }
+}
+
+/// `PaintingRenderer.render`: the painting's sections (16 x 16 each) cut out of the painting sheet by the motive's `u` / `v`,
+/// with the back and the edges (the wooden strip of the sheet's corner), at the entity's yaw. (The light is the one at the
+/// entity, not per section.)
+fn render_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, motive: usize, d: (f64, f64, f64), bright: f32) {
+    let (_, width, height, u, v) = mc_core::entity::MOTIVES[motive];
+    ctx.bind("textures/painting/paintings_kristoffer_zetterstrand.png");
+    let (var8, var9, var10, var11, var12) = (0.5f32, 0.75f32, 0.8125f32, 0.0f32, 0.0625f32);
+    let (var13, var14, var15, var16) = (0.75f32, 0.8125f32, 0.001953125f32, 0.001953125f32);
+    let (var17, var18, var19, var20) = (0.7519531f32, 0.7519531f32, 0.0f32, 0.0625f32);
+    let var6 = -(width as f32) / 2.0f32;
+    let var7 = -(height as f32) / 2.0f32;
+    unsafe {
+        gl::PushMatrix();
+        gl::Translatef(d.0 as f32, d.1 as f32, d.2 as f32);
+        gl::Rotatef(h.base.yaw, 0.0, 1.0, 0.0);
+        gl::Enable(RESCALE_NORMAL);
+        let s = 0.0625f32;
+        gl::Scalef(s, s, s);
+        gl::Color3f(bright, bright, bright);
+        for var21 in 0..width / 16 {
+            for var22 in 0..height / 16 {
+                let var23 = var6 + ((var21 + 1) * 16) as f32;
+                let var24 = var6 + (var21 * 16) as f32;
+                let var25 = var7 + ((var22 + 1) * 16) as f32;
+                let var26 = var7 + (var22 * 16) as f32;
+                let var27 = (u + width - var21 * 16) as f32 / 256.0f32;
+                let var28 = (u + width - (var21 + 1) * 16) as f32 / 256.0f32;
+                let var29 = (v + height - var22 * 16) as f32 / 256.0f32;
+                let var30 = (v + height - (var22 + 1) * 16) as f32 / 256.0f32;
+                gl::Begin(gl::QUADS);
+                let vert = |x: f32, y: f32, z: f32, tu: f32, tv: f32| {
+                    gl::TexCoord2f(tu, tv);
+                    gl::Vertex3f(x, y, z);
+                };
+                gl::Normal3f(0.0, 0.0, -1.0);
+                vert(var23, var26, -var8, var28, var29);
+                vert(var24, var26, -var8, var27, var29);
+                vert(var24, var25, -var8, var27, var30);
+                vert(var23, var25, -var8, var28, var30);
+                gl::Normal3f(0.0, 0.0, 1.0);
+                vert(var23, var25, var8, var9, var11);
+                vert(var24, var25, var8, var10, var11);
+                vert(var24, var26, var8, var10, var12);
+                vert(var23, var26, var8, var9, var12);
+                gl::Normal3f(0.0, 1.0, 0.0);
+                vert(var23, var25, -var8, var13, var15);
+                vert(var24, var25, -var8, var14, var15);
+                vert(var24, var25, var8, var14, var16);
+                vert(var23, var25, var8, var13, var16);
+                gl::Normal3f(0.0, -1.0, 0.0);
+                vert(var23, var26, var8, var13, var15);
+                vert(var24, var26, var8, var14, var15);
+                vert(var24, var26, -var8, var14, var16);
+                vert(var23, var26, -var8, var13, var16);
+                gl::Normal3f(-1.0, 0.0, 0.0);
+                vert(var23, var25, var8, var18, var19);
+                vert(var23, var26, var8, var18, var20);
+                vert(var23, var26, -var8, var17, var20);
+                vert(var23, var25, -var8, var17, var19);
+                gl::Normal3f(1.0, 0.0, 0.0);
+                vert(var24, var25, -var8, var18, var19);
+                vert(var24, var26, -var8, var18, var20);
+                vert(var24, var26, var8, var17, var20);
+                vert(var24, var25, var8, var17, var19);
+                gl::End();
+            }
+        }
+        gl::Disable(RESCALE_NORMAL);
         gl::PopMatrix();
     }
 }

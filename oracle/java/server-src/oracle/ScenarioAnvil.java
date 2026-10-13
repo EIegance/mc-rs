@@ -16,12 +16,12 @@ import net.minecraft.util.math.MathHelper;
  * with ingots (two used up, the rest dropped on closing), two damaged diamond swords combined with an enchantment from
  * one, an enchanted book put on a sword, a sword with a high prior-work penalty (too expensive), the renaming of single
  * sticks until the anvil wears out and breaks (the menu closes by itself); then, from 300, an anvil set in the air above a
- * zombie that stands in a shaft (it falls onto the zombie: damage by the fall distance, the anvil's landing), and a
- * second one onto the first. Gives are recorded as {@code give}, with item tags as {@code givenbt i:tick i:slot x:nbt}, levels
+ * zombie that stands in a shaft (it falls onto the zombie: damage by the fall distance, the anvil's landing), a
+ * second one onto the first, and one onto the player standing at the edge of the neighbouring block. Gives are recorded as {@code give}, with item tags as {@code givenbt i:tick i:slot x:nbt}, levels
  * as {@code xplevels i:tick i:n}, blocks as {@code wfill}, mobs as {@code mobat}; a second player (joined at 40) watches.
  */
 final class ScenarioAnvil extends Scenario {
-    static final int OPEN = 1, CLICK = 2, CLOSE = 3, SET = 4, NAME = 5, XP = 6, NBT = 7, USE = 8, FILL = 9, LOOK = 10, ZOMBIE = 11, SELECT = 12;
+    static final int OPEN = 1, CLICK = 2, CLOSE = 3, SET = 4, NAME = 5, XP = 6, NBT = 7, USE = 8, FILL = 9, LOOK = 10, ZOMBIE = 11, SELECT = 12, EDGE = 13;
     /** The first hotbar slot of a 3 + 36 slot menu. */
     static final int H = 30;
 
@@ -123,6 +123,9 @@ final class ScenarioAnvil extends Scenario {
         add(302, ZOMBIE);
         add(310, FILL, 1);
         add(340, FILL, 2);
+        // the player steps to the edge of its block and an anvil falls on the next one: it only overlaps the player's box
+        add(380, EDGE);
+        add(384, FILL, 3);
     }
 
     static ItemStack withCost(ItemStack s, int cost) {
@@ -206,6 +209,8 @@ final class ScenarioAnvil extends Scenario {
                         // a shaft one block wide with walls, a roof, and the first anvil under the roof
                         fill(c, zx - 1, py, zz - 1, zx + 1, py + 9, zz + 1, 1, 0);
                         fill(c, zx, py, zz, zx, py + 8, zz, 0, 0);
+                    } else if (k == 3) {
+                        fill(c, px + 1, py + 8, pz, px + 1, py + 8, pz, 145, 0);
                     } else if (k == 1) {
                         fill(c, zx, py + 7, zz, zx, py + 7, zz, 145, 3);
                     } else {
@@ -213,6 +218,9 @@ final class ScenarioAnvil extends Scenario {
                     }
                     break;
                 }
+                case EDGE:
+                    PlayerProbe.queue(c.conn, c.lines, c.i, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(px + 0.95, c.p.y, c.p.y + 1.62, c.p.z, c.p.yaw, c.p.pitch, true));
+                    break;
                 case ZOMBIE: D157.place(c, 54, px + 5 + 0.5, py, pz + 4 + 0.5, 0.0F); break;
                 default: throw new IllegalStateException();
             }

@@ -56,6 +56,8 @@ fn attack_key(name: &str) -> &'static str {
         "wither" => "death.attack.wither",
         "magic" => "death.attack.magic",
         "explosion.player" => "death.attack.explosion.player",
+        "anvil" => "death.attack.anvil",
+        "fallingBlock" => "death.attack.fallingBlock",
         _ => panic!("the death message of damage source {name} is not ported"),
     }
 }
