@@ -248,6 +248,11 @@ impl WorldRenderer {
         self.prev_cam = (-9999.0, -9999.0, -9999.0);
     }
 
+    /// `WorldRenderer.reload()` for the current view distance: the window and the sort start over.
+    pub fn reset_window(&mut self) {
+        self.reload(self.view_distance);
+    }
+
     /// The atlas at another animation tick (a scene pins the animated sprites' frames).
     pub fn set_atlas(&mut self, atlas: &Atlas, anim: i32) {
         if anim == self.atlas_anim {

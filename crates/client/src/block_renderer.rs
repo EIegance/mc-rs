@@ -261,6 +261,11 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
 
     /// `getSprite(block, face, metadata)`, `missingno` where the block has none.
     fn sprite(&self, id: i32, face: i32, meta: i32) -> &'a Sprite {
+        if id == 18 && !self.fancy {
+            // LeavesBlock.getSprite: spriteIndex 1 (the opaque set) when culling is off (fast graphics)
+            let n = ["leaves_oak_opaque", "leaves_spruce_opaque", "leaves_birch_opaque", "leaves_jungle_opaque"];
+            return self.atlas.sprite(n[(meta & 3) as usize]);
+        }
         match info(id).and_then(|b| b.sprite(face, meta)) {
             Some(n) => self.atlas.sprite(n),
             None => self.atlas.missing(),

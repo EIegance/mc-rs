@@ -307,6 +307,8 @@ struct App {
     /// `--mouse X,Y` (window pixels from the top left): the cursor stays there (screenshots of hover states).
     fixed_mouse: bool,
     frames: u32,
+    /// `Display.sync`: when the last frame ended.
+    last_sync: Option<std::time::Instant>,
 }
 
 pub fn clock_seed() -> i64 {
@@ -804,6 +806,35 @@ impl App {
         }
         let g = self.gl.as_ref().unwrap();
         let _ = g.surface.swap_buffers(&g.context);
+        self.sync_frame_rate();
+    }
+
+    /// `Minecraft.runGameLoop`'s `Display.sync(GameRenderer.getTargetFrameRate(max))` when `getMaxFramerate() > 0`
+    /// (the title screen: 2, i.e. 35 frames per second): waits until a frame's time has passed since the last one.
+    fn sync_frame_rate(&mut self) {
+        let title = self.stack.last().is_some_and(|s| s.is_title());
+        let max = if title { 2 } else { self.ctx.as_ref().map_or(0, |c| c.options.fps_limit) };
+        if max <= 0 {
+            self.last_sync = None;
+            return;
+        }
+        // GameRenderer.getTargetFrameRate: 200, 120 for 1 (balanced), 35 for 2 (power saver)
+        let fps = match max {
+            1 => 120,
+            2 => 35,
+            _ => 200,
+        };
+        let frame = std::time::Duration::from_nanos(1_000_000_000 / fps);
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_sync {
+            let next = last + frame;
+            if next > now {
+                std::thread::sleep(next - now);
+                self.last_sync = Some(next);
+                return;
+            }
+        }
+        self.last_sync = Some(now);
     }
 
     /// `--open NAME`: opens a menu screen at start (for screenshots and quick checks); `play:<folder>` opens a save.
@@ -1159,6 +1190,7 @@ fn main() {
         scene: arg("--scene").map(|f| read_scene(&f, &game_dir_for_scene)),
         fixed_mouse: false,
         frames: 0,
+        last_sync: None,
     };
     if let Some((x, y)) = arg("--mouse").and_then(|m| m.split_once(',').map(|(a, b)| (a.parse::<i32>(), b.parse::<i32>()))) {
         if let (Ok(x), Ok(y)) = (x, y) {

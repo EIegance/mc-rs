@@ -75,6 +75,10 @@ pub struct Game {
     ao: i32,
     colors: Arc<Colormaps>,
     fancy: bool,
+    /// `options.advancedOpengl` as the renderer was last reloaded (`GameOptions.set` reloads the world renderer).
+    advanced_opengl: bool,
+    /// `lastWalkDistance` of the body (`Entity.baseTick` copies `walkDistance` at the start of each tick).
+    last_walk_distance: f32,
     world: Option<Box<World>>,
     /// The chunks of a world that is only viewed (a scene, D155): what the sky and light lookups read then.
     view_chunks: std::collections::HashMap<(i32, i32), mc_core::chunk::Chunk>,
@@ -189,6 +193,8 @@ impl Game {
             ao: w.ao,
             colors,
             fancy: w.fancy,
+            advanced_opengl: ctx.options.advanced_opengl,
+            last_walk_distance: 0.0,
             world,
             view_chunks: w.chunks,
             sky: w.sky,
@@ -413,6 +419,7 @@ impl Game {
     /// world's tick, and the re-meshing of what changed.
     /// `paused`: the open screen pauses the game (`shouldPauseGame`); the inventory screens do not.
     pub fn tick(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
+        self.reload_renderers(ctx);
         self.sync_levels();
         self.store_container();
         self.tick_world(ctx, playing, paused);
@@ -422,6 +429,55 @@ impl Game {
         let target = self.fog_brightness_target(ctx);
         self.fog_brightness += (target - self.fog_brightness) * 0.1;
         self.render_ticks += 1;
+    }
+
+    /// `GameOptions.set` for graphics, ambient occlusion and advanced OpenGL: `WorldRenderer.reload()` - the chunk
+    /// renderers are all dirty again (compiled with the new settings) and the sort starts over. A live world queues
+    /// every section; a viewed one is compiled at once.
+    fn reload_renderers(&mut self, ctx: &Ctx) {
+        let o = &ctx.options;
+        if o.fancy_graphics == self.fancy && o.ambient_occlusion == self.ao && o.advanced_opengl == self.advanced_opengl {
+            return;
+        }
+        self.fancy = o.fancy_graphics;
+        self.ao = o.ambient_occlusion;
+        self.advanced_opengl = o.advanced_opengl;
+        self.renderer.reset_window();
+        match self.world.as_ref() {
+            Some(w) => {
+                let keys: Vec<(i32, i32)> = w.chunk_map().keys().copied().collect();
+                for (x, z) in keys {
+                    for sy in 0..16 {
+                        self.pending.insert((x, sy, z));
+                    }
+                }
+            }
+            None => {
+                for m in render_world::compile_all(&self.view_chunks, &self.atlas, &self.colors, self.fancy, self.ao) {
+                    self.renderer.replace(m.key, Some(&m));
+                }
+            }
+        }
+    }
+
+    /// `GameRenderer.applyViewBobbing(tickDelta)` for the body: the camera sways with the distance walked.
+    fn apply_view_bobbing(&self, partial: f32) {
+        let Some(b) = self.body.as_ref() else { return };
+        let var3 = b.base.walk_distance - self.last_walk_distance;
+        let var4 = -(b.base.walk_distance + var3 * partial);
+        let var5 = b.last_bob + (b.bob - b.last_bob) * partial;
+        let var6 = b.living.last_tilt + (b.living.tilt - b.living.last_tilt) * partial;
+        let pi = std::f32::consts::PI;
+        unsafe {
+            gl::Translatef(
+                math_helper::sin(var4 * pi) * var5 * 0.5,
+                -(math_helper::cos(var4 * pi) * var5).abs(),
+                0.0,
+            );
+            gl::Rotatef(math_helper::sin(var4 * pi) * var5 * 3.0, 0.0, 0.0, 1.0);
+            gl::Rotatef((math_helper::cos(var4 * pi - 0.2) * var5).abs() * 5.0, 1.0, 0.0, 0.0);
+            gl::Rotatef(var6, 1.0, 0.0, 0.0);
+        }
     }
 
     /// A scene pins `WorldRenderer.ticks` (the clouds' drift) to its `anim`.
@@ -460,8 +516,9 @@ impl Game {
             self.stop_using();
             if !paused {
                 self.simulate();
-                self.remesh();
             }
+            // the chunk renderers keep compiling behind a menu (the options screens change how they compile)
+            self.remesh();
             return;
         }
         let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
@@ -553,6 +610,7 @@ impl Game {
         b.living.pitch = self.pitch;
         swap_inventory(&self.player, b);
         let walk = &mut self.walk;
+        self.last_walk_distance = b.base.walk_distance;
         let result = catch_unwind(AssertUnwindSafe(|| survival::tick_body(w, b, walk, keys)));
         swap_inventory(&self.player, b);
         if let Err(e) = result {
@@ -2294,7 +2352,12 @@ impl Game {
             glu_perspective(fov, ctx.display_width as f32 / ctx.display_height.max(1) as f32, 0.05, far as f32 * 2.0);
             gl::MatrixMode(gl::MODELVIEW);
             gl::LoadIdentity();
-            // transformCamera (first person): the eye 0.1 in front of the player's position, then the rotations
+            // transformCamera (first person): view bobbing, the eye 0.1 in front of the player's position, then the rotations
+        }
+        if ctx.options.view_bobbing {
+            self.apply_view_bobbing(partial);
+        }
+        unsafe {
             gl::Translatef(0.0, 0.0, -0.1);
             gl::Rotatef(self.pitch, 1.0, 0.0, 0.0);
             gl::Rotatef(self.yaw + 180.0, 0.0, 1.0, 0.0);
