@@ -310,6 +310,9 @@ pub struct World {
     pub portal_step_done: bool,
     /// `ServerWorld.portalForcer`.
     pub portal_forcer: portal::PortalForcer,
+    /// Which paths the portal forcer took (statistics for the tests): "cached", "found", "built" (a site with room for
+    /// the whole portal), "built-narrow" (room for the frame only), "built-platform" (no site: a platform at the entity).
+    pub portal_log: Vec<&'static str>,
     /// `FallingBlock.fallImmediately` (static; true while a chunk is populated).
     pub fall_immediately: bool,
     /// Falling-block entities spawned by `FallingBlock.tryFall` (x, y, z, block, metadata). Entities are not
@@ -556,6 +559,7 @@ impl World {
             dimension: 0,
             portal_step_done: false,
             portal_forcer: portal::PortalForcer::new(0),
+            portal_log: Vec::new(),
             fall_immediately: false,
             spawned_falling_blocks: Vec::new(),
             spawned_chest_minecarts: Vec::new(),

@@ -96,10 +96,10 @@ impl World {
         if n == 3 && self.get_block(x, bottom + n, z) == OBSIDIAN {
             let along_x = self.get_block(x - 1, y, z) == NETHER_PORTAL || self.get_block(x + 1, y, z) == NETHER_PORTAL;
             let along_z = self.get_block(x, y, z - 1) == NETHER_PORTAL || self.get_block(x, y, z + 1) == NETHER_PORTAL;
-            if along_x && along_z {
-                self.set_block_with_metadata(x, y, z, 0, 0, 3);
-            } else if (self.get_block(x + a, y, z + b) != OBSIDIAN || self.get_block(x - a, y, z - b) != NETHER_PORTAL)
-                && (self.get_block(x - a, y, z - b) != OBSIDIAN || self.get_block(x + a, y, z + b) != NETHER_PORTAL)
+            // (both axes: removed; else removed unless obsidian on one side and a portal block on the other)
+            if (along_x && along_z)
+                || ((self.get_block(x + a, y, z + b) != OBSIDIAN || self.get_block(x - a, y, z - b) != NETHER_PORTAL)
+                    && (self.get_block(x - a, y, z - b) != OBSIDIAN || self.get_block(x + a, y, z + b) != NETHER_PORTAL))
             {
                 self.set_block_with_metadata(x, y, z, 0, 0, 3);
             }
@@ -163,6 +163,7 @@ impl World {
         let key = chunk_pos_to_long(cx, cz);
         let mut uncached = true;
         if let Some(pos) = self.portal_forcer.cache.get(&key).cloned() {
+            self.portal_log.push("cached");
             best = 0.0;
             bx = pos.x;
             by = pos.y;
@@ -198,6 +199,9 @@ impl World {
         }
         if best < 0.0 {
             return false;
+        }
+        if uncached {
+            self.portal_log.push("found");
         }
         let (mut ix, iy, mut iz) = (bx, by, bz);
         if uncached {
@@ -345,7 +349,9 @@ impl World {
                 }
             }
         }
+        let mut narrow = false;
         if best < 0.0 {
+            narrow = true;
             for x in ix - range..=ix + range {
                 let dx = x as f64 + 0.5 - ex;
                 for z in iz - range..=iz + range {
@@ -386,6 +392,7 @@ impl World {
                 }
             }
         }
+        self.portal_log.push(if best >= 0.0 && bdir >= 0 && !narrow { "built" } else if best >= 0.0 { "built-narrow" } else { "built-platform" });
         let dir = bdir;
         let (fx, mut fy, fz) = (bx, by, bz);
         let mut a = dir % 2;

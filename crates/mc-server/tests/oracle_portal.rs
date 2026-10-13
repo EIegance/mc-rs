@@ -35,13 +35,15 @@ fn portal_matches_oracle() {
     }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
-    assert_eq!(ticks, 300);
+    assert_eq!(ticks, 400);
     let states: Vec<_> = run.records.iter().filter(|r| r.op == "pstate").cloned().collect();
-    assert_eq!(states.len(), 300);
+    assert_eq!(states.len(), 400);
     let mut total = 0usize;
     let mut in_nether = 0;
     #[allow(clippy::needless_range_loop)]
-    for k in 0..ticks {
+    // (the last tick is not run: the probe records the Nether's ticking chunks - with their identity hashes - at the start of the
+    // next iteration, which does not exist for it)
+    for k in 0..ticks - 1 {
         let t = k as i32 + 1;
         if t == 2 {
             // the iron-free part of the probe's tick 2: flint and steel in the first slot
@@ -161,6 +163,8 @@ fn portal_matches_oracle() {
         }
         total += want_for(&run.records, t).len();
     }
+    let log = run.server.with_nether(|w| w.portal_log.clone());
+    eprintln!("portal forcer: the Nether {:?}, the overworld {:?}", log, run.server.world.portal_log);
     assert!(in_nether > 50, "the player spent {in_nether} ticks in the Nether");
     eprintln!("portal: {total} packets in {ticks} ticks identical ({in_nether} ticks in the Nether)");
 }

@@ -30,6 +30,7 @@ class ScenarioPortal extends Scenario {
     int phase = 0;
     int phaseStart = 0;
     double awayX, awayZ;
+    int netherArrivals = 0;
     int pigId = -1;
     int arrival = 0;
     java.lang.reflect.Field fSeed, fPending, fLcg, fTicking, fRandom;
@@ -111,7 +112,7 @@ class ScenarioPortal extends Scenario {
 
     /** The direction away from the portal the player stands next to: perpendicular to its plane, to the player's side. */
     void computeAway(Ctx c) {
-        net.minecraft.world.World w = c.server.worlds[1];
+        net.minecraft.world.World w = c.server.worlds[c.p.dimension == -1 ? 1 : 0];
         int bx = MathHelper.floor(c.p.x), by = MathHelper.floor(c.p.y), bz = MathHelper.floor(c.p.z);
         int fx = bx, fz = bz;
         search:
@@ -203,7 +204,7 @@ class ScenarioPortal extends Scenario {
         boolean arrived = dim != lastDim;
         if (arrived) {
             lastDim = dim;
-            phase = dim == -1 ? 1 : 6;
+            phase = dim == -1 ? (netherArrivals++ == 0 ? 1 : 11) : 6;
             phaseStart = i;
             if (dim == -1) arrival = i;
             // the teleport of the arrival, answered where the server put the player
@@ -279,6 +280,40 @@ class ScenarioPortal extends Scenario {
                 dz = -awayZ;
                 if (i >= phaseStart + 12) {
                     phase = 5;
+                    phaseStart = i;
+                    dx = 0;
+                    dz = 0;
+                }
+                break;
+            case 6:
+                // home again: the cooldown runs out, then out of the portal and back in for a second trip
+                if (i == phaseStart + 8) computeAway(c);
+                if (i >= phaseStart + 16) {
+                    phase = 7;
+                    phaseStart = i;
+                }
+                break;
+            case 7:
+                dx = awayX;
+                dz = awayZ;
+                if (i >= phaseStart + 12) {
+                    phase = 8;
+                    phaseStart = i;
+                    dx = 0;
+                    dz = 0;
+                }
+                break;
+            case 8:
+                if (i >= phaseStart + 14) {
+                    phase = 9;
+                    phaseStart = i;
+                }
+                break;
+            case 9:
+                dx = -awayX;
+                dz = -awayZ;
+                if (i >= phaseStart + 12) {
+                    phase = 10;
                     phaseStart = i;
                     dx = 0;
                     dz = 0;
