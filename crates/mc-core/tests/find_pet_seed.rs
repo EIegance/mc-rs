@@ -31,3 +31,13 @@ fn find_pet_seeds() {
     }
     std::panic::set_hook(hook);
 }
+
+#[test]
+#[ignore]
+fn seed3_heights() {
+    let mut w = mc_core::server::start_with(3, WorldGeneratorType::Default, true).world;
+    for (name, dx, dz) in [("east", 1, 0), ("west", -1, 0), ("south", 0, 1), ("north", 0, -1)] {
+        let v: Vec<i32> = (0..30).map(|k| w.get_surface_height(267 + dx * k, 200 + dz * k)).collect();
+        eprintln!("{name}: {v:?}");
+    }
+}
