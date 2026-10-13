@@ -36,6 +36,10 @@ impl Spec {
         self.kv.get(k).and_then(|v| v.parse().ok()).unwrap_or(d)
     }
 
+    pub fn f64(&self, k: &str, d: f64) -> f64 {
+        self.kv.get(k).and_then(|v| v.parse().ok()).unwrap_or(d)
+    }
+
     pub fn i(&self, k: &str, d: i32) -> i32 {
         self.kv.get(k).and_then(|v| v.parse().ok()).unwrap_or(d)
     }
@@ -172,8 +176,8 @@ fn pin(e: &mut Entity, s: &Spec) {
         Entity::Arrow(a) => {
             a.shake = s.i("shake", 0);
             a.pitch = s.f("pitch", 0.0);
-            a.last_pitch = a.pitch;
-            a.last_yaw = yaw;
+            a.last_pitch = s.f("lpitch", a.pitch);
+            a.last_yaw = s.f("lyaw", yaw);
         }
         Entity::PrimedTnt(t) => t.fuse = s.i("fuse", 40),
         _ => {}
@@ -234,23 +238,23 @@ fn pin(e: &mut Entity, s: &Spec) {
         _ => None,
     };
     if let Some(l) = l {
-        l.last_x = x;
-        l.last_y = y;
-        l.last_z = z;
+        l.last_x = s.f64("px", x);
+        l.last_y = s.f64("py", y);
+        l.last_z = s.f64("pz", z);
         l.pitch = s.f("pitch", 0.0);
-        l.last_pitch = l.pitch;
-        l.last_yaw = yaw;
+        l.last_pitch = s.f("lpitch", l.pitch);
+        l.last_yaw = s.f("lyaw", yaw);
         l.body_yaw = s.f("body", yaw);
-        l.last_body_yaw = l.body_yaw;
+        l.last_body_yaw = s.f("lbody", l.body_yaw);
         l.head_yaw = s.f("head", yaw);
-        l.last_head_yaw = l.head_yaw;
+        l.last_head_yaw = s.f("lhead", l.head_yaw);
         l.walk_animation_progress = s.f("swing", 0.0);
         l.walk_animation_speed = s.f("amount", 0.0);
-        l.last_walk_animation_speed = l.walk_animation_speed;
+        l.last_walk_animation_speed = s.f("lamount", l.walk_animation_speed);
         l.damaged_timer = s.i("hurt", 0);
         l.death_ticks = s.i("death", 0);
         l.attack_animation_progress = s.f("attack", 0.0);
-        l.last_attack_animation_progress = l.attack_animation_progress;
+        l.last_attack_animation_progress = s.f("lattack", l.attack_animation_progress);
         if s.has("health") {
             l.health = s.f("health", 1.0);
         }
@@ -285,9 +289,9 @@ fn pin(e: &mut Entity, s: &Spec) {
             }
             MobKind::Chicken => {
                 m.flap_progress = s.f("flap", 0.0);
-                m.last_flap_progress = m.flap_progress;
+                m.last_flap_progress = s.f("lflap", m.flap_progress);
                 m.flap_speed = s.f("flapspeed", 0.0);
-                m.last_flap_speed = m.flap_speed;
+                m.last_flap_speed = s.f("lflapspeed", m.flap_speed);
             }
             MobKind::Wolf => {
                 let t = &mut m.tame;
@@ -300,9 +304,9 @@ fn pin(e: &mut Entity, s: &Spec) {
                 t.wet = s.b("wet");
                 t.shaking = s.b("shaking");
                 t.shake_progress = s.f("shake", 0.0);
-                t.last_shake_progress = t.shake_progress;
+                t.last_shake_progress = s.f("lshake", t.shake_progress);
                 t.head_roll = s.f("roll", 0.0);
-                t.last_head_roll = t.head_roll;
+                t.last_head_roll = s.f("lroll", t.head_roll);
             }
             MobKind::Zombie | MobKind::ZombiePigman => {
                 m.zombie_baby = s.b("baby");
@@ -313,6 +317,7 @@ fn pin(e: &mut Entity, s: &Spec) {
                 m.creeper_powered = s.b("powered");
                 let fuse = s.i("fuse", 0);
                 m.living.creeper_fuse = (fuse > 0).then_some(fuse);
+                crate::entity_render::set_last_fuse(s.index as u64, s.i("lfuse", fuse));
             }
             MobKind::Enderman => {
                 m.ender.carried_block = s.i("block", 0);
@@ -339,6 +344,10 @@ fn pin(e: &mut Entity, s: &Spec) {
                 m.squid.tentacle_rotation = s.f("tentacle", 0.0);
                 m.squid.body_pitch = s.f("bodypitch", 0.0);
                 m.squid.body_roll = s.f("bodyroll", 0.0);
+                crate::entity_render::set_last_squid(
+                    s.index as u64,
+                    [s.f("ltentacle", m.squid.tentacle_rotation), s.f("lbodypitch", m.squid.body_pitch), s.f("lbodyroll", m.squid.body_roll)],
+                );
             }
             _ => {}
         }

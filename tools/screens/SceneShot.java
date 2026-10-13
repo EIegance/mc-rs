@@ -268,7 +268,7 @@ public final class SceneShot extends Minecraft {
         Object timer = tf.get(this);
         Field pt = Names.field(tf.getType(), "partialTick");
         pt.setAccessible(true);
-        pt.setFloat(timer, 0.0F);
+        pt.setFloat(timer, f("partial", "0"));
         pinSprites(anim);
         pinBlockEntities();
         List<?> dirty = (List<?>) Names.field(WorldRenderer.class, "dirtyChunks").get(this.worldRenderer);

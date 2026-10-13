@@ -160,8 +160,10 @@ final class SceneKinds {
             SceneEntities.set(sh, "eatGrassTimer", s.i("eat", 0));
         } else if (e instanceof ChickenEntity) {
             ChickenEntity c = (ChickenEntity) e;
-            c.flapProgress = c.lastFlapProgress = s.f("flap", 0.0F);
-            c.flapSpeed = c.lastFlapSpeed = s.f("flapspeed", 0.0F);
+            c.flapProgress = s.f("flap", 0.0F);
+            c.lastFlapProgress = s.f("lflap", c.flapProgress);
+            c.flapSpeed = s.f("flapspeed", 0.0F);
+            c.lastFlapSpeed = s.f("lflapspeed", c.flapSpeed);
         } else if (e instanceof WolfEntity) {
             WolfEntity wf = (WolfEntity) e;
             wf.setTamed(s.b("tamed"));
@@ -173,9 +175,9 @@ final class SceneKinds {
             SceneEntities.set(wf, "wet", s.b("wet"));
             SceneEntities.set(wf, "shaking", s.b("shaking"));
             SceneEntities.set(wf, "shakeProgress", s.f("shake", 0.0F));
-            SceneEntities.set(wf, "lastShakeProgress", s.f("shake", 0.0F));
+            SceneEntities.set(wf, "lastShakeProgress", s.f("lshake", s.f("shake", 0.0F)));
             SceneEntities.set(wf, "headRollAngle", s.f("roll", 0.0F));
-            SceneEntities.set(wf, "lastHeadRollAngle", s.f("roll", 0.0F));
+            SceneEntities.set(wf, "lastHeadRollAngle", s.f("lroll", s.f("roll", 0.0F)));
         } else if (e instanceof ZombiePigmanEntity) {
             ((ZombieEntity) e).setBaby(s.b("baby"));
         } else if (e instanceof ZombieEntity) {
@@ -193,7 +195,7 @@ final class SceneKinds {
             c.getSyncedData().update(17, Byte.valueOf((byte) (s.b("powered") ? 1 : 0)));
             c.getSyncedData().update(16, Byte.valueOf((byte) 0));
             SceneEntities.set(c, "fuse", s.i("fuse", 0));
-            SceneEntities.set(c, "lastFuse", s.i("fuse", 0));
+            SceneEntities.set(c, "lastFuse", s.i("lfuse", s.i("fuse", 0)));
         } else if (e instanceof MagmaCubeEntity || e instanceof SlimeEntity) {
             SlimeEntity sl = (SlimeEntity) e;
             if (sl.getSize() != s.i("size", 1)) {
@@ -216,9 +218,12 @@ final class SceneKinds {
             SceneEntities.set(e, "lookingAtVillagerTicksLeft", s.i("rose", 0));
         } else if (e instanceof SquidEntity) {
             SquidEntity sq = (SquidEntity) e;
-            sq.tentacleRotation = sq.lastTentacleRotation = s.f("tentacle", 0.0F);
-            sq.bodyPitch = sq.lastBodyPitch = s.f("bodypitch", 0.0F);
-            sq.bodyRoll = sq.lastBodyRoll = s.f("bodyroll", 0.0F);
+            sq.tentacleRotation = s.f("tentacle", 0.0F);
+            sq.lastTentacleRotation = s.f("ltentacle", sq.tentacleRotation);
+            sq.bodyPitch = s.f("bodypitch", 0.0F);
+            sq.lastBodyPitch = s.f("lbodypitch", sq.bodyPitch);
+            sq.bodyRoll = s.f("bodyroll", 0.0F);
+            sq.lastBodyRoll = s.f("lbodyroll", sq.bodyRoll);
         } else if (e instanceof BatEntity) {
             ((BatEntity) e).setRoosting(s.b("roosting"));
         } else if (e instanceof HorseBaseEntity) {
@@ -234,6 +239,8 @@ final class SceneKinds {
         } else if (e instanceof PlayerEntity) {
             PlayerEntity p = (PlayerEntity) e;
             p.setSneaking(s.b("sneak"));
+            SceneEntities.set(p, "bob", s.f("bob", 0.0F));
+            SceneEntities.set(p, "lastBob", s.f("lbob", s.f("bob", 0.0F)));
         }
         if (e instanceof LivingEntity && s.has("health")) {
             ((LivingEntity) e).setHealth(s.f("health", 1.0F));

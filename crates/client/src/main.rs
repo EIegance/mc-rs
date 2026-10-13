@@ -762,7 +762,7 @@ impl App {
             g.pin_render_ticks(s.anim);
         }
         // a scene is a still frame: its partial tick is 0 (SceneShot pins the timer's)
-        let partial = if self.scene.is_some() { 0.0 } else { partial };
+        let partial = self.scene.as_ref().map_or(partial, |s| s.partial);
         if let Some(g) = self.game.as_mut() {
             g.render_world(ctx, partial);
         }
@@ -927,6 +927,7 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         chunks,
         camera: (coord("x", 0, 0.0), coord("y", 1, 64.0), coord("z", 2, 0.0), num("yaw", 0.0) as f32, num("pitch", 0.0) as f32),
         anim: num("anim", 0.0) as i32,
+        partial: num("partial", 0.0) as f32,
         entities: scene_entities::lines(&text),
     }
 }

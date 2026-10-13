@@ -47,6 +47,10 @@ final class SceneEntities {
             return kv.containsKey(k);
         }
 
+        double d(String k, double def) {
+            return kv.containsKey(k) ? Double.parseDouble(kv.get(k)) : def;
+        }
+
         float f(String k, float def) {
             return kv.containsKey(k) ? Float.parseFloat(kv.get(k)) : def;
         }
@@ -182,14 +186,20 @@ final class SceneEntities {
             // a hanging entity's place comes from its block position and direction
             return;
         }
-        e.x = e.lastX = e.prevX = s.x;
-        e.y = e.lastY = e.prevY = s.y;
-        e.z = e.lastZ = e.prevZ = s.z;
+        e.x = s.x;
+        e.y = s.y;
+        e.z = s.z;
+        // the previous tick's position and angles (the renderers interpolate towards the current ones by the partial tick)
+        e.lastX = e.prevX = s.d("px", s.x);
+        e.lastY = e.prevY = s.d("py", s.y);
+        e.lastZ = e.prevZ = s.d("pz", s.z);
         e.velocityX = e.velocityY = e.velocityZ = 0.0;
         e.setPosition(s.x, s.y, s.z);
         float yaw = s.f("yaw", 0.0F);
-        e.yaw = e.lastYaw = yaw;
-        e.pitch = e.lastPitch = s.f("pitch", 0.0F);
+        e.yaw = yaw;
+        e.lastYaw = s.f("lyaw", yaw);
+        e.pitch = s.f("pitch", 0.0F);
+        e.lastPitch = s.f("lpitch", e.pitch);
         e.ticks = s.i("ticks", 100);
         e.onGround = !s.b("air");
         e.fallDistance = 0.0F;
@@ -198,13 +208,17 @@ final class SceneEntities {
         }
         if (e instanceof LivingEntity) {
             LivingEntity l = (LivingEntity) e;
-            l.bodyYaw = l.lastBodyYaw = s.f("body", yaw);
-            l.headYaw = l.lastHeadYaw = s.f("head", yaw);
+            l.bodyYaw = s.f("body", yaw);
+            l.lastBodyYaw = s.f("lbody", l.bodyYaw);
+            l.headYaw = s.f("head", yaw);
+            l.lastHeadYaw = s.f("lhead", l.headYaw);
             l.walkAnimationProgress = s.f("swing", 0.0F);
-            l.walkAnimationSpeed = l.lastWalkAnimationSpeed = s.f("amount", 0.0F);
+            l.walkAnimationSpeed = s.f("amount", 0.0F);
+            l.lastWalkAnimationSpeed = s.f("lamount", l.walkAnimationSpeed);
             l.damagedTimer = s.i("hurt", 0);
             l.deathTicks = s.i("death", 0);
-            l.attackAnimationProgress = l.lastAttackAnimationProgress = s.f("attack", 0.0F);
+            l.attackAnimationProgress = s.f("attack", 0.0F);
+            l.lastAttackAnimationProgress = s.f("lattack", l.attackAnimationProgress);
         }
         SceneKinds.pin(s);
     }

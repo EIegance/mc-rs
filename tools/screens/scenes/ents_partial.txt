@@ -1,0 +1,31 @@
+# D170: a partial tick of 0.35 (every renderer interpolates the previous tick's values), day light
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+partial=0.35
+wait=200
+e1=pig 9.0 4 8.5 yaw=170 lyaw=150 body=160 lbody=140 head=190 lhead=120 swing=2.5 amount=0.6 lamount=0.3 px=8.8 pz=8.3
+e2=cow 11.0 4 8.5 yaw=-170 lyaw=170 body=-175 lbody=172 head=-165 lhead=178 swing=4.0 amount=0.9 lamount=0.5 px=11.2
+e3=sheep 13.0 4 8.5 yaw=180 color=4 eat=20
+e4=chicken 14.8 4 8.5 yaw=180 flap=3.0 lflap=1.0 flapspeed=0.8 lflapspeed=0.4 air=1
+e5=wolf 16.5 4 8.5 yaw=180 tamed=1 collar=2 wet=1 shaking=1 shake=0.8 lshake=0.6 roll=0.5 lroll=0.1 swing=1.5 amount=0.4 lamount=0.2
+e6=creeper 18.5 4 8.5 yaw=180 fuse=16 lfuse=14
+e7=zombie 20.5 4 8.5 yaw=180 attack=0.6 lattack=0.3 swing=2.0 amount=0.7 lamount=0.5 held=267
+e8=villager 22.5 4 8.5 yaw=180 head=215 lhead=205 body=170 lbody=175 profession=3
+e9=player 24.5 4 8.5 yaw=190 lyaw=185 swing=3.0 amount=0.8 lamount=0.5 bob=0.5 lbob=0.3 held=276 attack=0.5 lattack=0.2
+e10=squid 13.5 5.5 5.5 yaw=180 tentacle=2.0 ltentacle=1.0 bodypitch=30 lbodypitch=10 bodyroll=20 lbodyroll=0
+e11=irongolem 17.0 4 12.0 yaw=180 attackticks=6 swing=1.0 amount=0.4 lamount=0.2
+e12=ghast 11.0 8 14.0 yaw=180
+e13=horse 21.0 4 12.0 yaw=180 flags=6 variant=2 swing=2.0 amount=0.5 lamount=0.2
+e14=item 15.0 4.1 5.0 id=276 age=33 hover=1.0
+e15=xporb 16.0 4.6 5.0 xp=17 rt=21
+e16=arrow 17.0 4.4 5.0 yaw=60 lyaw=50 pitch=10 lpitch=0 shake=5
+e17=tnt 18.3 4.5 5.0 fuse=30
+e18=bat 20.0 6 5.5 yaw=180 lyaw=150
+e19=zombie 14.0 4 12.0 yaw=180 lyaw=100 lbody=60 body=180 head=170 lhead=250 pitch=20 lpitch=-20 px=13.8 pz=11.7 held=261

@@ -287,11 +287,19 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                 MobKind::EnderDragon => return,
                 MobKind::Skeleton => (Kind::Skeleton { wither: m.skeleton_type == 1 }, false),
                 MobKind::Creeper => {
-                    let fuse = m.living.creeper_fuse.unwrap_or(0) as f32 / (m.creeper_fuse_time - 2) as f32;
+                    // CreeperEntity.getFuse(tickDelta)
+                    let (last, now) = creeper_fuses(m.base.id, m.base.ticks, m.living.creeper_fuse.unwrap_or(0));
+                    let fuse = (last as f32 + (now - last) as f32 * v.partial) / (m.creeper_fuse_time - 2) as f32;
                     (Kind::Creeper { fuse, powered: m.creeper_powered }, false)
                 }
                 MobKind::Spider => (Kind::Spider, false),
-                MobKind::Squid => (Kind::Squid { tentacle: m.squid.tentacle_rotation, pitch: m.squid.body_pitch, roll: m.squid.body_roll }, false),
+                MobKind::Squid => {
+                    // SquidRenderer.getBob / applyRotation: the previous tick's values interpolated
+                    let now = [m.squid.tentacle_rotation, m.squid.body_pitch, m.squid.body_roll];
+                    let last = squid_last(m.base.id, m.base.ticks, now);
+                    let lerp = |i: usize| last[i] + (now[i] - last[i]) * v.partial;
+                    (Kind::Squid { tentacle: lerp(0), pitch: lerp(1), roll: lerp(2) }, false)
+                }
                 MobKind::Slime => (Kind::Slime { size: m.slime.size }, false),
                 MobKind::Enderman => (Kind::Enderman { block: m.ender.carried_block, angry: m.ender.angry }, false),
                 MobKind::MushroomCow => (Kind::Mooshroom, m.age < 0),
@@ -1623,6 +1631,56 @@ pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, heig
         }
         tb_end();
     }
+}
+
+thread_local! {
+    /// A squid's `lastTentacleRotation`, `lastBodyPitch`, `lastBodyRoll` per entity: [tick, last, current].
+    static SQUIDS: RefCell<std::collections::HashMap<u64, (i32, [f32; 3], [f32; 3])>> = RefCell::new(std::collections::HashMap::new());
+}
+
+/// A scene's last values for the squid with this world id.
+pub fn set_last_squid(id: u64, last: [f32; 3]) {
+    SQUIDS.with(|m| m.borrow_mut().insert(id, (i32::MIN, last, last)));
+}
+
+/// The previous tick's squid animation values (the port keeps only the current ones): remembered when the entity tick changes.
+fn squid_last(id: u64, ticks: i32, now: [f32; 3]) -> [f32; 3] {
+    SQUIDS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let e = map.entry(id).or_insert((ticks, now, now));
+        if e.0 == i32::MIN {
+            *e = (ticks, e.1, now);
+        } else if e.0 != ticks {
+            *e = (ticks, e.2, now);
+        }
+        e.1
+    })
+}
+
+thread_local! {
+    /// The creeper fuse of the previous tick per entity (`lastFuse`): [tick, last, current].
+    static FUSES: RefCell<std::collections::HashMap<u64, (i32, i32, i32)>> = RefCell::new(std::collections::HashMap::new());
+}
+
+/// A scene's `lastFuse` for the creeper with this world id.
+pub fn set_last_fuse(id: u64, last: i32) {
+    FUSES.with(|m| m.borrow_mut().insert(id, (i32::MIN, last, last)));
+}
+
+/// `lastFuse` and `fuse` of a creeper at entity tick `ticks`: the port keeps only the current fuse, so the previous tick's is
+/// remembered when the tick changes.
+fn creeper_fuses(id: u64, ticks: i32, fuse: i32) -> (i32, i32) {
+    FUSES.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let e = map.entry(id).or_insert((ticks, fuse, fuse));
+        if e.0 == i32::MIN {
+            // a scene's preset: the last value is its, the current one is what the entity holds
+            *e = (ticks, e.1, fuse);
+        } else if e.0 != ticks {
+            *e = (ticks, e.2, fuse);
+        }
+        (e.1, e.2)
+    })
 }
 
 thread_local! {
