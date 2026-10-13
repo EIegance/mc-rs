@@ -114,6 +114,10 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | Natural monster spawning, slimes, endermen, spiders (D133) | `mc_core::world::{spawner, monsters, old_ai}` | `worldnightspawn` (889 ticks) | **identical** on both connections; mutants 10/30 |
 | Mining hooks, part I: leaves / grass / vine shears, tripwire, note, ice, snow, redstone ore, TNT, diodes, doors, stairs (D134) | `mc_core::world::{mining, drops}`, `mc_server::interact` | `worldmining` (380 ticks) | **identical** on both connections; cake, egg, skull, infested, piston head pending |
 | Client entity models: mobs, players, items, orbs, arrows, TNT (D137) | client `entity_model`, `entity_render` | model-geometry unit tests, screenshots | looks vanilla by eye; no pixel diff |
+| Block placement, part II: oriented, special and item-placed blocks, 116 ids (D138) | `mc_core::world::{mining, pistons, rails}` | `worldplace2` (660 ticks) | **identical** on both connections |
+| Q drop, non-op chat commands, stew (D139) | `mc_server::{interact, chat}`, `mc_core::world::mining` | `worldmpbasics` (200 ticks) | **identical** on both connections |
+| Throwing snowballs, eggs, ender pearls (D141) | `mc_core::world::projectiles` | `worldthrow` (300 ticks) | **identical** on both connections |
+| Launcher profiles, skins, capes, texture packs, world report (D142) | `launcher`, client `skins`, `resources` | unit tests, pack overlay screenshot | skins / capes not visually checked |
 | Client survival mining: break progress, crack overlay, drops, pickup (D130) | client `mining` over `mc_core::world::mining` | unit tests (break ticks), screenshots | server half oracle-tested (packet 14); client timing by unit tests |
 | Client container screens: crafting table, chest, furnace, dispenser, hopper (D129) | client `container_screens` over `mc_core::menu` | screenshots + unit tests (layout, click mapping) | layout matches by eye; no pixel diff |
 | Dispenser, dropper and hopper menus (D124) | `mc_core::{menu, world::hoppers}`, `mc_server::menu_net` | `worlddispensers2` (200 ticks, entity states) | **identical** on both connections; mutants pending |
