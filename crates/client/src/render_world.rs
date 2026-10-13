@@ -74,6 +74,18 @@ impl Colormaps {
         Self { grass: load(res, "textures/colormap/grass.png"), foliage: load(res, "textures/colormap/foliage.png") }
     }
 
+    /// `Biome.getGrassColor()` (the swamp's blend included).
+    pub fn grass_color(&self, b: &Biome) -> i32 {
+        let c = (Self::lookup(&self.grass, b.temperature, b.downfall) & 0xFFFFFF) as i32;
+        if b.id == 6 { ((c & 16711422) + 5115470) / 2 } else { c }
+    }
+
+    /// `Biome.getFoliageColor()`.
+    pub fn foliage_color(&self, b: &Biome) -> i32 {
+        let c = (Self::lookup(&self.foliage, b.temperature, b.downfall) & 0xFFFFFF) as i32;
+        if b.id == 6 { ((c & 16711422) + 5115470) / 2 } else { c }
+    }
+
     /// `ColorizerGrass/Foliage.getColor(temperature, rainfall)`.
     pub fn lookup(map: &[u32], temperature: f32, rainfall: f32) -> u32 {
         let t = temperature.clamp(0.0, 1.0) as f64;

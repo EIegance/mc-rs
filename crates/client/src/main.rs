@@ -10,6 +10,10 @@
 //! (the local body and other players with that name); the resource pack is looked in before the jar.
 
 mod animal_models;
+mod atlas;
+mod block_render_table;
+mod block_renderer;
+mod legacy_models;
 mod container;
 mod container_screens;
 mod creative;

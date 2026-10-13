@@ -1,0 +1,2622 @@
+//! `BlockRenderer` (D155 part 2b): the world's blocks tesselated as the original does it - the standard block with
+//! flat shading or smooth lighting / ambient occlusion (the "minimum" and "maximum" variants), the six face
+//! tesselators with their texture rotations, crossed plants, crops, stems, torches, lily pads, liquids, cactus,
+//! fences, stairs, pillars, vines, ladders and rails. Render types the port has not reached yet are drawn from an
+//! approximation (boxes with the block's sprites) and listed once on stderr.
+//!
+//! Float semantics follow the original: `float` where it uses `float`, `double` for positions and texture
+//! coordinates, the tesselator's `(float)` conversions at the vertex.
+
+#![allow(clippy::too_many_arguments)]
+
+use crate::atlas::{Atlas, Sprite};
+use crate::block_render_table::{self as table, BlockRender};
+use crate::render_world::Colormaps;
+use mc_core::biome::Biome;
+use mc_core::block::{self, Material};
+use mc_core::chunk::Chunk;
+use render_gl::Tesselator;
+use std::collections::HashMap;
+
+/// `WorldView` as the chunk renderer sees it (`WorldRegion`): blocks, metadata, light colours, biomes.
+pub trait BlockView {
+    /// `getBlock`: 0 outside the world's height and in chunks that are not there.
+    fn get_block(&self, x: i32, y: i32, z: i32) -> i32;
+    fn get_metadata(&self, x: i32, y: i32, z: i32) -> i32;
+    /// `getLightColor(x, y, z, blockLight)`: `skyLight << 20 | max(blockLight, light) << 4`.
+    fn light_color(&self, x: i32, y: i32, z: i32, block_light: i32) -> i32;
+    fn biome(&self, x: i32, z: i32) -> &'static Biome;
+}
+
+/// The chunk map as a `WorldRegion` whose missing chunks are `EmptyChunk`s (block 0, light 0).
+pub struct ChunkMapView<'a> {
+    pub chunks: &'a HashMap<(i32, i32), Chunk>,
+    pub has_sky: bool,
+}
+
+impl ChunkMapView<'_> {
+    fn chunk(&self, x: i32, z: i32) -> Option<&Chunk> {
+        self.chunks.get(&(x >> 4, z >> 4))
+    }
+
+    /// `WorldChunk.getLightAt(type, x, y, z)` (y already clamped to 0..255); an `EmptyChunk` gives 0.
+    fn light(&self, sky: bool, x: i32, y: i32, z: i32) -> i32 {
+        let Some(c) = self.chunk(x, z) else { return 0 };
+        match &c.sections[(y >> 4) as usize] {
+            None => {
+                if c.has_sky_access_at(x & 15, y, z & 15) {
+                    if sky { 15 } else { 0 }
+                } else {
+                    0
+                }
+            }
+            Some(s) => {
+                if sky {
+                    if self.has_sky { s.get_sky_light(x & 15, y & 15, z & 15) } else { 0 }
+                } else {
+                    s.get_block_light(x & 15, y & 15, z & 15)
+                }
+            }
+        }
+    }
+
+    /// `WorldRegion.getBrightness(LightType, x, y, z)`.
+    fn brightness(&self, sky: bool, x: i32, y: i32, z: i32) -> i32 {
+        let y = y.clamp(0, 255);
+        if sky && !self.has_sky {
+            return 0;
+        }
+        if block::uses_neighbor_light(self.get_block(x, y, z)) {
+            let mut v = self.light(sky, x, (y + 1).min(255), z);
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let n = self.light(sky, x + dx, y, z + dz);
+                if n > v {
+                    v = n;
+                }
+            }
+            v
+        } else {
+            self.light(sky, x, y, z)
+        }
+    }
+}
+
+impl BlockView for ChunkMapView<'_> {
+    fn get_block(&self, x: i32, y: i32, z: i32) -> i32 {
+        if !(0..256).contains(&y) {
+            return 0;
+        }
+        self.chunk(x, z).map_or(0, |c| c.get_block(x & 15, y, z & 15))
+    }
+
+    fn get_metadata(&self, x: i32, y: i32, z: i32) -> i32 {
+        if !(0..256).contains(&y) {
+            return 0;
+        }
+        self.chunk(x, z).map_or(0, |c| c.get_metadata(x & 15, y, z & 15))
+    }
+
+    fn light_color(&self, x: i32, y: i32, z: i32, block_light: i32) -> i32 {
+        let var5 = self.brightness(true, x, y, z);
+        let mut var6 = self.brightness(false, x, y, z);
+        if var6 < block_light {
+            var6 = block_light;
+        }
+        var5 << 20 | var6 << 4
+    }
+
+    fn biome(&self, x: i32, z: i32) -> &'static Biome {
+        let id = self.chunk(x, z).map_or(1, |c| c.biomes.get(((z & 15) << 4 | (x & 15)) as usize).copied().unwrap_or(1));
+        Biome::by_id(id as i32).unwrap_or(Biome::get(1))
+    }
+}
+
+/// The static table entry of a block id (unregistered ids render nothing).
+fn info(id: i32) -> Option<&'static BlockRender> {
+    table::by_id(id)
+}
+
+fn material(id: i32) -> Material {
+    block::by_id(id).map_or(Material::Air, |b| b.material)
+}
+
+/// The renderer: the original's fields, with the chunk's tesselator.
+pub struct BlockRenderer<'a, V: BlockView> {
+    pub world: &'a V,
+    pub atlas: &'a Atlas,
+    pub colors: &'a Colormaps,
+    pub fancy: bool,
+    /// `options.ambientOcclusion` (0 off, 1 minimum, 2 maximum).
+    pub ao_setting: i32,
+    pub tess: Tesselator,
+    forced_sprite: Option<&'a Sprite>,
+    render_flipped: bool,
+    render_face_always: bool,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+    min_z: f64,
+    max_z: f64,
+    max_ambient_occlusion: bool,
+    north_face_rotation: i32,
+    south_face_rotation: i32,
+    west_face_rotation: i32,
+    east_face_rotation: i32,
+    top_face_rotation: i32,
+    bottom_face_rotation: i32,
+    ambient_occlusion: bool,
+    vertex_brightness: [i32; 4],
+    vertex_r: [f32; 4],
+    vertex_g: [f32; 4],
+    vertex_b: [f32; 4],
+    /// Render types drawn from the approximation, reported once.
+    pub approximated: std::collections::BTreeSet<i32>,
+}
+
+/// Which neighbour the four vertex ambient-occlusion samples come from, per face (see the min-AO tesselator).
+#[derive(Clone, Copy)]
+struct Sample {
+    ao: f32,
+    light: i32,
+}
+
+impl<'a, V: BlockView> BlockRenderer<'a, V> {
+    pub fn new(world: &'a V, atlas: &'a Atlas, colors: &'a Colormaps, fancy: bool, ao_setting: i32) -> Self {
+        Self {
+            world,
+            atlas,
+            colors,
+            fancy,
+            ao_setting,
+            tess: Tesselator::new(),
+            forced_sprite: None,
+            render_flipped: false,
+            render_face_always: false,
+            min_x: 0.0,
+            max_x: 1.0,
+            min_y: 0.0,
+            max_y: 1.0,
+            min_z: 0.0,
+            max_z: 1.0,
+            max_ambient_occlusion: false,
+            north_face_rotation: 0,
+            south_face_rotation: 0,
+            west_face_rotation: 0,
+            east_face_rotation: 0,
+            top_face_rotation: 0,
+            bottom_face_rotation: 0,
+            ambient_occlusion: false,
+            vertex_brightness: [0; 4],
+            vertex_r: [0.0; 4],
+            vertex_g: [0.0; 4],
+            vertex_b: [0.0; 4],
+            approximated: Default::default(),
+        }
+    }
+
+    /// `setForcedSprite` / `clearForcedSprite` (the mining crack).
+    pub fn set_forced_sprite(&mut self, sprite: Option<&'a Sprite>) {
+        self.forced_sprite = sprite;
+    }
+
+    /// `renderMovingBlock`'s flag: every face is drawn (falling blocks, pistons).
+    pub fn set_render_face_always(&mut self, always: bool) {
+        self.render_face_always = always;
+    }
+
+    // ---- block attributes
+
+    /// `Block.isSolidRender()` of the block at a position (leaves: `!culling`, which fancy graphics toggle).
+    fn is_solid_render_at(&self, x: i32, y: i32, z: i32) -> bool {
+        self.is_solid_render_id(self.world.get_block(x, y, z))
+    }
+
+    fn is_solid_render_id(&self, id: i32) -> bool {
+        if id == 18 {
+            return !self.fancy;
+        }
+        info(id).is_some_and(|b| b.solid_render)
+    }
+
+    /// `WorldRegion.isSolidBlock`: `material.blocksMovement() && isCube()`.
+    fn is_solid_block(&self, x: i32, y: i32, z: i32) -> bool {
+        let id = self.world.get_block(x, y, z);
+        match info(id) {
+            Some(b) => material(id).props().blocks_movement && b.is_cube,
+            None => false,
+        }
+    }
+
+    /// `Block.getLightColor(world, x, y, z)`.
+    fn light_color(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.world.light_color(x, y, z, block::light(self.world.get_block(x, y, z)))
+    }
+
+    /// `Block.getAmbientOcclusionLight(world, x, y, z)`.
+    fn ao_light(&self, x: i32, y: i32, z: i32) -> f32 {
+        if self.is_solid_block(x, y, z) { 0.2 } else { 1.0 }
+    }
+
+    /// `Block.IS_TRANSLUCENT[world.getBlock(x, y, z)]`.
+    fn translucent(&self, x: i32, y: i32, z: i32) -> bool {
+        block::is_translucent(self.world.get_block(x, y, z))
+    }
+
+    fn material_at(&self, x: i32, y: i32, z: i32) -> Material {
+        material(self.world.get_block(x, y, z))
+    }
+
+    /// `getSprite(block, face, metadata)`, `missingno` where the block has none.
+    fn sprite(&self, id: i32, face: i32, meta: i32) -> &'a Sprite {
+        match info(id).and_then(|b| b.sprite(face, meta)) {
+            Some(n) => self.atlas.sprite(n),
+            None => self.atlas.missing(),
+        }
+    }
+
+    /// `getSprite(block, world, x, y, z, face)`: grass and mycelium show their snowed side under snow.
+    fn sprite_world(&self, id: i32, x: i32, y: i32, z: i32, face: i32) -> &'a Sprite {
+        if (id == 2 || id == 110) && face != 0 && face != 1 {
+            let above = self.material_at(x, y + 1, z);
+            if above == Material::SnowLayer || above == Material::Snow {
+                return self.atlas.sprite(if id == 2 { "grass_side_snowed" } else { "mycelium_side_snowed" });
+            }
+        }
+        self.sprite(id, face, self.world.get_metadata(x, y, z))
+    }
+
+    /// `Block.shouldRenderFace(world, x, y, z, face)` of the block `id` for its neighbour at (x, y, z).
+    fn should_render_face(&self, id: i32, x: i32, y: i32, z: i32, face: i32) -> bool {
+        let base = |s: &Self| -> bool {
+            if face == 0 && s.min_y > 0.0 {
+                true
+            } else if face == 1 && s.max_y < 1.0 {
+                true
+            } else if face == 2 && s.min_z > 0.0 {
+                true
+            } else if face == 3 && s.max_z < 1.0 {
+                true
+            } else if face == 4 && s.min_x > 0.0 {
+                true
+            } else if face == 5 && s.max_x < 1.0 {
+                true
+            } else {
+                !s.is_solid_render_at(x, y, z)
+            }
+        };
+        match id {
+            8 | 9 | 10 | 11 => {
+                let m = self.material_at(x, y, z);
+                if m == material(id) {
+                    false
+                } else if face == 1 {
+                    true
+                } else if m == Material::Ice {
+                    false
+                } else {
+                    base(self)
+                }
+            }
+            // TransparentBlock / TranslucentBlock without culling hide against their own kind (leaves cull when fancy)
+            20 => {
+                if self.world.get_block(x, y, z) == id { false } else { base(self) }
+            }
+            18 => {
+                if !self.fancy && self.world.get_block(x, y, z) == id { false } else { base(self) }
+            }
+            // IceBlock: the base rule with the face mirrored
+            79 => {
+                if self.world.get_block(x, y, z) == id {
+                    false
+                } else {
+                    let face = 1 - face;
+                    if face == 0 && self.min_y > 0.0 {
+                        true
+                    } else if face == 1 && self.max_y < 1.0 {
+                        true
+                    } else if face == 2 && self.min_z > 0.0 {
+                        true
+                    } else if face == 3 && self.max_z < 1.0 {
+                        true
+                    } else if face == 4 && self.min_x > 0.0 {
+                        true
+                    } else if face == 5 && self.max_x < 1.0 {
+                        true
+                    } else {
+                        !self.is_solid_render_at(x, y, z)
+                    }
+                }
+            }
+            44 | 126 => self.slab_should_render_face(id, x, y, z, face, base(self)),
+            78 | 171 => face == 1 || base(self),
+            85 | 113 | 107 | 154 | 145 | 122 => true,
+            139 => {
+                if face == 0 { base(self) } else { true }
+            }
+            101 | 102 => {
+                if self.world.get_block(x, y, z) == id { false } else { base(self) }
+            }
+            93 | 94 | 149 | 150 => face != 0 && face != 1,
+            119 => {
+                if face != 0 { false } else { base(self) }
+            }
+            90 => {
+                if self.world.get_block(x, y, z) == id {
+                    return false;
+                }
+                let at = |dx: i32, dz: i32| self.world.get_block(x + dx, y, z + dz) == id;
+                let var6 = at(-1, 0) && !at(-2, 0);
+                let var7 = at(1, 0) && !at(2, 0);
+                let var8 = at(0, -1) && !at(0, -2);
+                let var9 = at(0, 1) && !at(0, 2);
+                let var10 = var6 || var7;
+                let var11 = var8 || var9;
+                if var10 && face == 4 {
+                    true
+                } else if var10 && face == 5 {
+                    true
+                } else if var11 && face == 2 {
+                    true
+                } else {
+                    var11 && face == 3
+                }
+            }
+            _ => base(self),
+        }
+    }
+
+    /// `SlabBlock.shouldRenderFace` for a single slab.
+    fn slab_should_render_face(&self, id: i32, x: i32, y: i32, z: i32, face: i32, base: bool) -> bool {
+        if face != 1 && face != 0 && !base {
+            return false;
+        }
+        // the slab's own position: the neighbour stepped back by the opposite direction
+        let (ox, oy, oz) = match face {
+            0 => (0, 1, 0),
+            1 => (0, -1, 0),
+            2 => (0, 0, 1),
+            3 => (0, 0, -1),
+            4 => (1, 0, 0),
+            _ => (-1, 0, 0),
+        };
+        let (var6, var7, var8) = (x + ox, y + oy, z + oz);
+        let var9 = (self.world.get_metadata(var6, var7, var8) & 8) != 0;
+        let is_single = |b: i32| b == 44 || b == 126;
+        let _ = id;
+        if var9 {
+            if face == 0 {
+                true
+            } else if face == 1 && base {
+                true
+            } else {
+                !is_single(self.world.get_block(x, y, z)) || (self.world.get_metadata(x, y, z) & 8) == 0
+            }
+        } else if face == 1 {
+            true
+        } else if face == 0 && base {
+            true
+        } else {
+            !is_single(self.world.get_block(x, y, z)) || (self.world.get_metadata(x, y, z) & 8) != 0
+        }
+    }
+
+    /// `Block.getColorTint(world, x, y, z)`.
+    fn color_tint(&self, id: i32, x: i32, y: i32, z: i32) -> i32 {
+        let avg = |f: &dyn Fn(&'static Biome) -> i32| -> i32 {
+            let (mut r, mut g, mut b) = (0i32, 0i32, 0i32);
+            for var8 in -1..=1 {
+                for var9 in -1..=1 {
+                    let c = f(self.world.biome(x + var9, z + var8));
+                    r += (c & 0xFF0000) >> 16;
+                    g += (c & 0xFF00) >> 8;
+                    b += c & 0xFF;
+                }
+            }
+            (r / 9 & 0xFF) << 16 | (g / 9 & 0xFF) << 8 | b / 9 & 0xFF
+        };
+        match id {
+            2 => avg(&|b| self.colors.grass_color(b)),
+            18 => {
+                let meta = self.world.get_metadata(x, y, z);
+                if (meta & 3) == 1 {
+                    6396257
+                } else if (meta & 3) == 2 {
+                    8431445
+                } else {
+                    avg(&|b| self.colors.foliage_color(b))
+                }
+            }
+            31 => {
+                if self.world.get_metadata(x, y, z) == 0 { 16777215 } else { self.colors.grass_color(self.world.biome(x, z)) }
+            }
+            106 => self.colors.foliage_color(self.world.biome(x, z)),
+            111 => 2129968,
+            104 | 105 => {
+                let meta = self.world.get_metadata(x, y, z);
+                (meta * 32) << 16 | (255 - meta * 8) << 8 | meta * 4
+            }
+            55 => 8388608,
+            8 | 9 => avg(&|b| if b.id == 6 { 0xE0FFAE } else { 0xFFFFFF }),
+            _ => 16777215,
+        }
+    }
+
+    /// `block.updateShape(world, x, y, z)` then `prepare(block)`: the block's bounds for this position.
+    fn update_shape(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        let Some(b) = info(id) else { return };
+        let meta = self.world.get_metadata(x, y, z);
+        let f = |v: f32| v as f64;
+        let shape: [f64; 6] = match id {
+            78 => [0.0, 0.0, 0.0, 1.0, f((2 * (1 + (meta & 7))) as f32 / 16.0), 1.0],
+            44 | 126 => {
+                if meta & 8 != 0 { [0.0, 0.5, 0.0, 1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0, 1.0, 0.5, 1.0] }
+            }
+            43 | 125 => [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            171 => [0.0, 0.0, 0.0, 1.0, f(1.0 / 16.0), 1.0],
+            70 | 72 | 147 | 148 => {
+                let var3 = 0.0625f32;
+                if meta > 0 {
+                    [f(var3), 0.0, f(var3), f(1.0 - var3), f(0.03125), f(1.0 - var3)]
+                } else {
+                    [f(var3), 0.0, f(var3), f(1.0 - var3), f(0.0625), f(1.0 - var3)]
+                }
+            }
+            77 | 143 => {
+                let var2 = meta & 7;
+                let var3 = (meta & 8) > 0;
+                let (var4, var5, var6) = (0.375f32, 0.625f32, 0.1875f32);
+                let var7 = if var3 { 0.0625f32 } else { 0.125f32 };
+                match var2 {
+                    1 => [0.0, f(var4), f(0.5 - var6), f(var7), f(var5), f(0.5 + var6)],
+                    2 => [f(1.0 - var7), f(var4), f(0.5 - var6), 1.0, f(var5), f(0.5 + var6)],
+                    3 => [f(0.5 - var6), f(var4), 0.0, f(0.5 + var6), f(var5), f(var7)],
+                    4 => [f(0.5 - var6), f(var4), f(1.0 - var7), f(0.5 + var6), f(var5), 1.0],
+                    _ => b.shape,
+                }
+            }
+            96 => {
+                let var2 = 0.1875f32;
+                let mut s = if meta & 8 != 0 { [0.0, f(1.0 - var2), 0.0, 1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0, 1.0, f(var2), 1.0] };
+                if meta & 4 != 0 {
+                    s = match meta & 3 {
+                        0 => [0.0, 0.0, f(1.0 - var2), 1.0, 1.0, 1.0],
+                        1 => [0.0, 0.0, 0.0, 1.0, 1.0, f(var2)],
+                        2 => [f(1.0 - var2), 0.0, 0.0, 1.0, 1.0, 1.0],
+                        _ => [0.0, 0.0, 0.0, f(var2), 1.0, 1.0],
+                    };
+                }
+                s
+            }
+            92 => {
+                let var6 = 0.0625f32;
+                let var7 = (1 + meta * 2) as f32 / 16.0;
+                [f(var7), 0.0, f(var6), f(1.0 - var6), 0.5, f(1.0 - var6)]
+            }
+            151 => [0.0, 0.0, 0.0, 1.0, 0.375, 1.0],
+            119 => [0.0, 0.0, 0.0, 1.0, f(0.0625), 1.0],
+            54 | 146 => {
+                let same = |dx: i32, dz: i32| self.world.get_block(x + dx, y, z + dz) == id;
+                if same(0, -1) {
+                    [f(0.0625), 0.0, 0.0, f(0.9375), f(0.875), f(0.9375)]
+                } else if same(0, 1) {
+                    [f(0.0625), 0.0, f(0.0625), f(0.9375), f(0.875), 1.0]
+                } else if same(-1, 0) {
+                    [0.0, 0.0, f(0.0625), f(0.9375), f(0.875), f(0.9375)]
+                } else if same(1, 0) {
+                    [f(0.0625), 0.0, f(0.0625), 1.0, f(0.875), f(0.9375)]
+                } else {
+                    [f(0.0625), 0.0, f(0.0625), f(0.9375), f(0.875), f(0.9375)]
+                }
+            }
+            90 => {
+                if self.world.get_block(x - 1, y, z) != id && self.world.get_block(x + 1, y, z) != id {
+                    [f(0.5 - 0.125), 0.0, 0.0, f(0.5 + 0.125), 1.0, 1.0]
+                } else {
+                    [0.0, 0.0, f(0.5 - 0.125), 1.0, 1.0, f(0.5 + 0.125)]
+                }
+            }
+            65 => {
+                let var3 = 0.125f32;
+                match meta {
+                    2 => [0.0, 0.0, f(1.0 - var3), 1.0, 1.0, 1.0],
+                    3 => [0.0, 0.0, 0.0, 1.0, 1.0, f(var3)],
+                    4 => [f(1.0 - var3), 0.0, 0.0, 1.0, 1.0, 1.0],
+                    5 => [0.0, 0.0, 0.0, f(var3), 1.0, 1.0],
+                    _ => b.shape,
+                }
+            }
+            104 | 105 => {
+                let mut s = b.shape;
+                s[4] = f((meta * 2 + 2) as f32 / 16.0);
+                s
+            }
+            _ => b.shape,
+        };
+        self.prepare(shape[0], shape[1], shape[2], shape[3], shape[4], shape[5]);
+    }
+
+    /// `prepare(minX, minY, minZ, maxX, maxY, maxZ)`.
+    fn prepare(&mut self, min_x: f64, min_y: f64, min_z: f64, max_x: f64, max_y: f64, max_z: f64) {
+        self.min_x = min_x;
+        self.max_x = max_x;
+        self.min_y = min_y;
+        self.max_y = max_y;
+        self.min_z = min_z;
+        self.max_z = max_z;
+        self.max_ambient_occlusion = self.ao_setting >= 2
+            && (self.min_x > 0.0 || self.max_x < 1.0 || self.min_y > 0.0 || self.max_y < 1.0 || self.min_z > 0.0 || self.max_z < 1.0);
+    }
+
+    fn prepare_f(&mut self, min_x: f32, min_y: f64, min_z: f32, max_x: f32, max_y: f64, max_z: f32) {
+        self.prepare(min_x as f64, min_y, min_z as f64, max_x as f64, max_y, max_z as f64);
+    }
+
+    // ---- dispatch
+
+    /// `tesselateInWorld(block, x, y, z)`: whether anything was drawn.
+    pub fn tesselate_in_world(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let Some(b) = info(id) else { return false };
+        let var5 = b.render_type;
+        if var5 == -1 {
+            return false;
+        }
+        self.update_shape(id, x, y, z);
+        match var5 {
+            0 => self.tesselate_block(id, x, y, z),
+            4 => self.tesselate_liquid(id, x, y, z),
+            31 => self.tesselate_axis_block(id, x, y, z),
+            1 => self.tesselate_cross_world(id, x, y, z),
+            2 => self.tesselate_torch_world(id, x, y, z),
+            20 => self.tesselate_vine(id, x, y, z),
+            11 => self.tesselate_fence(id, x, y, z),
+            39 => self.tesselate_quartz(id, x, y, z),
+            13 => self.tesselate_cactus_world(id, x, y, z),
+            9 => self.tesselate_rail(id, x, y, z),
+            19 => self.tesselate_stem_world(id, x, y, z),
+            23 => self.tesselate_lily_pad(id, x, y, z),
+            6 => self.tesselate_plant_world(id, x, y, z),
+            8 => self.tesselate_ladder(id, x, y, z),
+            10 => self.tesselate_stairs(id, x, y, z),
+            other => self.tesselate_approximation(id, other, x, y, z),
+        }
+    }
+
+    /// `tesselateBlock(block, x, y, z)`.
+    fn tesselate_block(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let var5 = self.color_tint(id, x, y, z);
+        let var6 = (var5 >> 16 & 0xFF) as f32 / 255.0;
+        let var7 = (var5 >> 8 & 0xFF) as f32 / 255.0;
+        let var8 = (var5 & 0xFF) as f32 / 255.0;
+        if self.ao_setting == 0 || block::light(id) != 0 {
+            self.tesselate_without_ambient_occlusion(id, x, y, z, var6, var7, var8)
+        } else {
+            let partial = self.max_ambient_occlusion;
+            self.tesselate_with_ambient_occlusion(id, x, y, z, var6, var7, var8, partial)
+        }
+    }
+
+    fn tesselate_axis_block(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let var5 = self.world.get_metadata(x, y, z);
+        let var6 = var5 & 12;
+        if var6 == 4 {
+            self.north_face_rotation = 1;
+            self.south_face_rotation = 1;
+            self.top_face_rotation = 1;
+            self.bottom_face_rotation = 1;
+        } else if var6 == 8 {
+            self.west_face_rotation = 1;
+            self.east_face_rotation = 1;
+        }
+        let var7 = self.tesselate_block(id, x, y, z);
+        self.clear_rotations();
+        var7
+    }
+
+    fn tesselate_quartz(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let var5 = self.world.get_metadata(x, y, z);
+        if var5 == 3 {
+            self.north_face_rotation = 1;
+            self.south_face_rotation = 1;
+            self.top_face_rotation = 1;
+            self.bottom_face_rotation = 1;
+        } else if var5 == 4 {
+            self.west_face_rotation = 1;
+            self.east_face_rotation = 1;
+        }
+        let var6 = self.tesselate_block(id, x, y, z);
+        self.clear_rotations();
+        var6
+    }
+
+    fn clear_rotations(&mut self) {
+        self.west_face_rotation = 0;
+        self.north_face_rotation = 0;
+        self.south_face_rotation = 0;
+        self.east_face_rotation = 0;
+        self.top_face_rotation = 0;
+        self.bottom_face_rotation = 0;
+    }
+
+    // ---- the standard block
+
+    /// `tesselateWithoutAmbientOcclusion`.
+    fn tesselate_without_ambient_occlusion(&mut self, id: i32, x: i32, y: i32, z: i32, r: f32, g: f32, b: f32) -> bool {
+        self.ambient_occlusion = false;
+        let mut var9 = false;
+        let (var10, var11, var12, var13) = (0.5f32, 1.0f32, 0.8f32, 0.6f32);
+        let (var14, var15, var16) = (var11 * r, var11 * g, var11 * b);
+        let (mut var17, mut var18, mut var19) = (var10, var12, var13);
+        let (mut var20, mut var21, mut var22) = (var10, var12, var13);
+        let (mut var23, mut var24, mut var25) = (var10, var12, var13);
+        if id != 2 {
+            var17 *= r;
+            var18 *= r;
+            var19 *= r;
+            var20 *= g;
+            var21 *= g;
+            var22 *= g;
+            var23 *= b;
+            var24 *= b;
+            var25 *= b;
+        }
+        let var26 = self.light_color(x, y, z);
+        let (xd, yd, zd) = (x as f64, y as f64, z as f64);
+        if self.render_face_always || self.should_render_face(id, x, y - 1, z, 0) {
+            let l = if self.min_y > 0.0 { var26 } else { self.light_color(x, y - 1, z) };
+            self.tess.brightness(l);
+            self.tess.color_f3(var17, var20, var23);
+            let s = self.sprite_world(id, x, y, z, 0);
+            self.tesselate_bottom_face(xd, yd, zd, s);
+            var9 = true;
+        }
+        if self.render_face_always || self.should_render_face(id, x, y + 1, z, 1) {
+            let l = if self.max_y < 1.0 { var26 } else { self.light_color(x, y + 1, z) };
+            self.tess.brightness(l);
+            self.tess.color_f3(var14, var15, var16);
+            let s = self.sprite_world(id, x, y, z, 1);
+            self.tesselate_top_face(xd, yd, zd, s);
+            var9 = true;
+        }
+        if self.render_face_always || self.should_render_face(id, x, y, z - 1, 2) {
+            let l = if self.min_z > 0.0 { var26 } else { self.light_color(x, y, z - 1) };
+            self.tess.brightness(l);
+            self.tess.color_f3(var18, var21, var24);
+            let var28 = self.sprite_world(id, x, y, z, 2);
+            self.tesselate_north_face(xd, yd, zd, var28);
+            if self.fancy && var28.name == "grass_side" && self.forced_sprite.is_none() {
+                self.tess.color_f3(var18 * r, var21 * g, var24 * b);
+                let o = self.atlas.sprite("grass_side_overlay");
+                self.tesselate_north_face(xd, yd, zd, o);
+            }
+            var9 = true;
+        }
+        if self.render_face_always || self.should_render_face(id, x, y, z + 1, 3) {
+            let l = if self.max_z < 1.0 { var26 } else { self.light_color(x, y, z + 1) };
+            self.tess.brightness(l);
+            self.tess.color_f3(var18, var21, var24);
+            let var29 = self.sprite_world(id, x, y, z, 3);
+            self.tesselate_south_face(xd, yd, zd, var29);
+            if self.fancy && var29.name == "grass_side" && self.forced_sprite.is_none() {
+                self.tess.color_f3(var18 * r, var21 * g, var24 * b);
+                let o = self.atlas.sprite("grass_side_overlay");
+                self.tesselate_south_face(xd, yd, zd, o);
+            }
+            var9 = true;
+        }
+        if self.render_face_always || self.should_render_face(id, x - 1, y, z, 4) {
+            let l = if self.min_x > 0.0 { var26 } else { self.light_color(x - 1, y, z) };
+            self.tess.brightness(l);
+            self.tess.color_f3(var19, var22, var25);
+            let var30 = self.sprite_world(id, x, y, z, 4);
+            self.tesselate_west_face(xd, yd, zd, var30);
+            if self.fancy && var30.name == "grass_side" && self.forced_sprite.is_none() {
+                self.tess.color_f3(var19 * r, var22 * g, var25 * b);
+                let o = self.atlas.sprite("grass_side_overlay");
+                self.tesselate_west_face(xd, yd, zd, o);
+            }
+            var9 = true;
+        }
+        if self.render_face_always || self.should_render_face(id, x + 1, y, z, 5) {
+            let l = if self.max_x < 1.0 { var26 } else { self.light_color(x + 1, y, z) };
+            self.tess.brightness(l);
+            self.tess.color_f3(var19, var22, var25);
+            let var31 = self.sprite_world(id, x, y, z, 5);
+            self.tesselate_east_face(xd, yd, zd, var31);
+            if self.fancy && var31.name == "grass_side" && self.forced_sprite.is_none() {
+                self.tess.color_f3(var19 * r, var22 * g, var25 * b);
+                let o = self.atlas.sprite("grass_side_overlay");
+                self.tesselate_east_face(xd, yd, zd, o);
+            }
+            var9 = true;
+        }
+        var9
+    }
+
+    /// `interpolateLightColor`.
+    fn interpolate_light_color(&self, mut c1: i32, mut c2: i32, mut c3: i32, center: i32) -> i32 {
+        if c1 == 0 {
+            c1 = center;
+        }
+        if c2 == 0 {
+            c2 = center;
+        }
+        if c3 == 0 {
+            c3 = center;
+        }
+        (c1 + c2 + c3 + center) >> 2 & 16711935
+    }
+
+    /// `getVertexBrightness`.
+    fn get_vertex_brightness(&self, c1: i32, c2: i32, c3: i32, c4: i32, s1: f64, s2: f64, s3: f64, s4: f64) -> i32 {
+        let var13 = ((c1 >> 16 & 0xFF) as f64 * s1 + (c2 >> 16 & 0xFF) as f64 * s2 + (c3 >> 16 & 0xFF) as f64 * s3 + (c4 >> 16 & 0xFF) as f64 * s4) as i32 & 0xFF;
+        let var14 = ((c1 & 0xFF) as f64 * s1 + (c2 & 0xFF) as f64 * s2 + (c3 & 0xFF) as f64 * s3 + (c4 & 0xFF) as f64 * s4) as i32 & 0xFF;
+        var13 << 16 | var14
+    }
+
+    /// The light colour and ambient-occlusion light of a cell, as the AO tesselators sample them.
+    fn sample(&self, x: i32, y: i32, z: i32) -> Sample {
+        Sample { light: self.light_color(x, y, z), ao: self.ao_light(x, y, z) }
+    }
+
+    /// Sets the four vertex colours to `base * tint` (or `base` for grass sides and bottom) times the AO values.
+    fn set_vertex_colors(&mut self, tinted: bool, base: f32, r: f32, g: f32, b: f32, ao: [f32; 4]) {
+        let (cr, cg, cb) = if tinted { (r * base, g * base, b * base) } else { (base, base, base) };
+        for i in 0..4 {
+            self.vertex_r[i] = cr * ao[i];
+            self.vertex_g[i] = cg * ao[i];
+            self.vertex_b[i] = cb * ao[i];
+        }
+    }
+
+    fn multiply_vertex_colors(&mut self, r: f32, g: f32, b: f32) {
+        for i in 0..4 {
+            self.vertex_r[i] *= r;
+            self.vertex_g[i] *= g;
+            self.vertex_b[i] *= b;
+        }
+    }
+
+    /// `tesselateWithMinAmbientOcclusion` (`partial` false) and `tesselateWithMaxAmbientOcclusion` (`partial`
+    /// true: the side faces interpolate the corner values over the block's bounds).
+    fn tesselate_with_ambient_occlusion(&mut self, id: i32, x: i32, y: i32, z: i32, r: f32, g: f32, b: f32, partial: bool) -> bool {
+        self.ambient_occlusion = true;
+        let mut var8 = false;
+        let mut var13 = true;
+        let var14 = self.light_color(x, y, z);
+        self.tess.brightness(983055);
+        if self.sprite(id, 1, 0).name == "grass_top" {
+            var13 = false;
+        } else if self.forced_sprite.is_some() {
+            var13 = false;
+        }
+        let (xd, yd, zd) = (x as f64, y as f64, z as f64);
+
+        // bottom
+        if self.render_face_always || self.should_render_face(id, x, y - 1, z, 0) {
+            let yy = if self.min_y <= 0.0 { y - 1 } else { y };
+            let west = self.sample(x - 1, yy, z);
+            let north = self.sample(x, yy, z - 1);
+            let south = self.sample(x, yy, z + 1);
+            let east = self.sample(x + 1, yy, z);
+            let var16 = self.translucent(x + 1, y - 1, z);
+            let var17 = self.translucent(x - 1, y - 1, z);
+            let var18 = self.translucent(x, y - 1, z + 1);
+            let var19 = self.translucent(x, y - 1, z - 1);
+            let nw = if !var19 && !var17 { west } else { self.sample(x - 1, yy, z - 1) };
+            let sw = if !var18 && !var17 { west } else { self.sample(x - 1, yy, z + 1) };
+            let ne = if !var19 && !var16 { east } else { self.sample(x + 1, yy, z - 1) };
+            let se = if !var18 && !var16 { east } else { self.sample(x + 1, yy, z + 1) };
+            let mut var20 = var14;
+            if self.min_y <= 0.0 || !self.is_solid_render_at(x, y - 1, z) {
+                var20 = self.light_color(x, y - 1, z);
+            }
+            let var21 = self.ao_light(x, y - 1, z);
+            let var9 = (sw.ao + west.ao + south.ao + var21) / 4.0;
+            let var12 = (south.ao + var21 + se.ao + east.ao) / 4.0;
+            let var11 = (var21 + north.ao + east.ao + ne.ao) / 4.0;
+            let var10 = (west.ao + nw.ao + var21 + north.ao) / 4.0;
+            self.vertex_brightness[0] = self.interpolate_light_color(sw.light, west.light, south.light, var20);
+            self.vertex_brightness[3] = self.interpolate_light_color(south.light, se.light, east.light, var20);
+            self.vertex_brightness[2] = self.interpolate_light_color(north.light, east.light, ne.light, var20);
+            self.vertex_brightness[1] = self.interpolate_light_color(west.light, nw.light, north.light, var20);
+            self.set_vertex_colors(var13, 0.5, r, g, b, [var9, var10, var11, var12]);
+            let s = self.sprite_world(id, x, y, z, 0);
+            self.tesselate_bottom_face(xd, yd, zd, s);
+            var8 = true;
+        }
+
+        // top
+        if self.render_face_always || self.should_render_face(id, x, y + 1, z, 1) {
+            let yy = if self.max_y >= 1.0 { y + 1 } else { y };
+            let west = self.sample(x - 1, yy, z);
+            let east = self.sample(x + 1, yy, z);
+            let north = self.sample(x, yy, z - 1);
+            let south = self.sample(x, yy, z + 1);
+            let var47 = self.translucent(x + 1, y + 1, z);
+            let var52 = self.translucent(x - 1, y + 1, z);
+            let var57 = self.translucent(x, y + 1, z + 1);
+            let var62 = self.translucent(x, y + 1, z - 1);
+            let nw = if !var62 && !var52 { west } else { self.sample(x - 1, yy, z - 1) };
+            let ne = if !var62 && !var47 { east } else { self.sample(x + 1, yy, z - 1) };
+            let sw = if !var57 && !var52 { west } else { self.sample(x - 1, yy, z + 1) };
+            let se = if !var57 && !var47 { east } else { self.sample(x + 1, yy, z + 1) };
+            let mut var67 = var14;
+            if self.max_y >= 1.0 || !self.is_solid_render_at(x, y + 1, z) {
+                var67 = self.light_color(x, y + 1, z);
+            }
+            let var72 = self.ao_light(x, y + 1, z);
+            let var12 = (sw.ao + west.ao + south.ao + var72) / 4.0;
+            let var9 = (south.ao + var72 + se.ao + east.ao) / 4.0;
+            let var10 = (var72 + north.ao + east.ao + ne.ao) / 4.0;
+            let var11 = (west.ao + nw.ao + var72 + north.ao) / 4.0;
+            self.vertex_brightness[3] = self.interpolate_light_color(sw.light, west.light, south.light, var67);
+            self.vertex_brightness[0] = self.interpolate_light_color(south.light, se.light, east.light, var67);
+            self.vertex_brightness[1] = self.interpolate_light_color(north.light, east.light, ne.light, var67);
+            self.vertex_brightness[2] = self.interpolate_light_color(west.light, nw.light, north.light, var67);
+            self.set_vertex_colors(true, 1.0, r, g, b, [var9, var10, var11, var12]);
+            let s = self.sprite_world(id, x, y, z, 1);
+            self.tesselate_top_face(xd, yd, zd, s);
+            var8 = true;
+        }
+
+        // north
+        if self.render_face_always || self.should_render_face(id, x, y, z - 1, 2) {
+            let zz = if self.min_z <= 0.0 { z - 1 } else { z };
+            let west = self.sample(x - 1, y, zz);
+            let bottom = self.sample(x, y - 1, zz);
+            let top = self.sample(x, y + 1, zz);
+            let east = self.sample(x + 1, y, zz);
+            let var48 = self.translucent(x + 1, y, z - 1);
+            let var53 = self.translucent(x - 1, y, z - 1);
+            let var58 = self.translucent(x, y + 1, z - 1);
+            let var63 = self.translucent(x, y - 1, z - 1);
+            let bw = if !var53 && !var63 { west } else { self.sample(x - 1, y - 1, zz) };
+            let tw = if !var53 && !var58 { west } else { self.sample(x - 1, y + 1, zz) };
+            let be = if !var48 && !var63 { east } else { self.sample(x + 1, y - 1, zz) };
+            let te = if !var48 && !var58 { east } else { self.sample(x + 1, y + 1, zz) };
+            let mut var68 = var14;
+            if self.min_z <= 0.0 || !self.is_solid_render_at(x, y, z - 1) {
+                var68 = self.light_color(x, y, z - 1);
+            }
+            let var73 = self.ao_light(x, y, z - 1);
+            let c0 = (west.ao + tw.ao + var73 + top.ao) / 4.0;
+            let c1 = (var73 + top.ao + east.ao + te.ao) / 4.0;
+            let c2 = (bottom.ao + var73 + be.ao + east.ao) / 4.0;
+            let c3 = (bw.ao + west.ao + bottom.ao + var73) / 4.0;
+            let l0 = self.interpolate_light_color(west.light, tw.light, top.light, var68);
+            let l1 = self.interpolate_light_color(top.light, east.light, te.light, var68);
+            let l2 = self.interpolate_light_color(bottom.light, be.light, east.light, var68);
+            let l3 = self.interpolate_light_color(bw.light, west.light, bottom.light, var68);
+            let ao;
+            if partial {
+                let (min_x, max_x, min_y, max_y) = (self.min_x, self.max_x, self.min_y, self.max_y);
+                ao = [
+                    (c0 as f64 * max_y * (1.0 - min_x) + c1 as f64 * min_y * min_x + c2 as f64 * (1.0 - max_y) * min_x + c3 as f64 * (1.0 - max_y) * (1.0 - min_x)) as f32,
+                    (c0 as f64 * max_y * (1.0 - max_x) + c1 as f64 * max_y * max_x + c2 as f64 * (1.0 - max_y) * max_x + c3 as f64 * (1.0 - max_y) * (1.0 - max_x)) as f32,
+                    (c0 as f64 * min_y * (1.0 - max_x) + c1 as f64 * min_y * max_x + c2 as f64 * (1.0 - min_y) * max_x + c3 as f64 * (1.0 - min_y) * (1.0 - max_x)) as f32,
+                    (c0 as f64 * min_y * (1.0 - min_x) + c1 as f64 * min_y * min_x + c2 as f64 * (1.0 - min_y) * min_x + c3 as f64 * (1.0 - min_y) * (1.0 - min_x)) as f32,
+                ];
+                self.vertex_brightness[0] = self.get_vertex_brightness(l0, l1, l2, l3, max_y * (1.0 - min_x), max_y * min_x, (1.0 - max_y) * min_x, (1.0 - max_y) * (1.0 - min_x));
+                self.vertex_brightness[1] = self.get_vertex_brightness(l0, l1, l2, l3, max_y * (1.0 - max_x), max_y * max_x, (1.0 - max_y) * max_x, (1.0 - max_y) * (1.0 - max_x));
+                self.vertex_brightness[2] = self.get_vertex_brightness(l0, l1, l2, l3, min_y * (1.0 - max_x), min_y * max_x, (1.0 - min_y) * max_x, (1.0 - min_y) * (1.0 - max_x));
+                self.vertex_brightness[3] = self.get_vertex_brightness(l0, l1, l2, l3, min_y * (1.0 - min_x), min_y * min_x, (1.0 - min_y) * min_x, (1.0 - min_y) * (1.0 - min_x));
+            } else {
+                ao = [c0, c1, c2, c3];
+                self.vertex_brightness = [l0, l1, l2, l3];
+            }
+            self.set_vertex_colors(var13, 0.8, r, g, b, ao);
+            let var22 = self.sprite_world(id, x, y, z, 2);
+            self.tesselate_north_face(xd, yd, zd, var22);
+            if self.fancy && var22.name == "grass_side" && self.forced_sprite.is_none() {
+                self.multiply_vertex_colors(r, g, b);
+                let o = self.atlas.sprite("grass_side_overlay");
+                self.tesselate_north_face(xd, yd, zd, o);
+            }
+            var8 = true;
+        }
+
+        // south
+        if self.render_face_always || self.should_render_face(id, x, y, z + 1, 3) {
+            let zz = if self.max_z >= 1.0 { z + 1 } else { z };
+            let west = self.sample(x - 1, y, zz);
+            let east = self.sample(x + 1, y, zz);
+            let bottom = self.sample(x, y - 1, zz);
+            let top = self.sample(x, y + 1, zz);
+            let var49 = self.translucent(x + 1, y, z + 1);
+            let var54 = self.translucent(x - 1, y, z + 1);
+            let var59 = self.translucent(x, y + 1, z + 1);
+            let var64 = self.translucent(x, y - 1, z + 1);
+            let bw = if !var54 && !var64 { west } else { self.sample(x - 1, y - 1, zz) };
+            let tw = if !var54 && !var59 { west } else { self.sample(x - 1, y + 1, zz) };
+            let be = if !var49 && !var64 { east } else { self.sample(x + 1, y - 1, zz) };
+            let te = if !var49 && !var59 { east } else { self.sample(x + 1, y + 1, zz) };
+            let mut var69 = var14;
+            if self.max_z >= 1.0 || !self.is_solid_render_at(x, y, z + 1) {
+                var69 = self.light_color(x, y, z + 1);
+            }
+            let var74 = self.ao_light(x, y, z + 1);
+            let c0 = (west.ao + tw.ao + var74 + top.ao) / 4.0;
+            let c1 = (var74 + top.ao + east.ao + te.ao) / 4.0;
+            let c2 = (bottom.ao + var74 + be.ao + east.ao) / 4.0;
+            let c3 = (bw.ao + west.ao + bottom.ao + var74) / 4.0;
+            let l0 = self.interpolate_light_color(west.light, tw.light, top.light, var69);
+            let l1 = self.interpolate_light_color(top.light, east.light, te.light, var69);
+            let l2 = self.interpolate_light_color(bottom.light, be.light, east.light, var69);
+            let l3 = self.interpolate_light_color(bw.light, west.light, bottom.light, var69);
+            let ao;
+            if partial {
+                let (min_x, max_x, min_y, max_y) = (self.min_x, self.max_x, self.min_y, self.max_y);
+                ao = [
+                    (c0 as f64 * max_y * (1.0 - min_x) + c1 as f64 * max_y * min_x + c2 as f64 * (1.0 - max_y) * min_x + c3 as f64 * (1.0 - max_y) * (1.0 - min_x)) as f32,
+                    (c0 as f64 * min_y * (1.0 - min_x) + c1 as f64 * min_y * min_x + c2 as f64 * (1.0 - min_y) * min_x + c3 as f64 * (1.0 - min_y) * (1.0 - min_x)) as f32,
+                    (c0 as f64 * min_y * (1.0 - max_x) + c1 as f64 * min_y * max_x + c2 as f64 * (1.0 - min_y) * max_x + c3 as f64 * (1.0 - min_y) * (1.0 - max_x)) as f32,
+                    (c0 as f64 * max_y * (1.0 - max_x) + c1 as f64 * max_y * max_x + c2 as f64 * (1.0 - max_y) * max_x + c3 as f64 * (1.0 - max_y) * (1.0 - max_x)) as f32,
+                ];
+                self.vertex_brightness[0] = self.get_vertex_brightness(l0, l3, l2, l1, max_y * (1.0 - min_x), (1.0 - max_y) * (1.0 - min_x), (1.0 - max_y) * min_x, max_y * min_x);
+                self.vertex_brightness[1] = self.get_vertex_brightness(l0, l3, l2, l1, min_y * (1.0 - min_x), (1.0 - min_y) * (1.0 - min_x), (1.0 - min_y) * min_x, min_y * min_x);
+                self.vertex_brightness[2] = self.get_vertex_brightness(l0, l3, l2, l1, min_y * (1.0 - max_x), (1.0 - min_y) * (1.0 - max_x), (1.0 - min_y) * max_x, min_y * max_x);
+                self.vertex_brightness[3] = self.get_vertex_brightness(l0, l3, l2, l1, max_y * (1.0 - max_x), (1.0 - max_y) * (1.0 - max_x), (1.0 - max_y) * max_x, max_y * max_x);
+            } else {
+                // vertex 1 west-top, 4 east-top, 3 east-bottom, 2 west-bottom
+                ao = [c0, c3, c2, c1];
+                self.vertex_brightness = [l0, l3, l2, l1];
+            }
+            self.set_vertex_colors(var13, 0.8, r, g, b, ao);
+            let var77 = self.sprite_world(id, x, y, z, 3);
+            self.tesselate_south_face(xd, yd, zd, var77);
+            if self.fancy && var77.name == "grass_side" && self.forced_sprite.is_none() {
+                self.multiply_vertex_colors(r, g, b);
+                let o = self.atlas.sprite("grass_side_overlay");
+                self.tesselate_south_face(xd, yd, zd, o);
+            }
+            var8 = true;
+        }
+
+        // west
+        if self.render_face_always || self.should_render_face(id, x - 1, y, z, 4) {
+            let xx = if self.min_x <= 0.0 { x - 1 } else { x };
+            let bottom = self.sample(xx, y - 1, z);
+            let north = self.sample(xx, y, z - 1);
+            let south = self.sample(xx, y, z + 1);
+            let top = self.sample(xx, y + 1, z);
+            let var50 = self.translucent(x - 1, y + 1, z);
+            let var55 = self.translucent(x - 1, y - 1, z);
+            let var60 = self.translucent(x - 1, y, z - 1);
+            let var65 = self.translucent(x - 1, y, z + 1);
+            let bn = if !var60 && !var55 { north } else { self.sample(xx, y - 1, z - 1) };
+            let bs = if !var65 && !var55 { south } else { self.sample(xx, y - 1, z + 1) };
+            let tn = if !var60 && !var50 { north } else { self.sample(xx, y + 1, z - 1) };
+            let ts = if !var65 && !var50 { south } else { self.sample(xx, y + 1, z + 1) };
+            let mut var70 = var14;
+            if self.min_x <= 0.0 || !self.is_solid_render_at(x - 1, y, z) {
+                var70 = self.light_color(x - 1, y, z);
+            }
+            let var75 = self.ao_light(x - 1, y, z);
+            let c87 = (bottom.ao + bs.ao + var75 + south.ao) / 4.0;
+            let c92 = (var75 + south.ao + top.ao + ts.ao) / 4.0;
+            let c95 = (north.ao + var75 + tn.ao + top.ao) / 4.0;
+            let c98 = (bn.ao + bottom.ao + north.ao + var75) / 4.0;
+            let l101 = self.interpolate_light_color(bottom.light, bs.light, south.light, var70);
+            let l104 = self.interpolate_light_color(south.light, top.light, ts.light, var70);
+            let l107 = self.interpolate_light_color(north.light, tn.light, top.light, var70);
+            let l110 = self.interpolate_light_color(bn.light, bottom.light, north.light, var70);
+            let ao;
+            if partial {
+                let (min_y, max_y, min_z, max_z) = (self.min_y, self.max_y, self.min_z, self.max_z);
+                ao = [
+                    (c92 as f64 * max_y * max_z + c95 as f64 * max_y * (1.0 - max_z) + c98 as f64 * (1.0 - max_y) * (1.0 - max_z) + c87 as f64 * (1.0 - max_y) * max_z) as f32,
+                    (c92 as f64 * max_y * min_z + c95 as f64 * max_y * (1.0 - min_z) + c98 as f64 * (1.0 - max_y) * (1.0 - min_z) + c87 as f64 * (1.0 - max_y) * min_z) as f32,
+                    (c92 as f64 * min_y * min_z + c95 as f64 * min_y * (1.0 - min_z) + c98 as f64 * (1.0 - min_y) * (1.0 - min_z) + c87 as f64 * (1.0 - min_y) * min_z) as f32,
+                    (c92 as f64 * min_y * max_z + c95 as f64 * min_y * (1.0 - max_z) + c98 as f64 * (1.0 - min_y) * (1.0 - max_z) + c87 as f64 * (1.0 - min_y) * max_z) as f32,
+                ];
+                self.vertex_brightness[0] = self.get_vertex_brightness(l104, l107, l110, l101, max_y * max_z, max_y * (1.0 - max_z), (1.0 - max_y) * (1.0 - max_z), (1.0 - max_y) * max_z);
+                self.vertex_brightness[1] = self.get_vertex_brightness(l104, l107, l110, l101, max_y * min_z, max_y * (1.0 - min_z), (1.0 - max_y) * (1.0 - min_z), (1.0 - max_y) * min_z);
+                self.vertex_brightness[2] = self.get_vertex_brightness(l104, l107, l110, l101, min_y * min_z, min_y * (1.0 - min_z), (1.0 - min_y) * (1.0 - min_z), (1.0 - min_y) * min_z);
+                self.vertex_brightness[3] = self.get_vertex_brightness(l104, l107, l110, l101, min_y * max_z, min_y * (1.0 - max_z), (1.0 - min_y) * (1.0 - max_z), (1.0 - min_y) * max_z);
+            } else {
+                // var12 = bottom-south, var9 = top-south, var10 = top-north, var11 = bottom-north
+                ao = [c92, c95, c98, c87];
+                self.vertex_brightness = [l104, l107, l110, l101];
+            }
+            self.set_vertex_colors(var13, 0.6, r, g, b, ao);
+            let var78 = self.sprite_world(id, x, y, z, 4);
+            self.tesselate_west_face(xd, yd, zd, var78);
+            if self.fancy && var78.name == "grass_side" && self.forced_sprite.is_none() {
+                self.multiply_vertex_colors(r, g, b);
+                let o = self.atlas.sprite("grass_side_overlay");
+                self.tesselate_west_face(xd, yd, zd, o);
+            }
+            var8 = true;
+        }
+
+        // east
+        if self.render_face_always || self.should_render_face(id, x + 1, y, z, 5) {
+            let xx = if self.max_x >= 1.0 { x + 1 } else { x };
+            let bottom = self.sample(xx, y - 1, z);
+            let north = self.sample(xx, y, z - 1);
+            let south = self.sample(xx, y, z + 1);
+            let top = self.sample(xx, y + 1, z);
+            let var51 = self.translucent(x + 1, y + 1, z);
+            let var56 = self.translucent(x + 1, y - 1, z);
+            let var61 = self.translucent(x + 1, y, z + 1);
+            let var66 = self.translucent(x + 1, y, z - 1);
+            let bn = if !var56 && !var66 { north } else { self.sample(xx, y - 1, z - 1) };
+            let bs = if !var56 && !var61 { south } else { self.sample(xx, y - 1, z + 1) };
+            let tn = if !var51 && !var66 { north } else { self.sample(xx, y + 1, z - 1) };
+            let ts = if !var51 && !var61 { south } else { self.sample(xx, y + 1, z + 1) };
+            let mut var71 = var14;
+            if self.max_x >= 1.0 || !self.is_solid_render_at(x + 1, y, z) {
+                var71 = self.light_color(x + 1, y, z);
+            }
+            let var76 = self.ao_light(x + 1, y, z);
+            let c89 = (bottom.ao + bs.ao + var76 + south.ao) / 4.0;
+            let c93 = (bn.ao + bottom.ao + north.ao + var76) / 4.0;
+            let c96 = (north.ao + var76 + tn.ao + top.ao) / 4.0;
+            let c99 = (var76 + south.ao + top.ao + ts.ao) / 4.0;
+            let l102 = self.interpolate_light_color(bottom.light, bs.light, south.light, var71);
+            let l105 = self.interpolate_light_color(south.light, top.light, ts.light, var71);
+            let l108 = self.interpolate_light_color(north.light, tn.light, top.light, var71);
+            let l111 = self.interpolate_light_color(bn.light, bottom.light, north.light, var71);
+            let ao;
+            if partial {
+                let (min_y, max_y, min_z, max_z) = (self.min_y, self.max_y, self.min_z, self.max_z);
+                ao = [
+                    (c89 as f64 * (1.0 - min_y) * max_z + c93 as f64 * (1.0 - min_y) * (1.0 - max_z) + c96 as f64 * min_y * (1.0 - max_z) + c99 as f64 * min_y * max_z) as f32,
+                    (c89 as f64 * (1.0 - min_y) * min_z + c93 as f64 * (1.0 - min_y) * (1.0 - min_z) + c96 as f64 * min_y * (1.0 - min_z) + c99 as f64 * min_y * min_z) as f32,
+                    (c89 as f64 * (1.0 - max_y) * min_z + c93 as f64 * (1.0 - max_y) * (1.0 - min_z) + c96 as f64 * max_y * (1.0 - min_z) + c99 as f64 * max_y * min_z) as f32,
+                    (c89 as f64 * (1.0 - max_y) * max_z + c93 as f64 * (1.0 - max_y) * (1.0 - max_z) + c96 as f64 * max_y * (1.0 - max_z) + c99 as f64 * max_y * max_z) as f32,
+                ];
+                self.vertex_brightness[0] = self.get_vertex_brightness(l102, l111, l108, l105, (1.0 - min_y) * max_z, (1.0 - min_y) * (1.0 - max_z), min_y * (1.0 - max_z), min_y * max_z);
+                self.vertex_brightness[1] = self.get_vertex_brightness(l102, l111, l108, l105, (1.0 - min_y) * min_z, (1.0 - min_y) * (1.0 - min_z), min_y * (1.0 - min_z), min_y * min_z);
+                self.vertex_brightness[2] = self.get_vertex_brightness(l102, l111, l108, l105, (1.0 - max_y) * min_z, (1.0 - max_y) * (1.0 - min_z), max_y * (1.0 - min_z), max_y * min_z);
+                self.vertex_brightness[3] = self.get_vertex_brightness(l102, l111, l108, l105, (1.0 - max_y) * max_z, (1.0 - max_y) * (1.0 - max_z), max_y * (1.0 - max_z), max_y * max_z);
+            } else {
+                ao = [c89, c93, c96, c99];
+                self.vertex_brightness = [l102, l111, l108, l105];
+            }
+            self.set_vertex_colors(var13, 0.6, r, g, b, ao);
+            let var79 = self.sprite_world(id, x, y, z, 5);
+            self.tesselate_east_face(xd, yd, zd, var79);
+            if self.fancy && var79.name == "grass_side" && self.forced_sprite.is_none() {
+                self.multiply_vertex_colors(r, g, b);
+                let o = self.atlas.sprite("grass_side_overlay");
+                self.tesselate_east_face(xd, yd, zd, o);
+            }
+            var8 = true;
+        }
+
+        self.ambient_occlusion = false;
+        var8
+    }
+
+    // ---- faces
+
+    fn forced_or<'s>(&self, sprite: &'s Sprite) -> &'s Sprite
+    where
+        'a: 's,
+    {
+        match self.forced_sprite {
+            Some(f) => f,
+            None => sprite,
+        }
+    }
+
+    fn emit(&mut self, i: usize, x: f64, y: f64, z: f64, u: f64, v: f64) {
+        if self.ambient_occlusion {
+            self.tess.color_f3(self.vertex_r[i], self.vertex_g[i], self.vertex_b[i]);
+            self.tess.brightness(self.vertex_brightness[i]);
+        }
+        self.tess.vertex_uv(x, y, z, u, v);
+    }
+
+    /// `tesselateBottomFace`.
+    pub fn tesselate_bottom_face(&mut self, x: f64, y: f64, z: f64, sprite: &Sprite) {
+        let sprite = self.forced_or(sprite);
+        let mut var10 = sprite.get_u(self.min_x * 16.0) as f64;
+        let mut var12 = sprite.get_u(self.max_x * 16.0) as f64;
+        let mut var14 = sprite.get_v(self.min_z * 16.0) as f64;
+        let mut var16 = sprite.get_v(self.max_z * 16.0) as f64;
+        if self.min_x < 0.0 || self.max_x > 1.0 {
+            var10 = sprite.u_min() as f64;
+            var12 = sprite.u_max() as f64;
+        }
+        if self.min_z < 0.0 || self.max_z > 1.0 {
+            var14 = sprite.v_min() as f64;
+            var16 = sprite.v_max() as f64;
+        }
+        let mut var18 = var12;
+        let mut var20 = var10;
+        let mut var22 = var14;
+        let mut var24 = var16;
+        if self.bottom_face_rotation == 2 {
+            var10 = sprite.get_u(self.min_z * 16.0) as f64;
+            var14 = sprite.get_v(16.0 - self.max_x * 16.0) as f64;
+            var12 = sprite.get_u(self.max_z * 16.0) as f64;
+            var16 = sprite.get_v(16.0 - self.min_x * 16.0) as f64;
+            var22 = var14;
+            var24 = var16;
+            var18 = var10;
+            var20 = var12;
+            var14 = var16;
+            var16 = var22;
+        } else if self.bottom_face_rotation == 1 {
+            var10 = sprite.get_u(16.0 - self.max_z * 16.0) as f64;
+            var14 = sprite.get_v(self.min_x * 16.0) as f64;
+            var12 = sprite.get_u(16.0 - self.min_z * 16.0) as f64;
+            var16 = sprite.get_v(self.max_x * 16.0) as f64;
+            var18 = var12;
+            var20 = var10;
+            var10 = var18;
+            var12 = var20;
+            var22 = var16;
+            var24 = var14;
+        } else if self.bottom_face_rotation == 3 {
+            var10 = sprite.get_u(16.0 - self.min_x * 16.0) as f64;
+            var12 = sprite.get_u(16.0 - self.max_x * 16.0) as f64;
+            var14 = sprite.get_v(16.0 - self.min_z * 16.0) as f64;
+            var16 = sprite.get_v(16.0 - self.max_z * 16.0) as f64;
+            var18 = var12;
+            var20 = var10;
+            var22 = var14;
+            var24 = var16;
+        }
+        let var26 = x + self.min_x;
+        let var28 = x + self.max_x;
+        let var30 = y + self.min_y;
+        let var32 = z + self.min_z;
+        let var34 = z + self.max_z;
+        self.emit(0, var26, var30, var34, var20, var24);
+        self.emit(1, var26, var30, var32, var10, var14);
+        self.emit(2, var28, var30, var32, var18, var22);
+        self.emit(3, var28, var30, var34, var12, var16);
+    }
+
+    /// `tesselateTopFace`.
+    pub fn tesselate_top_face(&mut self, x: f64, y: f64, z: f64, sprite: &Sprite) {
+        let sprite = self.forced_or(sprite);
+        let mut var10 = sprite.get_u(self.min_x * 16.0) as f64;
+        let mut var12 = sprite.get_u(self.max_x * 16.0) as f64;
+        let mut var14 = sprite.get_v(self.min_z * 16.0) as f64;
+        let mut var16 = sprite.get_v(self.max_z * 16.0) as f64;
+        if self.min_x < 0.0 || self.max_x > 1.0 {
+            var10 = sprite.u_min() as f64;
+            var12 = sprite.u_max() as f64;
+        }
+        if self.min_z < 0.0 || self.max_z > 1.0 {
+            var14 = sprite.v_min() as f64;
+            var16 = sprite.v_max() as f64;
+        }
+        let mut var18 = var12;
+        let mut var20 = var10;
+        let mut var22 = var14;
+        let mut var24 = var16;
+        if self.top_face_rotation == 1 {
+            var10 = sprite.get_u(self.min_z * 16.0) as f64;
+            var14 = sprite.get_v(16.0 - self.max_x * 16.0) as f64;
+            var12 = sprite.get_u(self.max_z * 16.0) as f64;
+            var16 = sprite.get_v(16.0 - self.min_x * 16.0) as f64;
+            var22 = var14;
+            var24 = var16;
+            var18 = var10;
+            var20 = var12;
+            var14 = var16;
+            var16 = var22;
+        } else if self.top_face_rotation == 2 {
+            var10 = sprite.get_u(16.0 - self.max_z * 16.0) as f64;
+            var14 = sprite.get_v(self.min_x * 16.0) as f64;
+            var12 = sprite.get_u(16.0 - self.min_z * 16.0) as f64;
+            var16 = sprite.get_v(self.max_x * 16.0) as f64;
+            var18 = var12;
+            var20 = var10;
+            var10 = var18;
+            var12 = var20;
+            var22 = var16;
+            var24 = var14;
+        } else if self.top_face_rotation == 3 {
+            var10 = sprite.get_u(16.0 - self.min_x * 16.0) as f64;
+            var12 = sprite.get_u(16.0 - self.max_x * 16.0) as f64;
+            var14 = sprite.get_v(16.0 - self.min_z * 16.0) as f64;
+            var16 = sprite.get_v(16.0 - self.max_z * 16.0) as f64;
+            var18 = var12;
+            var20 = var10;
+            var22 = var14;
+            var24 = var16;
+        }
+        let var26 = x + self.min_x;
+        let var28 = x + self.max_x;
+        let var30 = y + self.max_y;
+        let var32 = z + self.min_z;
+        let var34 = z + self.max_z;
+        self.emit(0, var28, var30, var34, var12, var16);
+        self.emit(1, var28, var30, var32, var18, var22);
+        self.emit(2, var26, var30, var32, var10, var14);
+        self.emit(3, var26, var30, var34, var20, var24);
+    }
+
+    /// `tesselateNorthFace`.
+    pub fn tesselate_north_face(&mut self, x: f64, y: f64, z: f64, sprite: &Sprite) {
+        let sprite = self.forced_or(sprite);
+        let mut var10 = sprite.get_u(self.min_x * 16.0) as f64;
+        let mut var12 = sprite.get_u(self.max_x * 16.0) as f64;
+        let mut var14 = sprite.get_v(16.0 - self.max_y * 16.0) as f64;
+        let mut var16 = sprite.get_v(16.0 - self.min_y * 16.0) as f64;
+        if self.render_flipped {
+            std::mem::swap(&mut var10, &mut var12);
+        }
+        if self.min_x < 0.0 || self.max_x > 1.0 {
+            var10 = sprite.u_min() as f64;
+            var12 = sprite.u_max() as f64;
+        }
+        if self.min_y < 0.0 || self.max_y > 1.0 {
+            var14 = sprite.v_min() as f64;
+            var16 = sprite.v_max() as f64;
+        }
+        let mut var40 = var12;
+        let mut var20 = var10;
+        let mut var22 = var14;
+        let mut var24 = var16;
+        if self.north_face_rotation == 2 {
+            var10 = sprite.get_u(self.min_y * 16.0) as f64;
+            var14 = sprite.get_v(16.0 - self.min_x * 16.0) as f64;
+            var12 = sprite.get_u(self.max_y * 16.0) as f64;
+            var16 = sprite.get_v(16.0 - self.max_x * 16.0) as f64;
+            var22 = var14;
+            var24 = var16;
+            var40 = var10;
+            var20 = var12;
+            var14 = var16;
+            var16 = var22;
+        } else if self.north_face_rotation == 1 {
+            var10 = sprite.get_u(16.0 - self.max_y * 16.0) as f64;
+            var14 = sprite.get_v(self.max_x * 16.0) as f64;
+            var12 = sprite.get_u(16.0 - self.min_y * 16.0) as f64;
+            var16 = sprite.get_v(self.min_x * 16.0) as f64;
+            var40 = var12;
+            var20 = var10;
+            var10 = var40;
+            var12 = var20;
+            var22 = var16;
+            var24 = var14;
+        } else if self.north_face_rotation == 3 {
+            var10 = sprite.get_u(16.0 - self.min_x * 16.0) as f64;
+            var12 = sprite.get_u(16.0 - self.max_x * 16.0) as f64;
+            var14 = sprite.get_v(self.max_y * 16.0) as f64;
+            var16 = sprite.get_v(self.min_y * 16.0) as f64;
+            var40 = var12;
+            var20 = var10;
+            var22 = var14;
+            var24 = var16;
+        }
+        let var26 = x + self.min_x;
+        let var28 = x + self.max_x;
+        let var30 = y + self.min_y;
+        let var32 = y + self.max_y;
+        let var34 = z + self.min_z;
+        self.emit(0, var26, var32, var34, var40, var22);
+        self.emit(1, var28, var32, var34, var10, var14);
+        self.emit(2, var28, var30, var34, var20, var24);
+        self.emit(3, var26, var30, var34, var12, var16);
+    }
+
+    /// `tesselateSouthFace`.
+    pub fn tesselate_south_face(&mut self, x: f64, y: f64, z: f64, sprite: &Sprite) {
+        let sprite = self.forced_or(sprite);
+        let mut var10 = sprite.get_u(self.min_x * 16.0) as f64;
+        let mut var12 = sprite.get_u(self.max_x * 16.0) as f64;
+        let mut var14 = sprite.get_v(16.0 - self.max_y * 16.0) as f64;
+        let mut var16 = sprite.get_v(16.0 - self.min_y * 16.0) as f64;
+        if self.render_flipped {
+            std::mem::swap(&mut var10, &mut var12);
+        }
+        if self.min_x < 0.0 || self.max_x > 1.0 {
+            var10 = sprite.u_min() as f64;
+            var12 = sprite.u_max() as f64;
+        }
+        if self.min_y < 0.0 || self.max_y > 1.0 {
+            var14 = sprite.v_min() as f64;
+            var16 = sprite.v_max() as f64;
+        }
+        let mut var40 = var12;
+        let mut var20 = var10;
+        let mut var22 = var14;
+        let mut var24 = var16;
+        if self.south_face_rotation == 1 {
+            var10 = sprite.get_u(self.min_y * 16.0) as f64;
+            var16 = sprite.get_v(16.0 - self.min_x * 16.0) as f64;
+            var12 = sprite.get_u(self.max_y * 16.0) as f64;
+            var14 = sprite.get_v(16.0 - self.max_x * 16.0) as f64;
+            var22 = var14;
+            var24 = var16;
+            var40 = var10;
+            var20 = var12;
+            var14 = var16;
+            var16 = var22;
+        } else if self.south_face_rotation == 2 {
+            var10 = sprite.get_u(16.0 - self.max_y * 16.0) as f64;
+            var14 = sprite.get_v(self.min_x * 16.0) as f64;
+            var12 = sprite.get_u(16.0 - self.min_y * 16.0) as f64;
+            var16 = sprite.get_v(self.max_x * 16.0) as f64;
+            var40 = var12;
+            var20 = var10;
+            var10 = var40;
+            var12 = var20;
+            var22 = var16;
+            var24 = var14;
+        } else if self.south_face_rotation == 3 {
+            var10 = sprite.get_u(16.0 - self.min_x * 16.0) as f64;
+            var12 = sprite.get_u(16.0 - self.max_x * 16.0) as f64;
+            var14 = sprite.get_v(self.max_y * 16.0) as f64;
+            var16 = sprite.get_v(self.min_y * 16.0) as f64;
+            var40 = var12;
+            var20 = var10;
+            var22 = var14;
+            var24 = var16;
+        }
+        let var26 = x + self.min_x;
+        let var28 = x + self.max_x;
+        let var30 = y + self.min_y;
+        let var32 = y + self.max_y;
+        let var34 = z + self.max_z;
+        self.emit(0, var26, var32, var34, var10, var14);
+        self.emit(1, var26, var30, var34, var20, var24);
+        self.emit(2, var28, var30, var34, var12, var16);
+        self.emit(3, var28, var32, var34, var40, var22);
+    }
+
+    /// `tesselateWestFace`.
+    pub fn tesselate_west_face(&mut self, x: f64, y: f64, z: f64, sprite: &Sprite) {
+        let sprite = self.forced_or(sprite);
+        let mut var10 = sprite.get_u(self.min_z * 16.0) as f64;
+        let mut var12 = sprite.get_u(self.max_z * 16.0) as f64;
+        let mut var14 = sprite.get_v(16.0 - self.max_y * 16.0) as f64;
+        let mut var16 = sprite.get_v(16.0 - self.min_y * 16.0) as f64;
+        if self.render_flipped {
+            std::mem::swap(&mut var10, &mut var12);
+        }
+        if self.min_z < 0.0 || self.max_z > 1.0 {
+            var10 = sprite.u_min() as f64;
+            var12 = sprite.u_max() as f64;
+        }
+        if self.min_y < 0.0 || self.max_y > 1.0 {
+            var14 = sprite.v_min() as f64;
+            var16 = sprite.v_max() as f64;
+        }
+        let mut var40 = var12;
+        let mut var20 = var10;
+        let mut var22 = var14;
+        let mut var24 = var16;
+        if self.east_face_rotation == 1 {
+            var10 = sprite.get_u(self.min_y * 16.0) as f64;
+            var14 = sprite.get_v(16.0 - self.max_z * 16.0) as f64;
+            var12 = sprite.get_u(self.max_y * 16.0) as f64;
+            var16 = sprite.get_v(16.0 - self.min_z * 16.0) as f64;
+            var22 = var14;
+            var24 = var16;
+            var40 = var10;
+            var20 = var12;
+            var14 = var16;
+            var16 = var22;
+        } else if self.east_face_rotation == 2 {
+            var10 = sprite.get_u(16.0 - self.max_y * 16.0) as f64;
+            var14 = sprite.get_v(self.min_z * 16.0) as f64;
+            var12 = sprite.get_u(16.0 - self.min_y * 16.0) as f64;
+            var16 = sprite.get_v(self.max_z * 16.0) as f64;
+            var40 = var12;
+            var20 = var10;
+            var10 = var40;
+            var12 = var20;
+            var22 = var16;
+            var24 = var14;
+        } else if self.east_face_rotation == 3 {
+            var10 = sprite.get_u(16.0 - self.min_z * 16.0) as f64;
+            var12 = sprite.get_u(16.0 - self.max_z * 16.0) as f64;
+            var14 = sprite.get_v(self.max_y * 16.0) as f64;
+            var16 = sprite.get_v(self.min_y * 16.0) as f64;
+            var40 = var12;
+            var20 = var10;
+            var22 = var14;
+            var24 = var16;
+        }
+        let var26 = x + self.min_x;
+        let var28 = y + self.min_y;
+        let var30 = y + self.max_y;
+        let var32 = z + self.min_z;
+        let var34 = z + self.max_z;
+        self.emit(0, var26, var30, var34, var40, var22);
+        self.emit(1, var26, var30, var32, var10, var14);
+        self.emit(2, var26, var28, var32, var20, var24);
+        self.emit(3, var26, var28, var34, var12, var16);
+    }
+
+    /// `tesselateEastFace`.
+    pub fn tesselate_east_face(&mut self, x: f64, y: f64, z: f64, sprite: &Sprite) {
+        let sprite = self.forced_or(sprite);
+        let mut var10 = sprite.get_u(self.min_z * 16.0) as f64;
+        let mut var12 = sprite.get_u(self.max_z * 16.0) as f64;
+        let mut var14 = sprite.get_v(16.0 - self.max_y * 16.0) as f64;
+        let mut var16 = sprite.get_v(16.0 - self.min_y * 16.0) as f64;
+        if self.render_flipped {
+            std::mem::swap(&mut var10, &mut var12);
+        }
+        if self.min_z < 0.0 || self.max_z > 1.0 {
+            var10 = sprite.u_min() as f64;
+            var12 = sprite.u_max() as f64;
+        }
+        if self.min_y < 0.0 || self.max_y > 1.0 {
+            var14 = sprite.v_min() as f64;
+            var16 = sprite.v_max() as f64;
+        }
+        let mut var40 = var12;
+        let mut var20 = var10;
+        let mut var22 = var14;
+        let mut var24 = var16;
+        if self.west_face_rotation == 2 {
+            var10 = sprite.get_u(self.min_y * 16.0) as f64;
+            var14 = sprite.get_v(16.0 - self.min_z * 16.0) as f64;
+            var12 = sprite.get_u(self.max_y * 16.0) as f64;
+            var16 = sprite.get_v(16.0 - self.max_z * 16.0) as f64;
+            var22 = var14;
+            var24 = var16;
+            var40 = var10;
+            var20 = var12;
+            var14 = var16;
+            var16 = var22;
+        } else if self.west_face_rotation == 1 {
+            var10 = sprite.get_u(16.0 - self.max_y * 16.0) as f64;
+            var14 = sprite.get_v(self.max_z * 16.0) as f64;
+            var12 = sprite.get_u(16.0 - self.min_y * 16.0) as f64;
+            var16 = sprite.get_v(self.min_z * 16.0) as f64;
+            var40 = var12;
+            var20 = var10;
+            var10 = var40;
+            var12 = var20;
+            var22 = var16;
+            var24 = var14;
+        } else if self.west_face_rotation == 3 {
+            var10 = sprite.get_u(16.0 - self.min_z * 16.0) as f64;
+            var12 = sprite.get_u(16.0 - self.max_z * 16.0) as f64;
+            var14 = sprite.get_v(self.max_y * 16.0) as f64;
+            var16 = sprite.get_v(self.min_y * 16.0) as f64;
+            var40 = var12;
+            var20 = var10;
+            var22 = var14;
+            var24 = var16;
+        }
+        let var26 = x + self.max_x;
+        let var28 = y + self.min_y;
+        let var30 = y + self.max_y;
+        let var32 = z + self.min_z;
+        let var34 = z + self.max_z;
+        self.emit(0, var26, var28, var34, var20, var24);
+        self.emit(1, var26, var28, var32, var12, var16);
+        self.emit(2, var26, var30, var32, var40, var22);
+        self.emit(3, var26, var30, var34, var10, var14);
+    }
+
+    // ---- crosses, crops, stems, torches, lily pads
+
+    /// `tesselateCross(block, x, y, z)` (tall grass is jittered by the position hash).
+    fn tesselate_cross_world(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let l = self.light_color(x, y, z);
+        self.tess.brightness(l);
+        let var6 = 1.0f32;
+        let var7 = self.color_tint(id, x, y, z);
+        let var8 = (var7 >> 16 & 0xFF) as f32 / 255.0;
+        let var9 = (var7 >> 8 & 0xFF) as f32 / 255.0;
+        let var10 = (var7 & 0xFF) as f32 / 255.0;
+        self.tess.color_f3(var6 * var8, var6 * var9, var6 * var10);
+        let mut var19 = x as f64;
+        let mut var20 = y as f64;
+        let mut var15 = z as f64;
+        if id == 31 {
+            let mut var17: i64 = (x.wrapping_mul(3129871) as i64) ^ (z as i64).wrapping_mul(116129781) ^ y as i64;
+            var17 = var17.wrapping_mul(var17).wrapping_mul(42317861).wrapping_add(var17.wrapping_mul(11));
+            var19 += (((var17 >> 16 & 15) as f32 / 15.0) as f64 - 0.5) * 0.5;
+            var20 += (((var17 >> 20 & 15) as f32 / 15.0) as f64 - 1.0) * 0.2;
+            var15 += (((var17 >> 24 & 15) as f32 / 15.0) as f64 - 0.5) * 0.5;
+        }
+        let meta = self.world.get_metadata(x, y, z);
+        self.tesselate_cross(id, meta, var19, var20, var15, 1.0);
+        true
+    }
+
+    /// `tesselateCross(block, metadata, x, y, z, size)`.
+    pub fn tesselate_cross(&mut self, id: i32, meta: i32, x: f64, y: f64, z: f64, size: f32) {
+        let var11 = self.forced_or(self.sprite(id, 0, meta));
+        let var12 = var11.u_min() as f64;
+        let var14 = var11.v_min() as f64;
+        let var16 = var11.u_max() as f64;
+        let var18 = var11.v_max() as f64;
+        let var20 = 0.45 * size as f64;
+        let var22 = x + 0.5 - var20;
+        let var24 = x + 0.5 + var20;
+        let var26 = z + 0.5 - var20;
+        let var28 = z + 0.5 + var20;
+        let sz = size as f64;
+        let t = &mut self.tess;
+        t.vertex_uv(var22, y + sz, var26, var12, var14);
+        t.vertex_uv(var22, y + 0.0, var26, var12, var18);
+        t.vertex_uv(var24, y + 0.0, var28, var16, var18);
+        t.vertex_uv(var24, y + sz, var28, var16, var14);
+        t.vertex_uv(var24, y + sz, var28, var12, var14);
+        t.vertex_uv(var24, y + 0.0, var28, var12, var18);
+        t.vertex_uv(var22, y + 0.0, var26, var16, var18);
+        t.vertex_uv(var22, y + sz, var26, var16, var14);
+        t.vertex_uv(var22, y + sz, var28, var12, var14);
+        t.vertex_uv(var22, y + 0.0, var28, var12, var18);
+        t.vertex_uv(var24, y + 0.0, var26, var16, var18);
+        t.vertex_uv(var24, y + sz, var26, var16, var14);
+        t.vertex_uv(var24, y + sz, var26, var12, var14);
+        t.vertex_uv(var24, y + 0.0, var26, var12, var18);
+        t.vertex_uv(var22, y + 0.0, var28, var16, var18);
+        t.vertex_uv(var22, y + sz, var28, var16, var14);
+    }
+
+    /// `tesselatePlant(block, x, y, z)` (crops).
+    fn tesselate_plant_world(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let l = self.light_color(x, y, z);
+        self.tess.brightness(l);
+        self.tess.color_f3(1.0, 1.0, 1.0);
+        let meta = self.world.get_metadata(x, y, z);
+        self.tesselate_plant(id, meta, x as f64, y as f64 - 0.0625f32 as f64, z as f64);
+        true
+    }
+
+    /// `tesselatePlant(block, metadata, x, y, z)`.
+    fn tesselate_plant(&mut self, id: i32, meta: i32, x: f64, y: f64, z: f64) {
+        let var10 = self.forced_or(self.sprite(id, 0, meta));
+        let var11 = var10.u_min() as f64;
+        let var13 = var10.v_min() as f64;
+        let var15 = var10.u_max() as f64;
+        let var17 = var10.v_max() as f64;
+        let mut var19 = x + 0.5 - 0.25;
+        let mut var21 = x + 0.5 + 0.25;
+        let mut var23 = z + 0.5 - 0.5;
+        let mut var25 = z + 0.5 + 0.5;
+        let t = &mut self.tess;
+        t.vertex_uv(var19, y + 1.0, var23, var11, var13);
+        t.vertex_uv(var19, y + 0.0, var23, var11, var17);
+        t.vertex_uv(var19, y + 0.0, var25, var15, var17);
+        t.vertex_uv(var19, y + 1.0, var25, var15, var13);
+        t.vertex_uv(var19, y + 1.0, var25, var11, var13);
+        t.vertex_uv(var19, y + 0.0, var25, var11, var17);
+        t.vertex_uv(var19, y + 0.0, var23, var15, var17);
+        t.vertex_uv(var19, y + 1.0, var23, var15, var13);
+        t.vertex_uv(var21, y + 1.0, var25, var11, var13);
+        t.vertex_uv(var21, y + 0.0, var25, var11, var17);
+        t.vertex_uv(var21, y + 0.0, var23, var15, var17);
+        t.vertex_uv(var21, y + 1.0, var23, var15, var13);
+        t.vertex_uv(var21, y + 1.0, var23, var11, var13);
+        t.vertex_uv(var21, y + 0.0, var23, var11, var17);
+        t.vertex_uv(var21, y + 0.0, var25, var15, var17);
+        t.vertex_uv(var21, y + 1.0, var25, var15, var13);
+        var19 = x + 0.5 - 0.5;
+        var21 = x + 0.5 + 0.5;
+        var23 = z + 0.5 - 0.25;
+        var25 = z + 0.5 + 0.25;
+        t.vertex_uv(var19, y + 1.0, var23, var11, var13);
+        t.vertex_uv(var19, y + 0.0, var23, var11, var17);
+        t.vertex_uv(var21, y + 0.0, var23, var15, var17);
+        t.vertex_uv(var21, y + 1.0, var23, var15, var13);
+        t.vertex_uv(var21, y + 1.0, var23, var11, var13);
+        t.vertex_uv(var21, y + 0.0, var23, var11, var17);
+        t.vertex_uv(var19, y + 0.0, var23, var15, var17);
+        t.vertex_uv(var19, y + 1.0, var23, var15, var13);
+        t.vertex_uv(var21, y + 1.0, var25, var11, var13);
+        t.vertex_uv(var21, y + 0.0, var25, var11, var17);
+        t.vertex_uv(var19, y + 0.0, var25, var15, var17);
+        t.vertex_uv(var19, y + 1.0, var25, var15, var13);
+        t.vertex_uv(var19, y + 1.0, var25, var11, var13);
+        t.vertex_uv(var19, y + 0.0, var25, var11, var17);
+        t.vertex_uv(var21, y + 0.0, var25, var15, var17);
+        t.vertex_uv(var21, y + 1.0, var25, var15, var13);
+    }
+
+    /// `tesselateStem(block, x, y, z)`.
+    fn tesselate_stem_world(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let l = self.light_color(x, y, z);
+        self.tess.brightness(l);
+        let var7 = 1.0f32;
+        let var8 = self.color_tint(id, x, y, z);
+        let var9 = (var8 >> 16 & 0xFF) as f32 / 255.0;
+        let var10 = (var8 >> 8 & 0xFF) as f32 / 255.0;
+        let var11 = (var8 & 0xFF) as f32 / 255.0;
+        self.tess.color_f3(var7 * var9, var7 * var10, var7 * var11);
+        // StemBlock.getConnectDirection: a grown stem bends towards its fruit
+        let meta = self.world.get_metadata(x, y, z);
+        let fruit = if id == 104 { 86 } else { 103 };
+        let var15 = if meta < 7 {
+            -1
+        } else if self.world.get_block(x - 1, y, z) == fruit {
+            0
+        } else if self.world.get_block(x + 1, y, z) == fruit {
+            1
+        } else if self.world.get_block(x, y, z - 1) == fruit {
+            2
+        } else if self.world.get_block(x, y, z + 1) == fruit {
+            3
+        } else {
+            -1
+        };
+        let (xd, yd, zd) = (x as f64, y as f64 - 0.0625f32 as f64, z as f64);
+        let max_y = self.max_y;
+        if var15 < 0 {
+            self.tesselate_stem(id, meta, max_y, xd, yd, zd);
+        } else {
+            self.tesselate_stem(id, meta, 0.5, xd, yd, zd);
+            self.tesselate_connected_stem(id, var15, max_y, xd, yd, zd);
+        }
+        true
+    }
+
+    /// `tesselateStem(block, metadata, height, x, y, z)`.
+    fn tesselate_stem(&mut self, id: i32, meta: i32, height: f64, x: f64, y: f64, z: f64) {
+        let var12 = self.forced_or(self.sprite(id, 0, meta));
+        let var13 = var12.u_min() as f64;
+        let var15 = var12.v_min() as f64;
+        let var17 = var12.u_max() as f64;
+        let var19 = var12.get_v(height * 16.0) as f64;
+        let var21 = x + 0.5 - 0.45f32 as f64;
+        let var23 = x + 0.5 + 0.45f32 as f64;
+        let var25 = z + 0.5 - 0.45f32 as f64;
+        let var27 = z + 0.5 + 0.45f32 as f64;
+        let t = &mut self.tess;
+        t.vertex_uv(var21, y + height, var25, var13, var15);
+        t.vertex_uv(var21, y + 0.0, var25, var13, var19);
+        t.vertex_uv(var23, y + 0.0, var27, var17, var19);
+        t.vertex_uv(var23, y + height, var27, var17, var15);
+        t.vertex_uv(var23, y + height, var27, var13, var15);
+        t.vertex_uv(var23, y + 0.0, var27, var13, var19);
+        t.vertex_uv(var21, y + 0.0, var25, var17, var19);
+        t.vertex_uv(var21, y + height, var25, var17, var15);
+        t.vertex_uv(var21, y + height, var27, var13, var15);
+        t.vertex_uv(var21, y + 0.0, var27, var13, var19);
+        t.vertex_uv(var23, y + 0.0, var25, var17, var19);
+        t.vertex_uv(var23, y + height, var25, var17, var15);
+        t.vertex_uv(var23, y + height, var25, var13, var15);
+        t.vertex_uv(var23, y + 0.0, var25, var13, var19);
+        t.vertex_uv(var21, y + 0.0, var27, var17, var19);
+        t.vertex_uv(var21, y + height, var27, var17, var15);
+    }
+
+    /// `tesselateConnectedStem`.
+    fn tesselate_connected_stem(&mut self, id: i32, dir: i32, height: f64, x: f64, y: f64, z: f64) {
+        let name = if id == 104 { "pumpkin_stem_connected" } else { "melon_stem_connected" };
+        let var13 = self.forced_or(self.atlas.sprite(name));
+        let mut var14 = var13.u_min() as f64;
+        let var16 = var13.v_min() as f64;
+        let mut var18 = var13.u_max() as f64;
+        let var20 = var13.v_max() as f64;
+        let var22 = x + 0.5 - 0.5;
+        let var24 = x + 0.5 + 0.5;
+        let var26 = z + 0.5 - 0.5;
+        let var28 = z + 0.5 + 0.5;
+        let var30 = x + 0.5;
+        let var32 = z + 0.5;
+        if (dir + 1) / 2 % 2 == 1 {
+            std::mem::swap(&mut var14, &mut var18);
+        }
+        let t = &mut self.tess;
+        if dir < 2 {
+            t.vertex_uv(var22, y + height, var32, var14, var16);
+            t.vertex_uv(var22, y + 0.0, var32, var14, var20);
+            t.vertex_uv(var24, y + 0.0, var32, var18, var20);
+            t.vertex_uv(var24, y + height, var32, var18, var16);
+            t.vertex_uv(var24, y + height, var32, var18, var16);
+            t.vertex_uv(var24, y + 0.0, var32, var18, var20);
+            t.vertex_uv(var22, y + 0.0, var32, var14, var20);
+            t.vertex_uv(var22, y + height, var32, var14, var16);
+        } else {
+            t.vertex_uv(var30, y + height, var28, var14, var16);
+            t.vertex_uv(var30, y + 0.0, var28, var14, var20);
+            t.vertex_uv(var30, y + 0.0, var26, var18, var20);
+            t.vertex_uv(var30, y + height, var26, var18, var16);
+            t.vertex_uv(var30, y + height, var26, var18, var16);
+            t.vertex_uv(var30, y + 0.0, var26, var18, var20);
+            t.vertex_uv(var30, y + 0.0, var28, var14, var20);
+            t.vertex_uv(var30, y + height, var28, var14, var16);
+        }
+    }
+
+    /// `tesselateTorch(block, x, y, z)`.
+    fn tesselate_torch_world(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let var5 = self.world.get_metadata(x, y, z);
+        let l = self.light_color(x, y, z);
+        self.tess.brightness(l);
+        self.tess.color_f3(1.0, 1.0, 1.0);
+        let var7 = 0.4f32 as f64;
+        let var9 = 0.5 - var7;
+        let var11 = 0.2f32 as f64;
+        let (xd, yd, zd) = (x as f64, y as f64, z as f64);
+        if var5 == 1 {
+            self.tesselate_torch(id, xd - var9, yd + var11, zd, -var7, 0.0, 0);
+        } else if var5 == 2 {
+            self.tesselate_torch(id, xd + var9, yd + var11, zd, var7, 0.0, 0);
+        } else if var5 == 3 {
+            self.tesselate_torch(id, xd, yd + var11, zd - var9, 0.0, -var7, 0);
+        } else if var5 == 4 {
+            self.tesselate_torch(id, xd, yd + var11, zd + var9, 0.0, var7, 0);
+        } else {
+            self.tesselate_torch(id, xd, yd, zd, 0.0, 0.0, 0);
+        }
+        true
+    }
+
+    /// `tesselateTorch(block, x, y, z, offsetX, offsetZ, metadata)`.
+    pub fn tesselate_torch(&mut self, id: i32, mut x: f64, y: f64, mut z: f64, offset_x: f64, offset_z: f64, meta: i32) {
+        let var14 = self.forced_or(self.sprite(id, 0, meta));
+        let var15 = var14.u_min() as f64;
+        let var17 = var14.v_min() as f64;
+        let var19 = var14.u_max() as f64;
+        let var21 = var14.v_max() as f64;
+        let var23 = var14.get_u(7.0) as f64;
+        let var25 = var14.get_v(6.0) as f64;
+        let var27 = var14.get_u(9.0) as f64;
+        let var29 = var14.get_v(8.0) as f64;
+        let var31 = var14.get_u(7.0) as f64;
+        let var33 = var14.get_v(13.0) as f64;
+        let var35 = var14.get_u(9.0) as f64;
+        let var37 = var14.get_v(15.0) as f64;
+        x += 0.5;
+        z += 0.5;
+        let var39 = x - 0.5;
+        let var41 = x + 0.5;
+        let var43 = z - 0.5;
+        let var45 = z + 0.5;
+        let var47 = 0.0625;
+        let var49 = 0.625;
+        let t = &mut self.tess;
+        t.vertex_uv(x + offset_x * (1.0 - var49) - var47, y + var49, z + offset_z * (1.0 - var49) - var47, var23, var25);
+        t.vertex_uv(x + offset_x * (1.0 - var49) - var47, y + var49, z + offset_z * (1.0 - var49) + var47, var23, var29);
+        t.vertex_uv(x + offset_x * (1.0 - var49) + var47, y + var49, z + offset_z * (1.0 - var49) + var47, var27, var29);
+        t.vertex_uv(x + offset_x * (1.0 - var49) + var47, y + var49, z + offset_z * (1.0 - var49) - var47, var27, var25);
+        t.vertex_uv(x + var47 + offset_x, y, z - var47 + offset_z, var35, var33);
+        t.vertex_uv(x + var47 + offset_x, y, z + var47 + offset_z, var35, var37);
+        t.vertex_uv(x - var47 + offset_x, y, z + var47 + offset_z, var31, var37);
+        t.vertex_uv(x - var47 + offset_x, y, z - var47 + offset_z, var31, var33);
+        t.vertex_uv(x - var47, y + 1.0, var43, var15, var17);
+        t.vertex_uv(x - var47 + offset_x, y + 0.0, var43 + offset_z, var15, var21);
+        t.vertex_uv(x - var47 + offset_x, y + 0.0, var45 + offset_z, var19, var21);
+        t.vertex_uv(x - var47, y + 1.0, var45, var19, var17);
+        t.vertex_uv(x + var47, y + 1.0, var45, var15, var17);
+        t.vertex_uv(x + offset_x + var47, y + 0.0, var45 + offset_z, var15, var21);
+        t.vertex_uv(x + offset_x + var47, y + 0.0, var43 + offset_z, var19, var21);
+        t.vertex_uv(x + var47, y + 1.0, var43, var19, var17);
+        t.vertex_uv(var39, y + 1.0, z + var47, var15, var17);
+        t.vertex_uv(var39 + offset_x, y + 0.0, z + var47 + offset_z, var15, var21);
+        t.vertex_uv(var41 + offset_x, y + 0.0, z + var47 + offset_z, var19, var21);
+        t.vertex_uv(var41, y + 1.0, z + var47, var19, var17);
+        t.vertex_uv(var41, y + 1.0, z - var47, var15, var17);
+        t.vertex_uv(var41 + offset_x, y + 0.0, z - var47 + offset_z, var15, var21);
+        t.vertex_uv(var39 + offset_x, y + 0.0, z - var47 + offset_z, var19, var21);
+        t.vertex_uv(var39, y + 1.0, z - var47, var19, var17);
+    }
+
+    /// `tesselateLilyPad`.
+    fn tesselate_lily_pad(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let var6 = self.forced_or(self.sprite(id, 1, 0));
+        let var7 = 0.015625f32;
+        let var8 = var6.u_min() as f64;
+        let var10 = var6.v_min() as f64;
+        let var12 = var6.u_max() as f64;
+        let var14 = var6.v_max() as f64;
+        let mut var16: i64 = (x.wrapping_mul(3129871) as i64) ^ (z as i64).wrapping_mul(116129781) ^ y as i64;
+        var16 = var16.wrapping_mul(var16).wrapping_mul(42317861).wrapping_add(var16.wrapping_mul(11));
+        let var18 = (var16 >> 16 & 3) as i32;
+        let l = self.light_color(x, y, z);
+        self.tess.brightness(l);
+        let var19 = x as f32 + 0.5;
+        let var20 = z as f32 + 0.5;
+        let var21 = (var18 & 1) as f32 * 0.5 * (1 - var18 / 2 % 2 * 2) as f32;
+        let var22 = (var18 + 1 & 1) as f32 * 0.5 * (1 - (var18 + 1) / 2 % 2 * 2) as f32;
+        let color = 2129968;
+        let yv = y as f64 + var7 as f64;
+        let t = &mut self.tess;
+        t.color_rgb(color);
+        t.vertex_uv((var19 + var21 - var22) as f64, yv, (var20 + var21 + var22) as f64, var8, var10);
+        t.vertex_uv((var19 + var21 + var22) as f64, yv, (var20 - var21 + var22) as f64, var12, var10);
+        t.vertex_uv((var19 - var21 + var22) as f64, yv, (var20 - var21 - var22) as f64, var12, var14);
+        t.vertex_uv((var19 - var21 - var22) as f64, yv, (var20 + var21 - var22) as f64, var8, var14);
+        t.color_rgb((color & 16711422) >> 1);
+        t.vertex_uv((var19 - var21 - var22) as f64, yv, (var20 + var21 - var22) as f64, var8, var14);
+        t.vertex_uv((var19 - var21 + var22) as f64, yv, (var20 - var21 - var22) as f64, var12, var14);
+        t.vertex_uv((var19 + var21 + var22) as f64, yv, (var20 - var21 + var22) as f64, var12, var10);
+        t.vertex_uv((var19 + var21 - var22) as f64, yv, (var20 + var21 + var22) as f64, var8, var10);
+        true
+    }
+
+    // ---- liquids
+
+    /// `tesselateLiquid`.
+    fn tesselate_liquid(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let var6 = self.color_tint(id, x, y, z);
+        let var7 = (var6 >> 16 & 0xFF) as f32 / 255.0;
+        let var8 = (var6 >> 8 & 0xFF) as f32 / 255.0;
+        let var9 = (var6 & 0xFF) as f32 / 255.0;
+        let var10 = self.should_render_face(id, x, y + 1, z, 1);
+        let var11 = self.should_render_face(id, x, y - 1, z, 0);
+        let var12 = [
+            self.should_render_face(id, x, y, z - 1, 2),
+            self.should_render_face(id, x, y, z + 1, 3),
+            self.should_render_face(id, x - 1, y, z, 4),
+            self.should_render_face(id, x + 1, y, z, 5),
+        ];
+        if !var10 && !var11 && !var12[0] && !var12[1] && !var12[2] && !var12[3] {
+            return false;
+        }
+        let mut var13 = false;
+        let var14 = 0.5f32;
+        let var15 = 1.0f32;
+        let var16 = 0.8f32;
+        let var17 = 0.6f32;
+        let var18 = 0.0;
+        let var20 = 1.0;
+        let var22 = material(id);
+        let var23 = self.world.get_metadata(x, y, z);
+        let mut var24 = self.liquid_height(x, y, z, var22) as f64;
+        let mut var26 = self.liquid_height(x, y, z + 1, var22) as f64;
+        let mut var28 = self.liquid_height(x + 1, y, z + 1, var22) as f64;
+        let mut var30 = self.liquid_height(x + 1, y, z, var22) as f64;
+        let var32 = 0.001f32 as f64;
+        let (xd, yd, zd) = (x as f64, y as f64, z as f64);
+        if self.render_face_always || var10 {
+            var13 = true;
+            let mut var34 = self.sprite(id, 1, var23);
+            let var35 = self.flow_angle(x, y, z, var22) as f32;
+            if var35 > -999.0 {
+                var34 = self.sprite(id, 2, var23);
+            }
+            var24 -= var32;
+            var26 -= var32;
+            var28 -= var32;
+            var30 -= var32;
+            let (var36, var38, var40, var42, var44, var46, var48, var50);
+            if var35 < -999.0 {
+                var36 = var34.get_u(0.0) as f64;
+                var44 = var34.get_v(0.0) as f64;
+                var38 = var36;
+                var46 = var34.get_v(16.0) as f64;
+                var40 = var34.get_u(16.0) as f64;
+                var48 = var46;
+                var42 = var40;
+                var50 = var44;
+            } else {
+                let var52 = mc_core::math_helper::sin(var35) * 0.25;
+                let var53 = mc_core::math_helper::cos(var35) * 0.25;
+                var36 = var34.get_u((8.0 + (-var53 - var52) * 16.0) as f64) as f64;
+                var44 = var34.get_v((8.0 + (-var53 + var52) * 16.0) as f64) as f64;
+                var38 = var34.get_u((8.0 + (-var53 + var52) * 16.0) as f64) as f64;
+                var46 = var34.get_v((8.0 + (var53 + var52) * 16.0) as f64) as f64;
+                var40 = var34.get_u((8.0 + (var53 + var52) * 16.0) as f64) as f64;
+                var48 = var34.get_v((8.0 + (var53 - var52) * 16.0) as f64) as f64;
+                var42 = var34.get_u((8.0 + (var53 - var52) * 16.0) as f64) as f64;
+                var50 = var34.get_v((8.0 + (-var53 - var52) * 16.0) as f64) as f64;
+            }
+            let l = self.light_color(x, y, z);
+            self.tess.brightness(l);
+            let var62 = 1.0f32;
+            self.tess.color_f3(var15 * var62 * var7, var15 * var62 * var8, var15 * var62 * var9);
+            self.tess.vertex_uv(xd + 0.0, yd + var24, zd + 0.0, var36, var44);
+            self.tess.vertex_uv(xd + 0.0, yd + var26, zd + 1.0, var38, var46);
+            self.tess.vertex_uv(xd + 1.0, yd + var28, zd + 1.0, var40, var48);
+            self.tess.vertex_uv(xd + 1.0, yd + var30, zd + 0.0, var42, var50);
+        }
+        if self.render_face_always || var11 {
+            let l = self.light_color(x, y - 1, z);
+            self.tess.brightness(l);
+            let var57 = 1.0f32;
+            self.tess.color_f3(var14 * var57, var14 * var57, var14 * var57);
+            let s = self.sprite(id, 0, 0);
+            self.tesselate_bottom_face(xd, yd + var32, zd, s);
+            var13 = true;
+        }
+        for var58 in 0..4 {
+            let mut var59 = x;
+            let var60 = y;
+            let mut var37 = z;
+            if var58 == 0 {
+                var37 -= 1;
+            }
+            if var58 == 1 {
+                var37 += 1;
+            }
+            if var58 == 2 {
+                var59 -= 1;
+            }
+            if var58 == 3 {
+                var59 += 1;
+            }
+            let var61 = self.sprite(id, var58 + 2, var23);
+            if self.render_face_always || var12[var58 as usize] {
+                let (var39, var41, var43, var45, var47, var49);
+                if var58 == 0 {
+                    var39 = var24;
+                    var41 = var30;
+                    var43 = xd;
+                    var47 = xd + 1.0;
+                    var45 = zd + var32;
+                    var49 = zd + var32;
+                } else if var58 == 1 {
+                    var39 = var28;
+                    var41 = var26;
+                    var43 = xd + 1.0;
+                    var47 = xd;
+                    var45 = zd + 1.0 - var32;
+                    var49 = zd + 1.0 - var32;
+                } else if var58 == 2 {
+                    var39 = var26;
+                    var41 = var24;
+                    var43 = xd + var32;
+                    var47 = xd + var32;
+                    var45 = zd + 1.0;
+                    var49 = zd;
+                } else {
+                    var39 = var30;
+                    var41 = var28;
+                    var43 = xd + 1.0 - var32;
+                    var47 = xd + 1.0 - var32;
+                    var45 = zd;
+                    var49 = zd + 1.0;
+                }
+                var13 = true;
+                let var51 = var61.get_u(0.0);
+                let var63 = var61.get_u(8.0);
+                let var64 = var61.get_v((1.0 - var39) * 16.0 * 0.5);
+                let var65 = var61.get_v((1.0 - var41) * 16.0 * 0.5);
+                let var55 = var61.get_v(8.0);
+                let l = self.light_color(var59, var60, var37);
+                self.tess.brightness(l);
+                let mut var56 = 1.0f32;
+                if var58 < 2 {
+                    var56 *= var16;
+                } else {
+                    var56 *= var17;
+                }
+                self.tess.color_f3(var15 * var56 * var7, var15 * var56 * var8, var15 * var56 * var9);
+                self.tess.vertex_uv(var43, yd + var39, var45, var51 as f64, var64 as f64);
+                self.tess.vertex_uv(var47, yd + var41, var49, var63 as f64, var65 as f64);
+                self.tess.vertex_uv(var47, yd + 0.0, var49, var63 as f64, var55 as f64);
+                self.tess.vertex_uv(var43, yd + 0.0, var45, var51 as f64, var55 as f64);
+            }
+        }
+        self.min_y = var18;
+        self.max_y = var20;
+        var13
+    }
+
+    /// `getLiquidHeight`.
+    fn liquid_height(&self, x: i32, y: i32, z: i32, liquid: Material) -> f32 {
+        let mut var5 = 0;
+        let mut var6 = 0.0f32;
+        for var7 in 0..4 {
+            let var8 = x - (var7 & 1);
+            let var9 = y;
+            let var10 = z - (var7 >> 1 & 1);
+            if self.material_at(var8, var9 + 1, var10) == liquid {
+                return 1.0;
+            }
+            let var11 = self.material_at(var8, var9, var10);
+            if var11 == liquid {
+                let var12 = self.world.get_metadata(var8, var9, var10);
+                if var12 >= 8 || var12 == 0 {
+                    var6 += height_loss(var12) * 10.0;
+                    var5 += 10;
+                }
+                var6 += height_loss(var12);
+                var5 += 1;
+            } else if !var11.props().solid {
+                var6 += 1.0;
+                var5 += 1;
+            }
+        }
+        1.0 - var6 / var5 as f32
+    }
+
+    /// `LiquidBlock.getLiquidDepth`.
+    fn liquid_depth(&self, x: i32, y: i32, z: i32, liquid: Material) -> i32 {
+        if self.material_at(x, y, z) != liquid {
+            return -1;
+        }
+        let mut var5 = self.world.get_metadata(x, y, z);
+        if var5 >= 8 {
+            var5 = 0;
+        }
+        var5
+    }
+
+    /// `LiquidBlock.isFaceSolid`.
+    fn liquid_face_solid(&self, x: i32, y: i32, z: i32, face: i32, liquid: Material) -> bool {
+        let var6 = self.material_at(x, y, z);
+        if var6 == liquid {
+            false
+        } else if face == 1 {
+            true
+        } else if var6 == Material::Ice {
+            false
+        } else {
+            var6.props().solid
+        }
+    }
+
+    /// `LiquidBlock.getFlowAngle` through `getFlow` (`Vec3d.normalize` uses `MathHelper.sqrt`, a float).
+    fn flow_angle(&self, x: i32, y: i32, z: i32, liquid: Material) -> f64 {
+        let (mut vx, mut vy, mut vz) = (0.0f64, 0.0f64, 0.0f64);
+        let var6 = self.liquid_depth(x, y, z, liquid);
+        for var7 in 0..4 {
+            let mut var8 = x;
+            let var9 = y;
+            let mut var10 = z;
+            if var7 == 0 {
+                var8 -= 1;
+            }
+            if var7 == 1 {
+                var10 -= 1;
+            }
+            if var7 == 2 {
+                var8 += 1;
+            }
+            if var7 == 3 {
+                var10 += 1;
+            }
+            let mut var11 = self.liquid_depth(var8, var9, var10, liquid);
+            if var11 < 0 {
+                if !self.material_at(var8, var9, var10).props().blocks_movement {
+                    var11 = self.liquid_depth(var8, var9 - 1, var10, liquid);
+                    if var11 >= 0 {
+                        let var12 = var11 - (var6 - 8);
+                        vx += ((var8 - x) * var12) as f64;
+                        vy += ((var9 - y) * var12) as f64;
+                        vz += ((var10 - z) * var12) as f64;
+                    }
+                }
+            } else if var11 >= 0 {
+                let var15 = var11 - var6;
+                vx += ((var8 - x) * var15) as f64;
+                vy += ((var9 - y) * var15) as f64;
+                vz += ((var10 - z) * var15) as f64;
+            }
+        }
+        let normalize = |x: f64, y: f64, z: f64| -> (f64, f64, f64) {
+            let var1 = ((x * x + y * y + z * z) as f32).sqrt() as f64;
+            if var1 < 1.0E-4 { (0.0, 0.0, 0.0) } else { (x / var1, y / var1, z / var1) }
+        };
+        if self.world.get_metadata(x, y, z) >= 8 {
+            let mut var13 = false;
+            for (dx, dy, dz, face) in [(0, 0, -1, 2), (0, 0, 1, 3), (-1, 0, 0, 4), (1, 0, 0, 5), (0, 1, -1, 2), (0, 1, 1, 3), (-1, 1, 0, 4), (1, 1, 0, 5)] {
+                if var13 || self.liquid_face_solid(x + dx, y + dy, z + dz, face, liquid) {
+                    var13 = true;
+                }
+            }
+            if var13 {
+                let (nx, ny, nz) = normalize(vx, vy, vz);
+                vx = nx;
+                vy = ny + -6.0;
+                vz = nz;
+            }
+        }
+        let (fx, _fy, fz) = normalize(vx, vy, vz);
+        if fx == 0.0 && fz == 0.0 {
+            -1000.0
+        } else {
+            mc_jvm::strict_trig::atan2(fz, fx) - std::f64::consts::FRAC_PI_2
+        }
+    }
+
+    // ---- cactus, fences, stairs, vines, ladders, rails
+
+    fn tesselate_cactus_world(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let var5 = self.color_tint(id, x, y, z);
+        let var6 = (var5 >> 16 & 0xFF) as f32 / 255.0;
+        let var7 = (var5 >> 8 & 0xFF) as f32 / 255.0;
+        let var8 = (var5 & 0xFF) as f32 / 255.0;
+        self.tesselate_cactus(id, x, y, z, var6, var7, var8)
+    }
+
+    /// `tesselateCactus(block, x, y, z, r, g, b)`.
+    fn tesselate_cactus(&mut self, id: i32, x: i32, y: i32, z: i32, r: f32, g: f32, b: f32) -> bool {
+        let (var10, var11, var12, var13) = (0.5f32, 1.0f32, 0.8f32, 0.6f32);
+        let var14 = var10 * r;
+        let var15 = var11 * r;
+        let var16 = var12 * r;
+        let var17 = var13 * r;
+        let var18 = var10 * g;
+        let var19 = var11 * g;
+        let var20 = var12 * g;
+        let var21 = var13 * g;
+        let var22 = var10 * b;
+        let var23 = var11 * b;
+        let var24 = var12 * b;
+        let var25 = var13 * b;
+        let var26 = 0.0625f32;
+        let var27 = self.light_color(x, y, z);
+        let (xd, yd, zd) = (x as f64, y as f64, z as f64);
+        if self.render_face_always || self.should_render_face(id, x, y - 1, z, 0) {
+            let l = if self.min_y > 0.0 { var27 } else { self.light_color(x, y - 1, z) };
+            self.tess.brightness(l);
+            self.tess.color_f3(var14, var18, var22);
+            let s = self.sprite_world(id, x, y, z, 0);
+            self.tesselate_bottom_face(xd, yd, zd, s);
+        }
+        if self.render_face_always || self.should_render_face(id, x, y + 1, z, 1) {
+            let l = if self.max_y < 1.0 { var27 } else { self.light_color(x, y + 1, z) };
+            self.tess.brightness(l);
+            self.tess.color_f3(var15, var19, var23);
+            let s = self.sprite_world(id, x, y, z, 1);
+            self.tesselate_top_face(xd, yd, zd, s);
+        }
+        self.tess.brightness(var27);
+        self.tess.color_f3(var16, var20, var24);
+        self.tess.add_offset(0.0, 0.0, var26);
+        let s = self.sprite_world(id, x, y, z, 2);
+        self.tesselate_north_face(xd, yd, zd, s);
+        self.tess.add_offset(0.0, 0.0, -var26);
+        self.tess.add_offset(0.0, 0.0, -var26);
+        let s = self.sprite_world(id, x, y, z, 3);
+        self.tesselate_south_face(xd, yd, zd, s);
+        self.tess.add_offset(0.0, 0.0, var26);
+        self.tess.color_f3(var17, var21, var25);
+        self.tess.add_offset(var26, 0.0, 0.0);
+        let s = self.sprite_world(id, x, y, z, 4);
+        self.tesselate_west_face(xd, yd, zd, s);
+        self.tess.add_offset(-var26, 0.0, 0.0);
+        self.tess.add_offset(-var26, 0.0, 0.0);
+        let s = self.sprite_world(id, x, y, z, 5);
+        self.tesselate_east_face(xd, yd, zd, s);
+        self.tess.add_offset(var26, 0.0, 0.0);
+        true
+    }
+
+    /// `FenceBlock.shouldConnectTo`.
+    fn fence_connects(&self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let var5 = self.world.get_block(x, y, z);
+        if var5 != id && var5 != 107 {
+            match (info(var5), block::by_id(var5)) {
+                (Some(r), Some(p)) => p.material.props().solid_blocking && r.is_cube && p.material != Material::Pumpkin,
+                _ => false,
+            }
+        } else {
+            true
+        }
+    }
+
+    /// `tesselateFence`.
+    fn tesselate_fence(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let mut var6 = 0.375f32;
+        let mut var7 = 0.625f32;
+        self.prepare_f(var6, 0.0, var6, var7, 1.0, var7);
+        self.tesselate_block(id, x, y, z);
+        let mut var8 = false;
+        let mut var9 = false;
+        if self.fence_connects(id, x - 1, y, z) || self.fence_connects(id, x + 1, y, z) {
+            var8 = true;
+        }
+        if self.fence_connects(id, x, y, z - 1) || self.fence_connects(id, x, y, z + 1) {
+            var9 = true;
+        }
+        let var10 = self.fence_connects(id, x - 1, y, z);
+        let var11 = self.fence_connects(id, x + 1, y, z);
+        let var12 = self.fence_connects(id, x, y, z - 1);
+        let var13 = self.fence_connects(id, x, y, z + 1);
+        if !var8 && !var9 {
+            var8 = true;
+        }
+        var6 = 0.4375;
+        var7 = 0.5625;
+        let mut var14 = 0.75f32;
+        let mut var15 = 0.9375f32;
+        let var16 = if var10 { 0.0f32 } else { var6 };
+        let var17 = if var11 { 1.0f32 } else { var7 };
+        let var18 = if var12 { 0.0f32 } else { var6 };
+        let var19 = if var13 { 1.0f32 } else { var7 };
+        if var8 {
+            self.prepare_f(var16, var14 as f64, var6, var17, var15 as f64, var7);
+            self.tesselate_block(id, x, y, z);
+        }
+        if var9 {
+            self.prepare_f(var6, var14 as f64, var18, var7, var15 as f64, var19);
+            self.tesselate_block(id, x, y, z);
+        }
+        var14 = 0.375;
+        var15 = 0.5625;
+        if var8 {
+            self.prepare_f(var16, var14 as f64, var6, var17, var15 as f64, var7);
+            self.tesselate_block(id, x, y, z);
+        }
+        if var9 {
+            self.prepare_f(var6, var14 as f64, var18, var7, var15 as f64, var19);
+            self.tesselate_block(id, x, y, z);
+        }
+        true
+    }
+
+    /// `StairsBlock.isStair`.
+    fn is_stair(id: i32) -> bool {
+        id > 0 && info(id).is_some_and(|b| b.render_type == 10)
+    }
+
+    fn is_stair_same(&self, x: i32, y: i32, z: i32, meta: i32) -> bool {
+        Self::is_stair(self.world.get_block(x, y, z)) && self.world.get_metadata(x, y, z) == meta
+    }
+
+    /// `tesselateStairs` with `StairsBlock.setBaseShapeForCollisions`, `isInnerStair`, `setStepShapeForCollisions`.
+    fn tesselate_stairs(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let var5 = self.world.get_metadata(x, y, z);
+        // setBaseShapeForCollisions
+        if var5 & 4 != 0 {
+            self.prepare(0.0, 0.5, 0.0, 1.0, 1.0, 1.0);
+        } else {
+            self.prepare(0.0, 0.0, 0.0, 1.0, 0.5, 1.0);
+        }
+        self.tesselate_block(id, x, y, z);
+        // isInnerStair
+        let var6 = var5 & 3;
+        let (mut var7, mut var8) = (0.5f32, 1.0f32);
+        if var5 & 4 != 0 {
+            var7 = 0.0;
+            var8 = 0.5;
+        }
+        let (mut var9, mut var10, mut var11, mut var12) = (0.0f32, 1.0f32, 0.0f32, 0.5f32);
+        let mut var13 = true;
+        let w = self.world;
+        if var6 == 0 {
+            var9 = 0.5;
+            var12 = 1.0;
+            let var14 = w.get_block(x + 1, y, z);
+            let var15 = w.get_metadata(x + 1, y, z);
+            if Self::is_stair(var14) && (var5 & 4) == (var15 & 4) {
+                let var16 = var15 & 3;
+                if var16 == 3 && !self.is_stair_same(x, y, z + 1, var5) {
+                    var12 = 0.5;
+                    var13 = false;
+                } else if var16 == 2 && !self.is_stair_same(x, y, z - 1, var5) {
+                    var11 = 0.5;
+                    var13 = false;
+                }
+            }
+        } else if var6 == 1 {
+            var10 = 0.5;
+            var12 = 1.0;
+            let var17 = w.get_block(x - 1, y, z);
+            let var20 = w.get_metadata(x - 1, y, z);
+            if Self::is_stair(var17) && (var5 & 4) == (var20 & 4) {
+                let var23 = var20 & 3;
+                if var23 == 3 && !self.is_stair_same(x, y, z + 1, var5) {
+                    var12 = 0.5;
+                    var13 = false;
+                } else if var23 == 2 && !self.is_stair_same(x, y, z - 1, var5) {
+                    var11 = 0.5;
+                    var13 = false;
+                }
+            }
+        } else if var6 == 2 {
+            var11 = 0.5;
+            var12 = 1.0;
+            let var18 = w.get_block(x, y, z + 1);
+            let var21 = w.get_metadata(x, y, z + 1);
+            if Self::is_stair(var18) && (var5 & 4) == (var21 & 4) {
+                let var24 = var21 & 3;
+                if var24 == 1 && !self.is_stair_same(x + 1, y, z, var5) {
+                    var10 = 0.5;
+                    var13 = false;
+                } else if var24 == 0 && !self.is_stair_same(x - 1, y, z, var5) {
+                    var9 = 0.5;
+                    var13 = false;
+                }
+            }
+        } else if var6 == 3 {
+            let var19 = w.get_block(x, y, z - 1);
+            let var22 = w.get_metadata(x, y, z - 1);
+            if Self::is_stair(var19) && (var5 & 4) == (var22 & 4) {
+                let var25 = var22 & 3;
+                if var25 == 1 && !self.is_stair_same(x + 1, y, z, var5) {
+                    var10 = 0.5;
+                    var13 = false;
+                } else if var25 == 0 && !self.is_stair_same(x - 1, y, z, var5) {
+                    var9 = 0.5;
+                    var13 = false;
+                }
+            }
+        }
+        self.prepare_f(var9, var7 as f64, var11, var10, var8 as f64, var12);
+        self.tesselate_block(id, x, y, z);
+        if var13 {
+            // setStepShapeForCollisions
+            let (mut var9, mut var10, mut var11, mut var12) = (0.0f32, 0.5f32, 0.5f32, 1.0f32);
+            let mut var13 = false;
+            if var6 == 0 {
+                let var14 = w.get_block(x - 1, y, z);
+                let var15 = w.get_metadata(x - 1, y, z);
+                if Self::is_stair(var14) && (var5 & 4) == (var15 & 4) {
+                    let var16 = var15 & 3;
+                    if var16 == 3 && !self.is_stair_same(x, y, z - 1, var5) {
+                        var11 = 0.0;
+                        var12 = 0.5;
+                        var13 = true;
+                    } else if var16 == 2 && !self.is_stair_same(x, y, z + 1, var5) {
+                        var11 = 0.5;
+                        var12 = 1.0;
+                        var13 = true;
+                    }
+                }
+            } else if var6 == 1 {
+                let var17 = w.get_block(x + 1, y, z);
+                let var20 = w.get_metadata(x + 1, y, z);
+                if Self::is_stair(var17) && (var5 & 4) == (var20 & 4) {
+                    var9 = 0.5;
+                    var10 = 1.0;
+                    let var23 = var20 & 3;
+                    if var23 == 3 && !self.is_stair_same(x, y, z - 1, var5) {
+                        var11 = 0.0;
+                        var12 = 0.5;
+                        var13 = true;
+                    } else if var23 == 2 && !self.is_stair_same(x, y, z + 1, var5) {
+                        var11 = 0.5;
+                        var12 = 1.0;
+                        var13 = true;
+                    }
+                }
+            } else if var6 == 2 {
+                let var18 = w.get_block(x, y, z - 1);
+                let var21 = w.get_metadata(x, y, z - 1);
+                if Self::is_stair(var18) && (var5 & 4) == (var21 & 4) {
+                    var11 = 0.0;
+                    var12 = 0.5;
+                    let var24 = var21 & 3;
+                    if var24 == 1 && !self.is_stair_same(x - 1, y, z, var5) {
+                        var13 = true;
+                    } else if var24 == 0 && !self.is_stair_same(x + 1, y, z, var5) {
+                        var9 = 0.5;
+                        var10 = 1.0;
+                        var13 = true;
+                    }
+                }
+            } else if var6 == 3 {
+                let var19 = w.get_block(x, y, z + 1);
+                let var22 = w.get_metadata(x, y, z + 1);
+                if Self::is_stair(var19) && (var5 & 4) == (var22 & 4) {
+                    let var25 = var22 & 3;
+                    if var25 == 1 && !self.is_stair_same(x - 1, y, z, var5) {
+                        var13 = true;
+                    } else if var25 == 0 && !self.is_stair_same(x + 1, y, z, var5) {
+                        var9 = 0.5;
+                        var10 = 1.0;
+                        var13 = true;
+                    }
+                }
+            }
+            if var13 {
+                self.prepare_f(var9, var7 as f64, var11, var10, var8 as f64, var12);
+                self.tesselate_block(id, x, y, z);
+            }
+        }
+        true
+    }
+
+    /// `tesselateVine`.
+    fn tesselate_vine(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let var6 = self.forced_or(self.sprite(id, 0, 0));
+        let var7 = 1.0f32;
+        let l = self.light_color(x, y, z);
+        self.tess.brightness(l);
+        let var8 = self.color_tint(id, x, y, z);
+        let var9 = (var8 >> 16 & 0xFF) as f32 / 255.0;
+        let var10 = (var8 >> 8 & 0xFF) as f32 / 255.0;
+        let var11 = (var8 & 0xFF) as f32 / 255.0;
+        self.tess.color_f3(var7 * var9, var7 * var10, var7 * var11);
+        let var19 = var6.u_min() as f64;
+        let var20 = var6.v_min() as f64;
+        let var12 = var6.u_max() as f64;
+        let var14 = var6.v_max() as f64;
+        let var16 = 0.05f32 as f64;
+        let var18 = self.world.get_metadata(x, y, z);
+        let (xd, yd, zd) = (x as f64, y as f64, z as f64);
+        let solid_above = self.is_solid_block(x, y + 1, z);
+        let t = &mut self.tess;
+        if var18 & 2 != 0 {
+            t.vertex_uv(xd + var16, yd + 1.0, zd + 1.0, var19, var20);
+            t.vertex_uv(xd + var16, yd + 0.0, zd + 1.0, var19, var14);
+            t.vertex_uv(xd + var16, yd + 0.0, zd + 0.0, var12, var14);
+            t.vertex_uv(xd + var16, yd + 1.0, zd + 0.0, var12, var20);
+            t.vertex_uv(xd + var16, yd + 1.0, zd + 0.0, var12, var20);
+            t.vertex_uv(xd + var16, yd + 0.0, zd + 0.0, var12, var14);
+            t.vertex_uv(xd + var16, yd + 0.0, zd + 1.0, var19, var14);
+            t.vertex_uv(xd + var16, yd + 1.0, zd + 1.0, var19, var20);
+        }
+        if var18 & 8 != 0 {
+            t.vertex_uv(xd + 1.0 - var16, yd + 0.0, zd + 1.0, var12, var14);
+            t.vertex_uv(xd + 1.0 - var16, yd + 1.0, zd + 1.0, var12, var20);
+            t.vertex_uv(xd + 1.0 - var16, yd + 1.0, zd + 0.0, var19, var20);
+            t.vertex_uv(xd + 1.0 - var16, yd + 0.0, zd + 0.0, var19, var14);
+            t.vertex_uv(xd + 1.0 - var16, yd + 0.0, zd + 0.0, var19, var14);
+            t.vertex_uv(xd + 1.0 - var16, yd + 1.0, zd + 0.0, var19, var20);
+            t.vertex_uv(xd + 1.0 - var16, yd + 1.0, zd + 1.0, var12, var20);
+            t.vertex_uv(xd + 1.0 - var16, yd + 0.0, zd + 1.0, var12, var14);
+        }
+        if var18 & 4 != 0 {
+            t.vertex_uv(xd + 1.0, yd + 0.0, zd + var16, var12, var14);
+            t.vertex_uv(xd + 1.0, yd + 1.0, zd + var16, var12, var20);
+            t.vertex_uv(xd + 0.0, yd + 1.0, zd + var16, var19, var20);
+            t.vertex_uv(xd + 0.0, yd + 0.0, zd + var16, var19, var14);
+            t.vertex_uv(xd + 0.0, yd + 0.0, zd + var16, var19, var14);
+            t.vertex_uv(xd + 0.0, yd + 1.0, zd + var16, var19, var20);
+            t.vertex_uv(xd + 1.0, yd + 1.0, zd + var16, var12, var20);
+            t.vertex_uv(xd + 1.0, yd + 0.0, zd + var16, var12, var14);
+        }
+        if var18 & 1 != 0 {
+            t.vertex_uv(xd + 1.0, yd + 1.0, zd + 1.0 - var16, var19, var20);
+            t.vertex_uv(xd + 1.0, yd + 0.0, zd + 1.0 - var16, var19, var14);
+            t.vertex_uv(xd + 0.0, yd + 0.0, zd + 1.0 - var16, var12, var14);
+            t.vertex_uv(xd + 0.0, yd + 1.0, zd + 1.0 - var16, var12, var20);
+            t.vertex_uv(xd + 0.0, yd + 1.0, zd + 1.0 - var16, var12, var20);
+            t.vertex_uv(xd + 0.0, yd + 0.0, zd + 1.0 - var16, var12, var14);
+            t.vertex_uv(xd + 1.0, yd + 0.0, zd + 1.0 - var16, var19, var14);
+            t.vertex_uv(xd + 1.0, yd + 1.0, zd + 1.0 - var16, var19, var20);
+        }
+        if solid_above {
+            t.vertex_uv(xd + 1.0, yd + 1.0 - var16, zd + 0.0, var19, var20);
+            t.vertex_uv(xd + 1.0, yd + 1.0 - var16, zd + 1.0, var19, var14);
+            t.vertex_uv(xd + 0.0, yd + 1.0 - var16, zd + 1.0, var12, var14);
+            t.vertex_uv(xd + 0.0, yd + 1.0 - var16, zd + 0.0, var12, var20);
+        }
+        true
+    }
+
+    /// `tesselateLadder`.
+    fn tesselate_ladder(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let var6 = self.forced_or(self.sprite(id, 0, 0));
+        let l = self.light_color(x, y, z);
+        self.tess.brightness(l);
+        let var7 = 1.0f32;
+        self.tess.color_f3(var7, var7, var7);
+        let var20 = var6.u_min() as f64;
+        let var9 = var6.v_min() as f64;
+        let var11 = var6.u_max() as f64;
+        let var13 = var6.v_max() as f64;
+        let var15 = self.world.get_metadata(x, y, z);
+        let var16 = 0.0;
+        let var18 = 0.05f32 as f64;
+        let (xd, yd, zd) = (x as f64, y as f64, z as f64);
+        let t = &mut self.tess;
+        if var15 == 5 {
+            t.vertex_uv(xd + var18, yd + 1.0 + var16, zd + 1.0 + var16, var20, var9);
+            t.vertex_uv(xd + var18, yd + 0.0 - var16, zd + 1.0 + var16, var20, var13);
+            t.vertex_uv(xd + var18, yd + 0.0 - var16, zd + 0.0 - var16, var11, var13);
+            t.vertex_uv(xd + var18, yd + 1.0 + var16, zd + 0.0 - var16, var11, var9);
+        }
+        if var15 == 4 {
+            t.vertex_uv(xd + 1.0 - var18, yd + 0.0 - var16, zd + 1.0 + var16, var11, var13);
+            t.vertex_uv(xd + 1.0 - var18, yd + 1.0 + var16, zd + 1.0 + var16, var11, var9);
+            t.vertex_uv(xd + 1.0 - var18, yd + 1.0 + var16, zd + 0.0 - var16, var20, var9);
+            t.vertex_uv(xd + 1.0 - var18, yd + 0.0 - var16, zd + 0.0 - var16, var20, var13);
+        }
+        if var15 == 3 {
+            t.vertex_uv(xd + 1.0 + var16, yd + 0.0 - var16, zd + var18, var11, var13);
+            t.vertex_uv(xd + 1.0 + var16, yd + 1.0 + var16, zd + var18, var11, var9);
+            t.vertex_uv(xd + 0.0 - var16, yd + 1.0 + var16, zd + var18, var20, var9);
+            t.vertex_uv(xd + 0.0 - var16, yd + 0.0 - var16, zd + var18, var20, var13);
+        }
+        if var15 == 2 {
+            t.vertex_uv(xd + 1.0 + var16, yd + 1.0 + var16, zd + 1.0 - var18, var20, var9);
+            t.vertex_uv(xd + 1.0 + var16, yd + 0.0 - var16, zd + 1.0 - var18, var20, var13);
+            t.vertex_uv(xd + 0.0 - var16, yd + 0.0 - var16, zd + 1.0 - var18, var11, var13);
+            t.vertex_uv(xd + 0.0 - var16, yd + 1.0 + var16, zd + 1.0 - var18, var11, var9);
+        }
+        true
+    }
+
+    /// `tesselateRail`.
+    fn tesselate_rail(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let mut var6 = self.world.get_metadata(x, y, z);
+        let var7 = self.forced_or(self.sprite(id, 0, var6));
+        // AbstractRailBlock.isAlwaysStraight: every rail but the plain one
+        if id != 66 {
+            var6 &= 7;
+        }
+        let l = self.light_color(x, y, z);
+        self.tess.brightness(l);
+        self.tess.color_f3(1.0, 1.0, 1.0);
+        let var8 = var7.u_min() as f64;
+        let var10 = var7.v_min() as f64;
+        let var12 = var7.u_max() as f64;
+        let var14 = var7.v_max() as f64;
+        let var16 = 0.0625;
+        let (xd, yd, zd) = (x as f64, y as f64, z as f64);
+        let mut var18 = xd + 1.0;
+        let mut var20 = xd + 1.0;
+        let mut var22 = xd + 0.0;
+        let mut var24 = xd + 0.0;
+        let mut var26 = zd + 0.0;
+        let mut var28 = zd + 1.0;
+        let mut var30 = zd + 1.0;
+        let mut var32 = zd + 0.0;
+        let mut var34 = yd + var16;
+        let mut var36 = yd + var16;
+        let mut var38 = yd + var16;
+        let mut var40 = yd + var16;
+        if var6 == 1 || var6 == 2 || var6 == 3 || var6 == 7 {
+            var18 = xd + 1.0;
+            var24 = xd + 1.0;
+            var20 = xd + 0.0;
+            var22 = xd + 0.0;
+            var26 = zd + 1.0;
+            var28 = zd + 1.0;
+            var30 = zd + 0.0;
+            var32 = zd + 0.0;
+        } else if var6 == 8 {
+            var18 = xd + 0.0;
+            var20 = xd + 0.0;
+            var22 = xd + 1.0;
+            var24 = xd + 1.0;
+            var26 = zd + 1.0;
+            var32 = zd + 1.0;
+            var28 = zd + 0.0;
+            var30 = zd + 0.0;
+        } else if var6 == 9 {
+            var18 = xd + 0.0;
+            var24 = xd + 0.0;
+            var20 = xd + 1.0;
+            var22 = xd + 1.0;
+            var26 = zd + 0.0;
+            var28 = zd + 0.0;
+            var30 = zd + 1.0;
+            var32 = zd + 1.0;
+        }
+        if var6 == 2 || var6 == 4 {
+            var34 += 1.0;
+            var40 += 1.0;
+        } else if var6 == 3 || var6 == 5 {
+            var36 += 1.0;
+            var38 += 1.0;
+        }
+        let t = &mut self.tess;
+        t.vertex_uv(var18, var34, var26, var12, var10);
+        t.vertex_uv(var20, var36, var28, var12, var14);
+        t.vertex_uv(var22, var38, var30, var8, var14);
+        t.vertex_uv(var24, var40, var32, var8, var10);
+        t.vertex_uv(var24, var40, var32, var8, var10);
+        t.vertex_uv(var22, var38, var30, var8, var14);
+        t.vertex_uv(var20, var36, var28, var12, var14);
+        t.vertex_uv(var18, var34, var26, var12, var10);
+        true
+    }
+
+    // ---- the approximation for render types not ported yet
+
+    /// Boxes with the block's sprites for render types the port has not reached (listed once on stderr).
+    fn tesselate_approximation(&mut self, id: i32, render_type: i32, x: i32, y: i32, z: i32) -> bool {
+        if self.approximated.insert(render_type) {
+            eprintln!("[render] block render type {render_type} (block {id}) is not ported: drawn as boxes");
+        }
+        let meta = self.world.get_metadata(x, y, z);
+        let boxes = crate::legacy_models::boxes(id, meta);
+        if boxes.is_empty() {
+            // crosses: fire, levers, brewing stands
+            if matches!(render_type, 3 | 12 | 25) {
+                let l = self.light_color(x, y, z);
+                self.tess.brightness(l);
+                self.tess.color_f3(1.0, 1.0, 1.0);
+                self.tesselate_cross(id, meta, x as f64, y as f64, z as f64, 1.0);
+                return true;
+            }
+            return false;
+        }
+        let mut drawn = false;
+        let always = self.render_face_always;
+        self.render_face_always = true;
+        for b in boxes {
+            self.prepare(b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64, b[4] as f64, b[5] as f64);
+            drawn |= self.tesselate_block(id, x, y, z);
+        }
+        self.render_face_always = always;
+        drawn
+    }
+}
+
+/// `LiquidBlock.getHeightLoss`.
+pub fn height_loss(mut state: i32) -> f32 {
+    if state >= 8 {
+        state = 0;
+    }
+    (state + 1) as f32 / 9.0
+}

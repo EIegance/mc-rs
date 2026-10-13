@@ -184,53 +184,90 @@ impl Tesselator {
 
     /// `end()` (vanilla `draw()`): draws the batch with vertex arrays and returns the bytes it held.
     pub fn end(&mut self) -> i32 {
+        let b = self.take();
+        b.draw();
+        b.data.len() as i32 * 4
+    }
+
+    /// Ends the batch without drawing: the packed vertices, to draw later (chunk lists are built off the GL thread).
+    pub fn take(&mut self) -> TessBuffer {
         assert!(self.tesselating, "Not tesselating!");
         self.tesselating = false;
-        if self.vertex_count > 0 {
-            let base = self.buf.as_ptr() as *const u8;
-            unsafe {
-                if self.textured {
-                    gl::TexCoordPointer(2, gl::FLOAT, 32, base.add(12) as *const _);
-                    gl::EnableClientState(gl::TEXTURE_COORD_ARRAY);
-                }
-                if self.has_brightness {
-                    gl::ClientActiveTexture(gl::TEXTURE1);
-                    gl::TexCoordPointer(2, gl::SHORT, 32, base.add(28) as *const _);
-                    gl::EnableClientState(gl::TEXTURE_COORD_ARRAY);
-                    gl::ClientActiveTexture(gl::TEXTURE0);
-                }
-                if self.colored {
-                    gl::ColorPointer(4, gl::UNSIGNED_BYTE, 32, base.add(20) as *const _);
-                    gl::EnableClientState(gl::COLOR_ARRAY);
-                }
-                if self.has_normals {
-                    gl::NormalPointer(gl::BYTE, 32, base.add(24) as *const _);
-                    gl::EnableClientState(gl::NORMAL_ARRAY);
-                }
-                gl::VertexPointer(3, gl::FLOAT, 32, base as *const _);
-                gl::EnableClientState(gl::VERTEX_ARRAY);
-                gl::DrawArrays(self.mode, 0, self.vertex_count);
-                gl::DisableClientState(gl::VERTEX_ARRAY);
-                if self.textured {
-                    gl::DisableClientState(gl::TEXTURE_COORD_ARRAY);
-                }
-                if self.has_brightness {
-                    gl::ClientActiveTexture(gl::TEXTURE1);
-                    gl::DisableClientState(gl::TEXTURE_COORD_ARRAY);
-                    gl::ClientActiveTexture(gl::TEXTURE0);
-                }
-                if self.colored {
-                    gl::DisableClientState(gl::COLOR_ARRAY);
-                }
-                if self.has_normals {
-                    gl::DisableClientState(gl::NORMAL_ARRAY);
-                }
+        let b = TessBuffer {
+            data: std::mem::take(&mut self.buf),
+            vertex_count: self.vertex_count,
+            mode: self.mode,
+            textured: self.textured,
+            colored: self.colored,
+            has_brightness: self.has_brightness,
+            has_normals: self.has_normals,
+        };
+        self.vertex_count = 0;
+        b
+    }
+}
+
+/// A finished tesselator batch: vanilla's interleaved vertex bytes and the client-state flags its draw enables.
+#[derive(Clone, Default)]
+pub struct TessBuffer {
+    pub data: Vec<u32>,
+    pub vertex_count: i32,
+    pub mode: u32,
+    pub textured: bool,
+    pub colored: bool,
+    pub has_brightness: bool,
+    pub has_normals: bool,
+}
+
+impl TessBuffer {
+    pub fn is_empty(&self) -> bool {
+        self.vertex_count == 0
+    }
+
+    /// The vertex-array draw of `Tesselator.end()`.
+    pub fn draw(&self) {
+        if self.vertex_count == 0 {
+            return;
+        }
+        let base = self.data.as_ptr() as *const u8;
+        unsafe {
+            if self.textured {
+                gl::TexCoordPointer(2, gl::FLOAT, 32, base.add(12) as *const _);
+                gl::EnableClientState(gl::TEXTURE_COORD_ARRAY);
+            }
+            if self.has_brightness {
+                gl::ClientActiveTexture(gl::TEXTURE1);
+                gl::TexCoordPointer(2, gl::SHORT, 32, base.add(28) as *const _);
+                gl::EnableClientState(gl::TEXTURE_COORD_ARRAY);
+                gl::ClientActiveTexture(gl::TEXTURE0);
+            }
+            if self.colored {
+                gl::ColorPointer(4, gl::UNSIGNED_BYTE, 32, base.add(20) as *const _);
+                gl::EnableClientState(gl::COLOR_ARRAY);
+            }
+            if self.has_normals {
+                gl::NormalPointer(gl::BYTE, 32, base.add(24) as *const _);
+                gl::EnableClientState(gl::NORMAL_ARRAY);
+            }
+            gl::VertexPointer(3, gl::FLOAT, 32, base as *const _);
+            gl::EnableClientState(gl::VERTEX_ARRAY);
+            gl::DrawArrays(self.mode, 0, self.vertex_count);
+            gl::DisableClientState(gl::VERTEX_ARRAY);
+            if self.textured {
+                gl::DisableClientState(gl::TEXTURE_COORD_ARRAY);
+            }
+            if self.has_brightness {
+                gl::ClientActiveTexture(gl::TEXTURE1);
+                gl::DisableClientState(gl::TEXTURE_COORD_ARRAY);
+                gl::ClientActiveTexture(gl::TEXTURE0);
+            }
+            if self.colored {
+                gl::DisableClientState(gl::COLOR_ARRAY);
+            }
+            if self.has_normals {
+                gl::DisableClientState(gl::NORMAL_ARRAY);
             }
         }
-        let bytes = self.buf.len() as i32 * 4;
-        self.buf.clear();
-        self.vertex_count = 0;
-        bytes
     }
 }
 
