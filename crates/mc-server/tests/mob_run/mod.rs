@@ -278,24 +278,12 @@ pub fn run(file: &str, opts: Opts) {
             }
         }
         set_identities(&mut run, k);
-        if let Ok(v) = std::env::var("TRACE_SEED_AT") {
-            // TRACE_SEED_AT=tick,network id: trace the draws of that mob's Random in that tick
-            let a: Vec<i32> = v.split(',').map(|x| x.parse().unwrap()).collect();
-            if a[0] == t {
-                let w = &run.server.world;
-                let seed = w.entity_map.values().find_map(|e| match e {
-                    Entity::PathMob(m) if m.base.network_id == a[1] => Some(m.living.random.internal_seed()),
-                    _ => None,
-                });
-                mc_jvm::random::TRACE.store(seed.expect("the mob"), std::sync::atomic::Ordering::Relaxed);
-            }
-        }
         run.server.tick();
         check_world(&mut run, k);
         if opts.debug || std::env::var("GOLEM_DEBUG").is_ok() {
             for e in run.server.world.entities() {
                 if let Entity::PathMob(m) = e {
-                    if true {
+                    {
                         eprintln!(
                             "dbg {t} {} {:?} seed {} hp {} target {:?} active {:?} tgt {:?} nav {:?} pos {:.3} {:.3} {:.3}",
                             m.base.network_id,

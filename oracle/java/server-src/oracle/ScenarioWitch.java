@@ -39,7 +39,7 @@ final class ScenarioWitch extends Scenario {
         }
         if (c.i == 3) {
             far = D172.make(c, 66, px + 0.5, py, pz + 14.5, 0.0F, 1, true).networkId;
-            D172.make(c, 66, px + 2.5, py, pz + 2.5, 0.0F, 1, true);
+            D172.make(c, 66, px + 1.5, py, pz + 1.5, 0.0F, 1, true);
         }
         if (c.i == 5) {
             Entity e = entity(c, far);
@@ -47,7 +47,7 @@ final class ScenarioWitch extends Scenario {
             c.lines.add("mfire i:5 i:" + far + " i:8");
         }
         if (c.i >= 60 && c.i % 11 == 5) {
-            D172.hitNearest(this, c, net.minecraft.entity.living.mob.monster.WitchEntity.class, 3.0);
+            D172.hitNearest(this, c, net.minecraft.entity.living.mob.monster.WitchEntity.class, 5.0);
         }
     }
 }

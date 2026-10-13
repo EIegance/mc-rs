@@ -435,6 +435,7 @@ impl World {
                             if l.health > 1.0f32 {
                                 l.damage_magic = true;
                                 Self::living_take_damage(self, e, l, 1.0f32, true, false, roosting.as_deref_mut());
+                                l.damage_magic = false;
                             }
                         }
                         // (a mob's hunger does nothing: only a player is fatigued)
@@ -447,6 +448,7 @@ impl World {
                             Some((false, a)) => {
                                 l.damage_magic = true;
                                 Self::living_take_damage(self, e, l, a, true, false, roosting.as_deref_mut());
+                                l.damage_magic = false;
                             }
                             None => {}
                         },
