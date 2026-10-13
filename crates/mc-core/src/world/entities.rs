@@ -887,6 +887,11 @@ impl World {
                 let m = self.door_combined_metadata(x, y, z);
                 Some(table(&door_shape(m)))
             }
+            // SkullBlock.getCollisionShape: updateShape(metadata & 7) sets the box (the floor skull by default), then the box
+            144 => {
+                let m = self.get_block_metadata(x, y, z) & 7;
+                Some(table(&skull_shape(m)))
+            }
             // WallBlock.getCollisionShape: updateShape, then maxY 1.5 (left on the block)
             139 => {
                 let mut s = self.wall_shape(x, y, z);
@@ -1289,6 +1294,18 @@ impl World {
             }
         }
         false
+    }
+}
+
+/// `SkullBlock.updateShape` (metadata & 7): the floor skull (1 and the default), or the wall skull of its facing (2..5).
+/// The float bounds are exact in f64.
+fn skull_shape(metadata: i32) -> [f64; 6] {
+    match metadata {
+        2 => [0.25, 0.25, 0.5, 0.75, 0.75, 1.0],
+        3 => [0.25, 0.25, 0.0, 0.75, 0.75, 0.5],
+        4 => [0.5, 0.25, 0.25, 1.0, 0.75, 0.75],
+        5 => [0.0, 0.25, 0.25, 0.5, 0.75, 0.75],
+        _ => [0.25, 0.0, 0.25, 0.75, 0.5, 0.75],
     }
 }
 
