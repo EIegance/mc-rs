@@ -69,6 +69,7 @@ fn save_id(e: &Entity) -> &'static str {
             MobKind::MagmaCube => "LavaSlime",
             MobKind::Ghast => "Ghast",
             MobKind::Blaze => "Blaze",
+            MobKind::EnderDragon => "EnderDragon",
             MobKind::Enderman => "Enderman",
             MobKind::MushroomCow => "MushroomCow",
             MobKind::Wolf => "Wolf",
@@ -677,7 +678,7 @@ impl World {
                 b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
                 (Entity::Bat(b), py)
             }
-            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" => {
+            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" | "EnderDragon" => {
                 let kind = match id.as_str() {
                     "Villager" => MobKind::Villager,
                     "VillagerGolem" => MobKind::IronGolem,
@@ -698,6 +699,7 @@ impl World {
                     "LavaSlime" => MobKind::MagmaCube,
                     "Ghast" => MobKind::Ghast,
                     "Blaze" => MobKind::Blaze,
+                    "EnderDragon" => MobKind::EnderDragon,
                     _ => MobKind::Squid,
                 };
                 let mut m: PathMob = self.new_animal(kind, 0.0, 0.0, 0.0);

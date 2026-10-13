@@ -264,6 +264,8 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                 MobKind::MagmaCube => (Kind::MagmaCube { size: m.slime.size }, false),
                 MobKind::Ghast => (Kind::Ghast { charging: m.ghast.charging != 0 }, false),
                 MobKind::Blaze => (Kind::Blaze, false),
+                // (the ender dragon is not drawn yet)
+                MobKind::EnderDragon => return,
                 MobKind::Skeleton => (Kind::Skeleton { wither: m.skeleton_type == 1 }, false),
                 MobKind::Creeper => {
                     let fuse = m.living.creeper_fuse.unwrap_or(0) as f32 / (m.creeper_fuse_time - 2) as f32;

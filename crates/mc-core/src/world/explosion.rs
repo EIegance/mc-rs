@@ -182,6 +182,25 @@ impl World {
         );
         let mut hurt_players = Vec::new();
         for id in self.entities_in_box(source, &b) {
+            // a part of the ender dragon: `takeDamage` routes the blast to the dragon
+            if let Some((did, k)) = super::dragon::dragon_part_of(id) {
+                let Some((shape, (px, py, pz))) = super::dragon::part_shape(self, id) else { continue };
+                let dist = sqrt_d((px - x) * (px - x) + (py - y) * (py - y) + (pz - z) * (pz - z)) as f64 / p as f64;
+                if dist > 1.0 {
+                    continue;
+                }
+                // (getEyeHeight() is 0: the direction is from the part's position)
+                let (ex, ey, ez) = (px - x, py - y, pz - z);
+                let l = sqrt_d(ex * ex + ey * ey + ez * ez) as f64;
+                if l == 0.0 {
+                    continue;
+                }
+                let density = self.block_density(x, y, z, &shape) as f64;
+                let impact = (1.0 - dist) * density;
+                let damage = ((impact * impact + impact) / 2.0 * 8.0 * p as f64 + 1.0) as i32;
+                self.dragon_part_take_damage(did, k, super::dragon::DragonDamage::Explosion, damage as f32);
+                continue;
+            }
             let Some(e) = self.entity_map.get(&id) else { continue };
             let eb = e.base().clone();
             // getEyeHeight(): a server player's 1.62, a living entity's 0.85 of its height, else 0
@@ -269,6 +288,8 @@ impl World {
                 Entity::Crystal(_) => {
                     self.crystal_take_damage(id);
                 }
+                // EnderDragonEntity.takeDamage is false (its parts are hurt in their own entries)
+                Entity::PathMob(m) if m.kind == MobKind::EnderDragon => {}
                 Entity::PathMob(_) | Entity::Bat(_) => panic!("an explosion hurting a mob but a creeper, ghast, blaze or magma cube (or by a player-lit TNT) is not ported"),
                 // Entity.takeDamage: markDamaged
                 _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,
@@ -335,6 +356,16 @@ impl World {
                         if let Some(e) = self.entity_map.get(&id) {
                             if e.base().shape.intersects(b) {
                                 out.push(id);
+                                // an ender dragon's parts follow it (`Entity.getParts()`), each if its own box meets the area
+                                if let Entity::PathMob(m) = e {
+                                    if let Some(d) = &m.living.dragon {
+                                        for (k, part) in d.parts.iter().enumerate() {
+                                            if part.shape.intersects(b) {
+                                                out.push(super::dragon::dragon_part_id(id, k));
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

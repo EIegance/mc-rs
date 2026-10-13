@@ -757,6 +757,102 @@ pub enum MobKind {
     Ghast,
     /// `BlazeEntity` (61): a `MonsterEntity` with the old AI that hovers and shoots small fireballs.
     Blaze,
+    /// `EnderDragonEntity` (63): a 16 x 8 `MobEntity` with seven hit boxes ([`DragonState`]).
+    EnderDragon,
+}
+
+/// One `EnderDragonPart` of the dragon: its position (`setPositionAndAngles(x, y, z, 0, 0)`), its size and its box.
+#[derive(Clone, Copy, Debug)]
+pub struct DragonPart {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub width: f32,
+    pub height: f32,
+    pub shape: Aabb,
+}
+
+impl DragonPart {
+    /// `new EnderDragonPart(dragon, name, width, height)`: `setSize` on an entity at the origin (the box is not centred).
+    pub fn new(width: f32, height: f32) -> Self {
+        let mut b = EntityBase::new();
+        b.set_size(width, height);
+        Self { x: 0.0, y: 0.0, z: 0.0, width, height, shape: b.shape }
+    }
+
+    /// `setPositionAndAngles(x, y, z, 0, 0)` (an `Entity`'s eye height 0): the box around the position.
+    pub fn place(&mut self, x: f64, y: f64, z: f64) {
+        self.x = x;
+        self.y = y;
+        self.z = z;
+        let half = self.width / 2.0;
+        self.shape = Aabb::new(x - half as f64, y, z - half as f64, x + half as f64, y + self.height as f64, z + half as f64);
+    }
+}
+
+/// The parts of the dragon in the order of its `parts` array: head, body, the three tail parts, the wings.
+pub const DRAGON_HEAD: usize = 0;
+pub const DRAGON_BODY: usize = 1;
+pub const DRAGON_TAIL_BASE: usize = 2;
+pub const DRAGON_TAIL_MIDDLE: usize = 3;
+pub const DRAGON_TAIL_END: usize = 4;
+pub const DRAGON_RIGHT_WING: usize = 5;
+pub const DRAGON_LEFT_WING: usize = 6;
+
+/// The dragon's own state (`EnderDragonEntity`): the point it flies to, the ring buffer of its last 64 (yaw, y, 0), the wing
+/// position, the target flags, the player it follows, the death counter, the crystal that heals it, and its seven parts.
+#[derive(Clone, Debug)]
+pub struct DragonState {
+    pub target_x: f64,
+    pub target_y: f64,
+    pub target_z: f64,
+    pub segments: [[f64; 3]; 64],
+    pub latest_segment: i32,
+    pub parts: [DragonPart; 7],
+    pub last_wing_position: f32,
+    pub wing_position: f32,
+    pub needs_new_target: bool,
+    pub restrict_movement: bool,
+    /// `target`: the entity id of the player it follows.
+    pub target: Option<u64>,
+    pub ticks_since_death: i32,
+    /// `connectedCrystal`: an entity id.
+    pub connected_crystal: Option<u64>,
+}
+
+impl DragonState {
+    /// `new EnderDragonEntity(world)`: the parts' sizes, `targetY = 100`.
+    pub fn new() -> Self {
+        Self {
+            target_x: 0.0,
+            target_y: 100.0,
+            target_z: 0.0,
+            segments: [[0.0; 3]; 64],
+            latest_segment: -1,
+            parts: [
+                DragonPart::new(6.0, 6.0),
+                DragonPart::new(8.0, 8.0),
+                DragonPart::new(4.0, 4.0),
+                DragonPart::new(4.0, 4.0),
+                DragonPart::new(4.0, 4.0),
+                DragonPart::new(4.0, 4.0),
+                DragonPart::new(4.0, 4.0),
+            ],
+            last_wing_position: 0.0,
+            wing_position: 0.0,
+            needs_new_target: false,
+            restrict_movement: false,
+            target: None,
+            ticks_since_death: 0,
+            connected_crystal: None,
+        }
+    }
+}
+
+impl Default for DragonState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// A ghast's own state (`GhastEntity`): the cooldown of its path check, the point it floats to, its target (an entity
@@ -1182,6 +1278,8 @@ pub enum Loot {
     Ghast,
     /// `BlazeEntity.dropItems`: `nextInt(2)` blaze rods, for a player kill only.
     Blaze,
+    /// `EnderDragonEntity`: nothing is dropped (its experience comes with its death sequence).
+    EnderDragon,
     /// `SkeletonEntity.dropItems` of a wither skeleton: `nextInt(3) - 1` coal, then `nextInt(3)` bones; the rare drop is a
     /// skull (damage 1).
     WitherSkeleton,
@@ -1299,6 +1397,8 @@ pub struct LivingBase {
     pub last_attack_time: i32,
     /// A horse's state.
     pub horse: Option<HorseState>,
+    /// The ender dragon's state.
+    pub dragon: Option<Box<DragonState>>,
     /// `isDead()` of a horse that eats hay or rears: its movement is blocked.
     pub movement_blocked: bool,
     /// `getEyeHeight()` as a share of the height (0.85; a wolf's 0.8).
@@ -1550,6 +1650,7 @@ impl LivingBase {
             last_attacked_mob: None,
             last_attack_time: 0,
             horse: None,
+            dragon: None,
             movement_blocked: false,
             eye_factor: 0.85f32,
             is_wolf: false,
@@ -2044,7 +2145,8 @@ impl Entity {
             // ProjectileEntity.hasCollision() is true, SmallFireballEntity's false
             Entity::Fireball(f) => !f.small,
             Entity::Bat(b) => !b.base.removed,
-            Entity::PathMob(c) => !c.base.removed,
+            // (EnderDragonEntity.hasCollision() is false: its parts' is true)
+            Entity::PathMob(c) => !c.base.removed && c.kind != MobKind::EnderDragon,
             Entity::Player(p) => !p.base.removed,
             // EnderEyeEntity: Entity.hasCollision() is false; EnderCrystalEntity: true
             Entity::EnderEye(_) => false,

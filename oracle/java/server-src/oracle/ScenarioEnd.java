@@ -154,6 +154,15 @@ abstract class ScenarioEnd extends Scenario {
                 es.append(" l:").append(((java.util.concurrent.atomic.AtomicLong) fSeed.get(rf.get(e))).get());
             }
             c.lines.add(es.toString());
+            if (e instanceof net.minecraft.entity.living.mob.monster.boss.EnderDragonEntity) {
+                // the dragon's own fields: its point, the wings, the flags, and the seven parts' positions
+                net.minecraft.entity.living.mob.monster.boss.EnderDragonEntity dr = (net.minecraft.entity.living.mob.monster.boss.EnderDragonEntity) e;
+                StringBuilder ds = new StringBuilder("xdragon i:" + t + " i:" + e.networkId + " d:" + d(dr.targetX) + " d:" + d(dr.targetY) + " d:" + d(dr.targetZ)
+                        + " f:" + f(dr.wingPosition) + " f:" + f(dr.lastWingPosition) + " z:" + (dr.needsNewTarget ? 1 : 0) + " z:" + (dr.restrictMovement ? 1 : 0)
+                        + " i:" + dr.latestSegment + " i:" + dr.ticksSinceDeath);
+                for (net.minecraft.entity.Entity part : dr.parts) ds.append(" d:").append(d(part.x)).append(" d:").append(d(part.y)).append(" d:").append(d(part.z));
+                c.lines.add(ds.toString());
+            }
         }
     }
 

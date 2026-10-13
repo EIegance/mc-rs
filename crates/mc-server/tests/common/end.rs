@@ -32,6 +32,36 @@ pub fn make_end_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z:
     assert!(w.add_entity(Entity::PathMob(m)));
 }
 
+/// The `xdragon` records of tick `t` (the dragon's point, wings, flags and the parts' positions) against the End's dragon.
+pub fn compare_dragons(records: &[mc_golden::Record], w: &mc_core::world::World, t: i32) {
+    for r in records.iter().filter(|r| r.op == "xdragon" && r.v(0).i() == t) {
+        let nid = r.v(1).i();
+        let Some(m) = w.entity_map.values().find_map(|e| match e {
+            Entity::PathMob(m) if m.base.network_id == nid => Some(m),
+            _ => None,
+        }) else {
+            panic!("tick {t}: the dragon {nid} is not in the End");
+        };
+        let d = m.living.dragon.as_ref().expect("the dragon's state");
+        let got = [d.target_x, d.target_y, d.target_z];
+        for (k, v) in got.iter().enumerate() {
+            assert_eq!(v.to_bits(), r.v(2 + k).d_bits(), "tick {t}: the dragon's target field {k} ({v} vs {})", r.v(2 + k).d());
+        }
+        assert_eq!(d.wing_position.to_bits(), r.v(5).f_bits(), "tick {t}: the wing position ({} vs {})", d.wing_position, r.v(5).f());
+        assert_eq!(d.last_wing_position.to_bits(), r.v(6).f_bits(), "tick {t}: the last wing position");
+        assert_eq!(d.needs_new_target, r.v(7).z(), "tick {t}: needsNewTarget");
+        assert_eq!(d.restrict_movement, r.v(8).z(), "tick {t}: restrictMovement");
+        assert_eq!(d.latest_segment, r.v(9).i(), "tick {t}: latestSegment");
+        assert_eq!(d.ticks_since_death, r.v(10).i(), "tick {t}: ticksSinceDeath");
+        for (k, part) in d.parts.iter().enumerate() {
+            let got = [part.x, part.y, part.z];
+            for (j, v) in got.iter().enumerate() {
+                assert_eq!(v.to_bits(), r.v(11 + 3 * k + j).d_bits(), "tick {t}: the dragon's part {k} field {j} ({v} vs {})", r.v(11 + 3 * k + j).d());
+            }
+        }
+    }
+}
+
 /// What a scenario's test can look at after each tick: the run and the tick (1-based).
 pub type TickHook<'a> = &'a mut dyn FnMut(&mut Run, i32);
 
@@ -142,6 +172,7 @@ pub fn run_end(golden: &str, ticks_expected: usize, before: TickHook, after: Tic
                 assert_eq!(w.random.internal_seed(), s.v(1).l(), "tick {t}: the End's World.random");
                 assert_eq!(w.random_tick_lcg, s.v(3).i(), "tick {t}: the End's randomTickLCG");
                 compare_estates_op(&run.records, w, t, "xestate");
+                compare_dragons(&run.records, w, t);
             });
         }
         compare(&mut run, t, &[]);

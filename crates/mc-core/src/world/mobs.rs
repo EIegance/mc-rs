@@ -52,6 +52,7 @@ fn animal_size(kind: MobKind) -> (f32, f32) {
         MobKind::Slime | MobKind::MagmaCube => (0.6, 0.6),
         MobKind::Ghast => (4.0, 4.0),
         MobKind::Blaze => (0.6, 1.8),
+        MobKind::EnderDragon => (16.0, 8.0),
         MobKind::Enderman => (0.6, 2.9),
         MobKind::Villager => (0.6, 1.8),
         MobKind::IronGolem => (1.4, 2.9),
@@ -360,6 +361,10 @@ impl World {
     /// towards it; on death the kill is the player's (`takeKillScore`: the mobs-killed stat; `onKill`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn living_take_damage_from(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, mut amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>, attacker: Option<Attacker>) -> bool {
+        if l.dragon.is_some() {
+            // EnderDragonEntity.takeDamage(source, amount) is false (damageDragon calls LivingEntity's with the state out)
+            return false;
+        }
         if l.is_wolf {
             // WolfEntity.takeDamage: sitGoal.setEnabledWithOwner(false); an attacker that is not a player halves it
             l.sit_enabled = false;
@@ -630,6 +635,10 @@ impl World {
     /// `LivingEntity.tickPostDeath`: after 20 ticks the experience when a player hit it (orbs at the entity), removed,
     /// 20 particles' draws.
     pub(super) fn living_tick_post_death(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
+        if l.dragon.is_some() {
+            // EnderDragonEntity.tickPostDeath
+            return self.dragon_tick_post_death(e, l);
+        }
         l.death_ticks += 1;
         if l.death_ticks == 20 {
             if l.player_hit_timer > 0 && !l.baby {
@@ -1429,6 +1438,8 @@ impl World {
             // GhastEntity.initAttributes: 10 health; the old AI's movement speed 0.1F
             MobKind::Ghast => (10.0, 0.1f32 as f64, 4.0, 4.0),
             MobKind::Blaze => (20.0, 0.1f32 as f64, 0.6, 1.8),
+            // EnderDragonEntity.initAttributes: 200 health; the old AI's movement speed 0.1F
+            MobKind::EnderDragon => (200.0, 0.1f32 as f64, 16.0, 8.0),
             MobKind::Enderman => (40.0, 0.3f32 as f64, 0.6, 2.9),
             MobKind::Villager => (20.0, 0.5, 0.6, 1.8),
             MobKind::IronGolem => (100.0, 0.25, 1.4, 2.9),
@@ -1437,8 +1448,16 @@ impl World {
         let mut living = LivingBase::new(health, base.yaw, f1, f2, self.entity_randoms);
         living.movement_speed = speed;
         let monster = matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze);
-        if matches!(kind, MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::ZombiePigman | MobKind::Ghast | MobKind::Blaze) {
+        if matches!(kind, MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::ZombiePigman | MobKind::Ghast | MobKind::Blaze | MobKind::EnderDragon) {
             living.ai_enabled = false;
+        }
+        if kind == MobKind::EnderDragon {
+            // EnderDragonEntity(): noClip, immuneToFire, targetY 100; its state and its seven parts
+            base.no_clip = true;
+            base.immune_to_fire = true;
+            living.dragon = Some(Box::new(crate::entity::DragonState::new()));
+            living.fall_damage = false;
+            living.checks_fall = false;
         }
         if kind == MobKind::ZombiePigman {
             // ZombiePigmanEntity(): immuneToFire
@@ -1472,7 +1491,7 @@ impl World {
             living.climbs_walls = true;
             base.ignores_cobweb = true;
         }
-        living.ambient_interval = if monster || kind == MobKind::Villager { 80 } else { 120 };
+        living.ambient_interval = if monster || matches!(kind, MobKind::Villager | MobKind::EnderDragon) { 80 } else { 120 };
         living.sends_sounds = true;
         let (hurt, death, volume) = match kind {
             MobKind::Pig => (Some("mob.pig.say"), Some("mob.pig.death"), 1.0f32),
@@ -1491,6 +1510,8 @@ impl World {
             MobKind::Slime | MobKind::MagmaCube => (Some("mob.slime.small"), Some("mob.slime.small"), 0.4f32),
             MobKind::Ghast => (Some("mob.ghast.scream"), Some("mob.ghast.death"), 10.0f32),
             MobKind::Blaze => (Some("mob.blaze.hit"), Some("mob.blaze.death"), 1.0f32),
+            // (getDeathSound is LivingEntity's "damage.hit"; getSoundVolume 5)
+            MobKind::EnderDragon => (Some("mob.enderdragon.hit"), Some("damage.hit"), 5.0f32),
             MobKind::Enderman => (Some("mob.endermen.hit"), Some("mob.endermen.death"), 1.0f32),
             MobKind::Villager => (Some("mob.villager.hit"), Some("mob.villager.death"), 1.0f32),
             MobKind::IronGolem => (Some("mob.irongolem.hit"), Some("mob.irongolem.death"), 1.0f32),
@@ -1519,7 +1540,7 @@ impl World {
             MobKind::Zombie | MobKind::ZombiePigman => Some("mob.zombie.step"),
             MobKind::Skeleton => Some("mob.skeleton.step"),
             MobKind::Spider => Some("mob.spider.step"),
-            MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast | MobKind::Blaze | MobKind::Enderman | MobKind::Villager | MobKind::SnowGolem => None,
+            MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast | MobKind::Blaze | MobKind::Enderman | MobKind::Villager | MobKind::SnowGolem | MobKind::EnderDragon => None,
             MobKind::IronGolem => Some("mob.irongolem.walk"),
         };
         if kind == MobKind::IronGolem {
@@ -1560,6 +1581,7 @@ impl World {
             MobKind::MagmaCube => Loot::MagmaCube { size: 1 },
             MobKind::Ghast => Loot::Ghast,
             MobKind::Blaze => Loot::Blaze,
+            MobKind::EnderDragon => Loot::EnderDragon,
             MobKind::Enderman => Loot::Enderman,
             MobKind::Villager => Loot::None,
             MobKind::IronGolem => Loot::IronGolem,
@@ -1711,7 +1733,7 @@ impl World {
                 (8, look_around()),
             ],
             // the spider uses the old AI: no goals
-            MobKind::Spider | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze => Vec::new(),
+            MobKind::Spider | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze | MobKind::EnderDragon => Vec::new(),
             MobKind::IronGolem => vec![
                 (1, melee(None, 1.0, true)),
                 (2, Goal::MoveTowardsTarget { speed: 0.9, max_distance: 32.0, target: None, pos: (0.0, 0.0, 0.0) }),
@@ -1977,6 +1999,7 @@ impl World {
                         MobKind::IronGolem | MobKind::SnowGolem => ("none", 1.0f32),
                         MobKind::Ghast => ("mob.ghast.moan", 10.0f32),
                         MobKind::Blaze => ("mob.blaze.breathe", 1.0f32),
+                        MobKind::EnderDragon => ("mob.enderdragon.growl", 5.0f32),
                         MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube => unreachable!("no ambient sound"),
                     };
                     let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + if c.living.baby { 1.5f32 } else { 1.0f32 };
@@ -2027,6 +2050,12 @@ impl World {
             // HorseBaseEntity.mobTick's first draw, and isDead() (movement blocked) while eating hay or rearing
             Self::horse_mob_tick_pre(&mut c.living);
             c.living.movement_blocked = c.living.horse.as_ref().expect("a horse").movement_blocked();
+        }
+        if kind == MobKind::EnderDragon {
+            // EnderDragonEntity.mobTick replaces LivingEntity's whole update
+            self.dragon_mob_tick(c);
+            self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+            return;
         }
         let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, pigman, ghast, blaze, tame, vil, .. } = c;
         self.living_mob_tick(base, living, |w, e, l| {
@@ -2181,7 +2210,7 @@ impl World {
         let burning = e.on_fire_timer > 0;
         let mut drops: Vec<crate::item::ItemStack> = Vec::new();
         match l.loot {
-            Loot::None => {}
+            Loot::None | Loot::EnderDragon => {}
             Loot::Chicken => {
                 let n = r.next_int_bounded(3) + r.next_int_bounded(1);
                 for _ in 0..n {

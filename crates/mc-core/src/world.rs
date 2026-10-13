@@ -67,6 +67,7 @@ mod nether_mobs;
 mod the_end;
 mod dragon;
 pub use portal::PortalSubject;
+pub use dragon::{dragon_part_id, dragon_part_of, part_shape as dragon_part_shape, DragonDamage};
 pub mod dimension;
 pub mod effects;
 pub mod pistons;
@@ -242,6 +243,8 @@ pub enum EntityEvent {
     /// `ServerWorld.explode`: an `ExplosionPacket` to every player within 64 blocks, with the destroyed blocks and that
     /// player's own velocity change (the oldest entry of [`World::explosions`]).
     Explosion,
+    /// `World.doGlobalEvent(event, x, y, z, data)`: a `WorldEventPacket` (global) to every player of the server.
+    GlobalEvent { event: i32, x: i32, y: i32, z: i32, data: i32 },
     /// `ServerPlayerEntity.openTraderMenu(villager, name)` after `villager.setCustomer(player)`: the server opens the trade
     /// menu (the player's entity id, the villager's).
     OpenTrader { player: u64, villager: u64 },

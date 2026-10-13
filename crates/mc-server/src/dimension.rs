@@ -44,16 +44,37 @@ impl Net {
         world.portal_step_done = true;
     }
 
-    /// `ServerPlayerEntity.changeDimension(dimension)` (the Nether and the overworld; the End is not ported).
+    /// `EndPortalBlock.onEntityCollision` for a player, carried out after the move that touched the block: `changeDimension(1)`.
+    pub(crate) fn end_portal_travel(&mut self, world: &mut World, idx: usize) {
+        let eid = self.players[idx].eid;
+        {
+            let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { unreachable!("the player") };
+            assert!(world.dimension == 0, "entering the End from the Nether is not ported");
+            assert!(p.living.health > 0.0, "a dead player changing dimension is not ported");
+            assert!(p.item_in_use.is_none() && !p.living.sleeping && p.sleeping_time == 0, "a player eating or sleeping in an end portal is not ported");
+            assert!(p.open_menu.is_none(), "a player with a menu open changing dimension is not ported");
+        }
+        assert!(self.has_dimension(world, 1), "the End is not enabled: a portal was used");
+        self.change_dimension(world, idx, 1);
+    }
+
+    /// `ServerPlayerEntity.changeDimension(dimension)` (the Nether, the overworld and, from the overworld, the End).
     pub(crate) fn change_dimension(&mut self, world: &mut World, idx: usize, to: i32) {
         let tick = self.ticks;
         let from = world.dimension;
-        assert!(matches!((from, to), (0, -1) | (-1, 0)), "changing dimension from {from} to {to} is not ported");
+        assert!(matches!((from, to), (0, -1) | (-1, 0) | (0, 1)), "changing dimension from {from} to {to} is not ported");
         let old = self.players[idx].eid;
         let nid = self.players[idx].network_id;
         self.drain_entity_events(world);
-        // incrementStat(Achievements.ENTER_THE_NETHER): also for the way back (vanilla's else branch)
-        self.send(idx, tick, &mc_net::packets_gen::Stat { statId: 5242880 + 18, value: 1 });
+        if to == 1 {
+            // incrementStat(Achievements.ENTER_THE_END), then the client is moved to the End's forced spawn point (100, 50, 0)
+            // before the respawn packet: networkHandler.teleport(x, y, z, 0, 0)
+            self.send(idx, tick, &mc_net::packets_gen::Stat { statId: 5242880 + 22, value: 1 });
+            self.handler_teleport(world, idx, 100.0, 50.0, 0.0, 0.0, 0.0);
+        } else {
+            // incrementStat(Achievements.ENTER_THE_NETHER): also for the way back (vanilla's else branch)
+            self.send(idx, tick, &mc_net::packets_gen::Stat { statId: 5242880 + 18, value: 1 });
+        }
         // PlayerManager.changeDimension(player, dimension)
         let game_mode = match &world.entity_map[&old] {
             Entity::Player(p) => p.game_mode,
@@ -81,13 +102,18 @@ impl Net {
         // the old ones divided by 8 (into the Nether) or multiplied by 8; the old world's `tickEntity(entity, false)`
         // (its chunk bookkeeping: not modelled, the entity is in no list of it)
         let (ox, oy, oz, oyaw) = (p.base.x, p.base.y, p.base.z, p.base.yaw);
-        let (nx, nz) = if to == -1 { (ox / 8.0, oz / 8.0) } else { (ox * 8.0, oz * 8.0) };
-        let (y, yaw, pitch) = (p.base.y, p.base.yaw, p.living.pitch);
+        let (nx, y, nz, yaw) = match to {
+            // the End: the forced spawn point (`entity.y = 50`), facing 90
+            1 => (100.0, 50.0, 0.0, 90.0f32),
+            -1 => (ox / 8.0, p.base.y, oz / 8.0, p.base.yaw),
+            _ => (ox * 8.0, p.base.y, oz * 8.0, p.base.yaw),
+        };
+        let pitch = p.living.pitch;
         World::set_position_and_angles(&mut p.base, &mut p.living, nx, y, nz, yaw, pitch);
         // the placing: the destination takes the player (the coordinates clamped as ints), its forcer finds or builds a portal
         let cx = (nx as i32).clamp(-29999872, 29999872) as f64;
         let cz = (nz as i32).clamp(-29999872, 29999872) as f64;
-        self.swap_world(world);
+        self.swap_to(world, to);
         p.base.dimension = to;
         let (px, py, pz) = (p.base.x, p.base.y, p.base.z);
         let new_eid = world.add_player_entity(Entity::Player(p));
