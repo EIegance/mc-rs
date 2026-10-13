@@ -1,0 +1,228 @@
+#![allow(clippy::precedence, clippy::all)]
+//! `GameRenderer.renderSnowAndRain(tickDelta)` (D155 step 5): the rain and snow streaks, a column of 21 x 21 (fancy) or
+//! 11 x 11 (fast) quads facing the camera, scrolled by the renderer's tick counter and a per-column random.
+
+use crate::Ctx;
+use mc_core::block::{self, Material};
+use mc_core::chunk::Chunk;
+use mc_core::math_helper;
+use render_gl::{gl, LightMapTexture, Tesselator};
+
+/// `World.getLight(type, x, y, z)` on a chunk lookup (an unloaded chunk gives the type's default, 15 for sky).
+fn get_light<'c>(chunk: &dyn Fn(i32, i32) -> Option<&'c Chunk>, has_sky: bool, sky: bool, x: i32, y: i32, z: i32) -> i32 {
+    let default = if sky { 15 } else { 0 };
+    let y = y.clamp(0, 255);
+    let Some(c) = chunk(x >> 4, z >> 4) else { return default };
+    match &c.sections[(y >> 4) as usize] {
+        None => {
+            if c.has_sky_access_at(x & 15, y, z & 15) {
+                if sky { 15 } else { 0 }
+            } else {
+                0
+            }
+        }
+        Some(s) => {
+            if sky {
+                if has_sky { s.get_sky_light(x & 15, y & 15, z & 15) } else { 0 }
+            } else {
+                s.get_block_light(x & 15, y & 15, z & 15)
+            }
+        }
+    }
+}
+
+/// `World.getBrightness(type, x, y, z)`.
+fn get_brightness<'c>(chunk: &dyn Fn(i32, i32) -> Option<&'c Chunk>, has_sky: bool, sky: bool, x: i32, y: i32, z: i32) -> i32 {
+    let default = if sky { 15 } else { 0 };
+    if sky && !has_sky {
+        return 0;
+    }
+    let y = y.max(0);
+    if y >= 256 {
+        return default;
+    }
+    let Some(c) = chunk(x >> 4, z >> 4) else { return default };
+    if block::uses_neighbor_light(c.get_block(x & 15, y, z & 15)) {
+        let mut v = get_light(chunk, has_sky, sky, x, y + 1, z);
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let n = get_light(chunk, has_sky, sky, x + dx, y, z + dz);
+            if n > v {
+                v = n;
+            }
+        }
+        v
+    } else {
+        get_light(chunk, has_sky, sky, x, y, z)
+    }
+}
+
+/// `World.getLightColor(x, y, z, 0)`.
+fn light_color<'c>(chunk: &dyn Fn(i32, i32) -> Option<&'c Chunk>, has_sky: bool, x: i32, y: i32, z: i32) -> i32 {
+    let sky = get_brightness(chunk, has_sky, true, x, y, z);
+    let block = get_brightness(chunk, has_sky, false, x, y, z);
+    sky << 20 | block << 4
+}
+
+/// `WorldChunk.getPrecipitationHeightAt` (the cache of the original is a pure function of the blocks).
+fn precipitation_height(c: &Chunk, lx: i32, lz: i32) -> i32 {
+    let mut y = c.highest_section_offset() + 15;
+    while y > 0 {
+        let id = c.get_block(lx, y, lz);
+        let m = if id == 0 { Material::Air } else { block::by_id(id).expect("registered").material };
+        if m.props().blocks_movement || m.props().liquid {
+            return y + 1;
+        }
+        y -= 1;
+    }
+    -1
+}
+
+/// What the renderer reads of the camera and the world.
+pub struct Weather<'a> {
+    /// The chunk at a chunk coordinate (a viewed world or the live one).
+    pub chunk: &'a dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    pub has_sky: bool,
+    /// `World.getRain(tickDelta)`.
+    pub rain: f32,
+    /// The camera entity's position (`x`, `y`, `z`) and its previous one.
+    pub pos: (f64, f64, f64),
+    pub prev: (f64, f64, f64),
+    pub partial: f32,
+    /// `GameRenderer.ticks`.
+    pub ticks: i32,
+    pub fancy: bool,
+}
+
+pub fn render_snow_and_rain(ctx: &mut Ctx, lightmap: &LightMapTexture, w: &Weather) {
+    let var2 = w.rain;
+    if var2 <= 0.0 {
+        return;
+    }
+    let tick_delta = w.partial;
+    lightmap.enable();
+    let random = mc_jvm::JavaRandom::new(0);
+    let var43 = w.pos.0.floor() as i32;
+    let var44 = w.pos.1.floor() as i32;
+    let var45 = w.pos.2.floor() as i32;
+    let mut t = Tesselator::new();
+    unsafe {
+        gl::Disable(gl::CULL_FACE);
+        gl::Normal3f(0.0, 1.0, 0.0);
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        gl::AlphaFunc(gl::GREATER, 0.01);
+    }
+    ctx.bind("textures/environment/snow.png");
+    let var9 = w.prev.0 + (w.pos.0 - w.prev.0) * tick_delta as f64;
+    let var11 = w.prev.1 + (w.pos.1 - w.prev.1) * tick_delta as f64;
+    let var13 = w.prev.2 + (w.pos.2 - w.prev.2) * tick_delta as f64;
+    let var15 = var11.floor() as i32;
+    let mut var16 = 5;
+    if w.fancy {
+        var16 = 10;
+    }
+    let mut var18 = -1;
+    let var19 = w.ticks as f32 + tick_delta;
+    if w.fancy {
+        var16 = 10;
+    }
+    unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+    for var20 in var45 - var16..=var45 + var16 {
+        for var21 in var43 - var16..=var43 + var16 {
+            // rainSizeX / rainSizeZ of the cell (index (z + 16) * 32 + x + 16)
+            let fx = (var21 - var43) as f32;
+            let fz = (var20 - var45) as f32;
+            let len = math_helper::sqrt_f(fx * fx + fz * fz);
+            let var23 = (-fz / len) * 0.5f32;
+            let var24 = (fx / len) * 0.5f32;
+            let Some(c) = (w.chunk)(var21 >> 4, var20 >> 4) else { continue };
+            let id = c.biomes.get(((var20 & 15) << 4 | (var21 & 15)) as usize).copied().unwrap_or(1);
+            let biome = mc_core::biome::Biome::by_id(id as i32).unwrap_or(mc_core::biome::Biome::get(1));
+            if biome.is_rainy() || biome.is_snowy() {
+                let var26 = precipitation_height(c, var21 & 15, var20 & 15);
+                let mut var27 = var44 - var16;
+                let mut var28 = var44 + var16;
+                if var27 < var26 {
+                    var27 = var26;
+                }
+                if var28 < var26 {
+                    var28 = var26;
+                }
+                let var29 = 1.0f32;
+                let mut var30 = var26;
+                if var30 < var15 {
+                    var30 = var15;
+                }
+                if var27 != var28 {
+                    let hash_a = var21.wrapping_mul(var21).wrapping_mul(3121).wrapping_add(var21.wrapping_mul(45238971));
+                    let hash_b = var20.wrapping_mul(var20).wrapping_mul(418711).wrapping_add(var20.wrapping_mul(13761));
+                    random.set_seed((hash_a ^ hash_b) as i64);
+                    let var31 = biome.temperature;
+                    if var31 >= 0.15 {
+                        if var18 != 0 {
+                            if var18 >= 0 {
+                                t.end();
+                            }
+                            var18 = 0;
+                            ctx.bind("textures/environment/rain.png");
+                            t.begin();
+                        }
+                        let var32 = (((w.ticks.wrapping_add(hash_a).wrapping_add(hash_b)) & 31) as f32 + tick_delta) / 32.0f32 * (3.0f32 + random.next_float());
+                        let var33 = (var21 as f32 + 0.5f32) as f64 - w.pos.0;
+                        let var35 = (var20 as f32 + 0.5f32) as f64 - w.pos.2;
+                        let var37 = math_helper::sqrt_d(var33 * var33 + var35 * var35) / var16 as f32;
+                        let var38 = 1.0f32;
+                        t.brightness(light_color(w.chunk, w.has_sky, var21, var30, var20));
+                        t.color_f(var38, var38, var38, ((1.0 - var37 * var37) * 0.5 + 0.5) * var2);
+                        t.offset(-var9 * 1.0, -var11 * 1.0, -var13 * 1.0);
+                        let (xf, zf) = (var21 as f32, var20 as f32);
+                        let v0 = var27 as f32 * var29 / 4.0 + var32 * var29;
+                        let v1 = var28 as f32 * var29 / 4.0 + var32 * var29;
+                        t.vertex_uv((xf - var23) as f64 + 0.5, var27 as f64, (zf - var24) as f64 + 0.5, (0.0 * var29) as f64, v0 as f64);
+                        t.vertex_uv((xf + var23) as f64 + 0.5, var27 as f64, (zf + var24) as f64 + 0.5, (1.0 * var29) as f64, v0 as f64);
+                        t.vertex_uv((xf + var23) as f64 + 0.5, var28 as f64, (zf + var24) as f64 + 0.5, (1.0 * var29) as f64, v1 as f64);
+                        t.vertex_uv((xf - var23) as f64 + 0.5, var28 as f64, (zf - var24) as f64 + 0.5, (0.0 * var29) as f64, v1 as f64);
+                        t.offset(0.0, 0.0, 0.0);
+                    } else {
+                        if var18 != 1 {
+                            if var18 >= 0 {
+                                t.end();
+                            }
+                            var18 = 1;
+                            ctx.bind("textures/environment/snow.png");
+                            t.begin();
+                        }
+                        let var47 = ((w.ticks & 511) as f32 + tick_delta) / 512.0;
+                        let var48 = random.next_float() + var19 * 0.01 * random.next_gaussian() as f32;
+                        let var34 = random.next_float() + var19 * random.next_gaussian() as f32 * 0.001;
+                        let var49 = (var21 as f32 + 0.5f32) as f64 - w.pos.0;
+                        let var50 = (var20 as f32 + 0.5f32) as f64 - w.pos.2;
+                        let var39 = math_helper::sqrt_d(var49 * var49 + var50 * var50) / var16 as f32;
+                        let var40 = 1.0f32;
+                        let lc = light_color(w.chunk, w.has_sky, var21, var30, var20);
+                        t.brightness(lc.wrapping_mul(3).wrapping_add(15728880) / 4);
+                        t.color_f(var40, var40, var40, ((1.0 - var39 * var39) * 0.3 + 0.5) * var2);
+                        t.offset(-var9 * 1.0, -var11 * 1.0, -var13 * 1.0);
+                        let (xf, zf) = (var21 as f32, var20 as f32);
+                        let v0 = var27 as f32 * var29 / 4.0 + var47 * var29 + var34;
+                        let v1 = var28 as f32 * var29 / 4.0 + var47 * var29 + var34;
+                        t.vertex_uv((xf - var23) as f64 + 0.5, var27 as f64, (zf - var24) as f64 + 0.5, (0.0 * var29 + var48) as f64, v0 as f64);
+                        t.vertex_uv((xf + var23) as f64 + 0.5, var27 as f64, (zf + var24) as f64 + 0.5, (1.0 * var29 + var48) as f64, v0 as f64);
+                        t.vertex_uv((xf + var23) as f64 + 0.5, var28 as f64, (zf + var24) as f64 + 0.5, (1.0 * var29 + var48) as f64, v1 as f64);
+                        t.vertex_uv((xf - var23) as f64 + 0.5, var28 as f64, (zf - var24) as f64 + 0.5, (0.0 * var29 + var48) as f64, v1 as f64);
+                        t.offset(0.0, 0.0, 0.0);
+                    }
+                }
+            }
+        }
+    }
+    if var18 >= 0 {
+        t.end();
+    }
+    unsafe {
+        gl::Enable(gl::CULL_FACE);
+        gl::Disable(gl::BLEND);
+        gl::AlphaFunc(gl::GREATER, 0.1);
+    }
+    LightMapTexture::disable();
+}

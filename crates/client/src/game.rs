@@ -2395,6 +2395,22 @@ impl Game {
                 render_world::draw_mining_progress(&self.atlas, self.renderer.atlas_id(), stage, d, b.map(|v| v as f32));
             }
         }
+        {
+            // GameRenderer.renderSnowAndRain (the fog is still on)
+            let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
+            let chunk = |cx: i32, cz: i32| self.chunk_at(cx, cz);
+            let wx = crate::weather::Weather {
+                chunk: &chunk,
+                has_sky,
+                rain: env.rain,
+                pos: self.pos,
+                prev: self.prev,
+                partial,
+                ticks: self.render_ticks,
+                fancy: ctx.options.fancy_graphics,
+            };
+            crate::weather::render_snow_and_rain(ctx, &self.lightmap, &wx);
+        }
         unsafe {
             gl::Disable(gl::FOG);
             gl::ClearColor(0.0, 0.0, 0.0, 1.0);

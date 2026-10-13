@@ -45,6 +45,7 @@ mod survival;
 mod time;
 mod timer;
 mod title;
+mod weather;
 mod widgets;
 mod world_load;
 mod worlds;
