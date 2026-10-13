@@ -70,11 +70,25 @@ fn run_scenario(golden: &str, ticks_expected: usize, label: &str, night: bool) {
         }
         // what the probe gave the player or set (health) before this tick
         let eid = run.eid;
-        for r in run.records.iter().filter(|r| (r.op == "give" || r.op == "health") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "give" | "givecolor" | "health" | "wweather") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            if r.op == "wweather" {
+                run.server.world.weather.raining = r.v(1).i() != 0;
+                run.server.world.weather.rain_time = r.v(2).i();
+                continue;
+            }
             if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
                 if r.op == "give" {
                     let (slot, id) = (r.v(1).i() as usize, r.v(2).i());
                     p.inventory.items[slot] = if id < 0 { None } else { Some(ItemStack::new(id, r.v(3).i(), r.v(4).i())) };
+                } else if r.op == "givecolor" {
+                    // ArmorItem.setColor: the tag's "display" holds the "color"
+                    let mut st = ItemStack::new(r.v(2).i(), 1, 0);
+                    let mut tag = mc_core::nbt::NbtCompound::new();
+                    let mut display = mc_core::nbt::NbtCompound::new();
+                    display.put("color", mc_core::nbt::Nbt::Int(r.v(3).i()));
+                    tag.put("display", mc_core::nbt::Nbt::Compound(display));
+                    st.nbt = Some(tag);
+                    p.inventory.items[r.v(1).i() as usize] = Some(st);
                 } else {
                     p.living.health = r.v(1).f();
                 }
@@ -82,6 +96,11 @@ fn run_scenario(golden: &str, ticks_expected: usize, label: &str, night: bool) {
         }
         set_identities(&mut run, k);
         run.server.tick();
+        // MinecraftServer.tick: every 900 ticks the worlds and players are saved (after the tick): the saved stacks' tags
+        // are renamed ("tag"), so the next tick's syncs see them as changed
+        if t % 900 == 0 {
+            run.server.world.touch_saved_tags();
+        }
         check_world(&mut run, k);
         compare_estates(&run.records, &run.server.world, t);
         // the first player's state: position, velocity, fall distance, health, food, saturation, exhaustion
@@ -192,4 +211,9 @@ fn splash_match_oracle() {
 #[test]
 fn brewing_match_oracle() {
     run_scenario("worldbrewing.golden", 1900, "brewing", false);
+}
+
+#[test]
+fn cauldron_match_oracle() {
+    run_scenario("worldcauldron.golden", 1000, "cauldron", false);
 }
