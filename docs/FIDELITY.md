@@ -118,6 +118,8 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | Q drop, non-op chat commands, stew (D139) | `mc_server::{interact, chat}`, `mc_core::world::mining` | `worldmpbasics` (200 ticks) | **identical** on both connections |
 | Throwing snowballs, eggs, ender pearls (D141) | `mc_core::world::projectiles` | `worldthrow` (300 ticks) | **identical** on both connections |
 | Launcher profiles, skins, capes, texture packs, world report (D142) | `launcher`, client `skins`, `resources` | unit tests, pack overlay screenshot | skins / capes not visually checked |
+| Buckets, flint and steel, hoes, bone meal (D145) | `mc_core::world::{tools, mining, explosion, liquid}` | `worldbuckets`, `worldtooluse`, `worldbonemeal` | **identical** on both connections |
+| Unported entities / block entities kept verbatim (D144) | `mc_core::{chunk, world::storage}` | unit tests + `check_unported_entities.py` (original re-save) | counts identical |
 | Client survival mining: break progress, crack overlay, drops, pickup (D130) | client `mining` over `mc_core::world::mining` | unit tests (break ticks), screenshots | server half oracle-tested (packet 14); client timing by unit tests |
 | Client container screens: crafting table, chest, furnace, dispenser, hopper (D129) | client `container_screens` over `mc_core::menu` | screenshots + unit tests (layout, click mapping) | layout matches by eye; no pixel diff |
 | Dispenser, dropper and hopper menus (D124) | `mc_core::{menu, world::hoppers}`, `mc_server::menu_net` | `worlddispensers2` (200 ticks, entity states) | **identical** on both connections; mutants pending |
