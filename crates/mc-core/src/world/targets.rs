@@ -3,14 +3,23 @@
 //! re-checked in order, otherwise only the active ones continue), before the goal selector. Also `MobEntity.canSee`
 //! and `getSafeFallDistance`.
 //!
+//! D157: the iron golem's target goals (`TrackIronGolemTargetGoal`, `ActiveTargetGoal` on monsters with
+//! `checkCanNavigate`), `TrackTargetGoal.canTarget`'s `canAttack(class)` (a player-created golem never attacks players),
+//! the village restriction (`isValidGoalTarget`) and `checkCanNavigate`.
+//!
 //! The visibility cache (`MobVisibilityCache`, cleared at the start of each `serverTickAi`) only memoises `canSee` within
 //! a tick, in which neither the mob nor its target moves: it is not modelled, every query traces the ray.
-//!
-//! Not ported (panics): a target goal with `checkCanNavigate` (none exists).
 
 use super::*;
 use super::ai::Navigation;
+use super::mobs::AnimalCtx;
 use crate::entity::{Aabb, Entity, EntityBase, LivingBase, MobBase, MobKind, TameState, TargetGoal, TargetKind, TargetSelector};
+use crate::math_helper::floor_d;
+
+/// `Monster.FILTER`: the mobs that implement `Monster`.
+pub(super) fn is_monster_kind(k: MobKind) -> bool {
+    matches!(k, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::Enderman)
+}
 
 impl World {
     /// A living entity's position, eye height (a server player's `getEyeHeight()` is 1.62F), box bottom and width.
@@ -46,8 +55,21 @@ impl World {
         b.max(0) + 3
     }
 
-    /// `TrackTargetGoal.canTarget(target, false)` without `checkCanNavigate`.
-    fn track_can_target(&mut self, e: &EntityBase, l: &LivingBase, tame: &TameState, target: Option<u64>, check_visibility: bool) -> bool {
+    /// `TrackTargetGoal.canTarget(target, false)`: alive, not itself, an attackable class, not the owner's (a tamed pet), not
+    /// a creative player, inside the mob's village restriction, in sight if `check_visibility`, and - with `nav_state`
+    /// (`checkCanNavigate`: the goal's `canNavigateFlag` and `checkCanNavigateCooldown`) - reachable within 1.5 blocks.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn track_can_target(
+        &mut self,
+        e: &EntityBase,
+        l: &mut LivingBase,
+        m: &MobBase,
+        nav: &Navigation,
+        ax: &AnimalCtx,
+        target: Option<u64>,
+        check_visibility: bool,
+        nav_state: Option<(&mut i32, &mut i32)>,
+    ) -> bool {
         let Some(t) = target else { return false };
         if t == e.id {
             return false;
@@ -57,24 +79,56 @@ impl World {
         }
         match self.entity_map.get(&t) {
             // MobEntity.canAttack(class): creepers and ghasts are never attacked
-            Some(Entity::PathMob(m)) if m.kind == MobKind::Creeper => return false,
+            Some(Entity::PathMob(o)) if o.kind == MobKind::Creeper => return false,
+            // IronGolemEntity.canAttack: a player-created golem never attacks players
+            Some(Entity::Player(_)) if ax.kind == MobKind::IronGolem && l.golem_player_created => return false,
             _ => {}
         }
-        if !tame.owner.is_empty() {
+        if !ax.tame.owner.is_empty() {
             // a tameable mob with an owner: not its owner's other pets, not the owner
-            if matches!(self.entity_map.get(&t), Some(Entity::PathMob(m)) if m.kind == MobKind::Wolf && m.tame.owner == tame.owner) {
+            if matches!(self.entity_map.get(&t), Some(Entity::PathMob(o)) if o.kind == MobKind::Wolf && o.tame.owner == ax.tame.owner) {
                 return false;
             }
-            if self.tame_owner(tame) == Some(t) {
+            if self.tame_owner(&ax.tame) == Some(t) {
                 return false;
             }
         } else if matches!(self.entity_map.get(&t), Some(Entity::Player(p)) if p.abilities.invulnerable) {
             // a player with abilities.invulnerable (creative) is not targeted
             return false;
         }
-        // isValidGoalTarget: no village restriction
+        let (tx, ty, tz, _, min_y, _) = self.target_body(t).expect("an alive target has a body");
+        // isValidGoalTarget: the village restriction
+        if !ax.vil.is_valid_goal_target(floor_d(tx), floor_d(ty), floor_d(tz)) {
+            return false;
+        }
         if check_visibility && !self.mob_can_see(e, l, t) {
             return false;
+        }
+        if let Some((flag, cooldown)) = nav_state {
+            *cooldown -= 1;
+            if *cooldown <= 0 {
+                *flag = 0;
+            }
+            if *flag == 0 {
+                // canNavigateToTarget
+                *cooldown = 10 + l.random.next_int_bounded(5);
+                let safe_fall = self.mob_safe_fall(l, m.attack_target);
+                let path = self.nav_find_path_entity(e, l, nav, (tx, min_y, tz), safe_fall);
+                let ok = match path {
+                    None => false,
+                    Some(p) => match p.nodes.get((p.length as usize).wrapping_sub(1)).filter(|_| p.length > 0) {
+                        None => false,
+                        Some(&(nx, _, nz)) => {
+                            let (dx, dz) = (nx - floor_d(tx), nz - floor_d(tz));
+                            (dx * dx + dz * dz) as f64 <= 2.25
+                        }
+                    },
+                };
+                *flag = if ok { 1 } else { 2 };
+            }
+            if *flag == 2 {
+                return false;
+            }
         }
         true
     }
@@ -115,48 +169,101 @@ impl World {
         match goal {
             TargetGoal::Revenge { time_without_visibility, .. }
             | TargetGoal::AttackWithOwner { time_without_visibility, .. }
-            | TargetGoal::OwnerHurt { time_without_visibility, .. } => self.track_should_continue(e, l, m, nav, false, time_without_visibility),
-            TargetGoal::ActiveTarget { check_visibility, time_without_visibility, .. } | TargetGoal::UntamedActiveTarget { check_visibility, time_without_visibility, .. } => {
+            | TargetGoal::OwnerHurt { time_without_visibility, .. }
+            | TargetGoal::TrackIronGolem { time_without_visibility, .. } => self.track_should_continue(e, l, m, nav, false, time_without_visibility),
+            TargetGoal::ActiveTarget { check_visibility, time_without_visibility, .. }
+            | TargetGoal::UntamedActiveTarget { check_visibility, time_without_visibility, .. }
+            | TargetGoal::ActiveMonster { check_visibility, time_without_visibility, .. } => {
                 let cv = *check_visibility;
                 self.track_should_continue(e, l, m, nav, cv, time_without_visibility)
             }
         }
     }
 
-    /// `RevengeGoal.canStart` / `ActiveTargetGoal.canStart`.
-    fn target_goal_can_start(&mut self, e: &EntityBase, l: &mut LivingBase, nav: &Navigation, tame: &TameState, goal: &mut TargetGoal) -> bool {
+    /// `RevengeGoal.canStart` / `ActiveTargetGoal.canStart` / `TrackIronGolemTargetGoal.canStart`.
+    #[allow(clippy::too_many_arguments)]
+    fn target_goal_can_start(&mut self, e: &EntityBase, l: &mut LivingBase, m: &MobBase, nav: &Navigation, ax: &AnimalCtx, goal: &mut TargetGoal) -> bool {
         match goal {
-            TargetGoal::Revenge { last_attacked_time, .. } => l.last_attacked_time != *last_attacked_time && self.track_can_target(e, l, tame, l.attacker, false),
+            TargetGoal::Revenge { last_attacked_time, .. } => {
+                let attacker = l.attacker;
+                l.last_attacked_time != *last_attacked_time && self.track_can_target(e, l, m, nav, ax, attacker, false, None)
+            }
+            TargetGoal::TrackIronGolem { target, nav_flag, nav_cooldown, .. } => {
+                // the golem's village (the field, whatever the collection says now)
+                let Some(v) = ax.vil.village else { return false };
+                *target = self.village_nearest_attacker(v, e);
+                let t = *target;
+                if !self.track_can_target(e, l, m, nav, ax, t, false, Some((nav_flag, nav_cooldown))) {
+                    if l.random.next_int_bounded(20) == 0 {
+                        *target = self.village_nearest_player(v, e);
+                        let t = *target;
+                        return self.track_can_target(e, l, m, nav, ax, t, false, Some((nav_flag, nav_cooldown)));
+                    }
+                    false
+                } else {
+                    true
+                }
+            }
             TargetGoal::AttackWithOwner { last_time, target, .. } => {
-                if !tame.tamed {
+                if !ax.tame.tamed {
                     return false;
                 }
-                let Some(owner) = self.tame_owner(tame) else { return false };
+                let Some(owner) = self.tame_owner(&ax.tame) else { return false };
                 let Some(Entity::Player(o)) = self.entity_map.get(&owner) else { return false };
                 *target = o.living.attacker;
                 let time = o.living.last_attacked_time;
-                time != *last_time && self.track_can_target(e, l, tame, *target, false) && self.wolf_should_attack(target.expect("a target"), owner)
+                let t = *target;
+                time != *last_time && self.track_can_target(e, l, m, nav, ax, t, false, None) && self.wolf_should_attack(target.expect("a target"), owner)
             }
             TargetGoal::OwnerHurt { last_time, target, .. } => {
-                if !tame.tamed {
+                if !ax.tame.tamed {
                     return false;
                 }
-                let Some(owner) = self.tame_owner(tame) else { return false };
+                let Some(owner) = self.tame_owner(&ax.tame) else { return false };
                 let Some(Entity::Player(o)) = self.entity_map.get(&owner) else { return false };
                 *target = o.living.last_attacked_mob;
                 let time = o.living.last_attack_time;
-                time != *last_time && self.track_can_target(e, l, tame, *target, false) && self.wolf_should_attack(target.expect("a target"), owner)
+                let t = *target;
+                time != *last_time && self.track_can_target(e, l, m, nav, ax, t, false, None) && self.wolf_should_attack(target.expect("a target"), owner)
             }
             TargetGoal::UntamedActiveTarget { kind, chance, check_visibility, target, time_without_visibility } => {
-                if tame.tamed {
+                if ax.tame.tamed {
                     return false;
                 }
                 let mut g = TargetGoal::ActiveTarget { kind: *kind, chance: *chance, check_visibility: *check_visibility, target: *target, time_without_visibility: *time_without_visibility };
-                let started = self.target_goal_can_start(e, l, nav, tame, &mut g);
+                let started = self.target_goal_can_start(e, l, m, nav, ax, &mut g);
                 if let TargetGoal::ActiveTarget { target: t, .. } = g {
                     *target = t;
                 }
                 started
+            }
+            TargetGoal::ActiveMonster { check_visibility, check_can_navigate, target, nav_flag, nav_cooldown, .. } => {
+                // ActiveTargetGoal(chance 0): getEntitiesOfType(MobEntity.class, box grown by the follow range) filtered by
+                // Monster.FILTER and canTarget, sorted by distance (stable)
+                let range = nav.follow_range;
+                let b = e.shape.grown(range, 4.0, range);
+                let (cv, cn) = (*check_visibility, *check_can_navigate);
+                let mut found: Vec<(u64, f64)> = Vec::new();
+                for id in self.entities_in_box(None, &b) {
+                    if !matches!(self.entity_map.get(&id), Some(Entity::PathMob(o)) if is_monster_kind(o.kind)) {
+                        continue;
+                    }
+                    let state = if cn { Some((&mut *nav_flag, &mut *nav_cooldown)) } else { None };
+                    if !self.track_can_target(e, l, m, nav, ax, Some(id), cv, state) {
+                        continue;
+                    }
+                    let (tx, ty, tz, ..) = self.target_body(id).expect("a candidate");
+                    let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
+                    found.push((id, dx * dx + dy * dy + dz * dz));
+                }
+                found.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+                match found.first() {
+                    Some(&(id, _)) => {
+                        *target = Some(id);
+                        true
+                    }
+                    None => false,
+                }
             }
             TargetGoal::ActiveTarget { kind, chance, check_visibility, target, .. } => {
                 if *chance > 0 && l.random.next_int_bounded(*chance) != 0 {
@@ -173,11 +280,11 @@ impl World {
                         for id in self.entities_in_box(None, &b) {
                             match self.entity_map.get(&id) {
                                 Some(Entity::Player(_)) if !want_sheep && !want_villager => {}
-                                Some(Entity::PathMob(m)) if want_sheep && m.kind == MobKind::Sheep => {}
-                                Some(Entity::PathMob(m)) if want_villager && m.kind == MobKind::Villager => {}
+                                Some(Entity::PathMob(o)) if want_sheep && o.kind == MobKind::Sheep => {}
+                                Some(Entity::PathMob(o)) if want_villager && o.kind == MobKind::Villager => {}
                                 _ => continue,
                             }
-                            if !self.track_can_target(e, l, tame, Some(id), cv) {
+                            if !self.track_can_target(e, l, m, nav, ax, Some(id), cv, None) {
                                 continue;
                             }
                             let (tx, ty, tz, ..) = self.target_body(id).expect("a candidate");
@@ -202,6 +309,7 @@ impl World {
                             None => false,
                         }
                     }
+                    TargetKind::Monster => unreachable!("monster targets are ActiveMonster goals"),
                 }
             }
         }
@@ -246,6 +354,19 @@ impl World {
                 }
                 *time_without_visibility = 0;
             }
+            TargetGoal::TrackIronGolem { target, time_without_visibility, nav_flag, nav_cooldown } => {
+                // start(): the golem's attack target, then TrackTargetGoal.start
+                Self::wolf_set_attack_target(m, tame, wolf, *target);
+                *nav_flag = 0;
+                *nav_cooldown = 0;
+                *time_without_visibility = 0;
+            }
+            TargetGoal::ActiveMonster { target, time_without_visibility, nav_flag, nav_cooldown, .. } => {
+                Self::wolf_set_attack_target(m, tame, wolf, *target);
+                *nav_flag = 0;
+                *nav_cooldown = 0;
+                *time_without_visibility = 0;
+            }
             TargetGoal::ActiveTarget { target, time_without_visibility, .. } | TargetGoal::UntamedActiveTarget { target, time_without_visibility, .. } => {
                 Self::wolf_set_attack_target(m, tame, wolf, *target);
                 *time_without_visibility = 0;
@@ -254,11 +375,11 @@ impl World {
     }
 
     /// `MobEntity.targetSelector.tick()`: `GoalSelector.tick` over the target goals (they have no `tick` of their own).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn target_selector_tick(&mut self, e: &EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &Navigation, kind: MobKind, tame: &mut TameState, ts: &mut TargetSelector) {
+    pub(super) fn target_selector_tick(&mut self, e: &EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &Navigation, ax: &mut AnimalCtx, ts: &mut TargetSelector) {
         if ts.goals.is_empty() {
             return;
         }
+        let kind = ax.kind;
         let mut to_start = Vec::new();
         let t = ts.ticks;
         ts.ticks += 1;
@@ -269,10 +390,10 @@ impl World {
                         continue;
                     }
                     // TrackTargetGoal.stop
-                    Self::wolf_set_attack_target(m, tame, kind == MobKind::Wolf, None);
+                    Self::wolf_set_attack_target(m, &mut ax.tame, kind == MobKind::Wolf, None);
                     ts.active.remove(pos);
                 }
-                if Self::target_can_use(ts, i) && self.target_goal_can_start(e, l, nav, tame, &mut ts.goals[i].1) {
+                if Self::target_can_use(ts, i) && self.target_goal_can_start(e, l, m, nav, ax, &mut ts.goals[i].1) {
                     to_start.push(i);
                     ts.active.push(i);
                 }
@@ -282,7 +403,7 @@ impl World {
             while k < ts.active.len() {
                 let i = ts.active[k];
                 if !self.target_goal_should_continue(e, l, m, nav, &mut ts.goals[i].1) {
-                    Self::wolf_set_attack_target(m, tame, kind == MobKind::Wolf, None);
+                    Self::wolf_set_attack_target(m, &mut ax.tame, kind == MobKind::Wolf, None);
                     ts.active.remove(k);
                 } else {
                     k += 1;
@@ -290,7 +411,7 @@ impl World {
             }
         }
         for i in to_start {
-            self.target_goal_start(e, l, m, nav, kind, tame, &mut ts.goals[i].1);
+            self.target_goal_start(e, l, m, nav, kind, &mut ax.tame, &mut ts.goals[i].1);
         }
     }
 }

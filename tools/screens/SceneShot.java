@@ -12,7 +12,9 @@ import java.net.Proxy;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
+import java.util.TreeMap;
 
 import javax.imageio.ImageIO;
 
@@ -22,9 +24,16 @@ import net.minecraft.client.gui.ToastGui;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.menu.TitleScreen;
 import net.minecraft.client.render.GameRenderer;
+import net.minecraft.client.render.texture.TextureAtlas;
+import net.minecraft.client.render.texture.TextureAtlasSprite;
+import net.minecraft.client.render.texture.TextureUtil;
 import net.minecraft.client.render.world.WorldRenderer;
+import net.minecraft.client.resource.metadata.AnimationMetadata;
 import net.minecraft.client.world.chunk.ClientChunkCache;
 import net.minecraft.entity.Entity;
+import net.minecraft.network.LocalConnection;
+import net.minecraft.server.integrated.IntegratedServer;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.WorldSettings;
 import net.minecraft.world.chunk.WorldChunk;
 import net.minecraft.world.gen.WorldGeneratorType;
@@ -43,15 +52,20 @@ import org.lwjgl.opengl.GL11;
  * local player's y holds the 1.62 eye height), yaw / pitch, the world time and weather and how long to wait; the
  * video settings come from the options.txt the driver (tools/scripts/screens.py) writes into the game dir. The client
  * starts a creative singleplayer world (cheats on, offline session, the integrated server on loopback only), the
- * player flies (so it does not move: the FOV carries vanilla's x1.1 flying factor), entities other than the player are
- * removed client-side each tick, and per tick the camera, the torch flicker (0), the animation counters
- * ({@code WorldRenderer.ticks}, {@code GameRenderer.ticks} = anim) and the partial tick (0) are pinned so the frame
- * is reproducible. The frame is read with glReadPixels from the back buffer in the per-frame hook that runs right
- * after {@code GameRenderer.render} ({@code ToastGui.render}, replaced: no achievement toast is drawn), only for a
- * frame whose ticks pinned the state, once the wait is over and the chunk renderer has nothing left to compile in that frame.
+ * player flies (so it does not move), entities other than the player are removed client-side each tick, and per tick
+ * the camera, the torch flicker (0), the animation counters ({@code WorldRenderer.ticks}, {@code GameRenderer.ticks}
+ * = anim), the animated block sprites (frame anim % frames, frozen), the smoothed fog brightness and the flying FOV
+ * multiplier (their limits: the fog brightness of the camera cell, 1.1) and the partial tick (0) are pinned so the
+ * frame is reproducible.
  *
- * Also written: chunks.txt (the client's loaded chunks; the Rust side renders the same set), and the world is saved
- * when the client stops (the Rust side renders that save).
+ * Once the wait is over the integrated server is paused through the local connection (as the pause menu does): it
+ * saves the world and stops ticking, so the save is the world the frame shows (the client keeps processing the
+ * packets already sent). The frame is read with glReadPixels from the back buffer in the per-frame hook that runs
+ * right after {@code GameRenderer.render} ({@code ToastGui.render}, replaced: no achievement toast is drawn), only
+ * for a frame whose ticks pinned the state, after the save, once the chunk renderer has nothing left to compile.
+ *
+ * Also written: chunks.txt (the client's loaded chunks; the Rust side renders the same set) and atlas.txt (the
+ * stitched block atlas: size and every sprite's place, to check the Rust stitcher against).
  */
 public final class SceneShot extends Minecraft {
     private final Properties scene;
@@ -64,6 +78,10 @@ public final class SceneShot extends Minecraft {
     private boolean done;
     private int commandStep;
     private final List<String> commands = new ArrayList<String>();
+    /** 0: playing, 1: pause requested, 2: the server reported paused (saved) at {@link #pausedAt}. */
+    private int savePhase;
+    private int pausedAt;
+    private boolean spritesPinned;
 
     private SceneShot(Session s, File gameDir, File assets, Properties scene, File out) {
         super(s, Integer.parseInt(scene.getProperty("width", "854")), Integer.parseInt(scene.getProperty("height", "480")),
@@ -212,25 +230,84 @@ public final class SceneShot extends Minecraft {
         int anim = Integer.parseInt(scene.getProperty("anim", "0"));
         Names.field(GameRenderer.class, "ticks").setInt(gr, anim);
         Names.field(WorldRenderer.class, "ticks").setInt(this.worldRenderer, anim);
+        // the smoothed values at their limits: the fog brightness of the camera cell (GameRenderer.tick) and the
+        // flying FOV multiplier (InputClientPlayerEntity.getAdjustedMovementSpeed: 1.1F)
+        float cell = this.world.getBrightness(MathHelper.floor(x), MathHelper.floor(y), MathHelper.floor(z));
+        float far = (3 - this.options.viewDistance) / 3.0F;
+        float fogBrightness = cell * (1.0F - far) + far;
+        Names.field(GameRenderer.class, "fogBrightness").setFloat(gr, fogBrightness);
+        Names.field(GameRenderer.class, "lastFogBrightness").setFloat(gr, fogBrightness);
+        Names.field(GameRenderer.class, "movementFovMultiplier").setFloat(gr, 1.1F);
+        Names.field(GameRenderer.class, "lastFov").setFloat(gr, 1.1F);
         Field tf = Names.field(Minecraft.class, "timer");
         Object timer = tf.get(this);
         Field pt = Names.field(tf.getType(), "partialTick");
         pt.setAccessible(true);
         pt.setFloat(timer, 0.0F);
+        pinSprites(anim);
         List<?> dirty = (List<?>) Names.field(WorldRenderer.class, "dirtyChunks").get(this.worldRenderer);
         if (ticksInWorld % 100 == 0) {
-            System.out.println("SceneShot: tick " + ticksInWorld + " dirty " + dirty.size() + " quiet " + quietTicks);
+            System.out.println("SceneShot: tick " + ticksInWorld + " dirty " + dirty.size() + " quiet " + quietTicks + " save " + savePhase);
         }
         int sw = Integer.parseInt(scene.getProperty("width", "854")), sh = Integer.parseInt(scene.getProperty("height", "480"));
         if (Display.getWidth() != sw || Display.getHeight() != sh) {
             Display.setDisplayMode(new DisplayMode(sw, sh));
         }
-        if (commandStep >= commands.size() && dirty.isEmpty() && this.width == sw && this.height == sh) {
+        int wait = Integer.parseInt(scene.getProperty("wait", "200"));
+        if (savePhase == 0 && commandStep >= commands.size() && ticksInWorld >= wait) {
+            // pause the integrated server as the pause menu does: it saves the world and stops ticking
+            ((LocalConnection) this.player.networkHandler.getConnection()).setPaused(true);
+            savePhase = 1;
+            System.out.println("SceneShot: pause requested at tick " + ticksInWorld);
+        }
+        if (savePhase == 1) {
+            Field sf = Names.field(Minecraft.class, "server");
+            IntegratedServer server = (IntegratedServer) sf.get(this);
+            if (server != null && Names.field(IntegratedServer.class, "paused").getBoolean(server)) {
+                savePhase = 2;
+                pausedAt = ticksInWorld;
+                System.out.println("SceneShot: server paused (saved) at tick " + ticksInWorld);
+            }
+        }
+        if (savePhase == 2 && ticksInWorld >= pausedAt + 40 && dirty.isEmpty() && this.width == sw && this.height == sh) {
             quietTicks++;
         } else {
             quietTicks = 0;
         }
         pinnedThisFrame = true;
+    }
+
+    /** Every animated sprite of the block atlas shows frame anim % frames and never advances. */
+    private void pinSprites(int anim) throws Exception {
+        TextureAtlas atlas = (TextureAtlas) this.getTextureManager().get(TextureAtlas.BLOCKS_LOCATION);
+        List<?> animated = (List<?>) Names.field(TextureAtlas.class, "animatedSprites").get(atlas);
+        // the sprite's members and TextureUtil's statics are not public in the original jar: reflection, like the probes
+        Field animField = Names.field(TextureAtlasSprite.class, "animation");
+        Field activeFrame = Names.field(TextureAtlasSprite.class, "activeFrame");
+        Field frameTicks = Names.field(TextureAtlasSprite.class, "frameTicks");
+        Field frames = Names.field(TextureAtlasSprite.class, "frames");
+        Field fw = Names.field(TextureAtlasSprite.class, "width"), fh = Names.field(TextureAtlasSprite.class, "height");
+        Field fx = Names.field(TextureAtlasSprite.class, "x"), fy = Names.field(TextureAtlasSprite.class, "y");
+        java.lang.reflect.Method upload = Names.method(TextureUtil.class, "upload", int[].class, int.class, int.class, int.class, int.class,
+            boolean.class, boolean.class);
+        boolean bound = false;
+        for (Object s : animated) {
+            AnimationMetadata meta = (AnimationMetadata) animField.get(s);
+            List<?> fr = (List<?>) frames.get(s);
+            int count = meta.getFrameCount() == 0 ? fr.size() : meta.getFrameCount();
+            int want = anim % count;
+            if (!spritesPinned || activeFrame.getInt(s) != want) {
+                if (!bound) {
+                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, atlas.getGlId());
+                    bound = true;
+                }
+                activeFrame.setInt(s, want);
+                int idx = meta.getFrameIndex(want);
+                upload.invoke(null, fr.get(idx), fw.getInt(s), fh.getInt(s), fx.getInt(s), fy.getInt(s), false, false);
+            }
+            frameTicks.setInt(s, Integer.MIN_VALUE / 2);
+        }
+        spritesPinned = true;
     }
 
     /** Per frame, right after GameRenderer.render: reads the frame once the scene is ready. */
@@ -241,10 +318,9 @@ public final class SceneShot extends Minecraft {
 
         @Override
         public void render() {
-            int wait = Integer.parseInt(scene.getProperty("wait", "200"));
             boolean pinned = pinnedThisFrame;
             pinnedThisFrame = false;
-            if (done || !pinned || ticksInWorld < wait || quietTicks < 1) {
+            if (done || !pinned || quietTicks < 1) {
                 return;
             }
             done = true;
@@ -273,14 +349,45 @@ public final class SceneShot extends Minecraft {
         out.getParentFile().mkdirs();
         ImageIO.write(img, "png", out);
         Writer cw = new OutputStreamWriter(new FileOutputStream(new File(out.getParentFile(), "chunks.txt")), "UTF-8");
-        ClientChunkCache cache = (ClientChunkCache) this.world.chunkSource;
-        List<?> chunks = (List<?>) Names.field(ClientChunkCache.class, "chunks").get(cache);
-        for (Object o : chunks) {
-            WorldChunk c = (WorldChunk) o;
-            cw.write(c.chunkX + " " + c.chunkZ + "\n");
+        ClientChunkCache cache = (ClientChunkCache) Names.field(net.minecraft.world.World.class, "chunkSource").get(this.world);
+        // the cache's list is never filled in 1.6.4 (loadChunk only puts into the map): scan around the camera
+        int ccx = MathHelper.floor(d("x")) >> 4, ccz = MathHelper.floor(d("z")) >> 4;
+        int count = 0;
+        for (int cx = ccx - 32; cx <= ccx + 32; cx++) {
+            for (int cz = ccz - 32; cz <= ccz + 32; cz++) {
+                if (!cache.getChunk(cx, cz).isEmpty()) {
+                    cw.write(cx + " " + cz + "\n");
+                    count++;
+                }
+            }
         }
-        cw.write("# size " + w + "x" + h + " fov-multiplier-ticks " + ticksInWorld + "\n");
+        cw.write("# size " + w + "x" + h + " tick " + ticksInWorld + " paused-at " + pausedAt + "\n");
         cw.close();
-        System.out.println("SceneShot: saved " + out + " (" + w + "x" + h + ", " + chunks.size() + " chunks, tick " + ticksInWorld + ")");
+        writeAtlas(new File(out.getParentFile(), "atlas.txt"));
+        System.out.println("SceneShot: saved " + out + " (" + w + "x" + h + ", " + count + " chunks, tick " + ticksInWorld + ")");
+    }
+
+    /** The stitched block atlas: "size W H", then "name x y w h frames" per sprite (sorted by name). */
+    private void writeAtlas(File file) throws Exception {
+        TextureAtlas atlas = (TextureAtlas) this.getTextureManager().get(TextureAtlas.BLOCKS_LOCATION);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, atlas.getGlId());
+        int aw = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH);
+        int ah = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT);
+        Map<?, ?> stitched = (Map<?, ?>) Names.field(TextureAtlas.class, "stitchedSprites").get(atlas);
+        Field frames = Names.field(TextureAtlasSprite.class, "frames");
+        Field fw = Names.field(TextureAtlasSprite.class, "width"), fh = Names.field(TextureAtlasSprite.class, "height");
+        Field fx = Names.field(TextureAtlasSprite.class, "x"), fy = Names.field(TextureAtlasSprite.class, "y");
+        TreeMap<String, Object> sorted = new TreeMap<String, Object>();
+        for (Map.Entry<?, ?> e : stitched.entrySet()) {
+            sorted.put((String) e.getKey(), e.getValue());
+        }
+        Writer w = new OutputStreamWriter(new FileOutputStream(file), "UTF-8");
+        w.write("size " + aw + " " + ah + "\n");
+        for (Map.Entry<String, Object> e : sorted.entrySet()) {
+            Object s = e.getValue();
+            w.write(e.getKey() + " " + fx.getInt(s) + " " + fy.getInt(s) + " " + fw.getInt(s) + " " + fh.getInt(s) + " "
+                + ((List<?>) frames.get(s)).size() + "\n");
+        }
+        w.close();
     }
 }

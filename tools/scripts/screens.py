@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oracle as o  # noqa: E402
 import screendiff  # noqa: E402
 import setup_reference as s  # noqa: E402
+import testpar  # noqa: E402
 
 SRC = s.ROOT / "tools" / "screens"
 SCENES = SRC / "scenes"
@@ -34,10 +35,11 @@ BUILD = SRC / "build"
 GOLD = o.GOLDEN / "screens"
 RUN = s.ROOT / "run" / "screens"
 
-# fixed for every capture (scenes may override): no sound, no pause when the window is not focused, no view bobbing
+# fixed for every capture (scenes may override): no sound, no pause when the window is not focused, no view bobbing,
+# no particles (rain splashes and smoke spawn from unseeded Randoms: not reproducible)
 BASE_OPTIONS = {
     "music": "0.0", "sound": "0.0", "pauseOnLostFocus": "false", "bobView": "false", "fov": "0.0", "gamma": "0.0",
-    "viewDistance": "1", "guiScale": "0", "particles": "0", "fancyGraphics": "true", "ao": "2", "clouds": "true",
+    "viewDistance": "1", "guiScale": "0", "particles": "2", "fancyGraphics": "true", "ao": "2", "clouds": "true",
     "fpsLimit": "1", "anaglyph3d": "false", "advancedOpengl": "false", "enableVsync": "false", "fullscreen": "false",
     "difficulty": "0", "skin": "Default", "lang": "en_US",
 }
@@ -99,6 +101,8 @@ def capture(cp, name):
     save = game / "saves" / keys.get("save", "scene")
     shutil.copytree(save, out / "world")
     shutil.copy(game / "options.txt", out / "options.txt")
+    if not (out / "chunks.txt").read_text(encoding="utf-8").strip():
+        raise SystemExit(f"{name}: empty chunks.txt (the capture crashed before writing it?)")
     print(f"{name}: vanilla capture in {time.time() - t:.0f} s -> {out / 'vanilla.png'}")
 
 
@@ -156,7 +160,8 @@ def main(argv):
         return 0
     if cmd in ("rust", "all"):
         exe = s.ROOT / "target" / "release" / ("mc-client.exe" if os.name == "nt" else "mc-client")
-        subprocess.run(["cargo", "build", "--release", "-p", "client"], cwd=s.ROOT, check=True)
+        env = testpar.cargo_env()
+        subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client"], cwd=s.ROOT, env=env, check=True)
         for n in names:
             render_rust(n, exe)
     if cmd in ("diff", "all"):

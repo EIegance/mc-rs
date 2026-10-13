@@ -67,6 +67,8 @@ fn save_id(e: &Entity) -> &'static str {
             MobKind::Wolf => "Wolf",
             MobKind::Horse => "EntityHorse",
             MobKind::Villager => "Villager",
+            MobKind::IronGolem => "VillagerGolem",
+            MobKind::SnowGolem => "SnowMan",
         },
         Entity::Player(_) => panic!("a player is saved with its own data"),
     }
@@ -88,12 +90,12 @@ fn pitch_of(e: &Entity) -> f32 {
 fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, Vec<AttrMod>)> {
     let mut all: Vec<(&'static str, f64, Vec<AttrMod>)> = vec![
         ("generic.maxHealth", l.max_health as f64, Vec::new()),
-        ("generic.knockbackResistance", 0.0, Vec::new()),
-        ("generic.movementSpeed", l.movement_speed, Vec::new()),
+        ("generic.knockbackResistance", 0.0, l.kb_mods.clone()),
+        ("generic.movementSpeed", l.movement_speed, l.speed_mods.clone()),
         ("generic.followRange", l.follow_base, l.follow_mods.clone()),
     ];
     if let Some(d) = l.attack_damage {
-        all.push(("generic.attackDamage", d, Vec::new()));
+        all.push(("generic.attackDamage", d, l.attack_mods.clone()));
     }
     if matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman)) {
         all.push(("zombie.spawnReinforcements", l.reinforcements, Vec::new()));
@@ -268,6 +270,7 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                         n.put("Offers", Nbt::Compound(crate::village::offers_to_nbt(o)));
                     }
                 }
+                MobKind::IronGolem => put_bool(&mut n, "PlayerCreated", c.living.golem_player_created),
                 _ => {}
             }
             if let Some(h) = &c.living.horse {
@@ -391,15 +394,33 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
                 }
             }
             match name.as_str() {
-                "generic.maxHealth" => l.max_health = base.clamp(0.0, f64::MAX) as f32,
-                "generic.knockbackResistance" => assert!(base == 0.0, "a knockback resistance is not ported"),
-                "generic.movementSpeed" => l.movement_speed = base,
+                "generic.maxHealth" => {
+                    assert!(mods.is_empty(), "a max health modifier (a leader zombie) is not ported");
+                    l.max_health = base.clamp(0.0, f64::MAX) as f32
+                }
+                "generic.knockbackResistance" => {
+                    assert!(base == 0.0, "a knockback resistance is not ported");
+                    l.kb_resist = mods.iter().filter(|m| m.operation == 0).map(|m| m.amount).sum::<f64>().clamp(0.0, 1.0);
+                    assert!(mods.iter().all(|m| m.operation == 0), "a knockback resistance modifier of operation 1 or 2 is not ported");
+                    l.kb_mods = mods;
+                }
+                "generic.movementSpeed" => {
+                    l.movement_speed = base;
+                    l.speed_mods = mods;
+                    l.speed_dirty = true;
+                }
                 "generic.followRange" => {
                     l.follow_base = base;
                     l.follow_mods = mods;
                 }
-                "generic.attackDamage" => l.attack_damage = Some(base),
-                "zombie.spawnReinforcements" => l.reinforcements = base,
+                "generic.attackDamage" => {
+                    l.attack_damage = Some(base);
+                    l.attack_mods = mods;
+                }
+                "zombie.spawnReinforcements" => {
+                    assert!(mods.is_empty(), "a reinforcement modifier is not ported");
+                    l.reinforcements = base
+                }
                 "horse.jumpStrength" => {
                     if let Some(h) = l.horse.as_mut() {
                         h.jump_base = base;
@@ -566,9 +587,11 @@ impl World {
                 b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
                 (Entity::Bat(b), py)
             }
-            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" => {
+            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" => {
                 let kind = match id.as_str() {
                     "Villager" => MobKind::Villager,
+                    "VillagerGolem" => MobKind::IronGolem,
+                    "SnowMan" => MobKind::SnowGolem,
                     "Chicken" => MobKind::Chicken,
                     "Pig" => MobKind::Pig,
                     "MushroomCow" => MobKind::MushroomCow,
@@ -670,11 +693,19 @@ impl World {
                             m.tame.collar = get_byte(n, "CollarColor").ok()? as i32 & 15;
                         }
                     }
+                    MobKind::IronGolem => m.living.golem_player_created = get_boolean(n, "PlayerCreated").ok()?,
                     MobKind::Zombie | MobKind::ZombiePigman => {
-                        assert!(!get_boolean(n, "IsBaby").ok()? && !get_boolean(n, "IsVillager").ok()?, "baby and villager zombies are not ported");
-                        if n.contains("ConversionTime") {
-                            m.zombie_conversion = get_int(n, "ConversionTime").ok()?;
-                            assert!(m.zombie_conversion <= -1, "a converting zombie is not ported");
+                        // ZombieEntity.readCustomNbt: setBaby / setType / setConversionTime (the status event 16 reaches nobody: the
+                        // entity is not tracked yet)
+                        if get_boolean(n, "IsBaby").ok()? {
+                            self.zombie_set_baby(&mut m);
+                        }
+                        if get_boolean(n, "IsVillager").ok()? {
+                            m.zombie_villager = true;
+                        }
+                        if n.contains("ConversionTime") && get_int(n, "ConversionTime").ok()? > -1 {
+                            let time = get_int(n, "ConversionTime").ok()?;
+                            self.zombie_start_conversion(&mut m, time, false);
                         }
                         if kind == MobKind::ZombiePigman {
                             // ZombiePigmanEntity.readCustomNbt: getShort("Anger") (0 when missing)

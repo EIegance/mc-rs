@@ -92,6 +92,10 @@ pub struct Game {
     mob_line: Vec<MobLineEntry>,
     /// The sandbox's controls tip in the top left (off for screenshots: `--gui`, `--no-tips`).
     pub show_tips: bool,
+    /// `options.hideGui` (a scene capture): no HUD, no block outline.
+    pub hide_gui: bool,
+    /// The FOV multiplier of the camera entity (`getAdjustedMovementSpeed`: 1.1 flying, as the oracle scenes pin it).
+    pub fov_scale: f32,
     /// The thrower of the GUI's drops (`player.random` in vanilla; the sandbox has no player entity).
     drop_random: mc_jvm::JavaRandom,
     target: Option<Hit>,
@@ -178,6 +182,8 @@ impl Game {
             vignette_brightness: Cell::new(1.0),
             mob_line: Vec::new(),
             show_tips: true,
+            hide_gui: false,
+            fov_scale: 1.0,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             target: None,
             message: None,
@@ -196,6 +202,14 @@ impl Game {
             last_sim_ms: 0.0,
             scripted_use: false,
         }
+    }
+
+    /// A scene capture pins the camera every frame (the eye position, yaw, pitch; no interpolation).
+    pub fn pin_camera(&mut self, cam: (f64, f64, f64, f32, f32)) {
+        self.pos = (cam.0, cam.1, cam.2);
+        self.prev = self.pos;
+        self.yaw = cam.3;
+        self.pitch = cam.4;
     }
 
     /// Ticks since the world was entered.
@@ -1927,7 +1941,7 @@ impl Game {
         // the plains sky (Biome.getSkyColor at temperature 0.8) and the day fog colour
         let sky = [0.478_431_37_f32, 0.654_902, 1.0];
         let fog = [0.7529412f32 * 0.85 + sky[0] * 0.15, 0.84705883 * 0.85 + sky[1] * 0.15, 1.0];
-        let fov = 70.0 + ctx.options.fov * 40.0;
+        let fov = (70.0 + ctx.options.fov * 40.0) * self.fov_scale;
         unsafe {
             gl::ClearColor(fog[0], fog[1], fog[2], 1.0);
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
@@ -1964,7 +1978,7 @@ impl Game {
         }
         self.renderer.render(cam, far);
         self.render_entities(ctx, cam, partial);
-        if let Some(h) = self.target {
+        if let Some(h) = self.target.filter(|_| !self.hide_gui) {
             unsafe {
                 gl::Enable(gl::BLEND);
                 gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);

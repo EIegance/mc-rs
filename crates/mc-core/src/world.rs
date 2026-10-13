@@ -27,6 +27,9 @@ mod village_blocks;
 mod villagers;
 mod trade;
 mod tick;
+mod siege;
+mod golems;
+mod zombies;
 mod drops;
 mod entities;
 mod chunk_cache;
@@ -247,6 +250,8 @@ pub enum EntityEvent {
     SelfEffect { player: u64, effect: i8, amplifier: i8, duration: i16 },
     /// `ServerPlayerEntity.onStatusEffectRemoved`: an `EntityRemoveStatusEffectPacket` (42) to the player itself.
     SelfEffectRemoved { player: u64, effect: i8 },
+    /// `World.updateBlockMiningProgress(id, x, y, z, progress)`: a `BlockMiningProgressPacket` to the players within 32.
+    MiningProgress { id: i32, x: i32, y: i32, z: i32, progress: i32 },
 }
 
 /// What an `ExplosionPacket` carries: the position, the power, the destroyed blocks and the velocity change of each
@@ -509,8 +514,15 @@ pub struct World {
     pub identity_override: Option<HashMap<(i32, i32), i32>>,
     /// `LeavesBlock.decayRegion` (32^3, the block object's: kept between calls, even when stale).
     decay_region: Vec<i32>,
-    /// `VillageSiege.state` (0 none, 1 a siege may start, 2 not tonight).
-    siege_state: i32,
+    /// `VillageSiege`.
+    pub siege: siege::Siege,
+    /// The names of the players by entity id (refreshed every tick: a player out of the map while its packet is handled).
+    pub player_names: HashMap<u64, String>,
+    /// The Random of the zombie that is killing something, lent to the world for `ZombieEntity.onKill`.
+    killer_random: Option<mc_jvm::JavaRandom>,
+    /// Where the entities that left the world were (a goal keeps its target after it is removed: `squaredDistanceTo` still
+    /// reads the dead object's position).
+    pub(super) removed_positions: HashMap<u64, (f64, f64, f64)>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: std::collections::HashSet<(i32, i32)>,
     /// The shared state of the `FlowingLiquidBlock` objects (water 0, lava 1): `adjacentSources`, `spread`,
@@ -641,8 +653,10 @@ impl World {
             day_time: 0,
             weather: Weather::default(),
             ambient_darkness: 0,
-            // VillageSiege.state starts at -1: until the first daylight tick resets it to 0, no midnight draw happens
-            siege_state: -1,
+            siege: siege::Siege::default(),
+            player_names: HashMap::new(),
+            killer_random: None,
+            removed_positions: HashMap::new(),
             decay_region: Vec::new(),
             xp_dropped: 0,
             players: Vec::new(),
@@ -1503,15 +1517,8 @@ impl World {
             self.dirty.push((wx, y, wz));
         }
         if id == 86 || id == 91 {
-            // PumpkinBlock.onAdded (pumpkin and jack o'lantern): two snow blocks below make a snow golem; two iron blocks below with two more
-            // across make an iron golem. Entities are not ported: refuse rather than diverge.
-            let (b1, b2) = (self.get_block(wx, y - 1, wz), self.get_block(wx, y - 2, wz));
-            assert!(!(b1 == 80 && b2 == 80), "snow golem creation not ported yet");
-            if b1 == 42 && b2 == 42 {
-                let across_x = self.get_block(wx - 1, y - 1, wz) == 42 && self.get_block(wx + 1, y - 1, wz) == 42;
-                let across_z = self.get_block(wx, y - 1, wz - 1) == 42 && self.get_block(wx, y - 1, wz + 1) == 42;
-                assert!(!(across_x || across_z), "iron golem creation not ported yet");
-            }
+            // PumpkinBlock.onAdded: the golems
+            self.pumpkin_on_added(wx, y, wz);
         }
         true
     }

@@ -93,7 +93,7 @@ impl Net {
     }
 
     /// `ServerWorldEventListener.updateBlockMiningProgress(id, x, y, z, progress)`: to the other players within 32.
-    fn mining_progress(&mut self, world: &World, nid: i32, x: i32, y: i32, z: i32, progress: i32) {
+    pub(crate) fn mining_progress(&mut self, world: &World, nid: i32, x: i32, y: i32, z: i32, progress: i32) {
         let tick = self.ticks;
         for i in 0..self.players.len() {
             if self.players[i].network_id == nid || !self.in_world(world, i) {

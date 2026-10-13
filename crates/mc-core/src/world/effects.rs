@@ -100,6 +100,10 @@ fn effects_color(effects: &JavaHashMap<EffectInstance, i32>) -> i32 {
     (r as i32) << 16 | (g as i32) << 8 | (b as i32)
 }
 
+/// The `UUID`s of Strength's and Weakness' attack damage modifiers.
+const ATTACK_STRENGTH_ID: (i64, i64) = (0x648D70646A604F59u64 as i64, 0x8ABEC2C23A6DD7A9u64 as i64);
+const ATTACK_WEAKNESS_ID: (i64, i64) = (0x22653B89116E49DCu64 as i64, 0x9B6B9971489B5BE5u64 as i64);
+
 /// The `UUID` of a movement-speed effect's attribute modifier.
 fn speed_modifier_id(id: i32) -> (i64, i64) {
     let (most, least) = if id == SPEED { (0x91AEAA56376B4498u64, 0x935B2F7F68070635u64) } else { (0x7107DE5E7CE84030u64, 0x940E514C1F160890u64) };
@@ -172,13 +176,24 @@ impl LivingBase {
                 });
                 self.speed_dirty = true;
             }
-            5 | 18 | 21 => panic!("the attribute modifier of the status effect {id} is not ported"),
+            // Strength (+130% per level, operation 2) and Weakness (-0.5 per level, operation 0) on the ATTACK_DAMAGE attribute
+            5 | 18 => {
+                assert!(!player, "the attack damage modifier of a player's status effect is not ported");
+                let (key, uuid, amount, operation) = if id == 5 {
+                    ("potion.damageBoost", ATTACK_STRENGTH_ID, 1.3 * (amp + 1) as f64, 2)
+                } else {
+                    ("potion.weakness", ATTACK_WEAKNESS_ID, (-0.5f32 * (amp + 1) as f32) as f64, 0)
+                };
+                self.attack_mods.retain(|m| m.id != uuid);
+                self.attack_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from(format!("{key} {amp}").as_str()), amount, operation, id: uuid });
+            }
+            21 => panic!("the attribute modifier of the status effect {id} is not ported"),
             _ => {}
         }
     }
 
     /// `StatusEffect.removeModifiers(entity, attributes, amplifier)` (and the subclasses').
-    fn effect_remove_modifiers(&mut self, id: i32, amp: i32, player: bool) {
+    pub(crate) fn effect_remove_modifiers(&mut self, id: i32, amp: i32, player: bool) {
         match id {
             ABSORPTION => {
                 let a = self.absorption - (4 * (amp + 1)) as f32;
@@ -189,7 +204,11 @@ impl LivingBase {
                 self.speed_mods.retain(|m| m.id != uuid);
                 self.speed_dirty = true;
             }
-            5 | 18 | 21 => panic!("the attribute modifier of the status effect {id} is not ported"),
+            5 | 18 => {
+                let uuid = if id == 5 { ATTACK_STRENGTH_ID } else { ATTACK_WEAKNESS_ID };
+                self.attack_mods.retain(|m| m.id != uuid);
+            }
+            21 => panic!("the attribute modifier of the status effect {id} is not ported"),
             _ => {}
         }
     }

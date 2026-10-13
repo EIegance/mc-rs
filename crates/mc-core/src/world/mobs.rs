@@ -52,6 +52,8 @@ fn animal_size(kind: MobKind) -> (f32, f32) {
         MobKind::Slime => (0.6, 0.6),
         MobKind::Enderman => (0.6, 2.9),
         MobKind::Villager => (0.6, 1.8),
+        MobKind::IronGolem => (1.4, 2.9),
+        MobKind::SnowGolem => (0.4, 1.8),
     }
 }
 
@@ -61,6 +63,7 @@ fn animal_size(kind: MobKind) -> (f32, f32) {
 pub struct Attacker {
     pub id: u64,
     pub x: f64,
+    pub y: f64,
     pub z: f64,
     pub player: bool,
 }
@@ -281,7 +284,8 @@ impl World {
         if l.is_alive(e) && self.is_submerged_in_water(e, l) {
             // updateBreathUnderwater (no respiration): one less per tick; at -20 the air is
             // reset, 8 bubbles' positions are drawn (3 float differences each) and DROWN 2 hurts
-            if !l.water_mob && !l.has_effect(super::effects::WATER_BREATHING) {
+            // (IronGolemEntity.updateBreathUnderwater returns the air unchanged)
+            if !l.water_mob && !l.has_effect(super::effects::WATER_BREATHING) && !l.is_iron_golem {
                 l.breath -= 1;
             }
             if !l.water_mob && !l.has_effect(super::effects::WATER_BREATHING) && l.breath == -20 {
@@ -348,9 +352,6 @@ impl World {
     /// towards it; on death the kill is the player's (`takeKillScore`: the mobs-killed stat; `onKill`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn living_take_damage_from(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, mut amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>, attacker: Option<Attacker>) -> bool {
-        if l.is_villager && attacker.is_some() {
-            panic!("a villager hurt by an attacker (VillagerEntity.setAttacker: reputations) is not ported");
-        }
         if l.is_wolf {
             // WolfEntity.takeDamage: sitGoal.setEnabledWithOwner(false); an attacker that is not a player halves it
             l.sit_enabled = false;
@@ -393,6 +394,10 @@ impl World {
             // setAttacker; a player: playerHitTimer 100, attackingPlayer
             l.attacker = Some(a.id);
             l.last_attacked_time = e.ticks;
+            if l.is_villager {
+                // VillagerEntity.setAttacker
+                w.villager_set_attacker(e, l, a);
+            }
             if a.player {
                 l.player_hit_timer = 100;
                 l.attacking_player = Some(a.id);
@@ -468,8 +473,13 @@ impl World {
     /// `LivingEntity.die(source)`: the killer's score and stat (`takeKillScore`: score 0, mobs killed), `onKill` (a
     /// monster: the killEnemy achievement - not ported), the drops (looting 0) and, when a player hit it, the rare drop's
     /// roll; entity event 3.
-    fn living_die(&mut self, e: &EntityBase, l: &mut LivingBase, attacker: Option<Attacker>) {
-        assert!(!l.is_villager, "a villager dying (VillagerEntity.die: the village's mating, reputations) is not ported");
+    fn living_die(&mut self, e: &mut EntityBase, l: &mut LivingBase, attacker: Option<Attacker>) {
+        if l.is_villager {
+            self.villager_die_hook(e, l, attacker);
+        }
+        if l.is_iron_golem {
+            self.golem_die_hook(l);
+        }
         let killer = l.attacking_player.or(l.attacker);
         if let Some(k) = killer {
             if matches!(self.entity_map.get(&k), Some(Entity::Player(_))) || attacker.is_some_and(|a| a.player && a.id == k) {
@@ -481,6 +491,12 @@ impl World {
             // (statistic 5242880 + 13); a spider is not attacked yet
             if matches!(l.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Slime { .. } | Loot::Enderman) && a.player {
                 self.entity_notify(EntityEvent::Stat { player: a.id, stat: 5242880 + 13, amount: 1 });
+            }
+        }
+        if let Some(a) = attacker {
+            if !a.player {
+                // Entity.onKill of a mob attacker: ZombieEntity.onKill
+                self.zombie_on_kill(a, e, l);
             }
         }
         l.dead = true;
@@ -754,18 +770,22 @@ impl World {
             self.living_travel(e, l, s, f, pt);
         }
         if l.pushes {
-            self.push_away_colliding(e);
+            self.push_away_colliding(e, l);
         }
     }
 
     /// `LivingEntity.pushAwayCollidingEntities`: every pushable entity in the box grown by 0.2 sideways is pushed
     /// (`Entity.push`: apart by 0.05 over the larger axis distance, both ways).
-    fn push_away_colliding(&mut self, e: &mut EntityBase) {
+    fn push_away_colliding(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         let g = 0.2f32 as f64;
         for id in self.entities_in_box(Some(e.id), &e.shape.grown(g, 0.0, g)) {
             let Some(other) = self.entity_map.get_mut(&id) else { continue };
             if !other.is_pushable() {
                 continue;
+            }
+            // IronGolemEntity.pushAway(entity): a monster in the way is attacked now and then
+            if l.is_iron_golem && matches!(other, Entity::PathMob(o) if super::targets::is_monster_kind(o.kind)) && l.random.next_int_bounded(20) == 0 {
+                l.push_attack_target = Some(id);
             }
             let o = other.base_mut();
             // other.push(e): no riders
@@ -1007,7 +1027,7 @@ impl World {
                 // playStepSound: the kind's, or the block's (snow on top; not for liquids); onSteppedOn
                 if l.sends_sounds {
                     match l.step_sound {
-                        Some(name) => self.living_sound(e, name, 0.15f32, 1.0f32),
+                        Some(name) => self.living_sound(e, name, l.step_volume, 1.0f32),
                         None => {
                             let (x, y, z) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
                             let b = block::by_id(id).expect("registered");
@@ -1388,6 +1408,8 @@ impl World {
             MobKind::Slime => (1.0, 0.1f32 as f64, 0.6, 0.6),
             MobKind::Enderman => (40.0, 0.3f32 as f64, 0.6, 2.9),
             MobKind::Villager => (20.0, 0.5, 0.6, 1.8),
+            MobKind::IronGolem => (100.0, 0.25, 1.4, 2.9),
+            MobKind::SnowGolem => (4.0, 0.2f32 as f64, 0.4, 1.8),
         };
         let mut living = LivingBase::new(health, base.yaw, f1, f2, self.entity_randoms);
         living.movement_speed = speed;
@@ -1432,6 +1454,9 @@ impl World {
             MobKind::Slime => (Some("mob.slime.small"), Some("mob.slime.small"), 0.4f32),
             MobKind::Enderman => (Some("mob.endermen.hit"), Some("mob.endermen.death"), 1.0f32),
             MobKind::Villager => (Some("mob.villager.hit"), Some("mob.villager.death"), 1.0f32),
+            MobKind::IronGolem => (Some("mob.irongolem.hit"), Some("mob.irongolem.death"), 1.0f32),
+            // (GolemEntity's sounds are the string "none", which is sent all the same)
+            MobKind::SnowGolem => (Some("none"), Some("none"), 1.0f32),
         };
         living.hurt_sound = hurt;
         living.death_sound = death;
@@ -1439,8 +1464,8 @@ impl World {
         // getXpDrop: animals and squid 1 + nextInt(3) (World.random), monsters 5
         living.xp_drop = if monster {
             5
-        } else if kind == MobKind::Villager {
-            // a villager is no AnimalEntity: MobEntity.xpDrop stays 0
+        } else if matches!(kind, MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem) {
+            // a villager or a golem is no AnimalEntity: MobEntity.xpDrop stays 0
             0
         } else {
             -1
@@ -1455,8 +1480,13 @@ impl World {
             MobKind::Zombie | MobKind::ZombiePigman => Some("mob.zombie.step"),
             MobKind::Skeleton => Some("mob.skeleton.step"),
             MobKind::Spider => Some("mob.spider.step"),
-            MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::Enderman | MobKind::Villager => None,
+            MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::Enderman | MobKind::Villager | MobKind::SnowGolem => None,
+            MobKind::IronGolem => Some("mob.irongolem.walk"),
         };
+        if kind == MobKind::IronGolem {
+            living.step_volume = 1.0f32;
+            living.is_iron_golem = true;
+        }
         if kind == MobKind::Slime {
             living.has_ambient_sound = false;
         }
@@ -1490,6 +1520,8 @@ impl World {
             MobKind::Slime => Loot::Slime { size: 1 },
             MobKind::Enderman => Loot::Enderman,
             MobKind::Villager => Loot::None,
+            MobKind::IronGolem => Loot::IronGolem,
+            MobKind::SnowGolem => Loot::SnowGolem,
         };
         if monster && kind != MobKind::Slime {
             // MonsterEntity registers the attack damage (2); the zombie raises it to 3 and the follow range to 40
@@ -1503,9 +1535,10 @@ impl World {
         if matches!(kind, MobKind::Zombie | MobKind::ZombiePigman) {
             living.follow_base = 40.0;
         }
-        living.fall_damage = kind != MobKind::Chicken;
-        // AnimalEntity.canDespawn() is false
-        living.can_despawn = !matches!(kind, MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::MushroomCow | MobKind::Villager);
+        // (ChickenEntity and GolemEntity.takeFallDamage do nothing)
+        living.fall_damage = !matches!(kind, MobKind::Chicken | MobKind::IronGolem | MobKind::SnowGolem);
+        // AnimalEntity.canDespawn() is false, so are a villager's and a golem's
+        living.can_despawn = !matches!(kind, MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::MushroomCow | MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem);
         if kind == MobKind::Horse {
             living.horse = Some(crate::entity::HorseState::default());
             living.ambient_interval = 400;
@@ -1625,6 +1658,22 @@ impl World {
             ],
             // the spider uses the old AI: no goals
             MobKind::Spider | MobKind::Squid | MobKind::Slime | MobKind::Enderman => Vec::new(),
+            MobKind::IronGolem => vec![
+                (1, melee(None, 1.0, true)),
+                (2, Goal::MoveTowardsTarget { speed: 0.9, max_distance: 32.0, target: None, pos: (0.0, 0.0, 0.0) }),
+                (3, Goal::WanderThroughVillageAtNight { speed: 0.6, friendly: true, path: None, next_door: None, visited: Vec::new() }),
+                (4, Goal::WanderThroughVillage { speed: 1.0, target: (0.0, 0.0, 0.0) }),
+                (5, Goal::IronGolemLook { villager: None, countdown: 0 }),
+                (6, wander(0.6)),
+                (7, Goal::LookAtPlayer { range: 6.0, target: None, look_time: 0 }),
+                (8, look_around()),
+            ],
+            MobKind::SnowGolem => vec![
+                (1, Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: 1.25, seen_target_ticks: 0, min_cooldown: 20, max_cooldown: 20, attack_range: 10.0 }),
+                (2, wander(1.0)),
+                (3, Goal::LookAtPlayer { range: 6.0, target: None, look_time: 0 }),
+                (4, look_around()),
+            ],
             MobKind::Villager => vec![
                 (0, Goal::Swim),
                 (1, Goal::FleeZombie { range: 8.0, slow: 0.6, fast: 0.6, target: None, path: None }),
@@ -1635,7 +1684,7 @@ impl World {
                 (4, Goal::LongDoorInteract { should_close: true, ticks_left: 0, door: (0, 0, 0), should_stop: false, offset_x: 0.0, offset_z: 0.0 }),
                 (5, Goal::WanderThroughVillage { speed: 0.6, target: (0.0, 0.0, 0.0) }),
                 (6, Goal::VillagerMating { mate: None, village: None, breed_timer: 0 }),
-                (7, Goal::FollowGolem),
+                (7, Goal::FollowGolem { golem: None, golem_looking_ticks: 0, following: false }),
                 (8, Goal::FormCaravan { speed: 0.32, target: None, countdown: 0 }),
                 (9, Goal::LookAtEntity { class: crate::entity::LookClass::Player, range: 3.0, chance: 1.0, controls: 3, target: None, look_time: 0 }),
                 (9, Goal::LookAtEntity { class: crate::entity::LookClass::Villager, range: 5.0, chance: 0.02, controls: 3, target: None, look_time: 0 }),
@@ -1647,7 +1696,7 @@ impl World {
             // (its target goals - revenge, players, villagers - never start without players or attackers)
             MobKind::Zombie => vec![
                 (0, Goal::Swim),
-                (1, Goal::BreakDoor),
+                (1, Goal::BreakDoor { door: (0, 0, 0), should_stop: false, offset_x: 0.0, offset_z: 0.0, break_progress: 0, previous_break_progress: -1 }),
                 (2, melee(Some(TargetKind::Player), 1.0, false)),
                 (3, melee(Some(TargetKind::Villager), 1.0, true)),
                 (4, Goal::WanderThroughVillage { speed: 1.0, target: (0.0, 0.0, 0.0) }),
@@ -1685,6 +1734,12 @@ impl World {
             MobKind::Zombie => vec![(1, revenge(true)), (2, active(TargetKind::Player, true)), (2, active(TargetKind::Villager, false))],
             MobKind::Skeleton => vec![(1, revenge(false)), (2, active(TargetKind::Player, true))],
             MobKind::Creeper => vec![(1, active(TargetKind::Player, true)), (2, revenge(false))],
+            MobKind::IronGolem => vec![
+                (1, TargetGoal::TrackIronGolem { target: None, time_without_visibility: 0, nav_flag: 0, nav_cooldown: 0 }),
+                (2, revenge(false)),
+                (3, TargetGoal::ActiveMonster { check_visibility: false, check_can_navigate: true, target: None, time_without_visibility: 0, nav_flag: 0, nav_cooldown: 0 }),
+            ],
+            MobKind::SnowGolem => vec![(1, TargetGoal::ActiveMonster { check_visibility: true, check_can_navigate: false, target: None, time_without_visibility: 0, nav_flag: 0, nav_cooldown: 0 })],
             MobKind::Wolf => vec![
                 (1, TargetGoal::AttackWithOwner { last_time: 0, target: None, time_without_visibility: 0 }),
                 (2, TargetGoal::OwnerHurt { last_time: 0, target: None, time_without_visibility: 0 }),
@@ -1793,6 +1848,10 @@ impl World {
 
     /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
     pub(super) fn animal_tick(&mut self, c: &mut PathMob) {
+        if c.kind == MobKind::Zombie {
+            // ZombieEntity.tick: a converting zombie counts down (before Entity.tick)
+            self.zombie_tick_conversion(c);
+        }
         // SlimeEntity.tick: peaceful removes it, and the ground contact before the tick decides the landing
         let slime_was_on_ground = c.base.on_ground;
         if c.kind == MobKind::Slime && self.difficulty == 0 && c.slime.size > 0 {
@@ -1846,6 +1905,8 @@ impl World {
                         MobKind::Spider => ("mob.spider.say", 1.0f32),
                         MobKind::Enderman => (if c.ender.angry { "mob.endermen.scream" } else { "mob.endermen.idle" }, 1.0f32),
                         MobKind::Villager => (if c.vil.customer.is_some() { "mob.villager.haggle" } else { "mob.villager.idle" }, 1.0f32),
+                        // GolemEntity.getAmbientSound: the string "none"
+                        MobKind::IronGolem | MobKind::SnowGolem => ("none", 1.0f32),
                         MobKind::Creeper | MobKind::Squid | MobKind::Slime => unreachable!("no ambient sound"),
                     };
                     let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + if c.living.baby { 1.5f32 } else { 1.0f32 };
@@ -1878,6 +1939,10 @@ impl World {
                 self.zombie_mob_tick_head(&mut c.base, &mut c.living, false);
             }
             _ => {}
+        }
+        if kind == MobKind::Zombie {
+            // ZombieEntity.canDespawn: not while converting
+            c.living.can_despawn = c.zombie_conversion < 0;
         }
         if kind == MobKind::Wolf {
             // WolfEntity.canDespawn: untamed and older than 2400 ticks
@@ -1923,6 +1988,19 @@ impl World {
         });
         if c.living.pickup_loot {
             self.mob_loot_pickup(&mut c.base, &mut c.living);
+        }
+        if let Some(t) = c.living.push_attack_target.take() {
+            // IronGolemEntity.pushAway: setAttackTarget(the monster)
+            c.mob.attack_target = Some(t);
+        }
+        if kind == MobKind::IronGolem || kind == MobKind::SnowGolem {
+            if kind == MobKind::IronGolem {
+                self.iron_golem_mob_tick(c);
+            } else {
+                self.snow_golem_mob_tick(c);
+            }
+            self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+            return;
         }
         if kind == MobKind::Squid {
             self.squid_mob_tick(&mut c.base, &mut c.living, &mut c.squid);
@@ -2139,6 +2217,19 @@ impl World {
                     drops.push(crate::item::ItemStack::new(368, 1, 0));
                 }
             }
+            Loot::IronGolem => {
+                for _ in 0..r.next_int_bounded(3) {
+                    drops.push(crate::item::ItemStack::new(38, 1, 0));
+                }
+                for _ in 0..3 + r.next_int_bounded(3) {
+                    drops.push(crate::item::ItemStack::new(265, 1, 0));
+                }
+            }
+            Loot::SnowGolem => {
+                for _ in 0..r.next_int_bounded(16) {
+                    drops.push(crate::item::ItemStack::new(332, 1, 0));
+                }
+            }
         }
         // (each drop is made as its kind computes it: the item entities follow the draws above, which no other
         // Random interleaves)
@@ -2232,7 +2323,7 @@ impl World {
         self.check_despawn(e, l);
         // sensing cleared (the visibility cache is not modelled, see targets.rs); the target selector, then the goals
         m.target_selector_ticks += 1;
-        self.target_selector_tick(e, l, m, nav, ax.kind, &mut ax.tame, ts);
+        self.target_selector_tick(e, l, m, nav, ax, ts);
         ax.attack_target = m.attack_target;
         ax.safe_fall = self.mob_safe_fall(l, m.attack_target);
         self.goal_selector_tick(e, l, m, nav, look, g, ax);
@@ -2240,6 +2331,8 @@ impl World {
         if ax.kind == MobKind::Villager {
             // VillagerEntity.mobAiTick (it extends PassiveEntity: no AnimalEntity.mobAiTick)
             self.villager_ai_tick(e, l, ax);
+        } else if ax.kind == MobKind::IronGolem {
+            self.golem_ai_tick(e, l, ax);
         } else if ax.kind == MobKind::Wolf {
             // WolfEntity.mobAiTick (no super call): the health copy in the synced data
             ax.tame.health_data = l.health;
@@ -2373,6 +2466,8 @@ impl World {
                         if ax.kind == MobKind::Wolf {
                             let tame = ax.tame.clone();
                             self.wolf_try_damage(e, &tame, t);
+                        } else if ax.kind == MobKind::IronGolem {
+                            self.iron_golem_try_damage(e, l, ax, t);
                         } else {
                             self.monster_try_damage(e, l, ax.kind, t);
                         }
@@ -2407,7 +2502,11 @@ impl World {
                         }
                         let f = sqrt_d(d) / *attack_range;
                         let power = f.max(0.1f32).min(1.0f32);
-                        self.skeleton_ranged_attack(e, l, t, power);
+                        if ax.kind == MobKind::SnowGolem {
+                            self.snow_golem_ranged_attack(e, l, t);
+                        } else {
+                            self.skeleton_ranged_attack(e, l, t, power);
+                        }
                         *ticks_until_next_attack = crate::math_helper::floor_f(f * (*max_cooldown - *min_cooldown) as f32 + *min_cooldown as f32);
                     } else if *ticks_until_next_attack < 0 {
                         let f = sqrt_d(d) / *attack_range;
@@ -2423,6 +2522,7 @@ impl World {
                         l.creeper_dir = if dx * dx + dy * dy + dz * dz > 49.0 || !self.mob_can_see(e, l, t) { -1 } else { 1 };
                     }
                 },
+                Goal::BreakDoor { .. } => self.break_door_tick(e, l, &mut g.goals[i].1),
                 Goal::LookAround { dx, dz, time } => {
                     *time -= 1;
                     let eye = l.eye_height(e) as f64;
@@ -2456,6 +2556,11 @@ impl World {
 
     /// `Goal.stop()`: the villager's goals run theirs on the world.
     fn goal_stop_any(&mut self, e: &EntityBase, goal: &mut Goal, nav: &mut Navigation, ax: &mut AnimalCtx) {
+        if let Goal::BreakDoor { door, .. } = goal {
+            // stop(): the cracks go
+            self.entity_notify(EntityEvent::MiningProgress { id: e.network_id, x: door.0, y: door.1, z: door.2, progress: -1 });
+            return;
+        }
         if goal.is_villager() {
             self.vil_goal_stop(e, goal, nav, ax);
         } else {
@@ -2698,9 +2803,9 @@ impl World {
                     return false;
                 }
                 let monster = matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper);
-                let villager = ax.kind == MobKind::Villager;
-                let restriction = if villager { Some(&ax.vil) } else { None };
-                // (a villager is no AnimalEntity: PathFinderMobEntity.getPathfindingFavor is 0)
+                // (a villager or a golem is no AnimalEntity: PathFinderMobEntity.getPathfindingFavor is 0)
+                let villager = matches!(ax.kind, MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem);
+                let restriction = Some(&ax.vil);
                 let Some((x, y, z)) = self.target_finder_ext(e, l, restriction, 10, 7, None, |w, x, y, z| {
                     if villager {
                         0.0f32
@@ -2724,22 +2829,7 @@ impl World {
                 target.is_some()
             }
             Goal::LookAround { .. } => l.random.next_float() < 0.02f32,
-            // AbstractDoorInteractGoal: blocked sideways, a wooden door on the next path nodes or above the feet
-            Goal::BreakDoor => {
-                if !e.colliding_horizontally {
-                    return false;
-                }
-                let Some(p) = nav.path.as_ref().filter(|p| !p.is_done() && nav.can_open_doors) else { return false };
-                let n = (p.current + 2).min(p.len());
-                for &(x, y, z) in &p.nodes[..n] {
-                    let (dx, dz) = (x as f64 - e.x, z as f64 - e.z);
-                    if !(dx * dx + dz * dz > 2.25) && self.get_block(x, y + 1, z) == 64 {
-                        panic!("a zombie breaking a door is not ported");
-                    }
-                }
-                assert!(self.get_block(floor_d(e.x), floor_d(e.y + 1.0), floor_d(e.z)) != 64, "a zombie breaking a door is not ported");
-                false
-            }
+            Goal::BreakDoor { .. } => self.break_door_can_start(e, nav, goal),
             // MeleeAttackGoal.canStart: an alive attack target of the goal's class, and a path to it
             Goal::MeleeAttack { target_type, path, .. } => {
                 let Some(t) = ax.attack_target else { return false };
@@ -2775,7 +2865,9 @@ impl World {
             | Goal::WanderThroughVillage { .. }
             | Goal::WanderThroughVillageAtNight { .. }
             | Goal::VillagerMating { .. }
-            | Goal::FollowGolem
+            | Goal::FollowGolem { .. }
+            | Goal::MoveTowardsTarget { .. }
+            | Goal::IronGolemLook { .. }
             | Goal::FormCaravan { .. }
             | Goal::LookAtEntity { .. } => self.vil_goal_can_start(e, l, nav, goal, ax),
             Goal::AvoidSunlight => self.ambient_darkness < 4,
@@ -2822,7 +2914,12 @@ impl World {
                 if !self.entity_alive(t) {
                     return false;
                 }
-                !*pause_when_idle && !nav.is_done() || *pause_when_idle
+                if *pause_when_idle {
+                    let (tx, ty, tz, ..) = self.target_body(t).expect("an alive target has a body");
+                    ax.vil.is_valid_goal_target(floor_d(tx), floor_d(ty), floor_d(tz))
+                } else {
+                    !nav.is_done()
+                }
             }
             // ProjectileAttackGoal.shouldContinue: canStart() (taking a new attack target) or the navigation runs on
             Goal::ProjectileAttack { target, .. } => {
@@ -2866,6 +2963,7 @@ impl World {
             Goal::EatGrass { timer } => *timer > 0,
             Goal::AvoidSunlight => self.ambient_darkness < 4,
             Goal::EscapeSunlight { .. } => !nav.is_done(),
+            Goal::BreakDoor { .. } => self.break_door_should_continue(e, goal),
             other if other.is_villager() => self.vil_goal_should_continue(e, l, nav, other, ax),
             other => unreachable!("{other:?} is never active"),
         }
@@ -2930,6 +3028,13 @@ impl World {
                 *time = 20 + l.random.next_int_bounded(20);
             }
             Goal::AvoidSunlight => nav.avoid_sunlight = true,
+            Goal::BreakDoor { door, should_stop, offset_x, offset_z, break_progress, .. } => {
+                // AbstractDoorInteractGoal.start, then the progress
+                *should_stop = false;
+                *offset_x = ((door.0 as f32 + 0.5f32) as f64 - e.x) as f32;
+                *offset_z = ((door.2 as f32 + 0.5f32) as f64 - e.z) as f32;
+                *break_progress = 0;
+            }
             Goal::MeleeAttack { speed, update_countdown, path, .. } => {
                 let p = path.clone().expect("started with a path");
                 let s = *speed;

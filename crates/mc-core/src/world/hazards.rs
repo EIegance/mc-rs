@@ -29,6 +29,8 @@ fn mob_name(k: MobKind) -> &'static str {
         MobKind::Wolf => "Wolf",
         MobKind::Horse => "Horse",
         MobKind::Villager => "Villager",
+        MobKind::IronGolem => "Iron Golem",
+        MobKind::SnowGolem => "Snow Golem",
     }
 }
 

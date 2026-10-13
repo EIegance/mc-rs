@@ -292,7 +292,7 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                     };
                     (Kind::Horse(HorseKind { anim, variant: hs.variant, armor: hs.armor }), m.age < 0)
                 }
-                MobKind::Villager | MobKind::ZombiePigman => return,
+                MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::ZombiePigman => return,
             };
             let eq = mob_equip(&m.living);
             render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright, &eq);

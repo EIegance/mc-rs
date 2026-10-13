@@ -199,6 +199,11 @@ impl World {
         (x, y, z)
     }
 
+    /// `NaturalSpawner.isValidSpawnPos(MobCategory.MONSTER, world, x, y, z)` (the village siege's).
+    pub(super) fn is_valid_monster_spawn_pos(&mut self, x: i32, y: i32, z: i32) -> bool {
+        self.is_valid_spawn_pos(Category::Monster, x, y, z)
+    }
+
     /// `NaturalSpawner.isValidSpawnPos(category, world, x, y, z)`.
     fn is_valid_spawn_pos(&mut self, category: Category, x: i32, y: i32, z: i32) -> bool {
         if category.water() {

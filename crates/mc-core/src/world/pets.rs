@@ -145,7 +145,7 @@ impl World {
                 // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
                 m.fast_movement_cooldown = 60;
                 m.in_love = 0;
-                let attacker = Attacker { id: e.id, x: e.x, z: e.z, player: false };
+                let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false };
                 let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, Some(attacker));
                 self.entity_map.insert(target, Entity::PathMob(m));
                 hit
