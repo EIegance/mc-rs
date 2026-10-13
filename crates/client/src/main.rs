@@ -151,16 +151,11 @@ impl Ctx {
                 for x in 0..img.width.min(c.width) {
                     let s = ((y * img.width + x) * 4) as usize;
                     let d = ((y * c.width + x) * 4) as usize;
-                    let sa = img.rgba[s + 3] as f32 / 255.0;
-                    let da = c.rgba[d + 3] as f32 / 255.0;
-                    let oa = sa + da * (1.0 - sa);
-                    if oa > 0.0 {
-                        for k in 0..3 {
-                            let v = (img.rgba[s + k] as f32 * sa + c.rgba[d + k] as f32 * da * (1.0 - sa)) / oa;
-                            c.rgba[d + k] = (v + 0.5) as u8;
-                        }
-                    }
-                    c.rgba[d + 3] = (oa * 255.0 + 0.5) as u8;
+                    let out = src_over_argb(
+                        [c.rgba[d], c.rgba[d + 1], c.rgba[d + 2], c.rgba[d + 3]],
+                        [img.rgba[s], img.rgba[s + 1], img.rgba[s + 2], img.rgba[s + 3]],
+                    );
+                    c.rgba[d..d + 4].copy_from_slice(&out);
                 }
             }
         }
@@ -236,6 +231,54 @@ impl Ctx {
         }
         self.lang = lang;
     }
+}
+
+/// Java2D's `AlphaMath.mul8table[a][b]`: `a * b / 255` rounded.
+fn mul8(a: u32, b: u32) -> u32 {
+    (a * b * 0x010101 + 0x80_0000) >> 24
+}
+
+/// Java2D's `AlphaMath.div8table[a][b]`: `b * 255 / a` rounded (255 when `b >= a`).
+fn div8(a: u32, b: u32) -> u32 {
+    if a == 0 || b >= a {
+        return 255;
+    }
+    let inc = (0xffu64 << 24) / a as u64;
+    (((1u64 << 23) + b as u64 * inc) >> 24) as u32
+}
+
+/// `Graphics.drawImage` of a non-premultiplied ARGB source over a non-premultiplied ARGB destination (`AlphaComposite.SrcOver`
+/// as Java2D's `IntArgb` loops compute it with the 8-bit tables): what `LayeredTexture` makes of its layers.
+fn src_over_argb(dst: [u8; 4], src: [u8; 4]) -> [u8; 4] {
+    let src_a = src[3] as u32;
+    if src_a == 0 {
+        return dst;
+    }
+    let mut res_a = src_a;
+    let mut res = [src[0] as u32, src[1] as u32, src[2] as u32];
+    if src_a != 0xff {
+        for c in &mut res {
+            *c = mul8(src_a, *c);
+        }
+        let dst_f = 0xff - src_a;
+        let dst_a = mul8(dst_f, dst[3] as u32);
+        res_a += dst_a;
+        if dst_a != 0 {
+            for (i, c) in res.iter_mut().enumerate() {
+                let mut v = dst[i] as u32;
+                if dst_a != 0xff {
+                    v = mul8(dst_a, v);
+                }
+                *c += v;
+            }
+        }
+        if res_a != 0 && res_a < 0xff {
+            for c in &mut res {
+                *c = div8(res_a, *c);
+            }
+        }
+    }
+    [res[0] as u8, res[1] as u8, res[2] as u8, res_a as u8]
 }
 
 /// `TextureUtil.MISSING_DATA`: 16x16, magenta top-left and bottom-right, black elsewhere.
