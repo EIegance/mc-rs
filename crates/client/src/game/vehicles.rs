@@ -278,10 +278,94 @@ impl Game {
     /// shearing, milking; turning an item frame.
     pub(super) fn interact_entity(&mut self, id: u64) {
         self.ensure_player_entity();
+        // a horse may open its menu (`ServerPlayerEntity.openHorseMenu`): the world only reports that as an entity event, which it
+        // keeps while it logs changes (the sandbox's world does not, so it is switched on for this click)
+        let horse = self.world.as_ref().is_some_and(|w| matches!(w.entity_map.get(&id), Some(Entity::PathMob(m)) if m.living.horse.is_some()));
+        if horse {
+            if let Some(w) = self.world.as_mut() {
+                w.log_changes = true;
+            }
+        }
         self.with_body(|w, b, _m| w.player_interact_entity(b, id));
+        if horse {
+            let mut opened = None;
+            if let Some(w) = self.world.as_mut() {
+                w.log_changes = false;
+                for e in std::mem::take(&mut w.entity_events) {
+                    if let mc_core::world::EntityEvent::OpenHorseMenu { horse, .. } = e {
+                        opened = Some(horse);
+                    }
+                }
+            }
+            if let Some(h) = opened {
+                self.open_horse_menu(h);
+            }
+        }
         if self.riding() {
             self.say("Sneak to get off.");
         }
+    }
+
+    /// `--gui horse|donkey` (screenshots): a tame horse (saddled, in golden armour) or a donkey with a chest and some cargo in
+    /// front of the camera, its menu open; a saddle and a diamond horse armour in the hotbar.
+    pub(super) fn open_demo_horse(&mut self, donkey: bool) -> bool {
+        use mc_core::entity::HorseState;
+        use mc_core::entity::MobKind;
+        let Some(w) = self.world.as_mut() else { return false };
+        let (x, y, z) = (self.pos.0 + 2.0, self.pos.1 - 1.62, self.pos.2);
+        let mut m = w.new_animal(MobKind::Horse, x, y, z);
+        let mut h = HorseState { htype: if donkey { 1 } else { 0 }, variant: if donkey { 0 } else { 3 | (1 << 8) }, flags: 2 | 4, ..HorseState::default() };
+        if donkey {
+            h.flags |= 8;
+            h.inventory = vec![None; 17];
+            h.inventory[0] = Some(ItemStack::new(329, 1, 0));
+            for (i, (id, n)) in [(4, 64), (5, 32), (264, 3), (265, 17), (260, 5), (297, 9), (276, 1)].into_iter().enumerate() {
+                h.inventory[2 + i * 2] = Some(ItemStack::new(id, n, 0));
+            }
+        } else {
+            h.armor = 2;
+            h.inventory[0] = Some(ItemStack::new(329, 1, 0));
+            h.inventory[1] = Some(ItemStack::new(418, 1, 0));
+        }
+        m.living.horse = Some(h);
+        let Some(id) = w.add_entity_id(Entity::PathMob(m)) else { return false };
+        {
+            let mut p = self.player.borrow_mut();
+            p.inv.items[0] = Some(ItemStack::new(329, 1, 0));
+            p.inv.items[1] = Some(ItemStack::new(419, 1, 0));
+        }
+        self.open_horse_menu(id)
+    }
+
+    /// `ServerPlayerEntity.openHorseMenu(horse, inventory)` and the client's `HorseScreen` over it: the player's open menu is a
+    /// `HorseMenu` holding the horse's inventory (the saddle, the armour, a donkey's or mule's chest), named as the server names
+    /// it (the horse's custom name, else its kind's). True when a screen was asked for.
+    pub(super) fn open_horse_menu(&mut self, horse: u64) -> bool {
+        use mc_core::menu::{HorseCtx, MenuKind};
+        let Some(w) = self.world.as_ref() else { return false };
+        if self.player.borrow().open.is_some() {
+            return false;
+        }
+        let (name, items, armor, entity) = match w.entity_map.get(&horse) {
+            Some(e @ Entity::PathMob(m)) => {
+                let Some(h) = m.living.horse.as_ref() else { return false };
+                if h.htype > 2 {
+                    self.say("Not ported: the menu of a zombie or skeleton horse");
+                    return false;
+                }
+                let custom = m.living.custom_name.to_string();
+                let name = if custom.is_empty() { ["Horse", "Donkey", "Mule"][h.htype as usize].to_string() } else { custom };
+                (name, h.inventory.clone(), h.can_have_armor(), e.clone())
+            }
+            _ => return false,
+        };
+        let size = items.len();
+        let mut open = crate::player::OpenContainer::new(MenuKind::Horse(HorseCtx { horse, armor, size }), &name);
+        open.menu.grid = items;
+        open.preview = Some(Box::new(entity));
+        self.player.borrow_mut().open = Some(open);
+        self.screen_request = true;
+        true
     }
 
     /// Left click on an entity: `PlayerEntity.attack`.
@@ -301,7 +385,7 @@ impl Game {
     /// thrown ones. True when the item was one of them.
     pub(super) fn use_in_air(&mut self) -> bool {
         let Some(id) = self.player.borrow().selected_stack().map(|s| s.id) else { return false };
-        if !matches!(id, 332 | 333 | 344 | 368 | 381 | 384 | 398) {
+        if !matches!(id, 332 | 333 | 344 | 368 | 381 | 384 | 395 | 398) {
             return false;
         }
         // an eye of ender pointed at a frame goes into it (`useOn` took the click)
@@ -317,6 +401,8 @@ impl Game {
             333 => w.player_use_boat(b),
             398 => w.player_use_carrot_stick(b),
             381 => w.player_use_ender_eye(b),
+            // `EmptyMapItem.startUsing`: a new map around the player
+            395 => w.player_use_empty_map(b),
             _ => w.player_throw(b, id),
         });
         true
@@ -442,6 +528,39 @@ mod tests {
         let (Some(Entity::Player(p)), Some(Entity::Minecart(m))) = (w.entity_map.get(&id), w.entity_map.get(&cart_id)) else { panic!("the entities") };
         assert_eq!(p.base.vehicle, None, "off");
         assert_eq!(m.base.rider, None);
+    }
+
+    /// A sneaking click on a tame adult horse reports `OpenHorseMenu` as an entity event, which the world keeps (no server hooks)
+    /// while it logs changes; a wild horse or a plain click opens nothing. Both the menu's kind and the living-mount health row
+    /// read the same entity.
+    #[test]
+    fn a_sneaking_click_on_a_tame_horse_opens_its_menu() {
+        use mc_core::entity::{HorseState, MobKind};
+        let mut w = plateau();
+        let mut body = survival::make_body(&mut w, "Player", (8, 63, 8), false);
+        survival::place(&mut body, 5.0, 64.0, 8.5, 270.0, 0.0);
+        body.spawn_protection_ticks = 0;
+        let pid = w.add_player_entity(Entity::Player(Box::new((*body).clone())));
+        body.base.id = pid;
+        w.entity_map.remove(&pid);
+        let mut ids = Vec::new();
+        for (flags, z) in [(2, 8.5), (0, 11.5)] {
+            let mut m = w.new_animal(MobKind::Horse, 7.0, 64.0, z);
+            m.living.horse = Some(HorseState { flags, ..HorseState::default() });
+            ids.push(w.add_entity_id(Entity::PathMob(m)).expect("the horse is added"));
+        }
+        World::player_set_sneaking(&mut body, true);
+        for (i, &h) in ids.iter().enumerate() {
+            w.log_changes = true;
+            w.player_interact_entity(&mut body, h);
+            w.log_changes = false;
+            let opened: Vec<u64> = std::mem::take(&mut w.entity_events)
+                .into_iter()
+                .filter_map(|e| if let mc_core::world::EntityEvent::OpenHorseMenu { horse, .. } = e { Some(horse) } else { None })
+                .collect();
+            assert_eq!(opened, if i == 0 { vec![h] } else { Vec::new() }, "horse {i}");
+        }
+        assert!(living_health(w.entity_map.get(&ids[0]).unwrap()).is_some_and(|(h, m)| h > 0.0 && m >= h));
     }
 
     /// `Entity.baseTick`'s portal step is due when the player has been in a portal for 80 ticks, at once in creative.

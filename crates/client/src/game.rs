@@ -18,7 +18,7 @@ use crate::screen::{draw_background_texture, render_background, Action, Base, Me
 use crate::world_load::LoadedWorld;
 use crate::Ctx;
 use mc_core::block;
-use mc_core::entity::PlayerEntity;
+use mc_core::entity::{Entity, PlayerEntity};
 use mc_core::math_helper;
 use mc_core::item::ItemStack;
 use mc_core::menu::MenuKind;
@@ -31,6 +31,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod demos;
 mod dimensions;
 mod scenes;
 mod vehicles;
@@ -166,6 +167,16 @@ pub struct Game {
     ride_input: vehicles::RideInput,
     horse_jump_timer: i32,
     horse_jump_size: f32,
+    /// `ItemInHandRenderer`: the stack shown in the hand and the equip animation.
+    hand: crate::map_render::HandState,
+    /// The camera's angles at the start of the tick (`prevYaw`, `prevPitch`) and `InputClientPlayerEntity.easedYaw / easedPitch` with
+    /// their last values: the hand lags behind the head.
+    last_yaw: f32,
+    last_pitch: f32,
+    eased_yaw: f32,
+    eased_pitch: f32,
+    last_eased_yaw: f32,
+    last_eased_pitch: f32,
     last_ride_jump: bool,
     /// `options.viewDistance` as of the last tick (a new world's renderer needs it).
     view_distance: i32,
@@ -177,6 +188,16 @@ pub struct Game {
     /// `InputClientPlayerEntity.portalTime` / `lastPortalTime`: the purple overlay and the wobble of the camera.
     portal_time: f32,
     last_portal_time: f32,
+}
+
+/// `getHealth()` and `getMaxHealth()` of a living entity (None for the others: carts, boats).
+fn living_health(e: &Entity) -> Option<(f32, f32)> {
+    match e {
+        Entity::PathMob(m) => Some((m.living.health, m.living.max_health)),
+        Entity::Bat(b) => Some((b.living.health, b.living.max_health)),
+        Entity::Player(p) => Some((p.living.health, p.living.max_health)),
+        _ => None,
+    }
 }
 
 /// The sandbox's inventory and the body's trade places (and the selected slot goes to the body): done before and after
@@ -277,6 +298,13 @@ impl Game {
             ride_input: vehicles::RideInput::default(),
             horse_jump_timer: 0,
             horse_jump_size: 0.0,
+            hand: Default::default(),
+            last_yaw: 0.0,
+            last_pitch: 0.0,
+            eased_yaw: 0.0,
+            eased_pitch: 0.0,
+            last_eased_yaw: 0.0,
+            last_eased_pitch: 0.0,
             last_ride_jump: false,
             view_distance: ctx.options.view_distance,
             scripted_keys: None,
@@ -547,14 +575,37 @@ impl Game {
         if pending != 0 {
             self.with_body(|w, b, _m| w.player_add_levels(b, pending));
         }
+        // the end of the anvil result slot's `onItemRemoved`: the anvil wears (12 %) or just sounds
+        let worn = std::mem::take(&mut self.player.borrow_mut().anvil_used);
+        for (x, y, z) in worn {
+            self.with_body(|w, b, _m| w.anvil_used(b, x, y, z));
+        }
         if let Some(b) = self.body.as_ref() {
             self.player.borrow_mut().xp_level = b.xp_level;
         }
     }
 
+    /// `ItemInHandRenderer.tick()` (`GameRenderer.tick`): the equip animation moves `handHeight` towards 1 while the stack in the
+    /// hand is the selected one (the same slot, or another with the same item and damage), towards 0 while it is not; below 0.1 the
+    /// hand takes the new stack. And the body's angles of this tick (`Entity.baseTick`) and `InputClientPlayerEntity`'s eased ones.
+    fn tick_hand(&mut self) {
+        self.last_yaw = self.yaw;
+        self.last_pitch = self.pitch;
+        self.last_eased_yaw = self.eased_yaw;
+        self.last_eased_pitch = self.eased_pitch;
+        self.eased_pitch = (self.eased_pitch as f64 + (self.pitch - self.eased_pitch) as f64 * 0.5) as f32;
+        self.eased_yaw = (self.eased_yaw as f64 + (self.yaw - self.eased_yaw) as f64 * 0.5) as f32;
+        let (selected, slot) = {
+            let p = self.player.borrow();
+            (p.selected_stack().cloned(), p.selected)
+        };
+        self.hand.tick(selected.as_ref(), slot);
+    }
+
     fn tick_world(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
         self.age += 1;
         self.prev = self.pos;
+        self.tick_hand();
         if let Some((_, t)) = self.message.as_mut() {
             *t -= 1;
         }
@@ -628,6 +679,9 @@ impl Game {
         }
         if let Ok(mode) = std::env::var("MC_SANDBOX_VEHICLES") {
             self.scripted_vehicles(&mode);
+        }
+        if let Ok(mode) = std::env::var("MC_SANDBOX_MAP") {
+            self.scripted_map(&mode);
         }
         self.simulate();
         // the client's tick of the mob spawners (the spinning display mob)
@@ -1519,6 +1573,7 @@ impl Game {
             None
         };
         let start = std::time::Instant::now();
+        let frame_tick = self.sim_ticks.is_multiple_of(10);
         let w = self.world.as_mut().unwrap();
         w.idle_timeout = 0;
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -1533,6 +1588,19 @@ impl Game {
             }
             w.lightning_strikes.clear();
             w.tick_entities();
+            // an item frame holding a map, every 10th tick (`EntityTracker`): the frame's marker on the map, the update of each player
+            if let (true, Some(id)) = (frame_tick, pid) {
+                let frames: Vec<u64> = w
+                    .entities()
+                    .filter_map(|e| match e {
+                        Entity::Hanging(h) if matches!(&h.kind, mc_core::entity::HangingKind::ItemFrame { item: Some(s), .. } if s.id == mc_core::world::maps::FILLED_MAP) => Some(h.base.id),
+                        _ => None,
+                    })
+                    .collect();
+                for f in frames {
+                    w.map_frame_tick(f, &[id]);
+                }
+            }
         }));
         w.players.clear();
         w.player_ids.clear();
@@ -1966,7 +2034,7 @@ impl Game {
         // `sendUseItem` (after the block did not take the click): food starts to be eaten
         let blocked = self.target.is_some_and(|h| {
             let hit = self.world.as_mut().map_or(0, |w| w.get_block(h.x, h.y, h.z));
-            (matches!(hit, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 69)) && !(self.sneaking && self.player.borrow().current().is_some())
+            (matches!(hit, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 145 | 138 | 69)) && !(self.sneaking && self.player.borrow().current().is_some())
         });
         let food = self.player.borrow().selected_stack().is_some_and(|s| mc_core::world::mining::food(s.id).is_some());
         if food && !blocked && !self.is_dead() {
@@ -1997,7 +2065,7 @@ impl Game {
         let (px, py, pz) = (h.x + FACE[h.face].0, h.y + FACE[h.face].1, h.z + FACE[h.face].2);
         let r = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
             // the blocks that open a menu (`Block.use` first, unless sneaking with an item in hand)
-            if matches!(hit_id, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154) && !(self.sneaking && held.is_some()) {
+            if matches!(hit_id, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 145 | 138) && !(self.sneaking && held.is_some()) {
                 let yaw = self.yaw;
                 let used = self.world.as_mut().unwrap().block_use(h.x, h.y, h.z, 0, yaw, None);
                 self.open_container(used, (h.x, h.y, h.z));
@@ -2189,6 +2257,17 @@ impl Game {
                 }
                 o
             }
+            // `openAnvilMenu`: the two inputs and the result; the screen's title is its own
+            BlockUse::OpenAnvil(x, y, z) => OpenContainer::new(MenuKind::Anvil(x, y, z), "container.repair"),
+            // `openBeaconMenu`: the payment slot is the beacon's own inventory; the levels and the two effects are the menu's
+            // window properties (kept in `furnace`, the screen's property triple)
+            BlockUse::OpenBeacon(x, y, z) => {
+                let Some((item, levels, primary, secondary, name)) = w.beacon_state(x, y, z) else { return };
+                let mut o = OpenContainer::new(MenuKind::Beacon(x, y, z), name.filter(|n| !n.is_empty()).as_deref().unwrap_or("container.beacon"));
+                o.menu.grid = vec![item];
+                o.furnace = (levels, primary, secondary);
+                o
+            }
             BlockUse::OpenHopper(x, y, z) => {
                 if matches!(w.get_block_entity(x, y, z), Some(mc_core::block_entity::BlockEntity::Hopper(h)) if h.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty())) {
                     panic!("a named hopper menu is not ported");
@@ -2229,15 +2308,26 @@ impl Game {
                 p.errors.push(panic_text(err));
             }
         }
+        // `MC|Beacon`: the effects the screen sent, after it took the payment
+        for (x, y, z, primary, secondary) in std::mem::take(&mut p.beacon_choices) {
+            w.beacon_choose(x, y, z, primary, secondary);
+        }
         let Some(o) = p.open.as_mut() else { return };
         if o.dirty {
             o.dirty = false;
             match &o.menu.kind {
+                MenuKind::Beacon(x, y, z) => w.beacon_store(*x, *y, *z, o.menu.grid[0].clone()),
                 MenuKind::Chest(inv) => w.chest_store(&inv.parts, &o.menu.grid),
                 MenuKind::EnderChest(..) => p.ender_items = o.menu.grid.clone(),
                 MenuKind::Furnace(x, y, z) => w.furnace_store(*x, *y, *z, &o.menu.grid),
                 MenuKind::Brewing(x, y, z) => w.brewing_store(*x, *y, *z, &o.menu.grid),
                 MenuKind::Dispenser(x, y, z) | MenuKind::Hopper(x, y, z) => w.simple_container_store(*x, *y, *z, &o.menu.grid),
+                // (a horse that died or left meanwhile keeps nothing: its inventory was dropped or is gone)
+                MenuKind::Horse(c) => {
+                    if matches!(w.entity_map.get(&c.horse), Some(Entity::PathMob(m)) if m.living.horse.as_ref().is_some_and(|h| h.inventory.len() == o.menu.grid.len())) {
+                        w.horse_store_inventory(c.horse, &o.menu.grid);
+                    }
+                }
                 _ => {}
             }
         }
@@ -2304,8 +2394,22 @@ impl Game {
                 }
                 None => false,
             },
-            MenuKind::Anvil(..) | MenuKind::Beacon(..) => panic!("the anvil and beacon screens are not ported"),
-            MenuKind::Horse(_) => panic!("the horse screen is not ported"),
+            // AnvilMenu.isValid: still an anvil, within 8 blocks; BeaconBlockEntity.isValid: its block entity, within 8
+            MenuKind::Anvil(x, y, z) => w.get_block(*x, *y, *z) == 145 && near(*x, *y, *z),
+            MenuKind::Beacon(x, y, z) => w.get_block(*x, *y, *z) == 138 && w.has_block_entity_at(*x, *y, *z) && near(*x, *y, *z),
+            // HorseMenu.isValid: the horse alive and within 8 blocks (`distanceTo(player) < 8.0F`)
+            MenuKind::Horse(c) => match w.entity_map.get(&c.horse) {
+                Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0 => match m.living.horse.as_ref() {
+                    Some(h) if h.inventory.len() == o.menu.grid.len() => {
+                        o.menu.grid = h.inventory.clone();
+                        o.preview = w.entity_map.get(&c.horse).map(|e| Box::new(e.clone()));
+                        let (dx, dy, dz) = ((px - m.base.x) as f32, (py - m.base.y) as f32, (pz - m.base.z) as f32);
+                        (dx * dx + dy * dy + dz * dz).sqrt() < 8.0
+                    }
+                    _ => false,
+                },
+                _ => false,
+            },
             MenuKind::Player => true,
         };
         o.invalid = !valid;
@@ -2316,6 +2420,15 @@ impl Game {
     pub fn open_demo_container(&mut self, kind: &str) -> bool {
         if kind == "trade" {
             return self.open_demo_trade();
+        }
+        if matches!(kind, "horse" | "donkey") {
+            return self.open_demo_horse(kind == "donkey");
+        }
+        if kind == "anvil" {
+            return self.open_demo_anvil();
+        }
+        if kind == "beacon" {
+            return self.open_demo_beacon();
         }
         let Some(w) = self.world.as_mut() else { return false };
         let (x, y, z) = (self.pos.0.floor() as i32 + 2, self.pos.1.floor() as i32 - 1, self.pos.2.floor() as i32);
@@ -2641,6 +2754,70 @@ impl Game {
         if cam.1 >= 128.0 {
             self.render_clouds(ctx, cam, partial);
         }
+        self.render_hand(ctx, partial, fov, far as f32);
+    }
+
+    /// `GameRenderer.renderItemInHand` and `ItemInHandRenderer.renderHand` for a filled map (the only held item the port draws): the
+    /// depth cleared, the hand's own projection, the view bobbing, the lightmap, the head's lag, then the two arms holding the map.
+    fn render_hand(&mut self, ctx: &mut Ctx, partial: f32, fov: f32, far: f32) {
+        let Some(stack) = self.hand.item.clone().filter(|s| s.id == mc_core::world::maps::FILLED_MAP) else { return };
+        if self.hide_gui {
+            return;
+        }
+        let Some(b) = self.body.as_ref() else { return };
+        let (last, cur) = (b.living.last_attack_animation_progress, b.living.attack_animation_progress);
+        let mut swing = cur - last;
+        if swing < 0.0 {
+            swing += 1.0;
+        }
+        let pose = crate::map_render::HandPose {
+            height: self.hand.last_height + (self.hand.height - self.hand.last_height) * partial,
+            pitch: self.last_pitch + (self.pitch - self.last_pitch) * partial,
+            swing: last + swing * partial,
+        };
+        let yaw = self.last_yaw + (self.yaw - self.last_yaw) * partial;
+        let eased_pitch = self.last_eased_pitch + (self.eased_pitch - self.last_eased_pitch) * partial;
+        let eased_yaw = self.last_eased_yaw + (self.eased_yaw - self.last_eased_yaw) * partial;
+        unsafe {
+            gl::Clear(gl::DEPTH_BUFFER_BIT);
+            gl::MatrixMode(gl::PROJECTION);
+            gl::PushMatrix();
+            gl::LoadIdentity();
+            glu_perspective(fov, ctx.display_width as f32 / ctx.display_height.max(1) as f32, 0.05, far * 2.0);
+            gl::MatrixMode(gl::MODELVIEW);
+            gl::PushMatrix();
+            gl::LoadIdentity();
+        }
+        if ctx.options.view_bobbing {
+            self.apply_view_bobbing(partial);
+        }
+        self.lightmap.enable();
+        unsafe {
+            gl::PushMatrix();
+            gl::Rotatef(pose.pitch, 1.0, 0.0, 0.0);
+            gl::Rotatef(yaw, 0.0, 1.0, 0.0);
+        }
+        lighting::turn_on();
+        unsafe {
+            gl::PopMatrix();
+            gl::Rotatef((self.pitch - eased_pitch) * 0.1, 1.0, 0.0, 0.0);
+            gl::Rotatef((self.yaw - eased_yaw) * 0.1, 0.0, 1.0, 0.0);
+        }
+        let level = self.light_color(self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+        render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
+        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+        let data = self.world.as_ref().and_then(|w| w.maps.get(&stack.metadata));
+        crate::map_render::render_held_map(ctx, &pose, data);
+        lighting::turn_off();
+        render_gl::LightMapTexture::disable();
+        unsafe {
+            gl::Disable(RESCALE_NORMAL);
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            gl::PopMatrix();
+            gl::MatrixMode(gl::PROJECTION);
+            gl::PopMatrix();
+            gl::MatrixMode(gl::MODELVIEW);
+        }
     }
 
     /// `GameRenderer.setupClearColor(tickDelta)`: the fog colour of this frame from the sky, the dimension's fog,
@@ -2937,6 +3114,7 @@ impl Game {
                 _ => None,
             }
         };
+        let map = |id: i32| w.maps.get(&id);
         let view = crate::entity_render::View {
             cam,
             partial,
@@ -2950,6 +3128,7 @@ impl Game {
             block: &block_meta,
             brightness: &entity_brightness,
             crystal: &crystal,
+<<<<<<< HEAD
             atlas: Some(&self.atlas),
             atlas_id: self.renderer.atlas_id(),
             display_gui: !self.hide_gui || self.scene_name_tags,
@@ -2969,6 +3148,9 @@ impl Game {
             }
             crate::entity_render::end();
             return;
+=======
+            map: &map,
+>>>>>>> worktree-agent-ad161535aed9d2385
         };
         let culling = unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0;
         crate::entity_render::begin();
@@ -3263,8 +3445,34 @@ impl Game {
             }
             i -= 1;
         }
+        // a living vehicle: its health in hearts instead of the food row (`mountHealth`); another vehicle shows neither
+        let vehicle = self.body.as_ref().and_then(|b| b.base.vehicle);
+        if let Some(v) = vehicle {
+            if let Some((health, max_health)) = self.world.as_ref().and_then(|w| living_health(w.entity_map.get(&v)?)) {
+                let shown = health.ceil() as i32;
+                let mut left_rows = ((max_health + 0.5) as i32 / 2).min(30);
+                let mut y = base;
+                let mut done = 0;
+                while left_rows > 0 {
+                    let n = left_rows.min(10);
+                    left_rows -= n;
+                    for i in 0..n {
+                        let x = right - i * 8 - 9;
+                        draw(ctx, x, y, 52 + if blink { 9 } else { 0 }, 9);
+                        if i * 2 + 1 + done < shown {
+                            draw(ctx, x, y, 52 + 36, 9);
+                        }
+                        if i * 2 + 1 + done == shown {
+                            draw(ctx, x, y, 52 + 45, 9);
+                        }
+                    }
+                    y -= 10;
+                    done += 20;
+                }
+            }
+        }
         // no vehicle: the food row
-        for i in 0..10 {
+        for i in 0..if vehicle.is_none() { 10 } else { 0 } {
             let mut y = base;
             let u = 16;
             let bg = 0;
@@ -3293,6 +3501,13 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// `getRidingJumpProgress()` while `isRidingRideableMob()` (the vehicle is a horse): the charge of the jump bar.
+    fn riding_jump_progress(&self) -> Option<f32> {
+        let v = self.body.as_ref()?.base.vehicle?;
+        let w = self.world.as_ref()?;
+        matches!(w.entity_map.get(&v), Some(Entity::PathMob(m)) if m.living.horse.is_some()).then_some(self.horse_jump_size)
     }
 
     /// `isSubmergedIn(Material.WATER)` at the camera (the liquid's surface height is not checked).
@@ -3379,7 +3594,16 @@ impl Game {
             gl::Disable(RESCALE_NORMAL);
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
-        if survival {
+        if let Some(size) = self.riding_jump_progress() {
+            // `isRidingRideableMob()`: the jump bar instead of the experience bar (any game mode)
+            ctx.bind("textures/gui/icons.png");
+            let y = height - 32 + 3;
+            gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 84, 182, 5);
+            let charge = (size * 183.0) as i32;
+            if charge > 0 {
+                gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 89, charge, 5);
+            }
+        } else if survival {
             // the experience bar (getNextLevelExperience() is always > 0) and the level
             ctx.bind("textures/gui/icons.png");
             let y = height - 32 + 3;

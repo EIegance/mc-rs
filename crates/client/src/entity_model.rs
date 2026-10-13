@@ -806,6 +806,14 @@ impl Humanoid {
         }
     }
 
+    /// `PlayerRenderer.renderRightArm`'s model part: `setupAnimation(0, 0, 0, 0, 0, 0.0625)` with `attackAnimationProgress` 0, then the
+    /// right arm alone at scale 0.0625 (the arms of the hand holding a map).
+    pub fn render_right_arm(&mut self) {
+        let a = Anim { attack: 0.0, ..Anim::default() };
+        self.setup(&a);
+        self.right_arm.render(0.0625);
+    }
+
     pub fn setup(&mut self, a: &Anim) {
         self.setup_base(a);
         match self.kind {

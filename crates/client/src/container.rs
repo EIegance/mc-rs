@@ -215,6 +215,10 @@ pub trait Container {
     fn slot_max_stack(&self, _i: usize) -> i32 {
         64
     }
+    /// `slot.isActive()`.
+    fn slot_active(&self, _i: usize) -> bool {
+        true
+    }
     fn slot_allows(&self, _i: usize, _s: &ItemStack) -> bool {
         true
     }
@@ -277,7 +281,7 @@ pub trait Container {
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
         for i in 0..self.slot_count() {
             self.render_slot(ctx, i);
-            if self.is_mouse_over_slot(i, mouse_x, mouse_y) {
+            if self.is_mouse_over_slot(i, mouse_x, mouse_y) && self.slot_active(i) {
                 self.st().hovered = Some(i);
                 unsafe {
                     gl::Disable(gl::LIGHTING);

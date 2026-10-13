@@ -8,7 +8,7 @@ use mc_core::entity::{Entity, MobKind};
 impl Game {
     /// A flat grass patch around the camera (loaded chunks only), `x0 - 12 ..= x0 + 12` by `z0 - 4 ..= z0 + 18`: returns
     /// `(x0, ground, z0)`.
-    fn flat_patch(&mut self) -> Option<(i32, i32, i32)> {
+    pub(super) fn flat_patch(&mut self) -> Option<(i32, i32, i32)> {
         let w = self.world.as_mut()?;
         let (x0, z0) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
         let ground = (0..256).rev().find(|&y| matches!(w.get_block(x0, y, z0), 1 | 2 | 3 | 12 | 13)).unwrap_or(64);
@@ -290,7 +290,8 @@ impl Game {
             }
             {
                 let mut p = self.player.borrow_mut();
-                p.creative = true;
+                // (`MC_SANDBOX_RIDE_SURVIVAL=1`: survival, for the health hearts of the mount)
+                p.creative = std::env::var("MC_SANDBOX_RIDE_SURVIVAL").is_err();
                 p.inv.items[0] = Some(ItemStack::new(if mode == "cart" { 328 } else if mode == "pig" { 398 } else { 333 }, 8, 0));
                 p.select(0);
             }
@@ -343,7 +344,9 @@ impl Game {
         };
         if t >= mounted_at {
             let sneak = t >= sneak_at && sneak_at >= 0;
-            let keys = WalkKeys { forward: !sneak, jump: mode == "horse" && t % 30 < 12 && t > mounted_at + 6, sneak, ..Default::default() };
+            // `MC_SANDBOX_RIDE_HOLD=1`: the jump key stays down (the bar stays charged for a screenshot)
+            let hold_jump = std::env::var("MC_SANDBOX_RIDE_HOLD").is_ok();
+            let keys = WalkKeys { forward: !sneak, jump: mode == "horse" && (t % 30 < 12 || hold_jump) && t > mounted_at + 6, sneak, ..Default::default() };
             self.scripted_keys = Some(keys);
             if mode == "boat" {
                 self.yaw -= 1.5;

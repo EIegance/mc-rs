@@ -4,6 +4,8 @@
 //! object (the `InventoryMenuScreen` subclass); each module holds one screen's slot positions (the menu's
 //! constructor), background and labels.
 
+pub mod anvil;
+pub mod beacon;
 pub mod brewing_stand;
 pub mod chest;
 pub mod crafting_table;
@@ -11,6 +13,7 @@ pub mod dispenser;
 pub mod enchanting_table;
 pub mod furnace;
 pub mod hopper;
+pub mod horse;
 pub mod trade;
 
 use crate::container::{Container, ContainerState};
@@ -33,6 +36,12 @@ pub enum Kind {
     Brewing,
     /// `VillagerScreen` over `TraderMenu`.
     Trade,
+    /// `HorseScreen` over `HorseMenu`: a donkey's or mule's chest, a horse's armour slot.
+    Horse { chest: bool, armor: bool },
+    /// `AnvilScreen` over `AnvilMenu`.
+    Anvil,
+    /// `BeaconScreen` over `BeaconMenu` (230 x 219).
+    Beacon,
 }
 
 impl Kind {
@@ -48,9 +57,17 @@ impl Kind {
             MenuKind::Enchant(..) => Kind::Enchant,
             MenuKind::Brewing(..) => Kind::Brewing,
             MenuKind::EnderChest(..) => Kind::Chest { rows: 3 },
-            MenuKind::Anvil(..) => panic!("the anvil screen is not ported"),
-            MenuKind::Beacon(..) => panic!("the beacon screen is not ported"),
-            MenuKind::Horse(_) => panic!("the horse screen is not ported"),
+            MenuKind::Anvil(..) => Kind::Anvil,
+            MenuKind::Beacon(..) => Kind::Beacon,
+            MenuKind::Horse(c) => Kind::Horse { chest: c.size > 2, armor: c.armor },
+        }
+    }
+
+    /// `backgroundWidth`.
+    pub fn background_width(self) -> i32 {
+        match self {
+            Kind::Beacon => beacon::BACKGROUND_WIDTH,
+            _ => 176,
         }
     }
 
@@ -59,6 +76,7 @@ impl Kind {
         match self {
             Kind::Chest { rows } => chest::background_height(rows),
             Kind::Hopper => hopper::BACKGROUND_HEIGHT,
+            Kind::Beacon => beacon::BACKGROUND_HEIGHT,
             _ => 166,
         }
     }
@@ -74,6 +92,9 @@ impl Kind {
             Kind::Enchant => enchanting_table::slot_pos(i),
             Kind::Brewing => brewing_stand::slot_pos(i),
             Kind::Trade => trade::slot_pos(i),
+            Kind::Horse { chest, .. } => horse::slot_pos(chest, i),
+            Kind::Anvil => anvil::slot_pos(i),
+            Kind::Beacon => beacon::slot_pos(i),
         }
     }
 
@@ -88,6 +109,9 @@ impl Kind {
             Kind::Enchant => 1 + 36,
             Kind::Brewing => 4 + 36,
             Kind::Trade => 3 + 36,
+            Kind::Horse { chest, .. } => horse::horse_slots(chest) + 36,
+            Kind::Anvil => 3 + 36,
+            Kind::Beacon => 1 + 36,
         }
     }
 
@@ -105,6 +129,12 @@ impl Kind {
                 1..=9 => 1,
                 _ => 2,
             },
+            // the two inputs are the repair inventory, the result its own
+            Kind::Anvil => match i {
+                0 | 1 => 1,
+                2 => 0,
+                _ => 2,
+            },
             _ => u8::from(i >= self.main_start()) + 1,
         }
     }
@@ -114,9 +144,19 @@ impl Kind {
     pub fn slot_allows(self, i: usize, s: &ItemStack) -> bool {
         match self {
             Kind::CraftingTable => i != 0,
-            Kind::Furnace | Kind::Trade => i != 2,
+            Kind::Furnace | Kind::Trade | Kind::Anvil => i != 2,
+            Kind::Beacon if i == 0 => beacon::payment_allowed(s.id),
             Kind::Brewing if i < 3 => s.id == 373 || s.id == 374,
             Kind::Brewing if i == 3 => mc_core::potion::is_potion_ingredient(s.id),
+            Kind::Horse { armor, .. } => horse::slot_allows(armor, i, s),
+            _ => true,
+        }
+    }
+
+    /// `slot.isActive()`: a donkey's or mule's armour slot is drawn and clickable but never highlighted.
+    pub fn slot_active(self, i: usize) -> bool {
+        match self {
+            Kind::Horse { armor, .. } => horse::slot_active(armor, i),
             _ => true,
         }
     }
@@ -139,6 +179,10 @@ pub struct ContainerScreen {
     phrases: enchanting_table::Phrases,
     /// The trade screen's page and buttons.
     trade: trade::State,
+    /// The anvil screen's rename field (made by `init`).
+    anvil: Option<anvil::State>,
+    /// The beacon screen's buttons and its copy of the beacon.
+    beacon: Option<beacon::State>,
 }
 
 impl ContainerScreen {
@@ -146,19 +190,27 @@ impl ContainerScreen {
     pub fn new(player: SharedPlayer) -> Self {
         let kind = Kind::of(&player.borrow().open.as_ref().expect("an open container menu").menu.kind);
         let mut st = ContainerState::new();
+        st.background_width = kind.background_width();
         st.background_height = kind.background_height();
         // (a trade menu opens on its first offer; the demo may select another before the screen shows)
         let page = match &player.borrow().open.as_ref().map(|o| &o.menu.kind) {
             Some(MenuKind::Trade(ctx)) => ctx.offer_index,
             _ => 0,
         };
-        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), trade: trade::State { page, ..Default::default() } }
+        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), trade: trade::State { page, ..Default::default() }, anvil: None, beacon: None }
     }
 
     /// `getInventoryName()` of the container, translated.
     fn title(&self, ctx: &Ctx) -> String {
         let name = self.player.borrow().open.as_ref().map(|o| o.name.clone()).unwrap_or_default();
         ctx.lang.translate(&name)
+    }
+
+    /// The anvil menu's listener (`onSlotChanged` for the first slot).
+    fn poll_listener(&mut self, ctx: &Ctx) {
+        if let Some(a) = self.anvil.as_mut() {
+            a.poll(ctx, &self.player);
+        }
     }
 
     fn invalid(&self) -> bool {
@@ -189,7 +241,22 @@ impl Container for ContainerScreen {
         i as i32
     }
     fn slot_allows(&self, i: usize, s: &ItemStack) -> bool {
+        // HorseMenu's saddle slot: `&& !this.hasItem()`
+        if matches!(self.kind, Kind::Horse { .. }) && i == 0 && self.slot_item(0).is_some() {
+            return false;
+        }
         self.kind.slot_allows(i, s)
+    }
+    fn slot_active(&self, i: usize) -> bool {
+        self.kind.slot_active(i)
+    }
+    /// `PaymentSlot.getMaxStackSize()`: 1.
+    fn slot_max_stack(&self, i: usize) -> i32 {
+        if self.kind == Kind::Beacon && i == 0 {
+            1
+        } else {
+            64
+        }
     }
     /// `CraftingTableMenu.canRemoveForPickupAll`: not from the result.
     fn menu_can_remove_for_pickup_all(&self, i: usize) -> bool {
@@ -221,6 +288,15 @@ impl Container for ContainerScreen {
                 brewing_stand::render_background(ctx, &self.st, timer)
             }
             Kind::Trade => trade::render_background(ctx, &self.st, &self.player, &self.trade),
+            Kind::Horse { chest, armor } => {
+                horse::render_background(ctx, &self.st, chest, armor);
+                let horse = self.player.borrow().open.as_ref().and_then(|o| o.preview.clone());
+                if let Some(h) = horse {
+                    horse::render_preview(ctx, &self.st, &h, mouse_x, mouse_y);
+                }
+            }
+            Kind::Anvil => anvil::render_background(ctx, &self.st, &self.player),
+            Kind::Beacon => beacon::render_background(ctx, &mut self.st),
         }
     }
 
@@ -228,15 +304,23 @@ impl Container for ContainerScreen {
         if self.kind == Kind::Trade {
             trade::render_buttons(ctx, &self.st, &self.trade, mouse_x, mouse_y);
         }
+        if let Some(b) = self.beacon.as_mut() {
+            beacon::render_buttons(ctx, b, mouse_x, mouse_y);
+        }
     }
 
     fn render_overlay(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) {
         if self.kind == Kind::Trade {
             trade::render_overlay(ctx, &mut self.st, &self.player, &self.trade, mouse_x, mouse_y);
         }
+        // AnvilScreen.render: after the container, lighting off, the rename field
+        if let Some(a) = self.anvil.as_mut() {
+            unsafe { render_gl::gl::Disable(render_gl::gl::LIGHTING) };
+            a.field.render(ctx);
+        }
     }
 
-    fn render_labels(&mut self, ctx: &mut Ctx, _mouse_x: i32, _mouse_y: i32) {
+    fn render_labels(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) {
         let title = self.title(ctx);
         match self.kind {
             Kind::CraftingTable => crafting_table::render_labels(ctx, &self.st),
@@ -255,27 +339,67 @@ impl Container for ContainerScreen {
                 let shown = if name.is_empty() { ctx.lang.translate("entity.Villager.name") } else { name };
                 trade::render_labels(ctx, &self.st, &shown)
             }
+            Kind::Anvil => anvil::render_labels(ctx, &self.st, &self.player),
+            Kind::Beacon => {
+                if let Some(b) = self.beacon.as_ref() {
+                    beacon::render_labels(ctx, &mut self.st, b, mouse_x, mouse_y);
+                }
+            }
+            // the inventory's name as the server sent it (the horse's custom name, else "Horse" / "Donkey" / "Mule")
+            Kind::Horse { .. } => {
+                let name = self.player.borrow().open.as_ref().map(|o| o.name.clone()).unwrap_or_default();
+                horse::render_labels(ctx, &self.st, &name)
+            }
         }
     }
 }
 
 impl Screen for ContainerScreen {
-    fn init(&mut self, _ctx: &mut Ctx, width: i32, height: i32) {
+    fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
         self.st.init(width, height);
+        if self.kind == Kind::Anvil {
+            // (the field is made again, and the menu's `addListener` reports the first slot)
+            self.anvil = Some(anvil::State::new(ctx, &self.st, &self.player));
+        }
+        if self.kind == Kind::Beacon {
+            // the client's beacon keeps its levels and effects over a resize; the buttons are made again
+            let (levels, primary, secondary) = self.player.borrow().open.as_ref().map_or((0, 0, 0), |o| o.furnace);
+            let b = self.beacon.get_or_insert_with(|| beacon::State::new(levels, primary, secondary));
+            b.buttons.clear();
+            b.init(&self.st);
+        }
     }
 
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, delta: f32) {
+        self.poll_listener(ctx);
         render_background(ctx, self.st.width, self.st.height);
         self.render_container(ctx, mouse_x, mouse_y, delta);
     }
 
-    fn tick(&mut self, _ctx: &mut Ctx) {
+    fn tick(&mut self, ctx: &mut Ctx) {
         if self.kind == Kind::Trade {
             trade::tick(&self.player, &mut self.trade);
         }
+        if let Some(b) = self.beacon.as_mut() {
+            b.tick(&self.st, beacon::has_payment(&self.player));
+        }
+        self.poll_listener(ctx);
     }
 
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        if let Some(b) = self.beacon.as_mut() {
+            // Screen.mouseClicked: the buttons first (a left click)
+            if button == 0 {
+                match b.click(&self.st, beacon::has_payment(&self.player), mouse_x, mouse_y) {
+                    Some(beacon::Click::Close) => return Action::Close,
+                    Some(beacon::Click::Confirm(primary, secondary)) => {
+                        self.player.borrow_mut().beacon_confirm(primary, secondary);
+                        return Action::Close;
+                    }
+                    Some(beacon::Click::Handled) | None => {}
+                }
+            }
+        }
         if self.kind == Kind::Trade && button == 0 {
             // Screen.mouseClicked: the buttons first; buttonClicked changes the page and sends MC|TrSel
             if let Some(b) = trade::button_at(&self.st, &self.trade, mouse_x, mouse_y) {
@@ -284,6 +408,9 @@ impl Screen for ContainerScreen {
             }
         }
         self.container_mouse_clicked(ctx, mouse_x, mouse_y, button);
+        if let Some(a) = self.anvil.as_mut() {
+            a.field.mouse_clicked(ctx, mouse_x, mouse_y, button);
+        }
         if self.kind == Kind::Enchant {
             // EnchantingTableScreen.mouseClicked: a click in a button is the menu's onButtonClick (clickMenuButton)
             if let Some(k) = enchanting_table::button_at(&self.st, mouse_x, mouse_y) {
@@ -299,6 +426,7 @@ impl Screen for ContainerScreen {
 
     fn mouse_released(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
         self.container_mouse_released(ctx, mouse_x, mouse_y, button);
+        self.poll_listener(ctx);
     }
 
     fn mouse_dragged(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
@@ -311,12 +439,24 @@ impl Screen for ContainerScreen {
     }
 
     /// Escape or the inventory key closes; so does a menu that is no longer valid (the block is gone: `isValid`).
-    fn key_pressed(&mut self, ctx: &mut Ctx, _chr: char, key: i32) -> Action {
+    fn key_pressed(&mut self, ctx: &mut Ctx, chr: char, key: i32) -> Action {
+        // AnvilScreen.keyPressed: the rename field takes the key, else the container does
+        if let Some(a) = self.anvil.as_mut() {
+            if a.field.key_pressed(ctx, chr, key) {
+                a.send_rename(ctx, &self.player);
+                return if self.invalid() { Action::Close } else { Action::None };
+            }
+        }
         if self.container_key_pressed(ctx, key) || self.invalid() {
             Action::Close
         } else {
             Action::None
         }
+    }
+
+    /// `Keyboard.enableRepeatEvents(true)` (the anvil's rename field).
+    fn repeat_events(&self) -> bool {
+        self.kind == Kind::Anvil
     }
 
     /// `removed()` after `player.closeMenu()`.
@@ -387,6 +527,49 @@ mod tests {
                     v.push((8 + c * 18, 142));
                 }
             }
+            Kind::Anvil => {
+                v.extend([(27, 47), (76, 47), (134, 47)]);
+                for r in 0..3 {
+                    for c in 0..9 {
+                        v.push((8 + c * 18, 84 + r * 18));
+                    }
+                }
+                for c in 0..9 {
+                    v.push((8 + c * 18, 142));
+                }
+            }
+            Kind::Beacon => {
+                // BeaconMenu: the payment slot (136, 110), the inventory from (36, 137), the hotbar 58 lower
+                v.push((136, 110));
+                for r in 0..3 {
+                    for c in 0..9 {
+                        v.push((36 + c * 18, 137 + r * 18));
+                    }
+                }
+                for c in 0..9 {
+                    v.push((36 + c * 18, 58 + 137));
+                }
+            }
+            Kind::Horse { chest, .. } => {
+                // HorseMenu: the saddle (8, 18), the armour (8, 36), 3 x 5 chest slots at (80 + 18c, 18 + 18r), the player's
+                // inventory at 102 + 18r + (3 - 4) * 18 and the hotbar at 160 - 18
+                v.extend([(8, 18), (8, 36)]);
+                if chest {
+                    for r in 0..3 {
+                        for c in 0..5 {
+                            v.push((80 + c * 18, 18 + r * 18));
+                        }
+                    }
+                }
+                for r in 0..3 {
+                    for c in 0..9 {
+                        v.push((8 + c * 18, 102 + r * 18 - 18));
+                    }
+                }
+                for c in 0..9 {
+                    v.push((8 + c * 18, 160 - 18));
+                }
+            }
             Kind::Enchant => {
                 v.push((25, 47));
                 for r in 0..3 {
@@ -430,7 +613,7 @@ mod tests {
 
     #[test]
     fn slot_layouts_match_the_menu_constructors() {
-        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade] {
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade, Kind::Horse { chest: false, armor: true }, Kind::Horse { chest: true, armor: false }, Kind::Anvil, Kind::Beacon] {
             let want = vanilla(kind);
             assert_eq!(want.len(), kind.slot_count(), "{kind:?}");
             for (i, w) in want.iter().enumerate() {
@@ -454,6 +637,10 @@ mod tests {
             (MenuKind::Enchant(0, 0, 0), Kind::Enchant),
             (MenuKind::Brewing(0, 0, 0), Kind::Brewing),
             (MenuKind::Trade(mc_core::menu::TradeCtx { villager: 0, offers: Vec::new(), offer_index: 0, current: None }), Kind::Trade),
+            (MenuKind::Horse(mc_core::menu::HorseCtx { horse: 0, armor: true, size: 2 }), Kind::Horse { chest: false, armor: true }),
+            (MenuKind::Horse(mc_core::menu::HorseCtx { horse: 0, armor: false, size: 17 }), Kind::Horse { chest: true, armor: false }),
+            (MenuKind::Anvil(0, 0, 0), Kind::Anvil),
+            (MenuKind::Beacon(0, 0, 0), Kind::Beacon),
         ];
         for (mk, kind) in cases {
             assert_eq!(Kind::of(&mk), kind);
@@ -464,8 +651,9 @@ mod tests {
     /// A click at a slot's pixel position hits that slot (and only it).
     #[test]
     fn a_point_in_a_slot_maps_to_its_id() {
-        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade] {
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade, Kind::Horse { chest: false, armor: true }, Kind::Horse { chest: true, armor: false }, Kind::Anvil, Kind::Beacon] {
             let mut st = ContainerState::new();
+            st.background_width = kind.background_width();
             st.background_height = kind.background_height();
             st.init(320, 240);
             for i in 0..kind.slot_count() {
@@ -479,6 +667,58 @@ mod tests {
                     .collect();
                 assert_eq!(hit, vec![i], "{kind:?} slot {i}");
             }
+        }
+    }
+
+    /// The horse screen over the real menu: the saddle slot takes one saddle, the armour slot a horse armour of a horse only
+    /// (and is not active on a donkey), a click at a slot's pixel position moves the stack by the slot's menu id.
+    #[test]
+    fn horse_slots_follow_the_menu() {
+        use crate::player::{OpenContainer, SandboxPlayer};
+        use mc_core::menu::HorseCtx;
+        use std::{cell::RefCell, rc::Rc};
+        let saddle = ItemStack::new(329, 1, 0);
+        let armour = ItemStack::new(419, 1, 0);
+        for (armor, size) in [(true, 2usize), (false, 17)] {
+            let kind = Kind::Horse { chest: size > 2, armor };
+            let mut p = SandboxPlayer::new();
+            p.creative = false;
+            p.inv.items[0] = Some(saddle.clone());
+            p.inv.items[1] = Some(armour.clone());
+            p.inv.items[2] = Some(saddle.clone());
+            p.open = Some(OpenContainer::new(MenuKind::Horse(HorseCtx { horse: 0, armor, size }), "Horse"));
+            let player = Rc::new(RefCell::new(p));
+            let mut screen = ContainerScreen::new(player.clone());
+            screen.st.init(320, 240);
+            let (px, py) = (screen.st.x, screen.st.y);
+            // the slot under a point of the panel is the one the menu is clicked with
+            let hotbar = |k: usize| kind.slot_count() - 9 + k;
+            let at = |slot: usize| {
+                let (sx, sy) = kind.slot_pos(slot);
+                screen.slot_at(px + sx + 4, py + sy + 4)
+            };
+            assert_eq!(at(0), Some(0));
+            assert_eq!(at(hotbar(8)), Some(hotbar(8)));
+            // slot 1 is drawn and hit, but only a horse's is active
+            assert_eq!(at(1), Some(1));
+            assert_eq!(kind.slot_active(1), armor);
+            assert!(kind.slot_active(0) && kind.slot_active(5));
+            // the hotbar's saddle goes into the saddle slot; a second saddle is refused (`!hasItem()`)
+            player.borrow_mut().click_open_menu(hotbar(0) as i32, 0, 1);
+            assert_eq!(player.borrow().open_slot(0).map(|s| s.id), Some(329));
+            assert!(!screen.slot_allows(0, &saddle));
+            player.borrow_mut().click_open_menu(hotbar(2) as i32, 0, 1);
+            assert_eq!(player.borrow().open_slot(0).map(|s| s.id), Some(329));
+            // (it stays in the hotbar of a horse; a donkey's `quickMoveItem` puts it in the chest)
+            assert_eq!(player.borrow().open_slot(hotbar(2)).map(|s| s.id), if size > 2 { None } else { Some(329) });
+            assert_eq!(player.borrow().open_slot(2).map(|s| s.id), if size > 2 { Some(329) } else { None });
+            // the armour: a horse takes it into its armour slot, a donkey's goes to the chest (its slot 1 stays empty)
+            player.borrow_mut().click_open_menu(hotbar(1) as i32, 0, 1);
+            assert_eq!(player.borrow().open_slot(1).map(|s| s.id), armor.then_some(419));
+            assert!(player.borrow().open_slot(hotbar(1)).is_none());
+            assert_eq!((2..size).any(|k| player.borrow().open_slot(k).is_some_and(|s| s.id == 419)), !armor);
+            assert_eq!(screen.slot_allows(1, &armour), armor);
+            assert!(!screen.slot_allows(1, &saddle));
         }
     }
 
@@ -498,5 +738,12 @@ mod tests {
         assert!(!Kind::Trade.slot_allows(2, &stone) && Kind::Trade.slot_allows(0, &stone) && Kind::Trade.slot_allows(1, &stone));
         assert_eq!(Kind::Trade.slot_inventory(2), Kind::Trade.slot_inventory(0));
         assert_ne!(Kind::Trade.slot_inventory(3), Kind::Trade.slot_inventory(2));
+        // the anvil: the result refuses items, the two inputs are one inventory and the result another
+        assert!(!Kind::Anvil.slot_allows(2, &stone) && Kind::Anvil.slot_allows(0, &stone) && Kind::Anvil.slot_allows(1, &stone));
+        assert_eq!(Kind::Anvil.slot_inventory(0), Kind::Anvil.slot_inventory(1));
+        assert_ne!(Kind::Anvil.slot_inventory(2), Kind::Anvil.slot_inventory(1));
+        assert_ne!(Kind::Anvil.slot_inventory(3), Kind::Anvil.slot_inventory(1));
+        // the beacon's payment slot: emerald, diamond, gold, iron only
+        assert!(!Kind::Beacon.slot_allows(0, &stone) && Kind::Beacon.slot_allows(0, &ItemStack::new(388, 1, 0)) && Kind::Beacon.slot_allows(1, &stone));
     }
 }

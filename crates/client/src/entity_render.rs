@@ -53,6 +53,8 @@ pub struct View<'a> {
     pub brightness: &'a dyn Fn(&EntityBase) -> f32,
     /// The position and `renderTicks` of the ender crystal with that entity id (the beam of the dragon).
     pub crystal: &'a dyn Fn(u64) -> Option<(f64, f64, f64, i32)>,
+    /// `Item.FILLED_MAP.getSavedMapData(stack, world)` for the map with that id (a map in an item frame).
+    pub map: &'a dyn Fn(i32) -> Option<&'a mc_core::world::MapData>,
 }
 
 struct Renderers {
@@ -163,6 +165,22 @@ fn player_skin(ctx: &Ctx, name: &str) -> &'static str {
 
 thread_local! {
     static RENDERERS: RefCell<Option<Renderers>> = const { RefCell::new(None) };
+}
+
+/// The local player's skin bound (`getSkinTextureLocation()` of the first-person arms).
+pub fn bind_local_skin(ctx: &mut Ctx) {
+    let skin = player_skin(ctx, &ctx.local.name.clone());
+    ctx.bind(skin);
+}
+
+/// `PlayerRenderer.renderRightArm(player)`: white, the model posed as at rest, only its right arm.
+pub fn render_right_arm(_ctx: &mut Ctx) {
+    unsafe { gl::Color3f(1.0, 1.0, 1.0) };
+    RENDERERS.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let r = guard.get_or_insert_with(Renderers::new);
+        r.player.render_right_arm();
+    });
 }
 
 /// `SheepEntity.DYE_COLORS`.

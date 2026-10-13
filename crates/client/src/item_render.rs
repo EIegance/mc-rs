@@ -161,6 +161,10 @@ fn java_format_value(v: &str) -> String {
 
 /// `getHoverName()`.
 pub fn hover_name(stack: &ItemStack, lang: &Lang) -> String {
+    // a name set on an anvil (`display.Name`)
+    if let Some(name) = mc_core::anvil::custom_hover_name(stack) {
+        return name;
+    }
     gui(stack).map_or_else(|| format!("item.{}", stack.id), |g| resolve(g.tooltip[0], lang))
 }
 
@@ -170,6 +174,10 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
         Some(g) => g.tooltip.iter().map(|s| resolve(s, lang)).collect(),
         None => vec![hover_name(stack, lang)],
     };
+    // a custom name is shown in italics (`Formatting.ITALIC`)
+    if let Some(name) = mc_core::anvil::custom_hover_name(stack) {
+        lines[0] = format!("\u{a7}o{name}");
+    }
     if advanced {
         let mut name = lines[0].clone();
         let mut close = "";

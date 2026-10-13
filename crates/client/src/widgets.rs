@@ -29,6 +29,9 @@ pub struct TextField {
     pub visible: bool,
     /// `setEditableColor`.
     pub editable_color: i32,
+    /// `setUneditableColor` (used while the field is not editable).
+    pub uneditable_color: i32,
+    editable: bool,
     /// `setFocusUnlocked`: whether a click may change the focus.
     pub focus_unlocked: bool,
 }
@@ -50,6 +53,8 @@ impl TextField {
             has_border: true,
             visible: true,
             editable_color: 14737632,
+            uneditable_color: 7368816,
+            editable: true,
             focus_unlocked: true,
         }
     }
@@ -72,6 +77,11 @@ impl TextField {
     pub fn set_max_length(&mut self, max: usize) {
         self.max_length = max;
         self.text.truncate(max);
+    }
+
+    /// `setEditable(editable)`: a field that is not editable takes no keys and no focus.
+    pub fn set_editable(&mut self, editable: bool) {
+        self.editable = editable;
     }
 
     pub fn set_focused(&mut self, focused: bool) {
@@ -221,7 +231,7 @@ impl TextField {
     /// `keyPressed(chr, code)`: editing keys, Ctrl+A/C/V/X (the clipboard is not ported: copy does nothing, paste
     /// pastes nothing).
     pub fn key_pressed(&mut self, ctx: &Ctx, chr: char, code: i32) -> bool {
-        if !self.focused {
+        if !self.editable || !self.focused {
             return false;
         }
         let font = &ctx.font;
@@ -316,7 +326,7 @@ impl TextField {
     pub fn mouse_clicked(&mut self, ctx: &Ctx, mouse_x: i32, mouse_y: i32, button: i32) {
         let inside = mouse_x >= self.x && mouse_x < self.x + self.width && mouse_y >= self.y && mouse_y < self.y + self.height;
         if self.focus_unlocked {
-            self.set_focused(inside);
+            self.set_focused(self.editable && inside);
         }
         if self.focused && button == 0 {
             let rel = mouse_x - self.x - if self.has_border { 4 } else { 0 };
@@ -334,7 +344,7 @@ impl TextField {
             gui::fill(&mut ctx.tess, self.x - 1, self.y - 1, self.x + self.width + 1, self.y + self.height + 1, -6250336);
             gui::fill(&mut ctx.tess, self.x, self.y, self.x + self.width, self.y + self.height, -16777216);
         }
-        let color = self.editable_color;
+        let color = if self.editable { self.editable_color } else { self.uneditable_color };
         let cur = self.selection_start as i32 - self.first_char as i32;
         let mut end = self.selection_end as i32 - self.first_char as i32;
         let visible: Vec<char> = self.trimmed_from(&ctx.font, self.first_char).chars().collect();
