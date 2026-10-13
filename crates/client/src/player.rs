@@ -111,6 +111,11 @@ pub struct SandboxPlayer {
     pub trade_events: Vec<MenuEvent>,
     /// `getEnderChestInventory()`'s 27 slots.
     pub ender_items: Vec<Option<ItemStack>>,
+    /// The anvils whose result slot was taken from (`AnvilUsed`): the game wears them (`World.anvil_used`).
+    pub anvil_used: Vec<(i32, i32, i32)>,
+    /// What the beacon screen's Done button sent (`MC|Beacon`, after the payment was taken): the beacon's block and its
+    /// chosen primary and secondary effects, for the game to set (`beacon_choose`).
+    pub beacon_choices: Vec<(i32, i32, i32, i32, i32)>,
 }
 
 pub type SharedPlayer = Rc<RefCell<SandboxPlayer>>;
@@ -138,6 +143,8 @@ impl SandboxPlayer {
             pending_levels: 0,
             trade_events: Vec::new(),
             ender_items: vec![None; 27],
+            anvil_used: Vec::new(),
+            beacon_choices: Vec::new(),
         }
     }
 
@@ -236,7 +243,10 @@ impl SandboxPlayer {
     /// `openMenu.onClickSlot(id, clickData, action, player)` of the open container menu (a no-op without one).
     pub fn click_open_menu(&mut self, id: i32, click_data: i32, action: i32) {
         let creative = self.creative;
+        let xp = self.xp_level;
         let Some(open) = self.open.as_mut() else { return };
+        // (`AnvilMenu.canPickUp` reads the player's level)
+        open.menu.anvil.xp_level = xp;
         let inv = &mut self.inv;
         let result = catch_unwind(AssertUnwindSafe(|| {
             let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new() };
@@ -287,6 +297,58 @@ impl SandboxPlayer {
         }
     }
 
+    /// `MC|ItemName` (the anvil screen's rename field): `handleCustomPayload` cuts the name to its valid characters, ignores one
+    /// of more than 30 and gives it to the open anvil menu (`AnvilMenu.setItemName`); the empty name resets the rename. (Vanilla
+    /// also runs `setItemName` on the client's own copy of the menu with the uncut text: the sandbox has the one menu.)
+    pub fn anvil_item_name(&mut self, name: &str) {
+        let creative = self.creative;
+        let xp = self.xp_level;
+        let Some(open) = self.open.as_mut() else { return };
+        if !matches!(open.menu.kind, MenuKind::Anvil(..)) {
+            return;
+        }
+        let name: String = name.chars().filter(|&c| c != '\u{a7}' && c >= ' ').collect();
+        if name.encode_utf16().count() > 30 {
+            return;
+        }
+        open.menu.anvil.xp_level = xp;
+        let inv = &mut self.inv;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new() };
+            m.anvil_set_item_name(&name);
+            m.events
+        }));
+        open.dirty = true;
+        match result {
+            Ok(events) => self.take_events(events),
+            Err(p) => self.errors.push(panic_text(p)),
+        }
+    }
+
+    /// `MC|Beacon` (the beacon screen's Done button): the payment slot gives one item up, and the game then sets the effects
+    /// on the beacon (`BeaconBlockEntity.setPrimaryEffect`, `setSecondaryEffect`).
+    pub fn beacon_confirm(&mut self, primary: i32, secondary: i32) {
+        let creative = self.creative;
+        let Some(open) = self.open.as_mut() else { return };
+        let MenuKind::Beacon(x, y, z) = open.menu.kind else { return };
+        let inv = &mut self.inv;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new() };
+            let had = m.beacon_take_payment();
+            (had, m.events)
+        }));
+        open.dirty = true;
+        match result {
+            Ok((had, events)) => {
+                if had {
+                    self.beacon_choices.push((x, y, z, primary, secondary));
+                }
+                self.take_events(events)
+            }
+            Err(p) => self.errors.push(panic_text(p)),
+        }
+    }
+
     /// `MC|TrSel` (the trade screen's page buttons): `TraderMenu.setRecipeIndex(index)` on the open menu.
     pub fn trade_select(&mut self, index: i32) {
         let creative = self.creative;
@@ -309,6 +371,7 @@ impl SandboxPlayer {
             match e {
                 MenuEvent::Drop(s) => self.drops.push(s),
                 MenuEvent::TradeUpdate { .. } | MenuEvent::Trade { .. } | MenuEvent::TradeClosed { .. } => self.trade_events.push(e),
+                MenuEvent::AnvilUsed { x, y, z } => self.anvil_used.push((x, y, z)),
                 MenuEvent::AddLevels(n) => {
                     self.pending_levels += n;
                     self.xp_level = (self.xp_level + n).max(0);

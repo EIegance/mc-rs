@@ -507,7 +507,7 @@ impl App {
                         creative::set_selected_tab(t);
                     }
                     g.player.borrow_mut().creative = gui == "creative";
-                    if matches!(gui, "crafting" | "chest" | "doublechest" | "furnace" | "dispenser" | "dropper" | "hopper" | "enchant" | "brewing" | "trade" | "horse" | "donkey") {
+                    if matches!(gui, "crafting" | "chest" | "doublechest" | "furnace" | "dispenser" | "dropper" | "hopper" | "enchant" | "brewing" | "trade" | "horse" | "donkey" | "anvil" | "beacon") {
                         // a container screen over a block built in front of the camera
                         g.player.borrow_mut().creative = false;
                         if let Some(g) = self.game.as_mut() {

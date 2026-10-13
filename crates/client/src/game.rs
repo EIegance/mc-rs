@@ -31,6 +31,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod demos;
 mod dimensions;
 mod scenes;
 mod vehicles;
@@ -545,6 +546,11 @@ impl Game {
         let pending = std::mem::take(&mut self.player.borrow_mut().pending_levels);
         if pending != 0 {
             self.with_body(|w, b, _m| w.player_add_levels(b, pending));
+        }
+        // the end of the anvil result slot's `onItemRemoved`: the anvil wears (12 %) or just sounds
+        let worn = std::mem::take(&mut self.player.borrow_mut().anvil_used);
+        for (x, y, z) in worn {
+            self.with_body(|w, b, _m| w.anvil_used(b, x, y, z));
         }
         if let Some(b) = self.body.as_ref() {
             self.player.borrow_mut().xp_level = b.xp_level;
@@ -1965,7 +1971,7 @@ impl Game {
         // `sendUseItem` (after the block did not take the click): food starts to be eaten
         let blocked = self.target.is_some_and(|h| {
             let hit = self.world.as_mut().map_or(0, |w| w.get_block(h.x, h.y, h.z));
-            (matches!(hit, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 69)) && !(self.sneaking && self.player.borrow().current().is_some())
+            (matches!(hit, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 145 | 138 | 69)) && !(self.sneaking && self.player.borrow().current().is_some())
         });
         let food = self.player.borrow().selected_stack().is_some_and(|s| mc_core::world::mining::food(s.id).is_some());
         if food && !blocked && !self.is_dead() {
@@ -1996,7 +2002,7 @@ impl Game {
         let (px, py, pz) = (h.x + FACE[h.face].0, h.y + FACE[h.face].1, h.z + FACE[h.face].2);
         let r = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
             // the blocks that open a menu (`Block.use` first, unless sneaking with an item in hand)
-            if matches!(hit_id, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154) && !(self.sneaking && held.is_some()) {
+            if matches!(hit_id, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 145 | 138) && !(self.sneaking && held.is_some()) {
                 let yaw = self.yaw;
                 let used = self.world.as_mut().unwrap().block_use(h.x, h.y, h.z, 0, yaw, None);
                 self.open_container(used, (h.x, h.y, h.z));
@@ -2188,6 +2194,17 @@ impl Game {
                 }
                 o
             }
+            // `openAnvilMenu`: the two inputs and the result; the screen's title is its own
+            BlockUse::OpenAnvil(x, y, z) => OpenContainer::new(MenuKind::Anvil(x, y, z), "container.repair"),
+            // `openBeaconMenu`: the payment slot is the beacon's own inventory; the levels and the two effects are the menu's
+            // window properties (kept in `furnace`, the screen's property triple)
+            BlockUse::OpenBeacon(x, y, z) => {
+                let Some((item, levels, primary, secondary, name)) = w.beacon_state(x, y, z) else { return };
+                let mut o = OpenContainer::new(MenuKind::Beacon(x, y, z), name.filter(|n| !n.is_empty()).as_deref().unwrap_or("container.beacon"));
+                o.menu.grid = vec![item];
+                o.furnace = (levels, primary, secondary);
+                o
+            }
             BlockUse::OpenHopper(x, y, z) => {
                 if matches!(w.get_block_entity(x, y, z), Some(mc_core::block_entity::BlockEntity::Hopper(h)) if h.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty())) {
                     panic!("a named hopper menu is not ported");
@@ -2228,10 +2245,15 @@ impl Game {
                 p.errors.push(panic_text(err));
             }
         }
+        // `MC|Beacon`: the effects the screen sent, after it took the payment
+        for (x, y, z, primary, secondary) in std::mem::take(&mut p.beacon_choices) {
+            w.beacon_choose(x, y, z, primary, secondary);
+        }
         let Some(o) = p.open.as_mut() else { return };
         if o.dirty {
             o.dirty = false;
             match &o.menu.kind {
+                MenuKind::Beacon(x, y, z) => w.beacon_store(*x, *y, *z, o.menu.grid[0].clone()),
                 MenuKind::Chest(inv) => w.chest_store(&inv.parts, &o.menu.grid),
                 MenuKind::EnderChest(..) => p.ender_items = o.menu.grid.clone(),
                 MenuKind::Furnace(x, y, z) => w.furnace_store(*x, *y, *z, &o.menu.grid),
@@ -2309,7 +2331,9 @@ impl Game {
                 }
                 None => false,
             },
-            MenuKind::Anvil(..) | MenuKind::Beacon(..) => panic!("the anvil and beacon screens are not ported"),
+            // AnvilMenu.isValid: still an anvil, within 8 blocks; BeaconBlockEntity.isValid: its block entity, within 8
+            MenuKind::Anvil(x, y, z) => w.get_block(*x, *y, *z) == 145 && near(*x, *y, *z),
+            MenuKind::Beacon(x, y, z) => w.get_block(*x, *y, *z) == 138 && w.has_block_entity_at(*x, *y, *z) && near(*x, *y, *z),
             // HorseMenu.isValid: the horse alive and within 8 blocks (`distanceTo(player) < 8.0F`)
             MenuKind::Horse(c) => match w.entity_map.get(&c.horse) {
                 Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0 => match m.living.horse.as_ref() {
@@ -2336,6 +2360,12 @@ impl Game {
         }
         if matches!(kind, "horse" | "donkey") {
             return self.open_demo_horse(kind == "donkey");
+        }
+        if kind == "anvil" {
+            return self.open_demo_anvil();
+        }
+        if kind == "beacon" {
+            return self.open_demo_beacon();
         }
         let Some(w) = self.world.as_mut() else { return false };
         let (x, y, z) = (self.pos.0.floor() as i32 + 2, self.pos.1.floor() as i32 - 1, self.pos.2.floor() as i32);
