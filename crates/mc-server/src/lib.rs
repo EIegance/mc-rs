@@ -795,6 +795,16 @@ impl Server {
         });
     }
 
+    /// A change of the world of dimension `dim` between ticks, the trackers' packets logged at `tick`.
+    pub fn world_edit_in_at(&mut self, dim: i32, tick: i32, f: impl FnOnce(&mut World)) {
+        self.with_net_in(dim, |net, world| {
+            net.log_tick = Some(tick);
+            f(world);
+            net.drain_entity_events(world);
+            net.log_tick = None;
+        });
+    }
+
     /// `PlayerManager.saveAll()`.
     pub fn save_players(&mut self) {
         self.with_net(|net, world| net.save_all_players(world));

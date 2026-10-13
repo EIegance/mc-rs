@@ -16,6 +16,8 @@ import net.minecraft.util.math.MathHelper;
  * Nether's state is recorded: {@code ntickstate i:tick l:randomSeed i:pendingTicks i:lcg}, {@code ntickorder i:tick (i:x
  * i:z i:identityHash)*} (its ticking chunks) and {@code nestate} (every entity but the players, as {@code estate}) - at the
  * start of the next iteration, labelled with the tick they describe. Blocks set are recorded as {@code setb}.
+ * Ten ticks after the arrival a zombie pigman is made four blocks from the portal ({@code nmob i:tick i:57 d:x d:y d:z
+ * f:yaw}); from 30 ticks after it the player holds a diamond sword and hits it every third tick while it is alive and near.
  */
 final class ScenarioPortal extends Scenario {
     int px, py, pz, cx, cz;
@@ -23,6 +25,8 @@ final class ScenarioPortal extends Scenario {
     int phase = 0;
     int phaseStart = 0;
     double awayX, awayZ;
+    int pigId = -1;
+    int arrival = 0;
     java.lang.reflect.Field fSeed, fPending, fLcg, fTicking, fRandom;
 
     boolean secondPlayer() {
@@ -100,6 +104,31 @@ final class ScenarioPortal extends Scenario {
             }
     }
 
+    /** The direction away from the portal the player stands next to: perpendicular to its plane, to the player's side. */
+    void computeAway(Ctx c) {
+        net.minecraft.world.World w = c.server.worlds[1];
+        int bx = MathHelper.floor(c.p.x), by = MathHelper.floor(c.p.y), bz = MathHelper.floor(c.p.z);
+        int fx = bx, fz = bz;
+        search:
+        for (int ax = -2; ax <= 2; ax++)
+            for (int az = -2; az <= 2; az++)
+                for (int ay = -1; ay <= 2; ay++)
+                    if (w.getBlock(bx + ax, by + ay, bz + az) == 90) {
+                        fx = bx + ax;
+                        fz = bz + az;
+                        by = by + ay;
+                        break search;
+                    }
+        if (w.getBlock(fx + 1, by, fz) == 90 || w.getBlock(fx - 1, by, fz) == 90) {
+            awayX = 0;
+            awayZ = c.p.z - (fz + 0.5) >= 0 ? 0.25 : -0.25;
+        } else {
+            awayZ = 0;
+            awayX = c.p.x - (fx + 0.5) >= 0 ? 0.25 : -0.25;
+        }
+        c.lines.add("away d:" + d(awayX) + " d:" + d(awayZ));
+    }
+
     /** The client's packet of this tick: it walks (dx, dz) from where the server has it. */
     void step(Ctx c, double dx, double dz, boolean ground) throws Exception {
         PlayerProbe.queue(c.conn, c.lines, c.i, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(c.p.x + dx, c.p.y, c.p.y + 1.62, c.p.z + dz, c.p.yaw, c.p.pitch, ground));
@@ -161,6 +190,7 @@ final class ScenarioPortal extends Scenario {
             fill(c, cx, py + 3, cz, cx + 1, py + 3, cz, 49);
             c.p.inventory.items[0] = new ItemStack(259, 1, 0);
             c.lines.add("held i:2 i:259 i:1 i:0");
+            c.p.inventory.items[1] = new ItemStack(276, 1, 0);
         }
         if (i == 5) PlayerProbe.queue(c.conn, c.lines, i, PlayerProbe.use(cx, py - 1, cz, 1, 259, 1, 0, 0.5F, 1.0F, 0.5F));
         // the client's movement
@@ -170,9 +200,20 @@ final class ScenarioPortal extends Scenario {
             lastDim = dim;
             phase = dim == -1 ? 1 : 6;
             phaseStart = i;
+            if (dim == -1) arrival = i;
             // the teleport of the arrival, answered where the server put the player
             step(c, 0, 0, false);
             return;
+        }
+        if (phase >= 1 && phase <= 5 && i == arrival + 30) selectSlot(c, 1);
+        if (phase >= 1 && phase <= 5 && i >= arrival + 40 && (i - arrival) % 3 == 1 && i <= arrival + 70) {
+            for (Object o : c.server.worlds[1].entities) {
+                net.minecraft.entity.Entity e = (net.minecraft.entity.Entity) o;
+                if (e.networkId == pigId && !e.removed) {
+                    double ddx = e.x - c.p.x, ddy = e.y - c.p.y, ddz = e.z - c.p.z;
+                    if (ddx * ddx + ddy * ddy + ddz * ddz < 20.0) interact(c, pigId, 1);
+                }
+            }
         }
         double dx = 0, dz = 0;
         switch (phase) {
@@ -180,29 +221,18 @@ final class ScenarioPortal extends Scenario {
                 if (i >= 8 && i < 20) dz = 0.25;
                 break;
             case 1:
+                if (i == phaseStart + 8) computeAway(c);
+                if (i == phaseStart + 10) {
+                    // a zombie pigman four blocks away from the portal (not initialized), in the Nether
+                    ServerWorld nw = c.server.worlds[1];
+                    double sx = c.p.x + awayX * 16, sz = c.p.z + awayZ * 16, sy = c.p.y + 1.0;
+                    net.minecraft.entity.living.mob.MobEntity m = (net.minecraft.entity.living.mob.MobEntity) net.minecraft.entity.Entities.create(57, nw);
+                    m.setPositionAndAngles(sx, sy, sz, 0.0F, 0.0F);
+                    nw.addEntity(m);
+                    pigId = m.networkId;
+                    c.lines.add("nmob i:" + i + " i:57 d:" + d(sx) + " d:" + d(sy) + " d:" + d(sz) + " f:" + f(0.0F));
+                }
                 if (i >= phaseStart + 16) {
-                    // away from the portal: perpendicular to its plane, to the side the player is on
-                    net.minecraft.world.World w = c.server.worlds[1];
-                    int bx = MathHelper.floor(c.p.x), by = MathHelper.floor(c.p.y), bz = MathHelper.floor(c.p.z);
-                    int fx = bx, fz = bz;
-                    search:
-                    for (int ax = -2; ax <= 2; ax++)
-                        for (int az = -2; az <= 2; az++)
-                            for (int ay = -1; ay <= 2; ay++)
-                                if (w.getBlock(bx + ax, by + ay, bz + az) == 90) {
-                                    fx = bx + ax;
-                                    fz = bz + az;
-                                    by = by + ay;
-                                    break search;
-                                }
-                    if (w.getBlock(fx + 1, by, fz) == 90 || w.getBlock(fx - 1, by, fz) == 90) {
-                        awayX = 0;
-                        awayZ = c.p.z - (fz + 0.5) >= 0 ? 0.25 : -0.25;
-                    } else {
-                        awayZ = 0;
-                        awayX = c.p.x - (fx + 0.5) >= 0 ? 0.25 : -0.25;
-                    }
-                    c.lines.add("away d:" + d(awayX) + " d:" + d(awayZ));
                     phase = 2;
                     phaseStart = i;
                 }

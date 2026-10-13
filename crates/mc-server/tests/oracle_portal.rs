@@ -48,7 +48,18 @@ fn portal_matches_oracle() {
             let eid = run.server.net().players[run.idx].eid;
             if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
                 p.inventory.items[0] = Some(mc_core::item::ItemStack::new(259, 1, 0));
+                p.inventory.items[1] = Some(mc_core::item::ItemStack::new(276, 1, 0));
             }
+        }
+        // the zombie pigman the probe makes in the Nether (not initialized)
+        for r in run.records.iter().filter(|r| r.op == "nmob" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            assert_eq!(r.v(1).i(), 57);
+            let (x, y, z, yaw) = (r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
+            run.server.world_edit_in_at(-1, t, |w| {
+                let mut m = w.new_animal(mc_core::entity::MobKind::ZombiePigman, x, y, z);
+                mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+                assert!(w.add_entity(Entity::PathMob(m)));
+            });
         }
         for r in run.records.iter().filter(|r| r.op == "setb" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i());
