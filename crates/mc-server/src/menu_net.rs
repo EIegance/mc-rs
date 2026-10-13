@@ -769,6 +769,8 @@ impl Net {
         }
         let name = match data {
             Some(d) if !d.is_empty() => {
+                // (`new String(data)` decodes with the JVM's default charset: only ASCII is the same everywhere)
+                assert!(d.is_ascii(), "a non-ASCII item name is not ported");
                 let s: String = String::from_utf8_lossy(d).chars().filter(|&c| c != '\u{a7}' && c >= ' ').collect();
                 if s.encode_utf16().count() > 30 {
                     return;
