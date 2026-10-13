@@ -279,6 +279,7 @@ struct App {
     game: Option<game::Game>,
     loading: Option<std::sync::mpsc::Receiver<world_load::Progress>>,
     colormaps: Option<std::sync::Arc<render_world::Colormaps>>,
+    atlas: Option<std::sync::Arc<atlas::Atlas>>,
     /// The cursor in LWJGL coordinates (origin bottom-left).
     mouse: (i32, i32),
     inputs: Vec<Input>,
@@ -434,8 +435,8 @@ impl App {
                     worlds::WorldStart::Scene(_) => ctx.lang.translate("menu.loadingLevel"),
                 };
                 let saves = worlds::saves_dir(ctx);
-                let sprites = ctx.res.sprite_names("textures/blocks");
-                self.loading = Some(world_load::start(saves, what, colors, ctx.options.fancy_graphics, sprites));
+                let atlas = self.atlas.get_or_insert_with(|| std::sync::Arc::new(atlas::Atlas::stitch(&mut ctx.res, 16384))).clone();
+                self.loading = Some(world_load::start(saves, what, colors, ctx.options.fancy_graphics, atlas, ctx.options.ambient_occlusion));
                 self.clear_stack();
                 self.stack.push(Box::new(game::LoadingScreen::new(title)));
                 self.init_top();
@@ -1141,6 +1142,7 @@ fn main() {
         game: None,
         loading: None,
         colormaps: None,
+        atlas: None,
         mouse: (0, 0),
         inputs: Vec::new(),
         fullscreen: false,

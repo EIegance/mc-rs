@@ -8,7 +8,7 @@
 //! Float semantics follow the original: `float` where it uses `float`, `double` for positions and texture
 //! coordinates, the tesselator's `(float)` conversions at the vertex.
 
-#![allow(clippy::too_many_arguments)]
+#![allow(clippy::precedence, clippy::identity_op, clippy::if_same_then_else, clippy::manual_range_patterns, clippy::needless_range_loop, clippy::manual_clamp, dead_code, clippy::too_many_arguments)]
 
 use crate::atlas::{Atlas, Sprite};
 use crate::block_render_table::{self as table, BlockRender};
@@ -232,6 +232,17 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
     /// `Block.getLightColor(world, x, y, z)`.
     fn light_color(&self, x: i32, y: i32, z: i32) -> i32 {
         self.world.light_color(x, y, z, block::light(self.world.get_block(x, y, z)))
+    }
+
+    /// `LiquidBlock.getLightColor`: the larger sky and block light of the cell and the one above it.
+    fn liquid_light_color(&self, x: i32, y: i32, z: i32) -> i32 {
+        let var5 = self.world.light_color(x, y, z, 0);
+        let var6 = self.world.light_color(x, y + 1, z, 0);
+        let var7 = var5 & 0xFF;
+        let var8 = var6 & 0xFF;
+        let var9 = var5 >> 16 & 0xFF;
+        let var10 = var6 >> 16 & 0xFF;
+        (if var7 > var8 { var7 } else { var8 }) | (if var9 > var10 { var9 } else { var10 }) << 16
     }
 
     /// `Block.getAmbientOcclusionLight(world, x, y, z)`.
@@ -1894,7 +1905,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 var42 = var34.get_u((8.0 + (var53 - var52) * 16.0) as f64) as f64;
                 var50 = var34.get_v((8.0 + (-var53 - var52) * 16.0) as f64) as f64;
             }
-            let l = self.light_color(x, y, z);
+            let l = self.liquid_light_color(x, y, z);
             self.tess.brightness(l);
             let var62 = 1.0f32;
             self.tess.color_f3(var15 * var62 * var7, var15 * var62 * var8, var15 * var62 * var9);
@@ -1904,7 +1915,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             self.tess.vertex_uv(xd + 1.0, yd + var30, zd + 0.0, var42, var50);
         }
         if self.render_face_always || var11 {
-            let l = self.light_color(x, y - 1, z);
+            let l = self.liquid_light_color(x, y - 1, z);
             self.tess.brightness(l);
             let var57 = 1.0f32;
             self.tess.color_f3(var14 * var57, var14 * var57, var14 * var57);
@@ -1966,7 +1977,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 let var64 = var61.get_v((1.0 - var39) * 16.0 * 0.5);
                 let var65 = var61.get_v((1.0 - var41) * 16.0 * 0.5);
                 let var55 = var61.get_v(8.0);
-                let l = self.light_color(var59, var60, var37);
+                let l = self.liquid_light_color(var59, var60, var37);
                 self.tess.brightness(l);
                 let mut var56 = 1.0f32;
                 if var58 < 2 {

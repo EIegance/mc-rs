@@ -11,7 +11,8 @@ use crate::gui::{self, Button};
 use crate::item_render::{lighting, ItemRenderer, RESCALE_NORMAL};
 use crate::player::{OpenContainer, SandboxPlayer, SharedPlayer, Stack};
 use crate::options_screens::OptionsScreen;
-use crate::render_world::{self, AtlasLayout, Colormaps, WorldRenderer};
+use crate::atlas::Atlas;
+use crate::render_world::{self, Colormaps, WorldRenderer};
 use crate::survival::{self, Bars};
 use crate::screen::{draw_background_texture, render_background, Action, Base, MessageScreen, Screen};
 use crate::world_load::LoadedWorld;
@@ -69,7 +70,9 @@ pub struct Game {
     /// The profile's name (`--username`): the body's name, which decides the skin and cape it wears.
     local_name: String,
     renderer: WorldRenderer,
-    layout: AtlasLayout,
+    atlas: Arc<Atlas>,
+    /// `options.ambientOcclusion` as the chunks are compiled.
+    ao: i32,
     colors: Arc<Colormaps>,
     fancy: bool,
     world: Option<Box<World>>,
@@ -162,7 +165,8 @@ fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
 
 impl Game {
     pub fn new(ctx: &mut Ctx, w: LoadedWorld) -> Self {
-        let renderer = WorldRenderer::new(&mut ctx.res, &w.layout, &w.meshes);
+        let atlas = w.atlas.expect("the world is loaded with its atlas");
+        let renderer = WorldRenderer::new(&atlas, 0, ctx.options.view_distance, &w.meshes);
         let pos = (w.camera.0, w.camera.1, w.camera.2);
         let mut notes = w.notes;
         let mut world = w.world.map(|s| s.0);
@@ -181,7 +185,8 @@ impl Game {
             name: w.name,
             local_name: ctx.local.name.clone(),
             renderer,
-            layout: w.layout,
+            atlas,
+            ao: w.ao,
             colors,
             fancy: w.fancy,
             world,
@@ -422,6 +427,7 @@ impl Game {
     /// A scene pins `WorldRenderer.ticks` (the clouds' drift) to its `anim`.
     pub fn pin_render_ticks(&mut self, ticks: i32) {
         self.render_ticks = ticks;
+        self.renderer.set_atlas(&self.atlas, ticks);
     }
 
     /// The levels a menu took (`addXp(-cost)`) go to the body, and the body's level to the player (the enchanting table
@@ -1427,7 +1433,7 @@ impl Game {
                 queue.remove(k);
             }
             let w = self.world.as_ref().unwrap();
-            let meshed = render_world::mesh_sections(w.chunk_map(), &self.colors, self.fancy, &mut self.layout, &take);
+            let meshed = render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, &take);
             for (key, mesh) in meshed {
                 self.renderer.replace(key, mesh.as_ref());
             }
@@ -2314,7 +2320,7 @@ impl Game {
         lighting::turn_off();
         // the terrain through the lightmap (WorldRenderer.renderLastChunks enables it around the chunk lists)
         self.lightmap.enable();
-        self.renderer.render_pass(cam, far, 0);
+        self.renderer.render_pass(cam, ctx.options.view_distance, 0);
         render_gl::LightMapTexture::disable();
         unsafe { gl::ShadeModel(gl::FLAT) };
         self.lightmap.enable();
@@ -2341,18 +2347,18 @@ impl Game {
             }
             unsafe { gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE) };
             self.lightmap.enable();
-            let drawn = self.renderer.render_pass(cam, far, 1);
+            let drawn = self.renderer.render_pass(cam, ctx.options.view_distance, 1);
             render_gl::LightMapTexture::disable();
             unsafe { gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) };
             if drawn > 0 {
                 self.lightmap.enable();
-                self.renderer.render_pass(cam, far, 1);
+                self.renderer.render_pass(cam, ctx.options.view_distance, 1);
                 render_gl::LightMapTexture::disable();
             }
             unsafe { gl::ShadeModel(gl::FLAT) };
         } else {
             self.lightmap.enable();
-            self.renderer.render_pass(cam, far, 1);
+            self.renderer.render_pass(cam, ctx.options.view_distance, 1);
             render_gl::LightMapTexture::disable();
         }
         unsafe {
@@ -2386,7 +2392,7 @@ impl Game {
             let b = Self::bounds_of(if id == 0 { 1 } else { id }, meta);
             let d = (pos.0 as f64 - cam.0, pos.1 as f64 - cam.1, pos.2 as f64 - cam.2);
             if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 <= 1024.0 {
-                render_world::draw_mining_progress(&self.layout, self.renderer.atlas_id(), stage, d, b.map(|v| v as f32));
+                render_world::draw_mining_progress(&self.atlas, self.renderer.atlas_id(), stage, d, b.map(|v| v as f32));
             }
         }
         unsafe {
@@ -2657,7 +2663,7 @@ impl Game {
                 }
                 let level = light(b);
                 render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
-                render_world::draw_block_cube(&self.layout, &self.colors, f.block, f.metadata, 0.98, false);
+                render_world::draw_block_cube(&self.atlas, &self.colors, f.block, f.metadata, 0.98, false);
                 unsafe { gl::PopMatrix() };
                 continue;
             }
