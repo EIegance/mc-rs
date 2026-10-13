@@ -162,7 +162,9 @@ impl World {
     /// caller sends the menu again).
     pub fn player_use_glass_bottle(&mut self, p: &mut PlayerEntity) -> bool {
         let sel = p.selected_slot as usize;
-        let mut stack = p.inventory.items[sel].take().expect("the held glass bottle");
+        // the held stack stays in its slot while it is used (vanilla decrements it in place): the potion put into the
+        // inventory goes to another slot, never over the bottles
+        let mut stack = p.inventory.items[sel].clone().expect("the held glass bottle");
         let (old_size, old_damage) = (stack.size, stack.metadata);
         let mut replaced: Option<ItemStack> = None;
         if let Some(h) = self.player_use_target(p, true) {
@@ -175,6 +177,7 @@ impl World {
                 if stack.size <= 0 {
                     replaced = Some(ItemStack::new(373, 1, 0));
                 } else {
+                    p.inventory.items[sel] = Some(stack.clone());
                     let mut potion = ItemStack::new(373, 1, 0);
                     if !p.inventory.add_item(&mut potion, p.abilities.creative_mode) {
                         self.player_drop_item(p, ItemStack::new(373, 1, 0));
