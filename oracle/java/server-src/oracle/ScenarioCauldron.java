@@ -11,7 +11,7 @@ import net.minecraft.util.math.MathHelper;
  * block looked at: the ray trace with liquids) and a comparator reading the level into a lamp; then, from 300, rain over a
  * platform of cauldrons covering four chunks next to the player's (the random precipitation tick fills them one in twenty
  * times). Gives are recorded as {@code give}, dyed gives as {@code givecolor i:tick i:slot i:id i:color}, blocks as
- * {@code wfill} (flags 2, with the metadata), the weather as {@code wweather i:tick i:raining i:rainTime}; a second player
+ * {@code wfill} (flags 2, with the metadata), item entities as {@code itemat i:tick d:x d:y d:z i:id i:count i:meta}, the weather as {@code wweather i:tick i:raining i:rainTime}; a second player
  * (joined at 40) watches.
  */
 final class ScenarioCauldron extends Scenario {
@@ -20,6 +20,10 @@ final class ScenarioCauldron extends Scenario {
     /** A right-click on the block at (x, y, z) from above with the stack in hand. */
     void useOn(Ctx c, int x, int y, int z, int id, int count, int meta) throws Exception {
         PlayerProbe.queue(c.conn, c.lines, c.i, PlayerProbe.use(x, y, z, 1, id, count, meta, 0.5F, 1.0F, 0.5F));
+    }
+
+    void hand(Ctx c, int action, int x, int y, int z) throws Exception {
+        PlayerProbe.queue(c.conn, c.lines, c.i, PlayerProbe.hand(action, x, y, z, 1));
     }
 
     void givecolor(Ctx c, int slot, int id, int color) {
@@ -43,7 +47,7 @@ final class ScenarioCauldron extends Scenario {
             PotionUtil.fill(c, px + 1, py, pz + 5, px + 1, py, pz + 5, 123, 0);
             // the stack in the first slots
             PotionUtil.give(c, 0, 380, 2, 0);
-            PotionUtil.give(c, 1, 379, 1, 0);
+            PotionUtil.give(c, 1, 379, 2, 0);
             PotionUtil.give(c, 2, 326, 1, 0);
             PotionUtil.give(c, 3, 326, 1, 0);
             PotionUtil.give(c, 4, 374, 3, 0);
@@ -53,7 +57,8 @@ final class ScenarioCauldron extends Scenario {
         if (i == 8) useOn(c, px + 1, py - 1, pz + 3, 380, 2, 0);
         if (i == 10) useOn(c, px + 2, py - 1, pz + 3, 380, 1, 0);
         if (i == 12) selectSlot(c, 1);
-        if (i == 14) useOn(c, px + 3, py - 1, pz + 3, 379, 1, 0);
+        if (i == 14) useOn(c, px + 3, py - 1, pz + 3, 379, 2, 0);
+        if (i == 15) useOn(c, px + 4, py - 1, pz + 3, 379, 1, 0);
         // a water bucket into A (it becomes an empty bucket), the second bucket refused by the full cauldron, and into B
         if (i == 16) selectSlot(c, 2);
         if (i == 18) useOn(c, px + 1, py, pz + 3, 326, 1, 0);
@@ -100,8 +105,27 @@ final class ScenarioCauldron extends Scenario {
         if (i == 104 || i == 108) PotionUtil.use(c, 374, 3 - (i - 104) / 4, 0);
         if (i == 112) ScenarioBow.look(c, 0.0F, 0.0F);
         if (i == 114) PotionUtil.use(c, 374, 1, 0);
+        // two stones fall onto the brewing stand: onto its rod and onto its base (the collision boxes)
+        if (i == 90) {
+            double[][] at = {{px + 3.5, py + 3.0, pz + 3.5}, {px + 3.15, py + 3.0, pz + 3.15}};
+            for (double[] a : at) {
+                c.world.addEntity(new net.minecraft.entity.ItemEntity(c.world, a[0], a[1], a[2], new ItemStack(1, 1, 0)));
+                c.lines.add("itemat i:" + c.i + " d:" + D157.d(a[0]) + " d:" + D157.d(a[1]) + " d:" + D157.d(a[2]) + " i:1 i:1 i:0");
+            }
+        }
+        // mining: cauldron B and the second stand with an iron pickaxe (they drop their items), the first stand by hand
+        // (iron needs a tool: nothing drops)
+        if (i == 112) PotionUtil.give(c, 8, 257, 1, 0);
+        if (i == 116) selectSlot(c, 8);
+        if (i == 118) hand(c, 0, px + 2, py, pz + 3);
+        if (i == 130) hand(c, 2, px + 2, py, pz + 3);
+        if (i == 134) hand(c, 0, px + 4, py, pz + 3);
+        if (i == 140) hand(c, 2, px + 4, py, pz + 3);
+        if (i == 144) selectSlot(c, 7);
+        if (i == 146) hand(c, 0, px + 3, py, pz + 3);
+        if (i == 190) hand(c, 2, px + 3, py, pz + 3);
         // the platform of cauldrons over the four chunks east of the player's, then rain
-        if (i == 140) {
+        if (i == 200) {
             int cx = (px >> 4) + 1, cz = pz >> 4;
             PotionUtil.fill(c, cx * 16, py, cz * 16, cx * 16 + 31, py + 10, cz * 16 + 31, 0, 0);
             PotionUtil.fill(c, cx * 16, py - 1, cz * 16, cx * 16 + 31, py - 1, cz * 16 + 31, 1, 0);

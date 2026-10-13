@@ -68,6 +68,11 @@ fn run_scenario(golden: &str, ticks_expected: usize, label: &str, night: bool) {
             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
             assert!(run.server.add_entity_at(Entity::PathMob(m), t));
         }
+        // item entities the probe dropped into the world
+        for r in run.records.iter().filter(|r| r.op == "itemat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let it = mc_core::entity::ItemEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d(), ItemStack::new(r.v(4).i(), r.v(5).i(), r.v(6).i()));
+            assert!(run.server.add_entity_at(Entity::Item(it), t));
+        }
         // what the probe gave the player or set (health) before this tick
         let eid = run.eid;
         for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "give" | "givecolor" | "health" | "wweather") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {

@@ -14,7 +14,8 @@ import net.minecraft.util.math.MathHelper;
  * out and put back mid-brew (the brew restarts), then one 400-tick brew after another: nether wart (awkward), sugar
  * (swiftness), glowstone (swiftness II), gunpowder (splash) on stand A; nether wart, ghast tear (regeneration), redstone
  * (extended), fermented spider eye (corrupted) on stand B (whose leftover nether wart does nothing to awkward potions
- * after the first brew). The potions taken out at the end (the "potion" achievement). Gives are recorded as
+ * after the first brew), with a comparator and a lamp behind stand B. The potions taken out at the end (the "potion"
+ * achievement). Gives are recorded as
  * {@code give i:tick i:slot i:id i:count i:meta}, blocks as {@code wfill}; a second player (joined at 40) watches.
  */
 final class ScenarioBrewing extends Scenario {
@@ -137,6 +138,9 @@ final class ScenarioBrewing extends Scenario {
             PotionUtil.fill(c, px - 1, py - 1, pz + 1, px + 4, py - 1, pz + 5, 1, 0);
             PotionUtil.fill(c, px, py, pz + 3, px, py, pz + 3, 117, 0);
             PotionUtil.fill(c, px + 3, py, pz + 3, px + 3, py, pz + 3, 117, 0);
+            // a comparator behind stand B reads its inventory (facing 2: its input is the block at z - 1), a lamp in front
+            PotionUtil.fill(c, px + 3, py, pz + 4, px + 3, py, pz + 4, 149, 2);
+            PotionUtil.fill(c, px + 3, py, pz + 5, px + 3, py, pz + 5, 123, 0);
         }
         if (c.i < 2) return;
         for (int[] s : script) {

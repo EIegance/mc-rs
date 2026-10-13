@@ -1946,6 +1946,17 @@ impl Game {
                 w.enchant_prepare(&mut o.menu);
                 o
             }
+            BlockUse::OpenBrewingStand(x, y, z) => {
+                if matches!(w.get_block_entity(x, y, z), Some(mc_core::block_entity::BlockEntity::BrewingStand(b)) if b.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty())) {
+                    panic!("a named brewing stand menu is not ported");
+                }
+                let mut o = OpenContainer::new(MenuKind::Brewing(x, y, z), "container.brewing");
+                if let Some((items, timer)) = w.brewing_state(x, y, z) {
+                    o.menu.grid = items;
+                    o.furnace.0 = timer;
+                }
+                o
+            }
             BlockUse::OpenHopper(x, y, z) => {
                 if matches!(w.get_block_entity(x, y, z), Some(mc_core::block_entity::BlockEntity::Hopper(h)) if h.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty())) {
                     panic!("a named hopper menu is not ported");
@@ -1991,6 +2002,7 @@ impl Game {
             match &o.menu.kind {
                 MenuKind::Chest(inv) => w.chest_store(&inv.parts, &o.menu.grid),
                 MenuKind::Furnace(x, y, z) => w.furnace_store(*x, *y, *z, &o.menu.grid),
+                MenuKind::Brewing(x, y, z) => w.brewing_store(*x, *y, *z, &o.menu.grid),
                 MenuKind::Dispenser(x, y, z) | MenuKind::Hopper(x, y, z) => w.simple_container_store(*x, *y, *z, &o.menu.grid),
                 _ => {}
             }
@@ -2045,7 +2057,15 @@ impl Game {
             }
             // the villager still there and alive (a trade screen over one that died or left closes)
             MenuKind::Trade(ctx) => matches!(w.entity_map.get(&ctx.villager), Some(mc_core::entity::Entity::PathMob(v)) if !v.base.removed && v.living.health > 0.0),
-            MenuKind::Brewing(..) => panic!("the brewing stand screen is not ported yet"),
+            // BrewingStandBlockEntity.isValid: its block entity is still there, within 8
+            MenuKind::Brewing(x, y, z) => match w.brewing_state(*x, *y, *z) {
+                Some((items, timer)) => {
+                    o.menu.grid = items;
+                    o.furnace.0 = timer;
+                    w.get_block(*x, *y, *z) == 117 && near(*x, *y, *z)
+                }
+                None => false,
+            },
             MenuKind::Player => true,
         };
         o.invalid = !valid;
@@ -2067,6 +2087,7 @@ impl Game {
             "dropper" => (158, 4),
             "hopper" => (154, 0),
             "enchant" => (116, 0),
+            "brewing" => (117, 0),
             _ => return false,
         };
         w.set_block_with_metadata(x, y, z, id, meta, 3);
@@ -2099,6 +2120,15 @@ impl Game {
             Some(mc_core::block_entity::BlockEntity::Chest(c)) => fill(&mut c.inventory),
             Some(mc_core::block_entity::BlockEntity::Dispenser(d) | mc_core::block_entity::BlockEntity::Dropper(d)) => fill(&mut d.inventory),
             Some(mc_core::block_entity::BlockEntity::Hopper(h)) => fill(&mut h.inventory),
+            // two water bottles, an awkward potion, nether wart in the ingredient slot: a brew in progress
+            Some(mc_core::block_entity::BlockEntity::BrewingStand(b)) => {
+                b.inventory[0] = Some(ItemStack::new(373, 1, 0));
+                b.inventory[1] = Some(ItemStack::new(373, 1, 16));
+                b.inventory[2] = Some(ItemStack::new(373, 1, 0));
+                b.inventory[3] = Some(ItemStack::new(372, 5, 0));
+                b.timer = 150;
+                b.ingredient = 372;
+            }
             Some(mc_core::block_entity::BlockEntity::Furnace(f)) => {
                 f.inventory[0] = Some(ItemStack::new(15, 5, 0));
                 f.inventory[1] = Some(ItemStack::new(263, 8, 0));

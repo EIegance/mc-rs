@@ -131,17 +131,18 @@ impl Term {
 
     /// `evaluateMetadata(invert, multiply, negate, operator, operand, multiplier, metadata)`.
     fn eval(&self, metadata: i32) -> i32 {
-        let mut v = 0;
+        let mut v;
         if self.invert {
             v = get_flag_inverse(metadata, self.operand);
         } else if self.operator != -1 {
-            if self.operator == 0 && count_set_flags(metadata) == self.operand {
-                v = 1;
-            } else if self.operator == 1 && count_set_flags(metadata) > self.operand {
-                v = 1;
-            } else if self.operator == 2 && count_set_flags(metadata) < self.operand {
-                v = 1;
-            }
+            let set = count_set_flags(metadata);
+            // (= 0, > 1, < 2)
+            v = match self.operator {
+                0 => set == self.operand,
+                1 => set > self.operand,
+                2 => set < self.operand,
+                _ => false,
+            } as i32;
         } else {
             v = get_flag(metadata, self.operand);
         }
