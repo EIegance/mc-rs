@@ -1,0 +1,25 @@
+# D170: xp orbs, arrows, TNT, items in plain day light (no torches)
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=200
+e1=xporb 12.5 4.6 8.0 xp=1 rt=10
+e2=xporb 14.0 4.6 8.0 xp=7 rt=30
+e3=xporb 15.5 4.6 8.0 xp=37 rt=50
+e4=xporb 17.0 4.6 8.0 xp=149 rt=70
+e5=arrow 19.0 4.4 8.0 yaw=30 pitch=20
+e6=arrow 20.5 4.4 8.0 yaw=120 pitch=-30 shake=4
+e7=tnt 22.0 4.5 8.0 fuse=40
+e8=tnt 23.5 4.5 8.0 fuse=34
+e9=item 12.5 4.1 6.0 id=1 count=1 age=10 hover=0.5
+e10=item 14.0 4.1 6.0 id=276 count=1 age=40 hover=3.5
+e11=item 15.5 4.1 6.0 id=260 count=10 age=50 hover=4.5
+e12=item 17.0 4.1 6.0 id=17 count=45 age=60 hover=5.5
+e13=item 18.5 4.1 6.0 id=50 count=1 age=70 hover=0.2
+e14=item 20.0 4.1 6.0 id=298 count=1 age=100 hover=3.2

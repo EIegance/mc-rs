@@ -20,6 +20,11 @@ import net.minecraft.entity.living.mob.passive.PassiveEntity;
 import net.minecraft.entity.living.mob.passive.VillagerEntity;
 import net.minecraft.entity.living.mob.passive.animal.ChickenEntity;
 import net.minecraft.client.entity.living.player.RemoteClientPlayerEntity;
+import net.minecraft.entity.ExperienceOrbEntity;
+import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.PrimedTntEntity;
+import net.minecraft.entity.decoration.PaintingEntity;
+import net.minecraft.entity.projectile.ArrowEntity;
 import net.minecraft.entity.living.mob.passive.animal.HorseBaseEntity;
 import net.minecraft.entity.living.player.PlayerEntity;
 import net.minecraft.entity.living.mob.passive.animal.CowEntity;
@@ -79,6 +84,16 @@ final class SceneKinds {
                 return new SquidEntity(w);
             case "bat":
                 return new BatEntity(w);
+            case "item":
+                return new ItemEntity(w, s.x, s.y, s.z, new ItemStack(s.i("id", 1), s.i("count", 1), s.i("dmg", 0)));
+            case "xporb":
+                return new ExperienceOrbEntity(w, s.x, s.y, s.z, s.i("xp", 1));
+            case "arrow":
+                return new ArrowEntity(w, s.x, s.y, s.z);
+            case "tnt":
+                return new PrimedTntEntity(w, s.x, s.y, s.z, null);
+            case "painting":
+                return new PaintingEntity(w, (int) s.x, (int) s.y, (int) s.z, s.i("dir", 2), s.s("motive", "Kebab"));
             case "horse":
                 return new HorseBaseEntity(w);
             case "player":
@@ -93,6 +108,17 @@ final class SceneKinds {
 
     static void pin(SceneEntities.Spec s) {
         Entity e = s.entity;
+        if (e instanceof ItemEntity) {
+            ItemEntity it = (ItemEntity) e;
+            it.age = s.i("age", 0);
+            it.bobOffset = s.f("hover", 0.0F);
+        } else if (e instanceof ExperienceOrbEntity) {
+            ((ExperienceOrbEntity) e).renderTicks = s.i("rt", 0);
+        } else if (e instanceof ArrowEntity) {
+            ((ArrowEntity) e).shake = s.i("shake", 0);
+        } else if (e instanceof PrimedTntEntity) {
+            ((PrimedTntEntity) e).fuseTimer = s.i("fuse", 40);
+        }
         if (e instanceof PassiveEntity) {
             // the growing age (data 12): negative is a baby
             ((PassiveEntity) e).setBreedingAge(s.i("age", 0));

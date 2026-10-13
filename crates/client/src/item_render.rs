@@ -295,15 +295,12 @@ impl Shape {
     }
 
     fn quad(&self, normal: [f32; 3], v: [(f64, f64, f64, f64, f64); 4]) {
-        unsafe {
-            gl::Begin(gl::QUADS);
-            gl::Normal3f(normal[0], normal[1], normal[2]);
-            for (x, y, z, u, w) in v {
-                gl::TexCoord2f(u as f32, w as f32);
-                gl::Vertex3f((x + self.offset.0) as f32, (y + self.offset.1) as f32, (z + self.offset.2) as f32);
-            }
-            gl::End();
+        crate::entity_render::tb_begin();
+        crate::entity_render::tb_normal(normal[0], normal[1], normal[2]);
+        for (x, y, z, u, w) in v {
+            crate::entity_render::tvd(x + self.offset.0, y + self.offset.1, z + self.offset.2, u as f32, w as f32);
         }
+        crate::entity_render::tb_end();
     }
 
     /// `tesselateBottomFace` (no ambient occlusion: the item path).
@@ -752,14 +749,9 @@ fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32) {
             let r = 0.45 * size as f64;
             let (x0, x1, z0, z1) = (x + 0.5 - r, x + 0.5 + r, z + 0.5 - r, z + 0.5 + r);
             let (y0, y1) = (y, y + size as f64);
-            let v = |px: f64, py: f64, pz: f64, u: f32, w: f32| unsafe {
-                gl::TexCoord2f(u, w);
-                gl::Vertex3f(px as f32, py as f32, pz as f32);
-            };
-            unsafe {
-                gl::Begin(gl::QUADS);
-                gl::Normal3f(0.0, -1.0, 0.0);
-            }
+            let v = |px: f64, py: f64, pz: f64, u: f32, w: f32| crate::entity_render::tvd(px, py, pz, u, w);
+            crate::entity_render::tb_begin();
+            crate::entity_render::tb_normal(0.0, -1.0, 0.0);
             v(x0, y1, z0, 0.0, 0.0);
             v(x0, y0, z0, 0.0, 1.0);
             v(x1, y0, z1, 1.0, 1.0);
@@ -776,7 +768,7 @@ fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32) {
             v(x1, y0, z0, 0.0, 1.0);
             v(x0, y0, z1, 1.0, 1.0);
             v(x0, y1, z1, 1.0, 0.0);
-            unsafe { gl::End() };
+            crate::entity_render::tb_end();
         }
         22 => {
             unsafe { gl::Rotatef(90.0, 0.0, 1.0, 0.0) };
@@ -899,15 +891,12 @@ fn model_box(tex: (i32, i32), tex_size: (f32, f32), min: (f32, f32, f32), size: 
         let n = (c.1 * a.2 - c.2 * a.1, c.2 * a.0 - c.0 * a.2, c.0 * a.1 - c.1 * a.0);
         let len = (n.0 * n.0 + n.1 * n.1 + n.2 * n.2).sqrt() as f32 as f64;
         let n = if len < 1.0e-4 { (0.0, 0.0, 0.0) } else { (n.0 / len, n.1 / len, n.2 / len) };
-        unsafe {
-            gl::Begin(gl::QUADS);
-            crate::entity_render::normal3(n.0 as f32, n.1 as f32, n.2 as f32);
-            for (k, pt) in q.iter().enumerate() {
-                gl::TexCoord2f(uvs[k].0, uvs[k].1);
-                gl::Vertex3f(pt.0 * scale, pt.1 * scale, pt.2 * scale);
-            }
-            gl::End();
+        crate::entity_render::tb_begin();
+        crate::entity_render::tb_normal(n.0 as f32, n.1 as f32, n.2 as f32);
+        for (k, pt) in q.iter().enumerate() {
+            crate::entity_render::tv(pt.0 * scale, pt.1 * scale, pt.2 * scale, uvs[k].0, uvs[k].1);
         }
+        crate::entity_render::tb_end();
     }
 }
 

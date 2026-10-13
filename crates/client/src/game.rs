@@ -2771,7 +2771,13 @@ impl Game {
         let Some(w) = self.world.as_ref() else {
             // a viewed scene: its frozen entities
             crate::entity_render::begin();
+            static DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            let dump = std::env::var_os("MC_SCENE_DUMP").is_some() && !DUMPED.swap(true, std::sync::atomic::Ordering::Relaxed);
             for e in &self.scene_entities {
+                if dump {
+                    let b = e.base();
+                    eprintln!("e{} light {} pos {} {} {} ticks {}", b.id, light(b), b.x, b.y, b.z, b.ticks);
+                }
                 crate::entity_render::render_entity(ctx, e, &view);
             }
             crate::entity_render::end();

@@ -169,13 +169,19 @@ final class SceneEntities {
         Entity e = SceneKinds.build(world, s);
         s.entity = e;
         e.world = world;
-        e.setPosition(s.x, s.y, s.z);
+        if (!s.kind.equals("painting")) {
+            e.setPosition(s.x, s.y, s.z);
+        }
         return e;
     }
 
     /** Everything the renderers read, set from the line (called after every client tick). */
     static void pin(Spec s) {
         Entity e = s.entity;
+        if (s.kind.equals("painting")) {
+            // a hanging entity's place comes from its block position and direction
+            return;
+        }
         e.x = e.lastX = e.prevX = s.x;
         e.y = e.lastY = e.prevY = s.y;
         e.z = e.lastZ = e.prevZ = s.z;

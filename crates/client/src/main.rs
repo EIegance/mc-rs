@@ -210,6 +210,12 @@ impl Ctx {
         };
         let tex = Texture::upload(&img);
         tex.bind();
+        // The original draws sprites out of the stitched atlas with coordinates pulled in by 0.01 texel (`uMin = x / w +
+        // 0.01 / w`); a sprite of its own texture is sampled the same way when its edges clamp instead of wrapping.
+        unsafe {
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE as i32);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE as i32);
+        }
         self.textures.insert(key, tex);
     }
 

@@ -1,0 +1,16 @@
+# D170: paintings on a stone wall (z = 14), torch light
+world=ents_torch
+seed=1
+x=16.5
+y=7.0
+z=2.5
+yaw=0
+pitch=3
+time=6000
+weather=clear
+wait=200
+e1=painting 8 4 14 dir=2 motive=Kebab
+e2=painting 10 4 14 dir=2 motive=Aztec
+e3=painting 12 4 14 dir=2 motive=Pool
+e4=painting 15 4 14 dir=2 motive=Fighters
+e5=painting 20 5 14 dir=2 motive=Skeleton

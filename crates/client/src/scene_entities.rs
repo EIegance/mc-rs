@@ -108,6 +108,19 @@ fn make(w: &mut World, s: &Spec) -> Entity {
         "squid" => animal(w, MobKind::Squid),
         "bat" => Entity::Bat(w.new_bat(x, y, z)),
         "horse" => animal(w, MobKind::Horse),
+        "item" => Entity::Item(mc_core::entity::ItemEntity::new(x, y, z, ItemStack::new(s.i("id", 1), s.i("count", 1), s.i("dmg", 0)))),
+        "xporb" => Entity::XpOrb(mc_core::entity::XpOrbEntity::new(x, y, z, s.i("xp", 1), 0)),
+        "arrow" => Entity::Arrow(mc_core::entity::ArrowEntity::new(x, y, z, 0)),
+        "tnt" => Entity::PrimedTnt(mc_core::entity::PrimedTntEntity::new(x, y, z)),
+        "painting" => {
+            let name = s.kv.get("motive").map_or("Kebab", |m| m.as_str());
+            let motive = mc_core::entity::MOTIVES.iter().position(|m| m.0 == name).unwrap_or_else(|| panic!("painting motive {name}"));
+            let mut h = mc_core::entity::HangingEntity::bare(true, 0);
+            h.kind = mc_core::entity::HangingKind::Painting { motive: Some(motive) };
+            (h.block_x, h.block_y, h.block_z) = (x as i32, y as i32, z as i32);
+            h.set_direction(s.i("dir", 2));
+            Entity::Hanging(h)
+        }
         "player" => {
             // RemoteClientPlayerEntity: yOffset 0
             let mut p = w.new_server_player(&s.kv.get("name").cloned().unwrap_or_else(|| "oracle_nobody_01".into()), (x as i32, y as i32, z as i32), 10, 0);
@@ -128,6 +141,25 @@ fn resize(m: &mut mc_core::entity::PathMob, w: f32, h: f32) {
 fn pin(e: &mut Entity, s: &Spec) {
     let (x, y, z) = s.pos;
     let yaw = s.f("yaw", 0.0);
+    if let Entity::Hanging(_) = e {
+        // a hanging entity's place comes from its block position and direction
+        return;
+    }
+    match e {
+        Entity::Item(it) => {
+            it.age = s.i("age", 0);
+            crate::entity_render::set_hover_start(s.index as u64, s.f("hover", 0.0));
+        }
+        Entity::XpOrb(o) => o.render_ticks = s.i("rt", 0),
+        Entity::Arrow(a) => {
+            a.shake = s.i("shake", 0);
+            a.pitch = s.f("pitch", 0.0);
+            a.last_pitch = a.pitch;
+            a.last_yaw = yaw;
+        }
+        Entity::PrimedTnt(t) => t.fuse = s.i("fuse", 40),
+        _ => {}
+    }
     if let Entity::PathMob(m) = e {
         // PassiveEntity.setBreedingAge: a baby is half the size (a foal grows with its age)
         m.age = s.i("age", 0);

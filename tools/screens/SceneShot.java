@@ -405,6 +405,15 @@ public final class SceneShot extends Minecraft {
         cw.write("# camera " + scene.getProperty("x") + " " + scene.getProperty("y") + " " + scene.getProperty("z") + "\n");
         cw.close();
         writeAtlas(new File(out.getParentFile(), "atlas.txt"));
+        if (specs != null && !specs.isEmpty()) {
+            // what the entity renderers read of each scene entity, for comparing with the port
+            Writer ew = new OutputStreamWriter(new FileOutputStream(new File(out.getParentFile(), "entities.txt")), "UTF-8");
+            for (SceneEntities.Spec sp : specs) {
+                ew.write("e" + sp.index + " " + sp.kind + " light " + sp.entity.getLightLevel(0.0F) + " pos " + sp.entity.x + " " + sp.entity.y + " "
+                    + sp.entity.z + " ticks " + sp.entity.ticks + "\n");
+            }
+            ew.close();
+        }
         if (scene.getProperty("dump") != null) {
             dumpLight(new File(out.getParentFile(), "light.txt"));
         }

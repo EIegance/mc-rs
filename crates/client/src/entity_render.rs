@@ -226,6 +226,11 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
     // LivingEntityRenderer.render / the other renderers: the entity's light level as the lightmap coordinate
     // (OpenGlHelper.setLightmapTextureCoords); the vertex colour stays white
     let mut level = (v.light)(e.base());
+    if let Entity::XpOrb(_) = e {
+        // ExperienceOrbEntity.getLightLevel: the block light raised by 0.5 * 15 * 16, capped at 240
+        let block = ((level & 0xFF) + 120).min(240);
+        level = block | (level >> 16 & 0xFF) << 16;
+    }
     if is_on_fire(e) {
         level = 15728880;
     }
@@ -389,7 +394,7 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
 /// `Tesselator.normal(x, y, z)`: the normal quantised to bytes (`(byte) (x * 127.0F)`), which is what the original's draw calls
 /// hand to OpenGL (a negative axis normal is 253 / 255 long).
 pub fn normal3(x: f32, y: f32, z: f32) {
-    let q = |v: f32| ((v * 127.0f32) as i8) as f32 / 127.0f32;
+    let q = |v: f32| ((v * 127.0f32) as i8) as f32 / 127.5f32;
     unsafe { gl::Normal3f(q(x), q(y), q(z)) };
 }
 
@@ -760,7 +765,8 @@ fn horse_progress(id: u64, ticks: i32, hs: &mc_core::entity::HorseState, t: f32)
     }
     TRACKS.with(|cell| {
         let mut map = cell.borrow_mut();
-        let tr = map.entry(id).or_insert(Track { ticks: ticks - 1, ..Default::default() });
+        // (an entity first seen long after it began has been in this state for a while: the progresses are at their limits)
+        let tr = map.entry(id).or_insert(Track { ticks: if ticks >= 40 { ticks - 30 } else { ticks - 1 }, ..Default::default() });
         let steps = if ticks == tr.ticks { 0 } else { (ticks - tr.ticks).clamp(1, 30) };
         tr.ticks = ticks;
         for _ in 0..steps {
@@ -1490,100 +1496,121 @@ fn draw_cape(ctx: &mut Ctx, r: &mut Renderers, look: &PlayerLook, l: &LivingBase
     unsafe { gl::PopMatrix() };
 }
 
+thread_local! {
+    /// The original's `Tesselator.INSTANCE` for the draws below: its vertex arrays carry the normals as signed bytes.
+    static TB: RefCell<render_gl::Tesselator> = RefCell::new(render_gl::Tesselator::new());
+}
+
+/// `tesselator.begin()` on the shared instance.
+pub(crate) fn tb_begin() {
+    TB.with(|t| t.borrow_mut().begin());
+}
+
+/// `tesselator.normal(x, y, z)`.
+pub(crate) fn tb_normal(x: f32, y: f32, z: f32) {
+    TB.with(|t| t.borrow_mut().normal(x, y, z));
+}
+
+/// `tesselator.vertex(x, y, z, u, v)`.
+pub(crate) fn tv(x: f32, y: f32, z: f32, u: f32, v: f32) {
+    TB.with(|t| t.borrow_mut().vertex_uv(x as f64, y as f64, z as f64, u as f64, v as f64));
+}
+
+/// `tesselator.vertex(x, y, z, u, v)` with the coordinates as doubles.
+pub(crate) fn tvd(x: f64, y: f64, z: f64, u: f32, v: f32) {
+    TB.with(|t| t.borrow_mut().vertex_uv(x, y, z, u as f64, v as f64));
+}
+
+/// `tesselator.end()`: draws the batch.
+pub(crate) fn tb_end() {
+    TB.with(|t| {
+        t.borrow_mut().end();
+    });
+}
+
 pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, height: i32, depth: f32) {
-    unsafe {
-        gl::Begin(gl::QUADS);
-        normal3(0.0, 0.0, 1.0);
-        gl::TexCoord2f(u0, v1);
-        gl::Vertex3f(0.0, 0.0, 0.0);
-        gl::TexCoord2f(u1, v1);
-        gl::Vertex3f(1.0, 0.0, 0.0);
-        gl::TexCoord2f(u1, v0);
-        gl::Vertex3f(1.0, 1.0, 0.0);
-        gl::TexCoord2f(u0, v0);
-        gl::Vertex3f(0.0, 1.0, 0.0);
-        gl::End();
-        gl::Begin(gl::QUADS);
-        normal3(0.0, 0.0, -1.0);
-        gl::TexCoord2f(u0, v0);
-        gl::Vertex3f(0.0, 1.0, 0.0 - depth);
-        gl::TexCoord2f(u1, v0);
-        gl::Vertex3f(1.0, 1.0, 0.0 - depth);
-        gl::TexCoord2f(u1, v1);
-        gl::Vertex3f(1.0, 0.0, 0.0 - depth);
-        gl::TexCoord2f(u0, v1);
-        gl::Vertex3f(0.0, 0.0, 0.0 - depth);
-        gl::End();
+    {
+        tb_begin();
+        tb_normal(0.0, 0.0, 1.0);
+        tv(0.0, 0.0, 0.0, u0, v1);
+        tv(1.0, 0.0, 0.0, u1, v1);
+        tv(1.0, 1.0, 0.0, u1, v0);
+        tv(0.0, 1.0, 0.0, u0, v0);
+        tb_end();
+        tb_begin();
+        tb_normal(0.0, 0.0, -1.0);
+        tv(0.0, 1.0, 0.0 - depth, u0, v0);
+        tv(1.0, 1.0, 0.0 - depth, u1, v0);
+        tv(1.0, 0.0, 0.0 - depth, u1, v1);
+        tv(0.0, 0.0, 0.0 - depth, u0, v1);
+        tb_end();
         let var8 = 0.5 * (u0 - u1) / width as f32;
         let var9 = 0.5 * (v1 - v0) / height as f32;
-        gl::Begin(gl::QUADS);
-        normal3(-1.0, 0.0, 0.0);
+        tb_begin();
+        tb_normal(-1.0, 0.0, 0.0);
         for i in 0..width {
             let var11 = i as f32 / width as f32;
             let var12 = u0 + (u1 - u0) * var11 - var8;
-            gl::TexCoord2f(var12, v1);
-            gl::Vertex3f(var11, 0.0, 0.0 - depth);
-            gl::TexCoord2f(var12, v1);
-            gl::Vertex3f(var11, 0.0, 0.0);
-            gl::TexCoord2f(var12, v0);
-            gl::Vertex3f(var11, 1.0, 0.0);
-            gl::TexCoord2f(var12, v0);
-            gl::Vertex3f(var11, 1.0, 0.0 - depth);
+            tv(var11, 0.0, 0.0 - depth, var12, v1);
+            tv(var11, 0.0, 0.0, var12, v1);
+            tv(var11, 1.0, 0.0, var12, v0);
+            tv(var11, 1.0, 0.0 - depth, var12, v0);
         }
-        gl::End();
-        gl::Begin(gl::QUADS);
-        normal3(1.0, 0.0, 0.0);
+        tb_end();
+        tb_begin();
+        tb_normal(1.0, 0.0, 0.0);
         for i in 0..width {
             let var17 = i as f32 / width as f32;
             let var20 = u0 + (u1 - u0) * var17 - var8;
             let var23 = var17 + 1.0 / width as f32;
-            gl::TexCoord2f(var20, v0);
-            gl::Vertex3f(var23, 1.0, 0.0 - depth);
-            gl::TexCoord2f(var20, v0);
-            gl::Vertex3f(var23, 1.0, 0.0);
-            gl::TexCoord2f(var20, v1);
-            gl::Vertex3f(var23, 0.0, 0.0);
-            gl::TexCoord2f(var20, v1);
-            gl::Vertex3f(var23, 0.0, 0.0 - depth);
+            tv(var23, 1.0, 0.0 - depth, var20, v0);
+            tv(var23, 1.0, 0.0, var20, v0);
+            tv(var23, 0.0, 0.0, var20, v1);
+            tv(var23, 0.0, 0.0 - depth, var20, v1);
         }
-        gl::End();
-        gl::Begin(gl::QUADS);
-        normal3(0.0, 1.0, 0.0);
+        tb_end();
+        tb_begin();
+        tb_normal(0.0, 1.0, 0.0);
         for i in 0..height {
             let var18 = i as f32 / height as f32;
             let var21 = v1 + (v0 - v1) * var18 - var9;
             let var24 = var18 + 1.0 / height as f32;
-            gl::TexCoord2f(u0, var21);
-            gl::Vertex3f(0.0, var24, 0.0);
-            gl::TexCoord2f(u1, var21);
-            gl::Vertex3f(1.0, var24, 0.0);
-            gl::TexCoord2f(u1, var21);
-            gl::Vertex3f(1.0, var24, 0.0 - depth);
-            gl::TexCoord2f(u0, var21);
-            gl::Vertex3f(0.0, var24, 0.0 - depth);
+            tv(0.0, var24, 0.0, u0, var21);
+            tv(1.0, var24, 0.0, u1, var21);
+            tv(1.0, var24, 0.0 - depth, u1, var21);
+            tv(0.0, var24, 0.0 - depth, u0, var21);
         }
-        gl::End();
-        gl::Begin(gl::QUADS);
-        normal3(0.0, -1.0, 0.0);
+        tb_end();
+        tb_begin();
+        tb_normal(0.0, -1.0, 0.0);
         for i in 0..height {
             let var19 = i as f32 / height as f32;
             let var22 = v1 + (v0 - v1) * var19 - var9;
-            gl::TexCoord2f(u1, var22);
-            gl::Vertex3f(1.0, var19, 0.0);
-            gl::TexCoord2f(u0, var22);
-            gl::Vertex3f(0.0, var19, 0.0);
-            gl::TexCoord2f(u0, var22);
-            gl::Vertex3f(0.0, var19, 0.0 - depth);
-            gl::TexCoord2f(u1, var22);
-            gl::Vertex3f(1.0, var19, 0.0 - depth);
+            tv(1.0, var19, 0.0, u1, var22);
+            tv(0.0, var19, 0.0, u0, var22);
+            tv(0.0, var19, 0.0 - depth, u0, var22);
+            tv(1.0, var19, 0.0 - depth, u1, var22);
         }
-        gl::End();
+        tb_end();
     }
+}
+
+thread_local! {
+    /// Hover offsets a scene sets (the oracle scene gives the original's `bobOffset` per item).
+    static HOVER: RefCell<std::collections::HashMap<u64, f32>> = RefCell::new(std::collections::HashMap::new());
+}
+
+/// Sets the hover offset of the dropped item with this world id (a scene's `bobOffset`).
+pub fn set_hover_start(id: u64, hover: f32) {
+    HOVER.with(|m| m.borrow_mut().insert(id, hover));
 }
 
 /// The hover offset of a dropped item (`bobOffset`, drawn from `Math.random` when it is created; the port keeps no
 /// such field, so it comes from the entity's id).
 fn hover_start(id: u64) -> f32 {
+    if let Some(h) = HOVER.with(|m| m.borrow().get(&id).copied()) {
+        return h;
+    }
     let h = (id as u32).wrapping_mul(2654435761);
     (h >> 8) as f32 / (1u32 << 24) as f32 * (std::f64::consts::PI * 2.0) as f32
 }
@@ -1701,19 +1728,13 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
 
 /// The unit sprite quad of the item renderers: `(0 - 0.5, 0 - 0.25)` to `(1 - 0.5, 1 - 0.25)`, normal up.
 fn billboard_quad(u0: f32, v_bottom: f32, u1: f32, v_top: f32) {
-    unsafe {
-        gl::Begin(gl::QUADS);
-        normal3(0.0, 1.0, 0.0);
-        gl::TexCoord2f(u0, v_bottom);
-        gl::Vertex3f(0.0 - 0.5, 0.0 - 0.25, 0.0);
-        gl::TexCoord2f(u1, v_bottom);
-        gl::Vertex3f(1.0 - 0.5, 0.0 - 0.25, 0.0);
-        gl::TexCoord2f(u1, v_top);
-        gl::Vertex3f(1.0 - 0.5, 1.0 - 0.25, 0.0);
-        gl::TexCoord2f(u0, v_top);
-        gl::Vertex3f(0.0 - 0.5, 1.0 - 0.25, 0.0);
-        gl::End();
-    }
+    tb_begin();
+    tb_normal(0.0, 1.0, 0.0);
+    tv(0.0 - 0.5, 0.0 - 0.25, 0.0, u0, v_bottom);
+    tv(1.0 - 0.5, 0.0 - 0.25, 0.0, u1, v_bottom);
+    tv(1.0 - 0.5, 1.0 - 0.25, 0.0, u1, v_top);
+    tv(0.0 - 0.5, 1.0 - 0.25, 0.0, u0, v_top);
+    tb_end();
 }
 
 /// `ExperienceOrbEntity.getSize()`.
@@ -1752,19 +1773,17 @@ fn render_xp_orb(ctx: &mut Ctx, o: &mc_core::entity::XpOrbEntity, d: (f64, f64, 
         gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
         let s = 0.3f32;
         gl::Scalef(s, s, s);
-        gl::Color4f(var20 as f32 / 255.0 * bright, var21 as f32 / 255.0 * bright, var22 as f32 / 255.0 * bright, 128.0 / 255.0);
-        gl::Begin(gl::QUADS);
-        normal3(0.0, 1.0, 0.0);
+        let _ = bright;
+        // Tesselator.color(rgb, 128)
+        tb_begin();
+        TB.with(|t| t.borrow_mut().color_rgb_alpha(var20 << 16 | var21 << 8 | var22, 128));
+        tb_normal(0.0, 1.0, 0.0);
         let (a, b) = (0.5f32, 0.25f32);
-        gl::TexCoord2f(u0, v1);
-        gl::Vertex3f(0.0 - a, 0.0 - b, 0.0);
-        gl::TexCoord2f(u1, v1);
-        gl::Vertex3f(1.0 - a, 0.0 - b, 0.0);
-        gl::TexCoord2f(u1, v0);
-        gl::Vertex3f(1.0 - a, 1.0 - b, 0.0);
-        gl::TexCoord2f(u0, v0);
-        gl::Vertex3f(0.0 - a, 1.0 - b, 0.0);
-        gl::End();
+        tv(0.0 - a, 0.0 - b, 0.0, u0, v1);
+        tv(1.0 - a, 0.0 - b, 0.0, u1, v1);
+        tv(1.0 - a, 1.0 - b, 0.0, u1, v0);
+        tv(0.0 - a, 1.0 - b, 0.0, u0, v0);
+        tb_end();
         gl::Disable(gl::BLEND);
         gl::PopMatrix();
     }
@@ -1799,42 +1818,39 @@ fn render_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, motive: us
                 let var28 = (u + width - (var21 + 1) * 16) as f32 / 256.0f32;
                 let var29 = (v + height - var22 * 16) as f32 / 256.0f32;
                 let var30 = (v + height - (var22 + 1) * 16) as f32 / 256.0f32;
-                gl::Begin(gl::QUADS);
-                let vert = |x: f32, y: f32, z: f32, tu: f32, tv: f32| {
-                    gl::TexCoord2f(tu, tv);
-                    gl::Vertex3f(x, y, z);
-                };
-                normal3(0.0, 0.0, -1.0);
+                tb_begin();
+                let vert = |x: f32, y: f32, z: f32, tu: f32, tw: f32| tv(x, y, z, tu, tw);
+                tb_normal(0.0, 0.0, -1.0);
                 vert(var23, var26, -var8, var28, var29);
                 vert(var24, var26, -var8, var27, var29);
                 vert(var24, var25, -var8, var27, var30);
                 vert(var23, var25, -var8, var28, var30);
-                normal3(0.0, 0.0, 1.0);
+                tb_normal(0.0, 0.0, 1.0);
                 vert(var23, var25, var8, var9, var11);
                 vert(var24, var25, var8, var10, var11);
                 vert(var24, var26, var8, var10, var12);
                 vert(var23, var26, var8, var9, var12);
-                normal3(0.0, 1.0, 0.0);
+                tb_normal(0.0, 1.0, 0.0);
                 vert(var23, var25, -var8, var13, var15);
                 vert(var24, var25, -var8, var14, var15);
                 vert(var24, var25, var8, var14, var16);
                 vert(var23, var25, var8, var13, var16);
-                normal3(0.0, -1.0, 0.0);
+                tb_normal(0.0, -1.0, 0.0);
                 vert(var23, var26, var8, var13, var15);
                 vert(var24, var26, var8, var14, var15);
                 vert(var24, var26, -var8, var14, var16);
                 vert(var23, var26, -var8, var13, var16);
-                normal3(-1.0, 0.0, 0.0);
+                tb_normal(-1.0, 0.0, 0.0);
                 vert(var23, var25, var8, var18, var19);
                 vert(var23, var26, var8, var18, var20);
                 vert(var23, var26, -var8, var17, var20);
                 vert(var23, var25, -var8, var17, var19);
-                normal3(1.0, 0.0, 0.0);
+                tb_normal(1.0, 0.0, 0.0);
                 vert(var24, var25, -var8, var18, var19);
                 vert(var24, var26, -var8, var18, var20);
                 vert(var24, var26, var8, var17, var20);
                 vert(var24, var25, var8, var17, var19);
-                gl::End();
+                tb_end();
             }
         }
         gl::Disable(RESCALE_NORMAL);
@@ -1865,7 +1881,7 @@ fn render_arrow(ctx: &mut Ctx, a: &mc_core::entity::ArrowEntity, d: (f64, f64, f
         gl::Rotatef(45.0, 1.0, 0.0, 0.0);
         gl::Scalef(var20, var20, var20);
         gl::Translatef(-4.0, 0.0, 0.0);
-        normal3(var20, 0.0, 0.0);
+        gl::Normal3f(var20, 0.0, 0.0);
         gl::Begin(gl::QUADS);
         gl::TexCoord2f(var16, var18);
         gl::Vertex3f(-7.0, -2.0, -2.0);
@@ -1876,7 +1892,7 @@ fn render_arrow(ctx: &mut Ctx, a: &mc_core::entity::ArrowEntity, d: (f64, f64, f
         gl::TexCoord2f(var16, var19);
         gl::Vertex3f(-7.0, 2.0, -2.0);
         gl::End();
-        normal3(-var20, 0.0, 0.0);
+        gl::Normal3f(-var20, 0.0, 0.0);
         gl::Begin(gl::QUADS);
         gl::TexCoord2f(var16, var18);
         gl::Vertex3f(-7.0, 2.0, -2.0);
@@ -1889,7 +1905,7 @@ fn render_arrow(ctx: &mut Ctx, a: &mc_core::entity::ArrowEntity, d: (f64, f64, f
         gl::End();
         for _ in 0..4 {
             gl::Rotatef(90.0, 1.0, 0.0, 0.0);
-            normal3(0.0, 0.0, var20);
+            gl::Normal3f(0.0, 0.0, var20);
             gl::Begin(gl::QUADS);
             gl::TexCoord2f(var12, var14);
             gl::Vertex3f(-8.0, -2.0, 0.0);
