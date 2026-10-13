@@ -31,6 +31,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod scenes;
+
 /// `ClientPlayerInteractionManager.getReach()`: 5 blocks in creative, 4.5 in survival.
 fn reach(creative: bool) -> f64 {
     if creative {
@@ -572,7 +574,15 @@ impl Game {
         if let Ok(mode) = std::env::var("MC_SANDBOX_SURVIVAL") {
             self.scripted_survival(&mode);
         }
+        if let Ok(mode) = std::env::var("MC_SANDBOX_VEHICLES") {
+            self.scripted_vehicles(&mode);
+        }
         self.simulate();
+        // the client's tick of the mob spawners (the spinning display mob)
+        if let Some(w) = self.world.as_mut() {
+            let eye = self.pos;
+            let _ = catch_unwind(AssertUnwindSafe(|| crate::block_entity_render::tick_spawners(w, eye)));
+        }
         if self.age > 20 && !self.mob_line.is_empty() {
             self.pin_mobs();
         }
@@ -1194,8 +1204,8 @@ impl Game {
                 b.velocity_z = 0.0;
                 b.yaw = yaw;
                 b.on_fire_timer = 0;
-                if (b.y - p.1).abs() > 1.0 {
-                    // an enderman teleports away in daylight
+                if (b.y - p.1).abs() > 1.0 || special >= 20 {
+                    // an enderman teleports away in daylight (special 20: a floating or bobbing entity kept at its height)
                     b.y = p.1;
                     b.velocity_y = 0.0;
                 }
@@ -2396,7 +2406,14 @@ impl Game {
                 None => &self.view_chunks,
             };
             crate::entity_render::begin();
-            crate::block_entity_render::render_all(ctx, &crate::block_entity_render::View { chunks, cam, partial, has_sky });
+            // `Camera.setup`: `gluUnProject` of the middle of the near plane (0.05 in front of the eye, which sits 0.1 in front of the origin)
+            let (rp, ry) = (self.pitch * std::f32::consts::PI / 180.0, (self.yaw + 180.0) * std::f32::consts::PI / 180.0);
+            let unproject = (-0.05 * rp.cos() * ry.sin(), 0.05 * rp.sin(), 0.05 * rp.cos() * ry.cos());
+            let time = self.world.as_ref().map_or(0, |w| w.time);
+            crate::block_entity_render::render_all(
+                ctx,
+                &crate::block_entity_render::View { chunks, cam, partial, has_sky, yaw: self.yaw, pitch: self.pitch, fancy: ctx.options.fancy_graphics, time, unproject },
+            );
             crate::entity_render::end();
         }
         lighting::turn_off();
@@ -2732,7 +2749,38 @@ impl Game {
             let y = (b.y + b.height as f64 * 0.66).floor() as i32;
             self.light_color(x, y, z)
         };
-        let view = crate::entity_render::View { cam, partial, yaw: self.yaw, pitch: self.pitch, fancy: ctx.options.fancy_graphics, light: &light };
+        let block = |x: i32, y: i32, z: i32| -> (i32, i32) {
+            if !(0..256).contains(&y) {
+                return (0, 0);
+            }
+            self.chunk_at(x >> 4, z >> 4).map_or((0, 0), |c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15)))
+        };
+        // `Entity.getBrightness`: the dimension's brightness table at the entity's cell
+        let brightness = |b: &mc_core::entity::EntityBase| -> f32 {
+            let (x, z) = (b.x.floor() as i32, b.z.floor() as i32);
+            if self.chunk_at(x >> 4, z >> 4).is_none() {
+                return 0.0;
+            }
+            let y = (b.y - b.eye_height as f64 + (b.shape.max_y - b.shape.min_y) * 0.66).floor() as i32;
+            crate::sky::brightness_table(w.dimension)[self.raw_brightness(x, y, z).clamp(0, 15) as usize]
+        };
+        let crystal = |id: u64| -> Option<(f64, f64, f64, i32)> {
+            match w.entity_map.get(&id) {
+                Some(Entity::Crystal(c)) => Some((c.base.x, c.base.y, c.base.z, c.render_ticks)),
+                _ => None,
+            }
+        };
+        let view = crate::entity_render::View {
+            cam,
+            partial,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            fancy: ctx.options.fancy_graphics,
+            light: &light,
+            block: &block,
+            brightness: &brightness,
+            crystal: &crystal,
+        };
         let culling = unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0;
         crate::entity_render::begin();
         for e in w.entities() {

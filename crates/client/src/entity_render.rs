@@ -36,6 +36,12 @@ pub struct View<'a> {
     pub fancy: bool,
     /// `Entity.getLightLevel(tickDelta)` at an entity: `skyLight << 20 | blockLight << 4`, the lightmap coordinate.
     pub light: &'a dyn Fn(&EntityBase) -> i32,
+    /// The block (id, metadata) at a cell: the rails a minecart snaps to.
+    pub block: &'a dyn Fn(i32, i32, i32) -> (i32, i32),
+    /// `Entity.getBrightness(tickDelta)`: the brightness table's value at the entity's cell.
+    pub brightness: &'a dyn Fn(&EntityBase) -> f32,
+    /// The position and `renderTicks` of the ender crystal with that entity id (the beam of the dragon).
+    pub crystal: &'a dyn Fn(u64) -> Option<(f64, f64, f64, i32)>,
 }
 
 struct Renderers {
@@ -200,26 +206,36 @@ fn lerp_d(a: f64, b: f64, t: f32) -> f64 {
 /// The interpolated position (`prevX + (x - prevX) * tickDelta`; only living entities keep the previous position).
 fn position(e: &Entity, partial: f32) -> (f64, f64, f64) {
     let b = e.base();
-    let living = match e {
-        Entity::PathMob(m) => Some(&m.living),
-        Entity::Bat(m) => Some(&m.living),
-        Entity::Player(p) => Some(&p.living),
+    let last = match e {
+        Entity::PathMob(m) => Some((m.living.last_x, m.living.last_y, m.living.last_z)),
+        Entity::Bat(m) => Some((m.living.last_x, m.living.last_y, m.living.last_z)),
+        Entity::Player(p) => Some((p.living.last_x, p.living.last_y, p.living.last_z)),
+        Entity::Minecart(m) => Some((m.last_x, m.last_y, m.last_z)),
+        Entity::Boat(m) => Some((m.last_x, m.last_y, m.last_z)),
         _ => None,
     };
-    match living {
-        Some(l) if b.ticks > 0 => (lerp_d(l.last_x, b.x, partial), lerp_d(l.last_y, b.y, partial), lerp_d(l.last_z, b.z, partial)),
+    match last {
+        Some((lx, ly, lz)) if b.ticks > 0 => (lerp_d(lx, b.x, partial), lerp_d(ly, b.y, partial), lerp_d(lz, b.z, partial)),
         _ => (b.x, b.y, b.z),
     }
 }
 
 /// `EntityRenderDispatcher.render(entity, tickDelta)` for everything but falling blocks.
 pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
+    render_entity_with(ctx, e, v, None);
+}
+
+/// `EntityRenderDispatcher.render(entity, tickDelta)`, or with `at` the six-argument `render(entity, dx, dy, dz, 0, tickDelta)`
+/// at that offset from the current matrix (the mob a spawner shows: the light level is whatever the block set).
+pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, f64, f64)>) {
     let p = position(e, v.partial);
-    let d = (p.0 - v.cam.0, p.1 - v.cam.1, p.2 - v.cam.2);
+    let d = at.unwrap_or((p.0 - v.cam.0, p.1 - v.cam.1, p.2 - v.cam.2));
     // LivingEntityRenderer.render / the other renderers: the entity's light level as the lightmap coordinate
     // (OpenGlHelper.setLightmapTextureCoords); the vertex colour stays white
-    let level = (v.light)(e.base());
-    render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
+    if at.is_none() {
+        let level = (v.light)(e.base());
+        render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
+    }
     let bright = 1.0f32;
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
     match e {
@@ -268,8 +284,13 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                 MobKind::MagmaCube => (Kind::MagmaCube { size: m.slime.size }, false),
                 MobKind::Ghast => (Kind::Ghast { charging: m.ghast.charging != 0 }, false),
                 MobKind::Blaze => (Kind::Blaze, false),
-                // (the ender dragon is not drawn yet)
-                MobKind::EnderDragon => return,
+                MobKind::EnderDragon => {
+                    if let Some(state) = m.living.dragon.as_deref() {
+                        let crystal = state.connected_crystal.and_then(|c| (v.crystal)(c));
+                        crate::vehicle_render::render_dragon(ctx, &crate::vehicle_render::DragonView { base: &m.base, living: &m.living, state, crystal }, d, v);
+                    }
+                    return;
+                }
                 MobKind::Skeleton => (Kind::Skeleton { wither: m.skeleton_type == 1 }, false),
                 MobKind::Creeper => {
                     let fuse = m.living.creeper_fuse.unwrap_or(0) as f32 / (m.creeper_fuse_time - 2) as f32;
@@ -361,16 +382,22 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
         Entity::Thrown(t) => render_thrown(ctx, t, d, v),
         Entity::FallingBlock(_) => {}
         Entity::Fireball(f) => render_fireball(ctx, f, d, v),
-        // (an eye of ender and an ender crystal are not drawn yet)
-        Entity::EnderEye(_) | Entity::Crystal(_) => {}
-        Entity::Hanging(h) => {
-            if let mc_core::entity::HangingKind::Painting { motive: Some(m) } = h.kind {
-                render_painting(ctx, h, m, d, bright);
-            }
-            // (item frames are not drawn: `BlockRenderer.prepareItemFrame`'s wooden frame is not ported)
+        Entity::EnderEye(_) => crate::vehicle_render::render_item_sprite(ctx, "ender_eye", d, v),
+        Entity::Crystal(c) => crate::vehicle_render::render_crystal(ctx, c, d, v),
+        Entity::Hanging(h) => match h.kind {
+            mc_core::entity::HangingKind::Painting { motive: Some(m) } => render_painting(ctx, h, m, d, bright),
+            mc_core::entity::HangingKind::ItemFrame { .. } => crate::vehicle_render::render_item_frame(ctx, h, d, v),
+            _ => {}
+        },
+        Entity::Minecart(m) => {
+            let yaw = lerp_f(m.last_yaw, m.base.yaw, v.partial);
+            crate::vehicle_render::render_minecart(ctx, m, p, yaw, d, v);
         }
-        // (minecarts and boats are not drawn yet; firework rockets: D165, the client draws none)
-        Entity::Minecart(_) | Entity::Boat(_) | Entity::Firework(_) => return,
+        Entity::Boat(b) => {
+            let yaw = lerp_f(b.last_yaw, b.base.yaw, v.partial);
+            crate::vehicle_render::render_boat(ctx, b, yaw, d, v);
+        }
+        Entity::Firework(_) => crate::vehicle_render::render_item_sprite(ctx, "fireworks", d, v),
     }
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
 }
@@ -1377,9 +1404,14 @@ fn tint_of(c: i32, b: f32) -> [f32; 3] {
 
 /// `ItemRenderer.render(ItemEntity, ...)`.
 fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f64), v: &View, bright: f32) {
+    render_item_forced(ctx, it, d, v, bright, false);
+}
+
+/// `ItemRenderer.render` with `forceRotation` (the item an item frame shows: no spin, no `bobOffset`, a larger scale).
+pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f64), v: &View, bright: f32, force: bool) {
     let stack = &it.stack;
     let t = v.partial;
-    let hover = hover_start(it.base.id);
+    let hover = if force { 0.0 } else { hover_start(it.base.id) };
     let var11 = sin((it.age as f32 + t) / 10.0 + hover) * 0.1 + 0.1;
     let var12 = ((it.age as f32 + t) / 20.0 + hover) * DEG;
     let n = stack.size;
@@ -1407,6 +1439,11 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
     if block.is_some() {
         unsafe {
             gl::Rotatef(var12, 0.0, 1.0, 0.0);
+            if force {
+                gl::Scalef(1.25, 1.25, 1.25);
+                gl::Translatef(0.0, 0.05, 0.0);
+                gl::Rotatef(-90.0, 0.0, 1.0, 0.0);
+            }
             let s = 0.25f32;
             gl::Scalef(s, s, s);
             for i in 0..copies {
@@ -1423,7 +1460,14 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
             }
         }
     } else {
-        unsafe { gl::Scalef(0.5, 0.5, 0.5) };
+        unsafe {
+            if force {
+                gl::Scalef(0.5128205, 0.5128205, 0.5128205);
+                gl::Translatef(0.0, -0.05, 0.0);
+            } else {
+                gl::Scalef(0.5, 0.5, 0.5);
+            }
+        }
         let layered = gui.is_some_and(|g| g.layered);
         for pass in 0..(if layered { 2 } else { 1 }) {
             if layered {
@@ -1436,7 +1480,7 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
             if v.fancy {
                 unsafe {
                     gl::PushMatrix();
-                    gl::Rotatef(var12, 0.0, 1.0, 0.0);
+                    gl::Rotatef(if force { 180.0 } else { var12 }, 0.0, 1.0, 0.0);
                     let depth = 0.0625f32;
                     let layers = if n < 2 {
                         1
@@ -1467,7 +1511,9 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
                             let z = (rnd.next_float() * 2.0 - 1.0) * 0.3;
                             gl::Translatef(x, y, z);
                         }
-                        gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
+                        if !force {
+                            gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
+                        }
                         gl::Color4f(c[0], c[1], c[2], 1.0);
                         billboard_quad(0.0, 1.0, 1.0, 0.0);
                         gl::PopMatrix();

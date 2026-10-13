@@ -672,6 +672,23 @@ pub fn render_block_as_item(ctx: &mut Ctx, id: i32, meta: i32, brightness: f32) 
     }
 }
 
+/// `BlockRenderer.prepareItemFrame(bounds)` then `renderAsItem(Block.PLANKS, 0, 1.0F)` with a forced sprite: the six faces of a
+/// plain box of the item frame (the bounds ignore the block's own; the sprite is every face's).
+pub fn render_frame_box(ctx: &mut Ctx, bounds: [f64; 6], sprite: &'static str) {
+    unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+    let mut s = Shape::default();
+    s.prepare(bounds);
+    unsafe { gl::Rotatef(90.0, 0.0, 1.0, 0.0) };
+    translate(-0.5, -0.5, -0.5);
+    ctx.bind_sprite(0, Some(sprite));
+    s.bottom();
+    s.top();
+    for face in 2..6 {
+        s.face(face);
+    }
+    translate(0.5, 0.5, 0.5);
+}
+
 fn translate(x: f32, y: f32, z: f32) {
     unsafe { gl::Translatef(x, y, z) };
 }
