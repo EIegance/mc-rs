@@ -20,6 +20,13 @@ impl World {
         }
     }
 
+    /// `ServerChunkCache.unloadAllChunks()`: every loaded chunk is queued, in the order they were added.
+    pub fn unload_all_chunks(&mut self) {
+        for (cx, cz) in self.chunk_list.clone() {
+            self.queue_chunk_unload(cx, cz);
+        }
+    }
+
     /// `ServerChunkCache.tick()`: up to 100 queued chunks are unloaded and saved.
     pub(super) fn chunk_cache_tick(&mut self) {
         for _ in 0..100 {
@@ -67,6 +74,9 @@ impl World {
             self.saved_chunks.insert((cx, cz), level);
         }
         self.chunks.remove(&(cx, cz));
+        if let Some(p) = self.chunk_list.iter().position(|&c| c == (cx, cz)) {
+            self.chunk_list.remove(p);
+        }
         self.chunks_unloaded_total += 1;
     }
 }

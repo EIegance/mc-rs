@@ -2,6 +2,8 @@
 //! fields of classes, not of a world), which move from one world to the other when the server switches between them.
 
 use super::*;
+use crate::entity::Entity;
+use crate::math_helper::floor_d;
 
 /// What every `ServerWorld` of the JVM shares: `Entity.nextNetworkId`, the entities' Random seed counter, `Math.random()`,
 /// the oracle's item / TNT serials, the block objects' own Randoms and mutated bounds, `Item.random`, the `Collections.shuffle`
@@ -66,6 +68,7 @@ impl World {
         source.place_structures = structures;
         w.source = Some(Box::new(source));
         w.random.set_seed(random_seed);
+        w.portal_forcer = super::portal::PortalForcer::new(seed);
         w.log_changes = true;
         w.populate_entities = true;
         w.difficulty = overworld.difficulty;
@@ -80,6 +83,51 @@ impl World {
         // (the weather stays clear: vanilla makes the Nether at start-up, taking the overworld's rain at that moment)
         w.init_weather_and_darkness();
         w
+    }
+
+    /// `World.addEntity(player)` for a player that arrives from another dimension (the same entity: its network id and
+    /// Random are kept, nothing is constructed): added whether or not its chunk is loaded (`getChunkAt` loads or generates
+    /// it). The caller adds it to `players` / `player_ids`. Returns the world's id of the entity.
+    pub fn add_player_entity(&mut self, mut e: Entity) -> u64 {
+        let (cx, cz) = (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0));
+        self.chunk_at(cx, cz);
+        self.next_entity_id += 1;
+        e.base_mut().id = self.next_entity_id;
+        self.section_add(e.base_mut(), cx, cz);
+        let id = e.base().id;
+        if self.log_changes {
+            self.entity_add_log.push((e.base().network_id, "Player"));
+        }
+        self.entity_order.push(id);
+        self.entity_map.insert(id, e);
+        self.entity_notify(EntityEvent::Added(id));
+        id
+    }
+
+    /// `World.tickEntity(entity, false)`: the entity is not ticked; only its chunk bookkeeping runs (it moves to the
+    /// chunk section its position is in, if that chunk is loaded).
+    pub fn tick_entity_unforced(&mut self, id: u64) {
+        let mut e = self.entity_map.remove(&id).expect("the entity");
+        let b = e.base_mut();
+        assert!(!(b.x.is_nan() || b.y.is_nan() || b.z.is_nan()), "an entity position became NaN");
+        let (cx, cy, cz) = (floor_d(b.x / 16.0), floor_d(b.y / 16.0), floor_d(b.z / 16.0));
+        if !b.in_chunk || b.chunk_x != cx || b.chunk_y != cy || b.chunk_z != cz {
+            if b.in_chunk && self.is_chunk_loaded_at(b.chunk_x, b.chunk_z) {
+                let (ox, oy, oz) = (b.chunk_x, b.chunk_y, b.chunk_z);
+                self.section_remove(id, ox, oy, oz);
+            }
+            if self.is_chunk_loaded_at(cx, cz) {
+                self.section_add(b, cx, cz);
+            } else {
+                b.in_chunk = false;
+            }
+        }
+        self.entity_map.insert(id, e);
+    }
+
+    /// How many chunks are loaded (statistics for the tests).
+    pub fn loaded_chunk_count(&self) -> usize {
+        self.chunks.len()
     }
 
     /// `ReadOnlyServerWorld`: the time comes from the overworld's data.

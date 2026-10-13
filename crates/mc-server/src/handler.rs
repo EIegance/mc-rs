@@ -63,6 +63,16 @@ impl Net {
     pub(crate) fn server_tick_player(&mut self, world: &mut World, idx: usize) {
         let eid = self.players[idx].eid;
         let tick = self.ticks;
+        // Entity.baseTick's portal step may change the player's dimension: the rest of the tick runs in the new world
+        // (`world` is the destination from here on, and the player has a new entity id)
+        let due = match &world.entity_map[&eid] {
+            Entity::Player(p) => Self::portal_due(p),
+            _ => unreachable!(),
+        };
+        if due {
+            self.portal_travel(world, idx);
+        }
+        let eid = self.players[idx].eid;
         with_player(world, eid, |w, p| w.player_tick_player(p));
         // (what the player's tick made the listeners see: sounds, pickups, entities)
         self.drain_entity_events(world);
@@ -152,11 +162,17 @@ impl Net {
             npitch = pk.pitch;
         }
         self.server_tick_player(world, idx);
+        // (the tick may have carried the player to another dimension: a new entity)
+        let eid = self.players[idx].eid;
         let (tx, ty, tz) = self.players[idx].teleport_target;
         with_player(world, eid, |_w, p| {
             p.base.eye_height_sneak_offset = 0.0;
             World::update_position_and_angles(&mut p.base, &mut p.living, tx, ty, tz, nyaw, npitch);
         });
+        // (a tick that changed the player's dimension teleported it: nothing more to check until the client answers)
+        if !self.players[idx].teleported {
+            return;
+        }
         let (dx, dy, dz, vel) = match &world.entity_map[&eid] {
             Entity::Player(p) => (nx - p.base.x, ny - p.base.y, nz - p.base.z, (p.base.velocity_x, p.base.velocity_y, p.base.velocity_z)),
             _ => unreachable!(),

@@ -786,6 +786,12 @@ impl Net {
         if let Some(l) = living_of(e) {
             tracked_attrs = if is_player { vec![("generic.movementSpeed", 0.1f32 as f64)] } else { self.initial_tracked(nid, l) };
         }
+        // a player arriving from another dimension is the same entity: its synced data and attribute changes are
+        // whatever its last tracker pass left (a new TrackedEntity does not reset them)
+        if let Some((s, a)) = self.carried_tracking.take() {
+            synced = s;
+            tracked_attrs = a;
+        }
         let t = Tracked {
             eid,
             network_id: nid,
@@ -844,6 +850,10 @@ impl Net {
             }
         }
         if let Some(Some(t)) = self.entity_map.entities.remove(&nid) {
+            if self.carry_tracking {
+                self.carry_tracking = false;
+                self.carried_tracking = Some((t.synced.clone(), t.tracked_attrs.clone()));
+            }
             // onRemoved: every player tracking it is told
             for p in t.players.key_list() {
                 let idx = self.player_by_network_id(p);

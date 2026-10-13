@@ -281,6 +281,8 @@ pub fn chunk_pos_to_long(x: i32, z: i32) -> i64 {
 
 pub struct World {
     chunks: HashMap<(i32, i32), Chunk>,
+    /// `ServerChunkCache.chunks`: the loaded chunks in the order they were added (`unloadAllChunks` walks it).
+    chunk_list: Vec<(i32, i32)>,
     /// `!dimension.noSky`.
     pub has_sky_light: bool,
     /// `lightPropagation`: the shared 32768-entry queue (entries past the current count are stale, never read).
@@ -306,6 +308,8 @@ pub struct World {
     /// Set by the network layer when it ran a player's portal step (and `changeDimension`) ahead of `tickPlayer`: the
     /// base tick skips its own.
     pub portal_step_done: bool,
+    /// `ServerWorld.portalForcer`.
+    pub portal_forcer: portal::PortalForcer,
     /// `FallingBlock.fallImmediately` (static; true while a chunk is populated).
     pub fall_immediately: bool,
     /// Falling-block entities spawned by `FallingBlock.tryFall` (x, y, z, block, metadata). Entities are not
@@ -539,6 +543,7 @@ impl World {
     pub fn new(has_sky_light: bool) -> Self {
         Self {
             chunks: HashMap::new(),
+            chunk_list: Vec::new(),
             has_sky_light,
             queue: vec![0; 32768],
             time: 0,
@@ -550,6 +555,7 @@ impl World {
             yeets_water: false,
             dimension: 0,
             portal_step_done: false,
+            portal_forcer: portal::PortalForcer::new(0),
             fall_immediately: false,
             spawned_falling_blocks: Vec::new(),
             spawned_chest_minecarts: Vec::new(),
@@ -924,6 +930,7 @@ impl World {
             .map(|(p, _)| (cx * 16 + p.x, p.y, cz * 16 + p.z))
             .collect();
         self.be_list.extend(others);
+        self.chunk_list.push((chunk.x, chunk.z));
         self.chunks.insert((chunk.x, chunk.z), chunk);
     }
 
@@ -1021,7 +1028,11 @@ impl World {
         c.biomes = raw.biomes.to_vec();
         if !nether {
             c.populate_height_map(has_sky);
+        } else {
+            // NetherChunkGenerator.getChunk ends with resetBorderLightChecks()
+            c.next_border_light_check = 0;
         }
+        self.chunk_list.push((cx, cz));
         self.chunks.insert((cx, cz), c);
         // chunk.load(): adds its entities / block entities to the world (none when generated)
         // population's features are their own instances with notifyNeighbors = false, even when this chunk is

@@ -216,7 +216,7 @@ impl World {
     }
 
     /// `WorldChunk.addEntity`: the section from y (clamped to 0..15).
-    fn section_add(&mut self, b: &mut EntityBase, cx: i32, cz: i32) {
+    pub(super) fn section_add(&mut self, b: &mut EntityBase, cx: i32, cz: i32) {
         let cy = floor_d(b.y / 16.0).clamp(0, 15);
         b.in_chunk = true;
         b.chunk_x = cx;
@@ -242,7 +242,7 @@ impl World {
         self.entity_map.remove(&id)
     }
 
-    fn section_remove(&mut self, id: u64, cx: i32, cy: i32, cz: i32) {
+    pub(super) fn section_remove(&mut self, id: u64, cx: i32, cy: i32, cz: i32) {
         if let Some(s) = self.entity_sections.get_mut(&(cx, cz)) {
             let list = &mut s[cy.clamp(0, 15) as usize];
             if let Some(p) = list.iter().position(|&e| e == id) {

@@ -73,7 +73,7 @@ fn deflate_into_input_sized(bytes: &[u8]) -> Vec<u8> {
 /// `new WorldChunkPacket(chunk, full, sections)`.
 pub fn chunk_packet(world: &World, cx: i32, cz: i32, full: bool, sections: i32) -> WorldChunk {
     let chunk = world.chunk(cx, cz).expect("a chunk sent to a player is loaded");
-    let (bytes, secs, upper) = write_chunk_data(chunk, full, sections, true);
+    let (bytes, secs, upper) = write_chunk_data(chunk, full, sections, world.has_sky_light);
     let compressed = deflate_into_input_sized(&bytes);
     WorldChunk {
         chunkX: cx,
@@ -95,7 +95,7 @@ pub fn chunks_packet(world: &World, chunks: &[(i32, i32)]) -> WorldChunks {
     let mut all = Vec::new();
     for (i, &(x, z)) in chunks.iter().enumerate() {
         let chunk = world.chunk(x, z).expect("a chunk sent to a player is loaded");
-        let (bytes, s, u) = write_chunk_data(chunk, true, 65535, true);
+        let (bytes, s, u) = write_chunk_data(chunk, true, 65535, world.has_sky_light);
         all.extend_from_slice(&bytes);
         cx[i] = x;
         cz[i] = z;
@@ -112,7 +112,7 @@ pub fn chunks_packet(world: &World, chunks: &[(i32, i32)]) -> WorldChunks {
         size: compressed.len() as i32,
         compressedData: Some(compressed),
         data: Some(data),
-        light: n > 0,
+        light: n > 0 && world.has_sky_light,
     }
 }
 

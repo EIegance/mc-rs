@@ -165,8 +165,14 @@ pub fn check_world(run: &mut Run, k: usize) {
 /// network id, position, velocity, yaw, pitch and, for living entities, the head yaw; all bit-identical.
 #[allow(dead_code)]
 pub fn compare_estates(records: &[Record], world: &mc_core::world::World, t: i32) -> usize {
+    compare_estates_op(records, world, t, "estate")
+}
+
+/// [`compare_estates`] for the records named `op` (`nestate`: the Nether's entities).
+#[allow(dead_code)]
+pub fn compare_estates_op(records: &[Record], world: &mc_core::world::World, t: i32, op: &str) -> usize {
     use mc_core::entity::Entity;
-    let want: Vec<&Record> = records.iter().filter(|r| r.op == "estate" && r.v(0).i() == t).collect();
+    let want: Vec<&Record> = records.iter().filter(|r| r.op == op && r.v(0).i() == t).collect();
     let have: Vec<&Entity> = world.entity_order.iter().map(|id| &world.entity_map[id]).filter(|e| !matches!(e, Entity::Player(_))).collect();
     let ids = |v: &[&Entity]| v.iter().map(|e| e.base().network_id).collect::<Vec<_>>();
     assert_eq!(ids(&have), want.iter().map(|r| r.v(1).i()).collect::<Vec<_>>(), "tick {t}: the entities");

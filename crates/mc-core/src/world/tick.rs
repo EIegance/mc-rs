@@ -113,6 +113,7 @@ impl World {
         }
         self.villages_tick();
         self.village_siege_tick();
+        self.portal_forcer_tick();
         self.do_block_events();
     }
 
@@ -163,6 +164,7 @@ impl World {
             let (x0, z0) = (pos.x * 16, pos.z * 16);
             self.chunk_at(pos.x, pos.z); // getChunkAt: loads or generates
             self.tick_ambience(x0, z0, pos);
+            self.check_border_light(pos.x, pos.z);
             self.chunk_light_gaps(pos.x, pos.z);
             if self.random.next_int_bounded(100000) == 0 && self.is_raining() && self.is_thundering() {
                 let v = self.next_lcg();
@@ -205,6 +207,36 @@ impl World {
                     if block::by_id(id).is_some_and(|b| b.ticks_randomly) {
                         self.tick_block(id, lx + x0, ly + oy, lz + z0, None);
                     }
+                }
+            }
+        }
+    }
+
+    /// `WorldChunk.checkBorderLight`: up to 8 of the chunk's 4096 (section, x, z) columns per tick: in each air block (or,
+    /// for a missing section, each block on its edge) a neighbouring light source has its light rechecked, and the block
+    /// itself. Only chunks the Nether's generator made are not done at creation (`nextBorderLightCheck` 0).
+    pub(super) fn check_border_light(&mut self, cx: i32, cz: i32) {
+        for _ in 0..8 {
+            let n = self.chunk(cx, cz).unwrap().next_border_light_check;
+            if n >= 4096 {
+                return;
+            }
+            let (s, lx, lz) = ((n % 16) as usize, n / 16 % 16, n / 256);
+            self.loaded_mut(cx, cz).next_border_light_check = n + 1;
+            let (wx, wz) = (cx * 16 + lx, cz * 16 + lz);
+            for ly in 0..16 {
+                let y = ((s as i32) << 4) + ly;
+                let air = match self.chunk(cx, cz).unwrap().sections[s].as_ref() {
+                    None => ly == 0 || ly == 15 || lx == 0 || lx == 15 || lz == 0 || lz == 15,
+                    Some(sec) => sec.get_block(lx, ly, lz) == 0,
+                };
+                if air {
+                    for (dx, dy, dz) in [(0, -1, 0), (0, 1, 0), (-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1)] {
+                        if block::light(self.get_block(wx + dx, y + dy, wz + dz)) > 0 {
+                            self.check_light(wx + dx, y + dy, wz + dz);
+                        }
+                    }
+                    self.check_light(wx, y, wz);
                 }
             }
         }

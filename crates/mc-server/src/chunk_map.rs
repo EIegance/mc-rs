@@ -220,7 +220,10 @@ impl Net {
             }
         }
         self.chunk_map.dirty.clear();
-        // (the overworld has a spawn point: its chunks stay loaded without players)
+        // (the overworld has a spawn point: its chunks stay loaded without players; the Nether's all go)
+        if self.chunk_map.players.is_empty() && world.dimension != 0 {
+            world.unload_all_chunks();
+        }
     }
 
     /// `ChunkMap.addPlayer(player)`.

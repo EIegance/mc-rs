@@ -247,6 +247,8 @@ pub struct Chunk {
     /// a player (`WorldChunk.lightGaps`). Not saved.
     pub recheck_gap: Vec<bool>,
     pub recheck_gaps: bool,
+    /// `WorldChunk.nextBorderLightCheck` (4096: done; the Nether's generator resets it to 0). Not saved.
+    pub next_border_light_check: i32,
 }
 
 /// A block entity the chunk loaded with an id the port does not read: its compound verbatim, and its absolute position
@@ -332,6 +334,7 @@ impl Chunk {
             kept_block_entities: Vec::new(),
             recheck_gap: vec![false; 256],
             recheck_gaps: false,
+            next_border_light_check: 4096,
         }
     }
 

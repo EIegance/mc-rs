@@ -7,6 +7,7 @@
 
 pub mod chunk_map;
 pub mod data;
+pub mod dimension;
 pub mod handler;
 pub mod tracker;
 
@@ -121,6 +122,10 @@ pub struct Net {
     /// other way round - with its chunk map and entity tracker (which `chunk_map` / `entity_map` hold for the world in
     /// the slot): see [`Net::swap_world`].
     pub other: Option<Box<OtherDimension>>,
+    /// A player changing dimension keeps its synced data and attribute changes across the tracker's removal and the new
+    /// one's addition: set before the removal, taken by the addition.
+    pub(crate) carry_tracking: bool,
+    pub(crate) carried_tracking: Option<(mc_net::packets::SyncedData, Vec<(&'static str, f64)>)>,
     /// Identity hashes of the (maxHealth, movementSpeed) attribute instances of living entities, by network id (the oracle
     /// records them: `HashSet` order of the instances is by identity).
     pub attr_hashes: std::collections::HashMap<i32, (i32, i32)>,
@@ -184,6 +189,8 @@ impl Net {
             chunk_map: ChunkMap::new(view_distance),
             entity_map: tracker::EntityMap::new(view_distance * 16 - 16),
             other: None,
+            carry_tracking: false,
+            carried_tracking: None,
             attr_hashes: std::collections::HashMap::new(),
             jump_hashes: std::collections::HashMap::new(),
             max_players,
