@@ -384,27 +384,33 @@ impl World {
     /// `World.rayTrace(from, to, allowLiquids, ignoreBlocksWithoutCollision)`: with `allowLiquids`, a source block of
     /// water or lava (metadata 0) can be hit (`LiquidBlock.canRayTrace`).
     pub fn ray_trace_full(&mut self, from: (f64, f64, f64), to: (f64, f64, f64), liquids: bool, ignore_no_collision: bool) -> Option<RayHit> {
+        self.ray_trace_mutating(from, to, liquids, ignore_no_collision).0
+    }
+
+    /// [`World::ray_trace_full`], also returning what `World.rayTrace` leaves in its `from` vector: the trace steps it along
+    /// (`from.x = ...`), so the caller's start vector ends at the last cell boundary reached.
+    pub fn ray_trace_mutating(&mut self, from: (f64, f64, f64), to: (f64, f64, f64), liquids: bool, ignore_no_collision: bool) -> (Option<RayHit>, (f64, f64, f64)) {
         let (mut fx, mut fy, mut fz) = from;
         if fx.is_nan() || fy.is_nan() || fz.is_nan() || to.0.is_nan() || to.1.is_nan() || to.2.is_nan() {
-            return None;
+            return (None, (fx, fy, fz));
         }
         let (tx, ty, tz) = (floor_d(to.0), floor_d(to.1), floor_d(to.2));
         let (mut bx, mut by, mut bz) = (floor_d(fx), floor_d(fy), floor_d(fz));
         if let Some(h) = self.block_ray_hit_if(bx, by, bz, (fx, fy, fz), to, liquids, ignore_no_collision) {
-            return Some(h);
+            return (Some(h), (fx, fy, fz));
         }
         let mut n = 200;
         loop {
             let left = n;
             n -= 1;
             if left < 0 {
-                return None;
+                return (None, (fx, fy, fz));
             }
             if fx.is_nan() || fy.is_nan() || fz.is_nan() {
-                return None;
+                return (None, (fx, fy, fz));
             }
             if bx == tx && by == ty && bz == tz {
-                return None;
+                return (None, (fx, fy, fz));
             }
             let (mut sx, mut sy, mut sz) = (true, true, true);
             let (mut nx, mut ny, mut nz) = (999.0, 999.0, 999.0);
@@ -470,7 +476,7 @@ impl World {
                 bz -= 1;
             }
             if let Some(h) = self.block_ray_hit_if(bx, by, bz, (fx, fy, fz), to, liquids, ignore_no_collision) {
-                return Some(h);
+                return (Some(h), (fx, fy, fz));
             }
         }
     }

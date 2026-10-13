@@ -342,7 +342,10 @@ impl World {
         let (v18, v19, v20) = (v15 * v16, v17, v14 * v16);
         let reach = 5.0f64;
         let to = (x + v18 as f64 * reach, y + v19 as f64 * reach, z + v20 as f64 * reach);
-        let Some(hit) = self.ray_trace_full((x, y, z), to, true, false) else { return };
+        let (hit, start) = self.ray_trace_mutating((x, y, z), to, true, false);
+        let Some(hit) = hit else { return };
+        // (World.rayTrace stepped the start vector along: the entity test below uses where it ended)
+        let (x, y, z) = start;
         // player.getLookVector(1.0F): the current angles
         let lc = c(-p.base.yaw * rad - pi);
         let ls = s(-p.base.yaw * rad - pi);
