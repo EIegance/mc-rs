@@ -18,6 +18,7 @@ use crate::world_load::LoadedWorld;
 use crate::Ctx;
 use mc_core::block;
 use mc_core::entity::PlayerEntity;
+use mc_core::math_helper;
 use mc_core::item::ItemStack;
 use mc_core::menu::MenuKind;
 use mc_core::world::mining::BlockUse;
@@ -72,6 +73,21 @@ pub struct Game {
     colors: Arc<Colormaps>,
     fancy: bool,
     world: Option<Box<World>>,
+    /// The chunks of a world that is only viewed (a scene, D155): what the sky and light lookups read then.
+    view_chunks: std::collections::HashMap<(i32, i32), mc_core::chunk::Chunk>,
+    /// The saved sky state of a viewed world (a live world carries its own).
+    sky: crate::sky::SkyEnv,
+    /// `GameRenderer.lightmapTexture` and its pixels (`updateLightMap` each frame).
+    lightmap: render_gl::LightMapTexture,
+    /// `WorldRenderer`'s sky lists (sky planes, stars) and cloud drawing.
+    sky_renderer: crate::sky_render::SkyRenderer,
+    /// `GameRenderer.fogRed / fogGreen / fogBlue` of this frame.
+    fog: [f32; 3],
+    /// `GameRenderer.fogBrightness` / `lastFogBrightness` (smoothed per tick towards the camera cell's brightness).
+    fog_brightness: f32,
+    last_fog_brightness: f32,
+    /// `WorldRenderer.ticks` (the clouds drift with it; a scene pins it to its `anim`).
+    render_ticks: i32,
     /// The camera: the body's eye position (its `y`), and the previous tick's for interpolation.
     pos: (f64, f64, f64),
     prev: (f64, f64, f64),
@@ -169,6 +185,14 @@ impl Game {
             colors,
             fancy: w.fancy,
             world,
+            view_chunks: w.chunks,
+            sky: w.sky,
+            lightmap: render_gl::LightMapTexture::new(),
+            sky_renderer: crate::sky_render::SkyRenderer::new(),
+            fog: [0.0; 3],
+            fog_brightness: 0.0,
+            last_fog_brightness: 0.0,
+            render_ticks: 0,
             pos,
             prev: pos,
             body: None,
@@ -388,6 +412,16 @@ impl Game {
         self.store_container();
         self.tick_world(ctx, playing, paused);
         self.load_container();
+        // GameRenderer.tick: the fog brightness eases towards the camera cell's; WorldRenderer.tick: ticks++
+        self.last_fog_brightness = self.fog_brightness;
+        let target = self.fog_brightness_target(ctx);
+        self.fog_brightness += (target - self.fog_brightness) * 0.1;
+        self.render_ticks += 1;
+    }
+
+    /// A scene pins `WorldRenderer.ticks` (the clouds' drift) to its `anim`.
+    pub fn pin_render_ticks(&mut self, ticks: i32) {
+        self.render_ticks = ticks;
     }
 
     /// The levels a menu took (`addXp(-cost)`) go to the body, and the body's level to the player (the enchanting table
@@ -2223,50 +2257,109 @@ impl Game {
         )
     }
 
-    /// The 3D view: sky colour, fog by render distance, the terrain, the entities and the target's outline.
-    pub fn render_world(&self, ctx: &mut Ctx, partial: f32) {
+    /// `GameRenderer.renderWorld(tickDelta)`: the clear colour and fog (`setupClearColor` / `setupFog`), the camera,
+    /// the sky, the clouds, the terrain through the lightmap, the entities, the translucent pass (fancy: a depth-only
+    /// pass first), the target's outline and the mining crack.
+    pub fn render_world(&mut self, ctx: &mut Ctx, partial: f32) {
         let far = (256 >> ctx.options.view_distance) as f64;
         let cam = self.camera(partial);
-        // the plains sky (Biome.getSkyColor at temperature 0.8) and the day fog colour
-        let sky = [0.478_431_37_f32, 0.654_902, 1.0];
-        let fog = [0.7529412f32 * 0.85 + sky[0] * 0.15, 0.84705883 * 0.85 + sky[1] * 0.15, 1.0];
         let fov = (70.0 + ctx.options.fov * 40.0) * self.fov_scale;
+        // the lightmap of this frame (the torch flicker is pinned to 0 here)
+        let env = self.sky_env(partial);
+        self.lightmap.upload(&env.light_map(ctx.options.gamma, 0.0, 0.0, None));
+        if self.world.is_none() {
+            // a viewed world does not tick: the smoothed fog brightness sits at its limit
+            let b = self.fog_brightness_target(ctx);
+            self.fog_brightness = b;
+            self.last_fog_brightness = b;
+        }
         unsafe {
-            gl::ClearColor(fog[0], fog[1], fog[2], 1.0);
-            gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+            gl::Enable(gl::CULL_FACE);
+            gl::Enable(gl::DEPTH_TEST);
             gl::Viewport(0, 0, ctx.display_width, ctx.display_height);
+        }
+        self.setup_clear_color(ctx, &env, cam, partial);
+        unsafe {
+            gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+            gl::Enable(gl::CULL_FACE);
+            // setupCamera
             gl::MatrixMode(gl::PROJECTION);
             gl::LoadIdentity();
             glu_perspective(fov, ctx.display_width as f32 / ctx.display_height.max(1) as f32, 0.05, far as f32 * 2.0);
             gl::MatrixMode(gl::MODELVIEW);
             gl::LoadIdentity();
+            // transformCamera (first person): the eye 0.1 in front of the player's position, then the rotations
+            gl::Translatef(0.0, 0.0, -0.1);
             gl::Rotatef(self.pitch, 1.0, 0.0, 0.0);
             gl::Rotatef(self.yaw + 180.0, 0.0, 1.0, 0.0);
-            gl::Enable(gl::FOG);
-            gl::Fogi(gl::FOG_MODE, gl::LINEAR as i32);
-            gl::Fogf(gl::FOG_START, (far * 0.25) as f32);
-            gl::Fogf(gl::FOG_END, far as f32);
-            gl::Fogfv(gl::FOG_COLOR, [fog[0], fog[1], fog[2], 1.0].as_ptr());
-            // the sky plane 16 blocks above the camera (WorldRenderer.renderSky's first list)
-            gl::Disable(gl::TEXTURE_2D);
-            gl::DepthMask(gl::FALSE);
-            gl::Color3f(sky[0], sky[1], sky[2]);
-            gl::Begin(gl::QUADS);
-            let r = 384.0f32;
-            gl::Vertex3f(-r, 16.0, -r);
-            gl::Vertex3f(r, 16.0, -r);
-            gl::Vertex3f(r, 16.0, r);
-            gl::Vertex3f(-r, 16.0, r);
-            gl::End();
-            gl::DepthMask(gl::TRUE);
-            gl::Enable(gl::TEXTURE_2D);
-            gl::Color4f(1.0, 1.0, 1.0, 1.0);
-            gl::Enable(gl::DEPTH_TEST);
-            gl::Enable(gl::ALPHA_TEST);
-            gl::AlphaFunc(gl::GREATER, 0.1);
         }
-        self.renderer.render(cam, far);
+        if ctx.options.view_distance < 2 {
+            self.setup_fog(ctx, -1, cam);
+            self.sky_renderer.render_sky(ctx, &env, self.pos.1, partial);
+        }
+        unsafe { gl::Enable(gl::FOG) };
+        self.setup_fog(ctx, 1, cam);
+        if ctx.options.ambient_occlusion != 0 {
+            unsafe { gl::ShadeModel(gl::SMOOTH) };
+        }
+        if cam.1 < 128.0 {
+            self.render_clouds(ctx, cam, partial);
+        }
+        // prepareterrain
+        self.setup_fog(ctx, 0, cam);
+        unsafe {
+            gl::Enable(gl::FOG);
+            gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id());
+        }
+        lighting::turn_off();
+        // the terrain through the lightmap (WorldRenderer.renderLastChunks enables it around the chunk lists)
+        self.lightmap.enable();
+        self.renderer.render_pass(cam, far, 0);
+        render_gl::LightMapTexture::disable();
+        unsafe { gl::ShadeModel(gl::FLAT) };
+        self.lightmap.enable();
         self.render_entities(ctx, cam, partial);
+        lighting::turn_off();
+        self.setup_fog(ctx, 0, cam);
+        render_gl::LightMapTexture::disable();
+        unsafe {
+            gl::Disable(gl::BLEND);
+            gl::Enable(gl::CULL_FACE);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            gl::DepthMask(gl::TRUE);
+        }
+        self.setup_fog(ctx, 0, cam);
+        unsafe {
+            gl::Enable(gl::BLEND);
+            gl::Disable(gl::CULL_FACE);
+            gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id());
+        }
+        if ctx.options.fancy_graphics {
+            // water: a depth-only pass, then the colour
+            if ctx.options.ambient_occlusion != 0 {
+                unsafe { gl::ShadeModel(gl::SMOOTH) };
+            }
+            unsafe { gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE) };
+            self.lightmap.enable();
+            let drawn = self.renderer.render_pass(cam, far, 1);
+            render_gl::LightMapTexture::disable();
+            unsafe { gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) };
+            if drawn > 0 {
+                self.lightmap.enable();
+                self.renderer.render_pass(cam, far, 1);
+                render_gl::LightMapTexture::disable();
+            }
+            unsafe { gl::ShadeModel(gl::FLAT) };
+        } else {
+            self.lightmap.enable();
+            self.renderer.render_pass(cam, far, 1);
+            render_gl::LightMapTexture::disable();
+        }
+        unsafe {
+            gl::DepthMask(gl::TRUE);
+            gl::Enable(gl::CULL_FACE);
+            gl::Disable(gl::BLEND);
+        }
         if let Some(h) = self.target.filter(|_| !self.hide_gui) {
             unsafe {
                 gl::Enable(gl::BLEND);
@@ -2300,6 +2393,228 @@ impl Game {
             gl::Disable(gl::FOG);
             gl::ClearColor(0.0, 0.0, 0.0, 1.0);
         }
+        // the clouds come after the weather when the camera is above the cloud height
+        if cam.1 >= 128.0 {
+            self.render_clouds(ctx, cam, partial);
+        }
+    }
+
+    /// `GameRenderer.setupClearColor(tickDelta)`: the fog colour of this frame from the sky, the dimension's fog,
+    /// the sunrise, the weather, the camera's liquid, the smoothed fog brightness and the depth below y 32.
+    fn setup_clear_color(&mut self, ctx: &Ctx, env: &crate::sky::SkyEnv, cam: (f64, f64, f64), partial: f32) {
+        let var4 = 1.0f32 / (4 - ctx.options.view_distance) as f32;
+        let var19 = 1.0 - (var4 as f64).powf(0.25) as f32;
+        let [var6, var7, var8] = env.sky_color(partial);
+        let [mut r, mut g, mut b] = env.fog_color(partial);
+        if ctx.options.view_distance < 2 {
+            let dir = if math_helper::sin(env.sun_angle(partial)) > 0.0 { -1.0f64 } else { 1.0 };
+            // the look vector's x (Entity.getLookVector: -sin(yaw) * cos(pitch)) dotted with (+-1, 0, 0)
+            let look_x = -math_helper::sin(self.yaw * std::f32::consts::PI / 180.0) * math_helper::cos(self.pitch * std::f32::consts::PI / 180.0);
+            let mut var11 = (look_x as f64 * dir) as f32;
+            if var11 < 0.0 {
+                var11 = 0.0;
+            }
+            if var11 > 0.0 {
+                if let Some(var12) = env.sunrise_color(partial) {
+                    var11 *= var12[3];
+                    r = r * (1.0 - var11) + var12[0] * var11;
+                    g = g * (1.0 - var11) + var12[1] * var11;
+                    b = b * (1.0 - var11) + var12[2] * var11;
+                }
+            }
+        }
+        r += (var6 - r) * var19;
+        g += (var7 - g) * var19;
+        b += (var8 - b) * var19;
+        let var20 = env.rain;
+        if var20 > 0.0 {
+            let var22 = 1.0 - var20 * 0.5;
+            let var24 = 1.0 - var20 * 0.4;
+            r *= var22;
+            g *= var22;
+            b *= var24;
+        }
+        let var23 = env.thunder;
+        if var23 > 0.0 {
+            let var25 = 1.0 - var23 * 0.5;
+            r *= var25;
+            g *= var25;
+            b *= var25;
+        }
+        let liquid = self.liquid_inside(cam);
+        if matches!(liquid, 8 | 9) {
+            // (no respiration enchantment on the sandbox player)
+            r = 0.02;
+            g = 0.02;
+            b = 0.2;
+        } else if matches!(liquid, 10 | 11) {
+            r = 0.6;
+            g = 0.1;
+            b = 0.0;
+        }
+        let var28 = self.last_fog_brightness + (self.fog_brightness - self.last_fog_brightness) * partial;
+        r *= var28;
+        g *= var28;
+        b *= var28;
+        let fog_size = if self.sky.flat && self.world.is_none() { 1.0 } else { 0.03125 };
+        let mut var14 = cam.1 * fog_size;
+        if var14 < 1.0 {
+            if var14 < 0.0 {
+                var14 = 0.0;
+            }
+            var14 *= var14;
+            r = (r as f64 * var14) as f32;
+            g = (g as f64 * var14) as f32;
+            b = (b as f64 * var14) as f32;
+        }
+        self.fog = [r, g, b];
+        unsafe { gl::ClearColor(r, g, b, 0.0) };
+    }
+
+    /// `GameRenderer.setupFog(mode, tickDelta)`: linear fog over the render distance (mode -1: the sky's, from 0 to
+    /// 0.8 of it), exp fog in liquids, radial (`GL_NV_fog_distance`) where the driver has it, shortened by darkness
+    /// for a survival player; colour material on, as the original leaves it.
+    fn setup_fog(&self, ctx: &Ctx, mode: i32, cam: (f64, f64, f64)) {
+        let creative = self.player.borrow().creative;
+        let [r, g, b] = self.fog;
+        unsafe {
+            gl::Fogfv(gl::FOG_COLOR, [r, g, b, 1.0].as_ptr());
+            gl::Normal3f(0.0, -1.0, 0.0);
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        }
+        let liquid = self.liquid_inside(cam);
+        if matches!(liquid, 8 | 9) {
+            unsafe {
+                gl::Fogi(gl::FOG_MODE, gl::EXP as i32);
+                gl::Fogf(gl::FOG_DENSITY, 0.1);
+            }
+        } else if matches!(liquid, 10 | 11) {
+            unsafe {
+                gl::Fogi(gl::FOG_MODE, gl::EXP as i32);
+                gl::Fogf(gl::FOG_DENSITY, 2.0);
+            }
+        } else {
+            let mut var10 = (256 >> ctx.options.view_distance) as f32;
+            let has_fog = !(self.sky.flat && self.world.is_none());
+            if has_fog && !creative {
+                let (x, z) = (cam.0.floor() as i32, cam.2.floor() as i32);
+                let y = (cam.1 + (1.8f32 as f64 - 0.0) * 0.66 - 1.62f32 as f64).floor() as i32;
+                let sky = (self.light_color(x, y, z) & 15728640) >> 20;
+                let mut var11 = sky as f64 / 16.0 + (cam.1 + 4.0) / 32.0;
+                if var11 < 1.0 {
+                    if var11 < 0.0 {
+                        var11 = 0.0;
+                    }
+                    var11 *= var11;
+                    let mut var9 = 100.0 * var11 as f32;
+                    if var9 < 5.0 {
+                        var9 = 5.0;
+                    }
+                    if var10 > var9 {
+                        var10 = var9;
+                    }
+                }
+            }
+            unsafe {
+                gl::Fogi(gl::FOG_MODE, gl::LINEAR as i32);
+                if mode < 0 {
+                    gl::Fogf(gl::FOG_START, 0.0);
+                    gl::Fogf(gl::FOG_END, var10 * 0.8);
+                } else {
+                    gl::Fogf(gl::FOG_START, var10 * 0.25);
+                    gl::Fogf(gl::FOG_END, var10);
+                }
+                if render_gl::has_nv_fog_distance() {
+                    gl::Fogi(render_gl::FOG_DISTANCE_MODE_NV, render_gl::EYE_RADIAL_NV as i32);
+                }
+            }
+        }
+        unsafe {
+            gl::Enable(gl::COLOR_MATERIAL);
+            gl::ColorMaterial(gl::FRONT, gl::AMBIENT_AND_DIFFUSE);
+        }
+    }
+
+    /// `GameRenderer.renderClouds`: fog on around the cloud layer.
+    fn render_clouds(&mut self, ctx: &mut Ctx, cam: (f64, f64, f64), partial: f32) {
+        if !ctx.options.render_clouds {
+            return;
+        }
+        let env = self.sky_env(partial);
+        unsafe { gl::PushMatrix() };
+        self.setup_fog(ctx, 0, cam);
+        unsafe { gl::Enable(gl::FOG) };
+        self.sky_renderer.render_clouds(ctx, &env, cam, self.render_ticks, partial, ctx.options.fancy_graphics);
+        unsafe { gl::Disable(gl::FOG) };
+        self.setup_fog(ctx, 1, cam);
+        unsafe { gl::PopMatrix() };
+    }
+
+    /// `Camera.getLiquidInside`: the block the camera is in, when a liquid (the block above it when the eye is over
+    /// the liquid's surface).
+    fn liquid_inside(&self, cam: (f64, f64, f64)) -> i32 {
+        let (x, y, z) = (cam.0.floor() as i32, cam.1.floor() as i32, cam.2.floor() as i32);
+        let at = |x: i32, y: i32, z: i32| -> (i32, i32) {
+            if !(0..256).contains(&y) {
+                return (0, 0);
+            }
+            self.chunk_at(x >> 4, z >> 4).map_or((0, 0), |c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15)))
+        };
+        let (mut id, meta) = at(x, y, z);
+        if (8..=11).contains(&id) {
+            let state = if meta >= 8 { 0 } else { meta };
+            let var6 = (state + 1) as f32 / 9.0 - 0.11111111;
+            let var7 = (y + 1) as f32 - var6;
+            if cam.1 >= var7 as f64 {
+                id = at(x, y + 1, z).0;
+            }
+        }
+        id
+    }
+
+    /// `World.getRawBrightness(x, y, z, true)`: the sky light less the ambient darkness or the block light, the
+    /// brightest neighbour for slabs, farmland and the two old stairs.
+    fn raw_brightness(&self, x: i32, y: i32, z: i32) -> i32 {
+        let dark = self.world.as_ref().map_or(self.sky.ambient_darkness, |w| w.ambient_darkness);
+        let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
+        let raw = |x: i32, y: i32, z: i32| -> i32 {
+            if y < 0 {
+                return 0;
+            }
+            if y >= 256 {
+                return if has_sky && dark < 15 { 15 - dark } else { 0 };
+            }
+            let Some(c) = self.chunk_at(x >> 4, z >> 4) else { return 0 };
+            match &c.sections[(y >> 4) as usize] {
+                None => {
+                    if has_sky && dark < 15 {
+                        15 - dark
+                    } else {
+                        0
+                    }
+                }
+                Some(sec) => {
+                    let sky = if has_sky { sec.get_sky_light(x & 15, y & 15, z & 15) - dark } else { 0 };
+                    sky.max(sec.get_block_light(x & 15, y & 15, z & 15))
+                }
+            }
+        };
+        let id = if (0..256).contains(&y) { self.chunk_at(x >> 4, z >> 4).map_or(0, |c| c.get_block(x & 15, y, z & 15)) } else { 0 };
+        if matches!(id, 44 | 126 | 60 | 53 | 67) {
+            [raw(x, y + 1, z), raw(x + 1, y, z), raw(x - 1, y, z), raw(x, y, z + 1), raw(x, y, z - 1)].into_iter().max().unwrap()
+        } else {
+            raw(x, y, z)
+        }
+    }
+
+    /// The smoothed fog brightness's target (`GameRenderer.tick`): the brightness of the camera's cell weighted by
+    /// the render distance.
+    fn fog_brightness_target(&self, ctx: &Ctx) -> f32 {
+        let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+        let dim = self.world.as_ref().map_or(self.sky.dimension, |w| w.dimension);
+        let cell = crate::sky::brightness_table(dim)[self.raw_brightness(x, y, z).clamp(0, 15) as usize];
+        let far = (3 - ctx.options.view_distance) as f32 / 3.0;
+        cell * (1.0 - far) + far
     }
 
     fn bounds_of_target(&self, h: Hit) -> [f64; 6] {
@@ -2316,10 +2631,10 @@ impl Game {
     fn render_entities(&self, ctx: &mut Ctx, cam: (f64, f64, f64), partial: f32) {
         use mc_core::entity::Entity;
         let Some(w) = self.world.as_ref() else { return };
-        let light = |b: &mc_core::entity::EntityBase| -> f32 {
+        let light = |b: &mc_core::entity::EntityBase| -> i32 {
             let (x, z) = (b.x.floor() as i32, b.z.floor() as i32);
             let y = (b.y + b.height as f64 * 0.66).floor() as i32;
-            self.light_factor(x, y, z)
+            self.light_color(x, y, z)
         };
         let view = crate::entity_render::View { cam, partial, yaw: self.yaw, pitch: self.pitch, fancy: ctx.options.fancy_graphics, light: &light };
         let culling = unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0;
@@ -2340,6 +2655,8 @@ impl Game {
                     gl::Translated(x, y, z);
                     gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id());
                 }
+                let level = light(b);
+                render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
                 render_world::draw_block_cube(&self.layout, &self.colors, f.block, f.metadata, 0.98, false);
                 unsafe { gl::PopMatrix() };
                 continue;
@@ -2355,29 +2672,57 @@ impl Game {
         }
     }
 
-    /// The light factor at a cell (the lightmap of the original, for the day and night light levels): the brighter of
-    /// the sky light (less the ambient darkness) and the block light through the dimension's brightness table.
-    fn light_factor(&self, x: i32, y: i32, z: i32) -> f32 {
-        let Some(w) = self.world.as_ref() else { return 1.0 };
-        let Some(c) = w.chunk(x >> 4, z >> 4) else { return 1.0 };
+    /// A chunk of the live world, or of the viewed one.
+    fn chunk_at(&self, cx: i32, cz: i32) -> Option<&mc_core::chunk::Chunk> {
+        match self.world.as_ref() {
+            Some(w) => w.chunk(cx, cz),
+            None => self.view_chunks.get(&(cx, cz)),
+        }
+    }
+
+    /// `World.getLightColor(x, y, z, 0)` (`Entity.getLightLevel`): `skyLight << 20 | blockLight << 4` at a cell; an
+    /// unloaded chunk or a missing section with sky access gives full sky light.
+    fn light_color(&self, x: i32, y: i32, z: i32) -> i32 {
+        let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
+        let Some(c) = self.chunk_at(x >> 4, z >> 4) else { return 15 << 20 };
         let y = y.clamp(0, 255);
-        let d = w.ambient_darkness;
-        let level = match &c.sections[(y >> 4) as usize] {
+        match &c.sections[(y >> 4) as usize] {
             None => {
-                if w.has_sky_light && d < 15 {
-                    15 - d
+                if c.has_sky_access_at(x & 15, y, z & 15) {
+                    15 << 20
                 } else {
                     0
                 }
             }
             Some(sec) => {
-                let sky = if w.has_sky_light { sec.get_sky_light(x & 15, y & 15, z & 15) - d } else { 0 };
-                sky.max(sec.get_block_light(x & 15, y & 15, z & 15))
+                let sky = if has_sky { sec.get_sky_light(x & 15, y & 15, z & 15) } else { 0 };
+                sky << 20 | sec.get_block_light(x & 15, y & 15, z & 15) << 4
             }
+        }
+    }
+
+    /// The sky state this frame: a live world's time, weather and darkness, or the viewed world's saved ones; the
+    /// biome temperature at the camera (`World.getSkyColor` reads the biome under the camera entity).
+    fn sky_env(&self, partial: f32) -> crate::sky::SkyEnv {
+        let mut env = match self.world.as_ref() {
+            Some(w) => crate::sky::SkyEnv {
+                day_time: w.day_time,
+                rain: w.weather.prev_rain + (w.weather.rain - w.weather.prev_rain) * partial,
+                thunder: (w.weather.prev_thunder + (w.weather.thunder - w.weather.prev_thunder) * partial)
+                    * (w.weather.prev_rain + (w.weather.rain - w.weather.prev_rain) * partial),
+                lightning_cooldown: 0,
+                ambient_darkness: w.ambient_darkness,
+                dimension: w.dimension,
+                flat: false,
+                temperature: 0.8,
+            },
+            None => self.sky,
         };
-        let ambient = if w.has_sky_light { 0.0f32 } else { 0.1f32 };
-        let f = 1.0f32 - level as f32 / 15.0f32;
-        (1.0 - f) / (f * 3.0 + 1.0) * (1.0 - ambient) + ambient
+        let (x, z) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
+        // World.getBiome: the chunk's biome byte (255: not decided yet -> the biome source; here: plains)
+        let id = self.chunk_at(x >> 4, z >> 4).map_or(1, |c| c.biomes.get(((z & 15) << 4 | (x & 15)) as usize).copied().unwrap_or(1));
+        env.temperature = mc_core::biome::Biome::by_id(id as i32).unwrap_or(mc_core::biome::Biome::get(1)).temperature;
+        env
     }
 
     /// `Entity.getBrightness(tickDelta)` of a player whose eyes are at the camera: `world.getBrightness` at

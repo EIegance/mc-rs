@@ -88,6 +88,30 @@ impl World {
         w
     }
 
+    /// The End of a server whose overworld is `overworld` (`new ServerWorld(.., dimension 1)` with a `DerivedWorldData`): the
+    /// overworld's time, spawn point, difficulty and game rules; its own chunk source (`TheEndChunkGenerator`, no structures,
+    /// no sky) and `World.random` (unseeded in vanilla: the oracle pins it, a live server seeds it).
+    pub fn new_end_of(overworld: &World, seed: i64, random_seed: i64) -> World {
+        let mut w = World::new(false);
+        w.dimension = 1;
+        w.source = Some(Box::new(ChunkSource::new_end(seed)));
+        w.random.set_seed(random_seed);
+        w.portal_forcer = super::portal::PortalForcer::new(seed);
+        w.log_changes = true;
+        w.populate_entities = true;
+        w.difficulty = overworld.difficulty;
+        w.spawn_animals = overworld.spawn_animals;
+        w.spawn_monsters = overworld.spawn_monsters;
+        w.do_mob_spawning = overworld.do_mob_spawning;
+        w.mob_griefing = overworld.mob_griefing;
+        w.calendar = overworld.calendar;
+        w.spawn_point = overworld.spawn_point;
+        w.sync_time_from(overworld);
+        w.put_statics(overworld.take_statics());
+        w.init_weather_and_darkness();
+        w
+    }
+
     /// `World.addEntity(player)` for a player that arrives from another dimension (the same entity: its network id and
     /// Random are kept, nothing is constructed): added whether or not its chunk is loaded (`getChunkAt` loads or generates
     /// it). The caller adds it to `players` / `player_ids`. Returns the world's id of the entity.

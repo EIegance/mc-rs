@@ -187,7 +187,28 @@ impl World {
     /// `PortalForcer.onDimensionChanged(entity, x, y, z, yaw)` for a player that arrived in this world (not the End):
     /// the nearest portal within 128 blocks takes it, else one is built (and found) at the nearest fitting place.
     pub fn portal_on_dimension_changed<S: PortalSubject>(&mut self, p: &mut S, x: f64, y: f64, z: f64, yaw: f32) {
-        assert!(self.dimension != 1, "arriving in the End is not ported");
+        if self.dimension == 1 {
+            // PortalForcer.onDimensionChanged in the End: a 5 x 5 platform of obsidian one below the feet, air three high above
+            // it, the entity placed on it (motion zero)
+            let (bx, by, bz) = {
+                let b = p.base_mut();
+                (crate::math_helper::floor_d(b.x), crate::math_helper::floor_d(b.y) - 1, crate::math_helper::floor_d(b.z))
+            };
+            for i in -2..=2 {
+                for j in -2..=2 {
+                    for k in -1..3 {
+                        self.set_block_with_metadata(bx + j, by + k, bz - i, if k < 0 { 49 } else { 0 }, 0, 3);
+                    }
+                }
+            }
+            let (yaw, pitch) = (p.base_mut().yaw, 0.0f32);
+            p.place(bx as f64, by as f64, bz as f64, yaw, pitch);
+            let b = p.base_mut();
+            b.velocity_x = 0.0;
+            b.velocity_y = 0.0;
+            b.velocity_z = 0.0;
+            return;
+        }
         if !self.portal_find(p, x, y, z, yaw) {
             self.portal_generate(p);
             self.portal_find(p, x, y, z, yaw);

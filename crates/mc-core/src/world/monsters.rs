@@ -20,7 +20,8 @@ pub(super) fn monster_entries(biome: i32) -> Vec<(&'static str, i32, i32, i32)> 
         21 | 22 => v.push(("Ocelot", 2, 1, 1)),
         // BiomeHell: ghasts 50, zombie pigmen 100, magma cubes 1 (groups of 4); ghasts and magma cubes panic when made
         8 => v = vec![("Ghast", 50, 4, 4), ("PigZombie", 100, 4, 4), ("LavaSlime", 1, 4, 4)],
-        9 => panic!("natural spawning in the end is not ported"),
+        // TheEndBiome: only endermen, 10, groups of 4
+        9 => v = vec![("Enderman", 10, 4, 4)],
         _ => {}
     }
     v

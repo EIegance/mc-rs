@@ -1,0 +1,404 @@
+#![allow(dead_code, clippy::all)] // D155 step 4: transcribed from vanilla, not wired in yet (WIP)
+//! The block texture atlas as `TextureAtlas` (type 0) builds it (D155 part 2b): every sprite the blocks register
+//! (`block_render_table::ATLAS_SPRITES`), loaded as `TextureAtlasSprite.load` does (an animated sprite is a
+//! vertical strip of square frames), placed by a port of `Stitcher` (sorted by height, width, name; regions split
+//! as the original does), with `TextureAtlasSprite.init`'s texture coordinates (`uMin = x / w + 0.01 / w` ...).
+//! Checked against the original client's `atlas.txt` of a scene capture (see the test).
+
+use crate::block_render_table::ATLAS_SPRITES;
+use render_gl::{Image, Texture};
+use std::collections::HashMap;
+
+/// A stitched sprite: its place in the atlas, its texture coordinates and its frames (ARGB, `width * height`).
+#[derive(Clone, Debug)]
+pub struct Sprite {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    u_min: f32,
+    u_max: f32,
+    v_min: f32,
+    v_max: f32,
+    pub frames: Vec<Vec<u32>>,
+    /// The `.mcmeta` animation's frame list (indices into `frames`), empty when it plays them in order.
+    pub frame_order: Vec<usize>,
+}
+
+impl Sprite {
+    /// `TextureAtlasSprite.init(u, v, x, y, rotated)`.
+    fn init(&mut self, atlas_w: i32, atlas_h: i32, x: i32, y: i32) {
+        self.x = x;
+        self.y = y;
+        let var6 = 0.01f32 / atlas_w as f32;
+        let var7 = 0.01f32 / atlas_h as f32;
+        self.u_min = x as f32 / atlas_w as f32 + var6;
+        self.u_max = (x + self.width) as f32 / atlas_w as f32 - var6;
+        self.v_min = y as f32 / atlas_h as f32 + var7;
+        self.v_max = (y + self.height) as f32 / atlas_h as f32 - var7;
+    }
+
+    pub fn u_min(&self) -> f32 {
+        self.u_min
+    }
+
+    pub fn u_max(&self) -> f32 {
+        self.u_max
+    }
+
+    pub fn v_min(&self) -> f32 {
+        self.v_min
+    }
+
+    pub fn v_max(&self) -> f32 {
+        self.v_max
+    }
+
+    /// `getU(delta)`: `uMin + (uMax - uMin) * (float) delta / 16`.
+    pub fn get_u(&self, delta: f64) -> f32 {
+        let var3 = self.u_max - self.u_min;
+        self.u_min + var3 * delta as f32 / 16.0
+    }
+
+    /// `getV(delta)`.
+    pub fn get_v(&self, delta: f64) -> f32 {
+        let var3 = self.v_max - self.v_min;
+        self.v_min + var3 * (delta as f32 / 16.0)
+    }
+
+    /// The frame the animation shows at tick `anim` (the scene oracle pins `activeFrame = anim % frames`).
+    pub fn frame_at(&self, anim: i32) -> &[u32] {
+        let count = if self.frame_order.is_empty() { self.frames.len() } else { self.frame_order.len() };
+        let want = (anim.rem_euclid(count.max(1) as i32)) as usize;
+        let idx = if self.frame_order.is_empty() { want } else { self.frame_order[want] };
+        &self.frames[idx.min(self.frames.len() - 1)]
+    }
+
+    pub fn is_animated(&self) -> bool {
+        self.frames.len() > 1
+    }
+}
+
+/// `Stitcher.Holder`: a sprite waiting to be placed (all 1.6.4 block sprites are square, so never rotated).
+struct Holder {
+    index: usize,
+    width: i32,
+    height: i32,
+    rotated: bool,
+}
+
+impl Holder {
+    fn width(&self) -> i32 {
+        if self.rotated { self.height } else { self.width }
+    }
+
+    fn height(&self) -> i32 {
+        if self.rotated { self.width } else { self.height }
+    }
+}
+
+/// `Stitcher.Region`.
+struct Region {
+    origin_x: i32,
+    origin_y: i32,
+    width: i32,
+    height: i32,
+    sub_slots: Option<Vec<Region>>,
+    sprite: Option<usize>,
+}
+
+impl Region {
+    fn new(origin_x: i32, origin_y: i32, width: i32, height: i32) -> Self {
+        Self { origin_x, origin_y, width, height, sub_slots: None, sprite: None }
+    }
+
+    fn add(&mut self, h: &Holder) -> bool {
+        if self.sprite.is_some() {
+            return false;
+        }
+        let var2 = h.width();
+        let var3 = h.height();
+        if var2 <= self.width && var3 <= self.height {
+            if var2 == self.width && var3 == self.height {
+                self.sprite = Some(h.index);
+                return true;
+            }
+            if self.sub_slots.is_none() {
+                let mut subs = vec![Region::new(self.origin_x, self.origin_y, var2, var3)];
+                let var4 = self.width - var2;
+                let var5 = self.height - var3;
+                if var5 > 0 && var4 > 0 {
+                    let var6 = self.height.max(var4);
+                    let var7 = self.width.max(var5);
+                    if var6 >= var7 {
+                        subs.push(Region::new(self.origin_x, self.origin_y + var3, var2, var5));
+                        subs.push(Region::new(self.origin_x + var2, self.origin_y, var4, self.height));
+                    } else {
+                        subs.push(Region::new(self.origin_x + var2, self.origin_y, var4, var3));
+                        subs.push(Region::new(self.origin_x, self.origin_y + var3, self.width, var5));
+                    }
+                } else if var4 == 0 {
+                    subs.push(Region::new(self.origin_x, self.origin_y + var3, var2, var5));
+                } else if var5 == 0 {
+                    subs.push(Region::new(self.origin_x + var2, self.origin_y, var4, var3));
+                }
+                self.sub_slots = Some(subs);
+            }
+            for r in self.sub_slots.as_mut().unwrap() {
+                if r.add(h) {
+                    return true;
+                }
+            }
+            false
+        } else {
+            false
+        }
+    }
+
+    fn collect<'a>(&'a self, out: &mut Vec<&'a Region>) {
+        if self.sprite.is_some() {
+            out.push(self);
+        } else if let Some(subs) = &self.sub_slots {
+            for r in subs {
+                r.collect(out);
+            }
+        }
+    }
+}
+
+/// `Stitcher(maxWidth, maxHeight, updateSize = true)`.
+struct Stitcher {
+    regions: Vec<Region>,
+    width: i32,
+    height: i32,
+    max_width: i32,
+    max_height: i32,
+}
+
+fn smallest_encompassing_power_of_two(x: i32) -> i32 {
+    let mut v = x - 1;
+    v |= v >> 1;
+    v |= v >> 2;
+    v |= v >> 4;
+    v |= v >> 8;
+    v |= v >> 16;
+    v + 1
+}
+
+impl Stitcher {
+    fn add_sprite(&mut self, h: &mut Holder) -> bool {
+        for i in 0..self.regions.len() {
+            if self.regions[i].add(h) {
+                return true;
+            }
+            h.rotated = !h.rotated;
+            if self.regions[i].add(h) {
+                return true;
+            }
+            h.rotated = !h.rotated;
+        }
+        self.expand(h)
+    }
+
+    fn expand(&mut self, h: &mut Holder) -> bool {
+        let var2 = h.height().min(h.width());
+        let var3 = self.width == 0 && self.height == 0;
+        let var5 = smallest_encompassing_power_of_two(self.width);
+        let var6 = smallest_encompassing_power_of_two(self.height);
+        let var7 = smallest_encompassing_power_of_two(self.width + var2);
+        let var8 = smallest_encompassing_power_of_two(self.height + var2);
+        let var9 = var7 <= self.max_width;
+        let var10 = var8 <= self.max_height;
+        if !var9 && !var10 {
+            return false;
+        }
+        let var11 = h.height().max(h.width());
+        if var3 && !var9 && smallest_encompassing_power_of_two(self.height + var11) > self.max_height {
+            return false;
+        }
+        let var12 = var5 != var7;
+        let var13 = var6 != var8;
+        let var4 = if var12 ^ var13 { var12 && var9 } else { var9 && var5 <= var6 };
+        let mut region;
+        if var4 {
+            if h.width() > h.height() {
+                h.rotated = !h.rotated;
+            }
+            if self.height == 0 {
+                self.height = h.height();
+            }
+            region = Region::new(self.width, 0, h.width(), self.height);
+            self.width += h.width();
+        } else {
+            region = Region::new(0, self.height, self.width, h.height());
+            self.height += h.height();
+        }
+        region.add(h);
+        self.regions.push(region);
+        true
+    }
+}
+
+/// The stitched block atlas.
+pub struct Atlas {
+    pub width: i32,
+    pub height: i32,
+    pub sprites: Vec<Sprite>,
+    index: HashMap<String, usize>,
+    missing: usize,
+}
+
+/// `TextureUtil.MISSING_DATA`: the 16 x 16 magenta and black checkerboard.
+fn missing_frame() -> Vec<u32> {
+    let mut v = vec![0u32; 256];
+    for (i, p) in v.iter_mut().enumerate() {
+        let (x, y) = (i % 16, i / 16);
+        *p = if (x < 8) == (y < 8) { 0xFFF800F8 } else { 0xFF000000 };
+    }
+    v
+}
+
+impl Atlas {
+    /// Loads and stitches the sprites of `ATLAS_SPRITES` from the resources (`TextureAtlas.loadAndStitch`); a
+    /// sprite that cannot be read becomes `missingno`.
+    pub fn stitch(res: &mut crate::resources::Resources, max_size: i32) -> Atlas {
+        let mut sprites: Vec<Sprite> = Vec::new();
+        for name in ATLAS_SPRITES {
+            let bytes = res.get(&format!("textures/blocks/{name}.png")).ok();
+            let img = bytes.and_then(|b| Image::decode_png(&b).ok());
+            let Some(img) = img else { continue };
+            let w = img.width as i32;
+            let frames_n = (img.height as i32 / w).max(1);
+            let mut frames = Vec::with_capacity(frames_n as usize);
+            for f in 0..frames_n {
+                let mut px = Vec::with_capacity((w * w) as usize);
+                for y in 0..w {
+                    for x in 0..w {
+                        px.push(img.argb(x as u32, (f * w + y) as u32));
+                    }
+                }
+                frames.push(px);
+            }
+            let frame_order = res
+                .get(&format!("textures/blocks/{name}.png.mcmeta"))
+                .ok()
+                .and_then(|m| serde_json::from_slice::<serde_json::Value>(&m).ok())
+                .and_then(|j| j.get("animation")?.get("frames")?.as_array().cloned())
+                .map(|a| a.iter().filter_map(|e| e.as_u64().or_else(|| e.get("index")?.as_u64()).map(|v| v as usize)).collect())
+                .unwrap_or_default();
+            sprites.push(Sprite { name: name.to_string(), x: 0, y: 0, width: w, height: w, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames, frame_order });
+        }
+        sprites.push(Sprite { name: "missingno".into(), x: 0, y: 0, width: 16, height: 16, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: vec![missing_frame()], frame_order: Vec::new() });
+        let mut holders: Vec<Holder> = sprites
+            .iter()
+            .enumerate()
+            .map(|(i, s)| Holder { index: i, width: s.width, height: s.height, rotated: s.height > s.width })
+            .collect();
+        // Stitcher.Holder.compareTo: taller first, then wider, then by name
+        holders.sort_by(|a, b| {
+            if a.height() == b.height() {
+                if a.width() == b.width() {
+                    sprites[a.index].name.cmp(&sprites[b.index].name)
+                } else if a.width() < b.width() {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Less
+                }
+            } else if a.height() < b.height() {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Less
+            }
+        });
+        let mut st = Stitcher { regions: Vec::new(), width: 0, height: 0, max_width: max_size, max_height: max_size };
+        for h in holders.iter_mut() {
+            if !st.add_sprite(h) {
+                panic!("Unable to fit: {} - size: {}x{}", sprites[h.index].name, sprites[h.index].width, sprites[h.index].height);
+            }
+        }
+        let width = smallest_encompassing_power_of_two(st.width);
+        let height = smallest_encompassing_power_of_two(st.height);
+        let mut placed = Vec::new();
+        for r in &st.regions {
+            r.collect(&mut placed);
+        }
+        for r in placed {
+            let i = r.sprite.unwrap();
+            sprites[i].init(width, height, r.origin_x, r.origin_y);
+        }
+        let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
+        let missing = sprites.len() - 1;
+        Atlas { width, height, sprites, index, missing }
+    }
+
+    /// `TextureAtlas.getSprite(name)`: the sprite, or `missingno`.
+    pub fn sprite(&self, name: &str) -> &Sprite {
+        &self.sprites[self.index.get(name).copied().unwrap_or(self.missing)]
+    }
+
+    /// The `missingno` sprite.
+    pub fn missing(&self) -> &Sprite {
+        &self.sprites[self.missing]
+    }
+
+    /// The atlas image at animation tick `anim` (every animated sprite at its frame `anim % frames`).
+    pub fn image(&self, anim: i32) -> Image {
+        let (w, h) = (self.width as u32, self.height as u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for s in &self.sprites {
+            let frame = s.frame_at(anim);
+            for py in 0..s.height {
+                for px in 0..s.width {
+                    let c = frame[(py * s.width + px) as usize];
+                    let o = (((s.y + py) as u32 * w + (s.x + px) as u32) * 4) as usize;
+                    rgba[o] = (c >> 16 & 255) as u8;
+                    rgba[o + 1] = (c >> 8 & 255) as u8;
+                    rgba[o + 2] = (c & 255) as u8;
+                    rgba[o + 3] = (c >> 24 & 255) as u8;
+                }
+            }
+        }
+        Image { width: w, height: h, rgba }
+    }
+
+    /// Uploads the atlas at animation tick `anim` (nearest filtering, no mipmaps, as `TextureUtil.upload`).
+    pub fn upload(&self, anim: i32) -> Texture {
+        Texture::upload(&self.image(anim))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The stitched layout against the original client's `atlas.txt` of a scene capture (when the golden exists).
+    #[test]
+    fn layout_matches_captured_atlas() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let golden = root.join("oracle/golden/screens/plains/atlas.txt");
+        let jar = root.join("vendor-private/1.6.4/client.jar");
+        let Ok(text) = std::fs::read_to_string(&golden) else {
+            eprintln!("no atlas golden at {}: skipped", golden.display());
+            return;
+        };
+        if !jar.exists() {
+            eprintln!("no client jar: skipped");
+            return;
+        }
+        let mut res = crate::resources::Resources::open(&jar).expect("resources");
+        let atlas = Atlas::stitch(&mut res, 16384);
+        let mut lines = text.lines();
+        let size = lines.next().unwrap();
+        assert_eq!(size, format!("size {} {}", atlas.width, atlas.height));
+        let mut n = 0;
+        for l in lines {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let s = atlas.sprite(f[0]);
+            assert_eq!(s.name, f[0], "{l}: not stitched");
+            assert_eq!((s.x, s.y, s.width, s.height), (f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap()), "{l}");
+            n += 1;
+        }
+        assert_eq!(n + 0, atlas.sprites.len(), "sprite count");
+    }
+}

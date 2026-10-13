@@ -129,6 +129,29 @@ impl Net {
     /// arrows and the player itself get the player kicked).
     pub(crate) fn handle_interact_entity(&mut self, world: &mut World, idx: usize, target: i32, action: i32) {
         let eid = self.players[idx].eid;
+        // a part of an ender dragon: its network id follows the dragon's own (`ServerWorld.entitiesById` holds the parts)
+        let part = world.entity_order.iter().copied().find_map(|id| match world.entity_map.get(&id) {
+            Some(Entity::PathMob(m)) if m.kind == mc_core::entity::MobKind::EnderDragon && (m.base.network_id + 1..=m.base.network_id + 7).contains(&target) => {
+                Some((id, (target - m.base.network_id - 1) as usize))
+            }
+            _ => None,
+        });
+        if let Some((did, k)) = part {
+            let (px, py, pz) = Self::player_pos(world, eid);
+            let Some((_, (tx, ty, tz))) = mc_core::world::dragon_part_shape(world, mc_core::world::dragon_part_id(did, k)) else { return };
+            let sees = world.ray_trace((px, py + 1.62f32 as f64, pz), (tx, ty, tz)).is_none();
+            let range = if sees { 36.0 } else { 9.0 };
+            let (dx, dy, dz) = (px - tx, py - ty, pz - tz);
+            if dx * dx + dy * dy + dz * dz >= range {
+                return;
+            }
+            // (a right-click on a part does nothing)
+            if action == 1 {
+                with_player(world, eid, |w, p| w.player_attack_dragon_part(p, did, k));
+                self.drain_entity_events(world);
+            }
+            return;
+        }
         let Some(tid) = world.entity_order.iter().copied().find(|id| world.entity_map.get(id).is_some_and(|e| e.base().network_id == target)) else { return };
         let (px, py, pz) = Self::player_pos(world, eid);
         let t = &world.entity_map[&tid];
@@ -480,6 +503,15 @@ impl Net {
                         assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none()), "throwing with a menu open is not ported");
                         self.send_menu_contents(world, idx);
                     }
+                }
+            } else if id == 381 {
+                // EnderEyeItem.startUsing (D163), then ServerPlayerInteractionManager.useItem: a changed stack is stored and,
+                // with no item in use, the player's menu is sent again
+                let used = with_player(world, eid, |w, p| w.player_use_ender_eye(p));
+                self.drain_entity_events(world);
+                if used {
+                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "throwing an eye with a menu open or an item in use is not ported");
+                    self.send_menu_contents(world, idx);
                 }
             } else if splash {
                 // PotionItem.startUsing (a splash potion): the stack, the sound, the PotionEntity; then

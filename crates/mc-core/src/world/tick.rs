@@ -419,6 +419,10 @@ impl World {
         if self.dimension == -1 {
             return 0.5f32;
         }
+        // TheEndDimension.getTimeOfDay: always 0
+        if self.dimension == 1 {
+            return 0.0f32;
+        }
         let t = (self.day_time % 24000) as i32;
         let mut f = (t as f32 + tick_delta) / 24000.0 - 0.25;
         if f < 0.0 {

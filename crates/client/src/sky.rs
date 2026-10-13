@@ -1,0 +1,389 @@
+#![allow(clippy::manual_clamp)] // vanilla comparison chains, kept (NaN semantics differ from clamp)
+//! The world's sky state as the renderer reads it (`World.getTimeOfDay`, `calculateAmbientLight`, `getSkyColor`,
+//! `getFogColor`, `getCloudColor`, `getStarBrightness`, `Dimension.getSunriseColor`, `Biome.getSkyColor` with
+//! Java's `Color.HSBtoRGB`), and `GameRenderer.updateLightMap` (D155 part 2b). Float math as the original: `float`
+//! where it uses `float`, `MathHelper.cos` where it uses the table.
+
+use mc_core::math_helper;
+
+/// What the sky and fog depend on this frame: `WorldData.timeOfDay`, the rain and thunder gradients (`World.rain` /
+/// `thunder`, already interpolated by the partial tick), `World.lightningCooldown`, `World.ambientDarkness`, the
+/// dimension id, the generator (flat worlds have no fog and the horizon at 0) and the camera biome's temperature.
+#[derive(Clone, Copy, Debug)]
+pub struct SkyEnv {
+    pub day_time: i64,
+    pub rain: f32,
+    pub thunder: f32,
+    pub lightning_cooldown: i32,
+    pub ambient_darkness: i32,
+    pub dimension: i32,
+    pub flat: bool,
+    pub temperature: f32,
+}
+
+impl Default for SkyEnv {
+    fn default() -> Self {
+        Self { day_time: 6000, rain: 0.0, thunder: 0.0, lightning_cooldown: 0, ambient_darkness: 0, dimension: 0, flat: false, temperature: 0.8 }
+    }
+}
+
+/// `Dimension.initBrightnessTable`: ambient light 0 in the overworld and the End, 0.1 in the Nether.
+pub fn brightness_table(dimension: i32) -> [f32; 16] {
+    let ambient: f32 = if dimension == -1 { 0.1 } else { 0.0 };
+    let mut t = [0f32; 16];
+    for (i, v) in t.iter_mut().enumerate() {
+        let f = 1.0f32 - i as f32 / 15.0f32;
+        *v = (1.0 - f) / (f * 3.0 + 1.0) * (1.0 - ambient) + ambient;
+    }
+    t
+}
+
+/// `java.awt.Color.HSBtoRGB` (OpenJDK).
+pub fn hsb_to_rgb(hue: f32, saturation: f32, brightness: f32) -> i32 {
+    let (r, g, b);
+    if saturation == 0.0 {
+        let v = (brightness * 255.0 + 0.5) as i32;
+        r = v;
+        g = v;
+        b = v;
+    } else {
+        let h = (hue - hue.floor()) * 6.0;
+        let f = h - h.floor();
+        let p = brightness * (1.0 - saturation);
+        let q = brightness * (1.0 - saturation * f);
+        let t = brightness * (1.0 - saturation * (1.0 - f));
+        let c = |v: f32| (v * 255.0 + 0.5) as i32;
+        let (rr, gg, bb) = match h as i32 {
+            0 => (brightness, t, p),
+            1 => (q, brightness, p),
+            2 => (p, brightness, t),
+            3 => (p, q, brightness),
+            4 => (t, p, brightness),
+            5 => (brightness, p, q),
+            _ => (0.0, 0.0, 0.0),
+        };
+        r = c(rr);
+        g = c(gg);
+        b = c(bb);
+    }
+    (0xff000000u32 as i32) | (r << 16) | (g << 8) | b
+}
+
+/// `Biome.getSkyColor(temperature)` (the End overrides it with black).
+pub fn biome_sky_color(temperature: f32, dimension: i32) -> i32 {
+    if dimension == 1 {
+        return 0;
+    }
+    let mut t = temperature / 3.0;
+    if t < -1.0 {
+        t = -1.0;
+    }
+    if t > 1.0 {
+        t = 1.0;
+    }
+    hsb_to_rgb(0.62222224 - t * 0.05, 0.5 + t * 0.1, 1.0)
+}
+
+impl SkyEnv {
+    /// `Dimension.getTimeOfDay(time, tickDelta)`.
+    pub fn time_of_day(&self, tick_delta: f32) -> f32 {
+        let var4 = (self.day_time % 24000) as i32;
+        let mut var5 = (var4 as f32 + tick_delta) / 24000.0 - 0.25;
+        if var5 < 0.0 {
+            var5 += 1.0;
+        }
+        if var5 > 1.0 {
+            var5 -= 1.0;
+        }
+        let var6 = var5;
+        var5 = 1.0 - ((mc_jvm::strict_trig::cos(var5 as f64 * std::f64::consts::PI) + 1.0) / 2.0) as f32;
+        var6 + (var5 - var6) / 3.0
+    }
+
+    /// `Dimension.getMoonPhase(time)`.
+    pub fn moon_phase(&self) -> i32 {
+        ((self.day_time / 24000) % 8) as i32
+    }
+
+    /// `World.getSunAngle(tickDelta)`.
+    pub fn sun_angle(&self, tick_delta: f32) -> f32 {
+        self.time_of_day(tick_delta) * std::f32::consts::PI * 2.0
+    }
+
+    /// `World.calculateAmbientLight(tickDelta)`.
+    pub fn ambient_light(&self, tick_delta: f32) -> f32 {
+        let t = self.time_of_day(tick_delta);
+        let mut v = 1.0 - (math_helper::cos(t * std::f32::consts::PI * 2.0) * 2.0 + 0.2);
+        if v < 0.0 {
+            v = 0.0;
+        }
+        if v > 1.0 {
+            v = 1.0;
+        }
+        v = 1.0 - v;
+        v = (v as f64 * (1.0 - (self.rain * 5.0 / 16.0) as f64)) as f32;
+        v = (v as f64 * (1.0 - (self.thunder * 5.0 / 16.0) as f64)) as f32;
+        v * 0.8 + 0.2
+    }
+
+    /// `World.getSkyColor(entity, tickDelta)` for the camera's biome.
+    pub fn sky_color(&self, tick_delta: f32) -> [f32; 3] {
+        let t = self.time_of_day(tick_delta);
+        let mut var4 = math_helper::cos(t * std::f32::consts::PI * 2.0) * 2.0 + 0.5;
+        if var4 < 0.0 {
+            var4 = 0.0;
+        }
+        if var4 > 1.0 {
+            var4 = 1.0;
+        }
+        let c = biome_sky_color(self.temperature, self.dimension);
+        let var10 = (c >> 16 & 0xFF) as f32 / 255.0;
+        let var11 = (c >> 8 & 0xFF) as f32 / 255.0;
+        let var12 = (c & 0xFF) as f32 / 255.0;
+        let mut r = var10 * var4;
+        let mut g = var11 * var4;
+        let mut b = var12 * var4;
+        let rain = self.rain;
+        if rain > 0.0 {
+            let lum = (r * 0.3 + g * 0.59 + b * 0.11) * 0.6;
+            let k = 1.0 - rain * 0.75;
+            r = r * k + lum * (1.0 - k);
+            g = g * k + lum * (1.0 - k);
+            b = b * k + lum * (1.0 - k);
+        }
+        let thunder = self.thunder;
+        if thunder > 0.0 {
+            let lum = (r * 0.3 + g * 0.59 + b * 0.11) * 0.2;
+            let k = 1.0 - thunder * 0.75;
+            r = r * k + lum * (1.0 - k);
+            g = g * k + lum * (1.0 - k);
+            b = b * k + lum * (1.0 - k);
+        }
+        if self.lightning_cooldown > 0 {
+            let mut f = self.lightning_cooldown as f32 - tick_delta;
+            if f > 1.0 {
+                f = 1.0;
+            }
+            f *= 0.45;
+            r = r * (1.0 - f) + 0.8 * f;
+            g = g * (1.0 - f) + 0.8 * f;
+            b = b * (1.0 - f) + 1.0 * f;
+        }
+        [r, g, b]
+    }
+
+    /// `World.getFogColor(tickDelta)` -> `Dimension.getFogColor(timeOfDay, tickDelta)` (the Nether: constant).
+    pub fn fog_color(&self, tick_delta: f32) -> [f32; 3] {
+        if self.dimension == -1 {
+            return [0.2, 0.03, 0.03];
+        }
+        if self.dimension == 1 {
+            // TheEndDimension.getFogColor: a constant tint
+            let mut var3 = math_helper::cos(self.time_of_day(tick_delta) * std::f32::consts::PI * 2.0) * 2.0 + 0.5;
+            var3 = var3.clamp(0.0, 1.0);
+            let (mut r, mut g, mut b) = (0.627451f32, 0.5019608f32, 0.627451f32);
+            r *= var3 * 0.0 + 0.15;
+            g *= var3 * 0.0 + 0.15;
+            b *= var3 * 0.0 + 0.15;
+            return [r, g, b];
+        }
+        let mut var3 = math_helper::cos(self.time_of_day(tick_delta) * std::f32::consts::PI * 2.0) * 2.0 + 0.5;
+        if var3 < 0.0 {
+            var3 = 0.0;
+        }
+        if var3 > 1.0 {
+            var3 = 1.0;
+        }
+        let (mut r, mut g, mut b) = (0.7529412f32, 0.84705883f32, 1.0f32);
+        r *= var3 * 0.94 + 0.06;
+        g *= var3 * 0.94 + 0.06;
+        b *= var3 * 0.91 + 0.09;
+        [r, g, b]
+    }
+
+    /// `World.getCloudColor(tickDelta)` (`cloudColor` is white).
+    pub fn cloud_color(&self, tick_delta: f32) -> [f32; 3] {
+        let t = self.time_of_day(tick_delta);
+        let mut var3 = math_helper::cos(t * std::f32::consts::PI * 2.0) * 2.0 + 0.5;
+        if var3 < 0.0 {
+            var3 = 0.0;
+        }
+        if var3 > 1.0 {
+            var3 = 1.0;
+        }
+        let (mut var4, mut var5, mut var6) = (1.0f32, 1.0f32, 1.0f32);
+        let rain = self.rain;
+        if rain > 0.0 {
+            let lum = (var4 * 0.3 + var5 * 0.59 + var6 * 0.11) * 0.6;
+            let k = 1.0 - rain * 0.95;
+            var4 = var4 * k + lum * (1.0 - k);
+            var5 = var5 * k + lum * (1.0 - k);
+            var6 = var6 * k + lum * (1.0 - k);
+        }
+        let mut r = var4 * (var3 * 0.9 + 0.1);
+        let mut g = var5 * (var3 * 0.9 + 0.1);
+        let mut b = var6 * (var3 * 0.85 + 0.15);
+        let thunder = self.thunder;
+        if thunder > 0.0 {
+            let lum = (r * 0.3 + g * 0.59 + b * 0.11) * 0.2;
+            let k = 1.0 - thunder * 0.95;
+            r = r * k + lum * (1.0 - k);
+            g = g * k + lum * (1.0 - k);
+            b = b * k + lum * (1.0 - k);
+        }
+        [r, g, b]
+    }
+
+    /// `Dimension.getSunriseColor(timeOfDay, tickDelta)`: r, g, b, alpha around sunrise and sunset, else None.
+    pub fn sunrise_color(&self, tick_delta: f32) -> Option<[f32; 4]> {
+        if self.dimension != 0 {
+            return None;
+        }
+        let var3 = 0.4f32;
+        let var4 = math_helper::cos(self.time_of_day(tick_delta) * std::f32::consts::PI * 2.0) - 0.0;
+        let var5 = -0.0f32;
+        if var4 >= var5 - var3 && var4 <= var5 + var3 {
+            let var6 = (var4 - var5) / var3 * 0.5 + 0.5;
+            let mut var7 = 1.0 - (1.0 - math_helper::sin(var6 * std::f32::consts::PI)) * 0.99;
+            var7 *= var7;
+            Some([var6 * 0.3 + 0.7, var6 * var6 * 0.7 + 0.2, var6 * var6 * 0.0 + 0.2, var7])
+        } else {
+            None
+        }
+    }
+
+    /// `World.getStarBrightness(tickDelta)`.
+    pub fn star_brightness(&self, tick_delta: f32) -> f32 {
+        let t = self.time_of_day(tick_delta);
+        let mut v = 1.0 - (math_helper::cos(t * std::f32::consts::PI * 2.0) * 2.0 + 0.25);
+        if v < 0.0 {
+            v = 0.0;
+        }
+        if v > 1.0 {
+            v = 1.0;
+        }
+        v * v * 0.5
+    }
+
+    /// `World.getHorizonHeight()`.
+    pub fn horizon_height(&self) -> f64 {
+        if self.flat { 0.0 } else { 63.0 }
+    }
+
+    /// `GameRenderer.updateLightMap(tickDelta)` with the torch flicker, boss-bar darkness and night vision given
+    /// (the scenes pin the flicker to 0): the 256 ARGB pixels, block light along x, sky light along y.
+    pub fn light_map(&self, gamma: f32, flicker: f32, sky_darkness: f32, night_vision: Option<f32>) -> [u32; 256] {
+        let table = brightness_table(self.dimension);
+        let ambient = self.ambient_light(1.0);
+        let mut pixels = [0u32; 256];
+        for (var3, px) in pixels.iter_mut().enumerate() {
+            let var4 = ambient * 0.95 + 0.05;
+            let mut var5 = table[var3 / 16] * var4;
+            let var6 = table[var3 % 16] * (flicker * 0.1 + 1.5);
+            if self.lightning_cooldown > 0 {
+                var5 = table[var3 / 16];
+            }
+            let var7 = var5 * (ambient * 0.65 + 0.35);
+            let var8 = var5 * (ambient * 0.65 + 0.35);
+            let var9 = var5;
+            let var10 = var6;
+            let var11 = var6 * ((var6 * 0.6 + 0.4) * 0.6 + 0.4);
+            let var12 = var6 * (var6 * var6 * 0.6 + 0.4);
+            let mut var13 = var7 + var10;
+            let mut var14 = var8 + var11;
+            let mut var15 = var9 + var12;
+            let mut var24 = var13 * 0.96 + 0.03;
+            let mut var27 = var14 * 0.96 + 0.03;
+            let mut var30 = var15 * 0.96 + 0.03;
+            if sky_darkness > 0.0 {
+                let var16 = sky_darkness;
+                var24 = var24 * (1.0 - var16) + var24 * 0.7 * var16;
+                var27 = var27 * (1.0 - var16) + var27 * 0.6 * var16;
+                var30 = var30 * (1.0 - var16) + var30 * 0.6 * var16;
+            }
+            if self.dimension == 1 {
+                var24 = 0.22 + var10 * 0.75;
+                var27 = 0.28 + var11 * 0.75;
+                var30 = 0.25 + var12 * 0.75;
+            }
+            if let Some(var33) = night_vision {
+                let mut var17 = 1.0 / var24;
+                if var17 > 1.0 / var27 {
+                    var17 = 1.0 / var27;
+                }
+                if var17 > 1.0 / var30 {
+                    var17 = 1.0 / var30;
+                }
+                var24 = var24 * (1.0 - var33) + var24 * var17 * var33;
+                var27 = var27 * (1.0 - var33) + var27 * var17 * var33;
+                var30 = var30 * (1.0 - var33) + var30 * var17 * var33;
+            }
+            if var24 > 1.0 {
+                var24 = 1.0;
+            }
+            if var27 > 1.0 {
+                var27 = 1.0;
+            }
+            if var30 > 1.0 {
+                var30 = 1.0;
+            }
+            let var34 = gamma;
+            let mut var35 = 1.0 - var24;
+            let mut var18 = 1.0 - var27;
+            let mut var19 = 1.0 - var30;
+            var35 = 1.0 - var35 * var35 * var35 * var35;
+            var18 = 1.0 - var18 * var18 * var18 * var18;
+            var19 = 1.0 - var19 * var19 * var19 * var19;
+            var13 = var24 * (1.0 - var34) + var35 * var34;
+            var14 = var27 * (1.0 - var34) + var18 * var34;
+            var15 = var30 * (1.0 - var34) + var19 * var34;
+            let mut var26 = var13 * 0.96 + 0.03;
+            let mut var29 = var14 * 0.96 + 0.03;
+            let mut var32 = var15 * 0.96 + 0.03;
+            if var26 > 1.0 {
+                var26 = 1.0;
+            }
+            if var29 > 1.0 {
+                var29 = 1.0;
+            }
+            if var32 > 1.0 {
+                var32 = 1.0;
+            }
+            if var26 < 0.0 {
+                var26 = 0.0;
+            }
+            if var29 < 0.0 {
+                var29 = 0.0;
+            }
+            if var32 < 0.0 {
+                var32 = 0.0;
+            }
+            let var21 = (var26 * 255.0) as i32;
+            let var22 = (var29 * 255.0) as i32;
+            let var23 = (var32 * 255.0) as i32;
+            *px = 255u32 << 24 | (var21 as u32) << 16 | (var22 as u32) << 8 | var23 as u32;
+        }
+        pixels
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hsb_matches_java() {
+        // Color.getHSBColor(0.62222224F - t / 3 * 0.05F, 0.5F + t / 3 * 0.1F, 1.0F).getRGB() run on JDK 8
+        for (t, c) in [(0.8, 0x79a7ff), (0.5, 0x7ba5ff), (0.2, 0x7ea3ff), (0.05, 0x7fa2ff), (2.0, 0x6fb2ff), (0.95, 0x77a8ff), (0.25, 0x7da3ff), (0.7, 0x7aa6ff), (1.2, 0x75abff), (0.0, 0x80a1ff)] {
+            assert_eq!(biome_sky_color(t, 0) & 0xFFFFFF, c, "temperature {t}");
+        }
+        assert_eq!(hsb_to_rgb(0.0, 0.0, 1.0) & 0xFFFFFF, 0xFFFFFF);
+    }
+
+    #[test]
+    fn noon_time_of_day() {
+        let e = SkyEnv { day_time: 6000, ..Default::default() };
+        assert_eq!(e.time_of_day(0.0), 0.0);
+        assert_eq!(e.ambient_light(1.0), 1.0);
+    }
+}

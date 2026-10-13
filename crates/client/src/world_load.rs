@@ -38,6 +38,8 @@ pub struct LoadedWorld {
     pub colors: Option<std::sync::Arc<crate::render_world::Colormaps>>,
     /// `fancy graphics` as the meshes were built.
     pub fancy: bool,
+    /// The sky state of a world that has no live simulation (a scene): the saved day time, weather and dimension.
+    pub sky: crate::sky::SkyEnv,
 }
 
 pub enum Progress {
@@ -189,6 +191,7 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
         world: Some(SendWorld(Box::new(live))),
         colors: None,
         fancy: true,
+        sky: Default::default(),
     })
 }
 
@@ -300,5 +303,16 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
         world,
         colors: None,
         fancy: true,
+        // the gradients a long-standing weather has reached on the client (`World.tickWeather`: 0.01 per tick)
+        sky: crate::sky::SkyEnv {
+            day_time: d.day_time,
+            rain: if d.raining { 1.0 } else { 0.0 },
+            thunder: if d.raining && d.thundering { 1.0 } else { 0.0 },
+            lightning_cooldown: 0,
+            ambient_darkness: 0,
+            dimension: d.dimension,
+            flat: gen_name.eq_ignore_ascii_case("flat"),
+            temperature: 0.8,
+        },
     })
 }

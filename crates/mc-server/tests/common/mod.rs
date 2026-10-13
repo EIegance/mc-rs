@@ -6,6 +6,8 @@ use mc_server::Server;
 
 #[allow(dead_code)]
 pub mod nether;
+#[allow(dead_code)]
+pub mod end;
 
 pub const TICK_LCG: i32 = 0x5DEECE6;
 pub const TICK_SOUND_COOLDOWN: i32 = 300;
@@ -199,6 +201,7 @@ pub fn compare_estates_op(records: &[Record], world: &mc_core::world::World, t: 
             Entity::Arrow(a) => (a.pitch, None),
             Entity::Thrown(a) => (a.pitch, None),
             Entity::Fireball(a) => (a.pitch, None),
+            Entity::EnderEye(a) => (a.pitch, None),
             Entity::Minecart(a) => (a.pitch, None),
             Entity::Boat(a) => (a.pitch, None),
             Entity::Firework(a) => (a.pitch, None),

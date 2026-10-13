@@ -177,6 +177,15 @@ impl World {
     /// `player_tick_player`; with a `WalkInput` the player is driven as the client's `InputClientPlayerEntity` does
     /// (D127): the sneaking offset and the flying climb before `mobTick`, the input as `aiTick` leaves it.
     pub(super) fn player_tick_with(&mut self, p: &mut PlayerEntity, input: Option<super::WalkInput>) {
+        let start = self.player_tick_first(p, input.as_ref());
+        self.player_tick_rest(p, start, input.as_ref());
+    }
+
+    /// The first part of [`World::player_tick_player`]: `PlayerEntity.tick` up to and including the movement `LivingEntity.tick`
+    /// makes (`mobTick`'s travel). A player that touched an end portal block in it has `end_portal_hit` set: the server then
+    /// changes its dimension, and the rest of the tick ([`World::player_tick_rest`]) runs in the destination. Returns where the
+    /// player stood before the movement.
+    pub fn player_tick_first(&mut self, p: &mut PlayerEntity, input: Option<&super::WalkInput>) -> (f64, f64, f64) {
         // PlayerEntity.tick: the item in use (the selected stack is still it: the slot and the item)
         if let Some(slot) = p.item_in_use {
             let same = p.selected_slot as usize == slot && p.inventory.items[slot].is_some();
@@ -243,7 +252,7 @@ impl World {
                 p.last_equipment[slot] = cur.map(|c| c.copy());
             }
         }
-        if let Some(i) = &input {
+        if let Some(i) = input {
             Self::walk_prelude(p, i);
         }
         if p.pressed_jump_twice_timer > 0 {
@@ -261,7 +270,7 @@ impl World {
         self.living_mob_tick_pt(&mut p.base, &mut p.living, Some(travel), |_w, e, l| {
             // PlayerEntity.aiTick: LivingEntity.aiTick (farFromPlayerTicks++), then updateArmSwing (duration 6)
             l.far_from_player_ticks += 1;
-            if let Some(i) = &input {
+            if let Some(i) = input {
                 // InputClientPlayerEntity.aiTick: the input
                 l.sideways_speed = i.strafe;
                 l.forward_speed = i.forward;
@@ -280,6 +289,12 @@ impl World {
             l.attack_animation_progress = *arm_ticks as f32 / duration as f32;
             l.head_yaw = e.yaw;
         });
+        (x0, y0, z0)
+    }
+
+    /// The rest of [`World::player_tick_player`] after the movement (see [`World::player_tick_first`]).
+    pub fn player_tick_rest(&mut self, p: &mut PlayerEntity, start: (f64, f64, f64), input: Option<&super::WalkInput>) {
+        let (x0, y0, z0) = start;
         self.player_drain_hazards(p);
         // PlayerEntity.jump: the fatigue (the jump cooldown was set to 10 by it)
         if p.living.jumping_cooldown == 10 && p.living.jumping {

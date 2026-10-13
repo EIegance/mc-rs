@@ -57,7 +57,15 @@ impl World {
         }
         let (vx, vy, vz) = (o.base.velocity_x, o.base.velocity_y, o.base.velocity_z);
         let (damage, fizz) = self.move_entity(&mut o.base, vx, vy, vz, false);
-        for _ in damage {
+        for op in damage {
+            if op == crate::entity::HazardOp::EndPortal {
+                // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): in the End the orb goes to the overworld's spawn
+                // (the rest of this object's tick is thrown away); in the overworld to the End (not ported)
+                assert!(self.dimension == 1, "an experience orb entering the End is not ported");
+                self.pending_transfers.push((Entity::XpOrb(o.clone()), 0));
+                o.base.removed = true;
+                return;
+            }
             super::items::small_take_damage(&mut o.base, &mut o.health, 1.0);
         }
         if fizz {
@@ -95,6 +103,9 @@ impl World {
     fn igniter_position(&self, o: &mut XpOrbEntity, id: u64) -> (f64, f64, f64) {
         if let Some(Entity::Player(p)) = self.entity_map.get(&id) {
             o.igniter_pos = (p.base.x, p.base.y, p.base.z);
+        } else if let Some(&pos) = self.removed_positions.get(&id) {
+            // (the object of a player that is gone: where it was, or where the server last teleported it)
+            o.igniter_pos = pos;
         }
         o.igniter_pos
     }

@@ -73,6 +73,11 @@ impl World {
         }
     }
 
+    /// Where the object of the removed entity `id` stands now (a respawned player's old object is moved by the new one's teleport).
+    pub fn set_ghost_position(&mut self, id: u64, pos: (f64, f64, f64)) {
+        self.removed_positions.insert(id, pos);
+    }
+
     /// `World.addEntity`: dropped where its chunk is not loaded; else added to its chunk's section list, then the
     /// entity list. An item entity then gets what vanilla leaves to `Math.random` and its unseeded `Random` pinned as
     /// the oracle does (ServerProbe.ItemPinner): the k-th item's yaw and x / z velocity from `new Random(9000 + k)`,
@@ -85,12 +90,20 @@ impl World {
     pub fn add_entity_id(&mut self, mut e: Entity) -> Option<u64> {
         // the entity was constructed (its own Random took the next seed) whether or not adding succeeds
         self.entity_randoms += 1;
+        // (an ender dragon's seven parts are entities too: seven more Randoms and network ids, after its own)
+        let dragon_parts = matches!(&e, Entity::PathMob(m) if m.kind == crate::entity::MobKind::EnderDragon);
+        if dragon_parts {
+            self.entity_randoms += 7;
+        }
         // (`Entity.<init>`: `dimension = world.dimension.id`; a player keeps what its file said)
         if !matches!(e, Entity::Player(_)) {
             e.base_mut().dimension = self.dimension;
         }
         e.base_mut().network_id = self.next_network_id;
         self.next_network_id += 1;
+        if dragon_parts {
+            self.next_network_id += 7;
+        }
         // (a respawned player keeps its old id: the constructor still took the next one)
         if let Some(id) = self.preset_network_id.take() {
             e.base_mut().network_id = id;
@@ -161,6 +174,8 @@ impl World {
                 Entity::Bat(_) => "Bat",
                 Entity::PathMob(_) => "PathMob",
                 Entity::Player(_) => "Player",
+                Entity::EnderEye(_) => "EnderEye",
+                Entity::Crystal(_) => "Crystal",
                 Entity::Minecart(_) => "Minecart",
                 Entity::Boat(_) => "Boat",
                 Entity::Hanging(_) => "Hanging",
@@ -478,6 +493,8 @@ impl World {
                 Entity::XpOrb(o) => self.orb_tick(o),
                 Entity::Bat(b) => self.bat_tick(b),
                 Entity::PathMob(c) => self.animal_tick(c),
+                Entity::EnderEye(e) => self.ender_eye_tick(e),
+                Entity::Crystal(c) => self.crystal_tick(c),
             }
         }
         let b = e.base_mut();
@@ -538,6 +555,7 @@ impl World {
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
         // (damage does nothing to a falling block but Entity.takeDamage's markDamaged)
         let (damage, _) = self.move_entity(&mut f.base, vx, vy, vz, false);
+        assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an entity but an item or an experience orb touching an end portal block is not ported");
         if !damage.is_empty() {
             f.base.damaged = true;
         }
@@ -908,6 +926,8 @@ impl World {
                             self.brewing_collisions(x, y, z, b, &mut out);
                         } else if id == 118 {
                             self.cauldron_collisions(x, y, z, b, &mut out);
+                        } else if id == 120 {
+                            self.end_frame_collisions(x, y, z, b, &mut out);
                         } else if id > 0 && block::by_id(id).is_some() {
                             if let Some(c) = self.collision_box(id, x, y, z) {
                                 if b.intersects(&c) {
@@ -1074,7 +1094,7 @@ impl World {
             // LilyPadBlock: its bounds (it skips boats only)
             111 => Some(table(&props.shape)),
             // ChestBlock: the bounds as last set (the constructor's, or ChestBlock.updateShape from a ray trace)
-            54 | 146 => Some(table(&self.block_bounds.get(&id).copied().unwrap_or(props.shape))),
+            54 | 146 | 120 => Some(table(&self.block_bounds.get(&id).copied().unwrap_or(props.shape))),
             // bounds from updateShape state (beds, anvils, daylight sensors)
             // BedBlock: updateShape always sets the default bounds (the constructor's)
             26 => Some(table(&props.shape)),
@@ -1422,7 +1442,14 @@ impl World {
                                 self.detector_update_output_state(x, y, z, m);
                             }
                         }
-                        119 => panic!("an entity touching block 119 (onEntityCollision) is not ported"),
+                        // EndPortalBlock.onEntityCollision: changeDimension(1) for an entity with no vehicle or rider
+                        119 => {
+                            if e.portal_player {
+                                self.end_portal_hit = true;
+                            } else {
+                                damage.push(crate::entity::HazardOp::EndPortal);
+                            }
+                        }
                         77 => {} // stone button: only wooden ones (143) react
                         81 => damage.push(crate::entity::HazardOp::Cactus), // CactusBlock: takeDamage(CACTUS, 1)
                         _ => {}  // Block.onEntityCollision (TNT reacts to burning arrows only)

@@ -303,6 +303,12 @@ impl World {
                 }
             }
             Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {}
+            // EnderCrystalEntity.takeDamage: any damage (here 0) makes it explode
+            Entity::Crystal(_) => {
+                self.entity_map.insert(hid, target);
+                self.crystal_take_damage(hid);
+                return;
+            }
             // DecorationEntity.takeDamage(DamageSource.thrown(..), 0): even no damage breaks it (the thrower is the attacker)
             Entity::Hanging(h) => {
                 let creative = thrower.and_then(|t| match self.entity_map.get(&t) {
@@ -555,6 +561,7 @@ impl World {
         let mut damage = Vec::new();
         self.check_block_collisions(&mut a.base, &mut damage); // damage does nothing to an arrow
         assert!(!damage.contains(&crate::entity::HazardOp::Portal), "an arrow touching a nether portal is not ported");
+        assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an arrow touching an end portal block is not ported");
     }
 
     /// `Entity.baseTick` for an arrow (as for throwables).

@@ -682,8 +682,12 @@ pub fn populate_end(world: &mut World, cx: i32, cz: i32) {
         end_pillar(world, rnd, px, py, pz);
     }
     if x == 0 && z == 0 {
+        // EnderDragonEntity(world) (the living constructor's Math.random draws), setPositionAndAngles(0, 128, 0, nextFloat * 360, 0)
+        let mut d = world.new_animal(crate::entity::MobKind::EnderDragon, 0.0, 0.0, 0.0);
         let yaw = rnd.next_float() * 360.0f32;
         world.end_entities.push(("EnderDragon".to_string(), 0.0, 128.0, 0.0, yaw));
+        World::set_position_and_angles(&mut d.base, &mut d.living, 0.0, 128.0, 0.0, yaw, 0.0);
+        world.add_entity(crate::entity::Entity::PathMob(d));
     }
     world.source.as_mut().unwrap().decorating.remove(&biome);
     world.fall_immediately = false;
@@ -718,6 +722,8 @@ fn end_pillar(world: &mut World, rnd: &JavaRandom, x: i32, y: i32, z: i32) -> bo
         }
         by += 1;
     }
+    // EnderCrystalEntity(world), setPositionAndAngles(x + 0.5F, y + height, z + 0.5F, nextFloat * 360, 0), addEntity
+    let mut crystal = crate::entity::CrystalEntity::new(world.entity_randoms);
     let yaw = rnd.next_float() * 360.0f32;
     world.end_entities.push((
         "EnderCrystal".to_string(),
@@ -726,6 +732,8 @@ fn end_pillar(world: &mut World, rnd: &JavaRandom, x: i32, y: i32, z: i32) -> bo
         (z as f32 + 0.5f32) as f64,
         yaw,
     ));
+    crystal.place((x as f32 + 0.5f32) as f64, (y + height) as f64, (z as f32 + 0.5f32) as f64, yaw);
+    world.add_entity(crate::entity::Entity::Crystal(crystal));
     world.set_block_with_metadata(x, y + height, z, 7, 0, 2);
     true
 }

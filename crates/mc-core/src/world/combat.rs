@@ -37,7 +37,11 @@ impl World {
             if let Entity::Fireball(f) = &mut t {
                 self.player_attack_fireball(p, target, f);
             }
+            let crystal = matches!(t, Entity::Crystal(_));
             self.entity_map.insert(target, t);
+            if crystal {
+                self.player_attack_crystal(p, target);
+            }
             return;
         }
         // the ATTACK_DAMAGE attribute: base 1, the held item's modifiers (operation 0: added)

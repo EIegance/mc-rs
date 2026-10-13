@@ -10,6 +10,10 @@
 //! (the local body and other players with that name); the resource pack is looked in before the jar.
 
 mod animal_models;
+mod atlas;
+mod block_render_table;
+mod block_renderer;
+mod legacy_models;
 mod container;
 mod container_screens;
 mod creative;
@@ -35,6 +39,8 @@ mod render_world;
 mod resources;
 mod screen;
 mod skins;
+mod sky;
+mod sky_render;
 mod survival;
 mod time;
 mod timer;
@@ -741,8 +747,11 @@ impl App {
         }
         if let (Some(g), Some(s)) = (self.game.as_mut(), self.scene.as_ref()) {
             g.pin_camera(s.camera);
+            g.pin_render_ticks(s.anim);
         }
-        if let Some(g) = self.game.as_ref() {
+        // a scene is a still frame: its partial tick is 0 (SceneShot pins the timer's)
+        let partial = if self.scene.is_some() { 0.0 } else { partial };
+        if let Some(g) = self.game.as_mut() {
             g.render_world(ctx, partial);
         }
         unsafe {
@@ -853,8 +862,8 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
     }
     let num = |k: &str, d: f64| keys.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
     let chunks_file = game_dir.join("chunks.txt");
-    let chunks = std::fs::read_to_string(&chunks_file)
-        .unwrap_or_else(|e| fatal(&format!("{}: {e}", chunks_file.display())))
+    let chunks_text = std::fs::read_to_string(&chunks_file).unwrap_or_else(|e| fatal(&format!("{}: {e}", chunks_file.display())));
+    let chunks = chunks_text
         .lines()
         .filter(|l| !l.starts_with('#'))
         .filter_map(|l| {
@@ -862,10 +871,20 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
         })
         .collect();
+    // "x=spawn+N": the oracle capture resolved the camera and wrote it as "# camera x y z"
+    let resolved: Option<[f64; 3]> = chunks_text.lines().find_map(|l| {
+        let mut it = l.strip_prefix("# camera ")?.split_whitespace();
+        Some([it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?])
+    });
+    let coord = |k: &str, i: usize, d: f64| match (keys.get(k).and_then(|v| v.parse::<f64>().ok()), resolved) {
+        (Some(v), _) => v,
+        (None, Some(r)) => r[i],
+        (None, None) => d,
+    };
     worlds::SceneSpec {
         dir: game_dir.join("saves").join(keys.get("save").cloned().unwrap_or_else(|| "scene".into())),
         chunks,
-        camera: (num("x", 0.0), num("y", 64.0), num("z", 0.0), num("yaw", 0.0) as f32, num("pitch", 0.0) as f32),
+        camera: (coord("x", 0, 0.0), coord("y", 1, 64.0), coord("z", 2, 0.0), num("yaw", 0.0) as f32, num("pitch", 0.0) as f32),
         anim: num("anim", 0.0) as i32,
     }
 }

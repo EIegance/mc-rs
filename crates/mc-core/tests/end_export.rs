@@ -1,0 +1,26 @@
+//! Not a test: the Nether's side of the vanilla-export check (`tools/scripts/check_end_export.py`). With
+//! `END_EXPORT_DIR` (a world directory), `END_EXPORT_SEED` and `END_EXPORT_RADIUS` set it generates and populates
+//! the chunks -R..R of an End (the port's `TheEndChunkGenerator`) and saves them under `DIM1/region`, as the server does;
+//! the script then lets the original server load, re-save and compare them. Run with `-- --ignored`.
+
+use mc_core::world::{ChunkSource, World};
+
+#[test]
+#[ignore]
+fn export_an_end() {
+    let Ok(dir) = std::env::var("END_EXPORT_DIR") else { return };
+    let seed: i64 = std::env::var("END_EXPORT_SEED").expect("END_EXPORT_SEED").parse().expect("a seed");
+    let radius: i32 = std::env::var("END_EXPORT_RADIUS").expect("END_EXPORT_RADIUS").parse().expect("a radius");
+    let mut world = World::new(false);
+    world.dimension = 1;
+    world.source = Some(Box::new(ChunkSource::new_end(seed)));
+    world.random.set_seed(77);
+    world.storage = Some(mc_core::world::storage::RegionStorage::new(std::path::Path::new(&dir).join("DIM1")));
+    for cx in -radius..=radius {
+        for cz in -radius..=radius {
+            world.load_chunk(cx, cz);
+        }
+    }
+    world.save_all_chunks().expect("the End saves");
+    eprintln!("end export: {} chunks saved under {dir}/DIM1/region", world.loaded_chunk_count());
+}

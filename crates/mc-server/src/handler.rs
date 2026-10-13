@@ -73,7 +73,26 @@ impl Net {
             self.portal_travel(world, idx);
         }
         let eid = self.players[idx].eid;
-        with_player(world, eid, |w, p| w.player_tick_player(p));
+        // PlayerEntity.tick up to the movement; an end portal block touched in it makes the player change dimension (in the middle of
+        // `Entity.move`), and the rest of the tick runs in the End
+        let start = with_player(world, eid, |w, p| w.player_tick_first(p, None));
+        let hit = world.end_portal_hit;
+        // (only a player entering the End is stopped by the platform; one leaving it moves on as it did)
+        let arrived = hit && world.dimension == 0;
+        if hit {
+            world.end_portal_hit = false;
+            self.end_portal_travel(world, idx);
+        }
+        let eid = self.players[idx].eid;
+        if arrived {
+            // (the platform stopped the player's motion in the middle of the move; the travel step's gravity and drag follow it)
+            with_player(world, eid, |_w, p| {
+                assert!(!p.living.in_water, "an end portal entered from water is not ported");
+                p.base.velocity_y -= 0.08;
+                p.base.velocity_y *= 0.98f32 as f64;
+            });
+        }
+        with_player(world, eid, |w, p| w.player_tick_rest(p, start, None));
         // (what the player's tick made the listeners see: sounds, pickups, entities)
         self.drain_entity_events(world);
         let (health, food, saturation, xp, xp_progress, xp_level) = match &world.entity_map[&eid] {
@@ -99,6 +118,10 @@ impl Net {
     pub(crate) fn handle_player_move(&mut self, world: &mut World, idx: usize, pk: &MoveIn) {
         let eid = self.players[idx].eid;
         self.players[idx].moved = true;
+        if self.players[idx].leaving_the_end {
+            // (ServerPlayNetworkHandler.handlePlayerMove does nothing for a player leaving the End)
+            return;
+        }
         if !self.players[idx].teleported {
             let (tx, ty, tz) = self.players[idx].teleport_target;
             let d = pk.min_y - ty;
@@ -244,6 +267,16 @@ impl Net {
                 p.exhaustion = (p.exhaustion + 0.2f32).min(40.0f32);
             }
             w.player_move(p, dx, dy, dz);
+        });
+        // EndPortalBlock.onEntityCollision called changeDimension(1) in the middle of the move: the rest of the packet's handling
+        // goes on with the player in the End (`var2`, the world it started in, stays the old one)
+        let from_dim = world.dimension;
+        if world.end_portal_hit {
+            world.end_portal_hit = false;
+            self.end_portal_travel(world, idx);
+        }
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |w, p| {
             p.base.on_ground = pk.on_ground;
             w.player_movement_stats(p, dx, dy, dz);
         });
@@ -253,12 +286,23 @@ impl Net {
         };
         // (the vertical error is zeroed: `var41 > -0.5 || var41 < 0.5` is always true)
         let moved_wrongly = ex * ex + 0.0 * 0.0 + ez * ez > 0.0625 && !creative;
-        let free_after = with_player(world, eid, |w, p| {
+        let boxed = with_player(world, eid, |_w, p| {
             World::update_position_and_angles(&mut p.base, &mut p.living, nx, ny, nz, nyaw, npitch);
-            let b = p.base.shape.contract(g, g, g);
-            w.collisions_empty(&b)
+            p.base.shape.contract(g, g, g)
         });
+        // (`var2.getCollisions`: the world the handler started in)
+        let free_after = if world.dimension == from_dim {
+            world.collisions_empty(&boxed)
+        } else {
+            let cur = world.dimension;
+            self.swap_to(world, from_dim);
+            let r = world.collisions_empty(&boxed);
+            self.swap_to(world, cur);
+            r
+        };
         if free_before && (moved_wrongly || !free_after) {
+            // (the teleport target is whatever the handler last set: changeDimension's teleport moved it)
+            let (tx, ty, tz) = self.players[idx].teleport_target;
             self.handler_teleport(world, idx, tx, ty, tz, nyaw, npitch);
             return;
         }
@@ -282,6 +326,12 @@ impl Net {
             _ => unreachable!(),
         };
         with_player(world, eid, |w, p| w.player_handle_fall(p, cur_y - start_y, pk.on_ground));
+        if self.players[idx].leaving_the_end {
+            // (the entity the player had when it left: the respawn copies from it)
+            if let Some(Entity::Player(p)) = world.entity_map.get(&eid) {
+                self.players[idx].leaving_stash = Some(p.clone());
+            }
+        }
     }
 
     /// `ServerPlayNetworkHandler.disconnect(reason)`: (player.onDisconnect: no rider, not sleeping) the client is told why,

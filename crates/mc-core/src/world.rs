@@ -67,7 +67,10 @@ mod horses;
 mod fire;
 mod portal;
 mod nether_mobs;
+mod the_end;
+mod dragon;
 pub use portal::PortalSubject;
+pub use dragon::{dragon_part_id, dragon_part_of, part_shape as dragon_part_shape, DragonDamage};
 pub mod dimension;
 pub mod effects;
 pub mod pistons;
@@ -251,6 +254,8 @@ pub enum EntityEvent {
     /// `ServerWorld.explode`: an `ExplosionPacket` to every player within 64 blocks, with the destroyed blocks and that
     /// player's own velocity change (the oldest entry of [`World::explosions`]).
     Explosion,
+    /// `World.doGlobalEvent(event, x, y, z, data)`: a `WorldEventPacket` (global) to every player of the server.
+    GlobalEvent { event: i32, x: i32, y: i32, z: i32, data: i32 },
     /// `ServerPlayerEntity.openTraderMenu(villager, name)` after `villager.setCustomer(player)`: the server opens the trade
     /// menu (the player's entity id, the villager's).
     OpenTrader { player: u64, villager: u64 },
@@ -495,6 +500,11 @@ pub struct World {
     /// Set while the rest of a transferred entity's tick runs (see [`World::resume_after_portal`]): its tick goes on after
     /// the portal step, without repeating what came before it.
     pub portal_resume: bool,
+    /// `EndPortalBlock.forcePlace` (static): set while the dragon's death makes the exit portal.
+    pub end_portal_force_place: bool,
+    /// A player's `Entity.move` touched an end portal block: `changeDimension(1)` is due (the server carries it out right after
+    /// the move, as vanilla's call happens in the middle of it).
+    pub end_portal_hit: bool,
     /// How many times a projectile hit an entity (statistics for the tests).
     pub projectile_entity_hits: u32,
     /// How many times a sheep ate grass (statistics for the tests).
@@ -687,6 +697,8 @@ impl World {
             explosion_random: JavaRandom::new(0x5DEECE66D),
             pending_transfers: Vec::new(),
             portal_resume: false,
+            end_portal_force_place: false,
+            end_portal_hit: false,
             projectile_entity_hits: 0,
             grass_eaten: 0,
             ignore_furnace_removal: false,
@@ -1111,6 +1123,20 @@ impl World {
         self.feature_notify = notify;
     }
 
+    /// `World.findNearestStructure("Stronghold", x, y, z)`: the overworld generator's stronghold generator
+    /// (`findNearestPosition`); the Nether's and the End's generators know none.
+    pub fn find_nearest_stronghold(&mut self, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> {
+        let source = self.source.as_mut()?;
+        if source.nether.is_some() || source.end.is_some() {
+            return None;
+        }
+        let seed = source.seed;
+        let ChunkSource { structures, generator, .. } = &mut **source;
+        let f = structures.iter_mut().flatten().find(|f| f.kind == crate::structure::StartKind::Stronghold)?;
+        let mut ctx = crate::structure::StartContext { seed, biome_source: &mut generator.biome_source, world_random: &self.random };
+        f.find_nearest_position(&mut ctx, x, y, z)
+    }
+
     /// The structure generators' scan for a chunk (`getChunk` / `placeStructures`): their starts are created.
     fn scan_structures(source: &mut ChunkSource, world_random: &JavaRandom, cx: i32, cz: i32) {
         let seed = source.seed;
@@ -1533,6 +1559,10 @@ impl World {
         }
         if id == 54 || id == 146 {
             self.chest_on_added(id, wx, y, wz);
+        }
+        if id == 119 && !self.end_portal_force_place && self.dimension != 0 {
+            // EndPortalBlock.onAdded: outside the overworld the block removes itself (nothing places it there but the dragon)
+            panic!("an end portal block placed outside the overworld by anything but the dragon is not ported");
         }
         if id == 50 {
             self.torch_on_added(50, wx, y, wz);

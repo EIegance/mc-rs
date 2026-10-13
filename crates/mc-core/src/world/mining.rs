@@ -1290,6 +1290,7 @@ impl World {
             331 => return self.redstone_item_use_on(p, stack, x, y, z, face),
             351 => return self.dye_item_use_on(p, stack, x, y, z, face),
             259 => return self.flint_and_steel_use_on(p, stack, x, y, z, face),
+            381 => return self.ender_eye_use_on(p, stack, x, y, z, face),
             328 | 342 => return self.minecart_item_use_on(stack, x, y, z),
             321 | 389 => return self.decoration_item_use_on(p, stack, x, y, z, face),
             290..=294 => return self.hoe_use_on(p, stack, x, y, z, face),
@@ -1788,7 +1789,7 @@ pub fn use_not_ported(id: i32) -> bool {
         && !matches!(
             id,
         256..=259 | 262..=266 | 269..=271 | 273..=275 | 277..=281 | 284..=296 | 318 | 321 | 323..=324 | 328..=331 |
-        334 | 336..=343 | 345 | 347..=348 | 351..=356 | 359 | 361..=362 | 369..=372 | 376..=380 | 382 | 385 |
+        334 | 336..=343 | 345 | 347..=348 | 351..=356 | 359 | 361..=362 | 369..=372 | 376..=381 | 382 | 385 |
         388..=390 | 397 | 399 | 401..=408 | 417..=421 | 2256..=2267
             | 261 | 267 | 268 | 272 | 276 | 283 | 298..=317 | 335 | 332 | 344 | 368
         )

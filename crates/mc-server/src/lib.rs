@@ -74,6 +74,10 @@ pub struct ServerPlayer {
     pub floating_time: i32,
     /// `Entity.dimension`: which world the player's entity is in (0 the overworld, -1 the Nether).
     pub dim: i32,
+    /// `ServerPlayerEntity.leavingTheEnd`: the player went through the exit portal and waits for the credits to end (the
+    /// client's respawn request brings it back); the entity it had, as the handler left it (`respawn` copies from it).
+    pub leaving_the_end: bool,
+    pub leaving_stash: Option<Box<PlayerEntity>>,
     /// `ServerPlayerEntity`: what the client was last told (`lastHealth` ...).
     pub last_health: f32,
     pub last_hunger: i32,
@@ -118,10 +122,12 @@ pub struct Net {
     pub players: Vec<ServerPlayer>,
     pub chunk_map: ChunkMap,
     pub entity_map: tracker::EntityMap,
-    /// The dimension that is not in the server's world slot just now - the Nether while the overworld is there, and the
-    /// other way round - with its chunk map and entity tracker (which `chunk_map` / `entity_map` hold for the world in
-    /// the slot): see [`Net::swap_world`].
-    pub other: Option<Box<OtherDimension>>,
+    /// The dimensions that are not in the server's world slot just now - the Nether and the End while the overworld is
+    /// there, and so on - each with its chunk map and entity tracker (which `chunk_map` / `entity_map` hold for the world in
+    /// the slot): see [`Net::swap_to`]. Empty when the server has the overworld only.
+    pub others: Vec<Box<OtherDimension>>,
+    /// The overworld's time as it was when it last left the slot (the other dimensions read it: `DerivedWorldData`).
+    pub overworld_time: (i64, i64),
     /// A player changing dimension keeps its synced data and attribute changes across the tracker's removal and the new
     /// one's addition: set before the removal, taken by the addition.
     pub(crate) carry_tracking: bool,
@@ -188,7 +194,8 @@ impl Net {
             players: Vec::new(),
             chunk_map: ChunkMap::new(view_distance),
             entity_map: tracker::EntityMap::new(view_distance * 16 - 16),
-            other: None,
+            others: Vec::new(),
+            overworld_time: (0, 0),
             carry_tracking: false,
             carried_tracking: None,
             attr_hashes: std::collections::HashMap::new(),
@@ -206,34 +213,49 @@ impl Net {
         }
     }
 
-    /// Whether the other dimension exists (the Nether has been made).
+    /// Whether the Nether (the overworld's partner) exists.
     pub fn has_other_dimension(&self) -> bool {
-        self.other.is_some()
+        !self.others.is_empty()
     }
 
-    /// Puts the other dimension in `world`'s place (and `world` in its): the chunk map and entity tracker follow, the
-    /// statics the worlds share (counters, Randoms) carry over, the Nether's time is the overworld's. The queued events of
-    /// the world leaving are handled first. From here on `world` is the other dimension - the code that called this
+    /// Whether dimension `dim` exists (in the slot or waiting).
+    pub fn has_dimension(&self, world: &World, dim: i32) -> bool {
+        world.dimension == dim || self.others.iter().any(|o| o.world.dimension == dim)
+    }
+
+    /// Puts dimension `dim` in `world`'s place (and `world` in its): the chunk map and entity tracker follow, the
+    /// statics the worlds share (counters, Randoms) carry over, the other dimensions' time is the overworld's. The queued
+    /// events of the world leaving are handled first. From here on `world` is that dimension - the code that called this
     /// goes on in the new world, as vanilla's entity does after `changeDimension`.
-    pub fn swap_world(&mut self, world: &mut World) {
+    pub fn swap_to(&mut self, world: &mut World, dim: i32) {
         self.drain_entity_events(world);
-        let mut o = self.other.take().expect("the other dimension exists");
+        let k = self.others.iter().position(|o| o.world.dimension == dim).unwrap_or_else(|| panic!("dimension {dim} exists"));
+        let mut o = self.others.remove(k);
         o.world.put_statics(world.take_statics());
+        if world.dimension == 0 {
+            self.overworld_time = (world.time, world.day_time);
+        }
         std::mem::swap(world, &mut o.world);
         std::mem::swap(&mut self.chunk_map, &mut o.chunk_map);
         std::mem::swap(&mut self.entity_map, &mut o.entity_map);
         if world.dimension != 0 {
-            // (the overworld is `o.world` now)
-            world.sync_time_from(&o.world);
+            world.time = self.overworld_time.0;
+            world.day_time = self.overworld_time.1;
         }
-        self.other = Some(o);
+        self.others.insert(k, o);
     }
 
-    /// Makes `world` the dimension `dim` (swapping if it is the other one).
+    /// The Nether and the overworld exchange places (the two-dimension server).
+    pub fn swap_world(&mut self, world: &mut World) {
+        let to = if world.dimension == 0 { -1 } else { 0 };
+        assert!(world.dimension == 0 || world.dimension == -1, "swap_world is for the overworld and the Nether");
+        self.swap_to(world, to);
+    }
+
+    /// Makes `world` the dimension `dim` (swapping if it is another one).
     pub fn enter_dim(&mut self, world: &mut World, dim: i32) {
         if world.dimension != dim {
-            assert!(self.other.as_ref().is_some_and(|o| o.world.dimension == dim), "dimension {dim} exists");
-            self.swap_world(world);
+            self.swap_to(world, dim);
         }
     }
 
@@ -346,6 +368,8 @@ impl Net {
             moved: false,
             floating_time: 0,
             dim: world.dimension,
+            leaving_the_end: false,
+            leaving_stash: None,
             last_health: -1.0E8f32,
             last_hunger: -99999999,
             was_hungry: true,
@@ -709,9 +733,34 @@ impl Server {
         nether.random_tick_lcg = random_tick_lcg;
         nether.ambient_sound_cooldown = ambient_sound_cooldown;
         let net = self.net();
-        assert!(net.other.is_none(), "the Nether exists already");
+        assert!(!net.others.iter().any(|o| o.world.dimension == -1), "the Nether exists already");
         let view = net.chunk_map.view_distance;
-        net.other = Some(Box::new(OtherDimension { world: nether, chunk_map: ChunkMap::new(view), entity_map: tracker::EntityMap::new(view * 16 - 16) }));
+        // (the Nether is at index 0: the dimensions tick in the order overworld, Nether, End)
+        net.others.insert(0, Box::new(OtherDimension { world: nether, chunk_map: ChunkMap::new(view), entity_map: tracker::EntityMap::new(view * 16 - 16) }));
+    }
+
+    /// Makes the End (`new ServerWorld(.., dimension 1)` with a `DerivedWorldData`), as [`Server::enable_nether`] makes the
+    /// Nether: its chunk source (`TheEndChunkGenerator`) and the Randoms vanilla leaves unseeded. The overworld must be in the slot.
+    pub fn enable_end(&mut self, seed: i64, random_seed: i64, random_tick_lcg: i32, ambient_sound_cooldown: i32) {
+        assert_eq!(self.world.dimension, 0);
+        let mut end = World::new_end_of(&self.world, seed, random_seed);
+        end.random_tick_lcg = random_tick_lcg;
+        end.ambient_sound_cooldown = ambient_sound_cooldown;
+        let net = self.net();
+        assert!(!net.others.iter().any(|o| o.world.dimension == 1), "the End exists already");
+        let view = net.chunk_map.view_distance;
+        net.others.push(Box::new(OtherDimension { world: end, chunk_map: ChunkMap::new(view), entity_map: tracker::EntityMap::new(view * 16 - 16) }));
+    }
+
+    /// The End, wherever it is (the slot or waiting), for the tests: runs `f` on it.
+    pub fn with_end<R>(&mut self, f: impl FnOnce(&mut World) -> R) -> R {
+        self.with_net(|net, world| {
+            if world.dimension == 1 {
+                f(world)
+            } else {
+                f(&mut net.others.iter_mut().find(|o| o.world.dimension == 1).expect("the End exists").world)
+            }
+        })
     }
 
     /// The Nether, wherever it is (the slot or waiting), for the tests: runs `f` on it.
@@ -720,7 +769,7 @@ impl Server {
             if world.dimension == -1 {
                 f(world)
             } else {
-                f(&mut net.other.as_mut().expect("the Nether exists").world)
+                f(&mut net.others.iter_mut().find(|o| o.world.dimension == -1).expect("the Nether exists").world)
             }
         })
     }
@@ -755,8 +804,8 @@ impl Server {
             net.log_tick = Some(tick);
             // PlayerManager.onLogin: the world of the dimension the player file says (the Nether, when it exists)
             let dim = p.base.dimension;
-            if dim == -1 {
-                net.enter_dim(world, -1);
+            if dim != 0 {
+                net.enter_dim(world, dim);
             }
             let idx = net.on_login(world, p, tick);
             net.enter_dim(world, 0);
@@ -799,6 +848,18 @@ impl Server {
         });
     }
 
+    /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)` of player `idx` between ticks (logged at `tick`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn teleport_player_at(&mut self, idx: usize, tick: i32, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        let dim = self.net().players[idx].dim;
+        self.with_net_in(dim, |net, world| {
+            net.log_tick = Some(tick);
+            net.handler_teleport(world, idx, x, y, z, yaw, pitch);
+            net.drain_entity_events(world);
+            net.log_tick = None;
+        });
+    }
+
     /// A change of the world of dimension `dim` between ticks, the trackers' packets logged at `tick`.
     pub fn world_edit_in_at(&mut self, dim: i32, tick: i32, f: impl FnOnce(&mut World)) {
         self.with_net_in(dim, |net, world| {
@@ -813,10 +874,12 @@ impl Server {
     pub fn save_players(&mut self) {
         self.with_net(|net, world| {
             net.save_all_players(world);
-            if net.has_other_dimension() {
-                net.swap_world(world);
-                net.save_all_players(world);
-                net.swap_world(world);
+            for dim in [-1, 1] {
+                if net.has_dimension(world, dim) {
+                    net.swap_to(world, dim);
+                    net.save_all_players(world);
+                    net.swap_to(world, 0);
+                }
             }
         });
     }
@@ -849,21 +912,25 @@ impl Server {
         self.world.tick_entities();
         self.with_net(|net, world| net.process_transfers(world));
         self.with_net(|net, world| net.entity_map_tick(world));
-        if self.net().has_other_dimension() {
-            // the Nether takes the slot (and the Net with it) for its tick; its time is the overworld's, just ticked
-            self.with_net(|net, world| net.swap_world(world));
+        for dim in [-1, 1] {
+            let exists = self.with_net(|net, world| net.has_dimension(world, dim));
+            if !exists {
+                continue;
+            }
+            // the dimension takes the slot (and the Net with it) for its tick; its time is the overworld's, just ticked
+            self.with_net(|net, world| net.swap_to(world, dim));
             self.with_net(|net, world| {
                 if net.ticks % 20 == 0 {
                     let pkt = Net::world_time_packet(world);
                     let t = net.ticks;
-                    net.broadcast_dim(-1, t, &pkt);
+                    net.broadcast_dim(dim, t, &pkt);
                 }
             });
             self.world.tick_server();
             self.world.tick_entities();
             self.with_net(|net, world| net.process_transfers(world));
             self.with_net(|net, world| net.entity_map_tick(world));
-            self.with_net(|net, world| net.swap_world(world));
+            self.with_net(|net, world| net.swap_to(world, 0));
         }
         self.with_net(|net, world| {
             // (ConnectionListener's handler list: a player disconnected on the way leaves the list, the rest go on)

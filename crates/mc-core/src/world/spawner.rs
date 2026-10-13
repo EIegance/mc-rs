@@ -55,7 +55,7 @@ impl Category {
     fn contains(self, e: &Entity) -> bool {
         match e {
             Entity::PathMob(m) => match self {
-                Category::Monster => matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze),
+                Category::Monster => matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze | MobKind::EnderDragon),
                 Category::Creature => matches!(m.kind, MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse),
                 Category::Ambient => false,
                 Category::WaterCreature => m.kind == MobKind::Squid,
@@ -73,7 +73,7 @@ fn spawn_entries(category: Category, biome: i32) -> Vec<(&'static str, i32, i32,
         Category::Creature => crate::populate::creature_entries(biome),
         // (the Nether's biome clears the bats)
         Category::Ambient => {
-            if biome == 8 {
+            if matches!(biome, 8 | 9) {
                 Vec::new()
             } else {
                 vec![("Bat", 10, 8, 8)]
@@ -81,7 +81,7 @@ fn spawn_entries(category: Category, biome: i32) -> Vec<(&'static str, i32, i32,
         }
         // mushroom islands and the Nether clear the water creatures
         Category::WaterCreature => {
-            if matches!(biome, 8 | 14 | 15) {
+            if matches!(biome, 8 | 9 | 14 | 15) {
                 Vec::new()
             } else {
                 vec![("Squid", 10, 4, 4)]

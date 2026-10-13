@@ -54,6 +54,8 @@ fn save_id(e: &Entity) -> &'static str {
             ThrownKind::Egg => unreachable!("an egg is not saved"),
         },
         Entity::Bat(_) => "Bat",
+        Entity::EnderEye(_) => "EyeOfEnderSignal",
+        Entity::Crystal(_) => "EnderCrystal",
         Entity::PathMob(c) => match c.kind {
             MobKind::Chicken => "Chicken",
             MobKind::Pig => "Pig",
@@ -69,6 +71,7 @@ fn save_id(e: &Entity) -> &'static str {
             MobKind::MagmaCube => "LavaSlime",
             MobKind::Ghast => "Ghast",
             MobKind::Blaze => "Blaze",
+            MobKind::EnderDragon => "EnderDragon",
             MobKind::Enderman => "Enderman",
             MobKind::MushroomCow => "MushroomCow",
             MobKind::Wolf => "Wolf",
@@ -98,6 +101,7 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Arrow(a) => a.pitch,
         Entity::Fireball(f) => f.pitch,
         Entity::Thrown(t) => t.pitch,
+        Entity::EnderEye(e) => e.pitch,
         Entity::Player(p) => p.living.pitch,
         Entity::Minecart(m) => m.pitch,
         Entity::Boat(b) => b.pitch,
@@ -280,6 +284,8 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                 n.put("ExplosionPower", Nbt::Int(f.explosion_power));
             }
         }
+        // (EnderEyeEntity / EnderCrystalEntity: no custom tags)
+        Entity::EnderEye(_) | Entity::Crystal(_) => {}
         Entity::XpOrb(o) => {
             // putShort((byte) health): the low byte, sign-extended
             n.put("Health", Nbt::Short(o.health as i8 as i16));
@@ -373,6 +379,11 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                 (MobKind::Ghast, _) => n.put("ExplosionPower", Nbt::Int(c.ghast.fireball_strength)),
                 // SlimeEntity.writeCustomNbt
                 (MobKind::Slime | MobKind::MagmaCube, _) => n.put("Size", Nbt::Int(c.slime.size - 1)),
+                // EndermanEntity.writeCustomNbt
+                (MobKind::Enderman, _) => {
+                    n.put("carried", Nbt::Short(c.ender.carried_block as i16));
+                    n.put("carriedData", Nbt::Short(c.ender.carried_meta as i16));
+                }
                 (MobKind::Creeper, _) => {
                     if c.creeper_powered {
                         put_bool(&mut n, "powered", true);
@@ -752,6 +763,16 @@ impl World {
                 }
                 (Entity::Thrown(t), py)
             }
+            "EyeOfEnderSignal" => {
+                let mut e = crate::entity::EnderEyeEntity::new(0.0, 0.0, 0.0, seed);
+                let py = read_base(&mut e.base, &mut last, n)?;
+                (Entity::EnderEye(e), py)
+            }
+            "EnderCrystal" => {
+                let mut c = crate::entity::CrystalEntity::new(seed);
+                let py = read_base(&mut c.base, &mut last, n)?;
+                (Entity::Crystal(c), py)
+            }
             "Bat" => {
                 let mut b = self.new_bat(0.0, 0.0, 0.0);
                 let py = read_base(&mut b.base, &mut last, n)?;
@@ -760,7 +781,7 @@ impl World {
                 b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
                 (Entity::Bat(b), py)
             }
-            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" => {
+            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" | "EnderDragon" | "Enderman" => {
                 let kind = match id.as_str() {
                     "Villager" => MobKind::Villager,
                     "VillagerGolem" => MobKind::IronGolem,
@@ -781,6 +802,8 @@ impl World {
                     "LavaSlime" => MobKind::MagmaCube,
                     "Ghast" => MobKind::Ghast,
                     "Blaze" => MobKind::Blaze,
+                    "EnderDragon" => MobKind::EnderDragon,
+                    "Enderman" => MobKind::Enderman,
                     _ => MobKind::Squid,
                 };
                 let mut m: PathMob = self.new_animal(kind, 0.0, 0.0, 0.0);
@@ -916,6 +939,10 @@ impl World {
                         let sword = m.living.equipment[0].clone();
                         Self::mob_set_equipment(&mut m, 0, sword);
                     }
+                    MobKind::Enderman => {
+                        m.ender.carried_block = get_short(n, "carried").ok()? as i32;
+                        m.ender.carried_meta = get_short(n, "carriedData").ok()? as i32;
+                    }
                     MobKind::Creeper => {
                         m.creeper_powered = get_boolean(n, "powered").ok()?;
                         if n.contains("Fuse") {
@@ -1046,6 +1073,12 @@ impl World {
                 f.last_pitch = pitch;
                 f.pitch = pitch % 360.0f32;
             }
+            Entity::EnderEye(e) => {
+                e.last_yaw = yaw;
+                e.last_pitch = pitch;
+                e.pitch = pitch % 360.0f32;
+            }
+            Entity::Crystal(_) => {}
             Entity::Minecart(m) => {
                 m.last_x = last[0];
                 m.last_y = last[1];

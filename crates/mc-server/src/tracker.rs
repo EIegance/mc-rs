@@ -88,6 +88,7 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Fireball(f) => f.pitch,
         Entity::Thrown(t) => t.pitch,
         Entity::Firework(f) => f.pitch,
+        Entity::EnderEye(e) => e.pitch,
         Entity::Minecart(m) => m.pitch,
         Entity::Boat(b) => b.pitch,
         _ => 0.0,
@@ -124,6 +125,9 @@ fn track_params(e: &Entity) -> Option<(i32, i32, bool)> {
         Entity::Minecart(_) | Entity::Boat(_) => (80, 3, true),
         Entity::FallingBlock(_) => (160, 20, true),
         Entity::XpOrb(_) => (160, 20, true),
+        // EnderEyeEntity: 64, 4, velocity; EnderCrystalEntity: 256 (clamped to the view distance), never again
+        Entity::EnderEye(_) => (64, 4, true),
+        Entity::Crystal(_) => (256, i32::MAX, false),
         // DecorationEntity: tracked once (the interval is Integer.MAX_VALUE)
         Entity::Hanging(_) => (160, i32::MAX, false),
     })
@@ -153,6 +157,7 @@ fn mob_type_id(e: &Entity) -> i32 {
             K::MagmaCube => 62,
             K::Ghast => 56,
             K::Blaze => 61,
+            K::EnderDragon => 63,
             K::Enderman => 58,
             K::MushroomCow => 96,
             K::Wolf => 95,
@@ -177,7 +182,8 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
             v.extend(living);
             v.extend([(16, Byte(0)), (17, Float(0.0)), (18, Int(0))]);
         }
-        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) | Entity::Hanging(_) | Entity::Firework(_) => {}
+        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) | Entity::EnderEye(_) | Entity::Hanging(_) | Entity::Firework(_) => {}
+        Entity::Crystal(_) => v.push((8, Int(0))),
         Entity::Arrow(_) => v.push((16, Byte(0))),
         Entity::Minecart(_) => v.extend([(17, Int(0)), (18, Int(1)), (19, Float(0.0)), (20, Int(0)), (21, Int(6)), (22, Byte(0))]),
         Entity::Boat(_) => v.extend([(17, Int(0)), (18, Int(1)), (19, Float(0.0))]),
@@ -198,6 +204,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Horse => v.extend([(12, Int(0)), (16, Int(0)), (19, Byte(0)), (20, Int(0)), (21, Str(mc_net::JString::new())), (22, Int(0))]),
                 K::Villager => v.extend([(12, Int(0)), (16, Int(0))]),
                 K::IronGolem => v.push((16, Byte(0))),
+                K::EnderDragon => {}
                 K::SnowGolem => {}
                 K::Squid => {}
                 K::Zombie | K::ZombiePigman => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
@@ -292,6 +299,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Villager => v.extend([(12, Int(c.age)), (16, Int(c.vil.profession))]),
                 K::IronGolem => v.push((16, Byte(c.living.golem_player_created as i8))),
                 K::SnowGolem => {}
+                K::EnderDragon => {}
                 K::Squid => {}
                 K::Zombie | K::ZombiePigman => v.extend([(12, Byte(c.zombie_baby as i8)), (13, Byte(c.zombie_villager as i8)), (14, Byte((c.zombie_conversion >= 0) as i8))]),
                 K::Skeleton => v.push((13, Byte(c.skeleton_type as i8))),
@@ -302,6 +310,10 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Blaze => v.push((16, Byte(c.blaze.fire_active as i8))),
                 K::Enderman => v.extend([(16, Byte(c.ender.carried_block as i8)), (17, Byte(c.ender.carried_meta as i8)), (18, Byte(c.ender.angry as i8))]),
             }
+        }
+        Entity::Crystal(c) => {
+            v.push((1, Short(300)));
+            v.push((8, Int(c.data_countdown)));
         }
         _ => v.push((1, Short(300))),
     }
@@ -657,6 +669,13 @@ impl Net {
                 }
             }
             EntityEvent::WorldEvent { event, x, y, z, data, except } => self.world_event(world, except, event, x, y, z, data),
+            // World.doGlobalEvent: the global WorldEventPacket goes to every player of the server
+            EntityEvent::GlobalEvent { event, x, y, z, data } => {
+                let tick = self.ticks;
+                for i in 0..self.players.len() {
+                    self.send(i, tick, &mc_net::packets_gen::WorldEvent { event, data, x, y, z, global: true });
+                }
+            }
             EntityEvent::MiningProgress { id, x, y, z, progress } => self.mining_progress(world, id, x, y, z, progress),
             // (D125 work in progress: nothing emits these yet)
             EntityEvent::Message { player, key } => {
@@ -1163,6 +1182,8 @@ impl Net {
                 p.velocityZ = (f.accel.2 * 8000.0) as i32;
                 Box::new(p)
             }
+            Entity::EnderEye(_) => Box::new(add(72, 0)),
+            Entity::Crystal(_) => Box::new(add(51, 0)),
             Entity::XpOrb(o) => Box::new(AddExperienceOrb { id: b.network_id, x: floor_d(b.x * 32.0), y: floor_d(b.y * 32.0), z: floor_d(b.z * 32.0), xp: o.xp }),
             // EntityMap / TrackedEntity: an AddEntityPacket of the throwable's type with no data (no velocity)
             Entity::Thrown(t) => {
