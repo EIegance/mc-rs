@@ -95,6 +95,12 @@ fn buckets_match_oracle() {
     run_scenario("worldbuckets.golden", 280, "buckets");
 }
 
+/// A glass bottle used on water: a stack of two (one is left) and a single one (ScenarioBottles, D166).
+#[test]
+fn bottles_match_oracle() {
+    run_scenario("worldbottles.golden", 30, "bottles");
+}
+
 #[test]
 fn tooluse_match_oracle() {
     run_scenario("worldtooluse.golden", 420, "tooluse");
