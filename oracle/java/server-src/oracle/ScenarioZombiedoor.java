@@ -5,8 +5,8 @@ import net.minecraft.util.math.MathHelper;
 /**
  * Variant "zombiedoor" (D168): zombies break a wooden door on hard difficulty ({@code BreakDoorGoal}, difficulty 3). The
  * dusk of "zombievil" (the zombies do not burn). A stone platform (cleared above) is built beside the player at 2; three
- * zombies ({@code mobat}, at 3) stand six blocks south of it in the open, see the player and walk to him ({@code
- * TrackTargetGoal}). At 20 the player is shut in a stone room (interior 5 x 4, roof, a wooden door and an iron door in
+ * zombies ({@code mobat}, at 3) stand five and a half blocks south of the player in the open, see the player and walk to him ({@code
+ * TrackTargetGoal}). At 6 (the zombies are still walking to him, 4 blocks from the door) the player is shut in a stone room (interior 5 x 4, roof, a wooden door and an iron door in
  * its south wall; the zombies have sight of it only through the doors' gap, so they lose sight and walk to the doors
  * with the target they have): the zombies path to the wooden door (the iron door is not passable for them), knock
  * (world event 1010, one tick in twenty) and break it (240 ticks; world events 1012 and 2001, the door becomes air on
@@ -38,11 +38,11 @@ final class ScenarioZombiedoor extends Scenario {
             c.lines.add("effect i:2 i:11 i:100000 i:4");
         }
         if (c.i == 3) {
-            D157.place(c, 54, px - 1.5, py, pz + 6.5, 0.0F);
-            D157.place(c, 54, px + 0.5, py, pz + 6.5, 0.0F);
-            D157.place(c, 54, px + 2.5, py, pz + 5.5, 0.0F);
+            D157.place(c, 54, px - 0.5, py, pz + 5.5, 0.0F);
+            D157.place(c, 54, px - 2.5, py, pz + 5.5, 0.0F);
+            D157.place(c, 54, px + 1.5, py, pz + 5.5, 0.0F);
         }
-        if (c.i == 20) {
+        if (c.i == 6) {
             // the room round the player: walls x -3..3, z -3..2, roof at 3; the south wall has a wooden door at x -1 and an iron door at x 1
             fill(c, px - 3, py, pz - 3, px - 3, py + 2, pz + 2, 1, 0);
             fill(c, px + 3, py, pz - 3, px + 3, py + 2, pz + 2, 1, 0);
