@@ -482,7 +482,7 @@ impl World {
     /// `seedUniquifier ^ nanoTime`); the oracle pins them instead and never calls this.
     pub fn seed_unpinned(&mut self, seed: i64) {
         if self.item_random.is_none() {
-            self.item_random = Some(JavaRandom::new(seed ^ 0x5DEE_CE66_D));
+            self.item_random = Some(JavaRandom::new(seed ^ 0x0005_DEEC_E66D));
         }
         self.live_seed = Some(seed);
     }

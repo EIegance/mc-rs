@@ -107,7 +107,7 @@ const COMMANDS: &[(&str, &[&str])] = &[
 
 /// The canonical name of a registered command or alias (`CommandRegistry.commandsByName`), or None.
 fn command_name(name: &str) -> Option<&'static str> {
-    COMMANDS.iter().find(|(n, aliases)| *n == name || aliases.iter().any(|a| *a == name)).map(|c| c.0)
+    COMMANDS.iter().find(|(n, aliases)| *n == name || aliases.contains(&name)).map(|c| c.0)
 }
 
 /// `ServerPlayerEntity.canUseCommand` for a player that is not an operator: the names exempt there (`tell`, `help`, `me`
