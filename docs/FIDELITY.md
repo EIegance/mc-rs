@@ -132,6 +132,7 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | The Nether part II: ghasts, magma cubes, blazes, fortresses, portal transfer of items / mobs (D158) | `mc_core::world::{nether_mobs, dimension}` | 7 nether suites + `netherpop49` | **identical** |
 | Client renderers: villagers, golems, Nether mobs, fireballs; trade screen (D159) | client `mob_models`, `container_screens::trade` | unit tests, screenshots | looks vanilla by eye |
 | Potions, brewing stands, glass bottles, cauldrons (D162) | `mc_core::{potion, world::{potions, brewing}}` | 4 suites (up to 1900 ticks) | **identical** on both connections |
+| Vehicles: minecarts, boats, riding pigs and horses (D160) | `mc_core::world::{vehicles, boats, pig_ride, horse_ride}` | 6 suites | **identical** on both connections |
 | Client survival mining: break progress, crack overlay, drops, pickup (D130) | client `mining` over `mc_core::world::mining` | unit tests (break ticks), screenshots | server half oracle-tested (packet 14); client timing by unit tests |
 | Client container screens: crafting table, chest, furnace, dispenser, hopper (D129) | client `container_screens` over `mc_core::menu` | screenshots + unit tests (layout, click mapping) | layout matches by eye; no pixel diff |
 | Dispenser, dropper and hopper menus (D124) | `mc_core::{menu, world::hoppers}`, `mc_server::menu_net` | `worlddispensers2` (200 ticks, entity states) | **identical** on both connections; mutants pending |
