@@ -4,6 +4,7 @@
 //! hurt / death timers, the kind's own state); nothing ticks, so the pose is the line's.
 
 use mc_core::entity::{Entity, Loot, MobKind};
+use mc_core::item::ItemStack;
 use mc_core::world::World;
 use std::collections::HashMap;
 
@@ -25,6 +26,10 @@ impl Spec {
             .filter_map(|p| p.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
             .collect();
         Spec { index, kind, pos, kv }
+    }
+
+    pub fn has(&self, k: &str) -> bool {
+        self.kv.contains_key(k)
     }
 
     pub fn f(&self, k: &str, d: f32) -> f32 {
@@ -60,6 +65,12 @@ pub fn lines(text: &str) -> Vec<String> {
 /// Builds the entities of a scene. Each gets the world id `index` (the renderers key per-entity values by it).
 pub fn build(lines: &[String]) -> Vec<Entity> {
     let mut w = World::new(true);
+    // (the constructors that look at the ground - a player's spawn search - need the chunks to exist)
+    for cx in 0..4 {
+        for cz in 0..4 {
+            w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
+        }
+    }
     let mut out = Vec::new();
     for (n, line) in lines.iter().enumerate() {
         let s = Spec::parse(n + 1, line);
@@ -80,8 +91,37 @@ fn make(w: &mut World, s: &Spec) -> Entity {
         "mooshroom" => animal(w, MobKind::MushroomCow),
         "sheep" => animal(w, MobKind::Sheep),
         "chicken" => animal(w, MobKind::Chicken),
+        "wolf" => animal(w, MobKind::Wolf),
+        "zombie" => animal(w, MobKind::Zombie),
+        "pigman" => animal(w, MobKind::ZombiePigman),
+        "skeleton" => animal(w, MobKind::Skeleton),
+        "creeper" => animal(w, MobKind::Creeper),
+        "spider" => animal(w, MobKind::Spider),
+        "slime" => animal(w, MobKind::Slime),
+        "magmacube" => animal(w, MobKind::MagmaCube),
+        "enderman" => animal(w, MobKind::Enderman),
+        "ghast" => animal(w, MobKind::Ghast),
+        "blaze" => animal(w, MobKind::Blaze),
+        "villager" => Entity::PathMob(w.new_villager(s.i("profession", 0), x, y, z)),
+        "irongolem" => Entity::PathMob(w.new_iron_golem(x, y, z)),
+        "snowgolem" => Entity::PathMob(w.new_snow_golem(x, y, z)),
+        "squid" => animal(w, MobKind::Squid),
+        "bat" => Entity::Bat(w.new_bat(x, y, z)),
+        "horse" => animal(w, MobKind::Horse),
+        "player" => {
+            // RemoteClientPlayerEntity: yOffset 0
+            let mut p = w.new_server_player(&s.kv.get("name").cloned().unwrap_or_else(|| "oracle_nobody_01".into()), (x as i32, y as i32, z as i32), 10, 0);
+            p.base.eye_height = 0.0;
+            p.base.step_height = 0.0;
+            Entity::Player(Box::new(p))
+        }
         k => panic!("scene entity kind {k} is not ported"),
     }
+}
+
+/// `setSize(width, height)` of a mob (the shape follows the position set afterwards).
+fn resize(m: &mut mc_core::entity::PathMob, w: f32, h: f32) {
+    m.base.set_size(w, h);
 }
 
 /// Everything the renderers read, set from the line.
@@ -91,7 +131,7 @@ fn pin(e: &mut Entity, s: &Spec) {
     if let Entity::PathMob(m) = e {
         // PassiveEntity.setBreedingAge: a baby is half the size (a foal grows with its age)
         m.age = s.i("age", 0);
-        if m.age < 0 {
+        if m.age < 0 && !matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman) {
             m.living.baby = true;
             let mut scale = 0.5f32;
             if m.kind == MobKind::Horse {
@@ -99,6 +139,21 @@ fn pin(e: &mut Entity, s: &Spec) {
             }
             let (w, h) = (m.base.width, m.base.height);
             m.base.set_size(w * scale, h * scale);
+        }
+        match m.kind {
+            MobKind::Slime | MobKind::MagmaCube => {
+                // SlimeEntity.setSize(size)
+                let size = s.i("size", 1);
+                m.slime.size = size;
+                resize(m, 0.6 * size as f32, 0.6 * size as f32);
+            }
+            MobKind::Skeleton if s.i("wither", 0) == 1 => {
+                // SkeletonEntity.setType(1)
+                m.skeleton_type = 1;
+                m.base.immune_to_fire = true;
+                resize(m, 0.72, 2.34);
+            }
+            _ => {}
         }
     }
     {
@@ -139,8 +194,32 @@ fn pin(e: &mut Entity, s: &Spec) {
         l.death_ticks = s.i("death", 0);
         l.attack_animation_progress = s.f("attack", 0.0);
         l.last_attack_animation_progress = l.attack_animation_progress;
+        if s.has("health") {
+            l.health = s.f("health", 1.0);
+        }
+    }
+    if let Entity::Bat(b) = e {
+        b.roosting = s.b("roosting");
+    }
+    if let Entity::Player(p) = e {
+        // RemoteClientPlayerEntity.setEquipment: slot 0 is the selected hotbar slot, 1..4 the armour (boots first)
+        let stack = |key: &str| {
+            let id = s.i(key, 0);
+            (id > 0).then(|| ItemStack::new(id, 1, s.i(&format!("{key}dmg"), 0)))
+        };
+        p.selected_slot = 0;
+        p.inventory.items[0] = stack("held");
+        for (i, key) in ["boots", "legs", "chest", "helmet"].into_iter().enumerate() {
+            p.inventory.armor[i] = stack(key);
+        }
+        p.base.sneaking = s.b("sneak");
     }
     if let Entity::PathMob(m) = e {
+        // MobEntity.setEquipment: the held item, boots, leggings, chestplate, helmet
+        for (slot, key) in ["held", "boots", "legs", "chest", "helmet"].into_iter().enumerate() {
+            let id = s.i(key, 0);
+            m.living.equipment[slot] = (id > 0).then(|| ItemStack::new(id, 1, s.i(&format!("{key}dmg"), 0)));
+        }
         match m.kind {
             MobKind::Pig => m.living.loot = Loot::Pig { saddled: s.b("saddled") },
             MobKind::Sheep => {
@@ -152,6 +231,57 @@ fn pin(e: &mut Entity, s: &Spec) {
                 m.last_flap_progress = m.flap_progress;
                 m.flap_speed = s.f("flapspeed", 0.0);
                 m.last_flap_speed = m.flap_speed;
+            }
+            MobKind::Wolf => {
+                let t = &mut m.tame;
+                t.tamed = s.b("tamed");
+                t.sitting = s.b("sitting");
+                t.angry = s.b("angry");
+                t.begging = s.b("begging");
+                t.collar = s.i("collar", 14);
+                t.health_data = s.f("hp", 20.0);
+                t.wet = s.b("wet");
+                t.shaking = s.b("shaking");
+                t.shake_progress = s.f("shake", 0.0);
+                t.last_shake_progress = t.shake_progress;
+                t.head_roll = s.f("roll", 0.0);
+                t.last_head_roll = t.head_roll;
+            }
+            MobKind::Zombie | MobKind::ZombiePigman => {
+                m.zombie_baby = s.b("baby");
+                m.zombie_villager = m.kind == MobKind::Zombie && s.b("villager");
+                m.zombie_conversion = s.i("converting", -1);
+            }
+            MobKind::Creeper => {
+                m.creeper_powered = s.b("powered");
+                let fuse = s.i("fuse", 0);
+                m.living.creeper_fuse = (fuse > 0).then_some(fuse);
+            }
+            MobKind::Enderman => {
+                m.ender.carried_block = s.i("block", 0);
+                m.ender.angry = s.b("angry");
+            }
+            MobKind::Ghast => m.ghast.charging = s.b("charging") as i8,
+            MobKind::Blaze => m.blaze.fire_active = s.b("fire"),
+            MobKind::Villager => m.vil.profession = s.i("profession", 0),
+            MobKind::IronGolem => {
+                m.vil.golem_attack_ticks = s.i("attackticks", 0);
+                m.vil.golem_looking_ticks = s.i("rose", 0);
+            }
+            MobKind::Horse => {
+                m.living.horse = Some(mc_core::entity::HorseState {
+                    htype: s.i("htype", 0),
+                    variant: s.i("variant", 0),
+                    armor: s.i("armor", 0),
+                    flags: s.i("flags", 0),
+                    rear_counter: s.i("rear", 0),
+                    ..Default::default()
+                });
+            }
+            MobKind::Squid => {
+                m.squid.tentacle_rotation = s.f("tentacle", 0.0);
+                m.squid.body_pitch = s.f("bodypitch", 0.0);
+                m.squid.body_roll = s.f("bodyroll", 0.0);
             }
             _ => {}
         }

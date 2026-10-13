@@ -1,0 +1,24 @@
+# D170: villagers, golems, zombie villagers, day light
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+e1=villager 8.5 4 8.5 yaw=170 profession=0 swing=1.5 amount=0.5
+e2=villager 10.5 4 8.5 yaw=180 profession=1
+e3=villager 12.5 4 8.5 yaw=190 profession=2
+e4=villager 14.5 4 8.5 yaw=180 profession=3
+e5=villager 16.5 4 8.5 yaw=180 profession=4
+e6=villager 18.5 4 8.5 yaw=180 profession=5
+e7=villager 20.5 4 8.5 yaw=180 profession=0 age=-24000
+e8=zombie 22.5 4 8.5 yaw=180 villager=1 converting=100
+e9=zombie 24.0 4 8.5 yaw=180 villager=1 baby=1 held=267 helmet=310
+e10=irongolem 10.0 4 5.0 yaw=180 swing=1.0 amount=0.5
+e11=irongolem 14.0 4 5.0 yaw=180 attackticks=5
+e12=irongolem 18.0 4 5.0 yaw=180 rose=200
+e13=snowgolem 22.0 4 5.0 yaw=180 swing=1.0 amount=0.5

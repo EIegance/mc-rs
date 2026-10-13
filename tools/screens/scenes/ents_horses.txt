@@ -1,0 +1,21 @@
+# D170: horses (colours, markings, armour, saddle, donkey / mule / undead, foals), day light
+world=ents
+seed=1
+x=16.5
+y=6.0
+z=-1.0
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=200
+e1=horse 10.0 4 7.0 yaw=170 variant=0 swing=1.0 amount=0.5
+e2=horse 13.2 4 7.0 yaw=180 variant=259 flags=2
+e3=horse 16.4 4 7.0 yaw=190 variant=516 flags=6 armor=1
+e4=horse 19.6 4 7.0 yaw=180 variant=770 flags=6 armor=2
+e5=horse 22.8 4 7.0 yaw=180 variant=1029 age=-24000
+e6=horse 10.0 4 11.5 yaw=180 htype=1 flags=14
+e7=horse 13.2 4 11.5 yaw=180 htype=2 flags=10
+e8=horse 16.4 4 11.5 yaw=180 htype=3
+e9=horse 19.6 4 11.5 yaw=180 htype=4
+e10=horse 22.8 4 11.5 yaw=180 variant=6 flags=70 rear=4 armor=3

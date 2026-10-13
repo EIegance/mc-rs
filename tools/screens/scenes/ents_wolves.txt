@@ -1,0 +1,22 @@
+# D170: wolves (wild, angry, tame with collars, sitting, wet, a pup), squid, bats, day light
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+e1=wolf 8.5 4 8.5 yaw=170 swing=1.0 amount=0.5
+e2=wolf 10.5 4 8.5 yaw=180 angry=1
+e3=wolf 12.5 4 8.5 yaw=180 tamed=1 collar=14 hp=20
+e4=wolf 14.5 4 8.5 yaw=180 tamed=1 collar=11 hp=6
+e5=wolf 16.5 4 8.5 yaw=180 tamed=1 sitting=1 collar=1
+e6=wolf 18.5 4 8.5 yaw=180 wet=1 shaking=1 shake=0.7
+e7=wolf 20.5 4 8.5 yaw=180 age=-24000
+e8=wolf 22.5 4 8.5 yaw=180 tamed=1 begging=1 roll=1.0 collar=5
+e9=squid 12.0 6 5.5 yaw=180 tentacle=1.0 bodypitch=20 bodyroll=10
+e10=bat 17.0 6 5.5 yaw=180
+e11=bat 20.0 6 5.5 yaw=180 roosting=1

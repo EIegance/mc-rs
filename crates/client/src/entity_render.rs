@@ -40,6 +40,9 @@ pub struct View<'a> {
     pub block: &'a dyn Fn(i32, i32, i32) -> i32,
     pub raw_brightness: &'a dyn Fn(i32, i32, i32) -> i32,
     pub brightness: &'a dyn Fn(i32, i32, i32) -> f32,
+    /// The block atlas (its sprites' coordinates) and its GL texture (the fire sprites).
+    pub atlas: Option<&'a crate::atlas::Atlas>,
+    pub atlas_id: u32,
 }
 
 struct Renderers {
@@ -222,7 +225,10 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
     let d = (p.0 - v.cam.0, p.1 - v.cam.1, p.2 - v.cam.2);
     // LivingEntityRenderer.render / the other renderers: the entity's light level as the lightmap coordinate
     // (OpenGlHelper.setLightmapTextureCoords); the vertex colour stays white
-    let level = (v.light)(e.base());
+    let mut level = (v.light)(e.base());
+    if is_on_fire(e) {
+        level = 15728880;
+    }
     render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
     let bright = 1.0f32;
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
@@ -380,6 +386,13 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
 }
 
+/// `Tesselator.normal(x, y, z)`: the normal quantised to bytes (`(byte) (x * 127.0F)`), which is what the original's draw calls
+/// hand to OpenGL (a negative axis normal is 253 / 255 long).
+pub fn normal3(x: f32, y: f32, z: f32) {
+    let q = |v: f32| ((v * 127.0f32) as i8) as f32 / 127.0f32;
+    unsafe { gl::Normal3f(q(x), q(y), q(z)) };
+}
+
 /// `EntityRenderer.shadowSize` and `shadowDarkness` of the entity's renderer (the renderer's constructor, `VillagerRenderer.applyScale`),
 /// scaled by `MobEntity.getShadowScale()` (1) and halved for a baby.
 fn shadow_of(e: &Entity) -> (f32, f32) {
@@ -430,6 +443,73 @@ fn post_render(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
         if strength > 0.0 {
             render_shadow(ctx, e, d, strength, size, v);
         }
+    }
+    if is_on_fire(e) {
+        render_on_fire(ctx, e, d, v);
+    }
+}
+
+/// `Entity.isOnFire()` (a blaze's is its fire flag, a magma cube's is false).
+fn is_on_fire(e: &Entity) -> bool {
+    match e {
+        Entity::PathMob(m) if m.kind == MobKind::Blaze => m.blaze.fire_active,
+        Entity::PathMob(m) if m.kind == MobKind::MagmaCube => false,
+        _ => {
+            let b = e.base();
+            !b.immune_to_fire && (b.on_fire_timer > 0 || b.fire_flag)
+        }
+    }
+}
+
+/// `EntityRenderer.renderOnFire`: crossed flame sprites (the fire block's two layers, alternating, shrinking) in front of the
+/// entity, turned to face the camera.
+fn render_on_fire(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
+    let Some(atlas) = v.atlas else { return };
+    let b = e.base();
+    let (s0, s1) = (atlas.sprite("fire_layer_0"), atlas.sprite("fire_layer_1"));
+    unsafe {
+        gl::Disable(gl::LIGHTING);
+        gl::PushMatrix();
+        gl::Translatef(d.0 as f32, d.1 as f32, d.2 as f32);
+    }
+    let scale = b.width * 1.4f32;
+    let mut half = 0.5f32;
+    let var14 = 0.0f32;
+    let mut var15 = b.height / scale;
+    let mut var16 = (b.y - b.shape.min_y) as f32;
+    unsafe {
+        gl::Scalef(scale, scale, scale);
+        gl::Rotatef(-v.yaw, 0.0, 1.0, 0.0);
+        gl::Translatef(0.0, 0.0, -0.3f32 + (var15 as i32) as f32 * 0.02f32);
+        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+    }
+    let mut z = 0.0f32;
+    let mut i = 0;
+    let t = &mut ctx.tess;
+    t.begin();
+    while var15 > 0.0 {
+        let s = if i % 2 == 0 { s0 } else { s1 };
+        unsafe { gl::BindTexture(gl::TEXTURE_2D, v.atlas_id) };
+        let (mut u0, mut u1) = (s.u_min(), s.u_max());
+        let (v0, v1) = (s.v_min(), s.v_max());
+        if (i / 2) % 2 == 0 {
+            std::mem::swap(&mut u0, &mut u1);
+        }
+        let f = |x: f32| x as f64;
+        t.vertex_uv(f(half - var14), f(0.0 - var16), f(z), f(u1), f(v1));
+        t.vertex_uv(f(-half - var14), f(0.0 - var16), f(z), f(u0), f(v1));
+        t.vertex_uv(f(-half - var14), f(1.4f32 - var16), f(z), f(u0), f(v0));
+        t.vertex_uv(f(half - var14), f(1.4f32 - var16), f(z), f(u1), f(v0));
+        var15 -= 0.45f32;
+        var16 -= 0.45f32;
+        half *= 0.9f32;
+        z += 0.03f32;
+        i += 1;
+    }
+    t.end();
+    unsafe {
+        gl::PopMatrix();
+        gl::Enable(gl::LIGHTING);
     }
 }
 
@@ -847,13 +927,11 @@ fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, 
                 gl::Disable(gl::ALPHA_TEST);
                 gl::BlendFunc(gl::ONE, gl::ONE);
                 gl::DepthMask(gl::TRUE);
-                // lightmap (240, 240): full bright
-                gl::Disable(gl::LIGHTING);
                 gl::Color4f(1.0, 1.0, 1.0, 1.0);
             }
-            render_gl::set_lightmap_coords(240.0, 240.0);
+            // SpiderRenderer.bindTexture: the lightmap coordinate '' (61680, 0); the lighting stays on
+            render_gl::set_lightmap_coords(61680.0, 0.0);
             r.spider_eyes.render(a, SCALE);
-            unsafe { gl::Enable(gl::LIGHTING) };
         }
         (Kind::Enderman { .. }, 0) => {
             ctx.bind("textures/entity/enderman/enderman_eyes.png");
@@ -861,12 +939,12 @@ fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, 
                 gl::Enable(gl::BLEND);
                 gl::Disable(gl::ALPHA_TEST);
                 gl::BlendFunc(gl::ONE, gl::ONE);
-                gl::Disable(gl::LIGHTING);
                 gl::DepthMask(gl::TRUE);
                 gl::Color4f(1.0, 1.0, 1.0, 1.0);
             }
+            // EndermanRenderer.bindTexture: lighting off while the state is set, back on before the layer is drawn
+            render_gl::set_lightmap_coords(61680.0, 0.0);
             r.enderman.render(a, SCALE);
-            unsafe { gl::Enable(gl::LIGHTING) };
         }
         (Kind::Slime { .. }, 0) => {
             unsafe {
@@ -1014,7 +1092,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     let t = v.partial;
     // UndeadMobRenderer.render / PlayerRenderer.render: the model hangs from the eyes
     let mut dy = d.1;
-    if k.is_zombie() || matches!(k, Kind::Skeleton { .. }) {
+    if k.is_zombie() || matches!(k, Kind::Skeleton { .. } | Kind::Player) {
         dy -= base.eye_height as f64;
         if base.sneaking {
             dy -= 0.125;
@@ -1302,8 +1380,11 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                 gl::Rotatef(20.0, 1.0, 0.0, 0.0);
                 gl::Rotatef(45.0, 0.0, 1.0, 0.0);
                 gl::Scalef(-s, -s, s);
-                gl::Color4f(bright, bright, bright, 1.0);
             }
+            // EndermanRenderer.renderMore sets the entity's light coordinate again (the eyes layer changed it)
+            let level = (v.light)(base);
+            render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
+            unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
             item_render::render_block_as_item(ctx, block, 0, 1.0);
             unsafe {
                 gl::PopMatrix();
@@ -1323,6 +1404,12 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         }
         _ => 0,
     };
+    // the lightmap's texture unit is off for the overlays (and back on at the end)
+    unsafe {
+        gl::ActiveTexture(gl::TEXTURE1);
+        gl::Disable(gl::TEXTURE_2D);
+        gl::ActiveTexture(gl::TEXTURE0);
+    }
     if (overlay >> 24) & 0xFF > 0 || l.damaged_timer > 0 || l.death_ticks > 0 {
         unsafe {
             gl::Disable(gl::TEXTURE_2D);
@@ -1352,6 +1439,9 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     }
     unsafe {
         gl::Disable(RESCALE_NORMAL);
+        gl::ActiveTexture(gl::TEXTURE1);
+        gl::Enable(gl::TEXTURE_2D);
+        gl::ActiveTexture(gl::TEXTURE0);
         gl::Enable(gl::CULL_FACE);
         gl::PopMatrix();
         gl::Color4f(1.0, 1.0, 1.0, 1.0);
@@ -1403,7 +1493,7 @@ fn draw_cape(ctx: &mut Ctx, r: &mut Renderers, look: &PlayerLook, l: &LivingBase
 pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, height: i32, depth: f32) {
     unsafe {
         gl::Begin(gl::QUADS);
-        gl::Normal3f(0.0, 0.0, 1.0);
+        normal3(0.0, 0.0, 1.0);
         gl::TexCoord2f(u0, v1);
         gl::Vertex3f(0.0, 0.0, 0.0);
         gl::TexCoord2f(u1, v1);
@@ -1414,7 +1504,7 @@ pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, heig
         gl::Vertex3f(0.0, 1.0, 0.0);
         gl::End();
         gl::Begin(gl::QUADS);
-        gl::Normal3f(0.0, 0.0, -1.0);
+        normal3(0.0, 0.0, -1.0);
         gl::TexCoord2f(u0, v0);
         gl::Vertex3f(0.0, 1.0, 0.0 - depth);
         gl::TexCoord2f(u1, v0);
@@ -1427,7 +1517,7 @@ pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, heig
         let var8 = 0.5 * (u0 - u1) / width as f32;
         let var9 = 0.5 * (v1 - v0) / height as f32;
         gl::Begin(gl::QUADS);
-        gl::Normal3f(-1.0, 0.0, 0.0);
+        normal3(-1.0, 0.0, 0.0);
         for i in 0..width {
             let var11 = i as f32 / width as f32;
             let var12 = u0 + (u1 - u0) * var11 - var8;
@@ -1442,7 +1532,7 @@ pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, heig
         }
         gl::End();
         gl::Begin(gl::QUADS);
-        gl::Normal3f(1.0, 0.0, 0.0);
+        normal3(1.0, 0.0, 0.0);
         for i in 0..width {
             let var17 = i as f32 / width as f32;
             let var20 = u0 + (u1 - u0) * var17 - var8;
@@ -1458,7 +1548,7 @@ pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, heig
         }
         gl::End();
         gl::Begin(gl::QUADS);
-        gl::Normal3f(0.0, 1.0, 0.0);
+        normal3(0.0, 1.0, 0.0);
         for i in 0..height {
             let var18 = i as f32 / height as f32;
             let var21 = v1 + (v0 - v1) * var18 - var9;
@@ -1474,7 +1564,7 @@ pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, heig
         }
         gl::End();
         gl::Begin(gl::QUADS);
-        gl::Normal3f(0.0, -1.0, 0.0);
+        normal3(0.0, -1.0, 0.0);
         for i in 0..height {
             let var19 = i as f32 / height as f32;
             let var22 = v1 + (v0 - v1) * var19 - var9;
@@ -1613,7 +1703,7 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
 fn billboard_quad(u0: f32, v_bottom: f32, u1: f32, v_top: f32) {
     unsafe {
         gl::Begin(gl::QUADS);
-        gl::Normal3f(0.0, 1.0, 0.0);
+        normal3(0.0, 1.0, 0.0);
         gl::TexCoord2f(u0, v_bottom);
         gl::Vertex3f(0.0 - 0.5, 0.0 - 0.25, 0.0);
         gl::TexCoord2f(u1, v_bottom);
@@ -1664,7 +1754,7 @@ fn render_xp_orb(ctx: &mut Ctx, o: &mc_core::entity::XpOrbEntity, d: (f64, f64, 
         gl::Scalef(s, s, s);
         gl::Color4f(var20 as f32 / 255.0 * bright, var21 as f32 / 255.0 * bright, var22 as f32 / 255.0 * bright, 128.0 / 255.0);
         gl::Begin(gl::QUADS);
-        gl::Normal3f(0.0, 1.0, 0.0);
+        normal3(0.0, 1.0, 0.0);
         let (a, b) = (0.5f32, 0.25f32);
         gl::TexCoord2f(u0, v1);
         gl::Vertex3f(0.0 - a, 0.0 - b, 0.0);
@@ -1714,32 +1804,32 @@ fn render_painting(ctx: &mut Ctx, h: &mc_core::entity::HangingEntity, motive: us
                     gl::TexCoord2f(tu, tv);
                     gl::Vertex3f(x, y, z);
                 };
-                gl::Normal3f(0.0, 0.0, -1.0);
+                normal3(0.0, 0.0, -1.0);
                 vert(var23, var26, -var8, var28, var29);
                 vert(var24, var26, -var8, var27, var29);
                 vert(var24, var25, -var8, var27, var30);
                 vert(var23, var25, -var8, var28, var30);
-                gl::Normal3f(0.0, 0.0, 1.0);
+                normal3(0.0, 0.0, 1.0);
                 vert(var23, var25, var8, var9, var11);
                 vert(var24, var25, var8, var10, var11);
                 vert(var24, var26, var8, var10, var12);
                 vert(var23, var26, var8, var9, var12);
-                gl::Normal3f(0.0, 1.0, 0.0);
+                normal3(0.0, 1.0, 0.0);
                 vert(var23, var25, -var8, var13, var15);
                 vert(var24, var25, -var8, var14, var15);
                 vert(var24, var25, var8, var14, var16);
                 vert(var23, var25, var8, var13, var16);
-                gl::Normal3f(0.0, -1.0, 0.0);
+                normal3(0.0, -1.0, 0.0);
                 vert(var23, var26, var8, var13, var15);
                 vert(var24, var26, var8, var14, var15);
                 vert(var24, var26, -var8, var14, var16);
                 vert(var23, var26, -var8, var13, var16);
-                gl::Normal3f(-1.0, 0.0, 0.0);
+                normal3(-1.0, 0.0, 0.0);
                 vert(var23, var25, var8, var18, var19);
                 vert(var23, var26, var8, var18, var20);
                 vert(var23, var26, -var8, var17, var20);
                 vert(var23, var25, -var8, var17, var19);
-                gl::Normal3f(1.0, 0.0, 0.0);
+                normal3(1.0, 0.0, 0.0);
                 vert(var24, var25, -var8, var18, var19);
                 vert(var24, var26, -var8, var18, var20);
                 vert(var24, var26, var8, var17, var20);
@@ -1775,7 +1865,7 @@ fn render_arrow(ctx: &mut Ctx, a: &mc_core::entity::ArrowEntity, d: (f64, f64, f
         gl::Rotatef(45.0, 1.0, 0.0, 0.0);
         gl::Scalef(var20, var20, var20);
         gl::Translatef(-4.0, 0.0, 0.0);
-        gl::Normal3f(var20, 0.0, 0.0);
+        normal3(var20, 0.0, 0.0);
         gl::Begin(gl::QUADS);
         gl::TexCoord2f(var16, var18);
         gl::Vertex3f(-7.0, -2.0, -2.0);
@@ -1786,7 +1876,7 @@ fn render_arrow(ctx: &mut Ctx, a: &mc_core::entity::ArrowEntity, d: (f64, f64, f
         gl::TexCoord2f(var16, var19);
         gl::Vertex3f(-7.0, 2.0, -2.0);
         gl::End();
-        gl::Normal3f(-var20, 0.0, 0.0);
+        normal3(-var20, 0.0, 0.0);
         gl::Begin(gl::QUADS);
         gl::TexCoord2f(var16, var18);
         gl::Vertex3f(-7.0, 2.0, -2.0);
@@ -1799,7 +1889,7 @@ fn render_arrow(ctx: &mut Ctx, a: &mc_core::entity::ArrowEntity, d: (f64, f64, f
         gl::End();
         for _ in 0..4 {
             gl::Rotatef(90.0, 1.0, 0.0, 0.0);
-            gl::Normal3f(0.0, 0.0, var20);
+            normal3(0.0, 0.0, var20);
             gl::Begin(gl::QUADS);
             gl::TexCoord2f(var12, var14);
             gl::Vertex3f(-8.0, -2.0, 0.0);

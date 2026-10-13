@@ -1,12 +1,34 @@
 package screens;
 
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.living.LivingEntity;
+import net.minecraft.entity.living.mob.IronGolemEntity;
+import net.minecraft.entity.living.mob.SnowGolemEntity;
+import net.minecraft.entity.living.mob.MobEntity;
+import net.minecraft.entity.living.mob.ambient.BatEntity;
+import net.minecraft.entity.living.mob.monster.BlazeEntity;
+import net.minecraft.entity.living.mob.monster.CreeperEntity;
+import net.minecraft.entity.living.mob.monster.EndermanEntity;
+import net.minecraft.entity.living.mob.monster.GhastEntity;
+import net.minecraft.entity.living.mob.monster.MagmaCubeEntity;
+import net.minecraft.entity.living.mob.monster.SkeletonEntity;
+import net.minecraft.entity.living.mob.monster.SlimeEntity;
+import net.minecraft.entity.living.mob.monster.SpiderEntity;
+import net.minecraft.entity.living.mob.monster.ZombieEntity;
+import net.minecraft.entity.living.mob.monster.ZombiePigmanEntity;
+import net.minecraft.entity.living.mob.passive.PassiveEntity;
+import net.minecraft.entity.living.mob.passive.VillagerEntity;
 import net.minecraft.entity.living.mob.passive.animal.ChickenEntity;
+import net.minecraft.client.entity.living.player.RemoteClientPlayerEntity;
+import net.minecraft.entity.living.mob.passive.animal.HorseBaseEntity;
+import net.minecraft.entity.living.player.PlayerEntity;
 import net.minecraft.entity.living.mob.passive.animal.CowEntity;
 import net.minecraft.entity.living.mob.passive.animal.MooshroomEntity;
 import net.minecraft.entity.living.mob.passive.animal.PigEntity;
 import net.minecraft.entity.living.mob.passive.animal.SheepEntity;
-import net.minecraft.entity.living.mob.passive.PassiveEntity;
+import net.minecraft.entity.living.mob.passive.animal.tameable.WolfEntity;
+import net.minecraft.entity.living.mob.water.SquidEntity;
+import net.minecraft.item.ItemStack;
 import net.minecraft.world.World;
 
 /** The per-kind construction and pinning of scene entities (see {@link SceneEntities}). */
@@ -25,16 +47,62 @@ final class SceneKinds {
                 return new SheepEntity(w);
             case "chicken":
                 return new ChickenEntity(w);
+            case "wolf":
+                return new WolfEntity(w);
+            case "zombie":
+                return new ZombieEntity(w);
+            case "pigman":
+                return new ZombiePigmanEntity(w);
+            case "skeleton":
+                return new SkeletonEntity(w);
+            case "creeper":
+                return new CreeperEntity(w);
+            case "spider":
+                return new SpiderEntity(w);
+            case "slime":
+                return new SlimeEntity(w);
+            case "magmacube":
+                return new MagmaCubeEntity(w);
+            case "enderman":
+                return new EndermanEntity(w);
+            case "ghast":
+                return new GhastEntity(w);
+            case "blaze":
+                return new BlazeEntity(w);
+            case "villager":
+                return new VillagerEntity(w);
+            case "irongolem":
+                return new IronGolemEntity(w);
+            case "snowgolem":
+                return new SnowGolemEntity(w);
+            case "squid":
+                return new SquidEntity(w);
+            case "bat":
+                return new BatEntity(w);
+            case "horse":
+                return new HorseBaseEntity(w);
+            case "player":
+                // (a name nobody owns: the skin download fails and the default skin shows)
+                return new RemoteClientPlayerEntity(w, s.s("name", "oracle_nobody_01"));
             default:
                 throw new IllegalArgumentException("scene entity kind " + s.kind);
         }
     }
+
+    private static final String[] SLOTS = {"held", "boots", "legs", "chest", "helmet"};
 
     static void pin(SceneEntities.Spec s) {
         Entity e = s.entity;
         if (e instanceof PassiveEntity) {
             // the growing age (data 12): negative is a baby
             ((PassiveEntity) e).setBreedingAge(s.i("age", 0));
+        }
+        if (e instanceof LivingEntity) {
+            LivingEntity m = (LivingEntity) e;
+            for (int i = 0; i < SLOTS.length; i++) {
+                int id = s.i(SLOTS[i], 0);
+                m.setEquipment(i, id > 0 ? new ItemStack(id, 1, s.i(SLOTS[i] + "dmg", 0)) : null);
+            }
         }
         if (e instanceof PigEntity) {
             ((PigEntity) e).setSaddled(s.b("saddled"));
@@ -47,6 +115,81 @@ final class SceneKinds {
             ChickenEntity c = (ChickenEntity) e;
             c.flapProgress = c.lastFlapProgress = s.f("flap", 0.0F);
             c.flapSpeed = c.lastFlapSpeed = s.f("flapspeed", 0.0F);
+        } else if (e instanceof WolfEntity) {
+            WolfEntity wf = (WolfEntity) e;
+            wf.setTamed(s.b("tamed"));
+            wf.setSitting(s.b("sitting"));
+            wf.setAngry(s.b("angry"));
+            wf.setBegging(s.b("begging"));
+            wf.setCollarColor(s.i("collar", 14));
+            wf.getSyncedData().update(18, Float.valueOf(s.f("hp", 20.0F)));
+            SceneEntities.set(wf, "wet", s.b("wet"));
+            SceneEntities.set(wf, "shaking", s.b("shaking"));
+            SceneEntities.set(wf, "shakeProgress", s.f("shake", 0.0F));
+            SceneEntities.set(wf, "lastShakeProgress", s.f("shake", 0.0F));
+            SceneEntities.set(wf, "headRollAngle", s.f("roll", 0.0F));
+            SceneEntities.set(wf, "lastHeadRollAngle", s.f("roll", 0.0F));
+        } else if (e instanceof ZombiePigmanEntity) {
+            ((ZombieEntity) e).setBaby(s.b("baby"));
+        } else if (e instanceof ZombieEntity) {
+            ZombieEntity z = (ZombieEntity) e;
+            z.setBaby(s.b("baby"));
+            z.setType(s.b("villager"));
+            z.getSyncedData().update(14, Byte.valueOf((byte) (s.i("converting", -1) > 0 ? 1 : 0)));
+        } else if (e instanceof SkeletonEntity) {
+            SkeletonEntity sk = (SkeletonEntity) e;
+            if (sk.getType() != s.i("wither", 0)) {
+                sk.setType(s.i("wither", 0));
+            }
+        } else if (e instanceof CreeperEntity) {
+            CreeperEntity c = (CreeperEntity) e;
+            c.getSyncedData().update(17, Byte.valueOf((byte) (s.b("powered") ? 1 : 0)));
+            c.getSyncedData().update(16, Byte.valueOf((byte) 0));
+            SceneEntities.set(c, "fuse", s.i("fuse", 0));
+            SceneEntities.set(c, "lastFuse", s.i("fuse", 0));
+        } else if (e instanceof MagmaCubeEntity || e instanceof SlimeEntity) {
+            SlimeEntity sl = (SlimeEntity) e;
+            if (sl.getSize() != s.i("size", 1)) {
+                SceneEntities.call(sl, "setSize", Integer.valueOf(s.i("size", 1)));
+            }
+            sl.stretch = sl.lastStretch = sl.targetStretch = 0.0F;
+        } else if (e instanceof EndermanEntity) {
+            EndermanEntity en = (EndermanEntity) e;
+            en.setCarriedBlock(s.i("block", 0));
+            en.setAngry(s.b("angry"));
+        } else if (e instanceof GhastEntity) {
+            ((GhastEntity) e).getSyncedData().update(16, Byte.valueOf((byte) (s.b("charging") ? 1 : 0)));
+            ((GhastEntity) e).lastChargeTicks = ((GhastEntity) e).chargeTicks = 0;
+        } else if (e instanceof BlazeEntity) {
+            ((BlazeEntity) e).setFireActive(s.b("fire"));
+        } else if (e instanceof VillagerEntity) {
+            ((VillagerEntity) e).setProfession(s.i("profession", 0));
+        } else if (e instanceof IronGolemEntity) {
+            SceneEntities.set(e, "attackTicksLeft", s.i("attackticks", 0));
+            SceneEntities.set(e, "lookingAtVillagerTicksLeft", s.i("rose", 0));
+        } else if (e instanceof SquidEntity) {
+            SquidEntity sq = (SquidEntity) e;
+            sq.tentacleRotation = sq.lastTentacleRotation = s.f("tentacle", 0.0F);
+            sq.bodyPitch = sq.lastBodyPitch = s.f("bodypitch", 0.0F);
+            sq.bodyRoll = sq.lastBodyRoll = s.f("bodyroll", 0.0F);
+        } else if (e instanceof BatEntity) {
+            ((BatEntity) e).setRoosting(s.b("roosting"));
+        } else if (e instanceof HorseBaseEntity) {
+            HorseBaseEntity h = (HorseBaseEntity) e;
+            h.setType(s.i("htype", 0));
+            h.setVariant(s.i("variant", 0));
+            h.setArmorTier(s.i("armor", 0));
+            int flags = s.i("flags", 0);
+            for (int bit : new int[] {2, 4, 8, 16, 32, 64, 128}) {
+                SceneEntities.call(h, "setHorseFlag", Integer.valueOf(bit), Boolean.valueOf((flags & bit) != 0));
+            }
+            h.type = s.i("rear", 0);
+        } else if (e instanceof PlayerEntity) {
+            PlayerEntity p = (PlayerEntity) e;
+            p.setSneaking(s.b("sneak"));
+        }
+        if (e instanceof LivingEntity && s.has("health")) {
+            ((LivingEntity) e).setHealth(s.f("health", 1.0F));
         }
     }
 }

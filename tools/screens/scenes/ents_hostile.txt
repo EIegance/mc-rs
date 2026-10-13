@@ -1,0 +1,23 @@
+# D170: hostile mobs in a row, day light
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+e1=zombie 8.5 4 8.5 yaw=170 swing=1.5 amount=0.6 held=267 helmet=310 chest=311 legs=312 boots=313
+e2=zombie 10.5 4 8.5 yaw=190 baby=1 held=2
+e3=zombie 12.5 4 8.5 yaw=200 villager=1 swing=2.0 amount=0.5
+e4=skeleton 14.5 4 8.5 yaw=180 held=261 helmet=298
+e5=skeleton 16.5 4 8.5 yaw=160 wither=1 held=272
+e6=creeper 18.5 4 8.5 yaw=180
+e7=creeper 20.5 4 8.5 yaw=170 powered=1 fuse=14
+e8=spider 22.5 4 8.5 yaw=150
+e9=slime 24.5 4 8.5 yaw=180 size=2
+e10=enderman 15.5 4 6.0 yaw=180 block=2
+e11=slime 17.0 4 5.5 yaw=180 size=1
+e12=zombie 21.0 4 5.5 yaw=180 hurt=10

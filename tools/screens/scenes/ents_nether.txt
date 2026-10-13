@@ -1,0 +1,22 @@
+# D170: Nether mobs, day light (the ghasts behind)
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+e1=blaze 9.5 4 8.5 yaw=170 swing=1.0 amount=0.5
+e2=blaze 12.0 4 8.5 yaw=190 fire=1
+e3=magmacube 14.5 4 8.5 yaw=180 size=1
+e4=magmacube 17.0 4 8.5 yaw=180 size=2
+e5=magmacube 20.5 4 8.5 yaw=180 size=3
+e6=pigman 6.5 4 8.5 yaw=180 held=283 swing=1.0 amount=0.6
+e7=pigman 24.0 4 8.5 yaw=180 held=283 baby=1
+e8=skeleton 4.5 4 8.5 yaw=180 wither=1 held=272 swing=1.2 amount=0.5
+e9=ghast 12.0 7 18.0 yaw=180
+e10=ghast 22.0 7 18.0 yaw=180 charging=1
+e11=pigman 20.0 4 5.0 yaw=180 held=283 hurt=10

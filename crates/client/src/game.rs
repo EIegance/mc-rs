@@ -2765,6 +2765,8 @@ impl Game {
             block: &block,
             raw_brightness: &raw,
             brightness: &brightness,
+            atlas: Some(&self.atlas),
+            atlas_id: self.renderer.atlas_id(),
         };
         let Some(w) = self.world.as_ref() else {
             // a viewed scene: its frozen entities

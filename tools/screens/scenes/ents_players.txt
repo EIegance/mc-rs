@@ -1,0 +1,19 @@
+# D170: other players (steve skin) with armour, held items, sneaking, day light
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+e1=player 9.5 4 8.5 yaw=170 swing=1.5 amount=0.6
+e2=player 12.0 4 8.5 yaw=190 held=283 helmet=314 chest=315 legs=316 boots=317
+e3=player 14.5 4 8.5 yaw=180 held=1 helmet=306 chest=307 legs=308 boots=309
+e4=player 17.0 4 8.5 yaw=180 held=257 helmet=298 chest=299 legs=300 boots=301
+e5=player 19.5 4 8.5 yaw=180 sneak=1 held=261
+e6=player 22.0 4 8.5 yaw=160 held=276 helmet=310 chest=311 legs=312 boots=313
+e7=player 12.5 4 5.0 yaw=180 held=2 helmet=86
+e8=player 20.0 4 5.0 yaw=180 hurt=10 held=272

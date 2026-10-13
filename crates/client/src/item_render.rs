@@ -901,7 +901,7 @@ fn model_box(tex: (i32, i32), tex_size: (f32, f32), min: (f32, f32, f32), size: 
         let n = if len < 1.0e-4 { (0.0, 0.0, 0.0) } else { (n.0 / len, n.1 / len, n.2 / len) };
         unsafe {
             gl::Begin(gl::QUADS);
-            gl::Normal3f(n.0 as f32, n.1 as f32, n.2 as f32);
+            crate::entity_render::normal3(n.0 as f32, n.1 as f32, n.2 as f32);
             for (k, pt) in q.iter().enumerate() {
                 gl::TexCoord2f(uvs[k].0, uvs[k].1);
                 gl::Vertex3f(pt.0 * scale, pt.1 * scale, pt.2 * scale);
