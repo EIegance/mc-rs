@@ -463,7 +463,8 @@ impl World {
         if !self.spawn_animals {
             use crate::entity::MobKind as K;
             if let Entity::PathMob(c) = &self.entity_map[&id] {
-                if matches!(c.kind, K::Chicken | K::Pig | K::Cow | K::Sheep | K::Squid) {
+                // (every AnimalEntity - tameable ones and horses too - and water mob)
+                if matches!(c.kind, K::Chicken | K::Pig | K::Cow | K::MushroomCow | K::Sheep | K::Wolf | K::Horse | K::Ocelot | K::Squid) {
                     self.entity_map.get_mut(&id).unwrap().base_mut().removed = true;
                 }
             }
