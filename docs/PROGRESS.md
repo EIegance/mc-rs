@@ -3,6 +3,24 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 38f — 2026-10-12: playable-survival wave (D126, D138-D155)
+Normal profile, later two Sonnets + one to three Haikus, one Opus at the end. All merged slices verified with `verify.py` and pushed.
+### What changed
+- Gameplay (all oracle-identical): placement part II (D138, 116 ids), Q drop / non-op commands / stew (D139), throwables (D141), wolves / horses / mooshrooms incl. population (D143), buckets / flint and steel / hoes / bone meal (D145), block entities removed with their block (D147), status effects and food effects (D148), villagers with AI, villages and trading (D150), weapons / tool attack damage / enchantment damage / crits (D152), the enchanting table (D126).
+- Client: entity models (D137) and wolves / horses / mooshrooms / held items / armour (D149), launcher profiles with skins / capes / texture packs / world import (D142).
+- Data safety: unported entities and block entities are kept verbatim through a save (D144).
+- Fixes found on the way: vanilla's unseeded Randoms seeded for live play (bows / throws / dispensers / tables crashed `mc_serve` and the client); piston sounds, `fizz`, `random.fuse`, `ambient.cave` were drawn but never sent; door ray tracing in explosions.
+- Harness / tooling: between-tick block sets through `world_edit_at` in every test (D151), `mutate.py` reliable (D153: byte-exact restore, rebuild check, per-run reports, worktree locks, `--recheck`), mutation gaps closed for D134-D136 (D140), the D133-D136 and D138-D145 mutation checks.
+- D155 part 1: a screenshot oracle on the original client (`tools/scripts/screens.py`, `screendiff.py`, 7 scenes captured) - the renderer work itself is next.
+### Open
+- Capture non-determinism at the autosave ticks 900 / 1800 (D133): keep suites at <= 880 ticks.
+- Re-captures in worktrees change the shared goldens (D142 note): only new suites in agent worktrees.
+- The D138 piston-sound mutant survivor may point to sound coordinates not being compared (D154 note).
+### Next 3 steps
+1. D155: `mc-client --scene`, the baseline mismatch, then the lightmap, sky / fog / clouds, a real `BlockRenderer` with AO, the translucent pass, the video settings screen.
+2. D156 the Nether from `docs/briefs/D156_nether.md` (two-world server, portals, travel, pigmen).
+3. Iron golems + villager rendering / trade screen in the client; the D147 / D148 mutation runs and the survivor triage of D138-D145.
+
 ## Session 38e — 2026-10-12: fundamentals wave, Normal profile (D125, D127-D136; D137 in flight)
 Profile normal: at most 2 Sonnet porters plus Haiku agents; usage paced to the 5-hour window (42% -> ~90%).
 ### What changed (all verified with `verify.py`, pushed)
