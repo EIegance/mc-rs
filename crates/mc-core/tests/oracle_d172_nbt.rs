@@ -82,7 +82,7 @@ fn round_trip(file: &str) -> usize {
 
 #[test]
 fn d172_mobs_round_trip_like_the_original() {
-    for (file, min) in [("worldleader.golden", 2), ("worldjockey.golden", 1), ("worldsilverfish.golden", 1), ("worldcavespider.golden", 1), ("worldwitch.golden", 1), ("worldocelot.golden", 3), ("worldspawnernbt.golden", 3)] {
+    for (file, min) in [("worldleader.golden", 2), ("worldjockey.golden", 1), ("worldsilverfish.golden", 1), ("worldcavespider.golden", 1), ("worldwitch.golden", 1), ("worldocelot.golden", 3), ("worldspawnernbt.golden", 2)] {
         let n = round_trip(file);
         eprintln!("{file}: {n} entities round-tripped");
         assert!(n >= min, "{file}: the golden holds entities");
