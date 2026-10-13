@@ -576,7 +576,7 @@ impl World {
             // DeadBushBlock.canBePlacedOn: sand
             32 => free && below == 12,
             // MushroomPlantBlock.canBePlaced: canSurvive (mycelium, or dark with a solid-render block below)
-            39 | 40 => free && y >= 0 && y < 256 && (below == 110 || (self.get_actual_light(x, y, z) < 13 && crate::block::is_solid_render(below))),
+            39 | 40 => free && (0..256).contains(&y) && (below == 110 || (self.get_actual_light(x, y, z) < 13 && crate::block::is_solid_render(below))),
             // CactusBlock.canBePlaced: canSurvive (no solid material next to it; sand or cactus below)
             81 => {
                 free && !self.get_material(x - 1, y, z).props().solid
@@ -678,7 +678,7 @@ impl World {
     }
 
     /// `Block.getPlacementMetadata(world, x, y, z, dir, dx, dy, dz, metadata)`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::if_same_then_else)]
     fn placement_metadata(&mut self, block: i32, x: i32, y: i32, z: i32, dir: i32, dy: f32, meta: i32) -> i32 {
         match block {
             // AxisBlock (logs, hay): the variant | the axis from the face
