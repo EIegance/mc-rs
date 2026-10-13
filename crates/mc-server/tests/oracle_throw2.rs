@@ -39,6 +39,10 @@ fn throw2_match_oracle() {
             }
             second = Some((i, eid));
         }
+        // the block sets of the scenario before this tick (flags 2), in record order, through the between-tick path
+        for r in run.records.iter().filter(|r| r.op == "put" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), 2);
+        }
         // what the scenario sets on the player before a tick (the server's state; the packets are queued above)
         let eid = run.eid;
         for &(gt, slot, item, count) in &gives {
@@ -67,5 +71,5 @@ fn throw2_match_oracle() {
         }
         total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
     }
-    eprintln!("throw2: {total} packets in 130 ticks identical");
+    eprintln!("throw2: {total} packets in 130 ticks identical; {} projectile entity hits", run.server.world.projectile_entity_hits);
 }

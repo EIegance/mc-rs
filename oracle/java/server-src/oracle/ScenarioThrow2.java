@@ -101,6 +101,18 @@ final class ScenarioThrow2 extends Scenario {
         if (i == 16) give(c, 0, 332, 16);
         if (i == 18) look(c, 0.0F, 60.0F);
         if (i == 19) throwItem(c, 332);
+        // the second player stands behind a wall of the spawn's terrain: its cells are cleared to air (flags 2, as a block
+        // set of the probe between ticks), so that the snowballs reach it
+        if (i == 100) {
+            for (int x = 268; x <= 270; x++) {
+                for (int y = 79; y <= 83; y++) {
+                    for (int z = 196; z <= 200; z++) {
+                        c.world.setBlockWithMetadata(x, y, z, 0, 0, 2);
+                        c.lines.add("put i:" + c.i + " i:" + x + " i:" + y + " i:" + z + " i:0 i:0");
+                    }
+                }
+            }
+        }
         if (i == 105) aimAt(c, other(c), 1.5);
         if (i == 106) throwItem(c, 332);
         if (i == 108) aimAt(c, other(c), 2.5);
