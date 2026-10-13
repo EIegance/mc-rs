@@ -3,6 +3,7 @@
 //! vertical strip of square frames), placed by a port of `Stitcher` (sorted by height, width, name; regions split
 //! as the original does), with `TextureAtlasSprite.init`'s texture coordinates (`uMin = x / w + 0.01 / w` ...).
 //! Checked against the original client's `atlas.txt` of a scene capture (see the test).
+#![allow(clippy::precedence, clippy::identity_op, clippy::if_same_then_else, clippy::manual_range_patterns, clippy::needless_range_loop, clippy::manual_clamp, dead_code)]
 
 use crate::block_render_table::ATLAS_SPRITES;
 use render_gl::{Image, Texture};
@@ -398,6 +399,6 @@ mod tests {
             assert_eq!((s.x, s.y, s.width, s.height), (f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap()), "{l}");
             n += 1;
         }
-        assert_eq!(n + 0, atlas.sprites.len(), "sprite count");
+        assert_eq!(n, atlas.sprites.len(), "sprite count");
     }
 }

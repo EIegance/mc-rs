@@ -90,7 +90,7 @@ pub fn compile_chunk(
         return None;
     }
     // a section that is not there is all air: the compile finds no block and begins no batch
-    if chunks.get(&(cx, cz)).map_or(true, |c| c.sections[sy as usize].is_none()) {
+    if chunks.get(&(cx, cz)).is_none_or(|c| c.sections[sy as usize].is_none()) {
         return None;
     }
     let view = ChunkMapView { chunks, has_sky: true };

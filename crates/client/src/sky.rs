@@ -2,6 +2,7 @@
 //! `getFogColor`, `getCloudColor`, `getStarBrightness`, `Dimension.getSunriseColor`, `Biome.getSkyColor` with
 //! Java's `Color.HSBtoRGB`), and `GameRenderer.updateLightMap` (D155 part 2b). Float math as the original: `float`
 //! where it uses `float`, `MathHelper.cos` where it uses the table.
+#![allow(clippy::precedence, clippy::identity_op, clippy::if_same_then_else, clippy::manual_range_patterns, clippy::needless_range_loop, clippy::manual_clamp, dead_code)]
 
 use mc_core::math_helper;
 

@@ -1,6 +1,7 @@
 //! `WorldRenderer.renderSky` and `renderClouds` / `renderFancyClouds` (D155 part 2b): the sky plane at y 16 and the
 //! dark plane at y -16 (display lists built as the constructor does), the sunrise fan, the sun, the moon's phase,
 //! the stars from `Random(10842)`, the void box below the horizon, and the clouds at the dimension's cloud height.
+#![allow(clippy::precedence, clippy::identity_op, clippy::if_same_then_else, clippy::manual_range_patterns, clippy::needless_range_loop, clippy::manual_clamp, dead_code)]
 
 use crate::item_render::lighting;
 use crate::sky::SkyEnv;
