@@ -246,6 +246,7 @@ public final class SceneShot extends Minecraft {
         pt.setAccessible(true);
         pt.setFloat(timer, 0.0F);
         pinSprites(anim);
+        pinBlockEntities();
         List<?> dirty = (List<?>) Names.field(WorldRenderer.class, "dirtyChunks").get(this.worldRenderer);
         if (ticksInWorld % 100 == 0) {
             System.out.println("SceneShot: tick " + ticksInWorld + " dirty " + dirty.size() + " quiet " + quietTicks + " save " + savePhase);
@@ -276,6 +277,19 @@ public final class SceneShot extends Minecraft {
             quietTicks = 0;
         }
         pinnedThisFrame = true;
+    }
+
+    /** The client ticks its block entities: an enchanting table's book animation is pinned to the resting state. */
+    private void pinBlockEntities() throws Exception {
+        for (Object o : new ArrayList<Object>(this.world.blockEntities)) {
+            if (o instanceof net.minecraft.block.entity.EnchantingTableBlockEntity) {
+                for (String n : new String[] {"pageAngle", "lastPageAngle", "flip", "lastFlip", "pageTurningSpeed", "lastPageTurningSpeed",
+                    "pageRotation", "lastPageRotation", "rotation"}) {
+                    Names.field(o.getClass(), n).setFloat(o, 0.0F);
+                }
+                Names.field(o.getClass(), "ticks").setInt(o, 0);
+            }
+        }
     }
 
     /** Every animated sprite of the block atlas shows frame anim % frames and never advances. */
@@ -367,6 +381,9 @@ public final class SceneShot extends Minecraft {
         cw.write("# camera " + scene.getProperty("x") + " " + scene.getProperty("y") + " " + scene.getProperty("z") + "\n");
         cw.close();
         writeAtlas(new File(out.getParentFile(), "atlas.txt"));
+        if (scene.getProperty("dump") != null) {
+            dumpLight(new File(out.getParentFile(), "light.txt"));
+        }
         // the pause queued every chunk for the File IO Thread, which writes one chunk per 10 ms (ChunkIo.runTasks)
         // and dies with the JVM: wait for the queue to drain, or the save lacks most of the chunks of the frame
         Class<?> io = ChunkIo.class;
@@ -377,6 +394,33 @@ public final class SceneShot extends Minecraft {
         wait.invoke(instance);
         System.out.println("SceneShot: saved " + out + " (" + w + "x" + h + ", " + count + " chunks, tick " + ticksInWorld
             + ", chunk writes drained in " + (System.currentTimeMillis() - t0) + " ms)");
+    }
+
+    /** Debug: "x y z block meta sky block lightColor" of the client world's chunk light over the box of the scene's "dump" key. */
+    private void dumpLight(File file) throws Exception {
+        String[] p = scene.getProperty("dump").split(",");
+        int[] b = new int[6];
+        for (int i = 0; i < 6; i++) {
+            b[i] = Integer.parseInt(p[i].trim());
+        }
+        java.lang.reflect.Method getChunkAt = Names.method(net.minecraft.world.World.class, "getChunkAt", int.class, int.class);
+        getChunkAt.setAccessible(true);
+        java.lang.reflect.Method getLightAt = Names.method(WorldChunk.class, "getLightAt", net.minecraft.world.LightType.class,
+            int.class, int.class, int.class);
+        getLightAt.setAccessible(true);
+        Writer w = new OutputStreamWriter(new FileOutputStream(file), "UTF-8");
+        for (int y = b[1]; y <= b[4]; y++) {
+            for (int z = b[2]; z <= b[5]; z++) {
+                for (int x = b[0]; x <= b[3]; x++) {
+                    Object c = getChunkAt.invoke(this.world, x >> 4, z >> 4);
+                    int sky = (Integer) getLightAt.invoke(c, net.minecraft.world.LightType.SKY, x & 15, y, z & 15);
+                    int blk = (Integer) getLightAt.invoke(c, net.minecraft.world.LightType.BLOCK, x & 15, y, z & 15);
+                    w.write(x + " " + y + " " + z + " " + this.world.getBlock(x, y, z) + " " + this.world.getBlockMetadata(x, y, z)
+                        + " " + sky + " " + blk + " " + this.world.getLightColor(x, y, z, 0) + "\n");
+                }
+            }
+        }
+        w.close();
     }
 
     /** The stitched block atlas: "size W H", then "name x y w h frames" per sprite (sorted by name). */

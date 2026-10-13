@@ -12,8 +12,8 @@
 mod animal_models;
 mod atlas;
 mod block_render_table;
+mod block_entity_render;
 mod block_renderer;
-mod legacy_models;
 mod container;
 mod container_screens;
 mod creative;

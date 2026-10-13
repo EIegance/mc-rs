@@ -25,9 +25,20 @@ pub struct Sprite {
     pub frames: Vec<Vec<u32>>,
     /// The `.mcmeta` animation's frame list (indices into `frames`), empty when it plays them in order.
     pub frame_order: Vec<usize>,
+    /// `FlippedSprite(delegate, true, false)`: `getUMin` / `getUMax` swapped, `getU` as `FlippedSprite.getU`.
+    flip_h: bool,
 }
 
 impl Sprite {
+    /// `new FlippedSprite(this, true, false)` (doors): the coordinates only, no frames.
+    pub fn flipped_h(&self) -> Sprite {
+        Sprite {
+            name: self.name.clone(), x: self.x, y: self.y, width: self.width, height: self.height,
+            u_min: self.u_min, u_max: self.u_max, v_min: self.v_min, v_max: self.v_max,
+            frames: Vec::new(), frame_order: Vec::new(), flip_h: true,
+        }
+    }
+
     /// `TextureAtlasSprite.init(u, v, x, y, rotated)`.
     fn init(&mut self, atlas_w: i32, atlas_h: i32, x: i32, y: i32) {
         self.x = x;
@@ -41,11 +52,11 @@ impl Sprite {
     }
 
     pub fn u_min(&self) -> f32 {
-        self.u_min
+        if self.flip_h { self.u_max } else { self.u_min }
     }
 
     pub fn u_max(&self) -> f32 {
-        self.u_max
+        if self.flip_h { self.u_min } else { self.u_max }
     }
 
     pub fn v_min(&self) -> f32 {
@@ -58,6 +69,11 @@ impl Sprite {
 
     /// `getU(delta)`: `uMin + (uMax - uMin) * (float) delta / 16`.
     pub fn get_u(&self, delta: f64) -> f32 {
+        if self.flip_h {
+            // FlippedSprite.getU: uMin' + (uMax' - uMin') * ((float) delta / 16)
+            let var3 = self.u_max() - self.u_min();
+            return self.u_min() + var3 * (delta as f32 / 16.0);
+        }
         let var3 = self.u_max - self.u_min;
         self.u_min + var3 * delta as f32 / 16.0
     }
@@ -288,9 +304,9 @@ impl Atlas {
                 .and_then(|j| j.get("animation")?.get("frames")?.as_array().cloned())
                 .map(|a| a.iter().filter_map(|e| e.as_u64().or_else(|| e.get("index")?.as_u64()).map(|v| v as usize)).collect())
                 .unwrap_or_default();
-            sprites.push(Sprite { name: name.to_string(), x: 0, y: 0, width: w, height: w, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames, frame_order });
+            sprites.push(Sprite { name: name.to_string(), x: 0, y: 0, width: w, height: w, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames, frame_order, flip_h: false });
         }
-        sprites.push(Sprite { name: "missingno".into(), x: 0, y: 0, width: 16, height: 16, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: vec![missing_frame()], frame_order: Vec::new() });
+        sprites.push(Sprite { name: "missingno".into(), x: 0, y: 0, width: 16, height: 16, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: vec![missing_frame()], frame_order: Vec::new(), flip_h: false });
         let mut holders: Vec<Holder> = sprites
             .iter()
             .enumerate()

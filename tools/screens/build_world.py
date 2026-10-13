@@ -1,0 +1,583 @@
+"""Builds the synthetic worlds of the screenshot-oracle scenes (D155 step 6): a flat world written from scratch (no
+Mojang data) with hand-placed blocks, because 1.6.4 has no /setblock.
+
+    python -I tools/screens/build_world.py NAME DEST_DIR
+
+NAME picks one of the WORLDS below; DEST_DIR gets level.dat + region/r.0.0.mca (the chunks with placed blocks). The original
+server loads the save (a scene with `world=NAME`), the Rust client reads the same files.
+"""
+import gzip
+import struct
+import sys
+import time
+import zlib
+from pathlib import Path
+
+# ---- NBT writer: values are (tag id, payload)
+
+END, BYTE, SHORT, INT, LONG, FLOAT, DOUBLE, BYTES, STRING, LIST, COMPOUND, INTS = range(12)
+
+
+def b_(v):
+    return (BYTE, v)
+
+
+def sh(v):
+    return (SHORT, v)
+
+
+def i(v):
+    return (INT, v)
+
+
+def lo(v):
+    return (LONG, v)
+
+
+def f(v):
+    return (FLOAT, v)
+
+
+def d(v):
+    return (DOUBLE, v)
+
+
+def s(v):
+    return (STRING, v)
+
+
+def comp(**kw):
+    return (COMPOUND, kw)
+
+
+def lst(tag, items):
+    return (LIST, (tag, [it[1] for it in items]))
+
+
+def payload(out, tag, v):
+    if tag == BYTE:
+        out += struct.pack(">b", v)
+    elif tag == SHORT:
+        out += struct.pack(">h", v)
+    elif tag == INT:
+        out += struct.pack(">i", v)
+    elif tag == LONG:
+        out += struct.pack(">q", v)
+    elif tag == FLOAT:
+        out += struct.pack(">f", v)
+    elif tag == DOUBLE:
+        out += struct.pack(">d", v)
+    elif tag == BYTES:
+        out += struct.pack(">i", len(v)) + bytes(v)
+    elif tag == STRING:
+        e = v.encode("utf-8")
+        out += struct.pack(">H", len(e)) + e
+    elif tag == LIST:
+        t, items = v
+        out += struct.pack(">bi", t, len(items))
+        for it in items:
+            payload(out, t, it)
+    elif tag == COMPOUND:
+        for name, (t, pv) in v.items():
+            out += struct.pack(">b", t)
+            payload(out, STRING, name)
+            payload(out, t, pv)
+        out += b"\0"
+    elif tag == INTS:
+        out += struct.pack(">i", len(v)) + b"".join(struct.pack(">i", x) for x in v)
+    else:
+        raise ValueError(tag)
+
+
+def nbt_bytes(name, root):
+    out = bytearray(struct.pack(">b", COMPOUND))
+    payload(out, STRING, name)
+    payload(out, COMPOUND, root)
+    return bytes(out)
+
+
+# ---- the world
+
+SOLID_FOR_HEIGHT = set(range(1, 5)) | {7, 12, 13, 17, 18, 20, 24, 35, 41, 42, 43, 45, 46, 47, 48, 49, 54, 57, 58, 61, 87, 88, 98, 112, 133, 138, 145, 152, 155, 159}
+
+
+def block_props():
+    """id -> (opacity, light emission) from the port's block table (generated from the original's Block class)."""
+    src = (Path(__file__).resolve().parents[2] / "crates" / "mc-core" / "src" / "block_table.rs").read_text(encoding="utf-8")
+    import re
+    out = {}
+    for m in re.finditer(r"id: (\d+), key:.*?opacity: (\d+), translucent: \w+, light: (\d+),", src, re.S):
+        out[int(m.group(1))] = (int(m.group(2)), int(m.group(3)))
+    return out
+
+
+PROPS = block_props()
+NEIGH = ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
+
+
+class World:
+    def __init__(self, ground_top=3):
+        self.blocks = {}
+        self.tiles = {}
+        self.ground_top = ground_top  # the y of the grass layer (superflat default: 0 bedrock, 1-2 dirt, 3 grass)
+
+    def set(self, x, y, z, bid, meta=0):
+        self.blocks[(x, y, z)] = (bid, meta)
+
+    def fill(self, x0, y0, z0, x1, y1, z1, bid, meta=0):
+        for x in range(min(x0, x1), max(x0, x1) + 1):
+            for y in range(min(y0, y1), max(y0, y1) + 1):
+                for z in range(min(z0, z1), max(z0, z1) + 1):
+                    self.set(x, y, z, bid, meta)
+
+    def tile(self, x, y, z, tid, **kw):
+        self.tiles[(x, y, z)] = comp(id=s(tid), x=i(x), y=i(y), z=i(z), **kw)
+
+    def block_at(self, x, y, z):
+        if (x, y, z) in self.blocks:
+            return self.blocks[(x, y, z)]
+        if y == 0:
+            return (7, 0)
+        if 1 <= y <= self.ground_top - 1:
+            return (3, 0)
+        if y == self.ground_top:
+            return (2, 0)
+        return (0, 0)
+
+    def prepare_light(self, ring=2):
+        """Heightmaps and the sky / block light of every cell, as the server's light engine would settle them
+        (World.computeLightValue to a fixed point), so that its random light checks never change a saved chunk."""
+        touched = {(x >> 4, z >> 4) for (x, y, z) in list(self.blocks) + list(self.tiles)}
+        xs = [c[0] for c in touched]
+        zs = [c[1] for c in touched]
+        self.chunks = {(cx, cz) for cx in range(min(xs) - ring, max(xs) + ring + 1) for cz in range(min(zs) - ring, max(zs) + ring + 1) if 0 <= cx < 32 and 0 <= cz < 32}
+        self.ymax = max(y for (x, y, z) in self.blocks) + 2
+        self.height = {}
+        self._blk = {}
+        for (cx, cz) in self.chunks:
+            for lx in range(16):
+                for lz in range(16):
+                    x, z = cx * 16 + lx, cz * 16 + lz
+                    h = 0
+                    for y in range(self.ymax, -1, -1):
+                        if PROPS.get(self.block_at(x, y, z)[0], (0, 0))[0] > 0 and self.block_at(x, y, z)[0] != 0:
+                            h = y + 1
+                            break
+                    self.height[(x, z)] = h
+        self.sky_l = {}
+        self.blk_l = {}
+
+        def opac(x, y, z):
+            return PROPS.get(self.block_at(x, y, z)[0], (0, 0))[0] if self.block_at(x, y, z)[0] else 0
+
+        def emit(x, y, z):
+            b = self.block_at(x, y, z)[0]
+            return PROPS.get(b, (0, 0))[1] if b else 0
+
+        def inside(x, y, z):
+            return (x >> 4, z >> 4) in self.chunks and 0 <= y <= self.ymax
+
+        def sky_at(x, y, z):
+            if (x >> 4, z >> 4) not in self.chunks:
+                return 15 if y >= 4 else 0
+            if y > self.ymax or y >= self.height[(x, z)]:
+                return 15
+            return self.sky_l.get((x, y, z), 0)
+
+        def blk_at(x, y, z):
+            return self.blk_l.get((x, y, z), 0)
+
+        def compute(kind, x, y, z):
+            if kind == "sky" and y >= self.height[(x, z)]:
+                return 15
+            e = 0 if kind == "sky" else emit(x, y, z)
+            o = opac(x, y, z)
+            if o >= 15 and e > 0:
+                o = 1
+            if o < 1:
+                o = 1
+            if o >= 15:
+                return 0
+            if e >= 14:
+                return e
+            for dx, dy, dz in NEIGH:
+                n = (sky_at if kind == "sky" else blk_at)(x + dx, y + dy, z + dz) - o
+                if n > e:
+                    e = n
+            return e
+
+        # cells that can differ from the baseline: sky - below the heightmap and not solid; block - near emitters
+        work = []
+        for (x, z), h in self.height.items():
+            for y in range(0, h):
+                if opac(x, y, z) < 15:
+                    work.append(("sky", x, y, z))
+        for (x, y, z), (bid, meta) in self.blocks.items():
+            if emit(x, y, z) > 0:
+                work.append(("blk", x, y, z))
+        queue = list(work)
+        seen = set(queue)
+        while queue:
+            kind, x, y, z = queue.pop()
+            seen.discard((kind, x, y, z))
+            if not inside(x, y, z):
+                continue
+            v = compute("sky" if kind == "sky" else "blk", x, y, z)
+            store = self.sky_l if kind == "sky" else self.blk_l
+            if store.get((x, y, z), 0) != v:
+                store[(x, y, z)] = v
+                for dx, dy, dz in NEIGH:
+                    k = (kind, x + dx, y + dy, z + dz)
+                    if k not in seen and inside(k[1], k[2], k[3]):
+                        seen.add(k)
+                        queue.append(k)
+
+    def sky_value(self, x, y, z):
+        if y > self.ymax or y >= self.height[(x, z)]:
+            return 15
+        return self.sky_l.get((x, y, z), 0)
+
+    def chunk(self, cx, cz):
+        heights = [self.height[(cx * 16 + lx, cz * 16 + lz)] for lz in range(16) for lx in range(16)]
+        sections = []
+        for sy in range(0, (self.ymax + 16) // 16):
+            ids, data, sky, blk = bytearray(4096), bytearray(2048), bytearray(2048), bytearray(2048)
+            any_block = False
+            for y in range(16):
+                for lz in range(16):
+                    for lx in range(16):
+                        wx, wy, wz = cx * 16 + lx, sy * 16 + y, cz * 16 + lz
+                        bid, meta = self.block_at(wx, wy, wz)
+                        idx = y * 256 + lz * 16 + lx
+                        ids[idx] = bid & 255
+                        bl = self.blk_l.get((wx, wy, wz), 0)
+                        any_block |= bid != 0 or bl != 0
+                        light = self.sky_value(wx, wy, wz)
+                        if idx & 1:
+                            data[idx >> 1] |= (meta & 15) << 4
+                            sky[idx >> 1] |= light << 4
+                            blk[idx >> 1] |= bl << 4
+                        else:
+                            data[idx >> 1] |= meta & 15
+                            sky[idx >> 1] |= light
+                            blk[idx >> 1] |= bl
+            if any_block:
+                sections.append(comp(Y=b_(sy), Blocks=(BYTES, ids), Data=(BYTES, data), SkyLight=(BYTES, sky),
+                                     BlockLight=(BYTES, blk)))
+        tiles = [t for (x, y, z), t in self.tiles.items() if x >> 4 == cx and z >> 4 == cz]
+        level = comp(xPos=i(cx), zPos=i(cz), LastUpdate=lo(0), LightPopulated=b_(1), TerrainPopulated=b_(1), V=b_(1),
+                     InhabitedTime=lo(0), Biomes=(BYTES, bytes([1] * 256)), HeightMap=(INTS, heights),
+                     Sections=lst(COMPOUND, sections), Entities=lst(COMPOUND, []), TileEntities=lst(COMPOUND, tiles))
+        return nbt_bytes("", {"Level": level})
+
+    def write(self, dest, spawn):
+        dest = Path(dest)
+        (dest / "region").mkdir(parents=True, exist_ok=True)
+        header = bytearray(8192)
+        body = bytearray()
+        sector = 2
+        # the chunks with placed blocks and a ring around them (region r.0.0); the rest is generated flat by the server
+        self.prepare_light()
+        for cx, cz in sorted(self.chunks):
+            raw = zlib.compress(self.chunk(cx, cz))
+            rec = struct.pack(">IB", len(raw) + 1, 2) + raw
+            n = (len(rec) + 4095) // 4096
+            idx = ((cx & 31) + (cz & 31) * 32) * 4
+            header[idx:idx + 4] = struct.pack(">I", sector << 8 | n)
+            header[4096 + idx:4096 + idx + 4] = struct.pack(">I", int(time.time()))
+            body += rec + bytes(n * 4096 - len(rec))
+            sector += n
+        (dest / "region" / "r.0.0.mca").write_bytes(bytes(header) + bytes(body))
+        data = comp(
+            RandomSeed=lo(0), generatorName=s("flat"), generatorVersion=i(0), generatorOptions=s(""), MapFeatures=b_(0),
+            version=i(19133), initialized=b_(1), LevelName=s("scene"), SpawnX=i(spawn[0]), SpawnY=i(spawn[1]),
+            SpawnZ=i(spawn[2]), Time=lo(0), DayTime=lo(6000), LastPlayed=lo(0), SizeOnDisk=lo(0), GameType=i(1),
+            hardcore=b_(0), allowCommands=b_(1), raining=b_(0), rainTime=i(1000000), thundering=b_(0), thunderTime=i(1000000),
+        )
+        (dest / "level.dat").write_bytes(gzip.compress(nbt_bytes("", {"Data": data})))
+
+
+# ---- the scene worlds
+
+def row(w, z, items, x0=8, step=2, y=4):
+    """items: (block id, metadata) pairs laid out along x."""
+    for n, (bid, meta) in enumerate(items):
+        w.set(x0 + n * step, y, z, bid, meta)
+
+
+def stone(w, x, z, y=4):
+    w.set(x, y, z, 1)
+
+
+def zone_doors_beds(w, z0):
+    # doors: lower meta = facing | open << 2, upper = 8 | hinge flag
+    doors = [(64, 0, 8), (64, 5, 9), (71, 2, 8), (71, 7, 9), (64, 6, 9), (64, 3, 8), (71, 1, 9), (71, 4, 8)]
+    for n, (bid, lo_meta, up_meta) in enumerate(doors):
+        x = 8 + n * 2
+        w.set(x, 4, z0, bid, lo_meta)
+        w.set(x, 5, z0, bid, up_meta)
+    # beds: foot = facing, head = facing | 8, the head lies one cell along the facing
+    offs = [(0, 1), (-1, 0), (0, -1), (1, 0)]
+    for f in range(4):
+        fx, fz = 10 + f * 4, z0 + 6
+        w.set(fx, 4, fz, 26, f)
+        w.set(fx + offs[f][0], 4, fz + offs[f][1], 26, f | 8)
+    # cauldrons, brewing stands
+    row(w, z0 + 3, [(118, m) for m in range(4)] + [(117, 0), (117, 1), (117, 3), (117, 7)])
+
+
+def zone_misc(w, z0):
+    row(w, z0, [(120, m) for m in range(8)])
+    row(w, z0 + 3, [(140, m) for m in (0, 1, 2, 3, 4, 5, 6, 7)])
+    row(w, z0 + 6, [(140, m) for m in (8, 9, 10, 11, 12)] + [(145, 0), (145, 1), (145, 2)])
+    row(w, z0 + 9, [(145, m) for m in (3, 4, 5, 6, 7, 8, 9, 10)])
+
+
+def zone_wire(w, z0):
+    """Redstone wire (power levels, junctions, steps), repeaters (delays, a locked one), comparators."""
+    W = 55
+    for dx, dz, m in [(0, 1, 15), (-1, 1, 8), (1, 1, 12), (0, 0, 3), (0, 2, 0)]:
+        w.set(10 + dx, 4, z0 + dz, W, m)
+    for n, m in enumerate([0, 4, 9, 15]):
+        w.set(14 + n, 4, z0 + 1, W, m)
+    for n, m in enumerate([15, 15, 7, 2]):
+        w.set(20, 4, z0 + n, W, m)
+    for dx, dz in [(0, 0), (1, 0), (0, 1)]:
+        w.set(23 + dx, 4, z0 + 1 + dz, W, 6)
+    w.set(27, 4, z0 + 1, 1)
+    w.set(27, 5, z0 + 1, W, 15)
+    w.set(26, 4, z0 + 1, W, 15)
+    w.set(28, 4, z0 + 1, W, 9)
+    w.set(31, 4, z0 + 1, 1)
+    w.set(31, 5, z0 + 1, W, 4)
+    w.set(32, 4, z0 + 1, W, 4)
+    w.set(33, 4, z0 + 1, 76, 5)  # a redstone torch next to the wire
+    w.set(34, 4, z0 + 1, W, 11)
+    w.set(34, 4, z0 + 2, 93, 0)  # a repeater below the wire
+    row(w, z0 + 5, [(93, 0), (93, 5), (93, 10), (93, 15), (94, 1), (94, 6), (94, 11), (94, 12)])
+    # a repeater locked from both sides by powered repeaters pointing at it
+    w.set(10, 4, z0 + 8, 94, 1)
+    w.set(11, 4, z0 + 8, 93, 0)
+    w.set(12, 4, z0 + 8, 94, 3)
+    w.set(15, 4, z0 + 8, 94, 3)
+    w.set(16, 4, z0 + 8, 93, 6)  # facing 2: its sides are z - 1 and z + 1
+    w.set(16, 4, z0 + 7, 94, 2)
+    w.set(16, 4, z0 + 9, 94, 0)
+    row(w, z0 + 11, [(149, 0), (149, 1), (149, 6), (150, 3), (150, 9), (149, 10), (150, 12), (149, 15)], step=2)
+
+
+def zone_levers(w, z0):
+    row(w, z0, [(69, m) for m in range(8)])
+    row(w, z0 + 3, [(69, m) for m in range(8, 16)])
+    row(w, z0 + 6, [(131, m) for m in (0, 1, 2, 3, 4, 5, 6, 7)])
+    row(w, z0 + 9, [(131, m) for m in (8, 9, 10, 11, 12, 13, 14, 15)])
+    # tripwires between two hooks, suspended and not
+    w.set(8, 4, z0 + 12, 131, 7)
+    for n, m in enumerate([6, 2, 6]):
+        w.set(9 + n, 4, z0 + 12, 132, m)
+    w.set(12, 4, z0 + 12, 131, 5)
+    w.set(15, 4, z0 + 12, 131, 7)
+    for n, m in enumerate([4, 0, 5]):
+        w.set(16 + n, 4, z0 + 12, 132, m)
+    w.set(19, 4, z0 + 12, 131, 5)
+    w.set(22, 4, z0 + 12, 132, 0)  # alone
+    w.set(24, 4, z0 + 12, 132, 6)
+    w.set(24, 4, z0 + 13, 132, 6)
+    w.set(24, 4, z0 + 14, 132, 6)
+    w.set(26, 4, z0 + 12, 132, 4)
+
+
+def zone_fire(w, z0, parts="abc", nmax=8, first=True, nmin=0):
+    if "a" in parts:
+        if first:
+            w.set(8, 4, z0, 51, 0)
+            w.set(10, 4, z0, 87)
+            w.set(10, 5, z0, 51, 3)
+        for n in range(nmin, nmax):
+            x, y = 12 + n * 2, 6 + (n & 1)
+            w.set(x - 1, y, z0, 5)
+            w.set(x, y + 1, z0, 5)
+            if n & 2:
+                w.set(x + 1, y, z0, 5)
+            if n & 4:
+                w.set(x, y, z0 - 1, 5)
+                w.set(x, y, z0 + 1, 5)
+            w.set(x, y, z0, 51, n)
+    if "b" in parts:
+        for n in range(4):
+            x = 12 + n * 2
+            w.set(x, 7, z0 + 4, 51, 1)
+            w.set(x, 7, z0 + 5, 5)
+            w.set(x + 1, 7, z0 + 4, 5)
+    if "c" in parts:
+        w.set(8, 4, z0 + 4, 51, 0)
+        w.set(8, 5, z0 + 4, 5)  # fire under a block
+        w.set(9, 4, z0 + 7, 5)
+        w.set(10, 4, z0 + 7, 51, 0)  # fire next to a flammable block on the ground
+
+
+def zone_pistons(w, z0):
+    sx = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)]
+    for k, (bid, head) in enumerate([(29, 0), (33, 8)]):
+        for f in range(6):
+            x, z = 9 + f * 3, z0 + k * 6
+            w.set(x, 5, z, bid, f)  # retracted
+            ex, ez = 9 + f * 3, z0 + 12 + k * 6
+            w.set(ex, 5, ez, bid, f | 8)
+            w.set(ex + sx[f][0], 5 + sx[f][1], ez + sx[f][2], 34, f | head)
+
+
+def zone_panes(w, z0):
+    G, B = 102, 101
+    # glass panes: plus, lines, corners, T, lone
+    for dx, dz in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]:
+        w.set(10 + dx, 4, z0 + 1 + dz, G)
+    for n in range(3):
+        w.set(14 + n, 4, z0 + 1, G)
+    for n in range(3):
+        w.set(19, 4, z0 + n, G)
+    for dx, dz in [(0, 0), (1, 0), (0, 1)]:
+        w.set(22 + dx, 4, z0 + dz, G)
+    w.set(26, 4, z0, G)
+    for dx, dz in [(0, 0), (1, 0), (-1, 0), (0, 1)]:
+        w.set(29 + dx, 4, z0 + 1 + dz, G)
+    w.set(29, 5, z0 + 1, G)  # stacked
+    w.set(26, 4, z0 + 3, 1)
+    w.set(27, 4, z0 + 3, G)
+    # iron bars
+    for dx, dz in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]:
+        w.set(10 + dx, 4, z0 + 6 + dz, B)
+    for n in range(3):
+        w.set(14 + n, 4, z0 + 6, B)
+    for dx, dz in [(0, 0), (1, 0), (0, 1)]:
+        w.set(20 + dx, 4, z0 + 6 + dz, B)
+    w.set(24, 4, z0 + 6, B)
+    w.set(26, 4, z0 + 6, B)
+    w.set(26, 5, z0 + 6, B)
+    w.set(27, 4, z0 + 6, 1)
+    # fence gates 0..7 and walls
+    row(w, z0 + 10, [(107, m) for m in range(8)], step=3)
+    w.set(8, 4, z0 + 10, 139, 0)
+    w.set(10, 4, z0 + 10, 139, 0)
+    w.set(10, 4, z0 + 12, 139, 0)
+    w.set(10, 4, z0 + 14, 139, 0)
+    w.set(13, 4, z0 + 9, 139, 0)
+    w.set(13, 4, z0 + 11, 139, 0)
+    for n in range(3):
+        w.set(8 + n, 4, z0 + 16, 139, n & 1)
+    w.set(9, 5, z0 + 16, 1)
+    for dx, dz in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]:
+        w.set(16 + dx, 4, z0 + 16 + dz, 139, 0)
+    for n in range(3):
+        w.set(21, 4, z0 + 15 + n, 139, 1)
+    w.set(21, 5, z0 + 17, 1)
+    for dx, dz in [(0, 0), (1, 0), (0, 1)]:
+        w.set(25 + dx, 4, z0 + 16 + dz, 139, 0)
+    w.set(28, 4, z0 + 16, 139, 0)
+
+
+def zone_misc2(w, z0):
+    row(w, z0, [(127, m) for m in range(12)], step=2)
+    row(w, z0 + 3, [(122, 0), (138, 0), (154, 0), (154, 2), (154, 3), (154, 4), (154, 5), (154, 8)])
+    # fences and stairs (the shape bookkeeping of shouldRenderFace)
+    for dx, dz in [(0, 0), (1, 0), (-1, 0), (0, 1)]:
+        w.set(10 + dx, 4, z0 + 7 + dz, 85)
+    for n in range(3):
+        w.set(15 + n, 4, z0 + 7, 113)
+    row(w, z0 + 11, [(53, m) for m in range(8)])
+    row(w, z0 + 14, [(67, m) for m in range(0, 8)])
+    w.set(8, 4, z0 + 17, 44, 0)
+    w.set(10, 4, z0 + 17, 44, 8)
+    w.set(12, 4, z0 + 17, 43, 0)
+    w.set(14, 4, z0 + 17, 78, 3)
+    w.set(16, 4, z0 + 17, 60, 7)
+
+
+def chest(w, x, y, z, bid, meta):
+    w.set(x, y, z, bid, meta)
+    w.tile(x, y, z, "Chest", Items=lst(COMPOUND, []))
+
+
+def zone_chests(w, z0):
+    for n, m in enumerate((2, 3, 4, 5)):
+        chest(w, 8 + n * 2, 4, z0, 54, m)
+        chest(w, 16 + n * 2, 4, z0, 146, m)
+    # double chests along x (the west one renders, facing 2 / 3), trapped and not
+    for n, (x, m, bid) in enumerate([(8, 3, 54), (11, 2, 54), (14, 3, 54), (17, 2, 54), (20, 3, 146), (23, 2, 146)]):
+        chest(w, x, 4, z0 + 3, bid, m)
+        chest(w, x + 1, 4, z0 + 3, bid, m)
+    # double chests along z (the north one renders, facing 4 / 5)
+    for n, (x, m, bid) in enumerate([(8, 4, 54), (10, 5, 54), (12, 4, 146), (14, 5, 146)]):
+        chest(w, x, 4, z0 + 6, bid, m)
+        chest(w, x, 4, z0 + 7, bid, m)
+    for n, m in enumerate((2, 3, 4, 5)):
+        w.set(18 + n * 2, 4, z0 + 7, 130, m)
+        w.tile(18 + n * 2, 4, z0 + 7, "EnderChest")
+
+
+def sign(w, x, y, z, bid, meta, lines):
+    w.set(x, y, z, bid, meta)
+    w.tile(x, y, z, "Sign", **{f"Text{k + 1}": s(lines[k]) for k in range(4)})
+
+
+def zone_signs(w, z0):
+    texts = [["Hello", "World", "", "1.6.4"], ["\u00a7aGreen", "\u00a7lBold", "\u00a7nUnder", "\u00a7cRed"], ["", "", "centered", ""], ["MMMMMMMMMMMMMMM", "iiiiiiiiiiiiiii", "0123456789abcde", "wide text here!"]]
+    for n in range(16):
+        sign(w, 8 + (n % 8) * 2, 4, z0 + (n // 8) * 3, 63, n, texts[n % 4])
+    for n, m in enumerate((2, 3, 4, 5)):
+        sign(w, 8 + n * 2, 4, z0 + 7, 68, m, texts[n % 4])
+    for k in range(6):
+        w.set(18 + k, 4, z0 + 7, 0)
+
+
+def skull(w, x, y, z, meta, typ, rot, extra=""):
+    w.set(x, y, z, 144, meta)
+    w.tile(x, y, z, "Skull", SkullType=b_(typ), Rot=b_(rot), ExtraType=s(extra))
+
+
+def zone_skulls(w, z0):
+    for n in range(16):
+        skull(w, 8 + (n % 8) * 2, 4, z0 + (n // 8) * 3, 1, n % 5, n)
+    for n, m in enumerate((2, 3, 4, 5)):
+        for typ in range(5):
+            skull(w, 8 + n * 2 + typ * 8 * (0), 4, z0 + 6 + typ * 2, m, typ, 0)
+
+
+def zone_tables(w, z0):
+    for n in range(4):
+        w.set(10 + n * 3, 4, z0, 116)
+        w.tile(10 + n * 3, 4, z0, "EnchantTable")
+    w.set(10, 4, z0 + 3, 116)
+    w.tile(10, 4, z0 + 3, "EnchantTable", CustomName=s("Named"))
+    w.set(13, 4, z0 + 3, 1)
+
+
+def world_blocks1():
+    """The scene world of D155 step 6: every special render type in rows (see the scenes blocks1a ...)."""
+    w = World()
+    zone_doors_beds(w, 12)
+    zone_misc(w, 36)
+    zone_wire(w, 60)
+    zone_levers(w, 84)
+    zone_fire(w, 108)
+    zone_pistons(w, 132)
+    zone_panes(w, 156)
+    zone_misc2(w, 180)
+    zone_chests(w, 204)
+    zone_signs(w, 220)
+    zone_skulls(w, 320)
+    zone_tables(w, 252)
+    return w
+
+
+WORLDS = {"blocks1": (world_blocks1, (20, 4, 8))}
+
+
+def main():
+    name, dest = sys.argv[1], sys.argv[2]
+    fn, spawn = WORLDS[name]
+    fn().write(dest, spawn)
+
+
+if __name__ == "__main__":
+    main()

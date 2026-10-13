@@ -86,6 +86,13 @@ def capture(cp, name):
     if game.exists():
         shutil.rmtree(game)
     write_options(game, opts)
+    if "world" in keys:
+        # a synthetic world (tools/screens/build_world.py): the original server loads this save instead of generating
+        built = RUN / "worlds" / keys["world"]
+        if built.exists():
+            shutil.rmtree(built)
+        subprocess.run([sys.executable, "-I", str(SRC / "build_world.py"), keys["world"], str(built)], check=True)
+        shutil.copytree(built, game / "saves" / keys.get("save", "scene"))
     out = GOLD / name
     if out.exists():
         shutil.rmtree(out)

@@ -19,6 +19,10 @@ use mc_core::chunk::Chunk;
 use render_gl::Tesselator;
 use std::collections::HashMap;
 
+mod generated;
+mod special;
+mod special2;
+
 /// `WorldView` as the chunk renderer sees it (`WorldRegion`): blocks, metadata, light colours, biomes.
 pub trait BlockView {
     /// `getBlock`: 0 outside the world's height and in chunks that are not there.
@@ -27,6 +31,8 @@ pub trait BlockView {
     /// `getLightColor(x, y, z, blockLight)`: `skyLight << 20 | max(blockLight, light) << 4`.
     fn light_color(&self, x: i32, y: i32, z: i32, block_light: i32) -> i32;
     fn biome(&self, x: i32, z: i32) -> &'static Biome;
+    /// `WorldRegion.getRawBrightness(x, y, z)` (the neighbour rule of slabs, farmland and the old stairs included).
+    fn raw_brightness(&self, x: i32, y: i32, z: i32) -> i32;
 }
 
 /// The chunk map as a `WorldRegion` whose missing chunks are `EmptyChunk`s (block 0, light 0).
@@ -82,7 +88,40 @@ impl ChunkMapView<'_> {
     }
 }
 
+impl ChunkMapView<'_> {
+    /// `WorldRegion.getRawBrightness(x, y, z, useNeighborLight)` with `ambientDarkness` 0.
+    fn raw_brightness_with(&self, x: i32, y: i32, z: i32, use_neighbor: bool) -> i32 {
+        if use_neighbor && matches!(self.get_block(x, y, z), 44 | 126 | 60 | 53 | 67) {
+            let mut v = self.raw_brightness_with(x, y + 1, z, false);
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                v = v.max(self.raw_brightness_with(x + dx, y, z + dz, false));
+            }
+            return v;
+        }
+        if y < 0 {
+            return 0;
+        }
+        if y >= 256 {
+            return 15;
+        }
+        let Some(c) = self.chunk(x, z) else { return 0 };
+        match &c.sections[(y >> 4) as usize] {
+            None => {
+                if self.has_sky { 15 } else { 0 }
+            }
+            Some(s) => {
+                let sky = if self.has_sky { s.get_sky_light(x & 15, y & 15, z & 15) } else { 0 };
+                sky.max(s.get_block_light(x & 15, y & 15, z & 15))
+            }
+        }
+    }
+}
+
 impl BlockView for ChunkMapView<'_> {
+    fn raw_brightness(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.raw_brightness_with(x, y, z, true)
+    }
+
     fn get_block(&self, x: i32, y: i32, z: i32) -> i32 {
         if !(0..256).contains(&y) {
             return 0;
@@ -140,6 +179,11 @@ pub struct BlockRenderer<'a, V: BlockView> {
     min_z: f64,
     max_z: f64,
     max_ambient_occlusion: bool,
+    /// The bounds of each `Block` object (`Block.minX` ...): `updateShape` and the piston's `setShapeForRendering`
+    /// write them, `Block.shouldRenderFace` reads them; separate from the renderer's own `minX` ... after `prepare`.
+    block_shapes: HashMap<i32, [f64; 6]>,
+    /// `AnvilBlock.currentRenderPart`.
+    anvil_part: i32,
     north_face_rotation: i32,
     south_face_rotation: i32,
     west_face_rotation: i32,
@@ -181,6 +225,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             min_z: 0.0,
             max_z: 1.0,
             max_ambient_occlusion: false,
+            block_shapes: HashMap::new(),
+            anvil_part: 0,
             north_face_rotation: 0,
             south_face_rotation: 0,
             west_face_rotation: 0,
@@ -261,6 +307,14 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
 
     /// `getSprite(block, face, metadata)`, `missingno` where the block has none.
     fn sprite(&self, id: i32, face: i32, meta: i32) -> &'a Sprite {
+        if id == 145 {
+            // AnvilBlock.getSprite: the damaged tops on the top part's up face
+            if self.anvil_part == 3 && face == 1 {
+                let n = ["anvil_top_damaged_0", "anvil_top_damaged_1", "anvil_top_damaged_2"];
+                return self.atlas.sprite(n[((meta >> 2) % 3) as usize]);
+            }
+            return self.atlas.sprite("anvil_base");
+        }
         if id == 18 && !self.fancy {
             // LeavesBlock.getSprite: spriteIndex 1 (the opaque set) when culling is off (fast graphics)
             let n = ["leaves_oak_opaque", "leaves_spruce_opaque", "leaves_birch_opaque", "leaves_jungle_opaque"];
@@ -285,18 +339,19 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
 
     /// `Block.shouldRenderFace(world, x, y, z, face)` of the block `id` for its neighbour at (x, y, z).
     fn should_render_face(&self, id: i32, x: i32, y: i32, z: i32, face: i32) -> bool {
+        let bs = self.block_shape(id);
         let base = |s: &Self| -> bool {
-            if face == 0 && s.min_y > 0.0 {
+            if face == 0 && bs[1] > 0.0 {
                 true
-            } else if face == 1 && s.max_y < 1.0 {
+            } else if face == 1 && bs[4] < 1.0 {
                 true
-            } else if face == 2 && s.min_z > 0.0 {
+            } else if face == 2 && bs[2] > 0.0 {
                 true
-            } else if face == 3 && s.max_z < 1.0 {
+            } else if face == 3 && bs[5] < 1.0 {
                 true
-            } else if face == 4 && s.min_x > 0.0 {
+            } else if face == 4 && bs[0] > 0.0 {
                 true
-            } else if face == 5 && s.max_x < 1.0 {
+            } else if face == 5 && bs[3] < 1.0 {
                 true
             } else {
                 !s.is_solid_render_at(x, y, z)
@@ -328,17 +383,17 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                     false
                 } else {
                     let face = 1 - face;
-                    if face == 0 && self.min_y > 0.0 {
+                    if face == 0 && bs[1] > 0.0 {
                         true
-                    } else if face == 1 && self.max_y < 1.0 {
+                    } else if face == 1 && bs[4] < 1.0 {
                         true
-                    } else if face == 2 && self.min_z > 0.0 {
+                    } else if face == 2 && bs[2] > 0.0 {
                         true
-                    } else if face == 3 && self.max_z < 1.0 {
+                    } else if face == 3 && bs[5] < 1.0 {
                         true
-                    } else if face == 4 && self.min_x > 0.0 {
+                    } else if face == 4 && bs[0] > 0.0 {
                         true
-                    } else if face == 5 && self.max_x < 1.0 {
+                    } else if face == 5 && bs[3] < 1.0 {
                         true
                     } else {
                         !self.is_solid_render_at(x, y, z)
@@ -548,9 +603,30 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 s[4] = f((meta * 2 + 2) as f32 / 16.0);
                 s
             }
-            _ => b.shape,
+            _ => match self.special_shape(id, x, y, z, meta) {
+                Some(s) => s,
+                None => match self.block_shapes.get(&id) {
+                    // a block whose updateShape has no case for this metadata keeps its previous bounds
+                    Some(s) if matches!(id, 29 | 33 | 34 | 131 | 69) => *s,
+                    _ => b.shape,
+                },
+            },
         };
+        self.block_shapes.insert(id, shape);
         self.prepare(shape[0], shape[1], shape[2], shape[3], shape[4], shape[5]);
+    }
+
+    /// `Block.setShape` right after `prepare`: the block object takes the renderer's bounds (the stairs' steps).
+    fn sync_block_shape(&mut self, id: i32) {
+        self.block_shapes.insert(id, [self.min_x, self.min_y, self.min_z, self.max_x, self.max_y, self.max_z]);
+    }
+
+    /// The current bounds of the `Block` object `id`.
+    fn block_shape(&self, id: i32) -> [f64; 6] {
+        match self.block_shapes.get(&id) {
+            Some(s) => *s,
+            None => info(id).map_or([0.0, 0.0, 0.0, 1.0, 1.0, 1.0], |b| b.shape),
+        }
     }
 
     /// `prepare(minX, minY, minZ, maxX, maxY, maxZ)`.
@@ -595,7 +671,32 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             6 => self.tesselate_plant_world(id, x, y, z),
             8 => self.tesselate_ladder(id, x, y, z),
             10 => self.tesselate_stairs(id, x, y, z),
-            other => self.tesselate_approximation(id, other, x, y, z),
+            3 => self.tesselate_fire(id, x, y, z),
+            5 => self.tesselate_redstone_wire(id, x, y, z),
+            7 => self.tesselate_door(id, x, y, z),
+            12 => self.tesselate_lever(id, x, y, z),
+            15 => self.tesselate_repeater(id, x, y, z),
+            16 => self.tesselate_piston_base(id, x, y, z, false),
+            17 => self.tesselate_piston_head(id, x, y, z, true),
+            18 => self.tesselate_pane(id, x, y, z),
+            21 => self.tesselate_fence_gate(id, x, y, z),
+            27 => self.tesselate_dragon_egg(id, x, y, z),
+            28 => self.tesselate_cocoa(id, x, y, z),
+            29 => self.tesselate_tripwire_hook(id, x, y, z),
+            30 => self.tesselate_tripwire(id, x, y, z),
+            32 => self.tesselate_wall(id, x, y, z),
+            34 => self.tesselate_beacon(id, x, y, z),
+            36 => self.tesselate_diode(id, x, y, z),
+            37 => self.tesselate_comparator(id, x, y, z),
+            38 => self.tesselate_hopper(id, x, y, z),
+            14 => self.tesselate_bed(id, x, y, z),
+            24 => self.tesselate_cauldron(id, x, y, z),
+            25 => self.tesselate_brewing_stand(id, x, y, z),
+            26 => self.tesselate_end_portal_frame(id, x, y, z),
+            33 => self.tesselate_flower_pot(id, x, y, z),
+            35 => self.tesselate_anvil(id, x, y, z),
+            // every other render type (22, the chest-like block entities included) draws nothing here
+            _ => false,
         }
     }
 
@@ -816,10 +917,10 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             let north = self.sample(x, yy, z - 1);
             let south = self.sample(x, yy, z + 1);
             let east = self.sample(x + 1, yy, z);
-            let var16 = self.translucent(x + 1, y - 1, z);
-            let var17 = self.translucent(x - 1, y - 1, z);
-            let var18 = self.translucent(x, y - 1, z + 1);
-            let var19 = self.translucent(x, y - 1, z - 1);
+            let var16 = self.translucent(x + 1, yy - 1, z);
+            let var17 = self.translucent(x - 1, yy - 1, z);
+            let var18 = self.translucent(x, yy - 1, z + 1);
+            let var19 = self.translucent(x, yy - 1, z - 1);
             let nw = if !var19 && !var17 { west } else { self.sample(x - 1, yy, z - 1) };
             let sw = if !var18 && !var17 { west } else { self.sample(x - 1, yy, z + 1) };
             let ne = if !var19 && !var16 { east } else { self.sample(x + 1, yy, z - 1) };
@@ -850,10 +951,10 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             let east = self.sample(x + 1, yy, z);
             let north = self.sample(x, yy, z - 1);
             let south = self.sample(x, yy, z + 1);
-            let var47 = self.translucent(x + 1, y + 1, z);
-            let var52 = self.translucent(x - 1, y + 1, z);
-            let var57 = self.translucent(x, y + 1, z + 1);
-            let var62 = self.translucent(x, y + 1, z - 1);
+            let var47 = self.translucent(x + 1, yy + 1, z);
+            let var52 = self.translucent(x - 1, yy + 1, z);
+            let var57 = self.translucent(x, yy + 1, z + 1);
+            let var62 = self.translucent(x, yy + 1, z - 1);
             let nw = if !var62 && !var52 { west } else { self.sample(x - 1, yy, z - 1) };
             let ne = if !var62 && !var47 { east } else { self.sample(x + 1, yy, z - 1) };
             let sw = if !var57 && !var52 { west } else { self.sample(x - 1, yy, z + 1) };
@@ -884,10 +985,10 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             let bottom = self.sample(x, y - 1, zz);
             let top = self.sample(x, y + 1, zz);
             let east = self.sample(x + 1, y, zz);
-            let var48 = self.translucent(x + 1, y, z - 1);
-            let var53 = self.translucent(x - 1, y, z - 1);
-            let var58 = self.translucent(x, y + 1, z - 1);
-            let var63 = self.translucent(x, y - 1, z - 1);
+            let var48 = self.translucent(x + 1, y, zz - 1);
+            let var53 = self.translucent(x - 1, y, zz - 1);
+            let var58 = self.translucent(x, y + 1, zz - 1);
+            let var63 = self.translucent(x, y - 1, zz - 1);
             let bw = if !var53 && !var63 { west } else { self.sample(x - 1, y - 1, zz) };
             let tw = if !var53 && !var58 { west } else { self.sample(x - 1, y + 1, zz) };
             let be = if !var48 && !var63 { east } else { self.sample(x + 1, y - 1, zz) };
@@ -940,10 +1041,10 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             let east = self.sample(x + 1, y, zz);
             let bottom = self.sample(x, y - 1, zz);
             let top = self.sample(x, y + 1, zz);
-            let var49 = self.translucent(x + 1, y, z + 1);
-            let var54 = self.translucent(x - 1, y, z + 1);
-            let var59 = self.translucent(x, y + 1, z + 1);
-            let var64 = self.translucent(x, y - 1, z + 1);
+            let var49 = self.translucent(x + 1, y, zz + 1);
+            let var54 = self.translucent(x - 1, y, zz + 1);
+            let var59 = self.translucent(x, y + 1, zz + 1);
+            let var64 = self.translucent(x, y - 1, zz + 1);
             let bw = if !var54 && !var64 { west } else { self.sample(x - 1, y - 1, zz) };
             let tw = if !var54 && !var59 { west } else { self.sample(x - 1, y + 1, zz) };
             let be = if !var49 && !var64 { east } else { self.sample(x + 1, y - 1, zz) };
@@ -997,10 +1098,10 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             let north = self.sample(xx, y, z - 1);
             let south = self.sample(xx, y, z + 1);
             let top = self.sample(xx, y + 1, z);
-            let var50 = self.translucent(x - 1, y + 1, z);
-            let var55 = self.translucent(x - 1, y - 1, z);
-            let var60 = self.translucent(x - 1, y, z - 1);
-            let var65 = self.translucent(x - 1, y, z + 1);
+            let var50 = self.translucent(xx - 1, y + 1, z);
+            let var55 = self.translucent(xx - 1, y - 1, z);
+            let var60 = self.translucent(xx - 1, y, z - 1);
+            let var65 = self.translucent(xx - 1, y, z + 1);
             let bn = if !var60 && !var55 { north } else { self.sample(xx, y - 1, z - 1) };
             let bs = if !var65 && !var55 { south } else { self.sample(xx, y - 1, z + 1) };
             let tn = if !var60 && !var50 { north } else { self.sample(xx, y + 1, z - 1) };
@@ -1054,10 +1155,10 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             let north = self.sample(xx, y, z - 1);
             let south = self.sample(xx, y, z + 1);
             let top = self.sample(xx, y + 1, z);
-            let var51 = self.translucent(x + 1, y + 1, z);
-            let var56 = self.translucent(x + 1, y - 1, z);
-            let var61 = self.translucent(x + 1, y, z + 1);
-            let var66 = self.translucent(x + 1, y, z - 1);
+            let var51 = self.translucent(xx + 1, y + 1, z);
+            let var56 = self.translucent(xx + 1, y - 1, z);
+            let var61 = self.translucent(xx + 1, y, z + 1);
+            let var66 = self.translucent(xx + 1, y, z - 1);
             let bn = if !var56 && !var66 { north } else { self.sample(xx, y - 1, z - 1) };
             let bs = if !var56 && !var61 { south } else { self.sample(xx, y - 1, z + 1) };
             let tn = if !var51 && !var66 { north } else { self.sample(xx, y + 1, z - 1) };
@@ -2265,6 +2366,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         } else {
             self.prepare(0.0, 0.0, 0.0, 1.0, 0.5, 1.0);
         }
+        self.sync_block_shape(id);
         self.tesselate_block(id, x, y, z);
         // isInnerStair
         let var6 = var5 & 3;
@@ -2336,6 +2438,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             }
         }
         self.prepare_f(var9, var7 as f64, var11, var10, var8 as f64, var12);
+        self.sync_block_shape(id);
         self.tesselate_block(id, x, y, z);
         if var13 {
             // setStepShapeForCollisions
@@ -2404,6 +2507,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             }
             if var13 {
                 self.prepare_f(var9, var7 as f64, var11, var10, var8 as f64, var12);
+                self.sync_block_shape(id);
                 self.tesselate_block(id, x, y, z);
             }
         }
@@ -2596,37 +2700,6 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         t.vertex_uv(var20, var36, var28, var12, var14);
         t.vertex_uv(var18, var34, var26, var12, var10);
         true
-    }
-
-    // ---- the approximation for render types not ported yet
-
-    /// Boxes with the block's sprites for render types the port has not reached (listed once on stderr).
-    fn tesselate_approximation(&mut self, id: i32, render_type: i32, x: i32, y: i32, z: i32) -> bool {
-        if self.approximated.insert(render_type) {
-            eprintln!("[render] block render type {render_type} (block {id}) is not ported: drawn as boxes");
-        }
-        let meta = self.world.get_metadata(x, y, z);
-        let boxes = crate::legacy_models::boxes(id, meta);
-        if boxes.is_empty() {
-            // crosses: fire, levers, brewing stands
-            if matches!(render_type, 3 | 12 | 25) {
-                let l = self.light_color(x, y, z);
-                self.tess.brightness(l);
-                self.tess.color_f3(1.0, 1.0, 1.0);
-                self.tesselate_cross(id, meta, x as f64, y as f64, z as f64, 1.0);
-                return true;
-            }
-            return false;
-        }
-        let mut drawn = false;
-        let always = self.render_face_always;
-        self.render_face_always = true;
-        for b in boxes {
-            self.prepare(b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64, b[4] as f64, b[5] as f64);
-            drawn |= self.tesselate_block(id, x, y, z);
-        }
-        self.render_face_always = always;
-        drawn
     }
 }
 

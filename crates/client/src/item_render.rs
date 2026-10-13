@@ -849,7 +849,7 @@ fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32) {
 }
 
 /// `ChestRenderer.isChristmas` (December 24-26 when the renderer is created).
-fn is_christmas() -> bool {
+pub(crate) fn is_christmas() -> bool {
     static XMAS: OnceLock<bool> = OnceLock::new();
     *XMAS.get_or_init(|| {
         let local = crate::time::now_ms() + crate::time::local_offset_minutes() * 60_000;

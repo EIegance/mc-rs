@@ -150,7 +150,9 @@ impl Part {
             for q in &b.quads {
                 unsafe {
                     gl::Begin(gl::QUADS);
-                    gl::Normal3f(q.normal[0], q.normal[1], q.normal[2]);
+                    // the original compiles the part into a display list through the Tesselator, which packs the
+                    // normal into bytes (`(byte) (x * 127.0F)`): the same quantised normal here
+                    gl::Normal3b((q.normal[0] * 127.0f32) as i8, (q.normal[1] * 127.0f32) as i8, (q.normal[2] * 127.0f32) as i8);
                     for k in 0..4 {
                         gl::TexCoord2f(q.uv[k][0], q.uv[k][1]);
                         gl::Vertex3f(q.pos[k][0] * scale, q.pos[k][1] * scale, q.pos[k][2] * scale);

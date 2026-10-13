@@ -1,0 +1,10 @@
+world=blocks1
+seed=1
+x=14.0
+y=9.0
+z=249.0
+yaw=0
+pitch=45
+time=6000
+weather=clear
+wait=200
