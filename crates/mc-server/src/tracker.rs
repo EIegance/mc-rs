@@ -196,8 +196,8 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
     use SyncedValue::*;
     let b = e.base();
     // the flags byte: on fire (0), sneaking (1), sprinting (3), using an item (4)
-    let mut v = vec![(0, Byte((b.fire_flag as i8) | (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3 | (b.using_item as i8) << 4))];
-    let living = |l: &mc_core::entity::LivingBase| [(1, Short(l.breath as i16)), (7, Int(0)), (8, Byte(0)), (9, Byte(l.stuck_arrows as i8)), (6, Float(l.health))];
+    let mut v = vec![(0, Byte((b.fire_flag as i8) | (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3 | (b.using_item as i8) << 4 | (b.invisible as i8) << 5))];
+    let living = |l: &mc_core::entity::LivingBase| [(1, Short(l.breath as i16)), (7, Int(l.potion_color)), (8, Byte(l.potion_ambient as i8)), (9, Byte(l.stuck_arrows as i8)), (6, Float(l.health))];
     let mob = [(11, Byte(0)), (10, Str(mc_net::JString::new()))];
     match e {
         Entity::Player(p) => {
@@ -278,6 +278,16 @@ fn attr_modifiers(name: &str, l: &mc_core::entity::LivingBase, e: &Entity) -> Ve
 /// `java.util.HashMap` / `HashSet` bucket of an identity hash in a table of 16.
 fn bucket16(h: i32) -> i32 {
     (h ^ ((h as u32) >> 16) as i32) & 15
+}
+
+/// `new EntityStatusEffectPacket(networkId, effect)`.
+pub(crate) fn effect_packet_of(nid: i32) -> impl Fn(&mc_core::entity::EffectInstance) -> mc_net::packets_gen::EntityStatusEffect {
+    move |e| mc_net::packets_gen::EntityStatusEffect {
+        id: nid,
+        effect: (e.id & 0xFF) as i8,
+        amplifier: (e.amplifier & 0xFF) as i8,
+        duration: if e.duration > 32767 { 32767 } else { e.duration as i16 },
+    }
 }
 
 /// The living entity of the tracked entity, if it is one.
@@ -566,6 +576,20 @@ impl Net {
                     let tick = self.ticks;
                     let nid = self.players[i].network_id;
                     self.send(i, tick, &mc_net::packets_gen::EntityEvent { id: nid, event: status });
+                }
+            }
+            EntityEvent::SelfEffect { player, effect, amplifier, duration } => {
+                if let Some(i) = self.players.iter().position(|p| p.eid == player) {
+                    let tick = self.ticks;
+                    let nid = self.players[i].network_id;
+                    self.send(i, tick, &mc_net::packets_gen::EntityStatusEffect { id: nid, effect, amplifier, duration });
+                }
+            }
+            EntityEvent::SelfEffectRemoved { player, effect } => {
+                if let Some(i) = self.players.iter().position(|p| p.eid == player) {
+                    let tick = self.ticks;
+                    let nid = self.players[i].network_id;
+                    self.send(i, tick, &mc_net::packets_gen::EntityRemoveStatusEffect { id: nid, effect });
                 }
             }
             EntityEvent::WorldEvent { event, x, y, z, data, except } => self.world_event(world, except, event, x, y, z, data),
@@ -897,6 +921,13 @@ impl Net {
                     if pl.living.sleeping {
                         let (fx, fy, fz) = (mc_core::math_helper::floor_d(pl.base.x), mc_core::math_helper::floor_d(pl.base.y), mc_core::math_helper::floor_d(pl.base.z));
                         self.send(pidx, tick, &mc_net::packets_gen::PlayerSleep { id: nid, x: fx, y: fy, z: fz, action: 0 });
+                    }
+                }
+                // the living entity's status effects (packet 41 each, in the map's order)
+                if let Some(l) = living_of(&world.entity_map[&eid]) {
+                    let fx: Vec<_> = l.effects.values().map(effect_packet_of(nid)).collect();
+                    for pkt in fx {
+                        self.send(pidx, tick, &pkt);
                     }
                 }
             }

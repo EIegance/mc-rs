@@ -196,6 +196,8 @@ pub struct EntityBase {
     pub teleporting: bool,
     /// Bit 0 of synced data 0 (`setFlag(0, onFireTimer > 0)`, set by `baseTick`).
     pub fire_flag: bool,
+    /// Bit 5 of synced data 0 (`setInvisible`, set by the invisibility status effect).
+    pub invisible: bool,
     /// The values `fire_flag` took since the tracker last looked (each change; the synced data entry is marked dirty by
     /// every `update` that changes it, also when the value is back to the one last sent).
     pub fire_flag_history: Vec<bool>,
@@ -269,6 +271,7 @@ impl EntityBase {
             damaged: false,
             teleporting: false,
             fire_flag: false,
+            invisible: false,
             fire_flag_history: Vec::new(),
             uuid: (0, 0),
             invulnerable: false,
@@ -987,6 +990,15 @@ pub struct AttrMod {
     pub id: (i64, i64),
 }
 
+/// A `StatusEffectInstance` (`splash` and `permanent` are never set on the server's entities).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectInstance {
+    pub id: i32,
+    pub duration: i32,
+    pub amplifier: i32,
+    pub ambient: bool,
+}
+
 /// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.
 #[derive(Clone, Debug)]
 pub struct LivingBase {
@@ -1065,6 +1077,12 @@ pub struct LivingBase {
     pub damaged_time: i32,
     pub damaged_swing_dir: f32,
     pub absorption: f32,
+    /// `statusEffects` (a `HashMap<Integer, StatusEffectInstance>`: Java iteration order), `effectsChanged` (starts true),
+    /// and synced data 7 (the particle colour) and 8 (ambient).
+    pub effects: mc_jvm::hash_map::JavaHashMap<EffectInstance, i32>,
+    pub effects_changed: bool,
+    pub potion_color: i32,
+    pub potion_ambient: bool,
     pub dead: bool,
     pub death_ticks: i32,
     pub loot: Loot,
@@ -1253,6 +1271,10 @@ impl LivingBase {
             damaged_time: 0,
             damaged_swing_dir: 0.0,
             absorption: 0.0,
+            effects: mc_jvm::hash_map::JavaHashMap::new(),
+            effects_changed: true,
+            potion_color: 0,
+            potion_ambient: false,
             dead: false,
             death_ticks: 0,
             loot: Loot::None,

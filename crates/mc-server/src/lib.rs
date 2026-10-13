@@ -350,6 +350,14 @@ impl Net {
         }
         self.send(idx, tick, &Self::teleport_packet(x, y, z, yaw, pitch));
         self.send(idx, tick, &Self::world_time_packet(world));
+        // the player's status effects (a saved player's ActiveEffects), before initMenu
+        if let Some(Entity::Player(pl)) = world.entity_map.get(&eid) {
+            let nid = pl.base.network_id;
+            let fx: Vec<_> = pl.living.effects.values().map(tracker::effect_packet_of(nid)).collect();
+            for pkt in fx {
+                self.send(idx, tick, &pkt);
+            }
+        }
         // initMenu: the player menu's listener is told the 45 empty slots, then the (empty) cursor
         self.send(idx, tick, &InventoryMenuContent { menuId: 0, items: Some(vec![None; 45]) });
         self.send(idx, tick, &InventoryMenuSlotContent { menuId: -1, slot: -1, item: None });

@@ -262,16 +262,17 @@ impl World {
                 l.forward_speed = i.forward;
                 l.jumping = i.jumping;
             }
+            let duration = l.arm_swing_duration();
             if *arm_swinging {
                 *arm_ticks += 1;
-                if *arm_ticks >= 6 {
+                if *arm_ticks >= duration {
                     *arm_ticks = 0;
                     *arm_swinging = false;
                 }
             } else {
                 *arm_ticks = 0;
             }
-            l.attack_animation_progress = *arm_ticks as f32 / 6.0f32;
+            l.attack_animation_progress = *arm_ticks as f32 / duration as f32;
             l.head_yaw = e.yaw;
         });
         self.player_drain_hazards(p);

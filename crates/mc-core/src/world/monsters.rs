@@ -826,7 +826,9 @@ impl World {
                 }
                 if let Some(SpawnData::Spider { effect }) = *data {
                     if effect > 0 {
-                        panic!("a spider with a status effect is not ported");
+                        // addStatusEffect(new StatusEffectInstance(effect, Integer.MAX_VALUE)); strength refuses (its attack
+                        // damage modifier is not ported)
+                        self.mob_add_effect(&mut m.living, crate::entity::EffectInstance::new(effect, i32::MAX, 0));
                     }
                 }
             }

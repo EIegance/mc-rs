@@ -126,6 +126,23 @@ fn attribute_list(attrs: &[(&'static str, f64, Vec<AttrMod>)]) -> Nbt {
     Nbt::List(list)
 }
 
+/// `LivingEntity.writeCustomNbt`'s `ActiveEffects` (`StatusEffectInstance.toNbt`), in the effect map's order.
+fn put_active_effects(n: &mut NbtCompound, l: &LivingBase) {
+    if l.effects.is_empty() {
+        return;
+    }
+    let mut list = NbtList::new();
+    for e in l.effects.values() {
+        let mut c = NbtCompound::new();
+        c.put("Id", Nbt::Byte(e.id as i8));
+        c.put("Amplifier", Nbt::Byte(e.amplifier as i8));
+        c.put("Duration", Nbt::Int(e.duration));
+        put_bool(&mut c, "Ambient", e.ambient);
+        list.add(Nbt::Compound(c));
+    }
+    n.put("ActiveEffects", Nbt::List(list));
+}
+
 /// `LivingEntity.writeCustomNbt` and `MobEntity.writeCustomNbt`.
 fn write_living(n: &mut NbtCompound, l: &LivingBase, kind: Option<MobKind>) {
     n.put("HealF", Nbt::Float(l.health));
@@ -135,7 +152,7 @@ fn write_living(n: &mut NbtCompound, l: &LivingBase, kind: Option<MobKind>) {
     n.put("AttackTime", Nbt::Short(l.attack_timer as i16));
     n.put("AbsorptionAmount", Nbt::Float(l.absorption));
     n.put("Attributes", attribute_list(&attributes(l, kind)));
-    // (active potion effects: none)
+    put_active_effects(n, l);
     put_bool(n, "CanPickUpLoot", l.pickup_loot);
     put_bool(n, "PersistenceRequired", l.persistent);
     let mut eq = NbtList::new();
@@ -378,7 +395,18 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
             }
         }
     }
-    assert!(!n.contains("ActiveEffects"), "status effects are not ported");
+    if n.contains("ActiveEffects") {
+        // StatusEffectInstance.fromNbt: put into the map as they are (no modifiers added: the attributes were read above)
+        for e in &get_list(n, "ActiveEffects").ok()?.elements {
+            let Nbt::Compound(c) = e else { return None };
+            let id = get_byte(c, "Id").ok()? as i32;
+            let amplifier = get_byte(c, "Amplifier").ok()? as i32;
+            let duration = get_int(c, "Duration").ok()?;
+            let ambient = get_boolean(c, "Ambient").ok()?;
+            assert!((1..=23).contains(&id), "a status effect with id {id} is not ported");
+            l.effects.insert(id, crate::entity::EffectInstance { id, duration, amplifier, ambient });
+        }
+    }
     if n.contains("HealF") {
         l.health = get_float(n, "HealF").ok()?.clamp(0.0, l.max_health);
     } else {
@@ -725,6 +753,7 @@ pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
         }
     }
     n.put("Attributes", list);
+    put_active_effects(&mut n, l);
     // PlayerEntity.writeCustomNbt
     let mut inv = NbtList::new();
     for (i, s) in p.inventory.items.iter().enumerate() {

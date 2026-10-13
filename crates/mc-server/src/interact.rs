@@ -415,7 +415,7 @@ impl Net {
         }
         let (eid, nid) = (self.players[idx].eid, self.players[idx].network_id);
         let swung = with_player(world, eid, |_w, p| {
-            if !p.arm_swinging || p.arm_swinging_ticks >= 6 / 2 || p.arm_swinging_ticks < 0 {
+            if !p.arm_swinging || p.arm_swinging_ticks >= p.living.arm_swing_duration() / 2 || p.arm_swinging_ticks < 0 {
                 p.arm_swinging_ticks = -1;
                 p.arm_swinging = true;
                 true
