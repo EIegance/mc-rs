@@ -801,12 +801,20 @@ impl World {
             if !other.is_pushable() {
                 continue;
             }
+            if matches!(other, Entity::Minecart(_)) {
+                // MinecartEntity.push(entity)
+                self.minecart_push_living(id, e, l.is_iron_golem || e.portal_player);
+                continue;
+            }
             // IronGolemEntity.pushAway(entity): a monster in the way is attacked now and then
             if l.is_iron_golem && matches!(other, Entity::PathMob(o) if super::targets::is_monster_kind(o.kind)) && l.random.next_int_bounded(20) == 0 {
                 l.push_attack_target = Some(id);
             }
             let o = other.base_mut();
-            // other.push(e): no riders
+            // other.push(e): not between a rider and its vehicle
+            if e.rider == Some(id) || e.vehicle == Some(id) {
+                continue;
+            }
             let mut dx = e.x - o.x;
             let mut dz = e.z - o.z;
             let mut d = crate::math_helper::abs_max(dx, dz);
@@ -1022,7 +1030,7 @@ impl World {
             self.living_check_fall_damage(e, l, m.dy);
         }
         Self::move_zero_velocity(e, &m);
-        if l.makes_steps {
+        if l.makes_steps && e.vehicle.is_none() {
             let (dx, mut dy, dz) = (e.x - x0, e.y - y0, e.z - z0);
             let id = self.block_under_feet(e);
             if id != 65 {

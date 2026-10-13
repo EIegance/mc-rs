@@ -327,6 +327,8 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
         Entity::FallingBlock(_) => {}
         // (fireballs are not drawn yet)
         Entity::Fireball(_) => {}
+        // (minecarts and boats are not drawn yet)
+        Entity::Minecart(_) | Entity::Boat(_) => return,
     }
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
 }

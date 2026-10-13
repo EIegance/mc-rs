@@ -445,13 +445,25 @@ impl World {
         }
     }
 
-    /// `DetectorRailBlock.updateOutputState`: with no minecart entities (they are not ported, so none exist) the rail
-    /// is never pressed: a pressed one is released.
+    /// `DetectorRailBlock.updateOutputState`: pressed while a minecart is in the box over the rail (re-checked every 20
+    /// ticks while it is there).
     pub(super) fn detector_update_output_state(&mut self, x: i32, y: i32, z: i32, meta: i32) {
-        if meta & 8 != 0 {
+        let pressed = meta & 8 != 0;
+        let g = 0.125f32 as f64;
+        let b = crate::entity::Aabb::new(x as f64 + g, y as f64, z as f64 + g, (x + 1) as f64 - g, y as f64 + 1.0 - g, (z + 1) as f64 - g);
+        let found = self.entities_in_box(None, &b).into_iter().any(|id| matches!(self.entity_map.get(&id), Some(crate::entity::Entity::Minecart(_))));
+        if found && !pressed {
+            self.set_block_metadata(x, y, z, meta | 8, 3);
+            self.update_neighbors(x, y, z, 28);
+            self.update_neighbors(x, y - 1, z, 28);
+        }
+        if !found && pressed {
             self.set_block_metadata(x, y, z, meta & 7, 3);
             self.update_neighbors(x, y, z, 28);
             self.update_neighbors(x, y - 1, z, 28);
+        }
+        if found {
+            self.schedule_tick(x, y, z, 28, 20, 0);
         }
         self.update_neighbor_comparators(x, y, z, 28);
     }

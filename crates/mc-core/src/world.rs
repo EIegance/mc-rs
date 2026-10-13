@@ -69,6 +69,9 @@ pub mod pistons;
 mod random_ticks;
 pub use tick::Weather;
 mod rails;
+mod vehicles;
+mod boats;
+pub use vehicles::is_rail;
 
 /// `LightType`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,6 +257,9 @@ pub enum EntityEvent {
     SelfEffectRemoved { player: u64, effect: i8 },
     /// `World.updateBlockMiningProgress(id, x, y, z, progress)`: a `BlockMiningProgressPacket` to the players within 32.
     MiningProgress { id: i32, x: i32, y: i32, z: i32, progress: i32 },
+    /// `ServerPlayerEntity.startRiding`: an `AttachEntityPacket(0, player, vehicle)` to the player itself (`vehicle`: the
+    /// vehicle's network id, none: -1).
+    Attach { player: u64, vehicle: Option<i32> },
 }
 
 /// What an `ExplosionPacket` carries: the position, the power, the destroyed blocks and the velocity change of each
@@ -355,6 +361,8 @@ pub struct World {
     pub block_bounds: HashMap<i32, [f64; 6]>,
     /// `ServerWorld.idleTimeout`: with no players, entities stop ticking after 1200 calls.
     pub idle_timeout: i32,
+    /// A boat or a minecart was added at some time: entities' collision boxes count in `getCollisions`.
+    pub has_vehicles: bool,
     /// Whether entities have been ticked (container drops are refused from then on).
     pub entities_ticked: bool,
     /// A log of the positions whose block or metadata changed, kept only while `track_dirty` is set (the client uses
@@ -600,6 +608,7 @@ impl World {
             item_spawns: Vec::new(),
             block_bounds: HashMap::new(),
             idle_timeout: 0,
+            has_vehicles: false,
             entities_ticked: false,
             dirty: Vec::new(),
             track_dirty: false,

@@ -666,10 +666,18 @@ impl World {
                     [f(0.5f32 - b), 0.0, f(0.5f32 - a), f(0.5f32 + b), 1.0, f(0.5f32 + a)]
                 }
             }
+            // AbstractRailBlock.rayTrace: updateShape (the raw metadata: a powered slope's bit 8 puts it out of 2..5), then the box
+            66 | 27 | 28 | 157 => {
+                if (2..=5).contains(&meta) {
+                    [0.0, 0.0, 0.0, 1.0, 0.625f32 as f64, 1.0]
+                } else {
+                    [0.0, 0.0, 0.0, 1.0, 0.125f32 as f64, 1.0]
+                }
+            }
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
             other => panic!("ray tracing through block {other} ({}) is not ported", props.class),
         };
-        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90) {
+        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90 | 66 | 27 | 28 | 157) {
             self.block_bounds.insert(id, bounds);
         }
         ray_hit_point(&bounds, x, y, z, from, to).map(|(face, point)| RayHit { x, y, z, face, point })

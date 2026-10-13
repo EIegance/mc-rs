@@ -117,6 +117,51 @@ impl Net {
             }
             return;
         }
+        if world.entity_map[&eid].base().vehicle.is_some() {
+            // a player on a vehicle: the vehicle puts it where it belongs, it ticks, and the world ticks it as a rider
+            let (mut nyaw, mut npitch) = match &world.entity_map[&eid] {
+                Entity::Player(p) => (p.base.yaw, p.living.pitch),
+                _ => unreachable!(),
+            };
+            let v = world.entity_map[&eid].base().vehicle.expect("a vehicle");
+            let (px, py, pz) = with_player(world, eid, |w, p| {
+                let ve = w.entity_map[&v].clone();
+                let (x, y, z) = w.vehicle_rider_position(&ve, &p.base, true, false);
+                p.base.set_position(x, y, z);
+                (x, y, z)
+            });
+            if pk.has_angles {
+                nyaw = pk.yaw;
+                npitch = pk.pitch;
+            }
+            with_player(world, eid, |_w, p| p.base.on_ground = pk.on_ground);
+            self.server_tick_player(world, idx);
+            with_player(world, eid, |_w, p| {
+                p.base.eye_height_sneak_offset = 0.0;
+                World::update_position_and_angles(&mut p.base, &mut p.living, px, py, pz, nyaw, npitch);
+            });
+            let v2 = world.entity_map[&eid].base().vehicle;
+            if let Some(v2) = v2 {
+                with_player(world, eid, |w, p| {
+                    let ve = w.entity_map[&v2].clone();
+                    let (x, y, z) = w.vehicle_rider_position(&ve, &p.base, true, false);
+                    p.base.set_position(x, y, z);
+                });
+            }
+            self.player_manager_move(world, eid);
+            if self.players[idx].teleported {
+                let (x, y, z) = match &world.entity_map[&eid] {
+                    Entity::Player(p) => (p.base.x, p.base.y, p.base.z),
+                    _ => unreachable!(),
+                };
+                self.players[idx].teleport_target = (x, y, z);
+            }
+            let mut f = |w: &mut World, p: &mut PlayerEntity| self.server_player_tick(w, p);
+            world.tick_entity_with_player_tick(eid, &mut f);
+            world.sync_player_pos_from_map(eid);
+            self.drain_entity_events(world);
+            return;
+        }
         if matches!(&world.entity_map[&eid], Entity::Player(p) if p.living.sleeping) {
             // a sleeping player: ticked, put back where the teleport left it, and the entity ticks (again)
             self.server_tick_player(world, idx);
@@ -291,6 +336,25 @@ impl Net {
                     let eid = self.players[idx].eid;
                     with_player(world, eid, |_w, pl| pl.selected_slot = p.slot);
                 }
+                return;
+            }
+            27 => {
+                let mut p = mc_net::packets_gen::PlayerInput::default();
+                p.read(&mut r).expect("a well-formed packet");
+                // handlePlayerInput -> ServerPlayerEntity.setPlayerInput: only while it rides something
+                let eid = self.players[idx].eid;
+                with_player(world, eid, |_w, pl| {
+                    if pl.base.vehicle.is_some() {
+                        if (-1.0f32..=1.0f32).contains(&p.sidewaysSpeed) {
+                            pl.living.sideways_speed = p.sidewaysSpeed;
+                        }
+                        if (-1.0f32..=1.0f32).contains(&p.forwardSpeed) {
+                            pl.living.forward_speed = p.forwardSpeed;
+                        }
+                        pl.living.jumping = p.jumping;
+                        World::player_set_sneaking(pl, p.sneaking);
+                    }
+                });
                 return;
             }
             19 => {

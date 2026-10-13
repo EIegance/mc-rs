@@ -87,6 +87,8 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Arrow(a) => a.pitch,
         Entity::Fireball(f) => f.pitch,
         Entity::Thrown(t) => t.pitch,
+        Entity::Minecart(m) => m.pitch,
+        Entity::Boat(b) => b.pitch,
         _ => 0.0,
     }
 }
@@ -117,6 +119,7 @@ fn track_params(e: &Entity) -> Option<(i32, i32, bool)> {
         Entity::PathMob(c) if c.kind == mc_core::entity::MobKind::Squid => (64, 3, true),
         Entity::PathMob(_) => (80, 3, true),
         Entity::PrimedTnt(_) => (160, 10, true),
+        Entity::Minecart(_) | Entity::Boat(_) => (80, 3, true),
         Entity::FallingBlock(_) => (160, 20, true),
         Entity::XpOrb(_) => (160, 20, true),
     })
@@ -172,6 +175,8 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
         }
         Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) => {}
         Entity::Arrow(_) => v.push((16, Byte(0))),
+        Entity::Minecart(_) => v.extend([(17, Int(0)), (18, Int(1)), (19, Float(0.0)), (20, Int(0)), (21, Int(6)), (22, Byte(0))]),
+        Entity::Boat(_) => v.extend([(17, Int(0)), (18, Int(1)), (19, Float(0.0))]),
         Entity::Bat(_) => {
             v.extend(living);
             v.extend(mob);
@@ -221,6 +226,14 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
         Entity::Arrow(a) => {
             v.push((1, Short(300)));
             v.push((16, Byte(a.critical as i8)));
+        }
+        Entity::Minecart(m) => {
+            v.push((1, Short(300)));
+            v.extend([(17, Int(m.damaged_timer)), (18, Int(m.swing_direction)), (19, Float(m.damage))]);
+        }
+        Entity::Boat(m) => {
+            v.push((1, Short(300)));
+            v.extend([(17, Int(m.damaged_timer)), (18, Int(m.swing_direction)), (19, Float(m.damage))]);
         }
         Entity::Bat(b) => {
             v.extend(living(&b.living));
@@ -429,6 +442,8 @@ pub struct Tracked {
     z: f64,
     initialized: bool,
     ticks_without_vehicle: i32,
+    /// `vehicle`: the network id of the vehicle last announced.
+    vehicle: Option<i32>,
     riding: bool,
     pub moved: bool,
     /// The players tracking it (their network ids; a `HashSet<ServerPlayerEntity>`).
@@ -660,6 +675,12 @@ impl Net {
                 let tick = self.ticks;
                 self.send(idx, tick, &pkt);
             }
+            EntityEvent::Attach { player, vehicle } => {
+                let idx = self.player_index(player);
+                let nid = self.players[idx].network_id;
+                let tick = self.ticks;
+                self.send(idx, tick, &AttachEntity { r#type: 0, id: nid, attachedId: vehicle.unwrap_or(-1) });
+            }
             EntityEvent::Animation { entity, action } => {
                 let pkt = EntityAnimation { id: entity, action };
                 if matches!(self.entity_map.entities.get(&entity), Some(Some(_))) {
@@ -830,6 +851,7 @@ impl Net {
             z: 0.0,
             initialized: false,
             ticks_without_vehicle: 0,
+            vehicle: None,
             riding: false,
             moved: false,
             players: JavaHashMap::new(),
@@ -945,6 +967,11 @@ impl Net {
                         self.send(pidx, tick, &EntityAttributes { id: nid, entries });
                     }
                 }
+                // a rider is attached to its vehicle for the new viewer
+                if let Some(v) = world.entity_map[&eid].base().vehicle {
+                    let vn = Self::vehicle_network_id(world, v);
+                    self.send(pidx, tick, &AttachEntity { r#type: 0, id: nid, attachedId: vn });
+                }
                 // the equipment of a living entity (players: the held item and the armour; mobs: what they hold and wear)
                 let eq: Vec<(usize, NetItem)> = match &world.entity_map[&eid] {
                     Entity::Player(pl) => (0..5).filter_map(|i| pl.equipment(i).map(|s| (i, net_item(s)))).collect(),
@@ -1036,6 +1063,8 @@ impl Net {
                 })
             }
             Entity::FallingBlock(f) => Box::new(add(70, f.block | f.metadata << 16)),
+            Entity::Minecart(m) => Box::new(add(10, m.variant)),
+            Entity::Boat(_) => Box::new(add(1, 0)),
             Entity::PrimedTnt(_) => Box::new(add(50, 0)),
             Entity::Arrow(a) => {
                 // the arrow names its shooter (itself when dispensed)
@@ -1130,6 +1159,7 @@ impl Net {
         // the entity's synced data follows its state (see `current`); a flag that changed and changed back since the last
         // look was an `update` each time: the entry is dirty
         let flag_history = std::mem::take(&mut world.entity_map.get_mut(&eid).expect("the tracked entity").base_mut().fire_flag_history);
+        let sneak_changed = !std::mem::take(&mut world.entity_map.get_mut(&eid).expect("the tracked entity").base_mut().sneak_history).is_empty();
         {
             let e = &world.entity_map[&eid];
             let t = self.tracked_mut(nid);
@@ -1142,6 +1172,10 @@ impl Net {
             }
             for (id, v) in current(e) {
                 t.synced.update(id, v, false);
+            }
+            if sneak_changed {
+                // sneaking was set and cleared since the last look: every change was an update, the entry is dirty
+                t.synced.mark_dirty(0);
             }
             if let Entity::PathMob(m) = e {
                 // the flags byte went through changes since: it is dirty even when it is back at the value it had
@@ -1178,11 +1212,16 @@ impl Net {
             t.moved = true;
             self.tracker_update_players(world, nid);
         }
-        // (no vehicles, no item frames)
+        // (no item frames)
         let (ticks, interval) = {
             let t = self.tracked_mut(nid);
             (t.ticks, t.interval)
         };
+        let vehicle_nid = b.vehicle.map(|v| Self::vehicle_network_id(world, v));
+        if self.tracked_mut(nid).vehicle != vehicle_nid || vehicle_nid.is_some() && ticks % 60 == 0 {
+            self.tracked_mut(nid).vehicle = vehicle_nid;
+            self.tracker_send(nid, &AttachEntity { r#type: 0, id: nid, attachedId: vehicle_nid.unwrap_or(-1) });
+        }
         if std::env::var("MCS_TRACK").ok().and_then(|v| v.parse::<i32>().ok()) == Some(nid) {
             let st = self.ticks;
             let t = self.tracked_mut(nid);
@@ -1193,7 +1232,36 @@ impl Net {
         }
         let dirty = self.tracked_mut(nid).synced.is_dirty();
         let is_arrow = matches!(world.entity_map[&eid], Entity::Arrow(_));
-        if ticks % interval == 0 || b.velocity_dirty || dirty {
+        if (ticks % interval == 0 || b.velocity_dirty || dirty) && b.vehicle.is_some() {
+            // a rider: only its angles, its position is its vehicle's
+            let yaw = floor_f(b.yaw * 256.0f32 / 360.0f32);
+            let pitch = floor_f(e_pitch * 256.0f32 / 360.0f32);
+            let (lyaw, lpitch) = {
+                let t = self.tracked_mut(nid);
+                (t.last_yaw, t.last_pitch)
+            };
+            if (yaw - lyaw).abs() >= 4 || (pitch - lpitch).abs() >= 4 {
+                self.tracker_send(nid, &EntityMoveAngles { id: nid, dx: 0, dy: 0, dz: 0, yaw: yaw as i8, pitch: pitch as i8, hasAngles: true });
+                let t = self.tracked_mut(nid);
+                t.last_yaw = yaw;
+                t.last_pitch = pitch;
+            }
+            {
+                let t = self.tracked_mut(nid);
+                t.last_x = round_coordinate(size, b.x);
+                t.last_y = floor_d(b.y * 32.0);
+                t.last_z = round_coordinate(size, b.z);
+            }
+            self.send_data_and_attributes(world, eid, nid);
+            let t = self.tracked_mut(nid);
+            t.riding = true;
+            let h = floor_f(head * 256.0f32 / 360.0f32);
+            if (h - t.last_head_yaw).abs() >= 4 {
+                t.last_head_yaw = h;
+                self.tracker_send(nid, &EntityHeadAngles { id: nid, headYaw: h as i8 });
+            }
+            world.entity_map.get_mut(&eid).unwrap().base_mut().velocity_dirty = false;
+        } else if ticks % interval == 0 || b.velocity_dirty || dirty {
             {
                 let t = self.tracked_mut(nid);
                 t.ticks_without_vehicle += 1;
@@ -1266,6 +1334,12 @@ impl Net {
             self.tracker_send_all(world, eid, nid, &p);
             world.entity_map.get_mut(&eid).unwrap().base_mut().damaged = false;
         }
+    }
+
+    /// The network id of the vehicle with world id `v` (it may have been removed since: the removed entities are kept for
+    /// the tick).
+    fn vehicle_network_id(world: &World, v: u64) -> i32 {
+        world.entity_map.get(&v).or_else(|| world.removed_entities.get(&v)).expect("the vehicle of a tracked rider").base().network_id
     }
 
     /// `TrackedEntity.sendDataAndAttributes()`.

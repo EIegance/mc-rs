@@ -439,6 +439,7 @@ impl Net {
         // remove: the player file is written, the entity is flagged removed and leaves the world's players, the chunk
         // map lets go of it, it leaves the list, the others are told
         let eid = self.players[idx].eid;
+        assert!(world.entity_map[&eid].base().vehicle.is_none(), "a player leaving while riding is not ported");
         self.save_player(world, eid, &name);
         if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
             p.base.removed = true;

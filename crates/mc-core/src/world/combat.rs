@@ -23,6 +23,9 @@ impl World {
     /// `PlayerEntity.attack(target)` for the entity with id `target` (the server already refused items, orbs, arrows
     /// and the player itself).
     pub fn player_attack(&mut self, p: &mut PlayerEntity, target: u64) {
+        if matches!(self.entity_map.get(&target), Some(Entity::Minecart(_) | Entity::Boat(_))) {
+            return self.player_attack_vehicle(p, target);
+        }
         let Some(mut t) = self.entity_map.remove(&target) else { return };
         // canBePunched: living entities (minecarts and boats are not ported); onPunched: false
         let living = matches!(t, Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_));
@@ -182,6 +185,17 @@ impl World {
     /// false, the held item's `interact` (a saddle on a pig). Dyes, curing and spawn eggs are not ported; otherwise
     /// nothing happens.
     pub fn player_interact_entity(&mut self, p: &mut PlayerEntity, target: u64) {
+        match self.entity_map.get(&target) {
+            Some(Entity::Minecart(_)) => {
+                self.minecart_interact(p, target);
+                return;
+            }
+            Some(Entity::Boat(_)) => {
+                self.boat_interact(p, target);
+                return;
+            }
+            _ => {}
+        }
         let sel = p.selected_slot as usize;
         let held = p.inventory.items[sel].as_ref().map(|s| s.id);
         let creative = p.abilities.creative_mode;
@@ -373,5 +387,52 @@ impl World {
             panic!("a burning zombie setting its target on fire is not ported");
         }
         hit
+    }
+}
+
+impl World {
+    /// `PlayerEntity.attack(target)` on a minecart or a boat (not living: no enchantment bonus or critical hit, no item
+    /// wear): `takeDamage(DamageSource.player(this), damage)`, knockback when sprinting, the fatigue.
+    fn player_attack_vehicle(&mut self, p: &mut PlayerEntity, target: u64) {
+        // the attack damage attribute: base 1, the held item's modifiers (operation 0: added)
+        let mut dmg = 1.0f64;
+        for m in &p.attack_mods {
+            assert!(m.operation == 0, "an attack damage modifier of operation {} is not ported", m.operation);
+            dmg += m.amount;
+        }
+        let dmg = dmg as f32;
+        let knockback = if p.base.sprinting { 1 } else { 0 };
+        if dmg > 0.0 {
+            // (the vehicle stays in the world while it takes the damage: its rider is put back on it)
+            let mut t = self.entity_map.get(&target).cloned().expect("the target");
+            let hit = match &mut t {
+                Entity::Minecart(m) => self.minecart_take_damage(m, dmg, Some(p)),
+                Entity::Boat(b) => self.boat_take_damage(b, dmg, Some(p)),
+                _ => unreachable!(),
+            };
+            if hit {
+                if knockback > 0 {
+                    let a = p.base.yaw * std::f32::consts::PI / 180.0f32;
+                    let b = t.base_mut();
+                    b.velocity_x += (-crate::math_helper::sin(a) * knockback as f32 * 0.5f32) as f64;
+                    b.velocity_y += 0.1;
+                    b.velocity_z += (crate::math_helper::cos(a) * knockback as f32 * 0.5f32) as f64;
+                    b.velocity_dirty = true;
+                    p.base.velocity_x *= 0.6;
+                    p.base.velocity_z *= 0.6;
+                    Self::player_set_sprinting(p, false);
+                }
+                if dmg >= 18.0f32 {
+                    self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 5242880 + 25, amount: 1 });
+                }
+                p.living.last_attacked_mob = Some(target);
+                p.living.last_attack_time = p.base.ticks;
+            }
+            // the entity may have been removed (the world drops it at the end of the tick); what its damage changed stays
+            self.entity_map.insert(target, t);
+            if !p.abilities.invulnerable {
+                p.exhaustion = (p.exhaustion + 0.3f32).min(40.0f32);
+            }
+        }
     }
 }

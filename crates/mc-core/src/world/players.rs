@@ -137,6 +137,7 @@ impl World {
             pressed_jump_twice_timer: 0,
             bob: 0.0,
             last_bob: 0.0,
+            minecart_travel_start: None,
             arm_swinging: false,
             arm_swinging_ticks: 0,
             cape: [0.0; 6],
@@ -342,6 +343,9 @@ impl World {
 
     /// `Entity.setSneaking(sneaking)`: flag 1.
     pub fn player_set_sneaking(p: &mut PlayerEntity, sneaking: bool) {
+        if p.base.sneaking != sneaking {
+            p.base.sneak_history.push(sneaking);
+        }
         p.base.sneaking = sneaking;
     }
 

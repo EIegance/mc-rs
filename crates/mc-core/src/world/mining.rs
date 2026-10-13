@@ -427,7 +427,7 @@ pub fn is_placeable_item(id: i32) -> bool {
 /// places or plants something (seeds, carrots, potatoes, nether wart, sugar cane, string, cake, repeater, comparator,
 /// redstone, dye). Bone meal (dye 15) panics when used.
 pub fn is_item_use_on_ported(id: i32) -> bool {
-    is_placeable_item(id) || matches!(id, 295 | 361 | 362 | 372 | 391 | 392 | 338 | 354 | 287 | 356 | 404 | 331 | 351 | 259 | 290..=294)
+    is_placeable_item(id) || matches!(id, 295 | 361 | 362 | 372 | 391 | 392 | 338 | 354 | 287 | 356 | 404 | 331 | 351 | 259 | 290..=294 | 328 | 342)
 }
 
 /// `BlockItem.getBlockMetadata(damage)` of a placed block item: the damage for the VariantBlockItems (planks, saplings,
@@ -571,7 +571,7 @@ impl World {
     fn is_unobstructed(&self, b: &crate::entity::Aabb, ignore: u64) -> bool {
         for id in self.entities_in_box(None, b) {
             let Some(e) = self.entity_map.get(&id) else { continue };
-            let blocks = matches!(e, Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_));
+            let blocks = matches!(e, Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Minecart(_) | Entity::Boat(_));
             if !e.base().removed && blocks && id != ignore {
                 return false;
             }
@@ -1205,6 +1205,7 @@ impl World {
             331 => return self.redstone_item_use_on(p, stack, x, y, z, face),
             351 => return self.dye_item_use_on(p, stack, x, y, z, face),
             259 => return self.flint_and_steel_use_on(p, stack, x, y, z, face),
+            328 | 342 => return self.minecart_item_use_on(stack, x, y, z),
             290..=294 => return self.hoe_use_on(p, stack, x, y, z, face),
             _ => {}
         }

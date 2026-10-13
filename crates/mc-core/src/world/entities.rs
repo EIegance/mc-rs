@@ -137,6 +137,9 @@ impl World {
         e.base_mut().id = self.next_entity_id;
         self.section_add(e.base_mut(), cx, cz);
         let id = e.base().id;
+        if matches!(e, Entity::Minecart(_) | Entity::Boat(_)) {
+            self.has_vehicles = true;
+        }
         if self.log_changes {
             let kind = match &e {
                 Entity::FallingBlock(_) => "FallingBlock",
@@ -149,6 +152,8 @@ impl World {
                 Entity::Bat(_) => "Bat",
                 Entity::PathMob(_) => "PathMob",
                 Entity::Player(_) => "Player",
+                Entity::Minecart(_) => "Minecart",
+                Entity::Boat(_) => "Boat",
             };
             self.entity_add_log.push((e.base().network_id, kind));
         }
@@ -347,6 +352,17 @@ impl World {
         let mut i = 0;
         while i < self.entity_order.len() {
             let id = self.entity_order[i];
+            // a rider is ticked by its vehicle; one whose vehicle is gone (or no longer carries it) is let go
+            if let Some(v) = self.entity_map[&id].base().vehicle {
+                if self.entity_map.get(&v).is_some_and(|ve| !ve.base().removed && ve.base().rider == Some(id)) {
+                    i += 1;
+                    continue;
+                }
+                if let Some(ve) = self.entity_map.get_mut(&v) {
+                    ve.base_mut().rider = None;
+                }
+                self.entity_map.get_mut(&id).expect("the entity").base_mut().vehicle = None;
+            }
             if !self.entity_map[&id].base().removed {
                 self.tick_entity(id);
             }
@@ -414,7 +430,7 @@ impl World {
     }
 
     #[allow(clippy::type_complexity)]
-    fn tick_entity_with(&mut self, id: u64, player_tick: Option<&mut dyn FnMut(&mut World, &mut PlayerEntity)>) {
+    fn tick_entity_with(&mut self, id: u64, mut player_tick: Option<&mut dyn FnMut(&mut World, &mut PlayerEntity)>) {
         // ServerWorld.tickEntity: without spawn-animals, animals and water mobs are removed (and still tick this once)
         if !self.spawn_animals {
             use crate::entity::MobKind as K;
@@ -433,17 +449,14 @@ impl World {
         if e.base().in_chunk {
             e.base_mut().ticks += 1;
             match &mut e {
-                Entity::Player(p) => {
-                    if let Some(f) = player_tick {
-                        f(self, p);
-                    } else {
-                        if let Some(mut h) = self.hooks.take() {
-                            h.player_tick(self, p);
-                            self.hooks = Some(h);
-                        }
-                        self.flush_entity_events();
-                    }
+                Entity::Player(p) if p.base.vehicle.is_some() => {
+                    // Entity.rideTick: the vehicle moves the rider
+                    let mut tick = |w: &mut World, pl: &mut PlayerEntity| w.player_server_tick(pl, &mut player_tick);
+                    self.player_ride_tick(p, &mut tick);
                 }
+                Entity::Player(p) => self.player_server_tick(p, &mut player_tick),
+                Entity::Minecart(m) => self.minecart_tick(m),
+                Entity::Boat(b) => self.boat_tick(b),
                 Entity::FallingBlock(f) => self.falling_block_tick(f),
                 Entity::Item(it) => self.item_tick(it),
                 Entity::PrimedTnt(t) => self.tnt_tick(t),
@@ -469,7 +482,35 @@ impl World {
                 b.in_chunk = false;
             }
         }
+        let in_chunk = e.base().in_chunk;
         self.entity_map.insert(id, e);
+        // the vehicle ticks its rider (`World.tickEntity(entity.rider)`), or lets it go
+        let rider = self.entity_map[&id].base().rider;
+        if let (true, Some(r)) = (in_chunk, rider) {
+            let ok = self.entity_map.get(&r).is_some_and(|re| !re.base().removed && re.base().vehicle == Some(id));
+            if ok {
+                self.tick_entity_with(r, None);
+            } else {
+                if let Some(re) = self.entity_map.get_mut(&r) {
+                    re.base_mut().vehicle = None;
+                }
+                self.entity_map.get_mut(&id).expect("the vehicle").base_mut().rider = None;
+            }
+        }
+    }
+
+    /// `ServerPlayerEntity.tick()` of the player `p` (the network handler's, or the server's hook).
+    #[allow(clippy::type_complexity)]
+    fn player_server_tick(&mut self, p: &mut PlayerEntity, player_tick: &mut Option<&mut dyn FnMut(&mut World, &mut PlayerEntity)>) {
+        if let Some(f) = player_tick {
+            f(self, p);
+        } else {
+            if let Some(mut h) = self.hooks.take() {
+                h.player_tick(self, p);
+                self.hooks = Some(h);
+            }
+            self.flush_entity_events();
+        }
     }
 
     /// `FallingBlockEntity.tick`: falls (gravity 0.04, drag 0.98); on its first tick the block it came from is removed
@@ -601,20 +642,20 @@ impl World {
             // a sneaking player does not walk off an edge: each component shrinks by 0.05 while nothing is a block below
             let step = 0.05;
             let shrink = |v: f64| if v < step && v >= -step { 0.0 } else if v > 0.0 { v - step } else { v + step };
-            while dx != 0.0 && self.get_collisions(&e.shape.moved(dx, -1.0, 0.0)).is_empty() {
+            while dx != 0.0 && self.get_collisions_for(Some(e.id), &e.shape.moved(dx, -1.0, 0.0)).is_empty() {
                 dx = shrink(dx);
             }
-            while dz != 0.0 && self.get_collisions(&e.shape.moved(0.0, -1.0, dz)).is_empty() {
+            while dz != 0.0 && self.get_collisions_for(Some(e.id), &e.shape.moved(0.0, -1.0, dz)).is_empty() {
                 dz = shrink(dz);
             }
-            while dx != 0.0 && dz != 0.0 && self.get_collisions(&e.shape.moved(dx, -1.0, dz)).is_empty() {
+            while dx != 0.0 && dz != 0.0 && self.get_collisions_for(Some(e.id), &e.shape.moved(dx, -1.0, dz)).is_empty() {
                 dx = shrink(dx);
                 dz = shrink(dz);
             }
         }
         let (dx0, dy0, dz0) = (dx, dy, dz);
         let shape0 = e.shape;
-        let mut boxes = self.get_collisions(&e.shape.expanded(dx, dy, dz));
+        let mut boxes = self.get_collisions_for(Some(e.id), &e.shape.expanded(dx, dy, dz));
         for b in &boxes {
             dy = b.intersect_y(&e.shape, dy);
         }
@@ -651,7 +692,7 @@ impl World {
             dz = dz0;
             let stepped_from = e.shape;
             e.shape = shape0;
-            boxes = self.get_collisions(&e.shape.expanded(dx, up, dz));
+            boxes = self.get_collisions_for(Some(e.id), &e.shape.expanded(dx, up, dz));
             for b in &boxes {
                 up = b.intersect_y(&e.shape, up);
             }
@@ -774,6 +815,48 @@ impl World {
     /// `World.getCollisions(entity, box)`: the collision boxes of the blocks in the columns the box covers (loaded
     /// chunks, from one below), x outer, z, y; then other entities' boxes (none here: no boats or minecarts).
     pub(super) fn get_collisions(&mut self, b: &Aabb) -> Vec<Aabb> {
+        self.get_collisions_for(None, b)
+    }
+
+    /// `World.getCollisions(entity, box)` for the entity with world id `mover` (None: the collisions of a mover that is not a
+    /// vehicle): the blocks' boxes, then, once a boat or a minecart exists, the entities' (`getCollisionShape` of a boat,
+    /// `getCollisionAgainstShape` of a boat or a minecart as the mover).
+    pub(super) fn get_collisions_for(&mut self, mover: Option<u64>, b: &Aabb) -> Vec<Aabb> {
+        let kind = mover.and_then(|id| self.entity_map.get(&id)).map(|e| match e {
+            Entity::Minecart(_) => 1,
+            Entity::Boat(_) => 2,
+            _ => 0,
+        });
+        self.get_collisions_as(mover, kind, b)
+    }
+
+    /// [`World::get_collisions_for`] for a mover of a known kind (0 other, 1 minecart, 2 boat): a boat that is not in the
+    /// world yet (`BoatItem`'s placement test).
+    pub(super) fn get_collisions_as(&mut self, mover: Option<u64>, mover_kind: Option<i32>, b: &Aabb) -> Vec<Aabb> {
+        let mut out = self.block_collisions_list(b);
+        if self.has_vehicles {
+            let g = 0.25;
+            for id in self.entities_in_box(mover, &b.grown(g, g, g)) {
+                let other = &self.entity_map[&id];
+                if let Entity::Boat(bo) = other {
+                    if bo.base.shape.intersects(b) {
+                        out.push(bo.base.shape);
+                    }
+                }
+                let against = match mover_kind {
+                    Some(2) => true,
+                    Some(1) => other.is_pushable(),
+                    _ => false,
+                };
+                if against && other.base().shape.intersects(b) {
+                    out.push(other.base().shape);
+                }
+            }
+        }
+        out
+    }
+
+    fn block_collisions_list(&mut self, b: &Aabb) -> Vec<Aabb> {
         let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
         let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
         let (z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));
@@ -1298,9 +1381,14 @@ impl World {
                         143 => self.button_entity_collision(143, x, y, z),
                         // PortalBlock.onEntityCollision: onPortalCollision (nothing rides it, it rides nothing)
                         90 => damage.push(crate::entity::HazardOp::Portal),
-                        id @ (28 | 119) => {
-                            panic!("an entity touching block {id} (onEntityCollision) is not ported")
+                        // DetectorRailBlock.onEntityCollision
+                        28 => {
+                            let m = self.get_block_metadata(x, y, z);
+                            if m & 8 == 0 {
+                                self.detector_update_output_state(x, y, z, m);
+                            }
                         }
+                        119 => panic!("an entity touching block 119 (onEntityCollision) is not ported"),
                         77 => {} // stone button: only wooden ones (143) react
                         81 => damage.push(crate::entity::HazardOp::Cactus), // CactusBlock: takeDamage(CACTUS, 1)
                         _ => {}  // Block.onEntityCollision (TNT reacts to burning arrows only)

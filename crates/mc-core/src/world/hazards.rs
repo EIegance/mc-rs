@@ -104,12 +104,15 @@ impl World {
         let max = if e.portal_player && !invulnerable { 80 } else { 0 };
         let mut change = false;
         if e.in_portal {
-            let t = e.portal_time;
-            e.portal_time += 1;
-            if t >= max {
-                e.portal_time = max;
-                e.portal_cooldown = e.portal_cooldown_len();
-                change = true;
+            // (`vehicle == null && portalTime++ >= max`: a rider does not count up)
+            if e.vehicle.is_none() {
+                let t = e.portal_time;
+                e.portal_time += 1;
+                if t >= max {
+                    e.portal_time = max;
+                    e.portal_cooldown = e.portal_cooldown_len();
+                    change = true;
+                }
             }
             e.in_portal = false;
         } else {

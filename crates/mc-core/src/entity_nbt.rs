@@ -75,6 +75,12 @@ fn save_id(e: &Entity) -> &'static str {
             MobKind::SnowGolem => "SnowMan",
         },
         Entity::Player(_) => panic!("a player is saved with its own data"),
+        Entity::Minecart(m) => match m.variant {
+            0 => "MinecartRideable",
+            1 => "MinecartChest",
+            v => panic!("minecart variant {v} is not ported"),
+        },
+        Entity::Boat(_) => "Boat",
     }
 }
 
@@ -86,6 +92,8 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Fireball(f) => f.pitch,
         Entity::Thrown(t) => t.pitch,
         Entity::Player(p) => p.living.pitch,
+        Entity::Minecart(m) => m.pitch,
+        Entity::Boat(b) => b.pitch,
         _ => 0.0,
     }
 }
@@ -345,6 +353,27 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
             }
         }
         Entity::Player(_) => unreachable!(),
+        Entity::Minecart(m) => {
+            // MinecartEntity.writeCustomNbt: the custom display block is not ported; the custom name
+            if let Some(name) = m.custom_name.as_ref().filter(|n| !n.is_empty()) {
+                n.put("CustomName", Nbt::String(js(name)));
+            }
+            if m.variant == 1 {
+                // InventoryMinecartEntity.writeCustomNbt
+                let mut list = NbtList::new();
+                for (i, s) in m.items.iter().enumerate() {
+                    if let Some(s) = s {
+                        let mut c = NbtCompound::new();
+                        c.put("Slot", Nbt::Byte(i as i8));
+                        s.write_nbt(&mut c);
+                        list.add(Nbt::Compound(c));
+                    }
+                }
+                n.put("Items", Nbt::List(list));
+            }
+        }
+        // BoatEntity.writeCustomNbt: nothing
+        Entity::Boat(_) => {}
     }
     Some(n)
 }
@@ -796,6 +825,33 @@ impl World {
                 }
                 (Entity::PathMob(m), py)
             }
+            "MinecartRideable" | "MinecartChest" => {
+                let variant = if id == "MinecartRideable" { 0 } else { 1 };
+                let mut m = crate::entity::MinecartEntity::bare(variant, seed);
+                let py = read_base(&mut m.base, &mut last, n)?;
+                // MinecartEntity.readCustomNbt
+                assert!(!get_boolean(n, "CustomDisplayTile").unwrap_or(false), "a minecart with a custom display block is not ported");
+                if n.contains("CustomName") && !get_string(n, "CustomName").ok()?.to_string().is_empty() {
+                    m.custom_name = Some(get_string(n, "CustomName").ok()?.to_string());
+                }
+                if variant == 1 {
+                    // InventoryMinecartEntity.readCustomNbt
+                    m.items = vec![None; 27];
+                    for e in &get_list(n, "Items").ok()?.elements {
+                        let Nbt::Compound(c) = e else { return None };
+                        let slot = (get_byte(c, "Slot").ok()? as i32) & 255;
+                        if (0..27).contains(&slot) {
+                            m.items[slot as usize] = read_item_stack_pub(c).ok()?;
+                        }
+                    }
+                }
+                (Entity::Minecart(m), py)
+            }
+            "Boat" => {
+                let mut b = crate::entity::BoatEntity::bare(seed);
+                let py = read_base(&mut b.base, &mut last, n)?;
+                (Entity::Boat(b), py)
+            }
             _ => return None,
         };
         // Entity.readNbt: the previous positions and angles, the rotation
@@ -834,6 +890,22 @@ impl World {
                 f.last_pitch = pitch;
                 f.pitch = pitch % 360.0f32;
             }
+            Entity::Minecart(m) => {
+                m.last_x = last[0];
+                m.last_y = last[1];
+                m.last_z = last[2];
+                m.last_yaw = yaw;
+                m.last_pitch = pitch;
+                m.pitch = pitch % 360.0f32;
+            }
+            Entity::Boat(b) => {
+                b.last_x = last[0];
+                b.last_y = last[1];
+                b.last_z = last[2];
+                b.last_yaw = yaw;
+                b.last_pitch = pitch;
+                b.pitch = pitch % 360.0f32;
+            }
             Entity::Player(_) => unreachable!(),
         }
         // the constructor took the next entity Random seed and network id
@@ -849,6 +921,7 @@ impl World {
 pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
     let b = &p.base;
     let l = &p.living;
+    assert!(b.vehicle.is_none(), "saving a riding player (the Riding compound) is not ported");
     let mut n = NbtCompound::new();
     n.put("Pos", doubles(&[b.x, b.y + b.eye_height_sneak_offset as f64, b.z]));
     n.put("Motion", doubles(&[b.velocity_x, b.velocity_y, b.velocity_z]));
