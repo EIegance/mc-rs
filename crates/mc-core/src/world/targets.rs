@@ -208,6 +208,7 @@ impl World {
     }
 
     /// `RevengeGoal.start` / `ActiveTargetGoal.start`, then `TrackTargetGoal.start`.
+    #[allow(clippy::too_many_arguments)]
     fn target_goal_start(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, nav: &Navigation, kind: MobKind, tame: &mut TameState, goal: &mut TargetGoal) {
         let wolf = kind == MobKind::Wolf;
         match goal {
@@ -253,6 +254,7 @@ impl World {
     }
 
     /// `MobEntity.targetSelector.tick()`: `GoalSelector.tick` over the target goals (they have no `tick` of their own).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn target_selector_tick(&mut self, e: &EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &Navigation, kind: MobKind, tame: &mut TameState, ts: &mut TargetSelector) {
         if ts.goals.is_empty() {
             return;

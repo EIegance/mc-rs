@@ -45,11 +45,6 @@ fn wolfbite_matches_oracle() {
                 assert!(run.server.add_entity_at(Entity::PathMob(m), t));
             }
         }
-        if t == 2 {
-            let eid = run.eid;
-            if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
-            }
-        }
         set_identities(&mut run, k);
         run.server.tick();
         check_world(&mut run, k);

@@ -265,7 +265,7 @@ impl World {
             Some(Entity::PathMob(m)) => m,
             _ => unreachable!(),
         };
-        if ty == 0 && matches!(id, 417 | 418 | 419) {
+        if ty == 0 && (417..=419).contains(&id) {
             // a horse armour on a wild horse: the angry sound
             let PathMob { base, living, .. } = &mut m;
             self.horse_angry_sound(base, living);
