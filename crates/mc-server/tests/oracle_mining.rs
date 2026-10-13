@@ -2,7 +2,9 @@
 //! tall grass, dead bush, tripwire, vine with shears or the bare hand; TNT, snow, ice, note block, doors, trapdoor,
 //! stairs, redstone ore, repeaters, comparators, piston head) with the shears, the pickaxe, the shovel or the bare hand,
 //! and a second player (joined at 40) watches. The block updates, block events, sounds, drops, stats and every entity's
-//! state match the original's (oracle/golden/worldmining.golden, ScenarioMining).
+//! state match the original's (oracle/golden/worldmining.golden, ScenarioMining). The north row of doors (facings 1, 2, 3,
+//! an open one, two with the hinge on the other side; their upper halves mined at the end) and the dirt blocks over them
+//! (their items fall onto the doors) are part of the same stage.
 
 mod common;
 use common::*;
@@ -18,9 +20,9 @@ fn mining_match_oracle() {
     }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
-    assert_eq!(ticks, 380);
+    assert_eq!(ticks, 1100);
     let states: Vec<_> = run.records.iter().filter(|r| r.op == "pstate").cloned().collect();
-    assert_eq!(states.len(), 380);
+    assert_eq!(states.len(), 1100);
     let mut second: Option<(usize, u64)> = None;
     let mut total = 0usize;
     #[allow(clippy::needless_range_loop)]
@@ -113,5 +115,5 @@ fn mining_match_oracle() {
         }
         total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
     }
-    eprintln!("mining: {total} packets in 380 ticks identical");
+    eprintln!("mining: {total} packets in 1100 ticks identical");
 }

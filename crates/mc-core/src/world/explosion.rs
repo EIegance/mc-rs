@@ -624,6 +624,8 @@ impl World {
                     }
                 }
             }
+            // DoorBlock.rayTrace: updateShape (the combined metadata), then the box it set (the collision box)
+            64 | 71 => super::entities::door_shape(self.door_combined_metadata(x, y, z)),
             // BedBlock.updateShape: setDefaultShape (0.5625 high)
             26 => [0.0, 0.0, 0.0, 1.0, 0.5625, 1.0],
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),

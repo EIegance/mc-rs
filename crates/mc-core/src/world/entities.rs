@@ -1296,7 +1296,7 @@ impl World {
 /// superclasses, and bounds not changed by `updateShape` on the server).
 /// `DoorBlock.updateShape(metadata)` (the box set for the combined metadata: facing 0-3, open bit 4, hinge bit 16);
 /// the constructor's 1 x 2 x 1 box is replaced in every branch.
-fn door_shape(metadata: i32) -> [f64; 6] {
+pub(super) fn door_shape(metadata: i32) -> [f64; 6] {
     let t = 0.1875f64;
     let open = metadata & 4 != 0;
     let hinge = metadata & 16 != 0;

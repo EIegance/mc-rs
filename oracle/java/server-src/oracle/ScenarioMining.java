@@ -15,6 +15,12 @@ import net.minecraft.util.math.MathHelper;
  * (and {@code fill}), so the Rust test sets the same blocks at i == 2. The inventory (slot 0 shears, 1 an iron pickaxe,
  * 2 an iron shovel, 5 empty) is set by the test at the same tick. The hand actions are queued at their ticks (start 0,
  * abort 1, finish 2); the hotbar selections too.
+ *
+ * <p>The north row (z - 1, in front of the player) holds six doors with their upper halves: facing 1, 2 and 3 closed,
+ * facing 0 open, facing 0 closed with the hinge on the other side (the upper half's bit 0), and facing 1 open with that
+ * hinge. Above each door four dirt blocks (y + 2 .. y + 5): the bare hand mines them bottom first (20 ticks each), so
+ * four items fall onto the door's collision box; then the upper half of the first door (100 ticks: no drop, the lower
+ * half goes with it).
  */
 final class ScenarioMining extends Scenario {
     int px, py, pz;
@@ -98,6 +104,16 @@ final class ScenarioMining extends Scenario {
             put(c, px + 3, py, pz + 4, 77, 3);
             // the trapdoor last: the diodes' updates above would drop it at placement
             put(c, px - 1, py, pz + 3, 96, 0);
+            // the north row: the doors (lower half at y, upper half at y + 1), and a dirt block over each door
+            fill(c, px - 3, py, pz - 1, px + 3, py + 5, pz - 1, 0);
+            fill(c, px - 3, py - 1, pz - 1, px + 3, py - 1, pz - 1, 1);
+            door(c, px - 3, pz - 1, 1, false, false);
+            door(c, px - 2, pz - 1, 2, false, false);
+            door(c, px - 1, pz - 1, 3, false, false);
+            door(c, px, pz - 1, 0, true, false);
+            door(c, px + 1, pz - 1, 0, false, true);
+            door(c, px + 2, pz - 1, 1, true, true);
+            for (int x = px - 3; x <= px + 2; x++) for (int y = py + 2; y <= py + 5; y++) put(c, x, y, pz - 1, 3, 0);
         }
         if (c.i < 2) return;
         if (c.i == 2) buildPlan(c);
@@ -106,6 +122,12 @@ final class ScenarioMining extends Scenario {
             if (e[1] < 0) selectSlot(c, e[2]);
             else PlayerProbe.queue(c.conn, c.lines, c.i, PlayerProbe.hand(e[1], e[2], e[3], e[4], 1));
         }
+    }
+
+    /** A wooden door at (x, py, z): the lower half (facing; bit 4 open), the upper half (8, and bit 0 for the hinge on the other side). */
+    void door(Ctx c, int x, int z, int facing, boolean open, boolean hinge) {
+        put(c, x, py, z, 64, facing | (open ? 4 : 0));
+        put(c, x, py + 1, z, 64, 8 | (hinge ? 1 : 0));
     }
 
     /** The mining schedule: the sequence never overlaps (one target at a time). */
@@ -156,6 +178,20 @@ final class ScenarioMining extends Scenario {
         mine(338, 349, ax, ay, dz);
         // the stone button (bare hand: 0.5 hardness, 11 ticks)
         mine(352, 363, ax + 3, ay, dz);
-        mine(372, 0, ax - 2, ay, bz);
+        // the north row: the dirt blocks over each door (y + 2 .. y + 5), mined bottom first by the bare hand (20 ticks
+        // each): every item falls onto its door (the door's box is 3/16 thick on one side: the items land on it or not)
+        select(374, 5);
+        int t = 376;
+        for (int k = 0; k < 6; k++) {
+            for (int y = py + 2; y <= py + 5; y++) {
+                mine(t, t + 20, px - 3 + k, y, pz - 1);
+                t += 22;
+            }
+        }
+        // the upper half of the first door (100 ticks by hand: no drop, the lower half goes with it)
+        mine(t, t + 100, px - 3, py + 1, pz - 1);
+        // the second TNT last: primed here, it explodes 80 ticks later (its blast reaches the doors' ray traces; the
+        // floor under the feet goes, and the flying check would kick the probe 80 ticks after the blast, past the end)
+        mine(t + 104, 0, ax - 2, ay, bz);
     }
 }
