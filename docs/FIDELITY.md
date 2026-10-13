@@ -128,6 +128,7 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | Enchanting table, enchanted books, the client screen (D126) | `mc_core::{enchant, menu, world::enchanting}`, `mc_server::menu_net` | `worldenchant` (400 ticks) | **identical** on both connections |
 | Villagers: spawning, AI, villages, trading (D150) | `mc_core::{village, world::{villagers, trade}}` | 4 village scenarios, `worldtrade`, population | **identical** on both connections |
 | Iron / snow golems, villager combat, zombie villagers, siege (D157) | `mc_core::world::{golems, zombies, siege, villagers}` | 11 golem / zombie suites + NBT | **identical** |
+| The Nether: portals, second dimension, travel, pigmen (D156) | `mc_core::world::{portal, dimension}`, `mc_server::dimension` | 8 suites + `check_nether_export.py` | **identical**; original re-saves the port's Nether unchanged |
 | Client survival mining: break progress, crack overlay, drops, pickup (D130) | client `mining` over `mc_core::world::mining` | unit tests (break ticks), screenshots | server half oracle-tested (packet 14); client timing by unit tests |
 | Client container screens: crafting table, chest, furnace, dispenser, hopper (D129) | client `container_screens` over `mc_core::menu` | screenshots + unit tests (layout, click mapping) | layout matches by eye; no pixel diff |
 | Dispenser, dropper and hopper menus (D124) | `mc_core::{menu, world::hoppers}`, `mc_server::menu_net` | `worlddispensers2` (200 ticks, entity states) | **identical** on both connections; mutants pending |
