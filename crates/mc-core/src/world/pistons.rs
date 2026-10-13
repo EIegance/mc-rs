@@ -152,8 +152,9 @@ impl World {
                 return false;
             }
             self.set_block_metadata(x, y, z, data | 8, 2);
-            // playSound(..., "tile.piston.out", 0.5F, random.nextFloat() * 0.25F + 0.6F)
-            self.random.next_float();
+            // playSound(x + 0.5, y + 0.5, z + 0.5, "tile.piston.out", 0.5F, random.nextFloat() * 0.25F + 0.6F)
+            let pitch = self.random.next_float() * 0.25f32 + 0.6f32;
+            self.entity_notify(EntityEvent::Sound { name: "tile.piston.out", x: x as f64 + 0.5, y: y as f64 + 0.5, z: z as f64 + 0.5, volume: 0.5f32, pitch, except: None });
         } else if kind == 1 {
             let (fx, fy, fz) = (x + DX[d], y + DY[d], z + DZ[d]);
             if let Found::Moving(m) = self.lookup_block_entity(fx, fy, fz) {
@@ -197,8 +198,9 @@ impl World {
             } else {
                 self.set_block_with_metadata(fx, fy, fz, 0, 0, 3);
             }
-            // playSound(..., "tile.piston.in", 0.5F, random.nextFloat() * 0.15F + 0.6F)
-            self.random.next_float();
+            // playSound(x + 0.5, y + 0.5, z + 0.5, "tile.piston.in", 0.5F, random.nextFloat() * 0.15F + 0.6F)
+            let pitch = self.random.next_float() * 0.15f32 + 0.6f32;
+            self.entity_notify(EntityEvent::Sound { name: "tile.piston.in", x: x as f64 + 0.5, y: y as f64 + 0.5, z: z as f64 + 0.5, volume: 0.5f32, pitch, except: None });
         }
         true
     }

@@ -1235,6 +1235,11 @@ impl World {
 
     // ---- repeaters (DiodeBlock)
 
+    /// `DiodeBlock.shouldBePowered` for a repeater (93, 94) or comparator (149, 150) with the metadata `m`.
+    pub(super) fn diode_should_be_powered(&mut self, id: i32, x: i32, y: i32, z: i32, m: i32) -> bool {
+        if id == 93 || id == 94 { self.repeater_input(x, y, z, m) > 0 } else { self.comparator_should_be_powered(x, y, z, m) }
+    }
+
     /// `DiodeBlock.onAdded` -> `updateNeighbors`: the block in front, then its neighbours except back here.
     pub(super) fn repeater_on_added(&mut self, x: i32, y: i32, z: i32, id: i32) {
         let f = self.get_block_metadata(x, y, z) & 3;
