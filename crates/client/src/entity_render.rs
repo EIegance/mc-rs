@@ -391,13 +391,6 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
 }
 
-/// `Tesselator.normal(x, y, z)`: the normal quantised to bytes (`(byte) (x * 127.0F)`), which is what the original's draw calls
-/// hand to OpenGL (a negative axis normal is 253 / 255 long).
-pub fn normal3(x: f32, y: f32, z: f32) {
-    let q = |v: f32| ((v * 127.0f32) as i8) as f32 / 127.5f32;
-    unsafe { gl::Normal3f(q(x), q(y), q(z)) };
-}
-
 /// `EntityRenderer.shadowSize` and `shadowDarkness` of the entity's renderer (the renderer's constructor, `VillagerRenderer.applyScale`),
 /// scaled by `MobEntity.getShadowScale()` (1) and halved for a baby.
 fn shadow_of(e: &Entity) -> (f32, f32) {
@@ -521,7 +514,6 @@ fn render_on_fire(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
 /// `EntityRenderer.renderShadow` / `renderShadowOnBlock`: a quad of the shadow texture on top of every cube block under the
 /// entity within the shadow's reach, darker the closer the entity is to it and the brighter the block.
 fn render_shadow(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), strength: f32, size: f32, v: &View) {
-    let b = e.base();
     unsafe {
         gl::Enable(gl::BLEND);
         gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);

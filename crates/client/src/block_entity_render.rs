@@ -89,14 +89,14 @@ fn is_christmas() -> bool {
 }
 
 /// `ChestModel` / `LargeChestModel`: lid, lock, base.
-struct ChestModel {
-    lid: Part,
+pub(crate) struct ChestModel {
+    pub(crate) lid: Part,
     lock: Part,
     base: Part,
 }
 
 impl ChestModel {
-    fn new(large: bool) -> Self {
+    pub(crate) fn new(large: bool) -> Self {
         let tex = if large { (128, 64) } else { (64, 64) };
         let w = if large { 30 } else { 14 };
         let mut lid = Part::new(tex, 0, 0);
@@ -118,7 +118,7 @@ impl ChestModel {
     }
 
     /// `renderParts`.
-    fn render_parts(&mut self) {
+    pub(crate) fn render_parts(&mut self) {
         self.lock.rotation_x = self.lid.rotation_x;
         self.lid.render(0.0625);
         self.lock.render(0.0625);

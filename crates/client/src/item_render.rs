@@ -856,64 +856,6 @@ pub(crate) fn is_christmas() -> bool {
     })
 }
 
-/// One `Box` of a `ModelPart` (texture offset, origin, size), drawn as its six `Polygon`s.
-fn model_box(tex: (i32, i32), tex_size: (f32, f32), min: (f32, f32, f32), size: (i32, i32, i32), scale: f32) {
-    let (u, v) = tex;
-    let (sx, sy, sz) = size;
-    let (x0, y0, z0) = min;
-    let (x1, y1, z1) = (x0 + sx as f32, y0 + sy as f32, z0 + sz as f32);
-    let p = [
-        (x0, y0, z0),
-        (x1, y0, z0),
-        (x1, y1, z0),
-        (x0, y1, z0),
-        (x0, y0, z1),
-        (x1, y0, z1),
-        (x1, y1, z1),
-        (x0, y1, z1),
-    ];
-    // (vertices, u1, v1, u2, v2)
-    let faces: [([usize; 4], i32, i32, i32, i32); 6] = [
-        ([5, 1, 2, 6], u + sz + sx, v + sz, u + sz + sx + sz, v + sz + sy),
-        ([0, 4, 7, 3], u, v + sz, u + sz, v + sz + sy),
-        ([5, 4, 0, 1], u + sz, v, u + sz + sx, v + sz),
-        ([2, 3, 7, 6], u + sz + sx, v + sz, u + sz + sx + sx, v),
-        ([1, 0, 3, 2], u + sz, v + sz, u + sz + sx, v + sz + sy),
-        ([4, 5, 6, 7], u + sz + sx + sz, v + sz, u + sz + sx + sz + sx, v + sz + sy),
-    ];
-    let (w, h) = tex_size;
-    for (vi, u1, v1, u2, v2) in faces {
-        let uvs = [
-            (u2 as f32 / w, v1 as f32 / h),
-            (u1 as f32 / w, v1 as f32 / h),
-            (u1 as f32 / w, v2 as f32 / h),
-            (u2 as f32 / w, v2 as f32 / h),
-        ];
-        let q = vi.map(|i| p[i]);
-        let d = |a: (f32, f32, f32), b: (f32, f32, f32)| (b.0 as f64 - a.0 as f64, b.1 as f64 - a.1 as f64, b.2 as f64 - a.2 as f64);
-        // Polygon.compile: (v0 - v1) and (v2 - v1), crossed and normalised (MathHelper.sqrt)
-        let a = d(q[1], q[0]);
-        let c = d(q[1], q[2]);
-        let n = (c.1 * a.2 - c.2 * a.1, c.2 * a.0 - c.0 * a.2, c.0 * a.1 - c.1 * a.0);
-        let len = (n.0 * n.0 + n.1 * n.1 + n.2 * n.2).sqrt() as f32 as f64;
-        let n = if len < 1.0e-4 { (0.0, 0.0, 0.0) } else { (n.0 / len, n.1 / len, n.2 / len) };
-        crate::entity_render::tb_begin();
-        crate::entity_render::tb_normal(n.0 as f32, n.1 as f32, n.2 as f32);
-        for (k, pt) in q.iter().enumerate() {
-            crate::entity_render::tv(pt.0 * scale, pt.1 * scale, pt.2 * scale, uvs[k].0, uvs[k].1);
-        }
-        crate::entity_render::tb_end();
-    }
-}
-
-/// `ModelPart.render(scale)` of a part without rotation at (px, py, pz).
-fn model_part(pos: (f32, f32, f32), tex: (i32, i32), min: (f32, f32, f32), size: (i32, i32, i32)) {
-    let scale = 0.0625f32;
-    translate(pos.0 * scale, pos.1 * scale, pos.2 * scale);
-    model_box(tex, (64.0, 64.0), min, size, scale);
-    translate(-pos.0 * scale, -pos.1 * scale, -pos.2 * scale);
-}
-
 /// `BlockEntityItemRenderer.render` -> `ChestRenderer` / `EnderChestRenderer.render(blockEntity, 0, 0, 0, 0)` for a block
 /// entity without a world: a closed single chest facing south.
 fn render_chest(ctx: &mut Ctx, id: i32) {
@@ -935,9 +877,7 @@ fn render_chest(ctx: &mut Ctx, id: i32) {
         gl::Translatef(-0.5, -0.5, -0.5);
     }
     // lid.rotationX = -(0 * PI / 2) = -0.0F: no rotation (`!= 0.0F` is false); renderParts: lid, lock, base
-    model_part((1.0, 7.0, 15.0), (0, 0), (0.0, -5.0, -14.0), (14, 5, 14));
-    model_part((8.0, 7.0, 15.0), (0, 0), (-1.0, -2.0, -15.0), (2, 4, 1));
-    model_part((1.0, 6.0, 1.0), (0, 19), (0.0, 0.0, 0.0), (14, 10, 14));
+    crate::block_entity_render::ChestModel::new(false).render_parts();
     unsafe {
         gl::Disable(RESCALE_NORMAL);
         gl::PopMatrix();
