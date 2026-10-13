@@ -45,6 +45,7 @@ fn effects_matches_oracle() {
             second = Some((i, eid));
         }
         // what the scenario gives the player (and how hungry it makes it) before a tick
+        #[allow(clippy::type_complexity)]
         let (food, give): (Option<i32>, Option<(usize, i32, i32, i32)>) = match t {
             2 => (Some(4), Some((0, 365, 6, 0))),
             214 => (Some(6), Some((0, 367, 2, 0))),
