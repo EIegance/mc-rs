@@ -156,15 +156,22 @@ fn damage_swing(damaged_timer: i32, damage: f32, swing_direction: i32, t: f32) {
     }
 }
 
+/// The few thousandths each cart is shifted by so that two carts in one place do not z-fight (`entity.networkId * 493286711L` and
+/// the two long multiplications of `MinecartRenderer.render`).
+fn cart_jitter(network_id: i32) -> (f32, f32, f32) {
+    let mut var10 = (network_id as i64).wrapping_mul(493286711);
+    var10 = var10.wrapping_mul(var10).wrapping_mul(4392167121).wrapping_add(var10.wrapping_mul(98761));
+    let at = |shift: u32| -> f32 { ((((var10 >> shift) & 7) as f32 + 0.5) / 8.0 - 0.5) * 0.004 };
+    (at(16), at(20), at(24))
+}
+
 /// `MinecartRenderer.render`. `p` is the interpolated position, `yaw` the interpolated yaw, `d` the offset from the camera.
 pub fn render_minecart(ctx: &mut Ctx, m: &MinecartEntity, p: (f64, f64, f64), mut yaw: f32, d: (f64, f64, f64), v: &View) {
     let t = v.partial;
     unsafe { gl::PushMatrix() };
     ctx.bind("textures/entity/minecart.png");
-    let mut var10 = (m.base.network_id as i64).wrapping_mul(493286711);
-    var10 = var10.wrapping_mul(var10).wrapping_mul(4392167121).wrapping_add(var10.wrapping_mul(98761));
-    let jitter = |shift: u32| -> f32 { ((((var10 >> shift) & 7) as f32 + 0.5) / 8.0 - 0.5) * 0.004 };
-    unsafe { gl::Translatef(jitter(16), jitter(20), jitter(24)) };
+    let (jx, jy, jz) = cart_jitter(m.base.network_id);
+    unsafe { gl::Translatef(jx, jy, jz) };
     let (var15, var17, var19) = p;
     let var21 = 0.3f32 as f64;
     let (mut dx, mut dy, mut dz) = d;
@@ -650,6 +657,15 @@ mod tests {
         assert!(front.1 != back.1, "{front:?} {back:?}");
         // the slope runs along x
         assert!((front.0 - back.0).abs() > 0.1 && (front.2 - back.2).abs() < 1e-9);
+    }
+
+    /// The jitter of three network ids, from the Java expression evaluated with 64-bit wrapping and float rounding (Python).
+    #[test]
+    fn carts_are_shifted_by_their_network_id() {
+        let c = |a: f64, b: f64, d: f64| (a as f32, b as f32, d as f32);
+        assert_eq!(cart_jitter(1), c(0.0017500000540167093, 0.000750000006519258, 0.0017500000540167093));
+        assert_eq!(cart_jitter(7), c(-0.0002500000118743628, -0.0002500000118743628, 0.000750000006519258));
+        assert_eq!(cart_jitter(12345), c(-0.000750000006519258, -0.0017500000540167093, -0.0017500000540167093));
     }
 
     #[test]

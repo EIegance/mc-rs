@@ -170,6 +170,9 @@ pub struct Game {
     scene_mark: Option<i32>,
     /// The scripted scenes hold keys down (`MC_SANDBOX_VEHICLES`): used in place of the real ones.
     scripted_keys: Option<WalkKeys>,
+    /// `InputClientPlayerEntity.portalTime` / `lastPortalTime`: the purple overlay and the wobble of the camera.
+    portal_time: f32,
+    last_portal_time: f32,
 }
 
 /// The sandbox's inventory and the body's trade places (and the selected slot goes to the body): done before and after
@@ -271,6 +274,8 @@ impl Game {
             last_ride_jump: false,
             view_distance: ctx.options.view_distance,
             scripted_keys: None,
+            portal_time: 0.0,
+            last_portal_time: 0.0,
             scene_anchor: None,
             scene_mark: None,
         }
@@ -672,6 +677,13 @@ impl Game {
             return;
         }
         self.pos = (b.base.x, b.base.y, b.base.z);
+        // `InputClientPlayerEntity.mobTick`: the overlay grows by 0.0125 a tick in a portal, falls by 0.05 outside
+        self.last_portal_time = self.portal_time;
+        if b.base.in_portal {
+            self.portal_time = (self.portal_time + 0.0125).min(1.0);
+        } else {
+            self.portal_time = (self.portal_time - 0.05).max(0.0);
+        }
         // an end portal block touched in the move: the way into the End, or out of it
         self.end_portal_after_tick();
     }
@@ -710,6 +722,13 @@ impl Game {
     /// set), the camera is put on it facing 0, 0; what the old one carried is on the ground.
     pub fn respawn(&mut self) {
         let creative = self.player.borrow().creative;
+        // `PlayerManager.respawn(player, 0, false)`: the overworld, whichever dimension the body died in, and off any vehicle
+        self.drop_player_entity();
+        if self.world.as_ref().is_some_and(|w| w.dimension != 0) {
+            self.swap_world_to(0);
+        }
+        self.portal_time = 0.0;
+        self.last_portal_time = 0.0;
         let (Some(w), Some(old)) = (self.world.as_mut(), self.body.as_ref()) else { return };
         let b = survival::respawn(w, old, creative);
         self.pos = (b.base.x, b.base.y, b.base.z);
@@ -2455,6 +2474,18 @@ impl Game {
         if ctx.options.view_bobbing {
             self.apply_view_bobbing(partial);
         }
+        // `GameRenderer.setupCamera`: in a portal the view swirls and squeezes
+        let portal = self.last_portal_time + (self.portal_time - self.last_portal_time) * partial;
+        if portal > 0.0 {
+            let mut var6 = 5.0f32 / (portal * portal + 5.0) - portal * 0.04;
+            var6 *= var6;
+            let t = (self.render_ticks as f32 + partial) * 20.0;
+            unsafe {
+                gl::Rotatef(t, 0.0, 1.0, 1.0);
+                gl::Scalef(1.0 / var6, 1.0, 1.0);
+                gl::Rotatef(-t, 0.0, 1.0, 1.0);
+            }
+        }
         unsafe {
             gl::Translatef(0.0, 0.0, -0.1);
             gl::Rotatef(self.pitch, 1.0, 0.0, 0.0);
@@ -3035,6 +3066,40 @@ impl Game {
     }
 
     /// `GameGui.renderPumpkinOverlay(width, height)`.
+    /// `GameGui.renderPortalOverlay`: the nether portal's sprite over the whole screen, more opaque the longer the body has stood in
+    /// a portal.
+    fn render_portal_overlay(&self, ctx: &mut Ctx, mut portal_time: f32, width: i32, height: i32) {
+        if portal_time < 1.0 {
+            portal_time *= portal_time;
+            portal_time *= portal_time;
+            portal_time = portal_time * 0.8 + 0.2;
+        }
+        unsafe {
+            gl::Disable(gl::ALPHA_TEST);
+            gl::Disable(gl::DEPTH_TEST);
+            gl::DepthMask(gl::FALSE);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            gl::Color4f(1.0, 1.0, 1.0, portal_time);
+            gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id());
+        }
+        let s = self.atlas.sprite("portal");
+        let (u0, v0, u1, v1) = (s.u_min() as f64, s.v_min() as f64, s.u_max() as f64, s.v_max() as f64);
+        let (w, h) = (width as f64, height as f64);
+        let t = &mut ctx.tess;
+        t.begin();
+        t.vertex_uv(0.0, h, -90.0, u0, v1);
+        t.vertex_uv(w, h, -90.0, u1, v1);
+        t.vertex_uv(w, 0.0, -90.0, u1, v0);
+        t.vertex_uv(0.0, 0.0, -90.0, u0, v0);
+        t.end();
+        unsafe {
+            gl::DepthMask(gl::TRUE);
+            gl::Enable(gl::DEPTH_TEST);
+            gl::Enable(gl::ALPHA_TEST);
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        }
+    }
+
     fn render_pumpkin_overlay(&self, ctx: &mut Ctx, width: i32, height: i32) {
         unsafe {
             gl::Disable(gl::DEPTH_TEST);
@@ -3196,6 +3261,10 @@ impl Game {
         }
         if pumpkin {
             self.render_pumpkin_overlay(ctx, width, height);
+        }
+        let portal = self.last_portal_time + (self.portal_time - self.last_portal_time) * partial;
+        if portal > 0.0 {
+            self.render_portal_overlay(ctx, portal, width, height);
         }
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
         ctx.bind("textures/gui/widgets.png");

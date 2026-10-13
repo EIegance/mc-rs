@@ -421,10 +421,16 @@ impl Game {
             }
             {
                 let mut p = self.player.borrow_mut();
-                p.creative = mode == "portal";
+                // (`MC_SANDBOX_PORTAL_SURVIVAL=1`: a survival body waits 80 ticks in the portal, the overlay grows meanwhile)
+                p.creative = mode == "portal" && std::env::var("MC_SANDBOX_PORTAL_SURVIVAL").is_err();
                 p.inv.items[0] = Some(ItemStack::new(259, 1, 0));
                 p.inv.items[1] = Some(ItemStack::new(276, 1, 0));
                 p.select(0);
+            }
+            let creative = self.player.borrow().creative;
+            if let Some(b) = self.body.as_mut() {
+                survival::set_mode(b, creative);
+                b.spawn_protection_ticks = 0;
             }
             self.pos = (x0 as f64 + 2.0, g as f64 + 1.62, z0 as f64 + 1.5);
             self.prev = self.pos;
@@ -461,8 +467,10 @@ impl Game {
                     }
                     _ => {}
                 }
+                // (a survival body steps into the portal and stays: 80 ticks to the Nether)
+                let survival = std::env::var("MC_SANDBOX_PORTAL_SURVIVAL").is_ok();
                 if t >= 24 {
-                    self.scripted_keys = Some(WalkKeys { forward: true, ..Default::default() });
+                    self.scripted_keys = Some(WalkKeys { forward: !survival || t < 42, ..Default::default() });
                 }
             } else if t >= 6 {
                 // the player jumps over the ring's frames (0.8125 high) onto the portal blocks
