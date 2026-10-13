@@ -50,7 +50,7 @@ pub fn run(file: &str, opts: Opts) {
     let mut villagers: Vec<u64> = Vec::new();
     let mut zvils: Vec<u64> = Vec::new();
     let mut last_mob: u64 = 0;
-    let ops = ["wfill", "vil", "vilbaby", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect"];
+    let ops = ["wfill", "vil", "vilbaby", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget"];
     #[allow(clippy::needless_range_loop)]
     for k in 0..limit {
         let t = k as i32 + 1;
@@ -128,6 +128,18 @@ pub fn run(file: &str, opts: Opts) {
                     run.server.world_edit_at(t, |w| w.zombie_set_conversion_time(id, time));
                 }
                 "hdiff" => run.server.world.difficulty = r.v(1).i(),
+                "wweather" => {
+                    run.server.world.weather.raining = r.v(1).i() != 0;
+                    run.server.world.weather.rain_time = r.v(2).i();
+                }
+                "gtarget" => {
+                    // MobEntity.setAttackTarget(null)
+                    let nid = r.v(1).i();
+                    let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the entity");
+                    if let Some(Entity::PathMob(m)) = run.server.world.entity_map.get_mut(&id) {
+                        m.mob.attack_target = None;
+                    }
+                }
                 "wtime" => run.server.world.day_time = r.v(1).l(),
                 "wpin" => run.server.world.random.pin_next_int(r.v(1).i(), r.v(2).i()),
                 "epin" => {

@@ -607,6 +607,7 @@ impl World {
                 // KNOCKBACK_RESISTANCE "Random spawn bonus", operation 0 (base 0, clamped to 0 .. 1)
                 let kb = m.living.random.next_double() * 0.05f32 as f64;
                 m.living.kb_resist = kb.clamp(0.0, 1.0);
+                m.living.kb_mods.push(AttrMod { name: mc_jvm::JString::from("Random spawn bonus"), amount: kb, operation: 0, id: (0, 0) });
                 let z = m.living.random.next_double() * 1.5;
                 Self::add_follow_modifier(m, "Random zombie-spawn bonus", z, 2);
                 if m.living.random.next_float() < diff * 0.05f32 {

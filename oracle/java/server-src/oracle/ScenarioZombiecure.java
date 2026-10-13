@@ -38,6 +38,7 @@ final class ScenarioZombiecure extends ScenarioVillage {
     }
 
     void extra(Ctx c) throws Exception {
+        if (c.i == 879) D157.dumpAll(c);
         if (c.i == 2) {
             c.p.inventory.items[0] = new ItemStack(322, 4, 0);
             c.lines.add("give i:2 i:0 i:322 i:4 i:0");

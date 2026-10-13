@@ -63,3 +63,15 @@ fn zombiecure_matches_oracle() {
 fn golembuild_matches_oracle() {
     run("worldgolembuild.golden");
 }
+
+/// A player ruins his reputation and kills an iron golem (ScenarioGolemkill).
+#[test]
+fn golemkill_matches_oracle() {
+    run("worldgolemkill.golden");
+}
+
+/// A snow golem in the rain (ScenarioGolemrain).
+#[test]
+fn golemrain_matches_oracle() {
+    run("worldgolemrain.golden");
+}

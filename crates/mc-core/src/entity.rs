@@ -1207,8 +1207,9 @@ pub struct LivingBase {
     /// The attack damage modifiers of the held tool or weapon (a mob's `LivingEntity.tick` equipment sync applies them).
     pub attack_mods: Vec<AttrMod>,
     pub pickup_loot: bool,
-    /// The `KNOCKBACK_RESISTANCE` attribute's value (a zombie's spawn bonus).
+    /// The `KNOCKBACK_RESISTANCE` attribute's value (a zombie's spawn bonus) and its modifiers.
     pub kb_resist: f64,
+    pub kb_mods: Vec<AttrMod>,
     pub custom_name: mc_jvm::JString,
     pub custom_name_visible: bool,
     pub equipment: [Option<crate::item::ItemStack>; 5],
@@ -1413,6 +1414,7 @@ impl LivingBase {
             speed_dirty: false,
             max_health_dirty: false,
             kb_resist: 0.0,
+            kb_mods: Vec::new(),
             reinforcements: 0.0,
             attack_damage: None,
             attack_mods: Vec::new(),

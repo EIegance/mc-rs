@@ -23,6 +23,7 @@ final class ScenarioGolemfight extends ScenarioVillage {
     }
 
     void extra(Ctx c) throws Exception {
+        if (c.i == 879) D157.dumpAll(c);
         if (c.i == 2) D157.box(this, c);
         if (c.i == 3) D157.place(c, 99, px + 10.5, py, pz + 6.5, 270.0F);
         if (c.i == 100) {

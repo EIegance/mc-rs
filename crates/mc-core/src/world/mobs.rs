@@ -1896,6 +1896,10 @@ impl World {
             }
             _ => {}
         }
+        if kind == MobKind::Zombie {
+            // ZombieEntity.canDespawn: not while converting
+            c.living.can_despawn = c.zombie_conversion < 0;
+        }
         if kind == MobKind::Wolf {
             // WolfEntity.canDespawn: untamed and older than 2400 ticks
             c.living.can_despawn = !c.tame.tamed && c.base.ticks > 2400;
