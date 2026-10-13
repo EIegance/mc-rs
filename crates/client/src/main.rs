@@ -9,11 +9,13 @@
 //! [--skin PNG] [--cape PNG] [--resourcepack ZIP|DIR]`. The skin and cape go to the player named `--username`
 //! (the local body and other players with that name); the resource pack is looked in before the jar.
 
+mod animal_models;
 mod container;
 mod container_screens;
 mod creative;
 mod death;
 mod entity_model;
+mod equipment_render;
 mod entity_render;
 mod font;
 mod game;
@@ -117,6 +119,43 @@ impl Ctx {
         };
         tex.bind();
         self.textures.insert(path.to_string(), tex);
+    }
+
+    /// `LayeredTexture`: the listed PNGs drawn over each other at (0, 0) onto a canvas of the first one's size
+    /// (`Graphics.drawImage`, source-over); `None` entries are skipped. A layer that fails to load leaves the texture
+    /// as it is so far (the original prints the stack trace and uploads nothing).
+    pub fn bind_layered(&mut self, key: &str, layers: &[Option<&str>]) {
+        if let Some(t) = self.textures.get(key) {
+            t.bind();
+            return;
+        }
+        let mut canvas: Option<Image> = None;
+        for path in layers.iter().flatten() {
+            let Some(img) = self.res.get(path).ok().and_then(|b| Image::decode_png(&b).ok()) else {
+                eprintln!("Failed to load layered texture part {path}");
+                continue;
+            };
+            let c = canvas.get_or_insert_with(|| Image { width: img.width, height: img.height, rgba: vec![0; (img.width * img.height * 4) as usize] });
+            for y in 0..img.height.min(c.height) {
+                for x in 0..img.width.min(c.width) {
+                    let s = ((y * img.width + x) * 4) as usize;
+                    let d = ((y * c.width + x) * 4) as usize;
+                    let sa = img.rgba[s + 3] as f32 / 255.0;
+                    let da = c.rgba[d + 3] as f32 / 255.0;
+                    let oa = sa + da * (1.0 - sa);
+                    if oa > 0.0 {
+                        for k in 0..3 {
+                            let v = (img.rgba[s + k] as f32 * sa + c.rgba[d + k] as f32 * da * (1.0 - sa)) / oa;
+                            c.rgba[d + k] = (v + 0.5) as u8;
+                        }
+                    }
+                    c.rgba[d + 3] = (oa * 255.0 + 0.5) as u8;
+                }
+            }
+        }
+        let tex = Texture::upload(&canvas.unwrap_or_else(missing_image));
+        tex.bind();
+        self.textures.insert(key.to_string(), tex);
     }
 
     /// `SimpleTexture.load`: the `.mcmeta` beside a texture may ask for linear filtering (`blur`) and clamping.
