@@ -1,0 +1,169 @@
+"""The visual oracle (DECISIONS D155): render fixed scenes with Mojang's ORIGINAL 1.6.4 client and with the Rust client,
+and compare them pixel by pixel.
+
+    python -I tools/scripts/screens.py oracle [-j N] [SCENE ...]   original client -> oracle/golden/screens/<scene>/
+    python -I tools/scripts/screens.py rust [SCENE ...]     mc-client (release build) -> run/screens/<scene>/rust.png
+    python -I tools/scripts/screens.py diff [SCENE ...]     mismatch % per scene, diff images run/screens/<scene>/diff.png
+    python -I tools/scripts/screens.py all [SCENE ...]      rust + diff (the oracle capture is kept; re-run it explicitly)
+
+Scenes are tools/screens/scenes/<name>.txt (key=value): seed, x y z (the player position = the eye), yaw, pitch,
+time, weather (clear|rain|thunder), wait (ticks before the capture), anim (the pinned animation counter), and
+opt.<key>=<value> lines for options.txt (vanilla's own option names; both clients read the same file).
+
+The oracle capture (tools/screens/SceneShot.java, compiled against the named jar and remapped to official names like
+the oracle probes) starts a creative singleplayer world on the integrated server (offline session, loopback only),
+pins the camera / time / animation counters / torch flicker / partial tick, waits for the chunk renderer to finish,
+reads the frame with glReadPixels and saves the world: oracle/golden/screens/<scene>/{vanilla.png,chunks.txt,world/}
+(Mojang-derived output: gitignored, never commit). The Rust side renders that saved world with `mc-client --scene`.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import oracle as o  # noqa: E402
+import screendiff  # noqa: E402
+import setup_reference as s  # noqa: E402
+
+SRC = s.ROOT / "tools" / "screens"
+SCENES = SRC / "scenes"
+BUILD = SRC / "build"
+GOLD = o.GOLDEN / "screens"
+RUN = s.ROOT / "run" / "screens"
+
+# fixed for every capture (scenes may override): no sound, no pause when the window is not focused, no view bobbing
+BASE_OPTIONS = {
+    "music": "0.0", "sound": "0.0", "pauseOnLostFocus": "false", "bobView": "false", "fov": "0.0", "gamma": "0.0",
+    "viewDistance": "1", "guiScale": "0", "particles": "0", "fancyGraphics": "true", "ao": "2", "clouds": "true",
+    "fpsLimit": "1", "anaglyph3d": "false", "advancedOpengl": "false", "enableVsync": "false", "fullscreen": "false",
+    "difficulty": "0", "skin": "Default", "lang": "en_US",
+}
+
+
+def load_scene(name):
+    path = SCENES / f"{name}.txt"
+    keys, opts = {}, dict(BASE_OPTIONS)
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        k, _, v = line.partition("=")
+        k, v = k.strip(), v.strip()
+        if k.startswith("opt."):
+            opts[k[4:]] = v
+        else:
+            keys[k] = v
+    return path, keys, opts
+
+
+def write_options(game_dir, opts):
+    game_dir.mkdir(parents=True, exist_ok=True)
+    (game_dir / "options.txt").write_text("".join(f"{k}:{v}\n" for k, v in opts.items()), encoding="utf-8")
+
+
+def compile_shot():
+    classes = BUILD / "classes"
+    s.clear_dir(BUILD)
+    classes.mkdir(parents=True, exist_ok=True)
+    o.nested_tiny()
+    libs = [str(p) for p in s.library_jars()]
+    srcs = [str(SRC / "SceneShot.java"), *(str(p) for p in o.COMMON_SRC.rglob("*.java"))]
+    subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn",
+                    "-cp", os.pathsep.join([str(o.NAMED), *libs]), "-d", str(classes), *srcs], check=True)
+    jar = BUILD / "sceneshot-official.jar"
+    o.remap_to_official(classes, [str(o.NAMED), *libs], jar)
+    return os.pathsep.join([str(jar), str(s.GAME / "client.jar"), *libs])
+
+
+def capture(cp, name):
+    path, keys, opts = load_scene(name)
+    game = s.ROOT / "run" / "screens-vanilla" / name
+    if game.exists():
+        shutil.rmtree(game)
+    write_options(game, opts)
+    out = GOLD / name
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    cmd = [str(s.JDK8 / "bin" / "java"), "-Xmx1G", f"-Djava.library.path={s.NATIVES}", f"-Doracle.mappings={o.NESTED_TINY}",
+           "-cp", cp, "screens.SceneShot", str(path), str(game), str(s.ASSETS / "virtual" / "legacy"), str(out / "vanilla.png")]
+    t = time.time()
+    r = subprocess.run(cmd, cwd=game, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    (out / "client.log").write_text(r.stdout, encoding="utf-8")
+    if not (out / "vanilla.png").exists():
+        print(r.stdout[-3000:])
+        raise SystemExit(f"{name}: no capture (exit {r.returncode})")
+    save = game / "saves" / keys.get("save", "scene")
+    shutil.copytree(save, out / "world")
+    shutil.copy(game / "options.txt", out / "options.txt")
+    print(f"{name}: vanilla capture in {time.time() - t:.0f} s -> {out / 'vanilla.png'}")
+
+
+def render_rust(name, exe):
+    path, keys, opts = load_scene(name)
+    gold = GOLD / name
+    if not (gold / "world").exists():
+        raise SystemExit(f"{name}: no oracle capture yet (run: screens.py oracle {name})")
+    game = RUN / name / "game"
+    if game.exists():
+        shutil.rmtree(game)
+    write_options(game, opts)
+    shutil.copytree(gold / "world", game / "saves" / keys.get("save", "scene"))
+    shutil.copy(gold / "chunks.txt", game / "chunks.txt")
+    out = RUN / name / "rust.png"
+    if out.exists():
+        out.unlink()
+    cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--scene", str(path),
+           "--screenshot", str(out), "--width", keys.get("width", "854"), "--height", keys.get("height", "480")]
+    r = subprocess.run(cmd, cwd=game, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    (RUN / name / "rust.log").write_text(r.stdout, encoding="utf-8")
+    if not out.exists():
+        print(r.stdout[-3000:])
+        raise SystemExit(f"{name}: no Rust render (exit {r.returncode})")
+
+
+def diff(name, tol):
+    a, b = GOLD / name / "vanilla.png", RUN / name / "rust.png"
+    r = screendiff.compare(a, b, RUN / name / "diff.png", tol)
+    print(f"{name:14} mismatch {r['mismatch']:7.3f}%  mean {r['mean']:6.3f}  max {r['max']:3}  {RUN / name / 'diff.png'}")
+    return r
+
+
+def main(argv):
+    if not argv or argv[0] not in ("oracle", "rust", "diff", "all"):
+        print(__doc__)
+        return 2
+    cmd, names = argv[0], argv[1:]
+    tol, jobs = 0, 1
+    if "-j" in names:
+        i = names.index("-j")
+        jobs = int(names[i + 1])
+        del names[i:i + 2]
+    if "--tol" in names:
+        i = names.index("--tol")
+        tol = int(names[i + 1])
+        del names[i:i + 2]
+    names = names or sorted(p.stem for p in SCENES.glob("*.txt"))
+    if cmd == "oracle":
+        cp = compile_shot()
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(jobs) as ex:
+            for f in [ex.submit(capture, cp, n) for n in names]:
+                f.result()
+        return 0
+    if cmd in ("rust", "all"):
+        exe = s.ROOT / "target" / "release" / ("mc-client.exe" if os.name == "nt" else "mc-client")
+        subprocess.run(["cargo", "build", "--release", "-p", "client"], cwd=s.ROOT, check=True)
+        for n in names:
+            render_rust(n, exe)
+    if cmd in ("diff", "all"):
+        for n in names:
+            diff(n, tol)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
