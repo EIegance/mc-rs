@@ -219,7 +219,9 @@ def generated_chunks(world):
 
 
 def count(world):
-    """(kind, id) -> count over every region file of the world, for Entities and TileEntities."""
+    """(kind, id) -> count over every region file of the world, for Entities and TileEntities. An item entity is also
+    counted by its stack size: ('ItemSize', item id) (the items legitimately merge while the world ticks; a merge
+    keeps the total)."""
     c = collections.Counter()
     for f in sorted((world / 'region').glob('*.mca')):
         for root in read_region(f).values():
@@ -227,7 +229,16 @@ def count(world):
             for key in ('Entities', 'TileEntities'):
                 for e in level.get(key, (9, (10, [])))[1][1]:
                     c[(key, e['id'][1])] += 1
+                    if key == 'Entities' and e['id'][1] == 'Item':
+                        stack = e['Item'][1]
+                        c[('ItemSize', stack['id'][1])] += stack['Count'][1]
     return c
+
+
+def strict(c):
+    """The counts that must match between phases: every entity and block entity kind except the item stacks (their
+    count drifts with merges), plus the total size of each item id (conserved by merging)."""
+    return {k: v for k, v in c.items() if k != ('Entities', 'Item')}
 
 
 def main():
@@ -278,11 +289,14 @@ def main():
     show('before (injected, original-generated world)', before)
     show('after mc_serve (loaded, stopped, saved)', after_ours)
     show('after the original re-saved mc_serve\'s copy', after_orig)
-    ok = before == after_ours
+    ok = strict(before) == strict(after_ours)
     if bad:
         print('original server problems:', *bad[:10], sep='\n  ')
+    print('item stacks (informational; they merge while the world ticks): before %d, mc_serve %d, original %d'
+          % (before[('Entities', 'Item')], after_ours[('Entities', 'Item')], after_orig[('Entities', 'Item')]))
     print('mc_serve keeps every entity and block entity: ' + ('OK' if ok else 'FAILED'))
-    print('original loads and re-saves mc_serve\'s copy: ' + ('OK' if not bad and after_orig == after_ours else 'DIFFERS (see above)'))
+    print('original loads and re-saves mc_serve\'s copy: '
+          + ('OK' if not bad and strict(after_orig) == strict(after_ours) else 'DIFFERS (see above)'))
     sys.exit(0 if ok else 1)
 
 
