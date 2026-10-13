@@ -79,6 +79,22 @@ final class D172 {
         return !((LivingEntity) m).getAttribute(EntityAttributes.MAX_HEALTH).getModifiers().isEmpty();
     }
 
+    /** The player hits the nearest living entity of a class (not removed, health above 0) within {@code reach} blocks. */
+    static void hitNearest(Scenario s, Scenario.Ctx c, Class<?> cls, double reach) throws Exception {
+        Entity best = null;
+        double bd = reach * reach;
+        for (Entity e : D157.all(c, cls)) {
+            if (e.removed || ((LivingEntity) e).getHealth() <= 0.0F) continue;
+            double dx = e.x - c.p.x, dy = e.y - c.p.y, dz = e.z - c.p.z;
+            double dd = dx * dx + dy * dy + dz * dz;
+            if (dd < bd) {
+                bd = dd;
+                best = e;
+            }
+        }
+        if (best != null) Scenario.interact(c, best.networkId, 1);
+    }
+
     /** Constructs and initializes zombies until one is a leader, adds that one (recorded: every attempt). */
     static MobEntity leaderZombie(Scenario.Ctx c, double x, double y, double z, float yaw) {
         for (int n = 0; n < 20000; n++) {

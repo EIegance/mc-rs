@@ -187,6 +187,11 @@ impl World {
 
     /// `Entity.baseTick` and `LivingEntity.baseTick` for a living entity.
     pub(super) fn living_base_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, mut roosting: Option<&mut bool>) {
+        if let Some(v) = e.vehicle {
+            if self.entity_map.get(&v).is_none_or(|x| x.base().removed) {
+                e.vehicle = None;
+            }
+        }
         if !self.portal_resume {
             l.last_attack_animation_progress = l.attack_animation_progress;
             // Entity.baseTick

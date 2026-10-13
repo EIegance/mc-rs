@@ -237,7 +237,10 @@ impl World {
             MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper | MobKind::Blaze => {
                 let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker));
                 if hit {
-                    m.mob.walk_target = Some(attacker.id);
+                    // MonsterEntity.takeDamage: its rider and its vehicle (and itself) do not become the walk target
+                    if m.base.rider != Some(attacker.id) && m.base.vehicle != Some(attacker.id) && m.base.id != attacker.id {
+                        m.mob.walk_target = Some(attacker.id);
+                    }
                     if m.kind == MobKind::Zombie {
                         self.zombie_reinforcements(m, Some(attacker));
                     }

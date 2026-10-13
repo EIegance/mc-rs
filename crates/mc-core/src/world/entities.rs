@@ -510,6 +510,7 @@ impl World {
                 Entity::Fireball(f) => self.fireball_tick(f),
                 Entity::XpOrb(o) => self.orb_tick(o),
                 Entity::Bat(b) => self.bat_tick(b),
+                Entity::PathMob(c) if c.base.vehicle.is_some() => self.mob_ride_tick(c),
                 Entity::PathMob(c) => self.animal_tick(c),
                 Entity::EnderEye(e) => self.ender_eye_tick(e),
                 Entity::Crystal(c) => self.crystal_tick(c),
