@@ -258,6 +258,10 @@ fn pin(e: &mut Entity, s: &Spec) {
         if s.has("health") {
             l.health = s.f("health", 1.0);
         }
+        if let Some(n) = s.kv.get("cname") {
+            l.custom_name = mc_jvm::JString::from(n.as_str());
+            l.custom_name_visible = s.b("cnamevisible");
+        }
     }
     if let Entity::Bat(b) = e {
         b.roosting = s.b("roosting");

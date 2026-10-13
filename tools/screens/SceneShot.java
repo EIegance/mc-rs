@@ -204,7 +204,13 @@ public final class SceneShot extends Minecraft {
     }
 
     private void pin() throws Exception {
-        this.options.hideGui = true;
+        // nametags=1: the GUI counts as displayed (name tags, `Minecraft.isDisplayGui()`) but nothing of the HUD is drawn
+        boolean nameTags = scene.getProperty("nametags") != null && !scene.getProperty("nametags").equals("0");
+        this.options.hideGui = !nameTags;
+        if (nameTags && !(this.gui instanceof NoHud)) {
+            this.gui = new NoHud(this);
+            this.gameRenderer.itemInHandRenderer = new NoHand(this);
+        }
         this.player.abilities.flying = true;
         this.player.noClip = true;
         double x = d("x"), y = d("y"), z = d("z");
@@ -347,6 +353,28 @@ public final class SceneShot extends Minecraft {
             frameTicks.setInt(s, Integer.MIN_VALUE / 2);
         }
         spritesPinned = true;
+    }
+
+    /** The first-person hand that is not drawn (the entities' own item renderer is another instance). */
+    private static final class NoHand extends net.minecraft.client.render.ItemInHandRenderer {
+        NoHand(Minecraft mc) {
+            super(mc);
+        }
+
+        @Override
+        public void renderHand(float tickDelta) {
+        }
+    }
+
+    /** The HUD that draws nothing. */
+    private static final class NoHud extends net.minecraft.client.gui.GameGui {
+        NoHud(Minecraft mc) {
+            super(mc);
+        }
+
+        @Override
+        public void render(float tickDelta, boolean screenOpen, int mouseX, int mouseY) {
+        }
     }
 
     /** Per frame, right after GameRenderer.render: reads the frame once the scene is ready. */

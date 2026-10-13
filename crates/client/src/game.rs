@@ -119,6 +119,8 @@ pub struct Game {
     pub hide_gui: bool,
     /// The entities of a viewed scene (D170): frozen, drawn by `render_entities`.
     scene_entities: Vec<mc_core::entity::Entity>,
+    /// A scene with the GUI displayed for the entities' name tags only (`Minecraft.isDisplayGui()`; the HUD stays off).
+    pub scene_name_tags: bool,
     /// The FOV multiplier of the camera entity (`getAdjustedMovementSpeed`: 1.1 flying, as the oracle scenes pin it).
     pub fov_scale: f32,
     /// The thrower of the GUI's drops (`player.random` in vanilla; the sandbox has no player entity).
@@ -221,6 +223,7 @@ impl Game {
             show_tips: true,
             hide_gui: false,
             scene_entities: Vec::new(),
+            scene_name_tags: false,
             fov_scale: 1.0,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             target: None,
@@ -2767,6 +2770,7 @@ impl Game {
             brightness: &brightness,
             atlas: Some(&self.atlas),
             atlas_id: self.renderer.atlas_id(),
+            display_gui: !self.hide_gui || self.scene_name_tags,
         };
         let Some(w) = self.world.as_ref() else {
             // a viewed scene: its frozen entities

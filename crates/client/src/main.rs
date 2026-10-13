@@ -501,6 +501,7 @@ impl App {
                     g.fov_scale = 1.1;
                     g.pin_camera(s.camera);
                     g.set_scene_entities(scene_entities::build(&s.entities));
+                    g.scene_name_tags = s.name_tags;
                 }
                 self.game = Some(g);
                 self.resume();
@@ -928,6 +929,7 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         camera: (coord("x", 0, 0.0), coord("y", 1, 64.0), coord("z", 2, 0.0), num("yaw", 0.0) as f32, num("pitch", 0.0) as f32),
         anim: num("anim", 0.0) as i32,
         partial: num("partial", 0.0) as f32,
+        name_tags: keys.get("nametags").is_some_and(|v| v != "0"),
         entities: scene_entities::lines(&text),
     }
 }

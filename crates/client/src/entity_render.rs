@@ -43,6 +43,8 @@ pub struct View<'a> {
     /// The block atlas (its sprites' coordinates) and its GL texture (the fire sprites).
     pub atlas: Option<&'a crate::atlas::Atlas>,
     pub atlas_id: u32,
+    /// `Minecraft.isDisplayGui()` (not `options.hideGui`): name tags are drawn only then.
+    pub display_gui: bool,
 }
 
 struct Renderers {
@@ -353,9 +355,14 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
             if matches!(kind, Kind::Blaze | Kind::MagmaCube { .. }) {
                 render_gl::set_lightmap_coords(240.0, 240.0);
             }
+            let custom = m.living.custom_name.to_string_lossy();
+            NAME.with(|n| *n.borrow_mut() = (!custom.is_empty()).then(|| NameInfo { name: custom, show: m.living.custom_name_visible, ..Default::default() }));
             render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright, &eq);
         }
-        Entity::Bat(b) => render_living(ctx, Kind::Bat { roosting: b.roosting }, &b.base, &b.living, false, d, v, bright, &Equip::default()),
+        Entity::Bat(b) => {
+            NAME.with(|n| *n.borrow_mut() = None);
+            render_living(ctx, Kind::Bat { roosting: b.roosting }, &b.base, &b.living, false, d, v, bright, &Equip::default())
+        }
         Entity::Player(pl) => {
             // The cape: `PlayerRenderer.renderSpecials`' conditions (a cape exists for this name, the cape bit of the
             // synced flags byte 16 is clear) and `capeX - x` with the interpolation both ends use.
@@ -374,6 +381,7 @@ pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
                 walk: lerp_f(pl.base.walk_distance, pl.base.walk_distance, t),
             });
             let eq = player_equip(pl);
+            NAME.with(|n| *n.borrow_mut() = Some(NameInfo { name: pl.name.clone(), show: true, hides_cape: pl.player_flags & 2 != 0, player: true }));
             render_living(ctx, Kind::Player, &pl.base, &pl.living, false, d, v, bright, &eq);
             ctx.look = None;
         }
@@ -1196,6 +1204,19 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                     }
                     gl::Rotatef(var6 * k.death_yaw(), 0.0, 0.0, 1.0);
                 }
+                // (the death roll above; else LivingEntityRenderer.applyRotation: "Dinnerbone" and "Grumm" hang upside down)
+                if l.death_ticks <= 0 {
+                    let flip = NAME.with(|n| {
+                        n.borrow().as_ref().is_some_and(|i| {
+                            let stripped = strip_formatting(&i.name);
+                            (stripped == "Dinnerbone" || stripped == "Grumm") && (!i.player || !i.hides_cape)
+                        })
+                    });
+                    if flip {
+                        gl::Translatef(0.0, base.height + 0.1, 0.0);
+                        gl::Rotatef(180.0, 0.0, 0.0, 1.0);
+                    }
+                }
                 // IronGolemRenderer.applyRotation: the body rolls from side to side while it walks
                 if let Kind::IronGolem { .. } = k {
                     if l.walk_animation_speed >= 0.01 {
@@ -1488,8 +1509,100 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         gl::ActiveTexture(gl::TEXTURE0);
         gl::Enable(gl::CULL_FACE);
         gl::PopMatrix();
-        gl::Color4f(1.0, 1.0, 1.0, 1.0);
     }
+    // LivingEntityRenderer.render ends with renderNameTag(entity, dx, dy, dz) (the adjusted dy)
+    if let Some(info) = NAME.with(|n| n.borrow().clone()) {
+        if info.show && v.display_gui && !base.invisible && base.rider.is_none() {
+            render_name_tag(ctx, base, &info.name, (d.0, dy, d.2), v);
+        }
+    }
+    unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+}
+
+/// `Formatting.strip`: the text without its `§x` colour codes.
+fn strip_formatting(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{a7}' {
+            it.next();
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `LivingEntityRenderer.renderNameTag(entity, dx, dy, dz)`: a sneaking entity's tag is a dim one (32 blocks, drawn without
+/// depth), anything else's is the white one seen through walls (64 blocks) over the dim one.
+fn render_name_tag(ctx: &mut Ctx, e: &EntityBase, name: &str, d: (f64, f64, f64), v: &View) {
+    let scale = 0.016666668f32 * 1.6f32;
+    let (dx, dy, dz) = (e.x - v.cam.0, e.y - v.cam.1, e.z - v.cam.2);
+    let dist = dx * dx + dy * dy + dz * dz;
+    let range = if e.sneaking { 32.0f32 } else { 64.0f32 };
+    if dist >= (range * range) as f64 {
+        return;
+    }
+    let w = ctx.font.width(name);
+    unsafe {
+        gl::PushMatrix();
+        gl::Translatef(d.0 as f32 + 0.0, d.1 as f32 + e.height + 0.5, d.2 as f32);
+        gl::Normal3f(0.0, 1.0, 0.0);
+        gl::Rotatef(-v.yaw, 0.0, 1.0, 0.0);
+        gl::Rotatef(v.pitch, 1.0, 0.0, 0.0);
+        gl::Scalef(-scale, -scale, scale);
+        gl::Disable(gl::LIGHTING);
+    }
+    if e.sneaking {
+        unsafe {
+            gl::Translatef(0.0, 0.25 / scale, 0.0);
+            gl::DepthMask(gl::FALSE);
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            gl::Disable(gl::TEXTURE_2D);
+        }
+        name_tag_background(ctx, w / 2, 0);
+        unsafe {
+            gl::Enable(gl::TEXTURE_2D);
+            gl::DepthMask(gl::TRUE);
+        }
+        ctx.font.draw(&mut ctx.res, &mut ctx.tess, name, -(w / 2), 0, 553648127, false);
+    } else {
+        unsafe {
+            gl::DepthMask(gl::FALSE);
+            gl::Disable(gl::DEPTH_TEST);
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        }
+        let shift = if name == "deadmau5" { -10 } else { 0 };
+        unsafe { gl::Disable(gl::TEXTURE_2D) };
+        name_tag_background(ctx, w / 2, shift);
+        unsafe { gl::Enable(gl::TEXTURE_2D) };
+        ctx.font.draw(&mut ctx.res, &mut ctx.tess, name, -(w / 2), shift, 553648127, false);
+        unsafe {
+            gl::Enable(gl::DEPTH_TEST);
+            gl::DepthMask(gl::TRUE);
+        }
+        ctx.font.draw(&mut ctx.res, &mut ctx.tess, name, -(w / 2), shift, -1, false);
+    }
+    unsafe {
+        gl::Enable(gl::LIGHTING);
+        gl::Disable(gl::BLEND);
+        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        gl::PopMatrix();
+    }
+}
+
+/// The dark plate behind a name tag: `(-w - 1, -1 + shift)` to `(w + 1, 8 + shift)`, black at a quarter alpha.
+fn name_tag_background(ctx: &mut Ctx, half_width: i32, shift: i32) {
+    let t = &mut ctx.tess;
+    t.begin();
+    t.color_f(0.0, 0.0, 0.0, 0.25);
+    t.vertex((-half_width - 1) as f64, (-1 + shift) as f64, 0.0);
+    t.vertex((-half_width - 1) as f64, (8 + shift) as f64, 0.0);
+    t.vertex((half_width + 1) as f64, (8 + shift) as f64, 0.0);
+    t.vertex((half_width + 1) as f64, (-1 + shift) as f64, 0.0);
+    t.end();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1631,6 +1744,20 @@ pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, heig
         }
         tb_end();
     }
+}
+
+/// What the name tag and the upside-down names need of the living entity being drawn: its name (`getName()`), whether its tag
+/// is shown (a player's always, a mob's with a visible custom name) and `hidesCape()` (players).
+#[derive(Clone, Default)]
+struct NameInfo {
+    name: String,
+    show: bool,
+    hides_cape: bool,
+    player: bool,
+}
+
+thread_local! {
+    static NAME: RefCell<Option<NameInfo>> = const { RefCell::new(None) };
 }
 
 thread_local! {

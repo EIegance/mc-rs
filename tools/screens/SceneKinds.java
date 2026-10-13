@@ -242,6 +242,10 @@ final class SceneKinds {
             SceneEntities.set(p, "bob", s.f("bob", 0.0F));
             SceneEntities.set(p, "lastBob", s.f("lbob", s.f("bob", 0.0F)));
         }
+        if (e instanceof MobEntity && s.has("cname")) {
+            ((MobEntity) e).setCustomName(s.s("cname", ""));
+            ((MobEntity) e).setCustomNameVisibility(s.b("cnamevisible"));
+        }
         if (e instanceof LivingEntity && s.has("health")) {
             ((LivingEntity) e).setHealth(s.f("health", 1.0F));
         }

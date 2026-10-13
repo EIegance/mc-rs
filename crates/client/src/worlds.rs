@@ -161,6 +161,8 @@ pub struct SceneSpec {
     pub anim: i32,
     /// The pinned partial tick of the frame (`Timer.partialTick`; 0 unless the scene says).
     pub partial: f32,
+    /// `nametags=1`: the GUI counts as displayed for the entities' name tags (the HUD stays off).
+    pub name_tags: bool,
     /// The scene's `e<N>` entity lines (D170).
     pub entities: Vec<String>,
 }

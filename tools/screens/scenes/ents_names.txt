@@ -1,0 +1,22 @@
+# D170: name tags (players always, mobs with a visible custom name; sneaking: the dim tag) and the upside-down names; the HUD stays off
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+nametags=1
+wait=200
+e1=player 9.5 4 8.5 yaw=170 name=Alex_the_Great
+e2=player 12.0 4 8.5 yaw=190 name=Sneaky sneak=1 held=276
+e3=player 14.5 4 8.5 yaw=180 name=Dinnerbone
+e4=player 17.0 4 8.5 yaw=180 name=Colourful helmet=306
+e5=cow 19.5 4 8.5 yaw=180 cname=Bessie cnamevisible=1
+e6=zombie 22.0 4 8.5 yaw=180 cname=Grumm cnamevisible=1
+e7=pig 24.0 4 8.5 yaw=180 cname=Hidden
+e8=player 14.0 4 30.0 yaw=180 name=Far_Away_Player
+e9=player 11.0 4 5.0 yaw=180 name=Near hurt=10
+e10=sheep 21.0 4 5.0 yaw=180 cname=Lamb_Chop cnamevisible=1 age=-24000
