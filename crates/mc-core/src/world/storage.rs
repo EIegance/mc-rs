@@ -54,6 +54,9 @@ impl RegionStorage {
 
     /// Writes the changed region files to disk.
     pub fn flush(&mut self) -> std::io::Result<()> {
+        if self.dirty.is_empty() {
+            return Ok(());
+        }
         std::fs::create_dir_all(self.dir.join("region"))?;
         for key in std::mem::take(&mut self.dirty) {
             let data = self.regions[&key].file().data.clone();
