@@ -74,11 +74,13 @@ pub struct OpenContainer {
     pub furnace: (i32, i32, i32),
     /// `getInventoryName()` of the container (a translation key).
     pub name: String,
+    /// The horse of a horse menu as it is now (the screen draws it: `HorseScreen.horse`).
+    pub preview: Option<Box<mc_core::entity::Entity>>,
 }
 
 impl OpenContainer {
     pub fn new(kind: MenuKind, name: &str) -> Self {
-        Self { menu: PlayerMenu::new(kind), dirty: false, closing: false, invalid: false, furnace: (0, 0, 0), name: name.to_string() }
+        Self { menu: PlayerMenu::new(kind), dirty: false, closing: false, invalid: false, furnace: (0, 0, 0), name: name.to_string(), preview: None }
     }
 }
 

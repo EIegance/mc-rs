@@ -18,7 +18,7 @@ use crate::screen::{draw_background_texture, render_background, Action, Base, Me
 use crate::world_load::LoadedWorld;
 use crate::Ctx;
 use mc_core::block;
-use mc_core::entity::PlayerEntity;
+use mc_core::entity::{Entity, PlayerEntity};
 use mc_core::math_helper;
 use mc_core::item::ItemStack;
 use mc_core::menu::MenuKind;
@@ -173,6 +173,16 @@ pub struct Game {
     /// `InputClientPlayerEntity.portalTime` / `lastPortalTime`: the purple overlay and the wobble of the camera.
     portal_time: f32,
     last_portal_time: f32,
+}
+
+/// `getHealth()` and `getMaxHealth()` of a living entity (None for the others: carts, boats).
+fn living_health(e: &Entity) -> Option<(f32, f32)> {
+    match e {
+        Entity::PathMob(m) => Some((m.living.health, m.living.max_health)),
+        Entity::Bat(b) => Some((b.living.health, b.living.max_health)),
+        Entity::Player(p) => Some((p.living.health, p.living.max_health)),
+        _ => None,
+    }
 }
 
 /// The sandbox's inventory and the body's trade places (and the selected slot goes to the body): done before and after
@@ -2227,6 +2237,12 @@ impl Game {
                 MenuKind::Furnace(x, y, z) => w.furnace_store(*x, *y, *z, &o.menu.grid),
                 MenuKind::Brewing(x, y, z) => w.brewing_store(*x, *y, *z, &o.menu.grid),
                 MenuKind::Dispenser(x, y, z) | MenuKind::Hopper(x, y, z) => w.simple_container_store(*x, *y, *z, &o.menu.grid),
+                // (a horse that died or left meanwhile keeps nothing: its inventory was dropped or is gone)
+                MenuKind::Horse(c) => {
+                    if matches!(w.entity_map.get(&c.horse), Some(Entity::PathMob(m)) if m.living.horse.as_ref().is_some_and(|h| h.inventory.len() == o.menu.grid.len())) {
+                        w.horse_store_inventory(c.horse, &o.menu.grid);
+                    }
+                }
                 _ => {}
             }
         }
@@ -2294,7 +2310,19 @@ impl Game {
                 None => false,
             },
             MenuKind::Anvil(..) | MenuKind::Beacon(..) => panic!("the anvil and beacon screens are not ported"),
-            MenuKind::Horse(_) => panic!("the horse screen is not ported"),
+            // HorseMenu.isValid: the horse alive and within 8 blocks (`distanceTo(player) < 8.0F`)
+            MenuKind::Horse(c) => match w.entity_map.get(&c.horse) {
+                Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0 => match m.living.horse.as_ref() {
+                    Some(h) if h.inventory.len() == o.menu.grid.len() => {
+                        o.menu.grid = h.inventory.clone();
+                        o.preview = w.entity_map.get(&c.horse).map(|e| Box::new(e.clone()));
+                        let (dx, dy, dz) = ((px - m.base.x) as f32, (py - m.base.y) as f32, (pz - m.base.z) as f32);
+                        (dx * dx + dy * dy + dz * dz).sqrt() < 8.0
+                    }
+                    _ => false,
+                },
+                _ => false,
+            },
             MenuKind::Player => true,
         };
         o.invalid = !valid;
@@ -2305,6 +2333,9 @@ impl Game {
     pub fn open_demo_container(&mut self, kind: &str) -> bool {
         if kind == "trade" {
             return self.open_demo_trade();
+        }
+        if matches!(kind, "horse" | "donkey") {
+            return self.open_demo_horse(kind == "donkey");
         }
         let Some(w) = self.world.as_mut() else { return false };
         let (x, y, z) = (self.pos.0.floor() as i32 + 2, self.pos.1.floor() as i32 - 1, self.pos.2.floor() as i32);
@@ -3199,8 +3230,34 @@ impl Game {
             }
             i -= 1;
         }
+        // a living vehicle: its health in hearts instead of the food row (`mountHealth`); another vehicle shows neither
+        let vehicle = self.body.as_ref().and_then(|b| b.base.vehicle);
+        if let Some(v) = vehicle {
+            if let Some((health, max_health)) = self.world.as_ref().and_then(|w| living_health(w.entity_map.get(&v)?)) {
+                let shown = health.ceil() as i32;
+                let mut left_rows = ((max_health + 0.5) as i32 / 2).min(30);
+                let mut y = base;
+                let mut done = 0;
+                while left_rows > 0 {
+                    let n = left_rows.min(10);
+                    left_rows -= n;
+                    for i in 0..n {
+                        let x = right - i * 8 - 9;
+                        draw(ctx, x, y, 52 + if blink { 9 } else { 0 }, 9);
+                        if i * 2 + 1 + done < shown {
+                            draw(ctx, x, y, 52 + 36, 9);
+                        }
+                        if i * 2 + 1 + done == shown {
+                            draw(ctx, x, y, 52 + 45, 9);
+                        }
+                    }
+                    y -= 10;
+                    done += 20;
+                }
+            }
+        }
         // no vehicle: the food row
-        for i in 0..10 {
+        for i in 0..if vehicle.is_none() { 10 } else { 0 } {
             let mut y = base;
             let u = 16;
             let bg = 0;
@@ -3229,6 +3286,13 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// `getRidingJumpProgress()` while `isRidingRideableMob()` (the vehicle is a horse): the charge of the jump bar.
+    fn riding_jump_progress(&self) -> Option<f32> {
+        let v = self.body.as_ref()?.base.vehicle?;
+        let w = self.world.as_ref()?;
+        matches!(w.entity_map.get(&v), Some(Entity::PathMob(m)) if m.living.horse.is_some()).then_some(self.horse_jump_size)
     }
 
     /// `isSubmergedIn(Material.WATER)` at the camera (the liquid's surface height is not checked).
@@ -3315,7 +3379,16 @@ impl Game {
             gl::Disable(RESCALE_NORMAL);
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
-        if survival {
+        if let Some(size) = self.riding_jump_progress() {
+            // `isRidingRideableMob()`: the jump bar instead of the experience bar (any game mode)
+            ctx.bind("textures/gui/icons.png");
+            let y = height - 32 + 3;
+            gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 84, 182, 5);
+            let charge = (size * 183.0) as i32;
+            if charge > 0 {
+                gui::draw_texture(&mut ctx.tess, offset, width / 2 - 91, y, 0, 89, charge, 5);
+            }
+        } else if survival {
             // the experience bar (getNextLevelExperience() is always > 0) and the level
             ctx.bind("textures/gui/icons.png");
             let y = height - 32 + 3;

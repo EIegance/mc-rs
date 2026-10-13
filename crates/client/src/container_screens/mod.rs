@@ -11,6 +11,7 @@ pub mod dispenser;
 pub mod enchanting_table;
 pub mod furnace;
 pub mod hopper;
+pub mod horse;
 pub mod trade;
 
 use crate::container::{Container, ContainerState};
@@ -33,6 +34,8 @@ pub enum Kind {
     Brewing,
     /// `VillagerScreen` over `TraderMenu`.
     Trade,
+    /// `HorseScreen` over `HorseMenu`: a donkey's or mule's chest, a horse's armour slot.
+    Horse { chest: bool, armor: bool },
 }
 
 impl Kind {
@@ -50,7 +53,7 @@ impl Kind {
             MenuKind::EnderChest(..) => Kind::Chest { rows: 3 },
             MenuKind::Anvil(..) => panic!("the anvil screen is not ported"),
             MenuKind::Beacon(..) => panic!("the beacon screen is not ported"),
-            MenuKind::Horse(_) => panic!("the horse screen is not ported"),
+            MenuKind::Horse(c) => Kind::Horse { chest: c.size > 2, armor: c.armor },
         }
     }
 
@@ -74,6 +77,7 @@ impl Kind {
             Kind::Enchant => enchanting_table::slot_pos(i),
             Kind::Brewing => brewing_stand::slot_pos(i),
             Kind::Trade => trade::slot_pos(i),
+            Kind::Horse { chest, .. } => horse::slot_pos(chest, i),
         }
     }
 
@@ -88,6 +92,7 @@ impl Kind {
             Kind::Enchant => 1 + 36,
             Kind::Brewing => 4 + 36,
             Kind::Trade => 3 + 36,
+            Kind::Horse { chest, .. } => horse::horse_slots(chest) + 36,
         }
     }
 
@@ -117,6 +122,15 @@ impl Kind {
             Kind::Furnace | Kind::Trade => i != 2,
             Kind::Brewing if i < 3 => s.id == 373 || s.id == 374,
             Kind::Brewing if i == 3 => mc_core::potion::is_potion_ingredient(s.id),
+            Kind::Horse { armor, .. } => horse::slot_allows(armor, i, s),
+            _ => true,
+        }
+    }
+
+    /// `slot.isActive()`: a donkey's or mule's armour slot is drawn and clickable but never highlighted.
+    pub fn slot_active(self, i: usize) -> bool {
+        match self {
+            Kind::Horse { armor, .. } => horse::slot_active(armor, i),
             _ => true,
         }
     }
@@ -189,7 +203,14 @@ impl Container for ContainerScreen {
         i as i32
     }
     fn slot_allows(&self, i: usize, s: &ItemStack) -> bool {
+        // HorseMenu's saddle slot: `&& !this.hasItem()`
+        if matches!(self.kind, Kind::Horse { .. }) && i == 0 && self.slot_item(0).is_some() {
+            return false;
+        }
         self.kind.slot_allows(i, s)
+    }
+    fn slot_active(&self, i: usize) -> bool {
+        self.kind.slot_active(i)
     }
     /// `CraftingTableMenu.canRemoveForPickupAll`: not from the result.
     fn menu_can_remove_for_pickup_all(&self, i: usize) -> bool {
@@ -221,6 +242,13 @@ impl Container for ContainerScreen {
                 brewing_stand::render_background(ctx, &self.st, timer)
             }
             Kind::Trade => trade::render_background(ctx, &self.st, &self.player, &self.trade),
+            Kind::Horse { chest, armor } => {
+                horse::render_background(ctx, &self.st, chest, armor);
+                let horse = self.player.borrow().open.as_ref().and_then(|o| o.preview.clone());
+                if let Some(h) = horse {
+                    horse::render_preview(ctx, &self.st, &h, mouse_x, mouse_y);
+                }
+            }
         }
     }
 
@@ -254,6 +282,11 @@ impl Container for ContainerScreen {
                 let name = self.player.borrow().open.as_ref().map(|o| o.name.clone()).unwrap_or_default();
                 let shown = if name.is_empty() { ctx.lang.translate("entity.Villager.name") } else { name };
                 trade::render_labels(ctx, &self.st, &shown)
+            }
+            // the inventory's name as the server sent it (the horse's custom name, else "Horse" / "Donkey" / "Mule")
+            Kind::Horse { .. } => {
+                let name = self.player.borrow().open.as_ref().map(|o| o.name.clone()).unwrap_or_default();
+                horse::render_labels(ctx, &self.st, &name)
             }
         }
     }
@@ -387,6 +420,26 @@ mod tests {
                     v.push((8 + c * 18, 142));
                 }
             }
+            Kind::Horse { chest, .. } => {
+                // HorseMenu: the saddle (8, 18), the armour (8, 36), 3 x 5 chest slots at (80 + 18c, 18 + 18r), the player's
+                // inventory at 102 + 18r + (3 - 4) * 18 and the hotbar at 160 - 18
+                v.extend([(8, 18), (8, 36)]);
+                if chest {
+                    for r in 0..3 {
+                        for c in 0..5 {
+                            v.push((80 + c * 18, 18 + r * 18));
+                        }
+                    }
+                }
+                for r in 0..3 {
+                    for c in 0..9 {
+                        v.push((8 + c * 18, 102 + r * 18 - 18));
+                    }
+                }
+                for c in 0..9 {
+                    v.push((8 + c * 18, 160 - 18));
+                }
+            }
             Kind::Enchant => {
                 v.push((25, 47));
                 for r in 0..3 {
@@ -430,7 +483,7 @@ mod tests {
 
     #[test]
     fn slot_layouts_match_the_menu_constructors() {
-        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade] {
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade, Kind::Horse { chest: false, armor: true }, Kind::Horse { chest: true, armor: false }] {
             let want = vanilla(kind);
             assert_eq!(want.len(), kind.slot_count(), "{kind:?}");
             for (i, w) in want.iter().enumerate() {
@@ -454,6 +507,8 @@ mod tests {
             (MenuKind::Enchant(0, 0, 0), Kind::Enchant),
             (MenuKind::Brewing(0, 0, 0), Kind::Brewing),
             (MenuKind::Trade(mc_core::menu::TradeCtx { villager: 0, offers: Vec::new(), offer_index: 0, current: None }), Kind::Trade),
+            (MenuKind::Horse(mc_core::menu::HorseCtx { horse: 0, armor: true, size: 2 }), Kind::Horse { chest: false, armor: true }),
+            (MenuKind::Horse(mc_core::menu::HorseCtx { horse: 0, armor: false, size: 17 }), Kind::Horse { chest: true, armor: false }),
         ];
         for (mk, kind) in cases {
             assert_eq!(Kind::of(&mk), kind);
@@ -464,7 +519,7 @@ mod tests {
     /// A click at a slot's pixel position hits that slot (and only it).
     #[test]
     fn a_point_in_a_slot_maps_to_its_id() {
-        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade] {
+        for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Chest { rows: 6 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade, Kind::Horse { chest: false, armor: true }, Kind::Horse { chest: true, armor: false }] {
             let mut st = ContainerState::new();
             st.background_height = kind.background_height();
             st.init(320, 240);
@@ -479,6 +534,58 @@ mod tests {
                     .collect();
                 assert_eq!(hit, vec![i], "{kind:?} slot {i}");
             }
+        }
+    }
+
+    /// The horse screen over the real menu: the saddle slot takes one saddle, the armour slot a horse armour of a horse only
+    /// (and is not active on a donkey), a click at a slot's pixel position moves the stack by the slot's menu id.
+    #[test]
+    fn horse_slots_follow_the_menu() {
+        use crate::player::{OpenContainer, SandboxPlayer};
+        use mc_core::menu::HorseCtx;
+        use std::{cell::RefCell, rc::Rc};
+        let saddle = ItemStack::new(329, 1, 0);
+        let armour = ItemStack::new(419, 1, 0);
+        for (armor, size) in [(true, 2usize), (false, 17)] {
+            let kind = Kind::Horse { chest: size > 2, armor };
+            let mut p = SandboxPlayer::new();
+            p.creative = false;
+            p.inv.items[0] = Some(saddle.clone());
+            p.inv.items[1] = Some(armour.clone());
+            p.inv.items[2] = Some(saddle.clone());
+            p.open = Some(OpenContainer::new(MenuKind::Horse(HorseCtx { horse: 0, armor, size }), "Horse"));
+            let player = Rc::new(RefCell::new(p));
+            let mut screen = ContainerScreen::new(player.clone());
+            screen.st.init(320, 240);
+            let (px, py) = (screen.st.x, screen.st.y);
+            // the slot under a point of the panel is the one the menu is clicked with
+            let hotbar = |k: usize| kind.slot_count() - 9 + k;
+            let at = |slot: usize| {
+                let (sx, sy) = kind.slot_pos(slot);
+                screen.slot_at(px + sx + 4, py + sy + 4)
+            };
+            assert_eq!(at(0), Some(0));
+            assert_eq!(at(hotbar(8)), Some(hotbar(8)));
+            // slot 1 is drawn and hit, but only a horse's is active
+            assert_eq!(at(1), Some(1));
+            assert_eq!(kind.slot_active(1), armor);
+            assert!(kind.slot_active(0) && kind.slot_active(5));
+            // the hotbar's saddle goes into the saddle slot; a second saddle is refused (`!hasItem()`)
+            player.borrow_mut().click_open_menu(hotbar(0) as i32, 0, 1);
+            assert_eq!(player.borrow().open_slot(0).map(|s| s.id), Some(329));
+            assert!(!screen.slot_allows(0, &saddle));
+            player.borrow_mut().click_open_menu(hotbar(2) as i32, 0, 1);
+            assert_eq!(player.borrow().open_slot(0).map(|s| s.id), Some(329));
+            // (it stays in the hotbar of a horse; a donkey's `quickMoveItem` puts it in the chest)
+            assert_eq!(player.borrow().open_slot(hotbar(2)).map(|s| s.id), if size > 2 { None } else { Some(329) });
+            assert_eq!(player.borrow().open_slot(2).map(|s| s.id), if size > 2 { Some(329) } else { None });
+            // the armour: a horse takes it into its armour slot, a donkey's goes to the chest (its slot 1 stays empty)
+            player.borrow_mut().click_open_menu(hotbar(1) as i32, 0, 1);
+            assert_eq!(player.borrow().open_slot(1).map(|s| s.id), armor.then_some(419));
+            assert!(player.borrow().open_slot(hotbar(1)).is_none());
+            assert_eq!((2..size).any(|k| player.borrow().open_slot(k).is_some_and(|s| s.id == 419)), !armor);
+            assert_eq!(screen.slot_allows(1, &armour), armor);
+            assert!(!screen.slot_allows(1, &saddle));
         }
     }
 
