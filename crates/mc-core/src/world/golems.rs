@@ -228,7 +228,7 @@ impl World {
     /// `LivingEntity.takeDamage`.
     pub(super) fn pathmob_take_damage(&mut self, m: &mut PathMob, attacker: Attacker, amount: f32) -> bool {
         match m.kind {
-            MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper => {
+            MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::Creeper | MobKind::Blaze => {
                 let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, Some(attacker));
                 if hit {
                     m.mob.walk_target = Some(attacker.id);
@@ -239,7 +239,7 @@ impl World {
                 hit
             }
             // (a slime is no MonsterEntity: no walk target)
-            MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::Slime | MobKind::MagmaCube => Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, Some(attacker)),
+            MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast => Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, Some(attacker)),
             MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::MushroomCow | MobKind::Sheep => {
                 m.fast_movement_cooldown = 60;
                 m.in_love = 0;

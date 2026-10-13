@@ -42,6 +42,7 @@ fn save_id(e: &Entity) -> &'static str {
         Entity::FallingBlock(_) => "FallingSand",
         Entity::PrimedTnt(_) => "PrimedTnt",
         Entity::Arrow(_) => "Arrow",
+        Entity::Fireball(f) => if f.small { "SmallFireball" } else { "Fireball" },
         Entity::XpOrb(_) => "XPOrb",
         Entity::Thrown(t) => match t.kind {
             ThrownKind::Snowball => "Snowball",
@@ -63,6 +64,8 @@ fn save_id(e: &Entity) -> &'static str {
             MobKind::Squid => "Squid",
             MobKind::Slime => "Slime",
             MobKind::MagmaCube => "LavaSlime",
+            MobKind::Ghast => "Ghast",
+            MobKind::Blaze => "Blaze",
             MobKind::Enderman => "Enderman",
             MobKind::MushroomCow => "MushroomCow",
             MobKind::Wolf => "Wolf",
@@ -80,6 +83,7 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::PathMob(c) => c.living.pitch,
         Entity::Bat(b) => b.living.pitch,
         Entity::Arrow(a) => a.pitch,
+        Entity::Fireball(f) => f.pitch,
         Entity::Thrown(t) => t.pitch,
         Entity::Player(p) => p.living.pitch,
         _ => 0.0,
@@ -236,6 +240,18 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
             n.put("pickup", Nbt::Byte(a.pickup as i8));
             n.put("damage", Nbt::Double(a.damage));
         }
+        Entity::Fireball(f) => {
+            // ProjectileEntity.writeCustomNbt (the velocity as "direction"; the acceleration is not saved), FireballEntity's power
+            n.put("xTile", Nbt::Short(f.block_x as i16));
+            n.put("yTile", Nbt::Short(f.block_y as i16));
+            n.put("zTile", Nbt::Short(f.block_z as i16));
+            n.put("inTile", Nbt::Byte(f.block as i8));
+            n.put("inGround", Nbt::Byte(f.in_ground as i8));
+            n.put("direction", doubles(&[b.velocity_x, b.velocity_y, b.velocity_z]));
+            if !f.small {
+                n.put("ExplosionPower", Nbt::Int(f.explosion_power));
+            }
+        }
         Entity::XpOrb(o) => {
             // putShort((byte) health): the low byte, sign-extended
             n.put("Health", Nbt::Short(o.health as i8 as i16));
@@ -314,6 +330,8 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                     }
                 }
                 (MobKind::Skeleton, _) => n.put("SkeletonType", Nbt::Byte(c.skeleton_type as i8)),
+                // GhastEntity.writeCustomNbt
+                (MobKind::Ghast, _) => n.put("ExplosionPower", Nbt::Int(c.ghast.fireball_strength)),
                 // SlimeEntity.writeCustomNbt
                 (MobKind::Slime | MobKind::MagmaCube, _) => n.put("Size", Nbt::Int(c.slime.size - 1)),
                 (MobKind::Creeper, _) => {
@@ -569,6 +587,35 @@ impl World {
                 }
                 (Entity::Arrow(a), py)
             }
+            "Fireball" | "SmallFireball" => {
+                let small = id == "SmallFireball";
+                let mut f = crate::entity::FireballEntity::new(small, seed);
+                if small {
+                    f.base.set_size(0.3125, 0.3125);
+                }
+                let py = read_base(&mut f.base, &mut last, n)?;
+                f.block_x = get_short(n, "xTile").ok()? as i32;
+                f.block_y = get_short(n, "yTile").ok()? as i32;
+                f.block_z = get_short(n, "zTile").ok()? as i32;
+                f.block = get_byte(n, "inTile").ok()? as i32 & 255;
+                f.in_ground = get_byte(n, "inGround").ok()? == 1;
+                if n.contains("direction") {
+                    let dir = get_list(n, "direction").ok()?;
+                    let d = |i: usize| match dir.elements.get(i)? {
+                        Nbt::Double(v) => Some(*v),
+                        _ => None,
+                    };
+                    f.base.velocity_x = d(0)?;
+                    f.base.velocity_y = d(1)?;
+                    f.base.velocity_z = d(2)?;
+                } else {
+                    f.base.removed = true;
+                }
+                if !small && n.contains("ExplosionPower") {
+                    f.explosion_power = get_int(n, "ExplosionPower").ok()?;
+                }
+                (Entity::Fireball(f), py)
+            }
             "Snowball" | "ThrownEnderpearl" => {
                 let kind = if id == "Snowball" { ThrownKind::Snowball } else { ThrownKind::EnderPearl };
                 let mut t = ThrownEntity::new(kind, 0.0, 0.0, 0.0, seed);
@@ -591,7 +638,7 @@ impl World {
                 b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
                 (Entity::Bat(b), py)
             }
-            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" => {
+            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" => {
                 let kind = match id.as_str() {
                     "Villager" => MobKind::Villager,
                     "VillagerGolem" => MobKind::IronGolem,
@@ -610,6 +657,8 @@ impl World {
                     "Spider" => MobKind::Spider,
                     "Slime" => MobKind::Slime,
                     "LavaSlime" => MobKind::MagmaCube,
+                    "Ghast" => MobKind::Ghast,
+                    "Blaze" => MobKind::Blaze,
                     _ => MobKind::Squid,
                 };
                 let mut m: PathMob = self.new_animal(kind, 0.0, 0.0, 0.0);
@@ -700,6 +749,11 @@ impl World {
                         }
                     }
                     MobKind::IronGolem => m.living.golem_player_created = get_boolean(n, "PlayerCreated").ok()?,
+                    MobKind::Ghast => {
+                        if n.contains("ExplosionPower") {
+                            m.ghast.fireball_strength = get_int(n, "ExplosionPower").ok()?;
+                        }
+                    }
                     // SlimeEntity.readCustomNbt: setSize(Size + 1)
                     MobKind::Slime | MobKind::MagmaCube => Self::slime_set_size(&mut m, get_int(n, "Size").ok()? + 1),
                     MobKind::Zombie | MobKind::ZombiePigman => {
@@ -771,6 +825,11 @@ impl World {
                 t.last_yaw = yaw;
                 t.last_pitch = pitch;
                 t.pitch = pitch % 360.0f32;
+            }
+            Entity::Fireball(f) => {
+                f.last_yaw = yaw;
+                f.last_pitch = pitch;
+                f.pitch = pitch % 360.0f32;
             }
             Entity::Player(_) => unreachable!(),
         }

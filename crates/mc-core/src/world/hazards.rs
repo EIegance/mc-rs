@@ -26,6 +26,8 @@ fn mob_name(k: MobKind) -> &'static str {
         MobKind::Slime => "Slime",
         MobKind::MagmaCube => "Magma Cube",
         MobKind::Enderman => "Enderman",
+        MobKind::Ghast => "Ghast",
+        MobKind::Blaze => "Blaze",
         MobKind::MushroomCow => "Mooshroom",
         MobKind::Wolf => "Wolf",
         MobKind::Horse => "Horse",
@@ -50,6 +52,7 @@ fn attack_key(name: &str) -> &'static str {
         "outOfWorld" => "death.attack.outOfWorld",
         "mob" => "death.attack.mob",
         "arrow" => "death.attack.arrow",
+        "fireball" => "death.attack.fireball",
         "explosion.player" => "death.attack.explosion.player",
         _ => panic!("the death message of damage source {name} is not ported"),
     }
@@ -432,7 +435,7 @@ impl World {
         } else {
             // DamageSource.getDeathMessage(entity)
             match last.source {
-                PlayerDamage::Mob { .. } | PlayerDamage::Arrow { .. } | PlayerDamage::Explosion { source: Some(_) } => (attack_key(last.source.name()), last_name),
+                PlayerDamage::Mob { .. } | PlayerDamage::Arrow { .. } | PlayerDamage::Fireball { .. } | PlayerDamage::Explosion { source: Some(_) } => (attack_key(last.source.name()), last_name),
                 src => match (attack_player_key(src.name()), self.last_attacker(p)) {
                     (Some(k), Some(a)) => (k, Some(a)),
                     _ => (attack_key(src.name()), None),

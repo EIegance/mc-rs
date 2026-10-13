@@ -61,6 +61,7 @@ mod pets;
 mod horses;
 mod fire;
 mod portal;
+mod nether_mobs;
 pub mod dimension;
 pub mod effects;
 pub mod pistons;
@@ -461,6 +462,9 @@ pub struct World {
     /// The Random behind `Math.random()` (JVM-wide in the original), drawn at every call site: item entities (4),
     /// primed TNT (1), living entities, lava fizz particles (16). The tick oracle reseeds it (D73).
     pub math_random: JavaRandom,
+    /// `Explosion.random` (`new Random()`, unseeded in vanilla: the fire an explosion starts is not reproducible; the oracle
+    /// scenarios keep explosions away from solid ground so that it never rolls).
+    pub explosion_random: JavaRandom,
     /// How many times a projectile hit an entity (statistics for the tests).
     pub projectile_entity_hits: u32,
     /// How many times a sheep ate grass (statistics for the tests).
@@ -640,6 +644,7 @@ impl World {
             torch_toggles: Vec::new(),
             torch_burnouts: 0,
             math_random: JavaRandom::new(0),
+            explosion_random: JavaRandom::new(0x5DEECE66D),
             projectile_entity_hits: 0,
             grass_eaten: 0,
             ignore_furnace_removal: false,

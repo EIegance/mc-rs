@@ -23,6 +23,24 @@ class ScenarioNether extends ScenarioPortal {
         spawnPig = false;
     }
 
+    /** The client's view (NaN: the server's): a scenario that turns the client sets these. */
+    float lookYaw = Float.NaN, lookPitch = Float.NaN;
+
+    /** The client's packet of this tick: it walks (dx, dz) from where the server has it, looking where {@code lookYaw} /
+     * {@code lookPitch} say. */
+    void stepLook(Ctx c, double dx, double dz, boolean ground) throws Exception {
+        float yaw = Float.isNaN(lookYaw) ? c.p.yaw : lookYaw;
+        float pitch = Float.isNaN(lookPitch) ? c.p.pitch : lookPitch;
+        PlayerProbe.queue(c.conn, c.lines, c.i, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(c.p.x + dx, c.p.y, c.p.y + 1.62, c.p.z + dz, yaw, pitch, ground));
+    }
+
+    /** Turns the client towards the middle of an entity. */
+    void lookAt(Ctx c, net.minecraft.entity.Entity e) {
+        double dx = e.x - c.p.x, dy = (e.y + e.height / 2.0F) - (c.p.y + 1.62), dz = e.z - c.p.z;
+        lookYaw = (float) (-Math.atan2(dx, dz) * 180.0 / Math.PI);
+        lookPitch = (float) (-Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)) * 180.0 / Math.PI);
+    }
+
     /** Ticks of walking away from the portal (0.25 a tick) from 16 ticks after the arrival (subclass hook). */
     int walkTicks = 12;
 
@@ -161,6 +179,6 @@ class ScenarioNether extends ScenarioPortal {
             }
             netherTick(c, since);
         }
-        step(c, dx, dz, true);
+        stepLook(c, dx, dz, true);
     }
 }

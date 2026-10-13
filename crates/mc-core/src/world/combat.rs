@@ -27,6 +27,10 @@ impl World {
         // canBePunched: living entities (minecarts and boats are not ported); onPunched: false
         let living = matches!(t, Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_));
         if !living {
+            // a fireball can be punched back (ProjectileEntity.takeDamage); the rest cannot
+            if let Entity::Fireball(f) = &mut t {
+                self.player_attack_fireball(p, target, f);
+            }
             self.entity_map.insert(target, t);
             return;
         }
@@ -81,7 +85,7 @@ impl World {
                         }
                         hit
                     } else {
-                    if !matches!(m.kind, MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem) {
+                    if !matches!(m.kind, MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast | MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem) {
                         // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
                         m.fast_movement_cooldown = 60;
                         m.in_love = 0;

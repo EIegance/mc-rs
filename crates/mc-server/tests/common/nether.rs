@@ -25,6 +25,8 @@ pub fn make_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64
     let k = match kind {
         57 => MobKind::ZombiePigman,
         62 => MobKind::MagmaCube,
+        56 => MobKind::Ghast,
+        61 => MobKind::Blaze,
         51 => MobKind::Skeleton,
         55 => MobKind::Slime,
         other => panic!("the probe made an entity of type {other}, which is not ported"),

@@ -101,8 +101,25 @@ impl World {
     /// sound, and the blocks when destructive), then the `ExplosionPacket` to every player within 64 blocks with the
     /// blocks (cleared when not destructive) and that player's own velocity change.
     pub fn explode_ext(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool) {
+        self.explode_full(source, x, y, z, power, destructive, false);
+    }
+
+    /// `ServerWorld.explode(source, x, y, z, power, createFire, destructive)`: as [`World::explode_ext`], and with `createFire`
+    /// every position the blast reached that is air over a block that renders solid catches fire on `nextInt(3) == 0` of
+    /// `Explosion`'s own unseeded Random (a fireball's explosion).
+    pub fn explode_full(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool, create_fire: bool) {
         let (mut blocks, hurt) = self.explosion_damage_entities(source, x, y, z, power);
         self.explosion_damage_blocks(&blocks, power, destructive, (x, y, z));
+        if create_fire {
+            for p in &blocks {
+                if self.get_block(p.x, p.y, p.z) == 0 {
+                    let below = self.get_block(p.x, p.y - 1, p.z);
+                    if block::is_solid_render(below) && self.explosion_random.next_int_bounded(3) == 0 {
+                        self.set_block_with_metadata(p.x, p.y, p.z, 51, 0, 3);
+                    }
+                }
+            }
+        }
         if !destructive {
             blocks.clear();
         }
@@ -237,7 +254,17 @@ impl World {
                     }
                     self.entity_map.insert(id, Entity::PathMob(m));
                 }
-                Entity::PathMob(_) | Entity::Bat(_) => panic!("an explosion hurting a mob but a creeper (or by a player-lit TNT) is not ported"),
+                // a ghast or a blaze (or a magma cube): LivingEntity.takeDamage with no attacker (a blaze, a MonsterEntity,
+                // loses its walk target)
+                Entity::PathMob(m) if matches!(m.kind, MobKind::Ghast | MobKind::Blaze | MobKind::MagmaCube) && attacker.is_none() && igniter_pos.is_none() => {
+                    let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
+                    let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, damage as f32, false, false, None, None);
+                    if hit && m.kind == MobKind::Blaze {
+                        m.mob.walk_target = None;
+                    }
+                    self.entity_map.insert(id, Entity::PathMob(m));
+                }
+                Entity::PathMob(_) | Entity::Bat(_) => panic!("an explosion hurting a mob but a creeper, ghast, blaze or magma cube (or by a player-lit TNT) is not ported"),
                 // Entity.takeDamage: markDamaged
                 _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,
             }
@@ -628,10 +655,20 @@ impl World {
             64 | 71 => super::entities::door_shape(self.door_combined_metadata(x, y, z)),
             // BedBlock.updateShape: setDefaultShape (0.5625 high)
             26 => [0.0, 0.0, 0.0, 1.0, 0.5625, 1.0],
+            // PortalBlock.updateShape: a thin pane across the axis (float arithmetic)
+            90 => {
+                let (a, b) = (0.125f32, 0.5f32);
+                let f = |v: f32| v as f64;
+                if self.get_block(x - 1, y, z) != id && self.get_block(x + 1, y, z) != id {
+                    [f(0.5f32 - a), 0.0, f(0.5f32 - b), f(0.5f32 + a), 1.0, f(0.5f32 + b)]
+                } else {
+                    [f(0.5f32 - b), 0.0, f(0.5f32 - a), f(0.5f32 + b), 1.0, f(0.5f32 + a)]
+                }
+            }
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
             other => panic!("ray tracing through block {other} ({}) is not ported", props.class),
         };
-        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146) {
+        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90) {
             self.block_bounds.insert(id, bounds);
         }
         ray_hit_point(&bounds, x, y, z, from, to).map(|(face, point)| RayHit { x, y, z, face, point })

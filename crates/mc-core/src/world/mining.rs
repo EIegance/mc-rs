@@ -1349,6 +1349,9 @@ pub enum PlayerDamage {
     /// player's attacker, the knockback points away from it) but whose source entity is the arrow, so it is not scaled
     /// with the difficulty; exhaustion 0.3.
     Arrow { shooter: u64, x: f64, z: f64 },
+    /// `DamageSource.fireball(fireball, shooter)`: a projectile source whose attacker is the shooter (like an arrow:
+    /// not scaled with the difficulty), a fire source (fire resistance blocks it); exhaustion 0.3.
+    Fireball { shooter: u64, x: f64, z: f64 },
     /// `DamageSource.thrown(snowball / egg / pearl, thrower)` at damage 0 (D141): a projectile source, not scaled; the
     /// damage is always 0 (a throwable hitting a player), so nothing but a sleeping player waking up happens.
     Thrown,
@@ -1391,6 +1394,7 @@ impl PlayerDamage {
             PlayerDamage::Fall => "fall",
             PlayerDamage::Mob { .. } => "mob",
             PlayerDamage::Arrow { .. } => "arrow",
+            PlayerDamage::Fireball { .. } => "fireball",
             PlayerDamage::Thrown => "thrown",
             PlayerDamage::Explosion { source: Some(_) } => "explosion.player",
             PlayerDamage::Explosion { source: None } => "explosion",
@@ -1413,7 +1417,7 @@ impl PlayerDamage {
 
     /// `DamageSource.isFire()`.
     pub fn is_fire(self) -> bool {
-        matches!(self, PlayerDamage::Fire | PlayerDamage::OnFire | PlayerDamage::Lava)
+        matches!(self, PlayerDamage::Fire | PlayerDamage::OnFire | PlayerDamage::Lava | PlayerDamage::Fireball { .. })
     }
 
     /// `source.getAttacker()`: the attacking entity's id (the mob, the arrow's shooter, the explosion's source).
@@ -1421,6 +1425,7 @@ impl PlayerDamage {
         match self {
             PlayerDamage::Mob { id, .. } => Some(id),
             PlayerDamage::Arrow { shooter, .. } => Some(shooter),
+            PlayerDamage::Fireball { shooter, .. } => Some(shooter),
             PlayerDamage::Explosion { source: Some((id, _, _)) } => Some(id),
             PlayerDamage::PlayerExplosion { id, .. } => Some(id),
             _ => None,
@@ -1494,7 +1499,7 @@ impl World {
         }
         p.living.damaged_swing_dir = 0.0;
         // setAttacker(the attacking mob, or an arrow's shooter): a mob is not a player (no hit timer)
-        if let PlayerDamage::Mob { id: a, .. } | PlayerDamage::Arrow { shooter: a, .. } | PlayerDamage::Explosion { source: Some((a, _, _)) } | PlayerDamage::PlayerExplosion { id: a, .. } = source {
+        if let PlayerDamage::Mob { id: a, .. } | PlayerDamage::Arrow { shooter: a, .. } | PlayerDamage::Fireball { shooter: a, .. } | PlayerDamage::Explosion { source: Some((a, _, _)) } | PlayerDamage::PlayerExplosion { id: a, .. } = source {
             p.living.attacker = Some(a);
             p.living.last_attacked_time = p.base.ticks;
         }
@@ -1511,7 +1516,7 @@ impl World {
                 p.base.damaged = p.living.random.next_double() >= 0.0;
             }
             match source {
-                PlayerDamage::Mob { x, z, .. } | PlayerDamage::Arrow { x, z, .. } | PlayerDamage::Explosion { source: Some((_, x, z)) } | PlayerDamage::PlayerExplosion { x, z, .. } => {
+                PlayerDamage::Mob { x, z, .. } | PlayerDamage::Arrow { x, z, .. } | PlayerDamage::Fireball { x, z, .. } | PlayerDamage::Explosion { source: Some((_, x, z)) } | PlayerDamage::PlayerExplosion { x, z, .. } => {
                     let mut dx = x - p.base.x;
                     let mut dz = z - p.base.z;
                     while dx * dx + dz * dz < 1.0E-4 {

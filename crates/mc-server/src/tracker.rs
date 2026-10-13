@@ -85,6 +85,7 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::PathMob(c) => c.living.pitch,
         Entity::Bat(b) => b.living.pitch,
         Entity::Arrow(a) => a.pitch,
+        Entity::Fireball(f) => f.pitch,
         Entity::Thrown(t) => t.pitch,
         _ => 0.0,
     }
@@ -108,6 +109,8 @@ fn track_params(e: &Entity) -> Option<(i32, i32, bool)> {
     Some(match e {
         Entity::Player(_) => (512, 2, false),
         Entity::Arrow(_) => (64, 20, false),
+        // SmallFireballEntity and ProjectileEntity: 64, 10, no velocity sync
+        Entity::Fireball(_) => (64, 10, false),
         Entity::Thrown(_) => (64, 10, true),
         Entity::Item(_) => (64, 20, true),
         Entity::Bat(_) => (80, 3, false),
@@ -141,6 +144,8 @@ fn mob_type_id(e: &Entity) -> i32 {
             K::Squid => 94,
             K::Slime => 55,
             K::MagmaCube => 62,
+            K::Ghast => 56,
+            K::Blaze => 61,
             K::Enderman => 58,
             K::MushroomCow => 96,
             K::Wolf => 95,
@@ -165,7 +170,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
             v.extend(living);
             v.extend([(16, Byte(0)), (17, Float(0.0)), (18, Int(0))]);
         }
-        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::XpOrb(_) => {}
+        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) => {}
         Entity::Arrow(_) => v.push((16, Byte(0))),
         Entity::Bat(_) => {
             v.extend(living);
@@ -191,6 +196,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Creeper => v.extend([(16, Byte(-1)), (17, Byte(0))]),
                 K::Spider => v.push((16, Byte(0))),
                 K::Slime | K::MagmaCube => v.push((16, Byte(1))),
+                K::Ghast | K::Blaze => v.push((16, Byte(0))),
                 K::Enderman => v.extend([(16, Byte(0)), (17, Byte(0)), (18, Byte(0))]),
             }
         }
@@ -269,6 +275,8 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Creeper => v.extend([(16, Byte(c.living.creeper_dir as i8)), (17, Byte(c.creeper_powered as i8))]),
                 K::Spider => v.push((16, Byte(c.living.climbing_wall as i8))),
                 K::Slime | K::MagmaCube => v.push((16, Byte(c.slime.size as i8))),
+                K::Ghast => v.push((16, Byte(c.ghast.charging))),
+                K::Blaze => v.push((16, Byte(c.blaze.fire_active as i8))),
                 K::Enderman => v.extend([(16, Byte(c.ender.carried_block as i8)), (17, Byte(c.ender.carried_meta as i8)), (18, Byte(c.ender.angry as i8))]),
             }
         }
@@ -1058,6 +1066,14 @@ impl Net {
                     syncedData: Some(self.tracked_mut(nid).synced.clone()),
                     dataEntries: None,
                 })
+            }
+            // TrackedEntity.createAddEntityPacket: a ProjectileEntity names its shooter (0 without), carries its acceleration * 8000
+            Entity::Fireball(f) => {
+                let mut p = add(if f.small { 64 } else { 63 }, if f.shooter.is_some() { f.shooter_network_id } else { 0 });
+                p.velocityX = (f.accel.0 * 8000.0) as i32;
+                p.velocityY = (f.accel.1 * 8000.0) as i32;
+                p.velocityZ = (f.accel.2 * 8000.0) as i32;
+                Box::new(p)
             }
             Entity::XpOrb(o) => Box::new(AddExperienceOrb { id: b.network_id, x: floor_d(b.x * 32.0), y: floor_d(b.y * 32.0), z: floor_d(b.z * 32.0), xp: o.xp }),
             // EntityMap / TrackedEntity: an AddEntityPacket of the throwable's type with no data (no velocity)

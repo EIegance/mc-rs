@@ -599,7 +599,7 @@ impl World {
     /// `initialize(data)` of a spawned monster: returns the data for the next mob of the group.
     pub(super) fn monster_initialize(&mut self, m: &mut PathMob, data: &mut Option<SpawnData>) {
         match m.kind {
-            MobKind::Creeper | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman => Self::mob_initialize(m),
+            MobKind::Creeper | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze => Self::mob_initialize(m),
             MobKind::Zombie | MobKind::ZombiePigman => {
                 Self::mob_initialize(m);
                 let diff = self.local_difficulty(floor_d(m.base.x), floor_d(m.base.y), floor_d(m.base.z));

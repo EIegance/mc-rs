@@ -522,6 +522,8 @@ pub enum Entity {
     PrimedTnt(PrimedTntEntity),
     Thrown(ThrownEntity),
     Arrow(ArrowEntity),
+    /// `FireballEntity` / `SmallFireballEntity` (`ProjectileEntity`): a ghast's or a blaze's fireball.
+    Fireball(FireballEntity),
     XpOrb(XpOrbEntity),
     Bat(BatEntity),
     PathMob(PathMob),
@@ -743,6 +745,47 @@ pub enum MobKind {
     SnowGolem,
     /// `ZombiePigmanEntity` (57): a zombie with the old AI, neutral until it is hit.
     ZombiePigman,
+    /// `GhastEntity` (56): a `FlyingMobEntity` 4 x 4 that shoots fireballs.
+    Ghast,
+    /// `BlazeEntity` (61): a `MonsterEntity` with the old AI that hovers and shoots small fireballs.
+    Blaze,
+}
+
+/// A ghast's own state (`GhastEntity`): the cooldown of its path check, the point it floats to, its target (an entity
+/// id), the target search timer, the fireball charge (`lastChargeTicks` / `chargeTicks`; synced data 16 is
+/// `chargeTicks > 10`), the explosion power of its fireballs.
+#[derive(Clone, Debug)]
+pub struct GhastState {
+    pub collision_check_cooldown: i32,
+    pub float_target: (f64, f64, f64),
+    pub target: Option<u64>,
+    pub find_target_timer: i32,
+    pub last_charge_ticks: i32,
+    pub charge_ticks: i32,
+    pub fireball_strength: i32,
+    pub charging: i8,
+}
+
+impl Default for GhastState {
+    fn default() -> Self {
+        Self { collision_check_cooldown: 0, float_target: (0.0, 0.0, 0.0), target: None, find_target_timer: 0, last_charge_ticks: 0, charge_ticks: 0, fireball_strength: 1, charging: 0 }
+    }
+}
+
+/// A blaze's own state (`BlazeEntity`): the hover height offset and its re-roll countdown, the fire cycle's step, and
+/// synced data 16 bit 0 (`fire active`).
+#[derive(Clone, Debug)]
+pub struct BlazeState {
+    pub eye_offset: f32,
+    pub eye_offset_cooldown: i32,
+    pub fire_activation: i32,
+    pub fire_active: bool,
+}
+
+impl Default for BlazeState {
+    fn default() -> Self {
+        Self { eye_offset: 0.5, eye_offset_cooldown: 0, fire_activation: 0, fire_active: false }
+    }
 }
 
 /// The zombie pigman's own state (`ZombiePigmanEntity`): the anger left in ticks (0: neutral), the delay before the angry
@@ -968,6 +1011,8 @@ pub struct PathMob {
     pub slime: SlimeState,
     pub ender: EnderState,
     pub pigman: PigmanState,
+    pub ghast: GhastState,
+    pub blaze: BlazeState,
     /// Persisted kind state: skeleton type, creeper powered / fuse time / explosion radius, zombie baby / villager /
     /// conversion time.
     pub skeleton_type: i32,
@@ -1125,6 +1170,10 @@ pub enum Loot {
     MagmaCube { size: i32 },
     /// `nextInt(2)` ender pearls.
     Enderman,
+    /// `GhastEntity.dropItems`: `nextInt(2)` ghast tears, then `nextInt(3)` gunpowder.
+    Ghast,
+    /// `BlazeEntity.dropItems`: `nextInt(2)` blaze rods, for a player kill only.
+    Blaze,
     /// `IronGolemEntity.dropItems`: `nextInt(3)` poppies, `3 + nextInt(3)` iron ingots.
     IronGolem,
     /// `SnowGolemEntity.dropItems`: `nextInt(16)` snowballs.
@@ -1247,6 +1296,8 @@ pub struct LivingBase {
     pub jumping_cooldown: i32,
     /// A magma cube's size (0: not one): `MagmaCubeEntity.jump()` sets `velocityY = 0.42F + size * 0.1F`.
     pub magma_jump_size: i32,
+    /// `FlyingMobEntity` (a ghast): its own `moveRelative`, no fall damage.
+    pub flying_mob: bool,
     pub sideways_speed: f32,
     pub forward_speed: f32,
     pub rotation_speed: f32,
@@ -1474,6 +1525,7 @@ impl LivingBase {
             damage_immune: false,
             jumping_cooldown: 0,
             magma_jump_size: 0,
+            flying_mob: false,
             sideways_speed: 0.0,
             forward_speed: 0.0,
             rotation_speed: 0.0,
@@ -1578,6 +1630,61 @@ pub struct BatEntity {
     /// Bit 1 of synced data 16.
     pub roosting: bool,
     pub hang_pos: Option<(i32, i32, i32)>,
+}
+
+/// `FireballEntity` (1 x 1) and `SmallFireballEntity` (0.3125 x 0.3125), both `ProjectileEntity`: accelerated along
+/// `acceleration` (the aim plus 0.4 gaussian noise per axis, normalized to 0.1), drag 0.95 (0.8 in water), no gravity;
+/// the shooter, the explosion power of a large one; its own Random (the constructor's gaussians).
+#[derive(Clone, Debug)]
+pub struct FireballEntity {
+    pub base: EntityBase,
+    pub small: bool,
+    pub pitch: f32,
+    pub last_yaw: f32,
+    pub last_pitch: f32,
+    pub block_x: i32,
+    pub block_y: i32,
+    pub block_z: i32,
+    pub block: i32,
+    pub in_ground: bool,
+    pub in_block_ticks: i32,
+    pub in_air_ticks: i32,
+    pub in_water: bool,
+    /// `shooter` (the entity's world id) and its network id (the add packet names it).
+    pub shooter: Option<u64>,
+    pub shooter_network_id: i32,
+    pub accel: (f64, f64, f64),
+    pub explosion_power: i32,
+    pub random: mc_jvm::JavaRandom,
+}
+
+impl FireballEntity {
+    /// `new FireballEntity(world)` / `new SmallFireballEntity(world)` at the origin: `ProjectileEntity(world)` sets the size
+    /// 1 x 1, the small one then 0.3125 x 0.3125.
+    pub fn new(small: bool, seed: i64) -> Self {
+        let mut base = EntityBase::new();
+        base.set_size(1.0, 1.0);
+        Self {
+            base,
+            small,
+            pitch: 0.0,
+            last_yaw: 0.0,
+            last_pitch: 0.0,
+            block_x: -1,
+            block_y: -1,
+            block_z: -1,
+            block: 0,
+            in_ground: false,
+            in_block_ticks: 0,
+            in_air_ticks: 0,
+            in_water: false,
+            shooter: None,
+            shooter_network_id: 0,
+            accel: (0.0, 0.0, 0.0),
+            explosion_power: 1,
+            random: mc_jvm::JavaRandom::new(seed),
+        }
+    }
 }
 
 /// `ArrowEntity`: 0.5 x 0.5, gravity 0.05, sticks in blocks, damage 2; its own Random (D69).
@@ -1771,6 +1878,7 @@ impl Entity {
             Entity::PrimedTnt(t) => &t.base,
             Entity::Thrown(t) => &t.base,
             Entity::Arrow(a) => &a.base,
+            Entity::Fireball(f) => &f.base,
             Entity::XpOrb(o) => &o.base,
             Entity::Bat(b) => &b.base,
             Entity::PathMob(c) => &c.base,
@@ -1785,6 +1893,7 @@ impl Entity {
             Entity::PrimedTnt(t) => &mut t.base,
             Entity::Thrown(t) => &mut t.base,
             Entity::Arrow(a) => &mut a.base,
+            Entity::Fireball(f) => &mut f.base,
             Entity::XpOrb(o) => &mut o.base,
             Entity::Bat(b) => &mut b.base,
             Entity::PathMob(c) => &mut c.base,
@@ -1798,6 +1907,8 @@ impl Entity {
             Entity::FallingBlock(f) => !f.base.removed,
             Entity::PrimedTnt(t) => !t.base.removed,
             Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) | Entity::XpOrb(_) => false,
+            // ProjectileEntity.hasCollision() is true, SmallFireballEntity's false
+            Entity::Fireball(f) => !f.small,
             Entity::Bat(b) => !b.base.removed,
             Entity::PathMob(c) => !c.base.removed,
             Entity::Player(p) => !p.base.removed,

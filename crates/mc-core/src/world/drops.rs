@@ -114,6 +114,8 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         82 => Drop::Count(4, 337),
         // fire, vines, snow layer, ice and the piston head (base drop count 0)
         51 | 106 | 78 | 79 | 34 => Drop::Nothing,
+        // PortalBlock.getBaseDropCount: 0
+        90 => Drop::Nothing,
         80 => Drop::Count(4, 332),
         81 => Drop::Item(81, 0),
         // SignBlock: the sign item

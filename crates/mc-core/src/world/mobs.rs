@@ -50,6 +50,8 @@ fn animal_size(kind: MobKind) -> (f32, f32) {
         MobKind::Spider => (1.4, 0.9),
         MobKind::Squid => (0.95, 0.95),
         MobKind::Slime | MobKind::MagmaCube => (0.6, 0.6),
+        MobKind::Ghast => (4.0, 4.0),
+        MobKind::Blaze => (0.6, 1.8),
         MobKind::Enderman => (0.6, 2.9),
         MobKind::Villager => (0.6, 1.8),
         MobKind::IronGolem => (1.4, 2.9),
@@ -489,7 +491,7 @@ impl World {
         if let Some(a) = attacker {
             // Entity.onKill of the attacker: PlayerEntity.onKill - a monster victim earns the killEnemy achievement
             // (statistic 5242880 + 13); a spider is not attacked yet
-            if matches!(l.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Slime { .. } | Loot::MagmaCube { .. } | Loot::Enderman) && a.player {
+            if matches!(l.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Slime { .. } | Loot::MagmaCube { .. } | Loot::Enderman | Loot::Ghast | Loot::Blaze) && a.player {
                 self.entity_notify(EntityEvent::Stat { player: a.id, stat: 5242880 + 13, amount: 1 });
             }
         }
@@ -772,6 +774,8 @@ impl World {
         if l.water_mob {
             // SquidEntity.moveRelative: just move
             self.living_move(e, l);
+        } else if l.flying_mob {
+            self.flying_move_relative(e, l, s, f);
         } else {
             self.living_travel(e, l, s, f, pt);
         }
@@ -824,7 +828,7 @@ impl World {
     }
 
     /// `Entity.updateVelocity(sideways, forwards, scale)`.
-    fn update_velocity(e: &mut EntityBase, mut sideways: f32, mut forwards: f32, scale: f32) {
+    pub(super) fn update_velocity(e: &mut EntityBase, mut sideways: f32, mut forwards: f32, scale: f32) {
         let mut len = sideways * sideways + forwards * forwards;
         if len >= 1.0e-4f32 || len.is_nan() {
             let mut r = sqrt_f(len);
@@ -842,7 +846,7 @@ impl World {
     }
 
     /// The slipperiness under an entity on the ground (0.6 * 0.91 off a block), or 0.91 in the air.
-    fn ground_friction(&mut self, e: &EntityBase) -> f32 {
+    pub(super) fn ground_friction(&mut self, e: &EntityBase) -> f32 {
         let mut f = 0.91f32;
         if e.on_ground {
             f = 0.54600006f32;
@@ -992,7 +996,7 @@ impl World {
         }
     }
 
-    fn living_move(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
+    pub(super) fn living_move(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         let (vx, vy, vz) = (e.velocity_x, e.velocity_y, e.velocity_z);
         self.living_move_by(e, l, vx, vy, vz);
     }
@@ -1414,6 +1418,9 @@ impl World {
             MobKind::Slime => (1.0, 0.1f32 as f64, 0.6, 0.6),
             // MagmaCubeEntity.initAttributes: the movement speed 0.2F
             MobKind::MagmaCube => (1.0, 0.2f32 as f64, 0.6, 0.6),
+            // GhastEntity.initAttributes: 10 health; the old AI's movement speed 0.1F
+            MobKind::Ghast => (10.0, 0.1f32 as f64, 4.0, 4.0),
+            MobKind::Blaze => (20.0, 0.1f32 as f64, 0.6, 1.8),
             MobKind::Enderman => (40.0, 0.3f32 as f64, 0.6, 2.9),
             MobKind::Villager => (20.0, 0.5, 0.6, 1.8),
             MobKind::IronGolem => (100.0, 0.25, 1.4, 2.9),
@@ -1421,8 +1428,8 @@ impl World {
         };
         let mut living = LivingBase::new(health, base.yaw, f1, f2, self.entity_randoms);
         living.movement_speed = speed;
-        let monster = matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman);
-        if matches!(kind, MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::ZombiePigman) {
+        let monster = matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze);
+        if matches!(kind, MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::ZombiePigman | MobKind::Ghast | MobKind::Blaze) {
             living.ai_enabled = false;
         }
         if kind == MobKind::ZombiePigman {
@@ -1433,6 +1440,15 @@ impl World {
             // MagmaCubeEntity(): immuneToFire; isInLava() is false
             base.immune_to_fire = true;
             base.lava_blind = true;
+        }
+        if matches!(kind, MobKind::Ghast | MobKind::Blaze) {
+            // GhastEntity() / BlazeEntity(): immuneToFire
+            base.immune_to_fire = true;
+        }
+        if kind == MobKind::Ghast {
+            // FlyingMobEntity: its own moveRelative, no checkFallDamage
+            living.flying_mob = true;
+            living.checks_fall = false;
         }
         if kind == MobKind::Enderman {
             base.step_height = 1.0;
@@ -1465,6 +1481,8 @@ impl World {
             MobKind::Creeper => (Some("mob.creeper.say"), Some("mob.creeper.death"), 1.0f32),
             MobKind::Squid => (None, None, 0.4f32),
             MobKind::Slime | MobKind::MagmaCube => (Some("mob.slime.small"), Some("mob.slime.small"), 0.4f32),
+            MobKind::Ghast => (Some("mob.ghast.scream"), Some("mob.ghast.death"), 10.0f32),
+            MobKind::Blaze => (Some("mob.blaze.hit"), Some("mob.blaze.death"), 1.0f32),
             MobKind::Enderman => (Some("mob.endermen.hit"), Some("mob.endermen.death"), 1.0f32),
             MobKind::Villager => (Some("mob.villager.hit"), Some("mob.villager.death"), 1.0f32),
             MobKind::IronGolem => (Some("mob.irongolem.hit"), Some("mob.irongolem.death"), 1.0f32),
@@ -1493,7 +1511,7 @@ impl World {
             MobKind::Zombie | MobKind::ZombiePigman => Some("mob.zombie.step"),
             MobKind::Skeleton => Some("mob.skeleton.step"),
             MobKind::Spider => Some("mob.spider.step"),
-            MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Villager | MobKind::SnowGolem => None,
+            MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast | MobKind::Blaze | MobKind::Enderman | MobKind::Villager | MobKind::SnowGolem => None,
             MobKind::IronGolem => Some("mob.irongolem.walk"),
         };
         if kind == MobKind::IronGolem {
@@ -1532,17 +1550,25 @@ impl World {
             MobKind::Squid => Loot::Squid,
             MobKind::Slime => Loot::Slime { size: 1 },
             MobKind::MagmaCube => Loot::MagmaCube { size: 1 },
+            MobKind::Ghast => Loot::Ghast,
+            MobKind::Blaze => Loot::Blaze,
             MobKind::Enderman => Loot::Enderman,
             MobKind::Villager => Loot::None,
             MobKind::IronGolem => Loot::IronGolem,
             MobKind::SnowGolem => Loot::SnowGolem,
         };
-        if monster && !matches!(kind, MobKind::Slime | MobKind::MagmaCube) {
+        if kind == MobKind::Blaze {
+            // BlazeEntity: xpDrop 10
+            living.xp_drop = 10;
+        }
+        if monster && !matches!(kind, MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast) {
             // MonsterEntity registers the attack damage (2); the zombie raises it to 3 and the follow range to 40
             living.attack_damage = Some(match kind {
                 MobKind::Zombie => 3.0,
                 MobKind::ZombiePigman => 5.0,
                 MobKind::Enderman => 7.0,
+                // BlazeEntity.initAttributes: 6
+                MobKind::Blaze => 6.0,
                 _ => 2.0,
             });
         }
@@ -1550,7 +1576,7 @@ impl World {
             living.follow_base = 40.0;
         }
         // (ChickenEntity, GolemEntity and MagmaCubeEntity.takeFallDamage do nothing)
-        living.fall_damage = !matches!(kind, MobKind::Chicken | MobKind::IronGolem | MobKind::SnowGolem | MobKind::MagmaCube);
+        living.fall_damage = !matches!(kind, MobKind::Chicken | MobKind::IronGolem | MobKind::SnowGolem | MobKind::MagmaCube | MobKind::Ghast | MobKind::Blaze);
         // AnimalEntity.canDespawn() is false, so are a villager's and a golem's
         living.can_despawn = !matches!(kind, MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::MushroomCow | MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem);
         if kind == MobKind::Horse {
@@ -1677,7 +1703,7 @@ impl World {
                 (8, look_around()),
             ],
             // the spider uses the old AI: no goals
-            MobKind::Spider | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman => Vec::new(),
+            MobKind::Spider | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze => Vec::new(),
             MobKind::IronGolem => vec![
                 (1, melee(None, 1.0, true)),
                 (2, Goal::MoveTowardsTarget { speed: 0.9, max_distance: 32.0, target: None, pos: (0.0, 0.0, 0.0) }),
@@ -1795,6 +1821,8 @@ impl World {
             slime,
             ender: crate::entity::EnderState::default(),
             pigman: crate::entity::PigmanState::default(),
+            ghast: crate::entity::GhastState::default(),
+            blaze: crate::entity::BlazeState::default(),
             skeleton_type: 0,
             creeper_powered: false,
             creeper_fuse_time: 30,
@@ -1927,6 +1955,8 @@ impl World {
                         MobKind::Villager => (if c.vil.customer.is_some() { "mob.villager.haggle" } else { "mob.villager.idle" }, 1.0f32),
                         // GolemEntity.getAmbientSound: the string "none"
                         MobKind::IronGolem | MobKind::SnowGolem => ("none", 1.0f32),
+                        MobKind::Ghast => ("mob.ghast.moan", 10.0f32),
+                        MobKind::Blaze => ("mob.blaze.breathe", 1.0f32),
                         MobKind::Creeper | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube => unreachable!("no ambient sound"),
                     };
                     let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + if c.living.baby { 1.5f32 } else { 1.0f32 };
@@ -1973,7 +2003,7 @@ impl World {
             Self::horse_mob_tick_pre(&mut c.living);
             c.living.movement_blocked = c.living.horse.as_ref().expect("a horse").movement_blocked();
         }
-        let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, pigman, tame, vil, .. } = c;
+        let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, pigman, ghast, tame, vil, .. } = c;
         self.living_mob_tick(base, living, |w, e, l| {
             if l.water_mob {
                 // SquidEntity.aiTick (ending with checkDespawn), then headYaw = yaw
@@ -1986,6 +2016,8 @@ impl World {
                 // LivingEntity.mobTick's old AI: aiTick(), then headYaw = yaw
                 if matches!(kind, MobKind::Slime | MobKind::MagmaCube) {
                     w.slime_ai_tick(e, l, mob, slime);
+                } else if kind == MobKind::Ghast {
+                    w.ghast_ai_tick(e, l, ghast);
                 } else {
                     w.old_ai_tick(e, l, mob, kind, ender, pigman, old_path, fast_movement_cooldown);
                 }
@@ -2024,6 +2056,11 @@ impl World {
         }
         if kind == MobKind::Squid {
             self.squid_mob_tick(&mut c.base, &mut c.living, &mut c.squid);
+            self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+            return;
+        }
+        if kind == MobKind::Ghast {
+            // (a MobEntity, not a MonsterEntity: peaceful is handled in aiTick)
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
             return;
         }
@@ -2206,6 +2243,26 @@ impl World {
                     let n = r.next_int_bounded(3);
                     for _ in 0..n {
                         drops.push(crate::item::ItemStack::new(341, 1, 0));
+                    }
+                }
+            }
+            Loot::Ghast => {
+                // GhastEntity.dropItems (looting 0): nextInt(2) + nextInt(1) ghast tears, nextInt(3) + nextInt(1) gunpowder
+                let n = r.next_int_bounded(2) + r.next_int_bounded(1);
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(370, 1, 0));
+                }
+                let n = r.next_int_bounded(3) + r.next_int_bounded(1);
+                for _ in 0..n {
+                    drops.push(crate::item::ItemStack::new(289, 1, 0));
+                }
+            }
+            Loot::Blaze => {
+                // BlazeEntity.dropItems: only when a player hit it (looting 0): nextInt(2) blaze rods
+                if by_player {
+                    let n = r.next_int_bounded(2);
+                    for _ in 0..n {
+                        drops.push(crate::item::ItemStack::new(369, 1, 0));
                     }
                 }
             }

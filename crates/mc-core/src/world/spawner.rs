@@ -55,7 +55,7 @@ impl Category {
     fn contains(self, e: &Entity) -> bool {
         match e {
             Entity::PathMob(m) => match self {
-                Category::Monster => matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman),
+                Category::Monster => matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze),
                 Category::Creature => matches!(m.kind, MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse),
                 Category::Ambient => false,
                 Category::WaterCreature => m.kind == MobKind::Squid,
@@ -178,6 +178,8 @@ impl World {
                             let limit = match name {
                                 "Wolf" => 8,
                                 "EntityHorse" => 6,
+                                // GhastEntity.getLimitPerChunk
+                                "Ghast" => 1,
                                 _ => 4,
                             };
                             if spawned >= limit {
@@ -255,6 +257,8 @@ impl World {
             "Spider" => Some(MobKind::Spider),
             "Slime" => Some(MobKind::Slime),
             "LavaSlime" => Some(MobKind::MagmaCube),
+            "Ghast" => Some(MobKind::Ghast),
+            "Blaze" => Some(MobKind::Blaze),
             "Enderman" => Some(MobKind::Enderman),
             other => panic!("natural spawning of {other} entities is not ported"),
         };
@@ -278,7 +282,7 @@ impl World {
         }
         self.add_entity(e);
         let id = *self.entity_order.last().expect("the mob was added");
-        if matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman)) {
+        if matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze)) {
             let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
             self.monster_initialize(&mut m, data);
             self.entity_map.insert(id, Entity::PathMob(m));
@@ -331,6 +335,15 @@ impl World {
                 self.difficulty > 0 && self.is_unobstructed_pub(&b.shape) && self.get_collisions(&b.shape).is_empty() && !self.contains_liquid(&b.shape)
             }
             Entity::PathMob(m) if m.kind == MobKind::Slime => self.slime_can_spawn(m),
+            // GhastEntity.canSpawn: the entity's Random first (nextInt(20) == 0), then MobEntity.canSpawn, not peaceful
+            Entity::PathMob(m) if m.kind == MobKind::Ghast => {
+                m.living.random.next_int_bounded(20) == 0 && self.mob_entity_can_spawn(&b) && self.difficulty > 0
+            }
+            // BlazeEntity: MonsterEntity.canSpawn with canSpawnAtLightLevel() true
+            Entity::PathMob(m) if m.kind == MobKind::Blaze => {
+                let _ = m;
+                self.difficulty > 0 && self.mob_entity_can_spawn(&b) && self.monster_pathfinding_favor(x, y, z) >= 0.0
+            }
             // MagmaCubeEntity.canSpawn: not peaceful, nothing in the way, no liquid
             Entity::PathMob(m) if m.kind == MobKind::MagmaCube => {
                 self.difficulty > 0 && self.is_unobstructed_pub(&b.shape) && self.get_collisions(&b.shape).is_empty() && !self.contains_liquid(&b.shape)
