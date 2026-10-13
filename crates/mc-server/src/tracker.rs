@@ -420,7 +420,7 @@ impl Net {
             .changed
             .iter()
             .map(|&n| match n {
-                "generic.maxHealth" => (n, l.max_health as f64),
+                "generic.maxHealth" => (n, h.max_health_base.unwrap_or(l.max_health as f64)),
                 "generic.movementSpeed" => (n, l.movement_speed),
                 _ => (n, h.jump_base),
             })
@@ -431,7 +431,7 @@ impl Net {
     /// `getTrackable()`: every trackable attribute of the entity, in `HashSet` iteration order.
     fn trackable_all(&self, nid: i32, l: &mc_core::entity::LivingBase) -> Vec<(&'static str, f64)> {
         if let Some(h) = &l.horse {
-            let v = vec![("generic.maxHealth", l.max_health as f64), ("generic.movementSpeed", l.movement_speed), ("horse.jumpStrength", h.jump_base)];
+            let v = vec![("generic.maxHealth", h.max_health_base.unwrap_or(l.max_health as f64)), ("generic.movementSpeed", l.movement_speed), ("horse.jumpStrength", h.jump_base)];
             return self.identity_order(nid, v);
         }
         // byName is a LinkedHashMap: the trackable attributes in the order they were registered
@@ -688,6 +688,10 @@ impl Net {
             EntityEvent::OpenTrader { player, villager } => {
                 let idx = self.player_index(player);
                 self.open_trader(world, idx, villager);
+            }
+            EntityEvent::OpenHorseMenu { player, horse } => {
+                let idx = self.player_index(player);
+                self.open_horse_menu(world, idx, horse);
             }
             EntityEvent::Teleport { player, x, y, z, yaw, pitch } => {
                 let idx = self.player_index(player);

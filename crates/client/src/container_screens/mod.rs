@@ -50,6 +50,7 @@ impl Kind {
             MenuKind::EnderChest(..) => Kind::Chest { rows: 3 },
             MenuKind::Anvil(..) => panic!("the anvil screen is not ported"),
             MenuKind::Beacon(..) => panic!("the beacon screen is not ported"),
+            MenuKind::Horse(_) => panic!("the horse screen is not ported"),
         }
     }
 

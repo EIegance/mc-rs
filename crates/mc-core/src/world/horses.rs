@@ -2,8 +2,8 @@
 //! attributes from the horse's own Random), the random timers of `mobTick` / `tick` (rearing, healing, eating grass),
 //! the sounds with their draws and the anger they cause, feeding (healing, growing up, the temper), falls.
 //!
-//! Not ported (panics): riding, taming (the bond goal runs only with a rider), saddles, armour, chests, the inventory,
-//! leads, breeding (needs a tame horse), zombie / skeleton horses fighting, mules.
+//! Not ported (panics): leads, bred foals looking for their parent (the bred flag is only set by NBT), zombie / skeleton
+//! horses fighting.
 
 use super::*;
 use crate::entity::{Entity, EntityBase, HorseState, LivingBase, MobKind, PathMob, PlayerEntity};
@@ -19,7 +19,7 @@ impl World {
     }
 
     /// `HorseBaseEntity.setEating()`.
-    fn horse_set_eating(h: &mut HorseState) {
+    pub(super) fn horse_set_eating(h: &mut HorseState) {
         h.eating_ticks = 1;
         h.set_flag(128, true);
     }
@@ -193,17 +193,17 @@ impl World {
     }
 
     /// `HorseBaseEntity.getMovementSpeedBonus` / `getChildJumpStrengthBonus` / `getChildHealthBonus`.
-    fn horse_speed_bonus(l: &LivingBase) -> f64 {
+    pub(super) fn horse_speed_bonus(l: &LivingBase) -> f64 {
         let r = &l.random;
         (0.45f32 as f64 + r.next_double() * 0.3 + r.next_double() * 0.3 + r.next_double() * 0.3) * 0.25
     }
 
-    fn horse_jump_bonus(l: &LivingBase) -> f64 {
+    pub(super) fn horse_jump_bonus(l: &LivingBase) -> f64 {
         let r = &l.random;
         0.4f32 as f64 + r.next_double() * 0.2 + r.next_double() * 0.2 + r.next_double() * 0.2
     }
 
-    fn horse_health_bonus(l: &LivingBase) -> f32 {
+    pub(super) fn horse_health_bonus(l: &LivingBase) -> f32 {
         15.0f32 + l.random.next_int_bounded(8) as f32 + l.random.next_int_bounded(9) as f32
     }
 
@@ -269,21 +269,25 @@ impl World {
         self.entity_map.insert(id, Entity::PathMob(m));
     }
 
-    /// `HorseBaseEntity.interactMob(player)`. True when it consumed the click. Not ported (panic): the inventory (a tame
-    /// horse clicked while sneaking, armour or a saddle on a tame one, a chest), a tame horse loved with a golden carrot or
-    /// apple.
+    /// `HorseBaseEntity.interactMob(player)`. True when it consumed the click. A tame adult clicked while sneaking, armour or a
+    /// saddle on a tame one opens the horse menu ([`EntityEvent::OpenHorseMenu`]); a chest goes on a tame donkey or mule; a
+    /// golden carrot or apple puts a tame horse of age 0 in love.
     pub(super) fn horse_interact(&mut self, p: &mut PlayerEntity, target: u64, held: Option<i32>, sel: usize) -> bool {
         let creative = p.abilities.creative_mode;
         assert!(held != Some(383), "spawn eggs on horses are not ported");
         let Some(Entity::PathMob(m)) = self.entity_map.get(&target) else { return false };
         let h = m.living.horse.as_ref().expect("a horse");
         let (tame, ty, saddled) = (h.flag(2), h.htype, h.flag(4));
-        let (adult, has_rider, has_chest) = (!m.living.baby, m.base.rider.is_some(), h.flag(8));
+        let (adult, rider) = (!m.living.baby, m.base.rider);
+        let (has_rider, has_chest) = (rider.is_some(), h.flag(8));
         let angry_horse = ty == 3 || ty == 4;
         if !tame && angry_horse {
             return false;
         }
-        assert!(!(tame && adult && p.base.sneaking), "opening a tame horse's inventory is not ported");
+        if tame && adult && p.base.sneaking {
+            self.horse_open_inventory(p, target);
+            return true;
+        }
         // acceptsFoodFromPassenger (an adult) with a rider: AnimalEntity.interactMob, which does nothing for a horse
         if adult && has_rider {
             return false;
@@ -302,7 +306,9 @@ impl World {
                     self.entity_map.insert(target, Entity::PathMob(m));
                     return true;
                 }
-                panic!("horse armour on a tame horse (its inventory) is not ported");
+                self.entity_map.insert(target, Entity::PathMob(m));
+                self.horse_open_inventory(p, target);
+                return true;
             }
             if !angry_horse {
                 let (mut heal, mut grow, mut temper) = (0.0f32, 0, 0);
@@ -316,8 +322,12 @@ impl World {
                     322 => (heal, grow, temper) = (10.0, 240, 10),
                     _ => {}
                 }
-                if matches!(id, 396 | 322) {
-                    assert!(!(tame && m.age == 0), "a tame horse loved with a golden carrot or apple (breeding) is not ported");
+                if matches!(id, 396 | 322) && tame && m.age == 0 {
+                    // lovePlayer(): 600 ticks, no walk target, entity event 18
+                    done = true;
+                    m.in_love = 600;
+                    let nid = m.base.network_id;
+                    self.entity_notify(EntityEvent::Status { entity: nid, status: 18 });
                 }
                 if m.living.health < m.living.max_health && heal > 0.0 {
                     m.living.health = (m.living.health + heal).clamp(0.0, m.living.max_health);
@@ -351,9 +361,19 @@ impl World {
                 self.entity_map.insert(target, Entity::PathMob(m));
                 return true;
             }
+            if !done && (ty == 1 || ty == 2) && !has_chest && id == 54 {
+                // setHasChest(true), the chest plops into place, the inventory grows
+                m.living.horse.as_mut().expect("a horse").set_flag(8, true);
+                let pitch = (m.living.random.next_float() - m.living.random.next_float()) * 0.2f32 + 1.0f32;
+                self.living_sound(&m.base, "mob.chickenplop", 1.0f32, pitch);
+                done = true;
+                Self::horse_update_inventory(&mut m.living);
+            }
             self.entity_map.insert(target, Entity::PathMob(m));
-            assert!(!(!done && (ty == 1 || ty == 2) && !has_chest && id == 54), "a chest on a tame donkey or mule is not ported");
-            assert!(!(!done && adult && !saddled && id == 329), "saddling a tame horse (its inventory) is not ported");
+            if !done && adult && !saddled && id == 329 {
+                self.horse_open_inventory(p, target);
+                return true;
+            }
             if done {
                 if !creative {
                     let st = p.inventory.items[sel].as_mut().expect("held");
@@ -372,6 +392,16 @@ impl World {
         // (an item's interact(player, horse) does nothing); the player is put on its back
         self.horse_put_player_on_back(p, target);
         true
+    }
+
+    /// `HorseBaseEntity.openInventory(player)`: for a tame horse with no rider (or the player riding it), the player's horse
+    /// menu opens (the server sends the packets: [`EntityEvent::OpenHorseMenu`]).
+    pub fn horse_open_inventory(&mut self, p: &PlayerEntity, horse: u64) {
+        let Some(Entity::PathMob(m)) = self.entity_map.get(&horse) else { return };
+        let tame = m.living.horse.as_ref().expect("a horse").flag(2);
+        if (m.base.rider.is_none() || m.base.rider == Some(p.base.id)) && tame {
+            self.entity_notify(EntityEvent::OpenHorseMenu { player: p.base.id, horse });
+        }
     }
 }
 

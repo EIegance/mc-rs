@@ -84,6 +84,8 @@ mod anvil;
 mod beacon;
 mod pig_ride;
 mod horse_ride;
+mod horse_inv;
+pub use horse_inv::is_horse_armor;
 pub use vehicles::is_rail;
 
 /// `LightType`.
@@ -259,6 +261,9 @@ pub enum EntityEvent {
     /// `ServerPlayerEntity.openTraderMenu(villager, name)` after `villager.setCustomer(player)`: the server opens the trade
     /// menu (the player's entity id, the villager's).
     OpenTrader { player: u64, villager: u64 },
+    /// `ServerPlayerEntity.openHorseMenu(horse, inventory)`: the server opens the horse menu (the player's entity id, the
+    /// horse's).
+    OpenHorseMenu { player: u64, horse: u64 },
     /// `ServerPlayerEntity.addMessage(key)`: a chat packet with the translated key, to the player.
     Message { player: u64, key: &'static str },
     /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)`, its network part (the entity was already moved).

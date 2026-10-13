@@ -332,7 +332,7 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                 _ => {}
             }
             if let Some(h) = &c.living.horse {
-                // HorseBaseEntity.writeCustomNbt (no chest, saddle or armour: not ported)
+                // HorseBaseEntity.writeCustomNbt
                 put_bool(&mut n, "EatingHaystack", h.flag(32));
                 put_bool(&mut n, "ChestedHorse", h.flag(8));
                 put_bool(&mut n, "HasReproduced", h.has_bred);
@@ -342,8 +342,24 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
                 n.put("Temper", Nbt::Int(h.temper));
                 put_bool(&mut n, "Tame", h.flag(2));
                 n.put("OwnerName", Nbt::String(JString::from(h.owner.as_str())));
-                assert!(!h.flag(8) && h.armor == 0, "a horse with a chest or armour is not ported");
-                if let Some(st) = &h.saddle {
+                if h.flag(8) {
+                    let mut items = NbtList::new();
+                    for (slot, st) in h.inventory.iter().enumerate().skip(2) {
+                        if let Some(st) = st {
+                            let mut c = NbtCompound::new();
+                            c.put("Slot", Nbt::Byte(slot as i8));
+                            st.write_nbt(&mut c);
+                            items.add(Nbt::Compound(c));
+                        }
+                    }
+                    n.put("Items", Nbt::List(items));
+                }
+                if let Some(st) = &h.inventory[1] {
+                    let mut c = NbtCompound::new();
+                    st.write_nbt(&mut c);
+                    n.put("ArmorItem", Nbt::Compound(c));
+                }
+                if let Some(st) = &h.inventory[0] {
                     let mut c = NbtCompound::new();
                     st.write_nbt(&mut c);
                     n.put("SaddleItem", Nbt::Compound(c));
@@ -863,23 +879,11 @@ impl World {
                     }
                     MobKind::Pig => m.living.loot = Loot::Pig { saddled: get_boolean(n, "Saddle").ok()? },
                     MobKind::Horse => {
-                        // HorseBaseEntity.readCustomNbt (no chest, saddle or armour: not ported)
+                        // HorseBaseEntity.readCustomNbt
                         let h = m.living.horse.as_mut().expect("a horse");
                         h.set_flag(32, get_boolean(n, "EatingHaystack").ok()?);
                         h.set_flag(16, get_boolean(n, "Bred").ok()?);
-                        let chest = get_boolean(n, "ChestedHorse").ok()?;
-                        assert!(!chest && !n.contains("ArmorItem"), "a horse with a chest or armour is not ported");
-                        if n.contains("SaddleItem") {
-                            let c = get_compound(n, "SaddleItem").ok()?;
-                            if let Some(st) = read_item_stack_pub(&c).ok()? {
-                                if st.id == 329 {
-                                    h.saddle = Some(st);
-                                }
-                            }
-                        } else if get_boolean(n, "Saddle").unwrap_or(false) {
-                            h.saddle = Some(crate::item::ItemStack::new(329, 1, 0));
-                        }
-                        h.set_flag(4, h.saddle.is_some());
+                        h.set_flag(8, get_boolean(n, "ChestedHorse").ok()?);
                         h.has_bred = get_boolean(n, "HasReproduced").ok()?;
                         h.htype = get_int(n, "Type").ok()?;
                         h.variant = get_int(n, "Variant").ok()?;
@@ -888,6 +892,39 @@ impl World {
                         if n.contains("OwnerName") {
                             h.owner = get_string(n, "OwnerName").ok()?.to_string();
                         }
+                        // (the legacy "Speed" attribute does not exist: the lookup finds nothing)
+                        if h.flag(8) {
+                            let list = get_list(n, "Items").ok()?;
+                            crate::world::World::horse_update_inventory(&mut m.living);
+                            let h = m.living.horse.as_mut().expect("a horse");
+                            for e in &list.elements {
+                                let Nbt::Compound(c) = e else { return None };
+                                let slot = get_byte(c, "Slot").ok()? as i32 & 255;
+                                if slot >= 2 && (slot as usize) < h.inventory.len() {
+                                    h.inventory[slot as usize] = read_item_stack_pub(c).ok()?;
+                                }
+                            }
+                        }
+                        let h = m.living.horse.as_mut().expect("a horse");
+                        if n.contains("ArmorItem") {
+                            let c = get_compound(n, "ArmorItem").ok()?;
+                            if let Some(st) = read_item_stack_pub(&c).ok()? {
+                                if crate::world::is_horse_armor(st.id) {
+                                    h.inventory[1] = Some(st);
+                                }
+                            }
+                        }
+                        if n.contains("SaddleItem") {
+                            let c = get_compound(n, "SaddleItem").ok()?;
+                            if let Some(st) = read_item_stack_pub(&c).ok()? {
+                                if st.id == 329 {
+                                    h.inventory[0] = Some(st);
+                                }
+                            }
+                        } else if get_boolean(n, "Saddle").unwrap_or(false) {
+                            h.inventory[0] = Some(crate::item::ItemStack::new(329, 1, 0));
+                        }
+                        crate::world::World::horse_update_saddle(&mut m.living);
                     }
                     MobKind::Wolf => {
                         // TameableEntity.readCustomNbt, WolfEntity.readCustomNbt

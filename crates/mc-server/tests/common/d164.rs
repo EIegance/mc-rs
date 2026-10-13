@@ -36,6 +36,10 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }
+    // the identity hashes of the horses' jump strength attributes (D167)
+    for r in run.records.iter().filter(|r| r.op == "horsehash") {
+        run.server.net().jump_hashes.insert(r.v(0).i(), r.v(1).i());
+    }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(ticks, ticks_expected);
@@ -70,12 +74,49 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
             let mk = match kind {
                 54 => mc_core::entity::MobKind::Zombie,
                 90 => mc_core::entity::MobKind::Pig,
+                100 => mc_core::entity::MobKind::Horse,
                 other => panic!("placed entity {other} is not known"),
             };
             let w = &mut run.server.world;
             let mut m = w.new_animal(mk, x, y, z);
             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
             assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+        }
+        // horses the probe set up (D167): type, variant, tame, the attribute bases (negative: kept), the health
+        for r in run.records.iter().filter(|r| r.op == "horsemod" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let nid = r.v(1).i();
+            let id = *run
+                .server
+                .world
+                .entity_map
+                .iter()
+                .find(|(_, e)| matches!(e, Entity::PathMob(m) if m.base.network_id == nid))
+                .map(|(id, _)| id)
+                .expect("the horse");
+            if let Some(Entity::PathMob(m)) = run.server.world.entity_map.get_mut(&id) {
+                let l = &mut m.living;
+                let h = l.horse.as_mut().expect("a horse");
+                h.htype = r.v(2).i();
+                h.variant = r.v(3).i();
+                if r.v(4).i() != 0 {
+                    h.set_flag(2, true);
+                    h.owner = "probe".to_string();
+                }
+                let (hp, speed, jump) = (r.v(5).d(), r.v(6).d(), r.v(7).d());
+                if hp >= 0.0 {
+                    h.max_health_base = Some(hp);
+                    l.max_health = hp as f32;
+                    l.health = l.max_health;
+                }
+                if speed >= 0.0 {
+                    l.movement_speed = speed;
+                }
+                if jump >= 0.0 {
+                    let h = l.horse.as_mut().expect("a horse");
+                    h.jump_base = jump;
+                    h.note_changed("horse.jumpStrength");
+                }
+            }
         }
         // levels the probe gave the player (ServerPlayerEntity.addXp: lastSentXp = -1)
         for r in run.records.iter().filter(|r| r.op == "xplevels" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
