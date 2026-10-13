@@ -111,6 +111,10 @@ impl World {
         }
         let unpinned_item_velocity = matches!(&e, Entity::Item(it) if it.base.velocity_y == 0.2f32 as f64);
         let (cx, cz) = (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0));
+        // (a player is added whether or not its chunk is loaded: `getChunkAt` loads or generates it)
+        if matches!(e, Entity::Player(_)) && self.source.is_some() {
+            self.chunk_at(cx, cz);
+        }
         if !self.is_chunk_loaded_at(cx, cz) {
             return None;
         }

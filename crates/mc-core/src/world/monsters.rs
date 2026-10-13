@@ -18,7 +18,8 @@ pub(super) fn monster_entries(biome: i32) -> Vec<(&'static str, i32, i32, i32)> 
         14 | 15 => v.clear(),
         6 => v.push(("Slime", 1, 1, 1)),
         21 | 22 => v.push(("Ocelot", 2, 1, 1)),
-        8 => panic!("natural spawning in the nether is not ported"),
+        // BiomeHell: ghasts 50, zombie pigmen 100, magma cubes 1 (groups of 4); ghasts and magma cubes panic when made
+        8 => v = vec![("Ghast", 50, 4, 4), ("PigZombie", 100, 4, 4), ("LavaSlime", 1, 4, 4)],
         9 => panic!("natural spawning in the end is not ported"),
         _ => {}
     }
@@ -347,6 +348,17 @@ impl World {
             }
         }
         false
+    }
+
+    /// `NetherFortressStructure.isInsideStructure(x, y, z)`: a valid start whose box holds the point and one of its pieces.
+    pub(super) fn is_in_fortress(&self, x: i32, y: i32, z: i32) -> bool {
+        use crate::structure::StartKind;
+        let Some(src) = self.source.as_ref() else { return false };
+        let Some(feature) = src.structures.iter().flatten().find(|f| f.kind == StartKind::Fortress) else { return false };
+        feature.in_map_order().into_iter().any(|i| {
+            let s = &feature.starts[i];
+            s.is_valid() && s.bounds.intersects_xz(x, z, x, z) && s.pieces.iter().any(|p| p.base().bounds.contains(x, y, z))
+        })
     }
 
     /// `new SlimeEntity(world)` at a position.

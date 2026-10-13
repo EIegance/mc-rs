@@ -68,10 +68,17 @@ fn spawn_entries(category: Category, biome: i32) -> Vec<(&'static str, i32, i32,
     match category {
         Category::Monster => super::monsters::monster_entries(biome),
         Category::Creature => crate::populate::creature_entries(biome),
-        Category::Ambient => vec![("Bat", 10, 8, 8)],
-        // mushroom islands clear the water creatures
+        // (the Nether's biome clears the bats)
+        Category::Ambient => {
+            if biome == 8 {
+                Vec::new()
+            } else {
+                vec![("Bat", 10, 8, 8)]
+            }
+        }
+        // mushroom islands and the Nether clear the water creatures
         Category::WaterCreature => {
-            if matches!(biome, 14 | 15) {
+            if matches!(biome, 8 | 14 | 15) {
                 Vec::new()
             } else {
                 vec![("Squid", 10, 4, 4)]
@@ -201,6 +208,8 @@ impl World {
     /// (`WeightedPicker`); none for an empty list. (No witch huts: monsters are not ported.)
     fn pick_spawn_entry(&mut self, category: Category, x: i32, y: i32, z: i32) -> Option<(&'static str, i32, i32, i32)> {
         let biome = self.get_biome(x, z).id;
+        // NetherChunkGenerator.getSpawnEntries: inside a fortress the monsters are its own (blazes, ...: not ported)
+        assert!(!(self.dimension == -1 && category == Category::Monster && self.is_in_fortress(x, y, z)), "natural spawning inside a nether fortress is not ported");
         // OverworldChunkGenerator.getSpawnEntries: inside a witch hut the monsters are its one witch
         let entries = if category == Category::Monster && self.is_witch_hut(x, y, z) { vec![("Witch", 1, 1, 1)] } else { spawn_entries(category, biome) };
         if entries.is_empty() {

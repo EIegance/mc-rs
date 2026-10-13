@@ -19,7 +19,12 @@ import net.minecraft.util.math.MathHelper;
  * Ten ticks after the arrival a zombie pigman is made four blocks from the portal ({@code nmob i:tick i:57 d:x d:y d:z
  * f:yaw}); from 30 ticks after it the player holds a diamond sword and hits it every third tick while it is alive and near.
  */
-final class ScenarioPortal extends Scenario {
+class ScenarioPortal extends Scenario {
+    /** Subclass hooks (ticks after the arrival in the Nether; -1: never): the player is killed, then the client asks to respawn
+     * and sends nothing more; {@code spawnPig} false: no zombie pigman. */
+    int killAt = -1, respawnAt = -1;
+    boolean spawnPig = true;
+    boolean respawned = false;
     int px, py, pz, cx, cz;
     int lastDim = 0;
     int phase = 0;
@@ -205,8 +210,8 @@ final class ScenarioPortal extends Scenario {
             step(c, 0, 0, false);
             return;
         }
-        if (phase >= 1 && phase <= 5 && i == arrival + 30) selectSlot(c, 1);
-        if (phase >= 1 && phase <= 5 && i >= arrival + 40 && (i - arrival) % 3 == 1 && i <= arrival + 70) {
+        if (spawnPig && phase >= 1 && phase <= 5 && i == arrival + 30) selectSlot(c, 1);
+        if (spawnPig && phase >= 1 && phase <= 5 && i >= arrival + 40 && (i - arrival) % 3 == 1 && i <= arrival + 70) {
             for (Object o : c.server.worlds[1].entities) {
                 net.minecraft.entity.Entity e = (net.minecraft.entity.Entity) o;
                 if (e.networkId == pigId && !e.removed) {
@@ -215,6 +220,22 @@ final class ScenarioPortal extends Scenario {
                 }
             }
         }
+        if (phase >= 1 && phase <= 5) {
+            if (killAt >= 0 && i == arrival + killAt) {
+                boolean took = c.p.takeDamage(net.minecraft.entity.damage.DamageSource.OUT_OF_WORLD, 100.0F);
+                c.lines.add("damaged z:" + (took ? 1 : 0));
+            }
+            if (respawnAt >= 0 && i == arrival + respawnAt) {
+                // the client asks to respawn
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                new java.io.DataOutputStream(bo).writeByte(1);
+                net.minecraft.network.packet.Packet cs = new net.minecraft.network.packet.ClientStatusPacket();
+                cs.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
+                PlayerProbe.queue(c.conn, c.lines, i, cs);
+                respawned = true;
+            }
+        }
+        if (respawned) return;
         double dx = 0, dz = 0;
         switch (phase) {
             case 0:
@@ -222,7 +243,7 @@ final class ScenarioPortal extends Scenario {
                 break;
             case 1:
                 if (i == phaseStart + 8) computeAway(c);
-                if (i == phaseStart + 10) {
+                if (i == phaseStart + 10 && spawnPig) {
                     // a zombie pigman four blocks away from the portal (not initialized), in the Nether
                     ServerWorld nw = c.server.worlds[1];
                     double sx = c.p.x + awayX * 16, sz = c.p.z + awayZ * 16, sy = c.p.y + 1.0;

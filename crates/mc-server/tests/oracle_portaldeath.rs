@@ -1,0 +1,174 @@
+//! Differential test (D156): dying in the Nether. As the portal test up to the arrival; 25 ticks later the player takes 100
+//! void damage (the death message, the dropped inventory, the dead player staying in the Nether's lists), and 44 ticks after
+//! the arrival the client asks to respawn: the new player is made in the overworld (`PlayerManager.respawn` from the Nether:
+//! the Nether's chunk map and tracker let go, the overworld takes the player). Every packet, the Nether's state and the
+//! overworld's match (oracle/golden/worldportaldeath.golden, ScenarioPortaldeath).
+
+mod common;
+use common::*;
+use mc_core::entity::Entity;
+
+/// The first player's entity, in whichever dimension it is in.
+fn player_of(run: &mut Run) -> mc_core::entity::PlayerEntity {
+    let eid = run.server.net().players[run.idx].eid;
+    if let Some(Entity::Player(p)) = run.server.world.entity_map.get(&eid) {
+        return (**p).clone();
+    }
+    run.server.with_nether(|w| match w.entity_map.get(&eid) {
+        Some(Entity::Player(p)) => (**p).clone(),
+        _ => panic!("the player is in neither world"),
+    })
+}
+
+#[test]
+fn portaldeath_matches_oracle() {
+    let mut run = start("worldportaldeath.golden");
+    run.server.world.spawn_animals = true;
+    // the probe turns the gamerule doMobSpawning off before the first tick
+    run.server.world.do_mob_spawning = false;
+    let seed = run.records.iter().find(|r| r.op == "itemrandom").expect("the pinned seed").v(0).l();
+    run.server.world.item_random = Some(mc_jvm::JavaRandom::new(seed));
+    let nether_random = run.records.iter().find(|r| r.op == "netherrandom").expect("netherrandom").v(0).l();
+    run.server.enable_nether(3, nether_random, TICK_LCG, TICK_SOUND_COOLDOWN);
+    for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
+        run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
+    }
+    compare(&mut run, 0, &[]);
+    let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
+    assert_eq!(ticks, 160);
+    let states: Vec<_> = run.records.iter().filter(|r| r.op == "pstate").cloned().collect();
+    assert_eq!(states.len(), 160);
+    let mut total = 0usize;
+    let mut in_nether = 0;
+    #[allow(clippy::needless_range_loop)]
+    for k in 0..ticks {
+        let t = k as i32 + 1;
+        if t == 2 {
+            // the iron-free part of the probe's tick 2: flint and steel in the first slot
+            let eid = run.server.net().players[run.idx].eid;
+            if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
+                p.inventory.items[0] = Some(mc_core::item::ItemStack::new(259, 1, 0));
+                p.inventory.items[1] = Some(mc_core::item::ItemStack::new(276, 1, 0));
+            }
+        }
+        if t == 123 {
+            // the void takes 100 from the player in the Nether (between ticks 122 and 123)
+            let idx = run.idx;
+            assert!(run.server.damage_player_at(idx, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0), "the damage is taken");
+        }
+        // the zombie pigman the probe makes in the Nether (not initialized)
+        for r in run.records.iter().filter(|r| r.op == "nmob" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            assert_eq!(r.v(1).i(), 57);
+            let (x, y, z, yaw) = (r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
+            run.server.world_edit_in_at(-1, t, |w| {
+                let mut m = w.new_animal(mc_core::entity::MobKind::ZombiePigman, x, y, z);
+                mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+                assert!(w.add_entity(Entity::PathMob(m)));
+            });
+        }
+        for r in run.records.iter().filter(|r| r.op == "setb" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i());
+        }
+        set_identities(&mut run, k);
+        // the identity hashes of the Nether's ticking chunks, as the original had them
+        let order = run.records.iter().find(|r| r.op == "ntickorder" && r.v(0).i() == t).cloned();
+        run.server.with_nether(|w| {
+            w.identity_override = Some(match &order {
+                Some(o) => (0..(o.tokens.len() - 1) / 3).map(|j| ((o.v(1 + 3 * j).i(), o.v(2 + 3 * j).i()), o.v(3 + 3 * j).i())).collect(),
+                None => Default::default(),
+            })
+        });
+        run.server.tick();
+        // the Nether around the arrival, block for block (a debugging record of ticks 97 and 98)
+        let mut bad: Vec<(i32, i32, usize, usize, usize)> = Vec::new();
+        for r in run.records.iter().filter(|r| r.op == "ndump" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (cx, cz) = (r.v(1).i(), r.v(2).i());
+            let (blocks, meta, light) = (r.bytes(3).to_vec(), r.bytes(4).to_vec(), r.bytes(5).to_vec());
+            run.server.with_nether(|w| {
+                let (mut nb, mut nm, mut nl) = (0, 0, 0);
+                for x in 0..16 {
+                    for z in 0..16 {
+                        for y in 0..128 {
+                            let i = (x * 16 + z) * 128 + y;
+                            let (wx, wz) = (cx * 16 + x as i32, cz * 16 + z as i32);
+                            let nib = |a: &Vec<u8>| if i % 2 == 0 { a[i / 2] >> 4 } else { a[i / 2] & 15 } as i32;
+                            let got = (w.get_block(wx, y as i32, wz), w.get_block_metadata(wx, y as i32, wz), w.get_light(mc_core::world::LightType::Block, wx, y as i32, wz));
+                            let want = (blocks[i] as i32, nib(&meta), nib(&light));
+                            if got != want {
+                                if nb + nm + nl < 4 {
+                                    eprintln!("nether chunk {cx},{cz} at {wx},{y},{wz}: vanilla (block, meta, light) {want:?}, port {got:?}");
+                                }
+                                nb += (got.0 != want.0) as usize;
+                                nm += (got.1 != want.1) as usize;
+                                nl += (got.2 != want.2) as usize;
+                            }
+                        }
+                    }
+                }
+                if nb + nm + nl > 0 {
+                    bad.push((cx, cz, nb, nm, nl));
+                }
+            });
+        }
+        assert!(bad.is_empty(), "tick {t}: Nether chunks differ (chunk x, z, blocks, metadata, light): {bad:?}");
+        check_world(&mut run, k);
+        compare_estates(&run.records, &run.server.world, t);
+        // the Nether: Random, scheduled ticks, randomTickLCG, entities
+        if let Some(s) = run.records.iter().find(|r| r.op == "ntickstate" && r.v(0).i() == t).cloned() {
+            run.server.with_nether(|w| {
+                assert_eq!(w.scheduled_ticks().count() as i32, s.v(2).i(), "tick {t}: the Nether's pending scheduled ticks");
+                assert_eq!(w.random.internal_seed(), s.v(1).l(), "tick {t}: the Nether's World.random");
+                assert_eq!(w.random_tick_lcg, s.v(3).i(), "tick {t}: the Nether's randomTickLCG");
+                compare_estates_op(&run.records, w, t, "nestate");
+            });
+        }
+        compare(&mut run, t, &[]);
+        let p = player_of(&mut run);
+        if p.base.dimension == -1 {
+            in_nether += 1;
+        }
+        // (the probe's own player object is the dead one after the respawn at tick 142: its state is not the new player's)
+        if t < 142 {
+        let s = &states[k];
+        let have: Vec<u64> = vec![
+            p.base.x.to_bits(),
+            p.base.y.to_bits(),
+            p.base.z.to_bits(),
+            p.base.yaw.to_bits() as u64,
+            p.living.pitch.to_bits() as u64,
+            p.base.velocity_x.to_bits(),
+            p.base.velocity_y.to_bits(),
+            p.base.velocity_z.to_bits(),
+            p.base.fall_distance.to_bits() as u64,
+            p.base.on_ground as u64,
+            p.living.health.to_bits() as u64,
+            p.food_level as u64,
+            p.saturation.to_bits() as u64,
+            p.exhaustion.to_bits() as u64,
+        ];
+        let want: Vec<u64> = vec![
+            s.v(1).d_bits(),
+            s.v(2).d_bits(),
+            s.v(3).d_bits(),
+            s.v(4).f_bits() as u64,
+            s.v(5).f_bits() as u64,
+            s.v(7).d_bits(),
+            s.v(8).d_bits(),
+            s.v(9).d_bits(),
+            s.v(10).f_bits() as u64,
+            s.v(11).z() as u64,
+            s.v(12).f_bits() as u64,
+            s.v(13).i() as u64,
+            s.v(14).f_bits() as u64,
+            s.v(15).f_bits() as u64,
+        ];
+        let names = ["x", "y", "z", "yaw", "pitch", "vx", "vy", "vz", "fall", "onGround", "health", "food", "saturation", "exhaustion"];
+        for i in 0..have.len() {
+            assert_eq!(have[i], want[i], "tick {t}: the player state field {} (f32 / f64 as raw bits)", names[i]);
+        }
+        }
+        total += want_for(&run.records, t).len();
+    }
+    assert!(in_nether > 40, "the player spent {in_nether} ticks in the Nether");
+    eprintln!("portaldeath: {total} packets in {ticks} ticks identical ({in_nether} ticks in the Nether)");
+}

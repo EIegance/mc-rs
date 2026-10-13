@@ -764,7 +764,8 @@ impl Server {
 
     /// The player `idx` takes damage between ticks (logged at `tick`), as `takeDamage` from outside the tick.
     pub fn damage_player_at(&mut self, idx: usize, tick: i32, source: mc_core::world::mining::PlayerDamage, amount: f32) -> bool {
-        self.with_net(|net, world| {
+        let dim = self.net().players[idx].dim;
+        self.with_net_in(dim, |net, world| {
             net.log_tick = Some(tick);
             let eid = net.players[idx].eid;
             let r = handler::with_player(world, eid, |w, p| w.player_take_damage(p, source, amount));
