@@ -135,6 +135,7 @@ Each hazard: how we handle it, and the test that guards it. "Planned" = not yet 
 | Vehicles: minecarts, boats, riding pigs and horses (D160) | `mc_core::world::{vehicles, boats, pig_ride, horse_ride}` | 6 suites | **identical** on both connections |
 | Paintings, item frames, anvils, ender chests, beacons, flower pots (D164) | `mc_core::{anvil, world::{hanging, anvil, beacon}}` | 6 suites | **identical** on both connections |
 | The End: portals, dimension, crystals, the dragon, the exit (D163) | `mc_core::world::{the_end, dragon}` | 5 suites + `check_end_export.py` | **identical**; original re-saves the port's End unchanged |
+| Dispenser behaviours, spawn eggs, xp bottles, fireworks, fire charges (D165) | `mc_core::world::{dispense, spawn_eggs}` | `worlddispense`, `worlduseitems` | **identical** on both connections |
 | Client survival mining: break progress, crack overlay, drops, pickup (D130) | client `mining` over `mc_core::world::mining` | unit tests (break ticks), screenshots | server half oracle-tested (packet 14); client timing by unit tests |
 | Client container screens: crafting table, chest, furnace, dispenser, hopper (D129) | client `container_screens` over `mc_core::menu` | screenshots + unit tests (layout, click mapping) | layout matches by eye; no pixel diff |
 | Dispenser, dropper and hopper menus (D124) | `mc_core::{menu, world::hoppers}`, `mc_server::menu_net` | `worlddispensers2` (200 ticks, entity states) | **identical** on both connections; mutants pending |
