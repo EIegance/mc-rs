@@ -25,6 +25,8 @@ pub(super) struct AnimalCtx {
     pub tame: crate::entity::TameState,
     /// A villager's state.
     pub vil: crate::village::VillagerState,
+    /// A witch's `isAggressive()` (drinking).
+    pub witch_aggressive: bool,
 }
 
 impl AnimalCtx {
@@ -400,14 +402,14 @@ impl World {
                 return false;
             }
             let d = amount - l.last_damage_taken;
-            Self::living_apply_damage(l, d, bypasses_armor);
+            Self::living_apply_damage(l, d, bypasses_armor, attacker.is_some_and(|a| a.id == e.id));
             l.last_damage_taken = amount;
             fresh = false;
         } else {
             l.last_damage_taken = amount;
             l.prev_health = l.health;
             l.invulnerable_timer = 20;
-            Self::living_apply_damage(l, amount, bypasses_armor);
+            Self::living_apply_damage(l, amount, bypasses_armor, attacker.is_some_and(|a| a.id == e.id));
             l.damaged_timer = 10;
             l.damaged_time = 10;
         }
@@ -626,7 +628,7 @@ impl World {
 
     /// `LivingEntity.applyDamage`: armor (bypassed), no effects; enchantment protection 0 (its static Random's
     /// `nextInt(1)` is drawn - unobservable, not modelled); absorption first, then health (clamped).
-    fn living_apply_damage(l: &mut LivingBase, mut damage: f32, bypasses_armor: bool) {
+    fn living_apply_damage(l: &mut LivingBase, mut damage: f32, bypasses_armor: bool, from_self: bool) {
         if !bypasses_armor {
             // getDamageAfterArmor: (25 - armor) / 25 (no armor items to damage)
             let f = damage * (25 - l.armor) as f32;
@@ -636,6 +638,16 @@ impl World {
             damage = 0.0;
         } else {
             // modifyProtection: no armor, 0
+        }
+        // WitchEntity.getDamageAfterEffectsAndEnchantments: its own damage is 0, magic damage 0.15 times
+        let magic = std::mem::take(&mut l.damage_magic);
+        if l.is_witch {
+            if from_self {
+                damage = 0.0;
+            }
+            if magic {
+                damage = (damage as f64 * 0.15) as f32;
+            }
         }
         let rest = (damage - l.absorption).max(0.0);
         l.absorption = (l.absorption - (damage - rest)).max(0.0);
@@ -1723,6 +1735,9 @@ impl World {
         if kind == MobKind::Villager {
             living.is_villager = true;
         }
+        if kind == MobKind::Witch {
+            living.is_witch = true;
+        }
         if kind == MobKind::Wolf {
             // WolfEntity: getEyeHeight() = height * 0.8F; takeDamage resets the sit goal and halves foreign damage
             living.eye_factor = 0.8f32;
@@ -1841,7 +1856,14 @@ impl World {
             ],
             // the spider uses the old AI: no goals
             MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze | MobKind::EnderDragon => Vec::new(),
-            MobKind::Witch | MobKind::Ocelot => panic!("a witch or an ocelot is not ported yet"),
+            MobKind::Witch => vec![
+                (1, Goal::Swim),
+                (2, Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: 1.0, seen_target_ticks: 0, min_cooldown: 60, max_cooldown: 60, attack_range: 10.0 }),
+                (2, wander(1.0)),
+                (3, Goal::LookAtPlayer { range: 8.0, target: None, look_time: 0 }),
+                (3, look_around()),
+            ],
+            MobKind::Ocelot => panic!("an ocelot is not ported yet"),
             MobKind::IronGolem => vec![
                 (1, melee(None, 1.0, true)),
                 (2, Goal::MoveTowardsTarget { speed: 0.9, max_distance: 32.0, target: None, pos: (0.0, 0.0, 0.0) }),
@@ -1918,6 +1940,7 @@ impl World {
             MobKind::Zombie => vec![(1, revenge(true)), (2, active(TargetKind::Player, true)), (2, active(TargetKind::Villager, false))],
             MobKind::Skeleton => vec![(1, revenge(false)), (2, active(TargetKind::Player, true))],
             MobKind::Creeper => vec![(1, active(TargetKind::Player, true)), (2, revenge(false))],
+            MobKind::Witch => vec![(1, revenge(false)), (2, active(TargetKind::Player, true))],
             MobKind::IronGolem => vec![
                 (1, TargetGoal::TrackIronGolem { target: None, time_without_visibility: 0, nav_flag: 0, nav_cooldown: 0 }),
                 (2, revenge(false)),
@@ -2123,6 +2146,11 @@ impl World {
                 self.zombie_mob_tick_head_ex(&mut c.base, &mut c.living, false, true);
             }
             MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish => self.zombie_mob_tick_head(&mut c.base, &mut c.living, false),
+            // WitchEntity.mobTick, then MonsterEntity.mobTick
+            MobKind::Witch => {
+                self.witch_mob_tick(c);
+                self.zombie_mob_tick_head(&mut c.base, &mut c.living, false);
+            }
             MobKind::Enderman => {
                 // EndermanEntity.mobTick, then MonsterEntity.mobTick
                 self.enderman_mob_tick(&mut c.base, &mut c.living, &mut c.mob, &mut c.ender);
@@ -2149,7 +2177,8 @@ impl World {
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
             return;
         }
-        let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, pigman, ghast, blaze, tame, vil, silverfish_delay, .. } = c;
+        let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, pigman, ghast, blaze, tame, vil, silverfish_delay, witch, .. } = c;
+        let witch_aggressive = &witch.aggressive;
         self.living_mob_tick(base, living, |w, e, l| {
             if l.water_mob {
                 // SquidEntity.aiTick (ending with checkDespawn), then headYaw = yaw
@@ -2180,7 +2209,7 @@ impl World {
                     _ => None,
                 }).expect("a sheep eats grass");
             }
-            let mut ax = AnimalCtx { kind, age: *age, in_love: *in_love, attack_target: None, safe_fall: 3, tame: tame.clone(), vil: vil.clone() };
+            let mut ax = AnimalCtx { kind, age: *age, in_love: *in_love, attack_target: None, safe_fall: 3, tame: tame.clone(), vil: vil.clone(), witch_aggressive: *witch_aggressive };
             w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, targets, &mut ax);
             *age = ax.age;
             *in_love = ax.in_love;
@@ -2219,7 +2248,7 @@ impl World {
             self.slime_landing(b, l, s, slime_was_on_ground);
             return;
         }
-        if matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Enderman | MobKind::Blaze) {
+        if matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Enderman | MobKind::Blaze) {
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
             // MonsterEntity.tick: peaceful removes monsters
             if self.difficulty == 0 {
@@ -2764,6 +2793,8 @@ impl World {
                         let power = f.max(0.1f32).min(1.0f32);
                         if ax.kind == MobKind::SnowGolem {
                             self.snow_golem_ranged_attack(e, l, t);
+                        } else if ax.kind == MobKind::Witch {
+                            self.witch_ranged_attack(e, l, ax.witch_aggressive, t);
                         } else {
                             self.skeleton_ranged_attack(e, l, t, power);
                         }

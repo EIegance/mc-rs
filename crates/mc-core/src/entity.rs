@@ -1919,6 +1919,10 @@ pub struct LivingBase {
     pub speed_dirty: bool,
     /// The maximum health attribute changed since the tracker last sent it (a wolf being tamed).
     pub max_health_dirty: bool,
+    /// `WitchEntity`: damage from itself is 0 and magic damage 0.15 times (`getDamageAfterEffectsAndEnchantments`); the two
+    /// flags describe the damage being taken (set by its source, cleared when it is applied).
+    pub is_witch: bool,
+    pub damage_magic: bool,
     /// The maximum health attribute's base when it has modifiers (a leader zombie's "Leader zombie bonus"), and those
     /// modifiers; `max_health` is the computed value.
     pub health_base: Option<f64>,
@@ -2159,6 +2163,8 @@ impl LivingBase {
             speed_mods: Vec::new(),
             speed_dirty: false,
             max_health_dirty: false,
+            is_witch: false,
+            damage_magic: false,
             health_base: None,
             health_mods: Vec::new(),
             kb_resist: 0.0,

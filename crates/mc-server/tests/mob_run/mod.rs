@@ -109,7 +109,7 @@ pub fn run(file: &str, opts: Opts) {
     let mut villagers: Vec<u64> = Vec::new();
     let mut zvils: Vec<u64> = Vec::new();
     let mut last_mob: u64 = 0;
-    let ops = ["wfill", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget"];
+    let ops = ["wfill", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget"];
     #[allow(clippy::needless_range_loop)]
     for k in 0..limit {
         let t = k as i32 + 1;
@@ -152,6 +152,15 @@ pub fn run(file: &str, opts: Opts) {
                 "vilbaby" => {
                     let id = villagers[r.v(1).i() as usize];
                     run.server.world_edit_at(t, |w| w.entity_set_breeding_age(id, -24000));
+                }
+                "mfire" => {
+                    // Entity.setOnFireFor(seconds)
+                    let (nid, seconds) = (r.v(1).i(), r.v(2).i());
+                    let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the entity");
+                    let b = run.server.world.entity_map.get_mut(&id).expect("the entity").base_mut();
+                    if b.on_fire_timer < seconds * 20 {
+                        b.on_fire_timer = seconds * 20;
+                    }
                 }
                 "wspawner" => {
                     // a spawner block with its fields set through readNbt (D172: ScenarioCavespider.spawner)

@@ -433,6 +433,7 @@ impl World {
                         }
                         POISON => {
                             if l.health > 1.0f32 {
+                                l.damage_magic = true;
                                 Self::living_take_damage(self, e, l, 1.0f32, true, false, roosting.as_deref_mut());
                             }
                         }
@@ -444,6 +445,7 @@ impl World {
                         6 | 7 => match instant_action(inst.id, l.is_undead(), inst.amplifier) {
                             Some((true, a)) => Self::living_heal(l, a),
                             Some((false, a)) => {
+                                l.damage_magic = true;
                                 Self::living_take_damage(self, e, l, a, true, false, roosting.as_deref_mut());
                             }
                             None => {}

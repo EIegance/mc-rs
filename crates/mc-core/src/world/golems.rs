@@ -234,7 +234,7 @@ impl World {
     /// does).
     pub(super) fn pathmob_take_damage_src(&mut self, m: &mut PathMob, attacker: Attacker, amount: f32, bypasses_armor: bool) -> bool {
         match m.kind {
-            MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Creeper | MobKind::Blaze => {
+            MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Creeper | MobKind::Blaze => {
                 Self::silverfish_hurt(m);
                 let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker));
                 if hit {

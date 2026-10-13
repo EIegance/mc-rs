@@ -84,6 +84,7 @@ mod anvil;
 mod reinforce;
 mod silverfish;
 mod mob_spawner;
+mod witch;
 mod beacon;
 mod pig_ride;
 mod horse_ride;
