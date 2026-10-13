@@ -36,6 +36,7 @@ import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.WorldSettings;
 import net.minecraft.world.chunk.WorldChunk;
+import net.minecraft.world.chunk.storage.io.ChunkIo;
 import net.minecraft.world.gen.WorldGeneratorType;
 import oracle.Names;
 
@@ -362,9 +363,20 @@ public final class SceneShot extends Minecraft {
             }
         }
         cw.write("# size " + w + "x" + h + " tick " + ticksInWorld + " paused-at " + pausedAt + "\n");
+        // the camera as resolved ("spawn+N" keys): the Rust side pins the same eye
+        cw.write("# camera " + scene.getProperty("x") + " " + scene.getProperty("y") + " " + scene.getProperty("z") + "\n");
         cw.close();
         writeAtlas(new File(out.getParentFile(), "atlas.txt"));
-        System.out.println("SceneShot: saved " + out + " (" + w + "x" + h + ", " + count + " chunks, tick " + ticksInWorld + ")");
+        // the pause queued every chunk for the File IO Thread, which writes one chunk per 10 ms (ChunkIo.runTasks)
+        // and dies with the JVM: wait for the queue to drain, or the save lacks most of the chunks of the frame
+        Class<?> io = ChunkIo.class;
+        Object instance = Names.field(io, "INSTANCE").get(null);
+        java.lang.reflect.Method wait = Names.method(io, "waitUntilFinished");
+        wait.setAccessible(true);
+        long t0 = System.currentTimeMillis();
+        wait.invoke(instance);
+        System.out.println("SceneShot: saved " + out + " (" + w + "x" + h + ", " + count + " chunks, tick " + ticksInWorld
+            + ", chunk writes drained in " + (System.currentTimeMillis() - t0) + " ms)");
     }
 
     /** The stitched block atlas: "size W H", then "name x y w h frames" per sprite (sorted by name). */
