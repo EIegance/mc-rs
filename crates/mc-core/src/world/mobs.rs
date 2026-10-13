@@ -1040,8 +1040,10 @@ impl World {
         }
         for op in damage {
             if op == crate::entity::HazardOp::Portal {
-                // PortalBlock.onEntityCollision on a mob: its baseTick would change its dimension
-                panic!("a mob touching a nether portal is not ported");
+                // PortalBlock.onEntityCollision on a mob: with the cooldown running it is renewed; without, the mob is in the
+                // portal and its next base tick would change its dimension (not ported: see `living_base_tick`)
+                e.on_portal_collision(l.last_x, l.last_z);
+                continue;
             }
             Self::living_take_damage(self, e, l, 1.0, false, false, None);
         }

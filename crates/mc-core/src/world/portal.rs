@@ -444,6 +444,24 @@ impl World {
         true
     }
 
+    /// `SpawnEggItem.spawnEntity(world, 57, x, y, z)` then `portalCooldown = getPortalCooldown()` (a portal's pigman): the mob
+    /// is constructed, placed with a `World.random` yaw (`wrapDegrees(nextFloat() * 360)`; head and body follow it),
+    /// initialized, added, and says something.
+    fn portal_spawn_pigman(&mut self, x: f64, y: f64, z: f64) {
+        let mut m = self.new_animal(crate::entity::MobKind::ZombiePigman, x, y, z);
+        let yaw = crate::math_helper::wrap_degrees_f(self.random.next_float() * 360.0f32);
+        Self::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+        m.living.head_yaw = m.base.yaw;
+        m.living.body_yaw = m.base.yaw;
+        self.initialize_mob(&mut m);
+        m.base.portal_cooldown = m.base.portal_cooldown_len();
+        // playAmbientSound: its pitch from the mob's own Random
+        let pitch = Self::living_sound_pitch(&mut m.living);
+        let base = m.base.clone();
+        self.add_entity(crate::entity::Entity::PathMob(m));
+        self.living_sound(&base, "mob.zombiepig.zpig", 1.0f32, pitch);
+    }
+
     /// `PortalBlock.tick(world, x, y, z, random)` (`World.random`): in a natural dimension (the overworld) a random
     /// draw below the difficulty spawns a zombie pigman on the surface below (not ported).
     pub(super) fn portal_tick(&mut self, x: i32, y: i32, z: i32) {
@@ -454,7 +472,7 @@ impl World {
                 yy -= 1;
             }
             if yy > 0 && !self.is_solid_block(x, yy + 1, z) {
-                panic!("a zombie pigman spawned by a nether portal is not ported");
+                self.portal_spawn_pigman(x as f64 + 0.5, yy as f64 + 1.1, z as f64 + 0.5);
             }
         }
     }

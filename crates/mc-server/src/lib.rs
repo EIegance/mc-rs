@@ -478,7 +478,8 @@ impl Net {
 
     /// `PlayerManager.saveAll()`.
     pub fn save_all_players(&self, world: &World) {
-        for p in &self.players {
+        // (each player's entity is in its dimension's world: the one given)
+        for p in self.players.iter().filter(|p| p.dim == world.dimension) {
             self.save_player(world, p.eid, &p.name);
         }
     }
@@ -808,7 +809,14 @@ impl Server {
 
     /// `PlayerManager.saveAll()`.
     pub fn save_players(&mut self) {
-        self.with_net(|net, world| net.save_all_players(world));
+        self.with_net(|net, world| {
+            net.save_all_players(world);
+            if net.has_other_dimension() {
+                net.swap_world(world);
+                net.save_all_players(world);
+                net.swap_world(world);
+            }
+        });
     }
 
     /// The connection of player `idx` was lost (between ticks; its packets are logged at `tick`). Later players move

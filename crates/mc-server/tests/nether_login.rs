@@ -36,6 +36,12 @@ fn a_player_saved_in_the_nether_logs_in_there() {
         server.tick();
     }
     assert!(server.with_nether(|w| w.loaded_chunk_count() > 0));
+    // a save while the player is in the Nether writes its file there
+    let _ = std::fs::remove_file(dir.join("players").join("alice.dat"));
+    server.save_players();
+    let bytes = std::fs::read(dir.join("players").join("alice.dat")).unwrap();
+    let root = mc_core::nbt::read_compressed(&bytes).unwrap().compound;
+    assert_eq!(root.get_int("Dimension").unwrap(), -1);
     // dying there: the respawn (the client's status 1) puts a new player in the overworld
     assert!(server.damage_player_at(idx, 41, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0));
     for _ in 0..5 {
