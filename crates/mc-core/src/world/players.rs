@@ -158,6 +158,7 @@ impl World {
             spawn_point: None,
             respawn_forced: false,
             tracker: Default::default(),
+            ender_items: vec![None; 27],
         }
     }
 

@@ -40,6 +40,15 @@ impl ChestBlockEntity {
     }
 }
 
+/// `EnderChestBlockEntity`: the lid (`animationProgress`, `lastAnimationProgress`), `viewerCount` and `ticks`.
+#[derive(Clone, Debug, Default)]
+pub struct EnderChestBlockEntity {
+    pub progress: f32,
+    pub last_progress: f32,
+    pub viewers: i32,
+    pub ticks: i32,
+}
+
 /// `MobSpawner` (the spawner logic of `MobSpawnerBlockEntity`) with its defaults; spawn potentials and the next
 /// entry are not ported (dungeons never set them).
 #[derive(Clone, Debug)]
@@ -208,8 +217,9 @@ pub enum BlockEntity {
     Comparator(i32),
     /// `EnchantingTableBlockEntity`.
     EnchantTable(Option<JString>),
-    /// `EnderChestBlockEntity`, `DaylightDetectorBlockEntity` ("DLDetector"), `EndPortalBlockEntity` ("Airportal").
-    EnderChest,
+    /// `EnderChestBlockEntity`: the lid and the viewers (the items are the players').
+    EnderChest(EnderChestBlockEntity),
+    /// `DaylightDetectorBlockEntity` ("DLDetector"), `EndPortalBlockEntity` ("Airportal").
     DaylightDetector,
     EndPortal,
     /// `JukeboxBlock.JukeboxBlockEntity` ("RecordPlayer").
@@ -257,7 +267,7 @@ impl BlockEntity {
             137 => Some(BlockEntity::Command { command: JString::new(), success_count: 0, name: JString::from("@") }),
             149 | 150 => Some(BlockEntity::Comparator(0)),
             116 => Some(BlockEntity::EnchantTable(None)),
-            130 => Some(BlockEntity::EnderChest),
+            130 => Some(BlockEntity::EnderChest(EnderChestBlockEntity::default())),
             151 => Some(BlockEntity::DaylightDetector),
             119 => Some(BlockEntity::EndPortal),
             84 => Some(BlockEntity::RecordPlayer(None)),
@@ -284,7 +294,7 @@ impl BlockEntity {
             BlockEntity::Command { .. } => "Control",
             BlockEntity::Comparator(_) => "Comparator",
             BlockEntity::EnchantTable(_) => "EnchantTable",
-            BlockEntity::EnderChest => "EnderChest",
+            BlockEntity::EnderChest(_) => "EnderChest",
             BlockEntity::DaylightDetector => "DLDetector",
             BlockEntity::EndPortal => "Airportal",
             BlockEntity::RecordPlayer(_) => "RecordPlayer",
@@ -333,7 +343,7 @@ impl BlockEntity {
                     }
                 }
             }
-            BlockEntity::EnderChest | BlockEntity::DaylightDetector | BlockEntity::EndPortal => {}
+            BlockEntity::EnderChest(_) | BlockEntity::DaylightDetector | BlockEntity::EndPortal => {}
             BlockEntity::RecordPlayer(record) => {
                 if let Some(r) = record {
                     let mut item = NbtCompound::new();

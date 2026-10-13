@@ -49,8 +49,8 @@ impl Net {
             world.players.remove(k);
             world.player_ids.remove(k);
         }
-        let (game_mode, old_spawn, old_forced) = match world.remove_entity_now(old) {
-            Some(Entity::Player(p)) => (p.game_mode, p.spawn_point, p.respawn_forced),
+        let (game_mode, old_spawn, old_forced, ender_items) = match world.remove_entity_now(old) {
+            Some(Entity::Player(p)) => (p.game_mode, p.spawn_point, p.respawn_forced, p.ender_items.clone()),
             _ => unreachable!("the dead player's entity"),
         };
         // PlayerManager.respawn(player, 0, ..): the new player lives in the overworld, wherever the old one died
@@ -64,6 +64,7 @@ impl Net {
         let mut p = world.new_server_player(&name, spawn, self.spawn_protection, 0);
         // copyFrom(player, false): keepInventory is off (the ender chest only); lastSentXp, lastHealth, lastHungerLevel
         // reset; the removed-entity list carries over (it is the connection's here)
+        p.ender_items = ender_items;
         sp.last_sent_xp = -1;
         sp.last_health = -1.0;
         sp.last_hunger = -1;

@@ -397,6 +397,8 @@ pub enum BlockUse {
     OpenEnchantTable(i32, i32, i32, Option<mc_jvm::JString>),
     /// `BrewingStandBlock.use`: true, `openBrewingStandMenu(blockEntity)`.
     OpenBrewingStand(i32, i32, i32),
+    /// `EnderChestBlock.use`: true, `openChestMenu(player.getEnderChestInventory())` with this chest as its block entity.
+    OpenEnderChest(i32, i32, i32),
 }
 
 /// The block item ids `BlockItem.useOn` places (D135 part I): the blocks whose classes override none of
@@ -406,7 +408,7 @@ pub enum BlockUse {
 /// grass (`PlantBlock.canBePlaced`: grass, dirt or farmland below) and carpets (`CarpetBlock.canBePlaced`: not air
 /// below) have their support checked in `can_place`. Not here (part II): logs, leaves, slabs, stairs, torches, the
 /// cauldron (118: its collision box is not ported, `collision_box` panics), ...
-const PLACEABLE_ITEMS: [i32; 116] = [
+const PLACEABLE_ITEMS: [i32; 117] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 24, 30, 31, 35, 37, 38, 41, 42, 45, 46, 47, 48,
     49, 56, 57, 58, 60, 73, 74, 79, 80, 82, 85, 87, 88, 89, 97, 98, 99, 100, 101, 102, 103, 110, 112, 113, 121, 122, 123,
     124, 129, 132, 133, 139, 152, 153, 159, 171, 172, 173,
@@ -418,6 +420,8 @@ const PLACEABLE_ITEMS: [i32; 116] = [
     32, 39, 40, 81, 78, 106, 111, 27, 28, 66, 157,
     // LeavesItem: the damage | 4 (no decay)
     18,
+    // ender chests (D164)
+    130,
 ];
 
 /// Whether `block_item_use_on` places the block item `id` (the set above).
@@ -567,6 +571,9 @@ impl World {
                     Some(inv) => BlockUse::OpenChest(inv),
                     None => BlockUse::Used,
                 };
+            }
+            if b.class == "EnderChestBlock" {
+                return if self.ender_chest_use(x, y, z) { BlockUse::OpenEnderChest(x, y, z) } else { BlockUse::Used };
             }
             if USABLE.contains(&b.class) {
                 panic!("using a {} is not ported", b.class);
@@ -950,6 +957,16 @@ impl World {
                     self.set_block_metadata(x, y, z, 4, 2);
                 }
                 assert!(stack.nbt.is_none(), "a named furnace is not ported");
+            }
+            // EnderChestBlock.onPlaced: the facing from the player
+            130 => {
+                let f = match quarter & 3 {
+                    0 => 2,
+                    1 => 5,
+                    2 => 3,
+                    _ => 4,
+                };
+                self.set_block_metadata(x, y, z, f, 2);
             }
             // ChestBlock.onPlaced: the facing from the player, and the partner's when it is next to this one
             54 | 146 => {

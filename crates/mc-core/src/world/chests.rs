@@ -283,3 +283,86 @@ impl World {
         }
     }
 }
+
+impl World {
+    fn ender_entity(&mut self, x: i32, y: i32, z: i32) -> Option<&mut crate::block_entity::EnderChestBlockEntity> {
+        match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::EnderChest(c)) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// `EnderChestBlock.use(...)`: true; with a block entity and no solid block above, the player's ender chest opens.
+    pub(super) fn ender_chest_use(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if self.ender_entity(x, y, z).is_none() {
+            return false;
+        }
+        !self.is_solid_block(x, y + 1, z)
+    }
+
+    /// `EnderChestBlockEntity.tick()`: every 20 ticks the viewer count goes out as a block event; the lid opens and
+    /// closes by a tenth per tick, with its sounds.
+    pub(super) fn ender_chest_tick(&mut self, x: i32, y: i32, z: i32) {
+        let Some(c) = self.ender_entity(x, y, z) else { return };
+        c.ticks = c.ticks.wrapping_add(1);
+        let event = c.ticks % 20 * 4 == 0;
+        let viewers = c.viewers;
+        if event {
+            self.add_block_event(x, y, z, 130, 1, viewers);
+        }
+        let c = self.ender_entity(x, y, z).unwrap();
+        c.last_progress = c.progress;
+        let (viewers, progress) = (c.viewers, c.progress);
+        let (sx, sy, sz) = (x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5);
+        if viewers > 0 && progress == 0.0f32 {
+            let pitch = self.random.next_float() * 0.1f32 + 0.9f32;
+            self.entity_notify(EntityEvent::Sound { name: "random.chestopen", x: sx, y: sy, z: sz, volume: 0.5f32, pitch, except: None });
+        }
+        if viewers == 0 && progress > 0.0f32 || viewers > 0 && progress < 1.0f32 {
+            let before = progress;
+            let c = self.ender_entity(x, y, z).unwrap();
+            if viewers > 0 {
+                c.progress += 0.1f32;
+            } else {
+                c.progress -= 0.1f32;
+            }
+            if c.progress > 1.0f32 {
+                c.progress = 1.0f32;
+            }
+            let now = c.progress;
+            if now < 0.5f32 && before >= 0.5f32 {
+                let pitch = self.random.next_float() * 0.1f32 + 0.9f32;
+                self.entity_notify(EntityEvent::Sound { name: "random.chestclosed", x: sx, y: sy, z: sz, volume: 0.5f32, pitch, except: None });
+            }
+            let c = self.ender_entity(x, y, z).unwrap();
+            if c.progress < 0.0f32 {
+                c.progress = 0.0f32;
+            }
+        }
+    }
+
+    /// `EnderChestBlockEntity.doEvent(type, data)`: type 1 sets the viewer count.
+    pub(super) fn ender_chest_do_event(&mut self, x: i32, y: i32, z: i32, kind: i32, data: i32) -> bool {
+        if kind == 1 {
+            if let Some(c) = self.ender_entity(x, y, z) {
+                c.viewers = data;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `EnderChestBlockEntity.onOpen()` (`open`) / `onClose()`: the viewer count and its block event. The chest may be
+    /// gone by the time a menu closes (its entity object lived on in vanilla; the event is dropped by the block check).
+    pub fn ender_chest_viewer(&mut self, x: i32, y: i32, z: i32, open: bool) {
+        let Some(c) = self.ender_entity(x, y, z) else { return };
+        if open {
+            c.viewers += 1;
+        } else {
+            c.viewers -= 1;
+        }
+        let v = c.viewers;
+        self.add_block_event(x, y, z, 130, 1, v);
+    }
+}

@@ -29,6 +29,9 @@ pub enum MenuKind {
     /// `BrewingStandMenu` over the brewing stand at a block (three potion slots and the ingredient, kept in `grid`
     /// while a click runs).
     Brewing(i32, i32, i32),
+    /// `ChestMenu` over the player's ender chest inventory (27 slots, the player's `ender_items`, kept in `grid` while a
+    /// click runs) with the ender chest block at these coordinates as its current block entity.
+    EnderChest(i32, i32, i32),
 }
 
 /// `EnchantingTableMenu`'s fields besides the item slot: its own `Random` (`new Random()` in vanilla: the oracle pins it,
@@ -89,6 +92,7 @@ impl PlayerMenu {
             MenuKind::Hopper(..) => 5,
             MenuKind::Enchant(..) => 1,
             MenuKind::Brewing(..) => 4,
+            MenuKind::EnderChest(..) => 27,
         };
         Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default() }
     }
@@ -108,13 +112,13 @@ impl PlayerMenu {
         match &self.kind {
             MenuKind::Player => 9,
             MenuKind::CraftingTable(..) => 10,
-            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) => self.grid.len(),
+            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) => self.grid.len(),
         }
     }
 
     /// Slot 0 is a crafting result.
     pub fn has_result(&self) -> bool {
-        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..))
+        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..))
     }
 
     /// Slot 2 of a furnace menu (`FurnaceResultSlot`).
@@ -764,7 +768,7 @@ impl Menu<'_> {
             } else {
                 self.move_item_from_slot(slot, &mut st, 3, 39, false)
             }
-        } else if matches!(self.menu.kind, MenuKind::Chest(_) | MenuKind::Dispenser(..) | MenuKind::Hopper(..)) {
+        } else if matches!(self.menu.kind, MenuKind::Chest(_) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::EnderChest(..)) {
             // ChestMenu / DispenserMenu / HopperMenu.quickMoveItem: the container's slots to the player's (from the end),
             // the player's to the container
             if slot < n {

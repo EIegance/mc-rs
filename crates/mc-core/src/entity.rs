@@ -1441,6 +1441,8 @@ pub struct PlayerEntity {
     pub respawn_forced: bool,
     /// `getDamageTracker()`.
     pub tracker: DamageTracker,
+    /// `getEnderChestInventory()`: the 27 slots (`EnderItems` in the save data).
+    pub ender_items: Vec<Option<crate::item::ItemStack>>,
 }
 
 impl PlayerEntity {

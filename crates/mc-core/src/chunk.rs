@@ -755,7 +755,7 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
         }
         "Comparator" => BlockEntity::Comparator(get_int(t, "OutputSignal")?),
         "EnchantTable" => BlockEntity::EnchantTable(if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None }),
-        "EnderChest" => BlockEntity::EnderChest,
+        "EnderChest" => BlockEntity::EnderChest(Default::default()),
         "DLDetector" => BlockEntity::DaylightDetector,
         "Airportal" => BlockEntity::EndPortal,
         "RecordPlayer" => {

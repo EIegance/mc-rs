@@ -47,6 +47,7 @@ impl Kind {
             MenuKind::Trade(_) => Kind::Trade,
             MenuKind::Enchant(..) => Kind::Enchant,
             MenuKind::Brewing(..) => Kind::Brewing,
+            MenuKind::EnderChest(..) => Kind::Chest { rows: 3 },
         }
     }
 

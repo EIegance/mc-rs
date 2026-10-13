@@ -1125,7 +1125,17 @@ pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
     ab.put("flySpeed", Nbt::Float(a.fly_speed));
     ab.put("walkSpeed", Nbt::Float(a.walk_speed));
     n.put("abilities", Nbt::Compound(ab));
-    n.put("EnderItems", Nbt::List(NbtList::new()));
+    // EnderChestInventory.toNbt
+    let mut ender = NbtList::new();
+    for (i, s) in p.ender_items.iter().enumerate() {
+        if let Some(s) = s {
+            let mut c = NbtCompound::new();
+            c.put("Slot", Nbt::Byte(i as i8));
+            s.write_nbt(&mut c);
+            ender.add(Nbt::Compound(c));
+        }
+    }
+    n.put("EnderItems", Nbt::List(ender));
     // ServerPlayerEntity.writeCustomNbt
     n.put("playerGameType", Nbt::Int(p.game_mode));
     n
@@ -1172,6 +1182,21 @@ pub fn read_player(p: &mut crate::entity::PlayerEntity, n: &NbtCompound) -> Opti
     if n.contains("SpawnX") && n.contains("SpawnY") && n.contains("SpawnZ") {
         p.spawn_point = Some((get_int(n, "SpawnX").ok()?, get_int(n, "SpawnY").ok()?, get_int(n, "SpawnZ").ok()?));
         p.respawn_forced = get_boolean(n, "SpawnForced").ok()?;
+    }
+    // PlayerEntity.readCustomNbt: EnderChestInventory.readNbt (setItem caps a stack at the inventory's 64)
+    if n.contains("EnderItems") {
+        p.ender_items = vec![None; 27];
+        for e in &get_list(n, "EnderItems").ok()?.elements {
+            let Nbt::Compound(c) = e else { return None };
+            let slot = (get_byte(c, "Slot").ok()? as i32) & 255;
+            if (0..27).contains(&slot) {
+                let mut st = read_item_stack_pub(c).ok()?;
+                if let Some(s) = st.as_mut() {
+                    s.size = s.size.min(64);
+                }
+                p.ender_items[slot as usize] = st;
+            }
+        }
     }
     // HungerManager.readNbt (when foodLevel is there)
     if n.contains("foodLevel") {

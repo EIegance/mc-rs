@@ -167,6 +167,8 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         // OreBlock: nether quartz
         153 => Drop::Ore { item: 406, damage: 0, lapis: false, xp: Some((2, 5)) },
         // BrewingStandBlock / CauldronBlock.getDropItem: their items
+        // EnderChestBlock: 8 obsidian (getBaseDropCount 8)
+        130 => Drop::Count(8, 49),
         117 => Drop::Item(379, 0),
         118 => Drop::Item(380, 0),
         other => panic!("dropItems of block {other} not ported yet"),

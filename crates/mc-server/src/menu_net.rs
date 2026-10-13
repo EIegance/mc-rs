@@ -92,6 +92,11 @@ impl Net {
             if let Some(parts) = &chest {
                 menu.grid = w.chest_contents(parts);
             }
+            // an ender chest menu works on the player's own ender chest inventory
+            let ender = matches!(menu.kind, MenuKind::EnderChest(..));
+            if ender {
+                menu.grid = p.ender_items.clone();
+            }
             let furnace = if let MenuKind::Furnace(x, y, z) = menu.kind { Some((x, y, z)) } else { None };
             if let Some((x, y, z)) = furnace {
                 if let Some((items, ..)) = w.furnace_state(x, y, z) {
@@ -125,6 +130,9 @@ impl Net {
             if let Some(parts) = &chest {
                 let items = menu.grid.clone();
                 w.chest_store(parts, &items);
+            }
+            if ender {
+                p.ender_items = menu.grid.clone();
             }
             if let Some((x, y, z)) = furnace {
                 let items = menu.grid.clone();
@@ -279,6 +287,17 @@ impl Net {
         if let Some(parts) = parts {
             world.chest_viewer(&parts, false);
         }
+        // EnderChestInventory.onClose: the block entity's viewer count (-1) and its block event
+        let ender = match &world.entity_map[&eid] {
+            Entity::Player(p) => match p.open_menu.as_ref().map(|m| &m.kind) {
+                Some(MenuKind::EnderChest(x, y, z)) => Some((*x, *y, *z)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((x, y, z)) = ender {
+            world.ender_chest_viewer(x, y, z, false);
+        }
         self.leave_open_menu(world, idx);
     }
 
@@ -288,6 +307,9 @@ impl Net {
             if let MenuKind::Chest(inv) = &m.kind {
                 let parts = inv.parts.clone();
                 m.grid = world.chest_contents(&parts);
+            }
+            if let MenuKind::EnderChest(..) = m.kind {
+                m.grid = p.ender_items.clone();
             }
             if let MenuKind::Furnace(x, y, z) = m.kind {
                 if let Some((items, ..)) = world.furnace_state(x, y, z) {
@@ -551,6 +573,34 @@ impl Net {
         self.menu_update_listeners(world, idx);
     }
 
+    /// `ServerPlayerEntity.openChestMenu(player.getEnderChestInventory())` with the ender chest at `pos` as its current
+    /// block entity: as [`Net::open_chest`] (type 0, "container.enderchest", 27 slots); the chest's `onOpen` is the viewer
+    /// count and its block event.
+    pub(crate) fn open_ender_chest(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        if self.players[idx].open_id != 0 {
+            self.close_menu(world, idx);
+        }
+        let tick = self.ticks;
+        let sp = &mut self.players[idx];
+        sp.menu_counter = sp.menu_counter % 100 + 1;
+        let id = sp.menu_counter;
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 0, displayName: mc_net::JString::from("container.enderchest"), size: 27, hasCustomName: false, ownerId: 0 });
+        world.ender_chest_viewer(pos.0, pos.1, pos.2, true);
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |_w, p| {
+            let mut m = PlayerMenu::new(MenuKind::EnderChest(pos.0, pos.1, pos.2));
+            m.grid = p.ender_items.clone();
+            p.open_menu = Some(m);
+        });
+        let sp = &mut self.players[idx];
+        sp.own_synced = sp.menu_synced;
+        sp.menu_synced = true;
+        sp.open_id = id;
+        sp.open_tracked = vec![None; 27 + 36];
+        self.send_menu_contents(world, idx);
+        self.menu_update_listeners(world, idx);
+    }
+
     fn leave_open_menu(&mut self, world: &mut World, idx: usize) {
         let eid = self.players[idx].eid;
         let was_open = with_player(world, eid, |_w, p| p.open_menu.take().is_some());
@@ -676,6 +726,11 @@ impl Net {
             Some(MenuKind::Hopper(x, y, z)) => {
                 let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 154 && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
+            }
+            // EnderChestInventory.isValid: its block entity is still there, within 8
+            Some(MenuKind::EnderChest(x, y, z)) => {
+                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                world.get_block(x, y, z) == 130 && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // ChestBlockEntity.isValid for each chest: its block entity is still the one there, within 8
             Some(MenuKind::Chest(inv)) => inv.parts.iter().all(|&(x, y, z)| {

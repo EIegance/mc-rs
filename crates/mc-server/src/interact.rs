@@ -583,6 +583,8 @@ impl Net {
                     self.open_hopper(world, idx, (hx, hy, hz));
                 } else if let BlockUse::OpenBrewingStand(bx, by, bz) = used {
                     self.open_brewing_stand(world, idx, (bx, by, bz));
+                } else if let BlockUse::OpenEnderChest(ex, ey, ez) = used {
+                    self.open_ender_chest(world, idx, (ex, ey, ez));
                 } else if used == BlockUse::Used {
                     // (the block's use took the click; TntBlock.use with flint and steel wears the item: a broken one counts)
                     if let Some(id) = held_id.filter(|&i| i == 259) {

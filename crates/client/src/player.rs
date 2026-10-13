@@ -106,6 +106,8 @@ pub struct SandboxPlayer {
     pub pending_levels: i32,
     /// What an open trade menu asked of its villager (`TradeUpdate`, `Trade`, `TradeClosed`), for the game to apply.
     pub trade_events: Vec<MenuEvent>,
+    /// `getEnderChestInventory()`'s 27 slots.
+    pub ender_items: Vec<Option<ItemStack>>,
 }
 
 pub type SharedPlayer = Rc<RefCell<SandboxPlayer>>;
@@ -132,6 +134,7 @@ impl SandboxPlayer {
             xp_level: 0,
             pending_levels: 0,
             trade_events: Vec::new(),
+            ender_items: vec![None; 27],
         }
     }
 
