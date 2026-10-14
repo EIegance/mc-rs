@@ -48,10 +48,11 @@ final class ScenarioBlockuse2 extends StageBase {
             for (int x = px - 3; x <= px + 3; x++) put(c, x, py, pz + 4, 1, 0);
             // a stone pillar in row C: a skull on its west face
             put(c, px, py, pz + 3, 1, 0);
-            // a stone block over the trapped chest and a redstone lamp beside it: the chest powers the stone strongly (direct
-            // signal upwards), which lights the lamp
-            put(c, px - 3, py + 1, pz + 3, 1, 0);
-            put(c, px - 2, py + 1, pz + 3, 123, 0);
+            // the stone floor block under the trapped chest is powered strongly by it (its direct signal goes down), which
+            // lights the redstone lamp that replaces the floor beside it
+            put(c, px - 2, py - 1, pz + 3, 123, 0);
+            // a second pillar: a skull on its east face
+            put(c, px + 2, py, pz + 3, 1, 0);
             buildPlan();
         }
         if (c.i < 2) return;
@@ -98,7 +99,8 @@ final class ScenarioBlockuse2 extends StageBase {
         click(t + 4, px + 1, py, d, 2);
         click(t + 6, px + 1, py, d, 0);
         click(t + 8, px, py, pz + 3, 4);
-        t += 12;
+        click(t + 10, px + 2, py, pz + 3, 5);
+        t += 14;
         // the lead: on a fence (nothing happens), on stone, on the TNT's neighbour
         select(t, 3);
         click(t + 2, px - 1, py, a, 1);
