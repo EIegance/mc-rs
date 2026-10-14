@@ -774,12 +774,17 @@ impl World {
 
     /// `Entity.isInWall`: any of 8 points around the eyes in a solid block.
     pub(super) fn is_in_wall(&mut self, e: &EntityBase, l: &LivingBase) -> bool {
+        self.is_in_wall_eyes(e, e.y + l.eye_height(e) as f64)
+    }
+
+    /// `Entity.isInWall` for eyes at `eye_y`.
+    pub(super) fn is_in_wall_eyes(&mut self, e: &EntityBase, eye_y: f64) -> bool {
         for k in 0..8 {
             let ox = ((k % 2) as f32 - 0.5f32) * e.width * 0.8f32;
             let oy = (((k >> 1) % 2) as f32 - 0.5f32) * 0.1f32;
             let oz = (((k >> 2) % 2) as f32 - 0.5f32) * e.width * 0.8f32;
             let x = floor_d(e.x + ox as f64);
-            let y = floor_d(e.y + l.eye_height(e) as f64 + oy as f64);
+            let y = floor_d(eye_y + oy as f64);
             let z = floor_d(e.z + oz as f64);
             if self.is_solid_block(x, y, z) {
                 return true;
@@ -790,7 +795,11 @@ impl World {
 
     /// `Entity.isSubmergedIn(WATER)`: the eyes below the water surface of their block.
     pub(super) fn is_submerged_in_water(&mut self, e: &EntityBase, l: &LivingBase) -> bool {
-        let eyes = e.y + l.eye_height(e) as f64;
+        self.is_submerged_in_water_eyes(e, e.y + l.eye_height(e) as f64)
+    }
+
+    /// `Entity.isSubmergedIn(WATER)` for eyes at `eyes`.
+    pub(super) fn is_submerged_in_water_eyes(&mut self, e: &EntityBase, eyes: f64) -> bool {
         let (x, y, z) = (floor_d(e.x), floor_d(floor_d(eyes) as f64), floor_d(e.z));
         let id = self.get_block(x, y, z);
         if id != 0 && block::by_id(id).expect("registered").material == Material::Water {

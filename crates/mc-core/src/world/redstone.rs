@@ -609,7 +609,7 @@ impl World {
     /// `TripwireHookBlock.updateState(world, x, y, z, block, metadata, updateNeighbors, distanceToTripwire,
     /// tripwireMetadata)`.
     #[allow(clippy::too_many_arguments)]
-    fn hook_update_state(&mut self, x: i32, y: i32, z: i32, block: i32, meta: i32, update: bool, dist: i32, wire_meta: i32) {
+    pub(super) fn hook_update_state(&mut self, x: i32, y: i32, z: i32, block: i32, meta: i32, update: bool, dist: i32, wire_meta: i32) {
         let f = meta & 3;
         let was_attached = meta & 4 == 4;
         let was_powered = meta & 8 == 8;
@@ -657,9 +657,9 @@ impl World {
             self.set_block_metadata(ox, y, oz, of | bits, 3);
             self.update_neighbors(ox, y, oz, TRIPWIRE_HOOK);
             self.hook_update_facing_neighbor(ox, y, oz, of);
-            self.hook_click_sound(attached, powered, was_attached, was_powered);
+            self.hook_click_sound(ox, y, oz, attached, powered, was_attached, was_powered);
         }
-        self.hook_click_sound(attached, powered, was_attached, was_powered);
+        self.hook_click_sound(x, y, z, attached, powered, was_attached, was_powered);
         if block > 0 {
             self.set_block_metadata(x, y, z, meta, 3);
             if update {
@@ -683,15 +683,23 @@ impl World {
         }
     }
 
-    /// `playClickSound(attached, turnedOn, removed, turnedOff)`: only the "detached" sound (`!attached && removed`)
-    /// draws `World.random` (its pitch).
-    fn hook_click_sound(&mut self, attached: bool, on: bool, removed: bool, off: bool) {
-        if on && !off || !on && off || attached && !removed {
+    /// `playClickSound(world, x, y, z, attached, turnedOn, removed, turnedOff)`: a click at the hook (`x + 0.5, y + 0.1,
+    /// z + 0.5`, volume 0.4; pitch 0.6 powered, 0.5 released, 0.7 attached), or the "detached" `random.bowhit` (the pitch
+    /// from `World.random`).
+    #[allow(clippy::too_many_arguments)]
+    fn hook_click_sound(&mut self, x: i32, y: i32, z: i32, attached: bool, on: bool, removed: bool, off: bool) {
+        let (name, pitch) = if on && !off {
+            ("random.click", 0.6f32)
+        } else if !on && off {
+            ("random.click", 0.5f32)
+        } else if attached && !removed {
+            ("random.click", 0.7f32)
+        } else if !attached && removed {
+            ("random.bowhit", 1.2f32 / (self.random.next_float() * 0.2f32 + 0.9f32))
+        } else {
             return;
-        }
-        if !attached && removed {
-            self.random.next_float();
-        }
+        };
+        self.entity_notify(EntityEvent::Sound { name, x: x as f64 + 0.5, y: y as f64 + 0.1, z: z as f64 + 0.5, volume: 0.4f32, pitch, except: None });
     }
 
     // ---- pistons
