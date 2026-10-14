@@ -264,7 +264,6 @@ impl World {
     /// `EmptyMapItem.startUsing(stack, world, player)`: a new map around the player, the empty map(s) used up; the stack
     /// that results (the filled map when the last empty one was used) or `stack` itself.
     pub fn player_use_empty_map(&mut self, p: &mut PlayerEntity) -> bool {
-        assert!(!p.abilities.creative_mode, "an empty map used in creative mode is not ported");
         assert!(self.dimension == 0, "a map made outside the Overworld is not ported");
         let sel = p.selected_slot as usize;
         let n = self.saved_data_count_map();
@@ -280,14 +279,24 @@ impl World {
         d.dirty = true;
         self.maps.insert(n.max(0), d);
         let stack = p.inventory.items[sel].as_mut().expect("the held empty map");
+        let (old_size, old_damage) = (stack.size, stack.metadata);
         stack.size -= 1;
         if stack.size <= 0 {
+            // (ServerPlayerInteractionManager.useItem, creative: the new stack gets the old size)
+            let mut filled = filled;
+            if p.abilities.creative_mode {
+                super::tools::creative_use_item_restore(&mut filled, old_size, old_damage);
+            }
             p.inventory.items[sel] = Some(filled);
             return true;
         }
         let mut copy = filled.copy();
         if !p.inventory.add_item(&mut copy, p.abilities.creative_mode) {
             self.player_drop_item(p, filled);
+        }
+        if p.abilities.creative_mode {
+            let st = p.inventory.items[sel].as_mut().expect("the held empty map");
+            st.size = old_size;
         }
         true
     }

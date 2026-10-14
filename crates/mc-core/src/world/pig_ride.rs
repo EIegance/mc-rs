@@ -165,10 +165,10 @@ impl World {
             }
         }
         let changed = replaced.is_some() || stack.size != old_size || stack.metadata != old_damage;
+        let mut result = replaced.unwrap_or(stack);
         if p.abilities.creative_mode && changed {
-            panic!("a carrot on a stick in creative mode is not ported");
+            super::tools::creative_use_item_restore(&mut result, old_size, old_damage);
         }
-        let result = replaced.unwrap_or(stack);
         p.inventory.items[sel] = if result.size == 0 { None } else { Some(result) };
         changed
     }

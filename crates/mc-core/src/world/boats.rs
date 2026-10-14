@@ -311,11 +311,11 @@ impl World {
     pub fn player_use_boat(&mut self, p: &mut PlayerEntity) -> bool {
         let sel = p.selected_slot as usize;
         let mut stack = p.inventory.items[sel].take().expect("the held boat");
-        let old_size = stack.size;
+        let (old_size, old_damage) = (stack.size, stack.metadata);
         self.boat_item_start_using(p, &mut stack);
         let changed = stack.size != old_size;
         if p.abilities.creative_mode && changed {
-            panic!("boats in creative mode are not ported");
+            super::tools::creative_use_item_restore(&mut stack, old_size, old_damage);
         }
         p.inventory.items[sel] = if stack.size == 0 { None } else { Some(stack) };
         changed

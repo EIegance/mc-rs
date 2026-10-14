@@ -9,6 +9,15 @@ use crate::block_table::Material;
 use crate::entity::PlayerEntity;
 use crate::item::ItemStack;
 
+/// `ServerPlayerInteractionManager.useItem` in creative mode (D194), for a stack that changed: the stack that results (a new
+/// one, or the same) gets the old size back and, when it is damageable, the old damage.
+pub(super) fn creative_use_item_restore(result: &mut ItemStack, old_size: i32, old_damage: i32) {
+    result.size = old_size;
+    if result.max_damage() > 0 {
+        result.metadata = old_damage;
+    }
+}
+
 impl World {
     /// `Item.getUseTarget(world, player, allowLiquids)`: the block the player looks at within 5 blocks, from the eyes
     /// (the previous and current position/angles interpolated with partial tick 1.0F).
@@ -107,10 +116,10 @@ impl World {
         }
         // useItem: a new stack, or the same one with another size / damage, is the result (stored in the slot)
         let changed = replaced.is_some() || stack.size != old_size || stack.metadata != old_damage;
+        let mut result = replaced.unwrap_or(stack);
         if p.abilities.creative_mode && changed {
-            panic!("buckets in creative mode are not ported");
+            creative_use_item_restore(&mut result, old_size, old_damage);
         }
-        let result = replaced.unwrap_or(stack);
         p.inventory.items[sel] = if result.size == 0 { None } else { Some(result) };
         changed
     }
