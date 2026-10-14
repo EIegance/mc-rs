@@ -31,11 +31,14 @@ impl World {
     /// `Item.random`, to everyone), the `PotionEntity` is added. True when the stack changed (always: the creative case
     /// panics); the caller sends the menu again.
     pub fn player_throw_potion(&mut self, p: &mut PlayerEntity) -> bool {
-        assert!(!p.abilities.creative_mode, "a creative player's splash potion is not ported");
         let sel = p.selected_slot as usize;
+        let creative = p.abilities.creative_mode;
         let st = p.inventory.items[sel].as_mut().expect("the held potion");
         let meta = st.metadata;
-        st.size -= 1;
+        // (not in creative; getUseDuration() is 32 for every potion, so useItem always stores the stack)
+        if !creative {
+            st.size -= 1;
+        }
         if st.size == 0 {
             p.inventory.items[sel] = None;
         }

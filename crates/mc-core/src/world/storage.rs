@@ -302,6 +302,13 @@ impl World {
         out
     }
 
+    /// The chunk (cx, cz) and its entities as a save writes them (`{Level: {..., Entities: [...]}}`), for tests that compare
+    /// the saved bytes with the original's.
+    pub fn saved_chunk_root(&self, cx: i32, cz: i32) -> NbtCompound {
+        let ents = self.chunk_entities_nbt(cx, cz);
+        self.chunk_root_indexed(cx, cz, &ents, None)
+    }
+
     /// `ServerChunkCache.saveChunks(true)`: every loaded chunk and its entities to storage, then the files to disk.
     pub fn save_all_chunks(&mut self) -> std::io::Result<()> {
         self.touch_saved_tags();

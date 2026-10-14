@@ -2,6 +2,8 @@
 //! `fill` records are set at tick 2, `give` / `food` / `armor` at their ticks, the recorded client packets are queued,
 //! and every tick's packets and entity states are compared with the original's (the second player joins at 40).
 
+mod carts;
+
 use crate::common::*;
 use mc_core::entity::Entity;
 
@@ -81,6 +83,38 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                 }
                 _ => player_mut(&mut run).food_level = r.v(1).i(),
             }
+        }
+        carts::apply(&mut run, t);
+        // the time of day the scenario sets (`wtime i:tick l:time`) and the mobs it adds with worn pieces (D194: `mobeq i:tick
+        // i:kind d:x d:y d:z f:yaw i:n (i:slot i:id i:damage i:ench i:level){n}`, ench -1: none; not initialized)
+        for r in run.records.iter().filter(|r| r.op == "wtime" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            run.server.world.day_time = r.v(1).l();
+        }
+        for r in run.records.iter().filter(|r| r.op == "mobeq" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (kind, x, y, z, yaw) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
+            let mk = match kind {
+                54 => mc_core::entity::MobKind::Zombie,
+                51 => mc_core::entity::MobKind::Skeleton,
+                k => panic!("placed entity {k} is not known"),
+            };
+            let mut m = run.server.world.new_animal(mk, x, y, z);
+            mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+            for k in 0..r.v(6).i() as usize {
+                let o = 7 + 5 * k;
+                let mut st = mc_core::item::ItemStack::new(r.v(o + 1).i(), 1, r.v(o + 2).i());
+                if r.v(o + 3).i() >= 0 {
+                    mc_core::world::World::item_add_enchantment(&mut st, r.v(o + 3).i(), r.v(o + 4).i());
+                }
+                mc_core::world::World::mob_set_equipment(&mut m, r.v(o).i() as usize, Some(st));
+            }
+            assert!(run.server.add_entity_at(mc_core::entity::Entity::PathMob(m), t));
+        }
+        // a pig the scenario adds before the tick (D194: `pig i:tick d:x d:y d:z f:yaw`, not initialized)
+        for r in run.records.iter().filter(|r| r.op == "pig" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (x, y, z, yaw) = (r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f());
+            let mut m = run.server.world.new_animal(mc_core::entity::MobKind::Pig, x, y, z);
+            mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+            assert!(run.server.add_entity_at(mc_core::entity::Entity::PathMob(m), t));
         }
         set_identities(&mut run, k);
         if t % 100 == 0 {
