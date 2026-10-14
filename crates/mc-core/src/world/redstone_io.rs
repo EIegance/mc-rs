@@ -263,12 +263,13 @@ impl World {
     }
 
     /// `TrapdoorBlock.canBePlacedOn`: a solid-blocking cube, glowstone, a slab or stairs.
-    fn trapdoor_can_be_placed_on(id: i32) -> bool {
+    pub(super) fn trapdoor_can_be_placed_on(id: i32) -> bool {
         if id <= 0 {
             return false;
         }
         let Some(b) = block::by_id(id) else { return false };
-        b.material.props().solid_blocking && b.is_cube || id == 89 || b.class == "SlabBlock" || b.class == "StairsBlock"
+        // (vanilla: `instanceof SlabBlock`, the stone and the wooden slab classes)
+        b.material.props().solid_blocking && b.is_cube || id == 89 || matches!(b.class, "StoneSlabBlock" | "WoodenSlabBlock") || b.class == "StairsBlock"
     }
 
     // ---- pressure plates
