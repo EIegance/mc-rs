@@ -227,33 +227,61 @@ impl World {
     /// makes the attacker its walk target, an animal flees (`AnimalEntity.takeDamage`), the rest is
     /// `LivingEntity.takeDamage`.
     pub(super) fn pathmob_take_damage(&mut self, m: &mut PathMob, attacker: Attacker, amount: f32) -> bool {
-        self.pathmob_take_damage_src(m, attacker, amount, false)
+        self.pathmob_take_damage_src(m, Some(attacker), amount, false)
     }
 
     /// [`World::pathmob_take_damage`] for a source that bypasses armour or not (`DamageSource.magic(target, thrower)`
-    /// does).
-    pub(super) fn pathmob_take_damage_src(&mut self, m: &mut PathMob, attacker: Attacker, amount: f32, bypasses_armor: bool) -> bool {
+    /// does), with an optional attacker (`source.getAttacker()`: an explosion with no living source has none, D184).
+    /// Each kind's `takeDamage` override in vanilla's order: the monsters (`MonsterEntity.takeDamage`: the attacker
+    /// becomes the walk target unless it is the rider, the vehicle or itself; `null` compares equal to a missing rider
+    /// or vehicle), the pigman's anger and the enderman's rage (a player's blow), the zombies' reinforcements, the
+    /// animals (the flee cooldown, no walk target, out of love; a horse ignores its rider), the rest
+    /// `LivingEntity.takeDamage`.
+    pub(super) fn pathmob_take_damage_src(&mut self, m: &mut PathMob, attacker: Option<Attacker>, amount: f32, bypasses_armor: bool) -> bool {
+        let attacker_id = attacker.map(|a| a.id);
         match m.kind {
-            MobKind::Zombie | MobKind::Skeleton | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Creeper | MobKind::Blaze => {
-                Self::silverfish_hurt(m);
-                let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker));
+            MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Creeper | MobKind::Blaze | MobKind::Enderman => {
+                if m.kind == MobKind::Enderman {
+                    // EndermanEntity.takeDamage: setAngry(true); an EntityDamageSource with a player attacker: attackedByPlayer
+                    m.ender.angry = true;
+                    if attacker.is_some_and(|a| a.player) {
+                        m.ender.attacked_by_player = true;
+                    }
+                }
+                if m.kind == MobKind::ZombiePigman {
+                    // ZombiePigmanEntity.takeDamage: a player's blow angers the pigmen around (and this one)
+                    if let Some(a) = attacker.filter(|a| a.player) {
+                        self.pigman_anger_around(m, a.id);
+                    }
+                }
+                // SilverfishEntity.takeDamage: an EntityDamageSource (an attacker) or magic
+                if attacker.is_some() || bypasses_armor {
+                    Self::silverfish_hurt(m);
+                }
+                let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, attacker);
                 if hit {
                     // MonsterEntity.takeDamage: its rider and its vehicle (and itself) do not become the walk target
-                    if m.base.rider != Some(attacker.id) && m.base.vehicle != Some(attacker.id) && m.base.id != attacker.id {
-                        m.mob.walk_target = Some(attacker.id);
+                    if m.base.rider != attacker_id && m.base.vehicle != attacker_id && attacker_id != Some(m.base.id) {
+                        m.mob.walk_target = attacker_id;
                     }
-                    if m.kind == MobKind::Zombie {
-                        self.zombie_reinforcements(m, Some(attacker));
+                    if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman) {
+                        self.zombie_reinforcements(m, attacker);
                     }
                 }
                 hit
             }
             // (a slime is no MonsterEntity: no walk target)
-            MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast => Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker)),
-            MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::MushroomCow | MobKind::Sheep | MobKind::Ocelot => {
+            MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast | MobKind::Squid => Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, attacker),
+            MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::MushroomCow | MobKind::Sheep | MobKind::Ocelot | MobKind::Wolf | MobKind::Horse => {
+                // HorseBaseEntity.takeDamage: its rider's blows do nothing
+                if m.kind == MobKind::Horse && m.base.rider.is_some() && m.base.rider == attacker_id {
+                    return false;
+                }
+                // AnimalEntity.takeDamage
                 m.fast_movement_cooldown = 60;
+                m.mob.walk_target = None;
                 m.in_love = 0;
-                Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, Some(attacker))
+                Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, attacker)
             }
             other => panic!("a mob hurting a {other:?} is not ported"),
         }

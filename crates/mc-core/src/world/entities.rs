@@ -1489,7 +1489,7 @@ impl World {
 
 /// `SkullBlock.updateShape` (metadata & 7): the floor skull (1 and the default), or the wall skull of its facing (2..5).
 /// The float bounds are exact in f64.
-fn skull_shape(metadata: i32) -> [f64; 6] {
+pub(super) fn skull_shape(metadata: i32) -> [f64; 6] {
     match metadata {
         2 => [0.25, 0.25, 0.5, 0.75, 0.75, 1.0],
         3 => [0.25, 0.25, 0.0, 0.75, 0.75, 0.5],
