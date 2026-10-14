@@ -17,7 +17,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 |---|---|---|---|
 | D200 thunderstorms + lightning (bolts, fire, charged creeper, pigman, packet 71) | Sonnet | (new worktree) | running |
 | D202 client: animated textures in live play (water, lava, fire, portal, compass, clock), enchanting-table book (user report) | Sonnet | (new worktree) | running, deadline 17:30 UTC |
-| Performance round 4: lessons from Lithium / C2ME / FerriteCore / ImmediatelyFast / Krypton / Dynamic FPS; parity-safe adoptions; background FPS cap as a launcher option (user request) | Opus | (new worktree) | running, no deadline (user: worth taking time on) |
+| Performance round 4: lessons from Lithium / C2ME / FerriteCore / ImmediatelyFast / Krypton / Dynamic FPS / BetterBlockEntities; parity-safe adoptions; background FPS cap as a launcher option (user request) | Opus | (new worktree) | running, no deadline (user: worth taking time on) |
 
 ## Parked
 | slice | branch | note |
