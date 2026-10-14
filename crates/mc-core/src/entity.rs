@@ -518,6 +518,20 @@ impl XpOrbEntity {
     }
 }
 
+/// `LightningBoltEntity` (a `GlobalEntity`: it lives in `World.globalEntities`, not in a chunk): the strike's stage
+/// (2 at the start; it strikes while the stage is not negative), `fireAttempts` strikes left, the render seed, and its
+/// own `Random` (the next entity seed).
+#[derive(Clone, Debug)]
+pub struct LightningBolt {
+    pub base: EntityBase,
+    pub random: mc_jvm::JavaRandom,
+    pub stage: i32,
+    pub seed: i64,
+    pub fire_attempts: i32,
+    /// `Entity.inWater` (set by `checkWaterCollisions`).
+    pub in_water: bool,
+}
+
 /// `PrimedTntEntity`: 0.98 x 0.98, rising at 0.2, fuse 80; its x / z velocity (`Math.random` in vanilla) is set when
 /// added.
 #[derive(Clone, Debug)]

@@ -179,10 +179,8 @@ impl World {
                 let (x, z) = (x0 + (v & 15), z0 + (v >> 8 & 15));
                 let y = self.get_precipitation_height(x, z);
                 if self.is_raining_at(x, y, z) {
-                    // addWeatherEffect(new LightningBoltEntity(world, x, y, z)): its constructor draws only its own
-                    // Random, and sets fire only at difficulty >= 2; the bolt ticks with the global entities
-                    assert!(self.difficulty < 2, "lightning setting fire (difficulty >= 2) is not ported");
-                    self.lightning_strikes.push((x, y, z));
+                    // addGlobalEntity(new LightningBoltEntity(world, x, y, z)): the bolt ticks with the global entities
+                    self.add_lightning_bolt(x as f64, y as f64, z as f64);
                 }
             }
             if self.random.next_int_bounded(16) == 0 {

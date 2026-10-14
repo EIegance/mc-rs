@@ -816,6 +816,29 @@ impl Net {
                     }
                 }
             }
+            EntityEvent::GlobalEntity { network_id, x, y, z } => {
+                // PlayerManager.sendPacket(x, y, z, 512, dimension, AddGlobalEntityPacket(bolt)): the players of the
+                // dimension within 512 blocks
+                let tick = self.ticks;
+                let pkt = mc_net::packets_gen::AddGlobalEntity {
+                    id: network_id,
+                    x: mc_core::math_helper::floor_d(x * 32.0),
+                    y: mc_core::math_helper::floor_d(y * 32.0),
+                    z: mc_core::math_helper::floor_d(z * 32.0),
+                    r#type: 1,
+                };
+                for i in 0..self.players.len() {
+                    if !self.in_world(world, i) {
+                        continue;
+                    }
+                    if let Some(Entity::Player(p)) = world.entity_map.get(&self.players[i].eid) {
+                        let (dx, dy, dz) = (x - p.base.x, y - p.base.y, z - p.base.z);
+                        if dx * dx + dy * dy + dz * dz < 512.0 * 512.0 {
+                            self.send(i, tick, &pkt);
+                        }
+                    }
+                }
+            }
             EntityEvent::RainChanged { begin } => {
                 // PlayerManager.sendPacket: every player, in the list's order
                 let tick = self.ticks;
