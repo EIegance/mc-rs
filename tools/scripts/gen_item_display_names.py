@@ -30,6 +30,7 @@ def main():
         "//! Checked against the golden data by crates/mc-server/tests/oracle_cmds2.rs.",
         "",
         "/// One entry per registered item: the name for every metadata (`One`), or for metadata 0 to 15 (`Sub`).",
+        "#[allow(clippy::large_enum_variant)]",
         "enum Names {",
         "    One(&'static str),",
         "    Sub([&'static str; 16]),",

@@ -395,19 +395,18 @@ impl Net {
         let idx = if args.is_empty() { self.as_player(src)? } else { self.parse_player(world, src, &args[0])? };
         let (dim, eid) = (self.players[idx].dim, self.players[idx].eid);
         let name = self.players[idx].name.clone();
-        let pos;
-        if args.len() == 4 {
+        let pos = if args.len() == 4 {
             let big = 30_000_000;
             let x = Self::parse_int_range(&args[1], -big, big)?;
             let y = Self::parse_int_range(&args[2], 0, 256)?;
             let z = Self::parse_int_range(&args[3], -big, big)?;
-            pos = (x, y, z);
+            (x, y, z)
         } else {
             if args.len() > 1 {
                 return Err(CmdErr::usage("commands.spawnpoint.usage"));
             }
-            pos = self.player_block_pos(world, idx);
-        }
+            self.player_block_pos(world, idx)
+        };
         self.in_dim(world, dim, |_, w| {
             with_player(w, eid, |_, p| {
                 p.spawn_point = Some(pos);
@@ -498,7 +497,7 @@ impl Net {
         let dist = mc_core::math_helper::sqrt_d(dx * dx + dy * dy + dz * dz) as f64;
         let name = self.players[idx].name.clone();
         let (at, vol) = if dist > range {
-            if !(min_volume > 0.0) {
+            if min_volume <= 0.0 {
                 return Err(CmdErr::cmd("commands.playsound.playerTooFar", vec![Tx::lit(name)]));
             }
             let (ex, ey, ez) = (x - px, y - py, z - pz);
