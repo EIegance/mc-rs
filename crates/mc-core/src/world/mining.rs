@@ -7,21 +7,8 @@ use crate::block_table::Material;
 use crate::entity::{Entity, PlayerEntity};
 use crate::math_helper::floor_d;
 
-/// The block classes that override `startMining`, `beforeMinedByPlayer`, `onBroken`, `afterMinedByPlayer`,
-/// `getMiningSpeed` or `getMiningTime` and are not ported yet (D134 part I ported the rest: leaves, tall grass, dead
-/// bush, vine, tripwire, stairs, trapdoor, buttons, doors, note block, ice, snow layer, redstone ore, TNT, repeaters and
-/// comparators). Cake and dragon egg (the teleport in startMining changes the block the speed was taken from), infested
-/// stone (a silverfish), skull (block entity drop) and piston head (not verified: a piston base placed extended is
-/// retracted by vanilla at placement, tile.piston.in at the next tick, which the port does not do; see the D134 report)
-/// stay.
-const OVERRIDING: [&str; 4] = ["CakeBlock", "DragonEggBlock", "PistonHeadBlock", "SkullBlock"];
-
 fn props(id: i32) -> &'static crate::block::BlockProps {
-    let b = crate::block::by_id(id).expect("a registered block");
-    if OVERRIDING.contains(&b.class) {
-        panic!("mining a {} is not ported", b.class);
-    }
-    b
+    crate::block::by_id(id).expect("a registered block")
 }
 
 /// The held stack's item id (`PlayerEntity.getItemInHand`), if any.
@@ -63,11 +50,15 @@ impl World {
         if hardness < 0.0f32 {
             return 0.0f32;
         }
-        // inventory.getMiningSpeed(block): the held item's (1 for an empty hand); efficiency needs enchantments
+        // inventory.getMiningSpeed(block): the held item's (1 for an empty hand); efficiency (32) adds level * level + 1 to
+        // a speed above 1 (`!canMineBlock && !(speed > 1)` can not hold inside that test: always the plain addition)
         let held = p.inventory.items.get(p.selected_slot as usize).and_then(|s| s.as_ref());
         let mut speed = held.map_or(1.0f32, |h| crate::tool_table::tool_for(h.id, b.id).0);
-        if speed > 1.0f32 && held.is_some_and(|h| h.nbt.is_some()) {
-            panic!("enchanted tools are not ported");
+        if speed > 1.0f32 {
+            let eff = super::monsters::ench_level(held, 32);
+            if eff > 0 && held.is_some() {
+                speed += (eff * eff + 1) as f32;
+            }
         }
         if let Some(amp) = p.living.effect_amplifier(super::effects::HASTE) {
             speed *= 1.0f32 + (amp + 1) as f32 * 0.2f32;
@@ -75,7 +66,8 @@ impl World {
         if let Some(amp) = p.living.effect_amplifier(super::effects::MINING_FATIGUE) {
             speed *= 1.0f32 - (amp + 1) as f32 * 0.2f32;
         }
-        if self.player_submerged_in_water(p) {
+        // isSubmergedIn(WATER) and no aqua affinity (6) on any worn armour piece
+        if self.player_submerged_in_water(p) && !p.inventory.armor.iter().any(|a| super::monsters::ench_level(a.as_ref(), 6) > 0) {
             speed /= 5.0f32;
         }
         if !p.base.on_ground {
@@ -239,10 +231,13 @@ impl World {
     }
 
     /// `Block.startMining(world, x, y, z, player)` for the ported blocks: the note block plays its note (`playNote` with
-    /// the block entity's note; no change), redstone ore lights (`RedstoneOreBlock.interact`). Others do nothing.
-    pub fn player_start_mining(&mut self, x: i32, y: i32, z: i32) {
+    /// the block entity's note; no change), redstone ore lights (`RedstoneOreBlock.interact`), a cake is eaten
+    /// (`CakeBlock.eat`, the same as its `use`) and a dragon egg teleports. Others do nothing.
+    pub fn player_start_mining(&mut self, p: &mut PlayerEntity, x: i32, y: i32, z: i32) {
         let id = self.get_block(x, y, z);
         match props(id).class {
+            "CakeBlock" => self.cake_use(x, y, z, p),
+            "DragonEggBlock" => self.dragon_egg_teleport(x, y, z),
             "NoteBlock" => {
                 let note = match self.get_block_entity(x, y, z) {
                     Some(crate::block_entity::BlockEntity::Note { note, .. }) => Some(*note),
@@ -367,16 +362,6 @@ impl World {
         false
     }
 }
-
-/// The classes that override `Block.use` (right-clicking them does something).
-const USABLE: [&str; 33] = [
-    "AnvilBlock", "BeaconBlock", "BedBlock", "BrewingStandBlock", "ButtonBlock", "StoneButtonBlock", "WoodenButtonBlock",
-    "CakeBlock", "CauldronBlock", "CommandBlock", "ComparatorBlock", "DispenserBlock",
-    "DropperBlock", "DoorBlock", "DragonEggBlock", "EnchantingTableBlock", "EnderChestBlock", "FenceBlock",
-    "FenceGateBlock", "FlowerPotBlock", "HopperBlock", "JukeboxBlock", "LeverBlock", "MovingBlock",
-    "NoteBlock", "PistonBaseBlock", "RedstoneOreBlock", "RepeaterBlock", "StairsBlock", "TntBlock", "TrapdoorBlock",
-    "DaylightDetectorBlock", "TrappedChestBlock",
-];
 
 /// What right-clicking a block did.
 #[derive(Clone, Debug, PartialEq)]
@@ -599,8 +584,27 @@ impl World {
                 // is leashed to the player (leashes are not ported, so no mob can be): false
                 return BlockUse::Nothing;
             }
-            if USABLE.contains(&b.class) {
-                panic!("using a {} is not ported", b.class);
+            match b.class {
+                // StairsBlock.use -> baseBlock.use (planks, cobblestone, bricks, sandstone, quartz: all plain blocks),
+                // PistonBaseBlock.use and every class with no `use` of its own (daylight detector, ...): false
+                "StairsBlock" | "PistonBaseBlock" => return BlockUse::Nothing,
+                // RedstoneOreBlock.use: interact (the particles' draws, unlit ore lights), then Block.use: false
+                "RedstoneOreBlock" => {
+                    self.redstone_ore_interact(x, y, z);
+                    return BlockUse::Nothing;
+                }
+                // CommandBlock.use: true; ServerPlayerEntity.openSignEditor only opens a sign's editor, so nothing opens
+                "CommandBlock" => return BlockUse::Used,
+                // MovingBlock.use: a moving block with no block entity is removed
+                "MovingBlock" => {
+                    return if self.get_block_entity(x, y, z).is_none() {
+                        self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                        BlockUse::Used
+                    } else {
+                        BlockUse::Nothing
+                    };
+                }
+                _ => {}
             }
         }
         BlockUse::Nothing

@@ -244,10 +244,11 @@ impl Net {
         let id = world.get_block(x, y, z);
         if id > 0 {
             // (the speed of the block seen before startMining, as vanilla's var6)
-            world.player_start_mining(x, y, z);
-            speed = with_player(world, eid, |w, p| w.player_mining_speed_of(p, id));
+            speed = with_player(world, eid, |w, p| {
+                w.player_start_mining(p, x, y, z);
+                w.player_mining_speed_of(p, id)
+            });
         }
-        eprintln!("DBGMINE id {id} speed {speed}");
         if id > 0 && speed >= 1.0f32 {
             self.try_mine_block(world, idx, x, y, z);
         } else {
@@ -323,6 +324,8 @@ impl Net {
         let (eid, nid) = (self.players[idx].eid, self.players[idx].network_id);
         let id = world.get_block(x, y, z);
         let meta = world.get_block_metadata(x, y, z);
+        // (a cake eaten or a dragon egg moved by startMining leaves air, and canMineBlock(Block.BY_ID[0]) throws)
+        assert!(id != 0, "NullPointerException: mining a block that startMining removed is not ported");
         self.world_event(world, Some(nid), 2001, x, y, z, id + (meta << 12));
         // mineBlock: beforeMinedByPlayer, removeBlock, onBroken (the removal's events go out first)
         let removed = with_player(world, eid, |w, p| w.player_mine_block_p(p, x, y, z));

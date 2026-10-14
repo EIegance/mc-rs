@@ -164,7 +164,7 @@ impl Mining {
             Self::extinguish_fire(w, x, y, z, face);
             let id = w.get_block(x, y, z);
             if id > 0 && self.progress == 0.0 {
-                w.player_start_mining(x, y, z);
+                w.player_start_mining(b, x, y, z);
             }
             if id > 0 && w.player_mining_speed(b, x, y, z) >= 1.0 {
                 self.finish(w, b, creative, x, y, z);
