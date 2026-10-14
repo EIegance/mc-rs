@@ -14,9 +14,20 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 
 ## Resumed 2026-10-14 20:03 UTC after the user's play test (pause lifted)
 
-## In flight
-| slice | agent | branch | state |
+## In flight (started 2026-10-14 20:05 UTC, from the user's play test)
+| slice | agent | covers | state |
 |---|---|---|---|
+| Client stutter / frametime, world creation and load time | Opus | P1 | running |
+| D206 pause semantics (menus, Esc shake), sleeping | Sonnet | P3, P4 | running |
+| D207 item pickup, Q drop, creative xp orbs, pick block | Sonnet | P8 | running |
+| D208 vanilla commands + common panics (mob in minecart, arrows on plates, TNT fizz) | Sonnet | P17 | running |
+| D209 selection boxes, falling-block brightness, night vision, hotbar shake | Sonnet | P7, P9, P12, P13 | running |
+| D210 eye of ender facing, tripwire hooks, nether mob population, portal suffocation, throwable trajectories | Sonnet | P10, P11, P14a | running |
+| D211 overhang lighting (generated light vs the original) | Sonnet | P2 | running |
+| D212 F3 like vanilla, debug overlay, FPS cap default on for test clients | Haiku | P6, P18 | running |
+| D213 sound coverage audit + missing sounds | Sonnet | P5 | running |
+| D214 projectile interpolation, piston moving-block render, F5 modes, inventory player model | Sonnet | P14b, P15, P16 | running |
+| Friend-build packaging + hosting guide (cloud agent, branch friend-packaging) | Sonnet (remote) | later item | running |
 
 ## Parked
 | slice | branch | note |
