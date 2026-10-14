@@ -167,6 +167,9 @@ pub struct SceneSpec {
     pub name_tags: bool,
     /// `outline=x:y:z` (D209): the block outline is drawn.
     pub outline: bool,
+    /// `hotbar=<id>:<count>:<damage>:<pop>,...` and `hotbarsel=<slot>` (D209): the HUD is drawn with those stacks.
+    pub hotbar: Option<Vec<(i32, i32, i32, i32)>>,
+    pub hotbar_selected: usize,
     /// `nightvision=<ticks left>` (D209): the camera's player has the night vision effect with that duration.
     pub night_vision: Option<i32>,
     /// The capture's `outline.txt` when the scene has `outlinedump=` (D209): checked, then the process exits.

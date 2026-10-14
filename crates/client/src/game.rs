@@ -200,6 +200,8 @@ pub struct Game {
     pub scene_name_tags: bool,
     /// A scene with the block outline drawn (`outline=x:y:z`, D209; the HUD stays off).
     pub scene_outline: bool,
+    /// A scene with the HUD drawn (`hotbar=...`, D209).
+    pub scene_hud: bool,
     /// `GameRenderer.lightMapDirty` (set by each tick), the pixels it last computed with the options' gamma and the dimension they
     /// were for, and the torch flicker (`lightMapFlicker`, `lightMapFlickerTotal`, and the second pair `updateLightMap` never reads).
     lightmap_dirty: bool,
@@ -414,6 +416,7 @@ impl Game {
             scene_entities: Vec::new(),
             scene_name_tags: false,
             scene_outline: false,
+            scene_hud: false,
             lightmap_dirty: true,
             lightmap_pixels: [0; 256],
             lightmap_key: (0, 0),
@@ -788,6 +791,23 @@ impl Game {
         Some(if duration > 200 { 1.0 } else { 0.7f32 + math_helper::sin((duration as f32 - partial) * std::f32::consts::PI * 0.2f32) * 0.3f32 })
     }
 
+    /// `hotbar=<id>:<count>:<damage>:<pop>,...` of a viewed scene (D209): the creative HUD with those stacks in the hotbar, each with its
+    /// `popAnimationTime`, slot `selected` chosen.
+    pub fn set_scene_hotbar(&mut self, hotbar: Option<&[(i32, i32, i32, i32)]>, selected: usize) {
+        let Some(h) = hotbar else { return };
+        self.scene_hud = true;
+        self.show_tips = false;
+        let mut p = self.player.borrow_mut();
+        p.creative = true;
+        p.selected = selected;
+        p.item_selected_timer = 0;
+        for i in 0..9 {
+            let (id, count, damage, pop) = h.get(i).copied().unwrap_or((0, 0, 0, 0));
+            p.inv.items[i] = (id > 0).then(|| ItemStack::new(id, count, damage));
+            p.inv.pop[i] = pop;
+        }
+    }
+
     /// `nightvision=<ticks left>` of a viewed scene: the player has the effect with that duration.
     pub fn set_scene_night_vision(&mut self, duration: Option<i32>) {
         if let Some(d) = duration {
@@ -943,6 +963,13 @@ impl Game {
         }
         if self.message.as_ref().is_some_and(|m| m.1 <= 0) {
             self.message = None;
+        }
+        // PlayerEntity.mobTick -> PlayerInventory.tick -> ItemStack.tick: the pop animation of the hotbar's stacks counts down (a server
+        // game does it in tick_remote). Without it a picked-up stack stayed stretched and shaking for good
+        if self.remote.is_none() && !paused && !self.scene_hud {
+            for v in self.player.borrow_mut().inv.pop.iter_mut() {
+                *v = (*v - 1).max(0);
+            }
         }
         // GameGui.tick runs with a screen open too
         self.player.borrow_mut().gui_tick();
@@ -4097,7 +4124,7 @@ impl Game {
         let hotbar: Vec<_> = p.inv.items[..9].to_vec();
         let pops: Vec<i32> = p.inv.pop[..9].to_vec();
         let pumpkin = p.inv.armor[3].as_ref().is_some_and(|s| s.id == 86);
-        let tool = if p.item_selected_timer > 0 { p.selected_name(&ctx.lang).map(|n| (n, p.item_selected_timer)) } else { None };
+        let tool = if p.item_selected_timer > 0 && !self.scene_hud { p.selected_name(&ctx.lang).map(|n| (n, p.item_selected_timer)) } else { None };
         drop(p);
         unsafe { gl::Enable(gl::BLEND) };
         if ctx.options.fancy_graphics {

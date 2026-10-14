@@ -219,7 +219,30 @@ public final class SceneShot extends Minecraft {
         // outline=<x>:<y>:<z> (D209): the block outline is drawn (it needs hideGui off) around the block the camera looks at; that block
         // has been collided with once (a player near it does that every tick: some blocks keep their bounds from `addCollisions`)
         boolean outline = scene.getProperty("outline") != null;
-        this.options.hideGui = !(nameTags || hand || outline);
+        // hotbar=<id>:<count>:<damage>:<pop>,... (D209): the real HUD is drawn (creative: the hotbar and the crosshair) with those stacks in
+        // the hotbar slots, each with that `popAnimationTime`; no hand, no chat lines, no item name
+        boolean hud = scene.getProperty("hotbar") != null;
+        this.options.hideGui = !(nameTags || hand || outline || hud);
+        if (hud) {
+            if (!(this.gameRenderer.itemInHandRenderer instanceof NoHand)) {
+                this.gameRenderer.itemInHandRenderer = new NoHand(this);
+            }
+            this.gui.getChat().clear();
+            Names.field(net.minecraft.client.gui.GameGui.class, "itemSelectedTimer").setInt(this.gui, 0);
+            String[] stacks = scene.getProperty("hotbar").split(",");
+            for (int i = 0; i < 9; i++) {
+                String[] f = i < stacks.length ? stacks[i].trim().split(":") : new String[] {"0"};
+                int id = Integer.parseInt(f[0]);
+                if (id == 0) {
+                    this.player.inventory.items[i] = null;
+                } else {
+                    net.minecraft.item.ItemStack st = new net.minecraft.item.ItemStack(id, f.length > 1 ? Integer.parseInt(f[1]) : 1, f.length > 2 ? Integer.parseInt(f[2]) : 0);
+                    st.popAnimationTime = f.length > 3 ? Integer.parseInt(f[3]) : 0;
+                    this.player.inventory.items[i] = st;
+                }
+            }
+            this.player.inventory.selectedSlot = Integer.parseInt(scene.getProperty("hotbarsel", "0"));
+        }
         if ((nameTags || hand || outline) && !(this.gui instanceof NoHud)) {
             this.gui = new NoHud(this);
             if (!hand) {
