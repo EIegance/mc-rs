@@ -3,7 +3,7 @@
 //! and every tick's packets and entity states are compared with the original's (the second player joins at 40).
 
 use crate::common::*;
-use mc_core::entity::Entity;
+use mc_core::entity::{Entity, MobKind};
 
 fn player_mut(run: &mut Run) -> &mut mc_core::entity::PlayerEntity {
     let eid = run.eid;
@@ -57,6 +57,26 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                     }
                 } else {
                     set_block_at(&mut run, t, r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), 2);
+                }
+            }
+        }
+        // D196: blocks set, mobs dropped in and the mobGriefing rule changed between ticks
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            match r.op.as_str() {
+                "putlate" => set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), 2),
+                "rule" => run.server.world.mob_griefing = r.v(1).i() != 0,
+                _ => {
+                    let kind = match r.v(1).i() {
+                        90 => MobKind::Pig,
+                        91 => MobKind::Sheep,
+                        92 => MobKind::Cow,
+                        93 => MobKind::Chicken,
+                        k => panic!("mob kind {k} is not ported in the stage test"),
+                    };
+                    let (x, y, z, yaw) = (r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
+                    let mut m = run.server.world.new_animal(kind, x, y, z);
+                    mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
                 }
             }
         }

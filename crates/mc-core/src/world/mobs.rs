@@ -1066,8 +1066,10 @@ impl World {
             self.living_check_water(e, l);
         }
         if e.on_ground && e.fall_distance > 0.0 {
-            let id = self.block_under_feet(e);
-            assert!(id != 60, "a living entity falling on farmland (trampling) is not ported");
+            let (x, y, z, id) = self.block_under_feet_at(e);
+            if id > 0 {
+                self.block_fallen_on(id, x, y, z, false, e.fall_distance);
+            }
         }
         if e.on_ground {
             if e.fall_distance > 0.0 {
@@ -1201,6 +1203,12 @@ impl World {
 
     /// The block under an entity's feet (`y - 0.2 - yOffset`), or the fence / wall / gate below an air block there.
     pub(super) fn block_under_feet(&mut self, e: &EntityBase) -> i32 {
+        self.block_under_feet_at(e).3
+    }
+
+    /// The block under the feet as `LivingEntity.checkFallDamage` finds it: (x, y, z, id); an air block over a fence, wall
+    /// or fence gate (render types 11, 32, 21) gives the one below, at the position of the air.
+    pub(super) fn block_under_feet_at(&mut self, e: &EntityBase) -> (i32, i32, i32, i32) {
         let (x, y, z) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
         let mut id = self.get_block(x, y, z);
         if id == 0 {
@@ -1210,7 +1218,22 @@ impl World {
                 id = below;
             }
         }
-        id
+        (x, y, z, id)
+    }
+
+    /// `Block.onFallenOn(world, x, y, z, entity, fallDistance)`: only farmland overrides it. `FarmlandBlock.onFallenOn`
+    /// (server side): `World.random.nextFloat() < fallDistance - 0.5F` turns it into dirt (`setBlock`, flags 3); a mob
+    /// needs the mobGriefing rule, after the draw.
+    pub(super) fn block_fallen_on(&mut self, id: i32, x: i32, y: i32, z: i32, is_player: bool, fall_distance: f32) {
+        if id != 60 {
+            return;
+        }
+        if self.random.next_float() < fall_distance - 0.5f32 {
+            if !is_player && !self.mob_griefing {
+                return;
+            }
+            self.set_block_with_metadata(x, y, z, 3, 0, 3);
+        }
     }
 
     /// `Entity.canMove(dx, dy, dz)`: the box moved is free of collisions and liquid.

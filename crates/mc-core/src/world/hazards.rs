@@ -316,15 +316,17 @@ impl World {
     }
 
     /// `ServerPlayerEntity.handleFall(dy, onGround)` -> `LivingEntity.checkFallDamage` -> `Entity.checkFallDamage`:
-    /// water collisions when not in water, the landing block (farmland is not ported), then `takeFallDamage` on landing
+    /// water collisions when not in water, the landing block (`onFallenOn`: farmland turns to dirt), then `takeFallDamage` on landing
     /// or the distance grown.
     pub fn player_check_fall(&mut self, p: &mut PlayerEntity, dy: f64, on_ground: bool) {
         if !p.living.in_water {
             self.living_check_water_pub(&mut p.base, &mut p.living);
         }
         if on_ground && p.base.fall_distance > 0.0 {
-            let id = self.block_under_feet(&p.base);
-            assert!(id != 60, "a player falling on farmland (trampling) is not ported");
+            let (x, y, z, id) = self.block_under_feet_at(&p.base);
+            if id > 0 {
+                self.block_fallen_on(id, x, y, z, true, p.base.fall_distance);
+            }
         }
         if on_ground {
             if p.base.fall_distance > 0.0 {
