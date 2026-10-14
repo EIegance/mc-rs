@@ -17,6 +17,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 |---|---|---|---|
 | D195 client: body ticking in empty chunks, player list, horse / trade / creative windows over the network, sounds 61 / 62, mc_serve packet 27 and riding save | Sonnet | worktree-agent-a1140b8a187b0d6fd | running |
 | Performance round 3: chunk store with last-chunk cache, SIMD noise, client entity rendering, load-aware meshing (perf-layer) | Sonnet | worktree-agent-abf4bd0c62ee01123 | running, deadline 15:45 UTC |
+| D197 protection enchantments, thorns on mobs / arrows, named mob stacks, nether star, End bed, NOT_PORTED marking | Sonnet | (new worktree) | running, deadline 15:45 UTC |
 | Soak part 3: streamed probe, lazy golden, second night | Opus | worktree-agent-a250e17b1140b0050 | running, deadline 15:50 UTC |
 
 ## Parked
@@ -49,9 +50,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
-- NOT_PORTED.md: mark D196's rows as ported (merge kept main's refreshed file) - Haiku
-- Thorns on mob victims / from arrows; named stack in a mob's hand; nether star in an explosion; bed in the End test (D196)
-- Protection enchantments (pin the static EnchantmentHelper.RANDOM; a draw on every damage) (D194)
 - Adventure-mode placement (beds.rs:94, hanging.rs:184)
 - Container stacks with tags scattering (block_entities.rs:132), skull owner tag (:204), nested double chest (chests.rs:210)
 - Items entering the End (items.rs:46), liquid neighborChanged for the other blocks (liquid.rs:172)
