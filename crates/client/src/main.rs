@@ -383,6 +383,10 @@ struct App {
     fullscreen: bool,
     vsync: bool,
     grabbed: bool,
+    /// `MC_NO_FOCUS=1` (test runs, non-vanilla): the window opens without taking focus and only grabs the mouse while
+    /// it has focus, so a background test client never steals the user's cursor.
+    no_focus: bool,
+    has_focus: bool,
     /// The scaled size the current screen was initialised with.
     screen_size: (i32, i32),
     /// `TitleScreen.RANDOM` (a static `new Random()`): seeded from the clock.
@@ -478,7 +482,7 @@ impl App {
     }
 
     fn set_grab(&mut self, grab: bool) {
-        if self.grabbed == grab || self.screenshot.is_some() {
+        if self.grabbed == grab || self.screenshot.is_some() || (grab && self.no_focus && !self.has_focus) {
             return;
         }
         self.grabbed = grab;
@@ -490,9 +494,11 @@ impl App {
                     .or_else(|_| g.window.set_cursor_grab(CursorGrabMode::Confined));
             } else {
                 let _ = g.window.set_cursor_grab(CursorGrabMode::None);
-                // Mouse.setCursorPosition(width / 2, height / 2)
-                let size = g.window.inner_size();
-                let _ = g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
+                // Mouse.setCursorPosition(width / 2, height / 2) (not for a background test window: the cursor is the user's)
+                if !(self.no_focus && !self.has_focus) {
+                    let size = g.window.inner_size();
+                    let _ = g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
+                }
             }
             g.window.set_cursor_visible(!grab);
         }
@@ -1556,6 +1562,7 @@ impl ApplicationHandler for App {
         }
         let attrs = Window::default_attributes()
             .with_title("Minecraft 1.6.4")
+            .with_active(!self.no_focus)
             .with_inner_size(winit::dpi::PhysicalSize::new(self.size.0, self.size.1));
         let template = ConfigTemplateBuilder::new().with_depth_size(24).with_alpha_size(8);
         let (window, config) = DisplayBuilder::new()
@@ -1692,7 +1699,15 @@ impl ApplicationHandler for App {
                     ctx.ctrl = m.state().control_key();
                 }
             }
+            WindowEvent::Focused(true) => {
+                self.has_focus = true;
+            }
             WindowEvent::Focused(false) => {
+                self.has_focus = false;
+                if self.no_focus {
+                    // a background test window gives the cursor back at once
+                    self.set_grab(false);
+                }
                 // pauseOnLostFocus: the game menu opens
                 let pause = self.ctx.as_ref().is_some_and(|c| c.options.pause_on_lost_focus);
                 if pause && self.game.is_some() && self.stack.is_empty() {
@@ -1792,6 +1807,8 @@ fn main() {
         fullscreen: false,
         vsync: true,
         grabbed: false,
+        no_focus: std::env::var("MC_NO_FOCUS").is_ok_and(|v| v == "1"),
+        has_focus: !std::env::var("MC_NO_FOCUS").is_ok_and(|v| v == "1"),
         screen_size: (0, 0),
         random: mc_jvm::JavaRandom::new(clock_seed()),
         screenshot: arg("--screenshot").map(|p| (p.into(), arg("--frames").and_then(|s| s.parse().ok()).unwrap_or(60))),

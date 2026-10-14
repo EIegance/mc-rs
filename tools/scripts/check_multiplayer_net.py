@@ -127,7 +127,7 @@ class Run:
         cmd = [str(self.client), "--jar", str(self.jar), "--gameDir", str(self.work / game), "--username", name, "--no-tips",
                "--connect", f"127.0.0.1:{self.port}", "--do", script]
         # agents' test clients: at most 30 frames a second while unfocused (MC_BG_FPS, not vanilla; D205)
-        p = Proc(cmd, self.work / log, env={**os.environ, "MC_BG_FPS": "30", **(env or {})})
+        p = Proc(cmd, self.work / log, env={**os.environ, "MC_BG_FPS": "30", "MC_NO_FOCUS": "1", **(env or {})})
         self.procs.append(p)
         return p
 

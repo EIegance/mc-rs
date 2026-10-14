@@ -69,6 +69,17 @@ BASE_OPTIONS = {
 }
 
 
+
+def no_activate():
+    """Windows: start a client's window without taking focus from the user (STARTUPINFO SW_SHOWNOACTIVATE); the
+    original client's LWJGL window honours it for its first ShowWindow. None elsewhere."""
+    if os.name != "nt":
+        return None
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 4  # SW_SHOWNOACTIVATE
+    return si
+
 def load_scene(name):
     path = SCENES / f"{name}.txt"
     keys, opts = {}, dict(BASE_OPTIONS)
@@ -124,7 +135,7 @@ def capture(cp, name):
     cmd = [str(s.JDK8 / "bin" / "java"), "-Xmx1G", f"-Djava.library.path={s.NATIVES}", f"-Doracle.mappings={o.NESTED_TINY}",
            "-cp", cp, "screens.SceneShot", str(path), str(game), str(s.ASSETS / "virtual" / "legacy"), str(out / "vanilla.png")]
     t = time.time()
-    r = subprocess.run(cmd, cwd=game, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    r = subprocess.run(cmd, cwd=game, startupinfo=no_activate(), timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (out / "client.log").write_text(r.stdout, encoding="utf-8")
     if not (out / "vanilla.png").exists():
         print(r.stdout[-3000:])
@@ -155,7 +166,7 @@ def render_rust(name, exe):
         out.unlink()
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--scene", str(path),
            "--screenshot", str(out), "--width", keys.get("width", "854"), "--height", keys.get("height", "480")]
-    r = subprocess.run(cmd, cwd=game, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    r = subprocess.run(cmd, cwd=game, env={**os.environ, "MC_NO_FOCUS": "1"}, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (RUN / name / "rust.log").write_text(r.stdout, encoding="utf-8")
     if not out.exists():
         print(r.stdout[-3000:])

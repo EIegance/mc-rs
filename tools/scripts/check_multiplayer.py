@@ -214,7 +214,7 @@ def main() -> int:
         if shot is not None:
             cmd += ["--screenshot", str(shot), "--frames", str(frames)]
         # agents' test clients: at most 30 frames a second while unfocused (MC_BG_FPS, not vanilla; D205)
-        return Proc(cmd, work / log, env={**os.environ, "MC_BG_FPS": "30"})
+        return Proc(cmd, work / log, env={**os.environ, "MC_BG_FPS": "30", "MC_NO_FOCUS": "1"})
 
     server.start()
     try:
