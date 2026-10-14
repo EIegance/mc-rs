@@ -404,7 +404,7 @@ impl Game {
         self.world.is_some()
     }
 
-    fn say(&mut self, text: impl Into<String>) {
+    pub fn say(&mut self, text: impl Into<String>) {
         let t = text.into();
         eprintln!("[sandbox] {t}");
         self.message = Some((t, 160));
