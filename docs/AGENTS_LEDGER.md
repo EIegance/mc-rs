@@ -35,7 +35,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D192 part 2 soak 24000 ticks | verified + pushed (6b868c4) |
 | D184 dye / leads / explosions | verified + pushed |
 | D193b performance round 2 (core + perf-layer + client) | verified + pushed (9a60323), screens 85/85 0.000% |
-| D193 placement gaps + dead-player body | merged, unverified |
+| D193 placement gaps + dead-player body | verified + pushed (ebd0440) |
 
 ## Follow-ups promised to the user
 - Offer the user the same kind of easy-to-read breakdown for performance round 2 (PERF.md section 8)
