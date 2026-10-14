@@ -671,6 +671,12 @@ impl Net {
                     self.send(i, tick, &pkt);
                 }
             }
+            EntityEvent::GameEventTo { player, event } => {
+                if let Some(i) = self.players.iter().position(|p| p.eid == player) {
+                    let tick = self.ticks;
+                    self.send(i, tick, &GameEvent { event, data: 0 });
+                }
+            }
             EntityEvent::SelfStatus { player, status } => {
                 if let Some(i) = self.players.iter().position(|p| p.eid == player) {
                     let tick = self.ticks;

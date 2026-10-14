@@ -247,6 +247,8 @@ pub enum EntityEvent {
     Stat { player: u64, stat: i32, amount: i32 },
     /// `PlayerManager.sendSystemMessage(text)`: a player's death message (`death.attack.<source>` with its name).
     DeathMessage { key: &'static str, player: u64, attacker: Option<&'static str> },
+    /// A `GameEventPacket(event, 0)` to the player itself only (`ArrowEntity`: event 6, the shooter hit a player).
+    GameEventTo { player: u64, event: i32 },
     /// An `EntityEventPacket` to the player itself only (the network handler's `sendPacket`).
     SelfStatus { player: u64, status: i8 },
     /// `ServerWorld.tickWeather`: `isRaining()` changed - a `GameEventPacket` to every player (`begin`: it started, event
@@ -580,6 +582,8 @@ pub struct World {
     /// The death message (translation key, attacker's name) of the last player that died in this world, for a client that
     /// shows it (the server sends it as a chat message through `EntityEvent::DeathMessage`).
     pub last_player_death: Option<(&'static str, Option<&'static str>)>,
+    /// `server.properties` `pvp` (default true): `MinecraftServer.isPvpEnabled()`, `ServerPlayerEntity.canAttack`.
+    pub pvp: bool,
     /// `World.randomTickLCG` (unseeded in vanilla: `new Random().nextInt()`).
     pub random_tick_lcg: i32,
     /// `World.ambientSoundCooldown` (unseeded in vanilla: `random.nextInt(12000)` at construction).
@@ -758,6 +762,7 @@ impl World {
             player_ids: Vec::new(),
             pickup_snapshots: Vec::new(),
             last_player_death: None,
+            pvp: true,
             random_tick_lcg: 0,
             ambient_sound_cooldown: 0,
             ticking_chunks: mc_jvm::JavaHashMap::new(),
