@@ -34,8 +34,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D183 PvP | verified + pushed |
 | D190 performance study (2 core fixes, PERF.md) | verified + pushed |
 | D192 soak 6000 ticks | verified + pushed |
-| D187 block use / mining / enchanted tools | merged, verify running |
-| D179 part 3 multiplayer vs original | merged, unverified |
+| D187 block use / mining / enchanted tools | verified + pushed |
+| D179 part 3 multiplayer vs original | verified + pushed (17f6513) |
 
 ## Follow-ups promised to the user
 - **About 16:10 UTC on 2026-10-14 (8.5 h after 07:40 UTC; 09:10 Pacific):** have the overnight report ready as an artifact page: everything merged, verified, found and open since the user went to bed, with links. After that, prepare a fresh client build for the user to test (release mc-client / mc-launcher / mc_serve, a short "what to try" list, and known issues).
