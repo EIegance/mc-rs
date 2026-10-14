@@ -215,6 +215,8 @@ pub struct BlockRenderer<'a, V: BlockView> {
     piston_head_forced: Option<&'a Sprite>,
     render_flipped: bool,
     render_face_always: bool,
+    /// Set while a moving piston's extended base is drawn: its open face follows the block's bounds (`PistonBaseBlock.getSprite`).
+    moving_piston_base: bool,
     min_x: f64,
     max_x: f64,
     min_y: f64,
@@ -262,6 +264,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             piston_head_forced: None,
             render_flipped: false,
             render_face_always: false,
+            moving_piston_base: false,
             min_x: 0.0,
             max_x: 1.0,
             min_y: 0.0,
@@ -360,7 +363,9 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
     /// `BlockRenderer.renderExtendedPistonBase(block, x, y, z)`.
     pub fn render_extended_piston_base(&mut self, id: i32, x: i32, y: i32, z: i32) {
         self.render_face_always = true;
+        self.moving_piston_base = true;
         self.tesselate_piston_base(id, x, y, z, true);
+        self.moving_piston_base = false;
         self.render_face_always = false;
     }
 
@@ -439,7 +444,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             }
             return self.atlas.sprite("anvil_base");
         }
-        if (id == 29 || id == 33) && self.render_face_always {
+        if (id == 29 || id == 33) && self.moving_piston_base {
             // PistonBaseBlock.getSprite: the open face shows the inner sprite when the metadata says extended or the block's bounds are
             // not the whole cube (a base drawn extended while it moves)
             let (facing, sticky) = (meta & 7, id == 33);

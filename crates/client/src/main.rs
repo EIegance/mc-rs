@@ -1334,7 +1334,7 @@ impl App {
                 s.render(ctx, mouse_x, mouse_y, partial);
             }
         });
-        if self.stack.is_empty() {
+        if !item_render::lighting::LEFT_ON.swap(false, std::sync::atomic::Ordering::Relaxed) {
             // the port's HUD leaves lights on where vanilla's turns them off: only an open screen's lights go on into the next frame
             item_render::lighting::turn_off();
             unsafe { gl::Disable(item_render::RESCALE_NORMAL) };
