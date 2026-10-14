@@ -2365,3 +2365,38 @@ Checks:
 - Mutants `tests/mutants/D204.py`: 12 of 12 killed.
 
 Open: the live item-scatter pins (`pin_after_notify`, item branch) still make drops scatter identically every session.
+
+## D205: Performance round 4 - lessons from the vanilla-feel mods (docs/PERF.md section 10; an Opus)
+**Studied** (licences checked): Lithium (LGPL-3.0), C2ME (MIT; `c2me-opts-accel-opencl` is All Rights Reserved), FerriteCore (MIT), ImmediatelyFast (LGPL-3.0), Krypton (LGPL-3.0), Dynamic FPS (MIT), Better Block Entities (LGPL-3.0).
+
+Lessons:
+- Lithium's parity rests on small patches that can each be turned off and on deviations it names, not on tests against vanilla.
+- C2ME's determinism is no stronger than modern vanilla's own, which isn't deterministic. Only pure terrain stages map onto 1.6.4, and round 2 already moved those to workers.
+- Krypton is protocol-compatible but not byte-identical.
+- Our display lists are already the 1.6.4 form of ImmediatelyFast's batching.
+
+**Adopted** (all same-output):
+- explosion rays read each block once
+- NBT lookups without a key copy
+- `JavaHashMap` nodes in one array (boxed, so NBT values got smaller)
+- the fast hasher for the entity map
+- a debug env var read once
+- faster CFB8 encryption, same bytes (`mc-net/src/cfb8.rs`)
+- zlib's own `UNALIGNED_OK` compile option via `.cargo/config.toml`: same output bytes, about 10 % of compression
+- fewer copies when loading chunks
+
+**Bug fixed:** a client display-list leak from round 3. Chests, signs, skulls, the chest item and capes compiled new GL lists every frame and never freed them (about 102 a frame in the chest scene). Block-entity scenes are now 1.6-3.2x faster, with byte-identical screenshots.
+
+**Gains** (CPU, interleaved): chunk reload 1.33x, busy world 1.25x, TNT chain 1.26x, fly 1.10x.
+
+**Verified:** testpar 523 (release and checked), 526 with the layer; 16 region / digest runs identical; screens at 0.000 %; mutants 13 of 13 killed.
+
+**Rejected:**
+- Lithium's skip-air explosions (changes behaviour)
+- NBT on another map type (changes key order and saved bytes)
+- libdeflate (different bytes)
+- Better Block Entities' baking (not pixel-identical: lighting rounding, vanilla's 64-block range, the frame a chest switches)
+
+**Added (non-vanilla, off by default): background FPS cap.** `MC_BG_FPS=N` / `--bg-fps N`, or the launcher's "Background FPS cap" option on the Play tab for the Rust port build. Unfocused, the client draws at most N frames a second; minimized, none. Ticks stay at 20 a second, and scene and screenshot runs ignore it. CPU per 15 s: unfocused 11.5 -> 1.8 s, minimized 10.4 -> 3.6 s.
+
+**Next:** a display list per block entity for its static draw, Lithium's entity raycast for explosion damage, map texture upload only on change, NBT keys from literals. zlib is still about 40 % of flying, and its cost decides the output bytes.

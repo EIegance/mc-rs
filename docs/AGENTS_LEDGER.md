@@ -18,7 +18,6 @@ Start NO new slices or agents. Let the agents in flight finish (D203, D204, perf
 ## In flight
 | slice | agent | branch | state |
 |---|---|---|---|
-| Performance round 4: lessons from Lithium / C2ME / FerriteCore / ImmediatelyFast / Krypton / Dynamic FPS / BetterBlockEntities; parity-safe adoptions; background FPS cap as a launcher option (user request) | Opus | (new worktree) | running, no deadline (user: worth taking time on) |
 
 ## Parked
 | slice | branch | note |
@@ -51,8 +50,9 @@ Start NO new slices or agents. Let the agents in flight finish (D203, D204, perf
 | D201 boat fall passes damage to the rider | verified + pushed |
 | D200 thunderstorms + lightning | verified + pushed (02d62d6) |
 | D202 animated textures + enchanting book | verified + pushed (9d73067), screens 94/94 |
-| D203 enchanted bows / lightning on all entities / mob thorns (+ fizz follow-up) | merged, verify running |
-| D204 TNT craters (vanilla shape; remote ghost-crater + live seeding fixed) | merged, unverified |
+| D203 enchanted bows / lightning on all entities / mob thorns (+ fizz follow-up) | verified + pushed (49df5cf), screens 94/94 |
+| D204 TNT craters (vanilla shape; remote ghost-crater + live seeding fixed) | merged, final verify running |
+| D205 performance round 4 (mods study, same-output adoptions, display-list leak fix, background FPS cap) | merged, final verify running |
 
 ## Follow-ups promised to the user
 - PROMISED (user asked 2026-10-14): when performance round 4 (Opus, no deadline) is fully done and merged, have a Sonnet write an easy-to-read report of its findings. Cover the lessons from Lithium / C2ME / FerriteCore / ImmediatelyFast / Krypton / Dynamic FPS / BetterBlockEntities, what was adopted and its proof, the numbers, and the background FPS option. Include rounds 2-3 for context. Publish it as an artifact and send the link.
@@ -72,5 +72,5 @@ Start NO new slices or agents. Let the agents in flight finish (D203, D204, perf
 - Armour with tags (mining.rs:234)
 - Minecart variants other than 0 / 1 on save
 - D195 follow-ups: scoreboard / teams in the player list; mc_serve `give` throws; far-away dig.grass events on mc_serve (check against the original)
-- Performance round 4: zlib (40 % of fly; same bytes means patching the vendored C or an exact Rust deflate), tick buckets by id, NBT key allocation, SIMD noise, region writes off the tick thread, per-connection encryption
+- Performance round 5: a display list per block entity, Lithium's entity raycast for explosion damage, map texture upload on change, NBT keys from literals; zlib still about 40 % of fly (D205)
 - D172 survivors: spawner `Weight` default, the MinecartChest arm
