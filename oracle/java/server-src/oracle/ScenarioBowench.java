@@ -119,11 +119,15 @@ final class ScenarioBowench extends StageMode {
         if (i == 350) giveAt(351, 8, 262, 8, 0);
         shot(c, 370, 5, 92, 21);
         // a block of TNT six blocks east and a flame arrow at it: the burning arrow primes it (the shooter is the igniter), the block goes
-        if (i == 394) D197.putLate(c, px + 6, py, pz, 46, 0);
+        if (i == 394) {
+            // (on a pillar, so the zombies around the player are under the arrow's path)
+            for (int k = 0; k < 4; k++) D197.putLate(c, px + 6, py + k, pz, 1, 0);
+            D197.putLate(c, px + 6, py + 4, pz, 46, 0);
+        }
         if (i == 395) selectSlot(c, 2);
         if (i == 396) useHeld(c);
         if (i == 416) {
-            aimAt(c, px + 6.5, py + 0.5, pz + 0.5);
+            aimAt(c, px + 6.5, py + 4.5, pz + 0.5);
             aimed = true;
         }
         if (i == 417) ScenarioBow.release(c);
