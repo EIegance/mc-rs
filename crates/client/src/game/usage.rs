@@ -128,6 +128,9 @@ mod tests {
         assert_eq!(b.item_in_use, None);
         assert_eq!(w.entities().count(), before + 1, "the arrow");
         assert_eq!(b.inventory.items[1].as_ref().map(|s| s.size), Some(4));
+        // D210: it starts 0.1 under the eyes, 1.62 over the feet (64): the body of the sandbox has its y at the eyes
+        let arrow_y = w.entities().find_map(|e| if let mc_core::entity::Entity::Arrow(a) = e { Some(a.base.y) } else { None }).expect("the arrow");
+        assert!((arrow_y - (64.0 + 1.62f32 as f64 - 0.1f32 as f64)).abs() < 1e-6, "the arrow starts at {arrow_y}");
     }
 
     /// A snowball is thrown (one fewer, an entity), a splash potion too, armour goes on the empty slot.

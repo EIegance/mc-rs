@@ -349,6 +349,26 @@ mod tests {
         assert!(Bars::of(&b).blink);
     }
 
+    /// D210: a standing body with its eyes (1.62 over the feet) in a water block two deep holds its breath: `isSubmergedIn(WATER)`
+    /// reads the eyes, not 1.62 over them.
+    #[test]
+    fn a_standing_body_in_two_blocks_of_water_loses_its_breath() {
+        let mut w = plateau();
+        for y in 64..=65 {
+            for x in 6..=10 {
+                for z in 6..=10 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+        let mut b = body(&mut w, 64.0);
+        let mut walk = WalkClient::default();
+        for _ in 0..5 {
+            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+        }
+        assert!(b.living.breath < 300, "the breath is {}", b.living.breath);
+    }
+
     /// D210: the sandbox body (`y` at the eyes, 1.62 above the feet) standing in a nether portal - 3 blocks of portal between
     /// obsidian - is not in a wall: `Entity.isInWall` looks at the eyes, not 1.62 above them, so the obsidian lintel (3 blocks
     /// over the feet) is out of reach of the eight points.
