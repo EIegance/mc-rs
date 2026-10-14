@@ -119,9 +119,30 @@ pub(super) fn intern_name(name: &str) -> &'static str {
     leaked
 }
 
+/// `MobEntity.getName()` of a mob: its custom name, else its kind's.
+pub(super) fn path_mob_name(m: &crate::entity::PathMob) -> &'static str {
+    if !m.living.custom_name.is_empty() {
+        intern_name(&m.living.custom_name.to_string())
+    } else {
+        mob_name(m.kind)
+    }
+}
+
+/// The display name of a bat.
+pub(super) fn bat_name(b: &crate::entity::BatEntity) -> &'static str {
+    if !b.living.custom_name.is_empty() {
+        intern_name(&b.living.custom_name.to_string())
+    } else {
+        "Bat"
+    }
+}
+
 impl World {
     /// `Entity.getDisplayName()` of the entity `id` (a mob or a player; no scoreboard teams exist).
     fn attacker_name(&self, id: u64) -> &'static str {
+        if let Some((_, n)) = self.acting_names.iter().rev().find(|(i, _)| *i == id) {
+            return n;
+        }
         match self.entity_map.get(&id) {
             // MobEntity.getName: the custom name when there is one
             Some(Entity::PathMob(c)) if !c.living.custom_name.is_empty() => intern_name(&c.living.custom_name.to_string()),
@@ -209,8 +230,10 @@ impl World {
         if self.is_in_lava(&p.base) {
             // takeLavaDamage: LAVA 4, on fire for 15 seconds; the fall halves
             self.player_take_damage(p, PlayerDamage::Lava, 4.0);
-            if p.base.on_fire_timer < 300 {
-                p.base.on_fire_timer = 300;
+            // setOnFireFor(15): fire protection shortens it
+            let ticks = super::protection::modify_on_fire_timer(&p.inventory.armor, 300);
+            if p.base.on_fire_timer < ticks {
+                p.base.on_fire_timer = ticks;
             }
             p.base.fall_distance *= 0.5f32;
         }
@@ -483,14 +506,11 @@ impl World {
     }
 
     /// `entity.getDisplayItemInHand()`'s hover name when the stack has a custom one (the death message names the weapon): a
-    /// player's selected stack. (A mob holding a renamed stack is not ported: no mob gets one without NBT.)
+    /// player's selected stack, a mob's hand slot (D197).
     fn display_item_name(&self, id: u64) -> Option<&'static str> {
         match self.entity_map.get(&id) {
             Some(Entity::Player(a)) => a.inventory.items[a.selected_slot as usize].as_ref().and_then(crate::anvil::custom_hover_name).map(|n| intern_name(&n)),
-            Some(Entity::PathMob(m)) => {
-                assert!(!m.living.equipment[0].as_ref().is_some_and(crate::anvil::has_custom_hover_name), "a renamed stack in a mob's hand in a death message is not ported");
-                None
-            }
+            Some(Entity::PathMob(m)) => m.living.equipment[0].as_ref().and_then(crate::anvil::custom_hover_name).map(|n| intern_name(&n)),
             _ => None,
         }
     }

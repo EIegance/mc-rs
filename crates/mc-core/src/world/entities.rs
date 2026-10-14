@@ -673,7 +673,7 @@ impl World {
         Self::entity_check_fall(e, m.dy);
         Self::move_zero_velocity(e, &m);
         assert!(!makes_steps, "step sounds / onSteppedOn not ported");
-        let r = self.move_tail(e, false);
+        let r = self.move_tail(e, false, 0);
         assert!(portal_ok || !r.0.contains(&crate::entity::HazardOp::Portal), "a non-living entity but an item touching a nether portal is not ported");
         r
     }
@@ -838,7 +838,7 @@ impl World {
     /// The end of `Entity.move`: block collisions, then fire. Returns the damage taken (cactus 1, fire 1; `takeDamage`
     /// is the caller's) and whether a burning entity was put out by water (`in_water`: the flag `baseTick` keeps) or
     /// rain (its fizz draws two floats).
-    pub(super) fn move_tail(&mut self, e: &mut EntityBase, in_water: bool) -> (Vec<crate::entity::HazardOp>, bool) {
+    pub(super) fn move_tail(&mut self, e: &mut EntityBase, in_water: bool, fire_protection: i32) -> (Vec<crate::entity::HazardOp>, bool) {
         let mut damage = Vec::new();
         self.check_block_collisions(e, &mut damage);
         // fire: isInWaterOrRain (inWater is only updated by baseTick), takeFireDamage changes nothing on these
@@ -853,9 +853,10 @@ impl World {
             if !wet {
                 e.on_fire_timer += 1;
                 if e.on_fire_timer == 0 {
-                    // setOnFireFor(8)
-                    if e.on_fire_timer < 160 {
-                        e.on_fire_timer = 160;
+                    // setOnFireFor(8) (ProtectionEnchantment.modifyOnFireTimer: a living entity's fire protection)
+                    let ticks = super::protection::on_fire_ticks(fire_protection, 160);
+                    if e.on_fire_timer < ticks {
+                        e.on_fire_timer = ticks;
                     }
                 }
             }

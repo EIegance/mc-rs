@@ -127,10 +127,6 @@ impl World {
             };
             let tid = t.base().network_id;
             if hit {
-                // ThornsEnchantment.applyDamageWildcard: a thorns level on the target's equipment draws
-                if let Entity::PathMob(m) = &t {
-                    assert!(m.living.equipment.iter().all(|s| super::monsters::ench_level(s.as_ref(), 7) == 0), "thorns on a mob is not ported");
-                }
                 // PlayerEntity.attack: setLastAttackedMob(target)
                 p.living.last_attacked_mob = Some(target);
                 p.living.last_attack_time = p.base.ticks;
@@ -158,13 +154,22 @@ impl World {
                 }
                 // ThornsEnchantment.applyDamageWildcard(this, target, this.random): the target player's armour
                 if let Entity::Player(pt) = &mut t {
-                    let (damage, worn) = self.thorns_roll(pt, &p.living.random);
+                    let (damage, worn) = self.thorns_roll(&pt.inventory.armor, &p.living.random);
                     if let Some(d) = damage {
-                        let src = super::mining::PlayerDamage::Thorns { id: pt.base.id, x: pt.base.x, z: pt.base.z };
+                        let src = super::mining::PlayerDamage::Thorns { id: pt.base.id, x: pt.base.x, z: pt.base.z, player: true };
                         self.player_take_damage(p, src, d as f32);
                         self.living_sound(&p.base, "damage.thorns", 0.5f32, 1.0f32);
                     }
                     self.thorns_wear(pt, worn, damage.is_some());
+                }
+                // (D197) a mob in thorns armour: the same, on its equipment (its slots, the held item first)
+                if let Entity::PathMob(m) = &mut t {
+                    let name = super::hazards::path_mob_name(m);
+                    self.thorns_against_player(p, &mut m.base, &mut m.living, name);
+                }
+                if let Entity::Bat(b) = &mut t {
+                    let name = super::hazards::bat_name(b);
+                    self.thorns_against_player(p, &mut b.base, &mut b.living, name);
                 }
             }
             // ItemStack.attack: swords wear by 1, tools by 2; the used-item stat
@@ -379,15 +384,76 @@ impl World {
     /// highest thorns level among the armour, the roll `random.nextFloat() < 0.15F * level` (none for level 0) and, on a
     /// success, the damage for the attacker (`1 + nextInt(4)`, or `level - 10` above level 10); the index of the first armour
     /// piece with thorns, which then wears ([`World::thorns_wear`]) after the attacker took the damage.
-    pub(super) fn thorns_roll(&mut self, victim: &PlayerEntity, random: &mc_jvm::JavaRandom) -> (Option<i32>, Option<usize>) {
-        let level = victim.inventory.armor.iter().map(|s| super::monsters::ench_level(s.as_ref(), 7)).max().unwrap_or(0);
-        let worn = victim.inventory.armor.iter().position(|s| super::monsters::ench_level(s.as_ref(), 7) > 0);
+    pub(super) fn thorns_roll(&mut self, equipment: &[Option<ItemStack>], random: &mc_jvm::JavaRandom) -> (Option<i32>, Option<usize>) {
+        let level = equipment.iter().map(|s| super::monsters::ench_level(s.as_ref(), 7)).max().unwrap_or(0);
+        let worn = equipment.iter().position(|s| super::monsters::ench_level(s.as_ref(), 7) > 0);
         if level > 0 && random.next_float() < 0.15f32 * level as f32 {
             let damage = if level > 10 { level - 10 } else { 1 + random.next_int_bounded(4) };
             (Some(damage), worn)
         } else {
             (None, worn)
         }
+    }
+
+    /// `ThornsEnchantment.applyDamageWildcard(player, mob, player.random)` for a mob victim (D197): the roll on the player's
+    /// Random, the damage to the player (a thorns source whose attacker is the mob: scaled with the difficulty), the sound,
+    /// then the wear of the mob's piece (its own Random for unbreaking).
+    pub(super) fn thorns_against_player(&mut self, p: &mut PlayerEntity, e: &mut EntityBase, l: &mut LivingBase, name: &'static str) {
+        let (damage, worn) = self.thorns_roll(&l.equipment, &p.living.random);
+        if let Some(d) = damage {
+            let src = super::mining::PlayerDamage::Thorns { id: e.id, x: e.x, z: e.z, player: false };
+            // (the wearer is out of the entity map while it is hurt: the damage record names it)
+            self.acting_names.push((e.id, name));
+            self.player_take_damage(p, src, d as f32);
+            self.acting_names.pop();
+            self.living_sound(&p.base, "damage.thorns", 0.5f32, 1.0f32);
+        }
+        self.thorns_wear_mob(e, l, worn, damage.is_some());
+    }
+
+    /// `ItemStack.takeDamageAndBreak(amount, mob)` on the piece in slot `worn` (the end of `applyDamageWildcard`: 3 when the
+    /// attacker was hurt, else 1): unbreaking from the mob's own Random; a broken piece: `onBrokenItem` (the sound, five
+    /// particles' draws), `size--`, damage 0; the emptied stack stays in the slot.
+    pub(super) fn thorns_wear_mob(&mut self, e: &EntityBase, l: &mut LivingBase, worn: Option<usize>, hurt: bool) {
+        let Some(slot) = worn else { return };
+        let Some(mut st) = l.equipment[slot].take() else { return };
+        let amount = if hurt { 3 } else { 1 };
+        let props = crate::item::by_id(st.id).expect("a registered item");
+        if props.max_damage > 0 && !props.has_custom_data {
+            let mut amount = amount;
+            let level = super::monsters::ench_level(Some(&st), 34);
+            let mut reduced = 0;
+            let mut n = 0;
+            while level > 0 && n < amount {
+                let skip = super::mining::armor_item(st.id).is_some() && l.random.next_float() < 0.6f32;
+                if !skip && l.random.next_int_bounded(level + 1) > 0 {
+                    reduced += 1;
+                }
+                n += 1;
+            }
+            amount -= reduced;
+            if amount > 0 {
+                st.metadata += amount;
+                if st.metadata > props.max_damage {
+                    // LivingEntity.onBrokenItem: the sound (World.random), five particles (the mob's Random three times and
+                    // Math.random once each)
+                    let pitch = 0.8f32 + self.random.next_float() * 0.4f32;
+                    self.living_sound(e, "random.break", 0.8f32, pitch);
+                    for _ in 0..5 {
+                        l.random.next_float();
+                        self.math_random.next_double();
+                        l.random.next_float();
+                        l.random.next_float();
+                    }
+                    st.size -= 1;
+                    if st.size < 0 {
+                        st.size = 0;
+                    }
+                    st.metadata = 0;
+                }
+            }
+        }
+        l.equipment[slot] = Some(st);
     }
 
     /// The end of `ThornsEnchantment.applyDamageWildcard`: the armour piece with thorns takes `takeDamageAndBreak(3)` when the
@@ -437,7 +503,7 @@ impl World {
                         e.velocity_z *= 0.6;
                     }
                     // ThornsEnchantment.applyDamageWildcard(this, target, this.random): the player's armour
-                    let (damage, worn) = self.thorns_roll(&p, &l.random);
+                    let (damage, worn) = self.thorns_roll(&p.inventory.armor, &l.random);
                     if let Some(d) = damage {
                         // (a zombie hurt on hard difficulty calls reinforcements, a walk target is the attacker's: neither is modelled here)
                         assert!(self.difficulty < 3 || !matches!(kind, MobKind::Zombie | MobKind::ZombiePigman), "thorns hurting a zombie on hard difficulty is not ported");

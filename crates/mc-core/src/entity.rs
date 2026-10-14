@@ -1830,6 +1830,25 @@ pub struct EffectInstance {
     pub ambient: bool,
 }
 
+/// What `ProtectionEnchantment.getExtraProtection` asks of a `DamageSource` (D197): `isOutOfWorld`, `isFire`, the identity
+/// of `DamageSource.FALL`, `isExplosive` and `isProjectile`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DamageFlags {
+    pub out_of_world: bool,
+    pub fire: bool,
+    pub fall: bool,
+    pub explosive: bool,
+    pub projectile: bool,
+}
+
+impl DamageFlags {
+    pub const FIRE: DamageFlags = DamageFlags { out_of_world: false, fire: true, fall: false, explosive: false, projectile: false };
+    pub const FALL: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: true, explosive: false, projectile: false };
+    pub const EXPLOSIVE: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: true, projectile: false };
+    pub const PROJECTILE: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: false, projectile: true };
+    pub const OUT_OF_WORLD: DamageFlags = DamageFlags { out_of_world: true, fire: false, fall: false, explosive: false, projectile: false };
+}
+
 /// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.
 #[derive(Clone, Debug)]
 pub struct LivingBase {
@@ -1961,6 +1980,11 @@ pub struct LivingBase {
     /// flags describe the damage being taken (set by its source, cleared when it is applied).
     pub is_witch: bool,
     pub damage_magic: bool,
+    /// The kind of the damage source a mob is about to take (set by the caller, taken when the damage is applied: D197).
+    pub damage_flags: DamageFlags,
+    /// A player's highest fire protection level among the armour, set by the player code before the move (the player's
+    /// armour is not in `equipment`; used when `hazard_ops` is `Some`).
+    pub fire_protection: i32,
     /// `OcelotEntity.takeDamage` stops the sitting (like a wolf's).
     pub is_ocelot: bool,
     /// The maximum health attribute's base when it has modifiers (a leader zombie's "Leader zombie bonus"), and those
@@ -2215,6 +2239,8 @@ impl LivingBase {
             max_health_dirty: false,
             is_witch: false,
             damage_magic: false,
+            damage_flags: DamageFlags::default(),
+            fire_protection: 0,
             is_ocelot: false,
             health_base: None,
             health_mods: Vec::new(),

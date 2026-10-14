@@ -623,11 +623,12 @@ impl World {
         let took = match &mut t {
             Entity::Player(p) => {
                 let at = attacker(self);
-                // ArrowEntity: ThornsEnchantment.applyDamageWildcard(shooter, target, the arrow's Random) after a hit
-                assert!(p.inventory.armor.iter().all(|s| super::monsters::ench_level(s.as_ref(), 7) == 0), "an arrow hitting a player in thorns armour is not ported");
                 let took = self.player_take_damage(p, super::mining::PlayerDamage::Arrow { shooter: at.id, x: at.x, z: at.z, player: at.player }, amount);
                 if took {
                     p.living.stuck_arrows = ((p.living.stuck_arrows + 1) as i8) as i32;
+                    // ArrowEntity: ThornsEnchantment.applyDamageWildcard(shooter, target, the arrow's Random) after a hit
+                    let (damage, worn) = self.arrow_thorns(a, p.base.id, (p.base.x, p.base.y, p.base.z), true, &p.inventory.armor, "");
+                    self.thorns_wear(p, worn, damage.is_some());
                 }
                 took
             }
@@ -635,9 +636,12 @@ impl World {
                 if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::Skeleton | crate::entity::MobKind::Creeper | crate::entity::MobKind::Spider | crate::entity::MobKind::CaveSpider | crate::entity::MobKind::Silverfish | crate::entity::MobKind::Witch) {
                     // MonsterEntity.takeDamage (a zombie's reinforcements too) with the shooter as the attacker
                     let at = attacker(self);
+                    m.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
                     let took = self.pathmob_take_damage(m, at, amount);
                     if took {
                         m.living.stuck_arrows = ((m.living.stuck_arrows + 1) as i8) as i32;
+                        let (damage, worn) = self.arrow_thorns(a, m.base.id, (m.base.x, m.base.y, m.base.z), false, &m.living.equipment, super::hazards::path_mob_name(m));
+                        self.thorns_wear_mob(&m.base, &mut m.living, worn, damage.is_some());
                     }
                     self.entity_map.insert(hid, t);
                     return took;
@@ -651,17 +655,23 @@ impl World {
                     m.in_love = 0;
                 }
                 let at = attacker(self);
+                m.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
                 let took = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, Some(at));
                 if took {
                     m.living.stuck_arrows = ((m.living.stuck_arrows + 1) as i8) as i32;
+                    let (damage, worn) = self.arrow_thorns(a, m.base.id, (m.base.x, m.base.y, m.base.z), false, &m.living.equipment, super::hazards::path_mob_name(m));
+                    self.thorns_wear_mob(&m.base, &mut m.living, worn, damage.is_some());
                 }
                 took
             }
             Entity::Bat(b) => {
                 let at = attacker(self);
+                b.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
                 let took = Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), Some(at));
                 if took {
                     b.living.stuck_arrows = ((b.living.stuck_arrows + 1) as i8) as i32;
+                    let (damage, worn) = self.arrow_thorns(a, b.base.id, (b.base.x, b.base.y, b.base.z), false, &b.living.equipment, super::hazards::bat_name(b));
+                    self.thorns_wear_mob(&b.base, &mut b.living, worn, damage.is_some());
                 }
                 took
             }
@@ -687,6 +697,41 @@ impl World {
         };
         self.entity_map.insert(hid, t);
         took
+    }
+
+    /// `ThornsEnchantment.applyDamageWildcard(shooter, victim, arrow.random)` after an arrow hurt a living entity (D197): the roll
+    /// on the arrow's Random, then the shooter (a player or a mob) takes the thorns damage - a source whose attacker is the
+    /// victim - and plays the sound. Returns the damage and the index of the piece that wears (the caller wears it on its victim).
+    fn arrow_thorns(&mut self, a: &crate::entity::ArrowEntity, victim: u64, at: (f64, f64, f64), victim_is_player: bool, equipment: &[Option<crate::item::ItemStack>], victim_name: &'static str) -> (Option<i32>, Option<usize>) {
+        let Some(sid) = a.shooter else { return (None, None) };
+        let (damage, worn) = self.thorns_roll(equipment, &a.random);
+        let Some(d) = damage else { return (None, worn) };
+        assert!(sid != victim, "an arrow hitting its own shooter in thorns armour is not ported");
+        match self.entity_map.get(&sid) {
+            Some(Entity::Player(sp)) => {
+                let mut sp = sp.clone();
+                let src = super::mining::PlayerDamage::Thorns { id: victim, x: at.0, z: at.2, player: victim_is_player };
+                // (a mob victim is out of the entity map while it is hurt: the damage record names it)
+                if !victim_is_player {
+                    self.acting_names.push((victim, victim_name));
+                }
+                self.player_take_damage(&mut sp, src, d as f32);
+                if !victim_is_player {
+                    self.acting_names.pop();
+                }
+                self.living_sound(&sp.base, "damage.thorns", 0.5f32, 1.0f32);
+                self.entity_map.insert(sid, Entity::Player(sp));
+            }
+            Some(Entity::PathMob(_)) => {
+                let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&sid) else { unreachable!() };
+                let atk = Attacker { id: victim, x: at.0, y: at.1, z: at.2, player: victim_is_player };
+                self.pathmob_take_damage_src(&mut m, Some(atk), d as f32, false);
+                self.living_sound(&m.base, "damage.thorns", 0.5f32, 1.0f32);
+                self.entity_map.insert(sid, Entity::PathMob(m));
+            }
+            other => panic!("thorns damage to an arrow's shooter of that kind is not ported: {:?}", other.map(|_| "entity")),
+        }
+        (damage, worn)
     }
 
     /// `ArrowEntity.onPlayerCollision(player)`: a stuck arrow that stopped shaking is taken into the inventory (pickup 1;
@@ -783,9 +828,16 @@ impl World {
         let eye = l.eye_height(e);
         let divergence = (14 - self.difficulty * 4) as f32;
         let mut a = self.new_aimed_arrow(e, eye, target, 1.6f32, divergence);
-        assert!(l.equipment[0].as_ref().is_none_or(|s| s.nbt.is_none()), "a skeleton with an enchanted bow is not ported");
+        // EnchantmentHelper.getLevel of power, punch (no arrow field for it yet) and flame on the stack in the hand (a tag with
+        // no enchantments, a custom name, changes nothing)
+        let held = l.equipment[0].as_ref();
+        let power = super::monsters::ench_level(held, 48);
+        assert!(super::monsters::ench_level(held, 49) == 0 && super::monsters::ench_level(held, 50) == 0, "a skeleton with a punch or flame bow is not ported");
         let g = l.random.next_gaussian();
         a.damage = (range * 2.0f32) as f64 + (g * 0.25 + (self.difficulty as f32 * 0.11f32) as f64);
+        if power > 0 {
+            a.damage += power as f64 * 0.5 + 0.5;
+        }
         let pitch = 1.0f32 / (l.random.next_float() * 0.4f32 + 0.8f32);
         self.living_sound(e, "random.bow", 1.0f32, pitch);
         self.add_entity(Entity::Arrow(a));

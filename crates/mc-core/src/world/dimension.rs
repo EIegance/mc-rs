@@ -19,6 +19,7 @@ pub struct SharedStatics {
     container_randoms: HashMap<i32, JavaRandom>,
     block_bounds: HashMap<i32, [f64; 6]>,
     item_random: Option<JavaRandom>,
+    enchant_random: Option<JavaRandom>,
     dispense_flags: (bool, bool),
     shuffle_random: JavaRandom,
     live_seed: Option<i64>,
@@ -37,6 +38,7 @@ impl World {
             container_randoms: self.container_randoms.clone(),
             block_bounds: self.block_bounds.clone(),
             item_random: self.item_random.clone(),
+            enchant_random: self.enchant_random.clone(),
             dispense_flags: (self.dispense_ignited, self.dispense_dyed),
             shuffle_random: self.shuffle_random.clone(),
             live_seed: self.live_seed,
@@ -54,6 +56,7 @@ impl World {
         self.container_randoms = s.container_randoms;
         self.block_bounds = s.block_bounds;
         self.item_random = s.item_random;
+        self.enchant_random = s.enchant_random;
         (self.dispense_ignited, self.dispense_dyed) = s.dispense_flags;
         self.shuffle_random = s.shuffle_random;
         self.live_seed = s.live_seed;

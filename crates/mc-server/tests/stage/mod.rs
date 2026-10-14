@@ -3,6 +3,7 @@
 //! and every tick's packets and entity states are compared with the original's (the second player joins at 40).
 
 mod carts;
+mod combat;
 
 use crate::common::*;
 use mc_core::entity::{Entity, MobKind};
@@ -32,6 +33,10 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
     if let Some(r) = run.records.iter().find(|r| r.op == "itemrandom") {
         let seed = r.v(0).l();
         run.server.world.item_random = Some(mc_jvm::JavaRandom::new(seed));
+    }
+    // D197: the static EnchantmentHelper.RANDOM the probe re-seeded
+    if let Some(r) = run.records.iter().find(|r| r.op == "enchrandom") {
+        run.server.world.enchant_random = Some(mc_jvm::JavaRandom::new(r.v(0).l()));
     }
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
@@ -152,6 +157,7 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             }
         }
         carts::apply(&mut run, t);
+        combat::apply(&mut run, t);
         // the time of day the scenario sets (`wtime i:tick l:time`) and the mobs it adds with worn pieces (D194: `mobeq i:tick
         // i:kind d:x d:y d:z f:yaw i:n (i:slot i:id i:damage i:ench i:level){n}`, ench -1: none; not initialized)
         for r in run.records.iter().filter(|r| r.op == "wtime" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {

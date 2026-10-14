@@ -1581,7 +1581,9 @@ pub enum PlayerDamage {
     /// `DamageSource.thorns(wearer)` (D196): an entity damage source "thorns" whose attacker is the player wearing the thorns
     /// (the id and position; the knockback points away from it); magic, but not bypassing armour; not scaled with the
     /// difficulty (the attacker is a player); exhaustion 0.3.
-    Thorns { id: u64, x: f64, z: f64 },
+    /// `player`: the wearer is a player (D197: a mob in thorns armour is a living non-player, so the damage is scaled with
+    /// the difficulty and no player is the attacker).
+    Thorns { id: u64, x: f64, z: f64, player: bool },
     /// `DamageSource.fireball(fireball, shooter)`: a projectile source whose attacker is the shooter (like an arrow:
     /// not scaled with the difficulty), a fire source (fire resistance blocks it); exhaustion 0.3.
     Fireball { shooter: u64, x: f64, z: f64 },
@@ -1670,6 +1672,17 @@ impl PlayerDamage {
         matches!(self, PlayerDamage::Fire | PlayerDamage::OnFire | PlayerDamage::Lava | PlayerDamage::Fireball { .. })
     }
 
+    /// What the protection enchantments ask of the source (D197): out of the world, fire, `FALL`, explosive, projectile.
+    pub fn flags(self) -> crate::entity::DamageFlags {
+        crate::entity::DamageFlags {
+            out_of_world: self == PlayerDamage::OutOfWorld,
+            fire: self.is_fire(),
+            fall: self == PlayerDamage::Fall,
+            explosive: matches!(self, PlayerDamage::Explosion { .. } | PlayerDamage::PlayerExplosion { .. }),
+            projectile: matches!(self, PlayerDamage::Arrow { .. } | PlayerDamage::Fireball { .. } | PlayerDamage::Thrown { .. }),
+        }
+    }
+
     /// `source.getAttacker()`: the attacking entity's id (the mob, the arrow's shooter, the explosion's source).
     pub fn attacker(self) -> Option<u64> {
         match self {
@@ -1687,7 +1700,7 @@ impl PlayerDamage {
 
     /// `source.getAttacker() instanceof PlayerEntity`.
     pub fn attacker_is_player(self) -> bool {
-        matches!(self, PlayerDamage::Player { .. } | PlayerDamage::Thorns { .. } | PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { player: true, .. } | PlayerDamage::Arrow { player: true, .. } | PlayerDamage::Thrown { player: true })
+        matches!(self, PlayerDamage::Player { .. } | PlayerDamage::Thorns { player: true, .. } | PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { player: true, .. } | PlayerDamage::Arrow { player: true, .. } | PlayerDamage::Thrown { player: true })
     }
 }
 
@@ -1719,7 +1732,7 @@ impl World {
             self.player_wake_up(p, true, true, false);
         }
         // DamageSource.isScaledWithDifficulty: a living attacker that is not a player
-        if matches!(source, PlayerDamage::Mob { .. } | PlayerDamage::Explosion { .. }) {
+        if matches!(source, PlayerDamage::Mob { .. } | PlayerDamage::Explosion { .. } | PlayerDamage::Thorns { player: false, .. }) {
             if self.difficulty == 0 {
                 amount = 0.0;
             }
@@ -1829,11 +1842,13 @@ impl World {
             self.player_damage_armor(p, damage);
             damage = f / 25.0f32;
         }
-        // getDamageAfterEffectsAndEnchantments: resistance; the enchantment protection is none (its static Random's
-        // nextInt(1) is unobservable)
+        // getDamageAfterEffectsAndEnchantments: resistance; then, for a damage above 0, the enchantment protection of the
+        // worn armour (D197: it draws from the static EnchantmentHelper.RANDOM)
         damage = p.living.damage_after_resistance(source == PlayerDamage::OutOfWorld, damage);
         if damage <= 0.0f32 {
             damage = 0.0f32;
+        } else {
+            damage = self.damage_after_protection(&p.inventory.armor, source.flags(), damage);
         }
         let l = &mut p.living;
         let rest = (damage - l.absorption).max(0.0);

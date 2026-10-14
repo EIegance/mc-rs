@@ -68,6 +68,7 @@ impl World {
 
     /// `Entity.move(dx, dy, dz)` of a player (`ServerPlayerEntity.checkFallDamage` does nothing).
     pub fn player_move(&mut self, p: &mut PlayerEntity, dx: f64, dy: f64, dz: f64) {
+        p.living.fire_protection = super::protection::highest_level(&p.inventory.armor, 1);
         self.living_move_by(&mut p.base, &mut p.living, dx, dy, dz);
         self.player_drain_hazards(p);
     }
