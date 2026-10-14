@@ -12,6 +12,7 @@
 mod animal_models;
 mod atlas;
 mod bg_fps;
+mod debug_info;
 mod block_render_table;
 mod block_entity_render;
 mod block_renderer;
@@ -134,6 +135,8 @@ pub struct Ctx {
     pub chat: std::rc::Rc<std::cell::RefCell<chat::ChatGui>>,
     /// The world is a server's (`!isIntegratedServerRunning()`): the game menu says "Disconnect".
     pub multiplayer: bool,
+    /// The F3 frame / tick / chunk-update counters and the F6 overlay (`debug_info`).
+    pub perf: debug_info::Perf,
 }
 
 impl Ctx {
@@ -382,6 +385,10 @@ struct App {
     fullscreen: bool,
     vsync: bool,
     grabbed: bool,
+    /// `MC_NO_FOCUS=1` (test runs, non-vanilla): the window opens without taking focus and only grabs the mouse while
+    /// it has focus, so a background test client never steals the user's cursor.
+    no_focus: bool,
+    has_focus: bool,
     /// The scaled size the current screen was initialised with.
     screen_size: (i32, i32),
     /// `TitleScreen.RANDOM` (a static `new Random()`): seeded from the clock.
@@ -417,6 +424,12 @@ struct App {
     last_sync: Option<std::time::Instant>,
     /// `MC_BG_FPS` / `--bg-fps`: the background frame cap (not vanilla, off by default; `bg_fps`).
     bg: bg_fps::BgFps,
+    /// `Minecraft.paused` as `runGameLoop` last left it (D206): a pausing screen over a single player game. It is read before the
+    /// next frame's `Timer.advance` (so it lags the screen by one frame, as vanilla).
+    paused: bool,
+    /// `MC_SHOT_AGES=<tick>:<file>,...` (scripted local games): the screenshots to take when the game's tick count reaches each tick
+    /// (like a `--do shot:` step, which only server games have), in order.
+    shot_plan: std::collections::VecDeque<(i32, std::path::PathBuf)>,
 }
 
 pub fn clock_seed() -> i64 {
@@ -471,7 +484,7 @@ impl App {
     }
 
     fn set_grab(&mut self, grab: bool) {
-        if self.grabbed == grab || self.screenshot.is_some() {
+        if self.grabbed == grab || self.screenshot.is_some() || (grab && self.no_focus && !self.has_focus) {
             return;
         }
         self.grabbed = grab;
@@ -483,9 +496,11 @@ impl App {
                     .or_else(|_| g.window.set_cursor_grab(CursorGrabMode::Confined));
             } else {
                 let _ = g.window.set_cursor_grab(CursorGrabMode::None);
-                // Mouse.setCursorPosition(width / 2, height / 2)
-                let size = g.window.inner_size();
-                let _ = g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
+                // Mouse.setCursorPosition(width / 2, height / 2) (not for a background test window: the cursor is the user's)
+                if !(self.no_focus && !self.has_focus) {
+                    let size = g.window.inner_size();
+                    let _ = g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
+                }
             }
             g.window.set_cursor_visible(!grab);
         }
@@ -660,11 +675,19 @@ impl App {
                 let mut g = game::Game::new(ctx, w);
                 g.show_tips = !self.no_tips && self.gui.is_none();
                 if let Some(s) = self.scene.as_ref() {
-                    g.hide_gui = true;
+                    // `debug=1`: the GUI is displayed with the F3 lines (SceneShot's `options.hideGui` is off then)
+                    g.hide_gui = !s.debug;
+                    g.debug |= s.debug;
                     g.fov_scale = 1.1;
                     g.pin_camera(s.camera);
                     g.set_scene_entities(scene_entities::build(&s.entities));
                     g.scene_name_tags = s.name_tags;
+                    g.set_scene_outline(s.outline);
+                    g.set_scene_night_vision(s.extra.night_vision);
+                    g.set_scene_hotbar(s.extra.hotbar.as_deref(), s.extra.hotbar_selected);
+                    if let Some(d) = s.extra.outline_dump.as_ref() {
+                        g.check_outline_dump(d);
+                    }
                     g.set_scene_hand(s.hand);
                     g.set_scene_particles(s.particles.clone());
                 }
@@ -862,6 +885,11 @@ impl App {
                             g.drop_item(whole);
                         }
                     }
+                    // the sandbox's diagnostics overlay (F6 is not bound in 1.6.4; not vanilla, off by default)
+                    keys::F6 => {
+                        let ctx = self.ctx.as_mut().unwrap();
+                        ctx.perf.overlay = !ctx.perf.overlay;
+                    }
                     // the inventory key (E)
                     c if c == self.ctx.as_ref().unwrap().options.keys[9].code => self.open_inventory(event_loop),
                     // the chat key (T) and the command key (/): `new ChatScreen()` / `new ChatScreen("/")`
@@ -908,7 +936,7 @@ impl App {
             s.tick(ctx);
         }
         let playing = self.stack.is_empty();
-        let paused = self.stack.last().is_some_and(|s| s.pauses_game());
+        let paused = self.game.as_ref().is_some_and(|g| !g.is_remote()) && self.stack.last().is_some_and(|s| s.pauses_game());
         // `Minecraft.tick`: `if (!paused) textureManager.tick()` - the items atlas's compass and clock (the block atlas ticks in `Game::tick`)
         if !paused {
             let sprite_world = self.game.as_ref().and_then(|g| g.sprite_world());
@@ -935,6 +963,10 @@ impl App {
         }
         if playing && self.game.as_mut().is_some_and(|g| g.take_inventory_request()) {
             self.open_inventory(event_loop);
+        }
+        if playing && self.game.as_mut().is_some_and(|g| g.take_menu_request()) {
+            self.set_grab(false);
+            self.handle(Action::Open(Box::new(game::GameMenuScreen::new())), event_loop);
         }
         // `Minecraft.tick`: a sleeping player gets the sleep screen, and it closes when the player is up again
         let sleeping = self.game.as_ref().is_some_and(|g| g.is_sleeping());
@@ -1235,15 +1267,27 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        let frame_start = std::time::Instant::now();
         let pace = self.pace();
         let ticks = {
             let ctx = self.ctx.as_mut().unwrap();
-            ctx.timer.advance();
+            // `Minecraft.runGameLoop`: while paused (with a world) the partial tick is frozen - the view stands still - though the
+            // timer's delta goes on (the ticks are still counted, and do nothing)
+            if self.paused {
+                let frozen = ctx.timer.partial_tick;
+                ctx.timer.advance();
+                ctx.timer.partial_tick = frozen;
+            } else {
+                ctx.timer.advance();
+            }
             ctx.timer.ticks_this_frame
         };
         frame_log::span("ticks", || {
             for _ in 0..ticks {
                 self.tick(event_loop);
+                if let Some(c) = self.ctx.as_mut() {
+                    c.perf.on_tick();
+                }
             }
         });
         frame_log::count("#ticks", ticks.max(0) as u64);
@@ -1253,6 +1297,7 @@ impl App {
             if let Some(a) = self.ctx.as_mut().unwrap().pending.take() {
                 self.handle(a, event_loop);
             }
+            self.paused = self.game_paused();
             frame_log::end_frame();
             self.bg.wait_hidden();
             return;
@@ -1297,7 +1342,7 @@ impl App {
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
         frame_log::span("gui", || {
-            if let Some(g) = self.game.as_ref().filter(|g| !g.hide_gui) {
+            if let Some(g) = self.game.as_ref().filter(|g| !g.hide_gui || g.scene_hud) {
                 g.render_hud(ctx, sw, sh, partial);
             }
             if let Some(s) = self.stack.last_mut() {
@@ -1316,6 +1361,7 @@ impl App {
             self.handle(a, event_loop);
         }
         self.frames += 1;
+        self.ctx.as_mut().unwrap().perf.frame(frame_start.elapsed());
         if let Some((path, after)) = self.screenshot.clone() {
             // with --open create: create the world once the screen is up, capture the world after loading
             let ready = match self.game.as_ref() {
@@ -1333,6 +1379,9 @@ impl App {
                 return;
             }
         }
+        if self.shot_plan.front().is_some_and(|(age, _)| self.game.as_ref().is_some_and(|g| g.age() >= *age)) {
+            self.script_shot = self.shot_plan.pop_front().map(|(_, p)| p);
+        }
         if let Some(path) = self.script_shot.take() {
             if let Err(e) = save_screenshot(&path, dw, dh) {
                 eprintln!("[client] screenshot failed: {e}");
@@ -1347,7 +1396,15 @@ impl App {
             let _ = g.surface.swap_buffers(&g.context);
         });
         self.sync_frame_rate(pace);
+        // `Minecraft.runGameLoop`, last lines: `paused = isSingleplayer() && screen != null && screen.shouldPauseGame() && !LAN`
+        self.paused = self.game_paused();
         frame_log::end_frame();
+    }
+
+    /// `isSingleplayer() && screen != null && screen.shouldPauseGame()`: only a pausing screen (the game menu, the options) over a game
+    /// of our own stops the world. The inventories, the chat and the sleep screen do not, and a server game never pauses.
+    fn game_paused(&self) -> bool {
+        self.game.as_ref().is_some_and(|g| !g.is_remote()) && self.stack.last().is_some_and(|s| s.pauses_game())
     }
 
     /// `Minecraft.runGameLoop`'s `Display.sync(GameRenderer.getTargetFrameRate(max))` when `getMaxFramerate() > 0`
@@ -1474,6 +1531,22 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         }),
         partial: num("partial", 0.0) as f32,
         name_tags: keys.get("nametags").is_some_and(|v| v != "0"),
+        debug: keys.get("debug").is_some_and(|v| v != "0"),
+        outline: keys.contains_key("outline"),
+        extra: Box::new(worlds::SceneExtra {
+            night_vision: keys.get("nightvision").and_then(|v| v.parse().ok()),
+            hotbar: keys.get("hotbar").map(|v| {
+                v.split(',')
+                    .map(|s| {
+                        let mut it = s.trim().split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));
+                        let id = it.next().unwrap_or(0);
+                        (id, it.next().unwrap_or(1), it.next().unwrap_or(0), it.next().unwrap_or(0))
+                    })
+                    .collect()
+            }),
+            hotbar_selected: num("hotbarsel", 0.0) as usize,
+            outline_dump: keys.get("outlinedump").and_then(|_| std::fs::read_to_string(game_dir.join("outline.txt")).ok()),
+        }),
         entities: scene_entities::lines(&text),
         particles: particles::scene::parse(&text, &std::fs::read_to_string(game_dir.join("particles.txt")).unwrap_or_default()).map(Box::new),
         hand: ["hand", "hurt", "fire", "sleep"].iter().any(|k| keys.contains_key(*k)).then(|| worlds::SceneHand {
@@ -1540,6 +1613,7 @@ impl ApplicationHandler for App {
         }
         let attrs = Window::default_attributes()
             .with_title("Minecraft 1.6.4")
+            .with_active(!self.no_focus)
             .with_inner_size(winit::dpi::PhysicalSize::new(self.size.0, self.size.1));
         let template = ConfigTemplateBuilder::new().with_depth_size(24).with_alpha_size(8);
         let (window, config) = DisplayBuilder::new()
@@ -1603,6 +1677,7 @@ impl ApplicationHandler for App {
             ctrl: false,
             pending: None,
             chat: Default::default(),
+            perf: debug_info::Perf::new(),
             multiplayer: false,
         };
         ctx.set_language(&language);
@@ -1675,7 +1750,15 @@ impl ApplicationHandler for App {
                     ctx.ctrl = m.state().control_key();
                 }
             }
+            WindowEvent::Focused(true) => {
+                self.has_focus = true;
+            }
             WindowEvent::Focused(false) => {
+                self.has_focus = false;
+                if self.no_focus {
+                    // a background test window gives the cursor back at once
+                    self.set_grab(false);
+                }
                 // pauseOnLostFocus: the game menu opens
                 let pause = self.ctx.as_ref().is_some_and(|c| c.options.pause_on_lost_focus);
                 if pause && self.game.is_some() && self.stack.is_empty() {
@@ -1751,6 +1834,13 @@ fn main() {
     let event_loop = EventLoop::new().unwrap_or_else(|e| fatal(&e.to_string()));
     // the screenshot oracle and scene runs always render every frame
     let oracle = arg("--screenshot").is_some() || arg("--scene").is_some();
+    // a test run never takes the user's focus or cursor (D216): MC_NO_FOCUS=1, or started as tests start the client
+    // (`--screenshot`, `--scene`, `--do` scripts, an `MC_SANDBOX_PLAY` mode); MC_NO_FOCUS=0 forces a normal window
+    let test_window = match std::env::var("MC_NO_FOCUS").ok().as_deref() {
+        Some("1") => true,
+        Some("0") => false,
+        _ => oracle || arg("--do").is_some() || std::env::var("MC_SANDBOX_PLAY").is_ok(),
+    };
     let bg = bg_fps::BgFps::new(arg("--bg-fps").as_deref(), std::env::var("MC_BG_FPS").ok().as_deref(), oracle);
     let setup = skins::Setup {
         name: arg("--username").unwrap_or_else(|| "Player".into()),
@@ -1775,6 +1865,8 @@ fn main() {
         fullscreen: false,
         vsync: true,
         grabbed: false,
+        no_focus: test_window,
+        has_focus: !test_window,
         screen_size: (0, 0),
         random: mc_jvm::JavaRandom::new(clock_seed()),
         screenshot: arg("--screenshot").map(|p| (p.into(), arg("--frames").and_then(|s| s.parse().ok()).unwrap_or(60))),
@@ -1793,6 +1885,10 @@ fn main() {
         frames: 0,
         last_sync: None,
         bg,
+        paused: false,
+        shot_plan: std::env::var("MC_SHOT_AGES")
+            .map(|v| v.split(',').filter_map(|e| e.split_once(':').and_then(|(a, f)| Some((a.parse().ok()?, std::path::PathBuf::from(f))))).collect())
+            .unwrap_or_default(),
     };
     if let Some((x, y)) = arg("--mouse").and_then(|m| m.split_once(',').map(|(a, b)| (a.parse::<i32>(), b.parse::<i32>()))) {
         if let (Ok(x), Ok(y)) = (x, y) {

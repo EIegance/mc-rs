@@ -25,6 +25,7 @@ import net.minecraft.entity.living.mob.passive.animal.ChickenEntity;
 import net.minecraft.client.entity.living.player.RemoteClientPlayerEntity;
 import net.minecraft.entity.ExperienceOrbEntity;
 import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.FallingBlockEntity;
 import net.minecraft.entity.PrimedTntEntity;
 import net.minecraft.entity.decoration.PaintingEntity;
 import net.minecraft.entity.projectile.ArrowEntity;
@@ -125,6 +126,8 @@ final class SceneKinds {
                 return new ArrowEntity(w, s.x, s.y, s.z);
             case "tnt":
                 return new PrimedTntEntity(w, s.x, s.y, s.z, null);
+            case "fallingblock":
+                return new FallingBlockEntity(w, s.x, s.y, s.z, s.i("block", 12), s.i("dmg", 0));
             case "painting":
                 return new PaintingEntity(w, (int) s.x, (int) s.y, (int) s.z, s.i("dir", 2), s.s("motive", "Kebab"));
             case "horse":

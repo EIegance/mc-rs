@@ -1,0 +1,145 @@
+# Sharing a build with a friend, and hosting a server
+
+For playing with one friend: build a zip of the Rust port's programs, give it to them, run `mc_serve` on your PC
+and let them join. Offline accounts only (the username is the identity); nothing here contacts Mojang or Microsoft
+servers. Read "Before sharing a build" first.
+
+## 1. Make the zip
+
+```
+python -I tools/scripts/package_friend.py              # builds, then packages
+python -I tools/scripts/package_friend.py --no-build   # packages the existing target/release binaries
+```
+
+It runs `cargo build --release -p client -p launcher -p mc-server` and writes `dist/mc164-rust-<commit>.zip`:
+`mc-launcher.exe`, `mc-client.exe`, `mc_serve.exe`, `README.txt` (from `tools/friend/README.txt`: install steps, how
+the friend points the client at their own 1.6.4 files, how to join, limitations) and `VERSION` (the commit). Every
+entry of the finished zip is checked. The packaging fails and deletes the zip if an entry is Mojang material or
+derived from it: `vendor-private/`, `reference/`, `oracle/` or `golden/`, `assets/`, `libraries/`, `natives/`, `.jar`,
+`.class`, `.ogg`, images (`.png`, `.jpg`; textures or screenshots), regions, `.dat`, `.lang`, `.mcmeta`, Mojang's
+version JSON, nested zips, and the owner's `run/`, `saves/` and `world-rs/`. Tests:
+`python -I tools/scripts/test_package_friend.py`. `dist/` is gitignored.
+
+The friend's own game files (see the README for the steps). The client takes its resources from the jar given
+with `--jar` (any path, e.g. `%APPDATA%\.minecraft\versions\1.6.4\1.6.4.jar` from the official launcher). It takes
+sounds from the first folder holding `sound/` among `MC_ASSETS`, `<jar folder>\assets\virtual\legacy`,
+`<gameDir>\assets\virtual\legacy` and `%APPDATA%\.minecraft\assets\virtual\legacy` (`crates/client/src/sound.rs`
+`find_assets`). The launcher looks for `vendor-private\1.6.4\1.6.4.json` next to or above `mc-launcher.exe` (or the
+working directory) and passes `vendor-private\1.6.4\client.jar` to `mc-client.exe`, found next to the launcher
+(`crates/launcher/src/game.rs` `Layout`). So the friend copies their `1.6.4.jar` (renamed `client.jar`) and
+`1.6.4.json` there, and picks the "Rust port" build.
+
+The programs need the Microsoft Visual C++ Redistributable (x64; `VCRUNTIME140.dll`) and OpenGL, nothing else.
+
+## 2. Run the server
+
+`mc_serve.exe` (`crates/mc-server/src/bin/mc_serve.rs`) needs no game files. Options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--host H` | `127.0.0.1` | address to listen on. **Loopback only by default**: use `--host 0.0.0.0` so others can connect |
+| `--port P` | `25565` | TCP port |
+| `--world DIR` | `world-rs` | world folder (Anvil regions + `level.dat`, vanilla 1.6.4 format); loaded when present, else created |
+| `--seed N` | `3` | seed of a **new** world (ignored when the world exists) |
+| `--view D` | `10` | view distance in chunks |
+| `--max N` | `20` | maximum players |
+| `--spawn-protection N` | `16` | spawn protection radius |
+| `--motd TEXT` | `A Minecraft Server` | the server list message |
+
+For a friend:
+
+```
+mc_serve.exe --host 0.0.0.0 --port 25565 --world C:\Games\mc164-world --max 2 --seed 12345
+```
+
+Console commands (type them in the server's window): `stop` (saves, then exits; always stop this way),
+`save-all`, `give <player> <id> [count] [damage]`, `tp <player> <x> <y> <z>`, `gamemode <0|1|2> <player>`. The world
+is also saved every 900 ticks (45 s). A feature that is not ported yet makes the server panic and stop, with the
+reason; start it again with the same `--world` (at most ~45 s of play is lost). Back up the world folder now and
+then. `python -I tools/scripts/check_world_export.py` checks that a saved world loads in the original server.
+
+You join your own server with `localhost` (or `localhost:PORT`).
+
+## 3. Windows Firewall (you do this yourself)
+
+The first time `mc_serve.exe` listens on `0.0.0.0`, Windows asks whether to allow it. Allow **Private networks**
+only, and make sure your home network is set as Private (Settings -> Network & internet -> your connection ->
+Network profile type). If the prompt was dismissed: Windows Security -> Firewall & network protection -> Allow an
+app through firewall -> Change settings -> Allow another app -> `mc_serve.exe`, tick Private, untick Public. The
+alternative is an inbound rule for TCP 25565 on the Private profile (Windows Defender Firewall with Advanced
+Security -> Inbound Rules -> New Rule -> Port).
+
+## 4. Router port forwarding (only for a friend outside your home)
+
+A friend on the same Wi-Fi joins with your PC's LAN address (`ipconfig` -> IPv4 Address, e.g. `192.168.1.20`) and
+needs nothing more. Over the internet the router must forward the port:
+
+1. Give your PC a fixed LAN address (a DHCP reservation in the router, or a static IP).
+2. In the router's admin page (often `192.168.0.1` or `192.168.1.1`; the section is called Port Forwarding,
+   Virtual Server or NAT), forward **TCP 25565** (external) to your PC's LAN address, port 25565 (or the `--port`
+   you chose). No UDP is needed.
+3. Remove the rule when you stop hosting.
+
+It does not work behind carrier-grade NAT (common on mobile and some fibre ISPs: the router's WAN address differs
+from your public IP, or is `100.64.x.x`). Use section 6 instead.
+
+## 5. The address your friend types
+
+Find your public IP by searching "what is my IP" in a browser or in the router's status page. Your friend opens
+Multiplayer -> Direct Connect and types `<public IP>` (or `<public IP>:<port>` if not 25565), e.g. `203.0.113.7` or
+`203.0.113.7:25570`. Home IPs can change; check it again before each session (or use a dynamic DNS name from your
+router). Test it yourself first: from outside your network (e.g. a phone hotspot), or ask the friend.
+
+## Security: offline mode
+
+`mc_serve` is always offline mode (no login check). **Anyone who knows the address and port can join, under any
+name, including yours.** So:
+
+- Share the address only with your friend, privately; run the server only while you play, and close the port
+  forward afterwards.
+- **There is no whitelist.** `mc_serve` does not implement `whitelist`, `ban`, `kick`, `op` or `white-list` in
+  `server.properties` (the command names are only in the chat command registry, `crates/mc-server/src/chat.rs`, where
+  players are refused them). This is a gap: the only protections are a secret address, a short session and `--max 2`
+  (you and your friend; a third connection is refused while you both are on). A whitelist by name would not stop
+  impersonation in offline mode anyway.
+- Prefer section 6 when you can: then the server is not reachable from the internet at all.
+
+## 6. Without port forwarding: a virtual LAN
+
+Mesh-VPN tools such as Tailscale or ZeroTier (or similar) put your PC and your friend's on one private virtual
+network over the internet. Both install the client and join the same network (you invite your friend). Each PC gets
+a private address (e.g. `100.x.y.z`), and your friend types yours in Direct Connect. No router change is needed, it
+works behind carrier-grade NAT, and only members of your network can reach the server, which is the closest thing to
+a whitelist here. Run `mc_serve` with `--host 0.0.0.0` (or with `--host` set to your virtual-network address). You may
+have to allow `mc_serve` on the virtual adapter's network profile in Windows Firewall.
+
+## Before sharing a build
+
+Giving the zip to a friend is **distribution**. Under GPL-3.0 or LGPL-3.0, any code copied from such a project
+would then require offering the friend the corresponding source under the same licence (D191).
+
+Grep of the source (2026-10-14, `crates/`, `tools/`, `oracle/`, `tests/`, all `.rs`, `.py`, `.toml`, `.java`) for
+comments naming Pumpkin, FerrumC, Valence, Lithium, C2ME, FerriteCore, ImmediatelyFast, Krypton, Dynamic FPS or Better
+Block Entities as a code source:
+
+| File | Project (licence) | What the comment says |
+|---|---|---|
+| `crates/client/src/bg_fps.rs:11` | Dynamic FPS (MIT) | idea only: "No code is taken from it" |
+| `crates/mc-core/src/world/explosion.rs:167` | Lithium (LGPL-3.0) | idea of `world.explosions.block_raycast`: "no code taken" |
+| `crates/mc-net/src/cfb8.rs:5` | Krypton (LGPL-3.0) | idea of the native cipher: "no code taken" |
+
+No comment names Pumpkin, FerrumC, Valence, C2ME, FerriteCore, ImmediatelyFast or Better Block Entities as a code
+source. The other "pumpkin" matches are the block, and `docs/PERF.md` only surveys these projects. **So, as far as the
+attribution comments show, nothing was copied, and no GPL or LGPL obligations follow from these projects.** D191
+requires a comment on every copied piece. Grep again before each build you share, and if a source comment appears,
+either replace that code or ship the source with the build.
+
+Other points:
+
+- Third-party crates from crates.io (in `Cargo.lock`) are mostly MIT / Apache-2.0. Those licences ask that their
+  notices go with binaries. For a private gift this is low-stakes, but `cargo about` or `cargo license` can produce
+  the list if you want to include it.
+- The port is a transcription of decompiled Mojang code, and the binaries embed tables generated from Mojang's
+  client jar (sprite names, block bounds, tooltips; `crates/client/src/*_table.rs`). The zip carries no jars,
+  assets or textures, but the build still is not something to publish. Keep it to one friend (D171, the repo stays
+  private).

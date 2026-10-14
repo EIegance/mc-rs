@@ -33,7 +33,8 @@ testing tool, not a port of the vanilla UI (see D58 in `docs/DECISIONS.md`).
 | F4 | switch creative / survival (creative: instant breaking, flight; survival: mining, drops, reach 4.5) |
 | P | pause / resume the simulation |
 | F7 | build a showcase in front of you (see below) |
-| F3 | position, chunk / entity / tick counts, simulation time, the targeted block id:metadata |
+| F3 | vanilla's debug screen (GameGui.renderDebugInfo, D212): version, fps and chunk updates, render counts, entities, particles, position, the light and biome at the feet, memory |
+| F6 | the diagnostics overlay (not vanilla, off by default; see below) |
 | Esc | game menu |
 
 The hotbar starts with TNT, a piston, a sticky piston, a redstone block, flint and steel, a water bucket, a lava
@@ -103,6 +104,23 @@ Command-line flags:
   opens its screen (for screenshots of the container screens).
 - `--no-tips` hides the controls tip in the top left (for screenshots).
 - `--mouse X,Y` keeps the cursor at window pixel X,Y (for screenshots of hover states).
+
+## Diagnostics overlay (F6; not vanilla, off by default)
+
+F6 (unbound in 1.6.4; F7 is the showcase) toggles a sandbox-only overlay at the top right, under the memory lines,
+with a graph of the last 120 frame times (green up to 16.7 ms, yellow up to 33.4 ms, red above):
+
+- frame time: the last frame, the average and the 99th percentile over the last second, and the fps
+- client tick rate (ticks per second) and the server's: `integrated` for a local world, `remote (not measured)` for a
+  server (the protocol gives no tick rate), `none` in a viewed scene
+- chunk updates per second (sections compiled with blocks in them), the mesh queue length, the loaded chunks
+- entities (the last frame's count, camera included), particles, memory
+- the sandbox's own state: simulation milliseconds, PAUSED, world time, moving blocks, the targeted block, and the
+  server line for a remote game
+
+Code: `crates/client/src/debug_info.rs` (`Perf`, `draw_overlay`, `memory`), counted in `main.rs` (`frame`, the tick
+loop) and `game.rs` (`count_render`). Memory is the working set / committed private memory / total physical memory on
+Windows (the port has no heap, so these stand in for the JVM's used / allocated / max).
 
 ## Background frame cap (not vanilla; off by default)
 

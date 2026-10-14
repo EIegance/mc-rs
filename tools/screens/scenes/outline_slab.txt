@@ -1,0 +1,12 @@
+# D209: the block outline of an upper slab
+world=outline
+seed=1
+time=6000
+weather=clear
+wait=200
+x=38.5
+y=5.62
+z=16.0
+yaw=-180.0
+pitch=13.96
+outline=38:4:12

@@ -1,0 +1,24 @@
+# D209: falling blocks (night: the cell's own sky and block light): FallingBlockRenderer (tesselateFallingBlock: fixed face shades, the brightness of the entity's cell;
+# an anvil and a dragon egg through their world tesselators), x y z = the entity's middle
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=14
+time=18000
+weather=clear
+wait=200
+e1=fallingblock 9.5 6.0 6.5 block=12
+e2=fallingblock 11.0 6.0 6.5 block=13
+e3=fallingblock 12.5 6.0 6.5 block=145 dmg=0
+e4=fallingblock 14.0 6.0 6.5 block=145 dmg=1
+e5=fallingblock 15.5 6.0 6.5 block=145 dmg=6
+e6=fallingblock 17.0 6.0 6.5 block=145 dmg=10
+e7=fallingblock 18.5 6.0 6.5 block=122
+e8=fallingblock 20.0 6.0 6.5 block=12 dmg=0
+e9=fallingblock 9.5 4.55 4.5 block=12
+e10=fallingblock 13.5 4.55 4.5 block=13
+e11=fallingblock 17.5 4.55 4.5 block=145 dmg=2
+e12=fallingblock 21.5 4.55 4.5 block=122
