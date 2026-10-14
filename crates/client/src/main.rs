@@ -35,6 +35,7 @@ mod mob_models;
 mod multiplayer;
 mod options;
 mod options_screens;
+mod particles;
 mod player;
 mod render_world;
 mod resources;
