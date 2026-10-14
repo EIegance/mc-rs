@@ -6,6 +6,13 @@
 use crate::math_helper;
 use mc_jvm::JavaRandom;
 
+/// `1 - ((h & 8) >> 3)` as a double, by `hash & 15`.
+const GRAD2_U: [f64; 16] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+/// `grad2`'s `v` as an index into `[0.0, z, x]`: 0.0 below 4, x for 12 and 14, else z.
+const GRAD_V2: [u8; 16] = [0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 1];
+/// `grad3`'s `v` as an index into `[x, y, z]`: y below 4, x for 12 and 14, else z.
+const GRAD_V3: [u8; 16] = [1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 0, 2, 0, 2];
+
 pub struct ImprovedNoise {
     permutations: [i32; 512],
     pub offset_x: f64,
@@ -40,32 +47,28 @@ impl ImprovedNoise {
         min + delta * (max - min)
     }
 
-    #[inline]
+    /// The gradient functions are branch-free: the hash is random, so the `if` chains of the Java code mispredicted
+    /// about half the time (PERF.md, round 3). The operands, the operation order and the sign handling are the
+    /// same: `-u` flips the sign bit, which is the xor below, also for zeros and NaN. `reference` (tests) keeps the
+    /// branchy original; `matches_reference` compares the bits.
+    #[inline(always)]
     fn grad2(hash: i32, x: f64, z: f64) -> f64 {
-        let h = hash & 15;
-        let u = (1 - ((h & 8) >> 3)) as f64 * x;
-        let v = if h < 4 {
-            0.0
-        } else if h != 12 && h != 14 {
-            z
-        } else {
-            x
-        };
-        (if h & 1 == 0 { u } else { -u }) + (if h & 2 == 0 { v } else { -v })
+        let h = (hash & 15) as usize;
+        // (1 - ((h & 8) >> 3)) as f64 * x : 1.0 * x or 0.0 * x (the multiplication is kept: 0.0 * x has x's sign)
+        let u = GRAD2_U[h] * x;
+        // v: 0.0 (h < 4), z (h != 12, 14) or x
+        let v = [0.0, z, x][GRAD_V2[h] as usize];
+        f64::from_bits(u.to_bits() ^ ((h as u64 & 1) << 63)) + f64::from_bits(v.to_bits() ^ ((h as u64 & 2) << 62))
     }
 
-    #[inline]
+    #[inline(always)]
     fn grad3(hash: i32, x: f64, y: f64, z: f64) -> f64 {
-        let h = hash & 15;
-        let u = if h < 8 { x } else { y };
-        let v = if h < 4 {
-            y
-        } else if h != 12 && h != 14 {
-            z
-        } else {
-            x
-        };
-        (if h & 1 == 0 { u } else { -u }) + (if h & 2 == 0 { v } else { -v })
+        let h = (hash & 15) as usize;
+        let c = [x, y, z, 0.0];
+        // u: x (h < 8) or y; v: y (h < 4), z (h != 12, 14) or x
+        let u = c[h >> 3];
+        let v = c[GRAD_V3[h] as usize];
+        f64::from_bits(u.to_bits() ^ ((h as u64 & 1) << 63)) + f64::from_bits(v.to_bits() ^ ((h as u64 & 2) << 62))
     }
 
     #[inline]
@@ -190,6 +193,10 @@ impl ImprovedNoise {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "noise_tests.rs"]
+mod tests;
 
 pub struct PerlinNoise {
     levels: Vec<ImprovedNoise>,
