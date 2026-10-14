@@ -110,6 +110,11 @@ class ScenarioRidelogin extends StageBase {
         return pk;
     }
 
+    /** A third player joins at 60. */
+    boolean thirdLogin() {
+        return true;
+    }
+
     /** What the scenario adds to the stage and when. */
     void stage(Ctx c) {
         fill(c, px - 4, py - 1, pz - 4, px + 31, py - 1, pz + 4, 1);
@@ -133,7 +138,7 @@ class ScenarioRidelogin extends StageBase {
         if (i == 40) writeFile(c);
         net.minecraft.entity.living.player.PlayerEntity p2 = null;
         for (Object o : c.world.players) {
-            if (o != c.p) p2 = (net.minecraft.entity.living.player.PlayerEntity) o;
+            if (((net.minecraft.entity.living.player.PlayerEntity) o).getCommandSourceName().equals("probe2")) p2 = (net.minecraft.entity.living.player.PlayerEntity) o;
         }
         if (i == 41) {
             // the second client confirms its login teleport (the position the file gave it)
@@ -145,6 +150,14 @@ class ScenarioRidelogin extends StageBase {
             net.minecraft.network.packet.Packet mv = new net.minecraft.network.packet.PlayerMovePacket();
             mv.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
             PlayerProbe.queue2(c.conn2, c.lines, i, mv);
+        }
+        if (i == 60 && thirdLogin()) {
+            // a third player joins while the boat is on the stage: its chunks are all pending, so the boat is in its range but not in
+            // its view (the tracker adds it only for a vehicle that is still teleporting)
+            PlayerProbe.Fake conn3 = new PlayerProbe.Fake(c.lines, c.conn.tick, "sent3");
+            net.minecraft.server.entity.living.player.ServerPlayerEntity p3 = new net.minecraft.server.entity.living.player.ServerPlayerEntity(c.server, c.world, "probe3", new net.minecraft.server.ServerPlayerInteractionManager(c.world));
+            c.lines.add("login3 i:" + i);
+            c.server.getPlayerManager().onLogin(conn3, p3);
         }
         if (i == 50) PlayerProbe.queue2(c.conn2, c.lines, i, input(0.0F, 1.0F, false, false));
         if (i == 56) PlayerProbe.queue2(c.conn2, c.lines, i, input(0.5F, 1.0F, false, false));

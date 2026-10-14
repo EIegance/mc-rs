@@ -44,9 +44,15 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(ticks, ticks_expected);
     let mut second: Option<u64> = None;
+    let mut third: Option<u64> = None;
     let mut total = 0usize;
     for k in 0..ticks {
         let t = k as i32 + 1;
+        // a third player the scenario logs in (D199: `login3 i:tick`; its connection's packets are `sent3`)
+        if run.records.iter().any(|r| r.op == "login3" && r.v(0).i() == t) {
+            let i = run.server.login_at("probe3", t);
+            third = Some(run.server.net().players[i].eid);
+        }
         // the save file of the second player (D199: `playerdat i:tick <gzip hex>`, written before its login at 40; the
         // scenario's `Riding` compound is read by `PlayerManager.onLogin`)
         for r in run.records.iter().filter(|r| r.op == "playerdat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
@@ -232,6 +238,12 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             let net = run.server.net();
             let sent2 = net.players.iter().chain(net.departed.iter()).find(|p| p.eid == eid).expect("the second player").sent.clone();
             compare_sent(&run.records, &sent2, t, "sent2", &[]);
+        }
+        if let Some(eid) = third {
+            let net = run.server.net();
+            let sent3 = net.players.iter().chain(net.departed.iter()).find(|p| p.eid == eid).expect("the third player").sent.clone();
+            compare_sent(&run.records, &sent3, t, "sent3", &[]);
+            total += want_for_tag(&run.records, t, "sent3").len();
         }
         total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
     }
