@@ -90,6 +90,9 @@ public final class SceneShot extends Minecraft {
     private final List<int[]> movingBlocks = new ArrayList<int[]>();
     private final List<float[]> movingProgress = new ArrayList<float[]>();
     private boolean movingCreated;
+    /** inventory=&lt;mouseX&gt;:&lt;mouseY&gt; (D214): the survival inventory opens at tick 100 with the mouse pinned there (GUI units). */
+    private boolean allowScreen;
+    private boolean inventoryOpened;
     /** The scene's particles (D178): made once the world is up, frozen as constructed after every client tick. */
     private SceneParticles particles;
 
@@ -178,7 +181,7 @@ public final class SceneShot extends Minecraft {
             });
             return;
         }
-        if (phase >= 1 && this.world != null) {
+        if (phase >= 1 && this.world != null && !allowScreen) {
             // in the world: never a screen (no pause menu, no downloading-terrain screen once there)
             if (this.screen != null) {
                 this.screen.removed();
@@ -220,8 +223,10 @@ public final class SceneShot extends Minecraft {
         boolean nameTags = scene.getProperty("nametags") != null && !scene.getProperty("nametags").equals("0");
         // hand=...: the GUI counts as displayed (the hand is drawn: `GameRenderer.renderItemInHand`) but nothing of the HUD is
         boolean hand = scene.getProperty("hand") != null;
+        // inventory=...: a screen is open: the GUI is drawn around it (hearts, hotbar, chat) unless replaced by the HUD that draws nothing
+        boolean screenScene = scene.getProperty("inventory") != null;
         this.options.hideGui = !(nameTags || hand);
-        if ((nameTags || hand) && !(this.gui instanceof NoHud)) {
+        if ((nameTags || hand || screenScene) && !(this.gui instanceof NoHud)) {
             this.gui = new NoHud(this);
             if (!hand) {
                 this.gameRenderer.itemInHandRenderer = new NoHand(this);
@@ -241,6 +246,10 @@ public final class SceneShot extends Minecraft {
             if (!this.player.isSleeping()) {
                 this.player.trySleep(Integer.parseInt(b[0]), Integer.parseInt(b[1]), Integer.parseInt(b[2]));
             }
+            this.player.ticks = 200;
+        }
+        if (scene.getProperty("inventory") != null) {
+            // (the model in the inventory idles with the tick counter)
             this.player.ticks = 200;
         }
         if (scene.getProperty("view") != null) {
@@ -316,6 +325,16 @@ public final class SceneShot extends Minecraft {
             }
         }
         pinMovingBlocks();
+        String inv = scene.getProperty("inventory");
+        if (inv != null && ticksInWorld >= 100 && (!inventoryOpened || this.screen == null)) {
+            // (opened once; opened again if anything closed it - the server's pause does)
+            System.out.println("SceneShot: opening the inventory at tick " + ticksInWorld + (inventoryOpened ? " (again)" : ""));
+            inventoryOpened = true;
+            String[] m = inv.split(":");
+            allowScreen = true;
+            this.openScreen(new PinnedInventory(this.player, Integer.parseInt(m[0].trim()), Integer.parseInt(m[1].trim())));
+            allowScreen = false;
+        }
         if (particles == null) {
             particles = new SceneParticles(scene);
         }
@@ -477,6 +496,22 @@ public final class SceneShot extends Minecraft {
         spritesPinned = true;
     }
 
+    /** The player's inventory screen with the mouse where the scene says (the screen reads it for the model turned towards it). */
+    private static final class PinnedInventory extends net.minecraft.client.gui.screen.game.inventory.SurvivalInventoryScreen {
+        private final int pinX, pinY;
+
+        PinnedInventory(net.minecraft.entity.living.player.PlayerEntity p, int x, int y) {
+            super(p);
+            this.pinX = x;
+            this.pinY = y;
+        }
+
+        @Override
+        public void render(int mouseX, int mouseY, float delta) {
+            super.render(pinX, pinY, delta);
+        }
+    }
+
     /** The first-person hand that is not drawn (the entities' own item renderer is another instance). */
     private static final class NoHand extends net.minecraft.client.render.ItemInHandRenderer {
         NoHand(Minecraft mc) {
@@ -490,12 +525,19 @@ public final class SceneShot extends Minecraft {
 
     /** The HUD that draws nothing. */
     private static final class NoHud extends net.minecraft.client.gui.GameGui {
+        private final Minecraft mc;
+
         NoHud(Minecraft mc) {
             super(mc);
+            this.mc = mc;
         }
 
         @Override
         public void render(float tickDelta, boolean screenOpen, int mouseX, int mouseY) {
+            // (the real GameGui sets up the 2D projection first: an open screen is drawn with it)
+            if (screenOpen) {
+                this.mc.gameRenderer.setupGuiState();
+            }
         }
     }
 
@@ -513,6 +555,7 @@ public final class SceneShot extends Minecraft {
                 return;
             }
             done = true;
+            System.out.println("SceneShot: capturing with screen " + SceneShot.this.screen);
             try {
                 capture();
             } catch (Exception e) {

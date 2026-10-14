@@ -410,6 +410,8 @@ struct App {
     script_shot: Option<std::path::PathBuf>,
     /// `--mouse X,Y` (window pixels from the top left): the cursor stays there (screenshots of hover states).
     fixed_mouse: bool,
+    /// A scene's `inventory=` mouse position, in GUI units (D214).
+    pinned_mouse: Option<(i32, i32)>,
     frames: u32,
     /// `Display.sync`: when the last frame ended.
     last_sync: Option<std::time::Instant>,
@@ -669,6 +671,18 @@ impl App {
                 }
                 self.game = Some(g);
                 self.resume();
+                // a scene's `inventory=<mouseX>:<mouseY>`: the survival inventory over the world, the mouse pinned
+                if let (Some((mx, my)), Some(g)) = (self.scene.as_ref().and_then(|s| s.inventory), self.game.as_ref()) {
+                    {
+                        // a fresh survival player: nothing in the inventory
+                        let mut p = g.player.borrow_mut();
+                        p.creative = false;
+                        p.inv = Default::default();
+                    }
+                    let screen = inventory_screen::InventoryScreen::new(g.player.clone()).with_preview(g.preview_player());
+                    self.pinned_mouse = Some((mx, my));
+                    self.handle(Action::Open(Box::new(screen)), event_loop);
+                }
                 // --gui ... / MC_SANDBOX_INVENTORY=1: open an inventory at once (for screenshots)
                 let gui = self.gui.clone().or_else(|| std::env::var("MC_SANDBOX_INVENTORY").ok().map(|_| "creative".to_string()));
                 // --gui chat[:TEXT]: the chat screen, with TEXT typed in
@@ -725,7 +739,7 @@ impl App {
         let screen: Box<dyn Screen> = if creative {
             Box::new(creative::CreativeScreen::new(player))
         } else {
-            Box::new(inventory_screen::InventoryScreen::new(player))
+            Box::new(inventory_screen::InventoryScreen::new(player).with_preview(g.preview_player()))
         };
         self.set_grab(false);
         self.handle(Action::Open(screen), event_loop);
@@ -1233,8 +1247,7 @@ impl App {
         let ctx = self.ctx.as_mut().unwrap();
         let partial = ctx.timer.partial_tick;
         let (dw, dh) = (ctx.display_width, ctx.display_height);
-        let mouse_x = self.mouse.0 * sw / dw;
-        let mouse_y = sh - self.mouse.1 * sh / dh - 1;
+        let (mouse_x, mouse_y) = self.pinned_mouse.unwrap_or((self.mouse.0 * sw / dw, sh - self.mouse.1 * sh / dh - 1));
         unsafe {
             gl::PushMatrix();
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
@@ -1276,9 +1289,9 @@ impl App {
                 s.render(ctx, mouse_x, mouse_y, partial);
             }
         });
-        // the port's world renderer does not reset the lights the inventory screens leave on
-        item_render::lighting::turn_off();
-        unsafe { gl::Disable(item_render::RESCALE_NORMAL) };
+        // (the lights an inventory screen leaves on - `InventoryMenuScreen.render` ends with `Lighting.turnOn()` - stay on into the next
+        // frame's sky and clouds, as in vanilla: the sky dome is drawn darker while the inventory is open; `renderWorld` turns them off
+        // before the terrain)
         unsafe {
             gl::PopMatrix();
             gl::Flush();
@@ -1448,6 +1461,10 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         entities: scene_entities::lines(&text),
         particles: particles::scene::parse(&text, &std::fs::read_to_string(game_dir.join("particles.txt")).unwrap_or_default()).map(Box::new),
         view: num("view", 0.0) as i32,
+        inventory: keys.get("inventory").and_then(|v| {
+            let (a, b) = v.split_once(':')?;
+            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+        }),
         moving: (1..)
             .map_while(|n| keys.get(&format!("mb{n}")))
             .map(|l| {
@@ -1781,6 +1798,7 @@ fn main() {
         script_shot: None,
         walk: arg("--walk").and_then(|n| n.parse().ok()),
         fixed_mouse: false,
+        pinned_mouse: None,
         frames: 0,
         last_sync: None,
         bg,

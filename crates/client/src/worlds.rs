@@ -177,6 +177,8 @@ pub struct SceneSpec {
     pub moving: Vec<SceneMoving>,
     /// `view=<N>` (D214): `options.perspective`, 1 behind the camera's player, 2 in front of it (the player is drawn).
     pub view: i32,
+    /// `inventory=<mouseX>:<mouseY>` (D214): the survival inventory is open, the mouse pinned there (GUI units).
+    pub inventory: Option<(i32, i32)>,
 }
 
 /// One `mb<N>` line of a scene.

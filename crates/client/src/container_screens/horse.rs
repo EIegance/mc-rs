@@ -73,21 +73,36 @@ pub fn render_labels(ctx: &mut Ctx, st: &ContainerState, name: &str) {
 /// `SurvivalInventoryScreen.renderEntity(x + 51, y + 60, 17, x + 51 - mouseX, y + 75 - 50 - mouseY, horse)`: the horse turns its
 /// body and head towards the mouse (`atan(offset / 40)`), drawn by the entity renderer at the origin of a matrix in the panel.
 pub fn render_preview(ctx: &mut Ctx, st: &ContainerState, horse: &mc_core::entity::Entity, mouse_x: i32, mouse_y: i32) {
-    use mc_core::entity::Entity;
     let (px, py, size) = (st.x + 51, st.y + 60, 17.0f32);
-    let (mx, my) = ((px - mouse_x) as f32, (st.y + 75 - 50 - mouse_y) as f32);
+    draw_entity(ctx, horse, px, py, size, (px - mouse_x) as f32, (st.y + 75 - 50 - mouse_y) as f32);
+}
+
+/// `SurvivalInventoryScreen.renderEntity(x, y, size, mouseX, mouseY, entity)`: the entity (a copy) turns its body, head and pitch
+/// towards the mouse offset (`atan(offset / 40)`; the last-tick values stay as they were, the render uses partial tick 1) and is drawn
+/// by the entity renderer at the origin of a matrix at (x, y) of the panel.
+pub fn draw_entity(ctx: &mut Ctx, entity: &mc_core::entity::Entity, px: i32, py: i32, size: f32, mx: f32, my: f32) {
+    use mc_core::entity::Entity;
     let atan = |v: f32| mc_jvm::strict_trig::atan((v / 40.0f32) as f64) as f32;
-    let mut e: Entity = horse.clone();
+    let mut e: Entity = entity.clone();
     let (body, yaw, pitch) = (atan(mx) * 20.0f32, atan(mx) * 40.0f32, -atan(my) * 20.0f32);
-    if let Entity::PathMob(m) = &mut e {
-        let l = &mut m.living;
-        l.body_yaw = body;
-        l.last_body_yaw = body;
-        m.base.yaw = yaw;
-        l.pitch = pitch;
-        l.last_pitch = pitch;
-        l.head_yaw = yaw;
-        l.last_head_yaw = yaw;
+    match &mut e {
+        Entity::PathMob(m) => {
+            let l = &mut m.living;
+            l.body_yaw = body;
+            m.base.yaw = yaw;
+            l.pitch = pitch;
+            l.head_yaw = yaw;
+            l.last_head_yaw = yaw;
+        }
+        Entity::Player(p) => {
+            let l = &mut p.living;
+            l.body_yaw = body;
+            p.base.yaw = yaw;
+            l.pitch = pitch;
+            l.head_yaw = yaw;
+            l.last_head_yaw = yaw;
+        }
+        _ => {}
     }
     // (the GUI pass has the lightmap unit off; the world pass before it leaves it on)
     render_gl::LightMapTexture::disable();
@@ -134,7 +149,7 @@ pub fn render_preview(ctx: &mut Ctx, st: &ContainerState, horse: &mc_core::entit
         vehicle: &vehicle,
         map: &map,
     };
-    crate::entity_render::begin();
+    crate::entity_render::begin_unlit();
     crate::entity_render::render_entity_with(ctx, &e, &view, Some((0.0, 0.0, 0.0)));
     crate::entity_render::end();
     unsafe {

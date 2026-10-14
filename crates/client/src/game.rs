@@ -3088,6 +3088,7 @@ impl Game {
             gl::Viewport(0, 0, ctx.display_width, ctx.display_height);
         }
         self.setup_clear_color(ctx, &env, cam, partial);
+        if std::env::var_os("MC_NORMAL_TEST").is_some() { unsafe { gl::Normal3f(0.0, 0.0, 1.0) }; }
         unsafe {
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
             gl::Enable(gl::CULL_FACE);

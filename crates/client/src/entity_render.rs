@@ -253,6 +253,12 @@ pub const DYE_COLORS: [[f32; 3]; 16] = [
 /// The state the batch of entities needs: `Lighting.turnOn()`, the texture and alpha test on, blending off.
 pub fn begin() {
     lighting::turn_on();
+    begin_unlit();
+}
+
+/// [`begin`] without `Lighting.turnOn()`: a model drawn in a GUI (`SurvivalInventoryScreen.renderEntity`) keeps the lights set once, in
+/// the rotated frame, before it.
+pub fn begin_unlit() {
     unsafe {
         gl::Enable(gl::TEXTURE_2D);
         gl::Enable(gl::ALPHA_TEST);

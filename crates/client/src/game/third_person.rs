@@ -70,6 +70,17 @@ impl Game {
         (s * k * look.0, s * k * look.1, s * k * look.2)
     }
 
+    /// `minecraft.player` for the model of the inventory screens: the body (a copy), or, in a viewed scene, the camera's own player.
+    pub fn preview_player(&self) -> Option<Box<PlayerEntity>> {
+        if let Some(b) = self.body.as_ref() {
+            return Some(b.clone());
+        }
+        match crate::scene_entities::own_player((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch)) {
+            Entity::Player(p) if self.world.is_none() => Some(p),
+            _ => None,
+        }
+    }
+
     /// The yaw the billboards (sprites, name tags) face: `EntityRenderDispatcher.cameraYaw`, half a turn more in the front view.
     pub(super) fn billboard_yaw(&self) -> f32 {
         if self.perspective == 2 {

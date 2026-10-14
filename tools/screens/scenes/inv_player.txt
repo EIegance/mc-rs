@@ -1,0 +1,14 @@
+# D214: the survival inventory with the player model turned towards the mouse (SurvivalInventoryScreen.renderEntity), mouse pinned at
+# GUI (200, 45)
+# (looking down: the sky, drawn lit by the lights the screen leaves on, differs between captures of the original)
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=60
+time=6000
+weather=clear
+wait=200
+inventory=200:45
