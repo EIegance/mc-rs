@@ -27,6 +27,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D212 F3 like vanilla, debug overlay, FPS cap default on for test clients | Haiku | P6, P18 | running |
 | D213 sound coverage audit + missing sounds | Sonnet | P5 | running |
 | D214 projectile interpolation, piston moving-block render, F5 modes, inventory player model | Sonnet | P14b, P15, P16 | running |
+| Real cloud pilot: routine trig_01VWqs6FESQsex2bNEe62sxj (run once at 20:45 UTC, anthropic_cloud, Sonnet) running cloud_setup.sh + D203 mutants, branch cloud-pilot-run | cloud routine | infra (user OK'd cloud use as long as there is no extra charge; extra usage is disabled) | scheduled |
 
 ## Parked
 | slice | branch | note |
@@ -93,7 +94,6 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [prepared] Friend build + hosting: `tools/scripts/package_friend.py` (refuses Mojang material), `docs/HOSTING.md`, friend README (cloud agent, merged). Gaps before hosting: mc_serve has no whitelist / kick / ban (vanilla 1.6.4 has white-list.txt, banned-players.txt, ops.txt); the binaries embed tables generated from Mojang's jar (the user's call before sharing)
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
-- Real cloud oracle pilot: Agent isolation "remote" ran on the local host (not available here). Use a one-off cloud routine (RemoteTrigger run_once, anthropic_cloud environment) running docs/CLOUD.md + the D203 mutants. Needs the user's OK (it creates a scheduled trigger) and GitHub access to the private repo
 - Client frustum geometry differs from vanilla: on the F3 screen the original shows F 895 rendered chunks, the port 805 (same C 441 / E 3378), found by D212. A direct frustum test gives 805, so the geometry (planes / projection / the render-chunk box) diverges. It can change which chunks are drawn; it matters for pixel parity in live play
 - HIGH before friend hosting: mc_serve whitelist / kick / ban / ops files like vanilla 1.6.4 (white-list.txt, banned-players.txt, banned-ips.txt, ops.txt, server.properties white-list)
 - Live play: the item-scatter pins (pin_after_notify, item branch) make drops scatter the same way every session (D204)
