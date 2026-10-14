@@ -578,6 +578,7 @@ impl App {
                 self.handle(Action::Open(Box::new(connect::disconnected_screen(&failure))), event_loop);
             }
             Action::QuitWorld => {
+                sound::world_changed();
                 self.game = None;
                 let ctx = self.ctx.as_mut().unwrap();
                 ctx.in_world = false;
@@ -607,6 +608,7 @@ impl App {
         ctx.chat.borrow_mut().clear();
         let mut g = game::Game::new(ctx, world);
         g.enter_remote(remote, info);
+        sound::world_changed();
         self.game = Some(g);
         self.clear_stack();
         self.stack.push(Box::new(connect::DownloadingTerrainScreen::new()));
@@ -615,6 +617,7 @@ impl App {
 
     /// `minecraft.setWorld(null)` for a game that ended by itself.
     fn leave_world(&mut self) {
+        sound::world_changed();
         self.game = None;
         if let Some(ctx) = self.ctx.as_mut() {
             ctx.in_world = false;
@@ -666,6 +669,7 @@ impl App {
                     g.set_scene_hand(s.hand);
                     g.set_scene_particles(s.particles.clone());
                 }
+                sound::world_changed();
                 self.game = Some(g);
                 self.resume();
                 // --gui ... / MC_SANDBOX_INVENTORY=1: open an inventory at once (for screenshots)

@@ -168,7 +168,11 @@ impl Game {
         }
         let rng = &self.drop_random;
         let client_sounds = std::mem::take(&mut self.particles.sounds);
+        let (carts, player_key, player_pos) = self.cart_views();
         sound::with(|e| {
+            e.advance_tick();
+            // `SoundEngine.pause()` while the game menu is up: the looping sources hold still
+            e.pause_loops(paused);
             for ev in &events {
                 play_event(e, camera, ev, rng);
             }
@@ -180,10 +184,48 @@ impl Game {
                 e.tick_delayed();
                 if in_world {
                     e.tick_music();
+                    // `MinecartEntity.tick`: the client's minecarts roll
+                    e.tick_carts(&carts, player_key, player_pos);
                 }
             }
         });
         self.take_record_overlay();
+    }
+
+    /// The minecarts the client has (the sandbox world's, or the server game's entities) as `MinecartSoundInstance` reads them, and the
+    /// player's network id and place.
+    fn cart_views(&self) -> (Vec<sound::CartView>, i32, [f32; 3]) {
+        use mc_core::entity::Entity;
+        let (player_key, player_pos, vehicle) = match self.body.as_ref() {
+            Some(b) => (b.base.network_id, [b.base.x as f32, b.base.y as f32, b.base.z as f32], b.base.vehicle),
+            None => (0, [0.0; 3], None),
+        };
+        let mut out = Vec::new();
+        let view = |key: i32, m: &mc_core::entity::MinecartEntity, riding: bool, player_key: i32| sound::CartView {
+            key,
+            pos: [m.base.x as f32, m.base.y as f32, m.base.z as f32],
+            velocity: (m.base.velocity_x, m.base.velocity_z),
+            removed: m.base.removed,
+            riding,
+            player_key,
+            player_pos,
+        };
+        if let Some(r) = self.remote.as_ref() {
+            for (id, e) in r.net.entities.map.iter() {
+                if let Entity::Minecart(m) = &e.entity {
+                    out.push(view(*id, m, r.vehicle == Some(*id), r.info.entity_id));
+                }
+            }
+            return (out, r.info.entity_id, player_pos);
+        }
+        if let Some(w) = self.world.as_ref() {
+            for e in w.entity_map.values() {
+                if let Entity::Minecart(m) = e {
+                    out.push(view(m.base.network_id, m, vehicle == Some(m.base.id), player_key));
+                }
+            }
+        }
+        (out, player_key, player_pos)
     }
 
     /// The jukebox's "Now playing" text the engine was handed by a world event: `GameGui.setRecordPlayingOverlay`.

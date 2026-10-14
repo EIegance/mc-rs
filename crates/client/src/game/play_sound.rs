@@ -55,9 +55,18 @@ impl Game {
         }
     }
 
+    /// The body walks 60 ticks forward on the patch (grass), then sprints for 40 and sneaks for 40.
     fn sound_step(&mut self) {
-        if self.age == 20 {
-            self.play_setup(0.0);
+        let walking = |forward: bool, sprint: bool, sneak: bool| WalkKeys { forward, sprint, sneak, ..WalkKeys::default() };
+        match self.age {
+            20 => {
+                self.play_setup(0.0);
+            }
+            30 => self.scripted_keys = Some(walking(true, false, false)),
+            90 => self.scripted_keys = Some(walking(true, true, false)),
+            130 => self.scripted_keys = Some(walking(true, false, true)),
+            170 => self.scripted_keys = None,
+            _ => {}
         }
     }
 

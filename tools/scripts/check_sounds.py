@@ -82,7 +82,23 @@ def scenario_own(run):
     return sa
 
 
-SCENARIOS = {"own": scenario_own}
+def scenario_cart(run):
+    """The rolling of a minecart: four rails in a row, a minecart on the first, the player mounts it and pushes (packet 27) for a while."""
+    steps = ["untilitem:37", "wait:10", "slotitem:66"]
+    # the row z = 264.5 is free between the enchanting table (274.5) and the brewing stand (270.5)
+    for x in (272.5, 273.5, 271.5):
+        steps += [f"lookat:{x},4.0,264.5", "wait:8", "use", "wait:10"]
+    steps += ["slotitem:328", "lookat:272.5,4.05,264.5", "wait:8", "use", "wait:15",
+              "untilentity:minecart", "wait:10", "lookat:272.5,4.4,264.5", "wait:8", "use", "untilride", "wait:10",
+              "keys:f,80", "wait:30", "keys:s,6", "untilnoride", "wait:40", "quit"]
+    a = net.start_player(run, "McRider", steps, "actor.log", gives=[(66, 4), (328, 1)])
+    ta = run.finish(a, timeout=200)
+    sa = sound_lines(ta)
+    show("actor", [s for s in sa if s[0].startswith("minecart") or s[0].startswith("dig.") or s[0].startswith("random.")])
+    return sa
+
+
+SCENARIOS = {"own": scenario_own, "cart": scenario_cart}
 
 
 def main() -> int:
