@@ -2293,3 +2293,18 @@ A boat landing from a fall now runs `Entity.checkFallDamage` → `takeFallDamage
 `get_block_collisions` (`World.getBlockCollisions`) no longer includes boats' boxes. The old behaviour pushed a zombie's drops wrongly when they spawned inside its boat.
 
 Oracle `worldboatfall` (`oracle_boatfall`) is identical. Mutants `tests/mutants/D201.py`: 6 of 8 killed; the 2 survivors are equivalent dead-end arms.
+
+## D200: Thunderstorms and lightning (verified; a Sonnet)
+`LightningBoltEntity` is a global entity in `World::global_entities` (`world/lightning.rs`), ticked first in `tick_entities`.
+- **Construction:** it takes the next network id and entity Random seed, draws `nextLong` (the render seed) and `nextInt(3) + 1` fire attempts, and at difficulty >= 2 sets fire at its position plus 4 random spots.
+- **Tick:** stage cycle, thunder / explode sounds, and a strike box 3 wide and 6 + 3 tall.
+- **Struck entities** get `struckByLightning`: 5 fire damage and burning. A pig becomes a zombie pigman and a creeper becomes charged. 1.6.4 has no villager-to-witch conversion.
+- **Packets:** 71 (type 1) goes to players in the dimension within 512 blocks.
+- **Random strikes** roll `nextInt(100000)` with the `tickChunks` LCG position.
+- **Fix:** `Category::Creature` now counts ocelots (`OcelotEntity` extends `TameableEntity` extends `AnimalEntity`). Without it, a spawn at the cap boundary went wrong.
+
+Tests: `oracle_storm` (680 ticks, 23470 packets, up to 240 bolts at once) and `oracle_stormsoak` (4000 natural ticks, streamed gzip) are identical. Mutants `tests/mutants/D200.py`: 25 of 28 killed.
+
+Open:
+- Bolts striking boats, minecarts, arrows, a dragon part, a fire-resistant mob, or lava still panic (reachable in live play during storms).
+- `worldstormsoak` captures are not stable across runs. Five captures split into variants diverging at tick 479 / 566 in identity-hash order. Each capture is self-consistent, but the cause is unknown: a harness non-determinism like D161.

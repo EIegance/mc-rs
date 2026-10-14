@@ -15,7 +15,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight
 | slice | agent | branch | state |
 |---|---|---|---|
-| D200 thunderstorms + lightning (bolts, fire, charged creeper, pigman, packet 71) | Sonnet | (new worktree) | running |
 | D202 client: animated textures in live play (water, lava, fire, portal, compass, clock), enchanting-table book (user report) | Sonnet | (new worktree) | running, deadline 17:30 UTC |
 | Performance round 4: lessons from Lithium / C2ME / FerriteCore / ImmediatelyFast / Krypton / Dynamic FPS / BetterBlockEntities; parity-safe adoptions; background FPS cap as a launcher option (user request) | Opus | (new worktree) | running, no deadline (user: worth taking time on) |
 
@@ -48,6 +47,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D199 cargo oracles for D195 + login vehicle fix | verified + pushed |
 | D197 protection enchantments / thorns / named stacks / nether star / End bed | verified + pushed (80fd33f) |
 | D201 boat fall passes damage to the rider | verified + pushed |
+| D200 thunderstorms + lightning | merged, unverified |
 
 ## Follow-ups promised to the user
 - Offer the user an easy-to-read breakdown of performance rounds 2-4 (PERF.md sections 8+), once round 4 is done
@@ -57,7 +57,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
 - HIGH (live play): a player's enchanted bow on release panics; punch / flame bows; mob-vs-mob thorns; the burn-timer lead at tick 340 (D197)
 - Housekeeping: delete oracle/golden/worldsoak.golden (1.31 GB plain) once D197 / D199 (branched before the gz soak) are merged
-- Soak with a thunderstorm (after D200)
+- HIGH (live play, storms): lightning striking boats / minecarts / arrows / other entities / dragon part / fire-resistant mobs / lava panics (D200)
+- worldstormsoak capture non-determinism (identity-hash order diverges at tick 479 / 566 between captures; like D161) - Opus
 - Adventure-mode placement (beds.rs:94, hanging.rs:184)
 - Container stacks with tags scattering (block_entities.rs:132), skull owner tag (:204), nested double chest (chests.rs:210)
 - Items entering the End (items.rs:46), liquid neighborChanged for the other blocks (liquid.rs:172)
