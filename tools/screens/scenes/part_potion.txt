@@ -1,0 +1,17 @@
+# D178: particles (potion)
+world=particles
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=100
+p1=spell 13.2 5.3 5.0 0 0 0 age=1
+p2=instantSpell 14.4 5.3 5.0 0 0 0 age=1
+p3=mobSpell 15.6 5.3 5.0 0.9 0.2 0.3 age=2
+p4=mobSpellAmbient 16.8 5.3 5.0 0.2 0.9 0.3 age=2
+p5=witchMagic 18.0 5.3 5.0 0 0 0 age=1
+p6=spell 19.2 5.3 5.0 0 0 0 age=3

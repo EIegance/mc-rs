@@ -141,11 +141,8 @@ impl Particle {
         p.set_size(0.2, 0.2);
         p.eye_height = p.height / 2.0;
         p.set_position(x, y, z);
-        // `Entity.prevX = x` (the particle's `lastX` is set by its first tick; the kinds that tick in their
-        // constructor set it there too)
-        p.last_x = x;
-        p.last_y = y;
-        p.last_z = z;
+        // (`Entity.prevX = x`, which nothing of a particle reads; its `lastX` / `lastY` / `lastZ`, what `render` interpolates
+        // from, stay 0 until its first tick: a particle drawn before that is drawn towards the world's origin)
         p.red = 1.0;
         p.green = 1.0;
         p.blue = 1.0;
@@ -159,6 +156,7 @@ impl Particle {
 
     /// `Particle(world, x, y, z, vx, vy, vz)`: the velocity is scattered (`Math.random()` twice per axis is drawn from
     /// `rnd.math`, in vanilla's order), then normalised to a speed of 0.15 * (sum of two randoms + 1) * 0.4.
+    #[allow(clippy::too_many_arguments)]
     pub fn new_moving(kind: Kind, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, rnd: Rnd) -> Self {
         let mut p = Particle::new(kind, x, y, z, rnd);
         // (float)(Math.random() * 2.0 - 1.0) * 0.4F, widened into the double velocity
@@ -404,8 +402,18 @@ impl Particle {
                     s.get_v(((self.offset_v + 1.0) / 4.0 * 16.0) as f64),
                 )
             }
-            // the item's own 16 px texture: `getU(d)` is `d / 16` of it
-            Surface::Item(_) => (self.offset_u / 4.0, (self.offset_u + 1.0) / 4.0, self.offset_v / 4.0, (self.offset_v + 1.0) / 4.0),
+            // the item's own 16 px texture, with the sprite's 0.01 texel inset (`TextureAtlasSprite.init`) that keeps `getU(d)` off
+            // the texel boundaries: `uMin + (uMax - uMin) * (float) d / 16`
+            Surface::Item(_) => {
+                let (min, max) = (0.01_f32 / 16.0, 1.0_f32 - 0.01_f32 / 16.0);
+                let at = |d: f32| min + (max - min) * d / 16.0;
+                (
+                    at(self.offset_u / 4.0 * 16.0),
+                    at((self.offset_u + 1.0) / 4.0 * 16.0),
+                    at(self.offset_v / 4.0 * 16.0),
+                    at((self.offset_v + 1.0) / 4.0 * 16.0),
+                )
+            }
             _ => {
                 let var8 = (self.sprite_row as f32 + self.offset_u / 4.0) / 16.0;
                 let var10 = (self.sprite_column as f32 + self.offset_v / 4.0) / 16.0;

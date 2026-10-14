@@ -1,0 +1,19 @@
+# D178: particles (break)
+world=particles
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=100
+p1=break 13 6 6 1 0
+p2=break 15 6 6 2 0
+p3=break 17 6 6 18 0
+p4=break 19 6 6 35 14
+p5=break 21 6 6 12 0 age=3
+p6=break 14 7 6 17 0 age=2
+p7=break 18 7 6 3 0
+p8=break 20 7 6 5 0

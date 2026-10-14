@@ -1,0 +1,19 @@
+# D178: particles (misc)
+world=particles
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=100
+p1=heart 12.8 5.3 5.0 0 0 0 age=1
+p2=note 13.7 5.3 5.0 0.3 0 0 age=2
+p3=portal 14.6 5.3 5.0 0 0 0 age=3
+p4=snowshovel 15.5 5.3 5.0 0 0 0 age=1
+p5=cloud 16.4 5.3 5.0 0 0 0 age=2
+p6=dripWater 17.3 5.3 5.0 0 0 0
+p7=happyVillager 18.2 5.3 5.0 0 0 0
+p8=angryVillager 19.1 5.3 5.0 0 0 0

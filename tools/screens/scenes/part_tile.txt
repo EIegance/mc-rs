@@ -1,0 +1,18 @@
+# D178: particles (tile)
+world=particles
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=100
+p1=tilecrack_18_1 12.8 5.3 5.0 0.1 0.1 0.1
+p2=tilecrack_18_2 13.8 5.3 5.0 0 0 0 age=1
+p3=tilecrack_35_14 14.8 5.3 5.0 0 0 0
+p4=tilecrack_2_0 15.8 5.3 5.0 0 0 0 age=2
+p5=tilecrack_31_1 16.8 5.3 5.0 0 0.1 0
+p6=tilecrack_1_0 17.8 5.3 5.0 0 0 0 age=1
+p7=tilecrack_111_0 18.8 5.3 5.0 0 0 0

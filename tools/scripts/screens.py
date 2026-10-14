@@ -25,6 +25,13 @@ roosting htype variant armor flags rear sneak sprint cat name bob stuck nid cnam
 motive dir potion). The entity is built client-side from the original's classes, pinned after every client tick, and the
 port builds frozen entities from the same lines. `entities.txt` of a capture lists the original's light level per entity.
 
+Particles (D178): `p<N>=<factory name> x y z vx vy vz [age=A] [fresh=1]`, `p<N>=break x y z [id meta]` and `p<N>=mine x y z face`;
+`pmath` / `pmgr` / `pworld` / `popt` seed Math.random() / the manager's Random / the client world's Random and set the particles
+option while they are made. The capture recovers every particle's own Random seed (particles.txt, copied next to chunks.txt) and
+freezes them as constructed (age A < lifetime, lastX / Y / Z = position unless fresh); the port makes the same particles with
+those seeds and never ticks them. Not freezable: hugeexplosion / lava (their ticks make more particles), bubble / suspended
+(removed in their first tick outside water).
+
 The oracle capture (tools/screens/SceneShot.java, compiled against the named jar and remapped to official names like
 the oracle probes) starts a creative singleplayer world on the integrated server (offline session, loopback only),
 pins the camera / time / animation counters / torch flicker / partial tick, waits for the chunk renderer to finish,
@@ -140,6 +147,8 @@ def render_rust(name, exe):
     write_options(game, opts)
     shutil.copytree(gold / "world", game / "saves" / keys.get("save", "scene"))
     shutil.copy(gold / "chunks.txt", game / "chunks.txt")
+    if (gold / "particles.txt").exists():  # the seeds of the particles' own Randoms (D178)
+        shutil.copy(gold / "particles.txt", game / "particles.txt")
     out = RUN / name / "rust.png"
     if out.exists():
         out.unlink()

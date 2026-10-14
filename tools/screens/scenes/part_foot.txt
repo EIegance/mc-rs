@@ -1,0 +1,14 @@
+# D178: particles (foot)
+world=particles
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=100
+p1=footstep 15.0 4.0 4.5 0 0 0
+p2=footstep 16.5 4.0 4.5 0 0 0 age=100
+p3=footstep 18.0 4.0 4.5 0 0 0 age=150

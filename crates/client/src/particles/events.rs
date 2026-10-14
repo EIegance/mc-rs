@@ -25,13 +25,13 @@ impl ParticleManager {
                 let var38 = y as f64 + 0.5;
                 let var40 = z as f64 + var9 as f64 * 0.6 + 0.5;
                 for _ in 0..10 {
-                    let var45 = self.rnd.next_double() * 0.2 + 0.01;
-                    let var46 = var36 + var34 as f64 * 0.01 + (self.rnd.next_double() - 0.5) * var9 as f64 * 0.5;
-                    let var50 = var38 + (self.rnd.next_double() - 0.5) * 0.5;
-                    let var51 = var40 + var9 as f64 * 0.01 + (self.rnd.next_double() - 0.5) * var34 as f64 * 0.5;
-                    let var52 = var34 as f64 * var45 + self.rnd.next_gaussian() * 0.01;
-                    let var53 = -0.03 + self.rnd.next_gaussian() * 0.01;
-                    let var54 = var9 as f64 * var45 + self.rnd.next_gaussian() * 0.01;
+                    let var45 = self.wrnd.next_double() * 0.2 + 0.01;
+                    let var46 = var36 + var34 as f64 * 0.01 + (self.wrnd.next_double() - 0.5) * var9 as f64 * 0.5;
+                    let var50 = var38 + (self.wrnd.next_double() - 0.5) * 0.5;
+                    let var51 = var40 + var9 as f64 * 0.01 + (self.wrnd.next_double() - 0.5) * var34 as f64 * 0.5;
+                    let var52 = var34 as f64 * var45 + self.wrnd.next_gaussian() * 0.01;
+                    let var53 = -0.03 + self.wrnd.next_gaussian() * 0.01;
+                    let var54 = var9 as f64 * var45 + self.wrnd.next_gaussian() * 0.01;
                     self.try_add(world, "smoke", var46, var50, var51, var52, var53, var54);
                 }
             }
@@ -44,7 +44,7 @@ impl ParticleManager {
                 let (bx, by, bz) = (x as f64, y as f64, z as f64);
                 let name = format!("iconcrack_373_{data}");
                 for _ in 0..8 {
-                    let (gx, gy, gz) = (self.rnd.next_gaussian() * 0.15, self.rnd.next_double() * 0.2, self.rnd.next_gaussian() * 0.15);
+                    let (gx, gy, gz) = (self.wrnd.next_gaussian() * 0.15, self.wrnd.next_double() * 0.2, self.wrnd.next_gaussian() * 0.15);
                     self.try_add(world, &name, bx, by, bz, gx, gy, gz);
                 }
                 let color = mc_core::potion::color(data);
@@ -55,13 +55,13 @@ impl ParticleManager {
                     .is_some_and(|effects| effects.iter().any(|e| mc_core::potion::is_instant(e.id)));
                 let spell = if instant { "instantSpell" } else { "spell" };
                 for _ in 0..100 {
-                    let var48 = self.rnd.next_double() * 4.0;
-                    let var23 = self.rnd.next_double() * std::f64::consts::PI * 2.0;
+                    let var48 = self.wrnd.next_double() * 4.0;
+                    let var23 = self.wrnd.next_double() * std::f64::consts::PI * 2.0;
                     let var25 = var23.cos() * var48;
-                    let var27 = 0.01 + self.rnd.next_double() * 0.5;
+                    let var27 = 0.01 + self.wrnd.next_double() * 0.5;
                     let var29 = var23.sin() * var48;
                     if let Some(place) = self.try_add(world, spell, bx + var25 * 0.1, by + 0.3, bz + var29 * 0.1, var25, var27, var29) {
-                        let var32 = 0.75 + self.rnd.next_float() * 0.25;
+                        let var32 = 0.75 + self.wrnd.next_float() * 0.25;
                         if let Some(p) = self.at_mut(place) {
                             p.set_color(r * var32, g * var32, b * var32);
                             p.multiply_velocity(var48 as f32);
@@ -72,8 +72,8 @@ impl ParticleManager {
             2003 => {
                 let (x8, y10, z12) = (x as f64 + 0.5, y as f64, z as f64 + 0.5);
                 for _ in 0..8 {
-                    let (gx, gy, gz) = (self.rnd.next_gaussian() * 0.15, self.rnd.next_double() * 0.2, self.rnd.next_gaussian() * 0.15);
-                    self.try_add(world, "iconcrack_368", x8, y10, z12, gx, gy, gz);
+                    let (gx, gy, gz) = (self.wrnd.next_gaussian() * 0.15, self.wrnd.next_double() * 0.2, self.wrnd.next_gaussian() * 0.15);
+                    self.try_add(world, "iconcrack_381", x8, y10, z12, gx, gy, gz);
                 }
                 let mut var41 = 0.0_f64;
                 while var41 < std::f64::consts::PI * 2.0 {
@@ -85,9 +85,9 @@ impl ParticleManager {
             }
             2004 => {
                 for _ in 0..20 {
-                    let a = x as f64 + 0.5 + (self.rnd.next_float() as f64 - 0.5) * 2.0;
-                    let b = y as f64 + 0.5 + (self.rnd.next_float() as f64 - 0.5) * 2.0;
-                    let c = z as f64 + 0.5 + (self.rnd.next_float() as f64 - 0.5) * 2.0;
+                    let a = x as f64 + 0.5 + (self.wrnd.next_float() as f64 - 0.5) * 2.0;
+                    let b = y as f64 + 0.5 + (self.wrnd.next_float() as f64 - 0.5) * 2.0;
+                    let c = z as f64 + 0.5 + (self.wrnd.next_float() as f64 - 0.5) * 2.0;
                     self.try_add(world, "smoke", a, b, c, 0.0, 0.0, 0.0);
                     self.try_add(world, "flame", a, b, c, 0.0, 0.0, 0.0);
                 }
@@ -105,14 +105,14 @@ impl ParticleManager {
         if var5 == 0 {
             return;
         }
-        let max_y = crate::block_render_table::by_id(var5).map_or(1.0, |b| b.shape[4] as f64);
+        let max_y = crate::block_render_table::by_id(var5).map_or(1.0, |b| b.shape[4]);
         for _ in 0..color {
-            let vx = self.rnd.next_gaussian() * 0.02;
-            let vy = self.rnd.next_gaussian() * 0.02;
-            let vz = self.rnd.next_gaussian() * 0.02;
-            let px = x as f64 + self.rnd.next_float() as f64;
-            let py = y as f64 + self.rnd.next_float() as f64 * max_y;
-            let pz = z as f64 + self.rnd.next_float() as f64;
+            let vx = self.wrnd.next_gaussian() * 0.02;
+            let vy = self.wrnd.next_gaussian() * 0.02;
+            let vz = self.wrnd.next_gaussian() * 0.02;
+            let px = x as f64 + self.wrnd.next_float() as f64;
+            let py = y as f64 + self.wrnd.next_float() as f64 * max_y;
+            let pz = z as f64 + self.wrnd.next_float() as f64;
             self.try_add(world, "happyVillager", px, py, pz, vx, vy, vz);
         }
     }
@@ -124,9 +124,9 @@ impl ParticleManager {
         let name = if rec.power >= 2.0 { "hugeexplosion" } else { "largeexplode" };
         self.try_add(world, name, rec.x, rec.y, rec.z, 1.0, 0.0, 0.0);
         for &(bx, by, bz) in &rec.blocks {
-            let var8 = bx as f64 + self.rnd.next_float() as f64;
-            let var10 = by as f64 + self.rnd.next_float() as f64;
-            let var12 = bz as f64 + self.rnd.next_float() as f64;
+            let var8 = bx as f64 + self.wrnd.next_float() as f64;
+            let var10 = by as f64 + self.wrnd.next_float() as f64;
+            let var12 = bz as f64 + self.wrnd.next_float() as f64;
             let mut var14 = var8 - rec.x;
             let mut var16 = var10 - rec.y;
             let mut var18 = var12 - rec.z;
@@ -135,7 +135,7 @@ impl ParticleManager {
             var16 /= var20;
             var18 /= var20;
             let mut var22 = 0.5 / (var20 / rec.power as f64 + 0.1);
-            var22 *= (self.rnd.next_float() * self.rnd.next_float() + 0.3) as f64;
+            var22 *= (self.wrnd.next_float() * self.wrnd.next_float() + 0.3) as f64;
             var14 *= var22;
             var16 *= var22;
             var18 *= var22;
@@ -160,12 +160,12 @@ impl ParticleManager {
             _ => return false,
         };
         for _ in 0..count {
-            let vx = self.rnd.next_gaussian() * 0.02;
-            let vy = self.rnd.next_gaussian() * 0.02;
-            let vz = self.rnd.next_gaussian() * 0.02;
-            let px = x + self.rnd.next_float() as f64 * w as f64 * 2.0 - w as f64;
-            let py = y + y_off + self.rnd.next_float() as f64 * h as f64;
-            let pz = z + self.rnd.next_float() as f64 * w as f64 * 2.0 - w as f64;
+            let vx = self.wrnd.next_gaussian() * 0.02;
+            let vy = self.wrnd.next_gaussian() * 0.02;
+            let vz = self.wrnd.next_gaussian() * 0.02;
+            let px = x + self.wrnd.next_float() as f64 * w as f64 * 2.0 - w as f64;
+            let py = y + y_off + self.wrnd.next_float() as f64 * h as f64;
+            let pz = z + self.wrnd.next_float() as f64 * w as f64 * 2.0 - w as f64;
             self.try_add(world, name, px, py, pz, vx, vy, vz);
         }
         true

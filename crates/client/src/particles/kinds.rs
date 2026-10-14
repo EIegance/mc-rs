@@ -5,6 +5,8 @@
 //! Not ported: the fireworks particles (`FireworksParticles`), `EmitterParticle` and `EntityPickupParticle` (the
 //! last draws an entity). Their factory names are reported by the manager, not drawn.
 
+#![allow(clippy::too_many_arguments)] // the constructors take vanilla's argument lists
+
 use super::fx::{LightFn, Particle, Rnd, Surface, ViewVectors};
 use mc_core::block::Material;
 use mc_core::world::World;
@@ -90,14 +92,7 @@ fn scaled_f32(r: f64, k: f32) -> f32 {
 
 /// `MathHelper` clamp of a fade `(age + tickDelta) / lifetime * 32`: the size factor `Smoke.render` and kin use.
 fn fade32(age: i32, tick: f32, lifetime: i32) -> f32 {
-    let mut v = (age as f32 + tick) / lifetime as f32 * 32.0;
-    if v < 0.0 {
-        v = 0.0;
-    }
-    if v > 1.0 {
-        v = 1.0;
-    }
-    v
+    ((age as f32 + tick) / lifetime as f32 * 32.0).clamp(0.0, 1.0)
 }
 
 /// `(age + tickDelta) / lifetime`, the plain progress.
@@ -180,7 +175,7 @@ pub fn crit(world: &mut World, rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f6
     p.velocity_x += vx * 0.4;
     p.velocity_y += vy * 0.4;
     p.velocity_z += vz * 0.4;
-    let c = ((rnd.math_random() * f(0.3_f32) + f(0.6_f32)) as f32) as f32;
+    let c = (rnd.math_random() * f(0.3_f32) + f(0.6_f32)) as f32;
     p.red = c;
     p.green = c;
     p.blue = c;
@@ -990,13 +985,7 @@ pub fn light_level(p: &Particle, tick: f32, light: &LightFn) -> i32 {
             var4 | (var8 << 16)
         }
         Kind::Flame { .. } => {
-            let mut var2 = progress(p.age, tick, p.lifetime);
-            if var2 < 0.0 {
-                var2 = 0.0;
-            }
-            if var2 > 1.0 {
-                var2 = 1.0;
-            }
+            let var2 = progress(p.age, tick, p.lifetime).clamp(0.0, 1.0);
             let var3 = p.default_light_level(light);
             let var4 = var3 & 0xFF;
             let var5 = (var3 >> 16) & 0xFF;

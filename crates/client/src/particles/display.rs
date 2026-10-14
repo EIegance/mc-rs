@@ -30,7 +30,7 @@ fn avg_biomes(world: &mut World, x: i32, z: i32, f: &dyn Fn(&Biome) -> i32) -> i
             b += c & 0xFF;
         }
     }
-    ((r / 9 & 0xFF) << 16) | ((g / 9 & 0xFF) << 8) | (b / 9 & 0xFF)
+    (((r / 9) & 0xFF) << 16) | (((g / 9) & 0xFF) << 8) | ((b / 9) & 0xFF)
 }
 
 /// `Block.getColorTint(world, x, y, z)` of the blocks whose fragments are tinted (the mirror of the block renderer's
@@ -79,14 +79,14 @@ impl ParticleManager {
     /// `ClientWorld.doRandomDisplayTicks(x, y, z)` at the player's floored cell: 1000 random cells within 16 blocks.
     pub fn random_display_ticks(&mut self, world: &mut World, px: i32, py: i32, pz: i32) {
         for _ in 0..1000 {
-            let x = px + self.rnd.next_int_bounded(16) - self.rnd.next_int_bounded(16);
-            let y = py + self.rnd.next_int_bounded(16) - self.rnd.next_int_bounded(16);
-            let z = pz + self.rnd.next_int_bounded(16) - self.rnd.next_int_bounded(16);
+            let x = px + self.wrnd.next_int_bounded(16) - self.wrnd.next_int_bounded(16);
+            let y = py + self.wrnd.next_int_bounded(16) - self.wrnd.next_int_bounded(16);
+            let z = pz + self.wrnd.next_int_bounded(16) - self.wrnd.next_int_bounded(16);
             let id = world.get_block(x, y, z);
-            if id == 0 && self.rnd.next_int_bounded(8) > y && has_fog(world) {
-                let a = cell_f(x, self.rnd.next_float());
-                let b = cell_f(y, self.rnd.next_float());
-                let c = cell_f(z, self.rnd.next_float());
+            if id == 0 && self.wrnd.next_int_bounded(8) > y && has_fog(world) {
+                let a = cell_f(x, self.wrnd.next_float());
+                let b = cell_f(y, self.wrnd.next_float());
+                let c = cell_f(z, self.wrnd.next_float());
                 self.try_add(world, "depthsuspend", a, b, c, 0.0, 0.0, 0.0);
             } else if id > 0 {
                 self.block_random_display(world, id, x, y, z);
@@ -119,10 +119,10 @@ impl ParticleManager {
             62 => {
                 let meta = world.get_block_metadata(x, y, z);
                 let v7 = x as f32 + 0.5;
-                let v8 = y as f32 + 0.0 + self.rnd.next_float() * 6.0 / 16.0;
+                let v8 = y as f32 + 0.0 + self.wrnd.next_float() * 6.0 / 16.0;
                 let v9 = z as f32 + 0.5;
                 let v10 = 0.52_f32;
-                let v11 = self.rnd.next_float() * 0.6 - 0.3;
+                let v11 = self.wrnd.next_float() * 0.6 - 0.3;
                 let at = match meta {
                     4 => Some((v7 - v10, v8, v9 + v11)),
                     5 => Some((v7 + v10, v8, v9 + v11)),
@@ -139,9 +139,9 @@ impl ParticleManager {
             76 => {
                 let meta = world.get_block_metadata(x, y, z);
                 let jitter = |r: f32, base: f32| (base + 0.0) as f64 + (r as f64 - 0.5) * 0.2;
-                let v7 = jitter(self.rnd.next_float(), x as f32 + 0.5);
-                let v9 = jitter(self.rnd.next_float(), y as f32 + 0.7);
-                let v11 = jitter(self.rnd.next_float(), z as f32 + 0.5);
+                let v7 = jitter(self.wrnd.next_float(), x as f32 + 0.5);
+                let v9 = jitter(self.wrnd.next_float(), y as f32 + 0.7);
+                let v11 = jitter(self.wrnd.next_float(), z as f32 + 0.5);
                 let v13 = 0.22_f32 as f64;
                 let v15 = 0.27_f32 as f64;
                 let at = match meta {
@@ -157,9 +157,9 @@ impl ParticleManager {
             55 => {
                 let meta = world.get_block_metadata(x, y, z);
                 if meta > 0 {
-                    let v7 = x as f64 + 0.5 + (self.rnd.next_float() as f64 - 0.5) * 0.2;
+                    let v7 = x as f64 + 0.5 + (self.wrnd.next_float() as f64 - 0.5) * 0.2;
                     let v9 = y as f64 + 0.0625_f32 as f64;
-                    let v11 = z as f64 + 0.5 + (self.rnd.next_float() as f64 - 0.5) * 0.2;
+                    let v11 = z as f64 + 0.5 + (self.wrnd.next_float() as f64 - 0.5) * 0.2;
                     let v13 = meta as f32 / 15.0;
                     let v14 = v13 * 0.6 + 0.4;
                     let v15 = (v13 * v13 * 0.7 - 0.5).max(0.0);
@@ -171,11 +171,11 @@ impl ParticleManager {
             94 => {
                 let meta = world.get_block_metadata(x, y, z);
                 let facing = meta & 3;
-                let v8 = cell_f(x, 0.5) + (self.rnd.next_float() as f64 - 0.5) * 0.2;
-                let v10 = cell_f(y, 0.4) + (self.rnd.next_float() as f64 - 0.5) * 0.2;
-                let v12 = cell_f(z, 0.5) + (self.rnd.next_float() as f64 - 0.5) * 0.2;
+                let v8 = cell_f(x, 0.5) + (self.wrnd.next_float() as f64 - 0.5) * 0.2;
+                let v10 = cell_f(y, 0.4) + (self.wrnd.next_float() as f64 - 0.5) * 0.2;
+                let v12 = cell_f(z, 0.5) + (self.wrnd.next_float() as f64 - 0.5) * 0.2;
                 let (mut v14, mut v16) = (0.0, 0.0);
-                if self.rnd.next_int_bounded(2) == 0 {
+                if self.wrnd.next_int_bounded(2) == 0 {
                     match facing {
                         0 => v16 = -0.3125,
                         1 => v14 = 0.3125,
@@ -199,24 +199,24 @@ impl ParticleManager {
             74 => self.ore_display(world, x, y, z),
             // PortalBlock: the violet swirl inside the frame
             90 => {
-                if self.rnd.next_int_bounded(100) == 0 {
+                if self.wrnd.next_int_bounded(100) == 0 {
                     // (the portal's sound: its pitch is drawn)
-                    let _ = self.rnd.next_float();
+                    let _ = self.wrnd.next_float();
                 }
                 for _ in 0..4 {
-                    let mut v7 = cell_f(x, self.rnd.next_float());
-                    let v9 = cell_f(y, self.rnd.next_float());
-                    let mut v11 = cell_f(z, self.rnd.next_float());
-                    let v19 = self.rnd.next_int_bounded(2) * 2 - 1;
-                    let mut v20 = (self.rnd.next_float() as f64 - 0.5) * 0.5;
-                    let v15 = (self.rnd.next_float() as f64 - 0.5) * 0.5;
-                    let mut v22 = (self.rnd.next_float() as f64 - 0.5) * 0.5;
+                    let mut v7 = cell_f(x, self.wrnd.next_float());
+                    let v9 = cell_f(y, self.wrnd.next_float());
+                    let mut v11 = cell_f(z, self.wrnd.next_float());
+                    let v19 = self.wrnd.next_int_bounded(2) * 2 - 1;
+                    let mut v20 = (self.wrnd.next_float() as f64 - 0.5) * 0.5;
+                    let v15 = (self.wrnd.next_float() as f64 - 0.5) * 0.5;
+                    let mut v22 = (self.wrnd.next_float() as f64 - 0.5) * 0.5;
                     if world.get_block(x - 1, y, z) != 90 && world.get_block(x + 1, y, z) != 90 {
                         v7 = x as f64 + 0.5 + 0.25 * v19 as f64;
-                        v20 = (self.rnd.next_float() * 2.0 * v19 as f32) as f64;
+                        v20 = (self.wrnd.next_float() * 2.0 * v19 as f32) as f64;
                     } else {
                         v11 = z as f64 + 0.5 + 0.25 * v19 as f64;
-                        v22 = (self.rnd.next_float() * 2.0 * v19 as f32) as f64;
+                        v22 = (self.wrnd.next_float() * 2.0 * v19 as f32) as f64;
                     }
                     self.try_add(world, "portal", v7, v9, v11, v20, v15, v22);
                 }
@@ -225,32 +225,32 @@ impl ParticleManager {
             8..=11 => self.liquid_display(world, id, x, y, z),
             // LeavesBlock: the drip from the leaves in the rain
             18 | 161 => {
-                if world.is_raining_at(x, y + 1, z) && !world.has_solid_top(x, y - 1, z) && self.rnd.next_int_bounded(15) == 1 {
-                    let a = cell_f(x, self.rnd.next_float());
-                    let c = cell_f(z, self.rnd.next_float());
+                if world.is_raining_at(x, y + 1, z) && !world.has_solid_top(x, y - 1, z) && self.wrnd.next_int_bounded(15) == 1 {
+                    let a = cell_f(x, self.wrnd.next_float());
+                    let c = cell_f(z, self.wrnd.next_float());
                     self.try_add(world, "dripWater", a, y as f64 - 0.05, c, 0.0, 0.0, 0.0);
                 }
             }
             // MyceliumBlock: the spores
             110 => {
-                if self.rnd.next_int_bounded(10) == 0 {
-                    let a = cell_f(x, self.rnd.next_float());
-                    let c = cell_f(z, self.rnd.next_float());
+                if self.wrnd.next_int_bounded(10) == 0 {
+                    let a = cell_f(x, self.wrnd.next_float());
+                    let c = cell_f(z, self.wrnd.next_float());
                     self.try_add(world, "townaura", a, (y as f32 + 1.1) as f64, c, 0.0, 0.0, 0.0);
                 }
             }
             // BrewingStandBlock: the smoke over the stand
             117 => {
-                let a = (x as f32 + 0.4 + self.rnd.next_float() * 0.2) as f64;
-                let b = (y as f32 + 0.7 + self.rnd.next_float() * 0.3) as f64;
-                let c = (z as f32 + 0.4 + self.rnd.next_float() * 0.2) as f64;
+                let a = (x as f32 + 0.4 + self.wrnd.next_float() * 0.2) as f64;
+                let b = (y as f32 + 0.7 + self.wrnd.next_float() * 0.3) as f64;
+                let c = (z as f32 + 0.4 + self.wrnd.next_float() * 0.2) as f64;
                 self.try_add(world, "smoke", a, b, c, 0.0, 0.0, 0.0);
             }
             // EndPortalBlock: the smoke above the frame
             119 => {
-                let a = cell_f(x, self.rnd.next_float());
+                let a = cell_f(x, self.wrnd.next_float());
                 let b = (y as f32 + 0.8) as f64;
-                let c = cell_f(z, self.rnd.next_float());
+                let c = cell_f(z, self.wrnd.next_float());
                 self.try_add(world, "smoke", a, b, c, 0.0, 0.0, 0.0);
             }
             // EnchantingTableBlock: the glyphs fly from the bookshelves around it
@@ -260,18 +260,18 @@ impl ParticleManager {
                 // (the draws of the three: the position's first y, the two x and z and the three velocities are drawn,
                 // the x and z of the position and the x and z velocities are then set over the draws)
                 for _ in 0..3 {
-                    let _ = cell_f(x, self.rnd.next_float());
-                    let vy = cell_f(y, self.rnd.next_float());
-                    let _ = cell_f(z, self.rnd.next_float());
-                    let v19 = self.rnd.next_int_bounded(2) * 2 - 1;
-                    let v20 = self.rnd.next_int_bounded(2) * 2 - 1;
-                    let _ = (self.rnd.next_float() as f64 - 0.5) * 0.125;
-                    let v15 = (self.rnd.next_float() as f64 - 0.5) * 0.125;
-                    let _ = (self.rnd.next_float() as f64 - 0.5) * 0.125;
+                    let _ = cell_f(x, self.wrnd.next_float());
+                    let vy = cell_f(y, self.wrnd.next_float());
+                    let _ = cell_f(z, self.wrnd.next_float());
+                    let v19 = self.wrnd.next_int_bounded(2) * 2 - 1;
+                    let v20 = self.wrnd.next_int_bounded(2) * 2 - 1;
+                    let _ = (self.wrnd.next_float() as f64 - 0.5) * 0.125;
+                    let v15 = (self.wrnd.next_float() as f64 - 0.5) * 0.125;
+                    let _ = (self.wrnd.next_float() as f64 - 0.5) * 0.125;
                     let vz = z as f64 + 0.5 + 0.25 * v20 as f64;
-                    let vz_v = (self.rnd.next_float() * 1.0 * v20 as f32) as f64;
+                    let vz_v = (self.wrnd.next_float() * 1.0 * v20 as f32) as f64;
                     let vx = x as f64 + 0.5 + 0.25 * v19 as f64;
-                    let vx_v = (self.rnd.next_float() * 1.0 * v19 as f32) as f64;
+                    let vx_v = (self.wrnd.next_float() * 1.0 * v19 as f32) as f64;
                     self.try_add(world, "portal", vx, vy, vz, vx_v, v15, vz_v);
                 }
             }
@@ -282,56 +282,56 @@ impl ParticleManager {
     /// `FireBlock.randomDisplayTick`: the flame's sound (its draws), then the smoke from the faces with flammable
     /// neighbours, or the rising smoke above a block that does not burn.
     fn fire_display(&mut self, world: &mut World, x: i32, y: i32, z: i32) {
-        if self.rnd.next_int_bounded(24) == 0 {
+        if self.wrnd.next_int_bounded(24) == 0 {
             // (the crackle: its pitch and volume are drawn)
-            let _ = (self.rnd.next_float(), self.rnd.next_float());
+            let _ = (self.wrnd.next_float(), self.wrnd.next_float());
         }
         if !world.has_solid_top(x, y - 1, z) && !flammable(world, x, y - 1, z) {
             if flammable(world, x - 1, y, z) {
                 for _ in 0..2 {
-                    let a = x as f32 + self.rnd.next_float() * 0.1;
-                    let b = y as f32 + self.rnd.next_float();
-                    let c = z as f32 + self.rnd.next_float();
+                    let a = x as f32 + self.wrnd.next_float() * 0.1;
+                    let b = y as f32 + self.wrnd.next_float();
+                    let c = z as f32 + self.wrnd.next_float();
                     self.try_add(world, "largesmoke", a as f64, b as f64, c as f64, 0.0, 0.0, 0.0);
                 }
             }
             if flammable(world, x + 1, y, z) {
                 for _ in 0..2 {
-                    let a = x as f32 + 1.0 - self.rnd.next_float() * 0.1;
-                    let b = y as f32 + self.rnd.next_float();
-                    let c = z as f32 + self.rnd.next_float();
+                    let a = x as f32 + 1.0 - self.wrnd.next_float() * 0.1;
+                    let b = y as f32 + self.wrnd.next_float();
+                    let c = z as f32 + self.wrnd.next_float();
                     self.try_add(world, "largesmoke", a as f64, b as f64, c as f64, 0.0, 0.0, 0.0);
                 }
             }
             if flammable(world, x, y, z - 1) {
                 for _ in 0..2 {
-                    let a = x as f32 + self.rnd.next_float();
-                    let b = y as f32 + self.rnd.next_float();
-                    let c = z as f32 + self.rnd.next_float() * 0.1;
+                    let a = x as f32 + self.wrnd.next_float();
+                    let b = y as f32 + self.wrnd.next_float();
+                    let c = z as f32 + self.wrnd.next_float() * 0.1;
                     self.try_add(world, "largesmoke", a as f64, b as f64, c as f64, 0.0, 0.0, 0.0);
                 }
             }
             if flammable(world, x, y, z + 1) {
                 for _ in 0..2 {
-                    let a = x as f32 + self.rnd.next_float();
-                    let b = y as f32 + self.rnd.next_float();
-                    let c = z as f32 + 1.0 - self.rnd.next_float() * 0.1;
+                    let a = x as f32 + self.wrnd.next_float();
+                    let b = y as f32 + self.wrnd.next_float();
+                    let c = z as f32 + 1.0 - self.wrnd.next_float() * 0.1;
                     self.try_add(world, "largesmoke", a as f64, b as f64, c as f64, 0.0, 0.0, 0.0);
                 }
             }
             if flammable(world, x, y + 1, z) {
                 for _ in 0..2 {
-                    let a = x as f32 + self.rnd.next_float();
-                    let b = y as f32 + 1.0 - self.rnd.next_float() * 0.1;
-                    let c = z as f32 + self.rnd.next_float();
+                    let a = x as f32 + self.wrnd.next_float();
+                    let b = y as f32 + 1.0 - self.wrnd.next_float() * 0.1;
+                    let c = z as f32 + self.wrnd.next_float();
                     self.try_add(world, "largesmoke", a as f64, b as f64, c as f64, 0.0, 0.0, 0.0);
                 }
             }
         } else {
             for _ in 0..3 {
-                let a = x as f32 + self.rnd.next_float();
-                let b = y as f32 + self.rnd.next_float() * 0.5 + 0.5;
-                let c = z as f32 + self.rnd.next_float();
+                let a = x as f32 + self.wrnd.next_float();
+                let b = y as f32 + self.wrnd.next_float() * 0.5 + 0.5;
+                let c = z as f32 + self.wrnd.next_float();
                 self.try_add(world, "largesmoke", a as f64, b as f64, c as f64, 0.0, 0.0, 0.0);
             }
         }
@@ -342,9 +342,9 @@ impl ParticleManager {
     fn ore_display(&mut self, world: &mut World, x: i32, y: i32, z: i32) {
         let v6 = 0.0625;
         for face in 0..6 {
-            let mut v9 = cell_f(x, self.rnd.next_float());
-            let mut v11 = cell_f(y, self.rnd.next_float());
-            let mut v13 = cell_f(z, self.rnd.next_float());
+            let mut v9 = cell_f(x, self.wrnd.next_float());
+            let mut v11 = cell_f(y, self.wrnd.next_float());
+            let mut v13 = cell_f(z, self.wrnd.next_float());
             if face == 0 && !solid_render(world, x, y + 1, z) {
                 v11 = (y + 1) as f64 + v6;
             }
@@ -373,40 +373,40 @@ impl ParticleManager {
     /// the surface. (The dead loop of the original's splashes never runs.)
     fn liquid_display(&mut self, world: &mut World, id: i32, x: i32, y: i32, z: i32) {
         let water = id == 8 || id == 9;
-        if water && self.rnd.next_int_bounded(10) == 0 {
+        if water && self.wrnd.next_int_bounded(10) == 0 {
             let meta = world.get_block_metadata(x, y, z);
             if meta <= 0 || meta >= 8 {
-                let a = cell_f(x, self.rnd.next_float());
-                let b = cell_f(y, self.rnd.next_float());
-                let c = cell_f(z, self.rnd.next_float());
+                let a = cell_f(x, self.wrnd.next_float());
+                let b = cell_f(y, self.wrnd.next_float());
+                let c = cell_f(z, self.wrnd.next_float());
                 self.try_add(world, "suspended", a, b, c, 0.0, 0.0, 0.0);
             }
         }
-        if water && self.rnd.next_int_bounded(64) == 0 {
+        if water && self.wrnd.next_int_bounded(64) == 0 {
             let meta = world.get_block_metadata(x, y, z);
             if meta > 0 && meta < 8 {
                 // (the flow's sound: its volume and pitch are drawn)
-                let _ = (self.rnd.next_float(), self.rnd.next_float());
+                let _ = (self.wrnd.next_float(), self.wrnd.next_float());
             }
         }
         let lava = id == 10 || id == 11;
         if lava && world.get_material(x, y + 1, z) == Material::Air && !solid_render(world, x, y + 1, z) {
-            if self.rnd.next_int_bounded(100) == 0 {
-                let a = cell_f(x, self.rnd.next_float());
+            if self.wrnd.next_int_bounded(100) == 0 {
+                let a = cell_f(x, self.wrnd.next_float());
                 let b = y as f64 + 1.0;
-                let c = cell_f(z, self.rnd.next_float());
+                let c = cell_f(z, self.wrnd.next_float());
                 self.try_add(world, "lava", a, b, c, 0.0, 0.0, 0.0);
                 // (the pop's sound: two draws)
-                let _ = (self.rnd.next_float(), self.rnd.next_float());
+                let _ = (self.wrnd.next_float(), self.wrnd.next_float());
             }
-            if self.rnd.next_int_bounded(200) == 0 {
-                let _ = (self.rnd.next_float(), self.rnd.next_float());
+            if self.wrnd.next_int_bounded(200) == 0 {
+                let _ = (self.wrnd.next_float(), self.wrnd.next_float());
             }
         }
-        if self.rnd.next_int_bounded(10) == 0 && world.has_solid_top(x, y - 1, z) && !world.get_material(x, y - 2, z).props().blocks_movement {
-            let a = cell_f(x, self.rnd.next_float());
+        if self.wrnd.next_int_bounded(10) == 0 && world.has_solid_top(x, y - 1, z) && !world.get_material(x, y - 2, z).props().blocks_movement {
+            let a = cell_f(x, self.wrnd.next_float());
             let b = y as f64 - 1.05;
-            let c = cell_f(z, self.rnd.next_float());
+            let c = cell_f(z, self.wrnd.next_float());
             if water {
                 self.try_add(world, "dripWater", a, b, c, 0.0, 0.0, 0.0);
             } else {
@@ -425,7 +425,7 @@ impl ParticleManager {
                 if vx > x - 2 && vx < x + 2 && vz == z - 1 {
                     vz = z + 2;
                 }
-                if self.rnd.next_int_bounded(16) == 0 {
+                if self.wrnd.next_int_bounded(16) == 0 {
                     for vy in y..=y + 1 {
                         if world.get_block(vx, vy, vz) == 47 {
                             if !world.is_air((vx - x) / 2 + x, vy, (vz - z) / 2 + z) {
@@ -434,9 +434,9 @@ impl ParticleManager {
                             let px = x as f64 + 0.5;
                             let py = y as f64 + 2.0;
                             let pz = z as f64 + 0.5;
-                            let vxv = cell_f(vx - x, self.rnd.next_float()) - 0.5;
-                            let vyv = (vy - y) as f32 - self.rnd.next_float() - 1.0;
-                            let vzv = cell_f(vz - z, self.rnd.next_float()) - 0.5;
+                            let vxv = cell_f(vx - x, self.wrnd.next_float()) - 0.5;
+                            let vyv = (vy - y) as f32 - self.wrnd.next_float() - 1.0;
+                            let vzv = cell_f(vz - z, self.wrnd.next_float()) - 0.5;
                             self.try_add(world, "enchantmenttable", px, py, pz, vxv, vyv as f64, vzv);
                         }
                     }
@@ -514,4 +514,37 @@ fn tint_fragment(p: &mut Particle, world: &mut World, colors: &Colormaps, id: i3
     p.red *= ((tint >> 16) & 0xFF) as f32 / 255.0;
     p.green *= ((tint >> 8) & 0xFF) as f32 / 255.0;
     p.blue *= (tint & 0xFF) as f32 / 255.0;
+}
+
+/// `Block.getColor(metadata)`: the block's own colour (the item / inventory one) where it has one; white elsewhere.
+pub fn block_color(id: i32, meta: i32) -> i32 {
+    match id {
+        18 => match meta & 3 {
+            1 => 6_396_257,
+            2 => 8_431_445,
+            _ => 4_764_952,
+        },
+        31 => {
+            if meta == 0 {
+                16_777_215
+            } else {
+                4_764_952
+            }
+        }
+        106 => 4_764_952,
+        111 => 2_129_968,
+        104 | 105 => ((meta * 32) << 16) | ((255 - meta * 8) << 8) | (meta * 4),
+        _ => 16_777_215,
+    }
+}
+
+/// `BlockParticle.updateColor(metadata)`: the fragment's colour times the block's colour; the grass block's are not tinted.
+pub fn update_color(p: &mut Particle, id: i32, meta: i32) {
+    if id == 2 {
+        return;
+    }
+    let c = block_color(id, meta);
+    p.red *= ((c >> 16) & 0xFF) as f32 / 255.0;
+    p.green *= ((c >> 8) & 0xFF) as f32 / 255.0;
+    p.blue *= (c & 0xFF) as f32 / 255.0;
 }

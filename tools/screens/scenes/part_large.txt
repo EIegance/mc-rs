@@ -1,0 +1,14 @@
+# D178: particles (large)
+world=particles
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=100
+p1=largeexplode 13.0 7.0 10.0 0.5 0 0
+p2=largeexplode 16.0 7.0 10.0 0 0 0
+p3=largeexplode 19.0 7.0 10.0 0.2 0 0

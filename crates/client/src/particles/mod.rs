@@ -13,6 +13,7 @@ pub mod display;
 pub mod events;
 pub mod fx;
 pub mod kinds;
+pub mod scene;
 
 use crate::atlas::Atlas;
 use crate::render_world::Colormaps;
@@ -38,15 +39,21 @@ pub struct Settings {
 
 pub struct ParticleManager {
     layers: [Vec<Particle>; 4],
-    /// `ParticleManager.random` (the block-mining chips), and the draws of the displays and events (vanilla draws the
-    /// world's Random there; the world's is not touched by the client's particles).
+    /// `ParticleManager.random` (the block-mining chips).
     rnd: JavaRandom,
+    /// The client world's Random (`world.random`: the option's `nextInt(3)`, witch magic's colour, the displays and the
+    /// world events). The port keeps its own, so the simulation's Random is not drawn by the client's particles.
+    wrnd: JavaRandom,
     /// `Math.random()` of the particles' constructors and ticks.
     pub math: JavaRandom,
     /// The seeds of the particles' own Randoms (`new Random()` at their construction).
     seeder: JavaRandom,
     /// The next particles' seeds when a scene pins them (D178); the seeder is used when it is empty.
     pub own_seeds: std::collections::VecDeque<i64>,
+    /// The ages the next particles are frozen at (a scene's `age`), in creation order.
+    pub pin_ages: std::collections::VecDeque<i32>,
+    /// A scene's particles start as if ticked once: `lastX / Y / Z` are their position.
+    pub pin_last_pos: bool,
     pub settings: Settings,
     /// The factory names that are not ported, each reported once.
     reported: BTreeSet<String>,
@@ -57,9 +64,12 @@ impl ParticleManager {
         Self {
             layers: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
             rnd: JavaRandom::new(seed),
+            wrnd: JavaRandom::new(seed ^ 0x7777_7777),
             math: JavaRandom::new(seed ^ 0x5DEE_CE66),
             seeder: JavaRandom::new(seed ^ 0x1234_5678),
             own_seeds: std::collections::VecDeque::new(),
+            pin_ages: std::collections::VecDeque::new(),
+            pin_last_pos: false,
             settings: Settings { camera: (0.0, 0.0, 0.0), particles: 0 },
             reported: BTreeSet::new(),
         }
@@ -72,7 +82,15 @@ impl ParticleManager {
 
     /// `ParticleManager.add(particle)`: into the layer of its kind, dropping the layer's oldest at the cap. Returns the
     /// particle's place (layer, index) for the caller that sets its colour after the add.
-    pub fn add(&mut self, p: Particle) -> (usize, usize) {
+    pub fn add(&mut self, mut p: Particle) -> (usize, usize) {
+        if let Some(age) = self.pin_ages.pop_front() {
+            p.age = age;
+        }
+        if self.pin_last_pos {
+            p.last_x = p.x;
+            p.last_y = p.y;
+            p.last_z = p.z;
+        }
         let l = kinds::atlas_type(&p.kind);
         if self.layers[l].len() >= MAX_PER_LAYER {
             self.layers[l].remove(0);
@@ -119,7 +137,7 @@ impl ParticleManager {
     #[allow(clippy::too_many_arguments)]
     pub fn try_add(&mut self, world: &mut World, name: &str, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Option<(usize, usize)> {
         let mut particles = self.settings.particles;
-        if particles == 1 && self.rnd.next_int_bounded(3) == 0 {
+        if particles == 1 && self.wrnd.next_int_bounded(3) == 0 {
             particles = 2;
         }
         let cam = self.settings.camera;
@@ -183,7 +201,7 @@ impl ParticleManager {
         } else if name == "witchMagic" {
             let mut p = kinds::spell(r, x, y, z, vx, vy, vz);
             p.kind = Kind::Spell { misc_tex_offset: 144 };
-            let c = r.next_float() * 0.5 + 0.35;
+            let c = self.wrnd.next_float() * 0.5 + 0.35;
             p.set_color(1.0 * c, 0.0 * c, 1.0 * c);
             Some(p)
         } else if name == "note" {
@@ -244,14 +262,14 @@ impl ParticleManager {
                 }
             }
         } else if let Some(rest) = name.strip_prefix("tilecrack_") {
-            // `tilecrack_<block id>_<metadata>`: a block fragment; its colour is the block's map colour, which is not
-            // ported yet, so the fragment keeps the plain 0.6 tint
+            // `tilecrack_<block id>_<metadata>`: a block fragment, `BlockParticle.updateColor(metadata)` (the block's own colour)
             let mut parts = rest.splitn(2, '_');
             let id: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
             let meta: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
             let sprite = crate::block_render_table::by_id(id).and_then(|b| b.sprite(0, meta));
-            report_once(&mut self.reported, "tilecrack colour (updateColor: map colour not ported)");
-            Some(kinds::block(r, x, y, z, vx, vy, vz, sprite))
+            let mut p = kinds::block(r, x, y, z, vx, vy, vz, sprite);
+            display::update_color(&mut p, id, meta);
+            Some(p)
         } else {
             None
         };
@@ -333,11 +351,19 @@ impl ParticleManager {
 
 /// The items' sprite names for the particles of `iconcrack_<id>[_<meta>]` (`Item.getSprite(meta)`): the names of the
 /// items this port makes particles for. None: not a known item (the particle is not made).
-pub fn item_sprite(id: i32, _meta: i32) -> Option<&'static str> {
+pub fn item_sprite(id: i32, meta: i32) -> Option<&'static str> {
     Some(match id {
+        373 => {
+            if meta & 16384 != 0 {
+                "potion_bottle_splash"
+            } else {
+                "potion_bottle_drinkable"
+            }
+        }
         332 => "snowball",
         344 => "egg",
-        368 => "eyeOfEnder",
+        368 => "ender_pearl",
+        381 => "ender_eye",
         341 => "slimeball",
         _ => return None,
     })
@@ -392,11 +418,9 @@ impl ParticleManager {
                         }
                     }
                 }
-                EntityEvent::BlockEvent { x, y, z, block, kind, data } => {
-                    // NoteBlock.onBlockEvent: the note's pitch as the particle's x velocity
-                    if block == 25 && kind == 0 {
-                        self.try_add(w, "note", x as f64 + 0.5, y as f64 + 1.2, z as f64 + 0.5, data as f64 / 24.0, 0.0, 0.0);
-                    }
+                // NoteBlock.onBlockEvent: the note's pitch as the particle's x velocity
+                EntityEvent::BlockEvent { x, y, z, block: 25, kind: 0, data } => {
+                    self.try_add(w, "note", x as f64 + 0.5, y as f64 + 1.2, z as f64 + 0.5, data as f64 / 24.0, 0.0, 0.0);
                 }
                 _ => {}
             }

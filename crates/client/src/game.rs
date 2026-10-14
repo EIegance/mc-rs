@@ -377,6 +377,17 @@ impl Game {
 
     /// The first person hand of a viewed scene (`hand=<id>[:<damage>]`, `swing=<progress>`): what the original shows once its equip
     /// animation is over - the hand fully up, the head's eased angles caught up with its own.
+    /// The particles of a viewed scene (D178): made at once from the viewed chunks, as constructed; a viewed world never
+    /// ticks, so they stay as they are (the original's scene restores every field after each tick).
+    pub fn set_scene_particles(&mut self, p: Option<Box<crate::particles::scene::SceneParticles>>) {
+        let Some(sp) = p else { return };
+        let mut w = World::new(true);
+        for c in self.view_chunks.values() {
+            w.insert_chunk(c.clone());
+        }
+        self.particles.make_scene(&mut w, &self.colors, self.pos, &sp, &|id, meta| Self::bounds_of(id, meta));
+    }
+
     pub fn set_scene_hand(&mut self, hand: Option<crate::worlds::SceneHand>) {
         self.scene_hand = hand;
         if let Some((id, meta)) = hand.and_then(|h| h.item) {
@@ -2000,7 +2011,10 @@ impl Game {
             self.put_mirror(id, Some(book));
         }
         match r {
-            Ok(v) => Some(v),
+            Ok(v) => {
+                self.flush_breaks();
+                Some(v)
+            }
             Err(e) => {
                 let t = panic_text(e);
                 // the progress is dropped: the same panic would come every tick
@@ -2009,6 +2023,24 @@ impl Game {
                 self.say(format!("Not ported: {t}"));
                 None
             }
+        }
+    }
+
+    /// The break effect (world event 2001, `handleBlockBreaking`) of the blocks the player's mining finished since the last call:
+    /// the sandbox's mining and the remote interaction each keep a list.
+    pub(crate) fn flush_breaks(&mut self) {
+        let mut breaks = std::mem::take(&mut self.mining.broken);
+        if let Some(r) = self.remote.as_mut() {
+            breaks.append(&mut r.inter.broken);
+        }
+        if breaks.is_empty() {
+            return;
+        }
+        let colors = self.colors.clone();
+        let Some(w) = self.world.as_mut() else { return };
+        self.particles.settings.camera = self.pos;
+        for (x, y, z, id, meta) in breaks {
+            self.particles.handle_block_breaking(w, &colors, x, y, z, id, meta);
         }
     }
 

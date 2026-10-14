@@ -270,6 +270,7 @@ impl Game {
                 let creative = self.player.borrow().creative;
                 self.remote_parts(|r, w, b| r.inter.tick(&mut r.net, w, b, creative, h.x, h.y, h.z, h.face));
                 self.swing_arm();
+                self.hit_particles(h);
             }
             _ => self.remote_stop_mining(),
         }
@@ -285,6 +286,11 @@ impl Game {
         if let Some(b) = self.body.as_ref() {
             self.player.borrow_mut().effects = b.living.effects.values().map(|e| (e.id, e.amplifier, e.duration)).collect();
         }
+        // `Minecraft.tick`: the random displays around the player and the particles' ticks (the client's world makes no events here)
+        let body = self.body.as_ref().map(|b| crate::particles::kinds::PlayerView { x: b.base.x, y: b.base.y, z: b.base.z, min_y: b.base.shape.min_y, velocity_y: b.base.velocity_y });
+        if let Some(w) = self.world.as_mut() {
+            crate::particles::client_tick(&mut self.particles, w, &self.colors, self.pos, body);
+        }
         self.remesh();
     }
 
@@ -295,7 +301,10 @@ impl Game {
         let out = catch_unwind(AssertUnwindSafe(|| f(r, w, b)));
         swap_inventory(&self.player, b);
         match out {
-            Ok(v) => Some(v),
+            Ok(v) => {
+                self.flush_breaks();
+                Some(v)
+            }
             Err(e) => {
                 let t = panic_text(e);
                 self.say(format!("Not ported: {t}"));
@@ -517,6 +526,35 @@ impl Game {
             }
             Event::ChunkUnloaded(x, z) => {
                 self.mesh.notify_chunk(x, z);
+            }
+            Event::Aux { event, x, y, z, data, global } => {
+                // (the sounds of the packets are not handled yet; a global event has no particles)
+                if !global {
+                    let colors = self.colors.clone();
+                    if let Some(w) = self.world.as_mut() {
+                        self.particles.settings.camera = self.pos;
+                        self.particles.world_event(w, &colors, event, x, y, z, data);
+                    }
+                }
+            }
+            Event::Particle { name, x, y, z, vx, vy, vz } => {
+                if let Some(w) = self.world.as_mut() {
+                    self.particles.settings.camera = self.pos;
+                    self.particles.try_add(w, &name, x, y, z, vx, vy, vz);
+                }
+            }
+            Event::Status { status, x, y, z, width, height } => {
+                if let Some(w) = self.world.as_mut() {
+                    self.particles.settings.camera = self.pos;
+                    self.particles.entity_status(w, status, x, y, z, width, height);
+                }
+            }
+            Event::Explosion { x, y, z, power, blocks } => {
+                if let Some(w) = self.world.as_mut() {
+                    self.particles.settings.camera = self.pos;
+                    let rec = mc_core::world::ExplosionRecord { x, y, z, power, blocks, velocities: Vec::new() };
+                    self.particles.explosion(w, &rec);
+                }
             }
             Event::Attach { rider, vehicle } => {
                 if rider == r.info.entity_id && vehicle >= 0 {

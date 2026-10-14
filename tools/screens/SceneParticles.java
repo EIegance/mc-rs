@@ -23,10 +23,10 @@ import net.minecraft.util.math.Box;
 import oracle.Names;
 
 /**
- * Particles of a scene (D178): {@code p<N>=<name> x y z vx vy vz [age=A]} (the factory name of
+ * Particles of a scene (D178): {@code p<N>=<name> x y z vx vy vz [age=A] [fresh=1]} (fresh: not ticked yet, lastX / Y / Z stay 0 as the constructor left them) (the factory name of
  * {@code WorldRenderer.tryAddParticle}), {@code p<N>=break x y z} ({@code ParticleManager.handleBlockBreaking} of the block
  * there, the 2001 world event) and {@code p<N>=mine x y z face} ({@code handleBlockMining}, the block being hit). The keys
- * {@code pmath} / {@code pmgr} seed {@code Math.random()} and the manager's own Random before the first particle is made.
+ * {@code pmath} / {@code pmgr} / {@code pworld} seed {@code Math.random()}, the manager's own Random and the client world's before the first particle is made.
  *
  * A particle's constructor draws from its entity's own unseeded {@code Random} ({@code new Random()}: the seed is
  * {@code seedUniquifier() ^ System.nanoTime()}), so the seeds are recovered afterwards: the Random's state is run backwards
@@ -75,6 +75,7 @@ final class SceneParticles {
     private final List<Spec> specs = new ArrayList<Spec>();
     private final List<Frozen> frozen = new ArrayList<Frozen>();
     private boolean created;
+    private ParticleManager pmRef;
 
     static final long MASK = (1L << 48) - 1;
     static final long MULT = 0x5DEECE66DL;
@@ -106,10 +107,15 @@ final class SceneParticles {
         return out;
     }
 
+    private static Object g(Particle p, String n) throws Exception {
+        return Names.field(Particle.class, n).get(p);
+    }
+
     /** Makes the scene's particles (once), recovers their seeds and freezes them. */
     void create(Minecraft mc, Properties scene) throws Exception {
         created = true;
         ParticleManager pm = mc.particleManager;
+        this.pmRef = pm;
         Class<?> holder = Class.forName("java.lang.Math$RandomNumberGeneratorHolder");
         Field mf = holder.getDeclaredField("randomNumberGenerator");
         mf.setAccessible(true);
@@ -118,6 +124,7 @@ final class SceneParticles {
         long mgrSeed = Long.parseLong(scene.getProperty("pmgr", "2222"));
         math.setSeed(mathSeed);
         ((Random) Names.field(ParticleManager.class, "random").get(pm)).setSeed(mgrSeed);
+        ((Random) Names.field(net.minecraft.world.World.class, "random").get(mc.world)).setSeed(Long.parseLong(scene.getProperty("pworld", "3333")));
         Field uf = Random.class.getDeclaredField("seedUniquifier");
         uf.setAccessible(true);
         AtomicLong uniq = (AtomicLong) uf.get(null);
@@ -153,6 +160,14 @@ final class SceneParticles {
                     f.age = Integer.parseInt(s.kv.containsKey("age") ? s.kv.get("age") : "0");
                     recover(f, u0, t0, t1);
                     snapshot(f);
+                    if (!s.kv.containsKey("fresh")) {
+                        // as after the particle's first tick: lastX / Y / Z (what render interpolates from) are its position. A fresh
+                        // particle's are 0 (the constructor sets prevX, not lastX), so its first frame draws it at the world's origin
+                        Class<?> ec = net.minecraft.entity.Entity.class;
+                        f.fields.put(Names.field(ec, "lastX"), f.p.x);
+                        f.fields.put(Names.field(ec, "lastY"), f.p.y);
+                        f.fields.put(Names.field(ec, "lastZ"), f.p.z);
+                    }
                     frozen.add(f);
                     added++;
                 }
@@ -170,7 +185,7 @@ final class SceneParticles {
     private static void recover(Frozen f, long u0, long t0, long t1) throws Exception {
         Field sf = Random.class.getDeclaredField("seed");
         sf.setAccessible(true);
-        long state = ((AtomicLong) sf.get(f.p.random)).get();
+        long state = ((AtomicLong) sf.get(Names.field(net.minecraft.entity.Entity.class, "random").get(f.p))).get();
         long inv = BigInteger.valueOf(MULT).modInverse(BigInteger.ONE.shiftLeft(48)).longValue();
         long span = t1 - t0;
         long s = state;
@@ -224,7 +239,7 @@ final class SceneParticles {
                 in |= p == f.p;
             }
             if (!in) {
-                throw new IllegalStateException(Names.simpleName(f.p.getClass()) + " left the particle manager (lifetime " + f.p.lifetime + ")");
+                throw new IllegalStateException(Names.simpleName(f.p.getClass()) + " left the particle manager (lifetime " + g(f.p, "lifetime") + ")");
             }
             for (Map.Entry<Field, Object> e : f.fields.entrySet()) {
                 e.getKey().set(f.p, e.getValue());
@@ -236,17 +251,27 @@ final class SceneParticles {
             b.maxX = f.box[3];
             b.maxY = f.box[4];
             b.maxZ = f.box[5];
-            f.p.age = f.age;
+            Names.field(Particle.class, "age").setInt(f.p, f.age);
         }
+    }
+
+    private String removedFlags() throws Exception {
+        StringBuilder b = new StringBuilder();
+        for (Frozen f : frozen) {
+            b.append(Names.field(net.minecraft.entity.Entity.class, "removed").getBoolean(f.p)).append(' ');
+        }
+        return b.toString();
     }
 
     /** particles.txt: per particle in creation order, its entity Random's seed and what it made of it. */
     void write(File file) throws Exception {
+        System.out.println("SceneParticles: camera dx " + net.minecraft.client.render.Camera.dx + " dy " + net.minecraft.client.render.Camera.dy + " dz " + net.minecraft.client.render.Camera.dz + " fw " + net.minecraft.client.render.Camera.forwards + " sw " + net.minecraft.client.render.Camera.sideways + " cam " + net.minecraft.client.entity.particle.Particle.cameraX + " " + net.minecraft.client.entity.particle.Particle.cameraY + " " + net.minecraft.client.entity.particle.Particle.cameraZ);
+        System.out.println("SceneParticles: manager holds " + all(pmRef).size() + " particle(s); removed flags " + removedFlags());
         Writer w = new OutputStreamWriter(new FileOutputStream(file), "UTF-8");
         for (Frozen f : frozen) {
-            w.write(f.seed + " " + f.age + " " + Names.simpleName(f.p.getClass()) + " draws " + f.draws + " lifetime " + f.p.lifetime
-                + " size " + f.p.size + " pos " + f.p.x + " " + f.p.y + " " + f.p.z + " rgba " + f.p.red + " " + f.p.green + " " + f.p.blue
-                + " " + f.p.alpha + "\n");
+            w.write(f.seed + " " + f.age + " " + Names.simpleName(f.p.getClass()) + " draws " + f.draws + " lifetime " + g(f.p, "lifetime")
+                + " size " + g(f.p, "size") + " pos " + f.p.x + " " + f.p.y + " " + f.p.z + " rgba " + g(f.p, "red") + " " + g(f.p, "green") + " " + g(f.p, "blue")
+                + " " + g(f.p, "alpha") + "\n");
         }
         w.close();
     }
