@@ -89,7 +89,16 @@ final class ScenarioCmds4 extends CmdBase {
         // ---- naturalRegeneration: a peaceful player, hurt, does not heal
         chat(c, 241, "/difficulty peaceful");
         chat(c, 242, "/gamerule naturalRegeneration false");
-        if (i == 243) PotionUtil.setHealth(c, 8.0F);
+        if (i == 243) {
+            // (c.p is the player that died: the live one is the respawned entity)
+            for (Object o : c.world.players) {
+                net.minecraft.entity.living.player.PlayerEntity pl = (net.minecraft.entity.living.player.PlayerEntity) o;
+                if (pl.getName().equals("probe")) {
+                    pl.setHealth(8.0F);
+                    c.lines.add("health i:" + i + " f:" + Integer.toHexString(Float.floatToRawIntBits(8.0F)));
+                }
+            }
+        }
         chat(c, 280, "/gamerule naturalRegeneration true");
     }
 }
