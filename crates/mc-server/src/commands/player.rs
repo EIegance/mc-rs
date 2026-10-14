@@ -158,6 +158,8 @@ impl Net {
             let delta = if negative { amount.wrapping_neg() } else { amount };
             self.in_dim(world, dim, |net, w| {
                 with_player(w, eid, |w, p| w.player_add_levels(p, delta));
+                // ServerPlayerEntity.addXp: the client is told again, whatever the total
+                net.players[idx].last_sent_xp = -1;
                 net.drain_entity_events(w);
             });
             let key = if negative { "commands.xp.success.negative.levels" } else { "commands.xp.success.levels" };

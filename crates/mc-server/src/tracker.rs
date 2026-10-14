@@ -335,13 +335,14 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
     v
 }
 
-/// The modifiers a mob's tracked attribute is sent with: the movement speed's (a baby zombie's boost). A player's go
-/// out when they change (`speed_dirty`).
+/// The modifiers a living entity's tracked attribute is sent with: the movement speed's (a baby zombie's boost, a player's
+/// speed potion or sprint). A player's change also goes out when it happens (`speed_dirty`).
 fn attr_modifiers(name: &str, l: &mc_core::entity::LivingBase, e: &Entity) -> Vec<AttrModifier> {
+    let _ = e;
     if name == "generic.maxHealth" {
         return mc_core::entity::java_modifier_order(&l.health_mods).iter().map(|m| AttrModifier { value: m.amount, operation: m.operation, id: m.id }).collect();
     }
-    if name != "generic.movementSpeed" || matches!(e, Entity::Player(_)) {
+    if name != "generic.movementSpeed" {
         return Vec::new();
     }
     mc_core::entity::java_modifier_order(&l.speed_mods).iter().map(|m| AttrModifier { value: m.amount, operation: m.operation, id: m.id }).collect()

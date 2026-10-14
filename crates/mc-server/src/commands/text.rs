@@ -8,6 +8,8 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tx {
     Lit { text: String, color: Option<&'static str>, italic: bool },
+    /// `Text.literal(a).appendLiteral(b).appendLiteral(c)`: the pieces as siblings, serialized as `{"text":["a","b","c"]}`.
+    Seq(Vec<String>),
     Tr { key: String, args: Vec<Tx>, color: Option<&'static str>, italic: bool },
 }
 
@@ -36,6 +38,7 @@ impl Tx {
     pub fn color(mut self, c: &'static str) -> Tx {
         match &mut self {
             Tx::Lit { color, .. } | Tx::Tr { color, .. } => *color = Some(c),
+            Tx::Seq(_) => panic!("a colored sibling text is not ported"),
         }
         self
     }
@@ -43,6 +46,7 @@ impl Tx {
     pub fn italic(mut self) -> Tx {
         match &mut self {
             Tx::Lit { italic, .. } | Tx::Tr { italic, .. } => *italic = true,
+            Tx::Seq(_) => panic!("an italic sibling text is not ported"),
         }
         self
     }
@@ -59,6 +63,10 @@ impl Tx {
     fn object_json(&self) -> String {
         let (color, italic) = match self {
             Tx::Lit { color, italic, .. } | Tx::Tr { color, italic, .. } => (*color, *italic),
+            Tx::Seq(parts) => {
+                let items: Vec<String> = parts.iter().map(|p| format!("\"{}\"", gson_escape(p))).collect();
+                return format!("{{\"text\":[{}]}}", items.join(","));
+            }
         };
         let mut s = String::from("{");
         if let Some(c) = color {
@@ -69,6 +77,7 @@ impl Tx {
         }
         match self {
             Tx::Lit { text, .. } => s.push_str(&format!("\"text\":\"{}\"", gson_escape(text))),
+            Tx::Seq(_) => unreachable!("handled above"),
             Tx::Tr { key, args, .. } => {
                 s.push_str(&format!("\"translate\":\"{}\"", gson_escape(key)));
                 if !args.is_empty() {
@@ -92,6 +101,7 @@ impl Tx {
     pub fn render(&self, lang: &Lang) -> String {
         match self {
             Tx::Lit { text, .. } => text.clone(),
+            Tx::Seq(parts) => parts.concat(),
             Tx::Tr { key, args, .. } => {
                 let rendered: Vec<String> = args.iter().map(|a| a.render(lang)).collect();
                 lang.format(key, &rendered)

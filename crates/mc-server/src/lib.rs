@@ -59,8 +59,9 @@ pub struct ServerPlayer {
     /// `Entity.networkId`.
     pub network_id: i32,
     pub name: String,
-    /// The address of the connection (`ServerPlayerEntity.getIp()`; "" when it is not known).
-    pub ip: String,
+    /// The address of the connection (`ServerPlayerEntity.getIp()`; None: no address, `getIp()` throws a NullPointerException,
+    /// as for the oracle's in-process connections).
+    pub ip: Option<String>,
     /// `pendingChunks` (a `LinkedList<ChunkPos>`).
     pub pending_chunks: Vec<(i32, i32)>,
     /// The performance layer: packets sent whose compression is still on a worker (`deferred.rs`).
@@ -435,7 +436,7 @@ impl Net {
             eid: 0,
             network_id,
             name: name.clone(),
-            ip: String::new(),
+            ip: None,
             pending_chunks: Vec::new(),
             #[cfg(feature = "perf-layer")]
             deferred: Vec::new(),
@@ -933,7 +934,7 @@ impl Server {
     pub fn login_at(&mut self, name: &str, tick: i32) -> usize {
         self.with_net(|net, world| {
             let spawn = world.spawn_point;
-            let mut p = world.new_server_player(name, spawn, net.spawn_protection, 0);
+            let mut p = world.new_server_player(name, spawn, net.spawn_protection, net.default_game_mode);
             let mut riding = None;
             // PlayerManager.load: the player's file, if it has one
             if let Some(dir) = &net.player_dir {
@@ -1099,12 +1100,6 @@ impl Server {
             self.with_net(|net, world| net.entity_map_tick(world));
             self.with_net(|net, world| net.swap_to(world, 0));
         }
-        // `DedicatedServer.tickWorlds` ends with `runPendingCommands`: before the connections' ticks
-        let lines = std::mem::take(&mut self.net().pending_console);
-        let t = self.net().ticks;
-        for line in lines {
-            console::run(self, &line, t);
-        }
         self.with_net(|net, world| {
             // (ConnectionListener's handler list: a player disconnected on the way leaves the list, the rest go on)
             // (the connection listener's handlers are in the order the connections were made: a respawned player moves
@@ -1124,6 +1119,13 @@ impl Server {
             #[cfg(feature = "perf-layer")]
             net.resolve_deferred();
         });
+        // `DedicatedServer.tickWorlds` ends with `runPendingCommands`: after `MinecraftServer.tickWorlds` (the worlds, the
+        // connections' ticks, the player manager's)
+        let lines = std::mem::take(&mut self.net().pending_console);
+        let t = self.net().ticks;
+        for line in lines {
+            console::run(self, &line, t);
+        }
     }
 }
 

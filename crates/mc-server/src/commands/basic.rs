@@ -18,13 +18,13 @@ fn game_mode_key(mode: i32) -> &'static str {
 impl Net {
     /// A `new Random()` of a command (unpinned in vanilla): the oracle pins it through `cmd_random`, a live server seeds it
     /// from the clock.
-    pub(crate) fn cmd_random(&mut self) -> JavaRandom {
-        self.cmd_random.get_or_insert_with(|| JavaRandom::new(clock_seed() ^ 0x1234_5678_9ABC)).clone()
+    pub(crate) fn cmd_random(&mut self) -> &JavaRandom {
+        self.cmd_random.get_or_insert_with(|| JavaRandom::new(clock_seed() ^ 0x1234_5678_9ABC))
     }
 
     /// `Collections.shuffle(list)`'s static `Random`.
-    pub(crate) fn shuffle_random(&mut self) -> JavaRandom {
-        self.shuffle_random.get_or_insert_with(|| JavaRandom::new(clock_seed() ^ 0x0FED_CBA9_8765)).clone()
+    pub(crate) fn shuffle_random(&mut self) -> &JavaRandom {
+        self.shuffle_random.get_or_insert_with(|| JavaRandom::new(clock_seed() ^ 0x0FED_CBA9_8765))
     }
 
     pub(crate) fn game_rule_names(&self, world: &World) -> Vec<String> {
@@ -304,11 +304,13 @@ impl Net {
             2 => {
                 let (name, value) = (&args[0], &args[1]);
                 if self.overworld_rules(world).contains(name) {
-                    let value = value.clone();
-                    self.in_dim(world, 0, |_, w| {
-                        w.game_rules.set(name, &value);
-                        w.apply_game_rule(name);
-                    });
+                    // (every world's rules are the overworld's: `DerivedWorldData`)
+                    world.game_rules.set(name, value);
+                    world.apply_game_rule(name);
+                    for o in self.others.iter_mut() {
+                        o.world.game_rules.set(name, value);
+                        o.world.apply_game_rule(name);
+                    }
                     self.send_success(src, 0, "commands.gamerule.success", Vec::new());
                 } else {
                     self.send_success(src, 0, "commands.gamerule.norule", vec![Tx::lit(name.clone())]);
@@ -319,7 +321,7 @@ impl Net {
                 let rules = self.overworld_rules(world);
                 if rules.contains(name) {
                     let v = rules.get(name);
-                    self.source_message(src, &Tx::lit(format!("{name} = {v}")));
+                    self.source_message(src, &Tx::Seq(vec![name.clone(), " = ".to_string(), v]));
                 } else {
                     self.send_success(src, 0, "commands.gamerule.norule", vec![Tx::lit(name.clone())]);
                 }

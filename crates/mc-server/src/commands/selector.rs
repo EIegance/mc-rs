@@ -204,7 +204,7 @@ impl Net {
                 // `commands.generic.exception`: here no selection)
                 let mut list = list?;
                 let rnd = self.shuffle_random();
-                jv::shuffle(&mut list, &rnd);
+                jv::shuffle(&mut list, rnd);
                 if count < 0 {
                     return None;
                 }

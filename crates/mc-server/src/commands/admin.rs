@@ -314,12 +314,13 @@ impl Net {
         if !args.is_empty() && args[0].chars().count() > 1 {
             let reason = if args.len() >= 2 { Some(self.parse_text(world, src, args, 1, false)?) } else { None };
             if is_ip(&args[0]) {
-                self.ban_ip(world, src, &args[0], reason);
+                self.ban_ip(world, src, &args[0], reason)?;
             } else {
                 // (the address of the named player's connection)
                 let Some(i) = self.find_player(&args[0]) else { return Err(CmdErr::cmd("commands.banip.invalid", Vec::new())) };
-                let ip = self.players[i].ip.clone();
-                self.ban_ip(world, src, &ip, reason);
+                // (getIp(): the address of the connection)
+                let Some(ip) = self.players[i].ip.clone() else { return Err(CmdErr::throwable("NullPointerException: getIp")) };
+                self.ban_ip(world, src, &ip, reason)?;
             }
             Ok(())
         } else {
@@ -327,14 +328,18 @@ impl Net {
         }
     }
 
-    fn ban_ip(&mut self, world: &mut World, src: &Source, ip: &str, reason: Option<String>) {
+    fn ban_ip(&mut self, world: &mut World, src: &Source, ip: &str, reason: Option<String>) -> R<()> {
         let mut e = BanEntry { user: ip.to_string(), source: self.source_name(src), reason: "Banned by an operator.".into() };
         if let Some(r) = reason {
             e.reason = r;
         }
         self.ip_bans.add(e);
         self.save_bans();
-        let victims: Vec<usize> = (0..self.players.len()).filter(|&i| self.players[i].ip == ip).collect();
+        // getAtIp(ip): every player's address is read (a connection without one throws)
+        if self.players.iter().any(|p| p.ip.is_none()) {
+            return Err(CmdErr::throwable("NullPointerException: getIp"));
+        }
+        let victims: Vec<usize> = (0..self.players.len()).filter(|&i| self.players[i].ip.as_deref() == Some(ip)).collect();
         let mut names = Vec::new();
         for &i in victims.iter().rev() {
             names.insert(0, self.players[i].name.clone());
@@ -345,6 +350,7 @@ impl Net {
         } else {
             self.send_success(src, 0, "commands.banip.success.players", vec![Tx::lit(ip), Tx::lit(jv::list_args(&names))]);
         }
+        Ok(())
     }
 
     pub(super) fn cmd_pardon(&mut self, src: &Source, args: &[String]) -> R<()> {
