@@ -7,7 +7,7 @@ import net.minecraft.util.math.MathHelper;
 /**
  * Variant "bowench" (D203): enchanted bows. A night (15000), a flat stone stage, the player in survival; {@code Item.random}
  * (203) and {@code EnchantmentHelper.RANDOM} (2031) are pinned at 1. Bows in the hotbar: 0 power III, 1 punch II, 2 flame, 3 infinity,
- * 4 power V + punch II + flame + unbreaking III (worn down), 5 power I with one point of wear left; eight arrows in slot 8. Each shot
+ * 4 power V + punch II + flame + unbreaking III (worn down), 5 power I worn out (damage 384: the next shot breaks it); eight arrows in slot 8. Each shot
  * draws the bow (a use at T+1, a victim made four ticks before the release, the aim and the release in one tick):
  * <ul>
  * <li>10: power III at a zombie, full draw; 55: punch II at a zombie (knockback along the arrow); 100: flame at a pig (it burns for
@@ -17,7 +17,7 @@ import net.minecraft.util.math.MathHelper;
  * <li>280: flame, a steep shot into the ground at the player's feet (the burning arrow in the block: the flag, the burning down, a
  * damage mark every second; picked up again once it stopped shaking);</li>
  * <li>325: infinity with the arrows replaced by a stick while the bow is drawn (infinity still shoots, no arrow is used);</li>
- * <li>370: power I with one point of wear left at a cow (the bow breaks after the shot);</li>
+ * <li>370: the worn-out power I bow at a cow (the shot breaks it);</li>
  * <li>395: flame at a block of TNT six blocks east (the burning arrow primes it, the block goes, the explosion 80 ticks later hurts what is near);</li>
  * <li>420 to 600: two skeletons, one with a punch II bow (eight blocks west) and one with a flame bow (eight blocks north), and a
  * third with power III + punch I + flame (east), shoot at the player: a hit pushes (punch) or sets him on fire (flame); his
@@ -88,7 +88,7 @@ final class ScenarioBowench extends StageMode {
             give(c, 2, 261, 1, 0, 50, 1);
             give(c, 3, 261, 1, 0, 51, 1);
             give(c, 4, 261, 1, 100, 48, 5, 49, 2, 50, 1, 34, 3);
-            give(c, 5, 261, 1, 383, 48, 1);
+            give(c, 5, 261, 1, 384, 48, 1);
             give(c, 8, 262, 8, 0);
         }
         shot(c, 10, 0, 54, 21);
@@ -151,7 +151,8 @@ final class ScenarioBowench extends StageMode {
             aimed = true;
         }
         if (i == 480) D197.mob(c, 51, px + 8.5, py, pz + 0.5, 0.0F, D197.piece(0, 261, 0).e(48, 3).e(49, 1).e(50, 1));
-        if (i >= 425 && i % 25 == 0) PotionUtil.setHealth(c, 20.0F);
+        // (the zombies around him hit him: a dead player drops the bows)
+        if (i >= 5 && i % 15 == 0) PotionUtil.setHealth(c, 20.0F);
         if (!aimed) standStill(c);
         runGives(c);
     }

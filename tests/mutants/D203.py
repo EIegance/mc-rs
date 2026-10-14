@@ -53,4 +53,6 @@ MUTS = [
     ('crates/mc-core/src/world/boats.rs', '            b.base.on_fire_timer -= 1;', '            b.base.on_fire_timer -= 2;'),
     ('crates/mc-core/src/world/projectiles.rs', '            a.punch_level = punch;', '            a.punch_level = punch + 1;'),
     ('crates/mc-core/src/world/projectiles.rs', '        if power > 0 {\n            // setDamage(getDamage() + power * 0.5 + 0.5): left to right', '        if power >= 0 {\n            // setDamage(getDamage() + power * 0.5 + 0.5): left to right'),
+    ('crates/mc-core/src/world/mining.rs', '        let bow_gone = broken && st.size == 0 && st.id == 261;', '        let bow_gone = broken && st.size == 0 && st.id == 262;'),
+    ('crates/mc-core/src/world/mining.rs', '        let bow_gone = broken && st.size == 0 && st.id == 261;', '        let bow_gone = broken && st.size != 0 && st.id == 261;'),
 ]
