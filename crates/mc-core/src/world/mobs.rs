@@ -2356,8 +2356,16 @@ impl World {
                 c.base.velocity_y *= 0.6;
             }
             c.flap_progress += c.flapping * 2.0f32;
-            c.lay_egg_cooldown -= 1;
-            assert!(c.lay_egg_cooldown > 0, "a chicken laying an egg is not ported");
+            // !isBaby() && --layEggCooldown <= 0: the plop, an egg (dropItem(EGG.id, 1): offset 0), the next wait
+            if c.age >= 0 {
+                c.lay_egg_cooldown -= 1;
+                if c.lay_egg_cooldown <= 0 {
+                    let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + 1.0f32;
+                    self.living_sound(&c.base, "mob.chicken.plop", 1.0f32, pitch);
+                    self.entity_drop_stack(&c.base, crate::item::ItemStack::new(88, 1, 0), 0.0);
+                    c.lay_egg_cooldown = c.living.random.next_int_bounded(6000) + 6000;
+                }
+            }
         }
         self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
         if c.kind == MobKind::Wolf {
@@ -2871,12 +2879,15 @@ impl World {
                         let (x, y, z) = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
                         if self.get_block(x, y, z) == 31 {
                             self.grass_eaten += 1;
-                            // breakBlock(x, y, z, false): the break event, no drops
+                            // World.breakBlock(x, y, z, false): the break event (id + (meta << 12)), no drops
+                            let meta = self.get_block_metadata(x, y, z);
+                            self.do_event(None, 2001, x, y, z, 31 + (meta << 12));
                             self.set_block_with_metadata(x, y, z, 0, 0, 3);
                             self.sheep_on_eating_grass(e, l, ax);
                         } else if self.get_block(x, y - 1, z) == 2 {
                             self.grass_eaten += 1;
-                            // world event 2001; grass to dirt (flags 2)
+                            // doEvent(2001, x, y - 1, z, GRASS.id); grass to dirt (flags 2)
+                            self.do_event(None, 2001, x, y - 1, z, 2);
                             self.set_block_with_metadata(x, y - 1, z, 3, 0, 2);
                             self.sheep_on_eating_grass(e, l, ax);
                         }
@@ -3450,7 +3461,8 @@ impl World {
             }
             Goal::EatGrass { timer } => {
                 *timer = 40;
-                // entity event 10; the navigation stops
+                // doEntityEvent(mob, 10): the eating animation; the navigation stops
+                self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 10 });
                 nav.path = None;
             }
             other if other.is_villager() => self.vil_goal_start(e, l, nav, other, ax),
