@@ -3,6 +3,11 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 38j — 2026-10-13 night: Normal profile, D180 / D181 / D185
+- D180 resolved (Entity.push `+= 0.0` y term), D181 client meshing follows WorldRenderer, D185 two mc-core panics fixed (oracle capture pending).
+- Incident: removing agent worktrees without first unlinking `tools/jdk` and `tools/bin` made git delete through the junctions: main lost `tools/jdk/zulu8` and `tools/bin` (remapper, Vineflower, Ornithe tools). Rust toolchain, vendor-private, reference and goldens intact. Oracle captures and screens.py oracle are blocked until they are re-fetched (setup_reference.py `tools` stage + Zulu 8.0.504 zip, D3). Rule now: rmdir every `worktree.py` LINKS junction before `git worktree remove`.
+- Open (user report): in a fresh world in the Rust client, drops (apples / saplings) lie on top of some trees - probably early leaf decay (trees across chunk edges, or the decay bit set by generation). Compare with the original server on the same seed before calling it a bug.
+
 ## Session 38i — 2026-10-13 evening: client features, wrap-up before the weekly reset
 - Merged: D172 remaining mobs, D173 client screens / maps, D174 witch / ocelot / silverfish / cave spider renderers (47 scenes pixel-identical), D175 redstone contraption (identical, timing exact), D177 client sound, D181 chunk-meshing review (findings only), NOT_PORTED.md refreshed (338 sites).
 - **Parked on branches (not merged, unverified):** D178 particles WIP - branch `worktree-agent-acb114bcb44a303db` (613dfb4: compiles; no tests / clippy / screenshots / screens.py yet; finish it, then merge). D179 client multiplayer network layer WIP - branch `worktree-agent-a43d2a32a9afe213b` (60043c2: the login (offline only - refuses a server whose key packet is not "-"), chunks 51 / 56, entities, chat JSON, mining / use packets; compiles; NOT wired: Join Server, `game/remote.rs`, chat screen, F3, window sync; no tests). Briefs only: `docs/briefs/D183_pvp.md`, `docs/briefs/D184_dye_leads_explosions.md`.
