@@ -2356,8 +2356,16 @@ impl World {
                 c.base.velocity_y *= 0.6;
             }
             c.flap_progress += c.flapping * 2.0f32;
-            c.lay_egg_cooldown -= 1;
-            assert!(c.lay_egg_cooldown > 0, "a chicken laying an egg is not ported");
+            // !isBaby() && --layEggCooldown <= 0: the plop, an egg (dropItem(EGG.id, 1): offset 0), the next wait
+            if c.age >= 0 {
+                c.lay_egg_cooldown -= 1;
+                if c.lay_egg_cooldown <= 0 {
+                    let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + 1.0f32;
+                    self.living_sound(&c.base, "mob.chicken.plop", 1.0f32, pitch);
+                    self.entity_drop_stack(&c.base, crate::item::ItemStack::new(88, 1, 0), 0.0);
+                    c.lay_egg_cooldown = c.living.random.next_int_bounded(6000) + 6000;
+                }
+            }
         }
         self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
         if c.kind == MobKind::Wolf {

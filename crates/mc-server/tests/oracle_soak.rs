@@ -3,9 +3,32 @@
 //! original's identity hashes (`spawnorder`, recorded after each tick, so the last tick is not run); a second player
 //! watches (joined at 40); both connections and every entity's state are compared with the original's
 //! (oracle/golden/worldsoak.golden, ScenarioSoak).
+//!
+//! The golden is long (hundreds of thousands of packets), so the records are bucketed per tick once and the packet
+//! histories are read behind a cursor; the shared helpers would rescan everything every tick.
 
 mod common;
 use common::*;
+use mc_golden::Record;
+
+/// The records of one tick: the ones whose first value is the tick they belong to.
+fn by_tick(records: Vec<Record>, ticks: usize) -> Vec<Vec<Record>> {
+    let mut out: Vec<Vec<Record>> = (0..=ticks).map(|_| Vec::new()).collect();
+    for r in records {
+        if matches!(r.op.as_str(), "sent" | "sentx" | "sent2" | "sent2x" | "estate" | "wfill" | "tickstate" | "tickorder" | "spawnorder") {
+            let t = r.v(0).i();
+            if t >= 0 && (t as usize) < out.len() {
+                out[t as usize].push(r);
+            }
+        }
+    }
+    out
+}
+
+fn order_of(bucket: &[Record], op: &str) -> std::collections::HashMap<(i32, i32), i32> {
+    let o = bucket.iter().find(|r| r.op == op).unwrap_or_else(|| panic!("{op} record"));
+    (0..(o.tokens.len() - 1) / 3).map(|j| ((o.v(1 + 3 * j).i(), o.v(2 + 3 * j).i()), o.v(3 + 3 * j).i())).collect()
+}
 
 #[test]
 fn soak_matches_oracle() {
@@ -19,15 +42,18 @@ fn soak_matches_oracle() {
     }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
-    let orders: Vec<mc_golden::Record> = run.records.iter().filter(|r| r.op == "spawnorder").cloned().collect();
-    assert_eq!(orders.len(), ticks - 1);
+    assert_eq!(run.records.iter().filter(|r| r.op == "spawnorder").count(), ticks - 1);
+    let clientpkt2: Vec<Record> = run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect();
+    let buckets = by_tick(std::mem::take(&mut run.records), ticks);
     let limit = std::env::var("SOAK_TICKS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(ticks - 1);
     let mut second: Option<(usize, u64)> = None;
     let mut total = 0usize;
     let mut entities = 0usize;
-    #[allow(clippy::needless_range_loop)]
+    // the packets compared so far on each connection (the histories only grow)
+    let (mut pos1, mut pos2) = (0usize, 0usize);
     for k in 0..limit {
         let t = k as i32 + 1;
+        let bucket = &buckets[t as usize];
         if t == 1 {
             // setTimeOfDay(12000) and difficulty 2 before the first tick
             run.server.world.day_time = 12000;
@@ -36,13 +62,13 @@ fn soak_matches_oracle() {
         if t == 40 {
             let i = run.server.login_at("probe2", t);
             let eid = run.server.net().players[i].eid;
-            for r in run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect::<Vec<_>>() {
+            for r in &clientpkt2 {
                 run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
             }
             second = Some((i, eid));
         }
         // the probe's box, set (flags 2) before the tick it is recorded at
-        for r in run.records.iter().filter(|r| r.op == "wfill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in bucket.iter().filter(|r| r.op == "wfill") {
             for x in r.v(1).i()..=r.v(4).i() {
                 for y in r.v(2).i()..=r.v(5).i() {
                     for z in r.v(3).i()..=r.v(6).i() {
@@ -51,24 +77,29 @@ fn soak_matches_oracle() {
                 }
             }
         }
-        let o = &orders[k];
-        run.server.world.spawn_identity_override =
-            Some((0..(o.tokens.len() - 1) / 3).map(|j| ((o.v(1 + 3 * j).i(), o.v(2 + 3 * j).i()), o.v(3 + 3 * j).i())).collect());
-        set_identities(&mut run, k);
+        run.server.world.spawn_identity_override = Some(order_of(bucket, "spawnorder"));
+        run.server.world.identity_override = Some(order_of(bucket, "tickorder"));
         run.server.tick();
         // MinecraftServer.tick: every 900 ticks the worlds are saved (after the tick)
         if t % 900 == 0 {
             run.server.world.touch_saved_tags();
         }
-        check_world(&mut run, k);
-        entities = compare_estates(&run.records, &run.server.world, t);
-        compare(&mut run, t, &[]);
+        let s = bucket.iter().find(|r| r.op == "tickstate").expect("tickstate");
+        assert_eq!(run.server.world.random.internal_seed(), s.v(2).l(), "tick {t}: World.random");
+        assert_eq!(run.server.world.scheduled_ticks().count() as i32, s.v(3).i(), "tick {t}: pending scheduled ticks");
+        assert_eq!(run.server.world.random_tick_lcg, s.v(4).i(), "tick {t}: randomTickLCG");
+        entities = compare_estates(bucket, &run.server.world, t);
+        let conn = run.conn;
+        let net = run.server.net();
+        let sent = &net.players.iter().chain(net.departed.iter()).find(|p| p.conn == conn).expect("the first player").sent;
+        compare_sent(bucket, &sent[pos1..], t, "sent", &[]);
+        pos1 = sent.len();
         if let Some((_, eid)) = second {
-            let net = run.server.net();
-            let sent2 = net.players.iter().chain(net.departed.iter()).find(|p| p.eid == eid).expect("the second player").sent.clone();
-            compare_sent(&run.records, &sent2, t, "sent2", &[]);
+            let sent2 = &net.players.iter().chain(net.departed.iter()).find(|p| p.eid == eid).expect("the second player").sent;
+            compare_sent(bucket, &sent2[pos2..], t, "sent2", &[]);
+            pos2 = sent2.len();
         }
-        total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
+        total += want_for(bucket, t).len() + want_for_tag(bucket, t, "sent2").len();
     }
     eprintln!("soak: {total} packets in {limit} ticks identical, {entities} entities at the end");
 }
