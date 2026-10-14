@@ -6,7 +6,7 @@ use mc_core::entity::Entity;
 use mc_core::world::World;
 
 /// `StatusEffect.BY_ID[id].getTranslationKey()` (1 to 23).
-fn effect_key(id: i32) -> Option<&'static str> {
+pub fn effect_key(id: i32) -> Option<&'static str> {
     Some(match id {
         1 => "potion.moveSpeed",
         2 => "potion.moveSlowdown",
@@ -36,12 +36,12 @@ fn effect_key(id: i32) -> Option<&'static str> {
 }
 
 /// `StatusEffect.isInstant()`: heal, harm and saturation.
-fn effect_is_instant(id: i32) -> bool {
+pub fn effect_is_instant(id: i32) -> bool {
     matches!(id, 6 | 7 | 23)
 }
 
 /// `I18n.translate(Enchantment.getTranslationKey())` (en_US) of `Enchantment.BY_ID[id]`, None when the id is free.
-fn enchantment_name(id: i32) -> Option<&'static str> {
+pub fn enchantment_name(id: i32) -> Option<&'static str> {
     Some(match id {
         0 => "Protection",
         1 => "Fire Protection",
@@ -70,14 +70,14 @@ fn enchantment_name(id: i32) -> Option<&'static str> {
 }
 
 /// `Enchantment.getName(level)`: the name and `enchantment.level.<level>` (a level the language has no word for stays the key).
-fn enchantment_level_name(id: i32, level: i32) -> String {
+pub fn enchantment_level_name(id: i32, level: i32) -> String {
     const ROMAN: [&str; 10] = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
     let lv = if (1..=10).contains(&level) { ROMAN[level as usize - 1].to_string() } else { format!("enchantment.level.{level}") };
     format!("{} {}", enchantment_name(id).unwrap_or(""), lv)
 }
 
 /// `Enchantment.canEnchant(stack)`.
-fn enchantment_can_enchant(id: i32, stack: &mc_core::item::ItemStack) -> bool {
+pub fn enchantment_can_enchant(id: i32, stack: &mc_core::item::ItemStack) -> bool {
     let by_category = mc_core::enchant::category(id).can_enchant(stack.id);
     match id {
         // DamageEnchantment: an axe too
@@ -93,12 +93,12 @@ fn enchantment_can_enchant(id: i32, stack: &mc_core::item::ItemStack) -> bool {
 }
 
 /// `Enchantment.isCompatible`: `mc_core::enchant::is_compatible` (a is the new one, b the enchantment on the item).
-fn enchantment_compatible(new: i32, on_item: i32) -> bool {
+pub fn enchantment_compatible(new: i32, on_item: i32) -> bool {
     mc_core::enchant::is_compatible(new, on_item)
 }
 
 /// `PlayerInventory.removeAll(item, metadata)`: -1 matches any.
-fn remove_all(inv: &mut mc_core::inventory::PlayerInventory, item: i32, metadata: i32) -> i32 {
+pub fn remove_all(inv: &mut mc_core::inventory::PlayerInventory, item: i32, metadata: i32) -> i32 {
     let mut n = 0;
     for s in inv.items.iter_mut().chain(inv.armor.iter_mut()) {
         if let Some(st) = s {

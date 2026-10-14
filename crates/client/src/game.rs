@@ -34,6 +34,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 pub mod audio;
+mod commands;
 mod demos;
 mod dimensions;
 mod hand;
@@ -142,6 +143,8 @@ pub struct Game {
     pub name: String,
     /// The profile's name (`--username`): the body's name, which decides the skin and cape it wears.
     local_name: String,
+    /// The level's `allowCommands`: the chat commands of the sandbox (D208).
+    allow_commands: bool,
     renderer: WorldRenderer,
     atlas: Arc<Atlas>,
     /// `TextureAtlas.animatedSprites` with their `activeFrame` / `frameTicks`; a scene that pins the frames switches it off.
@@ -404,6 +407,7 @@ impl Game {
         Self {
             name: w.name,
             local_name: ctx.local.name.clone(),
+            allow_commands: w.allow_commands,
             renderer,
             atlas,
             atlas_anim,
@@ -1021,11 +1025,11 @@ impl Game {
         self.announce_death(ctx);
         self.throw_drops();
         if self.remote.is_none() {
-            // the sandbox's chat: the integrated server says it back (`chat.type.text`); commands are not part of the sandbox
+            // the sandbox's chat: the integrated server says it back (`chat.type.text`); commands run as the host's (`game/commands.rs`)
             let lines = std::mem::take(&mut ctx.chat.borrow_mut().outgoing);
             for l in lines {
                 if l.starts_with('/') {
-                    self.say(format!("Not ported: the command {l}"));
+                    self.sandbox_command(ctx, &l);
                 } else {
                     let text = ctx.lang.translate_format("chat.type.text", &[self.local_name.as_str(), l.as_str()]);
                     ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);

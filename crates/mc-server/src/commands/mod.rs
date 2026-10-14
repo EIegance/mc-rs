@@ -7,7 +7,7 @@
 pub mod admin;
 mod basic;
 pub mod jv;
-mod player;
+pub mod player;
 mod selector;
 pub mod text;
 
