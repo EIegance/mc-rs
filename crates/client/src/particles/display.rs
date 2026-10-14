@@ -5,7 +5,7 @@
 //! Where a vanilla display plays a sound, its random draws are still made here (the sound itself is the sound
 //! subsystem's), so the particle draws keep vanilla's order.
 
-use super::fx::Particle;
+use super::fx::{Particle, Rnd};
 use super::kinds;
 use super::ParticleManager;
 use crate::render_world::Colormaps;
@@ -461,7 +461,9 @@ impl ParticleManager {
                     let px = x as f64 + (i as f64 + 0.5) / 4.0;
                     let py = y as f64 + (j as f64 + 0.5) / 4.0;
                     let pz = z as f64 + (k as f64 + 0.5) / 4.0;
-                    let mut p = kinds::block(&self.rnd, px, py, pz, px - x as f64 - 0.5, py - y as f64 - 0.5, pz - z as f64 - 0.5, sprite);
+                    let own = self.next_own();
+                    let mut p = kinds::block(Rnd { own: &own, math: &self.math }, px, py, pz, px - x as f64 - 0.5, py - y as f64 - 0.5, pz - z as f64 - 0.5, sprite);
+                    p.rand = own;
                     tint_fragment(&mut p, world, colors, block, meta, x, z);
                     self.add(p);
                 }
@@ -493,7 +495,9 @@ impl ParticleManager {
             _ => {}
         }
         let sprite = crate::block_render_table::by_id(id).and_then(|b| b.sprite(0, meta));
-        let mut p = kinds::block(&self.rnd, px, py, pz, 0.0, 0.0, 0.0, sprite);
+        let own = self.next_own();
+        let mut p = kinds::block(Rnd { own: &own, math: &self.math }, px, py, pz, 0.0, 0.0, 0.0, sprite);
+        p.rand = own;
         tint_fragment(&mut p, world, colors, id, meta, x, z);
         p.multiply_velocity(0.2);
         p.multiply_size(0.6);

@@ -5,7 +5,7 @@
 //! Not ported: the fireworks particles (`FireworksParticles`), `EmitterParticle` and `EntityPickupParticle` (the
 //! last draws an entity). Their factory names are reported by the manager, not drawn.
 
-use super::fx::{LightFn, Particle, Surface, ViewVectors};
+use super::fx::{LightFn, Particle, Rnd, Surface, ViewVectors};
 use mc_core::block::Material;
 use mc_core::world::World;
 use mc_jvm::JavaRandom;
@@ -122,7 +122,7 @@ fn anim_sprite(p: &mut Particle, base: i32) {
 
 /// `BlockParticle(world, x, y, z, vx, vy, vz, block, metadata)`: the block's sprite of side 0, the grey-brown 0.6 tint
 /// (the caller multiplies in the block's colour), half size. `sprite` None: the atlas's missing sprite.
-pub fn block(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, sprite: Option<&'static str>) -> Particle {
+pub fn block(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, sprite: Option<&'static str>) -> Particle {
     let mut p = Particle::new_moving(Kind::Block, x, y, z, vx, vy, vz, rnd);
     p.surface = Surface::Block(sprite);
     p.gravity = 1.0;
@@ -134,7 +134,7 @@ pub fn block(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64
 }
 
 /// `ItemParticle(world, x, y, z, vx, vy, vz, item, metadata)`: the item's sprite, white, gravity of snow (1.0), half size.
-pub fn item(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, sprite: &str) -> Particle {
+pub fn item(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, sprite: &str) -> Particle {
     // (`this(world, x, y, z, item, metadata)` scatters with zero velocity, then the given velocity is added to the scaled one)
     let mut p = Particle::new_moving(Kind::Item, x, y, z, 0.0, 0.0, 0.0, rnd);
     p.surface = Surface::Item(sprite.to_string());
@@ -149,7 +149,7 @@ pub fn item(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64,
     p
 }
 
-pub fn cloud(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
+pub fn cloud(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::Cloud { base_scale: 0.0 }, x, y, z, 0.0, 0.0, 0.0, rnd);
     p.velocity_x *= f(0.1);
     p.velocity_y *= f(0.1);
@@ -157,7 +157,7 @@ pub fn cloud(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64
     p.velocity_x += vx;
     p.velocity_y += vy;
     p.velocity_z += vz;
-    let c = 1.0 - scaled_f32(rnd.next_double(), 0.3);
+    let c = 1.0 - scaled_f32(rnd.math_random(), 0.3);
     p.red = c;
     p.green = c;
     p.blue = c;
@@ -165,14 +165,14 @@ pub fn cloud(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64
     p.size *= 2.5;
     let base = p.size;
     p.kind = Kind::Cloud { base_scale: base };
-    p.lifetime = (8.0 / (rnd.next_double() * 0.8 + 0.3)) as i32;
+    p.lifetime = (8.0 / (rnd.math_random() * 0.8 + 0.3)) as i32;
     p.lifetime = (p.lifetime as f32 * 2.5) as i32;
     p.no_clip = false;
     p
 }
 
 /// `CriticalHitParticle(world, x, y, z, vx, vy, vz, scale)`: it ticks once in its constructor.
-pub fn crit(world: &mut World, rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, scale: f32) -> Particle {
+pub fn crit(world: &mut World, rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, scale: f32) -> Particle {
     let mut p = Particle::new_moving(Kind::Crit { base_scale: 0.0 }, x, y, z, 0.0, 0.0, 0.0, rnd);
     p.velocity_x *= f(0.1);
     p.velocity_y *= f(0.1);
@@ -180,7 +180,7 @@ pub fn crit(world: &mut World, rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64
     p.velocity_x += vx * 0.4;
     p.velocity_y += vy * 0.4;
     p.velocity_z += vz * 0.4;
-    let c = ((rnd.next_double() * f(0.3_f32) + f(0.6_f32)) as f32) as f32;
+    let c = ((rnd.math_random() * f(0.3_f32) + f(0.6_f32)) as f32) as f32;
     p.red = c;
     p.green = c;
     p.blue = c;
@@ -188,7 +188,7 @@ pub fn crit(world: &mut World, rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64
     p.size *= scale;
     let base = p.size;
     p.kind = Kind::Crit { base_scale: base };
-    p.lifetime = (6.0 / (rnd.next_double() * 0.8 + 0.6)) as i32;
+    p.lifetime = (6.0 / (rnd.math_random() * 0.8 + 0.6)) as i32;
     p.lifetime = (p.lifetime as f32 * scale) as i32;
     p.no_clip = false;
     p.set_texture_coordinates(65);
@@ -196,7 +196,7 @@ pub fn crit(world: &mut World, rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64
     p
 }
 
-pub fn depth_suspend(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
+pub fn depth_suspend(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::DepthSuspend, x, y, z, vx, vy, vz, rnd);
     let c = rnd.next_float() * 0.1 + 0.2;
     p.red = c;
@@ -208,13 +208,13 @@ pub fn depth_suspend(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64,
     p.velocity_x *= f(0.02);
     p.velocity_y *= f(0.02);
     p.velocity_z *= f(0.02);
-    p.lifetime = (20.0 / (rnd.next_double() * 0.8 + 0.2)) as i32;
+    p.lifetime = (20.0 / (rnd.math_random() * 0.8 + 0.2)) as i32;
     p.no_clip = true;
     p
 }
 
 /// `EmotionParticle(world, x, y, z, vx, vy, vz, scale)`: hearts (scale 2), angry and happy villagers.
-pub fn emotion(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, scale: f32) -> Particle {
+pub fn emotion(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, scale: f32) -> Particle {
     let mut p = Particle::new_moving(Kind::Emotion { base_scale: 0.0 }, x, y, z, 0.0, 0.0, 0.0, rnd);
     p.velocity_x *= f(0.01);
     p.velocity_y *= f(0.01);
@@ -231,7 +231,7 @@ pub fn emotion(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f
     p
 }
 
-pub fn enchanting(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
+pub fn enchanting(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::Enchanting { start: (x, y, z) }, x, y, z, vx, vy, vz, rnd);
     p.velocity_x = vx;
     p.velocity_y = vy;
@@ -248,17 +248,17 @@ pub fn enchanting(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz
     p.blue = 1.0 * var14;
     p.green *= 0.9;
     p.red *= 0.9;
-    p.lifetime = (rnd.next_double() * 10.0) as i32 + 30;
+    p.lifetime = (rnd.math_random() * 10.0) as i32 + 30;
     p.no_clip = true;
-    p.set_texture_coordinates((rnd.next_double() * 26.0 + 1.0 + 224.0) as i32);
+    p.set_texture_coordinates((rnd.math_random() * 26.0 + 1.0 + 224.0) as i32);
     p
 }
 
-pub fn explosion(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
+pub fn explosion(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::Explosion, x, y, z, vx, vy, vz, rnd);
-    p.velocity_x = vx + f((rnd.next_double() * 2.0 - 1.0) as f32 * 0.05);
-    p.velocity_y = vy + f((rnd.next_double() * 2.0 - 1.0) as f32 * 0.05);
-    p.velocity_z = vz + f((rnd.next_double() * 2.0 - 1.0) as f32 * 0.05);
+    p.velocity_x = vx + f((rnd.math_random() * 2.0 - 1.0) as f32 * 0.05);
+    p.velocity_y = vy + f((rnd.math_random() * 2.0 - 1.0) as f32 * 0.05);
+    p.velocity_z = vz + f((rnd.math_random() * 2.0 - 1.0) as f32 * 0.05);
     let c = rnd.next_float() * 0.3 + 0.7;
     p.red = c;
     p.green = c;
@@ -268,7 +268,7 @@ pub fn explosion(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz:
     p
 }
 
-pub fn flame(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
+pub fn flame(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::Flame { initial_size: 0.0 }, x, y, z, vx, vy, vz, rnd);
     p.velocity_x = p.velocity_x * f(0.01_f32) + vx;
     p.velocity_y = p.velocity_y * f(0.01_f32) + vy;
@@ -280,13 +280,13 @@ pub fn flame(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64
     p.red = 1.0;
     p.green = 1.0;
     p.blue = 1.0;
-    p.lifetime = (8.0 / (rnd.next_double() * 0.8 + 0.2)) as i32 + 4;
+    p.lifetime = (8.0 / (rnd.math_random() * 0.8 + 0.2)) as i32 + 4;
     p.no_clip = true;
     p.set_texture_coordinates(48);
     p
 }
 
-pub fn footstep(rnd: &JavaRandom, x: f64, y: f64, z: f64) -> Particle {
+pub fn footstep(rnd: Rnd, x: f64, y: f64, z: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::Footstep { max_age: 200 }, x, y, z, 0.0, 0.0, 0.0, rnd);
     p.velocity_x = 0.0;
     p.velocity_y = 0.0;
@@ -295,12 +295,12 @@ pub fn footstep(rnd: &JavaRandom, x: f64, y: f64, z: f64) -> Particle {
     p
 }
 
-pub fn huge_explosion(rnd: &JavaRandom, x: f64, y: f64, z: f64) -> Particle {
+pub fn huge_explosion(rnd: Rnd, x: f64, y: f64, z: f64) -> Particle {
     Particle::new_moving(Kind::HugeExplosion { max_age: 8 }, x, y, z, 0.0, 0.0, 0.0, rnd)
 }
 
 /// `LargeExplosionParticle(textureManager, world, x, y, z, vx, vy, vz)`.
-pub fn large_explosion(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64) -> Particle {
+pub fn large_explosion(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::LargeExplosion { max_age: 0, scale_factor: 0.0 }, x, y, z, 0.0, 0.0, 0.0, rnd);
     let max_age = 6 + rnd.next_int_bounded(4);
     let c = rnd.next_float() * 0.6 + 0.4;
@@ -313,7 +313,7 @@ pub fn large_explosion(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64) -> Par
     p
 }
 
-pub fn lava(rnd: &JavaRandom, x: f64, y: f64, z: f64) -> Particle {
+pub fn lava(rnd: Rnd, x: f64, y: f64, z: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::Lava { initial_size: 0.0 }, x, y, z, 0.0, 0.0, 0.0, rnd);
     p.velocity_x *= f(0.8);
     p.velocity_y *= f(0.8);
@@ -325,14 +325,14 @@ pub fn lava(rnd: &JavaRandom, x: f64, y: f64, z: f64) -> Particle {
     p.size *= rnd.next_float() * 2.0 + 0.2;
     let s = p.size;
     p.kind = Kind::Lava { initial_size: s };
-    p.lifetime = (16.0 / (rnd.next_double() * 0.8 + 0.2)) as i32;
+    p.lifetime = (16.0 / (rnd.math_random() * 0.8 + 0.2)) as i32;
     p.no_clip = false;
     p.set_texture_coordinates(49);
     p
 }
 
 /// `LiquidDripParticle(world, x, y, z, material)`: a water (blue) or lava (red) drop.
-pub fn liquid_drip(rnd: &JavaRandom, x: f64, y: f64, z: f64, material: Material) -> Particle {
+pub fn liquid_drip(rnd: Rnd, x: f64, y: f64, z: f64, material: Material) -> Particle {
     let water = material == Material::Water;
     let mut p = Particle::new_moving(Kind::LiquidDrip { water, leak_time: 40 }, x, y, z, 0.0, 0.0, 0.0, rnd);
     p.velocity_x = 0.0;
@@ -350,7 +350,7 @@ pub fn liquid_drip(rnd: &JavaRandom, x: f64, y: f64, z: f64, material: Material)
     p.set_texture_coordinates(113);
     p.set_size(0.01, 0.01);
     p.gravity = 0.06;
-    p.lifetime = (64.0 / (rnd.next_double() * 0.8 + 0.2)) as i32;
+    p.lifetime = (64.0 / (rnd.math_random() * 0.8 + 0.2)) as i32;
     p.velocity_x = 0.0;
     p.velocity_y = 0.0;
     p.velocity_z = 0.0;
@@ -358,7 +358,7 @@ pub fn liquid_drip(rnd: &JavaRandom, x: f64, y: f64, z: f64, material: Material)
 }
 
 /// `NoteParticle`: the colour is the note's (the x velocity is the pitch); the y and z velocities are not used.
-pub fn note(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, _vy: f64, _vz: f64) -> Particle {
+pub fn note(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, _vy: f64, _vz: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::Note { initial_size: 0.0 }, x, y, z, 0.0, 0.0, 0.0, rnd);
     p.velocity_x *= f(0.01);
     p.velocity_y *= f(0.01);
@@ -380,7 +380,7 @@ pub fn note(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, _vy: f64, _vz: f6
 }
 
 /// `PortalParticle(world, x, y, z, vx, vy, vz)`.
-pub fn portal(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
+pub fn portal(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::Portal { initial_size: 0.0, initial: (x, y, z) }, x, y, z, vx, vy, vz, rnd);
     p.velocity_x = vx;
     p.velocity_y = vy;
@@ -397,16 +397,16 @@ pub fn portal(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f6
     p.blue = 1.0 * var14;
     p.green *= 0.3;
     p.red *= 0.9;
-    p.lifetime = (rnd.next_double() * 10.0) as i32 + 40;
+    p.lifetime = (rnd.math_random() * 10.0) as i32 + 40;
     p.no_clip = true;
-    p.set_texture_coordinates((rnd.next_double() * 8.0) as i32);
+    p.set_texture_coordinates((rnd.math_random() * 8.0) as i32);
     p
 }
 
-pub fn rain_splash(rnd: &JavaRandom, x: f64, y: f64, z: f64) -> Particle {
+pub fn rain_splash(rnd: Rnd, x: f64, y: f64, z: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::RainSplash, x, y, z, 0.0, 0.0, 0.0, rnd);
     p.velocity_x *= f(0.3);
-    p.velocity_y = (rnd.next_double() as f32 * 0.2 + 0.1) as f64;
+    p.velocity_y = (rnd.math_random() as f32 * 0.2 + 0.1) as f64;
     p.velocity_z *= f(0.3);
     p.red = 1.0;
     p.green = 1.0;
@@ -414,12 +414,12 @@ pub fn rain_splash(rnd: &JavaRandom, x: f64, y: f64, z: f64) -> Particle {
     p.set_texture_coordinates(19 + rnd.next_int_bounded(4));
     p.set_size(0.01, 0.01);
     p.gravity = 0.06;
-    p.lifetime = (8.0 / (rnd.next_double() * 0.8 + 0.2)) as i32;
+    p.lifetime = (8.0 / (rnd.math_random() * 0.8 + 0.2)) as i32;
     p
 }
 
 /// `WaterSplashParticle(world, x, y, z, vx, vy, vz)`: a rain splash that falls faster and shows the next cell.
-pub fn water_splash(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
+pub fn water_splash(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
     let mut p = rain_splash(rnd, x, y, z);
     p.kind = Kind::WaterSplash;
     p.gravity = 0.04;
@@ -433,28 +433,28 @@ pub fn water_splash(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, 
 }
 
 /// `RedstoneParticle(world, x, y, z, scale, r, g, b)`.
-pub fn redstone(rnd: &JavaRandom, x: f64, y: f64, z: f64, scale: f32, r: f32, g: f32, b: f32) -> Particle {
+pub fn redstone(rnd: Rnd, x: f64, y: f64, z: f64, scale: f32, r: f32, g: f32, b: f32) -> Particle {
     let mut p = Particle::new_moving(Kind::Redstone { initial_size: 0.0 }, x, y, z, 0.0, 0.0, 0.0, rnd);
     p.velocity_x *= f(0.1);
     p.velocity_y *= f(0.1);
     p.velocity_z *= f(0.1);
     let r = if r == 0.0 { 1.0 } else { r };
-    let var12 = (rnd.next_double() as f32) * 0.4 + 0.6;
-    p.red = ((rnd.next_double() * f(0.2_f32)) as f32 + 0.8) * r * var12;
-    p.green = ((rnd.next_double() * f(0.2_f32)) as f32 + 0.8) * g * var12;
-    p.blue = ((rnd.next_double() * f(0.2_f32)) as f32 + 0.8) * b * var12;
+    let var12 = (rnd.math_random() as f32) * 0.4 + 0.6;
+    p.red = ((rnd.math_random() * f(0.2_f32)) as f32 + 0.8) * r * var12;
+    p.green = ((rnd.math_random() * f(0.2_f32)) as f32 + 0.8) * g * var12;
+    p.blue = ((rnd.math_random() * f(0.2_f32)) as f32 + 0.8) * b * var12;
     p.size *= 0.75;
     p.size *= scale;
     let s = p.size;
     p.kind = Kind::Redstone { initial_size: s };
-    p.lifetime = (8.0 / (rnd.next_double() * 0.8 + 0.2)) as i32;
+    p.lifetime = (8.0 / (rnd.math_random() * 0.8 + 0.2)) as i32;
     p.lifetime = (p.lifetime as f32 * scale) as i32;
     p.no_clip = false;
     p
 }
 
 /// `SmokeParticle(world, x, y, z, vx, vy, vz, scale)`: `smoke` (1), `largesmoke` (2.5).
-pub fn smoke(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, scale: f32) -> Particle {
+pub fn smoke(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, scale: f32) -> Particle {
     let mut p = Particle::new_moving(Kind::Smoke { initial_size: 0.0 }, x, y, z, 0.0, 0.0, 0.0, rnd);
     p.velocity_x *= f(0.1);
     p.velocity_y *= f(0.1);
@@ -462,7 +462,7 @@ pub fn smoke(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64
     p.velocity_x += vx;
     p.velocity_y += vy;
     p.velocity_z += vz;
-    let c = scaled_f32(rnd.next_double(), 0.3);
+    let c = scaled_f32(rnd.math_random(), 0.3);
     p.red = c;
     p.green = c;
     p.blue = c;
@@ -470,13 +470,13 @@ pub fn smoke(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64
     p.size *= scale;
     let s = p.size;
     p.kind = Kind::Smoke { initial_size: s };
-    p.lifetime = (8.0 / (rnd.next_double() * 0.8 + 0.2)) as i32;
+    p.lifetime = (8.0 / (rnd.math_random() * 0.8 + 0.2)) as i32;
     p.lifetime = (p.lifetime as f32 * scale) as i32;
     p.no_clip = false;
     p
 }
 
-pub fn snow_shovel(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, scale: f32) -> Particle {
+pub fn snow_shovel(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, scale: f32) -> Particle {
     let mut p = Particle::new_moving(Kind::SnowShovel { initial_size: 0.0 }, x, y, z, vx, vy, vz, rnd);
     p.velocity_x *= f(0.1);
     p.velocity_y *= f(0.1);
@@ -484,7 +484,7 @@ pub fn snow_shovel(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, v
     p.velocity_x += vx;
     p.velocity_y += vy;
     p.velocity_z += vz;
-    let c = 1.0 - scaled_f32(rnd.next_double(), 0.3);
+    let c = 1.0 - scaled_f32(rnd.math_random(), 0.3);
     p.red = c;
     p.green = c;
     p.blue = c;
@@ -492,14 +492,14 @@ pub fn snow_shovel(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, v
     p.size *= scale;
     let s = p.size;
     p.kind = Kind::SnowShovel { initial_size: s };
-    p.lifetime = (8.0 / (rnd.next_double() * 0.8 + 0.2)) as i32;
+    p.lifetime = (8.0 / (rnd.math_random() * 0.8 + 0.2)) as i32;
     p.lifetime = (p.lifetime as f32 * scale) as i32;
     p.no_clip = false;
     p
 }
 
 /// `SpellParticle(world, x, y, z, vx, vy, vz)`: the potion swirl (`mobSpell`, `spell`, `instantSpell`, `witchMagic`).
-pub fn spell(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
+pub fn spell(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::Spell { misc_tex_offset: 128 }, x, y, z, vx, vy, vz, rnd);
     p.velocity_y *= f(0.2);
     if vx == 0.0 && vz == 0.0 {
@@ -507,13 +507,13 @@ pub fn spell(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64
         p.velocity_z *= f(0.1);
     }
     p.size *= 0.75;
-    p.lifetime = (8.0 / (rnd.next_double() * 0.8 + 0.2)) as i32;
+    p.lifetime = (8.0 / (rnd.math_random() * 0.8 + 0.2)) as i32;
     p.no_clip = false;
     p
 }
 
 /// `SuspendedParticle(world, x, y - 0.125, z, ...)`: the dust of still water.
-pub fn suspended(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
+pub fn suspended(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::Suspended, x, y - 0.125, z, vx, vy, vz, rnd);
     p.red = 0.4;
     p.green = 0.4;
@@ -524,12 +524,12 @@ pub fn suspended(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz:
     p.velocity_x = vx * 0.0;
     p.velocity_y = vy * 0.0;
     p.velocity_z = vz * 0.0;
-    p.lifetime = (16.0 / (rnd.next_double() * 0.8 + 0.2)) as i32;
+    p.lifetime = (16.0 / (rnd.math_random() * 0.8 + 0.2)) as i32;
     p
 }
 
 /// `WaterBubbleParticle(world, x, y, z, vx, vy, vz)`: the bubbles of water.
-pub fn water_bubble(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
+pub fn water_bubble(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
     let mut p = Particle::new_moving(Kind::WaterBubble, x, y, z, vx, vy, vz, rnd);
     p.red = 1.0;
     p.green = 1.0;
@@ -537,10 +537,10 @@ pub fn water_bubble(rnd: &JavaRandom, x: f64, y: f64, z: f64, vx: f64, vy: f64, 
     p.set_texture_coordinates(32);
     p.set_size(0.02, 0.02);
     p.size *= rnd.next_float() * 0.6 + 0.2;
-    p.velocity_x = vx * f(0.2) + f((rnd.next_double() * 2.0 - 1.0) as f32 * 0.02);
-    p.velocity_y = vy * f(0.2) + f((rnd.next_double() * 2.0 - 1.0) as f32 * 0.02);
-    p.velocity_z = vz * f(0.2) + f((rnd.next_double() * 2.0 - 1.0) as f32 * 0.02);
-    p.lifetime = (8.0 / (rnd.next_double() * 0.8 + 0.2)) as i32;
+    p.velocity_x = vx * f(0.2) + f((rnd.math_random() * 2.0 - 1.0) as f32 * 0.02);
+    p.velocity_y = vy * f(0.2) + f((rnd.math_random() * 2.0 - 1.0) as f32 * 0.02);
+    p.velocity_z = vz * f(0.2) + f((rnd.math_random() * 2.0 - 1.0) as f32 * 0.02);
+    p.lifetime = (8.0 / (rnd.math_random() * 0.8 + 0.2)) as i32;
     p
 }
 
@@ -570,7 +570,14 @@ fn crit_tick(p: &mut Particle, world: &mut World) {
 }
 
 /// `ParticleManager.tick` for one particle: its kind's tick. Spawns (what the tick adds to the world) go to `spawns`.
-pub fn tick(p: &mut Particle, world: &mut World, rnd: &JavaRandom, spawns: &mut Vec<Spawn>, player: Option<PlayerView>) {
+pub fn tick(p: &mut Particle, world: &mut World, math: &JavaRandom, spawns: &mut Vec<Spawn>, player: Option<PlayerView>) {
+    // the particle's own Random is out of it while its tick runs (the tick borrows the particle mutably)
+    let own = std::mem::replace(&mut p.rand, JavaRandom::new(0));
+    tick_with(p, world, Rnd { own: &own, math }, spawns, player);
+    p.rand = own;
+}
+
+fn tick_with(p: &mut Particle, world: &mut World, rnd: Rnd, spawns: &mut Vec<Spawn>, player: Option<PlayerView>) {
     match p.kind.clone() {
         Kind::Block | Kind::Item => base(p, world),
         Kind::Cloud { .. } => {
@@ -687,9 +694,9 @@ pub fn tick(p: &mut Particle, world: &mut World, rnd: &JavaRandom, spawns: &mut 
         }
         Kind::HugeExplosion { max_age } => {
             for _ in 0..6 {
-                let x = p.x + (rnd.next_double() - rnd.next_double()) * 4.0;
-                let y = p.y + (rnd.next_double() - rnd.next_double()) * 4.0;
-                let z = p.z + (rnd.next_double() - rnd.next_double()) * 4.0;
+                let x = p.x + (rnd.own_double() - rnd.own_double()) * 4.0;
+                let y = p.y + (rnd.own_double() - rnd.own_double()) * 4.0;
+                let z = p.z + (rnd.own_double() - rnd.own_double()) * 4.0;
                 spawns.push(Spawn { name: "largeexplode", x, y, z, vx: (p.age as f32 / max_age as f32) as f64, vy: 0.0, vz: 0.0 });
             }
             p.age += 1;
@@ -873,7 +880,7 @@ pub fn tick(p: &mut Particle, world: &mut World, rnd: &JavaRandom, spawns: &mut 
 
 /// `RainSplashParticle.tick`: falls with gravity, is removed on the ground at random, and where the liquid or solid
 /// below it reaches above its feet.
-fn rain_tick(p: &mut Particle, world: &mut World, rnd: &JavaRandom) {
+fn rain_tick(p: &mut Particle, world: &mut World, rnd: Rnd) {
     p.last_x = p.x;
     p.last_y = p.y;
     p.last_z = p.z;
@@ -888,7 +895,7 @@ fn rain_tick(p: &mut Particle, world: &mut World, rnd: &JavaRandom) {
         p.removed = true;
     }
     if p.on_ground {
-        if rnd.next_double() < 0.5 {
+        if rnd.math_random() < 0.5 {
             p.removed = true;
         }
         p.velocity_x *= f(0.7);

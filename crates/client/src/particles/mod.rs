@@ -17,7 +17,7 @@ pub mod kinds;
 use crate::atlas::Atlas;
 use crate::render_world::Colormaps;
 use crate::Ctx;
-use fx::{LightFn, Particle, Surface, ViewVectors};
+use fx::{LightFn, Particle, Rnd, Surface, ViewVectors};
 use kinds::{Kind, PlayerView, Spawn};
 use mc_core::world::EntityEvent;
 use mc_core::world::World;
@@ -38,8 +38,15 @@ pub struct Settings {
 
 pub struct ParticleManager {
     layers: [Vec<Particle>; 4],
-    /// `ParticleManager.random`, and the draws of the particles' constructors and ticks.
+    /// `ParticleManager.random` (the block-mining chips), and the draws of the displays and events (vanilla draws the
+    /// world's Random there; the world's is not touched by the client's particles).
     rnd: JavaRandom,
+    /// `Math.random()` of the particles' constructors and ticks.
+    pub math: JavaRandom,
+    /// The seeds of the particles' own Randoms (`new Random()` at their construction).
+    seeder: JavaRandom,
+    /// The next particles' seeds when a scene pins them (D178); the seeder is used when it is empty.
+    pub own_seeds: std::collections::VecDeque<i64>,
     pub settings: Settings,
     /// The factory names that are not ported, each reported once.
     reported: BTreeSet<String>,
@@ -50,6 +57,9 @@ impl ParticleManager {
         Self {
             layers: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
             rnd: JavaRandom::new(seed),
+            math: JavaRandom::new(seed ^ 0x5DEE_CE66),
+            seeder: JavaRandom::new(seed ^ 0x1234_5678),
+            own_seeds: std::collections::VecDeque::new(),
             settings: Settings { camera: (0.0, 0.0, 0.0), particles: 0 },
             reported: BTreeSet::new(),
         }
@@ -71,6 +81,14 @@ impl ParticleManager {
         (l, self.layers[l].len() - 1)
     }
 
+    /// A new particle's own `Random` (`Entity.random = new Random()`): a pinned seed of the scene, else a fresh one.
+    pub fn next_own(&mut self) -> JavaRandom {
+        match self.own_seeds.pop_front() {
+            Some(s) => JavaRandom::new(s),
+            None => JavaRandom::new(self.seeder.next_long()),
+        }
+    }
+
     /// The particle at a place returned by [`ParticleManager::add`].
     pub fn at_mut(&mut self, place: (usize, usize)) -> Option<&mut Particle> {
         self.layers[place.0].get_mut(place.1)
@@ -83,7 +101,7 @@ impl ParticleManager {
             let mut i = 0;
             while i < self.layers[l].len() {
                 let mut spawns: Vec<Spawn> = Vec::new();
-                kinds::tick(&mut self.layers[l][i], world, &self.rnd, &mut spawns, player);
+                kinds::tick(&mut self.layers[l][i], world, &self.math, &mut spawns, player);
                 for s in spawns {
                     self.try_add(world, s.name, s.x, s.y, s.z, s.vx, s.vy, s.vz);
                 }
@@ -109,11 +127,15 @@ impl ParticleManager {
         // the explosions are made whatever the option and the distance
         match name {
             "hugeexplosion" => {
-                let p = kinds::huge_explosion(&self.rnd, x, y, z);
+                let own = self.next_own();
+                let mut p = kinds::huge_explosion(Rnd { own: &own, math: &self.math }, x, y, z);
+                p.rand = own;
                 return Some(self.add(p));
             }
             "largeexplode" => {
-                let p = kinds::large_explosion(&self.rnd, x, y, z, vx);
+                let own = self.next_own();
+                let mut p = kinds::large_explosion(Rnd { own: &own, math: &self.math }, x, y, z, vx);
+                p.rand = own;
                 return Some(self.add(p));
             }
             "fireworksSpark" => {
@@ -128,7 +150,8 @@ impl ParticleManager {
         if particles > 1 {
             return None;
         }
-        let r = &self.rnd;
+        let own = self.next_own();
+        let r = Rnd { own: &own, math: &self.math };
         let p: Option<Particle> = if name == "bubble" {
             Some(kinds::water_bubble(r, x, y, z, vx, vy, vz))
         } else if name == "suspended" {
@@ -232,7 +255,10 @@ impl ParticleManager {
         } else {
             None
         };
-        p.map(|p| self.add(p))
+        p.map(|mut p| {
+            p.rand = own;
+            self.add(p)
+        })
     }
 
     /// `ParticleManager.render(camera, tickDelta)`: the layers 0 to 2, each as one batch with its texture (the items one

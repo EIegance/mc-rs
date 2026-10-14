@@ -2,13 +2,45 @@
 //! box, `setPosition`, `move` against the block collision boxes, the default light level), its base `tick` and its base
 //! billboard `render`. The kinds (`kinds.rs`) override these the way the subclasses do.
 //!
-//! The particle's `Random` and `Math.random()` are the manager's (`mod.rs`): vanilla's are unseeded, so nothing here is
-//! pixel-compared. The world's own Random is never drawn from, so the simulation's draws are untouched.
+//! A particle has its own `Random` (`Entity.random`, `Particle::rand`) and the constructors and ticks draw `Math.random()`
+//! from the manager's `math` stream ([`Rnd`]): both unseeded in vanilla, so the live game seeds them from the clock, and
+//! the oracle scenes (D178) pin them (the scene's `pmath` and the particles' recovered seeds). The world's own Random is
+//! never drawn from, so the simulation's draws are untouched.
 
 use super::kinds::Kind;
 use mc_core::entity::Aabb;
 use mc_core::world::World;
 use render_gl::Tesselator;
+
+/// The two random sources a particle's code draws from, in vanilla's order: its own `Random` (`this.random`) and
+/// `Math.random()` (a stream of the manager, shared by all the particles).
+#[derive(Clone, Copy)]
+pub struct Rnd<'a> {
+    pub own: &'a mc_jvm::JavaRandom,
+    pub math: &'a mc_jvm::JavaRandom,
+}
+
+impl Rnd<'_> {
+    /// `this.random.nextFloat()`.
+    pub fn next_float(&self) -> f32 {
+        self.own.next_float()
+    }
+
+    /// `this.random.nextInt(bound)`.
+    pub fn next_int_bounded(&self, bound: i32) -> i32 {
+        self.own.next_int_bounded(bound)
+    }
+
+    /// `this.random.nextDouble()`.
+    pub fn own_double(&self) -> f64 {
+        self.own.next_double()
+    }
+
+    /// `Math.random()`.
+    pub fn math_random(&self) -> f64 {
+        self.math.next_double()
+    }
+}
 
 /// The texture a particle draws from: `Particle.sprite` (atlas types 1 and 2) or the sheet cell of
 /// `setTextureCoordinates` (type 0), or a texture the particle binds itself.
@@ -63,6 +95,8 @@ pub struct Particle {
     pub on_ground: bool,
     pub no_clip: bool,
     pub removed: bool,
+    /// `Entity.random`: set by the manager when the particle is made (the constructor draws from it first).
+    pub rand: mc_jvm::JavaRandom,
 }
 
 /// The texture coordinate of a sheet cell's corner: `spriteRow / 16.0F` and the cell's extent.
@@ -70,7 +104,7 @@ const CELL: f32 = 0.0624375;
 
 impl Particle {
     /// `Particle(world, x, y, z)`: the random draws of the constructor (offsets, size, lifetime) come from `rnd`.
-    pub fn new(kind: Kind, x: f64, y: f64, z: f64, rnd: &mc_jvm::JavaRandom) -> Self {
+    pub fn new(kind: Kind, x: f64, y: f64, z: f64, rnd: Rnd) -> Self {
         let mut p = Particle {
             kind,
             x: 0.0,
@@ -102,6 +136,7 @@ impl Particle {
             on_ground: false,
             no_clip: false,
             removed: false,
+            rand: mc_jvm::JavaRandom::new(0),
         };
         p.set_size(0.2, 0.2);
         p.eye_height = p.height / 2.0;
@@ -123,15 +158,15 @@ impl Particle {
     }
 
     /// `Particle(world, x, y, z, vx, vy, vz)`: the velocity is scattered (`Math.random()` twice per axis is drawn from
-    /// `rnd`, in vanilla's order), then normalised to a speed of 0.15 * (sum of two randoms + 1) * 0.4.
-    pub fn new_moving(kind: Kind, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, rnd: &mc_jvm::JavaRandom) -> Self {
+    /// `rnd.math`, in vanilla's order), then normalised to a speed of 0.15 * (sum of two randoms + 1) * 0.4.
+    pub fn new_moving(kind: Kind, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, rnd: Rnd) -> Self {
         let mut p = Particle::new(kind, x, y, z, rnd);
         // (float)(Math.random() * 2.0 - 1.0) * 0.4F, widened into the double velocity
         let scatter = |r: f64| ((r * 2.0 - 1.0) as f32 * 0.4_f32) as f64;
-        p.velocity_x = vx + scatter(rnd.next_double());
-        p.velocity_y = vy + scatter(rnd.next_double());
-        p.velocity_z = vz + scatter(rnd.next_double());
-        let var14 = ((rnd.next_double() + rnd.next_double() + 1.0) as f32) * 0.15_f32;
+        p.velocity_x = vx + scatter(rnd.math_random());
+        p.velocity_y = vy + scatter(rnd.math_random());
+        p.velocity_z = vz + scatter(rnd.math_random());
+        let var14 = ((rnd.math_random() + rnd.math_random() + 1.0) as f32) * 0.15_f32;
         let sum = p.velocity_x * p.velocity_x + p.velocity_y * p.velocity_y + p.velocity_z * p.velocity_z;
         let var15 = sum.sqrt() as f32;
         let speed = var14 as f64;
