@@ -27,6 +27,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D212 F3 like vanilla, debug overlay, FPS cap default on for test clients | Haiku | P6, P18 | running |
 | D213 sound coverage audit + missing sounds | Sonnet | P5 | running |
 | D214 projectile interpolation, piston moving-block render, F5 modes, inventory player model | Sonnet | P14b, P15, P16 | running |
+| Cloud pilot: oracle set-up from Mojang's official servers + D203 mutation run + cloud_setup.sh / docs/CLOUD.md (branch cloud-oracle) | Sonnet (remote) | infra | running |
 
 ## Parked
 | slice | branch | note |
