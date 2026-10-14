@@ -353,6 +353,12 @@ public final class ServerProbe {
                 itemSetups(world);
             }
         }
+        // the leaves variant: the item drops' entity Randoms and Math.random() (their velocities) counted from the player
+        if (variant.equals("leaves")) {
+            resetEntityRandoms();
+            lines.add(ScenarioLeaves.tickLine(world, 0));
+            lines.addAll(ScenarioLeaves.itemLines(world));
+        }
         for (int i = 1; i <= n; i++) {
             if (pistons || rails) applyTimedActions(world, i);
             if (circuits) for (int[] a : circuitActs) if (a[0] == i) world.setBlockWithMetadata(a[1], a[2], a[3], a[4], a[5], 3);
@@ -361,6 +367,10 @@ public final class ServerProbe {
             if (redstone) for (int[] a : circuitUses) if (a[0] == i) useBlock(world, a[1], a[2], a[3]);
             if (chickens) for (int[] c : chickenSpawns) if (c[0] == i) spawnChicken(world, c);
             world.tick();
+            if (variant.equals("leaves")) {
+                lines.add(ScenarioLeaves.tickLine(world, i));
+                if (mathRandom() != null) lines.add("mathrandom i:" + i + " l:" + ((java.util.concurrent.atomic.AtomicLong) seedField.get(mathRandom())).get());
+            }
             if (circuits) lines.add("circhash i:" + i + " l:" + circuitHash(world));
             if (circuits) {
                 // per-area hashes every tick (to locate a divergence)
@@ -438,6 +448,7 @@ public final class ServerProbe {
                 lines.add(sb.toString());
             }
         }
+        if (variant.equals("leaves")) lines.addAll(ScenarioLeaves.itemLines(world));
         return lines;
     }
 

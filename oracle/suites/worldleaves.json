@@ -1,0 +1,4 @@
+{"worldleaves": {"level-seed": "42", "level-type": "DEFAULT", "mode": "ticks 600 player leaves", "boot": true,
+                 "spawn-animals": "false", "spawn-monsters": "false"},
+ "worldleaves3": {"level-seed": "3", "level-type": "DEFAULT", "mode": "ticks 600 player leaves", "boot": true,
+                  "spawn-animals": "false", "spawn-monsters": "false"}}
