@@ -56,6 +56,8 @@ fn attack_key(name: &str) -> &'static str {
         "fall" => "death.attack.fall",
         "outOfWorld" => "death.attack.outOfWorld",
         "mob" => "death.attack.mob",
+        "player" => "death.attack.player",
+        "indirectMagic" => "death.attack.indirectMagic",
         "arrow" => "death.attack.arrow",
         "fireball" => "death.attack.fireball",
         "wither" => "death.attack.wither",
@@ -90,8 +92,22 @@ fn fell_accident_key(loc: Option<&'static str>) -> &'static str {
     }
 }
 
+/// A player's name as a `&'static str` (the death message and its events carry static names): each distinct name is
+/// leaked once.
+pub(super) fn intern_name(name: &str) -> &'static str {
+    use std::sync::{Mutex, OnceLock};
+    static NAMES: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
+    let mut names = NAMES.get_or_init(|| Mutex::new(Vec::new())).lock().expect("the name table");
+    if let Some(n) = names.iter().find(|n| **n == name) {
+        return n;
+    }
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+    names.push(leaked);
+    leaked
+}
+
 impl World {
-    /// `Entity.getDisplayName()` of the entity `id` (a mob; a player attacker is not ported).
+    /// `Entity.getDisplayName()` of the entity `id` (a mob or a player; no scoreboard teams exist).
     fn attacker_name(&self, id: u64) -> &'static str {
         match self.entity_map.get(&id) {
             Some(Entity::PathMob(c)) => {
@@ -99,7 +115,7 @@ impl World {
                 mob_name(c.kind)
             }
             Some(Entity::Bat(_)) => "Bat",
-            Some(Entity::Player(_)) => panic!("a player killing a player is not ported"),
+            Some(Entity::Player(pl)) => intern_name(&pl.name),
             other => panic!("an attacker of that kind is not ported: {:?}", other.map(|_| "entity")),
         }
     }
@@ -362,12 +378,13 @@ impl World {
         } else if p.living.in_water {
             p.tracker.next_fall_location = Some("water");
         }
-        // (a player attacker, D145: a placeholder name; a death message that would use it is not ported)
-        let attacker = source.attacker().map(|id| match self.entity_map.get(&id) {
-            Some(Entity::Player(_)) => ("<player>", true, true),
+        // (a player attacker: its display name; the acting attacker of a blow is out of the entity map, it carries its name)
+        let attacker = source.attacker().map(|id| match (source, self.entity_map.get(&id)) {
+            (PlayerDamage::Player { name, .. }, _) => (name, true, true),
+            (_, Some(Entity::Player(_))) => (self.attacker_name(id), true, true),
             _ => (self.attacker_name(id), true, false),
         });
-        let rec = DamageRecord { source, time: p.base.ticks, health, damage, fall_location: p.tracker.next_fall_location, fall_distance: p.base.fall_distance, attacker };
+        let rec = DamageRecord { source, time: p.base.ticks, health, damage, fall_location: p.tracker.next_fall_location, fall_distance: p.base.fall_distance, attacker, attacker_id: source.attacker() };
         let combat = rec.attacker.is_some_and(|a| a.1);
         p.tracker.records.push(rec);
         p.tracker.last_damage_time = p.base.ticks;
@@ -375,20 +392,20 @@ impl World {
         p.tracker.in_combat_with_mob |= combat;
     }
 
-    /// `DamageTracker.getInitialAttacker()`.
-    fn initial_attacker(p: &PlayerEntity) -> Option<&'static str> {
-        let mut living: Option<&'static str> = None;
-        let mut player: Option<&'static str> = None;
+    /// `DamageTracker.getInitialAttacker()`: the name and entity id.
+    fn initial_attacker(p: &PlayerEntity) -> Option<(&'static str, u64)> {
+        let mut living: Option<(&'static str, u64)> = None;
+        let mut player: Option<(&'static str, u64)> = None;
         let (mut living_damage, mut player_damage) = (0.0f32, 0.0f32);
         for r in &p.tracker.records {
-            if let Some((name, is_living, is_player)) = r.attacker {
+            if let (Some((name, is_living, is_player)), Some(id)) = (r.attacker, r.attacker_id) {
                 if is_player && (player.is_none() || r.damage > player_damage) {
                     player_damage = r.damage;
-                    player = Some(name);
+                    player = Some((name, id));
                 }
                 if is_living && (living.is_none() || r.damage > living_damage) {
                     living_damage = r.damage;
-                    living = Some(name);
+                    living = Some((name, id));
                 }
             }
         }
@@ -399,15 +416,38 @@ impl World {
         }
     }
 
-    /// `LivingEntity.getLastAttacker()`: the tracker's initial attacker, else the attacking player, else the attacker.
-    fn last_attacker(&self, p: &PlayerEntity) -> Option<&'static str> {
+    /// `LivingEntity.getLastAttacker()`: the tracker's initial attacker, else the attacking player, else the attacker
+    /// (their name and entity id).
+    fn last_attacker(&self, p: &PlayerEntity) -> Option<(&'static str, u64)> {
         if let Some(n) = Self::initial_attacker(p) {
             return Some(n);
         }
         if let Some(id) = p.living.attacking_player {
-            return Some(self.attacker_name(id));
+            return Some((self.attacker_name(id), id));
         }
-        p.living.attacker.map(|id| self.attacker_name(id))
+        p.living.attacker.map(|id| (self.attacker_name(id), id))
+    }
+
+    /// `PlayerEntity.takeKillScore(victim, score)` of the dying player's last attacker (`ServerPlayerEntity.die`): a
+    /// player gains the victim's score (the synced data 18) and the players-killed statistic; any other attacker does
+    /// nothing. `source` is the killing blow (its attacker may be out of the entity map while it acts: the score is then
+    /// left in `pending_kill_scores` for the one who acts).
+    pub(super) fn player_take_kill_score(&mut self, p: &mut PlayerEntity, source: PlayerDamage) {
+        let Some((_, k)) = self.last_attacker(p) else { return };
+        let acting = source.attacker() == Some(k) && source.attacker_is_player();
+        let killer_player = acting || matches!(self.entity_map.get(&k), Some(Entity::Player(_)));
+        if !killer_player {
+            return;
+        }
+        self.entity_notify(EntityEvent::Stat { player: k, stat: 2024, amount: 1 });
+        let score = p.score;
+        if k == p.base.id {
+            p.score = p.score.wrapping_add(score);
+        } else if let Some(Entity::Player(killer)) = self.entity_map.get_mut(&k) {
+            killer.score = killer.score.wrapping_add(score);
+        } else {
+            self.pending_kill_scores.push((k, score));
+        }
     }
 
     /// `DamageTracker.getDamageBeforeLargestFall()`: the index of the record. (The decompiled `var3` is never
@@ -436,7 +476,15 @@ impl World {
         if t.records.is_empty() {
             return ("death.attack.generic", None);
         }
-        assert!(!t.records.iter().any(|r| r.attacker.is_some_and(|a| a.0 == "<player>")), "a death after damage by a player is not ported");
+        // (the message of an entity damage source has its own variant for a weapon with a custom name in the attacker's
+        // hand - `getDisplayItemInHand`, read now)
+        for r in &t.records {
+            if let (Some((_, _, true)), Some(id)) = (r.attacker, r.attacker_id) {
+                if let Some(Entity::Player(a)) = self.entity_map.get(&id) {
+                    assert!(!a.inventory.items[a.selected_slot as usize].as_ref().is_some_and(crate::anvil::has_custom_hover_name), "a renamed weapon in a death message is not ported");
+                }
+            }
+        }
         let before = Self::damage_before_largest_fall(p).map(|i| &t.records[i]);
         let last = t.records.last().expect("a record");
         let last_name = last.attacker.map(|a| a.0);
@@ -454,7 +502,13 @@ impl World {
         } else {
             // DamageSource.getDeathMessage(entity)
             match last.source {
-                PlayerDamage::Mob { .. } | PlayerDamage::Arrow { .. } | PlayerDamage::Fireball { .. } | PlayerDamage::Explosion { source: Some(_) } => (attack_key(last.source.name()), last_name),
+                PlayerDamage::Mob { .. }
+                | PlayerDamage::Player { .. }
+                | PlayerDamage::Arrow { .. }
+                | PlayerDamage::Fireball { .. }
+                | PlayerDamage::Explosion { source: Some(_) }
+                | PlayerDamage::PlayerExplosion { .. }
+                | PlayerDamage::IndirectMagic { .. } => (attack_key(last.source.name()), last_name),
                 src => match (attack_player_key(src.name()), self.last_attacker(p)) {
                     (Some(k), Some(a)) => (k, Some(a)),
                     _ => (attack_key(src.name()), None),

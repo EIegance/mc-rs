@@ -1440,13 +1440,20 @@ pub enum PlayerDamage {
     /// `DamageSource.arrow(arrow, shooter)` from a mob: a projectile source whose attacker is the shooter (set as the
     /// player's attacker, the knockback points away from it) but whose source entity is the arrow, so it is not scaled
     /// with the difficulty; exhaustion 0.3.
-    Arrow { shooter: u64, x: f64, z: f64 },
+    /// `player`: the shooter is a player (D183: its blow is refused without pvp, it is the attacking player, a death is
+    /// its kill).
+    Arrow { shooter: u64, x: f64, z: f64, player: bool },
+    /// `DamageSource.player(attacker)` (D183): a player's blow (`PlayerEntity.attack`): an entity damage source "player"
+    /// whose attacker is the player (not scaled with the difficulty), exhaustion 0.3; the attacker's id, position and
+    /// display name (the attacker may be out of the entity map while it acts).
+    Player { id: u64, x: f64, z: f64, name: &'static str },
     /// `DamageSource.fireball(fireball, shooter)`: a projectile source whose attacker is the shooter (like an arrow:
     /// not scaled with the difficulty), a fire source (fire resistance blocks it); exhaustion 0.3.
     Fireball { shooter: u64, x: f64, z: f64 },
     /// `DamageSource.thrown(snowball / egg / pearl, thrower)` at damage 0 (D141): a projectile source, not scaled; the
-    /// damage is always 0 (a throwable hitting a player), so nothing but a sleeping player waking up happens.
-    Thrown,
+    /// damage is always 0 (a throwable hitting a player), so nothing but a sleeping player waking up happens. `player`:
+    /// the thrower is a player (without pvp `ServerPlayerEntity.takeDamage` refuses it before that).
+    Thrown { player: bool },
     /// `DamageSource.explosion(explosion)`: scaled with the difficulty when its source is a living entity that is not a
     /// player (a creeper: the attacker, with its id and position, the knockback points away from it), exhaustion 0.3;
     /// without a source (primed TNT with no igniter) an anonymous source (also scaled with the difficulty; no
@@ -1479,7 +1486,7 @@ pub enum PlayerDamage {
     /// `DamageSource.magic(target, thrower)` ("indirectMagic", a splash potion of harming, D162): bypasses armour, the
     /// attacker is the thrower, a player (its id and position; the knockback points away from it); not scaled with the
     /// difficulty (the attacker is a player).
-    IndirectMagic { thrower: u64, x: f64, z: f64 },
+    IndirectMagic { thrower: u64, x: f64, z: f64, player: bool },
     /// `DamageSource.WITHER`: bypasses armour (no exhaustion), no attacker.
     Wither,
     /// `DamageSource.ANVIL` (a falling anvil): armour applies, no attacker.
@@ -1496,8 +1503,9 @@ impl PlayerDamage {
             PlayerDamage::Fall => "fall",
             PlayerDamage::Mob { .. } => "mob",
             PlayerDamage::Arrow { .. } => "arrow",
+            PlayerDamage::Player { .. } => "player",
             PlayerDamage::Fireball { .. } => "fireball",
-            PlayerDamage::Thrown => "thrown",
+            PlayerDamage::Thrown { .. } => "thrown",
             PlayerDamage::Explosion { source: Some(_) } => "explosion.player",
             PlayerDamage::Explosion { source: None } => "explosion",
             PlayerDamage::PlayerExplosion { .. } => "explosion.player",
@@ -1530,6 +1538,7 @@ impl PlayerDamage {
     pub fn attacker(self) -> Option<u64> {
         match self {
             PlayerDamage::Mob { id, .. } => Some(id),
+            PlayerDamage::Player { id, .. } => Some(id),
             PlayerDamage::Arrow { shooter, .. } => Some(shooter),
             PlayerDamage::Fireball { shooter, .. } => Some(shooter),
             PlayerDamage::Explosion { source: Some((id, _, _)) } => Some(id),
@@ -1537,6 +1546,11 @@ impl PlayerDamage {
             PlayerDamage::IndirectMagic { thrower, .. } => Some(thrower),
             _ => None,
         }
+    }
+
+    /// `source.getAttacker() instanceof PlayerEntity`.
+    pub fn attacker_is_player(self) -> bool {
+        matches!(self, PlayerDamage::Player { .. } | PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { player: true, .. } | PlayerDamage::Arrow { player: true, .. } | PlayerDamage::Thrown { player: true })
     }
 }
 
@@ -1552,7 +1566,12 @@ impl World {
         }
         // ServerPlayerEntity: spawn protection, but not against the void nor (on a dedicated server with pvp on: the
         // probe's) a fall
-        if p.spawn_protection_ticks > 0 && source != PlayerDamage::OutOfWorld && source != PlayerDamage::Fall {
+        if p.spawn_protection_ticks > 0 && source != PlayerDamage::OutOfWorld && !(self.pvp && source == PlayerDamage::Fall) {
+            return false;
+        }
+        // ServerPlayerEntity.takeDamage: an entity damage source whose attacker is a player (a blow, a shot, a throw, a
+        // player's explosion or potion) needs `canAttack(player)`: false without pvp (no scoreboard teams exist)
+        if source.attacker_is_player() && !self.pvp {
             return false;
         }
         p.living.far_from_player_ticks = 0;
@@ -1606,14 +1625,14 @@ impl World {
         }
         p.living.damaged_swing_dir = 0.0;
         // setAttacker(the attacking mob, or an arrow's shooter): a mob is not a player (no hit timer)
-        if let PlayerDamage::Mob { id: a, .. } | PlayerDamage::Arrow { shooter: a, .. } | PlayerDamage::Fireball { shooter: a, .. } | PlayerDamage::Explosion { source: Some((a, _, _)) } | PlayerDamage::PlayerExplosion { id: a, .. } | PlayerDamage::IndirectMagic { thrower: a, .. } = source {
+        if let Some(a) = source.attacker() {
             p.living.attacker = Some(a);
             p.living.last_attacked_time = p.base.ticks;
-        }
-        // a player attacker: the hit timer and the attacking player
-        if let PlayerDamage::PlayerExplosion { id: a, .. } | PlayerDamage::IndirectMagic { thrower: a, .. } = source {
-            p.living.player_hit_timer = 100;
-            p.living.attacking_player = Some(a);
+            // a player attacker: the hit timer and the attacking player
+            if source.attacker_is_player() {
+                p.living.player_hit_timer = 100;
+                p.living.attacking_player = Some(a);
+            }
         }
         let nid = p.base.network_id;
         if fresh {
@@ -1623,7 +1642,7 @@ impl World {
                 p.base.damaged = p.living.random.next_double() >= 0.0;
             }
             match source {
-                PlayerDamage::Mob { x, z, .. } | PlayerDamage::Arrow { x, z, .. } | PlayerDamage::Fireball { x, z, .. } | PlayerDamage::Explosion { source: Some((_, x, z)) } | PlayerDamage::PlayerExplosion { x, z, .. } | PlayerDamage::IndirectMagic { x, z, .. } => {
+                PlayerDamage::Mob { x, z, .. } | PlayerDamage::Player { x, z, .. } | PlayerDamage::Arrow { x, z, .. } | PlayerDamage::Fireball { x, z, .. } | PlayerDamage::Explosion { source: Some((_, x, z)) } | PlayerDamage::PlayerExplosion { x, z, .. } | PlayerDamage::IndirectMagic { x, z, .. } => {
                     let mut dx = x - p.base.x;
                     let mut dz = z - p.base.z;
                     while dx * dx + dz * dz < 1.0E-4 {
@@ -1640,7 +1659,6 @@ impl World {
             if fresh {
                 self.player_sound(p, "damage.hit");
             }
-            assert!(!matches!(source, PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { .. }), "dying by a player's explosion or potion is not ported");
             self.player_die(p, source);
         } else if fresh {
             self.player_sound(p, "damage.hit");
@@ -1710,7 +1728,8 @@ impl World {
                 self.player_drop_dead(p, s);
             }
         }
-        // (no scoreboard objectives, no attacker)
+        // (no scoreboard objectives) getLastAttacker().takeKillScore(this, this.score)
+        self.player_take_kill_score(p, source);
         self.entity_notify(EntityEvent::Stat { player: id, stat: 2022, amount: 1 });
     }
 
