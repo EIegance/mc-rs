@@ -2448,3 +2448,18 @@ Verified: testpar 540 (release and checked), clippy clean with and without perf-
 
 ## D216: Background test windows don't steal focus (coordinator; user request)
 `MC_NO_FOCUS=1` (non-vanilla, tests only): the window opens with `with_active(false)` and grabs the mouse only while it has focus. Losing focus releases the grab without the `Mouse.setCursorPosition` warp. Every script that starts the Rust client sets it (`check_multiplayer*`, `check_table_remote`, `check_tnt_crater`, `check_remesh`, `check_anim`, `screens.py rust`). `screens.py oracle` starts the original client with STARTUPINFO `SW_SHOWNOACTIVATE` (best effort: LWJGL may still take focus).
+
+## D209: Rendering fixes from the play test (verified by the screenshot oracle; a Sonnet)
+- **Block outline and aim.** The box is `Block.rayTrace` + `updateShape` + `getOutlineShape`, for every block class (`BlockRenderer::selection_box`). That covers vines, torches by facing, the end portal frame (13/16), connected panes / bars, cake, tripwire hooks, rails, wall signs and skulls. 13 `outline_*` pixel scenes pass, and 4 shape dumps compare 2891 blocks (every id × 16 metas) with 0 differences.
+- **Falling blocks** are drawn with `tesselateFallingBlock`, using fixed face shades and the entity cell's brightness with lighting off. They now cast a shadow and render in remote games too (`FallingBlockEntity.last_x/y/z`).
+- **Night vision.** `getNightVisionScale` now feeds the lightmap and the fog colour. The lightmap is rebuilt once per tick with the torch flicker (7 `nv_*` scenes).
+- **Hotbar stretch / shake.** `popAnimationTime` was only counted down in server games, so in single player a picked-up stack stayed at pop 5 and shook for good. It now counts down in the local tick (scenes `hud_hotbar*`).
+- **Totals.** 26 new scenes; all 120 compared scenes are at 0.000 %.
+- **Open.**
+  - Pop is per slot here, per stack in vanilla.
+  - GUI sprites are per-sprite textures: a rounding tie at integer partial ticks.
+  - The flicker draws an unpinned `Math.random` in live play.
+- **Merge notes.**
+  - Combined with D206: hand / GUI ticks only when not paused, and the pop countdown only when not paused.
+  - Combined with D212 in SceneShot (`debug` together with `outline` / `hotbar`).
+- **Tooling fix (coordinator).** `tools/env.sh` takes `RUSTUP_HOME` / `CARGO_HOME` from the main checkout (`git rev-parse --git-common-dir`). The shared sccache server inherits them from whoever starts it, and had kept a deleted worktree's toolchain path. Stop the server (`sccache --stop-server`) before removing a worktree whose agent may have started it.

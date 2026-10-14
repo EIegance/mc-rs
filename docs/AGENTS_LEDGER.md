@@ -19,7 +19,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 |---|---|---|---|
 | D207 item pickup, Q drop, creative xp orbs, pick block | Sonnet | P8 | running |
 | D208 vanilla commands + common panics (mob in minecart, arrows on plates, TNT fizz) | Sonnet | P17 | running |
-| D209 selection boxes, falling-block brightness, night vision, hotbar shake | Sonnet | P7, P9, P12, P13 | running |
 | D210 eye of ender facing, tripwire hooks, nether mob population, portal suffocation, throwable trajectories | Sonnet | P10, P11, P14a | running |
 | D211 overhang lighting (generated light vs the original) | Sonnet | P2 | running |
 | D213 sound coverage audit + missing sounds | Sonnet | P5 | running |
@@ -73,13 +72,13 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [P4 DONE D206 (sandbox); remote bed packet 17 open] Sleeping: x-ray plus the time-freeze pause glitch, so you never wake
 - [P5] Sounds: block placing and many others missing
 - [P6 DONE D212] F3 like vanilla, plus a separate debug overlay toggle (fps, frametime, tps, diagnostics)
-- [P7] Falling sand rendered darkened (vanilla: normal brightness)
+- [P7 DONE D209] Falling sand rendered darkened (vanilla: normal brightness)
 - [P8] No item pickup; Q doesn't drop the held item; xp orbs not absorbed in creative; pick block (middle click) missing
-- [P9] Selection boxes: vines, end portal frame, torch, connected panes / iron bars, cake, tripwire hooks show full-block outlines
+- [P9 DONE D209] Selection boxes: vines, end portal frame, torch, connected panes / iron bars, cake, tripwire hooks show full-block outlines
 - [P10] Eye of ender in frames always faces N/S instead of the player's direction; tripwire hooks only place facing south and float when connected in other directions
 - [P11] The Nether has no mob population; standing in a nether portal suffocates you
-- [P12] Hotbar slots sometimes stretch / shake their item (maybe after crossing dimensions)
-- [P13] Night vision does nothing
+- [P12 DONE D209] Hotbar slots sometimes stretch / shake their item (maybe after crossing dimensions)
+- [P13 DONE D209] Night vision does nothing
 - [P14] Throwables (xp bottles, potions, pearls, snowballs) fly too far / wrong arc; projectiles and arrows have no interpolation (choppy)
 - [P15] Pistons pushing: the moving block derenders and flashes instead of an interpolated moving-block render
 - [P16] No F5 camera modes; no player model in the inventory
