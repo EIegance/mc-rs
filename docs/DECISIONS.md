@@ -2568,3 +2568,16 @@ Open: remote orbs don't move locally, partial-stack pickups, and one flaky rust-
 - `scoreboard`, `spreadplayers`, `debug`
 - about 13 block items still panic on placing: pressure plates, trapdoor, fence gate, note block, jukebox, enchanting table, daylight sensor, tripwire hook, spawner, end portal frame (re-check after D210)
 - sandbox tab completion
+
+## D217: Placing the remaining block items (verified; a Haiku)
+Pressure plates (4 kinds), trapdoors, fence gates, note blocks, jukeboxes, spawners, enchanting tables and daylight sensors now place through `block_item_use_on`:
+- Plates need a solid top or a fence below.
+- Trapdoors use `canBePlaced(face)`, with metadata from the clicked side and hit height.
+- Fence gates need solid support and take their facing from the yaw.
+- An enchanting table keeps the item's custom name.
+
+Trapdoor support now counts stone and wooden slabs (vanilla `instanceof SlabBlock`); the port's check named a class that never matched.
+
+Verified: `oracle_placeextra` (worldplaceextra, 60 ticks) identical; mutants 15 / 15 killed.
+
+Open: command block (137) placement still panics.

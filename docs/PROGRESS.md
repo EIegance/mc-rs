@@ -14,7 +14,7 @@
 - **Verify state:**
   - Last pushed verified: 1dc1345 (D213 + D214 batch), but check that its screens run reached 96 / 96 (task log `boelzyovu`).
   - The D207 + D208 batch passed (129 / 129 scenes) and is pushed: 61bd0b9.
-- **Agents:** a Haiku on D217 (block items that still panic when placed), in its own worktree.
+- **Agents:** none. D217 (block-item placement) is merged on main but NOT yet verified / pushed: run verify.py on HEAD first.
 - **Usage:** the window was at 72 % with 3 h left at handoff. The coordinator's context (about 800k tokens) was the main cost, hence this handoff.
 - **Oracle VM (current):** `ssh -i ~/.ssh/oracle_build.key ubuntu@147.224.55.70`
   - mc-rs-build: VM.Standard.E5.Flex, 10 OCPU / 20 vCPU, 48 GB RAM, 193 GB disk, Ubuntu 24.04, Python 3.12. Paid from trial credits; the user wants to use the $300 within a week. The old 146.235.234.63 instance was terminated.
