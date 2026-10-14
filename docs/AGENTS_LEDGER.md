@@ -17,7 +17,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight (started 2026-10-14 20:05 UTC, from the user's play test)
 | slice | agent | covers | state |
 |---|---|---|---|
-| Client stutter / frametime, world creation and load time | Opus | P1 | running |
 | D207 item pickup, Q drop, creative xp orbs, pick block | Sonnet | P8 | running |
 | D208 vanilla commands + common panics (mob in minecart, arrows on plates, TNT fizz) | Sonnet | P17 | running |
 | D209 selection boxes, falling-block brightness, night vision, hotbar shake | Sonnet | P7, P9, P12, P13 | running |
@@ -68,7 +67,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 
 ## User play-test report, 2026-10-14 ~20:00 UTC (every item tracked here until done)
 Goal: the user tests with a friend tonight, so important commands, fewer simulation panics, and the items below first. Later: a private build for the friend and server hosting with simple port forwarding.
-- [P1] Client performance: bad frametime / stutter, low average fps vs vanilla; smooths out after a while but is bad again after a settings change or dimension change; world creation / loading much slower than vanilla
+- [P1 DONE D215 (p99 34->19 ms, load 10.4->1.2 s); open: integrated-server thread] Client performance: bad frametime / stutter, low average fps vs vanilla; smooths out after a while but is bad again after a settings change or dimension change; world creation / loading much slower than vanilla
 - [P2] Lighting: natural overhangs left as black unlit shadows (vanilla has some of this, ours is much worse)
 - [P3 DONE D206] Menus (inventory, trade) partly pause the game (movement frozen, water still flows); vanilla only pauses on Esc in single player. The Esc pause makes the body / screen shake fast
 - [P4 DONE D206 (sandbox); remote bed packet 17 open] Sleeping: x-ray plus the time-freeze pause glitch, so you never wake
@@ -91,6 +90,7 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [prepared] Friend build + hosting: `tools/scripts/package_friend.py` (refuses Mojang material), `docs/HOSTING.md`, friend README (cloud agent, merged). Gaps before hosting: mc_serve has no whitelist / kick / ban (vanilla 1.6.4 has white-list.txt, banned-players.txt, ops.txt); the binaries embed tables generated from Mojang's jar (the user's call before sharing)
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- Client: the sandbox world ticks on the main thread; vanilla's integrated server has its own thread (frames with a tick are 2-15 ms longer). Needs a deterministic design (D215) - Opus
 - Remote sleeping: packet 17 use-bed + wake-up animation on the client; no chunk loading in simulate_world while paused (D206)
 - Compute offload: Anthropic cloud routines are not worth it (user; the pilot was blocked by the environment's network policy and the sandbox has 4 cores). Proposed instead: an Oracle Cloud Always Free ARM VM (4 cores / 24 GB) or a Google Cloud $300 burst VM, driven over SSH: no Claude on the VM, just our scripts. Waiting for the user to create the account and VM
 - Client frustum geometry differs from vanilla: on the F3 screen the original shows F 895 rendered chunks, the port 805 (same C 441 / E 3378), found by D212. A direct frustum test gives 805, so the geometry (planes / projection / the render-chunk box) diverges. It can change which chunks are drawn; it matters for pixel parity in live play

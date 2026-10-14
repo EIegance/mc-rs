@@ -2415,3 +2415,36 @@ Lessons:
 - **Sleeping.** The camera's own body goes through `culler.isVisible(shape)`, and vanilla culls the 0.2 box under the pillow. This fixes the sleep x-ray. The integrated-server night-skip emulation now runs: the player wakes at morning.
 - **Scenes.** `view_sleep` and `view_sleep_turn` are at 0.000 %. The earlier capture failure was a panic in `sleeping_player` (a surface-height search in an empty world). 96 scenes in total, all 0.000 %; testpar 539.
 - **Open.** Remote bed use (packet 17) and the wake-up animation; chunk loading in `simulate_world` while paused; the non-vanilla P-key pause still shakes.
+
+## D215: Client frame pacing and world load time (docs/PERF.md section 11; an Opus; user play test P1)
+**Causes.**
+- Meshing ran once per tick with a 12 ms budget (D181's accepted deviation), so every frame with a tick took about 25 ms against 5 ms for the rest; 364 of 2221 frames were over 20 ms.
+- A new world was meshed whole before its first frame (6.8 s, plus 1.7 s of display lists).
+- Saving a new world was serial.
+- About a third of meshing was lookups: a binary search per block and a SipHash per block and face.
+
+**Fixes.**
+- `compileChunks` runs once per frame after `cullChunks`, with vanilla's `renderTimeLimit`: at fps limit 0, one call; otherwise until `lastWorldRenderTime + 1e9 / targetFrameRate`. A live world starts with every section dirty, as vanilla's `reload()` does. Scene runs still mesh whole at load. D181's per-tick budget deviation is withdrawn.
+- World creation compresses chunks on up to 8 threads and writes them in order. The region files and level.dat are byte-identical apart from timestamps.
+- The mesher's lookups are table / index based and give the same answers (tested). MeshQueue culling does one lookup per column.
+
+**Results** (interleaved runs):
+- fly at the default fps limit: p99 34.4 → 19.1 ms, frames over 20 ms 292 → 12
+- uncapped at 100 % load: p99 41 → 19 ms
+- new world to first frame 11.1 → 3.1 s
+- loading a save 10.4 → 1.2 s
+
+Verified: testpar 540 (release and checked), clippy clean with and without perf-layer / perf-probe, screens at 0.000 %.
+
+**Rejected.** A per-section neighbourhood cache: no gain.
+
+**Open.**
+- The single-player world ticks on the main thread (vanilla's integrated server has its own thread), so frames with a tick are still 2-15 ms longer.
+- One distant section can cost 1-10 ms at max fps.
+- Meshing still runs outside the drawn window at short view distances.
+- Entities are about 20 % of a frame.
+
+**Merge note.** It merged with D212's `count_render` (cull → count → compile).
+
+## D216: Background test windows don't steal focus (coordinator; user request)
+`MC_NO_FOCUS=1` (non-vanilla, tests only): the window opens with `with_active(false)` and grabs the mouse only while it has focus. Losing focus releases the grab without the `Mouse.setCursorPosition` warp. Every script that starts the Rust client sets it (`check_multiplayer*`, `check_table_remote`, `check_tnt_crater`, `check_remesh`, `check_anim`, `screens.py rust`). `screens.py oracle` starts the original client with STARTUPINFO `SW_SHOWNOACTIVATE` (best effort: LWJGL may still take focus).
