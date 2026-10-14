@@ -518,7 +518,7 @@ pub enum BlockUse {
 /// grass (`PlantBlock.canBePlaced`: grass, dirt or farmland below) and carpets (`CarpetBlock.canBePlaced`: not air
 /// below) have their support checked in `can_place`. Not here (part II): logs, leaves, slabs, stairs, torches, the
 /// cauldron (118: its collision box is not ported, `collision_box` panics), ...
-const PLACEABLE_ITEMS: [i32; 119] = [
+const PLACEABLE_ITEMS: [i32; 121] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 24, 30, 31, 35, 37, 38, 41, 42, 45, 46, 47, 48,
     49, 56, 57, 58, 60, 73, 74, 79, 80, 82, 85, 87, 88, 89, 97, 98, 99, 100, 101, 102, 103, 110, 112, 113, 121, 122, 123,
     124, 129, 132, 133, 139, 152, 153, 159, 171, 172, 173,
@@ -532,6 +532,9 @@ const PLACEABLE_ITEMS: [i32; 119] = [
     18,
     // ender chests, anvils, beacons (D164)
     130, 145, 138,
+    // end portal frames (onPlaced: the facing from the player's yaw), tripwire hooks (canBePlaced(face), getPlacementMetadata,
+    // onPlaced(metadata): updateState) (D210)
+    120, 131,
 ];
 
 /// Whether `block_item_use_on` places the block item `id` (the set above).
@@ -761,6 +764,13 @@ impl World {
             171 => free && below != 0,
             // TorchBlock.canBePlaced (redstone torches inherit it): a solid neighbour or a floor
             50 | 75 | 76 => self.torch_can_be_placed(x, y, z),
+            // TripwireHookBlock.canBePlaced(face): a solid block behind the clicked side (never up or down)
+            131 => {
+                (face == 2 && self.is_solid_block(x, y, z + 1))
+                    || (face == 3 && self.is_solid_block(x, y, z - 1))
+                    || (face == 4 && self.is_solid_block(x + 1, y, z))
+                    || (face == 5 && self.is_solid_block(x - 1, y, z))
+            }
             // LadderBlock.canBePlaced
             65 => self.is_solid_block(x - 1, y, z) || self.is_solid_block(x + 1, y, z) || self.is_solid_block(x, y, z - 1) || self.is_solid_block(x, y, z + 1),
             // LeverBlock.canBePlaced(face)
@@ -929,6 +939,23 @@ impl World {
                 }
                 if dir == 5 && self.is_solid_blocking_cube(x - 1, y, z, true) {
                     m = 1;
+                }
+                m
+            }
+            // TripwireHookBlock.getPlacementMetadata: the side of the support (0 north, 1 east, 2 south, 3 west), 0 when none
+            131 => {
+                let mut m = 0;
+                if dir == 2 && self.is_solid_blocking_cube(x, y, z + 1, true) {
+                    m = 2;
+                }
+                if dir == 3 && self.is_solid_blocking_cube(x, y, z - 1, true) {
+                    m = 0;
+                }
+                if dir == 4 && self.is_solid_blocking_cube(x + 1, y, z, true) {
+                    m = 1;
+                }
+                if dir == 5 && self.is_solid_blocking_cube(x - 1, y, z, true) {
+                    m = 3;
                 }
                 m
             }
@@ -1104,6 +1131,11 @@ impl World {
                 if q == 3 {
                     self.set_block_metadata(x, y, z, upside_down, 2);
                 }
+            }
+            // EndPortalFrameBlock.onPlaced: the facing from the player's yaw, opposite to the player's
+            120 => {
+                let m = ((quarter & 3) + 2) % 4;
+                self.set_block_metadata(x, y, z, m, 2);
             }
             // PumpkinBlock.onPlaced: facing the player
             86 | 91 => {
@@ -1498,6 +1530,10 @@ impl World {
             if self.get_block(x, y, z) == block {
                 // (onPlaced(world, x, y, z, entity, item), then onPlaced(world, x, y, z, metadata): nothing)
                 self.block_on_placed_by(block, x, y, z, p, stack);
+                // TripwireHookBlock.onPlaced(world, x, y, z, metadata): updateState with the placement metadata
+                if block == 131 {
+                    self.hook_update_state(x, y, z, block, meta, false, -1, 0);
+                }
             }
             self.place_sound(b, x, y, z);
             stack.size -= 1;
