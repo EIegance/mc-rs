@@ -273,7 +273,7 @@ impl Listener {
     fn handle(&self, c: &mut Conn, server: &mut Server, next_tick: i32, id: u8, raw: &[u8]) {
         match c.state {
             State::Play => match id {
-                0 | 3 | 7 | 10..=16 | 18 | 19 | 101 | 102 | 106 | 130 | 204 | 205 | 250 => {
+                0 | 3 | 7 | 10..=16 | 18 | 19 | 27 | 101 | 102 | 106 | 108 | 130 | 204 | 205 | 250 => {
                     if let Some(eid) = c.player {
                         if let Some(idx) = server.net().players.iter().position(|p| p.conn == eid) {
                             server.queue_incoming(idx, next_tick, raw.to_vec());

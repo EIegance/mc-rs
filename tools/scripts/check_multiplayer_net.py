@@ -442,15 +442,11 @@ def scenario_riding(run):
         "untilentity:minecart", "wait:10", "lookat:272.5,4.4,264.5", "wait:8", "use", "untilride", "wait:10", "dump:riding",
         "keys:f,20", "wait:10", "dump:pushed",
     ]
-    if run.a.server == "original":
-        steps += ["keys:s,6", "untilnoride", "wait:10", "dump:off", "quit"]
-    else:
-        # (`mc_serve` does not port packet 27, nor saving a riding player: the run ends on the cart)
-        steps += ["quit"]
+    steps += ["keys:s,6", "untilnoride", "wait:10", "dump:off", "quit"]
     a = start_player(run, name, steps, "riding-a.log", gives=[(66, 4), (328, 1)])
     text = run.finish(a)
     d = dumps(text)
-    need = ["riding", "pushed"] + (["off"] if run.a.server == "original" else [])
+    need = ["riding", "pushed", "off"]
     ok = all(k in d for k in need)
     run.check(ok, "riding: the client printed its dumps")
     if not ok:
@@ -463,13 +459,35 @@ def scenario_riding(run):
         run.check(abs(px - cart[1]) < 0.05 and abs(pz - cart[3]) < 0.05 and abs(py - (cart[2] + 0.82)) < 0.05,
                   f"riding: the rider is where the cart carries it (eye {d['riding']['pos']}, cart {cart[1:]})")
     run.check(d["pushed"]["ride"] == d["riding"]["ride"], "riding: still on the cart after the forward input")
-    if "off" in d:
-        run.check(d["off"]["ride"] == -1, "riding: the sneak input got the rider off")
-        run.check(d["off"]["pos"][1] > 4.0, f"riding: the rider stands on the floor again ({d['off']['pos']})")
+    run.check(d["off"]["ride"] == -1, "riding: the sneak input got the rider off")
+    run.check(d["off"]["pos"][1] > 4.0, f"riding: the rider stands on the floor again ({d['off']['pos']})")
+
+
+def scenario_ridequit(run):
+    """Leaving while riding (`PlayerManager.remove` saves `Riding`, removes the vehicle, then dismounts the player): the player quits on
+    a minecart, and the second session shows what the server saved - the rider logs in on a new cart (`Riding` is read back)."""
+    name = "McRideQuit"
+    steps = [
+        "untilitem:37", "wait:10",
+        "slot:0", "lookat:272.5,4.0,264.5", "wait:8", "use", "wait:15",
+        "slot:1", "lookat:272.5,4.05,264.5", "wait:8", "use", "wait:15",
+        "untilentity:minecart", "wait:10", "lookat:272.5,4.4,264.5", "wait:8", "use", "untilride", "wait:10", "dump:riding", "quit",
+    ]
+    a = start_player(run, name, steps, "ridequit-a.log", gives=[(66, 4), (328, 1)])
+    d = dumps(run.finish(a))
+    run.check("riding" in d and d["riding"]["ride"] != -1, "ridequit: the player rode the cart when it quit")
+    time.sleep(1.0)
+    b = run.spawn(name, "|".join(["wait:30", "dump:again", "quit"]), "ridequit-b.log", game="game-b")
+    again = dumps(run.finish(b)).get("again")
+    run.check(again is not None, "ridequit: the second session printed its dump")
+    if again:
+        carts = again["table"].get("minecart", [])
+        print("ridequit: second session ride=%s carts=%s pos=%s" % (again["ride"], carts, again["pos"]))
+        run.check(again["ride"] != -1 and any(c[0] == again["ride"] for c in carts), "ridequit: the saved `Riding` cart is read back and the player rides it")
 
 
 SCENARIOS = {"menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
-             "pvp": scenario_pvp}
+             "ridequit": scenario_ridequit, "pvp": scenario_pvp}
 ORIGINAL_ONLY = {"pvp"}
 
 
