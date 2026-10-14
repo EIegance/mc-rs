@@ -142,7 +142,13 @@ impl World {
     pub fn take_damage_and_break(&mut self, p: &mut PlayerEntity, sel: usize, amount: i32) -> bool {
         let Some(mut st) = p.inventory.items[sel].take() else { return false };
         let broken = self.stack_take_damage_and_break(p, &mut st, amount);
+        // `if (size == 0 && getItem() instanceof BowItem) player.clearItemInHand()`: a bow that broke leaves the selected slot
+        let bow_gone = broken && st.size == 0 && st.id == 261;
         p.inventory.items[sel] = Some(st);
+        if bow_gone {
+            let held = p.selected_slot as usize;
+            p.inventory.items[held] = None;
+        }
         broken
     }
 

@@ -43,7 +43,10 @@ impl World {
             t.in_water = false;
         }
         if t.base.on_fire_timer > 0 {
-            // takeDamage(ON_FIRE) does nothing to a rocket
+            if t.base.on_fire_timer % 20 == 0 {
+                // takeDamage(ON_FIRE, 1): Entity.takeDamage only marks it damaged (a velocity packet follows)
+                t.base.damaged |= !t.base.invulnerable;
+            }
             t.base.on_fire_timer -= 1;
         }
         let s = t.base.shape;
@@ -56,6 +59,8 @@ impl World {
             s.max_z - 0.1f32 as f64,
         );
         if self.contains_material_pub(&lava_box, Material::Lava) {
+            // takeLavaDamage: takeDamage(LAVA, 4) marks it damaged, setOnFireFor(15)
+            t.base.damaged |= !t.base.invulnerable;
             if t.base.on_fire_timer < 300 {
                 t.base.on_fire_timer = 300;
             }
@@ -77,7 +82,8 @@ impl World {
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
         // (`makesSteps()` is true: the step logic only plays a sound for a block under it once `distanceMoved` passes
         // `blocksWalkedOn`, which the horizontal flight of a rocket does not reach near a block)
-        let (damage, _) = self.move_entity(&mut f.base, vx, vy, vz, false);
+        let (damage, fizz) = self.move_entity(&mut f.base, vx, vy, vz, false);
+        assert!(!fizz, "a burning firework rocket put out by water or rain is not ported");
         // takeDamage of a rocket (fire, lava): Entity.takeDamage marks it damaged and nothing else
         if !damage.is_empty() {
             f.base.damaged = true;

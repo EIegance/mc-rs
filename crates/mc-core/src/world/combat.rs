@@ -536,7 +536,6 @@ impl World {
                 let target_kind = m.kind;
                 amount += super::monsters::ench_extra_damage(held, super::monsters::mob_type_of(Some(target_kind)));
                 assert!(super::monsters::ench_level(held, 19) == 0 && super::monsters::ench_level(held, 20) == 0, "knockback and fire aspect on a mob's weapon hitting a mob are not ported");
-                assert!(m.living.equipment.iter().all(|s| super::monsters::ench_level(s.as_ref(), 7) == 0), "thorns on a mob is not ported");
                 let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false };
                 // ZombieEntity.onKill draws from the zombie's own Random while the victim dies: lend it to the world
                 if kind == MobKind::Zombie {
@@ -546,12 +545,33 @@ impl World {
                 if kind == MobKind::Zombie {
                     l.random = self.killer_random.take().expect("lent");
                 }
+                if hit {
+                    // ThornsEnchantment.applyDamageWildcard(this, target, this.random): the victim's armour (the victim stays in the map)
+                    let (equipment, vpos) = match self.entity_map.get(&target) {
+                        Some(Entity::PathMob(v)) => (v.living.equipment.clone(), (v.base.x, v.base.y, v.base.z)),
+                        _ => unreachable!("the victim of a hit"),
+                    };
+                    let (damage, worn) = self.thorns_roll(&equipment, &l.random);
+                    if let Some(d) = damage {
+                        // (a zombie hurt on hard difficulty calls reinforcements, a walk target is the attacker's: neither is modelled here)
+                        assert!(self.difficulty < 3 || !matches!(kind, MobKind::Zombie | MobKind::ZombiePigman), "thorns hurting a zombie on hard difficulty is not ported");
+                        let atk = Attacker { id: target, x: vpos.0, y: vpos.1, z: vpos.2, player: false };
+                        Self::living_take_damage_from(self, e, l, d as f32, false, false, None, Some(atk));
+                        self.living_sound(e, "damage.thorns", 0.5f32, 1.0f32);
+                    }
+                    if worn.is_some() {
+                        let Some(Entity::PathMob(mut v)) = self.entity_map.remove(&target) else { unreachable!() };
+                        self.thorns_wear_mob(&v.base, &mut v.living, worn, damage.is_some());
+                        self.entity_map.insert(target, Entity::PathMob(v));
+                    }
+                }
                 hit
             }
             other => panic!("a monster attacking {other:?} is not ported"),
         };
-        if kind == MobKind::Zombie && hit && l.equipment[0].is_none() && e.on_fire_timer > 0 && l.random.next_float() < self.difficulty as f32 * 0.3f32 {
-            panic!("a burning zombie setting its target on fire is not ported");
+        // ZombieEntity.tryDamage: `isOnFire()` (the timer or the synced flag; a zombie is never fire-immune)
+        if kind == MobKind::Zombie && hit && l.equipment[0].is_none() && (e.on_fire_timer > 0 || e.fire_flag) && l.random.next_float() < self.difficulty as f32 * 0.3f32 {
+            self.entity_set_on_fire_for(target, 2 * self.difficulty);
         }
         hit
     }

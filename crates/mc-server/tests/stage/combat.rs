@@ -13,14 +13,14 @@ pub fn apply(run: &mut Run, t: i32) {
         match r.op.as_str() {
             "m197" => {
                 let (x, y, z, yaw) = (r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
-                let kind = match r.v(1).i() {
-                    54 => MobKind::Zombie,
-                    51 => MobKind::Skeleton,
-                    90 => MobKind::Pig,
-                    92 => MobKind::Cow,
+                let mut m = match r.v(1).i() {
+                    54 => run.server.world.new_animal(MobKind::Zombie, x, y, z),
+                    51 => run.server.world.new_animal(MobKind::Skeleton, x, y, z),
+                    90 => run.server.world.new_animal(MobKind::Pig, x, y, z),
+                    92 => run.server.world.new_animal(MobKind::Cow, x, y, z),
+                    120 => run.server.world.new_villager(0, x, y, z),
                     k => panic!("placed entity {k} is not known"),
                 };
-                let mut m = run.server.world.new_animal(kind, x, y, z);
                 mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
                 let mut o = 7;
                 for _ in 0..r.v(6).i() {

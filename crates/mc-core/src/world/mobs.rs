@@ -440,6 +440,10 @@ impl World {
         if l.health <= 0.0 {
             return false;
         }
+        // LivingEntity.takeDamage: `source.isFire() && hasStatusEffect(FIRE_RESISTANCE)`
+        if flags.fire && l.has_effect(super::effects::FIRE_RESISTANCE) {
+            return false;
+        }
         l.walk_animation_speed = 1.5;
         let mut fresh = true;
         if l.invulnerable_timer as f32 > 20.0f32 / 2.0f32 {

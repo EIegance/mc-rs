@@ -152,9 +152,23 @@ impl World {
         } else {
             b.in_water = false;
         }
+        // the burning part of Entity.baseTick: takeDamage(ON_FIRE, 1) (Entity.takeDamage: marks it damaged) every 20 ticks
+        if b.base.on_fire_timer > 0 {
+            if b.base.on_fire_timer % 20 == 0 {
+                b.base.damaged |= !b.base.invulnerable;
+            }
+            b.base.on_fire_timer -= 1;
+        }
         let s = b.base.shape;
         let lava_box = crate::entity::Aabb::new(s.min_x + 0.1f32 as f64, s.min_y + 0.4f32 as f64, s.min_z + 0.1f32 as f64, s.max_x - 0.1f32 as f64, s.max_y - 0.4f32 as f64, s.max_z - 0.1f32 as f64);
-        assert!(!self.contains_material_pub(&lava_box, Material::Lava), "a lightning bolt in lava is not ported");
+        if self.contains_material_pub(&lava_box, Material::Lava) {
+            // takeLavaDamage: takeDamage(LAVA, 4) marks it damaged, setOnFireFor(15) (a bolt wears nothing); the fall halves
+            b.base.damaged |= !b.base.invulnerable;
+            if b.base.on_fire_timer < 300 {
+                b.base.on_fire_timer = 300;
+            }
+            b.base.fall_distance *= 0.5f32;
+        }
         b.base.first_tick = false;
     }
 
@@ -164,7 +178,14 @@ impl World {
         let (is_pig, is_creeper) = match self.entity_map.get(&id) {
             Some(Entity::PathMob(m)) => (m.kind == MobKind::Pig, m.kind == MobKind::Creeper),
             Some(_) => (false, false),
-            None => panic!("a lightning bolt striking a part of an ender dragon is not ported"),
+            None => {
+                // EnderDragonPart: takeFireDamage(5) -> takeDamage(FIRE, 5) -> the dragon's takeDamage(part, source, amount): the
+                // dragon turns away (a fire source is neither a player's nor an explosion: no damage); then the part's own
+                // onFireTimer++ (unobservable: parts do not tick)
+                let Some((did, k)) = super::dragon::dragon_part_of(id) else { panic!("a lightning bolt striking an entity that is gone is not ported") };
+                self.dragon_part_take_damage(did, k, super::dragon::DragonDamage::Other, 5.0f32);
+                return;
+            }
         };
         if is_pig {
             // PigEntity.struckByLightning: a zombie pigman at the pig's place and angles; the pig is removed
@@ -212,8 +233,9 @@ impl World {
                 if m.base.immune_to_fire {
                     return;
                 }
-                assert!(!m.living.has_effect(effects::FIRE_RESISTANCE), "fire resistance on a mob struck by lightning is not ported");
                 let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
+                // (DamageSource.FIRE: fire protection counts, fire resistance refuses it)
+                m.living.damage_flags = crate::entity::DamageFlags::FIRE;
                 self.pathmob_take_damage_src(&mut m, None, amount, false);
                 self.entity_map.insert(id, Entity::PathMob(m));
             }
@@ -221,9 +243,9 @@ impl World {
                 if b.base.immune_to_fire {
                     return;
                 }
-                assert!(!b.living.has_effect(effects::FIRE_RESISTANCE), "fire resistance on a bat struck by lightning is not ported");
                 // BatEntity.takeDamage: a roosting bat wakes (the roosting flag goes in), then LivingEntity.takeDamage
                 let Some(Entity::Bat(mut b)) = self.entity_map.remove(&id) else { unreachable!() };
+                b.living.damage_flags = crate::entity::DamageFlags::FIRE;
                 Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), None);
                 self.entity_map.insert(id, Entity::Bat(b));
             }
@@ -237,6 +259,45 @@ impl World {
                 let Some(Entity::XpOrb(o)) = self.entity_map.get_mut(&id) else { unreachable!() };
                 if !o.base.immune_to_fire && !o.base.invulnerable {
                     items::small_take_damage(&mut o.base, &mut o.health, amount);
+                }
+            }
+            Some(Entity::Boat(_) | Entity::Minecart(_)) => {
+                // BoatEntity / MinecartEntity.takeDamage(FIRE, 5): 5 * 10 is past 40, the vehicle is destroyed at once (the vehicle
+                // stays in the world while it takes the damage: its rider is put back on it first)
+                let Some(mut t) = self.entity_map.get(&id).cloned() else { unreachable!() };
+                if !t.base().immune_to_fire {
+                    match &mut t {
+                        Entity::Boat(b) => {
+                            self.boat_take_damage(b, amount, None);
+                        }
+                        Entity::Minecart(m) => {
+                            self.minecart_take_damage(m, amount, None);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                self.entity_map.insert(id, t);
+            }
+            Some(Entity::Hanging(_)) => {
+                // DecorationEntity.takeDamage(FIRE, 5): removed, marked damaged, onAttack(null): the item drops
+                let Some(Entity::Hanging(mut h)) = self.entity_map.remove(&id) else { unreachable!() };
+                if !h.base.immune_to_fire {
+                    self.hanging_take_damage(&mut h, None);
+                }
+                self.entity_map.insert(id, Entity::Hanging(h));
+            }
+            Some(Entity::Fireball(_)) => {
+                // ProjectileEntity.takeDamage (a small fireball is immune to fire; the large one is marked damaged and refuses: no attacker)
+                let Some(Entity::Fireball(f)) = self.entity_map.get_mut(&id) else { unreachable!() };
+                if !f.base.immune_to_fire {
+                    Self::fireball_take_damage(f, None, 0);
+                }
+            }
+            Some(Entity::Arrow(_) | Entity::Thrown(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Firework(_) | Entity::EnderEye(_)) => {
+                // Entity.takeDamage: only `markDamaged` (a velocity packet follows)
+                let b = self.entity_map.get_mut(&id).expect("entity").base_mut();
+                if !b.immune_to_fire && !b.invulnerable {
+                    b.damaged = true;
                 }
             }
             other => panic!("a lightning bolt striking {other:?} is not ported"),
