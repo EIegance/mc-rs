@@ -43,7 +43,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D194 creative mining / use, helmets, cart NBT | verified + pushed (3fe5828) |
 | NOT_PORTED.md refresh (338 -> 298 sites) | pushed (docs only) |
 | D196 farmland / beds / beacon / named / thorns / containers | verified + pushed (c70d3f7) |
-| D195 client multiplayer gaps | merged, unverified |
+| D195 client multiplayer gaps | verified + pushed (a37722c) |
 
 ## Follow-ups promised to the user
 - Offer the user the same kind of easy-to-read breakdown for performance round 2 (PERF.md section 8)
