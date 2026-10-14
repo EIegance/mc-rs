@@ -26,6 +26,9 @@ ticks>, `compare_estates` every tick.
 ## May panic as not ported
 <explicit list>
 
+## Live / scripted play checks (if any)
+Never on random generated terrain. Use a pre-built flat world (`tools/screens/build_world.py`) with fixed coordinates and facings, and give every server under test the same fresh copy each run. A failure caused by the setup (an unreachable block, a wrong standing spot) is a harness bug, not a divergence.
+
 ## Files you own
 <list>; do not touch docs/.
 
