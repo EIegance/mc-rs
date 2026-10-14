@@ -131,7 +131,8 @@ impl World {
             w.bat_server_tick_ai(base, living, &mut b.roosting, &mut b.hang_pos);
         });
         self.living_tick_rest(&mut b.base, &mut b.living, Some(&mut b.mob));
-        // MobEntity.tick: the leash (none). BatEntity.tick:
+        // MobEntity.tick: the leash. BatEntity.tick:
+        self.bat_update_leash_status(b);
         if b.roosting {
             b.base.velocity_x = 0.0;
             b.base.velocity_y = 0.0;
@@ -2215,6 +2216,7 @@ impl World {
             // EnderDragonEntity.mobTick replaces LivingEntity's whole update
             self.dragon_mob_tick(c);
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+            self.path_mob_update_leash_status(c);
             return;
         }
         let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, pigman, ghast, blaze, tame, vil, silverfish_delay, witch, .. } = c;
@@ -2270,26 +2272,31 @@ impl World {
                 self.snow_golem_mob_tick(c);
             }
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+            self.path_mob_update_leash_status(c);
             return;
         }
         if kind == MobKind::Squid {
             self.squid_mob_tick(&mut c.base, &mut c.living, &mut c.squid);
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+            self.path_mob_update_leash_status(c);
             return;
         }
         if kind == MobKind::Ghast {
             // (a MobEntity, not a MonsterEntity: peaceful is handled in aiTick)
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+            self.path_mob_update_leash_status(c);
             return;
         }
         if matches!(kind, MobKind::Slime | MobKind::MagmaCube) {
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+            self.path_mob_update_leash_status(c);
             let (b, l, s) = (&mut c.base, &mut c.living, &c.slime);
             self.slime_landing(b, l, s, slime_was_on_ground);
             return;
         }
         if matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Enderman | MobKind::Blaze) {
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+            self.path_mob_update_leash_status(c);
             // MonsterEntity.tick: peaceful removes monsters
             if self.difficulty == 0 {
                 c.base.removed = true;
@@ -2360,6 +2367,7 @@ impl World {
             assert!(c.lay_egg_cooldown > 0, "a chicken laying an egg is not ported");
         }
         self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
+        self.path_mob_update_leash_status(c);
         if c.kind == MobKind::Wolf {
             self.wolf_tick_tail(&mut c.base, &mut c.living, &mut c.tame);
         }

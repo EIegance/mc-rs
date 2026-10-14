@@ -236,7 +236,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
     // the flags byte: on fire (0), sneaking (1), sprinting (3), using an item (4)
     let mut v = vec![(0, Byte((b.fire_flag as i8) | (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3 | (b.using_item as i8) << 4 | (b.invisible as i8) << 5))];
     let living = |l: &mc_core::entity::LivingBase| [(1, Short(l.breath as i16)), (7, Int(l.potion_color)), (8, Byte(l.potion_ambient as i8)), (9, Byte(l.stuck_arrows as i8)), (6, Float(l.health))];
-    let mob = [(11, Byte(0)), (10, Str(mc_net::JString::new()))];
+    let mob = |l: &mc_core::entity::LivingBase| [(11, Byte(l.custom_name_visible as i8)), (10, Str(l.custom_name.clone()))];
     match e {
         Entity::Player(p) => {
             v.extend(living(&p.living));
@@ -262,12 +262,12 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
         }
         Entity::Bat(b) => {
             v.extend(living(&b.living));
-            v.extend(mob);
+            v.extend(mob(&b.living));
             v.push((16, Byte(b.roosting as i8)));
         }
         Entity::PathMob(c) => {
             v.extend(living(&c.living));
-            v.extend(mob);
+            v.extend(mob(&c.living));
             match c.kind {
                 K::Pig => {
                     let saddled = matches!(c.living.loot, Loot::Pig { saddled: true });
@@ -764,6 +764,12 @@ impl Net {
                 let tick = self.ticks;
                 self.send(idx, tick, &AttachEntity { r#type: 0, id: nid, attachedId: vehicle.unwrap_or(-1) });
             }
+            EntityEvent::Leash { entity, holder } => {
+                // MobEntity.attachLeash / detachLeash: EntityMap.sendPacket(mob, AttachEntityPacket(1, mob, holder))
+                if matches!(self.entity_map.entities.get(&entity), Some(Some(_))) {
+                    self.tracker_send(entity, &AttachEntity { r#type: 1, id: entity, attachedId: holder.unwrap_or(-1) });
+                }
+            }
             EntityEvent::Animation { entity, action } => {
                 let pkt = EntityAnimation { id: entity, action };
                 if matches!(self.entity_map.entities.get(&entity), Some(Some(_))) {
@@ -1076,6 +1082,12 @@ impl Net {
                     let vn = Self::vehicle_network_id(world, v);
                     self.send(pidx, tick, &AttachEntity { r#type: 0, id: nid, attachedId: vn });
                 }
+                // a leashed mob is tied to its holder for the new viewer
+                if let Some(l) = living_of(&world.entity_map[&eid]) {
+                    if l.leash_holder.is_some() {
+                        self.send(pidx, tick, &AttachEntity { r#type: 1, id: nid, attachedId: l.leash_holder_nid });
+                    }
+                }
                 // the equipment of a living entity (players: the held item and the armour; mobs: what they hold and wear)
                 let eq: Vec<(usize, NetItem)> = match &world.entity_map[&eid] {
                     Entity::Player(pl) => (0..5).filter_map(|i| pl.equipment(i).map(|s| (i, net_item(s)))).collect(),
@@ -1178,6 +1190,13 @@ impl Net {
                     facing: h.dir,
                     motive: js(mc_core::entity::MOTIVES[motive.expect("a motive")].0),
                 }),
+                mc_core::entity::HangingKind::LeashKnot => {
+                    let mut p = add(77, 0);
+                    p.x = h.block_x.wrapping_mul(32);
+                    p.y = h.block_y.wrapping_mul(32);
+                    p.z = h.block_z.wrapping_mul(32);
+                    Box::new(p)
+                }
                 mc_core::entity::HangingKind::ItemFrame { .. } => {
                     let mut p = add(71, h.dir);
                     p.x = h.block_x.wrapping_mul(32);

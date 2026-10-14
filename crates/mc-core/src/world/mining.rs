@@ -462,7 +462,7 @@ impl World {
     /// Whether `block_use` at this position needs the player entity (the blocks that read or change it).
     pub fn block_use_needs_player(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
-        id > 0 && matches!(crate::block::by_id(id).map(|b| b.class), Some("CakeBlock" | "FlowerPotBlock" | "BedBlock" | "TntBlock" | "CauldronBlock"))
+        id > 0 && matches!(crate::block::by_id(id).map(|b| b.class), Some("CakeBlock" | "FlowerPotBlock" | "BedBlock" | "TntBlock" | "CauldronBlock" | "FenceBlock"))
     }
 
     /// `Block.BY_ID[id].use(...)` for a block that is right-clicked by the player with network id `nid` and yaw `yaw`:
@@ -595,9 +595,10 @@ impl World {
                 return if self.ender_chest_use(x, y, z) { BlockUse::OpenEnderChest(x, y, z) } else { BlockUse::Used };
             }
             if b.class == "FenceBlock" {
-                // FenceBlock.use -> LeadItem.attachLead: the knot there is only looked up (never made), and no mob within 7
-                // is leashed to the player (leashes are not ported, so no mob can be): false
-                return BlockUse::Nothing;
+                // FenceBlock.use -> LeadItem.attachLead: the mobs the player leads within 7 blocks are tied to the knot (made if
+                // there is none); true if there was one
+                let used = self.lead_attach(player.expect("the player (block_use_needs_player)"), x, y, z);
+                return if used { BlockUse::Used } else { BlockUse::Nothing };
             }
             if USABLE.contains(&b.class) {
                 panic!("using a {} is not ported", b.class);
@@ -1292,6 +1293,8 @@ impl World {
             331 => return self.redstone_item_use_on(p, stack, x, y, z, face),
             351 => return self.dye_item_use_on(p, stack, x, y, z, face),
             259 => return self.flint_and_steel_use_on(p, stack, x, y, z, face),
+            // LeadItem.useOn
+            420 => return self.lead_item_use_on(p, x, y, z),
             381 => return self.ender_eye_use_on(p, stack, x, y, z, face),
             328 | 342 => return self.minecart_item_use_on(stack, x, y, z),
             321 | 389 => return self.decoration_item_use_on(p, stack, x, y, z, face),

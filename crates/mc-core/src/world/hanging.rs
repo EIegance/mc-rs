@@ -18,6 +18,10 @@ impl World {
 
     /// `DecorationEntity.canSurvive()` for `h`, which is the world's entity `mover` (None: it is not in the world yet).
     pub(super) fn hanging_can_survive(&mut self, h: &HangingEntity, mover: Option<u64>) -> bool {
+        // LeadKnotEntity.canSurvive: a fence (render type 11) on its block
+        if matches!(h.kind, HangingKind::LeashKnot) {
+            return matches!(self.get_block(h.block_x, h.block_y, h.block_z), 85 | 113);
+        }
         if !self.get_collisions_as(mover, Some(0), &h.base.shape).is_empty() {
             return false;
         }
@@ -93,6 +97,8 @@ impl World {
     pub(super) fn hanging_on_attack(&mut self, h: &mut HangingEntity, attacker_creative: Option<bool>) {
         let base = h.base.clone();
         match &mut h.kind {
+            // LeadKnotEntity.onAttack: nothing
+            HangingKind::LeashKnot => {}
             HangingKind::Painting { .. } => {
                 if attacker_creative == Some(true) {
                     return;
@@ -129,8 +135,13 @@ impl World {
 
     /// `ItemFrameEntity.interact(player)` through `PlayerEntity.interact`: an empty frame takes the held item (one of it), a full one turns by a quarter. True (a painting: false).
     pub(super) fn hanging_interact(&mut self, p: &mut PlayerEntity, target: u64) {
+        if matches!(self.entity_map.get(&target), Some(Entity::Hanging(h)) if matches!(h.kind, HangingKind::LeashKnot)) {
+            self.knot_interact(p, target);
+            return;
+        }
         let Some(Entity::Hanging(h)) = self.entity_map.get_mut(&target) else { unreachable!("a hanging entity") };
         let empty = match &h.kind {
+            HangingKind::LeashKnot => unreachable!("a knot"),
             HangingKind::ItemFrame { item, .. } => item.is_none(),
             HangingKind::Painting { .. } => return,
         };

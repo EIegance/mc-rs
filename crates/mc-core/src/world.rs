@@ -42,6 +42,9 @@ pub mod storage;
 pub mod mining;
 pub mod chests;
 mod explosion;
+mod ray_shapes;
+mod leash;
+mod mob_items;
 mod tools;
 mod hoppers;
 mod dispense;
@@ -289,6 +292,9 @@ pub enum EntityEvent {
     /// `ServerPlayerEntity.startRiding`: an `AttachEntityPacket(0, player, vehicle)` to the player itself (`vehicle`: the
     /// vehicle's network id, none: -1).
     Attach { player: u64, vehicle: Option<i32> },
+    /// `MobEntity.attachLeash / detachLeash`: an `AttachEntityPacket(1, mob, holder)` to the mob's trackers (`holder`: the
+    /// holder's network id; none: let go).
+    Leash { entity: i32, holder: Option<i32> },
     /// `ServerPlayerEntity.setMenu(playerMenu)` (a cauldron filling a bottle): the player's own menu is sent as it was
     /// (the oldest entry of [`World::menu_snapshots`]).
     PlayerMenuContents { player: u64 },
