@@ -12,9 +12,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - **Remove a worktree** only after running `cmd //c rmdir` on every `worktree.py` LINKS junction (oracle/golden, vendor-private, reference, tools/rust, tools/jdk, tools/bin) and checking that none are left.
 - **Never drop a slice.** A WIP or parked branch stays listed until it is merged or abandoned (with a reason).
 
-## PAUSE POINT REACHED (2026-10-14, c0dc151 verified + pushed). Nothing in flight. Resume only when the user says so.
-## PAUSE REQUESTED (user, 2026-10-14 ~16:30 UTC)
-Start NO new slices or agents. Let the agents in flight finish (D203, D204, performance round 4; no rush), merge and verify them, write the promised round 4 report with a Sonnet (user: cheaper; the one allowed new agent), then stop at a clean pause point so the user can test and restart the PC. Resume only when the user says so.
+## Resumed 2026-10-14 20:03 UTC after the user's play test (pause lifted)
 
 ## In flight
 | slice | agent | branch | state |
@@ -59,6 +57,30 @@ Start NO new slices or agents. Let the agents in flight finish (D203, D204, perf
 - DONE: performance round 4 report https://claude.ai/artifact/JuWG2YKStyZAv7WhE7Xk2Y
 - DONE 16:15 UTC: overnight report https://claude.ai/artifact/Q6qz7LA4QC7wkHC2gNH1be ; test build from 02d62d6 (release mc-client / mc-launcher / mc_serve). Rebuild after D202 and D203 merge and tell the user.
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
+
+## User play-test report, 2026-10-14 ~20:00 UTC (every item tracked here until done)
+Goal: the user tests with a friend tonight, so important commands, fewer simulation panics, and the items below first. Later: a private build for the friend and server hosting with simple port forwarding.
+- [P1] Client performance: bad frametime / stutter, low average fps vs vanilla; smooths out after a while but is bad again after a settings change or dimension change; world creation / loading much slower than vanilla
+- [P2] Lighting: natural overhangs left as black unlit shadows (vanilla has some of this, ours is much worse)
+- [P3] Menus (inventory, trade) partly pause the game (movement frozen, water still flows); vanilla only pauses on Esc in single player. The Esc pause makes the body / screen shake fast
+- [P4] Sleeping: x-ray plus the time-freeze pause glitch, so you never wake
+- [P5] Sounds: block placing and many others missing
+- [P6] F3 like vanilla, plus a separate debug overlay toggle (fps, frametime, tps, diagnostics)
+- [P7] Falling sand rendered darkened (vanilla: normal brightness)
+- [P8] No item pickup; Q doesn't drop the held item; xp orbs not absorbed in creative; pick block (middle click) missing
+- [P9] Selection boxes: vines, end portal frame, torch, connected panes / iron bars, cake, tripwire hooks show full-block outlines
+- [P10] Eye of ender in frames always faces N/S instead of the player's direction; tripwire hooks only place facing south and float when connected in other directions
+- [P11] The Nether has no mob population; standing in a nether portal suffocates you
+- [P12] Hotbar slots sometimes stretch / shake their item (maybe after crossing dimensions)
+- [P13] Night vision does nothing
+- [P14] Throwables (xp bottles, potions, pearls, snowballs) fly too far / wrong arc; projectiles and arrows have no interpolation (choppy)
+- [P15] Pistons pushing: the moving block derenders and flashes instead of an interpolated moving-block render
+- [P16] No F5 camera modes; no player model in the inventory
+- [P17] Commands for testing (give / tp / gamemode / time / weather / kill / effect / enchant / xp / gamerule / difficulty / spawnpoint / clear / toggledownfall ...); fewer simulation panics (e.g. a mob entering a minecart)
+- [P18] Background FPS cap ON by default for agent-run test clients (30 fps is enough)
+- [note, low priority] Minecart stress edge cases: mostly vanilla-like (even some of its bugginess); improve edge cases later
+- [keep] Dimension crossing is instant with no "loading terrain" screen: the user likes it, don't change it for now
+- [later] A private build for a friend, plus server hosting with simple port forwarding
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
 - Live play: the item-scatter pins (pin_after_notify, item branch) make drops scatter the same way every session (D204)
