@@ -58,6 +58,64 @@ const VIEW_CHUNKS: i32 = 8;
 /// Milliseconds per tick spent re-meshing changed sections.
 const MESH_BUDGET_MS: u128 = 12;
 
+/// The performance layer's meshing scheduler (PERF.md, round 3): how many `compileChunks` calls `compile_dirty` merges
+/// into one parallel group. It tracks the measured wall time per call (an exponential average over groups, kept across
+/// frames) and picks the group so that its predicted wall time fits what is left of the frame's budget. Idle cores make
+/// calls cheap and the group grows to the number of workers; a busy machine makes them dear and the group shrinks to one
+/// call, so a frame never overshoots the budget by a whole `workers`-call group. Which sections are picked, and in
+/// which order, does not depend on it (`take_next` reads the dirty list, the visibility and the distances only).
+mod mesh_sched {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Average wall milliseconds per merged call; 0 = not measured yet.
+        static MS_PER_CALL: Cell<f64> = const { Cell::new(0.0) };
+    }
+
+    pub fn group_for(remaining_ms: f64, max_group: usize) -> usize {
+        if max_group <= 1 {
+            return 1;
+        }
+        // `MC_MESH_SCHED=fixed`: round 2's fixed group of `workers` calls (for A/B runs)
+        static FIXED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *FIXED.get_or_init(|| std::env::var("MC_MESH_SCHED").is_ok_and(|v| v == "fixed")) {
+            return max_group;
+        }
+        let per = MS_PER_CALL.get();
+        if per <= 0.0 {
+            return 1;
+        }
+        ((remaining_ms / per).floor().max(0.0) as usize).clamp(1, max_group)
+    }
+
+    pub fn observe(calls: usize, wall_ms: f64) {
+        let per = wall_ms / calls.max(1) as f64;
+        let old = MS_PER_CALL.get();
+        MS_PER_CALL.set(if old <= 0.0 { per } else { 0.6 * old + 0.4 * per });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn group_follows_the_measured_cost() {
+            assert_eq!(group_for(12.0, 8), 1, "nothing measured yet");
+            assert_eq!(group_for(12.0, 1), 1);
+            observe(2, 1.0); // 0.5 ms a call
+            assert_eq!(group_for(12.0, 8), 8, "cheap calls: the full group");
+            assert_eq!(group_for(2.0, 8), 4);
+            assert_eq!(group_for(-3.0, 8), 1, "over budget: still one call");
+            for _ in 0..30 {
+                observe(1, 9.0); // a busy machine
+            }
+            assert_eq!(group_for(12.0, 8), 1, "dear calls: a single call");
+            assert_eq!(group_for(40.0, 8), 4);
+            MS_PER_CALL.set(0.0);
+        }
+    }
+}
+
 /// `Facings` offsets by face: down, up, north (-z), south (+z), west (-x), east (+x).
 const FACE: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
 
@@ -1815,11 +1873,16 @@ impl Game {
         // list, the visibility and the distances). The budget is checked after the group instead of after each call,
         // so a frame may get more sections ready than inline (documented in PERF.md, round 2).
         #[cfg(feature = "perf-layer")]
-        let group = if mc_core::perf::config().enabled { mc_core::perf::config().workers.max(2) } else { 1 };
+        let max_group = if mc_core::perf::config().enabled { mc_core::perf::config().workers.max(2) } else { 1 };
         #[cfg(not(feature = "perf-layer"))]
-        let group = 1;
+        let max_group = 1;
         loop {
+            // the load-aware scheduler (perf-layer, PERF.md round 3): how many `compileChunks` calls to merge, from the
+            // measured wall time of a call (including the other cores being busy), so that a group fits what is left
+            // of the frame's budget instead of always being `workers` calls long
+            let group = if all { max_group } else { mesh_sched::group_for(MESH_BUDGET_MS as f64 - start.elapsed().as_secs_f64() * 1000.0, max_group) };
             let (mut take, mut done) = self.mesh.take_next(self.pos, false);
+            let mut calls = 1;
             for _ in 1..group {
                 if done {
                     break;
@@ -1827,8 +1890,10 @@ impl Game {
                 let (more, d) = self.mesh.take_next(self.pos, false);
                 take.extend(more);
                 done = d;
+                calls += 1;
             }
             if !take.is_empty() {
+                let started = std::time::Instant::now();
                 let w = self.world.as_ref().unwrap();
                 let meshed = render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, &take);
                 crate::frame_log::count("#sections", take.len() as u64);
@@ -1839,6 +1904,7 @@ impl Game {
                     }
                     self.renderer.replace(key, mesh.as_ref());
                 }
+                mesh_sched::observe(calls, started.elapsed().as_secs_f64() * 1000.0);
             }
             if done || (!all && start.elapsed().as_millis() >= MESH_BUDGET_MS) {
                 break;
@@ -3453,7 +3519,13 @@ impl Game {
             crate::entity_render::end();
             return;
         };
-        let culling = unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0;
+        // Face culling is on here: `render_world` enables it before the sky, and the only code between that and this
+        // call that switches it (the clouds, both paths) enables it again at its end; `render_pass` and the fog and
+        // lighting calls never touch it. `glIsEnabled` is a driver sync point (it waited for the terrain's draw calls:
+        // about 17 % of a flying frame, PERF.md round 3), so the state is no longer queried. Debug builds still check.
+        let culling = true;
+        #[cfg(debug_assertions)]
+        debug_assert!(unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0, "render_entities: face culling should be on");
         crate::entity_render::begin();
         // a server game: the entities the server told about (interpolated between its packets)
         if let Some(r) = self.remote.as_ref() {

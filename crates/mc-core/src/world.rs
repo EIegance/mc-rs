@@ -34,6 +34,7 @@ mod zombies;
 mod drops;
 mod entities;
 mod chunk_cache;
+mod chunk_lookup;
 mod players;
 mod walk;
 pub use walk::{PlayerTravel, WalkClient, WalkInput, WalkKeys};
@@ -333,7 +334,7 @@ pub fn chunk_pos_to_long(x: i32, z: i32) -> i64 {
 }
 
 pub struct World {
-    chunks: crate::pos_hash::ChunkMap<Chunk>,
+    chunks: chunk_lookup::ChunkLookup,
     /// `ServerChunkCache.chunks`: the loaded chunks in the order they were added (`unloadAllChunks` walks it).
     chunk_list: Vec<(i32, i32)>,
     /// `!dimension.noSky`.
@@ -1102,7 +1103,7 @@ impl World {
 
     /// Every chunk in memory, by chunk position.
     pub fn chunk_map(&self) -> &crate::pos_hash::ChunkMap<Chunk> {
-        &self.chunks
+        self.chunks.map()
     }
 
     /// Whether `set_block_with_metadata` can place this block id (its callbacks are ported or verified no-ops).

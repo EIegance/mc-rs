@@ -456,3 +456,66 @@ behind the flag.
 5. **Write-behind of region *files*.** `flush` still writes whole files on the tick thread at each autosave.
 6. **Per-connection packet encoding and CFB8 on threads**, for many players (#12).
 7. **Population** stays serial (53 % of gen). This is inherent (section 4).
+
+## 9. Round 3 (2026-10-14): noise, a chunk-address cache, the client's model parts, a meshing scheduler
+
+Order of work: the ranked list of 8.7. Method as in 8.1 (probe digest, `stress.py`, `MC_FRAME_LOG`, interleaved runs).
+The machine had 60-100 % load from other agents during every measurement below; where a number is a minimum it is the
+quietest of the interleaved runs.
+
+### 9.1 Changes
+
+| commit | change | why it is the same |
+|---|---|---|
+| c178bcc | **Branch-free Perlin gradients** (`noise.rs`). `grad2` / `grad3` selected their operands with hash-dependent `if` chains, which mispredicted about half the time. Now a 16-entry table gives the operand index and a sign-bit xor replaces `-u`. | Same operands, same operations, same order: `-u` is a sign-bit flip, also for zeros and NaN. `noise_tests.rs` keeps the old branchy code as the oracle: every hash against specials (signed zeros, inf, NaN, denormals), and `add` over 6000 random cases (seeds, positions, sizes, scales; the real 5x33x5 and 16x1x16 shapes) = more than 1 M samples, compared as bits. |
+| 3beee9b | **`ChunkLookup`** (`world/chunk_lookup.rs`): `World.chunks` is wrapped; a 64-slot direct-mapped cache (cx&7, cz&7) holds the address of the chunk last seen in each slot. `get` / `contains_key` / `get_mut` check the slot first. `insert` / `remove` clear it. | Lookups only: the map, its insertion order and its removals are untouched, so no iteration order can change. A slot holds an address inside the map's table; a table moves its elements only on a structural change, and the only ones are `insert` / `remove`, which clear every slot. `chunk_map()` still returns the plain map. Debug builds (the `checked` profile) verify every hit against the map. A 200 k-operation random test compares it with a `HashMap`. The `get_mut` path casts the cached address to `*mut` (it was taken from a shared borrow of the map): not formally sound under Stacked Borrows, harmless in practice because the address travels through a `Cell`, but worth knowing. |
+| af75252 | **Client: no `glIsEnabled(CULL_FACE)` in `render_entities`.** It is a driver sync point (16 % of the samples of a flying frame sat in it). | Face culling is on there: `render_world` enables it, both cloud paths re-enable it, nothing between touches it. An always-on assert over `screens.py all` (85 scenes) and a sandbox fly run never fired; a debug assertion stays. |
+| bed90ee | **Client: entity model parts as display lists** (`ModelPart.compile`). `Part::call_list` issued about 66 immediate-mode GL calls per box per frame. It now compiles the box into a list on first use (per scale) and calls it. | The list holds the same commands in the same order, so it draws, and leaves the current normal and texture coordinate, exactly as before. |
+| 070cea2 | **Meshing scheduler (perf-layer only).** `compile_dirty` merged a fixed `workers` calls per parallel group. The group now follows the measured wall time per call (exponential average kept across frames) and is chosen to fit what is left of the 12 ms budget. `MC_MESH_SCHED=fixed` restores the old group. | The picks and their order come from `take_next` and do not depend on the group size. Behind the flag, as the grouping itself. |
+
+### 9.2 Proof
+
+- testpar at 070cea2: release **486 passed, 0 failed**; checked **486 passed, 0 failed**; release with
+  `--features mc-server/perf-layer --features client/perf-layer` **489 passed, 0 failed** (3 more tests: the noise
+  tests, the cache test... and the scheduler test, which only builds with the client feature).
+- Probe: region files (NBT and raw sectors) and per-tick digests identical to main's in 9 runs: the faithful core
+  twice, and the layer with off, w1, w2, w8, w16, w2j7, w4j9.
+- Screens: **85 of 85 at 0.000 %** after the display lists (default build) and with `MCR_CLIENT_FEATURES=perf-layer`
+  after the scheduler. The 122-entity benchmark scene is byte-identical before and after.
+
+### 9.3 Gains (CPU s of the tick thread, A = main before round 3, F = round 3, interleaved, 4 rounds)
+
+| phase | A | F | quietest run, A -> F |
+|---|---|---|---|
+| gen (625 chunks) | 3.63 [1.83-3.75] | 2.08 [1.17-2.58] | 1.83 -> 1.17 (**1.56x**) |
+| fly | 19.78 [10.60-19.92] | 12.86 [8.49-16.75] | 10.60 -> 8.49 (1.25x) |
+| back, busy, save | no difference beyond noise | | |
+
+A 12-run gen-only series (load 8-20 %) gives the split: A 1.95 [1.81-3.33] -> noise only 1.41 [1.32-2.11] ->
+noise + cache 1.18 [1.16-1.26] (**1.65x** altogether). The gen profile after the changes: `ImprovedNoise::add` fell
+from 35 % to 13 % of self time (3x faster in the unit benchmark on the terrain call shape), and the chunk lookups
+(`is_chunk_loaded_at`, hash probing) from about 20 % to about 8 %. Fly gains less because zlib is now 40 % of it
+(`longest_match` 22 %, `deflate_slow` 13 %, mostly the per-byte `INSERT_STRING` in long matches).
+
+Client: the entity cost in the 122-entity scene was 0.9 ms a frame on a quiet machine (the display-list change
+removes ~66 calls per box; with the GPU shared by other agents the timer showed 4.9 -> 4.3 ms median, +-10 %, so this
+is an indication, not a measurement). Removing `glIsEnabled` moved the driver wait to a later call (the world span as a
+whole did not shrink on this machine); it is kept because the query was redundant and it lets the CPU run ahead.
+Scheduler, fly under load (4 interleaved pairs, frames after the first 40): frames over 20 ms 218 [182-463] -> 172
+[87-387], p99 frame 29.6 [26-152] -> 28.5 [22-41] ms, but sections meshed 13.0 k [7.2-14.0] -> 9.7 k [7.8-11.8]: it
+keeps the budget and pays for it in throughput. Indicative only.
+
+### 9.4 Not done, and why
+
+- **SIMD noise.** After the branch-free gradients `add` is 13 % of gen and 5 % of fly. A lane-per-`iy` version needs
+  gathers for the permutation table and a select for vanilla's "reuse the old corner values while `py` is unchanged"
+  quirk (the reused values use the *old* `dy`); the gain left is about 3 % of fly. Not worth the risk. If it is ever
+  done, the same bit-exact test (`noise_tests.rs`) applies.
+- **zlib** (40 % of fly): a faster `longest_match` / `INSERT_STRING` with the same output means patching the vendored
+  C of `libz-sys` (word-wise compare, bulk hash insertion for runs). Output-identical in principle, but it is a C
+  change with a large blast radius for about 5-10 % of fly.
+- **Entity rendering beyond the display lists.** The remaining cost is the vanilla call sequence (`Lighting`, matrices,
+  the tesselator draws of items and shadows); `glGetFloatv` in the frustum (`cull`, 0.3-0.6 ms) is a sync point too,
+  but replacing it needs the driver's exact matrices, and the cull flags decide the compile order (D181).
+- **Tick buckets** (`ticks_by_chunk`) as hash maps by tick id: saves about half of `insert_tick` (2-3 % of gen).
+- **NBT key allocation** (`JString::from`, `drop` of compounds: about 6 % of fly) and **a persistent meshing pool**.
