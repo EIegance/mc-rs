@@ -1,6 +1,6 @@
 # PERF.md - where the port spends its time, and how it could run much faster without changing what it does
 
-Status: study, 2026-10-13. Parity is the first rule (CLAUDE.md). Each optimisation below is judged by one question:
+Status: round 1 study 2026-10-13; round 2 (core changes, the performance layer, the client) 2026-10-14, section 8. Parity is the first rule (CLAUDE.md). Each optimisation below is judged by one question:
 can it change the world, a `Random` draw, the tick order, a packet, a saved file or a pixel? The large speed-ups
 belong to a separate, later **performance layer**. They are not built into the faithful core now. Two mechanical,
 order-preserving fixes were found that make a large difference, and they are in the core already (section 5).
@@ -239,3 +239,218 @@ order, approximated mechanics). None of them reproduces a vanilla `Random` strea
 that rules out most "parallelise the tick" ideas for us. What does transfer: moving chunks between threads instead of
 locking them, stage/radius dependency graphs for the pure part of generation, async IO with a write-behind cache,
 compression off the main thread, and a stress client.
+
+## 8. Round 2 (2026-10-14): a faster core, the performance layer, the client
+
+Round 2 put candidates #1 to #11 of section 3 into practice. The mechanical, order-preserving ones went into the core.
+The work-anywhere ones went into the performance layer, behind the cargo feature `perf-layer`, which is off by
+default.
+
+### 8.1 Method additions
+
+- **Probe digest.** `perf_probe --digest` writes `digest.txt`, one line per tick. Each line has the hash of every
+  byte sent to the client that tick, `World.random`'s seed, the entity count, the pending-tick count and the
+  loaded-chunk count. Two runs are identical only when their digests are identical and their region files are
+  identical.
+- **Region and digest comparison.** `crates/mc-server/examples/perf_probe/stress.py EXE OUT REF CONFIG...` runs the
+  probe once per layer configuration (`off`, `w<N>`, `w<N>j<SEED>`) and compares each run with a reference run. It
+  compares the decompressed chunk NBT, as `regcmp.py` does. It also compares the **raw stored sectors**: the location
+  table and the compressed bytes. So the bytes zlib produced and the sector allocation are covered too. Only the
+  timestamp table is ignored, because it holds wall-clock times. Last, it compares the per-tick digest. The runs in
+  this section used the same check through a scratchpad script (`cmpruns.py`).
+- **Client.** `MC_FRAME_LOG=<file>` gives the main thread's CPU time per frame, split by span. The spans are ticks,
+  simulate, remesh, world, cull, terrain, entities, particles, gui and swap. The log also counts the sections meshed
+  and reports the CPU and wall time of `compile_all` at load. `MC_PROFILE=<dir>` (client feature `perf-probe`, off by
+  default) runs the probe's sampler on the main thread. `MC_SANDBOX_PLAY=fly[:speed]` makes the creative body fly
+  east through new terrain from tick 20.
+- **Load.** Other agents kept the 32-core machine at 60-100 % load for most of the session. Every A/B below is
+  interleaved, with three runs per variant. Each cell gives the median and the [min-max] of the CPU seconds. Where
+  the load varied, the round with the lowest load is quoted separately. **A difference under ~30 % is not
+  significant here.**
+
+### 8.2 Core changes (all in the faithful core, no feature)
+
+| commit | change | why it is the same |
+|---|---|---|
+| 630aadc | `mc_core::pos_hash`: a fmix64 hasher for `World.chunks`, `assumed_loaded`, `entity_sections`, `saved_chunks` / `saved_entities` / `foreign_entities`, `ticks_at`, the tick index, the region cache, the server's chunk holders. The client names the map as `ChunkMap`. `chunk_at` / `loaded_mut` drop one lookup. | These maps used `RandomState`, so their iteration order was already random per run, and no golden could depend on it. Their iteration sites are order-independent or sorted. |
+| 23a5b93 | `do_scheduled_ticks`: `first()` + `pop_first()` replace `iter().next()` + `remove`. The list of this tick's ticks is a `VecDeque` popped from the front, where it was a `Vec` with `remove(0)`. A chunk read from a region moves `Level` out instead of cloning it. | The same elements are taken in the same order. `willTickThisTick` sees the same rest. The `Entities` key is replaced in place, so the compound's order is unchanged. |
+| 85bcc9d | `get_block`, `get_block_metadata`, `has_sky_access`, `get_light`, `get_height` and `set_light` look the chunk up once. | A missing chunk still loads or generates (`getChunkAt`). A chunk that is only assumed loaded still panics. |
+| dd1e3e6 | `Chunk::load_level` takes `Level` by value. `createChunkFromNbt` moves the arrays into the chunk (height map, sections, the section arrays, biomes, tile entities). | It reads the same values, and its checks and errors come in the same order. The relocated-chunk path hands its ticks over twice, as before. |
+| cc8e96c | `ticks_by_chunk`: the pending ticks are also kept in buckets by (x >> 4, z >> 4). A chunk save merges 4 buckets instead of filtering the whole set. This replaces the index pass that `chunk_cache_tick` made on every tick (round-1 candidate #9). | The set changes at exactly two places, and both update the buckets. The result is sorted back into the set's order. `checked` builds assert that it equals the full filter. A tick with \|priority\| >= 2^30 turns the buckets off: `priority - other.priority` could wrap there, so the order might not be total. The world then falls back to the old paths. |
+
+**Proof.**
+- Full `testpar` (release + checked) passed on every core commit, each time on a snapshot worktree: 924 passed,
+  0 failed (23a5b93, 85bcc9d, 4c402ab, ac14000).
+- Screens: 85 / 85 scenes at 0.000 % after the hasher (the client type change) and again after the client changes
+  of 8.4.
+- Regions: the probe's six phases write 2158 chunks. Their region files (NBT and raw sectors) and their per-tick
+  digests are identical in 18 runs across 6 binaries: A ×6, B1 ×3, C ×3, F ×3, D2 and E (`ab-r1`, `ab-m1`, `f1`).
+
+**Gains** (A = main before round 2, F = all core changes; interleaved; CPU s, median [min-max]):
+
+| phase | A | F | ratio | quiet round (load 1-3 %): A3 -> F3 |
+|---|---|---|---|---|
+| gen (625 chunks) | 5.24 [4.74-9.80] | 2.00 [1.75-2.12] | **2.6x** | 4.74 -> 1.75 (2.7x) |
+| fly (400 ticks) | 38.5 [33.8-44.2] | 15.2 [11.9-22.1] | **2.5x** | 38.5 -> 11.9 (3.2x) |
+| back (401 ticks) | 15.9 [13.4-23.7] | 11.4 [7.9-24.5] | 1.4x | 15.9 -> 7.9 (2.0x) |
+| save (866 chunks) | 1.22 [0.86-1.68] | 0.78 [0.78-1.36] | 1.6x | 1.22 -> 0.78 |
+| busy (1200 ticks) | 11.2 [10.7-21.0] | 10.8 [5.8-16.1] | (noise) | 10.7 -> 5.8 (1.8x) |
+
+The hasher alone, measured in this session (`ab-r1`, A against B1): gen 8.05 -> 3.03 s, fly 41.7 -> 21.1 s.
+
+After the core changes, the fly profile (C) is: chunk loading 37 %, **zlib 27 %** (region writes and chunk
+packets), population 18 % and lighting. In gen, raw terrain is 38 %: `ImprovedNoise::add` alone is 25 % self time,
+population 53 %, and chunk lookups (`chunk_at` + `is_chunk_loaded_at`) 23 % self time. That 23 % is now cache
+misses, not hashing. These shares are what the layer takes off the tick thread.
+
+### 8.3 The performance layer (`--features perf-layer`, mc-core / mc-server / client)
+
+**Principle** (D190): pure work runs anywhere. What the game observes is committed on the tick thread, at the
+vanilla moment, in vanilla order. Each result is used only where it equals what the core would have computed
+inline.
+
+**Runtime switches.**
+- `MC_PERF_LAYER=0`: off (the layer is on when the feature is built in).
+- `MC_PERF_WORKERS=N`: workers per pool (default: half the logical CPUs, 1-8).
+- `MC_PERF_JITTER=SEED`: every worker sleeps a random 0-2 ms before and after each job. On Windows a sleep lasts at
+  least one 15.6 ms timer tick, so the jitter is coarse.
+
+**The pool** (`mc_core::perf::pool`). Workers own their state and are keyed by job.
+- `take(k)` hands over a finished result or waits for a running job.
+- A job that is still queued is withdrawn, and the caller computes inline.
+- A job that panics gives no result, so the tick thread computes it and panics at the vanilla moment.
+- Nothing in the pool draws a game `Random`, assigns an id or touches the identity hashes.
+
+**The seams**:
+
+| component | seam (file) | what moves off the tick thread | what stays, and why it is the same |
+|---|---|---|---|
+| Terrain | `World::load_chunk` -> `ChunkSource.terrain` (`perf/terrain.rs`) | `OverworldGenerator::generate` and `World::chunk_from_raw` (`from_blocks`, biomes, `populateHeightMap`: height map and sky light). Each worker has its own `OverworldGenerator::new(seed, type)`. | `generate` is a function of (seed, type, cx, cz). It reseeds the generator `Random` first. The worker returns that Random's state after `generate`, and the tick thread copies it into the world's generator, because population shares it (a cascade reseeds it mid-population). Structure scans (`World.random` reseeds), `load_order` / `cascades`, the insert and population stay inline. Overworld only. |
+| Predictions | `World::prefetch_around` / `prefetch_chunks` (`world/prefetch.rs`); called by `prepare_spawn_area` (the area and its ring), `chunk_map_add_player` / `chunk_map_move_player` (the view square + 2) and the client's `simulate` | read-only filters: not loaded, not saved, not in the region header | A wrong prediction wastes a worker's time and changes nothing else. Unused results are evicted (cap 1024). |
+| Region read-ahead | `RegionStorage::read` / `read_ahead` (`perf/region_io.rs`) | `ChunkStream::read_nbt` (inflate + NBT parse) of a snapshot of the stored bytes | The snapshot records its sector range. A write to that region drops every read-ahead whose sectors it overwrites (the old range and the new range) and the written chunk's own. The rest of a region file is never touched by a write, so the parse equals an inline read. |
+| Write-behind zlib | `RegionStorage::write` / `apply_pending` / `flush` | `zlib_compress` of the chunk NBT (the same zlib at level 6, so the same bytes) | Writes are applied to the region file **in their order**, because sector allocation depends on it. They are applied as soon as they are ready, and at the latest before the region is read, read ahead or flushed (read-your-writes, like vanilla's `ChunkIo.queuedChunks`). |
+| Chunk-batch packets | `server_player_tick` -> `Net::send_chunks_deferred` / `resolve_deferred` (`mc-server/src/deferred.rs`) | `deflate_into_input_sized` of the 5-chunk batch | The chunk bytes are taken at the vanilla moment. The packet's place in the stream is reserved: an outbox offset, or a `sent` placeholder. It is encoded into that place at the end of `Server::tick`, and whenever `Server::net()` is read. Between ticks (log tick pinned) the packet is sent inline. |
+| Client meshing | `render_world::compile_chunks` (scoped threads), `Game::compile_dirty` (groups of `take_next` calls) | `compile_chunk` per section; `compile_all` at load | Each mesh is a function of the chunk data. Results are uploaded in the calls' order. The chunk map is shared read-only while the main thread waits inside the scope; the `unsafe impl Sync` covers the `Cell`s it never changes. **Behind the flag on purpose:** grouping checks the 12 ms budget after W calls instead of after each, so a frame can get more sections ready than inline (D181's order of *which* sections mesh first is kept). |
+
+**Proof.**
+- Whole suite with the layer on (`testpar --features mc-server/perf-layer`, snapshot 9cfd851):
+  - release + checked, default workers (8): **930 passed, 0 failed**. The first try at 4c402ab had one failure, the
+    layer's own unit test: it took jobs that were still queued and found no result. Fixed: it now waits for the
+    workers.
+  - release, `MC_PERF_WORKERS=1 MC_PERF_JITTER=99`: **465 passed, 0 failed**.
+  - release, `MC_PERF_WORKERS=3 MC_PERF_JITTER=7`: **465 passed, 0 failed**.
+- Unit tests: `perf::pool` (take, wait, withdraw, discard, evict, jitter). `perf::terrain`: worker chunks are equal
+  to inline chunks (NBT plus the fields NBT does not keep) for two seeds, generator types Default and LargeBiomes,
+  and the generator `Random` state matches.
+- Determinism stress on the probe (fly + back + save + busy + savebusy). Every run below had identical region files
+  (NBT and raw sectors) and an identical per-tick digest, all equal to main's (`sha 57303daec89d`):
+  - terrain only (L2): off, w1, w2, w8, w16, w1+jitter, w2+jitter, w8+jitter, w16+jitter (9 runs);
+  - + region IO (L3): w8;
+  - + deferred packets (L4): w8, w2+jitter;
+  - all of it (L5): three default runs (`ab-m1`) and the final set off, w1, w2, w16, w1+jitter, w4+jitter,
+    w16+jitter (`stress-final`).
+- Screens with the client layer (`MCR_CLIENT_FEATURES=perf-layer screens.py all`): see 8.4.
+
+**Gains** (F = core, L5 = core + layer with 8 workers; interleaved, `ab-m1`; CPU s of the tick thread, wall in brackets):
+
+| phase | F | L5 | quiet round: F3 -> L53 (CPU / wall) |
+|---|---|---|---|
+| gen | 2.00 [1.75-2.12] | 1.99 [1.05-2.07] | 1.75 / 1.76 -> **1.05 / 1.06** (1.7x) |
+| fly | 15.2 [11.9-22.1] | 16.5 [8.1-16.9] | 11.9 / 11.9 -> **8.1 / 8.7** (1.5x CPU, 1.4x wall) |
+| back | 11.4 [7.9-24.5] | 10.1 [6.7-16.0] | 7.9 / 7.9 -> 6.7 / 7.2 (1.2x) |
+| save | 0.78 [0.78-1.36] | 0.34 [0.24-0.47] | 0.78 -> **0.24** (3.3x) |
+| busy | 10.8 [5.8-16.1] | 5.5 [4.8-11.5] | 5.8 -> 4.8 |
+| savebusy | 0.57 [0.40-0.75] | 0.07 [0.07-0.09] | 0.40 -> 0.07 (6x) |
+
+**How reliable these are.** The CPU column is the tick thread's cycles. It excludes the workers, which are the
+point of the layer. On a quiet machine the wall time follows the CPU time (L53: fly 8.7 s wall). On a saturated
+machine the workers do not get cores. The tick thread then waits for them, and the wall time can be **worse than
+inline**: L51 had fly 16.9 s CPU against 21.9 s wall, and L52 had gen 3.76 s wall against 2.0 s CPU. So the layer
+pays off when there are free cores, as on a player's machine. On our shared test machine it does not. The default
+build therefore keeps it off. Each gain above comes from one quiet round and three noisy ones, so treat it as an
+indication. Its direction is consistent with the profile shares (zlib 27 % of fly; terrain 38 % of gen).
+
+### 8.4 Client
+
+**Where a flying frame goes** (`MC_PROFILE`, sandbox `fly:1`, 400 ticks, before round 2's client changes; inclusive
+shares of the main thread):
+
+| share | what |
+|---|---|
+| 30 % | meshing (`compile_dirty` -> `compile_chunk`; AO tesselation, then `ChunkMapView` lookups) |
+| 19 % | entities (`render_entities`; held / extruded items go through a thread-local tesselator per vertex) |
+| 17 % | terrain lists (`render_pass`: a SipHash lookup per window slot per pass, about 10 k per frame) |
+| 14 % | the sandbox world's generation and tick (`simulate`) |
+| 5 % | culling |
+| 12-18 % | SipHash on (i32, i32, i32) section keys, spread over the rows above |
+
+**Changes.**
+- **ac14000 (default build):**
+  - The position hasher for `MeshQueue`'s dirty set and states, `WorldRenderer.sections` and the torch check's
+    hashes. These are only looked up; the order lives in the dirty list and the sorted slots.
+  - `ChunkMapView::around`: the 3 x 3 chunk window of a section is looked up once per compile.
+  - `Tesselator::end` keeps its vertex allocation.
+  - `draw_extruded` borrows the shared tesselator once per item, not once per vertex.
+  - Every GL call and every vertex is the same, in the same order.
+- **Client layer:** parallel `compile_chunks` / `compile_all`, and grouped `take_next` calls (8.3).
+
+**Proof.** `screens.py all`: **85 / 85 at 0.000 %** after the default changes (twice: c1, then c2 with the
+tesselator changes). The explore scene, rendered 9 times (3 rounds of b1, c4, c5), produced **byte-identical
+screenshots**. b1 is the base, c4 the round-2 default build, c5 the client layer. The client-layer screens run is in
+8.6.
+
+**Gains.**
+
+| measurement | before (b1) | default (c4) | layer (c5 / c6) |
+|---|---|---|---|
+| `compile_all`, explore scene (CPU ms, 3 rounds) | 3492 [3250-7118] | 2934 [2858-2942] (1.19x) | wall **393-419 ms** on a quiet machine (7.5x against c4); 2184 at 100 % load |
+| fly: main-thread ms per section meshed | 1.79 [1.36-2.36] | 1.94 [0.92-2.70] | c6 **0.49 [0.46-0.71]** |
+| fly: sections meshed in the 400 ticks | 2930 [2488-3910] | 2937 [2187-5502] | c6 **6234 [4426-6626]** |
+
+The fly runs were all at 94-100 % load, so the per-frame numbers (median world render 3-8 ms) are noise. The
+default changes show only in the deterministic measurement: `compile_all` 1.19x. With grouped meshing the client
+meshed 2.1x more sections at half the main-thread cost per section. Its frame count was lower, though (fps) on the
+saturated machine, because the meshing threads competed with the main thread. That is one more reason it stays
+behind the flag.
+
+### 8.5 Rejected or left out, and why
+
+- **Speculative chunk-packet compression in the core** (compressing the next tick's batch ahead and checking its
+  bytes at send time). The deferred encoding does the same work without guessing, so speculation was dropped.
+- **Deferring the encoding without the layer.** The default path still encodes at once, so the tests' packet logs
+  see exactly the old timing.
+- **An `update_light` chunk window.** The single-lookup reads took most of the gain. A window over `&mut Chunk`
+  needs `get_disjoint_mut` of 16 keys per call, which costs more than it saves on the common short calls. It is left
+  for a later round (see 8.7).
+- **`glIsEnabled(GL_CULL_FACE)` in `render_entities`.** It is 5 % of the client profile, but it is a driver sync
+  point. Replacing it with tracked state would need a proof of the GL state at that point on every path. It is not
+  done.
+- **zlib-ng / libdeflate.** Their output bytes differ, as in round 1.
+- **Parallel tick phases.** As in round 1, no vanilla `Random` stream would survive them.
+
+### 8.6 Final runs of this round
+
+- Determinism stress on the complete layer (L5: off, w1, w2, w16, w1+jitter, w4+jitter, w16+jitter): all 7 runs had
+  identical region files (NBT and raw sectors) and identical per-tick digests (`sha 57303daec89d`, the same as main's).
+  The w2 run had the machine to itself (load 3 %): gen **0.98 s CPU / 1.00 s wall** and fly **10.2 / 11.0 s**, against
+  F3's 1.75 / 11.9. With jitter the wall times grow (gen 7-15 s), because Windows sleeps last at least one 15.6 ms
+  timer tick. The CPU times and the output do not change.
+- Screens with the client layer (`MCR_CLIENT_FEATURES=perf-layer screens.py all`: parallel `compile_all` and grouped
+  meshing): **85 / 85 at 0.000 %**.
+- Clippy: clean on the workspace with `--all-targets`, both with the default features and with
+  `mc-server/perf-probe,mc-server/perf-layer,client/perf-layer,client/perf-probe`.
+
+### 8.7 What is left, ranked
+
+1. **The client meshing scheduler.** Group by measured wall time instead of a fixed W, and on a persistent pool, so
+   fps does not drop on a busy machine. Then try snapshot-based async meshing that uploads in order a frame later.
+   That one changes which sections are ready in which frame, so it stays behind the flag.
+2. **A chunk store with a last-chunk cache, or a slab plus an index, in the core.** `chunk_at` + `is_chunk_loaded_at`
+   are still 23 % of gen's self time, now as cache misses.
+3. **SIMD noise** (#7). `ImprovedNoise::add` is 25 % self time of the tick thread's gen without the layer, and it
+   would also speed up the workers.
+4. **Entity rendering in the client** (19 % of a flying frame): the model tesselation per frame, and the thread-local
+   accesses in `tv` / `tvd`.
+5. **Write-behind of region *files*.** `flush` still writes whole files on the tick thread at each autosave.
+6. **Per-connection packet encoding and CFB8 on threads**, for many players (#12).
+7. **Population** stays serial (53 % of gen). This is inherent (section 4).
