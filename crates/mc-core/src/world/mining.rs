@@ -480,7 +480,7 @@ pub fn is_placeable_item(id: i32) -> bool {
 
 /// Whether `block_item_use_on` handles the item `id` at all: the block items above and the items whose own `useOn`
 /// places or plants something (seeds, carrots, potatoes, nether wart, sugar cane, string, cake, repeater, comparator,
-/// redstone, dye). Bone meal (dye 15) panics when used.
+/// redstone, dye). Bone meal (dye 15) is `bone_meal_use_on`.
 pub fn is_item_use_on_ported(id: i32) -> bool {
     is_placeable_item(id) || matches!(id, 295 | 361 | 362 | 372 | 391 | 392 | 338 | 354 | 287 | 356 | 404 | 379 | 380 | 390 | 331 | 351 | 259 | 290..=294 | 328 | 342 | 324 | 330 | 397 | 420)
 }
@@ -1253,7 +1253,7 @@ impl World {
         true
     }
 
-    /// `DyeItem.useOn`: cocoa beans (damage 3) on the side of a jungle log; bone meal is not ported.
+    /// `DyeItem.useOn`: cocoa beans (damage 3) on the side of a jungle log; bone meal (damage 15) is `bone_meal_use_on`.
     fn dye_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, y: i32, mut z: i32, face: i32) -> bool {
         if !p.abilities.may_build {
             panic!("adventure-mode placement is not ported");
