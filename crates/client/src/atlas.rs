@@ -7,7 +7,7 @@
 #![allow(clippy::precedence, clippy::identity_op, clippy::if_same_then_else, clippy::manual_range_patterns, clippy::needless_range_loop, clippy::manual_clamp, dead_code)]
 
 use crate::block_render_table::ATLAS_SPRITES;
-use render_gl::{Image, Texture};
+use render_gl::{gl, Image, Texture};
 use std::collections::HashMap;
 
 /// A stitched sprite: its place in the atlas, its texture coordinates and its frames (ARGB, `width * height`).
@@ -25,6 +25,8 @@ pub struct Sprite {
     pub frames: Vec<Vec<u32>>,
     /// The `.mcmeta` animation's frame list (indices into `frames`), empty when it plays them in order.
     pub frame_order: Vec<usize>,
+    /// The `.mcmeta` `animation` section (`AnimationMetadata`), as `TextureAtlasSprite.load` leaves it: `None` for a still sprite.
+    pub anim: Option<SpriteAnim>,
     /// `FlippedSprite(delegate, true, false)`: `getUMin` / `getUMax` swapped, `getU` as `FlippedSprite.getU`.
     flip_h: bool,
 }
@@ -35,7 +37,7 @@ impl Sprite {
         Sprite {
             name: self.name.clone(), x: self.x, y: self.y, width: self.width, height: self.height,
             u_min: self.u_min, u_max: self.u_max, v_min: self.v_min, v_max: self.v_max,
-            frames: Vec::new(), frame_order: Vec::new(), flip_h: true,
+            frames: Vec::new(), frame_order: Vec::new(), anim: None, flip_h: true,
         }
     }
 
@@ -94,6 +96,102 @@ impl Sprite {
 
     pub fn is_animated(&self) -> bool {
         self.frames.len() > 1
+    }
+}
+
+/// `AnimationMetadata`: the frame list (`index`, `time`; -1 = the default) and the default frame time.
+#[derive(Clone, Debug)]
+pub struct SpriteAnim {
+    pub index: Vec<usize>,
+    pub time: Vec<i32>,
+    pub default_time: i32,
+    /// The `.mcmeta` named its frames (otherwise `TextureAtlasSprite.load` plays every frame of the strip in order).
+    pub explicit: bool,
+}
+
+impl SpriteAnim {
+    /// `AnimationMetadataSerializer.deserialize` (`frametime` default 1, a frame is an index or `{index, time}`), then
+    /// the default list `TextureAtlasSprite.load` builds when there are no frames. `None` when the file is no animation.
+    pub fn parse(mcmeta: &[u8], strip_frames: usize) -> Option<SpriteAnim> {
+        let j: serde_json::Value = serde_json::from_slice(mcmeta).ok()?;
+        let a = j.get("animation")?;
+        let default_time = a.get("frametime").and_then(|v| v.as_i64()).map_or(1, |v| v as i32);
+        assert!(default_time >= 1, "frametime out of range");
+        let mut index = Vec::new();
+        let mut time = Vec::new();
+        if let Some(arr) = a.get("frames").and_then(|f| f.as_array()) {
+            for e in arr {
+                if let Some(i) = e.as_u64() {
+                    index.push(i as usize);
+                    time.push(-1);
+                } else if e.is_object() {
+                    index.push(e.get("index").and_then(|v| v.as_u64()).expect("animation frame without an index") as usize);
+                    time.push(e.get("time").and_then(|v| v.as_i64()).map_or(-1, |v| v as i32));
+                }
+            }
+        }
+        let explicit = !index.is_empty();
+        if !explicit {
+            index = (0..strip_frames).collect();
+            time = vec![-1; strip_frames];
+        }
+        for &i in &index {
+            assert!(i < strip_frames, "invalid frameindex {i}");
+        }
+        Some(SpriteAnim { index, time, default_time, explicit })
+    }
+
+    /// `AnimationMetadata.getFrameTime(i)`.
+    pub fn frame_time(&self, i: usize) -> i32 {
+        if self.time[i] == -1 { self.default_time } else { self.time[i] }
+    }
+}
+
+/// `TextureAtlasSprite.activeFrame` / `frameTicks` of the animated sprites of an atlas, and their `tick()`.
+pub struct AtlasAnimator {
+    /// (sprite index, activeFrame, frameTicks)
+    sprites: Vec<(usize, usize, i32)>,
+}
+
+impl AtlasAnimator {
+    pub fn new(atlas: &Atlas) -> Self {
+        // `TextureAtlas.animatedSprites`: the stitched sprites with an animation, in the stitcher's order
+        let sprites = atlas.sprites.iter().enumerate().filter(|(_, s)| s.anim.is_some()).map(|(i, _)| (i, 0, 0)).collect();
+        Self { sprites }
+    }
+
+    /// `TextureAtlas.bindAndTick`: binds the atlas texture and ticks every animated sprite; a sprite whose frame changed
+    /// uploads it (`TextureUtil.upload`: `glTexSubImage2D` of the sprite's rectangle). Returns the uploads made.
+    pub fn tick(&mut self, atlas: &Atlas, texture: Texture) -> usize {
+        texture.bind();
+        let mut uploads = 0;
+        for st in self.sprites.iter_mut() {
+            let s = &atlas.sprites[st.0];
+            let a = s.anim.as_ref().unwrap();
+            st.2 += 1;
+            if st.2 >= a.frame_time(st.1) {
+                let var1 = a.index[st.1];
+                st.1 = (st.1 + 1) % a.index.len();
+                st.2 = 0;
+                let var3 = a.index[st.1];
+                if var1 != var3 && var3 < s.frames.len() {
+                    upload_sub(&s.frames[var3], s.width, s.height, s.x, s.y);
+                    uploads += 1;
+                }
+            }
+        }
+        uploads
+    }
+}
+
+/// `TextureUtil.upload(int[] argb, w, h, x, y, false, false)`: `glTexSubImage2D` on the bound texture.
+pub fn upload_sub(argb: &[u32], w: i32, h: i32, x: i32, y: i32) {
+    let mut rgba = Vec::with_capacity(argb.len() * 4);
+    for &c in argb {
+        rgba.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]);
+    }
+    unsafe {
+        gl::TexSubImage2D(gl::TEXTURE_2D, 0, x, y, w, h, gl::RGBA, gl::UNSIGNED_BYTE, rgba.as_ptr() as *const _);
     }
 }
 
@@ -297,16 +395,14 @@ impl Atlas {
                 }
                 frames.push(px);
             }
-            let frame_order = res
+            let anim = res
                 .get(&format!("textures/blocks/{name}.png.mcmeta"))
                 .ok()
-                .and_then(|m| serde_json::from_slice::<serde_json::Value>(&m).ok())
-                .and_then(|j| j.get("animation")?.get("frames")?.as_array().cloned())
-                .map(|a| a.iter().filter_map(|e| e.as_u64().or_else(|| e.get("index")?.as_u64()).map(|v| v as usize)).collect())
-                .unwrap_or_default();
-            sprites.push(Sprite { name: name.to_string(), x: 0, y: 0, width: w, height: w, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames, frame_order, flip_h: false });
+                .and_then(|m| SpriteAnim::parse(&m, frames_n as usize));
+            let frame_order = anim.as_ref().filter(|a| a.explicit).map(|a| a.index.clone()).unwrap_or_default();
+            sprites.push(Sprite { name: name.to_string(), x: 0, y: 0, width: w, height: w, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames, frame_order, anim, flip_h: false });
         }
-        sprites.push(Sprite { name: "missingno".into(), x: 0, y: 0, width: 16, height: 16, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: vec![missing_frame()], frame_order: Vec::new(), flip_h: false });
+        sprites.push(Sprite { name: "missingno".into(), x: 0, y: 0, width: 16, height: 16, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: vec![missing_frame()], frame_order: Vec::new(), anim: None, flip_h: false });
         let mut holders: Vec<Holder> = sprites
             .iter()
             .enumerate()
@@ -361,10 +457,19 @@ impl Atlas {
 
     /// The atlas image at animation tick `anim` (every animated sprite at its frame `anim % frames`).
     pub fn image(&self, anim: i32) -> Image {
+        self.image_with(|s| s.frame_at(anim))
+    }
+
+    /// The atlas as `TextureAtlas.loadAndStitch` uploads it: every sprite's strip frame 0 (the animation moves on from there).
+    pub fn upload_first_frames(&self) -> Texture {
+        Texture::upload(&self.image_with(|s| &s.frames[0]))
+    }
+
+    fn image_with<'a>(&'a self, pick: impl Fn(&'a Sprite) -> &'a [u32]) -> Image {
         let (w, h) = (self.width as u32, self.height as u32);
         let mut rgba = vec![0u8; (w * h * 4) as usize];
         for s in &self.sprites {
-            let frame = s.frame_at(anim);
+            let frame = pick(s);
             for py in 0..s.height {
                 for px in 0..s.width {
                     let c = frame[(py * s.width + px) as usize];

@@ -327,6 +327,19 @@ impl WorldRenderer {
         self.atlas = atlas.upload(anim);
     }
 
+    /// The atlas as the stitcher uploads it (frame 0 of every sprite): a live game starts here and animates from it
+    /// (`AtlasAnimator`); a pinned scene replaces it through `set_atlas`.
+    pub fn reset_atlas_first_frames(&mut self, atlas: &Atlas) {
+        unsafe { gl::DeleteTextures(1, &self.atlas.0) };
+        self.atlas = atlas.upload_first_frames();
+        self.atlas_anim = i32::MIN;
+    }
+
+    /// The atlas texture (the animation uploads sprite frames into it).
+    pub fn atlas_texture(&self) -> Texture {
+        self.atlas
+    }
+
     /// Replaces (or removes) the compiled lists of one section.
     pub fn replace(&mut self, key: (i32, i32, i32), mesh: Option<&CompiledChunk>) {
         if let Some(old) = self.sections.remove(&key) {

@@ -17,6 +17,8 @@
 //! - `torch` (D181): a torch placed 5 blocks inside a chunk in both directions; the sections beside and diagonal to it (across the
 //!   chunk edges, not face-adjacent to the torch's section) must get new meshes with the new light within a few ticks. Prints
 //!   `[torch]` lines and `[torch] result PASS` / `FAIL`.
+//! - `anim` (D202): water, lava, fire, a nether portal and an enchanting table in front of the camera, a compass and a clock in
+//!   the hotbar: for checking that the textures animate (shots some ticks apart differ) and that the book is drawn.
 //! - `fly[:<blocks a tick>]` (PERF.md round 2): from tick 20 the creative body flies east (+x) 30 blocks above where it stood,
 //!   at that speed (default 1), through new terrain: generation, population and meshing on the way (`MC_FRAME_LOG` times it).
 
@@ -72,6 +74,7 @@ impl Game {
             "items" => self.play_items(),
             "torch" => self.play_torch(),
             "fly" => self.play_fly(arg),
+            "anim" => self.play_anim(),
             _ => {
                 if self.age == 20 {
                     eprintln!("[play] unknown mode {mode}");
@@ -407,6 +410,53 @@ impl Game {
             }
             _ => {}
         }
+    }
+
+    /// `anim` (D202): the animated textures and the enchanting table's book in front of the camera - a water basin, a lava
+    /// basin, a fire on netherrack, a nether portal, an enchanting table - and a compass and a clock in the hotbar. The
+    /// run takes screenshots some ticks apart (`--do wait:N|shot:a.png|wait:N|shot:b.png`) and compares them.
+    fn play_anim(&mut self) {
+        if self.age != 20 {
+            return;
+        }
+        let Some((x0, g, z0)) = self.play_setup(25.0) else { return };
+        let Some(w) = self.world.as_mut() else { return };
+        let y = g + 1;
+        let (z_lo, z_hi) = (z0 + 5, z0 + 9);
+        // two basins sharing a wall: water at x0 - 8 .. x0 - 5, lava at x0 - 4 .. x0 - 1 (stone ring, liquid sources inside)
+        for x in (x0 - 9)..=(x0 - 0) {
+            for z in z_lo..=z_hi {
+                if x == x0 - 9 || x == x0 - 5 || x == x0 || z == z_lo || z == z_hi {
+                    w.set_block_with_metadata(x, y, z, 1, 0, 3);
+                }
+            }
+        }
+        for x in (x0 - 8)..=(x0 - 6) {
+            for z in (z_lo + 1)..=(z_hi - 1) {
+                w.set_block_with_metadata(x, y, z, 9, 0, 3);
+            }
+        }
+        for x in (x0 - 4)..=(x0 - 2) {
+            for z in (z_lo + 1)..=(z_hi - 1) {
+                w.set_block_with_metadata(x, y, z, 11, 0, 3);
+            }
+        }
+        // a fire on netherrack
+        w.set_block_with_metadata(x0 + 2, y, z0 + 6, 87, 0, 3);
+        w.set_block_with_metadata(x0 + 2, y + 1, z0 + 6, 51, 0, 3);
+        // a nether portal in the x plane: obsidian frame 4 wide, 5 tall, the portal inside
+        for x in (x0 + 4)..=(x0 + 7) {
+            for dy in 0..=4 {
+                let edge = x == x0 + 4 || x == x0 + 7 || dy == 0 || dy == 4;
+                w.set_block_with_metadata(x, y + dy, z0 + 9, if edge { 49 } else { 90 }, if edge { 0 } else { 1 }, 3);
+            }
+        }
+        // an enchanting table beside the player
+        w.set_block_with_metadata(x0 + 2, y, z0 + 2, 116, 0, 3);
+        self.give(0, 345, 1, 0);
+        self.give(1, 347, 1, 0);
+        self.remesh_now();
+        eprintln!("[play] anim scene built at y {y} from x {x0}");
     }
 
     fn play_fly(&mut self, arg: &str) {

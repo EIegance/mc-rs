@@ -143,6 +143,9 @@ pub struct Game {
     local_name: String,
     renderer: WorldRenderer,
     atlas: Arc<Atlas>,
+    /// `TextureAtlas.animatedSprites` with their `activeFrame` / `frameTicks`; a scene that pins the frames switches it off.
+    atlas_anim: crate::atlas::AtlasAnimator,
+    anim_pinned: bool,
     /// `options.ambientOcclusion` as the chunks are compiled.
     ao: i32,
     colors: Arc<Colormaps>,
@@ -327,7 +330,9 @@ fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
 impl Game {
     pub fn new(ctx: &mut Ctx, w: LoadedWorld) -> Self {
         let atlas = w.atlas.expect("the world is loaded with its atlas");
-        let renderer = WorldRenderer::new(&atlas, 0, ctx.options.view_distance, &w.meshes);
+        let mut renderer = WorldRenderer::new(&atlas, 0, ctx.options.view_distance, &w.meshes);
+        renderer.reset_atlas_first_frames(&atlas);
+        let atlas_anim = crate::atlas::AtlasAnimator::new(&atlas);
         let pos = (w.camera.0, w.camera.1, w.camera.2);
         let mut notes = w.notes;
         let mut world = w.world.map(|s| s.0);
@@ -348,6 +353,8 @@ impl Game {
             local_name: ctx.local.name.clone(),
             renderer,
             atlas,
+            atlas_anim,
+            anim_pinned: false,
             ao: w.ao,
             colors,
             fancy: w.fancy,
@@ -641,6 +648,21 @@ impl Game {
         // `options.particles` (all, decreased, minimal) is read by the particle factory of each tick
         self.particles.settings.particles = ctx.options.particles;
         self.reload_renderers(ctx);
+        // `Minecraft.tick`: `if (!paused) textureManager.tick()` - the block atlas's animated sprites
+        if !paused && !self.anim_pinned {
+            self.atlas_anim.tick(&self.atlas, self.renderer.atlas_texture());
+            // `MC_ATLAS_DUMP=<dir>`: the atlas texture as the GPU holds it after every tick (raw: width, height as u32, RGBA), for checks
+            if let Some(dir) = std::env::var("MC_ATLAS_DUMP").ok().filter(|_| self.age < 80) {
+                let (w, h) = (self.atlas.width, self.atlas.height);
+                let mut px = vec![0u8; (w * h * 4) as usize];
+                unsafe { gl::GetTexImage(gl::TEXTURE_2D, 0, gl::RGBA, gl::UNSIGNED_BYTE, px.as_mut_ptr() as *mut _) };
+                let mut out = Vec::with_capacity(px.len() + 8);
+                out.extend_from_slice(&(w as u32).to_le_bytes());
+                out.extend_from_slice(&(h as u32).to_le_bytes());
+                out.extend_from_slice(&px);
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("atlas_{}.raw", self.age)), out);
+            }
+        }
         self.sync_levels();
         self.store_container();
         self.tick_world(ctx, playing, paused);
@@ -705,6 +727,7 @@ impl Game {
 
     /// A scene pins `WorldRenderer.ticks` (the clouds' drift) to its `anim`.
     pub fn pin_render_ticks(&mut self, ticks: i32) {
+        self.anim_pinned = true;
         self.render_ticks = ticks;
         self.renderer.set_atlas(&self.atlas, ticks);
     }
