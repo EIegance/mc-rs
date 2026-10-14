@@ -376,6 +376,8 @@ struct App {
     connect: Option<String>,
     /// `--say TEXT`: the chat line a scripted run sends once it stands in the server's world.
     say: Option<String>,
+    /// `--walk N`: a scripted run walks forward for N ticks once it stands in the server's world.
+    walk: Option<i32>,
     /// `--mouse X,Y` (window pixels from the top left): the cursor stays there (screenshots of hover states).
     fixed_mouse: bool,
     frames: u32,
@@ -900,6 +902,11 @@ impl App {
         let again = g.take_downloading_again();
         let entered = g.take_remote_entered();
         let ready = g.remote_ready();
+        if ready {
+            if let Some(n) = self.walk.take() {
+                g.script_walk(n);
+            }
+        }
         if let Some(f) = failure {
             self.handle(Action::LeftRemote(f), event_loop);
             return;
@@ -1428,6 +1435,7 @@ fn main() {
         scene: arg("--scene").map(|f| read_scene(&f, &game_dir_for_scene)),
         connect: arg("--connect"),
         say: arg("--say"),
+        walk: arg("--walk").and_then(|n| n.parse().ok()),
         fixed_mouse: false,
         frames: 0,
         last_sync: None,

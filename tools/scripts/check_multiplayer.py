@@ -96,7 +96,8 @@ def main() -> int:
     shutil.rmtree(work, ignore_errors=True)
     (work / "world").mkdir(parents=True)
     (work / "game").mkdir(parents=True)
-    (work / "game-b").mkdir(parents=True)
+    for d in ("game-b", "game-c", "game-d"):
+        (work / d).mkdir(parents=True)
     port = free_port()
     problems = []
 
@@ -108,23 +109,24 @@ def main() -> int:
             return 1
         shot = work / "client.png"
         cmd = [str(client), "--jar", str(jar), "--gameDir", str(work / "game"), "--username", NAME, "--no-tips",
-               "--connect", f"127.0.0.1:{port}", "--say", LINE, "--screenshot", str(shot), "--frames", str(a.frames)]
-        # a second player is in the world first: the client sees it as a player entity
-        other = Proc([str(client), "--jar", str(jar), "--gameDir", str(work / "game-b"), "--username", "McOther", "--no-tips",
-                      "--connect", f"127.0.0.1:{port}"], work / "client-other.log")
-        if not server.wait_for("McOther [", 120):
-            problems.append("the other player never logged in")
-        time.sleep(3.0)
+               "--connect", f"127.0.0.1:{port}", "--say", LINE, "--walk", "100", "--screenshot", str(shot), "--frames", "1500"]
         c = Proc(cmd, work / "client.log")
+        # the first player says its line and walks forward for 5 s; a second player then joins and looks at it
+        if not server.wait_for(f"<{NAME}> {LINE}", 180):
+            problems.append("the first client never said its line")
+        time.sleep(9.0)
+        peer_shot = work / "client-peer.png"
+        peer = Proc([str(client), "--jar", str(jar), "--gameDir", str(work / "game-b"), "--username", "McOther", "--no-tips",
+                     "--connect", f"127.0.0.1:{port}", "--screenshot", str(peer_shot), "--frames", "300"], work / "client-peer.log")
         try:
-            c.p.wait(timeout=300)
+            peer.p.wait(timeout=300)
         except subprocess.TimeoutExpired:
-            problems.append("the client did not finish in 300 s")
-        c.stop()
-        ctext = c.text()
-        # the same name again: the server refuses it, and the client shows why (a kick while logging in)
+            problems.append("the second player did not finish in 300 s")
+        peer.stop()
+        ptext = peer.text()
+        # the same name as the first player: the server refuses it, and the client shows why (a kick while logging in)
         kick_shot = work / "client-kicked.png"
-        kicked = Proc([str(client), "--jar", str(jar), "--gameDir", str(work / "game-c"), "--username", "McOther", "--no-tips",
+        kicked = Proc([str(client), "--jar", str(jar), "--gameDir", str(work / "game-c"), "--username", NAME, "--no-tips",
                        "--connect", f"127.0.0.1:{port}", "--screenshot", str(kick_shot), "--frames", "200"], work / "client-kicked.log")
         try:
             kicked.p.wait(timeout=120)
@@ -142,26 +144,31 @@ def main() -> int:
         except subprocess.TimeoutExpired:
             problems.append("the chat client did not finish in 300 s")
         chatc.stop()
-        other.stop()
+        try:
+            c.p.wait(timeout=300)
+        except subprocess.TimeoutExpired:
+            problems.append("the first client did not finish in 300 s")
+        c.stop()
+        ctext = c.text()
         time.sleep(0.5)
         c2text = ""
         lost_shot = work / "client-lost.png"
         if server.p.poll() is not None:
             problems.append(f"the server died (exit code {server.p.returncode})")
         else:
-            # a second visit: the server stops under the client, which shows "Connection Lost"
+            # a last visit: the server goes away under the client, which shows "Connection Lost"
             cmd2 = [str(client), "--jar", str(jar), "--gameDir", str(work / "game"), "--username", NAME + "2", "--no-tips",
                     "--connect", f"127.0.0.1:{port}", "--say", "bye", "--screenshot", str(lost_shot), "--frames", "900"]
             c2 = Proc(cmd2, work / "client2.log")
             if not server.wait_for(f"<{NAME}2> bye", 120):
-                problems.append("the second client never said its line")
+                problems.append("the last client never said its line")
             time.sleep(1.0)
-            # (the server goes away under the client: a "stop" with a player online is not clean yet, see the report)
+            # (a "stop" with a player online is not clean yet, see the report)
             server.p.kill()
             try:
                 c2.p.wait(timeout=300)
             except subprocess.TimeoutExpired:
-                problems.append("the second client did not finish in 300 s")
+                problems.append("the last client did not finish in 300 s")
             c2.stop()
             c2text = c2.text()
         stext = server.text()
@@ -184,14 +191,29 @@ def main() -> int:
         need(shot.exists() and shot.stat().st_size > 20000, "screenshot saved, and not a plain screen")
         need("lost: disconnect." in c2text, "client 2 log: the connection lost when the server went away")
         need(lost_shot.exists() and lost_shot.stat().st_size > 5000, "screenshot of the connection lost screen")
-        m = re.search(r"summary: chunks=(\d+) entities=(\d+) players=(\d+)", ctext)
+        m = re.search(r"summary: chunks=(\d+) entities=(\d+) players=(\d+) packets=\d+ player=([-\d.]+),([-\d.]+),([-\d.]+)", ctext)
         need(bool(m), "client log: the summary line")
+        spawn = re.search(r"spawned at ([-\d.]+) ([-\d.]+) ([-\d.]+)", ctext)
+        need(bool(spawn), "client log: the first position packet")
         if m:
             need(int(m.group(1)) >= 20, f"{m.group(1)} chunks received")
-            need(int(m.group(3)) >= 1, f"the other player is an entity here ({m.group(2)} entities, {m.group(3)} players)")
+        if m and spawn:
+            sx, sz = float(spawn.group(1)), float(spawn.group(3))
+            fx, fz = float(m.group(4)), float(m.group(6))
+            moved = ((fx - sx) ** 2 + (fz - sz) ** 2) ** 0.5
+            need(moved > 2.0, f"the first player walked {moved:.1f} blocks")
+            pm = re.search(r"summary: chunks=\d+ entities=\d+ players=(\d+) packets=\d+ player=[-\d.]+,[-\d.]+,[-\d.]+ peers=\[([^\]]*)\]", ptext)
+            need(bool(pm) and int(pm.group(1)) >= 1, "the second player sees a player entity")
+            if pm:
+                seen = re.search(NAME + r"@([-\d.]+),([-\d.]+)", pm.group(2))
+                need(bool(seen), f"the second player sees {NAME} ({pm.group(2)})")
+                if seen:
+                    err = ((float(seen.group(1)) - fx) ** 2 + (float(seen.group(2)) - fz) ** 2) ** 0.5
+                    need(err < 1.0, f"the server knew where the first player stood: {err:.2f} blocks from its own position")
         if problems:
             print("\n--- client log (tail) ---\n" + ctext[-3000:])
-            print("\n--- client 2 log (tail) ---\n" + c2text[-2000:])
+            print("\n--- second player log (tail) ---\n" + ptext[-2000:])
+            print("\n--- last client log (tail) ---\n" + c2text[-2000:])
             print("\n--- refused client log (tail) ---\n" + ktext[-1500:])
             print("\n--- server log (tail) ---\n" + stext[-2000:])
             return 1

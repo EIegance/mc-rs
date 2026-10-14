@@ -35,6 +35,8 @@ pub(super) struct RemoteGame {
     pub told_windows: bool,
     /// An item that is used for a while (food, a bow, a drink, a raised sword) was started: letting go of the button stops it.
     pub using: bool,
+    /// `--walk N` (scripted runs): ticks left of walking forward (jumping) without keys.
+    pub script_walk: i32,
 }
 
 /// The `ClientWorld` of a login: `new ClientWorld(handler, settings, dimension, difficulty)` with the spawn point at (8, 64, 8).
@@ -113,11 +115,19 @@ impl Game {
             left: None,
             told_windows: false,
             using: false,
+            script_walk: 0,
         }));
     }
 
     pub fn is_remote(&self) -> bool {
         self.remote.is_some()
+    }
+
+    /// `--walk N`: the player walks forward, jumping, for N ticks (a scripted run has no keyboard).
+    pub fn script_walk(&mut self, ticks: i32) {
+        if let Some(r) = self.remote.as_mut() {
+            r.script_walk = ticks;
+        }
     }
 
     /// The first position packet came: the screen of the download closes.
@@ -145,13 +155,21 @@ impl Game {
         let r = self.remote.as_ref()?;
         let chunks = self.world.as_ref().map_or(0, |w| w.chunk_map().len());
         Some(format!(
-            "chunks={chunks} entities={} players={} packets={} player={:.2},{:.2},{:.2}",
+            "chunks={chunks} entities={} players={} packets={} player={:.2},{:.2},{:.2} peers=[{}]",
             r.net.entities.map.len(),
             r.net.entities.map.values().filter(|e| e.kind == "player").count(),
             r.net.packets_in.values().sum::<u32>(),
             self.pos.0,
             self.pos.1,
-            self.pos.2
+            self.pos.2,
+            r.net
+                .entities
+                .map
+                .values()
+                .filter(|e| e.kind == "player")
+                .map(|e| format!("{}@{:.2},{:.2}", e.name, e.entity.base().x, e.entity.base().z))
+                .collect::<Vec<_>>()
+                .join(" ")
         ))
     }
 
@@ -227,7 +245,14 @@ impl Game {
             self.remote_event(ctx, &mut r, e);
         }
         // the player's update: the keys only while no screen is open (`Input.tick` after `unPressAllKeys`)
-        let keys = if playing { *keys } else { WalkKeys::default() };
+        let keys = if r.script_walk > 0 {
+            r.script_walk -= 1;
+            WalkKeys { forward: true, jump: true, ..WalkKeys::default() }
+        } else if playing {
+            *keys
+        } else {
+            WalkKeys::default()
+        };
         self.sneaking = keys.sneak;
         self.tick_remote_body(&mut r, &keys);
         // the target, and what the buttons do with it
@@ -359,6 +384,7 @@ impl Game {
                     self.prev = self.pos;
                     r.started = true;
                     r.entered = true;
+                    eprintln!("[client] spawned at {:.2} {:.2} {:.2}", self.pos.0, self.pos.1, self.pos.2);
                 }
             }
             Event::Health { health, food, saturation } => {
