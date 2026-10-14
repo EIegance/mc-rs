@@ -3,6 +3,12 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 38i — 2026-10-13 evening: client features, wrap-up before the weekly reset
+- Merged: D172 remaining mobs, D173 client screens / maps, D174 witch / ocelot / silverfish / cave spider renderers (47 scenes pixel-identical), D175 redstone contraption (identical, timing exact), D177 client sound, D181 chunk-meshing review (findings only), NOT_PORTED.md refreshed (338 sites).
+- **Parked on branches (not merged, unverified):** D178 particles WIP - branch `worktree-agent-acb114bcb44a303db` (613dfb4: compiles; no tests / clippy / screenshots / screens.py yet; finish it, then merge). Briefs only: `docs/briefs/D183_pvp.md`, `docs/briefs/D184_dye_leads_explosions.md`.
+- In flight at the wrap-up: D176 client playability, D179 client multiplayer / chat, D180 squid flow fix, D182 F1 / F2, D167 / D172 mutation checks - merge each when its report arrives.
+- Next (Normal profile: max 20 % of each window, Haiku first, one Sonnet when needed): finish D178; the D181 chunk-meshing fixes (after D176); D183 PvP; D184.
+
 ## Session 38h — 2026-10-13: rendering pixel-identical, the client plays everything (D167-D171)
 - D167 horse inventory / breeding / maps; D168 Hard-difficulty zombie doors; D169 the client sandbox plays vehicles, portals, the Nether / End and the dragon (new renderers for carts, boats, crystals, the dragon, frames, spawners, beacon beams, end portals); **D170 the screenshot oracle covers entities - all 46 scenes (world and every mob / item / player) pixel-identical to the original client**; D171 public-release audit (repo stays private: the port transcribes decompiled code - keep it that way, see memory).
 - In flight at this point: D172 remaining mobs (witches, ocelots, silverfish, cave spiders, jockeys, leader zombies), D173 client screens (horse, anvil, beacon, maps).
