@@ -141,6 +141,8 @@ pub struct Game {
     pub fov_scale: f32,
     /// The thrower of the GUI's drops (`player.random` in vanilla; the sandbox has no player entity).
     drop_random: mc_jvm::JavaRandom,
+    /// No screen was open at the last tick (`KeyBinding.pressed` is cleared while one is): the player list may show.
+    list_playing: bool,
     target: Option<Hit>,
     /// A line shown above the hotbar (what could not be done, or what the port refused) and its remaining ticks.
     message: Option<(String, i32)>,
@@ -321,6 +323,7 @@ impl Game {
             fov_scale: 1.0,
             scene_hand: None,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
+            list_playing: false,
             target: None,
             message: None,
             mesh: MeshQueue::new(render_world::chunk_count(ctx.options.view_distance)),
@@ -473,8 +476,8 @@ impl Game {
     }
 
     pub fn can_edit(&self) -> bool {
-        // (a server game: the survival inventory sends its clicks; the creative screen's packets (107) are not ported)
-        self.world.is_some() && (self.remote.is_none() || !self.player.borrow().creative)
+        // (a server game: the survival inventory sends its clicks, the creative screen its slots (packet 107))
+        self.world.is_some()
     }
 
     pub fn say(&mut self, text: impl Into<String>) {
@@ -576,6 +579,7 @@ impl Game {
     /// `paused`: the open screen pauses the game (`shouldPauseGame`); the inventory screens do not.
     pub fn tick(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
         self.view_distance = ctx.options.view_distance;
+        self.list_playing = playing;
         // `options.particles` (all, decreased, minimal) is read by the particle factory of each tick
         self.particles.settings.particles = ctx.options.particles;
         self.reload_renderers(ctx);
@@ -3949,6 +3953,7 @@ impl Game {
             gui::draw_centered_string(ctx, m, width / 2, height - 62 - if survival { 14 } else { 0 }, 0xFF8080);
         }
         self.render_chat(ctx, height);
+        self.render_player_list(ctx, width);
         let cam = self.camera(partial);
         if self.debug {
             let feet = self.body.as_ref().map_or(cam.1 - 1.62, |b| b.base.shape.min_y);

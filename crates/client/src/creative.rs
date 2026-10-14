@@ -627,19 +627,26 @@ impl Container for CreativeScreen {
             if let Some(mut c) = self.cursor() {
                 if click_data == 0 {
                     self.drop(c.copy());
+                    self.player.borrow_mut().creative_send(-1, Some(c.copy()));
                     self.set_cursor(None);
                 } else if click_data == 1 {
                     let one = ItemStack { size: 1, ..c.copy() };
                     c.size -= 1;
-                    self.drop(one);
+                    self.drop(one.copy());
+                    self.player.borrow_mut().creative_send(-1, Some(one));
                     self.set_cursor(if c.size == 0 { None } else { Some(c) });
                 }
             }
         } else if actual == Some(Slot::Bin) && shift {
-            // addItemToCreativeMenu(null, i) for every slot of the player's menu
+            // addItemToCreativeMenu(null, i) for every slot of the player's menu: with a server the packets are all there is (its
+            // answer empties the slots); the sandbox has no server
             let mut p = self.player.borrow_mut();
             for k in 0..45 {
-                *p.menu_slot_mut(k) = None;
+                if p.net {
+                    p.creative_send(k as i32, None);
+                } else {
+                    *p.menu_slot_mut(k) = None;
+                }
             }
         } else if tab == INVENTORY_TAB {
             if actual == Some(Slot::Bin) {
@@ -649,18 +656,23 @@ impl Container for CreativeScreen {
                 let item = self.slot_stack(s).unwrap();
                 let k = if click_data == 0 { 1 } else { item.max_size() };
                 if let Some(d) = self.remove_item(s, k) {
-                    self.drop(d);
+                    self.drop(d.copy());
+                    self.player.borrow_mut().creative_send(-1, Some(d));
                 }
             } else if action == 4 && self.cursor().is_some() {
                 let c = self.cursor().unwrap();
-                self.drop(c);
+                self.drop(c.copy());
+                self.player.borrow_mut().creative_send(-1, Some(c));
                 self.set_cursor(None);
             } else {
                 let target = match actual {
                     Some(Slot::Player(k)) => k as i32,
                     _ => id,
                 };
-                self.player.borrow_mut().click_player_menu(target, click_data, action);
+                // (`playerMenu.onClickSlot` then `updateListeners()`: the changed slots go out as creative slots, not as a click)
+                let mut p = self.player.borrow_mut();
+                p.click_player_menu_with(target, click_data, action, false);
+                p.creative_update_listeners();
             }
         } else if action != 5 && matches!(actual, Some(Slot::Inv(_))) {
             let s = actual.unwrap();
@@ -672,6 +684,7 @@ impl Container for CreativeScreen {
                         let mut c = it.copy();
                         c.size = c.max_size();
                         self.player.borrow_mut().inv.items[click_data as usize] = Some(c);
+                        self.player.borrow_mut().creative_update_listeners();
                     }
                 }
                 return;
@@ -690,7 +703,8 @@ impl Container for CreativeScreen {
                 if let Some(it) = item {
                     let mut d = it.copy();
                     d.size = if click_data == 0 { 1 } else { d.max_size() };
-                    self.drop(d);
+                    self.drop(d.copy());
+                    self.player.borrow_mut().creative_send(-1, Some(d));
                 }
                 return;
             }
@@ -722,7 +736,19 @@ impl Container for CreativeScreen {
         } else {
             let target = slot.map_or(id, |i| i as i32);
             self.menu_click(target, click_data, action);
-            // the hotbar is synced to the server (addItemToCreativeMenu): the sandbox has no server
+            // the hotbar is synced to the server (`addItemToCreativeMenu`; the sandbox has no server): all nine slots at the end of
+            // a drag, else the slot clicked (index - 54 + 9 + 36: an item list slot gives a negative number, which the server
+            // takes for a throw)
+            if click_data & 3 == 2 {
+                for k in 0..9 {
+                    let item = self.slot_stack(self.slots[45 + k]);
+                    self.player.borrow_mut().creative_send(36 + k as i32, item);
+                }
+            } else if let Some(i) = slot {
+                let item = self.slot_stack(self.slots[i]);
+                let n = self.slots.len() as i32;
+                self.player.borrow_mut().creative_send(i as i32 - n + 9 + 36, item);
+            }
         }
     }
 
@@ -799,10 +825,19 @@ impl Screen for CreativeScreen {
         let tab = selected_tab();
         SELECTED_TAB.with(|t| t.set(-1));
         self.set_selected_tab(ctx, tab);
+        self.player.borrow_mut().creative_attach();
     }
 
     fn repeat_events(&self) -> bool {
         true
+    }
+
+    fn script_click(&mut self, slot: i32, button: i32, mode: i32) {
+        if slot == -999 {
+            self.click_slot(None, -999, button, mode);
+        } else {
+            self.click_slot(Some(slot as usize), slot, button, mode);
+        }
     }
 
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, delta: f32) {
@@ -916,6 +951,7 @@ impl Screen for CreativeScreen {
     /// `removed()` after `player.closeMenu()`.
     fn removed(&mut self) {
         self.player.borrow_mut().close_menu();
+        self.player.borrow_mut().creative_detach();
     }
 }
 
@@ -964,6 +1000,68 @@ mod tests {
         assert_eq!(hotbar(&s, 2), Some((3, 64)), "hotbar key 3 over the list: a full stack into slot 3");
         s.click_slot(Some(46), 46, 0, 1);
         assert_eq!(hotbar(&s, 1), None, "a shift click on the hotbar deletes the stack");
+    }
+
+    fn creative_packets(s: &CreativeScreen) -> Vec<(i32, Option<(i32, i32)>)> {
+        s.player
+            .borrow()
+            .net_out
+            .iter()
+            .filter_map(|o| match o {
+                crate::player::NetOut::Creative { slot, item } => Some((*slot, item.as_ref().map(|i| (i.id, i.size)))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// In a server game the creative screen tells the server with `CreativeMenuSlotPacket`s (`addItemToCreativeMenu`): the hotbar slot
+    /// clicked (menu slot 45 + k is player slot 36 + k), a thrown stack as slot -1, the slots the player's own menu changed.
+    #[test]
+    fn a_server_game_sends_the_creative_slots() {
+        let mut s = screen();
+        s.player.borrow_mut().net = true;
+        s.player.borrow_mut().inv.items.iter_mut().for_each(|x| *x = None);
+        // opening: the listener is told every slot (nothing is there yet)
+        s.player.borrow_mut().creative_attach();
+        assert!(creative_packets(&s).is_empty());
+        s.click_slot(Some(1), 1, 0, 1);
+        s.click_slot(Some(46), 46, 0, 0);
+        assert_eq!(creative_packets(&s), vec![(37, Some((2, 64)))], "the stack went to hotbar slot 1 (player slot 37)");
+        s.click_slot(Some(2), 2, 0, 1);
+        s.click_slot(None, -999, 0, 0);
+        assert_eq!(creative_packets(&s).last(), Some(&(-1, Some((3, 64)))), "a thrown stack is slot -1");
+        // a drag over the hotbar ends with the nine slots
+        s.player.borrow_mut().inv.cursor = Some(ItemStack::new(1, 64, 0));
+        let before = creative_packets(&s).len();
+        s.click_slot(None, -999, pack_click_data(0, 0), 5);
+        for i in 48..51 {
+            s.click_slot(Some(i), i as i32, pack_click_data(1, 0), 5);
+        }
+        s.click_slot(None, -999, pack_click_data(2, 0), 5);
+        let sent = creative_packets(&s);
+        assert_eq!(sent.len() - before, 9 + 3, "the three hotbar slots dragged over, then all nine at the end of the drag");
+        assert_eq!(sent[sent.len() - 9..].iter().map(|p| p.0).collect::<Vec<_>>(), (36..45).collect::<Vec<_>>());
+    }
+
+    /// The listener only sends what changed since it last told the server.
+    #[test]
+    fn the_creative_listener_sends_changed_slots_once() {
+        let player = Rc::new(RefCell::new(SandboxPlayer::new()));
+        let mut p = player.borrow_mut();
+        p.net = true;
+        p.inv.items.iter_mut().for_each(|x| *x = None);
+        p.inv.items[0] = Some(ItemStack::new(4, 8, 0));
+        p.creative_attach();
+        p.creative_update_listeners();
+        let sent: Vec<_> = p.net_out.iter().map(|o| format!("{o:?}")).collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        p.inv.items[0].as_mut().unwrap().size = 9;
+        p.creative_update_listeners();
+        assert_eq!(p.net_out.len(), 2, "a changed size is sent again");
+        p.creative_detach();
+        p.inv.items[0] = None;
+        p.creative_update_listeners();
+        assert_eq!(p.net_out.len(), 2, "no listener, no packet");
     }
 
     #[test]

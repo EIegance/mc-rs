@@ -662,7 +662,25 @@ def world_mp():
     return w
 
 
-WORLDS = {"bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "particles": (world_particles, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8))}
+def world_mp_ents():
+    """D195 part 3: the multiplayer world with a tame, saddled horse and a villager whose offers are known (cobblestone x8 for an
+    emerald; two sticks and a coal for a diamond): the horse and trade windows of check_multiplayer_net.py."""
+    w = world_mp()
+    mob = dict(Health=sh(20), HealF=f(20.0), AbsorptionAmount=f(0.0), DeathTime=sh(0), HurtTime=sh(0), AttackTime=sh(0), CanPickUpLoot=b_(0),
+               PersistenceRequired=b_(1), CustomNameVisible=b_(0), Leashed=b_(0), Age=i(0), InLove=i(0), ForcedAge=i(0))
+
+    def stack(item, n):
+        return comp(id=sh(item), Count=b_(n), Damage=sh(0))
+
+    w.entity("EntityHorse", 276.5, 4.0, 252.5, EatingHaystack=b_(0), Bred=b_(0), ChestedHorse=b_(0), HasReproduced=b_(0), Type=i(0), Variant=i(0),
+             Temper=i(0), Tame=b_(1), OwnerName=s("McHorser"), SaddleItem=stack(329, 1), **mob)
+    offers = comp(Recipes=lst(COMPOUND, [comp(buy=stack(4, 8), sell=stack(388, 1), uses=i(0), maxUses=i(7)),
+                                         comp(buy=stack(280, 2), buyB=stack(263, 1), sell=stack(264, 1), uses=i(0), maxUses=i(7))]))
+    w.entity("Villager", 270.5, 4.0, 256.5, Profession=i(0), Riches=i(0), Offers=offers, **mob)
+    return w
+
+
+WORLDS = {"mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "particles": (world_particles, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8))}
 
 
 def main():

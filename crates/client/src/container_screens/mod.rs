@@ -467,6 +467,13 @@ impl Screen for ContainerScreen {
         }
     }
 
+    fn script_page(&mut self, page: i32) {
+        if self.kind == Kind::Trade {
+            self.trade.page = page;
+            self.player.borrow_mut().trade_select(page);
+        }
+    }
+
     /// `removed()` after `player.closeMenu()`.
     fn removed(&mut self) {
         self.player.borrow_mut().close_open_menu();

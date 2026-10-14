@@ -127,12 +127,23 @@ pub enum Event {
     Attach { rider: i32, vehicle: i32 },
     /// `handleWorldEvent` (61): the event and its cell; `global` is `doGlobalEvent` (a sound heard anywhere).
     Aux { event: i32, x: i32, y: i32, z: i32, data: i32, global: bool },
+    /// `handleCustomPayload` of `MC|TrList`: the trade offers of the window (`TradeOffers.deserialize`).
+    Trades { window: i32, offers: Vec<mc_core::village::TradeOffer> },
+    /// `handleSoundEvent` (62): `world.playSound(x, y, z, name, volume, pitch, false)` at the place the packet names.
+    Sound { name: String, x: f64, y: f64, z: f64, volume: f32, pitch: f32 },
     /// `handleParticle` (63): one particle of the packet (`ClientNetworkHandler.random` has scattered it).
     Particle { name: String, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64 },
     /// `handleEntityEvent` (38) of an entity the client has: the status and where the entity's box is.
     Status { status: i8, x: f64, y: f64, z: f64, width: f32, height: f32 },
     /// `handleExplosion` (60): the blast and the cells it destroyed.
     Explosion { x: f64, y: f64, z: f64, power: f32, blocks: Vec<(i32, i32, i32)> },
+}
+
+/// `PlayerInfo`: a name of the server's player list and its ping.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnlinePlayer {
+    pub name: String,
+    pub ping: i32,
 }
 
 #[derive(PartialEq, Debug, Clone, Copy)]
@@ -171,6 +182,8 @@ pub struct Remote {
     /// The log of what happened (the scripted run prints it).
     pub log: Vec<String>,
     pub packets_in: BTreeMap<u8, u32>,
+    /// `ClientNetworkHandler.onlinePlayers`: the player list (packet 201), in the order the players came.
+    pub online: Vec<OnlinePlayer>,
     ignored: BTreeSet<u8>,
     sent: Sent,
     /// The first position packet came (`started`): the player stands in the world.
@@ -179,6 +192,26 @@ pub struct Remote {
     pub kicked: Option<String>,
     /// `ClientNetworkHandler.random`: scatters the particles of packet 63.
     random: mc_jvm::JavaRandom,
+}
+
+/// `TradeOffers.deserialize` after the window id: a count, then per offer the payment, the result, an optional second payment
+/// and whether the offer is used up (`clearUses`).
+fn parse_offers(r: &mut mc_net::In) -> Result<(i32, Vec<mc_core::village::TradeOffer>), mc_net::NetError> {
+    let window = r.int()?;
+    let count = r.byte()? as u8;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let item = |r: &mut mc_net::In| -> Result<ItemStack, mc_net::NetError> { entities::stack_of(&r.item()?).ok_or(mc_net::NetError::Eof) };
+        let primary = item(r)?;
+        let result = item(r)?;
+        let secondary = if r.boolean()? { Some(item(r)?) } else { None };
+        let mut offer = mc_core::village::TradeOffer::new(primary, secondary, result);
+        if r.boolean()? {
+            offer.uses = offer.max_uses;
+        }
+        out.push(offer);
+    }
+    Ok((window, out))
 }
 
 fn http_like_name(s: &str) -> String {
@@ -207,6 +240,7 @@ impl Remote {
             window0: vec![None; 45],
             log: Vec::new(),
             packets_in: BTreeMap::new(),
+            online: Vec::new(),
             ignored: BTreeSet::new(),
             sent: Sent::default(),
             started: false,
@@ -529,6 +563,11 @@ impl Remote {
                 let p: WorldEvent = raw.parse();
                 ev.push(Event::Aux { event: p.event, x: p.x, y: p.y, z: p.z, data: p.data, global: p.global });
             }
+            62 => {
+                // SoundEventPacket: the place is in eighths (`x / 8.0F`), the pitch in 63rds (`pitch / 63.0F`)
+                let p: mc_net::packets_gen::SoundEvent = raw.parse();
+                ev.push(Event::Sound { name: p.name.to_string(), x: (p.x as f32 / 8.0f32) as f64, y: (p.y as f32 / 8.0f32) as f64, z: (p.z as f32 / 8.0f32) as f64, volume: p.volume, pitch: p.pitch as f32 / 63.0f32 });
+            }
             63 => {
                 let p: Particle = raw.parse();
                 for _ in 0..p.count {
@@ -593,9 +632,38 @@ impl Remote {
                 }
                 ev.push(Event::Suggestions(parts));
             }
+            201 => {
+                // handlePlayerInfo: a name that is not known and comes online is added; one that goes offline is removed;
+                // an online one has its ping set
+                let p: mc_net::packets_gen::PlayerInfo = raw.parse();
+                let name = p.playerName.to_string();
+                let at = self.online.iter().position(|o| o.name == name);
+                if at.is_none() && p.online {
+                    self.online.push(OnlinePlayer { name: name.clone(), ping: 0 });
+                }
+                if let (Some(i), false) = (at, p.online) {
+                    self.online.remove(i);
+                }
+                if p.online {
+                    if let Some(o) = self.online.iter_mut().find(|o| o.name == name) {
+                        o.ping = p.ping;
+                    }
+                }
+            }
             202 => {
                 let p: PlayerAbilities = raw.parse();
                 ev.push(Event::Abilities { invulnerable: p.invulnerable, flying: p.flying, allow_flying: p.allowFlying, creative: p.creativeMode });
+            }
+            250 => {
+                // handleCustomPayload: `MC|TrList` hands the trader screen its offers; `MC|Brand` is the server's name (not shown)
+                let p: mc_net::packets::CustomPayload = raw.parse();
+                if p.channel.to_string() == "MC|TrList" {
+                    let data = p.data.unwrap_or_default();
+                    match parse_offers(&mut mc_net::In::new(&data)) {
+                        Ok((window, offers)) => ev.push(Event::Trades { window, offers }),
+                        Err(e) => self.note(format!("MC|TrList: {e:?}")),
+                    }
+                }
             }
             255 => {
                 let d: Disconnect = raw.parse();
@@ -687,6 +755,10 @@ impl Remote {
             }
             NetOut::Close(window) => self.send(&CloseInventoryMenu { id: window }),
             NetOut::Button { window, button } => self.send(&MenuClickButton { menuId: window, buttonId: button }),
+            NetOut::Creative { slot, item } => {
+                eprintln!("[net] creative slot {slot} {:?}", item.as_ref().map(|s| (s.id, s.size, s.metadata)));
+                self.send(&mc_net::packets_gen::CreativeMenuSlot { slot, item: item.as_ref().map(entities::net_item) });
+            }
             NetOut::Payload { channel, data } => {
                 let size = data.len() as i32;
                 self.send(&CustomPayload { channel: JString::from(channel), size, data: Some(data) });
@@ -743,5 +815,34 @@ impl Remote {
 impl Drop for Remote {
     fn drop(&mut self) {
         self.disconnect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `TradeOffers.serialize` of the server read back by `TradeOffers.deserialize`: the window id, the payments and result, the second
+    /// payment when there is one, and a used-up offer.
+    #[test]
+    fn trade_offers_read_back() {
+        let mut out = mc_net::Out::new();
+        out.int(7);
+        out.byte(2);
+        let item = |id, n| Some(entities::net_item(&ItemStack::new(id, n, 0)));
+        out.item(&item(4, 8)).unwrap();
+        out.item(&item(388, 1)).unwrap();
+        out.boolean(false);
+        out.boolean(false);
+        out.item(&item(280, 2)).unwrap();
+        out.item(&item(264, 1)).unwrap();
+        out.boolean(true);
+        out.item(&item(263, 1)).unwrap();
+        out.boolean(true);
+        let (window, offers) = parse_offers(&mut mc_net::In::new(&out.buf)).unwrap();
+        assert_eq!(window, 7);
+        assert_eq!(offers.len(), 2);
+        assert_eq!((offers[0].primary.id, offers[0].primary.size, offers[0].result.id, offers[0].secondary.is_none(), offers[0].is_disabled()), (4, 8, 388, true, false));
+        assert_eq!((offers[1].secondary.as_ref().map(|s| s.id), offers[1].is_disabled()), (Some(263), true));
     }
 }

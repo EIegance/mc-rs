@@ -96,6 +96,8 @@ pub struct ServerPlayer {
     pub menu_tracked: Vec<Option<mc_core::item::ItemStack>>,
     /// `ServerPlayNetworkHandler.messageCooldown`.
     pub message_cooldown: i32,
+    /// `ServerPlayNetworkHandler.dropItemCooldown` (the creative menu's drops, packet 107).
+    pub drop_item_cooldown: i32,
     /// `ServerPlayerEntity.chatVisibility` (0 everything, 1 commands only, 2 hidden).
     pub chat_visibility: i32,
     /// `keepAliveTime`, `savedKeepAliveTime`: when and which keep-alive id was last sent (network mode measures the ping).
@@ -350,7 +352,7 @@ impl Net {
 
     /// `PlayerManager.onLogin` for a player created by `new ServerPlayerEntity`: the packets of the login, the player
     /// joining the lists and the chunk map.
-    fn on_login(&mut self, world: &mut World, mut p: PlayerEntity, tick: i32) -> usize {
+    fn on_login(&mut self, world: &mut World, mut p: PlayerEntity, riding: Option<mc_core::nbt::NbtCompound>, tick: i32) -> usize {
         let spawn = world.spawn_point;
         // copyGameMode: the level's default game mode; the abilities follow it (no connection yet: nothing is sent)
         apply_game_mode(&mut p);
@@ -394,6 +396,7 @@ impl Net {
             interaction: Default::default(),
             menu_tracked: vec![None; 45],
             message_cooldown: 0,
+            drop_item_cooldown: 0,
             chat_visibility: 0,
             keepalive_sent: None,
             menu_synced: true,
@@ -468,6 +471,21 @@ impl Net {
         // initMenu: the player menu's listener is told the 45 empty slots, then the (empty) cursor
         self.send(idx, tick, &InventoryMenuContent { menuId: 0, items: Some(vec![None; 45]) });
         self.send(idx, tick, &InventoryMenuSlotContent { menuId: -1, slot: -1, item: None });
+        // the player's file says it rode something: that is made and mounted (`Entities.create(Riding)`, `teleporting` so it is
+        // added whatever its chunk, `addEntity`, `player.startRiding`)
+        if let Some(rn) = riding {
+            if let Some(mut e) = world.read_entity(&rn) {
+                e.base_mut().teleporting = true;
+                if let Some(vid) = world.add_entity_id(e) {
+                    if let Some(ve) = world.entity_map.get_mut(&vid) {
+                        ve.base_mut().teleporting = false;
+                    }
+                    self.drain_entity_events(world);
+                    handler::with_player(world, eid, |w, pl| w.player_start_riding(pl, Some(vid)));
+                    self.drain_entity_events(world);
+                }
+            }
+        }
         idx
     }
 
@@ -666,6 +684,9 @@ impl Net {
         if sp.message_cooldown > 0 {
             sp.message_cooldown -= 1;
         }
+        if sp.drop_item_cooldown > 0 {
+            sp.drop_item_cooldown -= 1;
+        }
         if due_keepalive {
             let id = self.keepalive_random.next_int();
             sp.keepalive_sent = Some((std::time::Instant::now(), id));
@@ -845,12 +866,16 @@ impl Server {
         self.with_net(|net, world| {
             let spawn = world.spawn_point;
             let mut p = world.new_server_player(name, spawn, net.spawn_protection, 0);
+            let mut riding = None;
             // PlayerManager.load: the player's file, if it has one
             if let Some(dir) = &net.player_dir {
                 if let Ok(bytes) = std::fs::read(dir.join(format!("{name}.dat"))) {
                     match mc_core::nbt::read_compressed(&bytes) {
                         Ok(root) => {
                             mc_core::entity_nbt::read_player(&mut p, &root.compound).expect("the player file reads");
+                            if let Some(mc_core::nbt::Nbt::Compound(c)) = root.compound.get("Riding") {
+                                riding = Some(c.clone());
+                            }
                         }
                         Err(e) => eprintln!("Failed to load player data for {name}: {e:?}"),
                     }
@@ -862,7 +887,7 @@ impl Server {
             if dim != 0 {
                 net.enter_dim(world, dim);
             }
-            let idx = net.on_login(world, p, tick);
+            let idx = net.on_login(world, p, riding, tick);
             net.enter_dim(world, 0);
             net.log_tick = None;
             idx

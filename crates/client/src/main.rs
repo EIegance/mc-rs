@@ -385,6 +385,8 @@ struct App {
     /// `--do STEP|STEP|...`: a scripted run's steps once it stands in the server's world (`run_script_step`).
     script: std::collections::VecDeque<String>,
     script_wait: i32,
+    /// `--do shot:PATH`: a screenshot of the next frame.
+    script_shot: Option<std::path::PathBuf>,
     /// `--mouse X,Y` (window pixels from the top left): the cursor stays there (screenshots of hover states).
     fixed_mouse: bool,
     frames: u32,
@@ -689,6 +691,11 @@ impl App {
         if !g.can_edit() {
             return;
         }
+        // on a horse the key asks the server for the horse's window
+        if self.game.as_mut().is_some_and(|g| g.riding_inventory()) {
+            return;
+        }
+        let Some(g) = self.game.as_ref() else { return };
         let player = g.player.clone();
         let creative = player.borrow().creative;
         let screen: Box<dyn Screen> = if creative {
@@ -975,6 +982,20 @@ impl App {
         let nums = |s: &str| -> Vec<f64> { s.split(',').map(|n| n.trim().parse::<f64>().unwrap_or(0.0)).collect() };
         match name {
             "wait" => self.script_wait = arg.parse().unwrap_or(0),
+            // tab:N: the creative screen opens at tab N (11 is the survival inventory)
+            "tab" => creative::set_selected_tab(arg.parse().unwrap_or(0)),
+            // hold:CODE / release:CODE: a key (LWJGL code) is down / up, as the keyboard would have it
+            "hold" => {
+                if let Some(ctx) = self.ctx.as_mut() {
+                    ctx.keys_down.insert(arg.parse().unwrap_or(0));
+                }
+            }
+            "release" => {
+                if let Some(ctx) = self.ctx.as_mut() {
+                    ctx.keys_down.remove(&arg.parse().unwrap_or(0));
+                }
+            }
+            "shot" => self.script_shot = Some(std::path::PathBuf::from(arg)),
             "say" => {
                 if let Some(ctx) = self.ctx.as_ref() {
                     ctx.chat.borrow_mut().outgoing.push(arg.to_string());
@@ -1006,6 +1027,17 @@ impl App {
             "goto" => {
                 if let Some(g) = self.game.as_mut() {
                     g.script_goto(arg);
+                }
+            }
+            "sneak" => {
+                if let Some(g) = self.game.as_mut() {
+                    g.script_sneak(arg == "on");
+                }
+            }
+            // page:N: the trader screen's page buttons went to offer N (`MC|TrSel`)
+            "page" => {
+                if let Some(s) = self.stack.last_mut() {
+                    s.script_page(arg.parse().unwrap_or(0));
                 }
             }
             "keys" => {
@@ -1048,6 +1080,12 @@ impl App {
                     self.script.push_front(step.clone());
                 }
             }
+            "untilcreative" => {
+                // the server put the player in creative mode (game event 3)
+                if !self.game.as_ref().is_some_and(|g| g.player.borrow().creative) {
+                    self.script.push_front(step.clone());
+                }
+            }
             "untilhurt" => {
                 // the player's health is below 20 (something hit it)
                 if !self.game.as_ref().is_some_and(|g| g.remote_dump().contains(" health=") && !g.remote_dump().contains(" health=20 ")) {
@@ -1079,6 +1117,11 @@ impl App {
                 // untilslot:N waits for a stack in slot N of the open container (N >= 0)
                 let slot: usize = arg.parse().unwrap_or(0);
                 if !self.game.as_ref().is_some_and(|g| g.player.borrow().open_slot(slot).is_some()) {
+                    self.script.push_front(step.clone());
+                }
+            }
+            "untilnoentity" => {
+                if self.game.as_ref().is_some_and(|g| g.remote_dump().contains(&format!(":{arg}@"))) {
                     self.script.push_front(step.clone());
                 }
             }
@@ -1188,6 +1231,13 @@ impl App {
                 }
                 event_loop.exit();
                 return;
+            }
+        }
+        if let Some(path) = self.script_shot.take() {
+            if let Err(e) = save_screenshot(&path, dw, dh) {
+                eprintln!("[client] screenshot failed: {e}");
+            } else {
+                eprintln!("[client] screenshot saved: {}", path.display());
             }
         }
         // F2: the framebuffer is read before the swap (`handleScreenshotKey`)
@@ -1619,6 +1669,7 @@ fn main() {
         say: arg("--say"),
         script: arg("--do").map(|d| d.split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
         script_wait: 0,
+        script_shot: None,
         walk: arg("--walk").and_then(|n| n.parse().ok()),
         fixed_mouse: false,
         frames: 0,

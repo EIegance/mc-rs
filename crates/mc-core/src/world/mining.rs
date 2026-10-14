@@ -1523,9 +1523,9 @@ impl World {
 
     /// `PlayerEntity.dropItem(stack, false)`: an item entity at `y - 0.3F + getEyeHeight()`, thrown where the player looks at 0.3 with the player's Random scattering it, picked up after 40
     /// ticks; added to the world (the `stat.drop` statistic is local). (The server player's eye height is 1.62F.)
-    pub fn player_drop_item(&mut self, p: &mut PlayerEntity, stack: crate::item::ItemStack) {
+    pub fn player_drop_item(&mut self, p: &mut PlayerEntity, stack: crate::item::ItemStack) -> Option<u64> {
         if stack.size == 0 {
-            return;
+            return None;
         }
         let y = p.base.y - 0.3f32 as f64 + 1.62f32 as f64;
         let mut it = crate::entity::ItemEntity::new(p.base.x, y, p.base.z, stack);
@@ -1544,7 +1544,7 @@ impl World {
         it.base.velocity_x += mc_jvm::strict_trig::cos(angle as f64) * g as f64;
         it.base.velocity_y += ((r.next_float() - r.next_float()) * 0.1f32) as f64;
         it.base.velocity_z += mc_jvm::strict_trig::sin(angle as f64) * g as f64;
-        self.add_entity(Entity::Item(it));
+        self.add_entity_id(Entity::Item(it))
     }
 }
 

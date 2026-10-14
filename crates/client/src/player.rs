@@ -98,12 +98,18 @@ pub enum NetOut {
     Button { window: i32, button: i32 },
     /// `CustomPayloadPacket(channel, data)`.
     Payload { channel: &'static str, data: Vec<u8> },
+    /// `CreativeMenuSlotPacket(slot, item)` (`addItemToCreativeMenu`; slot -1 throws the stack).
+    Creative { slot: i32, item: Option<ItemStack> },
 }
 
 pub struct SandboxPlayer {
     /// A server game: the menus' clicks go out as packets (`net_out`), their drops and level costs are the server's.
     pub net: bool,
     pub net_out: Vec<NetOut>,
+    /// The creative screen's `CreativeInventoryListener` is on the player's menu.
+    pub creative_listening: bool,
+    /// `playerMenu.items`: the slots the menu last told its listeners about (45).
+    pub creative_tracked: Vec<Option<ItemStack>>,
     /// `playerMenu.nextInteractionId`.
     pub window0_counter: i16,
     pub inv: PlayerInventory,
@@ -154,6 +160,8 @@ impl SandboxPlayer {
         Self {
             net: false,
             net_out: Vec::new(),
+            creative_listening: false,
+            creative_tracked: vec![None; 45],
             window0_counter: 0,
             inv,
             open: None,
@@ -238,8 +246,53 @@ impl SandboxPlayer {
         }
     }
 
+    /// `ClientPlayerInteractionManager.addItemToCreativeMenu(item, slot)` / `dropItemFromCreativeMenu` (slot -1): the packet, in
+    /// a server game while the player is in creative mode.
+    pub fn creative_send(&mut self, slot: i32, item: Option<ItemStack>) {
+        if self.net && self.creative {
+            self.net_out.push(NetOut::Creative { slot, item });
+        }
+    }
+
+    /// `playerMenu.updateListeners()` with the creative screen's listener: every slot of the player's menu that is not what the menu
+    /// last told is sent (`onSlotChanged` -> `addItemToCreativeMenu`), and remembered.
+    pub fn creative_update_listeners(&mut self) {
+        if !self.net || !self.creative_listening {
+            return;
+        }
+        for k in 0..45 {
+            let cur = self.menu_slot(k).cloned();
+            let same = match (&self.creative_tracked[k], &cur) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.size == b.size && a.id == b.id && a.metadata == b.metadata && same_tag(a, b),
+                _ => false,
+            };
+            if !same {
+                self.creative_tracked[k] = cur.clone();
+                self.creative_send(k as i32, cur);
+            }
+        }
+    }
+
+    /// `playerMenu.addListener(listener)` (the creative screen opens): the listener is told the slots at once.
+    pub fn creative_attach(&mut self) {
+        self.creative_listening = true;
+        self.creative_update_listeners();
+    }
+
+    /// `playerMenu.removeListener(listener)` (the creative screen closes).
+    pub fn creative_detach(&mut self) {
+        self.creative_listening = false;
+    }
+
     /// `player.playerMenu.onClickSlot(id, clickData, action, player)` (the ported server-side menu), its drops queued.
     pub fn click_player_menu(&mut self, id: i32, click_data: i32, action: i32) {
+        self.click_player_menu_with(id, click_data, action, true);
+    }
+
+    /// [`SandboxPlayer::click_player_menu`]; `send` false is the creative screen's click on its own menu: no
+    /// `InventoryMenuClickSlotPacket` (it tells the server with `CreativeMenuSlotPacket`s instead).
+    pub fn click_player_menu_with(&mut self, id: i32, click_data: i32, action: i32, send: bool) {
         let creative = self.creative;
         let result = catch_unwind(AssertUnwindSafe(|| {
             let mut m = Menu { inv: &mut self.inv, menu: &mut self.menu, creative, events: Vec::new() };
@@ -249,7 +302,7 @@ impl SandboxPlayer {
         match result {
             Ok((item, events)) => {
                 self.take_events(events);
-                if self.net {
+                if self.net && send {
                     // ClientPlayerInteractionManager.clickSlot: `nextInteractionId`, the local click, then the packet with its result
                     self.window0_counter = self.window0_counter.wrapping_add(1);
                     let counter = self.window0_counter;

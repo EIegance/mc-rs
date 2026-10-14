@@ -47,6 +47,52 @@ fn give_command(server: &mut Server, line: &str) {
     }
 }
 
+/// `gamemode <0|1|2> <player>` (`CommandGameMode`): the abilities and the game event 3 go to the player.
+fn gamemode_command(server: &mut Server, line: &str) {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let (Some(mode), Some(name)) = (parts.get(1).and_then(|s| s.parse::<i32>().ok()).filter(|m| (0..=2).contains(m)), parts.get(2)) else {
+        eprintln!("Usage: gamemode <0|1|2> <player>");
+        return;
+    };
+    let idx = server.with_net(|net, _| net.players.iter().position(|p| p.name == *name));
+    match idx {
+        Some(idx) => {
+            let tick = server.net().ticks;
+            server.set_game_mode_at(idx, tick, mode);
+            eprintln!("Set {name}'s game mode to {mode}");
+        }
+        None => eprintln!("That player cannot be found"),
+    }
+}
+
+/// `tp <player> <x> <y> <z>` (`CommandServerTp`): the player is put there (its feet at y) and told (`ServerPlayNetworkHandler.teleport`).
+fn tp_command(server: &mut Server, line: &str) {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    // (`CommandBase.func_82368_a`: a coordinate written without a decimal point is the middle of its block: 0.5 is added)
+    let num = |i: usize| parts.get(i).and_then(|s| s.parse::<f64>().ok().map(|v| if s.contains('.') { v } else { v + 0.5 }));
+    let (Some(x), Some(y), Some(z)) = (num(2), num(3), num(4)) else {
+        eprintln!("Usage: tp <player> <x> <y> <z>");
+        return;
+    };
+    let name = parts[1].to_string();
+    let found = server.with_net(|net, world| {
+        let idx = net.players.iter().position(|p| p.name == name)?;
+        let eid = net.players[idx].eid;
+        match world.entity_map.get(&eid) {
+            Some(mc_core::entity::Entity::Player(p)) => Some((idx, p.base.yaw, p.living.pitch)),
+            _ => None,
+        }
+    });
+    match found {
+        Some((idx, yaw, pitch)) => {
+            let tick = server.net().ticks;
+            server.teleport_player_at(idx, tick, x, y, z, yaw, pitch);
+            eprintln!("Teleported {name} to {x}, {y}, {z}");
+        }
+        None => eprintln!("That player cannot be found"),
+    }
+}
+
 fn save(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
     server.save_players();
     if let Err(e) = server.world.save_all_chunks() {
@@ -308,7 +354,9 @@ fn main() {
                 }
                 "" => {}
                 other if other.starts_with("give ") => give_command(&mut server, other),
-                other => eprintln!("Unknown command {other} (stop, save-all, give <player> <id> [count] [damage])"),
+                other if other.starts_with("tp ") => tp_command(&mut server, other),
+                other if other.starts_with("gamemode ") => gamemode_command(&mut server, other),
+                other => eprintln!("Unknown command {other} (stop, save-all, give <player> <id> [count] [damage], tp <player> <x> <y> <z>, gamemode <0|1|2> <player>)"),
             }
         }
         listener.poll(&mut server);

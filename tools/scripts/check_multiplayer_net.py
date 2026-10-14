@@ -10,7 +10,11 @@ comes back: the second session's window 0 is the server's own idea of the invent
 
 A failure that comes from the set-up (a block out of reach, the wrong standing spot) is a bug of this harness, never a divergence.
 
-Run: python -I tools/scripts/check_multiplayer_net.py [--server rust|original] [--only menus,tables,more,entities,riding] [--no-build]
+D195 added: download (the body ticks and falls in empty chunks; the original server's own correction names a position the client sent),
+sounds (packets 61 / 62), playerlist (201, Tab), creative / creativeinv (107), trade (100 type 6, MC|TrList, MC|TrSel), horse and horseride
+(100 type 11, the inventory key on a horse), ridequit (a saved `Riding`), and riding now ends with the dismount on both servers.
+
+Run: python -I tools/scripts/check_multiplayer_net.py [--server rust|original] [--only menus,tables,more,entities,riding,...] [--no-build]
 Output: run/multiplayer-net[-original]/<scenario>/{server.log, *.log}
 """
 import argparse
@@ -68,13 +72,21 @@ class Run:
         self.base = ROOT / "run" / ("multiplayer-net" if a.server == "rust" else "multiplayer-net-original")
         shutil.rmtree(self.base, ignore_errors=True)
         self.base.mkdir(parents=True)
-        self.world_src = ROOT / "run" / "mp_net_world"
-        shutil.rmtree(self.world_src, ignore_errors=True)
-        subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), "mp_net", str(self.world_src)], check=True)
+        self.worlds = {}  # the deterministic worlds built so far: {build_world name: directory}
+        self.world_src = self.world("mp_net")
         self.results = []
         self.server = None
         self.work = None
         self.procs = []  # every process this run started: killed in `end`
+
+    def world(self, name):
+        """The directory of the world `tools/screens/build_world.py NAME` makes (built once per run)."""
+        if name not in self.worlds:
+            d = ROOT / "run" / f"{name}_world"
+            shutil.rmtree(d, ignore_errors=True)
+            subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), name, str(d)], check=True)
+            self.worlds[name] = d
+        return self.worlds[name]
 
     def begin(self, scenario):
         """A fresh server on a fresh copy of the world."""
@@ -82,9 +94,11 @@ class Run:
         self.work.mkdir()
         for d in ("game-a", "game-b"):
             (self.work / d).mkdir()
+            # (a window that is not focused would open the game menu: `pauseOnLostFocus`)
+            (self.work / d / "options.txt").write_text("pauseOnLostFocus:false\n")
         self.port = free_port()
         cls = RustServer if self.a.server == "rust" else OriginalServer
-        self.server = cls(self.work, self.port, self.a.seed, not self.a.no_build, world_src=self.world_src)
+        self.server = cls(self.work, self.port, self.a.seed, not self.a.no_build, world_src=self.world(WORLD_OF.get(scenario, "mp_net")))
         self.server.start()
         if not self.server.proc.wait_for(self.server.ready, 600):
             print("the server did not start:\n" + self.server.proc.text()[-2000:], file=sys.stderr)
@@ -109,10 +123,10 @@ class Run:
             self.server.proc.stop()
             self.server = None
 
-    def spawn(self, name, script, log, game="game-a"):
+    def spawn(self, name, script, log, game="game-a", env=None):
         cmd = [str(self.client), "--jar", str(self.jar), "--gameDir", str(self.work / game), "--username", name, "--no-tips",
                "--connect", f"127.0.0.1:{self.port}", "--do", script]
-        p = Proc(cmd, self.work / log)
+        p = Proc(cmd, self.work / log, env={**os.environ, **env} if env else None)
         self.procs.append(p)
         return p
 
@@ -203,6 +217,368 @@ def second_session(run, name, tag):
     time.sleep(1.0)
     b = run.spawn(name, "|".join(["wait:20", "dump:again", "quit"]), tag + "-b.log", game="game-b")
     return dumps(run.finish(b)).get("again")
+
+
+def trace_of(text):
+    """The `[trace]` lines (`MC_TRACE_BODY=1`) in order: ("tp", x, feet_y, z) for a position packet and
+    ("tick", started, chunk_loaded, x, feet_y, z, on_ground, vy) for a tick of the body."""
+    out = []
+    for m in re.finditer(r"\[trace\] (?:teleport pos=(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)|body started=(\w+) chunk=(\w+) pos=(-?[\d.]+),(-?[\d.]+),(-?[\d.]+) ground=(\w+) vy=(-?[\d.]+))", text):
+        g = m.groups()
+        if g[0] is not None:
+            out.append(("tp", float(g[0]), float(g[1]), float(g[2])))
+        else:
+            out.append(("tick", g[3] == "true", g[4] == "true", float(g[5]), float(g[6]), float(g[7]), g[8] == "true", float(g[9])))
+    return out
+
+
+def free_fall(y0, n):
+    """`n` ticks of `LivingEntity.travel` in the air from rest: the move with the old motion, then gravity and drag."""
+    ys, vy = [], 0.0
+    y = y0
+    for _ in range(n):
+        y += vy
+        ys.append(y)
+        vy = (vy - 0.08) * 0.9800000190734863
+    return ys
+
+
+def fall_runs(tr):
+    """The runs of consecutive ticks of the body whose chunk is missing, each started by the first tick or a position packet:
+    [(after_teleport, [ticks])]."""
+    runs, cur, after = [], [], False
+    for e in tr:
+        if e[0] == "tp":
+            if cur:
+                runs.append((after, cur))
+            cur, after = [], True
+        elif e[2]:
+            if cur:
+                runs.append((after, cur))
+            cur = []
+        else:
+            cur.append(e)
+    if cur:
+        runs.append((after, cur))
+    return runs
+
+
+def scenario_download(run):
+    """D195 part 1: the body ticks while its chunk is missing (`ClientChunkCache.hasChunk` is always true), so it falls during the
+    terrain download, and after a teleport to a place whose chunks are not there yet (the console's `tp`). Every run of ticks without the
+    chunk must be the free fall of `LivingEntity.travel` from rest (the spawn point's (8.5, 65, 8.5) before the first position packet,
+    the server's position after one); the real server must accept all of it, and the other player must see where it ends up."""
+    name, peer = "McFall", "McSeer"
+    a = run.spawn(name, "|".join(["wait:30", "dump:ready", "wait:300", "dump:end", "quit"]), "download-a.log", env={"MC_TRACE_BODY": "1"})
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    if not a.wait_for("step: dump:ready", 90):
+        raise Abort("the client did not get ready within 90 s (harness failure)")
+    # a second player watches from the standing spot, then the first is sent 170 blocks away (twice: back again as well)
+    b = run.spawn(peer, "|".join(["wait:100", "dump:seen", "quit"]), "download-b.log", game="game-b")
+    run.check(wait_login(run, peer), f"{peer}: the client is in")
+    time.sleep(2.0)
+    run.server.proc.send(f"tp {name} 100.5 4 262.5")
+    text = run.finish(a)
+    tb = run.finish(b)
+    tr = trace_of(text)
+    ticks = [e for e in tr if e[0] == "tick"]
+    run.check(len(ticks) >= 100, f"download: the body ticked {len(ticks)} times")
+    run.check(any(e[0] == "tp" for e in tr[1:]), "download: the console's tp reached the client")
+    runs = fall_runs(tr)
+    print("download: %d ticks, runs without the chunk (after a teleport, ticks): %s" % (len(ticks), [(r[0], len(r[1])) for r in runs]))
+    pre = [e for e in ticks if not e[1]]
+    if pre:
+        run.check(abs(pre[0][3] - 8.5) < 1e-9 and abs(pre[0][4] - 65.0) < 1e-9 and abs(pre[0][5] - 8.5) < 1e-9,
+                  f"download: before the first position packet the body stands at the spawn point (8.5, 65, 8.5): {pre[0][3:6]}")
+    run.check(any(after for after, _ in runs), "download: the body fell for some ticks in the missing chunk after the teleport")
+    for after, r in runs:
+        want = free_fall(r[0][4], len(r))
+        got = [t[4] for t in r]
+        run.check(all(abs(g - w) < 3e-6 for g, w in zip(got, want)) and not any(t[6] for t in r),
+                  f"download: {len(r)} ticks {'after' if after else 'before'} the first position packet without the chunk are the free fall ({got[:3]}...)")
+    # the server corrects a client that is in a block (`teleport(lastgood)`): the position it names is one the client really sent
+    for i, e in enumerate(tr):
+        if e[0] == "tp" and i > 0 and tr[i - 1][0] == "tick" and not tr[i - 1][2]:
+            sent = [t[4] for t in tr[:i] if t[0] == "tick"]
+            run.check(any(abs(e[2] - y) < 2e-6 for y in sent), f"download: the server's correction to y {e[2]:.6f} is a position the client sent")
+    last = ticks[-1]
+    d, db = dumps(text), dumps(tb)
+    run.check("end" in d and "seen" in db, "download: both clients printed their dumps")
+    if "end" in d and "seen" in db:
+        mine = d["end"]["pos"]
+        seen = db["seen"]["table"].get("player", db["seen"]["table"].get(name, []))
+        print("download: final feet y %.4f ground %s; the other player sees %s" % (last[4], last[6], seen))
+        run.check(bool(seen) and abs(seen[0][1] - mine[0]) < 1.0 and abs(seen[0][3] - mine[2]) < 1.0 and abs(seen[0][2] - (mine[1] - 1.62)) < 1.0,
+                  f"download: the server's idea of the player is the client's ({mine} vs {seen})")
+    slog = run.server.proc.text()
+    bad = [l for l in slog.splitlines() if "moved wrongly" in l or "moved too quickly" in l or "Illegal" in l]
+    run.check(not bad, f"download: the server accepted every position ({bad[:2]})")
+
+
+def sounds_of(text):
+    """The `[sound]` lines of a client run with `MC_SOUND=null MC_SOUND_LOG=1`: [(name, volume, pitch, (x, y, z))] (a GUI sound has no place)."""
+    out = []
+    for m in re.finditer(r"\[sound\] (\S+) -> \S+ volume=(\S+) pitch=(\S+)(?: at \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\))?", text):
+        n, v, p, x, y, z = m.groups()
+        out.append((n, float(v), float(p), (float(x), float(y), float(z)) if x else None))
+    return out
+
+
+def scenario_sounds(run):
+    """D195 part 5: the sounds of packets 61 (world events) and 62 (named sounds). One player walks to the standing spot, places a door
+    and opens and closes it; another one, at the spawn, hears it: the footsteps (62, `step.stone`: the floor of the world is stone), the door's placing (62) and the
+    door (61, event 1003, which the server does not send to the player who made it). The listener's sound log is read."""
+    listener, actor = "McListen", "McNoisy"
+    env = {"MC_SOUND": "null", "MC_SOUND_LOG": "1"}
+    b = run.spawn(listener, "|".join(["stand:270.5,254.5", "wait:500", "dump:end", "quit"]), "sounds-b.log", game="game-b", env=env)
+    run.check(wait_login(run, listener), f"{listener}: the client is in")
+    steps = ["untilitem:36", "wait:10", "slot:0", "lookat:273.5,4.0,262.5", "wait:8", "use", "wait:15",
+             "lookat:273.5,4.5,262.5", "wait:8", "use", "wait:15", "use", "wait:15", "dump:end", "quit"]
+    a = start_player(run, actor, steps, "sounds-a.log", gives=[(324, 1)])
+    ta = run.finish(a)
+    tb = run.finish(b, timeout=120)
+    sb = sounds_of(tb)
+    names = sorted({s[0] for s in sb})
+    print("sounds: the listener heard", names)
+    if not sb:
+        print(tb[-1500:])
+    run.check(bool(sb), "sounds: the listener's sound log is not empty (the client found the assets)")
+    steps_ = [s for s in sb if s[0].startswith("step.stone")]
+    run.check(len(steps_) >= 4, f"sounds: footsteps of the walking player reached the listener ({len(steps_)} step.stone)")
+    if steps_:
+        run.check(all(abs(s[3][1] - 4.0) < 0.5 for s in steps_) and all(s[2] > 0 for s in steps_), "sounds: the footsteps are at the floor, with a pitch")
+    # (the original's console `give` throws the item, which the player picks up with a pop; mc_serve's puts it in the inventory)
+    cow = [s for s in sb if s[0].startswith("mob.cow.")]
+    run.check(bool(cow), f"sounds: the world's cow is heard (62, {len(cow)} sounds)")
+    door = [s for s in sb if s[0] in ("random.door_open", "random.door_close")]
+    run.check(len(door) >= 2, f"sounds: the door's world event (1003) was played twice ({[(s[0], s[3]) for s in door]})")
+    if door:
+        run.check(all(s[3] == (273.5, 5.5, 262.5) and s[1] == 1.0 for s in door),
+                  "sounds: the door's sound is at the door, full volume")
+    refused = len(re.findall(r"transaction \d+ of window \d+ refused", ta))
+    run.check(refused == 0, f"sounds: the server refused {refused} clicks")
+
+
+def player_lists(text):
+    """{dump name: [(player, ping)]} of the `list=[...]` part of the dumps (the client's player list, packet 201)."""
+    out = {}
+    for m in re.finditer(r"\[client\] dump (\S*): .* list=\[([^\]]*)\]", text):
+        out[m.group(1)] = [(e.rpartition(":")[0], int(e.rpartition(":")[2])) for e in m.group(2).split(";") if e]
+    return out
+
+
+def scenario_playerlist(run):
+    """D195 part 2: the player list (packet 201). Two players join and the first one's list holds both, in the order they joined, with
+    pings the server measured; when the second leaves, the list drops it. The first holds Tab for a screenshot of the list."""
+    first, second = "McListA", "McListB"
+    shot = run.work / "playerlist.png"
+    a = run.spawn(first, "|".join(["wait:20", "dump:alone", "untilentity:" + second, "wait:60", "dump:both", "hold:15", "wait:5", "shot:" + str(shot).replace("\\", "/"),
+                                   "wait:5", "release:15", "untilnoentity:" + second, "wait:40", "dump:after", "quit"]), "playerlist-a.log")
+    run.check(wait_login(run, first), f"{first}: the client is in")
+    if not a.wait_for("step: dump:alone", 90):
+        raise Abort("the first client did not get ready within 90 s (harness failure)")
+    time.sleep(0.5)
+    b = run.spawn(second, "|".join(["wait:100", "dump:peer", "quit"]), "playerlist-b.log", game="game-b")
+    run.check(wait_login(run, second), f"{second}: the client is in")
+    ta = run.finish(a)
+    tb = run.finish(b)
+    la, lb = player_lists(ta), player_lists(tb)
+    print("playerlist:", la, lb)
+    run.check({"alone", "both", "after"} <= set(la) and "peer" in lb, "playerlist: the clients printed their dumps")
+    if not ({"alone", "both", "after"} <= set(la) and "peer" in lb):
+        print(ta[-1500:])
+        return
+    run.check([n for n, _ in la["alone"]] == [first], f"playerlist: alone, the list is the player itself ({la['alone']})")
+    run.check([n for n, _ in la["both"]] == [first, second], f"playerlist: both players are listed in the order they joined ({la['both']})")
+    run.check([n for n, _ in lb["peer"]] == [first, second], f"playerlist: the second player's list has both ({lb['peer']})")
+    run.check(all(p >= 0 for _, p in la["both"]), "playerlist: the pings are the server's (not negative)")
+    run.check([n for n, _ in la["after"]] == [first], f"playerlist: the list drops the player who left ({la['after']})")
+    run.check(shot.exists() and shot.stat().st_size > 20000, "playerlist: the screenshot with Tab held was saved")
+
+
+def scenario_creative(run):
+    """D195 part 4: the creative inventory over the network (packet 107, `CreativeMenuSlotPacket`). In creative mode the item list's
+    clicks put stacks into the hotbar and throw one, the survival-inventory tab moves, throws and clears; the server's own window 0 (a
+    second session) must be what the client had, and the thrown stacks are items in the world."""
+    name = "McCreator"
+    # (the stacks are thrown forward: looking down they would land at the player's feet and be picked up again by the second session)
+    clicks_a = [
+        "click:0,0,1", "click:45,0,0",            # the whole stack of list slot 0 into hotbar slot 0 (the packet names slot 36)
+        "click:1,0,0", "click:46,0,0",            # one of the list's second item into hotbar slot 1
+        "click:2,0,1", "click:47,1,0",            # a stack, one of it into hotbar slot 2 (right click)
+        "click:-999,0,0",                         # the rest is thrown (packet 107, slot -1)
+    ]
+    steps = ["untilcreative", "wait:20", "look:0,0", "inv", "wait:10", "dump:open", *clicks_a, "wait:10", "dump:clicked", "esc", "wait:10", "dump:closed", "quit"]
+    a = start_player(run, name, steps, "creative-a.log", gives=None)
+    run.server.proc.send(f"gamemode 1 {name}")
+    text = run.finish(a)
+    d = dumps(text)
+    ok = {"open", "clicked", "closed"} <= set(d)
+    run.check(ok, "creative: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    w = d["closed"]["w0"]
+    got = [w.get(str(k)) for k in (36, 37, 38)]
+    run.check(got[0] is not None and got[0].split("*")[1].split("@")[0] == "64" and got[1] is not None and got[1].split("*")[1].split("@")[0] == "1" and got[2] is not None,
+              f"creative: the hotbar slots hold what the clicks put there ({got})")
+    items = [k for k in d["clicked"]["table"] if "item" in k.lower()]
+    count = sum(len(d["clicked"]["table"][k]) for k in items)
+    run.check(count >= 1, f"creative: the thrown stack is an item in the world ({count}: {items})")
+    refused = len(re.findall(r"transaction \d+ of window \d+ refused", text))
+    run.check(refused == 0, f"creative: the server refused {refused} clicks")
+    again = second_session(run, name, "creative")
+    run.check(again is not None, "creative: the second session printed its dump")
+    if again:
+        same = steady(d["closed"]["w0"]) == steady(again["w0"])
+        run.check(same, "creative: the client's inventory after the clicks is the server's")
+        if not same:
+            print("client:", steady(d["closed"]["w0"]))
+            print("server:", steady(again["w0"]))
+
+
+def scenario_creativeinv(run):
+    """The survival-inventory tab of the creative screen over the network: clicks on the player's own menu go out as the slots that
+    changed (packet 107), a throw as slot -1, and the bin with shift clears all 45 slots (as `null` stacks)."""
+    name = "McCreatorB"
+    clicks = [
+        "click:36,0,0", "click:9,0,0",            # slot 36's stack into slot 9
+        "click:38,0,1",                           # shift click
+        "click:37,0,4",                           # one thrown from slot 37 (packet 107, slot -1)
+        "wait:8", "dump:moved",
+        "click:44,0,0", "click:10,1,0",           # (right click: half into slot 10)
+        "wait:8", "dump:before_clear",
+        "click:45,0,1",                           # the bin with shift: every slot is cleared
+    ]
+    steps = ["untilitem:44", "untilcreative", "wait:10", "look:0,0", "tab:11", "inv", "wait:10", *clicks, "wait:10", "dump:cleared", "esc", "wait:10", "dump:closed", "quit"]
+    a = start_player(run, name, steps, "creativeinv-a.log")
+    run.server.proc.send(f"gamemode 1 {name}")
+    text = run.finish(a)
+    d = dumps(text)
+    ok = {"moved", "before_clear", "cleared", "closed"} <= set(d)
+    run.check(ok, "creativeinv: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    run.check(len(steady(d["before_clear"]["w0"])) >= 6, f"creativeinv: the player still has items before the bin ({len(steady(d['before_clear']['w0']))})")
+    run.check(not steady(d["cleared"]["w0"]) or not any(v for v in steady(d["cleared"]["w0"]).values() if v), f"creativeinv: the bin cleared the inventory ({steady(d['cleared']['w0'])})")
+    items = [k for k in d["moved"]["table"] if "item" in k.lower()]
+    run.check(sum(len(d["moved"]["table"][k]) for k in items) >= 1, f"creativeinv: the thrown stack is an item in the world ({items})")
+    again = second_session(run, name, "creativeinv")
+    run.check(again is not None, "creativeinv: the second session printed its dump")
+    if again:
+        same = steady(d["closed"]["w0"]) == steady(again["w0"])
+        run.check(same, "creativeinv: the client's inventory after the clicks is the server's")
+        if not same:
+            print("client:", steady(d["closed"]["w0"]))
+            print("server:", steady(again["w0"]))
+
+
+def scenario_trade(run):
+    """D195 part 3: the trade window over the network (packet 100 type 6 and the `MC|TrList` plugin message, then `MC|TrSel`). The
+    villager of the world has two known offers: 8 cobblestone for an emerald, and 2 sticks with a coal for a diamond. The window
+    shows both (as the server listed them); an emerald is bought with the first selected, a diamond with the second (`page`)."""
+    name = "McTrader"
+    steps = [
+        "wait:1", "look:0,90", "untilitem:44", "wait:10", "dump:pre", "goto:villager", "wait:10", "use", "untilopen", "wait:15", "dump:open",
+        "click:30,0,0", "click:0,0,0", "wait:8", "dump:cobble", "click:2,0,1", "wait:8", "dump:emerald",        # offer 0: eight cobblestone
+        "page:1", "wait:6", "click:0,0,1", "click:38,0,0", "click:0,0,0", "click:35,0,0", "click:1,0,0", "wait:8", "dump:sticks",
+        "click:2,0,1", "wait:8", "dump:diamond",
+        "click:0,0,1", "click:1,0,1", "wait:6",       # what is left of the payments goes back (a closed window throws it: the second session would pick it up)
+        "esc", "wait:10", "dump:closed", "quit",
+    ]
+    a = run.spawn(name, "|".join(steps), "trade-a.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    # (the items are given once the player stands in the world: the gives of start_player, without its waypoints)
+    if not a.wait_for("step: wait:1", 120):
+        raise Abort("the client did not reach its scripted steps within 120 s (harness failure)")
+    time.sleep(1.0)
+    run.give(name, GIVES)
+    text = run.finish(a, timeout=150)
+    d = dumps(text)
+    offers = re.search(r"dump open: .* offers=\[([^\]]*)\]", text)
+    run.check(offers is not None and offers.group(1).count(";") == 1, f"trade: the window lists the two offers of the villager ({offers and offers.group(1)})")
+    if offers:
+        run.check(offers.group(1).startswith("4*8@0+->388*1@0:0/7;280*2@0+263*1@0->264*1@0:0/7"), f"trade: the offers are the villager's ({offers.group(1)})")
+    need = ["open", "cobble", "emerald", "sticks", "diamond", "closed"]
+    ok = all(k in d for k in need)
+    run.check(ok, "trade: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    run.check(d["open"]["kind"] == "Trade", f"trade: the window opened as a trade window ({d['open']['kind']})")
+    run.check(d["cobble"]["open"].get("2") == "388*1@0", f"trade: eight cobblestone show an emerald as the result ({d['cobble']['open'].get('2')})")
+    # (a shift click on the result trades until the offer is used up or the payment runs out: 7 emeralds for 56 of the 64 cobblestone)
+    run.check(any(v == "388*7@0" for v in d["emerald"]["w0"].values()) and d["emerald"]["w0"].get("36") == "388*7@0",
+              f"trade: the shift click traded seven times ({d['emerald']['w0'].get('36')}, offer {d['emerald']['open'].get('2')})")
+    run.check(d["sticks"]["open"].get("2") == "264*1@0", f"trade: with the second offer selected, sticks and a coal show a diamond ({d['sticks']['open'].get('2')})")
+    run.check(any(v == "264*2@0" for v in d["diamond"]["w0"].values()), "trade: two diamonds are in the inventory (the second offer traded twice)")
+    refused = len(re.findall(r"transaction \d+ of window \d+ refused", text))
+    run.check(refused == 0, f"trade: the server refused {refused} clicks")
+    again = second_session(run, name, "trade")
+    run.check(again is not None, "trade: the second session printed its dump")
+    if again:
+        same = steady(d["closed"]["w0"]) == steady(again["w0"])
+        run.check(same, "trade: the client's inventory after the trades is the server's")
+        if not same:
+            print("client:", steady(d["closed"]["w0"]))
+            print("server:", steady(again["w0"]))
+
+
+def scenario_horse(run):
+    """D195 part 3: the horse window over the network (packet 100 type 11 with the horse's entity id). The player sneaks to the tame
+    horse of the world and uses it: its window opens over the server's inventory (the saddle in slot 0); a horse armour goes
+    into the armour slot, and when the window is opened again the server has it."""
+    name = "McHorser"
+    steps = [
+        "wait:1", "look:0,90", "untilitem:36", "wait:10", "goto:horse", "wait:10", "sneak:on", "wait:4", "use", "untilopen", "wait:15", "dump:open",
+        "click:29,0,0", "click:1,0,0", "wait:8", "dump:armour", "esc", "wait:10", "sneak:off", "wait:10", "dump:closed",
+        "goto:horse", "wait:10", "sneak:on", "wait:4", "use", "untilopen", "wait:15", "dump:again", "esc", "wait:10", "dump:end", "quit",
+    ]
+    a = run.spawn(name, "|".join(steps), "horse-a.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    if not a.wait_for("step: wait:1", 120):
+        raise Abort("the client did not reach its scripted steps within 120 s (harness failure)")
+    time.sleep(1.0)
+    run.give(name, [(417, 1)])
+    text = run.finish(a, timeout=150)
+    d = dumps(text)
+    need = ["open", "armour", "closed", "again", "end"]
+    ok = all(k in d for k in need)
+    run.check(ok, "horse: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    run.check(d["open"]["kind"] == "Horse", f"horse: the window opened as a horse window ({d['open']['kind']})")
+    run.check(d["open"]["open"].get("0") == "329*1@0", f"horse: the saddle is in slot 0, as the server has it ({d['open']['open'].get('0')})")
+    run.check(d["armour"]["open"].get("1") == "417*1@0", f"horse: the armour is in slot 1 after the click ({d['armour']['open'].get('1')})")
+    run.check(d["again"]["open"].get("1") == "417*1@0" and d["again"]["open"].get("0") == "329*1@0",
+              f"horse: opened again, the window has the saddle and the armour the server kept ({d['again']['open']})")
+    refused = len(re.findall(r"transaction \d+ of window \d+ refused", text))
+    run.check(refused == 0, f"horse: the server refused {refused} clicks")
+
+
+def scenario_horseride(run):
+    """The inventory key on a horse (`hasRidingInventory`): the player mounts the tame, saddled horse of the world with a use, and the
+    inventory key asks the server for the horse's window (`PlayerMovementActionPacket(7)`), which opens with the saddle."""
+    name = "McRiderH"
+    steps = [
+        "wait:1", "wait:10", "goto:horse", "wait:10", "use", "untilride", "wait:10", "dump:riding",
+        "inv", "untilopen", "wait:15", "dump:window", "esc", "wait:10", "dump:end", "quit",
+    ]
+    a = run.spawn(name, "|".join(steps), "horseride-a.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    text = run.finish(a, timeout=150)
+    d = dumps(text)
+    ok = {"riding", "window", "end"} <= set(d)
+    run.check(ok, "horseride: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    horse = d["riding"]["table"].get("horse", [None])[0]
+    run.check(horse is not None and horse[0] == d["riding"]["ride"], f"horseride: the player rides the horse ({d['riding']['ride']}, {horse})")
+    run.check(d["window"]["kind"] == "Horse" and d["window"]["open"].get("0") == "329*1@0", f"horseride: the inventory key opened the horse's window ({d['window']['kind']}, saddle {d['window']['open'].get('0')})")
+    run.check(d["end"]["open_id"] is None and d["end"]["ride"] == d["riding"]["ride"], "horseride: the window closed and the player still rides")
 
 
 def scenario_menus(run):
@@ -411,8 +787,7 @@ def scenario_entities(run):
 
 
 def scenario_pvp(run):
-    """Packet 7 against a player (the original server only: `mc_serve` does not port a player hitting a player): three punches take
-    three half hearts, and a right click on a player is harmless."""
+    """Packet 7 against a player: three punches take three half hearts, and a right click on a player is harmless."""
     victim, attacker = "McVictim", "McAttacker"
     b = run.spawn(victim, "|".join(["untilhurt", "wait:40", "dump:victim", "quit"]), "pvp-b.log", game="game-b")
     run.check(wait_login(run, victim), f"{victim}: the client is in")
@@ -442,15 +817,11 @@ def scenario_riding(run):
         "untilentity:minecart", "wait:10", "lookat:272.5,4.4,264.5", "wait:8", "use", "untilride", "wait:10", "dump:riding",
         "keys:f,20", "wait:10", "dump:pushed",
     ]
-    if run.a.server == "original":
-        steps += ["keys:s,6", "untilnoride", "wait:10", "dump:off", "quit"]
-    else:
-        # (`mc_serve` does not port packet 27, nor saving a riding player: the run ends on the cart)
-        steps += ["quit"]
+    steps += ["keys:s,6", "untilnoride", "wait:10", "dump:off", "quit"]
     a = start_player(run, name, steps, "riding-a.log", gives=[(66, 4), (328, 1)])
     text = run.finish(a)
     d = dumps(text)
-    need = ["riding", "pushed"] + (["off"] if run.a.server == "original" else [])
+    need = ["riding", "pushed", "off"]
     ok = all(k in d for k in need)
     run.check(ok, "riding: the client printed its dumps")
     if not ok:
@@ -463,20 +834,43 @@ def scenario_riding(run):
         run.check(abs(px - cart[1]) < 0.05 and abs(pz - cart[3]) < 0.05 and abs(py - (cart[2] + 0.82)) < 0.05,
                   f"riding: the rider is where the cart carries it (eye {d['riding']['pos']}, cart {cart[1:]})")
     run.check(d["pushed"]["ride"] == d["riding"]["ride"], "riding: still on the cart after the forward input")
-    if "off" in d:
-        run.check(d["off"]["ride"] == -1, "riding: the sneak input got the rider off")
-        run.check(d["off"]["pos"][1] > 4.0, f"riding: the rider stands on the floor again ({d['off']['pos']})")
+    run.check(d["off"]["ride"] == -1, "riding: the sneak input got the rider off")
+    run.check(d["off"]["pos"][1] > 4.0, f"riding: the rider stands on the floor again ({d['off']['pos']})")
 
 
-SCENARIOS = {"menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
-             "pvp": scenario_pvp}
-ORIGINAL_ONLY = {"pvp"}
+def scenario_ridequit(run):
+    """Leaving while riding (`PlayerManager.remove` saves `Riding`, removes the vehicle, then dismounts the player): the player quits on
+    a minecart, and the second session shows what the server saved - the rider logs in on a new cart (`Riding` is read back)."""
+    name = "McRideQuit"
+    steps = [
+        "untilitem:37", "wait:10",
+        "slot:0", "lookat:272.5,4.0,264.5", "wait:8", "use", "wait:15",
+        "slot:1", "lookat:272.5,4.05,264.5", "wait:8", "use", "wait:15",
+        "untilentity:minecart", "wait:10", "lookat:272.5,4.4,264.5", "wait:8", "use", "untilride", "wait:10", "dump:riding", "quit",
+    ]
+    a = start_player(run, name, steps, "ridequit-a.log", gives=[(66, 4), (328, 1)])
+    d = dumps(run.finish(a))
+    run.check("riding" in d and d["riding"]["ride"] != -1, "ridequit: the player rode the cart when it quit")
+    time.sleep(1.0)
+    b = run.spawn(name, "|".join(["wait:30", "dump:again", "quit"]), "ridequit-b.log", game="game-b")
+    again = dumps(run.finish(b)).get("again")
+    run.check(again is not None, "ridequit: the second session printed its dump")
+    if again:
+        carts = again["table"].get("minecart", [])
+        print("ridequit: second session ride=%s carts=%s pos=%s" % (again["ride"], carts, again["pos"]))
+        run.check(again["ride"] != -1 and any(c[0] == again["ride"] for c in carts), "ridequit: the saved `Riding` cart is read back and the player rides it")
+
+
+SCENARIOS = {"horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
+             "ridequit": scenario_ridequit, "pvp": scenario_pvp}
+ORIGINAL_ONLY = set()
+WORLD_OF = {"horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--server", choices=("rust", "original"), default="rust")
-    ap.add_argument("--only", default=None, help="comma separated; default: all (pvp only with --server original)")
+    ap.add_argument("--only", default=None, help="comma separated; default: all")
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--seed", type=int, default=3)
     a = ap.parse_args()

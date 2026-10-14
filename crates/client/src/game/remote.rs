@@ -3,8 +3,9 @@
 //! prediction, sending its position at the vanilla rate (`sendMovement`) - and the other entities are the server's, interpolated.
 //! Nothing here ticks the world as a server would: no random ticks, no scheduled ticks, no spawning.
 //!
-//! Not ported on this path: the inventory and container screens (their clicks, `clickSlot`), attacking and using entities,
-//! riding, the client's prediction of `useOn` (the server's block change arrives instead), sounds and particles of the packets.
+//! The windows (every kind a server opens: the player's, the creative inventory, containers, the trader and the horse), attacking and
+//! using entities, riding, the player list and the sounds of packets 61 / 62 are ported (D179, D195). Not ported on this path: the
+//! client's prediction of `useOn` (the server's block change arrives instead), scoreboards and teams, chat links.
 
 use super::*;
 use crate::net_client::interaction::Interaction;
@@ -12,6 +13,7 @@ use crate::net_client::{Event, Failure, LoginInfo, Remote};
 use mc_core::chunk::Chunk;
 use mc_core::inventory::PlayerInventory;
 use mc_core::menu::MenuKind;
+use mc_core::world::EntityEvent;
 use mc_net::packets::CommandSuggestions;
 use mc_net::packets_gen::{CloseInventoryMenu, KeepAlive};
 
@@ -48,6 +50,14 @@ pub(super) struct RemoteGame {
     pub stand: Option<(f64, f64)>,
     /// `--do keys:...`: keys held for some ticks.
     pub script_keys: Option<(WalkKeys, i32)>,
+    /// `--do sneak:on`: the sneak key is held until `sneak:off`.
+    pub script_sneak: bool,
+}
+
+/// `MC_TRACE_BODY=1`: every tick of the body prints its position (the checks compare the fall during the terrain download).
+fn trace_body() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MC_TRACE_BODY").is_some())
 }
 
 /// The `ClientWorld` of a login: `new ClientWorld(handler, settings, dimension, difficulty)` with the spawn point at (8, 64, 8).
@@ -105,8 +115,28 @@ fn apply_mode(b: &mut PlayerEntity, mode: i32) {
 }
 
 impl Game {
+    /// `Minecraft.setWorld` / `respawnPlayer`: `createPlayer(world)` (at the client world's spawn point, one block up: the
+    /// `PlayerEntity` constructor) and `resetPos()` (nothing collides in a world without chunks). It ticks from now on, whatever
+    /// the first position packet and the chunks say (`ClientChunkCache.hasChunk` is always true).
+    fn new_remote_body(&mut self, mode: i32) {
+        let creative = self.player.borrow().creative;
+        let mut b = make_remote_body(&self.local_name, creative);
+        apply_mode(&mut b, mode);
+        let spawn = self.world.as_ref().map_or((8, 64, 8), |w| w.spawn_point);
+        World::set_position_and_angles(&mut b.base, &mut b.living, spawn.0 as f64 + 0.5, (spawn.1 + 1) as f64, spawn.2 as f64 + 0.5, 0.0, 0.0);
+        b.base.velocity_x = 0.0;
+        b.base.velocity_y = 0.0;
+        b.base.velocity_z = 0.0;
+        self.pos = (b.base.x, b.base.y, b.base.z);
+        self.prev = self.pos;
+        self.yaw = 0.0;
+        self.pitch = 0.0;
+        self.body = Some(b);
+    }
+
     /// `ClientNetworkHandler.handleLogin` for the game: the connection is the game's from now on.
     pub fn enter_remote(&mut self, net: Box<Remote>, info: LoginInfo) {
+        let mode = info.game_mode;
         {
             let mut p = self.player.borrow_mut();
             p.inv = PlayerInventory::default();
@@ -137,7 +167,9 @@ impl Game {
             goto: None,
             stand: None,
             script_keys: None,
+            script_sneak: false,
         }));
+        self.new_remote_body(mode);
     }
 
     pub fn is_remote(&self) -> bool {
@@ -181,6 +213,26 @@ impl Game {
         let flat = (dx * dx + dz * dz).sqrt();
         self.yaw = (-dx.atan2(dz)).to_degrees() as f32;
         self.pitch = (-dy.atan2(flat)).to_degrees() as f32;
+    }
+
+    /// Scripted runs: the sneak key is held (or let go).
+    pub fn script_sneak(&mut self, on: bool) {
+        if let Some(r) = self.remote.as_mut() {
+            r.script_sneak = on;
+        }
+    }
+
+    /// `Minecraft.runTick`'s inventory key while the player rides a horse (`hasRidingInventory`): `openRidingInventory` asks the
+    /// server for the horse's window (`PlayerMovementActionPacket(7)`) instead of opening the player's. False when not on a horse.
+    pub fn riding_inventory(&mut self) -> bool {
+        let Some(r) = self.remote.as_mut() else { return false };
+        let Some(v) = r.vehicle else { return false };
+        if !r.net.entities.map.get(&v).is_some_and(|e| e.kind == "horse") {
+            return false;
+        }
+        let id = r.info.entity_id;
+        r.net.send(&mc_net::packets_gen::PlayerMovementAction { id, action: 7, data: 0 });
+        true
     }
 
     /// Scripted runs: hold keys (`f` forward, `b` back, `l`, `r`, `j` jump, `s` sneak) for `ticks`.
@@ -232,8 +284,19 @@ impl Game {
                 .collect::<Vec<_>>()
                 .join(";")
         });
+        let list = self.remote.as_ref().map_or(String::new(), |r| r.net.online.iter().map(|o| format!("{}:{}", o.name, o.ping)).collect::<Vec<_>>().join(";"));
+        // the open trader menu's offers: payment(s) -> result, uses
+        let offers = match p.open.as_ref().map(|o| &o.menu.kind) {
+            Some(MenuKind::Trade(c)) => c
+                .offers
+                .iter()
+                .map(|o| format!("{}+{}->{}:{}/{}", fmt(Some(&o.primary)), fmt(o.secondary.as_ref()), fmt(Some(&o.result)), o.uses, o.max_uses))
+                .collect::<Vec<_>>()
+                .join(";"),
+            _ => String::new(),
+        };
         format!(
-            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}]",
+            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}]",
             w0.join(" "),
             fmt(p.inv.cursor.as_ref()),
             p.selected,
@@ -243,7 +306,9 @@ impl Game {
             self.pos.1,
             self.pos.2,
             self.remote.as_ref().and_then(|r| r.vehicle).unwrap_or(-1),
-            ents
+            ents,
+            list,
+            offers
         )
     }
 
@@ -423,6 +488,7 @@ impl Game {
         } else {
             WalkKeys::default()
         };
+        let keys = WalkKeys { sneak: keys.sneak || r.script_sneak, ..keys };
         self.sneaking = keys.sneak;
         self.tick_remote_body(&mut r, &keys);
         // the target, and what the buttons do with it
@@ -523,16 +589,12 @@ impl Game {
         }
     }
 
-    /// `LocalClientPlayerEntity.tick`: while the chunk under it is loaded, the movement (`InputClientPlayerEntity`) and
+    /// `LocalClientPlayerEntity.tick`: the movement (`InputClientPlayerEntity`, whether or not its chunk has arrived) and
     /// `sendMovement`. The server's health and hunger are the body's (the client neither heals nor starves).
     fn tick_remote_body(&mut self, r: &mut RemoteGame, keys: &WalkKeys) {
         let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) else { return };
-        if !r.started {
-            return;
-        }
-        if !w.is_chunk_loaded_at((b.base.x.floor() as i32) >> 4, (b.base.z.floor() as i32) >> 4) {
-            return;
-        }
+        // (`LocalClientPlayerEntity.tick` asks `world.isChunkLoaded(x, 0, z)`, which is `ClientChunkCache.hasChunk`: always true.
+        // The body ticks - and falls - before the first position packet and before its chunk arrives)
         b.base.yaw = self.yaw;
         b.living.pitch = self.pitch;
         // riding (`startRiding`): the rider is where the vehicle puts it (`updateRiderPosition`: its mounted offset of -0.3 plus the
@@ -574,6 +636,9 @@ impl Game {
             return;
         }
         self.pos = (b.base.x, b.base.y, b.base.z);
+        if trace_body() {
+            eprintln!("[trace] body started={} chunk={} pos={:.6},{:.6},{:.6} ground={} vy={:.6}", r.started, w.is_chunk_loaded_at((b.base.x.floor() as i32) >> 4, (b.base.z.floor() as i32) >> 4), b.base.x, b.base.shape.min_y, b.base.z, b.base.on_ground, b.base.velocity_y);
+        }
         self.last_portal_time = self.portal_time;
         self.portal_time = (self.portal_time - 0.05).max(0.0);
         r.net.send_movement(b.base.x, b.base.shape.min_y, b.base.y, b.base.z, b.base.yaw, b.living.pitch, b.base.on_ground, keys.sneak, b.base.sprinting);
@@ -608,6 +673,9 @@ impl Game {
                 b.base.velocity_y = 0.0;
                 b.base.velocity_z = 0.0;
                 World::update_position_and_angles(&mut b.base, &mut b.living, x, eye_y, z, yaw, pitch);
+                if trace_body() {
+                    eprintln!("[trace] teleport pos={:.6},{:.6},{:.6}", b.base.x, b.base.shape.min_y, b.base.z);
+                }
                 // handlePlayerMove: the packet goes back with where the player is now
                 r.net.send_teleport_echo(b.base.x, b.base.shape.min_y, b.base.y, b.base.z, yaw, pitch);
                 self.pos = (b.base.x, b.base.y, b.base.z);
@@ -726,7 +794,7 @@ impl Game {
                     }
                 }
             }
-            Event::OpenWindow { id, kind, title, slots, custom_name: _, owner: _ } => {
+            Event::OpenWindow { id, kind, title, slots, custom_name, owner } => {
                 // `handleOpenInventoryMenu`: the screen of that kind over an inventory that is empty until the contents arrive
                 let chest = |n: usize| {
                     MenuKind::Chest(mc_core::world::chests::ChestInventory {
@@ -734,7 +802,17 @@ impl Game {
                         name: if n == 1 { "container.chest" } else { "container.chestDouble" },
                     })
                 };
+                // (a horse: the animal the packet names, `getEntity(ownerId)`; its type tells whether it has the armour slot)
+                let horse = (kind == 11).then(|| r.net.entities.map.get(&owner).filter(|e| e.kind == "horse").map(|e| {
+                    let htype = match e.data.get(&19) {
+                        Some(mc_net::packets::SyncedValue::Byte(b)) => *b as i32,
+                        _ => 0,
+                    };
+                    (e.entity.clone(), htype)
+                })).flatten();
                 let kind_of = match kind {
+                    6 => Some(MenuKind::Trade(mc_core::menu::TradeCtx { villager: 0, offers: Vec::new(), offer_index: 0, current: None })),
+                    11 => horse.as_ref().map(|(_, htype)| MenuKind::Horse(mc_core::menu::HorseCtx { horse: owner as u64, armor: *htype == 0, size: slots as usize })),
                     0 if slots == 27 => Some(chest(1)),
                     0 if slots == 54 => Some(chest(2)),
                     1 => Some(MenuKind::CraftingTable(0, 0, 0)),
@@ -749,19 +827,31 @@ impl Game {
                 };
                 match kind_of {
                     Some(k) => {
+                        // (a trader's own name is the title only when the server says it has one)
+                        let title = if kind == 6 && !custom_name { String::new() } else { title };
                         let mut o = crate::player::OpenContainer::new(k, &title);
                         o.network_id = id;
                         o.menu.client = true;
+                        o.preview = horse.map(|(e, _)| Box::new(e));
                         self.player.borrow_mut().open = Some(o);
                         self.screen_request = true;
                     }
                     None => {
-                        // (the trade and horse screens are not ported on this path: the window is closed again so the server does not wait on it)
+                        // (a window of a kind this client cannot show is closed again so the server does not wait on it)
                         r.net.send(&CloseInventoryMenu { id });
                         if !r.told_windows {
                             r.told_windows = true;
                             self.say(format!("Not ported: the container screen {kind} ({title}) of a server"));
                         }
+                    }
+                }
+            }
+            Event::Trades { window, offers } => {
+                // the trader screen is showing that window: `getTrader().setOffers(offers)`
+                let mut guard = self.player.borrow_mut();
+                if let Some(o) = guard.open.as_mut().filter(|o| o.network_id == window) {
+                    if let MenuKind::Trade(ctx) = &mut o.menu.kind {
+                        ctx.offers = offers;
                     }
                 }
             }
@@ -826,13 +916,16 @@ impl Game {
                     r.net.chunks_loaded = 0;
                     r.downloading_again = true;
                 }
-                // minecraft.respawnPlayer: a new player (the server then puts it somewhere)
-                self.body = None;
+                // minecraft.respawnPlayer: `world.resetSpawnPoint()`, a new player (the server then puts it somewhere)
+                if let Some(w) = self.world.as_mut() {
+                    w.spawn_point = (8, 64, 8);
+                }
                 r.health_initialized = false;
                 r.vitals = (20.0, 20, 5.0);
                 self.walk = WalkClient::default();
                 self.player.borrow_mut().creative = game_mode == 1;
                 r.info.game_mode = game_mode;
+                self.new_remote_body(game_mode);
             }
             Event::Abilities { invulnerable, flying, allow_flying, creative } => {
                 if let Some(b) = self.body.as_mut() {
@@ -850,7 +943,11 @@ impl Game {
                 self.mesh.notify_chunk(x, z);
             }
             Event::Aux { event, x, y, z, data, global } => {
-                // (the sounds of the packets are not handled yet; a global event has no particles)
+                // `World.doEvent` / `doGlobalEvent` -> `WorldRenderer.doEvent`: the sound, then (not for a global event) the particles
+                let heard = if global { EntityEvent::GlobalEvent { event, x, y, z, data } } else { EntityEvent::WorldEvent { event, x, y, z, data, except: None } };
+                let camera = self.pos;
+                let rng = &self.drop_random;
+                crate::sound::with(|e| super::audio::play_event(e, camera, &heard, rng));
                 if !global {
                     let colors = self.colors.clone();
                     if let Some(w) = self.world.as_mut() {
@@ -858,6 +955,10 @@ impl Game {
                         self.particles.world_event(w, &colors, event, x, y, z, data);
                     }
                 }
+            }
+            Event::Sound { name, x, y, z, volume, pitch } => {
+                let camera = self.pos;
+                crate::sound::with(|e| e.client_play(camera, x, y, z, &name, volume, pitch, false));
             }
             Event::Particle { name, x, y, z, vx, vy, vz } => {
                 if let Some(w) = self.world.as_mut() {
@@ -986,6 +1087,69 @@ impl Game {
 }
 
 impl Game {
+    /// `GameGui.render`'s player list (the key held, a server game): the names in columns of at most 20 slots, each with its
+    /// ping bars. (The scoreboard's list objective and the teams' colours are not ported: no objective, no team.)
+    pub(super) fn render_player_list(&self, ctx: &mut Ctx, width: i32) {
+        let Some(r) = self.remote.as_ref() else { return };
+        if !self.list_playing || !ctx.keys_down.contains(&ctx.options.keys[11].code) {
+            return;
+        }
+        let max = r.info.max_players;
+        let mut rows = max;
+        let mut columns = 1;
+        while rows > 20 {
+            columns += 1;
+            rows = (max + columns - 1) / columns;
+        }
+        let mut cell = 300 / columns;
+        if cell > 150 {
+            cell = 150;
+        }
+        let left = (width - columns * cell) / 2;
+        let top = 10;
+        // (the state `GameGui.render` is in after the chat: blending on, the alpha test off)
+        unsafe {
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            gl::Disable(gl::ALPHA_TEST);
+        }
+        crate::gui::fill(&mut ctx.tess, left - 1, top - 1, left + cell * columns, top + 9 * rows, i32::MIN);
+        for i in 0..max {
+            let x = left + i % columns * cell;
+            let y = top + i / columns * 9;
+            crate::gui::fill(&mut ctx.tess, x, y, x + cell - 1, y + 8, 553648127);
+            unsafe {
+                gl::Color4f(1.0, 1.0, 1.0, 1.0);
+                gl::Enable(gl::ALPHA_TEST);
+            }
+            if let Some(o) = r.net.online.get(i as usize) {
+                ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &o.name, x, y, 16777215);
+                unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+                ctx.bind("textures/gui/icons.png");
+                let bars = if o.ping < 0 {
+                    5
+                } else if o.ping < 150 {
+                    0
+                } else if o.ping < 300 {
+                    1
+                } else if o.ping < 600 {
+                    2
+                } else if o.ping < 1000 {
+                    3
+                } else {
+                    4
+                };
+                crate::gui::draw_texture(&mut ctx.tess, 100.0, x + cell - 12, y, 0, 176 + bars * 8, 10, 8);
+            }
+        }
+        unsafe {
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            gl::Disable(gl::LIGHTING);
+            gl::Enable(gl::ALPHA_TEST);
+            gl::Disable(gl::BLEND);
+        }
+    }
+
     /// `GameGui.render`: the chat above the hotbar, with the origin moved to `(0, height - 48)`.
     pub(super) fn render_chat(&self, ctx: &mut Ctx, height: i32) {
         let chat = ctx.chat.clone();
