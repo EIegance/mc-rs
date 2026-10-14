@@ -164,15 +164,13 @@ impl Game {
                 gl::Rotatef(self.pitch, -1.0, 0.0, 0.0);
             } else if let Some(dist) = third_person {
                 // options.perspective > 0: back by thirdPersonDistance (the walls cut it); 2 looks back at the player
-                let (yaw, pitch) = (self.yaw, self.pitch);
+                let pitch = self.pitch;
                 let var33 = if self.perspective == 2 { pitch + 180.0 } else { pitch };
                 if self.perspective == 2 {
                     gl::Rotatef(180.0, 0.0, 1.0, 0.0);
                 }
                 gl::Rotatef(pitch - var33, 1.0, 0.0, 0.0);
-                gl::Rotatef(yaw - yaw, 0.0, 1.0, 0.0);
                 gl::Translatef(0.0, 0.0, (-dist) as f32);
-                gl::Rotatef(yaw - yaw, 0.0, 1.0, 0.0);
                 gl::Rotatef(var33 - pitch, 1.0, 0.0, 0.0);
             } else {
                 gl::Translatef(0.0, 0.0, -0.1);

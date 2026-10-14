@@ -309,7 +309,7 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
     if failed > 0 {
         notes.push(format!("{failed} chunks could not be read."));
     }
-    for m in scene.map(|s| s.moving.as_slice()).unwrap_or_default() {
+    for m in scene.map(|s| s.extra.moving.as_slice()).unwrap_or_default() {
         put_moving_block(&mut chunks, m);
     }
     if camera.1.is_nan() {

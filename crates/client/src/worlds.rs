@@ -178,13 +178,6 @@ pub struct SceneSpec {
     /// `hand=<id>[:<damage>]` (D176): the item in the first person hand (id 0: the empty hand) and `swing=<progress>`, the arm's swing
     /// progress. Without it the scene draws no hand.
     pub hand: Option<SceneHand>,
-    /// `mb<N>=x y z movedBlock movedMetadata facing extending source worldMetadata progress lastProgress` (D214): a block a piston is
-    /// moving, put into the loaded chunks (the oracle makes it on its client world and pins the progress).
-    pub moving: Vec<SceneMoving>,
-    /// `view=<N>` (D214): `options.perspective`, 1 behind the camera's player, 2 in front of it (the player is drawn).
-    pub view: i32,
-    /// `inventory=<mouseX>:<mouseY>` (D214): the survival inventory is open, the mouse pinned there (GUI units).
-    pub inventory: Option<(i32, i32)>,
 }
 
 /// One `mb<N>` line of a scene.
@@ -210,6 +203,13 @@ pub struct SceneExtra {
     pub hotbar_selected: usize,
     pub night_vision: Option<i32>,
     pub outline_dump: Option<String>,
+    /// `mb<N>=x y z movedBlock movedMetadata facing extending source worldMetadata progress lastProgress` (D214): a block a piston is
+    /// moving, put into the loaded chunks (the oracle makes it on its client world and pins the progress).
+    pub moving: Vec<SceneMoving>,
+    /// `view=<N>` (D214): `options.perspective`, 1 behind the camera's player, 2 in front of it (the player is drawn).
+    pub view: i32,
+    /// `inventory=<mouseX>:<mouseY>` (D214): the survival inventory is open, the mouse pinned there (GUI units).
+    pub inventory: Option<(i32, i32)>,
 }
 
 /// What a scene pins of the camera's player besides its position (D176): `hand=<id>[:<damage>]` (the first person hand is drawn; id 0:

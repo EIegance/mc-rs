@@ -689,13 +689,13 @@ impl App {
                         g.check_outline_dump(d);
                     }
                     g.set_scene_hand(s.hand);
-                    g.perspective = s.view;
+                    g.perspective = s.extra.view;
                     g.set_scene_particles(s.particles.clone());
                 }
                 self.game = Some(g);
                 self.resume();
                 // a scene's `inventory=<mouseX>:<mouseY>`: the survival inventory over the world, the mouse pinned
-                if let (Some((mx, my)), Some(g)) = (self.scene.as_ref().and_then(|s| s.inventory), self.game.as_ref()) {
+                if let (Some((mx, my)), Some(g)) = (self.scene.as_ref().and_then(|s| s.extra.inventory), self.game.as_ref()) {
                     {
                         // a fresh survival player: nothing in the inventory
                         let mut p = g.player.borrow_mut();
@@ -1523,21 +1523,6 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         debug: keys.get("debug").is_some_and(|v| v != "0"),
         outline: keys.contains_key("outline"),
         extra: Box::new(worlds::SceneExtra {
-            night_vision: keys.get("nightvision").and_then(|v| v.parse().ok()),
-            hotbar: keys.get("hotbar").map(|v| {
-                v.split(',')
-                    .map(|s| {
-                        let mut it = s.trim().split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));
-                        let id = it.next().unwrap_or(0);
-                        (id, it.next().unwrap_or(1), it.next().unwrap_or(0), it.next().unwrap_or(0))
-                    })
-                    .collect()
-            }),
-            hotbar_selected: num("hotbarsel", 0.0) as usize,
-            outline_dump: keys.get("outlinedump").and_then(|_| std::fs::read_to_string(game_dir.join("outline.txt")).ok()),
-        }),
-        entities: scene_entities::lines(&text),
-        particles: particles::scene::parse(&text, &std::fs::read_to_string(game_dir.join("particles.txt")).unwrap_or_default()).map(Box::new),
         view: num("view", 0.0) as i32,
         inventory: keys.get("inventory").and_then(|v| {
             let (a, b) = v.split_once(':')?;
@@ -1562,6 +1547,21 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
                 }
             })
             .collect(),
+            night_vision: keys.get("nightvision").and_then(|v| v.parse().ok()),
+            hotbar: keys.get("hotbar").map(|v| {
+                v.split(',')
+                    .map(|s| {
+                        let mut it = s.trim().split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));
+                        let id = it.next().unwrap_or(0);
+                        (id, it.next().unwrap_or(1), it.next().unwrap_or(0), it.next().unwrap_or(0))
+                    })
+                    .collect()
+            }),
+            hotbar_selected: num("hotbarsel", 0.0) as usize,
+            outline_dump: keys.get("outlinedump").and_then(|_| std::fs::read_to_string(game_dir.join("outline.txt")).ok()),
+        }),
+        entities: scene_entities::lines(&text),
+        particles: particles::scene::parse(&text, &std::fs::read_to_string(game_dir.join("particles.txt")).unwrap_or_default()).map(Box::new),
         hand: ["hand", "hurt", "fire", "sleep"].iter().any(|k| keys.contains_key(*k)).then(|| worlds::SceneHand {
             item: keys.get("hand").map(|h| {
                 let mut it = h.split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));

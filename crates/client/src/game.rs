@@ -4021,7 +4021,7 @@ impl Game {
         // `WorldRenderer.renderEntities`: the camera's own entity is drawn when it sleeps (the body, with the sandbox's inventory)
         // (through the same `culler.isVisible(shape)` as every entity: the 0.2 box under the pillow camera is out of the view, so
         // the body is never seen from inside)
-        if let Some(b) = self.body.as_ref().filter(|b| (b.living.sleeping || self.perspective != 0) && camera_entity_in_frustum(&b.base, cam)) {
+        if let Some(b) = self.body.as_ref().filter(|b| self.body_visible_of(b) && camera_entity_in_frustum(&b.base, cam)) {
             let mut copy = b.clone();
             copy.inventory = self.player.borrow().inv.clone();
             let e = Entity::Player(copy);

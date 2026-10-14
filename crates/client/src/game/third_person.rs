@@ -23,7 +23,7 @@ impl Game {
         if self.world.is_none() && self.scene_rays.is_none() {
             // a viewed scene has no world: its chunks stand in for one
             let mut w = World::new(true);
-            for (_, c) in self.view_chunks.iter() {
+            for c in self.view_chunks.values() {
                 w.insert_chunk(c.clone());
             }
             self.scene_rays = Some(Box::new(w));
@@ -92,8 +92,8 @@ impl Game {
 
     /// Whether the player's own body is drawn: `WorldRenderer.renderEntities` skips the camera entity only when `perspective == 0`
     /// and the camera is not sleeping.
-    pub(super) fn body_visible(&self) -> bool {
-        self.body.as_ref().is_some_and(|b| b.living.sleeping || self.perspective != 0)
+    pub(super) fn body_visible_of(&self, b: &PlayerEntity) -> bool {
+        b.living.sleeping || self.perspective != 0
     }
 }
 
@@ -145,12 +145,7 @@ pub fn pose_after(b: &mut PlayerEntity) {
     let var3 = wrap(turn_to - l.body_yaw);
     l.body_yaw += var3 * 0.3f32;
     let mut var4 = wrap(yaw - l.body_yaw);
-    if var4 < -75.0 {
-        var4 = -75.0;
-    }
-    if var4 >= 75.0 {
-        var4 = 75.0;
-    }
+    var4 = var4.clamp(-75.0, 75.0);
     l.body_yaw = yaw - var4;
     if var4 * var4 > 2500.0 {
         l.body_yaw += var4 * 0.2f32;
