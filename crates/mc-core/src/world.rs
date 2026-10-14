@@ -325,7 +325,7 @@ pub fn chunk_pos_to_long(x: i32, z: i32) -> i64 {
 }
 
 pub struct World {
-    chunks: HashMap<(i32, i32), Chunk>,
+    chunks: crate::pos_hash::ChunkMap<Chunk>,
     /// `ServerChunkCache.chunks`: the loaded chunks in the order they were added (`unloadAllChunks` walks it).
     chunk_list: Vec<(i32, i32)>,
     /// `!dimension.noSky`.
@@ -341,7 +341,7 @@ pub struct World {
     /// `scheduledTicks` (the hash set): blocks with a pending tick per position. Its lookups are exact in the
     /// original - `ScheduledTick` implements the raw `Comparable`, so JDK 8 tree bins search the whole bin - and
     /// nothing iterates it, so its layout is unobservable (D28).
-    ticks_at: HashMap<(i32, i32, i32), Vec<i32>>,
+    ticks_at: crate::pos_hash::PosMap<(i32, i32, i32), Vec<i32>>,
     /// `ScheduledTick.idCounter` (global in the original; only the relative order within a world matters).
     next_tick_id: u64,
     /// `World.doTicksImmediately` (set by the liquid-fall / liquid-pocket features around their direct tick).
@@ -381,7 +381,7 @@ pub struct World {
     pub entity_order: Vec<u64>,
     pub entity_map: HashMap<u64, crate::entity::Entity>,
     /// The chunks' entity lists (`WorldChunk.entities`, one per section) as ids.
-    pub entity_sections: HashMap<(i32, i32), Vec<Vec<u64>>>,
+    pub entity_sections: crate::pos_hash::ChunkMap<Vec<Vec<u64>>>,
     pub next_entity_id: u64,
     /// Items added so far (the oracle pins each one's motion by this serial) and the spawns not yet taken by a test.
     pub item_serial: i64,
@@ -471,16 +471,16 @@ pub struct World {
     /// `ServerChunkCache.chunksToUnload` (a `HashSet<Long>` of `ChunkPos.toLong`).
     pub chunks_to_unload: mc_jvm::JavaHashMap<(), i64>,
     /// Chunks that were unloaded: their saved data (`AnvilChunkStorage`), a `Level` compound; a load reads it back.
-    pub saved_chunks: HashMap<(i32, i32), NbtCompound>,
+    pub saved_chunks: crate::pos_hash::ChunkMap<NbtCompound>,
     /// A world directory: chunks are read from and written to its region files (else they stay in memory).
     pub storage: Option<storage::RegionStorage>,
     /// The `Entities` lists of the saved chunks (`AnvilChunkStorage.saveEntities`).
-    pub saved_entities: HashMap<(i32, i32), Vec<NbtCompound>>,
+    pub saved_entities: crate::pos_hash::ChunkMap<Vec<NbtCompound>>,
     /// The entities of each chunk whose id the port cannot make (`read_entity` gives None: villagers, item frames,
     /// paintings, minecarts, ...), as stored, in their list order. Inert: never ticked, tracked or sent; written back
     /// unchanged after the port's own entities whenever the chunk is saved (see `chunk_root_indexed`). Kept by position, so a
     /// chunk that unloads and loads again keeps them.
-    pub foreign_entities: HashMap<(i32, i32), Vec<NbtCompound>>,
+    pub foreign_entities: crate::pos_hash::ChunkMap<Vec<NbtCompound>>,
     /// `World.entitiesToRemove`.
     pub entities_to_remove: Vec<u64>,
     /// How many chunks were unloaded (statistics for the tests).
@@ -606,7 +606,7 @@ pub struct World {
     /// reads the dead object's position).
     pub(super) removed_positions: HashMap<u64, (f64, f64, f64)>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
-    assumed_loaded: std::collections::HashSet<(i32, i32)>,
+    assumed_loaded: crate::pos_hash::PosSet<(i32, i32)>,
     /// The shared state of the `FlowingLiquidBlock` objects (water 0, lava 1): `adjacentSources`, `spread`,
     /// `distanceToGap`. Fields of the static block objects in vanilla, so recursive ticks share them.
     liquid_adjacent_sources: [i32; 2],
@@ -639,14 +639,14 @@ impl World {
 impl World {
     pub fn new(has_sky_light: bool) -> Self {
         Self {
-            chunks: HashMap::new(),
+            chunks: Default::default(),
             chunk_list: Vec::new(),
             has_sky_light,
             queue: vec![0; 32768],
             time: 0,
             ticks: BTreeSet::new(),
             ticks_this_tick: Vec::new(),
-            ticks_at: HashMap::new(),
+            ticks_at: Default::default(),
             next_tick_id: 0,
             do_ticks_immediately: false,
             yeets_water: false,
@@ -664,7 +664,7 @@ impl World {
             spawned_animals: Vec::new(),
             entity_order: Vec::new(),
             entity_map: HashMap::new(),
-            entity_sections: HashMap::new(),
+            entity_sections: Default::default(),
             next_entity_id: 0,
             item_serial: 0,
             tnt_serial: 0,
@@ -709,10 +709,10 @@ impl World {
             spawn_identities: Default::default(),
             spawn_identity_override: None,
             chunks_to_unload: mc_jvm::JavaHashMap::new(),
-            saved_chunks: HashMap::new(),
+            saved_chunks: Default::default(),
             storage: None,
-            saved_entities: HashMap::new(),
-            foreign_entities: HashMap::new(),
+            saved_entities: Default::default(),
+            foreign_entities: Default::default(),
             entities_to_remove: Vec::new(),
             chunks_unloaded_total: 0,
             block_events: [Vec::new(), Vec::new()],
@@ -724,7 +724,7 @@ impl World {
             wire_should_signal: true,
             wire_neighbors: mc_jvm::JavaHashMap::new(),
             dropped_items: Vec::new(),
-            assumed_loaded: std::collections::HashSet::new(),
+            assumed_loaded: Default::default(),
             source: None,
             random: std::rc::Rc::new(JavaRandom::new(0)),
             torch_toggles: Vec::new(),
@@ -1053,7 +1053,7 @@ impl World {
     }
 
     /// Every chunk in memory, by chunk position.
-    pub fn chunk_map(&self) -> &HashMap<(i32, i32), Chunk> {
+    pub fn chunk_map(&self) -> &crate::pos_hash::ChunkMap<Chunk> {
         &self.chunks
     }
 
@@ -1083,7 +1083,11 @@ impl World {
 
     /// `getChunkAt` for a chunk that must be loaded (see the module docs).
     fn missing_chunk(&self, cx: i32, cz: i32) -> ! {
-        if self.assumed_loaded.contains(&(cx, cz)) {
+        Self::missing_chunk_in(&self.assumed_loaded, cx, cz)
+    }
+
+    fn missing_chunk_in(assumed_loaded: &crate::pos_hash::PosSet<(i32, i32)>, cx: i32, cz: i32) -> ! {
+        if assumed_loaded.contains(&(cx, cz)) {
             panic!("chunk {cx},{cz} is loaded in the original but its data was not captured");
         }
         panic!("chunk {cx},{cz} not loaded (would be loaded/generated)")
@@ -1092,7 +1096,7 @@ impl World {
     /// `getChunkAt` / `ServerChunkCache.getChunk`: the chunk, loaded or generated if missing (the server's
     /// `forceLoad` is always true). Without a chunk source, a missing chunk panics.
     pub(crate) fn chunk_at(&mut self, cx: i32, cz: i32) -> &mut Chunk {
-        if !self.chunks.contains_key(&(cx, cz)) && self.source.is_some() {
+        if self.source.is_some() && !self.chunks.contains_key(&(cx, cz)) {
             self.load_chunk(cx, cz);
         }
         self.loaded_mut(cx, cz)
@@ -1287,10 +1291,10 @@ impl World {
     }
 
     fn loaded_mut(&mut self, cx: i32, cz: i32) -> &mut Chunk {
-        if !self.chunks.contains_key(&(cx, cz)) {
-            self.missing_chunk(cx, cz);
+        match self.chunks.get_mut(&(cx, cz)) {
+            Some(c) => c,
+            None => Self::missing_chunk_in(&self.assumed_loaded, cx, cz),
         }
-        self.chunks.get_mut(&(cx, cz)).unwrap()
     }
 
     /// `isAreaLoaded(x, y, z, range)`.

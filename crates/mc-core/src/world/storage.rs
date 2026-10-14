@@ -9,7 +9,7 @@ use mc_jvm::JString;
 use std::path::PathBuf;
 
 /// The pending ticks each chunk's save writes, by chunk position, in the ordered set's order ([`World::tick_index`]).
-pub(super) type TickIndex = HashMap<(i32, i32), Vec<crate::chunk::TickEntry>>;
+pub(super) type TickIndex = crate::pos_hash::ChunkMap<Vec<crate::chunk::TickEntry>>;
 /// Ticks with |x| or |z| below this cannot make `x + 2` wrap.
 const TICK_INDEX_BLOCK_LIMIT: i32 = 1 << 30;
 /// Chunks with |cx| and |cz| below this have `cx * 16 - 2 .. cx * 16 + 16` without wrapping.
@@ -18,8 +18,8 @@ const TICK_INDEX_CHUNK_LIMIT: i32 = 1 << 26;
 /// The region files of one dimension's directory.
 pub struct RegionStorage {
     pub dir: PathBuf,
-    regions: HashMap<(i32, i32), RegionFile<MemFile>>,
-    dirty: std::collections::HashSet<(i32, i32)>,
+    regions: crate::pos_hash::ChunkMap<RegionFile<MemFile>>,
+    dirty: crate::pos_hash::PosSet<(i32, i32)>,
 }
 
 fn now_secs() -> i32 {
@@ -28,7 +28,7 @@ fn now_secs() -> i32 {
 
 impl RegionStorage {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), regions: HashMap::new(), dirty: Default::default() }
+        Self { dir: dir.into(), regions: Default::default(), dirty: Default::default() }
     }
 
     fn path(&self, rx: i32, rz: i32) -> PathBuf {
@@ -111,7 +111,7 @@ impl World {
     /// set: a tick at x belongs to chunks x >> 4 ..= (x + 2) >> 4 (and the same for z). None when a tick is so far out
     /// that `x + 2` could wrap (then every chunk filters the whole set). Valid until the tick set changes.
     pub(super) fn tick_index(&self) -> Option<TickIndex> {
-        let mut ix: TickIndex = HashMap::new();
+        let mut ix: TickIndex = TickIndex::default();
         for t in self.scheduled_ticks() {
             if t.x.abs() >= TICK_INDEX_BLOCK_LIMIT || t.z.abs() >= TICK_INDEX_BLOCK_LIMIT {
                 return None;

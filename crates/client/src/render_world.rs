@@ -78,7 +78,7 @@ fn report_approximated(set: &std::collections::BTreeSet<i32>) {
 /// (the second only when a block of another layer was met), with the chunk map as the `WorldRegion`. None where the
 /// section draws nothing.
 pub fn compile_chunk(
-    chunks: &HashMap<(i32, i32), Chunk>,
+    chunks: &mc_core::pos_hash::ChunkMap<Chunk>,
     atlas: &Atlas,
     colors: &Colormaps,
     fancy: bool,
@@ -142,7 +142,7 @@ pub fn compile_chunk(
 
 /// Compiles the given sections; None where a section draws nothing. (One thread: the chunks hold `Cell`s.)
 pub fn compile_chunks(
-    chunks: &HashMap<(i32, i32), Chunk>,
+    chunks: &mc_core::pos_hash::ChunkMap<Chunk>,
     atlas: &Atlas,
     colors: &Colormaps,
     fancy: bool,
@@ -154,7 +154,7 @@ pub fn compile_chunks(
 }
 
 /// Compiles every section of the loaded chunks.
-pub fn compile_all(chunks: &HashMap<(i32, i32), Chunk>, atlas: &Atlas, colors: &Colormaps, fancy: bool, ao: i32, has_sky: bool) -> Vec<CompiledChunk> {
+pub fn compile_all(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, atlas: &Atlas, colors: &Colormaps, fancy: bool, ao: i32, has_sky: bool) -> Vec<CompiledChunk> {
     let mut cols: Vec<_> = chunks.keys().copied().collect();
     cols.sort();
     let keys: Vec<(i32, i32, i32)> = cols.iter().flat_map(|&(cx, cz)| (0..16).map(move |sy| (cx, sy, cz))).collect();

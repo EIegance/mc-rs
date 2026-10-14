@@ -53,7 +53,7 @@ pub fn client_world(info: &LoginInfo) -> World {
 pub fn loaded_world(info: &LoginInfo, name: &str, atlas: Arc<Atlas>, colors: Arc<Colormaps>, ao: i32, fancy: bool) -> LoadedWorld {
     LoadedWorld {
         name: name.to_string(),
-        chunks: std::collections::HashMap::new(),
+        chunks: Default::default(),
         camera: (8.0, 65.62, 8.0, 0.0, 0.0),
         hardcore: info.hardcore,
         notes: Vec::new(),

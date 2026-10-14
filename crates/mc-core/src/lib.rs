@@ -32,6 +32,7 @@ pub mod nether;
 pub mod noise;
 pub mod overworld;
 pub mod populate;
+pub mod pos_hash;
 pub mod potion;
 pub mod region;
 pub mod server;

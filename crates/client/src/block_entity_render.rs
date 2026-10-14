@@ -19,7 +19,7 @@ const PI: f32 = std::f64::consts::PI as f32;
 
 /// What the dispatcher knows each frame: the chunks (blocks, metadata, block entities), the camera.
 pub struct View<'a> {
-    pub chunks: &'a HashMap<(i32, i32), Chunk>,
+    pub chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>,
     pub cam: (f64, f64, f64),
     pub partial: f32,
     pub has_sky: bool,

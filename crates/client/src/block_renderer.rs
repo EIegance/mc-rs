@@ -37,7 +37,7 @@ pub trait BlockView {
 
 /// The chunk map as a `WorldRegion` whose missing chunks are `EmptyChunk`s (block 0, light 0).
 pub struct ChunkMapView<'a> {
-    pub chunks: &'a HashMap<(i32, i32), Chunk>,
+    pub chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>,
     pub has_sky: bool,
 }
 

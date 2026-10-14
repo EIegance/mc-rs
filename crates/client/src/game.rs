@@ -95,7 +95,7 @@ pub struct Game {
     last_walk_distance: f32,
     world: Option<Box<World>>,
     /// The chunks of a world that is only viewed (a scene, D155): what the sky and light lookups read then.
-    view_chunks: std::collections::HashMap<(i32, i32), mc_core::chunk::Chunk>,
+    view_chunks: mc_core::pos_hash::ChunkMap<mc_core::chunk::Chunk>,
     /// The saved sky state of a viewed world (a live world carries its own).
     sky: crate::sky::SkyEnv,
     /// `GameRenderer.lightmapTexture` and its pixels (`updateLightMap` each frame).

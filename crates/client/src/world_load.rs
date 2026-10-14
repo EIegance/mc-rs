@@ -25,7 +25,7 @@ unsafe impl Send for SendWorld {}
 /// A world ready to be shown.
 pub struct LoadedWorld {
     pub name: String,
-    pub chunks: HashMap<(i32, i32), Chunk>,
+    pub chunks: mc_core::pos_hash::ChunkMap<Chunk>,
     /// The camera start: x, y (eye), z, yaw, pitch.
     pub camera: (f64, f64, f64, f32, f32),
     pub hardcore: bool,
@@ -90,7 +90,7 @@ fn stage(tx: &mpsc::Sender<Progress>, s: &str) {
 }
 
 /// The topmost non-air block's y + 1 in a column (the player's feet), or 64.
-fn ground(chunks: &HashMap<(i32, i32), Chunk>, x: i32, z: i32) -> i32 {
+fn ground(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, x: i32, z: i32) -> i32 {
     if let Some(c) = chunks.get(&(x >> 4, z >> 4)) {
         for y in (0..256).rev() {
             if c.get_block(x & 15, y, z & 15) != 0 {
@@ -143,7 +143,7 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     let order = world.source.as_ref().map(|s| s.load_order.clone()).unwrap_or_default();
     let ticks: Vec<_> = world.scheduled_ticks().copied().collect();
     let mut regions: BTreeMap<(i32, i32), RegionFile<MemFile>> = BTreeMap::new();
-    let mut chunks = HashMap::new();
+    let mut chunks = mc_core::pos_hash::ChunkMap::default();
     let secs = (now / 1000) as i32;
     for &(cx, cz) in &order {
         let Some(chunk) = world.chunk(cx, cz) else { continue };
@@ -184,7 +184,7 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     live.seed_unpinned(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1));
     Ok(LoadedWorld {
         name: s.name.clone(),
-        chunks: HashMap::new(),
+        chunks: Default::default(),
         camera: (sx as f64 + 0.5, feet as f64 + 1.62, sz as f64 + 0.5, 0.0, 0.0),
         hardcore: s.hardcore,
         notes,
@@ -239,7 +239,7 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
         None => (ccx - LOAD_RADIUS..=ccx + LOAD_RADIUS).flat_map(|cx| (ccz - LOAD_RADIUS..=ccz + LOAD_RADIUS).map(move |cz| (cx, cz))).collect(),
     };
     let mut regions: HashMap<(i32, i32), Option<RegionFile<MemFile>>> = HashMap::new();
-    let mut chunks = HashMap::new();
+    let mut chunks = mc_core::pos_hash::ChunkMap::default();
     let mut failed = 0;
     for (cx, cz) in wanted {
         {

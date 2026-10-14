@@ -3,7 +3,6 @@
 use crate::data;
 use crate::{Net, ServerHooks};
 use mc_core::world::World;
-use std::collections::HashMap;
 
 /// `ChunkMap.ChunkHolder`.
 #[derive(Debug)]
@@ -22,7 +21,7 @@ pub struct Holder {
 #[derive(Debug)]
 pub struct ChunkMap {
     pub players: Vec<u64>,
-    pub holders: HashMap<(i32, i32), Holder>,
+    pub holders: mc_core::pos_hash::ChunkMap<Holder>,
     /// `chunks`: the holders in creation order.
     chunks: Vec<(i32, i32)>,
     dirty: Vec<(i32, i32)>,
@@ -36,7 +35,7 @@ impl ChunkMap {
     pub fn new(view_distance: i32) -> Self {
         assert!(view_distance <= 15, "Too big view radius!");
         assert!(view_distance >= 3, "Too small view radius!");
-        Self { players: Vec::new(), holders: HashMap::new(), chunks: Vec::new(), dirty: Vec::new(), view_distance, last_update_time: 0 }
+        Self { players: Vec::new(), holders: Default::default(), chunks: Vec::new(), dirty: Vec::new(), view_distance, last_update_time: 0 }
     }
 
     /// `ChunkMap.onBlockChanged(x, y, z)`.
