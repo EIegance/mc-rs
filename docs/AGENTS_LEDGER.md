@@ -31,8 +31,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D188 mc_serve save with a player online | verified + pushed |
 | D189 heavy-run slots + sccache | verified + pushed (904 passed) |
 | D178 particles | verified + pushed |
-| D183 PvP | merged, unverified |
-| D190 performance study (2 core fixes, PERF.md) | merged, unverified |
+| D183 PvP | verified + pushed |
+| D190 performance study (2 core fixes, PERF.md) | verified + pushed |
 
 ## Follow-ups promised to the user
 - When the performance study (Opus) is fully done and merged, have a Sonnet write the user an easy-to-digest breakdown: what it learned, what it implemented, the numbers, Pumpkin / FerrumC takeaways, and anything else interesting. Publish it as an artifact page and send the link.
