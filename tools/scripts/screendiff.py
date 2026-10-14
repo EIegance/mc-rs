@@ -83,7 +83,8 @@ def write_png(path, w, h, rgb):
                            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 
 
-def compare(a_path, b_path, diff_path=None, tol=0):
+def compare(a_path, b_path, diff_path=None, tol=0, masks=()):
+    """masks: (x0, y0, x1, y1) pixel boxes (inclusive) left out of the comparison (the diff shows them grey)."""
     wa, ha, a = read_png(a_path)
     wb, hb, b = read_png(b_path)
     if (wa, ha) != (wb, hb):
@@ -96,6 +97,11 @@ def compare(a_path, b_path, diff_path=None, tol=0):
     bad_px = []
     for p in range(n):
         o = p * 3
+        x, y = p % wa, p // wa
+        if any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in masks):
+            if diff is not None:
+                diff[o] = diff[o + 1] = diff[o + 2] = (a[o] + a[o + 1] + a[o + 2]) // 9
+            continue
         d0, d1, d2 = abs(a[o] - b[o]), abs(a[o + 1] - b[o + 1]), abs(a[o + 2] - b[o + 2])
         m = max(d0, d1, d2)
         total += d0 + d1 + d2

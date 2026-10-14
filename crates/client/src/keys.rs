@@ -8,6 +8,7 @@ pub const BACK: i32 = 14;
 pub const TAB: i32 = 15;
 pub const RETURN: i32 = 28;
 pub const F3: i32 = 61;
+pub const F6: i32 = 64;
 pub const F11: i32 = 87;
 pub const NUMPADENTER: i32 = 156;
 pub const HOME: i32 = 199;

@@ -1,0 +1,12 @@
+# D209: the block outline of the middle of three glass panes: a bar along x
+world=outline
+seed=1
+time=6000
+weather=clear
+wait=200
+x=19.5
+y=5.62
+z=16.0
+yaw=-180.0
+pitch=17.74
+outline=19:4:12

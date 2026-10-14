@@ -2400,3 +2400,66 @@ Lessons:
 **Added (non-vanilla, off by default): background FPS cap.** `MC_BG_FPS=N` / `--bg-fps N`, or the launcher's "Background FPS cap" option on the Play tab for the Rust port build. Unfocused, the client draws at most N frames a second; minimized, none. Ticks stay at 20 a second, and scene and screenshot runs ignore it. CPU per 15 s: unfocused 11.5 -> 1.8 s, minimized 10.4 -> 3.6 s.
 
 **Next:** a display list per block entity for its static draw, Lithium's entity raycast for explosion damage, map texture upload only on change, NBT keys from literals. zlib is still about 40 % of flying, and its cost decides the output bytes.
+
+## D212: The F3 screen like vanilla's, the F6 diagnostics overlay, an FPS cap for test clients (a Haiku; user play test)
+- **F3** is vanilla `renderDebugInfo`, ported line by line: the same text, positions and colours (`render_f3`, `debug_info.rs`). The memory figures are the process's own (working set / committed / total RAM), not a JVM heap. Not ported: the Shift+F3 profiler chart. The occluded count is always 0, since there's no advanced OpenGL.
+- **F6 diagnostics overlay** (non-vanilla, off by default; docs/SANDBOX.md): fps, frame time (current / average / p99 plus a graph), client and server tps, chunk updates, mesh queue, entities, particles.
+- **Agent test scripts** (`check_multiplayer*.py`, `check_table_remote.py`, `check_tnt_crater.py`) run the client with `MC_BG_FPS=30`. Screenshot runs are exempt, and normal play keeps the cap off.
+- **Scene tooling:** `SceneShot` `debug=1` keeps the real GUI; `screendiff` supports masks.
+- **The `f3_debug` scene is pending** (`tools/screens/scenes/f3_debug.pending`). Vanilla reports F 895 rendered chunks on the same frame where the port reports 805. A direct frustum test gives 805 too, so the client's frustum geometry diverges (queued).
+- **Verified:** testpar 539 passed, clippy clean, all 94 existing scenes at 0.000 %.
+
+## D206: Client pause semantics and sleeping (a Sonnet; user play test P3 / P4)
+- **When the game pauses.** `Minecraft.paused` is true only in single player while a screen with `pauses_game()` is open. It is computed at the end of each frame and read before the next `Timer.advance`, which freezes the partial tick. While paused, the GUI, hand and message ticks, the fog and `render_ticks` stop. This fixes the shaking on the Esc screen.
+- **Non-pausing screens.** Inventories, chat, death and sleep leave the world and the player ticking: the player gets no key input but still picks up items. Before, the sandbox ticked only the world behind any screen, which froze movement and the sleep timer. A server game never pauses.
+- **Sleeping.** The camera's own body goes through `culler.isVisible(shape)`, and vanilla culls the 0.2 box under the pillow. This fixes the sleep x-ray. The integrated-server night-skip emulation now runs: the player wakes at morning.
+- **Scenes.** `view_sleep` and `view_sleep_turn` are at 0.000 %. The earlier capture failure was a panic in `sleeping_player` (a surface-height search in an empty world). 96 scenes in total, all 0.000 %; testpar 539.
+- **Open.** Remote bed use (packet 17) and the wake-up animation; chunk loading in `simulate_world` while paused; the non-vanilla P-key pause still shakes.
+
+## D215: Client frame pacing and world load time (docs/PERF.md section 11; an Opus; user play test P1)
+**Causes.**
+- Meshing ran once per tick with a 12 ms budget (D181's accepted deviation), so every frame with a tick took about 25 ms against 5 ms for the rest; 364 of 2221 frames were over 20 ms.
+- A new world was meshed whole before its first frame (6.8 s, plus 1.7 s of display lists).
+- Saving a new world was serial.
+- About a third of meshing was lookups: a binary search per block and a SipHash per block and face.
+
+**Fixes.**
+- `compileChunks` runs once per frame after `cullChunks`, with vanilla's `renderTimeLimit`: at fps limit 0, one call; otherwise until `lastWorldRenderTime + 1e9 / targetFrameRate`. A live world starts with every section dirty, as vanilla's `reload()` does. Scene runs still mesh whole at load. D181's per-tick budget deviation is withdrawn.
+- World creation compresses chunks on up to 8 threads and writes them in order. The region files and level.dat are byte-identical apart from timestamps.
+- The mesher's lookups are table / index based and give the same answers (tested). MeshQueue culling does one lookup per column.
+
+**Results** (interleaved runs):
+- fly at the default fps limit: p99 34.4 → 19.1 ms, frames over 20 ms 292 → 12
+- uncapped at 100 % load: p99 41 → 19 ms
+- new world to first frame 11.1 → 3.1 s
+- loading a save 10.4 → 1.2 s
+
+Verified: testpar 540 (release and checked), clippy clean with and without perf-layer / perf-probe, screens at 0.000 %.
+
+**Rejected.** A per-section neighbourhood cache: no gain.
+
+**Open.**
+- The single-player world ticks on the main thread (vanilla's integrated server has its own thread), so frames with a tick are still 2-15 ms longer.
+- One distant section can cost 1-10 ms at max fps.
+- Meshing still runs outside the drawn window at short view distances.
+- Entities are about 20 % of a frame.
+
+**Merge note.** It merged with D212's `count_render` (cull → count → compile).
+
+## D216: Background test windows don't steal focus (coordinator; user request)
+`MC_NO_FOCUS=1` (non-vanilla, tests only): the window opens with `with_active(false)` and grabs the mouse only while it has focus. Losing focus releases the grab without the `Mouse.setCursorPosition` warp. Every script that starts the Rust client sets it (`check_multiplayer*`, `check_table_remote`, `check_tnt_crater`, `check_remesh`, `check_anim`, `screens.py rust`). `screens.py oracle` starts the original client with STARTUPINFO `SW_SHOWNOACTIVATE` (best effort: LWJGL may still take focus).
+
+## D209: Rendering fixes from the play test (verified by the screenshot oracle; a Sonnet)
+- **Block outline and aim.** The box is `Block.rayTrace` + `updateShape` + `getOutlineShape`, for every block class (`BlockRenderer::selection_box`). That covers vines, torches by facing, the end portal frame (13/16), connected panes / bars, cake, tripwire hooks, rails, wall signs and skulls. 13 `outline_*` pixel scenes pass, and 4 shape dumps compare 2891 blocks (every id × 16 metas) with 0 differences.
+- **Falling blocks** are drawn with `tesselateFallingBlock`, using fixed face shades and the entity cell's brightness with lighting off. They now cast a shadow and render in remote games too (`FallingBlockEntity.last_x/y/z`).
+- **Night vision.** `getNightVisionScale` now feeds the lightmap and the fog colour. The lightmap is rebuilt once per tick with the torch flicker (7 `nv_*` scenes).
+- **Hotbar stretch / shake.** `popAnimationTime` was only counted down in server games, so in single player a picked-up stack stayed at pop 5 and shook for good. It now counts down in the local tick (scenes `hud_hotbar*`).
+- **Totals.** 26 new scenes; all 120 compared scenes are at 0.000 %.
+- **Open.**
+  - Pop is per slot here, per stack in vanilla.
+  - GUI sprites are per-sprite textures: a rounding tie at integer partial ticks.
+  - The flicker draws an unpinned `Math.random` in live play.
+- **Merge notes.**
+  - Combined with D206: hand / GUI ticks only when not paused, and the pop countdown only when not paused.
+  - Combined with D212 in SceneShot (`debug` together with `outline` / `hotbar`).
+- **Tooling fix (coordinator).** `tools/env.sh` takes `RUSTUP_HOME` / `CARGO_HOME` from the main checkout (`git rev-parse --git-common-dir`). The shared sccache server inherits them from whoever starts it, and had kept a deleted worktree's toolchain path. Stop the server (`sccache --stop-server`) before removing a worktree whose agent may have started it.

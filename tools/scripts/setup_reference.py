@@ -98,6 +98,10 @@ def sha1_of(path):
     return h.hexdigest()
 
 
+# a stalled server (the Ornithe maven sometimes stops answering) fails the stage instead of hanging it; rerun it
+URL_TIMEOUT = 120
+
+
 def download(url, dest, sha1=None):
     """Download url to dest unless it already exists with the right sha1."""
     dest = Path(dest)
@@ -105,7 +109,7 @@ def download(url, dest, sha1=None):
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
-    with urllib.request.urlopen(url) as r, open(tmp, "wb") as f:
+    with urllib.request.urlopen(url, timeout=URL_TIMEOUT) as r, open(tmp, "wb") as f:
         shutil.copyfileobj(r, f)
     if sha1 is not None:
         got = sha1_of(tmp)
@@ -118,7 +122,7 @@ def download(url, dest, sha1=None):
 
 def download_maven_verified(url, dest):
     """Maven artifacts publish a .sha1 next to the file; verify against it."""
-    with urllib.request.urlopen(url + ".sha1") as r:
+    with urllib.request.urlopen(url + ".sha1", timeout=URL_TIMEOUT) as r:
         sha1 = r.read().decode().split()[0].strip()
     return download(url, dest, sha1)
 

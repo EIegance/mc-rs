@@ -1,0 +1,178 @@
+"""
+package_friend.py - a zip of the Rust port's binaries to give to a friend (docs/HOSTING.md).
+
+  python -I tools/scripts/package_friend.py [--no-build] [--target-dir DIR] [--out DIR]
+
+Builds `cargo build --release -p client -p launcher -p mc-server` (skipped with --no-build), then writes
+dist/mc164-rust-<commit>.zip with one folder holding mc-launcher.exe, mc-client.exe, mc_serve.exe, README.txt (from
+tools/friend/README.txt) and VERSION (the git commit).
+
+The zip never carries Mojang material: no vendor-private/, reference/, oracle/golden/, assets/, jars, class files,
+sounds, textures or screenshots. `forbidden_entries` checks every entry of the finished zip, and the packaging fails
+(and the zip is deleted) if anything matches. The friend uses their own 1.6.4 game files (README.txt).
+"""
+import argparse
+import datetime
+import os
+import subprocess
+import sys
+import zipfile
+from pathlib import Path, PurePosixPath
+
+ROOT = Path(__file__).resolve().parents[2]
+EXE = ".exe" if os.name == "nt" else ""
+# (published name, cargo binary name)
+BINARIES = (("mc-launcher" + EXE, "mc-launcher"), ("mc-client" + EXE, "mc-client"), ("mc_serve" + EXE, "mc_serve"))
+PACKAGES = ("client", "launcher", "mc-server")
+README = ROOT / "tools" / "friend" / "README.txt"
+TOP = "mc164-rust"
+
+# Path components that are Mojang material, generated from it, or the owner's private data (case-insensitive).
+FORBIDDEN_DIRS = {
+    "vendor-private": "Mojang game files",
+    "reference": "decompiled Mojang sources",
+    "golden": "oracle golden data (recorded from Mojang's jars)",
+    "assets": "Mojang assets",
+    "libraries": "Mojang launcher libraries",
+    "natives": "LWJGL natives from Mojang's download",
+    "versions": "Mojang version files",
+    ".minecraft": "a Minecraft install",
+    "run": "the owner's game folders",
+    "saves": "the owner's worlds",
+    "world-rs": "the owner's server world",
+    "screenshots": "screenshots",
+}
+# File extensions that must never ship.
+FORBIDDEN_EXTS = {
+    ".jar": "a jar", ".class": "Java class files", ".ogg": "sounds", ".mus": "music", ".png": "an image (textures or a screenshot)",
+    ".jpg": "an image", ".jpeg": "an image", ".bmp": "an image", ".mca": "world regions", ".mcr": "world regions",
+    ".dat": "world data", ".lang": "Mojang language files", ".mcmeta": "resource-pack metadata", ".zip": "a nested archive",
+}
+# File names that are Mojang's (version JSON, asset index).
+FORBIDDEN_NAMES = {"1.6.4.json": "Mojang's version JSON", "legacy.json": "Mojang's asset index", "client.jar": "the client jar",
+                   "server.jar": "the server jar", "minecraft_server.1.6.4.jar": "the server jar"}
+
+
+def forbidden_entries(names):
+    """[(entry, reason)] for every zip entry name that is or holds forbidden material. Names use / or \\."""
+    bad = []
+    for name in names:
+        parts = [p for p in PurePosixPath(name.replace("\\", "/")).parts if p not in ("", "/")]
+        lower = [p.lower() for p in parts]
+        reason = None
+        for p in lower:
+            if p in FORBIDDEN_DIRS:
+                reason = FORBIDDEN_DIRS[p]
+                break
+        if reason is None and "oracle" in lower:
+            reason = "oracle data"
+        if reason is None and lower:
+            leaf = lower[-1]
+            if leaf in FORBIDDEN_NAMES:
+                reason = FORBIDDEN_NAMES[leaf]
+            else:
+                ext = os.path.splitext(leaf)[1]
+                if ext in FORBIDDEN_EXTS:
+                    reason = FORBIDDEN_EXTS[ext]
+        if reason is not None:
+            bad.append((name, reason))
+    return bad
+
+
+def check_zip(path):
+    """The forbidden entries of a finished zip (see forbidden_entries)."""
+    with zipfile.ZipFile(path) as z:
+        return forbidden_entries(z.namelist())
+
+
+def git(*args):
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def version_text():
+    commit = git("rev-parse", "HEAD")
+    dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
+    when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return (f"commit {commit}{' (with uncommitted changes)' if dirty else ''}\n"
+            f"describe {git('describe', '--always', '--dirty')}\n"
+            f"packaged {when}\n")
+
+
+def cargo_env():
+    """The project-local Rust toolchain (tools/rust, also the main checkout's from a worktree) if there is one."""
+    env = dict(os.environ)
+    roots = [ROOT]
+    try:
+        roots.append((ROOT / git("rev-parse", "--git-common-dir")).resolve().parent)
+    except (subprocess.CalledProcessError, OSError):
+        pass
+    for r in roots:
+        rust = r / "tools" / "rust"
+        cargo = rust / "cargo" / "bin" / ("cargo.exe" if os.name == "nt" else "cargo")
+        if cargo.exists():
+            env["RUSTUP_HOME"] = str(rust / "rustup")
+            env["CARGO_HOME"] = str(rust / "cargo")
+            env["PATH"] = os.pathsep.join([str(cargo.parent), env.get("PATH", "")])
+            sc = rust / "sccache" / ("sccache.exe" if os.name == "nt" else "sccache")
+            if sc.exists() and os.environ.get("MCR_NO_SCCACHE") != "1":
+                env["RUSTC_WRAPPER"] = str(sc)
+                env.setdefault("SCCACHE_DIR", "U:/mcwt/sccache" if os.name == "nt" else "/tmp/mcwt-sccache")
+            return env, str(cargo)
+    return env, "cargo"
+
+
+def build(target_dir):
+    env, cargo = cargo_env()
+    cmd = [cargo, "build", "--release", *[x for p in PACKAGES for x in ("-p", p)]]
+    if target_dir:
+        cmd += ["--target-dir", str(target_dir)]
+    print("[package]", " ".join(cmd), flush=True)
+    subprocess.run(cmd, cwd=ROOT, env=env, check=True)
+
+
+def make_zip(out_zip, binaries, readme_text, version):
+    """Writes the zip (binaries: {published name: path}) under the folder TOP, then checks it; on a forbidden entry the
+    zip is deleted and SystemExit raised."""
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_zip.with_suffix(".zip.tmp")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for name, path in binaries.items():
+            z.write(path, f"{TOP}/{name}")
+        z.writestr(f"{TOP}/README.txt", readme_text.replace("\r\n", "\n").replace("\n", "\r\n"))
+        z.writestr(f"{TOP}/VERSION", version)
+    bad = check_zip(tmp)
+    if bad:
+        tmp.unlink()
+        lines = "\n".join(f"  {n}: {why}" for n, why in bad)
+        raise SystemExit(f"[package] REFUSED: the zip would contain forbidden material:\n{lines}")
+    os.replace(tmp, out_zip)
+    return out_zip
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--no-build", action="store_true", help="package the existing release binaries")
+    ap.add_argument("--target-dir", type=Path, help="cargo's target directory (default ROOT/target)")
+    ap.add_argument("--out", type=Path, default=ROOT / "dist", help="output directory (default dist/)")
+    a = ap.parse_args(argv)
+    if not a.no_build:
+        build(a.target_dir)
+    release = (a.target_dir or ROOT / "target") / "release"
+    binaries = {}
+    for published, built in BINARIES:
+        p = release / (built + EXE)
+        if not p.is_file():
+            raise SystemExit(f"[package] missing {p} - build it (drop --no-build)")
+        binaries[published] = p
+    version = version_text()
+    short = git("rev-parse", "--short", "HEAD")
+    out = make_zip(a.out / f"{TOP}-{short}.zip", binaries, README.read_text(encoding="utf-8"), version)
+    with zipfile.ZipFile(out) as z:
+        for info in z.infolist():
+            print(f"  {info.file_size:>12,}  {info.filename}")
+    print(f"[package] OK {out} ({out.stat().st_size:,} bytes; {version.splitlines()[0]})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

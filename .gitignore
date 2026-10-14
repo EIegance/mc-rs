@@ -20,6 +20,7 @@
 /logs/
 /crash-reports/
 /screenshots/
+/dist/
 /options.txt
 /server.properties
 /eula.txt

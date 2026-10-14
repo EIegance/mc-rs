@@ -100,7 +100,7 @@ def run_sandbox(a) -> int:
     subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), "tnt", str(world)], check=True)
     initial = Region(world)
     cmd = [str(client), "--jar", str(jar), "--gameDir", str(work / "game"), "--open", "play:tnt", "--no-tips"]
-    cl = Proc(cmd, work / "client.log", env={**os.environ, "MC_SANDBOX_PLAY": "tnt"})
+    cl = Proc(cmd, work / "client.log", env={**os.environ, "MC_SANDBOX_PLAY": "tnt", "MC_BG_FPS": "30", "MC_NO_FOCUS": "1"})
     try:
         end = time.time() + 600
         while cl.p.poll() is None and time.time() < end:

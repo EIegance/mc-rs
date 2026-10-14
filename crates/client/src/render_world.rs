@@ -481,6 +481,27 @@ impl WorldRenderer {
         count
     }
 
+    /// The layer 0 counts of `WorldRenderer.renderChunks` (F3 `C:` / `F:` / `O:` / `E:`): every render chunk of the window
+    /// (`sortedChunks`, loaded or not) is counted; one with no opaque geometry (no compiled section: vanilla's `layerEmpty`)
+    /// is empty, else one the frustum test left out (`visible`) is invisible, else it is compiled. Occluded is always 0:
+    /// the occlusion queries run only with `advancedOpengl`, which the port does not do.
+    pub fn chunk_counts(&self, visible: impl Fn((i32, i32, i32)) -> bool) -> crate::debug_info::RenderCounts {
+        let mut c = crate::debug_info::RenderCounts { chunks: self.sorted.len() as i32, ..Default::default() };
+        for &s in &self.sorted {
+            let o = self.slots[s].origin;
+            let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
+            let drawn = self.sections.get(&key).is_some_and(|l| l.0[0] != 0);
+            if !drawn {
+                c.empty += 1;
+            } else if !visible(key) {
+                c.invisible += 1;
+            } else {
+                c.compiled += 1;
+            }
+        }
+        c
+    }
+
     fn atlas_bind(&self) {
         self.atlas.bind();
     }
@@ -534,44 +555,6 @@ fn face_uv(d: usize, p: [f32; 3]) -> (f32, f32) {
     }
 }
 
-fn rgb(c: u32, f: f32) -> [f32; 3] {
-    [(c >> 16 & 255) as f32 / 255.0 * f, (c >> 8 & 255) as f32 / 255.0 * f, (c & 255) as f32 / 255.0 * f]
-}
-
-/// The colour a block face is tinted with when no biome is at hand (plains).
-fn tint_color(id: i32, face: usize, colors: &Colormaps) -> u32 {
-    match (id, face) {
-        (2, 1) => Colormaps::lookup(&colors.grass, 0.8, 0.4) & 0xFFFFFF,
-        (18, _) => Colormaps::lookup(&colors.foliage, 0.8, 0.4) & 0xFFFFFF,
-        _ => 0xFFFFFF,
-    }
-}
-
-/// Draws a block as a cube of edge `size` centred on the origin of the current matrix (an entity); the atlas must
-/// be bound. `flash` draws it unshaded (a primed TNT's white flash).
-pub fn draw_block_cube(atlas: &Atlas, colors: &Colormaps, id: i32, meta: i32, size: f32, flash: bool) {
-    let info = table::by_id(id);
-    unsafe {
-        gl::Begin(gl::QUADS);
-        for (d, &shade_d) in SHADE.iter().enumerate() {
-            let sprite = match info.and_then(|b| b.sprite(d as i32, meta)) {
-                Some(n) => atlas.sprite(n),
-                None => atlas.missing(),
-            };
-            let (u0, v0, u1, v1) = (sprite.u_min(), sprite.v_min(), sprite.u_max(), sprite.v_max());
-            let shade = if flash { 1.0 } else { shade_d };
-            let c = rgb(tint_color(id, d, colors), shade);
-            gl::Color3f(c[0], c[1], c[2]);
-            for p in face_quad(d, full()) {
-                let (u, v) = face_uv(d, p);
-                gl::TexCoord2f(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v);
-                gl::Vertex3f((p[0] - 0.5) * size, (p[1] - 0.5) * size, (p[2] - 0.5) * size);
-            }
-        }
-        gl::End();
-    }
-}
-
 /// A small untextured cube (an item that is not a block).
 #[allow(dead_code)]
 pub fn draw_plain_cube(size: f32, color: [f32; 3]) {
@@ -589,27 +572,45 @@ pub fn draw_plain_cube(size: f32, color: [f32; 3]) {
     }
 }
 
-/// The wire frame of the targeted block (slightly larger than the block).
-pub fn draw_outline(bounds: [f32; 6]) {
-    let e = 0.002;
-    let [x0, y0, z0, x1, y1, z1] = bounds;
-    let (x0, y0, z0, x1, y1, z1) = (x0 - e, y0 - e, z0 - e, x1 + e, y1 + e, z1 + e);
+/// `WorldRenderer.renderBlockOutline` for the box `bounds` (world coordinates, the block's `getOutlineShape`): blended black
+/// 0.4 lines 2 wide without depth writes or alpha test, the box grown by 0.002F and moved by minus the camera in double
+/// arithmetic, then two line loops and the four verticals as `renderOutline` orders them.
+pub fn draw_outline(bounds: [f64; 6], cam: (f64, f64, f64)) {
+    let e = 0.002f32 as f64;
+    let (x0, y0, z0) = (bounds[0] - e + -cam.0, bounds[1] - e + -cam.1, bounds[2] - e + -cam.2);
+    let (x1, y1, z1) = (bounds[3] + e + -cam.0, bounds[4] + e + -cam.1, bounds[5] + e + -cam.2);
+    let v = |x: f64, y: f64, z: f64| unsafe { gl::Vertex3f(x as f32, y as f32, z as f32) };
     unsafe {
-        gl::Disable(gl::TEXTURE_2D);
-        gl::LineWidth(2.0);
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
         gl::Color4f(0.0, 0.0, 0.0, 0.4);
-        gl::Begin(gl::LINES);
-        let edges = [
-            ([x0, y0, z0], [x1, y0, z0]), ([x0, y1, z0], [x1, y1, z0]), ([x0, y0, z1], [x1, y0, z1]), ([x0, y1, z1], [x1, y1, z1]),
-            ([x0, y0, z0], [x0, y1, z0]), ([x1, y0, z0], [x1, y1, z0]), ([x0, y0, z1], [x0, y1, z1]), ([x1, y0, z1], [x1, y1, z1]),
-            ([x0, y0, z0], [x0, y0, z1]), ([x1, y0, z0], [x1, y0, z1]), ([x0, y1, z0], [x0, y1, z1]), ([x1, y1, z0], [x1, y1, z1]),
-        ];
-        for (a, b) in edges {
-            gl::Vertex3f(a[0], a[1], a[2]);
-            gl::Vertex3f(b[0], b[1], b[2]);
+        gl::LineWidth(2.0);
+        gl::Disable(gl::TEXTURE_2D);
+        gl::DepthMask(gl::FALSE);
+        gl::Disable(gl::ALPHA_TEST);
+        for y in [y0, y1] {
+            gl::Begin(gl::LINE_STRIP);
+            v(x0, y, z0);
+            v(x1, y, z0);
+            v(x1, y, z1);
+            v(x0, y, z1);
+            v(x0, y, z0);
+            gl::End();
         }
+        gl::Begin(gl::LINES);
+        v(x0, y0, z0);
+        v(x0, y1, z0);
+        v(x1, y0, z0);
+        v(x1, y1, z0);
+        v(x1, y0, z1);
+        v(x1, y1, z1);
+        v(x0, y0, z1);
+        v(x0, y1, z1);
         gl::End();
+        gl::Enable(gl::ALPHA_TEST);
+        gl::DepthMask(gl::TRUE);
         gl::Enable(gl::TEXTURE_2D);
+        gl::Disable(gl::BLEND);
     }
 }
 

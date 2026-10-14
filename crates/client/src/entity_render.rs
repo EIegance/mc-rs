@@ -55,6 +55,8 @@ pub struct View<'a> {
     pub crystal: &'a dyn Fn(u64) -> Option<(f64, f64, f64, i32)>,
     /// `Item.FILLED_MAP.getSavedMapData(stack, world)` for the map with that id (a map in an item frame).
     pub map: &'a dyn Fn(i32) -> Option<&'a mc_core::world::MapData>,
+    /// A falling block's tesselation (`BlockRenderer.render_falling_block`) for (id, metadata) at a cell, drawn over the world.
+    pub falling: &'a dyn Fn(i32, i32, i32, i32, i32),
 }
 
 struct Renderers {
@@ -288,6 +290,7 @@ fn position(e: &Entity, partial: f32) -> (f64, f64, f64) {
         Entity::Player(p) => Some((p.living.last_x, p.living.last_y, p.living.last_z)),
         Entity::Minecart(m) => Some((m.last_x, m.last_y, m.last_z)),
         Entity::Boat(m) => Some((m.last_x, m.last_y, m.last_z)),
+        Entity::FallingBlock(f) => Some((f.last_x, f.last_y, f.last_z)),
         _ => None,
     };
     match last {
@@ -487,7 +490,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
         Entity::Arrow(a) => render_arrow(ctx, a, d, v),
         Entity::PrimedTnt(t) => render_tnt(ctx, t, d, v, bright),
         Entity::Thrown(t) => render_thrown(ctx, t, d, v),
-        Entity::FallingBlock(_) => {}
+        Entity::FallingBlock(f) => render_falling_block(f, d, v),
         Entity::Fireball(f) => render_fireball(ctx, f, d, v),
         Entity::EnderEye(_) => crate::vehicle_render::render_item_sprite(ctx, "ender_eye", d, v),
         Entity::Crystal(c) => crate::vehicle_render::render_crystal(ctx, c, d, v),
@@ -543,7 +546,7 @@ fn shadow_of(e: &Entity) -> (f32, f32) {
         Entity::Player(_) => (0.5, 1.0),
         Entity::Item(_) | Entity::XpOrb(_) => (0.15, 0.75),
         // (the minecart, boat and ender crystal renderers set 0.5)
-        Entity::PrimedTnt(_) | Entity::Minecart(_) | Entity::Boat(_) | Entity::Crystal(_) => (0.5, 1.0),
+        Entity::PrimedTnt(_) | Entity::Minecart(_) | Entity::Boat(_) | Entity::Crystal(_) | Entity::FallingBlock(_) => (0.5, 1.0),
         _ => (0.0, 1.0),
     }
 }
@@ -2490,6 +2493,27 @@ fn render_arrow(ctx: &mut Ctx, a: &mc_core::entity::ArrowEntity, d: (f64, f64, f
             gl::End();
         }
         gl::Disable(RESCALE_NORMAL);
+        gl::PopMatrix();
+    }
+}
+
+/// `FallingBlockRenderer.render`: only while the block at the entity's cell is not its own; the block tesselated around the origin
+/// with the lighting off.
+fn render_falling_block(f: &mc_core::entity::FallingBlockEntity, d: (f64, f64, f64), v: &View) {
+    let b = &f.base;
+    let (x, y, z) = (b.x.floor() as i32, b.y.floor() as i32, b.z.floor() as i32);
+    if (v.block)(x, y, z).0 == f.block {
+        return;
+    }
+    unsafe {
+        gl::PushMatrix();
+        gl::Translatef(d.0 as f32, d.1 as f32, d.2 as f32);
+        gl::BindTexture(gl::TEXTURE_2D, v.atlas_id);
+        gl::Disable(gl::LIGHTING);
+    }
+    (v.falling)(f.block, f.metadata, x, y, z);
+    unsafe {
+        gl::Enable(gl::LIGHTING);
         gl::PopMatrix();
     }
 }
