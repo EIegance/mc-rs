@@ -10,16 +10,16 @@ import net.minecraft.util.math.MathHelper;
  * 4 power V + punch II + flame + unbreaking III (worn down), 5 power I worn out (damage 384: the next shot breaks it); eight arrows in slot 8. Each shot
  * draws the bow (a use at T+1, a victim made four ticks before the release, the aim and the release in one tick):
  * <ul>
- * <li>10: power III at a zombie, full draw; 55: punch II at a zombie (knockback along the arrow); 100: flame at a pig (it burns for
- * five seconds); 145: flame at a zombie (the arrow burns the target, the burning arrow itself goes out of the world on the hit);</li>
+ * <li>10: power III at a pig, full draw; 55: punch II at a cow (knockback along the arrow); 100: flame at a pig (it burns for
+ * five seconds); 145: flame at a cow (the arrow burns the target, the burning arrow itself goes out of the world on the hit);</li>
  * <li>190: infinity at a cow (the arrows stay, the arrow cannot be picked up); 235: the all-enchantments bow with a half draw at a
- * zombie (unbreaking draws the player's Random);</li>
+ * pig (unbreaking draws the player's Random);</li>
  * <li>280: flame, a steep shot into the ground at the player's feet (the burning arrow in the block: the flag, the burning down, a
  * damage mark every second; picked up again once it stopped shaking);</li>
  * <li>325: infinity with the arrows replaced by a stick while the bow is drawn (infinity still shoots, no arrow is used);</li>
  * <li>370: the worn-out power I bow at a cow (the shot breaks it);</li>
- * <li>395: flame at a block of TNT six blocks east (the burning arrow primes it, the block goes, the explosion 80 ticks later hurts what is near);</li>
- * <li>420 to 600: two skeletons, one with a punch II bow (eight blocks west) and one with a flame bow (eight blocks north), and a
+ * <li>395: flame at a block of TNT on a pillar three blocks north and five up (steeply, so the arrow passes over animals; the burning arrow primes it, the block goes, the explosion 80 ticks later hurts what is near);</li>
+ * <li>420 to 580: two skeletons, one with a punch II bow (eight blocks west) and one with a flame bow (eight blocks north), and a
  * third with power III + punch I + flame (east), shoot at the player: a hit pushes (punch) or sets him on fire (flame); his
  * health is set to 20 now and then.</li>
  * </ul>
@@ -91,12 +91,12 @@ final class ScenarioBowench extends StageMode {
             give(c, 5, 261, 1, 384, 48, 1);
             give(c, 8, 262, 8, 0);
         }
-        shot(c, 10, 0, 54, 21);
-        shot(c, 55, 1, 54, 21);
+        shot(c, 10, 0, 90, 21);
+        shot(c, 55, 1, 92, 21);
         shot(c, 100, 2, 90, 21);
-        shot(c, 145, 2, 54, 21);
+        shot(c, 145, 2, 92, 21);
         shot(c, 190, 3, 92, 21);
-        shot(c, 235, 4, 54, 12);
+        shot(c, 235, 4, 90, 12);
         // a steep shot into the ground at the feet
         if (i == 280) {
             selectSlot(c, 2);
@@ -118,16 +118,16 @@ final class ScenarioBowench extends StageMode {
         }
         if (i == 350) giveAt(351, 8, 262, 8, 0);
         shot(c, 370, 5, 92, 21);
-        // a block of TNT six blocks east and a flame arrow at it: the burning arrow primes it (the shooter is the igniter), the block goes
+        // a block of TNT three blocks north and five up and a flame arrow at it: the burning arrow primes it (the shooter is the igniter), the block goes
         if (i == 394) {
             // (on a pillar, so the zombies around the player are under the arrow's path)
-            for (int k = 0; k < 4; k++) D197.putLate(c, px + 6, py + k, pz, 1, 0);
-            D197.putLate(c, px + 6, py + 4, pz, 46, 0);
+            for (int k = 0; k < 5; k++) D197.putLate(c, px, py + k, pz - 3, 1, 0);
+            D197.putLate(c, px, py + 5, pz - 3, 46, 0);
         }
         if (i == 395) selectSlot(c, 2);
         if (i == 396) useHeld(c);
         if (i == 416) {
-            aimAt(c, px + 6.5, py + 4.5, pz + 0.5);
+            aimAt(c, px + 0.5, py + 5.5, pz - 2.0);
             aimed = true;
         }
         if (i == 417) ScenarioBow.release(c);
