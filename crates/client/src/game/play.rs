@@ -23,6 +23,7 @@
 //!   The body is put 3.5 blocks from the first, a flint and steel is used on the TNT through the real use path, and 450 ticks later the blocks of
 //!   the station's box and of its witness box are printed as `[tnt] blocks x0,y0,z0,x1,y1,z1: <hex>`; then the next station; the run exits
 //!   at the end (`tools/scripts/check_tnt_crater.py --sandbox` runs it and reads the lines).
+//! - `drop`, `xp`, `pick` (D207): the drop key, experience orbs and the middle click (see `play_items.rs`).
 //! - `fly[:<blocks a tick>]` (PERF.md round 2): from tick 20 the creative body flies east (+x) 30 blocks above where it stood,
 //!   at that speed (default 1), through new terrain: generation, population and meshing on the way (`MC_FRAME_LOG` times it).
 
@@ -81,6 +82,7 @@ impl Game {
             "anim" => self.play_anim(),
             "tnt" => self.play_tnt(),
             "sound" => self.play_sound(arg),
+            "drop" | "xp" | "pick" => self.play_hands(kind, arg),
             "d210" => self.play_d210(arg),
             "pause" => self.play_pause(arg),
             _ => {

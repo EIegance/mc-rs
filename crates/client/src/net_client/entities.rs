@@ -96,6 +96,16 @@ pub struct RemoteEntity {
     creeper_state: i32,
 }
 
+/// `Entity.lerpPositionAndAngles` of an entity that is not a living one sets the position at once (only a living entity eases over the
+/// steps): an item, which the game also ticks, is put where the packet says.
+fn snap_item(r: &mut RemoteEntity) {
+    if let Entity::Item(it) = &mut r.entity {
+        let t = r.target;
+        it.base.set_position(t.0, t.1, t.2);
+        r.steps = 0;
+    }
+}
+
 fn byte(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<i32> {
     match d.get(&i) {
         Some(SyncedValue::Byte(b)) => Some(*b as i32),
@@ -436,6 +446,26 @@ impl Entities {
             // (the rebuilt one keeps the net-id and the position the packets last set)
             let ng = r.entity.base().on_ground;
             e.base_mut().on_ground = ng;
+            // (and the motion the spawn and velocity packets gave, which the game's own tick of an item goes on with)
+            let (vx, vy, vz, ticks) = {
+                let o = r.entity.base();
+                (o.velocity_x, o.velocity_y, o.velocity_z, o.ticks)
+            };
+            let b = e.base_mut();
+            b.velocity_x = vx;
+            b.velocity_y = vy;
+            b.velocity_z = vz;
+            b.ticks = ticks;
+            if let (Entity::Item(new), Entity::Item(old)) = (&mut e, &r.entity) {
+                new.age = old.age;
+                new.pickup_delay = old.pickup_delay;
+            }
+            // (an orb's value is in its spawn packet, not in its data: the rebuild keeps it)
+            if let (Entity::XpOrb(new), Entity::XpOrb(old)) = (&mut e, &r.entity) {
+                new.xp = old.xp;
+                new.age = old.age;
+                new.render_ticks = old.render_ticks;
+            }
             r.entity = e;
             r.hidden = r.kind == "item" && !r.data.contains_key(&10);
         }
@@ -666,6 +696,7 @@ impl Entities {
         }
         r.target = (x, y, z, yaw, pitch);
         r.steps = 3;
+        snap_item(r);
     }
 
     /// `handleEntityTeleport`.
@@ -692,6 +723,7 @@ impl Entities {
             (pitch as i32 * 360) as f32 / 256.0f32,
         );
         r.steps = 3;
+        snap_item(r);
     }
 
     /// `handleEntityHeadAngles`.
@@ -909,9 +941,7 @@ impl Entities {
                 fuse = fuse.clamp(0, 30);
                 m.living.creeper_fuse = (fuse > 0).then_some(fuse);
             }
-            if let Entity::Item(it) = e {
-                it.age += 1;
-            }
+            // (an item's `age` counts in `ItemEntity.tick`, which the game runs: `World::client_item_tick`)
         }
         particles
     }

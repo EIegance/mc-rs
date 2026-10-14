@@ -437,6 +437,7 @@ impl ParticleManager {
     /// events, the explosions, the entity statuses and the note block's pitch. The others make none here.
     pub fn drain_events(&mut self, w: &mut World, colors: &Colormaps) {
         let events = std::mem::take(&mut w.entity_events);
+        // (the audible events reach the sound engine through `game::audio::hear_logged`, D213; D207 had a second copy here)
         w.entity_add_log.clear();
         w.changed_blocks.clear();
         for ev in events {

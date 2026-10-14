@@ -231,6 +231,11 @@ impl Game {
         self.block_at(x, y, z).0
     }
 
+    /// Scripted runs (`untilxp`): the experience total the body has.
+    pub fn script_xp(&self) -> i32 {
+        self.body.as_ref().map_or(0, |b| b.xp)
+    }
+
     /// Scripted runs: walk to the point (x, z).
     pub fn script_stand(&mut self, x: f64, z: f64) {
         if let Some(r) = self.remote.as_mut() {
@@ -327,7 +332,7 @@ impl Game {
             _ => String::new(),
         };
         format!(
-            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}]",
+            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}] xp={}/{}",
             w0.join(" "),
             fmt(p.inv.cursor.as_ref()),
             p.selected,
@@ -339,7 +344,9 @@ impl Game {
             self.remote.as_ref().and_then(|r| r.vehicle).unwrap_or(-1),
             ents,
             list,
-            offers
+            offers,
+            self.body.as_ref().map_or(0, |b| b.xp),
+            self.body.as_ref().map_or(0, |b| b.xp_level)
         )
     }
 
@@ -464,6 +471,14 @@ impl Game {
         world.day_time += 1;
         world.ambient_darkness = world.calculate_ambient_darkness(1.0);
         let events = r.net.tick(&mut world);
+        // `World.updateEntities` on the client: the items the server told about fall, slide and bounce on their own between its packets
+        for e in r.net.entities.map.values_mut() {
+            if let Entity::Item(it) = &mut e.entity {
+                if let Err(p) = catch_unwind(AssertUnwindSafe(|| world.client_item_tick(it))) {
+                    eprintln!("[client] item tick: {}", panic_text(p));
+                }
+            }
+        }
         self.world = Some(world);
         for e in events {
             self.remote_event(ctx, &mut r, e);
@@ -564,7 +579,7 @@ impl Game {
 
     /// `GameRenderer.updateTargetedEntity` over the server's entities: the nearest with a collision box that the view ray meets
     /// within the entity reach (3 blocks, 6 in creative; the box grown by 0.1) and before the targeted block.
-    fn pick_remote_entity(&self) -> Option<i32> {
+    pub(super) fn pick_remote_entity(&self) -> Option<i32> {
         let r = self.remote.as_ref()?;
         let creative = self.player.borrow().creative;
         let o = self.pos;
@@ -756,9 +771,10 @@ impl Game {
                     b.saturation = saturation;
                 }
             }
-            Event::Xp { progress, total: _, level } => {
+            Event::Xp { progress, total, level } => {
                 if let Some(b) = self.body.as_mut() {
                     b.xp_progress = progress;
+                    b.xp = total;
                     b.xp_level = level;
                 }
             }
@@ -1049,6 +1065,11 @@ impl Game {
                     add_explosion_velocity(b, velocity);
                 }
             }
+            Event::Pickup { entity, hidden, collector } => {
+                // the collector is the entity with that id if the client has it, else the player (`minecraft.player`)
+                let who = (collector != r.info.entity_id && r.net.entities.map.contains_key(&collector)).then_some(collector);
+                self.pickup_effect(*entity, hidden, who);
+            }
             Event::Attach { rider, vehicle } => {
                 if rider == r.info.entity_id {
                     if vehicle >= 0 {
@@ -1285,6 +1306,36 @@ mod tests {
         b.base.velocity_z = 0.0;
         add_explosion_velocity(&mut b, (0.25, 0.5, -1.0));
         assert_eq!((b.base.velocity_x, b.base.velocity_y, b.base.velocity_z), (0.75, 0.25, -1.0));
+    }
+
+    /// An item the server told about (a client world) flies with the velocity of its packet and comes to rest on the floor (D207).
+    #[test]
+    fn a_thrown_item_flies_on_the_client() {
+        use mc_core::chunk::Chunk;
+        use mc_core::entity::ItemEntity;
+        let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension: 0, difficulty: 1, max_players: 20, generator: String::new() };
+        let mut w = client_world(&info);
+        let mut blocks = vec![0u8; 16 * 16 * 256];
+        for bx in 0..16 {
+            for bz in 0..16 {
+                blocks[bx << 11 | bz << 7 | 3] = 1;
+            }
+        }
+        for cx in 0..3 {
+            for cz in 0..3 {
+                w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+            }
+        }
+        let mut it = ItemEntity::new(24.5, 5.3, 24.5, ItemStack::new(4, 1, 0));
+        it.base.velocity_x = -0.007;
+        it.base.velocity_y = 0.117;
+        it.base.velocity_z = -0.296;
+        for _ in 0..12 {
+            w.client_item_tick(&mut it);
+        }
+        assert!(it.base.z < 24.5 - 1.5, "it flew along -z: {}", it.base.z);
+        assert!(it.base.on_ground && (it.base.y - 4.125).abs() < 0.01, "it lies on the floor: {}", it.base.y);
+        assert_eq!(it.age, 12);
     }
 
     /// `ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived: the random display ticks and the

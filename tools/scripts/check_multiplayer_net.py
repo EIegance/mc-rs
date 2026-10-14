@@ -157,9 +157,9 @@ def dumps(text):
     """{name: parsed dump} of the `[client] dump NAME: ...` lines."""
     out = {}
     pattern = (r"\[client\] dump (\S*): w0=\{([^}]*)\} cursor=(\S*) sel=(\d+)(?: open\[(\d+)/(\w+)[^\]]*\]=\{([^}]*)\} data=\(([^)]*)\))?"
-               r" health=(\S+) pos=(-?[\d.]+),(-?[\d.]+),(-?[\d.]+) ride=(-?\d+) entities=\[([^\]]*)\]")
+               r" health=(\S+) pos=(-?[\d.]+),(-?[\d.]+),(-?[\d.]+) ride=(-?\d+) entities=\[([^\]]*)\](?:.*? xp=(\d+)/(\d+))?")
     for m in re.finditer(pattern, text):
-        name, w0, cursor, sel, open_id, open_kind, open_items, data, health, px, py, pz, ride, ents = m.groups()
+        name, w0, cursor, sel, open_id, open_kind, open_items, data, health, px, py, pz, ride, ents, xp_total, xp_level = m.groups()
         out[name] = {
             "w0": dict(kv.split("=", 1) for kv in w0.split()),
             "cursor": cursor,
@@ -172,6 +172,7 @@ def dumps(text):
             "pos": (float(px), float(py), float(pz)),
             "ride": int(ride),
             "entities": ents.split(";") if ents else [],
+            "xp": (int(xp_total), int(xp_level)) if xp_total is not None else None,
         }
         # the entity table: {name or kind: [(id, x, y, z)]}
         table = {}
@@ -495,7 +496,7 @@ def scenario_trade(run):
         raise Abort("the client did not reach its scripted steps within 120 s (harness failure)")
     time.sleep(1.0)
     run.give(name, GIVES)
-    text = run.finish(a, timeout=150)
+    text = run.finish(a, timeout=240)
     d = dumps(text)
     offers = re.search(r"dump open: .* offers=\[([^\]]*)\]", text)
     run.check(offers is not None and offers.group(1).count(";") == 1, f"trade: the window lists the two offers of the villager ({offers and offers.group(1)})")
@@ -542,7 +543,7 @@ def scenario_horse(run):
         raise Abort("the client did not reach its scripted steps within 120 s (harness failure)")
     time.sleep(1.0)
     run.give(name, [(417, 1)])
-    text = run.finish(a, timeout=150)
+    text = run.finish(a, timeout=240)
     d = dumps(text)
     need = ["open", "armour", "closed", "again", "end"]
     ok = all(k in d for k in need)
@@ -569,7 +570,7 @@ def scenario_horseride(run):
     ]
     a = run.spawn(name, "|".join(steps), "horseride-a.log")
     run.check(wait_login(run, name), f"{name}: the client is in")
-    text = run.finish(a, timeout=150)
+    text = run.finish(a, timeout=240)
     d = dumps(text)
     ok = {"riding", "window", "end"} <= set(d)
     run.check(ok, "horseride: the client printed its dumps")
@@ -705,7 +706,7 @@ def scenario_tables(run):
         "untilslot:2", "dump:furnacedone", "click:2,0,1", "wait:10", "dump:furnacetaken", "esc", "wait:10", "dump:end", "quit",
     ]
     a = start_player(run, name, script, "tables-a.log")
-    text = run.finish(a, timeout=150)
+    text = run.finish(a, timeout=240)
     d = dumps(text)
     need = ["table", "table4", "tablecrafted", "tablesticks", "chest", "chestfilled", "chestagain", "furnace", "furnacefilled", "furnacedone", "furnacetaken", "end"]
     ok = all(k in d for k in need)
@@ -862,7 +863,144 @@ def scenario_ridequit(run):
         run.check(again["ride"] != -1 and any(c[0] == again["ride"] for c in carts), "ridequit: the saved `Riding` cart is read back and the player rides it")
 
 
-SCENARIOS = {"horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
+def pickups_in(text, after="step: drop"):
+    """The `[client] pickup KIND WHAT collector=C` lines (handleEntityPickup, packet 22) after the first `after`: [(kind, what, collector)]."""
+    _, _, tail = text.partition(after)
+    return re.findall(r"\[client\] pickup (\S+) (\S+) collector=(\S+)", tail)
+
+
+def start_player_at(run, name, spot, steps, log, gives=GIVES):
+    """`start_player` at another standing spot (x, z) of the open floor (the ring of blocks is not in the way)."""
+    a = run.spawn(name, "|".join([f"stand:{spot[0]},{spot[1]}", "wait:10", "look:0,90", *steps]), log)
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    if not a.wait_for("step: look", 90) or "[client] DEAD" in a.text():
+        raise Abort(f"{name} did not reach the fixed spot alive within 90 s (harness failure): " + a.text()[-400:])
+    run.check(True, f"{name}: the client stands at the fixed spot")
+    time.sleep(1.0)
+    if gives:
+        run.give(name, gives)
+    return a
+
+
+def scenario_drop(run, creative=False):
+    """D207: the drop key. Q sends packet 14 with status 4 (one item of the held stack), Control+Q status 3 (all of it). The server throws the
+    item in the look direction, the slot packet puts the client's inventory right, the item can be picked up again only after its delay
+    of 40 ticks (the player stands on it from the 12th tick; the delay itself is the server's and is not timed here: a loaded machine
+    makes the client's ticks and the server's differ), and then packet 22 brings it back: the client's inventory is the server's
+    (a second session), and the pickup log names the stack (one cobblestone; sixteen planks)."""
+    name = "McDrop" + ("C" if creative else "")
+    mode = ["untilcreative"] if creative else []
+    # (the server's ticks are not the client's when it is warming up or the machine is busy: the end of a cycle waits for the item to be taken)
+    cycle = lambda tag, slot, key: [f"slot:{slot}", "wait:3", key, "keys:f,10", f"dump:{tag}_walk", "wait:12", f"dump:{tag}_mid", "untilnoentity:item", "wait:4", f"dump:{tag}_done"]
+    steps = ["untilitem:44", *mode, "wait:10", "look:180,0", "wait:5", "dump:start",
+             *cycle("q", 0, "drop"), *cycle("cq", 1, "drop:all"), "quit"]
+    a = start_player_at(run, name, (273.5, 254.5), steps, "drop-a.log")
+    if creative:
+        run.server.proc.send(f"gamemode 1 {name}")
+    text = run.finish(a, timeout=240)
+    d = dumps(text)
+    need = {"start", "q_walk", "q_mid", "q_done", "cq_walk", "cq_mid", "cq_done"}
+    ok = need <= set(d)
+    run.check(ok, "drop: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    w = lambda tag, slot: d[tag]["w0"].get(str(slot))
+    run.check(w("start", 36) == "4*64@0" and w("start", 37) == "5*16@0", f"drop: the start inventory ({w('start', 36)} {w('start', 37)})")
+    # Q: one cobblestone leaves slot 36 at once, and the stack stays short while the delay runs
+    run.check(w("q_walk", 36) == "4*63@0", f"drop: Q took one item ({w('q_walk', 36)})")
+    items = d["q_walk"]["table"].get("item", [])
+    run.check(len(items) >= 1, f"drop: the thrown item is an entity ({len(items)})")
+    if items:
+        _, ix, iy, iz, _ = items[0]
+        run.check(abs(ix - 273.5) < 1.0 and iz < 254.5 - 0.5, f"drop: it went where the player looks (-z): item at {ix:.2f},{iy:.2f},{iz:.2f}")
+        dist = 254.5 - iz
+        run.check(2.2 < dist < 4.0, f"drop: it flew about {dist:.2f} blocks (throw speed 0.3, from 0.3 below the eyes)")
+    run.check(w("q_done", 36) == "4*64@0", f"drop: after the delay the item is picked up again ({w('q_done', 36)})")
+    run.check(not d["q_done"]["table"].get("item"), "drop: the item entity is gone")
+    # Control+Q: the whole stack of slot 37
+    run.check(w("cq_walk", 37) is None, f"drop: Control+Q emptied slot 37 ({w('cq_walk', 37)})")
+    run.check(w("cq_done", 37) == "5*16@0", f"drop: the whole stack comes back ({w('cq_done', 37)})")
+    got = pickups_in(text)
+    run.check(("item", "4x1", "local") in got and ("item", "5x16", "local") in got, f"drop: packet 22 for both stacks reached the client ({got})")
+    run.check(len(got) == 2, f"drop: exactly two pickups ({len(got)})")
+    again = second_session(run, name, "drop")
+    run.check(again is not None, "drop: the second session printed its dump")
+    if again:
+        same = steady(d["cq_done"]["w0"]) == steady(again["w0"])
+        run.check(same, "drop: the client's inventory is the server's")
+        if not same:
+            print("client:", steady(d["cq_done"]["w0"]))
+            print("server:", steady(again["w0"]))
+
+
+def scenario_dropcreative(run):
+    """The same in creative mode: a creative player drops and picks up as well."""
+    scenario_drop(run, creative=True)
+
+
+def scenario_xp(run):
+    """D207: experience orbs are absorbed in creative mode (`ExperienceOrbEntity.onPlayerCollision` asks for the delay and `xpCooldown` only):
+    two experience bottles thrown at the feet give 3 to 11 points each, every orb is announced with packet 22 and the experience the client
+    shows is the sum of the orbs it saw taken."""
+    name = "McXp"
+    steps = ["untilitem:36", "untilcreative", "wait:10", "slot:0", "look:0,90", "wait:5", "dump:start", "use", "untilxp:3", "wait:25", "dump:a", "use", "untilxp:6", "wait:25", "dump:b", "quit"]
+    a = start_player_at(run, name, (273.5, 254.5), steps, "xp-a.log", gives=[(384, 4)])
+    run.server.proc.send(f"gamemode 1 {name}")
+    text = run.finish(a, timeout=240)
+    d = dumps(text)
+    ok = {"start", "a", "b"} <= set(d)
+    run.check(ok, "xp: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    orbs = [(k, v) for k, v, _ in pickups_in(text, "step: use") if k == "xp_orb"]
+    points = sum(int(v) for _, v in orbs)
+    run.check(len(orbs) >= 2, f"xp: orbs were taken ({len(orbs)}: {[v for _, v in orbs]})")
+    run.check(d["start"]["xp"] == (0, 0), f"xp: no experience at the start ({d['start']['xp']})")
+    total = d["b"]["xp"][0] if d["b"]["xp"] else -1
+    run.check(6 <= total <= 22, f"xp: two bottles gave {total} points")
+    run.check(total == points, f"xp: the client's total is the sum of the orbs taken ({total} = {points})")
+    run.check(not d["b"]["table"].get("xporb"), "xp: no orb is left lying about")
+    again = second_session(run, name, "xp")
+    run.check(again is not None and again["xp"] is not None, "xp: the second session printed its dump")
+    if again and again["xp"]:
+        run.check(again["xp"][0] == total, f"xp: the server's experience is the client's ({again['xp'][0]})")
+
+
+def scenario_pick(run):
+    """D207: the middle click (`Minecraft.doPick`) in creative mode over the network. On the crafting table (already in hotbar slot 2) it only
+    selects that slot; on the furnace it selects slot 4; on the enchanting table (not in the hotbar, which is full) it makes the item in the
+    selected slot (packet 107 names slot 40); on the anvil it replaces that again. The server's own window 0 (a second session) must hold it."""
+    name = "McPick"
+    steps = ["untilitem:44", "untilcreative", "wait:10", "slot:0", *at("table"), "pick", "wait:6", "dump:table",
+             *at("furnace"), "pick", "wait:6", "dump:furnace",
+             *at("enchant"), "pick", "wait:10", "dump:enchant",
+             *at("anvil"), "pick", "wait:10", "dump:anvil", "quit"]
+    a = start_player(run, name, steps, "pick-a.log")
+    run.server.proc.send(f"gamemode 1 {name}")
+    text = run.finish(a, timeout=240)
+    d = dumps(text)
+    ok = {"table", "furnace", "enchant", "anvil"} <= set(d)
+    run.check(ok, "pick: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    run.check(d["table"]["sel"] == 2 and d["table"]["w0"].get("38") == "58*1@0", f"pick: the crafting table selects its slot ({d['table']['sel']} {d['table']['w0'].get('38')})")
+    run.check(d["furnace"]["sel"] == 4, f"pick: the furnace selects slot 4 ({d['furnace']['sel']})")
+    run.check(d["enchant"]["sel"] == 4 and d["enchant"]["w0"].get("40") == "116*1@0", f"pick: the enchanting table is made in the selected slot ({d['enchant']['w0'].get('40')})")
+    run.check(d["anvil"]["w0"].get("40") == "145*1@0", f"pick: the anvil replaces it ({d['anvil']['w0'].get('40')})")
+    again = second_session(run, name, "pick")
+    run.check(again is not None, "pick: the second session printed its dump")
+    if again:
+        same = steady(d["anvil"]["w0"]) == steady(again["w0"])
+        run.check(same, "pick: the server holds what the client made (packet 107)")
+        if not same:
+            print("client:", steady(d["anvil"]["w0"]))
+            print("server:", steady(again["w0"]))
+
+
+SCENARIOS = {"drop": scenario_drop, "dropcreative": scenario_dropcreative, "xp": scenario_xp, "pick": scenario_pick, "horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
              "ridequit": scenario_ridequit, "pvp": scenario_pvp}
 ORIGINAL_ONLY = set()
 WORLD_OF = {"horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world

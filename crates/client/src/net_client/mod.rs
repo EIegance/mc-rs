@@ -141,6 +141,9 @@ pub enum Event {
     Status { status: i8, x: f64, y: f64, z: f64, width: f32, height: f32 },
     /// `handleExplosion` (60): the blast, the cells it destroyed and the change of the player's own velocity.
     Explosion { x: f64, y: f64, z: f64, power: f32, blocks: Vec<(i32, i32, i32)>, velocity: (f32, f32, f32) },
+    /// `handleEntityPickup` (22) of an entity the client has: the entity as it was (`hidden`: its data had not arrived), and the
+    /// network id of the collector (the local player's, or another entity's).
+    Pickup { entity: Box<mc_core::entity::Entity>, hidden: bool, collector: i32 },
 }
 
 /// `PlayerInfo`: a name of the server's player list and its ping.
@@ -443,6 +446,11 @@ impl Remote {
             }
             22 => {
                 let p: EntityPickup = raw.parse();
+                // `handleEntityPickup`: the collected entity (as the client has it) flies to the collector, with a sound; it is
+                // removed from the world at once
+                if let Some(r) = self.entities.map.get(&p.id) {
+                    ev.push(Event::Pickup { entity: Box::new(r.entity.clone()), hidden: r.hidden, collector: p.collectorId });
+                }
                 self.entities.remove(p.id);
             }
             23 => {

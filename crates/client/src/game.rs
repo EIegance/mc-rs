@@ -42,6 +42,8 @@ mod play_sound;
 mod play_d210;
 pub mod remote;
 mod particles_demo;
+mod pickup;
+mod play_items;
 mod scenes;
 mod sleep;
 pub mod third_person;
@@ -224,8 +226,13 @@ pub struct Game {
     scene_hand: Option<crate::worlds::SceneHand>,
     /// The FOV multiplier of the camera entity (`getAdjustedMovementSpeed`: 1.1 flying, as the oracle scenes pin it).
     pub fov_scale: f32,
-    /// The thrower of the GUI's drops (`player.random` in vanilla; the sandbox has no player entity).
+    /// The thrower of the GUI's drops when the body does not exist yet, and the client's own Random (`ClientNetworkHandler.random`:
+    /// the pitch of the pickup sound).
     drop_random: mc_jvm::JavaRandom,
+    /// `EntityPickupParticle`s in flight (D207).
+    pickups: Vec<crate::pickup_fx::PickupFx>,
+    /// State of the scripted item checks (`MC_SANDBOX_PLAY=drop|xp|pick`).
+    hands_script: play_items::HandsScript,
     /// No screen was open at the last tick (`KeyBinding.pressed` is cleared while one is): the player list may show.
     list_playing: bool,
     target: Option<Hit>,
@@ -461,6 +468,8 @@ impl Game {
             fov_scale: 1.0,
             scene_hand: None,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
+            pickups: Vec::new(),
+            hands_script: Default::default(),
             list_playing: false,
             target: None,
             message: None,
@@ -722,6 +731,13 @@ impl Game {
         if self.world.is_none() || self.remote.is_some() {
             return;
         }
+        // `PlayerEntity.dropItem(stack, false)` of the body: its own Random scatters the throw
+        if self.body.is_some() {
+            for stack in drops {
+                self.with_body(|w, b, _m| w.player_drop_item(b, stack));
+            }
+            return;
+        }
         for stack in drops {
             if stack.size == 0 {
                 continue;
@@ -796,6 +812,10 @@ impl Game {
         self.sync_levels();
         self.store_container();
         self.tick_world(ctx, playing, paused);
+        // `ParticleManager.tick`: the pickup particles
+        if !paused {
+            self.tick_pickups();
+        }
         self.audio_tick(ctx, paused);
         self.load_container();
         if std::env::var("MC_SANDBOX_PROBE").is_ok() {
@@ -1173,14 +1193,9 @@ impl Game {
         }
     }
 
-    /// Survival: the items lying around are picked up (the body's inventory is the player's, see `with_body`).
+    /// The items, orbs and arrows around are collected, in every game mode (D207; the body's inventory is the player's, see `with_body`).
     fn pick_up_items(&mut self) {
-        if !self.player.borrow().creative && !self.is_dead() {
-            self.with_body(|w, b, _m| {
-                w.player_collide_entities(b);
-                w.pickup_snapshots.clear();
-            });
-        }
+        self.sandbox_pickups();
     }
 
     /// The body is put where the camera is (a teleport: the demo, the scripted test), at rest.
@@ -4030,6 +4045,8 @@ impl Game {
             }
             crate::entity_render::render_entity(ctx, e, &view);
         }
+        // the particles of picked-up entities (`EntityPickupParticle`)
+        self.render_pickups(ctx, &view, cam, partial);
         // `WorldRenderer.renderEntities`: the camera's own entity is drawn when it sleeps (the body, with the sandbox's inventory)
         // (through the same `culler.isVisible(shape)` as every entity: the 0.2 box under the pillow camera is out of the view, so
         // the body is never seen from inside)
