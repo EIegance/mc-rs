@@ -3,6 +3,8 @@
 //! the atlas; a tick that picks another frame uploads it (`TextureUtil.upload`, `glTexSubImage2D`). The client draws item sprites
 //! as textures of their own (`Ctx::bind_sprite`), so the upload goes into that texture.
 
+#![allow(clippy::manual_clamp, clippy::identity_op)] // (the vanilla `if` chains, kept as written)
+
 use render_gl::gl;
 
 /// What the sprites read of the game (`Minecraft.world` / `Minecraft.player`): none while no world is open.

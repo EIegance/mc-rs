@@ -424,7 +424,7 @@ impl Game {
         let y = g + 1;
         let (z_lo, z_hi) = (z0 + 5, z0 + 9);
         // two basins sharing a wall: water at x0 - 8 .. x0 - 5, lava at x0 - 4 .. x0 - 1 (stone ring, liquid sources inside)
-        for x in (x0 - 9)..=(x0 - 0) {
+        for x in (x0 - 9)..=x0 {
             for z in z_lo..=z_hi {
                 if x == x0 - 9 || x == x0 - 5 || x == x0 || z == z_lo || z == z_hi {
                     w.set_block_with_metadata(x, y, z, 1, 0, 3);

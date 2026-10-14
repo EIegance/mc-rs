@@ -456,6 +456,7 @@ thread_local! {
 const FLOAT_PI: f32 = std::f64::consts::PI as f32;
 const FLOAT_TWO_PI: f32 = (std::f64::consts::PI * 2.0) as f32;
 
+#[allow(clippy::manual_clamp)] // (the vanilla `if` chain, kept as written)
 impl TableClient {
     /// `EnchantingTableBlockEntity.tick` for the table at `pos`; `players` are the world's players' x, y, z.
     pub fn tick(&mut self, pos: Pos, players: &[(f64, f64, f64)], random: &mc_jvm::JavaRandom) {
