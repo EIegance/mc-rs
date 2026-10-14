@@ -2463,3 +2463,29 @@ Verified: testpar 540 (release and checked), clippy clean with and without perf-
   - Combined with D206: hand / GUI ticks only when not paused, and the pop countdown only when not paused.
   - Combined with D212 in SceneShot (`debug` together with `outline` / `hotbar`).
 - **Tooling fix (coordinator).** `tools/env.sh` takes `RUSTUP_HOME` / `CARGO_HOME` from the main checkout (`git rev-parse --git-common-dir`). The shared sccache server inherits them from whoever starts it, and had kept a deleted worktree's toolchain path. Stop the server (`sccache --stop-server`) before removing a worktree whose agent may have started it.
+
+## D211: Overhang lighting in new sandbox worlds (a Sonnet; user play test P2)
+A freshly generated chunk leaves the shadows under its overhangs unlit until the first server tick's `lightGaps` pass (`WorldChunk.tick`). Vanilla runs that pass before any chunk reaches the client. The sandbox's `create()` meshed and saved the world first, which left black pockets: 32471 cells too dark around spawn on seed 3. Saved worlds stayed dark too.
+
+`World::relight_ticking_gaps` (in `tick.rs`, draws no Random) now runs in `create()` before the save and the first compile. Worlds created before the fix stay dark.
+
+Generation and the server light stream were already identical, now proven by `oracle_lightstream`: 31518 packets and 1977 per-section light CRCs across a 450-block flight, with and without perf-layer. Screens `overhang_b` / `overhang_c` are at 0.000 %.
+
+## D210: Play-test gameplay fixes (a Sonnet; P10, P11, P14)
+- **End portal frames and tripwire hooks.** Placement now goes through `block_item_use_on`:
+  - frame facing comes from the player's yaw (`onPlaced`), and a completed ring forms the portal
+  - hooks check `canBePlaced(face)`, take the clicked-side meta, run `updateState`, and play their click sounds
+- **Mob spawning.** It was never switched on outside the probes (`World::set_allowed_mob_spawns`).
+  - `mc_serve` now defaults it on; `--no-monsters` turns it off.
+  - The sandbox follows `difficulty > 0`.
+  - The Nether fills with pigmen.
+- **Feet / eye height.** The sandbox body keeps `y` at the eyes, and `isInWall`, `isSubmergedIn` and the throw / arrow start added 1.62 on top of that. That caused portal suffocation, the wrong drowning check, and throws and arrows starting 1.62 too high. All three now use the eyes measured from the feet.
+- **Tests.**
+  - `oracle_placeframe` (140 ticks) and `oracle_throwarc` (360 ticks): identical.
+  - `a_sandbox_throw_follows_the_original`: sandbox throws are bit-identical to the golden.
+  - `nether_spawning_live`, plus `tools/scripts/check_d210.py`.
+  - Mutants: 18 of 20 killed.
+- **Open.**
+  - The remote client doesn't simulate projectiles between server packets.
+  - Fence gate, cocoa and skull `onPlaced`.
+  - `mc_serve` now spawns monsters, so any unported spawn path panics its tick loop. This needs a soak before friend hosting.

@@ -19,8 +19,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 |---|---|---|---|
 | D207 item pickup, Q drop, creative xp orbs, pick block | Sonnet | P8 | running |
 | D208 vanilla commands + common panics (mob in minecart, arrows on plates, TNT fizz) | Sonnet | P17 | running |
-| D210 eye of ender facing, tripwire hooks, nether mob population, portal suffocation, throwable trajectories | Sonnet | P10, P11, P14a | running |
-| D211 overhang lighting (generated light vs the original) | Sonnet | P2 | running |
 | D213 sound coverage audit + missing sounds | Sonnet | P5 | running |
 | D214 projectile interpolation, piston moving-block render, F5 modes, inventory player model | Sonnet | P14b, P15, P16 | running |
 
@@ -67,7 +65,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## User play-test report, 2026-10-14 ~20:00 UTC (every item tracked here until done)
 Goal: the user tests with a friend tonight, so important commands, fewer simulation panics, and the items below first. Later: a private build for the friend and server hosting with simple port forwarding.
 - [P1 DONE D215 (p99 34->19 ms, load 10.4->1.2 s); open: integrated-server thread] Client performance: bad frametime / stutter, low average fps vs vanilla; smooths out after a while but is bad again after a settings change or dimension change; world creation / loading much slower than vanilla
-- [P2] Lighting: natural overhangs left as black unlit shadows (vanilla has some of this, ours is much worse)
+- [P2 DONE D211] Lighting: natural overhangs left as black unlit shadows (vanilla has some of this, ours is much worse)
 - [P3 DONE D206] Menus (inventory, trade) partly pause the game (movement frozen, water still flows); vanilla only pauses on Esc in single player. The Esc pause makes the body / screen shake fast
 - [P4 DONE D206 (sandbox); remote bed packet 17 open] Sleeping: x-ray plus the time-freeze pause glitch, so you never wake
 - [P5] Sounds: block placing and many others missing
@@ -75,11 +73,11 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [P7 DONE D209] Falling sand rendered darkened (vanilla: normal brightness)
 - [P8] No item pickup; Q doesn't drop the held item; xp orbs not absorbed in creative; pick block (middle click) missing
 - [P9 DONE D209] Selection boxes: vines, end portal frame, torch, connected panes / iron bars, cake, tripwire hooks show full-block outlines
-- [P10] Eye of ender in frames always faces N/S instead of the player's direction; tripwire hooks only place facing south and float when connected in other directions
-- [P11] The Nether has no mob population; standing in a nether portal suffocates you
+- [P10 DONE D210] Eye of ender in frames always faces N/S instead of the player's direction; tripwire hooks only place facing south and float when connected in other directions
+- [P11 DONE D210] The Nether has no mob population; standing in a nether portal suffocates you
 - [P12 DONE D209] Hotbar slots sometimes stretch / shake their item (maybe after crossing dimensions)
 - [P13 DONE D209] Night vision does nothing
-- [P14] Throwables (xp bottles, potions, pearls, snowballs) fly too far / wrong arc; projectiles and arrows have no interpolation (choppy)
+- [P14a DONE D210; interpolation in D214] Throwables (xp bottles, potions, pearls, snowballs) fly too far / wrong arc; projectiles and arrows have no interpolation (choppy)
 - [P15] Pistons pushing: the moving block derenders and flashes instead of an interpolated moving-block render
 - [P16] No F5 camera modes; no player model in the inventory
 - [P17] Commands for testing (give / tp / gamemode / time / weather / kill / effect / enchant / xp / gamerule / difficulty / spawnpoint / clear / toggledownfall ...); fewer simulation panics (e.g. a mob entering a minecart)
@@ -89,6 +87,7 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [prepared] Friend build + hosting: `tools/scripts/package_friend.py` (refuses Mojang material), `docs/HOSTING.md`, friend README (cloud agent, merged). Gaps before hosting: mc_serve has no whitelist / kick / ban (vanilla 1.6.4 has white-list.txt, banned-players.txt, ops.txt); the binaries embed tables generated from Mojang's jar (the user's call before sharing)
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- HIGH before friend hosting: an mc_serve live soak with monsters on (D210 turned spawning on, so unported spawn paths would panic the tick loop); remote projectile simulation between packets; fence gate / cocoa / skull onPlaced (D210)
 - Capture the oracle screenshots of D209's 26 new scenes (outline_*, ents_falling*, nv_*, hud_hotbar*) into the main checkout's run/screens: they were captured in the agent's worktree only, so main's screens diff checks 96 scenes (one scene at a time; Haiku)
 - Client: the sandbox world ticks on the main thread; vanilla's integrated server has its own thread (frames with a tick are 2-15 ms longer). Needs a deterministic design (D215) - Opus
 - Remote sleeping: packet 17 use-bed + wake-up animation on the client; no chunk loading in simulate_world while paused (D206)
