@@ -82,7 +82,8 @@ impl World {
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
         // (`makesSteps()` is true: the step logic only plays a sound for a block under it once `distanceMoved` passes
         // `blocksWalkedOn`, which the horizontal flight of a rocket does not reach near a block)
-        let (damage, _) = self.move_entity(&mut f.base, vx, vy, vz, false);
+        let (damage, fizz) = self.move_entity(&mut f.base, vx, vy, vz, false);
+        assert!(!fizz, "a burning firework rocket put out by water or rain is not ported");
         // takeDamage of a rocket (fire, lava): Entity.takeDamage marks it damaged and nothing else
         if !damage.is_empty() {
             f.base.damaged = true;

@@ -579,7 +579,8 @@ impl World {
         f.base.velocity_y -= 0.04f32 as f64;
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
         // (damage does nothing to a falling block but Entity.takeDamage's markDamaged)
-        let (damage, _) = self.move_entity(&mut f.base, vx, vy, vz, false);
+        let (damage, fizz) = self.move_entity(&mut f.base, vx, vy, vz, false);
+        assert!(!fizz, "a burning falling block put out by water or rain is not ported");
         assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an entity but an item or an experience orb touching an end portal block is not ported");
         if !damage.is_empty() {
             f.base.damaged = true;

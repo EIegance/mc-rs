@@ -45,8 +45,9 @@ impl World {
     pub(super) fn tnt_tick(&mut self, t: &mut PrimedTntEntity) {
         t.base.velocity_y -= 0.04f32 as f64;
         let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
-        // damage does nothing to it; a fizz would draw from its own (unobservable) Random
-        let (damage, _) = self.move_entity(&mut t.base, vx, vy, vz, false);
+        // damage does nothing to it; a fizz (a burning TNT in water or rain: struck by lightning in a storm) would play a sound
+        let (damage, fizz) = self.move_entity(&mut t.base, vx, vy, vz, false);
+        assert!(!fizz, "a burning primed TNT put out by water or rain is not ported");
         assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an entity but an item or an experience orb touching an end portal block is not ported");
         if !damage.is_empty() {
             t.base.damaged = true; // Entity.takeDamage: markDamaged
