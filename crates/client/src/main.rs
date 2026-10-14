@@ -24,6 +24,7 @@ mod entity_render;
 mod font;
 mod game;
 mod gui;
+mod hotkeys;
 mod inventory_screen;
 mod item_gui_table;
 mod item_render;
@@ -663,6 +664,9 @@ impl App {
             (ctx.display_width, ctx.display_height)
         };
         for input in std::mem::take(&mut self.inputs) {
+            if let Input::Key { code, .. } = input {
+                hotkeys::key_pressed(self.game.as_mut(), code);
+            }
             if let Input::Key { code: keys::F11, .. } = input {
                 self.toggle_fullscreen();
                 continue;
@@ -857,11 +861,15 @@ impl App {
                 None => self.frames >= after,
             };
             if ready && self.loading.is_none() {
-                save_screenshot(&path, dw, dh);
+                if let Err(e) = save_screenshot(&path, dw, dh) {
+                    fatal(&e);
+                }
                 event_loop.exit();
                 return;
             }
         }
+        // F2: the framebuffer is read before the swap (`handleScreenshotKey`)
+        hotkeys::take_screenshot(&self.ctx.as_ref().unwrap().game_dir, self.game.as_mut(), dw, dh);
         let g = self.gl.as_ref().unwrap();
         let _ = g.surface.swap_buffers(&g.context);
         self.sync_frame_rate();
@@ -983,8 +991,9 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
     }
 }
 
-/// Reads the back buffer (bottom-up rows) and writes it as an RGB PNG.
-fn save_screenshot(path: &std::path::Path, w: i32, h: i32) {
+/// Reads the back buffer (bottom-up rows) and writes it as an RGB PNG. Errors are returned (F2 reports them on the
+/// message line; `--screenshot` exits).
+fn save_screenshot(path: &std::path::Path, w: i32, h: i32) -> Result<(), String> {
     let mut px = vec![0u8; (w * h * 3) as usize];
     unsafe {
         gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
@@ -994,13 +1003,14 @@ fn save_screenshot(path: &std::path::Path, w: i32, h: i32) {
     for row in (0..h).rev() {
         flipped.extend_from_slice(&px[(row * w * 3) as usize..((row + 1) * w * 3) as usize]);
     }
-    let file = std::fs::File::create(path).unwrap_or_else(|e| fatal(&format!("{}: {e}", path.display())));
+    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
     enc.set_color(png::ColorType::Rgb);
     enc.set_depth(png::BitDepth::Eight);
-    let mut writer = enc.write_header().unwrap();
-    writer.write_image_data(&flipped).unwrap();
+    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(&flipped).map_err(|e| e.to_string())?;
     eprintln!("mc-client: screenshot saved to {}", path.display());
+    Ok(())
 }
 
 /// The character LWJGL reports with a key event (`Keyboard.getEventCharacter`): Ctrl+letter gives the control
