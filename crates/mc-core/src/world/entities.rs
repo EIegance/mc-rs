@@ -1107,7 +1107,8 @@ impl World {
             26 => Some(table(&props.shape)),
             // AnvilBlock: the bounds as last set (the constructor's full cube, or updateShape from a ray trace)
             145 => Some(table(&self.block_bounds.get(&id).copied().unwrap_or(props.shape))),
-            151 => panic!("collision box of block {id} (bounds from updateShape state) not ported"),
+            // DaylightDetectorBlock: the constructor's bounds, which its updateShape sets again every time
+            151 => Some(table(&props.shape)),
             _ if DEFAULT_COLLISION.contains(&id) => Some(table(&props.shape)),
             other => panic!("collision box of block {other} ({}) not ported", props.class),
         }
