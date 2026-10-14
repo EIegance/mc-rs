@@ -210,8 +210,9 @@ fn write_living(n: &mut NbtCompound, l: &LivingBase, kind: Option<MobKind>) {
 /// `Entity.writeNbt(nbt)`: the id and the state; None for an entity that is removed.
 pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
     let b = e.base();
-    // Entity.writeNbt: an entity with no registry key (EggEntity, D141) is not written
-    if b.removed || matches!(e, Entity::Thrown(t) if t.kind == ThrownKind::Egg) {
+    // Entity.writeNbt: an entity with no registry key (EggEntity, D141) is not written; neither is a player
+    // (EntityPlayerMP has no getEntityString, so writeToNBTOptional is false: players are saved in players/<name>.dat)
+    if b.removed || matches!(e, Entity::Player(_)) || matches!(e, Entity::Thrown(t) if t.kind == ThrownKind::Egg) {
         return None;
     }
     // writeNbtIfNotMount (the chunk's save): an entity somebody rides is not written

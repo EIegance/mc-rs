@@ -386,4 +386,24 @@ mod tests {
         assert_same(&list_of(&back, "TileEntities"), &[tile]);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_player_in_a_chunk_is_not_written_into_it() {
+        // EntityPlayerMP sits in its chunk's entity list but has no registry key: writeToNBTOptional is false, so the chunk
+        // is saved without it (the player's own file, players/<name>.dat, holds it). Saving with a player online must not panic.
+        let dir = scratch("player");
+        let mut storage = RegionStorage::new(&dir);
+        storage.write(0, 0, &chunk_root(0, 0, Vec::new(), Vec::new()));
+        storage.flush().unwrap();
+        let mut w = World::new(true);
+        w.storage = Some(RegionStorage::new(&dir));
+        w.load_chunk(0, 0);
+        let p = w.new_server_player("Steve", (8, 64, 8), 0, 0);
+        assert!(w.add_entity_id(crate::entity::Entity::Player(Box::new(p))).is_some(), "the player is added");
+        assert!(w.chunk_entities_nbt(0, 0).is_empty(), "the player is not an entity record");
+        w.save_all_chunks().unwrap();
+        let back = RegionStorage::new(&dir).read(0, 0).expect("the chunk is saved");
+        assert!(list_of(&back, "Entities").is_empty(), "the chunk holds no player");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
