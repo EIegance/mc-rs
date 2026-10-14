@@ -97,26 +97,8 @@ struct Net {
 impl Net {
     /// What `Listener::poll` does with a player's outbox: frame (already framed: id + body), encrypt, write.
     fn drain(&mut self, server: &mut Server) {
-        if self.digest.is_some() {
-            use std::hash::Hasher;
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            let mut n = 0usize;
-            for p in server.net().players.iter() {
-                h.write(&p.outbox);
-                n += p.outbox.len();
-            }
-            let tick = server.net().ticks;
-            let line = format!(
-                "tick {} out {:016x} {} rnd {} ents {} pending {} chunks {}",
-                tick,
-                h.finish(),
-                n,
-                server.world.random.internal_seed(),
-                server.world.entity_map.len(),
-                server.world.scheduled_ticks().count(),
-                server.world.loaded_chunk_count()
-            );
-            self.digest.as_mut().unwrap().push(line);
+        if let Some(d) = self.digest.as_mut() {
+            d.push(digest_line(server));
         }
         let t = cpu();
         for p in server.net().players.iter_mut() {
@@ -127,6 +109,28 @@ impl Net {
         }
         self.enc_cpu += cpu() - t;
     }
+}
+
+/// The `--digest` line of one tick: the packet stream's hash, `World.random`'s seed, the entity and pending-tick counts.
+fn digest_line(server: &mut Server) -> String {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut n = 0usize;
+    for p in server.net().players.iter() {
+        h.write(&p.outbox);
+        n += p.outbox.len();
+    }
+    let tick = server.net().ticks;
+    format!(
+        "tick {} out {:016x} {} rnd {} ents {} pending {} chunks {}",
+        tick,
+        h.finish(),
+        n,
+        server.world.random.internal_seed(),
+        server.world.entity_map.len(),
+        server.world.scheduled_ticks().count(),
+        server.world.loaded_chunk_count()
+    )
 }
 
 fn set_phase(p: u32) {
