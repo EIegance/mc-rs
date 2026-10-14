@@ -22,9 +22,7 @@ fn extra_protection(ty: i32, level: i32, f: DamageFlags) -> i32 {
         crate::math_helper::floor_f(var3 * 1.25f32)
     } else if ty == 2 && f.fall {
         crate::math_helper::floor_f(var3 * 2.5f32)
-    } else if ty == 3 && f.explosive {
-        crate::math_helper::floor_f(var3 * 1.5f32)
-    } else if ty == 4 && f.projectile {
+    } else if (ty == 3 && f.explosive) || (ty == 4 && f.projectile) {
         crate::math_helper::floor_f(var3 * 1.5f32)
     } else {
         0
