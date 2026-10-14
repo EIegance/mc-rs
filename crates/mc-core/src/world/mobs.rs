@@ -3450,7 +3450,8 @@ impl World {
             }
             Goal::EatGrass { timer } => {
                 *timer = 40;
-                // entity event 10; the navigation stops
+                // doEntityEvent(mob, 10): the eating animation; the navigation stops
+                self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 10 });
                 nav.path = None;
             }
             other if other.is_villager() => self.vil_goal_start(e, l, nav, other, ax),
