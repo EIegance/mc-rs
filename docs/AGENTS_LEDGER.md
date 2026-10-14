@@ -35,7 +35,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D190 performance study (2 core fixes, PERF.md) | verified + pushed |
 
 ## Follow-ups promised to the user
-- When the performance study (Opus) is fully done and merged, have a Sonnet write the user an easy-to-digest breakdown: what it learned, what it implemented, the numbers, Pumpkin / FerrumC takeaways, and anything else interesting. Publish it as an artifact page and send the link.
+- DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
 - Farmland trampling (hazards.rs:312, mobs.rs:1064)
