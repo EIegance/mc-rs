@@ -2236,3 +2236,22 @@ These need cargo-level oracle tests, which are queued.
 - **perf-layer.** A load-aware meshing scheduler; `MC_MESH_SCHED=fixed` brings back the old one for A / B runs.
 - **Verified.** testpar 486 release, 486 checked, 489 with the layer on. 9 region / digest runs identical. Screens 85 / 85 at 0.000 % in both builds.
 - **Not done.** SIMD noise: `add` is now 13 % of generation, and the lanes would have to reproduce vanilla's corner-reuse quirk. zlib: 40 % of fly, and a speedup that keeps the same bytes means patching the vendored C. Tick buckets by id. NBT key allocation.
+D192 part 3 (Opus): `worldsoak` is identical to the original for **300000 ticks**: thirteen nights, with rain at 151057-164149 and from 294048 onwards.
+
+**Streaming capture.** Suites with `"stream"` write their records before each tick (`ServerProbe.flushLines`). Suites with `"gzip"` write `<suite>.golden.gz`; other suites are unchanged. The capture now needs a 4G heap (was 12G) and runs with `-j 2`. The 300000-tick golden is 4.56 GB gzip, about 30 min to capture under load. Its first 24000 ticks are byte-identical to the old plain golden.
+
+**Probe rule (new).** The probe uses JDK classes only. Loading a probe class from the jar draws two identity hashes on the server thread (ZipFile's WeakHashMap of streams), which shifts every recorded hash.
+
+**Reader.** `mc_golden::TickStream` reads per-tick buckets on a parse-ahead thread. A reader panic fails the test.
+
+**Test length.** The suite's `"test-ticks"` (48000, two nights) is the everyday run. `SOAK_TICKS=300000` compares the whole capture in about 7-9 min. Peak memory dropped from 6.42 GB to 0.13 GB.
+
+**Fixes:**
+- `EndermanEntity.takeDamage` sets angry for every damage source. Synced entry 18 is resent after a change and back within one tick (a version counter).
+- `Entity.move`'s sneak edge check applies to players only.
+- Attributes added after the spawn (a leader zombie's health bonus) still follow the `HashSet` identity-hash bucket order in packet 44.
+- A bat that roosts and then touches fire in one tick wakes up, and entry 16 is resent.
+
+**Mutants.** `tests/mutants/D192c_soak.py`: 8 of 8 killed. Two of them only die under `SOAK_TICKS` >= 123237 / 243000.
+
+**Open.** Thunderstorms (lightning still asserts "not ported" at difficulty 2).

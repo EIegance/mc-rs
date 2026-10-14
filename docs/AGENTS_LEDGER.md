@@ -17,7 +17,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 |---|---|---|---|
 | D197 protection enchantments, thorns on mobs / arrows, named mob stacks, nether star, End bed, NOT_PORTED marking | Sonnet | (new worktree) | running, deadline 15:45 UTC |
 | D199 cargo oracle tests for D195 (creative slot 107, riding login, packet 27, socket forwarding) | Sonnet | (new worktree) | running, deadline 15:45 UTC |
-| Soak part 3: streamed probe, lazy golden, second night | Opus | worktree-agent-a250e17b1140b0050 | running, deadline 15:50 UTC |
 
 ## Parked
 | slice | branch | note |
@@ -44,6 +43,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D196 farmland / beds / beacon / named / thorns / containers | verified + pushed (c70d3f7) |
 | D195 client multiplayer gaps | verified + pushed (a37722c) |
 | D198 performance round 3 (+ ChunkLookup soundness fix) | verified + pushed (a396ae5) |
+| D192 part 3 soak: 300000 ticks identical, streaming, 0.13 GB | merged, unverified |
 
 ## Follow-ups promised to the user
 - Offer the user an easy-to-read breakdown of performance rounds 2 + 3 (PERF.md sections 8 and 9)
@@ -51,6 +51,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- Housekeeping: delete oracle/golden/worldsoak.golden (1.31 GB plain) once D197 / D199 (branched before the gz soak) are merged
+- Thunderstorms / lightning (asserts "not ported" at difficulty 2), then a soak with a thunderstorm
 - Adventure-mode placement (beds.rs:94, hanging.rs:184)
 - Container stacks with tags scattering (block_entities.rs:132), skull owner tag (:204), nested double chest (chests.rs:210)
 - Items entering the End (items.rs:46), liquid neighborChanged for the other blocks (liquid.rs:172)
