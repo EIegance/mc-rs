@@ -52,7 +52,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D202 animated textures + enchanting book | verified + pushed (9d73067), screens 94/94 |
 
 ## Follow-ups promised to the user
-- Offer the user an easy-to-read breakdown of performance rounds 2-4 (PERF.md sections 8+), once round 4 is done
+- PROMISED (user asked 2026-10-14): when performance round 4 (Opus, no deadline) is fully done and merged, have a Sonnet write an easy-to-read report of its findings. Cover the lessons from Lithium / C2ME / FerriteCore / ImmediatelyFast / Krypton / Dynamic FPS / BetterBlockEntities, what was adopted and its proof, the numbers, and the background FPS option. Include rounds 2-3 for context. Publish it as an artifact and send the link.
 - DONE 16:15 UTC: overnight report https://claude.ai/artifact/Q6qz7LA4QC7wkHC2gNH1be ; test build from 02d62d6 (release mc-client / mc-launcher / mc_serve). Rebuild after D202 and D203 merge and tell the user.
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
