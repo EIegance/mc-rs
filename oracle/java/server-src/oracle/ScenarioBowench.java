@@ -19,7 +19,8 @@ import net.minecraft.util.math.MathHelper;
  * <li>325: infinity with the arrows replaced by a stick while the bow is drawn (infinity still shoots, no arrow is used);</li>
  * <li>370: the worn-out power I bow at a cow (the shot breaks it);</li>
  * <li>395: flame at a block of TNT on a pillar three blocks north and five up (steeply, so the arrow passes over animals; the burning arrow primes it, the block goes, the explosion 80 ticks later hurts what is near);</li>
- * <li>420 to 580: two skeletons, one with a punch II bow (eight blocks west) and one with a flame bow (eight blocks north), and a
+ * <li>481 to 549: the flame bow at a zombie close by (it burns and ignites the player when it hits), the all-enchantments bow at another (pushed);</li>
+ * <li>420 to 600: two skeletons, one with a punch II bow (eight blocks west) and one with a flame bow (eight blocks north), and a
  * third with power III + punch I + flame (east), shoot at the player: a hit pushes (punch) or sets him on fire (flame); his
  * health is set to 20 now and then.</li>
  * </ul>
@@ -150,12 +151,22 @@ final class ScenarioBowench extends StageMode {
             ScenarioBow.release(c);
             aimed = true;
         }
-        // the all-enchantments bow (power V, punch II, flame) at a zombie 3.5 blocks east: the arrow pushes and burns it, and a burning
-        // zombie that hits sets its victim on fire; the scenario ends before it dies (the damage tracker, see above)
-        if (i == 481) selectSlot(c, 4);
+        // the flame bow at a zombie 1.5 blocks east: the arrow burns it (it stays close: a burning zombie that hits sets its victim on
+        // fire); then the all-enchantments bow (power V, punch II, flame) at a zombie 3.5 blocks west (the arrow pushes it); the zombies
+        // do not die before the scenario ends (the damage tracker, see above)
+        if (i == 481) selectSlot(c, 2);
         if (i == 482) useHeld(c);
-        if (i == 501) victims[vk++ % 16] = D197.mob(c, 54, px + 3.5, py, pz + 0.5, 90.0F).networkId;
+        if (i == 501) victims[vk++ % 16] = D197.mob(c, 54, px + 1.5, py, pz + 0.5, 90.0F).networkId;
         if (i == 504) {
+            Entity z = entity(c, victims[(vk - 1) % 16]);
+            if (z != null && !z.removed) ScenarioBow.aim(c, z);
+            ScenarioBow.release(c);
+            aimed = true;
+        }
+        if (i == 526) selectSlot(c, 4);
+        if (i == 527) useHeld(c);
+        if (i == 546) victims[vk++ % 16] = D197.mob(c, 54, px - 3.5, py, pz + 0.5, 270.0F).networkId;
+        if (i == 549) {
             Entity z = entity(c, victims[(vk - 1) % 16]);
             if (z != null && !z.removed) ScenarioBow.aim(c, z);
             ScenarioBow.release(c);
