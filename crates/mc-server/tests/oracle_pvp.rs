@@ -82,7 +82,7 @@ fn run_pvp(golden: &str, pvp: bool) {
                 run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
             }
         }
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "wfill" | "give" | "p2at" | "p2armor" | "p2health" | "boatat" | "p2quit") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "wfill" | "give" | "p2at" | "p2armor" | "p2health" | "p2xp" | "boatat" | "p2quit") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let eid = run.eid;
             match r.op.as_str() {
                 "wfill" => {
@@ -115,6 +115,11 @@ fn run_pvp(golden: &str, pvp: bool) {
                     // the second player's connection is lost between ticks (PlayerManager.remove)
                     let idx = run.server.net().players.iter().position(|p| Some(p.conn) == conn2).expect("the second player");
                     run.server.lost_connection(idx, t);
+                }
+                "p2xp" => {
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&second.expect("the second player")) {
+                        p.xp_level = r.v(1).i();
+                    }
                 }
                 "p2health" => {
                     if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&second.expect("the second player")) {
