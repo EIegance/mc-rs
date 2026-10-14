@@ -143,7 +143,7 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     // Every structure is ported; a part that is not (piston movement, TNT ignition) panics. Then the world is
     // generated again without structures, and level.dat says so (MapFeatures 0), so the save stays truthful.
     let mut structures = s.structures;
-    let started = if structures {
+    let mut started = if structures {
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
         let r = std::panic::catch_unwind(|| mc_core::server::start_with(s.seed, gen_type, true));
@@ -163,6 +163,11 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     if s.bonus_chest {
         notes.push("The bonus chest is not ported yet.".into());
     }
+    // the first server tick's light-gap pass, before the chunks are saved and the world is meshed: the integrated server makes
+    // it before any chunk reaches the client and before it saves one, so the shadows under the generated overhangs are lit
+    // in vanilla's first frame and in the save a re-opened world loads (its chunks have no light-gap flags: unlit pockets
+    // would stay unlit for good) (D211)
+    started.world.relight_ticking_gaps(started.spawn.0 >> 4, started.spawn.2 >> 4);
     stage(tx, "Saving chunks");
     let dir = saves.join(&s.folder);
     std::fs::create_dir_all(dir.join("region")).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -405,5 +410,71 @@ fn attach_block_entities(c: &mut Chunk, root: &mc_core::nbt::NbtCompound) {
         if let Some(be) = be {
             let _ = c.add_block_entity(be, x, y, z);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A section's light: sky (none in the Nether), block.
+    type SectionLight = Option<(Option<Vec<u8>>, Vec<u8>)>;
+
+    /// The light of every section of the chunks within 7 of (cx, cz).
+    fn light_near(mut chunks: impl FnMut(i32, i32) -> Option<Chunk>, cx: i32, cz: i32) -> Vec<((i32, i32), Vec<SectionLight>)> {
+        let mut out = Vec::new();
+        for x in cx - 7..=cx + 7 {
+            for z in cz - 7..=cz + 7 {
+                let c = chunks(x, z).expect("a chunk of the spawn area");
+                out.push(((x, z), c.sections.iter().map(|s| s.as_ref().map(|s| (s.sky_light.clone(), s.block_light.clone()))).collect()));
+            }
+        }
+        out
+    }
+
+    /// D211: a created world is saved, and meshed, after the first server tick's light-gap pass. The save is what a
+    /// re-opened world loads: its chunks carry no light-gap flags, so shadows left unlit there stay unlit for good.
+    #[test]
+    fn a_created_world_is_saved_with_its_shadows_lit() {
+        let seed = 3;
+        let mut w = mc_core::server::start_with(seed, WorldGeneratorType::Default, true).world;
+        let (sx, _, sz) = w.spawn_point;
+        let (cx, cz) = (sx >> 4, sz >> 4);
+        let generated = light_near(|x, z| w.chunk(x, z).cloned(), cx, cz);
+        w.relight_ticking_gaps(cx, cz);
+        let relit = light_near(|x, z| w.chunk(x, z).cloned(), cx, cz);
+        assert_ne!(generated, relit, "the pass changes the light of a generated world");
+
+        let dir = std::env::temp_dir().join(format!("mc-rust-d211-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (tx, _rx) = mpsc::channel();
+        let settings = CreateSettings {
+            folder: "w".into(),
+            name: "w".into(),
+            seed,
+            game_type: 0,
+            hardcore: false,
+            structures: true,
+            allow_commands: false,
+            bonus_chest: false,
+            generator: 0,
+            generator_options: String::new(),
+        };
+        create(&dir, &settings, &tx).map(|_| ()).expect("create");
+        let mut regions: HashMap<(i32, i32), RegionFile<MemFile>> = HashMap::new();
+        let saved = light_near(
+            |x, z| {
+                let region = regions.entry((x >> 5, z >> 5)).or_insert_with(|| {
+                    let bytes = std::fs::read(dir.join("w").join("region").join(format!("r.{}.{}.mca", x >> 5, z >> 5))).expect("region");
+                    RegionFile::open(MemFile::new(bytes), Box::new(|| 0)).expect("region file")
+                });
+                let root = region.chunk_stream(x & 31, z & 31)?.read_nbt().ok()?;
+                Chunk::load_nbt_view_only(&root.compound, x, z, true).ok()?
+            },
+            cx,
+            cz,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(saved == relit, "the saved chunks hold the light after the light-gap pass");
     }
 }

@@ -279,6 +279,21 @@ impl World {
         }
     }
 
+    /// The light-gap pass of the first server tick over the 15 x 15 chunks round (cx, cz) that `tickChunks` ticks
+    /// (`WorldChunk.tick` -> `lightGaps`), run on its own. A freshly generated world has all its shadows under overhangs
+    /// unlit (`populateHeightMap` lights each column straight down only) until that pass; vanilla's first tick makes
+    /// it, and the chunks reach a client afterwards (D211: 30925 cells darker than `findLight` before it, 217 after).
+    /// The sandbox runs it before it meshes the world. No `Random` is drawn.
+    pub fn relight_ticking_gaps(&mut self, cx: i32, cz: i32) {
+        for dx in -7..=7 {
+            for dz in -7..=7 {
+                if self.chunks.contains_key(&(cx + dx, cz + dz)) {
+                    self.chunk_light_gaps(cx + dx, cz + dz);
+                }
+            }
+        }
+    }
+
     /// `WorldChunk.tick` -> `lightGaps`: for every marked column (when the 33x33 area is loaded), the sky light
     /// between the column's height and its neighbours' lowest heights is updated.
     fn chunk_light_gaps(&mut self, cx: i32, cz: i32) {
