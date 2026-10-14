@@ -30,6 +30,7 @@ impl Game {
         w.log_changes = false;
         w.track_dirty = true;
         w.dirty.clear();
+        w.light_dirty.clear();
         Some(Box::new(w))
     }
 
@@ -64,6 +65,7 @@ impl Game {
             next.day_time = self.overworld_clock.1;
         }
         next.dirty.clear();
+        next.light_dirty.clear();
         next.track_dirty = true;
         next.difficulty = cur.difficulty;
         self.others.push(cur);
@@ -71,18 +73,11 @@ impl Game {
         self.world = Some(next);
         // the chunk meshes belong to the old world
         self.renderer = WorldRenderer::new(&self.atlas, 0, self.view_distance, &[]);
-        self.pending.clear();
-        self.urgent.clear();
+        self.mesh.reload(render_world::chunk_count(self.view_distance));
         let keys: Vec<(i32, i32)> = self.known.iter().copied().collect();
         for (x, z) in keys {
-            for dx in -1..=1 {
-                for dz in -1..=1 {
-                    if dx == 0 || dz == 0 {
-                        for sy in 0..16 {
-                            self.pending.insert((x + dx, sy, z + dz));
-                        }
-                    }
-                }
+            for sy in 0..16 {
+                self.mesh.mark_section((x, sy, z));
             }
         }
         self.mob_line.clear();

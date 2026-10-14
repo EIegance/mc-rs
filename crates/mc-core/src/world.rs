@@ -404,6 +404,10 @@ pub struct World {
     /// it to rebuild the meshes of the changed sections; nothing in the port reads it).
     pub dirty: Vec<(i32, i32, i32)>,
     pub track_dirty: bool,
+    /// The positions whose light changed (`World.setLight`'s `notifyLightChanged`, and the height map's
+    /// `notifyRegionChanged` columns), kept while `track_dirty` is set: the client's render chunks follow them
+    /// (`WorldRenderer.notifyLightChanged` marks the 3 x 3 x 3 box). Drained by the client like [`World::dirty`].
+    pub light_dirty: Vec<(i32, i32, i32)>,
     /// Whether the listeners' notifications are logged (`notifyBlockChanged` with flag 2, `notifyEntityAdded` /
     /// `Removed`): the server drains [`World::changed_blocks`] and [`World::entity_events`] (the chunk map and the
     /// entity tracker are `ServerWorld`'s event listeners).
@@ -670,6 +674,7 @@ impl World {
             entities_ticked: false,
             dirty: Vec::new(),
             track_dirty: false,
+            light_dirty: Vec::new(),
             log_changes: false,
             log_sounds: false,
             heard: Vec::new(),
@@ -1377,7 +1382,8 @@ impl World {
         }
         let has_sky = self.has_sky_light;
         let c = self.loaded_mut(x >> 4, z >> 4);
-        if c.sections[(y >> 4) as usize].is_none() {
+        let created = c.sections[(y >> 4) as usize].is_none();
+        if created {
             c.sections[(y >> 4) as usize] = Some(Box::new(Section::new((y >> 4) << 4, has_sky)));
             c.populate_height_map(has_sky);
         }
@@ -1389,6 +1395,19 @@ impl World {
                 }
             }
             LightType::Block => s.set_block_light(x & 15, y & 15, z & 15, light),
+        }
+        if self.track_dirty {
+            if created {
+                // populateHeightMap's notifyLightChanged over the whole column: the chunk's sections and, through the
+                // 3 x 3 x 3 boxes of the edge columns, its neighbours
+                let (ox, oz) = ((x >> 4) << 4, (z >> 4) << 4);
+                for sy in 0..16 {
+                    for (dx, dz) in [(0, 0), (15, 0), (0, 15), (15, 15)] {
+                        self.light_dirty.push((ox + dx, sy * 16 + 8, oz + dz));
+                    }
+                }
+            }
+            self.light_dirty.push((x, y, z));
         }
     }
 
@@ -1712,6 +1731,12 @@ impl World {
         if self.has_sky_light {
             for y in lo..=hi {
                 self.update_light(LightType::Sky, x, y, z);
+            }
+        }
+        if self.track_dirty {
+            // notifyRegionChanged(x, lo, z, x, hi, z)
+            for y in lo..=hi {
+                self.light_dirty.push((x, y, z));
             }
         }
     }
