@@ -437,6 +437,8 @@ behind the flag.
   timer tick. The CPU times and the output do not change.
 - Screens with the client layer (`MCR_CLIENT_FEATURES=perf-layer screens.py all`: parallel `compile_all` and grouped
   meshing): **85 / 85 at 0.000 %**.
+- testpar at 46d4214, release + checked: **924 passed, 0 failed**. With `--features mc-server/perf-layer
+  --features client/perf-layer`, release: **465 passed, 0 failed**.
 - Clippy: clean on the workspace with `--all-targets`, both with the default features and with
   `mc-server/perf-probe,mc-server/perf-layer,client/perf-layer,client/perf-probe`.
 
