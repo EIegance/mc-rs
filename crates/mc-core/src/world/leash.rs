@@ -339,7 +339,6 @@ impl World {
                 }
                 return;
             }
-            eprintln!("LEASHDBG {:?} d {}", c.kind, d);
             if !c.living.leeched_navigation {
                 c.goals.goals.push((2, crate::entity::Goal::WanderThroughVillage { speed: 1.0, target: (0.0, 0.0, 0.0) }));
                 c.nav.can_float = false;
