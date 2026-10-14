@@ -5,7 +5,7 @@
 
 ## Session 38i — 2026-10-13 evening: client features, wrap-up before the weekly reset
 - Merged: D172 remaining mobs, D173 client screens / maps, D174 witch / ocelot / silverfish / cave spider renderers (47 scenes pixel-identical), D175 redstone contraption (identical, timing exact), D177 client sound, D181 chunk-meshing review (findings only), NOT_PORTED.md refreshed (338 sites).
-- **Parked on branches (not merged, unverified):** D178 particles WIP - branch `worktree-agent-acb114bcb44a303db` (613dfb4: compiles; no tests / clippy / screenshots / screens.py yet; finish it, then merge). Briefs only: `docs/briefs/D183_pvp.md`, `docs/briefs/D184_dye_leads_explosions.md`.
+- **Parked on branches (not merged, unverified):** D178 particles WIP - branch `worktree-agent-acb114bcb44a303db` (613dfb4: compiles; no tests / clippy / screenshots / screens.py yet; finish it, then merge). D179 client multiplayer network layer WIP - branch `worktree-agent-a43d2a32a9afe213b` (60043c2: the login (offline only - refuses a server whose key packet is not "-"), chunks 51 / 56, entities, chat JSON, mining / use packets; compiles; NOT wired: Join Server, `game/remote.rs`, chat screen, F3, window sync; no tests). Briefs only: `docs/briefs/D183_pvp.md`, `docs/briefs/D184_dye_leads_explosions.md`.
 - In flight at the wrap-up: D176 client playability, D179 client multiplayer / chat, D180 squid flow fix, D182 F1 / F2, D167 / D172 mutation checks - merge each when its report arrives.
 - Next (Normal profile: max 20 % of each window, Haiku first, one Sonnet when needed): finish D178; the D181 chunk-meshing fixes (after D176); D183 PvP; D184.
 
