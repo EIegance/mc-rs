@@ -135,7 +135,7 @@ pub enum Event {
     Particle { name: String, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64 },
     /// `handleEntityEvent` (38) of the player's own entity (hurt, death, the item finished: `PlayerEntity.doEvent`).
     SelfStatus(i8),
-    /// `handleGameEvent` 6: an arrow hit the player (`random.successful_hit`).
+    /// `handleGameEvent` 6: the player's arrow hit another player (`random.successful_hit`).
     ArrowHit,
     /// `handleEntityEvent` (38) of an entity the client has: the status and where the entity's box is.
     Status { status: i8, x: f64, y: f64, z: f64, width: f32, height: f32 },

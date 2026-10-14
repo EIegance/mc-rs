@@ -71,7 +71,7 @@ impl ParticleManager {
         starters.retain_mut(|s| {
             // `isFarAway`: not within 16 blocks of the camera (`!(squaredDistanceTo < 256.0)`)
             let (dx, dy, dz) = (cam.0 - s.x, cam.1 - s.y, cam.2 - s.z);
-            let far = !(dx * dx + dy * dy + dz * dz < 256.0);
+            let far = dx * dx + dy * dy + dz * dz >= 256.0;
             if s.life == 0 && s.explosions {
                 let name = match (s.large, far) {
                     (true, true) => "fireworks.largeBlast_far",

@@ -16,6 +16,7 @@ impl Game {
             "step" => self.sound_step(),
             "ambient" => self.sound_ambient(),
             "fireworks" => self.sound_fireworks(),
+            "break" => self.sound_break(),
             _ => {
                 if self.age == 20 {
                     eprintln!("[play] unknown sound scene {arg}");
@@ -67,6 +68,32 @@ impl Game {
             90 => self.scripted_keys = Some(walking(true, true, false)),
             130 => self.scripted_keys = Some(walking(true, false, true)),
             170 => self.scripted_keys = None,
+            _ => {}
+        }
+    }
+
+    /// Creative: a stone, a glass pane and a torch broken one after another (each break must make exactly one break sound).
+    fn sound_break(&mut self) {
+        match self.age {
+            20 => {
+                let Some((x0, g, z0)) = self.play_setup(60.0) else { return };
+                self.player.borrow_mut().creative = true;
+                if let Some(b) = self.body.as_mut() {
+                    crate::survival::set_mode(b, true);
+                }
+                let Some(w) = self.world.as_mut() else { return };
+                for (i, id) in [1, 102, 50].into_iter().enumerate() {
+                    w.set_block_with_metadata(x0 - 4 + i as i32 * 3, g + 1, z0 + 2, id, 0, 3);
+                }
+                self.remesh_now();
+            }
+            t if t >= 30 && (t - 30) % 12 == 0 && (t - 30) / 12 < 3 => {
+                let Some((x0, g, z0)) = self.scene_anchor else { return };
+                let i = (t - 30) / 12;
+                self.aim_block(x0 - 4 + i * 3, g + 1, z0 + 2, 1);
+                eprintln!("[play] break {i}");
+                self.break_block();
+            }
             _ => {}
         }
     }
