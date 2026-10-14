@@ -1911,7 +1911,7 @@ impl Game {
             velocity_y: b.base.velocity_y,
         });
         // the same events the sound engine hears (`log_changes` sent them to the particles' queue, not to `heard`)
-        audio::hear_logged(w);
+        audio::hear_logged(w, &self.drop_random);
         crate::particles::client_tick(&mut self.particles, w, &self.colors, self.pos, body);
         if let Some(id) = pid {
             self.mirror_out(id);
@@ -3993,6 +3993,36 @@ impl Game {
         matches!(w.entity_map.get(&v), Some(Entity::PathMob(m)) if m.living.horse.is_some()).then_some(self.horse_jump_size)
     }
 
+    /// `GameGui.render`'s overlay message: faded over its last 20 ticks (`(cooldown - tickDelta) * 255 / 20`), white or, when tinted,
+    /// `Color.HSBtoRGB(cooldown / 50, 0.7, 0.6)`, drawn without a shadow 68 above the bottom, centred.
+    fn render_overlay_message(&self, ctx: &mut Ctx, width: i32, height: i32, partial: f32) {
+        let (text, cooldown, tinted) = {
+            let p = self.player.borrow();
+            (p.overlay_message.clone(), p.overlay_cooldown, p.overlay_tinted)
+        };
+        if cooldown <= 0 {
+            return;
+        }
+        let left = cooldown as f32 - partial;
+        let alpha = ((left * 255.0f32 / 20.0f32) as i32).min(255);
+        if alpha <= 8 {
+            return;
+        }
+        unsafe {
+            gl::PushMatrix();
+            gl::Translatef((width / 2) as f32, (height - 68) as f32, 0.0);
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        }
+        let color = if tinted { hsb_to_rgb(left / 50.0f32, 0.7f32, 0.6f32) & 0xFFFFFF } else { 0xFFFFFF };
+        let x = -ctx.font.width(&text) / 2;
+        ctx.font.draw(&mut ctx.res, &mut ctx.tess, &text, x, -4, color + (alpha << 24 & 0xFF000000u32 as i32), false);
+        unsafe {
+            gl::Disable(gl::BLEND);
+            gl::PopMatrix();
+        }
+    }
+
     /// The HUD: `GameGui.render(tickDelta, screenOpen, mouseX, mouseY)` for the sandbox's player (the vignette, the
     /// pumpkin overlay, the hotbar and its items, the crosshair, the status bars and the experience bar in survival,
     /// the held item's name), then the F3 lines and the sandbox's messages (not vanilla).
@@ -4134,6 +4164,7 @@ impl Game {
                 }
             }
         }
+        self.render_overlay_message(ctx, width, height, partial);
         if let Some((m, _)) = &self.message {
             gui::draw_centered_string(ctx, m, width / 2, height - 62 - if survival { 14 } else { 0 }, 0xFF8080);
         }
@@ -4287,5 +4318,54 @@ impl Screen for GameMenuScreen {
         } else {
             Action::None
         }
+    }
+}
+
+/// `java.awt.Color.HSBtoRGB(hue, saturation, brightness)`: 0xFFRRGGBB (the float math and the rounding as in the JDK).
+pub(crate) fn hsb_to_rgb(hue: f32, saturation: f32, brightness: f32) -> i32 {
+    let q8 = |v: f32| (v * 255.0f32 + 0.5f32) as i32;
+    let (r, g, b);
+    if saturation == 0.0 {
+        r = q8(brightness);
+        g = r;
+        b = r;
+    } else {
+        let h = (hue - hue.floor()) * 6.0f32;
+        let f = h - h.floor();
+        let p = brightness * (1.0f32 - saturation);
+        let q = brightness * (1.0f32 - saturation * f);
+        let t = brightness * (1.0f32 - saturation * (1.0f32 - f));
+        let (fr, fg, fb) = match h as i32 {
+            0 => (brightness, t, p),
+            1 => (q, brightness, p),
+            2 => (p, brightness, t),
+            3 => (p, q, brightness),
+            4 => (t, p, brightness),
+            _ => (brightness, p, q),
+        };
+        r = q8(fr);
+        g = q8(fg);
+        b = q8(fb);
+    }
+    (0xff000000u32 as i32) | (r << 16) | (g << 8) | b
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::hsb_to_rgb;
+
+    #[test]
+    fn hsb_matches_the_jdk() {
+        // values of `Color.HSBtoRGB` (checked against the JDK 8 implementation)
+        assert_eq!(hsb_to_rgb(0.0, 0.0, 1.0), 0xFFFFFFFFu32 as i32);
+        assert_eq!(hsb_to_rgb(0.0, 1.0, 1.0), 0xFFFF0000u32 as i32);
+        assert_eq!(hsb_to_rgb(1.0 / 3.0, 1.0, 1.0), 0xFF00FF00u32 as i32);
+        assert_eq!(hsb_to_rgb(2.0 / 3.0, 1.0, 1.0), 0xFF0000FFu32 as i32);
+        assert_eq!(hsb_to_rgb(0.5, 0.7, 0.6), 0xFF2E9999u32 as i32);
+        assert_eq!(hsb_to_rgb(0.83, 0.7, 0.6), 0xFF972E99u32 as i32);
+        assert_eq!(hsb_to_rgb(0.1, 0.7, 0.6), 0xFF996E2Eu32 as i32);
+        assert_eq!(hsb_to_rgb(1.2, 0.7, 0.6), 0xFF84992Eu32 as i32);
+        // the hue wraps (the overlay passes cooldown / 50, up to 1.2)
+        assert_eq!(hsb_to_rgb(1.2, 0.7, 0.6), hsb_to_rgb(0.2, 0.7, 0.6));
     }
 }

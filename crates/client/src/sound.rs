@@ -166,6 +166,9 @@ pub struct SoundEngine {
     pub music_volume: f32,
     pub log: Vec<Played>,
     pub print_log: bool,
+    /// The "Now playing: C418 - <disc>" text of a jukebox (`WorldRenderer.playRecordMusic` -> `GameGui.setRecordPlayingOverlay`), for
+    /// the game to take and show.
+    pub overlay: Option<String>,
 }
 
 /// `paulscode` clamps a source's pitch to this range.
@@ -204,6 +207,7 @@ impl SoundEngine {
             music_volume: 1.0,
             log: Vec::new(),
             print_log: false,
+            overlay: None,
         }
     }
 

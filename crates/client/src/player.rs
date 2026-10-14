@@ -130,6 +130,10 @@ pub struct SandboxPlayer {
     /// `GameGui.itemSelectedTimer` and `selectedItem`.
     pub item_selected_timer: i32,
     pub selected_item: Option<ItemStack>,
+    /// `GameGui.overlayMessage`, `overlayMessageCooldown` and `overlayMessageTinted` (the jukebox's "Now playing").
+    pub overlay_message: String,
+    pub overlay_cooldown: i32,
+    pub overlay_tinted: bool,
     /// `xpLevel` (the enchanting table's level check); the game keeps it equal to its body's.
     pub xp_level: i32,
     /// Levels the menus took (`player.addXp(-cost)`), which the game applies to its body at the next tick.
@@ -173,6 +177,9 @@ impl SandboxPlayer {
             gui_ticks: 0,
             item_selected_timer: 0,
             selected_item: None,
+            overlay_message: String::new(),
+            overlay_cooldown: 0,
+            overlay_tinted: false,
             xp_level: 0,
             pending_levels: 0,
             trade_events: Vec::new(),
@@ -210,8 +217,18 @@ impl SandboxPlayer {
         total
     }
 
+    /// `GameGui.setOverlayMessage(message, tinted)`: shown for 60 ticks above the hotbar.
+    pub fn set_overlay_message(&mut self, message: &str, tinted: bool) {
+        self.overlay_message = message.to_string();
+        self.overlay_cooldown = 60;
+        self.overlay_tinted = tinted;
+    }
+
     /// `GameGui.tick()`: the counter and the held item's name timer.
     pub fn gui_tick(&mut self) {
+        if self.overlay_cooldown > 0 {
+            self.overlay_cooldown -= 1;
+        }
         self.gui_ticks += 1;
         let cur = self.selected_stack().cloned();
         match (&cur, &self.selected_item) {

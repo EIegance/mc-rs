@@ -38,6 +38,10 @@ pub fn play_event(e: &mut SoundEngine, camera: (f64, f64, f64), ev: &EntityEvent
                 }
                 1005 => {
                     let rec = data.checked_sub(2256).and_then(|i| RECORDS.get(i as usize).copied());
+                    // `playRecordMusic(record)`: the overlay text, then the engine's `playRecord`
+                    if let Some(r) = rec {
+                        e.overlay = Some(format!("Now playing: C418 - {r}"));
+                    }
                     e.play_record(rec, x as f32, y as f32, z as f32);
                 }
                 1007 => at(e, c, "mob.ghast.charge", 10.0, spread(rng)),
@@ -75,16 +79,51 @@ pub fn play_event(e: &mut SoundEngine, camera: (f64, f64, f64), ev: &EntityEvent
 
 /// The world logs its events for the particles while the client ticks it (`log_changes`), and then they do not reach `heard`:
 /// the sounds, world events and global events among them are copied there (the queue keeps them for the particles).
-pub fn hear_logged(w: &mut mc_core::world::World) {
+///
+/// The sandbox world is the server's and the client's copy of its entities in one, so what only the client's copy of an entity
+/// plays is made here too (`rng` is that copy's Random): a zombie's cure starting (status 16: `ZombieEntity.doEvent`) and the
+/// ender dragon's wings (`mobTick` with `world.isMultiplayer`).
+pub fn hear_logged(w: &mut mc_core::world::World, rng: &JavaRandom) {
     if !w.log_sounds {
         return;
     }
-    let heard = &mut w.heard;
+    let mut extra = Vec::new();
     for ev in &w.entity_events {
-        if matches!(ev, EntityEvent::Sound { .. } | EntityEvent::WorldEvent { .. } | EntityEvent::GlobalEvent { .. }) {
-            heard.push(*ev);
+        match *ev {
+            EntityEvent::Sound { .. } | EntityEvent::WorldEvent { .. } | EntityEvent::GlobalEvent { .. } => w.heard.push(*ev),
+            EntityEvent::Status { entity, status: 16 } => {
+                let zombie = w.entity_map.values().find_map(|e| match e {
+                    mc_core::entity::Entity::PathMob(c) if c.kind == mc_core::entity::MobKind::Zombie && c.base.network_id == entity => Some((c.base.x, c.base.y, c.base.z)),
+                    _ => None,
+                });
+                if let Some((x, y, z)) = zombie {
+                    // `playSound(x + 0.5, y + 0.5, z + 0.5, "mob.zombie.remedy", 1.0F + nextFloat(), nextFloat() * 0.7F + 0.3F, false)`
+                    let volume = 1.0f32 + rng.next_float();
+                    let pitch = rng.next_float() * 0.7f32 + 0.3f32;
+                    extra.push(EntityEvent::Sound { name: "mob.zombie.remedy", x: x + 0.5, y: y + 0.5, z: z + 0.5, volume, pitch, except: None });
+                }
+            }
+            _ => {}
         }
     }
+    for e in w.entity_map.values() {
+        if let mc_core::entity::Entity::PathMob(c) = e {
+            if let Some(d) = c.living.dragon.as_ref() {
+                if wing_downbeat(d.last_wing_position, d.wing_position) {
+                    let pitch = 0.8f32 + rng.next_float() * 0.3f32;
+                    extra.push(EntityEvent::Sound { name: "mob.enderdragon.wings", x: c.base.x, y: c.base.y, z: c.base.z, volume: 5.0, pitch, except: None });
+                }
+            }
+        }
+    }
+    w.heard.extend(extra);
+}
+
+/// `EnderDragonEntity.mobTick` (the client's copy): `cos(wingPosition * PI * 2) >= -0.3` after `cos(lastWingPosition * PI * 2) <= -0.3`.
+fn wing_downbeat(last_wing_position: f32, wing_position: f32) -> bool {
+    let wing = mc_core::math_helper::cos(wing_position * std::f32::consts::PI * 2.0f32);
+    let last = mc_core::math_helper::cos(last_wing_position * std::f32::consts::PI * 2.0f32);
+    last <= -0.3f32 && wing >= -0.3f32
 }
 
 /// World event 2001: `soundEngine.play(break sound, x + 0.5F, ..., (volume + 1) / 2, pitch * 0.8)` (no distance check).
@@ -144,6 +183,14 @@ impl Game {
                 }
             }
         });
+        self.take_record_overlay();
+    }
+
+    /// The jukebox's "Now playing" text the engine was handed by a world event: `GameGui.setRecordPlayingOverlay`.
+    pub(super) fn take_record_overlay(&mut self) {
+        if let Some(text) = sound::with(|e| e.overlay.take()).flatten() {
+            self.player.borrow_mut().set_overlay_message(&text, true);
+        }
     }
 
     /// `GameRenderer.tickRain` on the client's world (`world.getRain(1.0F)`): the splashes and the rain's sound.
@@ -213,6 +260,17 @@ mod tests {
     }
 
     #[test]
+    fn the_dragons_wings_beat_once_a_cycle_when_the_cosine_climbs_through_minus_03() {
+        // cos(0.5 * 2 pi) = -1 (the wings down), cos(0.6 * 2 pi) = -0.81, cos(0.7 * 2 pi) = -0.31, cos(0.72 * 2 pi) = -0.21
+        assert!(!wing_downbeat(0.6, 0.65));
+        assert!(wing_downbeat(0.6, 0.72));
+        assert!(!wing_downbeat(0.72, 0.8), "already above the line");
+        assert!(!wing_downbeat(0.0, 0.1), "going down through it is no beat");
+        let beats = (0..1000).filter(|i| wing_downbeat(*i as f32 * 0.01, (*i + 1) as f32 * 0.01)).count();
+        assert_eq!(beats, 10, "once a cycle of 1.0");
+    }
+
+    #[test]
     fn far_sounds_are_not_played() {
         let mut e = engine();
         let rng = JavaRandom::new(5);
@@ -262,14 +320,14 @@ mod tests {
         w.entity_notify(EntityEvent::WorldEvent { event: 1003, x: 1, y: 2, z: 3, data: 0, except: Some(4) });
         w.entity_notify(EntityEvent::Status { entity: 1, status: 2 });
         assert!(w.heard.is_empty(), "while the world logs its changes nothing reaches `heard` by itself");
-        hear_logged(&mut w);
+        hear_logged(&mut w, &JavaRandom::new(1));
         assert_eq!(w.heard.len(), 2, "the sound and the world event, not the status");
         assert_eq!(w.entity_events.len(), 3, "the particles still find all of them");
         // (a world that does not log sounds hears nothing)
         let mut off = mc_core::world::World::new(true);
         off.log_changes = true;
         off.entity_notify(EntityEvent::Sound { name: "dig.stone", x: 1.0, y: 2.0, z: 3.0, volume: 1.0, pitch: 0.8, except: None });
-        hear_logged(&mut off);
+        hear_logged(&mut off, &JavaRandom::new(1));
         assert!(off.heard.is_empty());
     }
 

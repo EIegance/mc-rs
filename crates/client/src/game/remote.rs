@@ -988,6 +988,7 @@ impl Game {
                 let camera = self.pos;
                 let rng = &self.drop_random;
                 crate::sound::with(|e| super::audio::play_event(e, camera, &heard, rng));
+                self.take_record_overlay();
                 if !global {
                     let colors = self.colors.clone();
                     if let Some(w) = self.world.as_mut() {

@@ -503,6 +503,13 @@ impl Remote {
                 if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
                     ev.push(Event::SelfStatus(p.event));
                 }
+                // `ZombieEntity.doEvent(16)`: the cure starts, `playSound(x + 0.5, y + 0.5, z + 0.5, "mob.zombie.remedy", 1.0F + nextFloat(), nextFloat() * 0.7F + 0.3F, false)`
+                if let Some(r) = self.entities.map.get(&p.id).filter(|r| p.event == 16 && r.kind == "zombie") {
+                    let b = r.entity.base();
+                    let volume = 1.0f32 + self.random.next_float();
+                    let pitch = self.random.next_float() * 0.7f32 + 0.3f32;
+                    ev.push(Event::Sound { name: "mob.zombie.remedy".into(), x: b.x + 0.5, y: b.y + 0.5, z: b.z + 0.5, volume, pitch });
+                }
                 if let Some(r) = self.entities.map.get(&p.id) {
                     let b = r.entity.base();
                     ev.push(Event::Status { status: p.event, x: b.x, y: b.y, z: b.z, width: b.width, height: b.height });
