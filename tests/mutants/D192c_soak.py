@@ -12,4 +12,8 @@ MUTS = [
     ('crates/mc-server/src/tracker.rs', '                    t.synced.mark_dirty(18);', '                    // (mutant: deleted)'),
     # an attribute changed after the spawn (a leader zombie's health bonus) goes last, not by its bucket (SOAK_TICKS=123237)
     ('crates/mc-server/src/tracker.rs', '                keyed.sort_by_key(|&(b, i, _)| (b, i));', '                keyed.sort_by_key(|&(_, i, _)| i);'),
+    # a bat that roosts and flies into fire in one tick stays roosting (SOAK_TICKS=243000)
+    ('crates/mc-core/src/world/mobs.rs', '        } else if l.is_bat {\n            l.bat_woken = true;\n        }', '        }'),
+    # roosting and woken in one tick is not resent (SOAK_TICKS=243000)
+    ('crates/mc-server/src/tracker.rs', '                    t.bat_version = b.roost_version;\n                    t.synced.mark_dirty(16);', '                    t.bat_version = b.roost_version;'),
 ]

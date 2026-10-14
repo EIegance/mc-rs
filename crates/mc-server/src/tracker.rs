@@ -511,6 +511,8 @@ pub struct Tracked {
     tame_version: u32,
     /// An enderman's `angry` version the synced entry has seen.
     ender_version: u32,
+    /// A bat's `roosting` version the synced entry has seen.
+    bat_version: u32,
     /// The attributes changed since the last packet (name, base): `getTracked()`.
     tracked_attrs: Vec<(&'static str, f64)>,
 }
@@ -913,6 +915,10 @@ impl Net {
             Entity::PathMob(m) => m.living.ender_angry_version,
             _ => 0,
         };
+        let bat_version = match e {
+            Entity::Bat(b) => b.roost_version,
+            _ => 0,
+        };
         // FireworksEntity.registerSyncedData: add(8, 5) (the item); the constructor updates it when the stack has a tag
         if let Entity::Firework(f) = e {
             synced.add(8, 5);
@@ -975,6 +981,7 @@ impl Net {
             item_version,
             tame_version,
             ender_version,
+            bat_version,
             tracked_attrs,
         };
         self.entity_map.entities.insert(nid, Some(t));
@@ -1340,6 +1347,13 @@ impl Net {
                 if m.living.ender_angry_version != t.ender_version {
                     t.ender_version = m.living.ender_angry_version;
                     t.synced.mark_dirty(18);
+                }
+            }
+            if let Entity::Bat(b) = e {
+                // BatEntity.setRoosting: roosting and woken again since the last look (a fire touched while moving)
+                if b.roost_version != t.bat_version {
+                    t.bat_version = b.roost_version;
+                    t.synced.mark_dirty(16);
                 }
             }
             if let Entity::Hanging(h) = e {

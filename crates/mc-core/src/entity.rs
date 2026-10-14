@@ -1868,6 +1868,10 @@ pub struct LivingBase {
     pub is_wolf: bool,
     /// An enderman: its `takeDamage` (every source) first calls `setAngry(true)`.
     pub is_enderman: bool,
+    /// A bat: its `takeDamage` wakes it (`setRoosting(false)`); a damage whose caller has no access to the flag (a fire
+    /// or cactus touched while moving) sets `bat_woken`, which the bat's tick applies.
+    pub is_bat: bool,
+    pub bat_woken: bool,
     /// An enderman's synced data 18 (`isAngry`); set through [`LivingBase::set_ender_angry`].
     pub ender_angry: bool,
     /// Counts the changes of `ender_angry`: `setAngry(true)` then `setAngry(false)` in one tick leaves the entry dirty,
@@ -2165,6 +2169,8 @@ impl LivingBase {
             eye_factor: 0.85f32,
             is_wolf: false,
             is_enderman: false,
+            is_bat: false,
+            bat_woken: false,
             ender_angry: false,
             ender_angry_version: 0,
             is_villager: false,
@@ -2325,6 +2331,9 @@ pub struct BatEntity {
     /// Bit 1 of synced data 16.
     pub roosting: bool,
     pub hang_pos: Option<(i32, i32, i32)>,
+    /// Counts the changes of `roosting`: roosting and woken in one tick leaves the entry dirty, so the tracker sends it
+    /// although it is back at its value.
+    pub roost_version: u32,
 }
 
 /// `FireballEntity` (1 x 1) and `SmallFireballEntity` (0.3125 x 0.3125), both `ProjectileEntity`: accelerated along
