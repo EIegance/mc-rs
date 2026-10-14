@@ -390,7 +390,12 @@ impl Screen for ContainerScreen {
         if let Some(b) = self.beacon.as_mut() {
             // Screen.mouseClicked: the buttons first (a left click)
             if button == 0 {
-                match b.click(&self.st, beacon::has_payment(&self.player), mouse_x, mouse_y) {
+                let click = b.click(&self.st, beacon::has_payment(&self.player), mouse_x, mouse_y);
+                if click.is_some() {
+                    // `Screen.mouseClicked`: a button that took the click plays the GUI click first
+                    crate::sound::click();
+                }
+                match click {
                     Some(beacon::Click::Close) => return Action::Close,
                     Some(beacon::Click::Confirm(primary, secondary)) => {
                         self.player.borrow_mut().beacon_confirm(primary, secondary);
@@ -403,6 +408,7 @@ impl Screen for ContainerScreen {
         if self.kind == Kind::Trade && button == 0 {
             // Screen.mouseClicked: the buttons first; buttonClicked changes the page and sends MC|TrSel
             if let Some(b) = trade::button_at(&self.st, &self.trade, mouse_x, mouse_y) {
+                crate::sound::click();
                 self.trade.page += if b == 1 { 1 } else { -1 };
                 self.player.borrow_mut().trade_select(self.trade.page);
             }

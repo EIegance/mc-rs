@@ -200,8 +200,9 @@ impl ParticleManager {
             // PortalBlock: the violet swirl inside the frame
             90 => {
                 if self.wrnd.next_int_bounded(100) == 0 {
-                    // (the portal's sound: its pitch is drawn)
-                    let _ = self.wrnd.next_float();
+                    // `playSound(x + 0.5, y + 0.5, z + 0.5, "portal.portal", 0.5F, nextFloat() * 0.4F + 0.8F, false)`
+                    let pitch = self.wrnd.next_float() * 0.4f32 + 0.8f32;
+                    self.hear("portal.portal", x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5, 0.5, pitch);
                 }
                 for _ in 0..4 {
                     let mut v7 = cell_f(x, self.wrnd.next_float());
@@ -283,8 +284,10 @@ impl ParticleManager {
     /// neighbours, or the rising smoke above a block that does not burn.
     fn fire_display(&mut self, world: &mut World, x: i32, y: i32, z: i32) {
         if self.wrnd.next_int_bounded(24) == 0 {
-            // (the crackle: its pitch and volume are drawn)
-            let _ = (self.wrnd.next_float(), self.wrnd.next_float());
+            // `playSound(x + 0.5F, y + 0.5F, z + 0.5F, "fire.fire", 1.0F + nextFloat(), nextFloat() * 0.7F + 0.3F, false)`
+            let volume = 1.0f32 + self.wrnd.next_float();
+            let pitch = self.wrnd.next_float() * 0.7f32 + 0.3f32;
+            self.hear("fire.fire", (x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64, volume, pitch);
         }
         if !world.has_solid_top(x, y - 1, z) && !flammable(world, x, y - 1, z) {
             if flammable(world, x - 1, y, z) {
@@ -385,8 +388,10 @@ impl ParticleManager {
         if water && self.wrnd.next_int_bounded(64) == 0 {
             let meta = world.get_block_metadata(x, y, z);
             if meta > 0 && meta < 8 {
-                // (the flow's sound: its volume and pitch are drawn)
-                let _ = (self.wrnd.next_float(), self.wrnd.next_float());
+                // `playSound(x + 0.5F, y + 0.5F, z + 0.5F, "liquid.water", nextFloat() * 0.25F + 0.75F, nextFloat() * 1.0F + 0.5F, false)`
+                let volume = self.wrnd.next_float() * 0.25f32 + 0.75f32;
+                let pitch = self.wrnd.next_float() * 1.0f32 + 0.5f32;
+                self.hear("liquid.water", (x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64, volume, pitch);
             }
         }
         let lava = id == 10 || id == 11;
@@ -396,11 +401,16 @@ impl ParticleManager {
                 let b = y as f64 + 1.0;
                 let c = cell_f(z, self.wrnd.next_float());
                 self.try_add(world, "lava", a, b, c, 0.0, 0.0, 0.0);
-                // (the pop's sound: two draws)
-                let _ = (self.wrnd.next_float(), self.wrnd.next_float());
+                // `playSound(x, y + maxY, z, "liquid.lavapop", 0.2F + nextFloat() * 0.2F, 0.9F + nextFloat() * 0.15F, false)`
+                let volume = 0.2f32 + self.wrnd.next_float() * 0.2f32;
+                let pitch = 0.9f32 + self.wrnd.next_float() * 0.15f32;
+                self.hear("liquid.lavapop", a, b, c, volume, pitch);
             }
             if self.wrnd.next_int_bounded(200) == 0 {
-                let _ = (self.wrnd.next_float(), self.wrnd.next_float());
+                // `playSound(x, y, z, "liquid.lava", 0.2F + nextFloat() * 0.2F, 0.9F + nextFloat() * 0.15F, false)`
+                let volume = 0.2f32 + self.wrnd.next_float() * 0.2f32;
+                let pitch = 0.9f32 + self.wrnd.next_float() * 0.15f32;
+                self.hear("liquid.lava", x as f64, y as f64, z as f64, volume, pitch);
             }
         }
         if self.wrnd.next_int_bounded(10) == 0 && world.has_solid_top(x, y - 1, z) && !world.get_material(x, y - 2, z).props().blocks_movement {

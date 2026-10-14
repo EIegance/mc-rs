@@ -36,6 +36,7 @@ mod entities;
 mod chunk_cache;
 mod chunk_lookup;
 mod players;
+mod client_player;
 mod walk;
 pub use walk::{PlayerTravel, WalkClient, WalkInput, WalkKeys};
 mod beds;

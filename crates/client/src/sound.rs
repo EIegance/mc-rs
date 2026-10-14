@@ -57,6 +57,15 @@ pub trait Output: Send {
     fn set_gain(&mut self, kind: Kind, gain: f32);
     fn set_listener(&mut self, l: Listener);
     fn sfx_voices(&self) -> usize;
+    /// A looping source of an entity (`SoundEngine.play(id, entity, ...)`), named by the entity's network id.
+    fn play_loop(&mut self, key: i32, v: NewVoice);
+    fn loop_playing(&self, key: i32) -> bool;
+    fn stop_loop(&mut self, key: i32);
+    fn set_loop_gain(&mut self, key: i32, gain: f32);
+    fn set_loop_pitch(&mut self, key: i32, pitch: f32);
+    fn set_loop_position(&mut self, key: i32, pos: [f32; 3]);
+    /// `SoundEngine.pause()` / `resume()`: every looping source holds still / goes on.
+    fn pause_loops(&mut self, paused: bool);
 }
 
 /// An output that plays nothing (no device, or a test): music counts as playing until stopped.
@@ -64,6 +73,9 @@ pub trait Output: Send {
 pub struct NullOutput {
     pub playing_kinds: Vec<Kind>,
     pub listener: Listener,
+    /// The looping sources: key -> (gain, pitch, position).
+    pub loops: BTreeMap<i32, (f32, f32, Option<[f32; 3]>)>,
+    pub loops_paused: bool,
 }
 
 impl Output for NullOutput {
@@ -84,6 +96,33 @@ impl Output for NullOutput {
     }
     fn sfx_voices(&self) -> usize {
         0
+    }
+    fn play_loop(&mut self, key: i32, v: NewVoice) {
+        self.loops.insert(key, (v.gain, v.pitch, v.spatial.map(|s| s.0)));
+    }
+    fn loop_playing(&self, key: i32) -> bool {
+        self.loops.contains_key(&key)
+    }
+    fn stop_loop(&mut self, key: i32) {
+        self.loops.remove(&key);
+    }
+    fn set_loop_gain(&mut self, key: i32, gain: f32) {
+        if let Some(l) = self.loops.get_mut(&key) {
+            l.0 = gain;
+        }
+    }
+    fn set_loop_pitch(&mut self, key: i32, pitch: f32) {
+        if let Some(l) = self.loops.get_mut(&key) {
+            l.1 = pitch;
+        }
+    }
+    fn set_loop_position(&mut self, key: i32, pos: [f32; 3]) {
+        if let Some(l) = self.loops.get_mut(&key) {
+            l.2 = Some(pos);
+        }
+    }
+    fn pause_loops(&mut self, paused: bool) {
+        self.loops_paused = paused;
     }
 }
 
@@ -166,6 +205,17 @@ pub struct SoundEngine {
     pub music_volume: f32,
     pub log: Vec<Played>,
     pub print_log: bool,
+    /// The "Now playing: C418 - <disc>" text of a jukebox (`WorldRenderer.playRecordMusic` -> `GameGui.setRecordPlayingOverlay`), for
+    /// the game to take and show.
+    pub overlay: Option<String>,
+    /// `movingEvents`: the entities (network ids) that have a looping source.
+    moving: std::collections::BTreeSet<i32>,
+    /// The engine's tick count and when each loop started: paulscode starts a source on its own thread, so `playing(name)` is
+    /// false until the next tick (see `entity_playing`).
+    ticks: u64,
+    loop_started: BTreeMap<i32, u64>,
+    /// The `MinecartSoundInstance` of each minecart the client has, by network id.
+    pub carts: BTreeMap<i32, MinecartSound>,
 }
 
 /// `paulscode` clamps a source's pitch to this range.
@@ -204,6 +254,11 @@ impl SoundEngine {
             music_volume: 1.0,
             log: Vec::new(),
             print_log: false,
+            overlay: None,
+            moving: Default::default(),
+            ticks: 0,
+            loop_started: BTreeMap::new(),
+            carts: BTreeMap::new(),
         }
     }
 
@@ -294,6 +349,95 @@ impl SoundEngine {
         let pitch = clamp_pitch(pitch);
         self.record(id, &file, v, pitch, None);
         self.out.play(NewVoice { kind: Kind::Sfx, file, pitch, gain: v * self.sound_volume, spatial: None });
+    }
+
+    /// One game tick passes (the sound thread of paulscode starts a queued source before the next one).
+    pub fn advance_tick(&mut self) {
+        self.ticks += 1;
+    }
+
+    /// `isPlaying(entity)`: the source "entity_<id>" plays. A source started in this very tick does not yet (paulscode runs its
+    /// commands on a thread of its own: `MinecartSoundInstance` relies on it, it stops a source in the tick it started it).
+    pub fn entity_playing(&self, key: i32) -> bool {
+        self.out.loop_playing(key) && self.loop_started.get(&key).is_some_and(|t| *t < self.ticks)
+    }
+
+    /// `play(id, entity, volume, pitch, priority)`: a looping source that follows the entity (`None` id: only the stop of an
+    /// older one). A source that is in `movingEvents` already is only moved.
+    #[allow(clippy::too_many_arguments)]
+    pub fn play_entity(&mut self, id: Option<&str>, key: i32, pos: [f32; 3], volume: f32, pitch: f32, priority: bool) {
+        if self.sound_volume == 0.0 && id.is_some() {
+            return;
+        }
+        if self.moving.contains(&key) {
+            self.update_entity(key, pos);
+            return;
+        }
+        if self.entity_playing(key) {
+            self.out.stop_loop(key);
+        }
+        let Some(id) = id else { return };
+        let Some(file) = self.sounds.get_random(id).map(str::to_string) else { return };
+        if volume <= 0.0 {
+            return;
+        }
+        let mut range = 16.0f32;
+        if volume > 1.0 {
+            range *= volume;
+        }
+        let volume = volume.min(1.0);
+        let _ = priority;
+        let pitch = clamp_pitch(pitch);
+        self.record(id, &file, volume, pitch, Some(pos));
+        self.out.play_loop(key, NewVoice { kind: Kind::Sfx, file, pitch, gain: volume * self.sound_volume, spatial: Some((pos, range)) });
+        self.loop_started.insert(key, self.ticks);
+        self.moving.insert(key);
+    }
+
+    /// `updatePositionAndVelocity(listener, source)`: the source named after `key` moves to `pos` while it plays; one that has
+    /// ended leaves `movingEvents`.
+    pub fn update_entity(&mut self, key: i32, pos: [f32; 3]) {
+        if self.moving.contains(&key) {
+            if self.entity_playing(key) {
+                self.out.set_loop_position(key, pos);
+            } else if !self.out.loop_playing(key) {
+                self.moving.remove(&key);
+            }
+        }
+    }
+
+    /// `stop(entity)`: only a source in `movingEvents` is touched.
+    pub fn stop_entity(&mut self, key: i32) {
+        if self.moving.remove(&key) && self.entity_playing(key) {
+            self.out.stop_loop(key);
+        }
+    }
+
+    /// `setVolume(entity, volume)`: scaled by the sound slider; nothing while the slider is 0 or the source does not play.
+    pub fn set_entity_volume(&mut self, key: i32, volume: f32) {
+        if self.sound_volume != 0.0 && self.entity_playing(key) {
+            self.out.set_loop_gain(key, volume * self.sound_volume);
+        }
+    }
+
+    pub fn set_entity_pitch(&mut self, key: i32, pitch: f32) {
+        if self.sound_volume != 0.0 && self.entity_playing(key) {
+            self.out.set_loop_pitch(key, clamp_pitch(pitch));
+        }
+    }
+
+    /// `SoundEngine.stop()`: every looping source ends (a world is left).
+    pub fn stop_loops(&mut self) {
+        for key in std::mem::take(&mut self.moving) {
+            self.out.stop_loop(key);
+        }
+        self.loop_started.clear();
+        self.carts.clear();
+    }
+
+    /// `SoundEngine.pause()` / `resume()`.
+    pub fn pause_loops(&mut self, paused: bool) {
+        self.out.pause_loops(paused);
     }
 
     /// `playLater(...)`.
@@ -389,6 +533,135 @@ pub fn find_assets(jar: &Path, game_dir: &Path) -> Option<PathBuf> {
     candidates.into_iter().find(|c| c.join("sound").is_dir())
 }
 
+/// What `MinecartSoundInstance.tick` reads of its minecart and of the player.
+#[derive(Clone, Copy, Debug)]
+pub struct CartView {
+    /// The minecart's network id ("entity_<id>") and its place.
+    pub key: i32,
+    pub pos: [f32; 3],
+    pub velocity: (f64, f64),
+    /// `minecart.removed`.
+    pub removed: bool,
+    /// `minecart.rider == player`.
+    pub riding: bool,
+    /// The player's network id and place (the "inside" source is the player's).
+    pub player_key: i32,
+    pub player_pos: [f32; 3],
+}
+
+/// `net.minecraft.client.sound.MinecartSoundInstance`: the rolling of a minecart, a looping source that follows it (louder and
+/// higher with its speed; the pitch climbs 0.0025 a tick while it moves, from 0) and, for the rider, an "inside" one.
+#[derive(Clone, Debug, Default)]
+pub struct MinecartSound {
+    riding: bool,
+    removed: bool,
+    moving: bool,
+    stopped: bool,
+    pitch: f32,
+    volume_outside: f32,
+    volume_inside: f32,
+    velocity: f64,
+}
+
+impl MinecartSound {
+    /// `tick()`: from `MinecartEntity.tick` (and `remove`, with `removed` set).
+    pub fn tick(&mut self, e: &mut SoundEngine, c: &CartView) {
+        let mut started = false;
+        let was_riding = self.riding;
+        let was_removed = self.removed;
+        let was_moving = self.moving;
+        let (outside0, pitch0, inside0) = (self.volume_outside, self.pitch, self.volume_inside);
+        self.riding = c.riding;
+        self.removed = c.removed;
+        // (`MathHelper.sqrt(double)` gives a float)
+        self.velocity = mc_core::math_helper::sqrt_d(c.velocity.0 * c.velocity.0 + c.velocity.1 * c.velocity.1) as f64;
+        self.moving = self.velocity >= 0.01;
+        if was_riding && !self.riding {
+            e.stop_entity(c.player_key);
+        }
+        if self.removed || (!self.stopped && self.volume_outside == 0.0 && self.volume_inside == 0.0) {
+            if !was_removed {
+                e.stop_entity(c.key);
+                if was_riding || self.riding {
+                    e.stop_entity(c.player_key);
+                }
+            }
+            self.stopped = true;
+            if self.removed {
+                return;
+            }
+        }
+        if !e.entity_playing(c.key) && self.volume_outside > 0.0 {
+            e.play_entity(Some("minecart.base"), c.key, c.pos, self.volume_outside, self.pitch, false);
+            self.stopped = false;
+            started = true;
+        }
+        if self.riding && !e.entity_playing(c.player_key) && self.volume_inside > 0.0 {
+            e.play_entity(Some("minecart.inside"), c.player_key, c.player_pos, self.volume_inside, 1.0, true);
+            self.stopped = false;
+            started = true;
+        }
+        if self.moving {
+            if self.pitch < 1.0 {
+                self.pitch += 0.0025f32;
+            }
+            if self.pitch > 1.0 {
+                self.pitch = 1.0;
+            }
+            let v = (self.velocity as f32).clamp(0.0, 4.0) / 4.0f32;
+            self.volume_inside = 0.0f32 + v * 0.75f32;
+            let v = (v * 2.0f32).clamp(0.0, 1.0);
+            self.volume_outside = 0.0f32 + v * 0.7f32;
+        } else if was_moving {
+            self.volume_outside = 0.0;
+            self.pitch = 0.0;
+            self.volume_inside = 0.0;
+        }
+        if !self.stopped {
+            if self.pitch != pitch0 {
+                e.set_entity_pitch(c.key, self.pitch);
+            }
+            if self.volume_outside != outside0 {
+                e.set_entity_volume(c.key, self.volume_outside);
+            }
+            if self.volume_inside != inside0 {
+                e.set_entity_volume(c.player_key, self.volume_inside);
+            }
+        }
+        if !started && (self.volume_outside > 0.0 || self.volume_inside > 0.0) {
+            e.update_entity(c.key, c.pos);
+            if self.riding {
+                e.update_entity(c.player_key, c.pos);
+            }
+        } else {
+            if e.entity_playing(c.key) {
+                e.stop_entity(c.key);
+            }
+            if self.riding && e.entity_playing(c.player_key) {
+                e.stop_entity(c.player_key);
+            }
+        }
+    }
+}
+
+impl SoundEngine {
+    /// One tick of the `MinecartSoundInstance` of every minecart in `carts`; the instance of one that is gone gets its
+    /// `remove()` tick (`removed`) and is dropped.
+    pub fn tick_carts(&mut self, carts: &[CartView], player_key: i32, player_pos: [f32; 3]) {
+        let gone: Vec<i32> = self.carts.keys().copied().filter(|k| !carts.iter().any(|c| c.key == *k)).collect();
+        for key in gone {
+            let mut st = self.carts.remove(&key).unwrap_or_default();
+            let view = CartView { key, pos: [0.0; 3], velocity: (0.0, 0.0), removed: true, riding: false, player_key, player_pos };
+            st.tick(self, &view);
+        }
+        for c in carts {
+            let mut st = self.carts.remove(&c.key).unwrap_or_default();
+            st.tick(self, c);
+            self.carts.insert(c.key, st);
+        }
+    }
+}
+
 static ENGINE: Mutex<Option<SoundEngine>> = Mutex::new(None);
 
 /// Starts the engine (once): the real output when a device opens, else a silent one that still logs.
@@ -428,6 +701,14 @@ pub fn with<R>(f: impl FnOnce(&mut SoundEngine) -> R) -> Option<R> {
 /// The GUI click of a button (`soundEngine.play("random.click", 1.0F, 1.0F)`).
 pub fn click() {
     with(|e| e.play_gui("random.click", 1.0, 1.0));
+}
+
+/// `Minecraft.setWorld`: `soundEngine.playRecord(null, 0, 0, 0)` (a jukebox stops) and `soundEngine.stop()` (the looping sources).
+pub fn world_changed() {
+    with(|e| {
+        e.play_record(None, 0.0, 0.0, 0.0);
+        e.stop_loops();
+    });
 }
 
 /// The sliders of the options (read each tick, as `GameOptions.set` calls `volumeChanged`).
@@ -570,4 +851,82 @@ mod tests {
         e.play_record(None, 0.0, 0.0, 0.0);
         assert!(!e.out.playing(Kind::Record));
     }
+
+    fn cart(key: i32, speed: f64, riding: bool) -> CartView {
+        CartView { key, pos: [1.0, 2.0, 3.0], velocity: (speed, 0.0), removed: false, riding, player_key: 99, player_pos: [1.0, 2.0, 3.0] }
+    }
+
+    fn carts_engine() -> SoundEngine {
+        engine(&["sound/minecart/base.ogg", "sound/minecart/inside.ogg"])
+    }
+
+    /// One game tick of the carts, as the game runs it.
+    fn cart_tick(e: &mut SoundEngine, carts: &[CartView]) {
+        e.advance_tick();
+        e.tick_carts(carts, 99, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_minecart_starts_rolling_in_the_second_tick_it_moves_and_stops_when_it_stands() {
+        let mut e = carts_engine();
+        cart_tick(&mut e, &[cart(5, 0.2, false)]);
+        assert!(e.log.is_empty(), "the first tick only marks it stopped");
+        cart_tick(&mut e, &[cart(5, 0.2, false)]);
+        // velocity 0.2: 0.2 / 4 = 0.05, doubled 0.1, times 0.7 = 0.07; the pitch is 0.0025 a tick from 0 (the source clamps it to 0.5)
+        assert_eq!(e.log.len(), 1, "the second tick starts the source");
+        let p = &e.log[0];
+        assert_eq!(p.name, "minecart.base");
+        assert!((p.volume - 0.07).abs() < 1.0e-6 && p.pitch == 0.5, "{p:?}");
+        assert!(!e.entity_playing(5), "(a source started in this tick does not play yet: paulscode starts it on its own thread)");
+        cart_tick(&mut e, &[cart(5, 0.2, false)]);
+        assert!(e.entity_playing(5));
+        for _ in 0..5 {
+            cart_tick(&mut e, &[cart(5, 0.2, false)]);
+        }
+        assert_eq!(e.log.len(), 1, "a source plays on, it is not started again");
+        cart_tick(&mut e, &[cart(5, 0.0, false)]);
+        assert!(!e.entity_playing(5), "standing still: silent");
+        // and rolling again starts it again
+        for _ in 0..3 {
+            cart_tick(&mut e, &[cart(5, 1.0, false)]);
+        }
+        assert_eq!(e.log.len(), 2);
+        assert!((e.log[1].volume - 0.35).abs() < 1.0e-6, "1 / 4 = 0.25, doubled 0.5, times 0.7: {}", e.log[1].volume);
+    }
+
+    #[test]
+    fn the_rider_hears_the_inside_source_and_a_removed_cart_goes_quiet() {
+        let mut e = carts_engine();
+        for _ in 0..3 {
+            cart_tick(&mut e, &[cart(5, 4.0, true)]);
+        }
+        let names: Vec<_> = e.log.iter().map(|p| (p.name.as_str(), p.volume, p.pitch)).collect();
+        // at 4 blocks a tick: outside 0.7, inside 0.75 (at pitch 1)
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(names[0].0, "minecart.base");
+        assert!((names[0].1 - 0.7).abs() < 1.0e-6);
+        assert_eq!((names[1].0, names[1].2), ("minecart.inside", 1.0));
+        assert!((names[1].1 - 0.75).abs() < 1.0e-6);
+        cart_tick(&mut e, &[cart(5, 4.0, true)]);
+        assert!(e.entity_playing(5) && e.entity_playing(99));
+        // getting off: the inside source stops
+        cart_tick(&mut e, &[cart(5, 4.0, false)]);
+        assert!(e.entity_playing(5) && !e.entity_playing(99));
+        // the cart is gone from the world: its `remove()` tick silences it
+        cart_tick(&mut e, &[]);
+        assert!(!e.entity_playing(5));
+        assert!(e.carts.is_empty());
+    }
+
+    #[test]
+    fn leaving_a_world_stops_the_loops() {
+        let mut e = carts_engine();
+        for _ in 0..4 {
+            cart_tick(&mut e, &[cart(5, 2.0, false)]);
+        }
+        assert!(e.entity_playing(5));
+        e.stop_loops();
+        assert!(!e.entity_playing(5) && e.carts.is_empty());
+    }
 }
+

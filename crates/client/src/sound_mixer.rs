@@ -29,6 +29,8 @@ pub fn decode_ogg(bytes: &[u8]) -> Result<Decoded, String> {
 }
 
 struct Voice {
+    /// A looping source of an entity: its key, and it starts over at its end.
+    key: Option<i32>,
     kind: Kind,
     data: Arc<Decoded>,
     /// The position in source frames.
@@ -43,6 +45,8 @@ struct State {
     listener: Listener,
     /// Streams being decoded (they are "playing" for the music timer).
     pending: [bool; 3],
+    /// `SoundEngine.pause()`: the looping sources hold still.
+    loops_paused: bool,
 }
 
 /// The shared mixer: the audio callback and the game thread both reach it.
@@ -82,13 +86,19 @@ fn kind_index(k: Kind) -> usize {
 
 impl Mixer {
     fn new(rate: u32) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3] }), rate })
+        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], loops_paused: false }), rate })
     }
 
     fn add(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
         let mut s = self.state.lock().unwrap();
         s.pending[kind_index(kind)] = false;
-        s.voices.push(Voice { kind, data, pos: 0.0, pitch, gain, spatial });
+        s.voices.push(Voice { key: None, kind, data, pos: 0.0, pitch, gain, spatial });
+    }
+
+    fn add_loop(&self, key: i32, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
+        let mut s = self.state.lock().unwrap();
+        s.voices.retain(|v| v.key != Some(key));
+        s.voices.push(Voice { key: Some(key), kind: Kind::Sfx, data, pos: 0.0, pitch, gain, spatial });
     }
 
     /// Mixes `frames` stereo frames into `out` (interleaved L R).
@@ -98,7 +108,11 @@ impl Mixer {
         let st = &mut *s;
         let l = st.listener;
         let dev = self.rate as f64;
+        let loops_paused = st.loops_paused;
         st.voices.retain_mut(|v| {
+            if v.key.is_some() && loops_paused {
+                return true;
+            }
             let (gl, gr) = match v.spatial {
                 Some((p, range)) => {
                     let rel = [p[0] - l.pos[0], p[1] - l.pos[1], p[2] - l.pos[2]];
@@ -115,6 +129,9 @@ impl Mixer {
             let spatial = v.spatial.is_some();
             #[allow(clippy::chunks_exact_to_as_chunks)]
             for f in out.chunks_exact_mut(2) {
+                if v.key.is_some() && frames > 1 && v.pos >= (frames - 1) as f64 {
+                    v.pos -= (frames - 1) as f64;
+                }
                 let i = v.pos as usize;
                 if i + 1 >= frames {
                     return false;
@@ -280,7 +297,58 @@ impl Output for MixerOutput {
     }
 
     fn sfx_voices(&self) -> usize {
-        self.mixer.state.lock().unwrap().voices.iter().filter(|v| v.kind == Kind::Sfx).count()
+        self.mixer.state.lock().unwrap().voices.iter().filter(|v| v.kind == Kind::Sfx && v.key.is_none()).count()
+    }
+
+    fn play_loop(&mut self, key: i32, v: NewVoice) {
+        let path = self.root.join(&v.file);
+        let data = match self.cache.get(&path) {
+            Some(d) => d.clone(),
+            None => match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| decode_ogg(&b)) {
+                Ok(d) => {
+                    let d = Arc::new(d);
+                    self.cache.insert(path, d.clone());
+                    d
+                }
+                Err(e) => {
+                    eprintln!("sound {}: {e}", v.file);
+                    return;
+                }
+            },
+        };
+        self.mixer.add_loop(key, data, v.pitch, v.gain, v.spatial);
+    }
+
+    fn loop_playing(&self, key: i32) -> bool {
+        self.mixer.state.lock().unwrap().voices.iter().any(|v| v.key == Some(key))
+    }
+
+    fn stop_loop(&mut self, key: i32) {
+        self.mixer.state.lock().unwrap().voices.retain(|v| v.key != Some(key));
+    }
+
+    fn set_loop_gain(&mut self, key: i32, gain: f32) {
+        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key)) {
+            v.gain = gain;
+        }
+    }
+
+    fn set_loop_pitch(&mut self, key: i32, pitch: f32) {
+        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key)) {
+            v.pitch = pitch;
+        }
+    }
+
+    fn set_loop_position(&mut self, key: i32, pos: [f32; 3]) {
+        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key)) {
+            if let Some((p, _)) = v.spatial.as_mut() {
+                *p = pos;
+            }
+        }
+    }
+
+    fn pause_loops(&mut self, paused: bool) {
+        self.mixer.state.lock().unwrap().loops_paused = paused;
     }
 }
 
@@ -320,6 +388,23 @@ mod tests {
         let mut out = vec![0.0f32; 2 * 30];
         m.fill(&mut out);
         assert!(m.state.lock().unwrap().voices.iter().all(|v| v.kind == Kind::Sfx));
+    }
+
+    #[test]
+    fn a_loop_goes_round_and_holds_still_while_paused() {
+        let m = Mixer::new(1000);
+        let d = Arc::new(Decoded { rate: 1000, channels: 1, data: vec![16384; 100] });
+        m.add_loop(7, d, 1.0, 1.0, None);
+        let mut out = vec![0.0f32; 2 * 250];
+        m.fill(&mut out);
+        assert!(m.state.lock().unwrap().voices.iter().any(|v| v.key == Some(7)), "250 frames of a 100 frame loop: still there");
+        assert!(out[2 * 240] > 0.4, "and still sounding at the end: {}", out[2 * 240]);
+        m.state.lock().unwrap().loops_paused = true;
+        let pos = m.state.lock().unwrap().voices[0].pos;
+        let mut out = vec![0.0f32; 2 * 30];
+        m.fill(&mut out);
+        assert_eq!(m.state.lock().unwrap().voices[0].pos, pos);
+        assert_eq!(out[0], 0.0);
     }
 
     /// The user's own click sound decodes (skipped without the game assets).

@@ -133,6 +133,10 @@ pub enum Event {
     Sound { name: String, x: f64, y: f64, z: f64, volume: f32, pitch: f32 },
     /// `handleParticle` (63): one particle of the packet (`ClientNetworkHandler.random` has scattered it).
     Particle { name: String, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64 },
+    /// `handleEntityEvent` (38) of the player's own entity (hurt, death, the item finished: `PlayerEntity.doEvent`).
+    SelfStatus(i8),
+    /// `handleGameEvent` 6: the player's arrow hit another player (`random.successful_hit`).
+    ArrowHit,
     /// `handleEntityEvent` (38) of an entity the client has: the status and where the entity's box is.
     Status { status: i8, x: f64, y: f64, z: f64, width: f32, height: f32 },
     /// `handleExplosion` (60): the blast, the cells it destroyed and the change of the player's own velocity.
@@ -498,6 +502,16 @@ impl Remote {
             38 => {
                 let p: EntityEvent = raw.parse();
                 self.entities.event(p.id, p.event);
+                if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
+                    ev.push(Event::SelfStatus(p.event));
+                }
+                // `ZombieEntity.doEvent(16)`: the cure starts, `playSound(x + 0.5, y + 0.5, z + 0.5, "mob.zombie.remedy", 1.0F + nextFloat(), nextFloat() * 0.7F + 0.3F, false)`
+                if let Some(r) = self.entities.map.get(&p.id).filter(|r| p.event == 16 && r.kind == "zombie") {
+                    let b = r.entity.base();
+                    let volume = 1.0f32 + self.random.next_float();
+                    let pitch = self.random.next_float() * 0.7f32 + 0.3f32;
+                    ev.push(Event::Sound { name: "mob.zombie.remedy".into(), x: b.x + 0.5, y: b.y + 0.5, z: b.z + 0.5, volume, pitch });
+                }
                 if let Some(r) = self.entities.map.get(&p.id) {
                     let b = r.entity.base();
                     ev.push(Event::Status { status: p.event, x: b.x, y: b.y, z: b.z, width: b.width, height: b.height });
@@ -585,6 +599,7 @@ impl Remote {
                     1 => ev.push(Event::Rain(true)),
                     2 => ev.push(Event::Rain(false)),
                     3 => ev.push(Event::GameMode(p.data)),
+                    6 => ev.push(Event::ArrowHit),
                     _ => {}
                 }
             }

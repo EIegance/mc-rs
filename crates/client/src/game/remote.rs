@@ -40,6 +40,9 @@ pub(super) struct RemoteGame {
     pub close_screen: bool,
     /// An item that is used for a while (food, a bow, a drink, a raised sword) was started: letting go of the button stops it.
     pub using: bool,
+    /// `PlayerEntity.itemInUse` / `itemUseTimer` of the client's own player: the selected slot and the timer of the item it
+    /// uses (food and drinks make their sounds while it runs; the server finishes it).
+    pub use_state: Option<(usize, i32)>,
     /// `--walk N` (scripted runs): ticks left of walking forward (jumping) without keys.
     pub script_walk: i32,
     /// The network id of the entity the player rides (`attach`, packet 39).
@@ -169,6 +172,7 @@ impl Game {
             told_windows: false,
             close_screen: false,
             using: false,
+            use_state: None,
             script_walk: 0,
             vehicle: None,
             goto: None,
@@ -524,7 +528,7 @@ impl Game {
             self.use_key_cooldown -= 1;
         }
         self.remote = Some(r);
-        if playing && ctx.mouse_right && self.use_key_cooldown == 0 && self.body.as_ref().is_some_and(|b| b.item_in_use.is_none()) {
+        if playing && ctx.mouse_right && self.use_key_cooldown == 0 && self.body.as_ref().is_some_and(|b| b.item_in_use.is_none()) && self.remote.as_ref().is_some_and(|r| r.use_state.is_none()) {
             self.use_item();
         }
         let holding = playing && ctx.mouse_down && !self.is_dead();
@@ -541,6 +545,7 @@ impl Game {
         if !ctx.mouse_right {
             let slot = self.player.borrow().selected as i32;
             if let Some(r) = self.remote.as_mut() {
+                r.use_state = None;
                 if std::mem::take(&mut r.using) {
                     r.inter.stop_using(&mut r.net, slot);
                 }
@@ -649,9 +654,17 @@ impl Game {
         swap_inventory(&self.player, b);
         let walk = &mut self.walk;
         super::third_person::pose_before(b);
+        let y0 = b.base.y;
         let result = catch_unwind(AssertUnwindSafe(|| {
             let keys = if b.living.health <= 0.0 { WalkKeys::default() } else { *keys };
             walk.tick(w, b, &keys);
+            // the sounds of the client's own player (D213): the item it uses, and a landing (`Entity.checkFallDamage`)
+            if let Some((slot, mut timer)) = r.use_state {
+                r.use_state = if w.player_client_use_tick(b, slot, &mut timer) { Some((slot, timer)) } else { None };
+            }
+            if b.living.health > 0.0 {
+                w.player_client_check_fall(b, b.base.y - y0, b.base.on_ground);
+            }
         }));
         swap_inventory(&self.player, b);
         super::third_person::pose_after(b);
@@ -977,12 +990,37 @@ impl Game {
                 let camera = self.pos;
                 let rng = &self.drop_random;
                 crate::sound::with(|e| super::audio::play_event(e, camera, &heard, rng));
+                self.take_record_overlay();
                 if !global {
                     let colors = self.colors.clone();
                     if let Some(w) = self.world.as_mut() {
                         self.particles.settings.camera = self.pos;
                         self.particles.world_event(w, &colors, event, x, y, z, data);
                     }
+                }
+            }
+            Event::SelfStatus(status) => {
+                // `LivingEntity.doEvent` 2 / 3: the hurt / death sound; `PlayerEntity.doEvent` 9: `finishUsingItem` on the client
+                if let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) {
+                    match status {
+                        2 | 3 => w.player_client_hurt_sound(b),
+                        9 => {
+                            if let Some((slot, _)) = r.use_state.take() {
+                                swap_inventory(&self.player, b);
+                                w.player_client_finish_using(b, slot);
+                                swap_inventory(&self.player, b);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Event::ArrowHit => {
+                // `world.playSound(player.x, player.y + player.getEyeHeight(), player.z, "random.successful_hit", 0.18F, 0.45F, false)`
+                if let Some(b) = self.body.as_ref() {
+                    let (x, y, z) = (b.base.x, b.base.y + 0.12f32 as f64, b.base.z);
+                    let camera = self.pos;
+                    crate::sound::with(|e| e.client_play(camera, x, y, z, "random.successful_hit", 0.18, 0.45, false));
                 }
             }
             Event::Sound { name, x, y, z, volume, pitch } => {
@@ -1088,6 +1126,14 @@ impl Game {
                 if let Some(r) = self.remote.as_mut() {
                     r.inter.use_block(&mut r.net, slot, &held, h.x, h.y, h.z, h.face, (h.fx, h.fy, h.fz));
                 }
+                // the client's own `Block.use` of a wooden door, a trap door or a fence gate plays its world event 1003 for the
+                // player (the server sends it to the others only)
+                if block_uses && matches!(id, 64 | 96 | 107) {
+                    let ev = EntityEvent::WorldEvent { event: 1003, x: h.x, y: h.y, z: h.z, data: 0, except: None };
+                    let camera = self.pos;
+                    let rng = &self.drop_random;
+                    crate::sound::with(|e| super::audio::play_event(e, camera, &ev, rng));
+                }
                 if block_uses || placed {
                     in_air = false;
                     self.swing_arm();
@@ -1102,11 +1148,32 @@ impl Game {
                     || matches!(s.id, 261 | 267 | 268 | 272 | 276 | 283 | 335)
                     || (s.id == 373 && !mc_core::potion::is_splash(s.metadata))
             });
+            let start = held.as_ref().and_then(|s| self.start_using_timer(s));
             if let Some(r) = self.remote.as_mut() {
                 r.inter.use_item(&mut r.net, slot, &held);
                 r.using = timed;
+                // `Item.startUsing` on the client: `setItemInUse(stack, duration)` unless it is the stack in use already
+                if r.use_state.is_none() {
+                    r.use_state = start.map(|t| (slot as usize, t));
+                }
             }
             self.hand.on_item_used();
+        }
+    }
+
+    /// `Item.startUsing` of the held stack on the client's player: the timer of `setItemInUse` when it uses the item for a while
+    /// (food it can eat, a drink, a drawn bow, a raised sword), else none.
+    fn start_using_timer(&self, s: &ItemStack) -> Option<i32> {
+        let b = self.body.as_ref()?;
+        match s.id {
+            id if mc_core::world::mining::food(id).is_some() => {
+                let always = mc_core::world::mining::food(id).is_some_and(|f| f.4);
+                ((always || b.food_level < 20) && !b.abilities.invulnerable).then_some(32)
+            }
+            335 => Some(32),
+            373 if !mc_core::potion::is_splash(s.metadata) => Some(32),
+            261 | 267 | 268 | 272 | 276 | 283 => Some(72000),
+            _ => None,
         }
     }
 

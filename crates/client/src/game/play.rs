@@ -80,6 +80,7 @@ impl Game {
             "fly" => self.play_fly(arg),
             "anim" => self.play_anim(),
             "tnt" => self.play_tnt(),
+            "sound" => self.play_sound(arg),
             "d210" => self.play_d210(arg),
             "pause" => self.play_pause(arg),
             _ => {

@@ -595,6 +595,7 @@ impl App {
                 self.handle(Action::Open(Box::new(connect::disconnected_screen(&failure))), event_loop);
             }
             Action::QuitWorld => {
+                sound::world_changed();
                 self.game = None;
                 let ctx = self.ctx.as_mut().unwrap();
                 ctx.in_world = false;
@@ -624,6 +625,7 @@ impl App {
         ctx.chat.borrow_mut().clear();
         let mut g = game::Game::new(ctx, world);
         g.enter_remote(remote, info);
+        sound::world_changed();
         self.game = Some(g);
         self.clear_stack();
         self.stack.push(Box::new(connect::DownloadingTerrainScreen::new()));
@@ -632,6 +634,7 @@ impl App {
 
     /// `minecraft.setWorld(null)` for a game that ended by itself.
     fn leave_world(&mut self) {
+        sound::world_changed();
         self.game = None;
         if let Some(ctx) = self.ctx.as_mut() {
             ctx.in_world = false;
@@ -692,6 +695,7 @@ impl App {
                     g.perspective = s.extra.view;
                     g.set_scene_particles(s.particles.clone());
                 }
+                sound::world_changed();
                 self.game = Some(g);
                 self.resume();
                 // a scene's `inventory=<mouseX>:<mouseY>`: the survival inventory over the world, the mouse pinned
@@ -1081,6 +1085,18 @@ impl App {
                     g.player.borrow_mut().select(arg.parse().unwrap_or(0));
                 }
             }
+            // slotitem:ID: the hotbar slot that holds that item is selected (the items a server's `give` throws are picked up in any order)
+            "slotitem" => {
+                if let Some(g) = self.game.as_ref() {
+                    let id: i32 = arg.parse().unwrap_or(0);
+                    let mut p = g.player.borrow_mut();
+                    if let Some(i) = (0..9).find(|&i| p.inv.items[i].as_ref().is_some_and(|s| s.id == id)) {
+                        p.select(i);
+                    } else {
+                        eprintln!("[client] slotitem: no item {id} in the hotbar");
+                    }
+                }
+            }
             "look" => {
                 let n = nums(arg);
                 if let Some(g) = self.game.as_mut() {
@@ -1124,6 +1140,17 @@ impl App {
             "use" => {
                 if let Some(g) = self.game.as_mut() {
                     g.use_item();
+                }
+            }
+            // rightdown / rightup: the right mouse button is held / let go (eating, drinking, a drawn bow)
+            "rightdown" => {
+                if let Some(ctx) = self.ctx.as_mut() {
+                    ctx.mouse_right = true;
+                }
+            }
+            "rightup" => {
+                if let Some(ctx) = self.ctx.as_mut() {
+                    ctx.mouse_right = false;
                 }
             }
             "attack" => {
