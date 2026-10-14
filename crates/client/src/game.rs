@@ -3449,7 +3449,13 @@ impl Game {
             crate::entity_render::end();
             return;
         };
-        let culling = unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0;
+        // Face culling is on here: `render_world` enables it before the sky, and the only code between that and this
+        // call that switches it (the clouds, both paths) enables it again at its end; `render_pass` and the fog and
+        // lighting calls never touch it. `glIsEnabled` is a driver sync point (it waited for the terrain's draw calls:
+        // about 17 % of a flying frame, PERF.md round 3), so the state is no longer queried. Debug builds still check.
+        let culling = true;
+        #[cfg(debug_assertions)]
+        debug_assert!(unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0, "render_entities: face culling should be on");
         crate::entity_render::begin();
         // a server game: the entities the server told about (interpolated between its packets)
         if let Some(r) = self.remote.as_ref() {
