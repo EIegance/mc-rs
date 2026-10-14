@@ -4,56 +4,91 @@ Refreshed 2026-10-13 by grep over `crates/mc-core/src`, `crates/mc-server/src` a
 
 Rates are judgement from 1.6.4 survival and multiplayer play, from reading the code only (no builds or tests run). Check any slice against the oracle before relying on it.
 
+## Top-40 classification (sweep 2026-10-13)
+
+Each of the first 40 unique sites (the 15 top-table rows, which hold 16 sites, plus the first 25 entries of the full list, one of which repeats `mining.rs:603`) is tagged with a class: **REACHABLE** (a player can hit it), **FALLBACK** (a defensive arm the ported paths never reach), or **GONE** (no longer panics as described). Sweep by reading code only: nothing was built, run or tested. Five cited lines have moved; the class cell gives the live line.
+
+Counts: REACHABLE 28, FALLBACK 11, GONE 1.
+
+Claim check: the spawn of **wolf, horse and mushroom cow** is ported (`spawner.rs:253-255`, `mobs.rs:2066-2067`); the cited spawner panic (`spawner.rs:274`) now only catches names no spawn table produces (FALLBACK).
+
+REACHABLE, most likely to be hit first:
+1. `explosion.rs:302` - a creeper or TNT blast hurts a zombie, skeleton, animal or bat.
+2. `mining.rs:22` - breaking a cake, piston head, skull or dragon egg (`props()` panics; if `props()` runs on break).
+3. `mining.rs:603` - right-clicking stairs, a piston, redstone ore, trapped chest, daylight sensor or command block (no arm in `block_use`; the client calls it at `game.rs:2259`).
+4. `combat.rs:271` - right-clicking a sheep while holding dye.
+5. `combat.rs:221` - right-clicking a mob while holding a lead or name tag.
+6. `explosion.rs:748` (was 736) - a blast ray through a ladder, lever, sign, button, piston, pressure plate, carpet or skull.
+7. `drops.rs:178` - breaking a hopper, dropper, stained glass, jukebox, fence gate, enchanting table, trapped chest, weighted plate or daylight sensor.
+8. `mining.rs:1305` - server right-click on a block with a non-block item (bucket, food, furnace minecart); `interact.rs:659-666` has no item gate in the lines read.
+9. `projectiles.rs:617` (was 603) - a player's arrow hitting a player (PvP).
+10. `combat.rs:112` - a player hitting a player (PvP).
+11. `hazards.rs:312` and `mobs.rs:1064` (was 1061) - a player or mob falling onto farmland.
+12. `beds.rs:196` and `beds.rs:225` - using or sleeping in a bed in the Nether.
+13. `mining.rs:70`, `mining.rs:234`, `mining.rs:985` - an enchanted or named tool mined with, armour with tags equipped, a named furnace placed.
+14. `mc-server/src/lib.rs:466` - a player disconnects while riding a boat, minecart or pig.
+15. `block_entities.rs:132` - breaking a chest, furnace, dispenser or hopper that holds a stack with tags.
+16. `chests.rs:210` - a chest touching chests on three sides.
+17. `items.rs:46` - an item carried into an end portal in the overworld.
+18. `beacon.rs:100` - a beacon's jump boost.
+19. `beds.rs:226` - sleeping while riding.
+20. `hazards.rs:102` - a player killed by a player's TNT (melee PvP crashes first at `combat.rs:112`).
+21. `block_entities.rs:204` - breaking an owned player skull (needs `/give`).
+22. `liquid.rs:172` - neighbour update of a command block (op-placed only).
+23. `beds.rs:94`, `hanging.rs:184` - adventure-mode placement (adventure mode only).
+
+Outside the 40, seen while reading and not classified: `mining.rs:1050`, `:1056`, `:1073`, `:1075` (named chest, dispenser, hopper, brewing stand placed); `interact.rs:654` (`creative placement is not ported`, reached for any creative block placement that the use does not take); `projectiles.rs:612` (an arrow with no shooter hitting a mob; dispenser arrows may hit this).
+
 ## Top 15 most likely to be hit
 
-| # | Site (file:line) | What panics | Likely rate in survival / multiplayer |
-|---|---|---|---|
-| 1 | `crates/mc-core/src/world/spawner.rs:274` | natural spawn of wolf, horse or mushroom cow (forest, plains, mushroom biomes) | minutes |
-| 2 | `crates/mc-core/src/world/mobs.rs:2065` | chunk population of wolves, horses or mushroom cows on new chunks (server sets `populate_entities`) | minutes |
-| 3 | `crates/mc-core/src/world/combat.rs:112` | a player attacking a player (PvP) | minutes (multiplayer) |
-| 4 | `crates/mc-core/src/world/hazards.rs:102` | a player killed by a player | minutes (multiplayer) |
-| 5 | `crates/mc-core/src/world/projectiles.rs:603` | an arrow shot by a player hitting a player | minutes (multiplayer) |
-| 6 | `crates/mc-core/src/world/combat.rs:271` | dyeing a sheep with a dye item | minutes |
-| 7 | `crates/mc-core/src/world/combat.rs:221` | a lead or name tag used on a mob | minutes |
-| 8 | `crates/mc-core/src/world/mining.rs:603` | right-clicking a block class in `USABLE` with no own arm (stairs, fences, piston, TNT, enchanting table, ...) | minutes (check each class: some return false in vanilla) |
-| 9 | `crates/mc-core/src/world/mining.rs:1305` | placing a non-block item on a block on the server (flint and steel, buckets, hoes, seeds) | minutes |
-| 10 | `crates/mc-core/src/world/explosion.rs:302` | a creeper or TNT explosion hurting a zombie, skeleton, animal or other mob | minutes |
-| 11 | `crates/mc-core/src/world/explosion.rs:736` | an explosion ray passing through a block class with no arm | minutes (which classes: check) |
-| 12 | `crates/mc-server/src/lib.rs:466` | a player disconnecting while riding a boat, minecart or pig | hours (multiplayer) |
-| 13 | `crates/mc-core/src/world/vehicles.rs:1012` | placing a minecart item other than the plain minecart (chest, furnace, ...) | hours |
-| 14 | `crates/mc-core/src/world/hazards.rs:312` and `crates/mc-core/src/world/mobs.rs:1061` | a player or mob falling onto farmland (trampling) | hours (farming) |
-| 15 | `crates/mc-core/src/world/combat.rs:416` | a monster attacking a kind outside its list | hours |
+| # | Site (file:line) | What panics | Likely rate in survival / multiplayer | class |
+|---|---|---|---|---|
+| 1 | `crates/mc-core/src/world/spawner.rs:274` | natural spawn of wolf, horse or mushroom cow (forest, plains, mushroom biomes) | minutes | FALLBACK (wolf, horse, mushroom ported at spawner.rs:253-255; this arm only sees unlisted names) |
+| 2 | `crates/mc-core/src/world/mobs.rs:2065` | chunk population of wolves, horses or mushroom cows on new chunks (server sets `populate_entities`) | minutes | GONE (cited arm now succeeds at 2065; residual panic at mobs.rs:2068 is FALLBACK) |
+| 3 | `crates/mc-core/src/world/combat.rs:112` | a player attacking a player (PvP) | minutes (multiplayer) | REACHABLE |
+| 4 | `crates/mc-core/src/world/hazards.rs:102` | a player killed by a player | minutes (multiplayer) | REACHABLE (melee PvP crashes first) |
+| 5 | `crates/mc-core/src/world/projectiles.rs:603` | an arrow shot by a player hitting a player | minutes (multiplayer) | REACHABLE (panic now projectiles.rs:617) |
+| 6 | `crates/mc-core/src/world/combat.rs:271` | dyeing a sheep with a dye item | minutes | REACHABLE |
+| 7 | `crates/mc-core/src/world/combat.rs:221` | a lead or name tag used on a mob | minutes | REACHABLE |
+| 8 | `crates/mc-core/src/world/mining.rs:603` | right-clicking a block class in `USABLE` with no own arm (stairs, fences, piston, TNT, enchanting table, ...) | minutes (check each class: some return false in vanilla) | REACHABLE |
+| 9 | `crates/mc-core/src/world/mining.rs:1305` | placing a non-block item on a block on the server (flint and steel, buckets, hoes, seeds) | minutes | REACHABLE |
+| 10 | `crates/mc-core/src/world/explosion.rs:302` | a creeper or TNT explosion hurting a zombie, skeleton, animal or other mob | minutes | REACHABLE |
+| 11 | `crates/mc-core/src/world/explosion.rs:736` | an explosion ray passing through a block class with no arm | minutes (which classes: check) | REACHABLE (panic now explosion.rs:748) |
+| 12 | `crates/mc-server/src/lib.rs:466` | a player disconnecting while riding a boat, minecart or pig | hours (multiplayer) | REACHABLE |
+| 13 | `crates/mc-core/src/world/vehicles.rs:1012` | placing a minecart item other than the plain minecart (chest, furnace, ...) | hours | FALLBACK (only 328 and 342 are routed here; furnace minecart 343 hits mining.rs:1305) |
+| 14 | `crates/mc-core/src/world/hazards.rs:312` and `crates/mc-core/src/world/mobs.rs:1061` | a player or mob falling onto farmland (trampling) | hours (farming) | REACHABLE (hazards.rs:312; mobs.rs:1064 now) |
+| 15 | `crates/mc-core/src/world/combat.rs:416` | a monster attacking a kind outside its list | hours | FALLBACK (monsters only target Player or PathMob) |
 
 
 ## Full list by subsystem
 
 ### Blocks, mining, placement and world ticks (54)
 
-- `crates/mc-core/src/world/beacon.rs:100` - a beacon's jump boost is not ported
-- `crates/mc-core/src/world/beds.rs:94` - adventure-mode placement is not ported
-- `crates/mc-core/src/world/beds.rs:196` - using a bed outside the overworld is not ported
-- `crates/mc-core/src/world/beds.rs:225` - sleeping outside the overworld is not ported
-- `crates/mc-core/src/world/beds.rs:226` - sleeping while riding is not ported
-- `crates/mc-core/src/world/block_entities.rs:39` - setting a block entity while block entities tick is not ported
-- `crates/mc-core/src/world/block_entities.rs:132` - a container's stack with tags scattering is not ported
-- `crates/mc-core/src/world/block_entities.rs:204` - a skull with an owner name (its tag on the dropped item) is not ported
-- `crates/mc-core/src/world/chests.rs:210` - a chest with chests on several sides (nested DoubleInventory) is not ported
-- `crates/mc-core/src/world/drops.rs:178` - dropItems of block {other} not ported yet
-- `crates/mc-core/src/world/hanging.rs:184` - adventure-mode placement is not ported
-- `crates/mc-core/src/world/items.rs:46` - an item entering the End is not ported
-- `crates/mc-core/src/world/liquid.rs:172` - neighborChanged of block {other} not ported yet
-- `crates/mc-core/src/world/liquid.rs:318` - tick of block {other} not ported yet
-- `crates/mc-core/src/world/mining.rs:22` - mining a {} is not ported
-- `crates/mc-core/src/world/mining.rs:70` - enchanted tools are not ported
-- `crates/mc-core/src/world/mining.rs:234` - equipping armour with tags is not ported
-- `crates/mc-core/src/world/mining.rs:279` - mining a TripwireBlock without its player is not ported (beforeMinedByPlayer reads the held item)
-- `crates/mc-core/src/world/mining.rs:514` - a brewing stand over {other:?} is not ported
-- `crates/mc-core/src/world/mining.rs:552` - NullPointerException / ClassCastException: an enchanting table over {other:?} is not ported
-- `crates/mc-core/src/world/mining.rs:565` - a {} over {other:?} is not ported
-- `crates/mc-core/src/world/mining.rs:573` - a hopper over {other:?} is not ported
-- `crates/mc-core/src/world/mining.rs:588` - a beacon over {other:?} is not ported
-- `crates/mc-core/src/world/mining.rs:603` - using a {} is not ported
-- `crates/mc-core/src/world/mining.rs:985` - a named furnace is not ported
+- `crates/mc-core/src/world/beacon.rs:100` - a beacon's jump boost is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/beds.rs:94` - adventure-mode placement is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/beds.rs:196` - using a bed outside the overworld is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/beds.rs:225` - sleeping outside the overworld is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/beds.rs:226` - sleeping while riding is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/block_entities.rs:39` - setting a block entity while block entities tick is not ported **[FALLBACK]**
+- `crates/mc-core/src/world/block_entities.rs:132` - a container's stack with tags scattering is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/block_entities.rs:204` - a skull with an owner name (its tag on the dropped item) is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/chests.rs:210` - a chest with chests on several sides (nested DoubleInventory) is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/drops.rs:178` - dropItems of block {other} not ported yet **[REACHABLE]**
+- `crates/mc-core/src/world/hanging.rs:184` - adventure-mode placement is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/items.rs:46` - an item entering the End is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/liquid.rs:172` - neighborChanged of block {other} not ported yet **[REACHABLE]**
+- `crates/mc-core/src/world/liquid.rs:318` - tick of block {other} not ported yet **[FALLBACK]**
+- `crates/mc-core/src/world/mining.rs:22` - mining a {} is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/mining.rs:70` - enchanted tools are not ported **[REACHABLE]**
+- `crates/mc-core/src/world/mining.rs:234` - equipping armour with tags is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/mining.rs:279` - mining a TripwireBlock without its player is not ported (beforeMinedByPlayer reads the held item) **[FALLBACK]**
+- `crates/mc-core/src/world/mining.rs:514` - a brewing stand over {other:?} is not ported **[FALLBACK]**
+- `crates/mc-core/src/world/mining.rs:552` - NullPointerException / ClassCastException: an enchanting table over {other:?} is not ported **[FALLBACK]**
+- `crates/mc-core/src/world/mining.rs:565` - a {} over {other:?} is not ported **[FALLBACK]**
+- `crates/mc-core/src/world/mining.rs:573` - a hopper over {other:?} is not ported **[FALLBACK]**
+- `crates/mc-core/src/world/mining.rs:588` - a beacon over {other:?} is not ported **[FALLBACK]**
+- `crates/mc-core/src/world/mining.rs:603` - using a {} is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/mining.rs:985` - a named furnace is not ported **[REACHABLE]**
 - `crates/mc-core/src/world/mining.rs:1050` - a named chest is not ported
 - `crates/mc-core/src/world/mining.rs:1056` - a named dispenser is not ported
 - `crates/mc-core/src/world/mining.rs:1073` - a named hopper is not ported
