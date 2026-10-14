@@ -1002,6 +1002,68 @@ mod tests {
         assert_eq!(hotbar(&s, 1), None, "a shift click on the hotbar deletes the stack");
     }
 
+    fn creative_packets(s: &CreativeScreen) -> Vec<(i32, Option<(i32, i32)>)> {
+        s.player
+            .borrow()
+            .net_out
+            .iter()
+            .filter_map(|o| match o {
+                crate::player::NetOut::Creative { slot, item } => Some((*slot, item.as_ref().map(|i| (i.id, i.size)))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// In a server game the creative screen tells the server with `CreativeMenuSlotPacket`s (`addItemToCreativeMenu`): the hotbar slot
+    /// clicked (menu slot 45 + k is player slot 36 + k), a thrown stack as slot -1, the slots the player's own menu changed.
+    #[test]
+    fn a_server_game_sends_the_creative_slots() {
+        let mut s = screen();
+        s.player.borrow_mut().net = true;
+        s.player.borrow_mut().inv.items.iter_mut().for_each(|x| *x = None);
+        // opening: the listener is told every slot (nothing is there yet)
+        s.player.borrow_mut().creative_attach();
+        assert!(creative_packets(&s).is_empty());
+        s.click_slot(Some(1), 1, 0, 1);
+        s.click_slot(Some(46), 46, 0, 0);
+        assert_eq!(creative_packets(&s), vec![(37, Some((2, 64)))], "the stack went to hotbar slot 1 (player slot 37)");
+        s.click_slot(Some(2), 2, 0, 1);
+        s.click_slot(None, -999, 0, 0);
+        assert_eq!(creative_packets(&s).last(), Some(&(-1, Some((3, 64)))), "a thrown stack is slot -1");
+        // a drag over the hotbar ends with the nine slots
+        s.player.borrow_mut().inv.cursor = Some(ItemStack::new(1, 64, 0));
+        let before = creative_packets(&s).len();
+        s.click_slot(None, -999, pack_click_data(0, 0), 5);
+        for i in 48..51 {
+            s.click_slot(Some(i), i as i32, pack_click_data(1, 0), 5);
+        }
+        s.click_slot(None, -999, pack_click_data(2, 0), 5);
+        let sent = creative_packets(&s);
+        assert_eq!(sent.len() - before, 9 + 3, "the three hotbar slots dragged over, then all nine at the end of the drag");
+        assert_eq!(sent[sent.len() - 9..].iter().map(|p| p.0).collect::<Vec<_>>(), (36..45).collect::<Vec<_>>());
+    }
+
+    /// The listener only sends what changed since it last told the server.
+    #[test]
+    fn the_creative_listener_sends_changed_slots_once() {
+        let player = Rc::new(RefCell::new(SandboxPlayer::new()));
+        let mut p = player.borrow_mut();
+        p.net = true;
+        p.inv.items.iter_mut().for_each(|x| *x = None);
+        p.inv.items[0] = Some(ItemStack::new(4, 8, 0));
+        p.creative_attach();
+        p.creative_update_listeners();
+        let sent: Vec<_> = p.net_out.iter().map(|o| format!("{o:?}")).collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        p.inv.items[0].as_mut().unwrap().size = 9;
+        p.creative_update_listeners();
+        assert_eq!(p.net_out.len(), 2, "a changed size is sent again");
+        p.creative_detach();
+        p.inv.items[0] = None;
+        p.creative_update_listeners();
+        assert_eq!(p.net_out.len(), 2, "no listener, no packet");
+    }
+
     #[test]
     fn dragging_over_the_hotbar_splits_the_cursor() {
         let mut s = screen();

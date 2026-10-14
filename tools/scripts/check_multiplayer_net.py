@@ -554,6 +554,29 @@ def scenario_horse(run):
     run.check(refused == 0, f"horse: the server refused {refused} clicks")
 
 
+def scenario_horseride(run):
+    """The inventory key on a horse (`hasRidingInventory`): the player mounts the tame, saddled horse of the world with a use, and the
+    inventory key asks the server for the horse's window (`PlayerMovementActionPacket(7)`), which opens with the saddle."""
+    name = "McRiderH"
+    steps = [
+        "wait:1", "wait:10", "goto:horse", "wait:10", "use", "untilride", "wait:10", "dump:riding",
+        "inv", "untilopen", "wait:15", "dump:window", "esc", "wait:10", "dump:end", "quit",
+    ]
+    a = run.spawn(name, "|".join(steps), "horseride-a.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    text = run.finish(a, timeout=150)
+    d = dumps(text)
+    ok = {"riding", "window", "end"} <= set(d)
+    run.check(ok, "horseride: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    horse = d["riding"]["table"].get("horse", [None])[0]
+    run.check(horse is not None and horse[0] == d["riding"]["ride"], f"horseride: the player rides the horse ({d['riding']['ride']}, {horse})")
+    run.check(d["window"]["kind"] == "Horse" and d["window"]["open"].get("0") == "329*1@0", f"horseride: the inventory key opened the horse's window ({d['window']['kind']}, saddle {d['window']['open'].get('0')})")
+    run.check(d["end"]["open_id"] is None and d["end"]["ride"] == d["riding"]["ride"], "horseride: the window closed and the player still rides")
+
+
 def scenario_menus(run):
     """The survival inventory over the network: the clicks of every mode that needs only the player's own window, the crafting grid
     and its result, then the server's own idea of the result (a second session)."""
@@ -835,10 +858,10 @@ def scenario_ridequit(run):
         run.check(again["ride"] != -1 and any(c[0] == again["ride"] for c in carts), "ridequit: the saved `Riding` cart is read back and the player rides it")
 
 
-SCENARIOS = {"trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
+SCENARIOS = {"horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
              "ridequit": scenario_ridequit, "pvp": scenario_pvp}
 ORIGINAL_ONLY = {"pvp"}
-WORLD_OF = {"horse": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
+WORLD_OF = {"horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
 
 
 def main() -> int:

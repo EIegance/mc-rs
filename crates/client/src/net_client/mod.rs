@@ -817,3 +817,32 @@ impl Drop for Remote {
         self.disconnect();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `TradeOffers.serialize` of the server read back by `TradeOffers.deserialize`: the window id, the payments and result, the second
+    /// payment when there is one, and a used-up offer.
+    #[test]
+    fn trade_offers_read_back() {
+        let mut out = mc_net::Out::new();
+        out.int(7);
+        out.byte(2);
+        let item = |id, n| Some(entities::net_item(&ItemStack::new(id, n, 0)));
+        out.item(&item(4, 8)).unwrap();
+        out.item(&item(388, 1)).unwrap();
+        out.boolean(false);
+        out.boolean(false);
+        out.item(&item(280, 2)).unwrap();
+        out.item(&item(264, 1)).unwrap();
+        out.boolean(true);
+        out.item(&item(263, 1)).unwrap();
+        out.boolean(true);
+        let (window, offers) = parse_offers(&mut mc_net::In::new(&out.buf)).unwrap();
+        assert_eq!(window, 7);
+        assert_eq!(offers.len(), 2);
+        assert_eq!((offers[0].primary.id, offers[0].primary.size, offers[0].result.id, offers[0].secondary.is_none(), offers[0].is_disabled()), (4, 8, 388, true, false));
+        assert_eq!((offers[1].secondary.as_ref().map(|s| s.id), offers[1].is_disabled()), (Some(263), true));
+    }
+}
