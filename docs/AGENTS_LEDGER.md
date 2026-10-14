@@ -15,10 +15,11 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight
 | slice | agent | branch | state |
 |---|---|---|---|
-| D184 dye / leads / explosions hurting mobs | Sonnet | worktree-agent-abc7a07cda5e5b327 (from a8bcd600 WIP 753e3f6) | running (relaunched) |
-| D187 block use / mining / enchanted tools / drops | Sonnet | worktree-agent-a5a91bb9f41f58404 (from a6835e98 WIP 6055401) | running (relaunched) |
-| D179 part 3: multiplayer vs the original server, containers, attack, riding | Sonnet | worktree-agent-aa16b235288276309 (from a2964cac WIP edab93e) | running (relaunched) |
-| Soak test: long natural-world divergence hunt | Fable | worktree-agent-ab6995e7d8bcd1523 (WIP 2327ab0) | relaunched as a new agent (from WIP 2327ab0), deadline 10:55 UTC |
+worktree-agent-abc7a07cda5e5b327 (WIP 4ca080d) | interrupted again by the user, waiting for the go-ahead to relaunch |
+worktree-agent-a5a91bb9f41f58404 (62d41bc, 11 commits) | interrupted again by the user, waiting for the go-ahead to relaunch |
+worktree-agent-aa16b235288276309 (6bf98d9, 8 commits) | interrupted again by the user, waiting for the go-ahead to relaunch |
+worktree-agent-aa3c037535fbd797b (WIP 7f9bf0d) | interrupted again by the user, waiting for the go-ahead to relaunch |
+| Performance round 2: core hasher / chunk window, deterministic multithreaded + async generation and loading (feature flag), client optimizations with pixel parity | Opus | (new worktree) | running |
 
 ## Parked
 | slice | branch | note |
