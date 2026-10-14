@@ -1,0 +1,2 @@
+{"worldstormsoak": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 4000 stormsoak", "boot": true,
+                    "heap": "4G", "uuid": true, "stream": true, "gzip": true, "spawn-animals": "true", "spawn-monsters": "true"}}
