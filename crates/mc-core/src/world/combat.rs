@@ -550,8 +550,9 @@ impl World {
             }
             other => panic!("a monster attacking {other:?} is not ported"),
         };
-        if kind == MobKind::Zombie && hit && l.equipment[0].is_none() && e.on_fire_timer > 0 && l.random.next_float() < self.difficulty as f32 * 0.3f32 {
-            panic!("a burning zombie setting its target on fire is not ported");
+        // ZombieEntity.tryDamage: `isOnFire()` (the timer or the synced flag; a zombie is never fire-immune)
+        if kind == MobKind::Zombie && hit && l.equipment[0].is_none() && (e.on_fire_timer > 0 || e.fire_flag) && l.random.next_float() < self.difficulty as f32 * 0.3f32 {
+            self.entity_set_on_fire_for(target, 2 * self.difficulty);
         }
         hit
     }

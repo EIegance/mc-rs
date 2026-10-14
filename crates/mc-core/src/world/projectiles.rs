@@ -56,7 +56,10 @@ impl World {
             t.in_water = false;
         }
         if t.base.on_fire_timer > 0 {
-            // takeDamage(ON_FIRE) does nothing to a throwable
+            if t.base.on_fire_timer % 20 == 0 {
+                // takeDamage(ON_FIRE, 1): Entity.takeDamage only marks it damaged (a velocity packet follows)
+                t.base.damaged |= !t.base.invulnerable;
+            }
             t.base.on_fire_timer -= 1;
         }
         let s = t.base.shape;
@@ -69,7 +72,8 @@ impl World {
             s.max_z - 0.1f32 as f64,
         );
         if self.contains_material_pub(&lava_box, Material::Lava) {
-            // takeLavaDamage: setOnFireFor(15)
+            // takeLavaDamage: takeDamage(LAVA, 4) marks it damaged, setOnFireFor(15)
+            t.base.damaged |= !t.base.invulnerable;
             if t.base.on_fire_timer < 300 {
                 t.base.on_fire_timer = 300;
             }
@@ -502,7 +506,6 @@ impl World {
             if a.critical {
                 dmg += a.random.next_int_bounded(dmg / 2 + 2);
             }
-            assert!(a.base.on_fire_timer <= 0, "a burning arrow hitting an entity is not ported");
             if self.arrow_damage_entity(a, hid, dmg as f32) {
                 // (stuck arrows, the shooter's thorns check: done) the shooter's hit-a-player packet
                 if let (Some(s), Some(Entity::Player(_))) = (a.shooter, self.entity_map.get(&hid)) {
@@ -612,6 +615,11 @@ impl World {
         // positions - and the hurt copy replaces it)
         let hit_player = matches!(self.entity_map.get(&hid), Some(Entity::Player(_) | Entity::Minecart(_) | Entity::Boat(_)));
         let Some(mut t) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return false };
+        // `if (this.isOnFire() && !(entity instanceof EndermanEntity)) entity.setOnFireFor(5)`, before the damage
+        // (`isOnFire`: the arrow is never fire-immune; the synced flag follows the timer)
+        if (a.base.on_fire_timer > 0 || a.base.fire_flag) && !matches!(&t, Entity::PathMob(m) if m.kind == crate::entity::MobKind::Enderman) {
+            Self::entity_set_on_fire_for_ent(&mut t, 5);
+        }
         let attacker = |w: &World| match a.shooter {
             Some(sid) => match w.entity_map.get(&sid) {
                 Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true },
@@ -626,6 +634,7 @@ impl World {
                 let took = self.player_take_damage(p, super::mining::PlayerDamage::Arrow { shooter: at.id, x: at.x, z: at.z, player: at.player }, amount);
                 if took {
                     p.living.stuck_arrows = ((p.living.stuck_arrows + 1) as i8) as i32;
+                    Self::arrow_punch(a, &mut p.base);
                     // ArrowEntity: ThornsEnchantment.applyDamageWildcard(shooter, target, the arrow's Random) after a hit
                     let (damage, worn) = self.arrow_thorns(a, p.base.id, (p.base.x, p.base.y, p.base.z), true, &p.inventory.armor, "");
                     self.thorns_wear(p, worn, damage.is_some());
@@ -640,6 +649,7 @@ impl World {
                     let took = self.pathmob_take_damage(m, at, amount);
                     if took {
                         m.living.stuck_arrows = ((m.living.stuck_arrows + 1) as i8) as i32;
+                        Self::arrow_punch(a, &mut m.base);
                         let (damage, worn) = self.arrow_thorns(a, m.base.id, (m.base.x, m.base.y, m.base.z), false, &m.living.equipment, super::hazards::path_mob_name(m));
                         self.thorns_wear_mob(&m.base, &mut m.living, worn, damage.is_some());
                     }
@@ -659,6 +669,7 @@ impl World {
                 let took = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, Some(at));
                 if took {
                     m.living.stuck_arrows = ((m.living.stuck_arrows + 1) as i8) as i32;
+                    Self::arrow_punch(a, &mut m.base);
                     let (damage, worn) = self.arrow_thorns(a, m.base.id, (m.base.x, m.base.y, m.base.z), false, &m.living.equipment, super::hazards::path_mob_name(m));
                     self.thorns_wear_mob(&m.base, &mut m.living, worn, damage.is_some());
                 }
@@ -670,6 +681,7 @@ impl World {
                 let took = Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), Some(at));
                 if took {
                     b.living.stuck_arrows = ((b.living.stuck_arrows + 1) as i8) as i32;
+                    Self::arrow_punch(a, &mut b.base);
                     let (damage, worn) = self.arrow_thorns(a, b.base.id, (b.base.x, b.base.y, b.base.z), false, &b.living.equipment, super::hazards::bat_name(b));
                     self.thorns_wear_mob(&b.base, &mut b.living, worn, damage.is_some());
                 }
@@ -697,6 +709,21 @@ impl World {
         };
         self.entity_map.insert(hid, t);
         took
+    }
+
+    /// `if (punchLevel > 0) { f = sqrt(vx * vx + vz * vz); if (f > 0) victim.addVelocity(vx * punch * 0.6F / f, 0.1, vz * punch * 0.6F / f) }`
+    /// for a living entity the arrow hurt.
+    fn arrow_punch(a: &crate::entity::ArrowEntity, victim: &mut EntityBase) {
+        if a.punch_level > 0 {
+            let f = (a.base.velocity_x * a.base.velocity_x + a.base.velocity_z * a.base.velocity_z).sqrt() as f32;
+            if f > 0.0f32 {
+                let pl = a.punch_level as f64;
+                victim.velocity_x += a.base.velocity_x * pl * 0.6f32 as f64 / f as f64;
+                victim.velocity_y += 0.1;
+                victim.velocity_z += a.base.velocity_z * pl * 0.6f32 as f64 / f as f64;
+                victim.velocity_dirty = true;
+            }
+        }
     }
 
     /// `ThornsEnchantment.applyDamageWildcard(shooter, victim, arrow.random)` after an arrow hurt a living entity (D197): the roll
@@ -832,11 +859,20 @@ impl World {
         // no enchantments, a custom name, changes nothing)
         let held = l.equipment[0].as_ref();
         let power = super::monsters::ench_level(held, 48);
-        assert!(super::monsters::ench_level(held, 49) == 0 && super::monsters::ench_level(held, 50) == 0, "a skeleton with a punch or flame bow is not ported");
+        let punch = super::monsters::ench_level(held, 49);
+        let flame = super::monsters::ench_level(held, 50);
         let g = l.random.next_gaussian();
         a.damage = (range * 2.0f32) as f64 + (g * 0.25 + (self.difficulty as f32 * 0.11f32) as f64);
         if power > 0 {
-            a.damage += power as f64 * 0.5 + 0.5;
+            // setDamage(getDamage() + power * 0.5 + 0.5): left to right
+            a.damage = a.damage + power as f64 * 0.5 + 0.5;
+        }
+        if punch > 0 {
+            a.punch_level = punch;
+        }
+        // (`|| getType() == 1`: a wither skeleton fights with a sword and never shoots)
+        if flame > 0 {
+            Self::arrow_set_on_fire_for(&mut a, 100);
         }
         let pitch = 1.0f32 / (l.random.next_float() * 0.4f32 + 0.8f32);
         self.living_sound(e, "random.bow", 1.0f32, pitch);
@@ -868,11 +904,21 @@ impl World {
         Self::player_clear_item_in_use(p);
     }
 
+    /// `arrow.setOnFireFor(seconds)`: the timer rises to `seconds * 20` (an arrow wears no armour).
+    fn arrow_set_on_fire_for(a: &mut crate::entity::ArrowEntity, seconds: i32) {
+        let ticks = seconds * 20;
+        if a.base.on_fire_timer < ticks {
+            a.base.on_fire_timer = ticks;
+        }
+    }
+
     /// `BowItem.stopUsing(stack, world, player, remainingUseTime)`.
     fn bow_stop_using(&mut self, p: &mut PlayerEntity, slot: usize, remaining: i32) {
-        assert!(p.inventory.items[slot].as_ref().expect("the bow").nbt.is_none(), "an enchanted bow is not ported");
+        // `creativeMode || EnchantmentHelper.getLevel(INFINITY, stack) > 0`
+        let held = p.inventory.items[slot].clone();
         let creative = p.abilities.creative_mode;
-        if !(creative || p.inventory.items.iter().any(|s| s.as_ref().is_some_and(|s| s.id == 262))) {
+        let free = creative || super::monsters::ench_level(held.as_ref(), 51) > 0;
+        if !(free || p.inventory.items.iter().any(|s| s.as_ref().is_some_and(|s| s.id == 262))) {
             return;
         }
         let used = 72000 - remaining;
@@ -888,7 +934,19 @@ impl World {
         if power == 1.0f32 {
             arrow.critical = true;
         }
-        // (power, punch and flame: no enchantments) the bow's wear, the shot's sound (to everyone, from the static Item.random)
+        // power (damage + level * 0.5 + 0.5, left to right), punch, flame (on fire for 100 seconds)
+        let power_level = super::monsters::ench_level(held.as_ref(), 48);
+        if power_level > 0 {
+            arrow.damage = arrow.damage + power_level as f64 * 0.5 + 0.5;
+        }
+        let punch = super::monsters::ench_level(held.as_ref(), 49);
+        if punch > 0 {
+            arrow.punch_level = punch;
+        }
+        if super::monsters::ench_level(held.as_ref(), 50) > 0 {
+            Self::arrow_set_on_fire_for(&mut arrow, 100);
+        }
+        // the bow's wear, the shot's sound (to everyone, from the static Item.random)
         if self.take_damage_and_break(p, slot, 1) {
             self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16973824 + 261, amount: 1 });
         }
@@ -896,7 +954,7 @@ impl World {
         let pitch = 1.0f32 / (r.next_float() * 0.4f32 + 1.2f32) + power * 0.5f32;
         let (x, y, z) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z);
         self.entity_notify(EntityEvent::Sound { name: "random.bow", x, y, z, volume: 1.0f32, pitch, except: None });
-        if creative {
+        if free {
             arrow.pickup = 2;
         } else if let Some(i) = p.inventory.items.iter().position(|s| s.as_ref().is_some_and(|s| s.id == 262)) {
             let st = p.inventory.items[i].as_mut().unwrap();

@@ -491,27 +491,34 @@ impl World {
     /// `Entity.setOnFireFor(seconds)` of an entity in the map (its fire timer, raised to `seconds * 20`; a living entity's
     /// fire-protection armour is not ported).
     pub(super) fn entity_set_on_fire_for(&mut self, id: u64, seconds: i32) {
+        if let Some(e) = self.entity_map.get_mut(&id) {
+            Self::entity_set_on_fire_for_ent(e, seconds);
+        }
+    }
+
+    /// `Entity.setOnFireFor(seconds)` of an entity the caller holds (fire protection of a player's or mob's worn armour
+    /// shortens it).
+    pub(super) fn entity_set_on_fire_for_ent(e: &mut Entity, seconds: i32) {
         let ticks = seconds * 20;
-        match self.entity_map.get_mut(&id) {
-            Some(Entity::Player(p)) => {
+        match e {
+            Entity::Player(p) => {
                 let ticks = super::protection::modify_on_fire_timer(&p.inventory.armor, ticks);
                 if p.base.on_fire_timer < ticks {
                     p.base.on_fire_timer = ticks;
                 }
             }
-            Some(Entity::PathMob(m)) => {
+            Entity::PathMob(m) => {
                 let ticks = super::protection::modify_on_fire_timer(&m.living.equipment, ticks);
                 if m.base.on_fire_timer < ticks {
                     m.base.on_fire_timer = ticks;
                 }
             }
-            Some(e) => {
+            e => {
                 let b = e.base_mut();
                 if b.on_fire_timer < ticks {
                     b.on_fire_timer = ticks;
                 }
             }
-            None => {}
         }
     }
 

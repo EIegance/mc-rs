@@ -2506,6 +2506,8 @@ pub struct ArrowEntity {
     pub in_block_ticks: i32,
     pub in_air_ticks: i32,
     pub damage: f64,
+    /// `punchLevel` (not saved): the knockback a living target takes.
+    pub punch_level: i32,
     pub critical: bool,
     pub in_water: bool,
     /// `shooter` (the entity's world id) and its network id (the add packet names it); None: dispensed.
@@ -2537,6 +2539,7 @@ impl ArrowEntity {
             in_block_ticks: 0,
             in_air_ticks: 0,
             damage: 2.0,
+            punch_level: 0,
             critical: false,
             in_water: false,
             shooter: None,
