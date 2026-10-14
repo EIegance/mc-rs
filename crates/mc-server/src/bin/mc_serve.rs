@@ -180,6 +180,7 @@ fn main() {
     let mut port: u16 = 25565;
     let mut view = 10;
     let mut max = 20;
+    let mut spawn_protection = 16;
     let mut motd = "A Minecraft Server".to_string();
     // loopback by default (no firewall prompt); --host 0.0.0.0 for LAN players
     let mut host = "127.0.0.1".to_string();
@@ -192,6 +193,7 @@ fn main() {
             "--port" => port = v().parse().expect("a port"),
             "--view" => view = v().parse().expect("a number"),
             "--max" => max = v().parse().expect("a number"),
+            "--spawn-protection" => spawn_protection = v().parse().expect("a number"),
             "--motd" => motd = v(),
             "--host" => host = v(),
             "--world" => dir = PathBuf::from(v()),
@@ -264,7 +266,7 @@ fn main() {
     // World.getCalendar() (bats near Halloween): today's date, in UTC (the original uses the local time zone)
     world.calendar = civil_date(t.div_euclid(1_000_000_000).div_euclid(86_400));
     world.init_weather_and_darkness();
-    let mut server = Server::new(world, view, max, 16);
+    let mut server = Server::new(world, view, max, spawn_protection);
     // the Nether: its Randoms are unseeded in the original
     server.enable_nether(level.seed, t ^ 0x4E45_5448, r.next_int(), r.next_int_bounded(12000));
     server.with_nether(|w| w.storage = Some(RegionStorage::new(dir.join("DIM-1"))));

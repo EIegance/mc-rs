@@ -91,19 +91,24 @@ class RustServer:
     # (what the server says when it stops with a player online: the connection is simply gone)
     stop_reason = "lost: disconnect."
 
-    def __init__(self, work: Path, port: int, seed: int, build: bool):
+    def __init__(self, work: Path, port: int, seed: int, build: bool, world_src: Path = None):
         exe = ".exe" if os.name == "nt" else ""
         self.exe = ROOT / "target" / "release" / f"mc_serve{exe}"
         self.work, self.port, self.seed = work, port, seed
+        self.world_src = world_src  # a world directory to start from (copied), else a new world of the seed
         self.proc = None
 
     def files(self):
         return [self.exe]
 
     def start(self):
-        (self.work / "world").mkdir(parents=True)
+        if self.world_src is not None:
+            shutil.copytree(self.world_src, self.work / "world")
+        else:
+            (self.work / "world").mkdir(parents=True)
+        extra = ["--spawn-protection", "0"] if self.world_src is not None else []
         self.proc = Proc([str(self.exe), "--world", str(self.work / "world"), "--port", str(self.port), "--seed", str(self.seed),
-                          "--view", "4"], self.work / "server.log", stdin=True)
+                          "--view", "4", *extra], self.work / "server.log", stdin=True)
 
     def login(self, name):
         return f"{name} [", "logged in"
@@ -126,8 +131,9 @@ class OriginalServer:
     ready = 'Done ('
     stop_reason = "kicked: Server closed"
 
-    def __init__(self, work: Path, port: int, seed: int, build: bool):
+    def __init__(self, work: Path, port: int, seed: int, build: bool, world_src: Path = None):
         self.work, self.port, self.seed = work, port, seed
+        self.world_src = world_src
         self.proc = None
         self.dir = ROOT / "run" / "server-original"
 
@@ -137,11 +143,15 @@ class OriginalServer:
     def start(self):
         self.dir.mkdir(parents=True, exist_ok=True)
         shutil.rmtree(self.dir / "mpcheck", ignore_errors=True)
+        if self.world_src is not None:
+            shutil.copytree(self.world_src, self.dir / "mpcheck")
         props = {
             "server-ip": "127.0.0.1", "server-port": str(self.port), "online-mode": "false", "level-name": "mpcheck",
             "level-seed": str(self.seed), "view-distance": "4", "spawn-monsters": "false", "spawn-animals": "false",
             "spawn-npcs": "false", "allow-nether": "false", "motd": "multiplayer check", "gamemode": "0", "difficulty": "1",
         }
+        if self.world_src is not None:
+            props["spawn-protection"] = "0"
         path = self.dir / "server.properties"
         lines = path.read_text().splitlines() if path.exists() else []
         out = [line for line in lines if line.split("=", 1)[0] not in props]

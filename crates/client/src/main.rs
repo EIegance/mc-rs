@@ -956,6 +956,12 @@ impl App {
         if self.game.as_ref().is_some_and(|g| g.goto_active() || g.script_keys_active()) {
             return;
         }
+        // a player who died stops the run: the set-up is wrong (a harness failure, never a result)
+        if self.game.as_ref().is_some_and(|g| g.is_dead()) {
+            eprintln!("[client] DEAD: the scripted player died");
+            event_loop.exit();
+            return;
+        }
         let Some(step) = self.script.pop_front() else { return };
         let (name, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
         if !name.starts_with("until") {
@@ -978,6 +984,18 @@ impl App {
                 let n = nums(arg);
                 if let Some(g) = self.game.as_mut() {
                     g.script_look(n.first().copied().unwrap_or(0.0) as f32, n.get(1).copied().unwrap_or(0.0) as f32);
+                }
+            }
+            "stand" => {
+                let n = nums(arg);
+                if let Some(g) = self.game.as_mut() {
+                    g.script_stand(n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0));
+                }
+            }
+            "lookat" => {
+                let n = nums(arg);
+                if let Some(g) = self.game.as_mut() {
+                    g.script_lookat(n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0), n.get(2).copied().unwrap_or(0.0));
                 }
             }
             "goto" => {

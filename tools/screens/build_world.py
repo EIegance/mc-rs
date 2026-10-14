@@ -120,6 +120,10 @@ class World:
         self.blocks = {}
         self.tiles = {}
         self.ground_top = ground_top  # the y of the grass layer (superflat default: 0 bedrock, 1-2 dirt, 3 grass)
+        # how many chunks around the touched ones are written too, the game mode and the generator named in level.dat
+        self.ring = 2
+        self.game_type = 1
+        self.generator = "flat"
 
     def set(self, x, y, z, bid, meta=0):
         self.blocks[(x, y, z)] = (bid, meta)
@@ -277,7 +281,7 @@ class World:
         body = bytearray()
         sector = 2
         # the chunks with placed blocks and a ring around them (region r.0.0); the rest is generated flat by the server
-        self.prepare_light()
+        self.prepare_light(self.ring)
         for cx, cz in sorted(self.chunks):
             raw = zlib.compress(self.chunk(cx, cz))
             rec = struct.pack(">IB", len(raw) + 1, 2) + raw
@@ -289,9 +293,9 @@ class World:
             sector += n
         (dest / "region" / "r.0.0.mca").write_bytes(bytes(header) + bytes(body))
         data = comp(
-            RandomSeed=lo(0), generatorName=s("flat"), generatorVersion=i(0), generatorOptions=s(""), MapFeatures=b_(0),
+            RandomSeed=lo(0), generatorName=s(self.generator), generatorVersion=i(0), generatorOptions=s(""), MapFeatures=b_(0),
             version=i(19133), initialized=b_(1), LevelName=s("scene"), SpawnX=i(spawn[0]), SpawnY=i(spawn[1]),
-            SpawnZ=i(spawn[2]), Time=lo(0), DayTime=lo(6000), LastPlayed=lo(0), SizeOnDisk=lo(0), GameType=i(1),
+            SpawnZ=i(spawn[2]), Time=lo(0), DayTime=lo(6000), LastPlayed=lo(0), SizeOnDisk=lo(0), GameType=i(self.game_type),
             hardcore=b_(0), allowCommands=b_(1), raining=b_(0), rainTime=i(1000000), thundering=b_(0), thunderTime=i(1000000),
         )
         (dest / "level.dat").write_bytes(gzip.compress(nbt_bytes("", {"Data": data})))
@@ -605,7 +609,37 @@ def world_bed():
     return w
 
 
-WORLDS = {"bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8))}
+def world_mp():
+    """D179 part 3: the world of the multiplayer checks (tools/scripts/check_multiplayer_net.py). A stone floor (y 3) under open air,
+    the world spawn at (264, 4, 250), and a ring of the blocks that open windows around the standing spot (272, 262) three
+    blocks away in the eight directions, each with its block entity. Survival. All 32 x 32 chunks of the region file are written
+    (plain grass over dirt, no liquid, no cave, no structure): the servers prepare a spawn area of 25 x 25 chunks and send 9 x 9, so
+    no chunk is ever generated (the Rust server has no flat generator, so level.dat names the default one, which never runs)."""
+    w = World()
+    w.game_type = 0
+    w.generator = "default"
+    w.ring = 40
+    w.fill(240, 3, 230, 300, 3, 300, 1)
+    cx, cz = 272, 262
+    empty = lst(COMPOUND, [])
+    w.set(cx, 4, cz + 3, 58)  # crafting table, south
+    w.set(cx - 3, 4, cz, 54, 5)  # chest, west
+    w.tile(cx - 3, 4, cz, "Chest", Items=empty)
+    w.set(cx + 3, 4, cz, 61, 4)  # furnace, east
+    w.tile(cx + 3, 4, cz, "Furnace", BurnTime=sh(0), CookTime=sh(0), Items=empty)
+    w.set(cx, 4, cz - 3, 23, 3)  # dispenser, north
+    w.tile(cx, 4, cz - 3, "Trap", Items=empty)
+    w.set(cx + 2, 4, cz + 2, 116)  # enchanting table
+    w.tile(cx + 2, 4, cz + 2, "EnchantTable")
+    w.set(cx - 2, 4, cz + 2, 117)  # brewing stand
+    w.tile(cx - 2, 4, cz + 2, "Cauldron", BrewTime=sh(0), Items=empty)
+    w.set(cx - 2, 4, cz - 2, 145, 0)  # anvil
+    w.set(cx + 2, 4, cz - 2, 154, 0)  # hopper
+    w.tile(cx + 2, 4, cz - 2, "Hopper", TransferCooldown=i(-1), Items=empty)
+    return w
+
+
+WORLDS = {"mp_net": (world_mp, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8))}
 
 
 def main():

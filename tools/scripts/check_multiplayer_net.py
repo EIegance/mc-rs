@@ -2,13 +2,16 @@
 riding over the network, against our `mc_serve` or Mojang's ORIGINAL 1.6.4 server (`--server original`, started on
 127.0.0.1 with online-mode=false through `run_reference.py`; offline accounts only, no Mojang server is contacted).
 
-A scenario runs the Rust client with a script (`--do STEP|STEP|...`, see `run_script` in crates/client/src/main.rs), the
-items are given on the server's console (`give NAME ID COUNT`), and the checks read what the client printed (`dump`) and
-what the server says when the player comes back: the second session's window 0 is the server's own idea of the
-inventory the first session left.
+Every scenario starts its own server on a fresh copy of one deterministic world (`tools/screens/build_world.py mp_net`: a stone
+floor, the world spawn at (264, 4, 250), and the blocks that open windows in a ring around the standing spot (272.5, 262.5)).
+The Rust client walks to the standing spot by fixed waypoints, looks at a block's centre and uses it; the items are given on the
+server's console (`give NAME ID COUNT`); the checks read what the client printed (`dump`) and what the server says when the player
+comes back: the second session's window 0 is the server's own idea of the inventory the first session left.
 
-Run: python -I tools/scripts/check_multiplayer_net.py [--server rust|original] [--only menus,tables,entities,riding] [--no-build] [--keep]
-Output: run/multiplayer-net[-original]/{server.log, *.log}
+A failure that comes from the set-up (a block out of reach, the wrong standing spot) is a bug of this harness, never a divergence.
+
+Run: python -I tools/scripts/check_multiplayer_net.py [--server rust|original] [--only menus,tables,more,entities,riding] [--no-build]
+Output: run/multiplayer-net[-original]/<scenario>/{server.log, *.log}
 """
 import argparse
 import os
@@ -24,10 +27,36 @@ sys.path.insert(0, str(ROOT / "tools" / "scripts"))
 import testpar  # noqa: E402
 from check_multiplayer import OriginalServer, Proc, RustServer, free_port  # noqa: E402
 
-NAME = "McTest"
-
 # the items given: (id, count) in hotbar order
 GIVES = [(4, 64), (5, 16), (58, 1), (54, 1), (61, 1), (263, 8), (4, 32), (17, 8), (280, 4)]
+
+# the world (tools/screens/build_world.py, world_mp): the standing spot and the blocks around it
+STAND = (272.5, 262.5)
+WAYPOINTS = [(273.5, 254.5), (273.5, 262.5), STAND]  # from the spawn area (z <= 254) through the gap between two blocks
+CENTRES = {  # the centre of each block to look at (the eye is at 5.62)
+    "table": (272.5, 4.5, 265.5),
+    "chest": (269.5, 4.5, 262.5),
+    "furnace": (275.5, 4.5, 262.5),
+    "dispenser": (272.5, 4.5, 259.5),
+    "enchant": (274.5, 4.4, 264.5),
+    "brewing": (270.5, 4.4, 264.5),
+    "anvil": (270.5, 4.5, 260.5),
+    "hopper": (274.5, 4.4, 260.5),
+}
+
+
+def arrive():
+    """The script steps from the spawn area to the standing spot, ending looking at the floor (the marker the harness waits for)."""
+    return [f"stand:{x},{z}" for x, z in WAYPOINTS] + ["wait:10", "look:0,90"]
+
+
+def at(name):
+    x, y, z = CENTRES[name]
+    return [f"lookat:{x},{y},{z}", "wait:6"]
+
+
+class Abort(Exception):
+    """The check cannot go on (a timeout, the player died, the client did not come up): a harness failure, never a result."""
 
 
 class Run:
@@ -36,23 +65,40 @@ class Run:
         exe = ".exe" if os.name == "nt" else ""
         self.client = ROOT / "target" / "release" / f"mc-client{exe}"
         self.jar = ROOT / "vendor-private" / "1.6.4" / "client.jar"
-        self.work = ROOT / "run" / ("multiplayer-net" if a.server == "rust" else "multiplayer-net-original")
-        shutil.rmtree(self.work, ignore_errors=True)
-        self.work.mkdir(parents=True)
-        for d in ("game-a", "game-b", "game-c"):
+        self.base = ROOT / "run" / ("multiplayer-net" if a.server == "rust" else "multiplayer-net-original")
+        shutil.rmtree(self.base, ignore_errors=True)
+        self.base.mkdir(parents=True)
+        self.world_src = ROOT / "run" / "mp_net_world"
+        shutil.rmtree(self.world_src, ignore_errors=True)
+        subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), "mp_net", str(self.world_src)], check=True)
+        self.results = []
+        self.server = None
+        self.work = None
+        self.procs = []  # every process this run started: killed in `end`
+
+    def begin(self, scenario):
+        """A fresh server on a fresh copy of the world."""
+        self.work = self.base / scenario
+        self.work.mkdir()
+        for d in ("game-a", "game-b"):
             (self.work / d).mkdir()
         self.port = free_port()
-        self.server = (RustServer if a.server == "rust" else OriginalServer)(self.work, self.port, a.seed, not a.no_build)
-        self.results = []
-        self.n = 0
-
-    def start(self):
+        cls = RustServer if self.a.server == "rust" else OriginalServer
+        self.server = cls(self.work, self.port, self.a.seed, not self.a.no_build, world_src=self.world_src)
         self.server.start()
         if not self.server.proc.wait_for(self.server.ready, 600):
             print("the server did not start:\n" + self.server.proc.text()[-2000:], file=sys.stderr)
             raise SystemExit(1)
 
-    def stop(self):
+    def end(self):
+        for p in self.procs:
+            try:
+                p.stop()
+            except Exception:
+                pass
+        self.procs = []
+        if self.server is None:
+            return
         try:
             if self.server.proc.p.poll() is None:
                 self.server.proc.send("stop")
@@ -61,20 +107,24 @@ class Run:
                     time.sleep(0.2)
         finally:
             self.server.proc.stop()
+            self.server = None
 
-    def spawn(self, name, script, log, game="game-a", timeout=240, shot=None):
-        """Starts a Rust client with a script; returns (Proc)."""
+    def spawn(self, name, script, log, game="game-a"):
         cmd = [str(self.client), "--jar", str(self.jar), "--gameDir", str(self.work / game), "--username", name, "--no-tips",
                "--connect", f"127.0.0.1:{self.port}", "--do", script]
         p = Proc(cmd, self.work / log)
-        p.deadline = time.time() + timeout
+        self.procs.append(p)
         return p
 
-    def finish(self, p, timeout=240):
-        try:
-            p.p.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            self.check(False, f"{p.log.name}: the client did not finish in {timeout} s")
+    def finish(self, p, timeout=100):
+        """Waits for the client to end; a timeout or a death aborts the check (everything started is killed by `end`)."""
+        end = time.time() + timeout
+        while p.p.poll() is None:
+            if "[client] DEAD" in p.text():
+                raise Abort(f"{p.log.name}: the player died (harness/setup failure, not a result)")
+            if time.time() > end:
+                raise Abort(f"{p.log.name}: the client did not finish in {timeout} s (harness failure)")
+            time.sleep(0.3)
         p.stop()
         return p.text()
 
@@ -91,13 +141,16 @@ class Run:
 def dumps(text):
     """{name: parsed dump} of the `[client] dump NAME: ...` lines."""
     out = {}
-    for m in re.finditer(r"\[client\] dump (\S*): w0=\{([^}]*)\} cursor=(\S*) sel=(\d+)(?: open\[(\d+)\]=\{([^}]*)\} data=\(([^)]*)\))? health=(\S+) entities=\[([^\]]*)\]", text):
-        name, w0, cursor, sel, open_id, open_items, data, health, ents = m.groups()
+    pattern = (r"\[client\] dump (\S*): w0=\{([^}]*)\} cursor=(\S*) sel=(\d+)(?: open\[(\d+)/(\w+)[^\]]*\]=\{([^}]*)\} data=\(([^)]*)\))?"
+               r" health=(\S+) entities=\[([^\]]*)\]")
+    for m in re.finditer(pattern, text):
+        name, w0, cursor, sel, open_id, open_kind, open_items, data, health, ents = m.groups()
         out[name] = {
             "w0": dict(kv.split("=", 1) for kv in w0.split()),
             "cursor": cursor,
             "sel": int(sel),
             "open_id": int(open_id) if open_id else None,
+            "kind": open_kind,
             "open": dict(kv.split("=", 1) for kv in (open_items or "").split()),
             "data": data,
             "health": float(health),
@@ -111,18 +164,40 @@ def steady(w0):
     return {k: v for k, v in w0.items() if int(k) >= 5}
 
 
-def wait_login(run, name, timeout=120):
+def wait_login(run, name, timeout=60):
     end = time.time() + timeout
     while time.time() < end:
         if run.server.logged_in(run.server.proc.text(), name):
             return True
         time.sleep(0.2)
-    return False
+    raise Abort(f"{name} did not log in within {timeout} s (harness failure)")
+
+
+def start_player(run, name, steps, log, gives=GIVES, game="game-a"):
+    """Starts a client that arrives at the standing spot, then runs `steps`; the items are given once it stands there looking down
+    (the items thrown by the original server's `give` land at its feet and are picked up at once)."""
+    a = run.spawn(name, "|".join([*arrive(), *steps]), log, game=game)
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    if not a.wait_for("step: look", 90) or "[client] DEAD" in a.text():
+        raise Abort(f"{name} did not reach the fixed spot alive within 90 s (harness failure): " + a.text()[-400:])
+    run.check(True, f"{name}: the client stands at the fixed spot")
+    time.sleep(1.0)
+    if gives:
+        run.give(name, gives)
+    return a
+
+
+def second_session(run, name, tag):
+    """A new session of the same player: the server's own window 0 (what it saved when the first one left)."""
+    time.sleep(1.0)
+    b = run.spawn(name, "|".join(["wait:20", "dump:again", "quit"]), tag + "-b.log", game="game-b")
+    return dumps(run.finish(b)).get("again")
 
 
 def scenario_menus(run):
-    """The survival inventory over the network: the clicks of every mode that needs only the player's own window, the
-    crafting grid and its result, then the server's own idea of the result (a second session)."""
+    """The survival inventory over the network: the clicks of every mode that needs only the player's own window, the crafting grid
+    and its result, then the server's own idea of the result (a second session)."""
+    name = "McInv"
     clicks = [
         "click:36,0,0", "click:9,0,0",            # pick up the cobblestone, put it in slot 9
         "click:9,1,0", "click:10,0,0",            # right click: half in the cursor, into slot 10
@@ -134,42 +209,117 @@ def scenario_menus(run):
         "click:38,0,2",                           # hotbar swap: slot 38 with hotbar slot 0 (button 0)
         "click:44,0,3",                           # middle click (pick block: creative only)
     ]
-    script = "|".join(["look:0,90", "untilitem:44", "wait:10", "dump:start", "inv", "wait:5", *clicks, "wait:10", "dump:clicked", "esc", "wait:10", "dump:closed", "quit"])
-    a = run.spawn(NAME, script, "menus-a.log")
-    run.check(wait_login(run, NAME), "menus: the client is in")
-    run.check(a.wait_for("step: look", 120), "menus: the client stands in the world, looking down")
-    time.sleep(1.0)
-    run.give(NAME, GIVES)
+    script = ["untilitem:44", "wait:10", "dump:start", "inv", "wait:5", *clicks, "wait:10", "dump:clicked", "esc", "wait:10", "dump:closed", "quit"]
+    a = start_player(run, name, script, "menus-a.log")
     text = run.finish(a)
     d = dumps(text)
-    run.check({"start", "clicked", "closed"} <= set(d), "menus: the client printed its three dumps")
-    if not {"start", "clicked", "closed"} <= set(d):
+    ok = {"start", "clicked", "closed"} <= set(d)
+    run.check(ok, "menus: the client printed its three dumps")
+    if not ok:
         print(text[-3000:])
         return
     run.check(len(d["start"]["w0"]) >= 9, f"menus: the server gave the items ({len(d['start']['w0'])} stacks)")
+    run.check(d["start"]["w0"] != d["clicked"]["w0"], "menus: the clicks changed the inventory")
     run.check(d["clicked"]["cursor"] == "", "menus: nothing is left on the cursor after the clicks")
-    # the second session: window 0 as the server saved it
-    time.sleep(1.0)
-    b = run.spawn(NAME, "|".join(["wait:20", "dump:again", "quit"]), "menus-b.log", game="game-b")
-    text_b = run.finish(b)
-    db = dumps(text_b)
-    run.check("again" in db, "menus: the second session printed its dump")
-    if "again" in db:
-        same = steady(d["closed"]["w0"]) == steady(db["again"]["w0"])
+    refused = len(re.findall(r"transaction \d+ of window \d+ refused", text))
+    run.check(refused == 0, f"menus: the server refused {refused} clicks")
+    again = second_session(run, name, "menus")
+    run.check(again is not None, "menus: the second session printed its dump")
+    if again:
+        same = steady(d["closed"]["w0"]) == steady(again["w0"])
         run.check(same, "menus: the client's inventory after the clicks is the server's")
         if not same:
             print("client:", steady(d["closed"]["w0"]))
-            print("server:", steady(db["again"]["w0"]))
-    return d
+            print("server:", steady(again["w0"]))
 
 
-SCENARIOS = {"menus": scenario_menus}
+def scenario_tables(run):
+    """Windows opened by blocks: a crafting table (the 3x3 grid and its result, shift click on the result), a chest (what goes in is
+    there when it is opened again), a furnace (the server's progress properties and the smelted result)."""
+    name = "McTab"
+    open_ = lambda block: [*at(block), "use", "untilopen", "wait:12"]
+    script = [
+        "untilitem:44", "wait:10",
+        # the crafting table: four planks make a crafting table, two make sticks
+        *open_("table"), "dump:table",
+        "click:38,0,0", "click:1,1,0", "click:2,1,0", "click:4,1,0", "click:5,1,0", "wait:6", "dump:table4", "click:38,0,0",
+        "click:0,0,0", "click:12,0,0", "wait:6", "dump:tablecrafted",
+        "click:38,0,0", "click:1,1,0", "click:4,1,0", "click:38,0,0", "click:0,0,1", "wait:10", "dump:tablesticks", "esc", "wait:10",
+        # the chest: the cobblestone and the planks go in with shift clicks
+        *open_("chest"), "dump:chest",
+        "click:54,0,1", "click:55,0,1", "wait:8", "dump:chestfilled", "esc", "wait:10",
+        *open_("chest"), "dump:chestagain", "esc", "wait:10",
+        # the furnace: one cobblestone and a piece of coal
+        *open_("furnace"), "dump:furnace",
+        "click:36,0,0", "click:0,1,0", "click:36,0,0", "click:35,0,0", "click:1,1,0", "click:35,0,0", "wait:20", "dump:furnacefilled",
+        "untilslot:2", "dump:furnacedone", "click:2,0,1", "wait:10", "dump:furnacetaken", "esc", "wait:10", "dump:end", "quit",
+    ]
+    a = start_player(run, name, script, "tables-a.log")
+    text = run.finish(a, timeout=150)
+    d = dumps(text)
+    need = ["table", "table4", "tablecrafted", "tablesticks", "chest", "chestfilled", "chestagain", "furnace", "furnacefilled", "furnacedone", "furnacetaken", "end"]
+    ok = all(k in d for k in need)
+    run.check(ok, "tables: the client printed all its dumps")
+    if not ok:
+        print(text[-3500:])
+        return
+    refused = len(re.findall(r"transaction \d+ of window \d+ refused", text))
+    run.check(refused == 0, f"tables: the server refused {refused} clicks")
+    run.check(d["table"]["kind"] == "CraftingTable" and len(d["table"]["open"]) >= 8, "tables: the crafting table window opened with the inventory")
+    run.check(d["table4"]["open"].get("0") == "58*1@0", f"tables: four planks give a crafting table ({d['table4']['open'].get('0')})")
+    run.check(d["tablecrafted"]["open"].get("12") == "58*1@0", "tables: the crafted table went into slot 12")
+    run.check(d["tablesticks"]["open"].get("0") is None and d["tablesticks"]["w0"].get("44") == "280*8@0",
+              "tables: a shift click on the result of two planks makes four sticks that join the stack in the inventory")
+    run.check(d["chest"]["kind"] == "Chest" and d["chest"]["open_id"] != d["table"]["open_id"], f"tables: the chest window opened ({d['chest']['kind']})")
+    run.check(d["chestfilled"]["open"].get("0") == "4*64@0" and d["chestfilled"]["open"].get("1") == "5*10@0", "tables: shift clicks moved two stacks into the chest")
+    inside = lambda dd: {k: v for k, v in dd["open"].items() if int(k) < 27}
+    run.check(inside(d["chestagain"]) == inside(d["chestfilled"]) and bool(inside(d["chestagain"])),
+              f"tables: the chest, opened again, holds what the server has ({inside(d['chestagain'])})")
+    run.check(d["furnace"]["kind"] == "Furnace", "tables: the furnace window opened")
+    run.check(d["furnacedone"]["open"].get("2") == "1*1@0", f"tables: the furnace smelted a stone ({d['furnacedone']['open'].get('2')})")
+    run.check(d["furnacefilled"]["data"].split(",")[2].strip() == "1600", f"tables: the furnace's fuel time came from the server ({d['furnacefilled']['data']})")
+    run.check(any(v == "1*1@0" for v in d["furnacetaken"]["w0"].values()), "tables: the stone was shift clicked into the inventory")
+    again = second_session(run, name, "tables")
+    run.check(again is not None, "tables: the second session printed its dump")
+    if again:
+        same = steady(d["end"]["w0"]) == steady(again["w0"])
+        run.check(same, "tables: the client's inventory after the windows is the server's")
+        if not same:
+            print("client:", steady(d["end"]["w0"]))
+            print("server:", steady(again["w0"]))
+
+
+def scenario_more(run):
+    """The other windows a block opens: a dispenser, a hopper, an enchanting table, a brewing stand, an anvil. Each opens over the
+    server's inventory contents with the right screen."""
+    name = "McMore"
+    blocks = [("dispenser", "Dispenser"), ("hopper", "Hopper"), ("enchant", "Enchant"), ("brewing", "Brewing"), ("anvil", "Anvil")]
+    steps = ["untilitem:44", "wait:10"]
+    for block, kind in blocks:
+        steps += [*at(block), "use", "untilopen", "wait:12", f"dump:{kind}", "esc", "wait:10"]
+    steps += ["dump:end", "quit"]
+    a = start_player(run, name, steps, "more-a.log")
+    text = run.finish(a, timeout=100)
+    d = dumps(text)
+    for _, kind in blocks:
+        got = d.get(kind)
+        run.check(got is not None and got["kind"] == kind, f"more: the {kind} window opened ({got and got['kind']})")
+        if got:
+            run.check(len(got["open"]) >= 8, f"more: the {kind} window holds the inventory ({len(got['open'])} stacks)")
+    refused = len(re.findall(r"transaction \d+ of window \d+ refused", text))
+    run.check(refused == 0, f"more: the server refused {refused} clicks")
+    run.check("end" in d and d["end"]["open_id"] is None, "more: the windows are closed at the end")
+    if "end" not in d:
+        print(text[-3000:])
+
+
+SCENARIOS = {"menus": scenario_menus, "tables": scenario_tables, "more": scenario_more}
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--server", choices=("rust", "original"), default="rust")
-    ap.add_argument("--only", default="menus")
+    ap.add_argument("--only", default=",".join(SCENARIOS))
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--seed", type=int, default=3)
     a = ap.parse_args()
@@ -178,20 +328,26 @@ def main() -> int:
         pk = ["-p", "client"] + (["-p", "mc-server"] if a.server == "rust" else [])
         subprocess.run([testpar.cargo_exe(env), "build", "--release", *pk], cwd=ROOT, env=env, check=True)
     run = Run(a)
-    for f in (run.client, run.jar, *run.server.files()):
+    for f in (run.client, run.jar, *(RustServer if a.server == "rust" else OriginalServer)(run.base, 0, 0, False).files()):
         if not f.exists():
             print(f"missing {f}", file=sys.stderr)
             return 2
-    run.start()
-    try:
-        for name in a.only.split(","):
-            print(f"--- {name} ({a.server} server)")
+    for name in a.only.split(","):
+        print(f"--- {name} ({a.server} server)")
+        before = len(run.results)
+        run.begin(name)
+        try:
             SCENARIOS[name](run)
-    finally:
-        run.stop()
+        except Abort as e:
+            run.check(False, f"{name}: HARNESS ABORT: {e}")
+        finally:
+            tail = run.server.proc.text()[-2500:] if run.server else ""
+            run.end()
+        if any(not ok for ok, _ in run.results[before:]):
+            print(f"\nserver log of {name} (tail):\n" + tail)
     bad = [w for ok, w in run.results if not ok]
     if bad:
-        print("\nserver log (tail):\n" + run.server.proc.text()[-2500:])
+        print(f"\n{len(bad)} checks FAILED")
         return 1
     print(f"multiplayer net checks passed ({a.server} server)")
     return 0

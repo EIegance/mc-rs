@@ -42,6 +42,8 @@ pub(super) struct RemoteGame {
     pub script_walk: i32,
     /// `--do goto:NAME`: walk towards the entity of that name until within reach, looking at it.
     pub goto: Option<String>,
+    /// `--do stand:X,Z`: walk to that point (within a third of a block), looking at it.
+    pub stand: Option<(f64, f64)>,
     /// `--do keys:...`: keys held for some ticks.
     pub script_keys: Option<(WalkKeys, i32)>,
 }
@@ -129,6 +131,7 @@ impl Game {
             using: false,
             script_walk: 0,
             goto: None,
+            stand: None,
             script_keys: None,
         }));
     }
@@ -158,7 +161,22 @@ impl Game {
     }
 
     pub fn goto_active(&self) -> bool {
-        self.remote.as_ref().is_some_and(|r| r.goto.is_some())
+        self.remote.as_ref().is_some_and(|r| r.goto.is_some() || r.stand.is_some())
+    }
+
+    /// Scripted runs: walk to the point (x, z).
+    pub fn script_stand(&mut self, x: f64, z: f64) {
+        if let Some(r) = self.remote.as_mut() {
+            r.stand = Some((x, z));
+        }
+    }
+
+    /// Scripted runs: look at the point (x, y, z) from the eyes.
+    pub fn script_lookat(&mut self, x: f64, y: f64, z: f64) {
+        let (dx, dy, dz) = (x - self.pos.0, y - self.pos.1, z - self.pos.2);
+        let flat = (dx * dx + dz * dz).sqrt();
+        self.yaw = (-dx.atan2(dz)).to_degrees() as f32;
+        self.pitch = (-dy.atan2(flat)).to_degrees() as f32;
     }
 
     /// Scripted runs: hold keys (`f` forward, `b` back, `l`, `r`, `j` jump, `s` sneak) for `ticks`.
@@ -192,7 +210,7 @@ impl Game {
         let open = p.open.as_ref().map(|o| {
             let n = o.menu.slots();
             let items: Vec<String> = (0..n).filter_map(|i| mc_core::menu::slot_of(&p.inv, &o.menu, i).map(|s| format!("{i}={}", fmt(Some(s))))).collect();
-            format!(" open[{}]={{{}}} data={:?}", o.network_id, items.join(" "), o.furnace)
+            format!(" open[{}/{:?}]={{{}}} data={:?}", o.network_id, crate::container_screens::Kind::of(&o.menu.kind), items.join(" "), o.furnace)
         });
         let ents = self.remote.as_ref().map_or(String::new(), |r| {
             r.net.entities.map.values().map(|e| format!("{}:{}", e.id, if e.name.is_empty() { &e.kind } else { &e.name })).collect::<Vec<_>>().join(",")
@@ -344,7 +362,22 @@ impl Game {
         if r.goto.is_some() && goto_keys.is_none() {
             r.goto = None;
         }
-        let keys = if let Some(k) = goto_keys {
+        let stand_keys = r.stand.and_then(|(tx, tz)| {
+            let (dx, dz) = (tx - self.pos.0, tz - self.pos.2);
+            if (dx * dx + dz * dz).sqrt() > 0.3 {
+                self.yaw = (-dx.atan2(dz)).to_degrees() as f32;
+                self.pitch = 0.0;
+                Some(WalkKeys { forward: true, ..WalkKeys::default() })
+            } else {
+                None
+            }
+        });
+        if r.stand.is_some() && stand_keys.is_none() {
+            r.stand = None;
+        }
+        let keys = if let Some(k) = stand_keys {
+            k
+        } else if let Some(k) = goto_keys {
             k
         } else if let Some((k, n)) = r.script_keys.as_mut().map(|(k, n)| (*k, n)) {
             *n -= 1;
@@ -651,6 +684,9 @@ impl Game {
             Event::Confirm { window, id, accepted } => {
                 // handleInventoryMenuConfirm: a refused click is answered with the same confirmation, accepted
                 let current = self.player.borrow().open.as_ref().map_or(0, |o| o.network_id);
+                if !accepted {
+                    eprintln!("[client] transaction {id} of window {window} refused by the server");
+                }
                 if !accepted && (window == 0 || window == current) {
                     r.net.send_confirm(window, id);
                 }
