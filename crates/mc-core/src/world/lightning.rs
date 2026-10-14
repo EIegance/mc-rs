@@ -217,6 +217,16 @@ impl World {
                 self.pathmob_take_damage_src(&mut m, None, amount, false);
                 self.entity_map.insert(id, Entity::PathMob(m));
             }
+            Some(Entity::Bat(b)) => {
+                if b.base.immune_to_fire {
+                    return;
+                }
+                assert!(!b.living.has_effect(effects::FIRE_RESISTANCE), "fire resistance on a bat struck by lightning is not ported");
+                // BatEntity.takeDamage: a roosting bat wakes (the roosting flag goes in), then LivingEntity.takeDamage
+                let Some(Entity::Bat(mut b)) = self.entity_map.remove(&id) else { unreachable!() };
+                Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), None);
+                self.entity_map.insert(id, Entity::Bat(b));
+            }
             Some(Entity::Item(_)) => {
                 let Some(Entity::Item(it)) = self.entity_map.get_mut(&id) else { unreachable!() };
                 if !it.base.immune_to_fire && !it.base.invulnerable {
