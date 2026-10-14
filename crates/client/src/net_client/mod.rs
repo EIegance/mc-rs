@@ -663,7 +663,7 @@ impl Remote {
         if self.phase != Phase::Closed {
             // ClientWorld.disconnect: `new DisconnectPacket("Quitting")`
             self.conn.send(&Disconnect { reason: JString::from("Quitting") });
-            self.conn.flush();
+            self.conn.finish();
             self.phase = Phase::Closed;
         }
     }

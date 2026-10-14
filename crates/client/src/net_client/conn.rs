@@ -135,6 +135,29 @@ impl Connection {
         }
     }
 
+    /// The end of a connection that says goodbye (`Socket.close` after the "Quitting" packet): everything queued is written (blocking, a
+    /// moment at most), the send side is shut down, and what the server still sends is read until it closes, so that the socket is not
+    /// reset with unread data (a reset would discard the goodbye on the server's side: "Connection reset" instead of "Quitting").
+    pub fn finish(&mut self) {
+        let end = std::time::Instant::now() + Duration::from_millis(500);
+        while !self.wbuf.is_empty() && self.closed.is_none() && std::time::Instant::now() < end {
+            self.flush();
+            if !self.wbuf.is_empty() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let _ = self.stream.shutdown(std::net::Shutdown::Write);
+        let mut buf = [0u8; 16384];
+        while std::time::Instant::now() < end {
+            match self.stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
+                Err(_) => break,
+            }
+        }
+    }
+
     fn fill(&mut self) {
         let mut buf = [0u8; 16384];
         while self.closed.is_none() {

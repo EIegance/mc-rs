@@ -23,6 +23,30 @@ fn generator_type(name: &str) -> WorldGeneratorType {
     }
 }
 
+/// The console's `give <player> <id> [count] [damage]` (as the original's `CommandGive`, without the messages): the stack goes into
+/// the player's inventory; the tick sends the changed slots.
+fn give_command(server: &mut Server, line: &str) {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let num = |i: usize, d: i32| parts.get(i).and_then(|s| s.parse::<i32>().ok()).unwrap_or(d);
+    if parts.len() < 3 {
+        eprintln!("Usage: give <player> <id> [count] [damage]");
+        return;
+    }
+    let (id, count, damage) = (num(2, 0), num(3, 1), num(4, 0));
+    let name = parts[1].to_string();
+    let given = server.with_net(|net, world| {
+        let eid = net.players.iter().find(|p| p.name == name)?.eid;
+        Some(mc_server::handler::with_player(world, eid, |_, p| {
+            let mut stack = mc_core::item::ItemStack::new(id, count, damage);
+            p.inventory.add_item(&mut stack, false)
+        }))
+    });
+    match given {
+        Some(_) => eprintln!("Given {count} of item {id} to {name}"),
+        None => eprintln!("That player cannot be found"),
+    }
+}
+
 fn save(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
     server.save_players();
     if let Err(e) = server.world.save_all_chunks() {
@@ -280,7 +304,8 @@ fn main() {
                     eprintln!("Saved the world");
                 }
                 "" => {}
-                other => eprintln!("Unknown command {other} (stop, save-all)"),
+                other if other.starts_with("give ") => give_command(&mut server, other),
+                other => eprintln!("Unknown command {other} (stop, save-all, give <player> <id> [count] [damage])"),
             }
         }
         listener.poll(&mut server);
