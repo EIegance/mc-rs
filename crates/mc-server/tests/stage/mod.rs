@@ -74,6 +74,9 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             }
         }
         set_identities(&mut run, k);
+        if t % 100 == 0 {
+            eprintln!("stage: tick {t}");
+        }
         run.server.tick();
         check(&mut run, t);
         check_world(&mut run, k);
