@@ -12,6 +12,7 @@
 mod animal_models;
 mod atlas;
 mod bg_fps;
+mod debug_info;
 mod block_render_table;
 mod block_entity_render;
 mod block_renderer;
@@ -132,6 +133,8 @@ pub struct Ctx {
     pub chat: std::rc::Rc<std::cell::RefCell<chat::ChatGui>>,
     /// The world is a server's (`!isIntegratedServerRunning()`): the game menu says "Disconnect".
     pub multiplayer: bool,
+    /// The F3 frame / tick / chunk-update counters and the F6 overlay (`debug_info`).
+    pub perf: debug_info::Perf,
 }
 
 impl Ctx {
@@ -658,7 +661,9 @@ impl App {
                 let mut g = game::Game::new(ctx, w);
                 g.show_tips = !self.no_tips && self.gui.is_none();
                 if let Some(s) = self.scene.as_ref() {
-                    g.hide_gui = true;
+                    // `debug=1`: the GUI is displayed with the F3 lines (SceneShot's `options.hideGui` is off then)
+                    g.hide_gui = !s.debug;
+                    g.debug |= s.debug;
                     g.fov_scale = 1.1;
                     g.pin_camera(s.camera);
                     g.set_scene_entities(scene_entities::build(&s.entities));
@@ -849,6 +854,11 @@ impl App {
                         if let Some(g) = self.game.as_mut() {
                             g.debug = !g.debug;
                         }
+                    }
+                    // the sandbox's diagnostics overlay (F6 is not bound in 1.6.4; not vanilla, off by default)
+                    keys::F6 => {
+                        let ctx = self.ctx.as_mut().unwrap();
+                        ctx.perf.overlay = !ctx.perf.overlay;
                     }
                     // the inventory key (E)
                     c if c == self.ctx.as_ref().unwrap().options.keys[9].code => self.open_inventory(event_loop),
@@ -1205,6 +1215,7 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        let frame_start = std::time::Instant::now();
         let pace = self.pace();
         let ticks = {
             let ctx = self.ctx.as_mut().unwrap();
@@ -1214,6 +1225,9 @@ impl App {
         frame_log::span("ticks", || {
             for _ in 0..ticks {
                 self.tick(event_loop);
+                if let Some(c) = self.ctx.as_mut() {
+                    c.perf.on_tick();
+                }
             }
         });
         frame_log::count("#ticks", ticks.max(0) as u64);
@@ -1286,6 +1300,7 @@ impl App {
             self.handle(a, event_loop);
         }
         self.frames += 1;
+        self.ctx.as_mut().unwrap().perf.frame(frame_start.elapsed());
         if let Some((path, after)) = self.screenshot.clone() {
             // with --open create: create the world once the screen is up, capture the world after loading
             let ready = match self.game.as_ref() {
@@ -1444,6 +1459,7 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         }),
         partial: num("partial", 0.0) as f32,
         name_tags: keys.get("nametags").is_some_and(|v| v != "0"),
+        debug: keys.get("debug").is_some_and(|v| v != "0"),
         entities: scene_entities::lines(&text),
         particles: particles::scene::parse(&text, &std::fs::read_to_string(game_dir.join("particles.txt")).unwrap_or_default()).map(Box::new),
         hand: ["hand", "hurt", "fire", "sleep"].iter().any(|k| keys.contains_key(*k)).then(|| worlds::SceneHand {
@@ -1573,6 +1589,7 @@ impl ApplicationHandler for App {
             ctrl: false,
             pending: None,
             chat: Default::default(),
+            perf: debug_info::Perf::new(),
             multiplayer: false,
         };
         ctx.set_language(&language);

@@ -44,7 +44,7 @@ def main():
         script = f"stand:273.5,254.5|stand:273.5,262.5|stand:272.5,262.5|wait:10|lookat:273.5,4.8,264.5|wait:30|shot:{a}|wait:23|shot:{b}|wait:5|quit"
         cmd = [str(exe), "--jar", str(ROOT / "vendor-private" / "1.6.4" / "client.jar"), "--gameDir", str(game), "--username", "Tabler", "--no-tips",
                "--connect", f"127.0.0.1:{port}", "--do", script]
-        client = Proc(cmd, work / "client.log")
+        client = Proc(cmd, work / "client.log", env={**os.environ, "MC_BG_FPS": "30"})
         end = time.time() + 150
         while client.p.poll() is None and time.time() < end:
             time.sleep(0.5)

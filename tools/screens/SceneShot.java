@@ -216,7 +216,14 @@ public final class SceneShot extends Minecraft {
         boolean nameTags = scene.getProperty("nametags") != null && !scene.getProperty("nametags").equals("0");
         // hand=...: the GUI counts as displayed (the hand is drawn: `GameRenderer.renderItemInHand`) but nothing of the HUD is
         boolean hand = scene.getProperty("hand") != null;
-        this.options.hideGui = !(nameTags || hand);
+        // debug=1: the F3 lines (`options.debugEnabled`) on the HUD, which is drawn as in vanilla (the real GameGui and the hand)
+        boolean debug = scene.getProperty("debug") != null && !scene.getProperty("debug").equals("0");
+        this.options.debugEnabled = debug;
+        this.options.hideGui = !(nameTags || hand || debug);
+        if (debug) {
+            // the server's replies to the scene's commands ("Set the time to 6000") are not part of the frame
+            this.gui.getChat().clear();
+        }
         if ((nameTags || hand) && !(this.gui instanceof NoHud)) {
             this.gui = new NoHud(this);
             if (!hand) {

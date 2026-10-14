@@ -162,9 +162,18 @@ def render_rust(name, exe):
         raise SystemExit(f"{name}: no Rust render (exit {r.returncode})")
 
 
+def masks_of(name):
+    # `mask=x0,y0,x1,y1` lines of a scene: pixel boxes left out of the diff (values that differ by nature, e.g. the fps)
+    out = []
+    for line in (SCENES / f"{name}.txt").read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("mask="):
+            out.append(tuple(int(v) for v in line.strip()[5:].split(",")))
+    return out
+
+
 def diff(name, tol):
     a, b = GOLD / name / "vanilla.png", RUN / name / "rust.png"
-    r = screendiff.compare(a, b, RUN / name / "diff.png", tol)
+    r = screendiff.compare(a, b, RUN / name / "diff.png", tol, masks_of(name))
     print(f"{name:14} mismatch {r['mismatch']:7.3f}%  mean {r['mean']:6.3f}  max {r['max']:3}  {RUN / name / 'diff.png'}")
     if VERBOSE:
         for b in r["boxes"][:12]:
