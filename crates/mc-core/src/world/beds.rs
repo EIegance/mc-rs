@@ -191,7 +191,26 @@ impl World {
             }
             meta = self.get_block_metadata(x, y, z);
         }
-        assert!(self.has_sky_light && !self.yeets_water, "using a bed outside the overworld is not ported");
+        // `dimension.hasSpawnPoint() && getBiome(x, z) != HELL` (the overworld; its biomes are never Hell)
+        if self.dimension != 0 {
+            // the bed explodes: both halves removed (flags 3), the blast at the foot's centre (the head's neighbour on the
+            // facing side, whether or not it is a bed): power 5, with fire
+            self.set_block_with_metadata(x, y, z, 0, 0, 3);
+            let f = (meta & 3) as usize;
+            let bx = x + BED_OFFSETS[f][0];
+            let bz = z + BED_OFFSETS[f][1];
+            if self.get_block(bx, y, bz) == 26 {
+                self.set_block_with_metadata(bx, y, bz, 0, 0, 3);
+            }
+            // (the blast hurts the player too: he is put back among the entities for it)
+            let id = p.base.id;
+            self.entity_map.insert(id, Entity::Player(Box::new(p.clone())));
+            self.explode_full(None, (bx as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (bz as f32 + 0.5f32) as f64, 5.0f32, true, true);
+            if let Some(Entity::Player(q)) = self.entity_map.remove(&id) {
+                *p = *q;
+            }
+            return;
+        }
         if meta & 4 != 0 {
             let mut occupied = false;
             for &id in &self.player_ids {
@@ -220,8 +239,8 @@ impl World {
         if p.living.sleeping || !p.living.is_alive(&p.base) {
             return SleepStatus::OtherProblem;
         }
-        assert!(self.has_sky_light && !self.yeets_water, "sleeping outside the overworld is not ported");
-        assert!(p.base.vehicle.is_none(), "sleeping while riding is not ported");
+        // (`!dimension.isNatural()` -> NOT_POSSIBLE_HERE: a bed outside the overworld explodes before this)
+        assert!(self.dimension == 0, "sleeping outside the overworld is not ported");
         if self.ambient_darkness < 4 {
             return SleepStatus::NotPossibleNow;
         }
@@ -236,6 +255,9 @@ impl World {
                     return SleepStatus::NotSafe;
                 }
             }
+        }
+        if p.base.vehicle.is_some() {
+            self.player_start_riding(p, None);
         }
         p.base.set_size(0.2f32, 0.2f32);
         p.base.eye_height = 0.2f32;
