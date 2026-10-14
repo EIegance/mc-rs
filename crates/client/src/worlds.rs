@@ -167,6 +167,8 @@ pub struct SceneSpec {
     pub name_tags: bool,
     /// `outline=x:y:z` (D209): the block outline is drawn.
     pub outline: bool,
+    /// `nightvision=<ticks left>` (D209): the camera's player has the night vision effect with that duration.
+    pub night_vision: Option<i32>,
     /// The capture's `outline.txt` when the scene has `outlinedump=` (D209): checked, then the process exits.
     pub outline_dump: Option<String>,
     /// The scene's `e<N>` entity lines (D170).

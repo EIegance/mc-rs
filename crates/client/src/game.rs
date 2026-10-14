@@ -200,6 +200,14 @@ pub struct Game {
     pub scene_name_tags: bool,
     /// A scene with the block outline drawn (`outline=x:y:z`, D209; the HUD stays off).
     pub scene_outline: bool,
+    /// `GameRenderer.lightMapDirty` (set by each tick), the pixels it last computed with the options' gamma and the dimension they
+    /// were for, and the torch flicker (`lightMapFlicker`, `lightMapFlickerTotal`, and the second pair `updateLightMap` never reads).
+    lightmap_dirty: bool,
+    lightmap_pixels: [u32; 256],
+    lightmap_key: (u32, i32),
+    flicker: [f32; 4],
+    /// `Math.random()`.
+    math_random: mc_jvm::JavaRandom,
     /// A hand scene (`hand=`): the stack in the hand and the arm's swing progress, pinned (D176).
     scene_hand: Option<crate::worlds::SceneHand>,
     /// The FOV multiplier of the camera entity (`getAdjustedMovementSpeed`: 1.1 flying, as the oracle scenes pin it).
@@ -406,6 +414,11 @@ impl Game {
             scene_entities: Vec::new(),
             scene_name_tags: false,
             scene_outline: false,
+            lightmap_dirty: true,
+            lightmap_pixels: [0; 256],
+            lightmap_key: (0, 0),
+            flicker: [0.0; 4],
+            math_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             fov_scale: 1.0,
             scene_hand: None,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
@@ -748,6 +761,38 @@ impl Game {
         let target = self.fog_brightness_target(ctx);
         self.fog_brightness += (target - self.fog_brightness) * 0.1;
         self.render_ticks += 1;
+        self.tick_light_map();
+    }
+
+    /// `GameRenderer.tickLightMap`: the torch flicker takes a random step (a scene pins it to 0) and the lightmap is dirty.
+    fn tick_light_map(&mut self) {
+        if !self.anim_pinned {
+            let r = &self.math_random;
+            let [mut total, mut total2, mut flicker, mut flicker2] = self.flicker;
+            let step = || (r.next_double() - r.next_double()) * r.next_double() * r.next_double();
+            total = (total as f64 + step()) as f32;
+            total2 = (total2 as f64 + step()) as f32;
+            total = (total as f64 * 0.9) as f32;
+            total2 = (total2 as f64 * 0.9) as f32;
+            flicker += (total - flicker) * 1.0f32;
+            flicker2 += (total2 - flicker2) * 1.0f32;
+            self.flicker = [total, total2, flicker, flicker2];
+        }
+        self.lightmap_dirty = true;
+    }
+
+    /// `GameRenderer.getNightVisionScale(player, tickDelta)` while the player has the effect (id 16): 1 for more than 200 ticks
+    /// left, then a pulse that dips towards 0.4.
+    fn night_vision_scale(&self, partial: f32) -> Option<f32> {
+        let duration = self.player.borrow().effects.iter().find(|e| e.0 == 16)?.2;
+        Some(if duration > 200 { 1.0 } else { 0.7f32 + math_helper::sin((duration as f32 - partial) * std::f32::consts::PI * 0.2f32) * 0.3f32 })
+    }
+
+    /// `nightvision=<ticks left>` of a viewed scene: the player has the effect with that duration.
+    pub fn set_scene_night_vision(&mut self, duration: Option<i32>) {
+        if let Some(d) = duration {
+            self.player.borrow_mut().effects = vec![(16, 0, d)];
+        }
     }
 
     /// `GameOptions.set` for graphics, ambient occlusion and advanced OpenGL: `WorldRenderer.reload()` - the chunk
@@ -3117,9 +3162,17 @@ impl Game {
         let fov = self.camera_fov(ctx, cam, partial, true);
         // (the hand has its own: 70 degrees, whatever the options and the speed)
         let hand_fov = self.camera_fov(ctx, cam, partial, false);
-        // the lightmap of this frame (the torch flicker is pinned to 0 here)
+        // the lightmap: recomputed once per tick (`lightMapDirty`) with that frame's partial tick for the night vision pulse; a scene
+        // pins the torch flicker to 0
         let env = self.sky_env(partial);
-        self.lightmap.upload(&env.light_map(ctx.options.gamma, 0.0, 0.0, None));
+        let key = (ctx.options.gamma.to_bits(), env.dimension);
+        if self.lightmap_dirty || self.lightmap_key != key {
+            let night_vision = self.night_vision_scale(partial);
+            self.lightmap_pixels = env.light_map(ctx.options.gamma, self.flicker[2], 0.0, night_vision);
+            self.lightmap_key = key;
+            self.lightmap_dirty = false;
+        }
+        self.lightmap.upload(&self.lightmap_pixels);
         if self.world.is_none() {
             // a viewed world does not tick: the smoothed fog brightness sits at its limit
             let b = self.fog_brightness_target(ctx);
@@ -3398,6 +3451,18 @@ impl Game {
             r = (r as f64 * var14) as f32;
             g = (g as f64 * var14) as f32;
             b = (b as f64 * var14) as f32;
+        }
+        if let Some(scale) = self.night_vision_scale(partial) {
+            let mut var17 = 1.0f32 / r;
+            if var17 > 1.0f32 / g {
+                var17 = 1.0f32 / g;
+            }
+            if var17 > 1.0f32 / b {
+                var17 = 1.0f32 / b;
+            }
+            r = r * (1.0f32 - scale) + r * var17 * scale;
+            g = g * (1.0f32 - scale) + g * var17 * scale;
+            b = b * (1.0f32 - scale) + b * var17 * scale;
         }
         self.fog = [r, g, b];
         unsafe { gl::ClearColor(r, g, b, 0.0) };

@@ -258,6 +258,16 @@ public final class SceneShot extends Minecraft {
             this.player.damagedTime = Integer.parseInt(h[1]);
             this.player.damagedSwingDir = Float.parseFloat(h[2]);
         }
+        if (scene.getProperty("nightvision") != null) {
+            // nightvision=<ticks left> (D209): the player has the night vision effect with that duration (it counts down each tick:
+            // pinned again after it)
+            net.minecraft.entity.living.effect.StatusEffectInstance inst = this.player.getEffectInstance(net.minecraft.entity.living.effect.StatusEffect.NIGHTVISION);
+            if (inst == null) {
+                this.player.addStatusEffect(new net.minecraft.entity.living.effect.StatusEffectInstance(16, 1000));
+                inst = this.player.getEffectInstance(net.minecraft.entity.living.effect.StatusEffect.NIGHTVISION);
+            }
+            Names.field(net.minecraft.entity.living.effect.StatusEffectInstance.class, "duration").setInt(inst, Integer.parseInt(scene.getProperty("nightvision")));
+        }
         if (scene.getProperty("fire") != null) {
             // fire=1: the player burns (the flames at the edges of the view)
             this.player.setOnFireFor(100);
