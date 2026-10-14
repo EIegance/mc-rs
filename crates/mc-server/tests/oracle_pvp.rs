@@ -34,6 +34,14 @@ fn pvpquit_matches_oracle() {
     run_pvp("worldpvpquit.golden", true);
 }
 
+/// `worldpvpdead` (ScenarioPvpdead, D193): the dead victim never respawns; its body is removed 20 ticks after the death
+/// (the entity leaves the world and the tracker, the connection and the player lists stay) and its client keeps sending
+/// move packets to the end.
+#[test]
+fn pvpdead_matches_oracle() {
+    run_pvp("worldpvpdead.golden", true);
+}
+
 #[test]
 fn pvpbowoff_matches_oracle() {
     run_pvp("worldpvpbowoff.golden", false);
@@ -51,7 +59,7 @@ fn run_pvp(golden: &str, pvp: bool) {
     }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
-    assert!(ticks == 200 || ticks == 130);
+    assert!(ticks == 200 || ticks == 130 || ticks == 230);
     // the identity hashes of the attribute instances, from the tick each player entity was added in (the respawned victim
     // keeps its network id)
     let mut attr: Vec<(i32, i32, i32, i32)> = Vec::new();
