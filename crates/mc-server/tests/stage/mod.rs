@@ -78,6 +78,11 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             eprintln!("stage: tick {t}");
         }
         run.server.tick();
+        // MinecraftServer.tick: every 900 ticks the worlds and players are saved (after the tick): the stacks' tags are
+        // renamed, which the next menu update sends again
+        if t % 900 == 0 {
+            run.server.world.touch_saved_tags();
+        }
         check(&mut run, t);
         check_world(&mut run, k);
         compare_estates(&run.records, &run.server.world, t);

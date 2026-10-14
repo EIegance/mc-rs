@@ -14,7 +14,7 @@ import net.minecraft.util.math.MathHelper;
  * and the finish action is sent when the progress will have reached 0.7. A second player watches from 40.
  */
 final class ScenarioEnchmine extends StageBase {
-    /** {x offset, layer (0 at the player's feet level, 1 above), row (z + row), slot, id, meta}. */
+    /** {x offset, layer (0 at the player's feet level, 1 and 2 above), row (z + row), slot, id, meta}. */
     final java.util.List<int[]> cells = new java.util.ArrayList<int[]>();
     int idx, phase, nextTick;
     int mx, my, mz, mid;
@@ -24,6 +24,9 @@ final class ScenarioEnchmine extends StageBase {
     }
 
     void buildCells() {
+        // layer 2: 28 leaves (metadata 4: no decay) for the fortune III sword, mined first (the chances of the sapling and
+        // the apple change with fortune)
+        for (int row = 1; row <= 4; row++) for (int k = 0; k < 7; k++) cell(k - 3, 2, row, 6, 18, 4);
         // layer 1, row 1 and 2: silk touch
         int[] r1 = {1, 2, 3, 79, 20, 89, 16};
         int[] r2 = {56, 21, 74, 73, 130, 43, 155};

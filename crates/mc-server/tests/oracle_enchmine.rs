@@ -7,5 +7,5 @@ mod stage;
 
 #[test]
 fn enchmine_matches_oracle() {
-    stage::run_stage("worldenchmine.golden", 900, "enchmine", |_run, _t| {});
+    stage::run_stage("worldenchmine.golden", 1100, "enchmine", |_run, _t| {});
 }

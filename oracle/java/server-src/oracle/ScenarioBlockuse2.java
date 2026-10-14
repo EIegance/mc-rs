@@ -48,6 +48,10 @@ final class ScenarioBlockuse2 extends StageBase {
             for (int x = px - 3; x <= px + 3; x++) put(c, x, py, pz + 4, 1, 0);
             // a stone pillar in row C: a skull on its west face
             put(c, px, py, pz + 3, 1, 0);
+            // a stone block over the trapped chest and a redstone lamp beside it: the chest powers the stone strongly (direct
+            // signal upwards), which lights the lamp
+            put(c, px - 3, py + 1, pz + 3, 1, 0);
+            put(c, px - 2, py + 1, pz + 3, 123, 0);
             buildPlan();
         }
         if (c.i < 2) return;

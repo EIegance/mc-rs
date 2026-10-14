@@ -260,7 +260,7 @@ impl World {
 
     /// `RedstoneOreBlock.interact` (`startMining`): `addParticles` draws three `nextFloat` for each of its six
     /// particles (the server's listeners ignore them), then unlit ore (73) becomes lit ore (74, flags 3).
-    fn redstone_ore_interact(&mut self, x: i32, y: i32, z: i32) {
+    pub(super) fn redstone_ore_interact(&mut self, x: i32, y: i32, z: i32) {
         for _ in 0..6 {
             self.random.next_float();
             self.random.next_float();
