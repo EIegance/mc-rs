@@ -17,6 +17,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 |---|---|---|---|
 | D200 thunderstorms + lightning (bolts, fire, charged creeper, pigman, packet 71) | Sonnet | (new worktree) | running |
 | D202 client: animated textures in live play (water, lava, fire, portal, compass, clock), enchanting-table book (user report) | Sonnet | (new worktree) | running, deadline 17:30 UTC |
+| Performance round 4: lessons from Lithium / C2ME / FerriteCore / ImmediatelyFast / Krypton / Dynamic FPS; parity-safe adoptions; background FPS cap as a launcher option (user request) | Opus | (new worktree) | running, deadline 20:30 UTC |
 
 ## Parked
 | slice | branch | note |
@@ -49,7 +50,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D201 boat fall passes damage to the rider | merged, unverified |
 
 ## Follow-ups promised to the user
-- Offer the user an easy-to-read breakdown of performance rounds 2 + 3 (PERF.md sections 8 and 9)
+- Offer the user an easy-to-read breakdown of performance rounds 2-4 (PERF.md sections 8+), once round 4 is done
 - **About 16:10 UTC on 2026-10-14 (8.5 h after 07:40 UTC; 09:10 Pacific):** have the overnight report ready as an artifact page: everything merged, verified, found and open since the user went to bed, with links. After that, prepare a fresh client build for the user to test (release mc-client / mc-launcher / mc_serve, a short "what to try" list, and known issues).
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
