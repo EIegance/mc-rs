@@ -50,3 +50,8 @@ __pycache__/
 /oracle/golden/
 /oracle/build/
 world-rs/
+
+# private keys never belong in the repo
+*.key
+*.pem
+id_rsa*
