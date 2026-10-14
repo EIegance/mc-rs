@@ -244,6 +244,68 @@ def scenario_menus(run):
             print("server:", steady(again["w0"]))
 
 
+def scenario_modes(run):
+    """The click modes the other scenarios leave out, over the player's own window: left and right drag (mode 5) and the double
+    click that gathers a kind (mode 6). The transactions must all be accepted, and the server's inventory (a second session) must
+    be the client's."""
+    name = "McModes"
+    clicks = [
+        "click:36,0,0", "click:-999,0,5", "click:9,1,5", "click:10,1,5", "click:11,1,5", "click:-999,2,5", "click:12,0,0",   # left drag of 64
+        "click:43,0,0", "click:-999,4,5", "click:14,5,5", "click:15,5,5", "click:-999,6,5", "click:16,0,0",                  # right drag of 8
+        "click:42,0,0", "click:42,0,6", "click:13,0,0",                                                                      # gather the cobblestone
+    ]
+    script = ["untilitem:44", "wait:10", "dump:start", "inv", "wait:5", *clicks, "wait:5", "dump:clicked", "esc", "wait:3", "dump:closed", "quit"]
+    a = start_player(run, name, script, "modes-a.log")
+    text = run.finish(a)
+    d = dumps(text)
+    ok = {"start", "clicked", "closed"} <= set(d)
+    run.check(ok, "modes: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    w = d["clicked"]["w0"]
+    # 64 over slots 9-11: 21 each and 1 left (slot 12); the right drag of 8 logs: 1 each into 14 and 15, the 6 left into 16;
+    # the gather takes slot 42's 32 and the drag stacks in slot order (21 from slot 9, 11 from slot 10) into slot 13
+    want = {"9": None, "10": "4*10@0", "11": "4*21@0", "12": "4*1@0", "13": "4*64@0", "14": "17*1@0", "15": "17*1@0", "16": "17*6@0", "42": None}
+    got = {k: w.get(k) for k in want}
+    run.check(got == want, f"modes: drags and the double click give the vanilla stacks ({got})")
+    refused = len(re.findall(r"transaction \d+ of window \d+ refused", text))
+    run.check(refused == 0, f"modes: the server refused {refused} clicks")
+    run.check(d["closed"]["cursor"] == "", "modes: nothing is left on the cursor")
+    again = second_session(run, name, "modes")
+    run.check(again is not None, "modes: the second session printed its dump")
+    if again:
+        same = steady(d["closed"]["w0"]) == steady(again["w0"])
+        run.check(same, "modes: the client's inventory after the clicks is the server's")
+        if not same:
+            print("client:", steady(d["closed"]["w0"]))
+            print("server:", steady(again["w0"]))
+
+
+def scenario_throws(run):
+    """Mode 4 (throw one / the stack) and a click outside the panel (the cursor stack / one of it): the server accepts the
+    transactions and spawns the items, which the client sees as entities; the slots are emptied on both sides."""
+    name = "McThrow"
+    clicks = ["click:37,0,4", "click:38,1,4", "click:39,0,0", "click:-999,0,0", "click:40,0,0", "click:-999,1,0"]
+    script = ["untilitem:44", "wait:10", "inv", "wait:5", "dump:start", *clicks, "wait:6", "dump:thrown", "esc", "wait:3", "dump:closed", "quit"]
+    a = start_player(run, name, script, "throws-a.log")
+    text = run.finish(a)
+    d = dumps(text)
+    ok = {"start", "thrown", "closed"} <= set(d)
+    run.check(ok, "throws: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    w = d["thrown"]["w0"]
+    run.check(w.get("37") == "5*15@0" and w.get("38") is None and w.get("39") is None and w.get("40") is None, f"throws: the slots are emptied ({w.get('37')} {w.get('38')} {w.get('39')} {w.get('40')})")
+    items = [k for k in d["thrown"]["table"] if "item" in k.lower()]
+    count = sum(len(d["thrown"]["table"][k]) for k in items)
+    run.check(count >= 4, f"throws: the server spawned the four thrown items ({count} seen: {items})")
+    refused = len(re.findall(r"transaction \d+ of window \d+ refused", text))
+    run.check(refused == 0, f"throws: the server refused {refused} clicks")
+    run.check(d["closed"]["cursor"] == "", "throws: nothing is left on the cursor")
+
+
 def scenario_tables(run):
     """Windows opened by blocks: a crafting table (the 3x3 grid and its result, shift click on the result), a chest (what goes in is
     there when it is opened again), a furnace (the server's progress properties and the smelted result)."""
@@ -330,7 +392,7 @@ def scenario_entities(run):
     name = "McPuncher"
     steps = ["untilentity:cow", "wait:5", "dump:before"]
     for _ in range(3):
-        steps += ["goto:cow", "wait:3", "attack", "wait:14"]
+        steps += ["goto:cow", "wait:20", "attack", "wait:14"]
     steps += ["dump:after", "quit"]
     a = run.spawn(name, "|".join(steps), "entities-a.log")
     run.check(wait_login(run, name), f"{name}: the client is in")
@@ -354,7 +416,7 @@ def scenario_pvp(run):
     victim, attacker = "McVictim", "McAttacker"
     b = run.spawn(victim, "|".join(["untilhurt", "wait:40", "dump:victim", "quit"]), "pvp-b.log", game="game-b")
     run.check(wait_login(run, victim), f"{victim}: the client is in")
-    a = run.spawn(attacker, "|".join(["untilentity:" + victim, "goto:" + victim, "wait:5", "dump:before", "attack", "wait:12", "attack", "wait:12",
+    a = run.spawn(attacker, "|".join(["untilentity:" + victim, "goto:" + victim, "wait:20", "dump:before", "attack", "wait:12", "attack", "wait:12",
                                       "attack", "wait:12", "use", "wait:30", "dump:after", "quit"]), "pvp-a.log")
     run.check(wait_login(run, attacker), f"{attacker}: the client is in")
     ta = run.finish(a)
@@ -406,7 +468,7 @@ def scenario_riding(run):
         run.check(d["off"]["pos"][1] > 4.0, f"riding: the rider stands on the floor again ({d['off']['pos']})")
 
 
-SCENARIOS = {"menus": scenario_menus, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
+SCENARIOS = {"menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
              "pvp": scenario_pvp}
 ORIGINAL_ONLY = {"pvp"}
 

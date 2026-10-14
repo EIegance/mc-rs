@@ -57,6 +57,7 @@ pub fn client_world(info: &LoginInfo) -> World {
     w.difficulty = info.difficulty;
     w.spawn_point = (8, 64, 8);
     w.log_changes = false;
+    w.empty_for_missing = true;
     w
 }
 
@@ -1009,5 +1010,22 @@ impl Game {
             gl::Disable(gl::BLEND);
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived: the random display ticks and the
+    /// physics of the first ticks read air, never a panic (found against the original server, which sends the chunks after packet 13).
+    #[test]
+    fn a_missing_chunk_reads_as_empty_air() {
+        let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension: 0, difficulty: 1, max_players: 20, generator: String::new() };
+        let mut w = client_world(&info);
+        assert_eq!(w.get_block(263, 4, 246), 0);
+        assert_eq!(w.get_block_metadata(263, 4, 246), 0);
+        assert!(!w.has_sky_access(263, 4, 246));
+        assert_eq!(w.get_height(263, 246), 0);
     }
 }
