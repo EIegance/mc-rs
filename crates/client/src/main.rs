@@ -664,9 +664,9 @@ impl App {
                     g.set_scene_entities(scene_entities::build(&s.entities));
                     g.scene_name_tags = s.name_tags;
                     g.set_scene_outline(s.outline);
-                    g.set_scene_night_vision(s.night_vision);
-                    g.set_scene_hotbar(s.hotbar.as_deref(), s.hotbar_selected);
-                    if let Some(d) = s.outline_dump.as_ref() {
+                    g.set_scene_night_vision(s.extra.night_vision);
+                    g.set_scene_hotbar(s.extra.hotbar.as_deref(), s.extra.hotbar_selected);
+                    if let Some(d) = s.extra.outline_dump.as_ref() {
                         g.check_outline_dump(d);
                     }
                     g.set_scene_hand(s.hand);
@@ -1451,18 +1451,20 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         partial: num("partial", 0.0) as f32,
         name_tags: keys.get("nametags").is_some_and(|v| v != "0"),
         outline: keys.contains_key("outline"),
-        night_vision: keys.get("nightvision").and_then(|v| v.parse().ok()),
-        hotbar: keys.get("hotbar").map(|v| {
-            v.split(',')
-                .map(|s| {
-                    let mut it = s.trim().split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));
-                    let id = it.next().unwrap_or(0);
-                    (id, it.next().unwrap_or(1), it.next().unwrap_or(0), it.next().unwrap_or(0))
-                })
-                .collect()
+        extra: Box::new(worlds::SceneExtra {
+            night_vision: keys.get("nightvision").and_then(|v| v.parse().ok()),
+            hotbar: keys.get("hotbar").map(|v| {
+                v.split(',')
+                    .map(|s| {
+                        let mut it = s.trim().split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));
+                        let id = it.next().unwrap_or(0);
+                        (id, it.next().unwrap_or(1), it.next().unwrap_or(0), it.next().unwrap_or(0))
+                    })
+                    .collect()
+            }),
+            hotbar_selected: num("hotbarsel", 0.0) as usize,
+            outline_dump: keys.get("outlinedump").and_then(|_| std::fs::read_to_string(game_dir.join("outline.txt")).ok()),
         }),
-        hotbar_selected: num("hotbarsel", 0.0) as usize,
-        outline_dump: keys.get("outlinedump").and_then(|_| std::fs::read_to_string(game_dir.join("outline.txt")).ok()),
         entities: scene_entities::lines(&text),
         particles: particles::scene::parse(&text, &std::fs::read_to_string(game_dir.join("particles.txt")).unwrap_or_default()).map(Box::new),
         hand: ["hand", "hurt", "fire", "sleep"].iter().any(|k| keys.contains_key(*k)).then(|| worlds::SceneHand {
