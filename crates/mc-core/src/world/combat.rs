@@ -202,11 +202,10 @@ impl World {
         self.entity_map.insert(target, t);
     }
 
-    /// `PlayerEntity.interact(target)` (a right-click on an entity): `MobEntity.interact` (leads and name tags: not
-    /// ported), the kind's `interactMob` - a cow given a bucket (milk), a sheep given shears (wool), an animal fed its
+    /// `PlayerEntity.interact(target)` (a right-click on an entity): `MobEntity.interact` (the lead, `leash.rs`), the kind's `interactMob` - a cow given a bucket (milk), a sheep given shears (wool), an animal fed its
     /// breeding item (wheat; carrots for pigs; seeds for chickens) at age 0 and out of love: one used up (not in
     /// creative), love for 600 ticks, entity event 18; a saddled pig is ridden (not ported) - and, when that returned
-    /// false, the held item's `interact` (a saddle on a pig). Dyes, curing and spawn eggs are not ported; otherwise
+    /// false, the held item's `interact` (a saddle on a pig; a dye on a sheep and a name tag, `mob_items.rs`). Curing and spawn eggs are not ported; otherwise
     /// nothing happens.
     pub fn player_interact_entity(&mut self, p: &mut PlayerEntity, target: u64) {
         match self.entity_map.get(&target) {
