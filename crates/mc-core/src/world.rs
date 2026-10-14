@@ -476,7 +476,7 @@ pub struct World {
     pub saved_entities: HashMap<(i32, i32), Vec<NbtCompound>>,
     /// The entities of each chunk whose id the port cannot make (`read_entity` gives None: villagers, item frames,
     /// paintings, minecarts, ...), as stored, in their list order. Inert: never ticked, tracked or sent; written back
-    /// unchanged after the port's own entities whenever the chunk is saved (see `chunk_root`). Kept by position, so a
+    /// unchanged after the port's own entities whenever the chunk is saved (see `chunk_root_indexed`). Kept by position, so a
     /// chunk that unloads and loads again keeps them.
     pub foreign_entities: HashMap<(i32, i32), Vec<NbtCompound>>,
     /// `World.entitiesToRemove`.
