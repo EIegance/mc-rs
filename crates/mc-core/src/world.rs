@@ -1330,6 +1330,10 @@ impl World {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return 0;
         }
+        // a loaded chunk in one lookup; otherwise getChunkAt loads or generates it
+        if let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) {
+            return c.get_block(x & 15, y, z & 15);
+        }
         self.chunk_at(x >> 4, z >> 4).get_block(x & 15, y, z & 15)
     }
 
@@ -1338,29 +1342,44 @@ impl World {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return 0;
         }
+        if let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) {
+            return c.get_metadata(x & 15, y, z & 15);
+        }
         self.chunk_at(x >> 4, z >> 4).get_metadata(x & 15, y, z & 15)
     }
 
     /// `getHeight(x, z)`: 0 outside the world or for unloaded chunks.
     pub fn get_height(&self, x: i32, z: i32) -> i32 {
-        if !in_world(x, z) || !self.is_chunk_loaded_at(x >> 4, z >> 4) {
+        if !in_world(x, z) {
             return 0;
         }
-        self.loaded(x >> 4, z >> 4).get_height(x & 15, z & 15)
+        match self.chunks.get(&(x >> 4, z >> 4)) {
+            Some(c) => c.get_height(x & 15, z & 15),
+            None if self.assumed_loaded.contains(&(x >> 4, z >> 4)) => self.missing_chunk(x >> 4, z >> 4),
+            None => 0,
+        }
     }
 
     /// `hasSkyAccess(x, y, z)` (an `EmptyChunk` would answer false; unloaded chunks are not modelled).
     pub fn has_sky_access(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) {
+            return c.has_sky_access_at(x & 15, y, z & 15);
+        }
         self.chunk_at(x >> 4, z >> 4).has_sky_access_at(x & 15, y, z & 15)
     }
 
     /// `getLight(type, x, y, z)`: y is clamped to 0..255 (unlike `setLight`), unloaded chunks give the default.
     pub fn get_light(&self, t: LightType, x: i32, y: i32, z: i32) -> i32 {
         let y = y.clamp(0, 255);
-        if !in_world(x, z) || !self.is_chunk_loaded_at(x >> 4, z >> 4) {
+        if !in_world(x, z) {
             return t.default_value();
         }
-        let c = self.loaded(x >> 4, z >> 4);
+        // one lookup: a chunk only assumed loaded (no data) panics as `loaded` does
+        let c = match self.chunks.get(&(x >> 4, z >> 4)) {
+            Some(c) => c,
+            None if self.assumed_loaded.contains(&(x >> 4, z >> 4)) => self.missing_chunk(x >> 4, z >> 4),
+            None => return t.default_value(),
+        };
         let (lx, lz) = (x & 15, z & 15);
         match &c.sections[(y >> 4) as usize] {
             None => {
@@ -1386,11 +1405,15 @@ impl World {
     /// `setLight(type, x, y, z, light)` -> `WorldChunk.setLightAt`, which creates a missing section and then
     /// re-runs `populateHeightMap` for the whole chunk (vanilla).
     pub fn set_light(&mut self, t: LightType, x: i32, y: i32, z: i32, light: i32) {
-        if !in_world(x, z) || !(0..256).contains(&y) || !self.is_chunk_loaded_at(x >> 4, z >> 4) {
+        if !in_world(x, z) || !(0..256).contains(&y) {
             return;
         }
         let has_sky = self.has_sky_light;
-        let c = self.loaded_mut(x >> 4, z >> 4);
+        let c = match self.chunks.get_mut(&(x >> 4, z >> 4)) {
+            Some(c) => c,
+            None if self.assumed_loaded.contains(&(x >> 4, z >> 4)) => Self::missing_chunk_in(&self.assumed_loaded, x >> 4, z >> 4),
+            None => return,
+        };
         let created = c.sections[(y >> 4) as usize].is_none();
         if created {
             c.sections[(y >> 4) as usize] = Some(Box::new(Section::new((y >> 4) << 4, has_sky)));
@@ -1429,7 +1452,7 @@ impl World {
         // (`getChunkAt`: a chunk that is not loaded is loaded or generated)
         self.chunk_at(x >> 4, z >> 4);
         // vanilla reads the old block only with flag 1, and passes it (not the new one) to the neighbours
-        let old = if flags & 1 != 0 { self.chunk_at(x >> 4, z >> 4).get_block(x & 15, y, z & 15) } else { 0 };
+        let old = if flags & 1 != 0 { self.loaded(x >> 4, z >> 4).get_block(x & 15, y, z & 15) } else { 0 };
         let changed = self.set_block_in_chunk(x >> 4, z >> 4, x & 15, y, z & 15, id, metadata);
         self.check_light(x, y, z);
         // flag 2: notifyBlockChanged (the server's chunk map), before the neighbours are told
