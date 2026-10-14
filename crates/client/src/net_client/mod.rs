@@ -127,6 +127,8 @@ pub enum Event {
     Attach { rider: i32, vehicle: i32 },
     /// `handleWorldEvent` (61): the event and its cell; `global` is `doGlobalEvent` (a sound heard anywhere).
     Aux { event: i32, x: i32, y: i32, z: i32, data: i32, global: bool },
+    /// `handleSoundEvent` (62): `world.playSound(x, y, z, name, volume, pitch, false)` at the place the packet names.
+    Sound { name: String, x: f64, y: f64, z: f64, volume: f32, pitch: f32 },
     /// `handleParticle` (63): one particle of the packet (`ClientNetworkHandler.random` has scattered it).
     Particle { name: String, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64 },
     /// `handleEntityEvent` (38) of an entity the client has: the status and where the entity's box is.
@@ -528,6 +530,11 @@ impl Remote {
             61 => {
                 let p: WorldEvent = raw.parse();
                 ev.push(Event::Aux { event: p.event, x: p.x, y: p.y, z: p.z, data: p.data, global: p.global });
+            }
+            62 => {
+                // SoundEventPacket: the place is in eighths (`x / 8.0F`), the pitch in 63rds (`pitch / 63.0F`)
+                let p: mc_net::packets_gen::SoundEvent = raw.parse();
+                ev.push(Event::Sound { name: p.name.to_string(), x: (p.x as f32 / 8.0f32) as f64, y: (p.y as f32 / 8.0f32) as f64, z: (p.z as f32 / 8.0f32) as f64, volume: p.volume, pitch: p.pitch as f32 / 63.0f32 });
             }
             63 => {
                 let p: Particle = raw.parse();

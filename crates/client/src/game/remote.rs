@@ -12,6 +12,7 @@ use crate::net_client::{Event, Failure, LoginInfo, Remote};
 use mc_core::chunk::Chunk;
 use mc_core::inventory::PlayerInventory;
 use mc_core::menu::MenuKind;
+use mc_core::world::EntityEvent;
 use mc_net::packets::CommandSuggestions;
 use mc_net::packets_gen::{CloseInventoryMenu, KeepAlive};
 
@@ -882,7 +883,11 @@ impl Game {
                 self.mesh.notify_chunk(x, z);
             }
             Event::Aux { event, x, y, z, data, global } => {
-                // (the sounds of the packets are not handled yet; a global event has no particles)
+                // `World.doEvent` / `doGlobalEvent` -> `WorldRenderer.doEvent`: the sound, then (not for a global event) the particles
+                let heard = if global { EntityEvent::GlobalEvent { event, x, y, z, data } } else { EntityEvent::WorldEvent { event, x, y, z, data, except: None } };
+                let camera = self.pos;
+                let rng = &self.drop_random;
+                crate::sound::with(|e| super::audio::play_event(e, camera, &heard, rng));
                 if !global {
                     let colors = self.colors.clone();
                     if let Some(w) = self.world.as_mut() {
@@ -890,6 +895,10 @@ impl Game {
                         self.particles.world_event(w, &colors, event, x, y, z, data);
                     }
                 }
+            }
+            Event::Sound { name, x, y, z, volume, pitch } => {
+                let camera = self.pos;
+                crate::sound::with(|e| e.client_play(camera, x, y, z, &name, volume, pitch, false));
             }
             Event::Particle { name, x, y, z, vx, vy, vz } => {
                 if let Some(w) = self.world.as_mut() {

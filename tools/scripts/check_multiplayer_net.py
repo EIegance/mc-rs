@@ -301,6 +301,50 @@ def scenario_download(run):
     run.check(not bad, f"download: the server accepted every position ({bad[:2]})")
 
 
+def sounds_of(text):
+    """The `[sound]` lines of a client run with `MC_SOUND=null MC_SOUND_LOG=1`: [(name, volume, pitch, (x, y, z))] (a GUI sound has no place)."""
+    out = []
+    for m in re.finditer(r"\[sound\] (\S+) -> \S+ volume=(\S+) pitch=(\S+)(?: at \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\))?", text):
+        n, v, p, x, y, z = m.groups()
+        out.append((n, float(v), float(p), (float(x), float(y), float(z)) if x else None))
+    return out
+
+
+def scenario_sounds(run):
+    """D195 part 5: the sounds of packets 61 (world events) and 62 (named sounds). One player walks to the standing spot, places a door
+    and opens and closes it; another one, at the spawn, hears it: the footsteps (62, `step.stone`: the floor of the world is stone), the door's placing (62) and the
+    door (61, event 1003, which the server does not send to the player who made it). The listener's sound log is read."""
+    listener, actor = "McListen", "McNoisy"
+    env = {"MC_SOUND": "null", "MC_SOUND_LOG": "1"}
+    b = run.spawn(listener, "|".join(["stand:270.5,254.5", "wait:500", "dump:end", "quit"]), "sounds-b.log", game="game-b", env=env)
+    run.check(wait_login(run, listener), f"{listener}: the client is in")
+    steps = ["untilitem:36", "wait:10", "slot:0", "lookat:273.5,4.0,262.5", "wait:8", "use", "wait:15",
+             "lookat:273.5,4.5,262.5", "wait:8", "use", "wait:15", "use", "wait:15", "dump:end", "quit"]
+    a = start_player(run, actor, steps, "sounds-a.log", gives=[(324, 1)])
+    ta = run.finish(a)
+    tb = run.finish(b, timeout=120)
+    sb = sounds_of(tb)
+    names = sorted({s[0] for s in sb})
+    print("sounds: the listener heard", names)
+    if not sb:
+        print(tb[-1500:])
+    run.check(bool(sb), "sounds: the listener's sound log is not empty (the client found the assets)")
+    steps_ = [s for s in sb if s[0].startswith("step.stone")]
+    run.check(len(steps_) >= 4, f"sounds: footsteps of the walking player reached the listener ({len(steps_)} step.stone)")
+    if steps_:
+        run.check(all(abs(s[3][1] - 4.0) < 0.5 for s in steps_) and all(s[2] > 0 for s in steps_), "sounds: the footsteps are at the floor, with a pitch")
+    # (the original's console `give` throws the item, which the player picks up with a pop; mc_serve's puts it in the inventory)
+    cow = [s for s in sb if s[0].startswith("mob.cow.")]
+    run.check(bool(cow), f"sounds: the world's cow is heard (62, {len(cow)} sounds)")
+    door = [s for s in sb if s[0] in ("random.door_open", "random.door_close")]
+    run.check(len(door) >= 2, f"sounds: the door's world event (1003) was played twice ({[(s[0], s[3]) for s in door]})")
+    if door:
+        run.check(all(s[3] == (273.5, 5.5, 262.5) and s[1] == 1.0 for s in door),
+                  "sounds: the door's sound is at the door, full volume")
+    refused = len(re.findall(r"transaction \d+ of window \d+ refused", ta))
+    run.check(refused == 0, f"sounds: the server refused {refused} clicks")
+
+
 def scenario_menus(run):
     """The survival inventory over the network: the clicks of every mode that needs only the player's own window, the crafting grid
     and its result, then the server's own idea of the result (a second session)."""
@@ -582,7 +626,7 @@ def scenario_ridequit(run):
         run.check(again["ride"] != -1 and any(c[0] == again["ride"] for c in carts), "ridequit: the saved `Riding` cart is read back and the player rides it")
 
 
-SCENARIOS = {"download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
+SCENARIOS = {"sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
              "ridequit": scenario_ridequit, "pvp": scenario_pvp}
 ORIGINAL_ONLY = {"pvp"}
 
