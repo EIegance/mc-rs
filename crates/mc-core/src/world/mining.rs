@@ -1365,7 +1365,6 @@ impl World {
             373 | 374 => return false,
             324 | 330 => return self.door_item_use_on(p, stack, x, y, z, face),
             397 => return self.skull_item_use_on(p, stack, x, y, z, face),
-            420 => return self.lead_item_use_on(x, y, z),
             // every other item above the block ids has the default `Item.useOn`: false (the buckets, tools, food, ...
             // act through `startUsing` / `onItemRightClick`)
             256.. => return false,

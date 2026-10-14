@@ -133,7 +133,7 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         105 => Drop::Stem(362),
         115 => Drop::Wart,
         // the block's own item: flowers, mushrooms, torch, ladder, rail, lever, plates, buttons, tripwire hook, lily
-        37 | 38 | 39 | 40 | 50 | 65 | 66 | 27 | 28 | 157 | 69 | 70 | 72 | 77 | 143 | 131 | 111 | 96 | 147 | 148 | 151 => Drop::Item(id, 0),
+        37 | 38 | 39 | 40 | 50 | 65 | 66 | 27 | 28 | 157 | 69 | 70 | 72 | 77 | 143 | 131 | 111 | 96 => Drop::Item(id, 0),
         55 => Drop::Item(331, 0),
         132 | 30 => Drop::Item(287, 0),
         93 | 94 => Drop::Item(356, 0),
