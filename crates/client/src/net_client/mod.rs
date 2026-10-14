@@ -135,8 +135,8 @@ pub enum Event {
     Particle { name: String, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64 },
     /// `handleEntityEvent` (38) of an entity the client has: the status and where the entity's box is.
     Status { status: i8, x: f64, y: f64, z: f64, width: f32, height: f32 },
-    /// `handleExplosion` (60): the blast and the cells it destroyed.
-    Explosion { x: f64, y: f64, z: f64, power: f32, blocks: Vec<(i32, i32, i32)> },
+    /// `handleExplosion` (60): the blast, the cells it destroyed and the change of the player's own velocity.
+    Explosion { x: f64, y: f64, z: f64, power: f32, blocks: Vec<(i32, i32, i32)>, velocity: (f32, f32, f32) },
 }
 
 /// `PlayerInfo`: a name of the server's player list and its ping.
@@ -550,14 +550,16 @@ impl Remote {
                 }
             }
             60 => {
+                // `handleExplosion`: `Explosion.damageBlocks(true)` over the packet's list (no ray is cast here), then the player's own
+                // velocity change. The packet's `read` already added the blast's cell to each offset: the list is absolute.
                 let p: mc_net::packets::Explosion = raw.parse();
                 let mut blocks = Vec::new();
                 for b in p.damagedBlocks.iter().flatten() {
-                    let at = (b.x + p.x as i32, b.y + p.y as i32, b.z + p.z as i32);
+                    let at = (b.x, b.y, b.z);
                     chunks::set_block(world, at.0, at.1, at.2, 0, 0);
                     blocks.push(at);
                 }
-                ev.push(Event::Explosion { x: p.x, y: p.y, z: p.z, power: p.power, blocks });
+                ev.push(Event::Explosion { x: p.x, y: p.y, z: p.z, power: p.power, blocks, velocity: (p.playerVelocityX, p.playerVelocityY, p.playerVelocityZ) });
             }
             61 => {
                 let p: WorldEvent = raw.parse();

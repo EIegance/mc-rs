@@ -219,6 +219,8 @@ impl World {
     /// What the oracle's ItemPinner does after the server's listener saw an entity added (see `add_entity`).
     fn pin_after_notify(&mut self, id: u64, unpinned_item_velocity: bool) {
         match self.entity_map.get_mut(&id) {
+            // (live play keeps the constructor's own `Math.random` angle: only the oracle pins it)
+            Some(Entity::PrimedTnt(_)) if self.live_seed.is_some() => {}
             Some(Entity::PrimedTnt(t)) => {
                 // the constructor's Math.random angle, pinned: new Random(7000 + k), sin / cos as StrictMath
                 let r = JavaRandom::new(7000 + self.tnt_serial);

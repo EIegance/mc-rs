@@ -1155,6 +1155,20 @@ impl App {
                     self.script.push_front(step.clone());
                 }
             }
+            // blocks:x0,y0,z0,x1,y1,z1: the client world's blocks of the box (id and metadata as hex pairs, x outermost then y then z)
+            "blocks" => {
+                let n = nums(arg);
+                if let (Some(g), 6) = (self.game.as_ref(), n.len()) {
+                    eprintln!("[client] blocks {arg}: {}", g.script_blocks([n[0] as i32, n[1] as i32, n[2] as i32, n[3] as i32, n[4] as i32, n[5] as i32]));
+                }
+            }
+            // untilair:x,y,z waits until the client world has air in that cell (a blast reached it)
+            "untilair" => {
+                let n = nums(arg);
+                if n.len() == 3 && !self.game.as_ref().is_some_and(|g| g.script_block_id(n[0] as i32, n[1] as i32, n[2] as i32) == 0) {
+                    self.script.push_front(step.clone());
+                }
+            }
             "dump" => {
                 if let Some(g) = self.game.as_ref() {
                     eprintln!("[client] dump {arg}: {}", g.remote_dump());

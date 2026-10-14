@@ -200,6 +200,26 @@ impl Game {
         self.remote.as_ref().is_some_and(|r| r.goto.is_some() || r.stand.is_some())
     }
 
+    /// Scripted runs (`blocks:x0,y0,z0,x1,y1,z1`, `untilair:x,y,z`): the block id and metadata of every cell of the box as hex pairs (x
+    /// outermost, then y, then z), as the client's world has them.
+    pub fn script_blocks(&self, b: [i32; 6]) -> String {
+        let mut out = String::new();
+        for x in b[0]..=b[3] {
+            for y in b[1]..=b[4] {
+                for z in b[2]..=b[5] {
+                    let (id, meta) = self.block_at(x, y, z);
+                    out.push_str(&format!("{:02x}{:02x}", id as u8, meta as u8));
+                }
+            }
+        }
+        out
+    }
+
+    /// Scripted runs: the block id the client's world has at the cell.
+    pub fn script_block_id(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.block_at(x, y, z).0
+    }
+
     /// Scripted runs: walk to the point (x, z).
     pub fn script_stand(&mut self, x: f64, z: f64) {
         if let Some(r) = self.remote.as_mut() {
@@ -972,11 +992,17 @@ impl Game {
                     self.particles.entity_status(w, status, x, y, z, width, height);
                 }
             }
-            Event::Explosion { x, y, z, power, blocks } => {
+            Event::Explosion { x, y, z, power, blocks, velocity } => {
                 if let Some(w) = self.world.as_mut() {
                     self.particles.settings.camera = self.pos;
                     let rec = mc_core::world::ExplosionRecord { x, y, z, power, blocks, velocities: Vec::new() };
                     self.particles.explosion(w, &rec);
+                }
+                // `handleExplosion`: `player.velocity += packet.getPlayerVelocity()` (floats widened)
+                if let Some(b) = self.body.as_mut() {
+                    b.base.velocity_x += velocity.0 as f64;
+                    b.base.velocity_y += velocity.1 as f64;
+                    b.base.velocity_z += velocity.2 as f64;
                 }
             }
             Event::Attach { rider, vehicle } => {
