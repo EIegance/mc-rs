@@ -2013,70 +2013,72 @@ pub(crate) fn tb_end() {
 }
 
 pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, height: i32, depth: f32) {
-    {
-        tb_begin();
-        tb_normal(0.0, 0.0, 1.0);
-        tv(0.0, 0.0, 0.0, u0, v1);
-        tv(1.0, 0.0, 0.0, u1, v1);
-        tv(1.0, 1.0, 0.0, u1, v0);
-        tv(0.0, 1.0, 0.0, u0, v0);
-        tb_end();
-        tb_begin();
-        tb_normal(0.0, 0.0, -1.0);
-        tv(0.0, 1.0, 0.0 - depth, u0, v0);
-        tv(1.0, 1.0, 0.0 - depth, u1, v0);
-        tv(1.0, 0.0, 0.0 - depth, u1, v1);
-        tv(0.0, 0.0, 0.0 - depth, u0, v1);
-        tb_end();
+    TB.with(|tb| {
+        let mut t = tb.borrow_mut();
+        let tvx = |t: &mut render_gl::Tesselator, x: f32, y: f32, z: f32, u: f32, v: f32| t.vertex_uv(x as f64, y as f64, z as f64, u as f64, v as f64);
+        t.begin();
+        t.normal(0.0, 0.0, 1.0);
+        tvx(&mut t, 0.0, 0.0, 0.0, u0, v1);
+        tvx(&mut t, 1.0, 0.0, 0.0, u1, v1);
+        tvx(&mut t, 1.0, 1.0, 0.0, u1, v0);
+        tvx(&mut t, 0.0, 1.0, 0.0, u0, v0);
+        t.end();
+        t.begin();
+        t.normal(0.0, 0.0, -1.0);
+        tvx(&mut t, 0.0, 1.0, 0.0 - depth, u0, v0);
+        tvx(&mut t, 1.0, 1.0, 0.0 - depth, u1, v0);
+        tvx(&mut t, 1.0, 0.0, 0.0 - depth, u1, v1);
+        tvx(&mut t, 0.0, 0.0, 0.0 - depth, u0, v1);
+        t.end();
         let var8 = 0.5 * (u0 - u1) / width as f32;
         let var9 = 0.5 * (v1 - v0) / height as f32;
-        tb_begin();
-        tb_normal(-1.0, 0.0, 0.0);
+        t.begin();
+        t.normal(-1.0, 0.0, 0.0);
         for i in 0..width {
             let var11 = i as f32 / width as f32;
             let var12 = u0 + (u1 - u0) * var11 - var8;
-            tv(var11, 0.0, 0.0 - depth, var12, v1);
-            tv(var11, 0.0, 0.0, var12, v1);
-            tv(var11, 1.0, 0.0, var12, v0);
-            tv(var11, 1.0, 0.0 - depth, var12, v0);
+            tvx(&mut t, var11, 0.0, 0.0 - depth, var12, v1);
+            tvx(&mut t, var11, 0.0, 0.0, var12, v1);
+            tvx(&mut t, var11, 1.0, 0.0, var12, v0);
+            tvx(&mut t, var11, 1.0, 0.0 - depth, var12, v0);
         }
-        tb_end();
-        tb_begin();
-        tb_normal(1.0, 0.0, 0.0);
+        t.end();
+        t.begin();
+        t.normal(1.0, 0.0, 0.0);
         for i in 0..width {
             let var17 = i as f32 / width as f32;
             let var20 = u0 + (u1 - u0) * var17 - var8;
             let var23 = var17 + 1.0 / width as f32;
-            tv(var23, 1.0, 0.0 - depth, var20, v0);
-            tv(var23, 1.0, 0.0, var20, v0);
-            tv(var23, 0.0, 0.0, var20, v1);
-            tv(var23, 0.0, 0.0 - depth, var20, v1);
+            tvx(&mut t, var23, 1.0, 0.0 - depth, var20, v0);
+            tvx(&mut t, var23, 1.0, 0.0, var20, v0);
+            tvx(&mut t, var23, 0.0, 0.0, var20, v1);
+            tvx(&mut t, var23, 0.0, 0.0 - depth, var20, v1);
         }
-        tb_end();
-        tb_begin();
-        tb_normal(0.0, 1.0, 0.0);
+        t.end();
+        t.begin();
+        t.normal(0.0, 1.0, 0.0);
         for i in 0..height {
             let var18 = i as f32 / height as f32;
             let var21 = v1 + (v0 - v1) * var18 - var9;
             let var24 = var18 + 1.0 / height as f32;
-            tv(0.0, var24, 0.0, u0, var21);
-            tv(1.0, var24, 0.0, u1, var21);
-            tv(1.0, var24, 0.0 - depth, u1, var21);
-            tv(0.0, var24, 0.0 - depth, u0, var21);
+            tvx(&mut t, 0.0, var24, 0.0, u0, var21);
+            tvx(&mut t, 1.0, var24, 0.0, u1, var21);
+            tvx(&mut t, 1.0, var24, 0.0 - depth, u1, var21);
+            tvx(&mut t, 0.0, var24, 0.0 - depth, u0, var21);
         }
-        tb_end();
-        tb_begin();
-        tb_normal(0.0, -1.0, 0.0);
+        t.end();
+        t.begin();
+        t.normal(0.0, -1.0, 0.0);
         for i in 0..height {
             let var19 = i as f32 / height as f32;
             let var22 = v1 + (v0 - v1) * var19 - var9;
-            tv(1.0, var19, 0.0, u1, var22);
-            tv(0.0, var19, 0.0, u0, var22);
-            tv(0.0, var19, 0.0 - depth, u0, var22);
-            tv(1.0, var19, 0.0 - depth, u1, var22);
+            tvx(&mut t, 1.0, var19, 0.0, u1, var22);
+            tvx(&mut t, 0.0, var19, 0.0, u0, var22);
+            tvx(&mut t, 0.0, var19, 0.0 - depth, u0, var22);
+            tvx(&mut t, 1.0, var19, 0.0 - depth, u1, var22);
         }
-        tb_end();
-    }
+        t.end();
+    });
 }
 
 /// What the name tag and the upside-down names need of the living entity being drawn: its name (`getName()`), whether its tag

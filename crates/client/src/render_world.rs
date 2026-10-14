@@ -12,7 +12,8 @@ use crate::block_renderer::{BlockRenderer, BlockView, ChunkMapView};
 use mc_core::biome::Biome;
 use mc_core::chunk::Chunk;
 use render_gl::{gl, Image, TessBuffer, Texture};
-use std::collections::HashMap;
+// (position hashing: the sections are looked up in the sorted slot order; only Drop iterates them)
+use mc_core::pos_hash::PosMap as HashMap;
 
 /// The grass and foliage colour maps (`textures/colormap/*.png`), ARGB 256x256.
 pub struct Colormaps {
@@ -95,7 +96,8 @@ pub fn compile_chunk(
         return None;
     }
     // (`has_sky`: the dimension has sky light; the Nether's and the End's sections store none)
-    let view = ChunkMapView { chunks, has_sky };
+    // the section's column and its eight neighbours, looked up once (every block the compile reads is in them)
+    let view = ChunkMapView::around(chunks, has_sky, cx, cz);
     let mut r = BlockRenderer::new(&view, atlas, colors, fancy, ao);
     let (ox, oy, oz) = (cx * 16, sy * 16, cz * 16);
     let mut layers: [Option<TessBuffer>; 2] = [None, None];
@@ -219,7 +221,7 @@ impl WorldRenderer {
         let mut r = Self {
             atlas: atlas.upload(anim),
             atlas_anim: anim,
-            sections: HashMap::with_capacity(meshes.len()),
+            sections: HashMap::with_capacity_and_hasher(meshes.len(), Default::default()),
             view_distance: -1,
             count_x: 0,
             count_z: 0,

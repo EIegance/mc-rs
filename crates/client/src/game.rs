@@ -233,7 +233,7 @@ fn swap_inventory(player: &SharedPlayer, b: &mut PlayerEntity) {
 }
 
 /// The message of a caught panic.
-type MeshHashes = (std::collections::HashMap<(i32, i32, i32), u64>, std::collections::HashMap<(i32, i32, i32), u64>);
+type MeshHashes = (mc_core::pos_hash::PosMap<(i32, i32, i32), u64>, mc_core::pos_hash::PosMap<(i32, i32, i32), u64>);
 
 /// A checksum of a compiled section's vertex data (0: nothing drawn), for the scripted re-mesh checks.
 fn mesh_hash(m: Option<&render_world::CompiledChunk>) -> u64 {
@@ -3325,7 +3325,7 @@ impl Game {
             None => &self.view_chunks,
         };
         let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
-        let cells = crate::block_renderer::ChunkMapView { chunks, has_sky };
+        let cells = crate::block_renderer::ChunkMapView::new(chunks, has_sky);
         let light = |b: &mc_core::entity::EntityBase| -> i32 {
             use crate::block_renderer::BlockView;
             let (x, z) = (b.x.floor() as i32, b.z.floor() as i32);

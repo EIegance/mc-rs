@@ -35,11 +35,11 @@ pub struct View<'a> {
 
 impl View<'_> {
     fn block(&self, x: i32, y: i32, z: i32) -> i32 {
-        ChunkMapView { chunks: self.chunks, has_sky: self.has_sky }.get_block(x, y, z)
+        ChunkMapView::new(self.chunks, self.has_sky).get_block(x, y, z)
     }
 
     fn meta(&self, x: i32, y: i32, z: i32) -> i32 {
-        ChunkMapView { chunks: self.chunks, has_sky: self.has_sky }.get_metadata(x, y, z)
+        ChunkMapView::new(self.chunks, self.has_sky).get_metadata(x, y, z)
     }
 
     fn entity(&self, x: i32, y: i32, z: i32) -> Option<&BlockEntity> {
@@ -66,7 +66,7 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
             if !has_renderer(e) {
                 continue;
             }
-            let light = ChunkMapView { chunks: v.chunks, has_sky: v.has_sky }.light_color(x, y, z, 0);
+            let light = ChunkMapView::new(v.chunks, v.has_sky).light_color(x, y, z, 0);
             render_gl::set_lightmap_coords((light % 65536) as f32, (light / 65536) as f32);
             unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
             let (dx, dy, dz) = (x as f64 - v.cam.0, y as f64 - v.cam.1, z as f64 - v.cam.2);

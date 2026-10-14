@@ -184,9 +184,13 @@ impl Tesselator {
 
     /// `end()` (vanilla `draw()`): draws the batch with vertex arrays and returns the bytes it held.
     pub fn end(&mut self) -> i32 {
-        let b = self.take();
+        let mut b = self.take();
         b.draw();
-        b.data.len() as i32 * 4
+        let n = b.data.len() as i32 * 4;
+        // the vertex array goes back to the tesselator: the next batch reuses its allocation
+        b.data.clear();
+        self.buf = b.data;
+        n
     }
 
     /// Ends the batch without drawing: the packed vertices, to draw later (chunk lists are built off the GL thread).

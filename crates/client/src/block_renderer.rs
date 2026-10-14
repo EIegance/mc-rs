@@ -39,11 +39,36 @@ pub trait BlockView {
 pub struct ChunkMapView<'a> {
     pub chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>,
     pub has_sky: bool,
+    /// The chunks of a 3 x 3 window looked up ahead (`around`): the lowest chunk x and z, and the map's answer for each
+    /// (the same references a lookup gives: a cache of an unchanging map).
+    pub window: Option<(i32, i32, [Option<&'a Chunk>; 9])>,
 }
 
-impl ChunkMapView<'_> {
-    fn chunk(&self, x: i32, z: i32) -> Option<&Chunk> {
-        self.chunks.get(&(x >> 4, z >> 4))
+impl<'a> ChunkMapView<'a> {
+    /// A view of the map.
+    pub fn new(chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool) -> Self {
+        Self { chunks, has_sky, window: None }
+    }
+
+    /// A view with the chunks round (cx, cz) looked up once.
+    pub fn around(chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool, cx: i32, cz: i32) -> Self {
+        let mut w: [Option<&'a Chunk>; 9] = [None; 9];
+        for (i, slot) in w.iter_mut().enumerate() {
+            let (dx, dz) = ((i % 3) as i32 - 1, (i / 3) as i32 - 1);
+            *slot = chunks.get(&(cx.wrapping_add(dx), cz.wrapping_add(dz)));
+        }
+        Self { chunks, has_sky, window: Some((cx.wrapping_sub(1), cz.wrapping_sub(1), w)) }
+    }
+
+    fn chunk(&self, x: i32, z: i32) -> Option<&'a Chunk> {
+        let (cx, cz) = (x >> 4, z >> 4);
+        if let Some((x0, z0, w)) = &self.window {
+            let (dx, dz) = (cx.wrapping_sub(*x0), cz.wrapping_sub(*z0));
+            if (0..3).contains(&dx) && (0..3).contains(&dz) {
+                return w[(dx + dz * 3) as usize];
+            }
+        }
+        self.chunks.get(&(cx, cz))
     }
 
     /// `WorldChunk.getLightAt(type, x, y, z)` (y already clamped to 0..255); an `EmptyChunk` gives 0.
