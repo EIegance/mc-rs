@@ -2408,3 +2408,10 @@ Lessons:
 - **Scene tooling:** `SceneShot` `debug=1` keeps the real GUI; `screendiff` supports masks.
 - **The `f3_debug` scene is pending** (`tools/screens/scenes/f3_debug.pending`). Vanilla reports F 895 rendered chunks on the same frame where the port reports 805. A direct frustum test gives 805 too, so the client's frustum geometry diverges (queued).
 - **Verified:** testpar 539 passed, clippy clean, all 94 existing scenes at 0.000 %.
+
+## D206: Client pause semantics and sleeping (a Sonnet; user play test P3 / P4)
+- **When the game pauses.** `Minecraft.paused` is true only in single player while a screen with `pauses_game()` is open. It is computed at the end of each frame and read before the next `Timer.advance`, which freezes the partial tick. While paused, the GUI, hand and message ticks, the fog and `render_ticks` stop. This fixes the shaking on the Esc screen.
+- **Non-pausing screens.** Inventories, chat, death and sleep leave the world and the player ticking: the player gets no key input but still picks up items. Before, the sandbox ticked only the world behind any screen, which froze movement and the sleep timer. A server game never pauses.
+- **Sleeping.** The camera's own body goes through `culler.isVisible(shape)`, and vanilla culls the 0.2 box under the pillow. This fixes the sleep x-ray. The integrated-server night-skip emulation now runs: the player wakes at morning.
+- **Scenes.** `view_sleep` and `view_sleep_turn` are at 0.000 %. The earlier capture failure was a panic in `sleeping_player` (a surface-height search in an empty world). 96 scenes in total, all 0.000 %; testpar 539.
+- **Open.** Remote bed use (packet 17) and the wake-up animation; chunk loading in `simulate_world` while paused; the non-vanilla P-key pause still shakes.
