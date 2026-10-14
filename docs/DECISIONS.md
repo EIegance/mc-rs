@@ -2055,3 +2055,12 @@ An Opus study. Performance work keeps two tiers. **The core** takes only mechani
 - allocation-free `JavaHashMap` iteration.
 
 Both are verified: 906 passed, clippy clean, and 6 probe runs gave byte-identical regions (2158 chunks). Next core candidate: a fast deterministic hasher for the chunk map (2.3x generation, identical files; it changes client type signatures, so it needs the screens check). The probe is behind the `perf-probe` feature (off by default) and has its own sampling profiler. Rejected: parallel tick phases (no vanilla `Random` stream survives them), zlib-ng / libdeflate (different bytes), deferred lighting (game logic and chunk packets read it within the same tick). Prior art: Pumpkin (GPL-3.0, ideas only: a staged generation dependency graph with a rayon pool, which fits only our pure terrain stage), FerrumC (MIT: not vanilla-accurate; a stress-test bot, a key-value chunk store), Valence (MIT: a Bevy ECS framework).
+
+## D191: Reusing code from other Rust Minecraft servers
+**What.** The user decided (2026-10-14) that this project stays personal and private forever. So code may be adapted from proven projects, not just their ideas: Pumpkin (GPL-3.0), FerrumC and Valence (MIT).
+- Every copied or closely adapted piece carries a comment naming the source project, the file and the licence.
+- Parity rules are unchanged: reused code must be proven byte- and pixel-identical, like any other change.
+
+**Why.** Faster progress on a performant core. Under GPL-3.0, private modification and use carry no obligations; the obligations start only when the work is conveyed (distributed) to others.
+
+**Caveat.** If any build of this project is ever shared, even a launcher or exe given to a friend, the GPL terms cover the combined work. The source-attribution comments make it possible to find and replace that code first.
