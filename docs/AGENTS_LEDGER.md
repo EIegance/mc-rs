@@ -32,7 +32,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | slice | merge commit |
 |---|---|
 | D188 mc_serve save with a player online | verified + pushed |
-| D189 heavy-run slots + sccache | verify running (bpn04bd9n) |
+| D189 heavy-run slots + sccache | verified + pushed (904 passed) |
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
 - Farmland trampling (hazards.rs:312, mobs.rs:1064)
