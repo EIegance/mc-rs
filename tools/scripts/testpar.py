@@ -43,10 +43,19 @@ RESERVE_MB = 3000  # free physical memory kept before starting another test
 
 def cargo_env():
     env = dict(os.environ)
-    env["RUSTUP_HOME"] = str(ROOT / "tools" / "rust" / "rustup")
-    env["CARGO_HOME"] = str(ROOT / "tools" / "rust" / "cargo")
+    # resolved through the worktree junctions: every worktree then compiles registry crates from the same absolute
+    # paths, so the shared compile cache below hits across worktrees
+    rust = (ROOT / "tools" / "rust").resolve()
+    env["RUSTUP_HOME"] = str(rust / "rustup")
+    env["CARGO_HOME"] = str(rust / "cargo")
     env["JAVA_HOME"] = str(ROOT / "tools" / "jdk" / "zulu8")
     env["PATH"] = os.pathsep.join([env["CARGO_HOME"] + "/bin", env["JAVA_HOME"] + "/bin", env.get("PATH", "")])
+    # sccache (tools/rust/sccache, D189): one compile cache for all worktrees and target dirs; MCR_NO_SCCACHE=1 skips it
+    sc = rust / "sccache" / ("sccache.exe" if os.name == "nt" else "sccache")
+    if sc.exists() and os.environ.get("MCR_NO_SCCACHE") != "1":
+        env["RUSTC_WRAPPER"] = str(sc)
+        env.setdefault("SCCACHE_DIR", "U:/mcwt/sccache" if os.name == "nt" else "/tmp/mcwt-sccache")
+        env.setdefault("SCCACHE_CACHE_SIZE", "40G")
     return env
 
 
@@ -82,6 +91,44 @@ def lower_priority():
             os.nice(10)
         except OSError:
             pass
+
+
+_SLOT = None
+
+
+def heavy_slot(slots=None):
+    """Takes one of a few machine-wide slots for a whole-suite run (testpar, verify, mutate), so parallel agents queue
+    their full runs instead of all compiling and testing on every core at once. Held until the process exits (an OS
+    file lock, released even on a crash). MCR_HEAVY_SLOTS sets the count (default 2); MCR_NO_HEAVY_LOCK=1 skips it
+    (mutate.py's per-mutant children: the mutate run holds one slot for all of them)."""
+    global _SLOT
+    if _SLOT is not None or os.environ.get("MCR_NO_HEAVY_LOCK") == "1":
+        return
+    n = slots or int(os.environ.get("MCR_HEAVY_SLOTS", "2"))
+    d = Path(os.environ.get("MCR_LOCK_DIR", "U:/mcwt/locks" if os.name == "nt" else "/tmp/mcwt-locks"))
+    d.mkdir(parents=True, exist_ok=True)
+    waited = False
+    while True:
+        for i in range(n):
+            f = open(d / f"heavy-{i}.lock", "a+")
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _SLOT = f
+                if waited:
+                    print(f"[heavy] got slot {i}", flush=True)
+                return
+            except OSError:
+                f.close()
+        if not waited:
+            print(f"[heavy] all {n} slots busy (other full runs); waiting", flush=True)
+            waited = True
+        time.sleep(5)
 
 
 def free_mb():
@@ -162,6 +209,8 @@ def main(argv):
     a = ap.parse_args(argv)
     if a.nice:
         lower_priority()
+    if not a.list:
+        heavy_slot()
     profiles = a.profile or ["checked", "release"]
     root = Path(a.root)
     target = Path(a.target_dir) if a.target_dir else root / "target"
