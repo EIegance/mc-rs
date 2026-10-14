@@ -89,6 +89,7 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [prepared] Friend build + hosting: `tools/scripts/package_friend.py` (refuses Mojang material), `docs/HOSTING.md`, friend README (cloud agent, merged). Gaps before hosting: mc_serve has no whitelist / kick / ban (vanilla 1.6.4 has white-list.txt, banned-players.txt, ops.txt); the binaries embed tables generated from Mojang's jar (the user's call before sharing)
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- Capture the oracle screenshots of D209's 26 new scenes (outline_*, ents_falling*, nv_*, hud_hotbar*) into the main checkout's run/screens: they were captured in the agent's worktree only, so main's screens diff checks 96 scenes (one scene at a time; Haiku)
 - Client: the sandbox world ticks on the main thread; vanilla's integrated server has its own thread (frames with a tick are 2-15 ms longer). Needs a deterministic design (D215) - Opus
 - Remote sleeping: packet 17 use-bed + wake-up animation on the client; no chunk loading in simulate_world while paused (D206)
 - Compute offload: Anthropic cloud routines are not worth it (user; the pilot was blocked by the environment's network policy and the sandbox has 4 cores). Proposed instead: an Oracle Cloud Always Free ARM VM (4 cores / 24 GB) or a Google Cloud $300 burst VM, driven over SSH: no Claude on the VM, just our scripts. Waiting for the user to create the account and VM
