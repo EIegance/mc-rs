@@ -9,6 +9,32 @@
 - Gaps: mc_serve has no whitelist / kick / ban; the binaries need the VC++ runtime (VCRUNTIME140.dll).
 - Next 3: a whitelist-by-name option in mc_serve (still offline, so weak); a `play.bat` in the zip; a third-party crate licence list in the zip (`cargo about`).
 
+## Session 38l - 2026-10-14 evening: the user's play test P1-P18 (handoff)
+- **Merged:** D206 pause / sleep, D207 pickup / Q / pick block, D208 commands (whitelist / bans / ops) + panics, D209 outlines / falling blocks / night vision / hotbar, D210 portal frames / tripwires / mob spawning / eye height, D211 overhang lighting, D212 F3 + F6 overlay, D213 sounds, D214 interpolation / pistons / F5 / inventory model, D215 frame pacing / load time, D216 no-focus test windows, friend packaging (docs/HOSTING.md), cloud scripts (docs/CLOUD.md).
+- **Verify state:**
+  - Last pushed verified: 1dc1345 (D213 + D214 batch), but check that its screens run reached 96 / 96 (task log `boelzyovu`).
+  - The D207 + D208 batch (acf4709) is NOT yet verified or pushed. Run `verify.py` + `screens.py rust/diff` (require >= 96 scenes at 0.000 %) and push only that commit.
+- **Agents:** none running.
+- **Usage:** the window was at 72 % with 3 h left at handoff. The coordinator's context (about 800k tokens) was the main cost, hence this handoff.
+- **Oracle VM** (user's, NOT always-free: VM.Standard.E5.Flex x86, 4 OCPU / 8 vCPU, 8 GB, 75 GB; trial credits; recommend switching to A1.Flex):
+  - `ssh -i ~/.ssh/oracle_mc.key ubuntu@146.235.234.63`
+  - The repo is cloned from a git bundle at `~/mc-rs` (no GitHub access there; refresh with `git bundle create` + scp + `git pull`).
+  - `cloud_setup.sh` needs Python >= 3.10, but Ubuntu 20.04 has 3.8: install python3.10 (deadsnakes PPA) or use `uv`, then run `bash tools/scripts/cloud_setup.sh -j 4 worldbowench worldboltmix worldthornsmm`.
+  - Goal: run the heavy headless jobs there (verify, mutate, oracle captures, soaks), driven over SSH. Screenshots stay on the user's PC.
+- **Next (ledger queue):**
+  1. Verify and push acf4709.
+  2. Finish the VM set-up.
+  3. The ~13 block items that still panic on placing.
+  4. An mc_serve soak with monsters on (before friend hosting).
+  5. The frustum F 895 vs 805 difference.
+  6. Remote pistons, remote sleeping.
+  7. Capture D209's 26 scene oracles into main's run/screens.
+- **Tooling rules learned:**
+  - Before removing a worktree, rmdir every LINKS junction AND run `sccache --stop-server`.
+  - Push only the verified commit.
+  - Test clients run with MC_NO_FOCUS / MC_BG_FPS=30 (automatic for test flags).
+  - A background PowerShell loop keeps the repo's processes at BelowNormal priority.
+
 ## Session 38k - 2026-10-14: overnight Aggressive run, then a pause at the user's request
 - Merged and verified (each one: foreground merge, conflict check, verify.py, only the verified commit pushed). D178 particles, D179 part 3 (client vs the original server), D183 PvP, D184 dye / leads / explosions, D187 block use / mining, D190 / D193b / D198 / D205 performance rounds 1-4, D192 soak (300000 ticks identical, streamed, 0.13 GB), D193 placement / dead body, D194 creative / helmets / cart NBT, D195 client multiplayer gaps, D196 farmland / beds / beacon / named / thorns / containers, D197 protection enchantments, D199 cargo oracles for D195, D200 thunderstorms, D201 boat fall, D202 animated textures + enchanting book, D203 enchanted bows + lightning on all entities, D204 TNT craters (vanilla shape; fixed the remote ghost crater and live seeding).
 - Last verify: c0dc151, both profiles, clippy clean, screens 94 / 94 at 0.000 %. Release build in target/release (mc-client, mc-launcher, mc_serve).
