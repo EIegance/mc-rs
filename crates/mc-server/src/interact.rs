@@ -234,9 +234,12 @@ impl Net {
     /// `ServerPlayerInteractionManager.startMiningBlock(x, y, z, face)` in survival.
     fn start_mining_block(&mut self, world: &mut World, idx: usize, x: i32, y: i32, z: i32, face: i32) {
         let (eid, nid, creative) = (self.players[idx].eid, self.players[idx].network_id, self.is_creative(world, idx));
-        // (gameMode.restrictsWorldModification: survival does not)
+        // (gameMode.restrictsWorldModification, adventure mode: only what canMineBlock(x, y, z) allows)
         if creative {
             panic!("creative mining is not ported");
+        }
+        if self.world_modification_refused(world, idx, x, y, z) {
+            return;
         }
         self.extinguish_fire(world, x, y, z, face);
         self.players[idx].interaction.mining_start = self.players[idx].interaction.ticks;
@@ -259,6 +262,12 @@ impl Net {
             self.mining_progress(world, nid, x, y, z, progress);
             self.players[idx].interaction.prev_progress = progress;
         }
+    }
+
+    /// `gameMode.restrictsWorldModification() && !player.canMineBlock(x, y, z)` (adventure mode).
+    fn world_modification_refused(&self, world: &mut World, idx: usize, x: i32, y: i32, z: i32) -> bool {
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |w, p| p.game_mode == 2 && !w.player_can_mine_at(p, x, y, z))
     }
 
     fn is_creative(&self, world: &World, idx: usize) -> bool {
@@ -322,6 +331,10 @@ impl Net {
     /// `ServerPlayerInteractionManager.tryMineBlock(x, y, z)` in survival with an empty hand.
     fn try_mine_block(&mut self, world: &mut World, idx: usize, x: i32, y: i32, z: i32) -> bool {
         let (eid, nid) = (self.players[idx].eid, self.players[idx].network_id);
+        // restrictsWorldModification && !canMineBlock(x, y, z): refused
+        if self.world_modification_refused(world, idx, x, y, z) {
+            return false;
+        }
         let id = world.get_block(x, y, z);
         let meta = world.get_block_metadata(x, y, z);
         // (a cake eaten or a dragon egg moved by startMining leaves air, and canMineBlock(Block.BY_ID[0]) throws)
@@ -653,11 +666,11 @@ impl Net {
                         }
                     }
                 } else if held_id.is_some() {
-                    if self.is_creative(world, idx) {
-                        panic!("creative placement is not ported");
-                    }
+                    // ServerPlayerInteractionManager.useBlock: in creative mode the stack's damage and size are put back after useOn
+                    let creative = self.is_creative(world, idx);
                     let (used, editing) = with_player(world, eid, |w, p| {
                         let mut st = p.inventory.items[sel].take().expect("the held stack");
+                        let (kept_damage, kept_size) = (st.metadata, st.size);
                         // SignItem.useOn (the sign editor is opened for the player), else BlockItem.useOn
                         let (used, editing) = if st.id == 323 {
                             w.sign_item_use_on(p, &mut st, x, y, z, face)
@@ -668,6 +681,10 @@ impl Net {
                         } else {
                             (w.block_item_use_on(p, &mut st, x, y, z, face, pk.faceX, pk.faceY, pk.faceZ), None)
                         };
+                        if creative {
+                            st.metadata = kept_damage;
+                            st.size = kept_size;
+                        }
                         p.inventory.items[sel] = Some(st);
                         (used.then_some(sel), editing)
                     });

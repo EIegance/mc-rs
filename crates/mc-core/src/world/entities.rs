@@ -403,6 +403,16 @@ impl World {
                     self.section_remove(id, cx, cy, cz);
                 }
                 self.entity_order.remove(i);
+                // a player whose body is removed (`LivingEntity.tickPostDeath`: `remove()`, 20 ticks after its death) leaves the
+                // world's entity list and the tracker, but stays in the world's player list and on the server's: its client is
+                // still connected (move packets, a later respawn request, the tracker's `updatePlayer` reads its position). Its
+                // entity stays in the map, no longer ticked, until it respawns or quits (D193).
+                if matches!(self.entity_map[&id], Entity::Player(_)) {
+                    if self.log_changes {
+                        self.entity_notify(EntityEvent::Removed(id));
+                    }
+                    continue;
+                }
                 let gone = self.entity_map.remove(&id).unwrap();
                 self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
                 if self.log_changes {

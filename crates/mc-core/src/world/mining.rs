@@ -92,6 +92,28 @@ impl World {
             || held.is_some_and(|h| crate::tool_table::tool_for(h.id, id).1)
     }
 
+    /// `PlayerEntity.canMineBlock(x, y, z)`: a player who may modify the world can; in adventure mode only blocks of a
+    /// material that can be broken in adventure mode (glass, plants, ice, snow layers, redstone lamps, carpets), or any
+    /// block the held item can mine or mines faster than 1.
+    pub fn player_can_mine_at(&mut self, p: &PlayerEntity, x: i32, y: i32, z: i32) -> bool {
+        if p.abilities.may_build {
+            return true;
+        }
+        let id = self.get_block(x, y, z);
+        if id > 0 {
+            if props(id).material.props().can_be_broken_in_adventure_mode {
+                return true;
+            }
+            if let Some(h) = p.inventory.items.get(p.selected_slot as usize).and_then(|s| s.as_ref()) {
+                let (speed, harvest) = crate::tool_table::tool_for(h.id, id);
+                if harvest || speed > 1.0f32 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// `Item.mineBlock(stack, world, block, x, y, z, player)` for the held stack (tools: 1 damage unless the block breaks
     /// at once, swords 2, shears 1 on their blocks); true when the item counts as used. Returns (used, broken).
     pub fn held_item_mine_block(&mut self, p: &mut PlayerEntity, block: i32) -> (bool, bool) {
@@ -227,9 +249,7 @@ impl World {
         if p.inventory.armor[idx].is_some() {
             return false;
         }
-        if st.nbt.is_some() {
-            panic!("equipping armour with tags is not ported");
-        }
+        // (setEquipment(slot, stack.copy()): the tags go along)
         p.inventory.armor[idx] = Some(st.copy());
         p.inventory.items[sel] = None;
         true
@@ -985,6 +1005,25 @@ impl World {
         }
     }
 
+    /// The end of `FurnaceBlock` / `ChestBlock` / `DispenserBlock` / `HopperBlock` / `BrewingStandBlock` `.onPlaced`: an item with a
+    /// display name (`hasCustomHoverName`) names the block entity (`setCustomName(item.getHoverName())`; the empty name is
+    /// kept, `hasCustomName` decides later whether it counts).
+    fn name_placed_container(&mut self, x: i32, y: i32, z: i32, stack: &crate::item::ItemStack) {
+        use crate::block_entity::BlockEntity;
+        if !crate::anvil::has_custom_hover_name(stack) {
+            return;
+        }
+        let name = mc_jvm::JString::from(crate::anvil::custom_hover_name(stack).expect("a name").as_str());
+        match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Furnace(f)) => f.custom_name = Some(name),
+            Some(BlockEntity::Chest(c)) => c.custom_name = Some(name),
+            Some(BlockEntity::Dispenser(d)) | Some(BlockEntity::Dropper(d)) => d.custom_name = Some(name),
+            Some(BlockEntity::Hopper(h)) => h.custom_name = Some(name),
+            Some(BlockEntity::BrewingStand(b)) => b.custom_name = Some(name),
+            other => panic!("NullPointerException or ClassCastException: no container block entity to name ({other:?})"),
+        }
+    }
+
     /// `Block.onPlaced(world, x, y, z, entity, item)` for the placing player.
     fn block_on_placed_by(&mut self, block: i32, x: i32, y: i32, z: i32, p: &PlayerEntity, stack: &crate::item::ItemStack) {
         let yaw = p.base.yaw;
@@ -1045,7 +1084,7 @@ impl World {
                 if q == 3 {
                     self.set_block_metadata(x, y, z, 4, 2);
                 }
-                assert!(stack.nbt.is_none(), "a named furnace is not ported");
+                self.name_placed_container(x, y, z, stack);
             }
             // BeaconBlock.onPlaced: a named item names the beacon
             138 => {
@@ -1110,13 +1149,13 @@ impl World {
                         self.set_block_metadata(x, y, z, f, 3);
                     }
                 }
-                assert!(stack.nbt.is_none(), "a named chest is not ported");
+                self.name_placed_container(x, y, z, stack);
             }
             // DispenserBlock.onPlaced (droppers inherit it)
             23 | 158 => {
                 let f = Self::piston_facing_for_placement(p, x, y, z);
                 self.set_block_metadata(x, y, z, f, 2);
-                assert!(stack.nbt.is_none(), "a named dispenser is not ported");
+                self.name_placed_container(x, y, z, stack);
             }
             // PistonBaseBlock.onPlaced: the facing, then checkExtended
             29 | 33 => {
@@ -1133,9 +1172,9 @@ impl World {
                 }
             }
             // HopperBlock.onPlaced (BlockWithBlockEntity: nothing; a custom name)
-            154 => assert!(stack.nbt.is_none(), "a named hopper is not ported"),
+            154 => self.name_placed_container(x, y, z, stack),
             // BrewingStandBlock.onPlaced: a custom name
-            117 => assert!(stack.nbt.is_none(), "a named brewing stand is not ported"),
+            117 => self.name_placed_container(x, y, z, stack),
             _ => {}
         }
     }
@@ -1155,7 +1194,7 @@ impl World {
     }
 
     /// `SeedsItem.useOn` / `CropItem.useOn`: the plant on top of its soil.
-    fn seeds_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32) -> bool {
+    fn seeds_item_use_on(&mut self, _p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32) -> bool {
         let (plant, soil) = match stack.id {
             295 => (59, 60),
             361 => (104, 60),
@@ -1167,9 +1206,7 @@ impl World {
         if face != 1 {
             return false;
         }
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if self.get_block(x, y, z) == soil && self.is_air(x, y + 1, z) {
             self.set_block_with_metadata(x, y + 1, z, plant, 0, 3);
             stack.size -= 1;
@@ -1208,9 +1245,7 @@ impl World {
                 _ => {}
             }
         }
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if stack.size == 0 {
             return false;
         }
@@ -1229,7 +1264,7 @@ impl World {
     }
 
     /// `RedstoneItem.useOn`: redstone wire on the free cell next to the face.
-    fn redstone_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, face: i32) -> bool {
+    fn redstone_item_use_on(&mut self, _p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, face: i32) -> bool {
         if self.get_block(x, y, z) != 78 {
             match face {
                 0 => y -= 1,
@@ -1244,9 +1279,7 @@ impl World {
                 return false;
             }
         }
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if self.can_be_placed(55, x, y, z, face) {
             stack.size -= 1;
             self.set_block_with_metadata(x, y, z, 55, 0, 3);
@@ -1255,10 +1288,8 @@ impl World {
     }
 
     /// `DyeItem.useOn`: cocoa beans (damage 3) on the side of a jungle log; bone meal (damage 15) is `bone_meal_use_on`.
-    fn dye_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, y: i32, mut z: i32, face: i32) -> bool {
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+    fn dye_item_use_on(&mut self, _p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, y: i32, mut z: i32, face: i32) -> bool {
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if stack.metadata == 15 {
             return self.bone_meal_use_on(stack, x, y, z);
         } else if stack.metadata == 3 {
@@ -1294,13 +1325,11 @@ impl World {
 
     /// `SlabItem.useOn` for a single slab item before `BlockItem.useOn`: merging into the clicked slab (`Some(true)`),
     /// into the one next to it, or `None` to go on with the plain placement.
-    fn slab_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32) -> Option<bool> {
+    fn slab_item_use_on(&mut self, _p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32) -> Option<bool> {
         if stack.size == 0 {
             return Some(false);
         }
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         let single = stack.id;
         let double = if single == 44 { 43 } else { 125 };
         let clicked = self.get_block(x, y, z);
@@ -1379,9 +1408,7 @@ impl World {
             if stack.size == 0 {
                 return false;
             }
-            if !p.abilities.may_build {
-                panic!("adventure-mode placement is not ported");
-            }
+            // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
             if self.get_block(x, y, z) == 78 {
                 let m = self.get_block_metadata(x, y, z);
                 let layers = m & 7;
@@ -1416,9 +1443,7 @@ impl World {
             return false;
         }
         // canUseItemOn: the abilities allow building
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if y == 255 && b.material.props().solid {
             return false;
         }

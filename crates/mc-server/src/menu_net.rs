@@ -404,17 +404,16 @@ impl Net {
     pub(crate) fn open_brewing_stand(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
         // (vanilla replaces the open menu without closing it: its cursor and syncing would carry over)
         assert!(self.players[idx].open_id == 0, "opening a brewing stand menu over an open menu is not ported");
-        match world.get_block_entity(pos.0, pos.1, pos.2) {
-            Some(mc_core::block_entity::BlockEntity::BrewingStand(b)) if b.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty()) => {
-                panic!("a named brewing stand menu is not ported")
-            }
-            _ => {}
-        }
+        // (getInventoryName / hasCustomName: a custom name of at least one character)
+        let (name, custom) = match world.get_block_entity(pos.0, pos.1, pos.2) {
+            Some(mc_core::block_entity::BlockEntity::BrewingStand(b)) if b.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty()) => (b.custom_name.clone().expect("a name"), true),
+            _ => (mc_net::JString::from("container.brewing"), false),
+        };
         let tick = self.ticks;
         let sp = &mut self.players[idx];
         sp.menu_counter = sp.menu_counter % 100 + 1;
         let id = sp.menu_counter;
-        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 5, displayName: mc_net::JString::from("container.brewing"), size: 4, hasCustomName: false, ownerId: 0 });
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 5, displayName: name, size: 4, hasCustomName: custom, ownerId: 0 });
         let eid = self.players[idx].eid;
         with_player(world, eid, |w, p| {
             let mut m = PlayerMenu::new(MenuKind::Brewing(pos.0, pos.1, pos.2));
@@ -458,11 +457,16 @@ impl Net {
     /// `ServerPlayerEntity.openFurnaceMenu(furnace)`: `OpenInventoryMenu` (type 2), the menu, `addListener` (the slots,
     /// the cursor, then the three properties).
     pub(crate) fn open_furnace(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        // (getInventoryName / hasCustomName: a custom name of at least one character)
+        let (name, custom) = match world.get_block_entity(pos.0, pos.1, pos.2) {
+            Some(mc_core::block_entity::BlockEntity::Furnace(f)) if f.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty()) => (f.custom_name.clone().expect("a name"), true),
+            _ => (mc_net::JString::from("container.furnace"), false),
+        };
         let tick = self.ticks;
         let sp = &mut self.players[idx];
         sp.menu_counter = sp.menu_counter % 100 + 1;
         let id = sp.menu_counter;
-        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 2, displayName: mc_net::JString::from("container.furnace"), size: 3, hasCustomName: false, ownerId: 0 });
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 2, displayName: name, size: 3, hasCustomName: custom, ownerId: 0 });
         let eid = self.players[idx].eid;
         with_player(world, eid, |w, p| {
             let mut m = PlayerMenu::new(MenuKind::Furnace(pos.0, pos.1, pos.2));
@@ -498,16 +502,13 @@ impl Net {
 
     #[allow(clippy::too_many_arguments)]
     fn open_simple_container(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32), type_: i32, kind: MenuKind, name: &str, size: i32) {
-        // (a custom name is `hasCustomName` and the displayed name)
-        match world.get_block_entity(pos.0, pos.1, pos.2) {
-            Some(mc_core::block_entity::BlockEntity::Dispenser(d)) | Some(mc_core::block_entity::BlockEntity::Dropper(d)) if d.custom_name.is_some() => {
-                panic!("a named dispenser menu is not ported")
-            }
-            Some(mc_core::block_entity::BlockEntity::Hopper(h)) if h.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty()) => {
-                panic!("a named hopper menu is not ported")
-            }
-            _ => {}
-        }
+        // (a custom name is `hasCustomName` and the displayed name: a dispenser or dropper counts any name, even the empty one,
+        // a hopper one of at least one character)
+        let (name, custom) = match world.get_block_entity(pos.0, pos.1, pos.2) {
+            Some(mc_core::block_entity::BlockEntity::Dispenser(d)) | Some(mc_core::block_entity::BlockEntity::Dropper(d)) if d.custom_name.is_some() => (d.custom_name.clone().expect("a name"), true),
+            Some(mc_core::block_entity::BlockEntity::Hopper(h)) if h.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty()) => (h.custom_name.clone().expect("a name"), true),
+            _ => (mc_net::JString::from(name), false),
+        };
         // (vanilla replaces the open menu without closing it: its cursor and syncing would carry over)
         assert!(self.players[idx].open_id == 0, "opening a dispenser or hopper menu over an open menu is not ported");
         let tick = self.ticks;
@@ -515,7 +516,7 @@ impl Net {
         // incrementSyncId (no other menu is closed first)
         sp.menu_counter = sp.menu_counter % 100 + 1;
         let id = sp.menu_counter;
-        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_, displayName: mc_net::JString::from(name), size, hasCustomName: false, ownerId: 0 });
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_, displayName: name, size, hasCustomName: custom, ownerId: 0 });
         let eid = self.players[idx].eid;
         with_player(world, eid, |w, p| {
             let mut m = PlayerMenu::new(kind);
@@ -648,7 +649,17 @@ impl Net {
         sp.menu_counter = sp.menu_counter % 100 + 1;
         let id = sp.menu_counter;
         let size = 27 * inv.parts.len() as i32;
-        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 0, displayName: mc_net::JString::from(inv.name), size, hasCustomName: false, ownerId: 0 });
+        // ChestBlockEntity / DoubleInventory: the first half's custom name, else the second's, else the inventory's own
+        let mut names = Vec::new();
+        for &(cx, cy, cz) in &inv.parts {
+            names.push(match world.get_block_entity(cx, cy, cz) {
+                Some(mc_core::block_entity::BlockEntity::Chest(c)) => c.custom_name.clone().filter(|n| !n.to_string().is_empty()),
+                _ => None,
+            });
+        }
+        let custom = names.iter().any(|n| n.is_some());
+        let name = names.into_iter().flatten().next().unwrap_or_else(|| mc_net::JString::from(inv.name));
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 0, displayName: name, size, hasCustomName: custom, ownerId: 0 });
         world.chest_viewer(&inv.parts, true);
         // (a trapped chest powers its neighbours at once: a TNT beside it is primed and tracked before the contents go out)
         self.drain_entity_events(world);

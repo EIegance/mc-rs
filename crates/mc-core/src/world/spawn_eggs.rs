@@ -38,9 +38,7 @@ impl World {
         let mut stack = p.inventory.items[sel].take().expect("the held spawn egg");
         let old_size = stack.size;
         if let Some(h) = self.player_use_target(p, true) {
-            if !p.abilities.may_build {
-                panic!("adventure-mode placement is not ported");
-            }
+            // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
             if self.get_material(h.x, h.y, h.z) == crate::block_table::Material::Water {
                 assert!(stack.nbt.is_none(), "a named spawn egg is not ported");
                 if self.spawn_egg_entity(stack.metadata, h.x as f64, h.y as f64, h.z as f64) && !p.abilities.creative_mode {

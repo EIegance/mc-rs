@@ -164,7 +164,7 @@ impl World {
 
     /// `DecorationItem.useOn(stack, player, world, x, y, z, face, ..)`: the entity is made first (a painting chooses its
     /// motive), then the player's right to build is asked, then it is added if it can survive.
-    pub fn decoration_item_use_on(&mut self, p: &mut PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, face: i32) -> bool {
+    pub fn decoration_item_use_on(&mut self, _p: &mut PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, face: i32) -> bool {
         if face == 0 || face == 1 {
             return false;
         }
@@ -191,9 +191,7 @@ impl World {
         }
         h.set_direction(dir);
         // canUseItemOn: the abilities allow building
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if self.hanging_can_survive(&h, None) {
             self.add_entity(Entity::Hanging(h));
             stack.size -= 1;

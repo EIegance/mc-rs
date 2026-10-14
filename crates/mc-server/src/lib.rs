@@ -869,6 +869,25 @@ impl Server {
         })
     }
 
+    /// `ServerPlayerEntity.setGameMode(mode)` between ticks (logged at `tick`): `GameMode.apply(abilities)`, then game event 3
+    /// (the `/gamemode` command's last step).
+    pub fn set_game_mode_at(&mut self, idx: usize, tick: i32, mode: i32) {
+        let dim = self.net().players[idx].dim;
+        self.with_net_in(dim, |net, world| {
+            net.log_tick = Some(tick);
+            let eid = net.players[idx].eid;
+            if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
+                p.game_mode = mode;
+                apply_game_mode(p);
+                // (the interaction manager's setGameMode sends the abilities, then the game event follows)
+                let pkt = abilities_packet(&p.abilities);
+                net.send(idx, tick, &pkt);
+            }
+            net.send(idx, tick, &GameEvent { event: 3, data: mode });
+            net.log_tick = None;
+        });
+    }
+
     /// The player `idx` takes damage between ticks (logged at `tick`), as `takeDamage` from outside the tick.
     pub fn damage_player_at(&mut self, idx: usize, tick: i32, source: mc_core::world::mining::PlayerDamage, amount: f32) -> bool {
         let dim = self.net().players[idx].dim;

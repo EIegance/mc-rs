@@ -45,9 +45,7 @@ impl World {
             x += 1;
         }
         // canUseItemOn: the abilities allow building (else the stack's adventure-mode check)
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         // Block.STANDING_SIGN.canBePlaced(world, x, y, z): air or a replaceable material
         let at = self.get_block(x, y, z);
         if !(at == 0 || block::by_id(at).expect("a registered block").material.props().replaceable) {

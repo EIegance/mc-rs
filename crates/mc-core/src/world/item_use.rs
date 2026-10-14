@@ -24,9 +24,7 @@ impl World {
         let y = y + 1;
         let block = if stack.id == 324 { 64 } else { 71 };
         // canUseItemOn x2: the abilities allow building
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         // DoorBlock.canBePlaced: y < 255, a solid top below, and both halves' cells free
         if !(y < 255 && self.has_solid_top(x, y - 1, z) && self.base_can_be_placed(x, y, z) && self.base_can_be_placed(x, y + 1, z)) {
             return false;
@@ -81,9 +79,7 @@ impl World {
             5 => x += 1,
             _ => {}
         }
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         // Block.SKULL.canBePlaced(world, x, y, z)
         if !self.base_can_be_placed(x, y, z) {
             return false;
