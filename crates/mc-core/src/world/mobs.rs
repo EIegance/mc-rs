@@ -889,10 +889,13 @@ impl World {
                 dx *= (1.0f32 - 0.0f32) as f64;
                 dz *= (1.0f32 - 0.0f32) as f64;
                 // addVelocity (both ways) marks the velocity dirty
+                // (`addVelocity(-dx, 0.0, -dz)`: the `+= 0.0` turns a -0.0 y velocity into +0.0 - D180)
                 o.velocity_x += -dx;
+                o.velocity_y += 0.0;
                 o.velocity_z += -dz;
                 o.velocity_dirty = true;
                 e.velocity_x += dx;
+                e.velocity_y += 0.0;
                 e.velocity_z += dz;
                 e.velocity_dirty = true;
             }

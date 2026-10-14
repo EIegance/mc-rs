@@ -255,9 +255,11 @@ impl World {
             ddx *= (1.0f32 - 0.0f32) as f64;
             ddz *= (1.0f32 - 0.0f32) as f64;
             o.base.velocity_x += -ddx;
+            o.base.velocity_y += 0.0;
             o.base.velocity_z += -ddz;
             o.base.velocity_dirty = true;
             b.base.velocity_x += ddx;
+            b.base.velocity_y += 0.0;
             b.base.velocity_z += ddz;
             b.base.velocity_dirty = true;
         }

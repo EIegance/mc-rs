@@ -1,4 +1,4 @@
-//! Differential test (D172): natural spawning of ocelots in a jungle (oracle/golden/worldsquidriver.golden, ScenarioNaturalocelot,
+//! Differential test (D172, D180): squids spawned in a natural river (seed 3), pushed apart by Entity.push (addVelocity y += 0.0 turns -0.0 into +0.0). Scaffolding: natural spawning of ocelots in a jungle (oracle/golden/worldsquidriver.golden, ScenarioNaturalocelot,
 //! the scaffolding of oracle_nightspawn, D133): the biome of the chunks round the player set to jungle, the spawner's pick of
 //! entries pinned to the ocelot for two ticks: `OcelotEntity.canSpawn`, `initialize` (kittens), the spawner's chunk map in the
 //! original's identity-hash order; both connections and every entity's state match the original's.
@@ -7,7 +7,6 @@ mod common;
 use common::*;
 
 #[test]
-#[ignore = "D180: squid in river flow differs (open)"]
 fn squidriver_matches_oracle() {
     let mut run = start("worldsquidriver.golden");
     run.server.world.spawn_animals = true;
