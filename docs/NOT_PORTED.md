@@ -13,12 +13,12 @@ Counts: REACHABLE 28, FALLBACK 11, GONE 1.
 Claim check: the spawn of **wolf, horse and mushroom cow** is ported (`spawner.rs:253-255`, `mobs.rs:2066-2067`); the cited spawner panic (`spawner.rs:274`) now only catches names no spawn table produces (FALLBACK).
 
 REACHABLE, most likely to be hit first:
-1. `explosion.rs:302` - a creeper or TNT blast hurts a zombie, skeleton, animal or bat.
+1. `explosion.rs:302` - a creeper or TNT blast hurts a zombie, skeleton, animal or bat. **PORTED (D184).**
 2. `mining.rs:22` - breaking a cake, piston head, skull or dragon egg (`props()` panics; if `props()` runs on break).
 3. `mining.rs:603` - right-clicking stairs, a piston, redstone ore, trapped chest, daylight sensor or command block (no arm in `block_use`; the client calls it at `game.rs:2259`).
-4. `combat.rs:271` - right-clicking a sheep while holding dye.
-5. `combat.rs:221` - right-clicking a mob while holding a lead or name tag.
-6. `explosion.rs:748` (was 736) - a blast ray through a ladder, lever, sign, button, piston, pressure plate, carpet or skull.
+4. `combat.rs:271` - right-clicking a sheep while holding dye. **PORTED (D184).**
+5. `combat.rs:221` - right-clicking a mob while holding a lead or name tag. **PORTED (D184).**
+6. `explosion.rs:748` (was 736) - a blast ray through a ladder, lever, sign, button, piston, pressure plate, carpet or skull. **PORTED (D184).**
 7. `drops.rs:178` - breaking a hopper, dropper, stained glass, jukebox, fence gate, enchanting table, trapped chest, weighted plate or daylight sensor.
 8. `mining.rs:1305` - server right-click on a block with a non-block item (bucket, food, furnace minecart); `interact.rs:659-666` has no item gate in the lines read.
 9. `projectiles.rs:617` (was 603) - a player's arrow hitting a player (PvP).
@@ -48,12 +48,12 @@ Outside the 40, seen while reading and not classified: `mining.rs:1050`, `:1056`
 | 3 | `crates/mc-core/src/world/combat.rs:112` | a player attacking a player (PvP) | minutes (multiplayer) | REACHABLE |
 | 4 | `crates/mc-core/src/world/hazards.rs:102` | a player killed by a player | minutes (multiplayer) | REACHABLE (melee PvP crashes first) |
 | 5 | `crates/mc-core/src/world/projectiles.rs:603` | an arrow shot by a player hitting a player | minutes (multiplayer) | REACHABLE (panic now projectiles.rs:617) |
-| 6 | `crates/mc-core/src/world/combat.rs:271` | dyeing a sheep with a dye item | minutes | REACHABLE |
-| 7 | `crates/mc-core/src/world/combat.rs:221` | a lead or name tag used on a mob | minutes | REACHABLE |
+| 6 | `crates/mc-core/src/world/combat.rs:271` | dyeing a sheep with a dye item | minutes | PORTED (D184: oracle_dyesheep, oracle_lead, oracle_creepermobs) |
+| 7 | `crates/mc-core/src/world/combat.rs:221` | a lead or name tag used on a mob | minutes | PORTED (D184: oracle_dyesheep, oracle_lead, oracle_creepermobs) |
 | 8 | `crates/mc-core/src/world/mining.rs:603` | right-clicking a block class in `USABLE` with no own arm (stairs, fences, piston, TNT, enchanting table, ...) | minutes (check each class: some return false in vanilla) | REACHABLE |
 | 9 | `crates/mc-core/src/world/mining.rs:1305` | placing a non-block item on a block on the server (flint and steel, buckets, hoes, seeds) | minutes | REACHABLE |
-| 10 | `crates/mc-core/src/world/explosion.rs:302` | a creeper or TNT explosion hurting a zombie, skeleton, animal or other mob | minutes | REACHABLE |
-| 11 | `crates/mc-core/src/world/explosion.rs:736` | an explosion ray passing through a block class with no arm | minutes (which classes: check) | REACHABLE (panic now explosion.rs:748) |
+| 10 | `crates/mc-core/src/world/explosion.rs:302` | a creeper or TNT explosion hurting a zombie, skeleton, animal or other mob | minutes | PORTED (D184: oracle_dyesheep, oracle_lead, oracle_creepermobs) |
+| 11 | `crates/mc-core/src/world/explosion.rs:736` | an explosion ray passing through a block class with no arm | minutes (which classes: check) | PORTED (D184: oracle_dyesheep, oracle_lead, oracle_creepermobs) |
 | 12 | `crates/mc-server/src/lib.rs:466` | a player disconnecting while riding a boat, minecart or pig | hours (multiplayer) | REACHABLE |
 | 13 | `crates/mc-core/src/world/vehicles.rs:1012` | placing a minecart item other than the plain minecart (chest, furnace, ...) | hours | FALLBACK (only 328 and 342 are routed here; furnace minecart 343 hits mining.rs:1305) |
 | 14 | `crates/mc-core/src/world/hazards.rs:312` and `crates/mc-core/src/world/mobs.rs:1061` | a player or mob falling onto farmland (trampling) | hours (farming) | REACHABLE (hazards.rs:312; mobs.rs:1064 now) |
@@ -204,8 +204,8 @@ Outside the 40, seen while reading and not classified: `mining.rs:1050`, `:1056`
 - `crates/mc-core/src/world/combat.rs:112` - a player attacking a player is not ported
 - `crates/mc-core/src/world/combat.rs:119` - thorns on a mob is not ported
 - `crates/mc-core/src/world/combat.rs:215` - using an item on a bat is not ported
-- `crates/mc-core/src/world/combat.rs:221` - leads and name tags on mobs are not ported
-- `crates/mc-core/src/world/combat.rs:271` - dyeing a sheep is not ported
+- `crates/mc-core/src/world/combat.rs:221` - leads and name tags on mobs are not ported (ported, D184)
+- `crates/mc-core/src/world/combat.rs:271` - dyeing a sheep is not ported (ported, D184)
 - `crates/mc-core/src/world/combat.rs:298` - spawn eggs on mobs are not ported
 - `crates/mc-core/src/world/combat.rs:355` - a {kind:?} attacking is not ported
 - `crates/mc-core/src/world/combat.rs:364` - fire aspect on a mob's weapon is not ported
@@ -224,8 +224,8 @@ Outside the 40, seen while reading and not classified: `mining.rs:1050`, `:1056`
 - `crates/mc-core/src/world/explosion.rs:173` - an explosion's block set with tree bins (identity-hash order) is not ported
 - `crates/mc-core/src/world/explosion.rs:239` - an explosion credited to a player who left is not ported
 - `crates/mc-core/src/world/explosion.rs:244` - a nether star in an explosion is not ported
-- `crates/mc-core/src/world/explosion.rs:302` - an explosion hurting a mob but a creeper, ghast, blaze or magma cube (or by a player-lit TNT) is not ported
-- `crates/mc-core/src/world/explosion.rs:736` - ray tracing through block {other} ({}) is not ported
+- `crates/mc-core/src/world/explosion.rs:302` - an explosion hurting a mob but a creeper, ghast, blaze or magma cube (or by a player-lit TNT) is not ported (ported, D184)
+- `crates/mc-core/src/world/explosion.rs:736` - ray tracing through block {other} ({}) is not ported (now only the moving piston block; D184)
 - `crates/mc-core/src/world/hazards.rs:66` - the death message of damage source {name} is not ported
 - `crates/mc-core/src/world/hazards.rs:89` - the fall location {other} is not ported
 - `crates/mc-core/src/world/hazards.rs:98` - a named mob killing a player is not ported

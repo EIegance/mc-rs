@@ -45,6 +45,11 @@ impl Net {
             p.teleport_target = (x, y, z);
         }
         with_player(world, eid, |_w, pl| World::update_position_and_angles(&mut pl.base, &mut pl.living, x, y, z, yaw, pitch));
+        // the world's player positions (random ticks, spawning) are the live ones in vanilla (`World.tickChunks` reads `player.x`)
+        if let Some(i) = world.player_ids.iter().position(|&e| e == eid) {
+            let b = world.entity_map[&eid].base();
+            world.players[i] = (b.x, b.y, b.z);
+        }
         self.send(idx, tick, &Self::teleport_packet(x, y, z, yaw, pitch));
     }
 

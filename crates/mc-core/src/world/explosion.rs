@@ -15,6 +15,14 @@ use crate::entity::{Aabb, Entity, MobKind, PrimedTntEntity};
 use crate::math_helper::{floor_d, sqrt_d};
 use mc_jvm::JavaHashMap;
 
+/// `DamageSource.explosion(explosion).getAttacker()`: the player who lit the TNT, else the creeper (a living source).
+fn explosion_attacker(source: Option<(u64, f64, f64)>, igniter: Option<(u64, f64, f64)>) -> Option<Attacker> {
+    match igniter {
+        Some((id, x, z)) => Some(Attacker { id, x, y: 0.0, z, player: true }),
+        None => source.map(|(id, x, z)| Attacker { id, x, y: 0.0, z, player: false }),
+    }
+}
+
 /// A hurt player's entity id and its velocity change (`Explosion.damagedPlayers`).
 type PlayerVelocity = (u64, (f64, f64, f64));
 
@@ -262,29 +270,6 @@ impl World {
                     let z = |v: f64| if v == 0.0 { 0.0 } else { v };
                     hurt_players.push((id, (z(nx * impact), z(ny * impact), z(nz * impact))));
                 }
-                // a monster (MonsterEntity.takeDamage: the walk target becomes the attacker) hurt by the explosion of a
-                // creeper: LivingEntity.takeDamage with a living, non-player attacker
-                Entity::PathMob(m) if m.kind == MobKind::Creeper && igniter_pos.is_none() => {
-                    let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
-                    let who = attacker.map(|(aid, ax, az)| Attacker { id: aid, x: ax, y: 0.0, z: az, player: false });
-                    let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, damage as f32, false, false, None, who);
-                    if hit {
-                        if let Some(a) = who {
-                            m.mob.walk_target = Some(a.id);
-                        }
-                    }
-                    self.entity_map.insert(id, Entity::PathMob(m));
-                }
-                // a ghast or a blaze (or a magma cube): LivingEntity.takeDamage with no attacker (a blaze, a MonsterEntity,
-                // loses its walk target)
-                Entity::PathMob(m) if matches!(m.kind, MobKind::Ghast | MobKind::Blaze | MobKind::MagmaCube) && attacker.is_none() && igniter_pos.is_none() => {
-                    let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
-                    let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, damage as f32, false, false, None, None);
-                    if hit && m.kind == MobKind::Blaze {
-                        m.mob.walk_target = None;
-                    }
-                    self.entity_map.insert(id, Entity::PathMob(m));
-                }
                 // EnderCrystalEntity.takeDamage: it explodes in its turn (inside this explosion's damageEntities)
                 Entity::Crystal(_) => {
                     self.crystal_take_damage(id);
@@ -299,7 +284,20 @@ impl World {
                     self.hanging_take_damage(&mut h, creative);
                     self.entity_map.insert(id, Entity::Hanging(h));
                 }
-                Entity::PathMob(_) | Entity::Bat(_) => panic!("an explosion hurting a mob but a creeper, ghast, blaze or magma cube (or by a player-lit TNT) is not ported"),
+                // any other mob: its `takeDamage` chain with the explosion's attacker (`Explosion.getSource()`: a creeper, or
+                // the player who lit a TNT; none for a TNT lit by a dispenser or fire)
+                Entity::PathMob(_) => {
+                    let who = explosion_attacker(attacker, igniter_pos);
+                    let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
+                    self.pathmob_take_damage_src(&mut m, who, damage as f32, false);
+                    self.entity_map.insert(id, Entity::PathMob(m));
+                }
+                Entity::Bat(_) => {
+                    let who = explosion_attacker(attacker, igniter_pos);
+                    let Some(Entity::Bat(mut b)) = self.entity_map.remove(&id) else { unreachable!() };
+                    Self::living_take_damage_from(self, &mut b.base, &mut b.living, damage as f32, false, false, Some(&mut b.roosting), who);
+                    self.entity_map.insert(id, Entity::Bat(b));
+                }
                 // Entity.takeDamage: markDamaged
                 _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,
             }
@@ -745,7 +743,11 @@ impl World {
                 [0.0, y0 as f64, 0.0, 1.0, y1 as f64, 1.0]
             }
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
-            other => panic!("ray tracing through block {other} ({}) is not ported", props.class),
+            // pistons, signs, ladders, levers, plates, buttons, trap doors, stems, ...: `ray_shapes.rs` (stored by it)
+            other => match self.ray_extra_bounds(other, x, y, z) {
+                Some(b) => b,
+                None => panic!("ray tracing through block {other} ({}) is not ported", props.class),
+            },
         };
         if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90 | 66 | 27 | 28 | 157 | 145 | 132) {
             self.block_bounds.insert(id, bounds);

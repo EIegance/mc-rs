@@ -112,11 +112,4 @@ impl World {
         stack.size -= 1;
         true
     }
-
-    /// `LeadItem.useOn`: on a fence (render type 11) `attachLead` looks for a knot (never makes one) and knots the leashed
-    /// mobs held by the player within 7 blocks; leashes are not ported, so none is: true, nothing changes.
-    pub(super) fn lead_item_use_on(&mut self, x: i32, y: i32, z: i32) -> bool {
-        let id = self.get_block(x, y, z);
-        crate::block::by_id(id).is_some_and(|b| b.render_type == 11)
-    }
 }

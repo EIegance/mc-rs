@@ -743,9 +743,19 @@ pub const MOTIVES: [(&str, i32, i32, i32, i32); 26] = [
     ("DonkeyKong", 64, 48, 192, 112),
 ];
 
+/// What `MobEntity.writeCustomNbt` keeps of the entity a mob is leashed to: a living holder's UUID, or the block of a
+/// knot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeashTag {
+    Living(i64, i64),
+    Knot(i32, i32, i32),
+}
+
 /// What a `DecorationEntity` is.
 #[derive(Clone, Debug)]
 pub enum HangingKind {
+    /// `LeadKnotEntity` (9 x 9 sixteenths; never saved, tied to a fence).
+    LeashKnot,
     /// `PaintingEntity`: the motive (an index into [`MOTIVES`]; None until the constructor or `readCustomNbt` chose one).
     Painting { motive: Option<usize> },
     /// `ItemFrameEntity`: the displayed item (synced data 2), its rotation (synced data 3), `setDropChance`, and a counter
@@ -794,15 +804,27 @@ impl HangingEntity {
     pub fn width_px(&self) -> i32 {
         match &self.kind {
             HangingKind::Painting { motive } => MOTIVES[motive.expect("NullPointerException: no motive")].1,
-            HangingKind::ItemFrame { .. } => 9,
+            HangingKind::ItemFrame { .. } | HangingKind::LeashKnot => 9,
         }
     }
 
     pub fn height_px(&self) -> i32 {
         match &self.kind {
             HangingKind::Painting { motive } => MOTIVES[motive.expect("NullPointerException: no motive")].2,
-            HangingKind::ItemFrame { .. } => 9,
+            HangingKind::ItemFrame { .. } | HangingKind::LeashKnot => 9,
         }
+    }
+
+    /// `new LeadKnotEntity(world, x, y, z)`: the constructor of `DecorationEntity` (0.5 x 0.5, eye height 0, the block),
+    /// then `setPosition(x + 0.5, y + 0.5, z + 0.5)`; `setDirection` does nothing for a knot.
+    pub fn leash_knot(x: i32, y: i32, z: i32, seed: i64) -> Self {
+        let mut h = Self::bare(false, seed);
+        h.kind = HangingKind::LeashKnot;
+        h.block_x = x;
+        h.block_y = y;
+        h.block_z = z;
+        h.base.set_position(x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5);
+        h
     }
 
     /// `getPositionOffset(length)`.
@@ -1957,6 +1979,14 @@ pub struct LivingBase {
     pub kb_mods: Vec<AttrMod>,
     pub custom_name: mc_jvm::JString,
     pub custom_name_visible: bool,
+    /// `MobEntity.leashed` and `leashHolder` (an entity id, its network id for the packets, and what `writeCustomNbt` saves of
+    /// it), the `Leash` tag a loaded mob still has to resolve (`leashNbt`), and `PathFinderMobEntity.leechedNavigation`.
+    pub leashed: bool,
+    pub leash_holder: Option<u64>,
+    pub leash_holder_nid: i32,
+    pub leash_tag: Option<LeashTag>,
+    pub leash_nbt: Option<crate::nbt::NbtCompound>,
+    pub leeched_navigation: bool,
     pub equipment: [Option<crate::item::ItemStack>; 5],
     /// `LivingEntity.itemsInHands` of a mob: the equipment as the trackers last saw it (players keep theirs in
     /// `PlayerEntity.last_equipment`, with the attack modifiers).
@@ -2197,6 +2227,12 @@ impl LivingBase {
             pickup_loot: false,
             custom_name: mc_jvm::JString::new(),
             custom_name_visible: false,
+            leashed: false,
+            leash_holder: None,
+            leash_holder_nid: -1,
+            leash_tag: None,
+            leash_nbt: None,
+            leeched_navigation: false,
             equipment: [None, None, None, None, None],
             last_equipment: [None, None, None, None, None],
             drop_chances: [0.085f32; 5],

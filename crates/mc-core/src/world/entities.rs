@@ -1107,6 +1107,11 @@ impl World {
             26 => Some(table(&props.shape)),
             // AnvilBlock: the bounds as last set (the constructor's full cube, or updateShape from a ray trace)
             145 => Some(table(&self.block_bounds.get(&id).copied().unwrap_or(props.shape))),
+            // TrapdoorBlock / CocoaBlock.getCollisionShape: updateShape(metadata), then the box it set (`ray_shapes.rs`)
+            96 | 127 => {
+                let s = self.ray_extra_bounds(id, x, y, z).expect("a ray shape for the class");
+                Some(table(&s))
+            }
             // DaylightDetectorBlock: the constructor's bounds, which its updateShape sets again every time
             151 => Some(table(&props.shape)),
             _ if DEFAULT_COLLISION.contains(&id) => Some(table(&props.shape)),
@@ -1490,7 +1495,7 @@ impl World {
 
 /// `SkullBlock.updateShape` (metadata & 7): the floor skull (1 and the default), or the wall skull of its facing (2..5).
 /// The float bounds are exact in f64.
-fn skull_shape(metadata: i32) -> [f64; 6] {
+pub(super) fn skull_shape(metadata: i32) -> [f64; 6] {
     match metadata {
         2 => [0.25, 0.25, 0.5, 0.75, 0.75, 1.0],
         3 => [0.25, 0.25, 0.0, 0.75, 0.75, 0.5],
