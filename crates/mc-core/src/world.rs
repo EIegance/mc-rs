@@ -1191,10 +1191,9 @@ impl World {
     /// `ServerChunkCache.loadChunk` for a chunk in storage: read back (its scheduled ticks reach the world as it is
     /// read), the structure scan (`placeStructures`), `WorldChunk.load()` (block entities), `populate`.
     fn reload_saved_chunk(&mut self, cx: i32, cz: i32, level: NbtCompound) {
-        let mut root = NbtCompound::new();
-        root.put("Level", crate::nbt::Nbt::Compound(level));
         let mut ticks = Vec::new();
-        let chunk = Chunk::load_nbt(&root, cx, cz, self.has_sky_light, &mut ticks)
+        // (`load_nbt` of {Level: level}, the compound handed over instead of copied)
+        let chunk = Chunk::load_level(level, cx, cz, self.has_sky_light, &mut ticks)
             .expect("a saved chunk reads back")
             .expect("a saved chunk has a Level and Sections");
         for t in &ticks {

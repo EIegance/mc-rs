@@ -340,6 +340,11 @@ impl NbtCompound {
         self.map.remove(&JString::from(key))
     }
 
+    /// The child `key`, to change in place.
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Nbt> {
+        self.map.get_mut(&JString::from(key))
+    }
+
     /// The list child `key`, to change in place.
     pub fn get_list_mut(&mut self, key: &str) -> Option<&mut NbtList> {
         match self.map.get_mut(&JString::from(key)) {
