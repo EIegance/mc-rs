@@ -49,6 +49,8 @@ pub(super) struct RemoteGame {
     pub stand: Option<(f64, f64)>,
     /// `--do keys:...`: keys held for some ticks.
     pub script_keys: Option<(WalkKeys, i32)>,
+    /// `--do sneak:on`: the sneak key is held until `sneak:off`.
+    pub script_sneak: bool,
 }
 
 /// `MC_TRACE_BODY=1`: every tick of the body prints its position (the checks compare the fall during the terrain download).
@@ -164,6 +166,7 @@ impl Game {
             goto: None,
             stand: None,
             script_keys: None,
+            script_sneak: false,
         }));
         self.new_remote_body(mode);
     }
@@ -209,6 +212,26 @@ impl Game {
         let flat = (dx * dx + dz * dz).sqrt();
         self.yaw = (-dx.atan2(dz)).to_degrees() as f32;
         self.pitch = (-dy.atan2(flat)).to_degrees() as f32;
+    }
+
+    /// Scripted runs: the sneak key is held (or let go).
+    pub fn script_sneak(&mut self, on: bool) {
+        if let Some(r) = self.remote.as_mut() {
+            r.script_sneak = on;
+        }
+    }
+
+    /// `Minecraft.runTick`'s inventory key while the player rides a horse (`hasRidingInventory`): `openRidingInventory` asks the
+    /// server for the horse's window (`PlayerMovementActionPacket(7)`) instead of opening the player's. False when not on a horse.
+    pub fn riding_inventory(&mut self) -> bool {
+        let Some(r) = self.remote.as_mut() else { return false };
+        let Some(v) = r.vehicle else { return false };
+        if !r.net.entities.map.get(&v).is_some_and(|e| e.kind == "horse") {
+            return false;
+        }
+        let id = r.info.entity_id;
+        r.net.send(&mc_net::packets_gen::PlayerMovementAction { id, action: 7, data: 0 });
+        true
     }
 
     /// Scripted runs: hold keys (`f` forward, `b` back, `l`, `r`, `j` jump, `s` sneak) for `ticks`.
@@ -261,8 +284,18 @@ impl Game {
                 .join(";")
         });
         let list = self.remote.as_ref().map_or(String::new(), |r| r.net.online.iter().map(|o| format!("{}:{}", o.name, o.ping)).collect::<Vec<_>>().join(";"));
+        // the open trader menu's offers: payment(s) -> result, uses
+        let offers = match p.open.as_ref().map(|o| &o.menu.kind) {
+            Some(MenuKind::Trade(c)) => c
+                .offers
+                .iter()
+                .map(|o| format!("{}+{}->{}:{}/{}", fmt(Some(&o.primary)), fmt(o.secondary.as_ref()), fmt(Some(&o.result)), o.uses, o.max_uses))
+                .collect::<Vec<_>>()
+                .join(";"),
+            _ => String::new(),
+        };
         format!(
-            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}]",
+            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}]",
             w0.join(" "),
             fmt(p.inv.cursor.as_ref()),
             p.selected,
@@ -273,7 +306,8 @@ impl Game {
             self.pos.2,
             self.remote.as_ref().and_then(|r| r.vehicle).unwrap_or(-1),
             ents,
-            list
+            list,
+            offers
         )
     }
 
@@ -453,6 +487,7 @@ impl Game {
         } else {
             WalkKeys::default()
         };
+        let keys = WalkKeys { sneak: keys.sneak || r.script_sneak, ..keys };
         self.sneaking = keys.sneak;
         self.tick_remote_body(&mut r, &keys);
         // the target, and what the buttons do with it
@@ -758,7 +793,7 @@ impl Game {
                     }
                 }
             }
-            Event::OpenWindow { id, kind, title, slots, custom_name: _, owner: _ } => {
+            Event::OpenWindow { id, kind, title, slots, custom_name, owner } => {
                 // `handleOpenInventoryMenu`: the screen of that kind over an inventory that is empty until the contents arrive
                 let chest = |n: usize| {
                     MenuKind::Chest(mc_core::world::chests::ChestInventory {
@@ -766,7 +801,17 @@ impl Game {
                         name: if n == 1 { "container.chest" } else { "container.chestDouble" },
                     })
                 };
+                // (a horse: the animal the packet names, `getEntity(ownerId)`; its type tells whether it has the armour slot)
+                let horse = (kind == 11).then(|| r.net.entities.map.get(&owner).filter(|e| e.kind == "horse").map(|e| {
+                    let htype = match e.data.get(&19) {
+                        Some(mc_net::packets::SyncedValue::Byte(b)) => *b as i32,
+                        _ => 0,
+                    };
+                    (e.entity.clone(), htype)
+                })).flatten();
                 let kind_of = match kind {
+                    6 => Some(MenuKind::Trade(mc_core::menu::TradeCtx { villager: 0, offers: Vec::new(), offer_index: 0, current: None })),
+                    11 => horse.as_ref().map(|(_, htype)| MenuKind::Horse(mc_core::menu::HorseCtx { horse: owner as u64, armor: *htype == 0, size: slots as usize })),
                     0 if slots == 27 => Some(chest(1)),
                     0 if slots == 54 => Some(chest(2)),
                     1 => Some(MenuKind::CraftingTable(0, 0, 0)),
@@ -781,19 +826,31 @@ impl Game {
                 };
                 match kind_of {
                     Some(k) => {
+                        // (a trader's own name is the title only when the server says it has one)
+                        let title = if kind == 6 && !custom_name { String::new() } else { title };
                         let mut o = crate::player::OpenContainer::new(k, &title);
                         o.network_id = id;
                         o.menu.client = true;
+                        o.preview = horse.map(|(e, _)| Box::new(e));
                         self.player.borrow_mut().open = Some(o);
                         self.screen_request = true;
                     }
                     None => {
-                        // (the trade and horse screens are not ported on this path: the window is closed again so the server does not wait on it)
+                        // (a window of a kind this client cannot show is closed again so the server does not wait on it)
                         r.net.send(&CloseInventoryMenu { id });
                         if !r.told_windows {
                             r.told_windows = true;
                             self.say(format!("Not ported: the container screen {kind} ({title}) of a server"));
                         }
+                    }
+                }
+            }
+            Event::Trades { window, offers } => {
+                // the trader screen is showing that window: `getTrader().setOffers(offers)`
+                let mut guard = self.player.borrow_mut();
+                if let Some(o) = guard.open.as_mut().filter(|o| o.network_id == window) {
+                    if let MenuKind::Trade(ctx) = &mut o.menu.kind {
+                        ctx.offers = offers;
                     }
                 }
             }

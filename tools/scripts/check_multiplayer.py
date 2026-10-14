@@ -154,6 +154,8 @@ class OriginalServer:
             props["spawn-protection"] = "0"
             # (with spawn-animals=false the original server drops the animals a chunk holds when it loads it: the checks' cow)
             props["spawn-animals"] = "true"
+            # (likewise the original drops the villagers a chunk holds when spawn-npcs is false: the trade checks' villager)
+            props["spawn-npcs"] = "true"
         path = self.dir / "server.properties"
         lines = path.read_text().splitlines() if path.exists() else []
         out = [line for line in lines if line.split("=", 1)[0] not in props]

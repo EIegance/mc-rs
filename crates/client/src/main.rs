@@ -691,6 +691,11 @@ impl App {
         if !g.can_edit() {
             return;
         }
+        // on a horse the key asks the server for the horse's window
+        if self.game.as_mut().is_some_and(|g| g.riding_inventory()) {
+            return;
+        }
+        let Some(g) = self.game.as_ref() else { return };
         let player = g.player.clone();
         let creative = player.borrow().creative;
         let screen: Box<dyn Screen> = if creative {
@@ -1022,6 +1027,17 @@ impl App {
             "goto" => {
                 if let Some(g) = self.game.as_mut() {
                     g.script_goto(arg);
+                }
+            }
+            "sneak" => {
+                if let Some(g) = self.game.as_mut() {
+                    g.script_sneak(arg == "on");
+                }
+            }
+            // page:N: the trader screen's page buttons went to offer N (`MC|TrSel`)
+            "page" => {
+                if let Some(s) = self.stack.last_mut() {
+                    s.script_page(arg.parse().unwrap_or(0));
                 }
             }
             "keys" => {

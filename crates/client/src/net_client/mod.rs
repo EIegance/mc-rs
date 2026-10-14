@@ -127,6 +127,8 @@ pub enum Event {
     Attach { rider: i32, vehicle: i32 },
     /// `handleWorldEvent` (61): the event and its cell; `global` is `doGlobalEvent` (a sound heard anywhere).
     Aux { event: i32, x: i32, y: i32, z: i32, data: i32, global: bool },
+    /// `handleCustomPayload` of `MC|TrList`: the trade offers of the window (`TradeOffers.deserialize`).
+    Trades { window: i32, offers: Vec<mc_core::village::TradeOffer> },
     /// `handleSoundEvent` (62): `world.playSound(x, y, z, name, volume, pitch, false)` at the place the packet names.
     Sound { name: String, x: f64, y: f64, z: f64, volume: f32, pitch: f32 },
     /// `handleParticle` (63): one particle of the packet (`ClientNetworkHandler.random` has scattered it).
@@ -190,6 +192,26 @@ pub struct Remote {
     pub kicked: Option<String>,
     /// `ClientNetworkHandler.random`: scatters the particles of packet 63.
     random: mc_jvm::JavaRandom,
+}
+
+/// `TradeOffers.deserialize` after the window id: a count, then per offer the payment, the result, an optional second payment
+/// and whether the offer is used up (`clearUses`).
+fn parse_offers(r: &mut mc_net::In) -> Result<(i32, Vec<mc_core::village::TradeOffer>), mc_net::NetError> {
+    let window = r.int()?;
+    let count = r.byte()? as u8;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let item = |r: &mut mc_net::In| -> Result<ItemStack, mc_net::NetError> { entities::stack_of(&r.item()?).ok_or(mc_net::NetError::Eof) };
+        let primary = item(r)?;
+        let result = item(r)?;
+        let secondary = if r.boolean()? { Some(item(r)?) } else { None };
+        let mut offer = mc_core::village::TradeOffer::new(primary, secondary, result);
+        if r.boolean()? {
+            offer.uses = offer.max_uses;
+        }
+        out.push(offer);
+    }
+    Ok((window, out))
 }
 
 fn http_like_name(s: &str) -> String {
@@ -631,6 +653,17 @@ impl Remote {
             202 => {
                 let p: PlayerAbilities = raw.parse();
                 ev.push(Event::Abilities { invulnerable: p.invulnerable, flying: p.flying, allow_flying: p.allowFlying, creative: p.creativeMode });
+            }
+            250 => {
+                // handleCustomPayload: `MC|TrList` hands the trader screen its offers; `MC|Brand` is the server's name (not shown)
+                let p: mc_net::packets::CustomPayload = raw.parse();
+                if p.channel.to_string() == "MC|TrList" {
+                    let data = p.data.unwrap_or_default();
+                    match parse_offers(&mut mc_net::In::new(&data)) {
+                        Ok((window, offers)) => ev.push(Event::Trades { window, offers }),
+                        Err(e) => self.note(format!("MC|TrList: {e:?}")),
+                    }
+                }
             }
             255 => {
                 let d: Disconnect = raw.parse();
