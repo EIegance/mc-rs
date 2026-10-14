@@ -19,7 +19,6 @@ Start NO new slices or agents. Let the agents in flight finish (D203, D204, perf
 | slice | agent | branch | state |
 |---|---|---|---|
 | Performance round 4: lessons from Lithium / C2ME / FerriteCore / ImmediatelyFast / Krypton / Dynamic FPS / BetterBlockEntities; parity-safe adoptions; background FPS cap as a launcher option (user request) | Opus | (new worktree) | running, no deadline (user: worth taking time on) |
-| D203 live crashes: enchanted bows (power / punch / flame / infinity), lightning striking boats / minecarts / arrows / items / fire-resistant mobs / lava, mob-vs-mob thorns | Sonnet | (new worktree) | running |
 | D204 TNT crater parity (user report: blasts feel "too circular"): worldtntcrater oracle + sandbox / remote client explosion paths | Sonnet | (new worktree) | running |
 
 ## Parked
@@ -53,6 +52,7 @@ Start NO new slices or agents. Let the agents in flight finish (D203, D204, perf
 | D201 boat fall passes damage to the rider | verified + pushed |
 | D200 thunderstorms + lightning | verified + pushed (02d62d6) |
 | D202 animated textures + enchanting book | verified + pushed (9d73067), screens 94/94 |
+| D203 enchanted bows / lightning on all entities / mob thorns (+ fizz follow-up) | merged, verify running |
 
 ## Follow-ups promised to the user
 - PROMISED (user asked 2026-10-14): when performance round 4 (Opus, no deadline) is fully done and merged, have a Sonnet write an easy-to-read report of its findings. Cover the lessons from Lithium / C2ME / FerriteCore / ImmediatelyFast / Krypton / Dynamic FPS / BetterBlockEntities, what was adopted and its proof, the numbers, and the background FPS option. Include rounds 2-3 for context. Publish it as an artifact and send the link.
@@ -60,6 +60,7 @@ Start NO new slices or agents. Let the agents in flight finish (D203, D204, perf
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- D203 open: the mob damage tracker (getInitialAttacker), explosions breaking boats / minecarts, arrows vs endermen, arrows vs plates / tripwire / buttons (panic), a mob riding a struck boat / minecart (panic), primed TNT fizz (needs its own Random), an oracle test of the boat / falling block / rocket fizz; NOT_PORTED rows to drop (listed in the D203 report)
 - Client: item-frame / map compass and clock; enchanting tables sharing RANDOM in creation order; clean up block entities created at compile time on chunk unload (D202)
 - The burn-timer lead at tick 340 (D197)
 - Housekeeping: delete oracle/golden/worldsoak.golden (1.31 GB plain) once D197 / D199 (branched before the gz soak) are merged

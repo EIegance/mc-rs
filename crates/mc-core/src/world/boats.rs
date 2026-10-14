@@ -151,7 +151,13 @@ impl World {
         }
         let (vx, vy, vz) = (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z);
         let (ops, fizz) = self.move_entity(&mut b.base, vx, vy, vz, false);
-        assert!(!fizz, "a burning boat put out by water or rain is not ported");
+        if fizz {
+            // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from
+            // its own Random, at its position less yOffset (as `orb_sound`); D203 follow-up, not yet oracle-checked
+            let pitch = 1.6f32 + (b.random.next_float() - b.random.next_float()) * 0.4f32;
+            let (sx, sy, sz) = (b.base.x, b.base.y - b.base.eye_height as f64, b.base.z);
+            self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
+        }
         // Entity.checkFallDamage -> takeFallDamage: the rider takes the fall (a boat has no fall of its own in 1.6.4)
         if b.base.landed_fall > 0.0 {
             if let Some(r) = b.base.rider {

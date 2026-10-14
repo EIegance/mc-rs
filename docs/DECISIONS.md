@@ -2318,3 +2318,34 @@ Open:
   - Item-frame and map compasses / clocks are not updated.
   - Several tables share the RANDOM in position order rather than vanilla's creation order.
   - Block entities created at compile time are not cleaned up on chunk unload.
+
+## D203: Enchanted bows, lightning on every entity kind, mob-vs-mob thorns (verified; a Sonnet)
+**Bows.** `BowItem.stopUsing` handles:
+- infinity (51): no arrow used, pickup 2
+- power (48): `damage + level * 0.5 + 0.5`
+- punch (49): `ArrowEntity.punch_level`, an `addVelocity` on a living target
+- flame (50): `setOnFireFor(100)`
+
+Skeleton bows get punch and flame. A burning arrow sets its target on fire for 5 s before the damage (an enderman excepted) and primes a TNT block. A bow that breaks leaves the selected slot (a live-play bug).
+
+**Lightning on every entity kind:**
+- boats and minecarts break
+- paintings and frames drop
+- projectiles, TNT, falling blocks, rockets and fireballs are only marked damaged
+- fire resistance refuses fire damage
+- a bolt in lava burns
+
+**Thorns and fire.** Mob-vs-mob thorns works, and a burning zombie's hit ignites its victim. Burning arrows and rockets mark themselves damaged every 20 ticks.
+
+**Tests.** `worldbowench` (600 ticks), `worldboltmix` (260 ticks, 13 bolts) and `worldthornsmm` (360 ticks) are identical. Mutants `tests/mutants/D203.py`: 42 of 55 killed. The survivors are equivalent, unobservable, or untested (dragon part, rocket burn tick, a punch edge).
+
+**Coordinator follow-up.** The D203 change made a burning boat, falling block or rocket put out by water or rain hit an assert. They now play `random.fizz` (volume 0.7, pitch `1.6 + (r - r) * 0.4`, from their own Random) as `Entity.move` does, matching the orb code. This is NOT yet checked against the oracle. Primed TNT keeps its assert, because it has no own Random in the port yet.
+
+**Open:**
+- the mob damage tracker (`getInitialAttacker` for mobs)
+- explosions should break boats and minecarts
+- arrows vs endermen (teleport)
+- arrows vs pressure plates, tripwire and buttons (panic)
+- a mob riding a struck boat or minecart (panic)
+- primed TNT fizz
+- an oracle test of the boat, falling-block and rocket fizz

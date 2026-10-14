@@ -580,7 +580,13 @@ impl World {
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
         // (damage does nothing to a falling block but Entity.takeDamage's markDamaged)
         let (damage, fizz) = self.move_entity(&mut f.base, vx, vy, vz, false);
-        assert!(!fizz, "a burning falling block put out by water or rain is not ported");
+        if fizz {
+            // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from
+            // its own Random, at its position less yOffset (as `orb_sound`); D203 follow-up, not yet oracle-checked
+            let pitch = 1.6f32 + (f.random.next_float() - f.random.next_float()) * 0.4f32;
+            let (sx, sy, sz) = (f.base.x, f.base.y - f.base.eye_height as f64, f.base.z);
+            self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
+        }
         assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an entity but an item or an experience orb touching an end portal block is not ported");
         if !damage.is_empty() {
             f.base.damaged = true;
