@@ -34,5 +34,6 @@ lewton = "0.10.2"
 zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+mc-golden = { version = "0.1.0", path = "../mc-golden" }
 mc-server = { version = "0.1.0", path = "../mc-server" }
 tempfile = "3.27.0"

@@ -892,6 +892,8 @@ impl Game {
         if let Some(w) = self.world.as_mut() {
             // the integrated server's difficulty is the options' (hunger damage, mob damage)
             w.difficulty = ctx.options.difficulty;
+            // `MinecraftServer.setDifficulty` (singleplayer): monsters spawn unless peaceful, animals always
+            w.set_allowed_mob_spawns(w.difficulty > 0, true);
         }
         self.skip_night();
         self.walk_body(&keys);

@@ -51,6 +51,8 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
     assert_eq!(ticks, ticks_expected);
     let mut second: Option<u64> = None;
     let mut third: Option<u64> = None;
+    // (a scenario can do without the second player: `Scenario.secondPlayer()` false leaves no `sent2` record)
+    let has_second = run.records.iter().any(|r| r.op == "sent2");
     let mut total = 0usize;
     for k in 0..ticks {
         let t = k as i32 + 1;
@@ -77,7 +79,7 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             let added = run.server.add_entity_at(e, t);
             assert_eq!(added as i32, r.v(6).i(), "tick {t}: World.addEntity of a vehicle in a chunk that is not loaded");
         }
-        if t == 40 {
+        if t == 40 && has_second {
             let i = run.server.login_at("probe2", t);
             second = Some(run.server.net().players[i].eid);
             // what the second client sends (D199: `clientpkt2`)

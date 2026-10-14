@@ -149,6 +149,87 @@ mod tests {
         assert!(b.inventory.items[0].is_none() && b.inventory.armor[3].is_some(), "the helmet is worn");
     }
 
+    /// D210: the sandbox's throws fly as the original's. The body of the sandbox keeps its `y` at the eyes (1.62 above the feet), the
+    /// server player the port's throws were written for at the feet: the throw started 1.62 too high and flew too far. The golden
+    /// `worldthrowarc` (the original server, `ScenarioThrowarc`: a player looking east over a flat corridor throws snowballs, experience
+    /// bottles and splash potions at different pitches) has the thrown entity's state after every tick; the entity Randoms (the
+    /// gaussian spread of the aim) are given the seeds the golden's throws had (the counter `World.entity_randoms` when the port's
+    /// server test `oracle_throwarc` makes them: 15, 26, 31, 34, 40, 47, 53), so every position, velocity and angle is bit-identical.
+    #[test]
+    fn a_sandbox_throw_follows_the_original() {
+        use mc_core::entity::Entity;
+        let records = mc_golden::load("worldthrowarc.golden");
+        let stage = records.iter().find(|r| r.op == "stagepos").expect("the player's position");
+        let (px, feet, pz) = (stage.v(0).d(), stage.v(1).d(), stage.v(2).d());
+        let floor = feet.floor() as i32;
+        // (tick of the throw, item, damage, pitch, the entity Random counter when it is made)
+        const THROWS: [(i32, i32, i32, f32, i64); 7] =
+            [(10, 332, 0, -20.0, 15), (55, 332, 0, 0.0, 26), (100, 332, 0, 25.0, 31), (145, 384, 0, -30.0, 34), (190, 384, 0, 0.0, 40), (235, 373, 16421, -30.0, 47), (280, 373, 16421, 10.0, 53)];
+        let mut by_tick: std::collections::HashMap<i32, Vec<&mc_golden::Record>> = std::collections::HashMap::new();
+        for r in records.iter().filter(|r| r.op == "estate") {
+            by_tick.entry(r.v(0).i()).or_default().push(r);
+        }
+        let estates = |tick: i32| -> Vec<&mc_golden::Record> { by_tick.get(&tick).cloned().unwrap_or_default() };
+        for (tick, item, damage, pitch, seed) in THROWS {
+            // a flat stone world up to the stage's floor, the chunks round the corridor
+            let mut w = World::new(true);
+            let mut blocks = vec![0u8; 16 * 16 * 256];
+            for bx in 0..16 {
+                for bz in 0..16 {
+                    for y in 0..floor {
+                        blocks[bx << 11 | bz << 7 | y as usize] = 1;
+                    }
+                }
+            }
+            let (cx0, cz0) = ((px.floor() as i32) >> 4, (pz.floor() as i32) >> 4);
+            for cx in cx0 - 3..=cx0 + 7 {
+                for cz in cz0 - 3..=cz0 + 3 {
+                    w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+                }
+            }
+            w.spawn_point = (px.floor() as i32, floor - 1, pz.floor() as i32);
+            w.seed_unpinned(7);
+            let spawn = w.spawn_point;
+            let mut b = survival::make_body(&mut w, "Player", spawn, false);
+            b.spawn_protection_ticks = 0;
+            b.inventory.items[0] = Some(ItemStack::new(item, 8, damage));
+            b.selected_slot = 0;
+            survival::place(&mut b, px, feet, pz, 270.0, pitch);
+            let id = w.add_player_entity(Entity::Player(Box::new((*b).clone())));
+            b.base.id = id;
+            w.entity_randoms = seed;
+            start_using(&mut w, &mut b, item, damage);
+            // the thrown entity is the one that appears in the golden at the throw's tick, by the thrower (the sand of the
+            // stage's edges and their drops fall elsewhere)
+            let before: Vec<i32> = estates(tick - 1).iter().map(|r| r.v(1).i()).collect();
+            let nid = estates(tick)
+                .iter()
+                .filter(|r| !before.contains(&r.v(1).i()) && (r.v(2).d() - px).abs() < 1.0 && (r.v(4).d() - pz).abs() < 1.0)
+                .map(|r| r.v(1).i())
+                .next()
+                .expect("a new entity at the thrower");
+            let mut flown = 0;
+            for t in tick.. {
+                let want = estates(t).into_iter().find(|r| r.v(1).i() == nid);
+                let have = w.entities().find_map(|e| if let Entity::Thrown(x) = e { Some(x.clone()) } else { None });
+                let Some(want) = want else {
+                    assert!(have.is_none(), "throw at {tick}: the original's entity is gone at tick {t}, the sandbox's still flies");
+                    break;
+                };
+                let have = have.unwrap_or_else(|| panic!("throw at {tick}: the sandbox's entity is gone at tick {t}"));
+                let got = [have.base.x, have.base.y, have.base.z, have.base.velocity_x, have.base.velocity_y, have.base.velocity_z];
+                for (k, v) in got.iter().enumerate() {
+                    assert_eq!(v.to_bits(), want.v(2 + k).d_bits(), "throw {item} at {tick}, tick {t}: field {k} ({v} vs {})", want.v(2 + k).d());
+                }
+                assert_eq!(have.base.yaw.to_bits(), want.v(8).f_bits(), "throw at {tick}, tick {t}: yaw");
+                assert_eq!(have.pitch.to_bits(), want.v(9).f_bits(), "throw at {tick}, tick {t}: pitch");
+                w.tick_entities();
+                flown += 1;
+            }
+            assert!(flown >= 2, "throw at {tick} flew {flown} ticks");
+        }
+    }
+
     /// The fishing rod's `startUsing` is not ported (the sandbox shows the panic as a message).
     #[test]
     #[should_panic(expected = "using item 346 is not ported")]
