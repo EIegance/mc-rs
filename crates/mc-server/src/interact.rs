@@ -235,10 +235,14 @@ impl Net {
     fn start_mining_block(&mut self, world: &mut World, idx: usize, x: i32, y: i32, z: i32, face: i32) {
         let (eid, nid, creative) = (self.players[idx].eid, self.players[idx].network_id, self.is_creative(world, idx));
         // (gameMode.restrictsWorldModification, adventure mode: only what canMineBlock(x, y, z) allows)
-        if creative {
-            panic!("creative mining is not ported");
-        }
         if self.world_modification_refused(world, idx, x, y, z) {
+            return;
+        }
+        if creative {
+            // gameMode.isCreative(): the fire next to the face is put out, else the block is mined at once
+            if !self.extinguish_fire(world, x, y, z, face) {
+                self.try_mine_block(world, idx, x, y, z);
+            }
             return;
         }
         self.extinguish_fire(world, x, y, z, face);
@@ -335,14 +339,32 @@ impl Net {
         if self.world_modification_refused(world, idx, x, y, z) {
             return false;
         }
+        // a creative player holding a sword mines nothing (SwordItem: wood 268, stone 272, iron 267, diamond 276, gold 283)
+        let creative = self.is_creative(world, idx);
+        if creative {
+            let held = match &world.entity_map[&eid] {
+                Entity::Player(p) => p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id),
+                _ => unreachable!(),
+            };
+            if matches!(held, Some(267 | 268 | 272 | 276 | 283)) {
+                return false;
+            }
+        }
         let id = world.get_block(x, y, z);
         let meta = world.get_block_metadata(x, y, z);
         // (a cake eaten or a dragon egg moved by startMining leaves air, and canMineBlock(Block.BY_ID[0]) throws)
-        assert!(id != 0, "NullPointerException: mining a block that startMining removed is not ported");
+        assert!(id != 0 || creative, "NullPointerException: mining a block that startMining removed is not ported");
         self.world_event(world, Some(nid), 2001, x, y, z, id + (meta << 12));
         // mineBlock: beforeMinedByPlayer, removeBlock, onBroken (the removal's events go out first)
         let removed = with_player(world, eid, |w, p| w.player_mine_block_p(p, x, y, z));
         self.drain_entity_events(world);
+        if creative {
+            // the player is told the block as it is now; no item wears, nothing drops (afterMinedByPlayer is not called)
+            let pkt = block_update(world, x, y, z);
+            let tick = self.ticks;
+            self.send(idx, tick, &pkt);
+            return removed;
+        }
         // the held item: canMineBlock decided before it wears; ItemStack.mineBlock (the broken-item stat, then the
         // used-item stat), an emptied stack leaves the hand
         let tick = self.ticks;

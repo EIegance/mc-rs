@@ -311,6 +311,41 @@ impl World {
         if id != 0 && props(id).class == "TripwireBlock" && held_id(p) == Some(359) {
             self.set_block_metadata(x, y, z, meta | 8, 4);
         }
+        // the creative-mode hooks of `beforeMinedByPlayer`: the other half of a bed or door and the piston behind a head
+        // go first, a skull is marked so that it drops nothing
+        if id != 0 && p.abilities.creative_mode {
+            match props(id).class {
+                // BedBlock: the foot of a bed whose head is mined
+                "BedBlock" if meta & 8 != 0 => {
+                    const BED_OFFSETS: [[i32; 2]; 4] = [[0, 1], [-1, 0], [0, -1], [1, 0]];
+                    let f = (meta & 3) as usize;
+                    let (bx, bz) = (x - BED_OFFSETS[f][0], z - BED_OFFSETS[f][1]);
+                    if self.get_block(bx, y, bz) == id {
+                        self.set_block_with_metadata(bx, y, bz, 0, 0, 3);
+                    }
+                }
+                // DoorBlock: the lower half of an upper half
+                "DoorBlock" if meta & 8 != 0 => {
+                    if self.get_block(x, y - 1, z) == id {
+                        self.set_block_with_metadata(x, y - 1, z, 0, 0, 3);
+                    }
+                }
+                // PistonHeadBlock: the piston behind the head (then Block.beforeMinedByPlayer: nothing)
+                "PistonHeadBlock" => {
+                    let f = (meta & 7) as usize;
+                    let (bx, by, bz) = (x - super::pistons::DX[f], y - super::pistons::DY[f], z - super::pistons::DZ[f]);
+                    let b = self.get_block(bx, by, bz);
+                    if b == 33 || b == 29 {
+                        self.set_block_with_metadata(bx, by, bz, 0, 0, 3);
+                    }
+                }
+                // SkullBlock: bit 8 (it drops nothing when removed)
+                "SkullBlock" => {
+                    self.set_block_metadata(x, y, z, meta | 8, 4);
+                }
+                _ => {}
+            }
+        }
         self.mine_block_removed(x, y, z, id, meta)
     }
 
