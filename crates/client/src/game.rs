@@ -2308,10 +2308,6 @@ impl Game {
                     _ => {}
                 }
             }
-            // the items whose `useOn` places something the port has not got: doors, heads, leads
-            if let Some(id @ (324 | 330 | 397 | 420)) = held_id {
-                return Err(format!("Using item {id} on a block is not ported"));
-            }
             let Some(mut stack) = held else { return Ok(false) };
             // the server's placement (mc-core `block_item_use_on`) for every item it handles; the sandbox's own rule below
             // only while there is no walking body to place with

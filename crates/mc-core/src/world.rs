@@ -23,6 +23,7 @@ mod liquid;
 mod redstone;
 mod redstone_io;
 mod block_use;
+mod item_use;
 mod village_blocks;
 mod villagers;
 mod trade;
