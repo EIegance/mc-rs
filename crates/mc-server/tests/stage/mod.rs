@@ -61,8 +61,9 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             }
         }
         // D196: blocks set, mobs dropped in and the mobGriefing rule changed between ticks
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             match r.op.as_str() {
+                "settime" => run.server.world.day_time = r.v(1).l(),
                 "putlate" => set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), 2),
                 "rule" => run.server.world.mob_griefing = r.v(1).i() != 0,
                 _ => {
