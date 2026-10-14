@@ -3,6 +3,15 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 38k - 2026-10-14: overnight Aggressive run, then a pause at the user's request
+- Merged and verified (each one: foreground merge, conflict check, verify.py, only the verified commit pushed). D178 particles, D179 part 3 (client vs the original server), D183 PvP, D184 dye / leads / explosions, D187 block use / mining, D190 / D193b / D198 / D205 performance rounds 1-4, D192 soak (300000 ticks identical, streamed, 0.13 GB), D193 placement / dead body, D194 creative / helmets / cart NBT, D195 client multiplayer gaps, D196 farmland / beds / beacon / named / thorns / containers, D197 protection enchantments, D199 cargo oracles for D195, D200 thunderstorms, D201 boat fall, D202 animated textures + enchanting book, D203 enchanted bows + lightning on all entities, D204 TNT craters (vanilla shape; fixed the remote ghost crater and live seeding).
+- Last verify: c0dc151, both profiles, clippy clean, screens 94 / 94 at 0.000 %. Release build in target/release (mc-client, mc-launcher, mc_serve).
+- Reports for the user: overnight https://claude.ai/artifact/Q6qz7LA4QC7wkHC2gNH1be ; performance round 4 https://claude.ai/artifact/JuWG2YKStyZAv7WhE7Xk2Y
+- Tooling: heavy-run slots + sccache (D189); worktree removal must rmdir every LINKS junction first (the tools/jdk incident); push only the verified commit; agent ledger docs/AGENTS_LEDGER.md.
+- Broken / open (details in the ledger queue): primed TNT fizz still asserts; arrows vs plates / tripwire / buttons and a mob riding a struck boat / minecart panic; live item-scatter pins; the worldstormsoak capture is unstable; the D197 burn-timer lead.
+- Next 3: (1) the D203 open panics; (2) performance round 5 (a display list per block entity, the entity raycast); (3) the worldstormsoak capture determinism.
+- PAUSED after this at the user's request (testing, PC restart). Resume only when the user says so.
+
 ## Session 38j — 2026-10-13 night: Normal profile, D180 / D181 / D185
 - D180 resolved (Entity.push `+= 0.0` y term), D181 client meshing follows WorldRenderer, D185 two mc-core panics fixed (oracle capture pending).
 - Incident: removing agent worktrees without first unlinking `tools/jdk` and `tools/bin` made git delete through the junctions: main lost `tools/jdk/zulu8` and `tools/bin` (remapper, Vineflower, Ornithe tools). Rust toolchain, vendor-private, reference and goldens intact. Oracle captures and screens.py oracle are blocked until they are re-fetched (setup_reference.py `tools` stage + Zulu 8.0.504 zip, D3). Rule now: rmdir every `worktree.py` LINKS junction before `git worktree remove`.

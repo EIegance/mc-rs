@@ -12,6 +12,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - **Remove a worktree** only after running `cmd //c rmdir` on every `worktree.py` LINKS junction (oracle/golden, vendor-private, reference, tools/rust, tools/jdk, tools/bin) and checking that none are left.
 - **Never drop a slice.** A WIP or parked branch stays listed until it is merged or abandoned (with a reason).
 
+## PAUSE POINT REACHED (2026-10-14, c0dc151 verified + pushed). Nothing in flight. Resume only when the user says so.
 ## PAUSE REQUESTED (user, 2026-10-14 ~16:30 UTC)
 Start NO new slices or agents. Let the agents in flight finish (D203, D204, performance round 4; no rush), merge and verify them, write the promised round 4 report with a Sonnet (user: cheaper; the one allowed new agent), then stop at a clean pause point so the user can test and restart the PC. Resume only when the user says so.
 
@@ -51,8 +52,8 @@ Start NO new slices or agents. Let the agents in flight finish (D203, D204, perf
 | D200 thunderstorms + lightning | verified + pushed (02d62d6) |
 | D202 animated textures + enchanting book | verified + pushed (9d73067), screens 94/94 |
 | D203 enchanted bows / lightning on all entities / mob thorns (+ fizz follow-up) | verified + pushed (49df5cf), screens 94/94 |
-| D204 TNT craters (vanilla shape; remote ghost-crater + live seeding fixed) | merged, final verify running |
-| D205 performance round 4 (mods study, same-output adoptions, display-list leak fix, background FPS cap) | merged, final verify running |
+| D204 TNT craters (vanilla shape; remote ghost-crater + live seeding fixed) | verified + pushed (c0dc151), screens 94/94 |
+| D205 performance round 4 (mods study, same-output adoptions, display-list leak fix, background FPS cap) | verified + pushed (c0dc151) |
 
 ## Follow-ups promised to the user
 - DONE: performance round 4 report https://claude.ai/artifact/JuWG2YKStyZAv7WhE7Xk2Y
