@@ -2871,12 +2871,15 @@ impl World {
                         let (x, y, z) = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
                         if self.get_block(x, y, z) == 31 {
                             self.grass_eaten += 1;
-                            // breakBlock(x, y, z, false): the break event, no drops
+                            // World.breakBlock(x, y, z, false): the break event (id + (meta << 12)), no drops
+                            let meta = self.get_block_metadata(x, y, z);
+                            self.do_event(None, 2001, x, y, z, 31 + (meta << 12));
                             self.set_block_with_metadata(x, y, z, 0, 0, 3);
                             self.sheep_on_eating_grass(e, l, ax);
                         } else if self.get_block(x, y - 1, z) == 2 {
                             self.grass_eaten += 1;
-                            // world event 2001; grass to dirt (flags 2)
+                            // doEvent(2001, x, y - 1, z, GRASS.id); grass to dirt (flags 2)
+                            self.do_event(None, 2001, x, y - 1, z, 2);
                             self.set_block_with_metadata(x, y - 1, z, 3, 0, 2);
                             self.sheep_on_eating_grass(e, l, ax);
                         }
