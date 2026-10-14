@@ -2103,3 +2103,15 @@ D179 part 3 (verified; Sonnet porters, two of them interrupted).
 - **Open: body ticking.** Vanilla's body ticks even in empty chunks (`hasChunk` is always true); the port skips until its own chunk exists. This is unverified.
 - **Not ported:** the player list, packet 61 / 62 sounds, creative packet 107 over the network, the horse and trade windows, and mc_serve's packet 27 dismount and saving a riding player.
 - **Harness rule:** `goto` jump keys cause crits, so attacks wait 20 ticks after a `goto`.
+D192 part 2 (Opus): `worldsoak` is identical for 24000 ticks, dusk to the next dusk (870969 packets, 180 entities at the end).
+
+Fixes:
+- Eggs are item 344. `ItemStack::new(88)` passed the constructor argument instead of `Item.EGG.id`.
+- Mineshaft corridor chest minecarts are real entities, with network ids and entity Randoms. The port had only logged them, so every later id shifted by 2.
+- Zombie and skeleton helmets now block daylight burning and take damage instead (`nextInt(2)`, a break sound when one breaks), and fire protection applies. This change is NOT yet checked against the oracle.
+
+Harness:
+- A leader zombie's random modifier UUID made the capture non-deterministic. The opt-in `oracle/java/boot-uuid/java/util/UUID.java` (clean-room) returns counter-based UUIDs after the original SecureRandom draw, and `leaderuuid` records feed `World.leader_uuids`.
+- Suites may set `heap` and `uuid`. The soak needs `-j 1` and a 12G heap.
+
+Cost: the golden is 1.31 GB, and the test takes about 6.5 GB of RAM and 166 s. Every test of the suite reads the whole file, so going longer needs streamed probe output and lazy golden reading.

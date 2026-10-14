@@ -16,7 +16,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | slice | agent | branch | state |
 |---|---|---|---|
 | D184 dye / leads / explosions hurting mobs | Sonnet | worktree-agent-aaaa521937ab44b71 (from abc7a07c WIP 4ca080d) | running |
-| Soak test (D192), continuing to a full night (13000+ ticks) | Opus | worktree-agent-a0a58d88db253a150 (from main + the a5f033e2 bump) | running, deadline 10:50 UTC |
 | D193 placement gaps (creative, adventure, named containers, armour with tags) + tracker panic (dead player not respawned) | Sonnet | (new worktree) | running |
 | Performance round 2: core hasher / chunk window, deterministic multithreaded + async generation and loading (feature flag), client optimizations with pixel parity | Opus | worktree-agent-ae624f1a211523380 | running |
 
@@ -36,12 +35,15 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D192 soak 6000 ticks | verified + pushed |
 | D187 block use / mining / enchanted tools | verified + pushed |
 | D179 part 3 multiplayer vs original | verified + pushed (17f6513) |
+| D192 part 2 soak 24000 ticks | merged, unverified |
 
 ## Follow-ups promised to the user
 - **About 16:10 UTC on 2026-10-14 (8.5 h after 07:40 UTC; 09:10 Pacific):** have the overnight report ready as an artifact page: everything merged, verified, found and open since the user went to bed, with links. After that, prepare a fresh client build for the user to test (release mc-client / mc-launcher / mc_serve, a short "what to try" list, and known issues).
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- Oracle check for helmets blocking daylight burning, and fire protection (D192p2, ported unverified); a chest minecart NBT round-trip test
+- Soak: stream the probe output and read the golden lazily, then go past 24000 ticks
 - Client: the body ticks in empty chunks like vanilla (D179p3); player list; horse and trade windows over the network; mc_serve packet 27 dismount
 - Farmland trampling (hazards.rs:312, mobs.rs:1064)
 - Beds outside the overworld / while riding (beds.rs:196, 225, 226)
