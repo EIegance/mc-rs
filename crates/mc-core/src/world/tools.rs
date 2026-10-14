@@ -72,9 +72,7 @@ impl World {
             // (canModify: no spawn protection without ops)
             let (mut x, mut y, mut z) = (h.x, h.y, h.z);
             if liquid == 0 {
-                if !p.abilities.may_build {
-                    panic!("adventure-mode placement is not ported");
-                }
+                // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
                 let m = self.get_material(x, y, z);
                 if (m == Material::Water || m == Material::Lava) && self.get_block_metadata(x, y, z) == 0 {
                     let filled = if m == Material::Water { 326 } else { 327 };
@@ -101,9 +99,7 @@ impl World {
                     5 => x += 1,
                     _ => {}
                 }
-                if !p.abilities.may_build {
-                    panic!("adventure-mode placement is not ported");
-                }
+                // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
                 if self.bucket_place(liquid, x, y, z) && !p.abilities.creative_mode {
                     replaced = Some(ItemStack::new(325, 1, 0));
                 }
@@ -131,9 +127,7 @@ impl World {
             5 => x += 1,
             _ => {}
         }
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if self.get_block(x, y, z) == 0 {
             // world.playSound(x + 0.5, y + 0.5, z + 0.5, "fire.ignite", 1.0F, Item.random.nextFloat() * 0.4F + 0.8F)
             let pitch = self.item_random.as_ref().expect("Item.random (unseeded, static) is not pinned").next_float() * 0.4f32 + 0.8f32;
@@ -157,9 +151,7 @@ impl World {
             5 => x += 1,
             _ => {}
         }
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if self.get_block(x, y, z) == 0 {
             let pitch = self.item_random.as_ref().expect("Item.random (unseeded, static) is not pinned").next_float() * 0.4f32 + 0.8f32;
             self.entity_notify(EntityEvent::Sound { name: "fire.ignite", x: x as f64 + 0.5, y: y as f64 + 0.5, z: z as f64 + 0.5, volume: 1.0f32, pitch, except: None });
@@ -174,9 +166,7 @@ impl World {
     /// `HoeItem.useOn`: grass or dirt with air above (not the bottom face) becomes farmland.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn hoe_use_on(&mut self, p: &mut PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, face: i32) -> bool {
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         let id = self.get_block(x, y, z);
         let above = self.get_block(x, y + 1, z);
         if face != 0 && above == 0 && (id == 2 || id == 3) {

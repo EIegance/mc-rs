@@ -169,9 +169,7 @@ impl World {
         let mut replaced: Option<ItemStack> = None;
         if let Some(h) = self.player_use_target(p, true) {
             // (canModify: no spawn protection without ops)
-            if !p.abilities.may_build {
-                panic!("adventure-mode placement is not ported");
-            }
+            // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
             if self.get_material(h.x, h.y, h.z) == crate::block_table::Material::Water {
                 stack.size -= 1;
                 if stack.size <= 0 {

@@ -180,9 +180,7 @@ impl World {
         }
         h.set_direction(dir);
         // canUseItemOn: the abilities allow building
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if self.hanging_can_survive(&h, None) {
             self.add_entity(Entity::Hanging(h));
             stack.size -= 1;

@@ -90,9 +90,7 @@ impl World {
             dx = 1;
         }
         // canUseItemOn x2: the abilities allow building
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if self.is_air(x, y, z) && self.is_air(x + dx, y, z + dz) && self.has_solid_top(x, y - 1, z) && self.has_solid_top(x + dx, y - 1, z + dz) {
             self.set_block_with_metadata(x, y, z, 26, facing, 3);
             if self.get_block(x, y, z) == 26 {

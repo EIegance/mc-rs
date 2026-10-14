@@ -29,9 +29,7 @@ impl World {
     pub(super) fn ender_eye_use_on(&mut self, p: &mut PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, _face: i32) -> bool {
         let block = self.get_block(x, y, z);
         let meta = self.get_block_metadata(x, y, z);
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if block != FRAME || frame_has_eye(meta) {
             return false;
         }

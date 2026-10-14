@@ -92,6 +92,28 @@ impl World {
             || held.is_some_and(|h| crate::tool_table::tool_for(h.id, id).1)
     }
 
+    /// `PlayerEntity.canMineBlock(x, y, z)`: a player who may modify the world can; in adventure mode only blocks of a
+    /// material that can be broken in adventure mode (glass, plants, ice, snow layers, redstone lamps, carpets), or any
+    /// block the held item can mine or mines faster than 1.
+    pub fn player_can_mine_at(&mut self, p: &PlayerEntity, x: i32, y: i32, z: i32) -> bool {
+        if p.abilities.may_build {
+            return true;
+        }
+        let id = self.get_block(x, y, z);
+        if id > 0 {
+            if props(id).material.props().can_be_broken_in_adventure_mode {
+                return true;
+            }
+            if let Some(h) = p.inventory.items.get(p.selected_slot as usize).and_then(|s| s.as_ref()) {
+                let (speed, harvest) = crate::tool_table::tool_for(h.id, id);
+                if harvest || speed > 1.0f32 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// `Item.mineBlock(stack, world, block, x, y, z, player)` for the held stack (tools: 1 damage unless the block breaks
     /// at once, swords 2, shears 1 on their blocks); true when the item counts as used. Returns (used, broken).
     pub fn held_item_mine_block(&mut self, p: &mut PlayerEntity, block: i32) -> (bool, bool) {
@@ -1166,9 +1188,7 @@ impl World {
         if face != 1 {
             return false;
         }
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if self.get_block(x, y, z) == soil && self.is_air(x, y + 1, z) {
             self.set_block_with_metadata(x, y + 1, z, plant, 0, 3);
             stack.size -= 1;
@@ -1207,9 +1227,7 @@ impl World {
                 _ => {}
             }
         }
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if stack.size == 0 {
             return false;
         }
@@ -1243,9 +1261,7 @@ impl World {
                 return false;
             }
         }
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if self.can_be_placed(55, x, y, z, face) {
             stack.size -= 1;
             self.set_block_with_metadata(x, y, z, 55, 0, 3);
@@ -1255,9 +1271,7 @@ impl World {
 
     /// `DyeItem.useOn`: cocoa beans (damage 3) on the side of a jungle log; bone meal (damage 15) is `bone_meal_use_on`.
     fn dye_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, y: i32, mut z: i32, face: i32) -> bool {
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if stack.metadata == 15 {
             return self.bone_meal_use_on(stack, x, y, z);
         } else if stack.metadata == 3 {
@@ -1297,9 +1311,7 @@ impl World {
         if stack.size == 0 {
             return Some(false);
         }
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         let single = stack.id;
         let double = if single == 44 { 43 } else { 125 };
         let clicked = self.get_block(x, y, z);
@@ -1377,9 +1389,7 @@ impl World {
             if stack.size == 0 {
                 return false;
             }
-            if !p.abilities.may_build {
-                panic!("adventure-mode placement is not ported");
-            }
+            // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
             if self.get_block(x, y, z) == 78 {
                 let m = self.get_block_metadata(x, y, z);
                 let layers = m & 7;
@@ -1414,9 +1424,7 @@ impl World {
             return false;
         }
         // canUseItemOn: the abilities allow building
-        if !p.abilities.may_build {
-            panic!("adventure-mode placement is not ported");
-        }
+        // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if y == 255 && b.material.props().solid {
             return false;
         }
