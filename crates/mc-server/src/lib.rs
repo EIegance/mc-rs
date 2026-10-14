@@ -155,6 +155,8 @@ pub struct Net {
     pub keep_bytes_up_to: usize,
     /// Real sockets: packets go to each player's outbox and are not logged.
     pub net_mode: bool,
+    /// Tests that compare no entity packets: any fixed identity hash will do for an entity's attributes.
+    pub arbitrary_attr_hashes: bool,
     /// The players that left, with their packet logs (not kept in network mode).
     pub departed: Vec<ServerPlayer>,
     /// Between ticks (a login, a lost connection): the tick the packets are logged at.
@@ -221,6 +223,7 @@ impl Net {
             ping_update_time: 0,
             keep_bytes_up_to: 300,
             net_mode: false,
+            arbitrary_attr_hashes: false,
             departed: Vec::new(),
             log_tick: None,
             player_dir: None,
