@@ -119,6 +119,7 @@ class World:
     def __init__(self, ground_top=3):
         self.blocks = {}
         self.tiles = {}
+        self.entities = []  # (x, z, compound): entities saved in the chunk that holds them
         self.ground_top = ground_top  # the y of the grass layer (superflat default: 0 bedrock, 1-2 dirt, 3 grass)
         # how many chunks around the touched ones are written too, the game mode and the generator named in level.dat
         self.ring = 2
@@ -137,6 +138,15 @@ class World:
     def tile(self, x, y, z, tid, **kw):
         self.tiles[(x, y, z)] = comp(id=s(tid), x=i(x), y=i(y), z=i(z), **kw)
 
+    def entity(self, eid, x, y, z, **kw):
+        """An entity of the saved chunk: its id, position, no motion, facing 0, and the extra fields."""
+        fields = dict(id=s(eid), Pos=lst(DOUBLE, [d(x), d(y), d(z)]), Motion=lst(DOUBLE, [d(0.0), d(0.0), d(0.0)]),
+                      Rotation=lst(FLOAT, [f(0.0), f(0.0)]), FallDistance=f(0.0), Fire=sh(-1), Air=sh(300), OnGround=b_(1),
+                      Dimension=i(0), Invulnerable=b_(0), PortalCooldown=i(0), UUIDMost=lo(0x1234 + len(self.entities)),
+                      UUIDLeast=lo(0x5678 + len(self.entities)))
+        fields.update(kw)
+        self.entities.append((x, z, comp(**fields)))
+
     def block_at(self, x, y, z):
         if (x, y, z) in self.blocks:
             return self.blocks[(x, y, z)]
@@ -151,7 +161,7 @@ class World:
     def prepare_light(self, ring=2):
         """Heightmaps and the sky / block light of every cell, as the server's light engine would settle them
         (World.computeLightValue to a fixed point), so that its random light checks never change a saved chunk."""
-        touched = {(x >> 4, z >> 4) for (x, y, z) in list(self.blocks) + list(self.tiles)}
+        touched = {(x >> 4, z >> 4) for (x, y, z) in list(self.blocks) + list(self.tiles)} | {(int(x) >> 4, int(z) >> 4) for (x, z, _) in self.entities}
         xs = [c[0] for c in touched]
         zs = [c[1] for c in touched]
         self.chunks = {(cx, cz) for cx in range(min(xs) - ring, max(xs) + ring + 1) for cz in range(min(zs) - ring, max(zs) + ring + 1) if 0 <= cx < 32 and 0 <= cz < 32}
@@ -271,7 +281,7 @@ class World:
         tiles = [t for (x, y, z), t in self.tiles.items() if x >> 4 == cx and z >> 4 == cz]
         level = comp(xPos=i(cx), zPos=i(cz), LastUpdate=lo(0), LightPopulated=b_(1), TerrainPopulated=b_(1), V=b_(1),
                      InhabitedTime=lo(0), Biomes=(BYTES, bytes([1] * 256)), HeightMap=(INTS, heights),
-                     Sections=lst(COMPOUND, sections), Entities=lst(COMPOUND, []), TileEntities=lst(COMPOUND, tiles))
+                     Sections=lst(COMPOUND, sections), Entities=lst(COMPOUND, [(COMPOUND, e[2][1]) for e in self.entities if int(e[0]) >> 4 == cx and int(e[1]) >> 4 == cz]), TileEntities=lst(COMPOUND, tiles))
         return nbt_bytes("", {"Level": level})
 
     def write(self, dest, spawn):
@@ -636,6 +646,10 @@ def world_mp():
     w.set(cx - 2, 4, cz - 2, 145, 0)  # anvil
     w.set(cx + 2, 4, cz - 2, 154, 0)  # hopper
     w.tile(cx + 2, 4, cz - 2, "Hopper", TransferCooldown=i(-1), Items=empty)
+    # a cow standing still on the floor north of the spawn area (the entity checks hit it)
+    w.entity("Cow", 262.5, 4.0, 256.5, Health=sh(10), HealF=f(10.0), AbsorptionAmount=f(0.0), DeathTime=sh(0), HurtTime=sh(0), AttackTime=sh(0), CanPickUpLoot=b_(0), PersistenceRequired=b_(1),
+             CustomNameVisible=b_(0), Leashed=b_(0),
+             Age=i(0), InLove=i(0), ForcedAge=i(0))
     return w
 
 

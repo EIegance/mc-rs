@@ -142,9 +142,9 @@ def dumps(text):
     """{name: parsed dump} of the `[client] dump NAME: ...` lines."""
     out = {}
     pattern = (r"\[client\] dump (\S*): w0=\{([^}]*)\} cursor=(\S*) sel=(\d+)(?: open\[(\d+)/(\w+)[^\]]*\]=\{([^}]*)\} data=\(([^)]*)\))?"
-               r" health=(\S+) entities=\[([^\]]*)\]")
+               r" health=(\S+) pos=(-?[\d.]+),(-?[\d.]+),(-?[\d.]+) ride=(-?\d+) entities=\[([^\]]*)\]")
     for m in re.finditer(pattern, text):
-        name, w0, cursor, sel, open_id, open_kind, open_items, data, health, ents = m.groups()
+        name, w0, cursor, sel, open_id, open_kind, open_items, data, health, px, py, pz, ride, ents = m.groups()
         out[name] = {
             "w0": dict(kv.split("=", 1) for kv in w0.split()),
             "cursor": cursor,
@@ -154,8 +154,19 @@ def dumps(text):
             "open": dict(kv.split("=", 1) for kv in (open_items or "").split()),
             "data": data,
             "health": float(health),
-            "entities": ents.split(",") if ents else [],
+            "pos": (float(px), float(py), float(pz)),
+            "ride": int(ride),
+            "entities": ents.split(";") if ents else [],
         }
+        # the entity table: {name or kind: [(id, x, y, z)]}
+        table = {}
+        for ent in out[name]["entities"]:
+            head, _, at_ = ent.partition("@")
+            eid, _, ename = head.partition(":")
+            at_, _, hp = at_.partition("#")
+            x, y, z = (float(v) for v in at_.split(","))
+            table.setdefault(ename, []).append((int(eid), x, y, z, float(hp) if hp else None))
+        out[name]["table"] = table
     return out
 
 
@@ -313,13 +324,97 @@ def scenario_more(run):
         print(text[-3000:])
 
 
-SCENARIOS = {"menus": scenario_menus, "tables": scenario_tables, "more": scenario_more}
+def scenario_entities(run):
+    """Packet 7 (use entity), attack: the player walks to the cow the world holds, and punches it three times (a step back to it
+    before each, it runs); its health, which the server sends as entity data, falls by what the fist does."""
+    name = "McPuncher"
+    steps = ["untilentity:cow", "wait:5", "dump:before"]
+    for _ in range(3):
+        steps += ["goto:cow", "wait:3", "attack", "wait:14"]
+    steps += ["dump:after", "quit"]
+    a = run.spawn(name, "|".join(steps), "entities-a.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    text = run.finish(a)
+    d = dumps(text)
+    ok = "before" in d and "after" in d
+    run.check(ok, "entities: the client printed its dumps")
+    if not ok:
+        print(text[-2500:])
+        return
+    cow = d["before"]["table"].get("cow", [None])[0]
+    run.check(cow is not None, f"entities: the player sees the cow of the world ({cow})")
+    cow2 = d["after"]["table"].get("cow", [None])[0]
+    run.check(cow2 is not None and cow2[4] is not None and 6.0 <= cow2[4] < 10.0, f"entities: the punches hurt the cow ({cow2 and cow2[4]} of 10)")
+    run.check(d["after"]["health"] == 20.0, "entities: the puncher is unhurt")
+
+
+def scenario_pvp(run):
+    """Packet 7 against a player (the original server only: `mc_serve` does not port a player hitting a player): three punches take
+    three half hearts, and a right click on a player is harmless."""
+    victim, attacker = "McVictim", "McAttacker"
+    b = run.spawn(victim, "|".join(["untilhurt", "wait:40", "dump:victim", "quit"]), "pvp-b.log", game="game-b")
+    run.check(wait_login(run, victim), f"{victim}: the client is in")
+    a = run.spawn(attacker, "|".join(["untilentity:" + victim, "goto:" + victim, "wait:5", "dump:before", "attack", "wait:12", "attack", "wait:12",
+                                      "attack", "wait:12", "use", "wait:30", "dump:after", "quit"]), "pvp-a.log")
+    run.check(wait_login(run, attacker), f"{attacker}: the client is in")
+    ta = run.finish(a)
+    tb = run.finish(b)
+    da, db = dumps(ta), dumps(tb)
+    run.check("before" in da and "after" in da, "pvp: the attacker printed its dumps")
+    run.check("victim" in db, "pvp: the victim printed its dump")
+    if "victim" not in db or "after" not in da:
+        print(ta[-2000:], tb[-2000:])
+        return
+    run.check(db["victim"]["health"] == 17.0, f"pvp: three punches took 3 half hearts from the victim ({db['victim']['health']})")
+    run.check(da["after"]["health"] == 20.0, "pvp: the attacker is unhurt")
+
+
+def scenario_riding(run):
+    """Packets 39 and 27: a minecart on a rail, a right click on it (packet 7) mounts, the rider stays where the cart carries it,
+    forward input goes out, and the sneak input gets off again."""
+    name = "McRider"
+    steps = [
+        "untilitem:37", "wait:10",
+        "slot:0", "lookat:272.5,4.0,264.5", "wait:8", "use", "wait:15",          # the rail on the floor
+        "slot:1", "lookat:272.5,4.05,264.5", "wait:8", "use", "wait:15",         # the minecart on the rail
+        "untilentity:minecart", "wait:10", "lookat:272.5,4.4,264.5", "wait:8", "use", "untilride", "wait:10", "dump:riding",
+        "keys:f,20", "wait:10", "dump:pushed",
+    ]
+    if run.a.server == "original":
+        steps += ["keys:s,6", "untilnoride", "wait:10", "dump:off", "quit"]
+    else:
+        # (`mc_serve` does not port packet 27, nor saving a riding player: the run ends on the cart)
+        steps += ["quit"]
+    a = start_player(run, name, steps, "riding-a.log", gives=[(66, 4), (328, 1)])
+    text = run.finish(a)
+    d = dumps(text)
+    need = ["riding", "pushed"] + (["off"] if run.a.server == "original" else [])
+    ok = all(k in d for k in need)
+    run.check(ok, "riding: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    cart = d["riding"]["table"].get("minecart", [None])[0]
+    run.check(cart is not None and cart[0] == d["riding"]["ride"], f"riding: the server attached the player to the cart ({d['riding']['ride']})")
+    if cart:
+        px, py, pz = d["riding"]["pos"]
+        run.check(abs(px - cart[1]) < 0.05 and abs(pz - cart[3]) < 0.05 and abs(py - (cart[2] + 0.82)) < 0.05,
+                  f"riding: the rider is where the cart carries it (eye {d['riding']['pos']}, cart {cart[1:]})")
+    run.check(d["pushed"]["ride"] == d["riding"]["ride"], "riding: still on the cart after the forward input")
+    if "off" in d:
+        run.check(d["off"]["ride"] == -1, "riding: the sneak input got the rider off")
+        run.check(d["off"]["pos"][1] > 4.0, f"riding: the rider stands on the floor again ({d['off']['pos']})")
+
+
+SCENARIOS = {"menus": scenario_menus, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
+             "pvp": scenario_pvp}
+ORIGINAL_ONLY = {"pvp"}
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--server", choices=("rust", "original"), default="rust")
-    ap.add_argument("--only", default=",".join(SCENARIOS))
+    ap.add_argument("--only", default=None, help="comma separated; default: all (pvp only with --server original)")
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--seed", type=int, default=3)
     a = ap.parse_args()
@@ -332,7 +427,8 @@ def main() -> int:
         if not f.exists():
             print(f"missing {f}", file=sys.stderr)
             return 2
-    for name in a.only.split(","):
+    names = a.only.split(",") if a.only else [n for n in SCENARIOS if a.server == "original" or n not in ORIGINAL_ONLY]
+    for name in names:
         print(f"--- {name} ({a.server} server)")
         before = len(run.results)
         run.begin(name)

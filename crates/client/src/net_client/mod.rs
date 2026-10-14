@@ -667,6 +667,20 @@ impl Remote {
         self.send(&InventoryMenuConfirm { menuId: window, interactionId: id, accepted: true });
     }
 
+    /// `PlayerInteractEntityPacket(player, target, action)`: 0 interact, 1 attack.
+    pub fn send_interact_entity(&mut self, target: i32, action: i32) {
+        let player = self.login.as_ref().map_or(0, |l| l.entity_id);
+        self.send(&PlayerInteractEntity { playerId: player, targetId: target, action });
+    }
+
+    /// `LocalClientPlayerEntity.tick` of a rider: the angles packet, then `PlayerInputPacket` (the sideways and forward speeds, jump, sneak).
+    pub fn send_ride(&mut self, yaw: f32, pitch: f32, on_ground: bool, sideways: f32, forward: f32, jumping: bool, sneaking: bool) {
+        self.send(&PlayerMoveAngles { x: 0.0, minY: 0.0, z: 0.0, y: 0.0, yaw, pitch, onGround: on_ground, hasPos: false, hasAngles: true });
+        self.send(&PlayerInput { sidewaysSpeed: sideways, forwardSpeed: forward, jumping, sneaking });
+        self.sent.yaw = yaw;
+        self.sent.pitch = pitch;
+    }
+
     pub fn send_slot(&mut self, slot: i32) {
         self.send(&SelectSlot { slot });
     }

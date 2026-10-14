@@ -274,6 +274,7 @@ fn main() {
     server.enable_end(level.seed, t ^ 0x454E_4420, r.next_int(), r.next_int_bounded(12000));
     server.with_end(|w| w.storage = Some(RegionStorage::new(dir.join("DIM1"))));
     server.net().net_mode = true;
+    server.track_existing_entities();
     server.net().player_dir = Some(dir.join("players"));
     server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);
     std::fs::create_dir_all(&dir).expect("the world directory");

@@ -40,6 +40,8 @@ pub(super) struct RemoteGame {
     pub using: bool,
     /// `--walk N` (scripted runs): ticks left of walking forward (jumping) without keys.
     pub script_walk: i32,
+    /// The network id of the entity the player rides (`attach`, packet 39).
+    pub vehicle: Option<i32>,
     /// `--do goto:NAME`: walk towards the entity of that name until within reach, looking at it.
     pub goto: Option<String>,
     /// `--do stand:X,Z`: walk to that point (within a third of a block), looking at it.
@@ -130,6 +132,7 @@ impl Game {
             close_screen: false,
             using: false,
             script_walk: 0,
+            vehicle: None,
             goto: None,
             stand: None,
             script_keys: None,
@@ -213,9 +216,34 @@ impl Game {
             format!(" open[{}/{:?}]={{{}}} data={:?}", o.network_id, crate::container_screens::Kind::of(&o.menu.kind), items.join(" "), o.furnace)
         });
         let ents = self.remote.as_ref().map_or(String::new(), |r| {
-            r.net.entities.map.values().map(|e| format!("{}:{}", e.id, if e.name.is_empty() { &e.kind } else { &e.name })).collect::<Vec<_>>().join(",")
+            r.net
+                .entities
+                .map
+                .values()
+                .map(|e| {
+                    let b = e.entity.base();
+                    let hp = match e.data.get(&6) {
+                        Some(mc_net::packets::SyncedValue::Float(h)) => format!("#{h}"),
+                        _ => String::new(),
+                    };
+                    format!("{}:{}@{:.2},{:.2},{:.2}{hp}", e.id, if e.name.is_empty() { &e.kind } else { &e.name }, b.x, b.y, b.z)
+                })
+                .collect::<Vec<_>>()
+                .join(";")
         });
-        format!("w0={{{}}} cursor={} sel={}{} health={} entities=[{}]", w0.join(" "), fmt(p.inv.cursor.as_ref()), p.selected, open.unwrap_or_default(), self.body.as_ref().map_or(0.0, |b| b.living.health), ents)
+        format!(
+            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}]",
+            w0.join(" "),
+            fmt(p.inv.cursor.as_ref()),
+            p.selected,
+            open.unwrap_or_default(),
+            self.body.as_ref().map_or(0.0, |b| b.living.health),
+            self.pos.0,
+            self.pos.1,
+            self.pos.2,
+            self.remote.as_ref().and_then(|r| r.vehicle).unwrap_or(-1),
+            ents
+        )
     }
 
     /// The first position packet came: the screen of the download closes.
@@ -248,7 +276,7 @@ impl Game {
         let r = self.remote.as_ref()?;
         let chunks = self.world.as_ref().map_or(0, |w| w.chunk_map().len());
         Some(format!(
-            "chunks={chunks} entities={} players={} packets={} player={:.2},{:.2},{:.2} peers=[{}]",
+            "chunks={chunks} entities={} players={} packets={} player={:.2},{:.2},{:.2} peers=[{}] ids={:?}",
             r.net.entities.map.len(),
             r.net.entities.map.values().filter(|e| e.kind == "player").count(),
             r.net.packets_in.values().sum::<u32>(),
@@ -262,7 +290,8 @@ impl Game {
                 .filter(|e| e.kind == "player")
                 .map(|e| format!("{}@{:.2},{:.2}", e.name, e.entity.base().x, e.entity.base().z))
                 .collect::<Vec<_>>()
-                .join(" ")
+                .join(" "),
+            r.net.packets_in
         ))
     }
 
@@ -428,6 +457,39 @@ impl Game {
         self.remesh();
     }
 
+    /// `GameRenderer.updateTargetedEntity` over the server's entities: the nearest with a collision box that the view ray meets
+    /// within the entity reach (3 blocks, 6 in creative; the box grown by 0.1) and before the targeted block.
+    fn pick_remote_entity(&self) -> Option<i32> {
+        let r = self.remote.as_ref()?;
+        let creative = self.player.borrow().creative;
+        let o = self.pos;
+        let (yaw, pitch) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
+        let d = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
+        let reach = if creative { 6.0 } else { 3.0 };
+        let block = self.target.map(|h| {
+            let p = (h.x as f64 + h.fx as f64, h.y as f64 + h.fy as f64, h.z as f64 + h.fz as f64);
+            ((p.0 - o.0).powi(2) + (p.1 - o.1).powi(2) + (p.2 - o.2).powi(2)).sqrt()
+        });
+        let limit = block.map_or(reach, |b| b.min(reach));
+        let end = (o.0 + d.0 * reach, o.1 + d.1 * reach, o.2 + d.2 * reach);
+        let mut best: Option<(f64, i32)> = None;
+        for (id, e) in r.net.entities.map.iter() {
+            // the vehicle that carries the camera is looked through
+            if r.vehicle == Some(*id) || e.hidden || e.entity.base().removed || !e.entity.has_collision() {
+                continue;
+            }
+            let bb = e.entity.base().shape.grown(0.1, 0.1, 0.1);
+            let inside = o.0 > bb.min_x && o.0 < bb.max_x && o.1 > bb.min_y && o.1 < bb.max_y && o.2 > bb.min_z && o.2 < bb.max_z;
+            let dist = if inside { Some(0.0) } else { bb.clip(o, end).map(|p| ((p.0 - o.0).powi(2) + (p.1 - o.1).powi(2) + (p.2 - o.2).powi(2)).sqrt()) };
+            if let Some(dist) = dist {
+                if dist < limit && best.is_none_or(|(b, _)| dist < b) {
+                    best = Some((dist, *id));
+                }
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
     /// `f` with the connection, the world and the body, the body holding the inventory the player sees.
     fn remote_parts<R>(&mut self, f: impl FnOnce(&mut RemoteGame, &mut World, &mut PlayerEntity) -> R) -> Option<R> {
         let (Some(r), Some(w), Some(b)) = (self.remote.as_mut(), self.world.as_mut(), self.body.as_mut()) else { return None };
@@ -463,6 +525,27 @@ impl Game {
         }
         b.base.yaw = self.yaw;
         b.living.pitch = self.pitch;
+        // riding (`startRiding`): the rider is where the vehicle puts it (`updateRiderPosition`: its mounted offset of -0.3 plus the
+        // player's offset of 1.62 - 0.5), only the angles and the input go out
+        if let Some(vid) = r.vehicle {
+            if let Some(e) = r.net.entities.map.get(&vid) {
+                let vb = e.entity.base();
+                let (yaw, pitch) = (self.yaw, self.pitch);
+                World::update_position_and_angles(&mut b.base, &mut b.living, vb.x, vb.y + (-0.3f32 as f64) + (1.62f32 - 0.5f32) as f64, vb.z, yaw, pitch);
+                b.base.velocity_x = 0.0;
+                b.base.velocity_y = 0.0;
+                b.base.velocity_z = 0.0;
+                self.pos = (b.base.x, b.base.y, b.base.z);
+                let mut forward = (keys.forward as i32 - keys.back as i32) as f32;
+                let mut sideways = (keys.left as i32 - keys.right as i32) as f32;
+                if keys.sneak {
+                    forward = (forward as f64 * 0.3) as f32;
+                    sideways = (sideways as f64 * 0.3) as f32;
+                }
+                r.net.send_ride(yaw, pitch, b.base.on_ground, sideways, forward, keys.jump, keys.sneak);
+                return;
+            }
+        }
         self.last_walk_distance = b.base.walk_distance;
         swap_inventory(&self.player, b);
         let walk = &mut self.walk;
@@ -761,8 +844,25 @@ impl Game {
                 self.mesh.notify_chunk(x, z);
             }
             Event::Attach { rider, vehicle } => {
-                if rider == r.info.entity_id && vehicle >= 0 {
-                    self.say("Not ported: riding a vehicle on a server");
+                if rider == r.info.entity_id {
+                    if vehicle >= 0 {
+                        // handleAttachEntity: `startRiding`, and the hint of how to get off (the first time: `var2.vehicle == null`)
+                        if r.vehicle.is_none() {
+                            let key = crate::keys::name(ctx.options.keys[7].code);
+                            let text = ctx.lang.translate_format("mount.onboard", &[key.as_str()]);
+                            self.say(text);
+                        }
+                        r.vehicle = Some(vehicle);
+                    } else if let Some(old) = r.vehicle.take() {
+                        // `startRiding(null)`: put on top of the vehicle it leaves
+                        if let (Some(e), Some(b)) = (r.net.entities.map.get(&old), self.body.as_mut()) {
+                            let vb = e.entity.base();
+                            let (yaw, pitch) = (b.base.yaw, b.living.pitch);
+                            World::update_position_and_angles(&mut b.base, &mut b.living, vb.x, vb.shape.max_y + 1.62, vb.z, yaw, pitch);
+                            self.pos = (b.base.x, b.base.y, b.base.z);
+                        }
+                        self.walk = WalkClient::default();
+                    }
                 }
             }
         }
@@ -772,6 +872,14 @@ impl Game {
     pub(super) fn remote_break_block(&mut self) {
         // `handleMouseClick(0)`: `player.swingArm()` whatever the crosshair is on
         self.swing_arm();
+        // an entity under the crosshair (nearer than the block) is attacked: `attackEntity`
+        if let Some(id) = self.pick_remote_entity() {
+            let slot = self.player.borrow().selected as i32;
+            if let Some(r) = self.remote.as_mut() {
+                r.inter.attack_entity(&mut r.net, slot, id);
+            }
+            return;
+        }
         let Some(h) = self.target else { return };
         let creative = self.player.borrow().creative;
         self.remote_parts(|r, w, b| r.inter.start(&mut r.net, w, b, creative, h.x, h.y, h.z, h.face));
@@ -789,10 +897,22 @@ impl Game {
         let held = self.player.borrow().selected_stack().cloned();
         let slot = self.player.borrow().selected as i32;
         let sneaking = self.sneaking;
+        // `interactEntity` first: the entity under the crosshair gets the click; a vehicle takes it (`interact` is true), and then
+        // the held item is not used as well
+        if let Some(id) = self.pick_remote_entity() {
+            let kind = self.remote.as_ref().and_then(|r| r.net.entities.map.get(&id)).map(|e| e.kind.clone()).unwrap_or_default();
+            if let Some(r) = self.remote.as_mut() {
+                r.inter.interact_entity(&mut r.net, slot, id);
+            }
+            if matches!(kind.as_str(), "minecart" | "boat") {
+                return;
+            }
+        }
         let mut in_air = true;
         if let Some(h) = self.target {
             let id = self.world.as_ref().and_then(|w| w.chunk(h.x >> 4, h.z >> 4)).map_or(0, |c| c.get_block(h.x & 15, h.y, h.z & 15));
             if id != 0 {
+                eprintln!("[client] use on block {id} at {},{},{} face {} with {:?}", h.x, h.y, h.z, h.face, held.as_ref().map(|s| s.id));
                 // (the client's own `Block.use` and `BlockItem.onPlace` predict the result: a placeable block or a block with a
                 // use is taken as used here)
                 let block_uses = !(sneaking && held.is_some()) && Self::block_has_use(id);

@@ -152,6 +152,8 @@ class OriginalServer:
         }
         if self.world_src is not None:
             props["spawn-protection"] = "0"
+            # (with spawn-animals=false the original server drops the animals a chunk holds when it loads it: the checks' cow)
+            props["spawn-animals"] = "true"
         path = self.dir / "server.properties"
         lines = path.read_text().splitlines() if path.exists() else []
         out = [line for line in lines if line.split("=", 1)[0] not in props]
@@ -218,7 +220,8 @@ def main() -> int:
             return 1
         shot = work / "client.png"
         # the first player says its line and walks forward for 5 s; a second player then joins and looks at it
-        c = rust_client(NAME, "game", 1500, "client.log", "--say", LINE, "--walk", "100", shot=shot)
+        # (with the original client as a visitor the first player has to stay in for the visitor's start-up: about 20 s more)
+        c = rust_client(NAME, "game", 3900 if a.vanilla_client else 1500, "client.log", "--say", LINE, "--walk", "100", shot=shot)
         if not server.proc.wait_for(f"<{NAME}> {LINE}", 180):
             problems.append("the first client never said its line")
         time.sleep(9.0)

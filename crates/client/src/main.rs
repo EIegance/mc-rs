@@ -1043,6 +1043,22 @@ impl App {
                     self.script.push_front(step.clone());
                 }
             }
+            "untilhurt" => {
+                // the player's health is below 20 (something hit it)
+                if !self.game.as_ref().is_some_and(|g| g.remote_dump().contains(" health=") && !g.remote_dump().contains(" health=20 ")) {
+                    self.script.push_front(step.clone());
+                }
+            }
+            "untilride" => {
+                if !self.game.as_ref().is_some_and(|g| !g.remote_dump().contains(" ride=-1 ")) {
+                    self.script.push_front(step.clone());
+                }
+            }
+            "untilnoride" => {
+                if !self.game.as_ref().is_some_and(|g| g.remote_dump().contains(" ride=-1 ")) {
+                    self.script.push_front(step.clone());
+                }
+            }
             "untilscreen" => {
                 if self.stack.is_empty() {
                     self.script.push_front(step.clone());
@@ -1062,7 +1078,7 @@ impl App {
                 }
             }
             "untilentity" => {
-                if !self.game.as_ref().is_some_and(|g| g.remote_dump().contains(&format!(":{arg}"))) {
+                if !self.game.as_ref().is_some_and(|g| g.remote_dump().contains(&format!(":{arg}@"))) {
                     self.script.push_front(step.clone());
                 }
             }
