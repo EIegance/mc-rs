@@ -73,6 +73,20 @@ pub fn play_event(e: &mut SoundEngine, camera: (f64, f64, f64), ev: &EntityEvent
     }
 }
 
+/// The world logs its events for the particles while the client ticks it (`log_changes`), and then they do not reach `heard`:
+/// the sounds, world events and global events among them are copied there (the queue keeps them for the particles).
+pub fn hear_logged(w: &mut mc_core::world::World) {
+    if !w.log_sounds {
+        return;
+    }
+    let heard = &mut w.heard;
+    for ev in &w.entity_events {
+        if matches!(ev, EntityEvent::Sound { .. } | EntityEvent::WorldEvent { .. } | EntityEvent::GlobalEvent { .. }) {
+            heard.push(*ev);
+        }
+    }
+}
+
 /// World event 2001: `soundEngine.play(break sound, x + 0.5F, ..., (volume + 1) / 2, pitch * 0.8)` (no distance check).
 pub fn block_break(e: &mut SoundEngine, id: i32, x: i32, y: i32, z: i32) {
     if id > 0 {
@@ -96,6 +110,7 @@ impl Game {
     /// sliders of the options.
     pub(super) fn audio_tick(&mut self, ctx: &Ctx, paused: bool) {
         if sound::with(|_| ()).is_none() {
+            self.particles.sounds.clear();
             return;
         }
         sound::set_volumes(ctx.options.sound, ctx.options.music);
@@ -113,9 +128,14 @@ impl Game {
             b.living.sends_sounds = true;
         }
         let rng = &self.drop_random;
+        let client_sounds = std::mem::take(&mut self.particles.sounds);
         sound::with(|e| {
             for ev in &events {
                 play_event(e, camera, ev, rng);
+            }
+            // the random displays (fire, water, lava, the portal) and the rain: `ClientWorld.playSound(..., false)`
+            for s in &client_sounds {
+                e.client_play(camera, s.x, s.y, s.z, s.name, s.volume, s.pitch, false);
             }
             if !paused {
                 e.tick_delayed();
@@ -124,6 +144,14 @@ impl Game {
                 }
             }
         });
+    }
+
+    /// `GameRenderer.tickRain` on the client's world (`world.getRain(1.0F)`): the splashes and the rain's sound.
+    pub(super) fn tick_rain(&mut self, ctx: &Ctx) {
+        let Some(w) = self.world.as_mut() else { return };
+        let rain = w.weather.prev_rain + (w.weather.rain - w.weather.prev_rain) * 1.0f32;
+        self.particles.settings.camera = self.pos;
+        self.particles.tick_rain(w, self.pos, rain, ctx.options.fancy_graphics, self.render_ticks);
     }
 
     /// `soundEngine.update(player, partialTick)` once per frame.
@@ -190,5 +218,129 @@ mod tests {
         let rng = JavaRandom::new(5);
         play_event(&mut e, (100.0, 0.0, 0.0), &EntityEvent::Sound { name: "random.pop", x: 0.0, y: 0.0, z: 0.0, volume: 1.0, pitch: 1.0, except: None }, &rng);
         assert!(e.log.is_empty());
+    }
+
+    /// A stone plateau (y 0..=63) over 3 x 3 chunks, a survival body on it.
+    fn plateau_body() -> (mc_core::world::World, Box<mc_core::entity::PlayerEntity>) {
+        let mut w = mc_core::world::World::new(true);
+        let mut blocks = vec![0u8; 16 * 16 * 128];
+        for bx in 0..16 {
+            for bz in 0..16 {
+                for y in 0..64 {
+                    blocks[bx << 11 | bz << 7 | y] = 1;
+                }
+            }
+        }
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                w.insert_chunk(mc_core::chunk::Chunk::from_blocks(&blocks, cx, cz, true));
+            }
+        }
+        w.spawn_point = (8, 63, 8);
+        let mut b = crate::survival::make_body(&mut w, "t", (8, 63, 8), false);
+        crate::survival::place(&mut b, 8.5, 64.0, 8.5, 0.0, 0.0);
+        w.log_sounds = true;
+        (w, b)
+    }
+
+    fn heard_names(w: &mut mc_core::world::World) -> Vec<(&'static str, f32, f32)> {
+        std::mem::take(&mut w.heard)
+            .into_iter()
+            .filter_map(|e| match e {
+                EntityEvent::Sound { name, volume, pitch, .. } => Some((name, volume, pitch)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_logged_sounds_reach_the_engine_and_stay_for_the_particles() {
+        let mut w = mc_core::world::World::new(true);
+        w.log_sounds = true;
+        w.log_changes = true;
+        w.entity_notify(EntityEvent::Sound { name: "dig.stone", x: 1.0, y: 2.0, z: 3.0, volume: 1.0, pitch: 0.8, except: None });
+        w.entity_notify(EntityEvent::WorldEvent { event: 1003, x: 1, y: 2, z: 3, data: 0, except: Some(4) });
+        w.entity_notify(EntityEvent::Status { entity: 1, status: 2 });
+        assert!(w.heard.is_empty(), "while the world logs its changes nothing reaches `heard` by itself");
+        hear_logged(&mut w);
+        assert_eq!(w.heard.len(), 2, "the sound and the world event, not the status");
+        assert_eq!(w.entity_events.len(), 3, "the particles still find all of them");
+        // (a world that does not log sounds hears nothing)
+        let mut off = mc_core::world::World::new(true);
+        off.log_changes = true;
+        off.entity_notify(EntityEvent::Sound { name: "dig.stone", x: 1.0, y: 2.0, z: 3.0, volume: 1.0, pitch: 0.8, except: None });
+        hear_logged(&mut off);
+        assert!(off.heard.is_empty());
+    }
+
+    #[test]
+    fn a_landing_makes_the_fall_sound_by_its_height_and_the_blocks_step_sound() {
+        // `LivingEntity.takeFallDamage`: ceil(distance - 3) > 4 is the big fall; then the block's step sound at 0.5 volume, 0.75 pitch
+        for (blocks_fallen, expected) in [(2.5f64, None), (6.9, Some("damage.fallsmall")), (7.5, Some("damage.fallbig"))] {
+            let (mut w, mut b) = plateau_body();
+            w.player_client_check_fall(&mut b, -blocks_fallen, false);
+            assert!(heard_names(&mut w).is_empty());
+            w.player_client_check_fall(&mut b, 0.0, true);
+            let sounds = heard_names(&mut w);
+            match expected {
+                None => assert!(sounds.is_empty(), "a fall under 3 blocks is silent: {sounds:?}"),
+                Some(name) => assert_eq!(sounds, vec![(name, 1.0, 1.0), ("step.stone", 0.5, 0.75)]),
+            }
+            assert_eq!(b.base.fall_distance, 0.0);
+        }
+        // a player that may fly takes no fall
+        let (mut w, mut b) = plateau_body();
+        b.abilities.allow_flying = true;
+        w.player_client_check_fall(&mut b, -9.0, false);
+        w.player_client_check_fall(&mut b, 0.0, true);
+        assert!(heard_names(&mut w).is_empty());
+    }
+
+    #[test]
+    fn an_item_in_use_bites_every_fourth_tick_from_25_and_never_finishes_on_the_client() {
+        let (mut w, mut b) = plateau_body();
+        b.inventory.items[0] = Some(mc_core::item::ItemStack::new(322, 2, 0));
+        b.selected_slot = 0;
+        let mut timer = 32;
+        let mut eats = Vec::new();
+        for tick in 0..40 {
+            assert!(w.player_client_use_tick(&mut b, 0, &mut timer));
+            for s in heard_names(&mut w) {
+                assert_eq!(s.0, "random.eat");
+                assert!(s.1 == 0.5 || s.1 == 1.0, "0.5 + 0.5 * nextInt(2)");
+                assert!((0.8..1.2).contains(&s.2));
+                eats.push(tick);
+            }
+        }
+        // timers 24, 20, ... 0, -4 (the timer runs on below zero until the server's status 9 ends it)
+        assert_eq!(eats, vec![8, 12, 16, 20, 24, 28, 32, 36]);
+        assert_eq!(b.inventory.items[0].as_ref().map(|s| s.size), Some(2), "the server eats it, not the client");
+        // the last bites of the status: sixteen crumbs, one sound
+        w.player_client_finish_using(&mut b, 0);
+        assert_eq!(heard_names(&mut w).iter().map(|s| s.0).collect::<Vec<_>>(), vec!["random.eat"]);
+        // another slot selected: the use is over
+        b.selected_slot = 1;
+        assert!(!w.player_client_use_tick(&mut b, 0, &mut timer));
+    }
+
+    #[test]
+    fn a_drink_makes_its_sound_on_every_bite_tick_and_the_hurt_sound_is_damage_hit() {
+        let (mut w, mut b) = plateau_body();
+        b.inventory.items[0] = Some(mc_core::item::ItemStack::new(335, 1, 0));
+        b.selected_slot = 0;
+        let mut timer = 24;
+        for _ in 0..5 {
+            w.player_client_use_tick(&mut b, 0, &mut timer);
+        }
+        let sounds = heard_names(&mut w);
+        assert_eq!(sounds.len(), 2, "timers 24 and 20");
+        for s in sounds {
+            assert_eq!((s.0, s.1), ("random.drink", 0.5));
+            assert!((0.9..1.0).contains(&s.2));
+        }
+        w.player_client_hurt_sound(&mut b);
+        let hurt = heard_names(&mut w);
+        assert_eq!((hurt[0].0, hurt[0].1), ("damage.hit", 1.0));
+        assert!((0.8..1.2).contains(&hurt[0].2));
     }
 }

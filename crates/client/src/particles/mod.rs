@@ -13,7 +13,10 @@ pub mod display;
 pub mod events;
 pub mod fx;
 pub mod kinds;
+pub mod rain;
 pub mod scene;
+#[cfg(test)]
+mod sound_tests;
 
 use crate::atlas::Atlas;
 use crate::render_world::Colormaps;
@@ -57,6 +60,23 @@ pub struct ParticleManager {
     pub settings: Settings,
     /// The factory names that are not ported, each reported once.
     reported: BTreeSet<String>,
+    /// `ClientWorld.playSound(..., false)` calls the random displays and the rain made this tick (D213): the game plays them on
+    /// the sound engine, with the camera's distance check.
+    pub sounds: Vec<ClientSound>,
+    /// `GameRenderer.random` (reseeded each tick by `tickRain`) and `GameRenderer.weatherSoundAttempts`.
+    rain_random: JavaRandom,
+    weather_sound_attempts: i32,
+}
+
+/// One `ClientWorld.playSound(x, y, z, name, volume, pitch, false)` a particle-side routine asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClientSound {
+    pub name: &'static str,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub volume: f32,
+    pub pitch: f32,
 }
 
 impl ParticleManager {
@@ -72,7 +92,15 @@ impl ParticleManager {
             pin_last_pos: false,
             settings: Settings { camera: (0.0, 0.0, 0.0), particles: 0 },
             reported: BTreeSet::new(),
+            sounds: Vec::new(),
+            rain_random: JavaRandom::new(0),
+            weather_sound_attempts: 0,
         }
+    }
+
+    /// A `world.playSound(x, y, z, name, volume, pitch, false)` of a display tick or the rain.
+    pub(crate) fn hear(&mut self, name: &'static str, x: f64, y: f64, z: f64, volume: f32, pitch: f32) {
+        self.sounds.push(ClientSound { name, x, y, z, volume, pitch });
     }
 
     /// The number of particles in each layer (`getDebugInfo`).

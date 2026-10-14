@@ -31,7 +31,7 @@ use mc_core::entity::EffectInstance;
 
 impl Game {
     /// A flat patch, the body in survival standing on it facing south (+z), the camera on it.
-    fn play_setup(&mut self, pitch: f32) -> Option<(i32, i32, i32)> {
+    pub(super) fn play_setup(&mut self, pitch: f32) -> Option<(i32, i32, i32)> {
         let (x0, ground, z0) = self.flat_patch()?;
         self.scene_anchor = Some((x0, ground, z0));
         {
@@ -56,11 +56,11 @@ impl Game {
     }
 
     /// The crosshair on a face of a block (the middle of it).
-    fn aim_block(&mut self, x: i32, y: i32, z: i32, face: usize) {
+    pub(super) fn aim_block(&mut self, x: i32, y: i32, z: i32, face: usize) {
         self.target = Some(Hit { x, y, z, face, fx: 0.5, fy: if face == 1 { 1.0 } else { 0.5 }, fz: 0.5 });
     }
 
-    fn give(&mut self, slot: usize, id: i32, size: i32, meta: i32) {
+    pub(super) fn give(&mut self, slot: usize, id: i32, size: i32, meta: i32) {
         self.player.borrow_mut().inv.items[slot] = Some(ItemStack::new(id, size, meta));
     }
 
@@ -80,6 +80,7 @@ impl Game {
             "fly" => self.play_fly(arg),
             "anim" => self.play_anim(),
             "tnt" => self.play_tnt(),
+            "sound" => self.play_sound(arg),
             _ => {
                 if self.age == 20 {
                     eprintln!("[play] unknown mode {mode}");

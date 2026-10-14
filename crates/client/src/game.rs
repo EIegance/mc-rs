@@ -38,6 +38,7 @@ mod demos;
 mod dimensions;
 mod hand;
 mod play;
+mod play_sound;
 pub mod remote;
 mod particles_demo;
 mod scenes;
@@ -700,6 +701,10 @@ impl Game {
         let target = self.fog_brightness_target(ctx);
         self.fog_brightness += (target - self.fog_brightness) * 0.1;
         self.render_ticks += 1;
+        // `GameRenderer.tick`: `tickRain` after `ticks++` (not while paused)
+        if !paused {
+            self.tick_rain(ctx);
+        }
     }
 
     /// `GameOptions.set` for graphics, ambient occlusion and advanced OpenGL: `WorldRenderer.reload()` - the chunk
@@ -1026,6 +1031,11 @@ impl Game {
         // `InputClientPlayerEntity.mobTick`: the overlay grows by 0.0125 a tick in a portal, falls by 0.05 outside
         self.last_portal_time = self.portal_time;
         if b.base.in_portal {
+            // the first tick in a portal: `soundEngine.play("portal.trigger", 1.0F, random.nextFloat() * 0.4F + 0.8F)`
+            if self.portal_time == 0.0 {
+                let pitch = b.living.random.next_float() * 0.4f32 + 0.8f32;
+                crate::sound::with(|e| e.play_gui("portal.trigger", 1.0, pitch));
+            }
             self.portal_time = (self.portal_time + 0.0125).min(1.0);
         } else {
             self.portal_time = (self.portal_time - 0.05).max(0.0);
@@ -1900,6 +1910,8 @@ impl Game {
             min_y: b.base.shape.min_y,
             velocity_y: b.base.velocity_y,
         });
+        // the same events the sound engine hears (`log_changes` sent them to the particles' queue, not to `heard`)
+        audio::hear_logged(w);
         crate::particles::client_tick(&mut self.particles, w, &self.colors, self.pos, body);
         if let Some(id) = pid {
             self.mirror_out(id);

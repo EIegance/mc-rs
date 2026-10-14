@@ -1034,6 +1034,18 @@ impl App {
                     g.player.borrow_mut().select(arg.parse().unwrap_or(0));
                 }
             }
+            // slotitem:ID: the hotbar slot that holds that item is selected (the items a server's `give` throws are picked up in any order)
+            "slotitem" => {
+                if let Some(g) = self.game.as_ref() {
+                    let id: i32 = arg.parse().unwrap_or(0);
+                    let mut p = g.player.borrow_mut();
+                    if let Some(i) = (0..9).find(|&i| p.inv.items[i].as_ref().is_some_and(|s| s.id == id)) {
+                        p.select(i);
+                    } else {
+                        eprintln!("[client] slotitem: no item {id} in the hotbar");
+                    }
+                }
+            }
             "look" => {
                 let n = nums(arg);
                 if let Some(g) = self.game.as_mut() {
@@ -1077,6 +1089,17 @@ impl App {
             "use" => {
                 if let Some(g) = self.game.as_mut() {
                     g.use_item();
+                }
+            }
+            // rightdown / rightup: the right mouse button is held / let go (eating, drinking, a drawn bow)
+            "rightdown" => {
+                if let Some(ctx) = self.ctx.as_mut() {
+                    ctx.mouse_right = true;
+                }
+            }
+            "rightup" => {
+                if let Some(ctx) = self.ctx.as_mut() {
+                    ctx.mouse_right = false;
                 }
             }
             "attack" => {
