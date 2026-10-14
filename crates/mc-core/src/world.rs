@@ -55,6 +55,7 @@ mod fireworks;
 mod spawn_eggs;
 pub mod signs;
 mod projectiles;
+pub mod client_ticks;
 mod potions;
 mod brewing;
 mod mobs;

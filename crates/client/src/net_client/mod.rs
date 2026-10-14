@@ -393,7 +393,9 @@ impl Remote {
                 ev.push(Event::Disconnected(f));
             }
         }
-        self.entities.tick();
+        for p in self.entities.tick(world) {
+            ev.push(Event::Particle { name: p.name.to_string(), x: p.pos.0, y: p.pos.1, z: p.pos.2, vx: p.vel.0, vy: p.vel.1, vz: p.vel.2 });
+        }
         self.conn.flush();
         ev
     }
@@ -471,23 +473,23 @@ impl Remote {
             }
             30 => {
                 let p: EntityMove = raw.parse();
-                self.entities.moved(p.id, (0, 0, 0), None);
+                self.entities.moved(world, p.id, (0, 0, 0), None);
             }
             31 => {
                 let p: EntityMovePosition = raw.parse();
-                self.entities.moved(p.id, (p.dx, p.dy, p.dz), None);
+                self.entities.moved(world, p.id, (p.dx, p.dy, p.dz), None);
             }
             32 => {
                 let p: EntityMoveAngles = raw.parse();
-                self.entities.moved(p.id, (0, 0, 0), Some((p.yaw, p.pitch)));
+                self.entities.moved(world, p.id, (0, 0, 0), Some((p.yaw, p.pitch)));
             }
             33 => {
                 let p: EntityMovePositionAndAngles = raw.parse();
-                self.entities.moved(p.id, (p.dx, p.dy, p.dz), Some((p.yaw, p.pitch)));
+                self.entities.moved(world, p.id, (p.dx, p.dy, p.dz), Some((p.yaw, p.pitch)));
             }
             34 => {
                 let p: EntityTeleport = raw.parse();
-                self.entities.teleport(p.id, (p.x, p.y, p.z), p.yaw, p.pitch);
+                self.entities.teleport(world, p.id, (p.x, p.y, p.z), p.yaw, p.pitch);
             }
             35 => {
                 let p: EntityHeadAngles = raw.parse();

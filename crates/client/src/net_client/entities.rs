@@ -6,6 +6,7 @@
 use crate::scene_entities::{make, pin, Spec};
 use mc_core::entity::Entity;
 use mc_core::item::ItemStack;
+use mc_core::world::client_ticks::ClientParticle;
 use mc_core::world::World;
 use mc_net::packets::{SyncedEntry, SyncedValue};
 use mc_net::NetItem;
@@ -264,6 +265,93 @@ fn wrap_degrees(a: f32) -> f32 {
     a
 }
 
+/// The projectiles the client moves itself between the server's packets (`ThrownEntity`, `ArrowEntity`, the fireballs, `FireworksEntity`
+/// tick on the client): their position packets set the place at once (`Entity.lerpPositionAndAngles`) instead of easing towards it.
+fn simulated(e: &Entity) -> bool {
+    matches!(e, Entity::Thrown(_) | Entity::Arrow(_) | Entity::Fireball(_) | Entity::Firework(_))
+}
+
+/// `Entity.setRotation(yaw, pitch)` of the entities that keep a pitch of their own.
+fn set_rotation(e: &mut Entity, yaw: f32, pitch: f32) {
+    e.base_mut().yaw = yaw % 360.0;
+    let p = pitch % 360.0;
+    match e {
+        Entity::Thrown(t) => t.pitch = p,
+        Entity::Arrow(a) => a.pitch = p,
+        Entity::Fireball(f) => f.pitch = p,
+        Entity::Firework(f) => f.pitch = p,
+        _ => {}
+    }
+}
+
+fn pitch_of(e: &Entity) -> f32 {
+    match e {
+        Entity::Thrown(t) => t.pitch,
+        Entity::Arrow(a) => a.pitch,
+        Entity::Fireball(f) => f.pitch,
+        Entity::Firework(f) => f.pitch,
+        Entity::PathMob(m) => m.living.pitch,
+        Entity::Bat(m) => m.living.pitch,
+        Entity::Player(p) => p.living.pitch,
+        _ => 0.0,
+    }
+}
+
+/// `Entity.lerpPositionAndAngles` of the base class (the arrow has its own that stops before the last part): the place and
+/// rotation set at once, and an entity that then overlaps a block is lifted onto it.
+fn place_at_once(world: &mut World, e: &mut Entity, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+    let arrow = matches!(e, Entity::Arrow(_));
+    e.base_mut().set_position(x, y, z);
+    set_rotation(e, yaw, pitch);
+    if arrow {
+        return;
+    }
+    let s = e.base().shape;
+    let boxes = world.get_block_collisions(&s.contract(0.03125, 0.0, 0.03125));
+    if !boxes.is_empty() {
+        let mut top = 0.0f64;
+        for b in &boxes {
+            if b.max_y > top {
+                top = b.max_y;
+            }
+        }
+        let y = y + (top - e.base().shape.min_y);
+        e.base_mut().set_position(x, y, z);
+    }
+}
+
+/// `lerpVelocity` of the projectile classes: the velocity, and - while no angle has been taken yet (`lastPitch` and `lastYaw` 0, as
+/// the constructor leaves them) - the angles of its direction.
+fn lerp_velocity(e: &mut Entity, v: (f64, f64, f64)) {
+    {
+        let b = e.base_mut();
+        (b.velocity_x, b.velocity_y, b.velocity_z) = v;
+    }
+    let pi = (std::f64::consts::PI as f32) as f64;
+    let angles = |v: (f64, f64, f64)| {
+        let h = ((v.0 * v.0 + v.2 * v.2).sqrt()) as f32;
+        let yaw = (mc_jvm::strict_trig::atan2(v.0, v.2) * 180.0 / pi) as f32;
+        let pitch = (mc_jvm::strict_trig::atan2(v.1, h as f64) * 180.0 / pi) as f32;
+        (yaw, pitch)
+    };
+    match e {
+        Entity::Thrown(t) if t.last_pitch == 0.0 && t.last_yaw == 0.0 => {
+            let (yaw, pitch) = angles(v);
+            (t.base.yaw, t.last_yaw, t.pitch, t.last_pitch) = (yaw, yaw, pitch, pitch);
+        }
+        Entity::Arrow(a) if a.last_pitch == 0.0 && a.last_yaw == 0.0 => {
+            let (yaw, pitch) = angles(v);
+            (a.base.yaw, a.last_yaw, a.pitch, a.last_pitch) = (yaw, yaw, pitch, pitch);
+            a.in_block_ticks = 0;
+        }
+        Entity::Firework(f) if f.last_pitch == 0.0 && f.last_yaw == 0.0 => {
+            let (yaw, pitch) = angles(v);
+            (f.base.yaw, f.last_yaw, f.pitch, f.last_pitch) = (yaw, yaw, pitch, pitch);
+        }
+        _ => {}
+    }
+}
+
 /// The table.
 pub struct Entities {
     pub map: BTreeMap<i32, RemoteEntity>,
@@ -401,6 +489,14 @@ impl Entities {
                 r.data.insert(e.id, v.clone());
             }
         }
+        if simulated(&r.entity) {
+            // (a flying projectile keeps its state: only its synced flags change - an arrow's critical bit, data 16)
+            let crit = byte(&r.data, 16).unwrap_or(0) & 1 != 0;
+            if let Entity::Arrow(a) = &mut r.entity {
+                a.critical = crit;
+            }
+            return;
+        }
         self.rebuild(id);
         if let Some(r) = self.map.get_mut(&id) {
             if let Entity::PathMob(m) = &mut r.entity {
@@ -466,11 +562,13 @@ impl Entities {
     #[allow(clippy::too_many_arguments)]
     pub fn add_object(&mut self, id: i32, type_id: i32, pos: (i32, i32, i32), yaw: i32, pitch: i32, vel: (i32, i32, i32), data: i32) -> bool {
         let (x, y, z) = (pos.0 as f64 / 32.0, pos.1 as f64 / 32.0, pos.2 as f64 / 32.0);
-        let yawd = yaw * 360 / 256;
-        let pitchd = pitch * 360 / 256;
+        // (`packet.yaw * 360 / 256.0F`)
+        let yawd = (yaw * 360) as f32 / 256.0f32;
+        let pitchd = (pitch * 360) as f32 / 256.0f32;
         let entity = match type_id {
             1 => Some(self.scratch.new_boat(x, y, z)),
             10 => Some(self.scratch.new_minecart(data, x, y, z)),
+            76 => Some(Entity::Firework(mc_core::entity::FireworkEntity::new(x, y, z, None, self.scratch.entity_randoms))),
             other => {
                 let Some(kind) = object_kind(other) else { return false };
                 let extra = [("yaw", yawd.to_string()), ("pitch", pitchd.to_string()), ("hover", (self.hover.next_float() * std::f32::consts::PI * 2.0).to_string())];
@@ -488,14 +586,43 @@ impl Entities {
             b.id = id.max(0) as u64;
             b.network_id = id;
             b.set_position(x, y, z);
-            b.yaw = yawd as f32;
-            b.velocity_x = vel.0 as f64 / 8000.0;
-            b.velocity_y = vel.1 as f64 / 8000.0;
-            b.velocity_z = vel.2 as f64 / 8000.0;
+            b.yaw = yawd;
+        }
+        // (the constructors leave the last angles 0; the packet's go into `pitch` / `yaw`)
+        set_rotation(&mut e, yawd, pitchd);
+        match &mut e {
+            Entity::Thrown(t) => (t.last_yaw, t.last_pitch) = (0.0, 0.0),
+            Entity::Arrow(a) => (a.last_yaw, a.last_pitch) = (0.0, 0.0),
+            Entity::Fireball(f) => (f.last_yaw, f.last_pitch) = (0.0, 0.0),
+            Entity::Firework(f) => (f.last_yaw, f.last_pitch) = (0.0, 0.0),
+            _ => {}
+        }
+        // `handleAddEntity`: some types zero `packet.data` after the constructor used it; with data left above 0 the velocity packet's
+        // values are taken (`lerpVelocity`)
+        let v = (vel.0 as f64 / 8000.0, vel.1 as f64 / 8000.0, vel.2 as f64 / 8000.0);
+        if let Entity::Fireball(f) = &mut e {
+            // FireballEntity(world, x, y, z, ax, ay, az): the acceleration is the direction scaled to 0.1
+            let len = (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt() as f32 as f64;
+            f.accel = (v.0 / len * 0.1, v.1 / len * 0.1, v.2 / len * 0.1);
+        }
+        let data = if matches!(type_id, 63 | 64 | 66 | 73 | 75 | 70 | 71 | 77 | 90) { 0 } else { data };
+        if data > 0 {
+            if let Entity::Arrow(a) = &mut e {
+                // the shooter, when it is a living entity the client knows
+                a.shooter = Some(data as u64);
+                a.shooter_network_id = data;
+            }
+            if simulated(&e) {
+                lerp_velocity(&mut e, v);
+            } else {
+                let b = e.base_mut();
+                (b.velocity_x, b.velocity_y, b.velocity_z) = v;
+            }
         }
         let kind = match type_id {
             1 => "boat".to_string(),
             10 => "minecart".to_string(),
+            76 => "firework".to_string(),
             other => object_kind(other).unwrap_or("?").to_string(),
         };
         self.insert(id, &kind, "", e, pos, type_id);
@@ -525,22 +652,38 @@ impl Entities {
     }
 
     /// `handleEntityMove`: deltas on the last known position, 1/32 blocks.
-    pub fn moved(&mut self, id: i32, d: (i8, i8, i8), angles: Option<(i8, i8)>) {
+    pub fn moved(&mut self, world: &mut World, id: i32, d: (i8, i8, i8), angles: Option<(i8, i8)>) {
         let Some(r) = self.map.get_mut(&id) else { return };
         r.known = (r.known.0 + d.0 as i32, r.known.1 + d.1 as i32, r.known.2 + d.2 as i32);
         let (x, y, z) = (r.known.0 as f64 / 32.0, r.known.1 as f64 / 32.0, r.known.2 as f64 / 32.0);
         let (yaw, pitch) = match angles {
             Some((yw, p)) => ((yw as i32 * 360) as f32 / 256.0f32, (p as i32 * 360) as f32 / 256.0f32),
-            None => (r.entity.base().yaw, living_ref(&r.entity).map_or(0.0, |l| l.pitch)),
+            None => (r.entity.base().yaw, pitch_of(&r.entity)),
         };
+        if simulated(&r.entity) {
+            place_at_once(world, &mut r.entity, x, y, z, yaw, pitch);
+            return;
+        }
         r.target = (x, y, z, yaw, pitch);
         r.steps = 3;
     }
 
     /// `handleEntityTeleport`.
-    pub fn teleport(&mut self, id: i32, pos: (i32, i32, i32), yaw: i8, pitch: i8) {
+    pub fn teleport(&mut self, world: &mut World, id: i32, pos: (i32, i32, i32), yaw: i8, pitch: i8) {
         let Some(r) = self.map.get_mut(&id) else { return };
         r.known = pos;
+        if simulated(&r.entity) {
+            place_at_once(
+                world,
+                &mut r.entity,
+                pos.0 as f64 / 32.0,
+                pos.1 as f64 / 32.0 + 0.015625,
+                pos.2 as f64 / 32.0,
+                (yaw as i32 * 360) as f32 / 256.0f32,
+                (pitch as i32 * 360) as f32 / 256.0f32,
+            );
+            return;
+        }
         r.target = (
             pos.0 as f64 / 32.0,
             pos.1 as f64 / 32.0 + 0.015625,
@@ -563,10 +706,13 @@ impl Entities {
     /// `handleEntityVelocity`.
     pub fn velocity(&mut self, id: i32, v: (i32, i32, i32)) {
         if let Some(r) = self.map.get_mut(&id) {
-            let b = r.entity.base_mut();
-            b.velocity_x = v.0 as f64 / 8000.0;
-            b.velocity_y = v.1 as f64 / 8000.0;
-            b.velocity_z = v.2 as f64 / 8000.0;
+            let v = (v.0 as f64 / 8000.0, v.1 as f64 / 8000.0, v.2 as f64 / 8000.0);
+            if simulated(&r.entity) {
+                lerp_velocity(&mut r.entity, v);
+            } else {
+                let b = r.entity.base_mut();
+                (b.velocity_x, b.velocity_y, b.velocity_z) = v;
+            }
         }
     }
 
@@ -626,8 +772,26 @@ impl Entities {
 
     /// One client tick of every entity: the interpolation of `LivingEntity.onLivingUpdate` and `Entity.onUpdate`, the limbs, the
     /// swing, the hurt and death timers.
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self, world: &mut World) -> Vec<ClientParticle> {
+        // what an arrow can run into: the boxes of the entities that `hasCollision()`
+        let boxes: Vec<(u64, mc_core::entity::Aabb)> = self
+            .map
+            .values()
+            .filter(|r| matches!(r.entity, Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_) | Entity::Boat(_) | Entity::Minecart(_)))
+            .map(|r| (r.entity.base().id, r.entity.base().shape))
+            .collect();
+        let mut particles = Vec::new();
         for r in self.map.values_mut() {
+            // World.tickEntity: the position before the tick is what the renderers interpolate from
+            {
+                let b = r.entity.base_mut();
+                (b.prev_x, b.prev_y, b.prev_z) = (b.x, b.y, b.z);
+            }
+            if simulated(&r.entity) {
+                r.entity.base_mut().ticks += 1;
+                particles.extend(world.client_tick_projectile(&mut r.entity, &boxes));
+                continue;
+            }
             let swinging = &mut r.swinging;
             let swing_ticks = &mut r.swing_ticks;
             let target = r.target;
@@ -749,6 +913,7 @@ impl Entities {
                 it.age += 1;
             }
         }
+        particles
     }
 
     /// What to draw this frame.

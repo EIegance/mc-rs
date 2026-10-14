@@ -226,6 +226,11 @@ pub struct EntityBase {
     pub x: f64,
     pub y: f64,
     pub z: f64,
+    /// `prevX / Y / Z` (vanilla's name: the position the renderers interpolate from): `World.tickEntity` sets them to the position
+    /// before every tick of the entity.
+    pub prev_x: f64,
+    pub prev_y: f64,
+    pub prev_z: f64,
     pub velocity_x: f64,
     pub velocity_y: f64,
     pub velocity_z: f64,
@@ -314,6 +319,9 @@ impl EntityBase {
             x: 0.0,
             y: 0.0,
             z: 0.0,
+            prev_x: 0.0,
+            prev_y: 0.0,
+            prev_z: 0.0,
             velocity_x: 0.0,
             velocity_y: 0.0,
             velocity_z: 0.0,

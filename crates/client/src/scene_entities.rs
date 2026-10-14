@@ -301,6 +301,13 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
             b.on_fire_timer = s.i("onfire", 0);
         }
     }
+    // the previous tick's position (`prevX`: what every entity is drawn from, `partial` towards its position)
+    {
+        let b = e.base_mut();
+        b.prev_x = s.f64("px", x);
+        b.prev_y = s.f64("py", y);
+        b.prev_z = s.f64("pz", z);
+    }
     if let Entity::Fireball(f) = e {
         // ProjectileEntity.tick: setOnFireFor(1) every tick
         f.base.on_fire_timer = 20;
