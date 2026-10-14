@@ -11,7 +11,10 @@
 //! A skeleton hit by a player (D120) takes the same `MonsterEntity.takeDamage` path; so does a creeper (D122), whose
 //! `tryDamage` does nothing (`CreeperEntity.tryDamage` returns true).
 //!
-//! Not ported (panics): hitting a player, a spider (it would target the player), zombie reinforcements,
+//! A player hitting a player (D183): `ServerPlayerEntity.takeDamage` with `DamageSource.player` ([`World::player_take_damage`]:
+//! spawn protection, the pvp flag), the armour, the knockback, the kill score.
+//!
+//! Not ported (panics): a spider (it would target the player), zombie reinforcements,
 //! enchantments (none exist yet), riding a pig.
 
 use super::*;
@@ -29,7 +32,10 @@ impl World {
         if matches!(self.entity_map.get(&target), Some(Entity::Hanging(_))) {
             return self.player_attack_hanging(p, target);
         }
-        let Some(mut t) = self.entity_map.remove(&target) else { return };
+        // (a player stays in the map while it is hurt - its death drops items, which the tracker places by the players'
+        // positions - and the hurt copy replaces it: D183)
+        let hit_player = matches!(self.entity_map.get(&target), Some(Entity::Player(_)));
+        let Some(mut t) = (if hit_player { self.entity_map.get(&target).cloned() } else { self.entity_map.remove(&target) }) else { return };
         // canBePunched: living entities (minecarts and boats are not ported); onPunched: false
         let living = matches!(t, Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_));
         if !living {
@@ -109,7 +115,21 @@ impl World {
                     }
                 }
                 Entity::Bat(b) => Self::living_take_damage_from(self, &mut b.base, &mut b.living, total, false, false, Some(&mut b.roosting), Some(attacker)),
-                Entity::Player(_) => panic!("a player attacking a player is not ported"),
+                Entity::Player(pt) => {
+                    // ServerPlayerEntity.takeDamage(DamageSource.player(this), total): spawn protection, canAttack (pvp), then
+                    // PlayerEntity / LivingEntity.takeDamage (not scaled with the difficulty). EntityDamageSource.getDeathMessage
+                    // has a variant for a renamed weapon in the attacker's hand
+                    assert!(!held.as_ref().is_some_and(crate::anvil::has_custom_hover_name), "a renamed weapon hitting a player is not ported");
+                    let src = super::mining::PlayerDamage::Player { id: p.base.id, x: p.base.x, z: p.base.z, name: super::hazards::intern_name(&p.name) };
+                    let hit = self.player_take_damage(pt, src, total);
+                    // the victim's death: takeKillScore of this (acting, out of the map) player
+                    for (k, score) in std::mem::take(&mut self.pending_kill_scores) {
+                        if k == p.base.id {
+                            p.score = p.score.wrapping_add(score);
+                        }
+                    }
+                    hit
+                }
                 _ => unreachable!(),
             };
             let tid = t.base().network_id;
@@ -117,6 +137,9 @@ impl World {
                 // ThornsEnchantment.applyDamageWildcard: a thorns level on the target's equipment draws
                 if let Entity::PathMob(m) = &t {
                     assert!(m.living.equipment.iter().all(|s| super::monsters::ench_level(s.as_ref(), 7) == 0), "thorns on a mob is not ported");
+                }
+                if let Entity::Player(pt) = &t {
+                    assert!(pt.inventory.armor.iter().all(|s| super::monsters::ench_level(s.as_ref(), 7) == 0), "thorns on a player's armour is not ported");
                 }
                 // PlayerEntity.attack: setLastAttackedMob(target)
                 p.living.last_attacked_mob = Some(target);

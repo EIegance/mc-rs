@@ -2076,6 +2076,8 @@ pub struct DamageRecord {
     pub fall_distance: f32,
     /// `source.getAttacker()`: its display name, whether it is living, whether it is a player.
     pub attacker: Option<(&'static str, bool, bool)>,
+    /// `source.getAttacker()`'s entity id.
+    pub attacker_id: Option<u64>,
 }
 
 /// `DamageTracker` of a player.

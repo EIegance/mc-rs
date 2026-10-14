@@ -150,7 +150,7 @@ impl World {
                 match target {
                     Entity::Player(p) => {
                         let src = match attacker {
-                            Some(a) => PlayerDamage::IndirectMagic { thrower: a.id, x: a.x, z: a.z },
+                            Some(a) => PlayerDamage::IndirectMagic { thrower: a.id, x: a.x, z: a.z, player: a.player },
                             None => PlayerDamage::Magic,
                         };
                         self.player_take_damage(p, src, n as f32);

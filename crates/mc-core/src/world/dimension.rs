@@ -76,6 +76,7 @@ impl World {
         w.populate_entities = true;
         w.difficulty = overworld.difficulty;
         w.spawn_animals = overworld.spawn_animals;
+        w.pvp = overworld.pvp;
         w.spawn_monsters = overworld.spawn_monsters;
         w.do_mob_spawning = overworld.do_mob_spawning;
         w.mob_griefing = overworld.mob_griefing;
@@ -101,6 +102,7 @@ impl World {
         w.populate_entities = true;
         w.difficulty = overworld.difficulty;
         w.spawn_animals = overworld.spawn_animals;
+        w.pvp = overworld.pvp;
         w.spawn_monsters = overworld.spawn_monsters;
         w.do_mob_spawning = overworld.do_mob_spawning;
         w.mob_griefing = overworld.mob_griefing;
