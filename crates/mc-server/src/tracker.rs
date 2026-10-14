@@ -236,7 +236,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
     // the flags byte: on fire (0), sneaking (1), sprinting (3), using an item (4)
     let mut v = vec![(0, Byte((b.fire_flag as i8) | (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3 | (b.using_item as i8) << 4 | (b.invisible as i8) << 5))];
     let living = |l: &mc_core::entity::LivingBase| [(1, Short(l.breath as i16)), (7, Int(l.potion_color)), (8, Byte(l.potion_ambient as i8)), (9, Byte(l.stuck_arrows as i8)), (6, Float(l.health))];
-    let mob = [(11, Byte(0)), (10, Str(mc_net::JString::new()))];
+    let mob = |l: &mc_core::entity::LivingBase| [(11, Byte(l.custom_name_visible as i8)), (10, Str(l.custom_name.clone()))];
     match e {
         Entity::Player(p) => {
             v.extend(living(&p.living));
@@ -262,12 +262,12 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
         }
         Entity::Bat(b) => {
             v.extend(living(&b.living));
-            v.extend(mob);
+            v.extend(mob(&b.living));
             v.push((16, Byte(b.roosting as i8)));
         }
         Entity::PathMob(c) => {
             v.extend(living(&c.living));
-            v.extend(mob);
+            v.extend(mob(&c.living));
             match c.kind {
                 K::Pig => {
                     let saddled = matches!(c.living.loot, Loot::Pig { saddled: true });
