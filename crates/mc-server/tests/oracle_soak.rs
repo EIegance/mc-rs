@@ -2,8 +2,9 @@
 //! monsters spawning naturally, nothing pinned or shifted). A survival player standing still in a stone box; the
 //! spawner's chunk map uses the original's identity hashes (`spawnorder`, recorded after each tick, so the last tick is
 //! not run); a second player watches (joined at 40); both connections and every entity's state are compared with the
-//! original's (oracle/golden/worldsoak.golden[.gz], ScenarioSoak). The capture is 170000 ticks (seven nights, rain
-//! from 151057 to 164149); the everyday run compares the suite's "test-ticks" (two nights), `SOAK_TICKS=170000` all.
+//! original's (oracle/golden/worldsoak.golden[.gz], ScenarioSoak). The capture is 300000 ticks (thirteen nights, rain
+//! from 151057 to 164149 and from 294048); the everyday run compares the suite's "test-ticks" (two nights),
+//! `SOAK_TICKS=300000` all of it (about 7-9 minutes).
 //!
 //! The golden is gigabytes, so it is read lazily tick by tick (`mc_golden::TickStream`): only the records the test
 //! uses are parsed, a tick's records are dropped once compared, and so are the packets already compared.
