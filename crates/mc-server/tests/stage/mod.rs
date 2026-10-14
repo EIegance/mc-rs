@@ -61,8 +61,13 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             }
         }
         // D196: blocks set, mobs dropped in and the mobGriefing rule changed between ticks
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             match r.op.as_str() {
+                // a dispenser's own Random, `new Random()` in vanilla, pinned to a seed: dpin i:tick i:x i:y i:z l:seed
+                "dpin" => match run.server.world.get_block_entity(r.v(1).i(), r.v(2).i(), r.v(3).i()) {
+                    Some(mc_core::block_entity::BlockEntity::Dispenser(d)) | Some(mc_core::block_entity::BlockEntity::Dropper(d)) => d.random = Some(mc_jvm::JavaRandom::new(r.v(4).l())),
+                    other => panic!("not a dispenser: {other:?}"),
+                },
                 "cset" | "csetname" => {
                     use mc_core::block_entity::BlockEntity as B;
                     let (x, y, z, slot) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i() as usize);
@@ -104,7 +109,8 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                 },
                 "health" => player_mut(&mut run).living.health = r.v(1).f(),
                 "settime" => run.server.world.day_time = r.v(1).l(),
-                "putlate" => set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), 2),
+                // (an optional last token: the flags, 2 by default)
+                "putlate" => set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), if r.tokens.len() > 6 { r.v(6).i() } else { 2 }),
                 "rule" => run.server.world.mob_griefing = r.v(1).i() != 0,
                 _ => {
                     let kind = match r.v(1).i() {

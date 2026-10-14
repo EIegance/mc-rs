@@ -23,17 +23,17 @@ REACHABLE, most likely to be hit first:
 8. `mining.rs:1305` - server right-click on a block with a non-block item (bucket, food, furnace minecart); `interact.rs:659-666` has no item gate in the lines read.
 9. `projectiles.rs:617` (was 603) - a player's arrow hitting a player (PvP).
 10. `combat.rs:112` - a player hitting a player (PvP).
-11. `hazards.rs:312` and `mobs.rs:1064` (was 1061) - a player or mob falling onto farmland.
-12. `beds.rs:196` and `beds.rs:225` - using or sleeping in a bed in the Nether.
+11. `hazards.rs:312` and `mobs.rs:1064` (was 1061) - a player or mob falling onto farmland. **PORTED (D196).**
+12. `beds.rs:196` and `beds.rs:225` - using or sleeping in a bed in the Nether. **PORTED (D196).**
 13. `mining.rs:70`, `mining.rs:234`, `mining.rs:985` - an enchanted or named tool mined with, armour with tags equipped, a named furnace placed.
 14. `mc-server/src/lib.rs:466` - a player disconnects while riding a boat, minecart or pig.
-15. `block_entities.rs:132` - breaking a chest, furnace, dispenser or hopper that holds a stack with tags.
-16. `chests.rs:210` - a chest touching chests on three sides.
+15. `block_entities.rs:132` - breaking a chest, furnace, dispenser or hopper that holds a stack with tags. **PORTED (D196).**
+16. `chests.rs:210` - a chest touching chests on three sides. **PORTED (D196).**
 17. `items.rs:46` - an item carried into an end portal in the overworld.
-18. `beacon.rs:100` - a beacon's jump boost.
-19. `beds.rs:226` - sleeping while riding.
+18. `beacon.rs:100` - a beacon's jump boost. **PORTED (D196).**
+19. `beds.rs:226` - sleeping while riding. **PORTED (D196).**
 20. `hazards.rs:102` - a player killed by a player's TNT (melee PvP crashes first at `combat.rs:112`).
-21. `block_entities.rs:204` - breaking an owned player skull (needs `/give`).
+21. `block_entities.rs:204` - breaking an owned player skull (needs `/give`). **PORTED (D196).**
 22. `liquid.rs:172` - neighbour update of a command block (op-placed only).
 23. `beds.rs:94`, `hanging.rs:184` - adventure-mode placement (adventure mode only).
 
