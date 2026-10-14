@@ -2055,3 +2055,51 @@ An Opus study. Performance work keeps two tiers. **The core** takes only mechani
 - allocation-free `JavaHashMap` iteration.
 
 Both are verified: 906 passed, clippy clean, and 6 probe runs gave byte-identical regions (2158 chunks). Next core candidate: a fast deterministic hasher for the chunk map (2.3x generation, identical files; it changes client type signatures, so it needs the screens check). The probe is behind the `perf-probe` feature (off by default) and has its own sampling profiler. Rejected: parallel tick phases (no vanilla `Random` stream survives them), zlib-ng / libdeflate (different bytes), deferred lighting (game logic and chunk packets read it within the same tick). Prior art: Pumpkin (GPL-3.0, ideas only: a staged generation dependency graph with a rayon pool, which fits only our pure terrain stage), FerrumC (MIT: not vanilla-accurate; a stress-test bot, a key-value chunk store), Valence (MIT: a Bevy ECS framework).
+
+## D191: Reusing code from other Rust Minecraft servers
+**What.** The user decided (2026-10-14) that this project stays personal and private forever. So code may be adapted from proven projects, not just their ideas: Pumpkin (GPL-3.0), FerrumC and Valence (MIT).
+- Every copied or closely adapted piece carries a comment naming the source project, the file and the licence.
+- Parity rules are unchanged: reused code must be proven byte- and pixel-identical, like any other change.
+
+**Why.** Faster progress on a performant core. Under GPL-3.0, private modification and use carry no obligations; the obligations start only when the work is conveyed (distributed) to others.
+
+**Caveat.** If any build of this project is ever shared, even a launcher or exe given to a friend, the GPL terms cover the combined work. The source-attribution comments make it possible to find and replace that code first.
+
+## D192: The natural-world soak test (first part)
+A Fable run (three attempts, two of them interrupted). `worldsoak` (seed 3, animals and monsters on, a probe player at spawn) is identical to the original for 6000 ticks. Fixes it found:
+- A sheep eating grass now sends its events.
+- `ChickenEntity.mobTick`: a grown chicken counts its cooldown down and at 0 plops (`mob.chicken.plop`, pitch from two `nextFloat` draws), drops an egg, then re-rolls `nextInt(6000) + 6000`. The port had asserted "not ported" and also counted babies down.
+
+oracle_soak buckets the golden per tick, so 6000 ticks run in 23 s. Next: lengthen it to 13000+ ticks (a full night), now with an Opus. The user notes Opus 5.5 is stronger and cheaper than Fable, so Fable is being phased out. Branch `worktree-agent-a5f033e2da857de83` holds the 13000-tick suite bump (not captured yet).
+
+## D187: Block use, items on blocks, and enchanted mining (verified)
+Done by three Sonnet porters, two of them interrupted. Every block class with a `use` override now has a `block_use` arm, matching vanilla:
+- stairs call the base block's `use`
+- pistons and daylight sensors fall through to false
+- redstone ore's `use` lights the ore
+
+Doors, skulls, leads and slabs can be used on a block. Every other non-block item uses the default `Item.useOn`, which returns false. Mining a cake, piston head, skull or dragon egg is ported. Enchanted mining follows `afterMinedByPlayer`: efficiency, silk touch, fortune and unbreaking. `dropItems` has a rule for every 1.6.4 block class.
+
+Tests: `worldblockuse2` (150 ticks), `worldenchmine` and `worldmineodd` are identical and deterministic. The stage scenarios share `StageBase.java`.
+
+Mutants: `tests/mutants/D187.py`, 20 mutants, 16 killed. The 4 survivors:
+- aqua affinity, which needs a submerged player
+- ice mined in the Nether
+- an unreachable assert boundary in the chicken egg guard
+- client `player_start_mining`, which no server test reaches
+
+Open: creative placement (`interact.rs:654`), adventure-mode placement, named-container placement, armour with tags.
+
+D179 part 3 (verified; Sonnet porters, two of them interrupted).
+- **Against the original server.** The Rust client is verified against Mojang's original 1.6.4 server on loopback with offline accounts only (`tools/scripts/check_multiplayer_net.py --server original` and `check_multiplayer.py --server original --vanilla-client`), and against mc_serve.
+- **Scenarios.** Each runs on a fresh copy of the deterministic `mp_net` world (`build_world.py`), in survival. Coverage:
+  - player-window click modes 0-6 and throws
+  - six block windows
+  - packet 7 on a cow and on a player
+  - riding a minecart (39 / 27)
+
+  Each scenario is compared with the server's own inventory record. The original issued zero refused transactions.
+- **Fix: missing chunks.** The original server sends chunks after packet 13, so a client world reads a missing chunk as `ClientChunkCache`'s `EmptyChunk` (`World.empty_for_missing`: block 0, meta 0, no sky, height 0).
+- **Open: body ticking.** Vanilla's body ticks even in empty chunks (`hasChunk` is always true); the port skips until its own chunk exists. This is unverified.
+- **Not ported:** the player list, packet 61 / 62 sounds, creative packet 107 over the network, the horse and trade windows, and mc_serve's packet 27 dismount and saving a riding player.
+- **Harness rule:** `goto` jump keys cause crits, so attacks wait 20 ticks after a `goto`.

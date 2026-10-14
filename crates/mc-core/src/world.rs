@@ -23,6 +23,7 @@ mod liquid;
 mod redstone;
 mod redstone_io;
 mod block_use;
+mod item_use;
 mod village_blocks;
 mod villagers;
 mod trade;
@@ -451,6 +452,9 @@ pub struct World {
     pub spawn_point: (i32, i32, i32),
     /// Whether the chunk population makes its animals real entities (they are only logged otherwise).
     pub populate_entities: bool,
+    /// The UUID of a leader zombie's "Leader zombie bonus" max health modifier (`UUID.randomUUID`, sent in packet 44),
+    /// by network id, as an oracle run had it (the probe's `leaderuuid` records); (0, 0) for the others.
+    pub leader_uuids: HashMap<i32, (i64, i64)>,
     /// The data a group of horses shares while it is initialized (`HorseBaseEntity.Data`: type, variant).
     pub horse_group: Option<(i32, i32)>,
     /// `server.properties` `spawn-animals`: when false, `ServerWorld.tickEntity` removes animals and water mobs.
@@ -613,6 +617,9 @@ pub struct World {
     pub(super) removed_positions: HashMap<u64, (f64, f64, f64)>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: std::collections::HashSet<(i32, i32)>,
+    /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
+    /// metadata, the height and the sky access of a missing chunk read as the `EmptyChunk`'s 0 / false instead of panicking.
+    pub empty_for_missing: bool,
     /// The shared state of the `FlowingLiquidBlock` objects (water 0, lava 1): `adjacentSources`, `spread`,
     /// `distanceToGap`. Fields of the static block objects in vanilla, so recursive ticks share them.
     liquid_adjacent_sources: [i32; 2],
@@ -700,6 +707,7 @@ impl World {
             removed_entities: HashMap::new(),
             hooks: None,
             next_network_id: 0,
+            leader_uuids: HashMap::new(),
             spawn_point: (0, 64, 0),
             populate_entities: false,
             horse_group: None,
@@ -731,6 +739,7 @@ impl World {
             wire_neighbors: mc_jvm::JavaHashMap::new(),
             dropped_items: Vec::new(),
             assumed_loaded: std::collections::HashSet::new(),
+            empty_for_missing: false,
             source: None,
             random: std::rc::Rc::new(JavaRandom::new(0)),
             torch_toggles: Vec::new(),
@@ -1332,12 +1341,18 @@ impl World {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return 0;
         }
+        if self.empty_for_missing && !self.chunks.contains_key(&(x >> 4, z >> 4)) {
+            return 0;
+        }
         self.chunk_at(x >> 4, z >> 4).get_block(x & 15, y, z & 15)
     }
 
     /// `getBlockMetadata(x, y, z)`.
     pub fn get_block_metadata(&mut self, x: i32, y: i32, z: i32) -> i32 {
         if !in_world(x, z) || !(0..256).contains(&y) {
+            return 0;
+        }
+        if self.empty_for_missing && !self.chunks.contains_key(&(x >> 4, z >> 4)) {
             return 0;
         }
         self.chunk_at(x >> 4, z >> 4).get_metadata(x & 15, y, z & 15)
@@ -1353,6 +1368,9 @@ impl World {
 
     /// `hasSkyAccess(x, y, z)` (an `EmptyChunk` would answer false; unloaded chunks are not modelled).
     pub fn has_sky_access(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if self.empty_for_missing && !self.chunks.contains_key(&(x >> 4, z >> 4)) {
+            return false;
+        }
         self.chunk_at(x >> 4, z >> 4).has_sky_access_at(x & 15, y, z & 15)
     }
 

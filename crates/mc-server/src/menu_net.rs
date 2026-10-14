@@ -650,6 +650,8 @@ impl Net {
         let size = 27 * inv.parts.len() as i32;
         self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 0, displayName: mc_net::JString::from(inv.name), size, hasCustomName: false, ownerId: 0 });
         world.chest_viewer(&inv.parts, true);
+        // (a trapped chest powers its neighbours at once: a TNT beside it is primed and tracked before the contents go out)
+        self.drain_entity_events(world);
         let eid = self.players[idx].eid;
         let parts = inv.parts.clone();
         with_player(world, eid, |w, p| {

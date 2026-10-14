@@ -52,6 +52,8 @@ pub trait Screen {
     fn mouse_dragged(&mut self, _ctx: &mut Ctx, _mouse_x: i32, _mouse_y: i32, _button: i32) {}
     /// `removed()`: the screen is closed (popped or the stack cleared).
     fn removed(&mut self) {}
+    /// Scripted runs (`--do click:SLOT,BUTTON,MODE`): the click a mouse press would have made on the slot (-999: outside the panel).
+    fn script_click(&mut self, _slot: i32, _button: i32, _mode: i32) {}
     /// `shouldPauseGame()`: the world stops while the screen is open.
     fn pauses_game(&self) -> bool {
         true

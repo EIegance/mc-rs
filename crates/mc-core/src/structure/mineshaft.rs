@@ -1,8 +1,8 @@
 //! Mineshafts (`MineshaftStructure`, `MineshaftStart`, `MineshaftPieces`), bug-for-bug.
 //!
 //! Vanilla behaviour kept: a room's entrance boxes are separate boxes that `moveBelowSeaLevel` does not move (the
-//! entrance holes are cut at the pre-move height); corridor chests are chest minecarts (entities: not modelled, but
-//! their loot is drawn from the Random exactly); the spider spawner flag is only ever set while post-processing.
+//! entrance holes are cut at the pre-move height); corridor chests are chest minecarts (real entities when the world
+//! populates entities; their loot is drawn from the Random exactly); the spider spawner flag is only ever set while post-processing.
 
 use super::{intersects_any, PieceBase, Piece, StartKind, StructureBox, StructureStart};
 use crate::block_entity::BlockEntity;
@@ -256,17 +256,26 @@ impl MineshaftPiece {
     }
 }
 
-/// `Corridor.placeChestWithLoot`: a rail and a chest minecart (an entity: not modelled; its 27-slot inventory
-/// still draws the loot from the Random).
+/// `Corridor.placeChestWithLoot`: a rail and a chest minecart (its 27-slot inventory draws the loot from the Random;
+/// the cart is added only when the world populates entities).
 #[allow(clippy::too_many_arguments)]
 fn corridor_chest(b: &PieceBase, world: &mut World, clip: &StructureBox, random: &JavaRandom, x: i32, y: i32, z: i32, entries: &[LootEntry], amount: i32) -> bool {
     let (wx, wy, wz) = (b.transform_x(x, z), b.transform_y(y), b.transform_z(x, z));
     if clip.contains(wx, wy, wz) && world.get_block(wx, wy, wz) == 0 {
         let meta = b.post_process_meta(RAIL, if random.next_boolean() { 1 } else { 0 });
         world.set_block_with_metadata(wx, wy, wz, RAIL, meta, 2);
+        // new ChestMinecartEntity(world, x + 0.5F, ...) (float sums), its loot, World.addEntity
         let mut inventory: Vec<(i32, ItemStack)> = Vec::new();
         item::add_loot(random, entries, 27, amount, |slot, s| inventory.push((slot, s)));
         world.spawned_chest_minecarts.push((wx, wy, wz));
+        if world.populate_entities {
+            let (fx, fy, fz) = ((wx as f32 + 0.5f32) as f64, (wy as f32 + 0.5f32) as f64, (wz as f32 + 0.5f32) as f64);
+            let mut m = crate::entity::MinecartEntity::new(1, fx, fy, fz, world.entity_randoms);
+            for (slot, s) in inventory {
+                m.items[slot as usize] = Some(s);
+            }
+            world.add_entity(crate::entity::Entity::Minecart(m));
+        }
         true
     } else {
         false

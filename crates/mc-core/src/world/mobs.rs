@@ -1155,7 +1155,12 @@ impl World {
                         }
                     }
                 }
-                assert!(id != 73 && id != 74, "stepping on redstone ore is not ported");
+                // RedstoneOreBlock.onSteppedOn: interact (the particles' draws, unlit ore lights); the other blocks' is a
+                // no-op (stairs pass it to their base block)
+                if id == 73 || id == 74 {
+                    let (x, y, z) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
+                    self.redstone_ore_interact(x, y, z);
+                }
             }
         }
         let (damage, fizz) = self.move_tail(e, l.in_water);
@@ -2363,8 +2368,16 @@ impl World {
                 c.base.velocity_y *= 0.6;
             }
             c.flap_progress += c.flapping * 2.0f32;
-            c.lay_egg_cooldown -= 1;
-            assert!(c.lay_egg_cooldown > 0, "a chicken laying an egg is not ported");
+            // !isBaby() && --layEggCooldown <= 0: the plop, an egg (dropItem(EGG.id, 1): offset 0), the next wait
+            if c.age >= 0 {
+                c.lay_egg_cooldown -= 1;
+                if c.lay_egg_cooldown <= 0 {
+                    let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + 1.0f32;
+                    self.living_sound(&c.base, "mob.chicken.plop", 1.0f32, pitch);
+                    self.entity_drop_stack(&c.base, crate::item::ItemStack::new(344, 1, 0), 0.0);
+                    c.lay_egg_cooldown = c.living.random.next_int_bounded(6000) + 6000;
+                }
+            }
         }
         self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
         self.path_mob_update_leash_status(c);
@@ -2879,12 +2892,15 @@ impl World {
                         let (x, y, z) = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
                         if self.get_block(x, y, z) == 31 {
                             self.grass_eaten += 1;
-                            // breakBlock(x, y, z, false): the break event, no drops
+                            // World.breakBlock(x, y, z, false): the break event (id + (meta << 12)), no drops
+                            let meta = self.get_block_metadata(x, y, z);
+                            self.do_event(None, 2001, x, y, z, 31 + (meta << 12));
                             self.set_block_with_metadata(x, y, z, 0, 0, 3);
                             self.sheep_on_eating_grass(e, l, ax);
                         } else if self.get_block(x, y - 1, z) == 2 {
                             self.grass_eaten += 1;
-                            // world event 2001; grass to dirt (flags 2)
+                            // doEvent(2001, x, y - 1, z, GRASS.id); grass to dirt (flags 2)
+                            self.do_event(None, 2001, x, y - 1, z, 2);
                             self.set_block_with_metadata(x, y - 1, z, 3, 0, 2);
                             self.sheep_on_eating_grass(e, l, ax);
                         }
@@ -3458,7 +3474,8 @@ impl World {
             }
             Goal::EatGrass { timer } => {
                 *timer = 40;
-                // entity event 10; the navigation stops
+                // doEntityEvent(mob, 10): the eating animation; the navigation stops
+                self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 10 });
                 nav.path = None;
             }
             other if other.is_villager() => self.vil_goal_start(e, l, nav, other, ax),
@@ -3515,9 +3532,40 @@ impl World {
                 && l.random.next_float() * 30.0f32 < (b - 0.4f32) * 2.0f32
                 && self.has_sky_access(floor_d(e.x), floor_d(e.y), floor_d(e.z))
             {
-                // setOnFireFor(8): no fire protection
-                if e.on_fire_timer < 160 {
-                    e.on_fire_timer = 160;
+                // a helmet takes `nextInt(2)` damage when damageable (broken: onBrokenItem, the slot emptied) and
+                // stops the burning
+                let mut burn = true;
+                if let Some(h) = l.equipment[4].as_mut() {
+                    if h.max_damage() > 0 {
+                        // ItemStack.setDamage clamps at 0
+                        h.metadata = (h.metadata + l.random.next_int_bounded(2)).max(0);
+                        if h.metadata >= h.max_damage() {
+                            // LivingEntity.onBrokenItem: the sound (World.random), five particles (the mob's Random
+                            // three times and Math.random once each; the particles are the client's)
+                            let pitch = 0.8f32 + self.random.next_float() * 0.4f32;
+                            self.living_sound(e, "random.break", 0.8f32, pitch);
+                            for _ in 0..5 {
+                                l.random.next_float();
+                                self.math_random.next_double();
+                                l.random.next_float();
+                                l.random.next_float();
+                            }
+                            l.equipment[4] = None;
+                        }
+                    }
+                    burn = false;
+                }
+                if burn {
+                    // setOnFireFor(8): ProtectionEnchantment.modifyOnFireTimer, the highest fire protection (1) of
+                    // the equipment
+                    let level = l.equipment.iter().map(|s| super::monsters::ench_level(s.as_ref(), 1)).max().unwrap_or(0);
+                    let mut ticks = 160;
+                    if level > 0 {
+                        ticks -= (ticks as f32 * (level as f32 * 0.15f32)).floor() as i32;
+                    }
+                    if e.on_fire_timer < ticks {
+                        e.on_fire_timer = ticks;
+                    }
                 }
             }
         }

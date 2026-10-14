@@ -175,6 +175,15 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         130 => Drop::Count(8, 49),
         117 => Drop::Item(379, 0),
         118 => Drop::Item(380, 0),
+        // bedrock, the April Fools chest, the jukebox (`dropItems` with fortune 0), the fence gate, the enchanting table,
+        // the dragon egg, the trapped chest, the weighted plates, the daylight detector, the hopper and the dropper: no
+        // `getDropItem` / `getBaseDropCount` of their own, so themselves
+        7 | 84 | 95 | 107 | 116 | 122 | 146 | 147 | 148 | 151 | 154 | 158 => Drop::Item(id, 0),
+        // the end portal frame (`getDropItem` 0: the chance roll, no item)
+        120 => Drop::Item(0, 0),
+        // the end portal, the command block and the liquids (`getBaseDropCount` 0); the skull (`dropItems` is empty: its
+        // item drops from `onRemoved`)
+        8..=11 | 119 | 137 | 144 => Drop::Nothing,
         other => panic!("dropItems of block {other} not ported yet"),
     }
 }
@@ -243,6 +252,14 @@ impl World {
     /// `Block.dropItems(world, x, y, z, metadata, luck, 0)`: each base drop only if `!(nextFloat() > luck)` (an
     /// explosion passes 1 / power); some classes ignore the chance (leaves, cocoa, nether wart).
     pub(super) fn drop_items_luck(&mut self, x: i32, y: i32, z: i32, id: i32, meta: i32, luck: f32) {
+        self.drop_items_f(x, y, z, id, meta, luck, 0);
+    }
+
+    /// `Block.dropItems(world, x, y, z, metadata, luck, fortuneLevel)`: the fortune level changes the drop count of
+    /// the ores (`OreBlock.getDropCount`), glowstone, melons, redstone ore and tall grass, the flint chance of gravel,
+    /// the chances of leaves, nether wart and the seeds of ripe crops; the jukebox and the other classes ignore it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn drop_items_f(&mut self, x: i32, y: i32, z: i32, id: i32, meta: i32, luck: f32, fortune: i32) {
         if id == 36 {
             // MovingBlock.dropItems: the moved block drops its items (chance 1, whatever the luck)
             self.moving_block_drop_items(x, y, z);
@@ -256,7 +273,17 @@ impl World {
                 }
             }
             Drop::Ore { item, damage, lapis, xp } => {
-                let n = if lapis { 4 + self.random.next_int_bounded(5) } else { 1 };
+                // OreBlock.getDropCount: with fortune and a drop that is not the block itself, nextInt(fortune + 2) - 1
+                // (at least 0) multiplies the base count (lapis draws its own nextInt(5) after that one)
+                let n = if fortune > 0 && item != id {
+                    let m = (self.random.next_int_bounded(fortune + 2) - 1).max(0);
+                    let base = if lapis { 4 + self.random.next_int_bounded(5) } else { 1 };
+                    base.wrapping_mul(m + 1)
+                } else if lapis {
+                    4 + self.random.next_int_bounded(5)
+                } else {
+                    1
+                };
                 for _ in 0..n {
                     if !(self.random.next_float() > luck) {
                         self.drop_item(x, y, z, item, damage);
@@ -279,7 +306,7 @@ impl World {
                 self.drop_xp(x, y, z, amount);
             }
             Drop::Melon => {
-                let n = (3 + self.random.next_int_bounded(5) + self.random.next_int_bounded(1)).min(9);
+                let n = (3 + self.random.next_int_bounded(5) + self.random.next_int_bounded(1 + fortune)).min(9);
                 for _ in 0..n {
                     if !(self.random.next_float() > luck) {
                         self.drop_item(x, y, z, 360, 0);
@@ -295,7 +322,7 @@ impl World {
                 }
             }
             Drop::Glowstone => {
-                let n = (2 + self.random.next_int_bounded(3) + self.random.next_int_bounded(1)).clamp(1, 4);
+                let n = (2 + self.random.next_int_bounded(3) + self.random.next_int_bounded(fortune + 1)).clamp(1, 4);
                 for _ in 0..n {
                     if !(self.random.next_float() > luck) {
                         self.drop_item(x, y, z, 348, 0);
@@ -303,7 +330,7 @@ impl World {
                 }
             }
             Drop::RedstoneOre => {
-                let n = 4 + self.random.next_int_bounded(2) + self.random.next_int_bounded(1);
+                let n = 4 + self.random.next_int_bounded(2) + self.random.next_int_bounded(fortune + 1);
                 for _ in 0..n {
                     if !(self.random.next_float() > luck) {
                         self.drop_item(x, y, z, 331, 0);
@@ -314,12 +341,13 @@ impl World {
             }
             Drop::Gravel => {
                 if !(self.random.next_float() > luck) {
-                    let item = if self.random.next_int_bounded(10) == 0 { 318 } else { 13 };
+                    // (GravelBlock.getDropItem: fortune is capped at 3)
+                    let item = if self.random.next_int_bounded(10 - fortune.min(3) * 3) == 0 { 318 } else { 13 };
                     self.drop_item(x, y, z, item, 0);
                 }
             }
             Drop::TallGrass => {
-                let count = 1 + self.random.next_int_bounded(1);
+                let count = 1 + self.random.next_int_bounded(fortune * 2 + 1);
                 for _ in 0..count {
                     if !(self.random.next_float() > luck) && self.random.next_int_bounded(8) == 0 {
                         self.drop_item(x, y, z, 295, 0);
@@ -335,7 +363,8 @@ impl World {
                     self.drop_item(x, y, z, item, 0);
                 }
                 if meta >= 7 {
-                    for _ in 0..3 {
+                    // (WheatBlock.dropItems: the base drop takes fortune 0, the seed rolls 3 + fortune)
+                    for _ in 0..3 + fortune {
                         if self.random.next_int_bounded(15) <= meta {
                             self.drop_item(x, y, z, seed, 0);
                         }
@@ -359,11 +388,18 @@ impl World {
                 }
             }
             Drop::Leaves => {
-                let chance = if meta & 3 == 3 { 40 } else { 20 };
+                let mut chance = if meta & 3 == 3 { 40 } else { 20 };
+                let mut apple = 200;
+                if fortune > 0 {
+                    chance = (chance - (2 << fortune)).max(10);
+                }
                 if self.random.next_int_bounded(chance) == 0 {
                     self.drop_item(x, y, z, 6, meta & 3);
                 }
-                if meta & 3 == 0 && self.random.next_int_bounded(200) == 0 {
+                if fortune > 0 {
+                    apple = (apple - (10 << fortune)).max(40);
+                }
+                if meta & 3 == 0 && self.random.next_int_bounded(apple) == 0 {
                     self.drop_item(x, y, z, 260, 0);
                 }
             }
@@ -376,7 +412,13 @@ impl World {
                 }
             }
             Drop::Wart => {
-                let n = if meta >= 3 { 2 + self.random.next_int_bounded(3) } else { 1 };
+                let mut n = 1;
+                if meta >= 3 {
+                    n = 2 + self.random.next_int_bounded(3);
+                    if fortune > 0 {
+                        n += self.random.next_int_bounded(fortune + 1);
+                    }
+                }
                 for _ in 0..n {
                     self.drop_item(x, y, z, 372, 0);
                 }

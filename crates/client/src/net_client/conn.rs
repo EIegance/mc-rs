@@ -135,6 +135,31 @@ impl Connection {
         }
     }
 
+    /// The end of a connection that says goodbye (`TcpConnection.serverShutdown` after the "Quitting" packet): everything queued is
+    /// written (blocking, a moment at most), then the socket stays open for up to two seconds (vanilla's "Network shutdown" thread
+    /// sleeps 2000 ms) while what the server still sends is read, until the server closes it. Closing at once would let the server's
+    /// reader see the end of the stream before the main thread handled the packet ("lost connection: disconnect.endOfStream" instead
+    /// of "disconnect.quitting"), and a socket closed with unread data is reset, which discards the packet too.
+    pub fn finish(&mut self) {
+        let end = std::time::Instant::now() + Duration::from_millis(500);
+        while !self.wbuf.is_empty() && self.closed.is_none() && std::time::Instant::now() < end {
+            self.flush();
+            if !self.wbuf.is_empty() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let end = std::time::Instant::now() + Duration::from_millis(2000);
+        let mut buf = [0u8; 16384];
+        while std::time::Instant::now() < end {
+            match self.stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
+                Err(_) => break,
+            }
+        }
+    }
+
     fn fill(&mut self) {
         let mut buf = [0u8; 16384];
         while self.closed.is_none() {
