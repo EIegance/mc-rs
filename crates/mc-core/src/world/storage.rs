@@ -20,7 +20,8 @@ pub struct RegionStorage {
     pub dir: PathBuf,
     regions: crate::pos_hash::ChunkMap<RegionFile<MemFile>>,
     dirty: crate::pos_hash::PosSet<(i32, i32)>,
-    /// The performance layer's read-ahead and write-behind compression (made when the layer is on).
+    /// The performance layer's read-ahead and write-behind compression (made on the first write or read-ahead when
+    /// the layer is on).
     #[cfg(feature = "perf-layer")]
     io: Option<crate::perf::region_io::RegionIo>,
 }
@@ -36,7 +37,7 @@ impl RegionStorage {
             regions: Default::default(),
             dirty: Default::default(),
             #[cfg(feature = "perf-layer")]
-            io: crate::perf::config().enabled.then(|| crate::perf::region_io::RegionIo::new(crate::perf::config())),
+            io: None,
         }
     }
 
@@ -80,7 +81,7 @@ impl RegionStorage {
         let bytes = crate::nbt::write_ref(&JString::new(), root).expect("chunk NBT encodes");
         self.dirty.insert((cx >> 5, cz >> 5));
         #[cfg(feature = "perf-layer")]
-        if let Some(io) = self.io.as_mut() {
+        if let Some(io) = self.layer_io() {
             // compressed by a worker; written in order (as soon as it is ready, at the latest before the region is
             // read, written synchronously or flushed)
             io.queue_write(cx, cz, bytes);
@@ -90,6 +91,16 @@ impl RegionStorage {
             return;
         }
         self.region(cx, cz).write_chunk_nbt(cx & 31, cz & 31, &bytes).expect("the region file takes the chunk");
+    }
+
+    /// The layer's region IO, made on first use (None: the layer is off).
+    #[cfg(feature = "perf-layer")]
+    fn layer_io(&mut self) -> Option<&mut crate::perf::region_io::RegionIo> {
+        let cfg = crate::perf::config();
+        if self.io.is_none() && cfg.enabled {
+            self.io = Some(crate::perf::region_io::RegionIo::new(cfg));
+        }
+        self.io.as_mut()
     }
 
     /// Applies the oldest queued write: its compressed bytes into the region file (`write_chunk_nbt`'s
@@ -134,7 +145,7 @@ impl RegionStorage {
     /// have it, or a read-ahead exists).
     #[cfg(feature = "perf-layer")]
     pub fn read_ahead(&mut self, cx: i32, cz: i32) {
-        if self.io.as_ref().is_none_or(|io| io.has_read_ahead(cx, cz)) {
+        if self.layer_io().is_none_or(|io| io.has_read_ahead(cx, cz)) {
             return;
         }
         self.apply_pending(Some((cx >> 5, cz >> 5)));

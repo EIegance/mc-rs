@@ -99,6 +99,10 @@ mod tests {
             for &(x, z) in &keys {
                 pre.request(x, z);
             }
+            // let the (jittered) workers finish: a take of a job still queued withdraws it
+            while pre.sizes().0 + pre.sizes().1 > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
             // the inline generator has been used before (its Random is in some other state), as in a live world
             let mut inline = OverworldGenerator::new(seed, ty);
             inline.generate(100, -100);

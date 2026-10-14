@@ -61,7 +61,7 @@ pub fn write_chunk_data(chunk: &Chunk, full: bool, dirty_sections: i32, has_sky:
 }
 
 /// `new Deflater(-1)`, `setInput`, `finish`, one `deflate` into a buffer of the input's length.
-fn deflate_into_input_sized(bytes: &[u8]) -> Vec<u8> {
+pub fn deflate_into_input_sized(bytes: &[u8]) -> Vec<u8> {
     if bytes.is_empty() {
         return Vec::new();
     }
@@ -89,6 +89,20 @@ pub fn chunk_packet(world: &World, cx: i32, cz: i32, full: bool, sections: i32) 
 
 /// `new WorldChunksPacket(chunks)`.
 pub fn chunks_packet(world: &World, chunks: &[(i32, i32)]) -> WorldChunks {
+    let (mut p, all) = chunks_packet_parts(world, chunks);
+    finish_chunks_packet(&mut p, deflate_into_input_sized(&all));
+    p
+}
+
+/// The compressed part of a [`chunks_packet`]: its size and data.
+pub fn finish_chunks_packet(p: &mut WorldChunks, compressed: Vec<u8>) {
+    p.size = compressed.len() as i32;
+    p.compressedData = Some(compressed);
+}
+
+/// [`chunks_packet`] up to the compression: the packet without its compressed data, and the bytes to compress (the
+/// chunks' data as they are now).
+pub fn chunks_packet_parts(world: &World, chunks: &[(i32, i32)]) -> (WorldChunks, Vec<u8>) {
     let n = chunks.len();
     let (mut cx, mut cz, mut secs, mut upper) = (vec![0; n], vec![0; n], vec![0; n], vec![0; n]);
     let mut data = Vec::new();
@@ -103,17 +117,17 @@ pub fn chunks_packet(world: &World, chunks: &[(i32, i32)]) -> WorldChunks {
         upper[i] = u;
         data.push(Some(bytes));
     }
-    let compressed = deflate_into_input_sized(&all);
-    WorldChunks {
+    let p = WorldChunks {
         chunkX: Some(cx),
         chunkZ: Some(cz),
         sections: Some(secs),
         sectionsWithBlockIdsUpper: Some(upper),
-        size: compressed.len() as i32,
-        compressedData: Some(compressed),
+        size: 0,
+        compressedData: None,
         data: Some(data),
         light: n > 0 && world.has_sky_light,
-    }
+    };
+    (p, all)
 }
 
 /// `new BlockUpdatePacket(x, y, z, world)`.
