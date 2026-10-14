@@ -2349,3 +2349,19 @@ Skeleton bows get punch and flame. A burning arrow sets its target on fire for 5
 - a mob riding a struck boat or minecart (panic)
 - primed TNT fizz
 - an oracle test of the boat, falling-block and rocket fizz
+
+## D204: TNT craters (verified; a Sonnet; user report "too circular")
+The crater shape is vanilla's. `worldtntcrater` covers mixed materials (obsidian shields, water, glass, wood, sand, gravel), a TNT chain, an offset blast, 24 flat dirt sites, and 4 blasts in seed-3 terrain. It is identical: 9116 packets, 53 explosions, 34 crater regions.
+
+A vanilla power-4 blast on flat dirt removes 125.5 ± 2.9 cells, a bowl of radius 5 and depth 3. That is the round look the user saw.
+
+Two live-play deviations were fixed:
+1. **Remote client.** The client added the blast position again to packet 60's cell list, which the reader had already made absolute. This carved a ghost copy of every crater, offset by the blast coordinates. The packet's player push was also dropped. Both now match `handleExplosion`.
+2. **Live seeding.** `seed_unpinned` had left `World.random`, `math_random` and `explosion_random` at constant seeds. Live TNTs also took the oracle's pinned hop, so every TNT hopped the same way. All three Randoms are now clock-seeded, and the hop is random.
+
+Checks:
+- `tools/scripts/check_tnt_crater.py`: remote against both servers, plus `--sandbox`. Client blocks equal the server's saved world, and the witness boxes are untouched.
+- `tnt_live_craters`: the live mean is 124.3 vs the oracle's 125.5. The gap comes from the oracle's pinned hop.
+- Mutants `tests/mutants/D204.py`: 12 of 12 killed.
+
+Open: the live item-scatter pins (`pin_after_notify`, item branch) still make drops scatter identically every session.
