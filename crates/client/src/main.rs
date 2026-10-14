@@ -1804,6 +1804,13 @@ fn main() {
     let event_loop = EventLoop::new().unwrap_or_else(|e| fatal(&e.to_string()));
     // the screenshot oracle and scene runs always render every frame
     let oracle = arg("--screenshot").is_some() || arg("--scene").is_some();
+    // a test run never takes the user's focus or cursor (D216): MC_NO_FOCUS=1, or started as tests start the client
+    // (`--screenshot`, `--scene`, `--do` scripts, an `MC_SANDBOX_PLAY` mode); MC_NO_FOCUS=0 forces a normal window
+    let test_window = match std::env::var("MC_NO_FOCUS").ok().as_deref() {
+        Some("1") => true,
+        Some("0") => false,
+        _ => oracle || arg("--do").is_some() || std::env::var("MC_SANDBOX_PLAY").is_ok(),
+    };
     let bg = bg_fps::BgFps::new(arg("--bg-fps").as_deref(), std::env::var("MC_BG_FPS").ok().as_deref(), oracle);
     let setup = skins::Setup {
         name: arg("--username").unwrap_or_else(|| "Player".into()),
@@ -1828,8 +1835,8 @@ fn main() {
         fullscreen: false,
         vsync: true,
         grabbed: false,
-        no_focus: std::env::var("MC_NO_FOCUS").is_ok_and(|v| v == "1"),
-        has_focus: !std::env::var("MC_NO_FOCUS").is_ok_and(|v| v == "1"),
+        no_focus: test_window,
+        has_focus: !test_window,
         screen_size: (0, 0),
         random: mc_jvm::JavaRandom::new(clock_seed()),
         screenshot: arg("--screenshot").map(|p| (p.into(), arg("--frames").and_then(|s| s.parse().ok()).unwrap_or(60))),
