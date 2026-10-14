@@ -408,8 +408,6 @@ impl World {
                 // still connected (move packets, a later respawn request, the tracker's `updatePlayer` reads its position). Its
                 // entity stays in the map, no longer ticked, until it respawns or quits (D193).
                 if matches!(self.entity_map[&id], Entity::Player(_)) {
-                    let (x, y, z) = (self.entity_map[&id].base().x, self.entity_map[&id].base().y, self.entity_map[&id].base().z);
-                    self.removed_positions.insert(id, (x, y, z));
                     if self.log_changes {
                         self.entity_notify(EntityEvent::Removed(id));
                     }

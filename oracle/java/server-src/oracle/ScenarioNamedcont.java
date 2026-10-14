@@ -7,11 +7,12 @@ import net.minecraft.util.math.MathHelper;
  * {@code setCustomName(getHoverName())} in {@code FurnaceBlock}, {@code ChestBlock}, {@code DispenserBlock},
  * {@code HopperBlock} and {@code BrewingStandBlock.onPlaced}). At 5 the player gets named items ({@code givenamed}): a
  * furnace, two chests, a dispenser, a dropper, a hopper, a brewing stand and a trapped chest, an unnamed chest and a
- * furnace named with the empty string (and, at 100, a dropper named with the empty string). They are placed on the stone floor (survival; row 1: furnace, chest, dispenser,
+ * furnace named with the empty string (and, at 100, a dropper named with the empty string; at 110 a chest named
+ * differently beside the named single chest, and an unnamed brewing stand, dispenser and hopper). They are placed on the stone floor (survival; row 1: furnace, chest, dispenser,
  * dropper, hopper, brewing stand, a chest; row 2: a named chest beside a named chest, an unnamed chest beside a named one;
  * row 3: the trapped chest and the furnace with the empty name), then each is opened with the empty hand (the window's name and
  * its custom-name flag go out: the first half of a double chest that has a name gives it, else the second) and closed. At
- * 150 the saved chunk is recorded ({@code bechunk}: the {@code CustomName} of each block entity as saved). The static
+ * 148 the saved chunk is recorded ({@code bechunk}: the {@code CustomName} of each block entity as saved). The static
  * {@code Item.random} is pinned at tick 1. A second player watches from 40.
  */
 final class ScenarioNamedcont extends StageMode {
@@ -36,7 +37,7 @@ final class ScenarioNamedcont extends StageMode {
             giveNamedAt(5, 8, 61, 1, 0, "");
             buildPlan();
         }
-        if (c.i == 150) {
+        if (c.i == 148) {
             for (int cx = (px - 3) >> 4; cx <= (px + 3) >> 4; cx++) {
                 for (int cz = (pz + 1) >> 4; cz <= (pz + 4) >> 4; cz++) saveChunk(c, cx, cz);
             }
@@ -102,5 +103,24 @@ final class ScenarioNamedcont extends StageMode {
         select(102, 0);
         click(104, px + 2, f, r3, 1);
         open(106, px + 2, r3);
+        // a chest named differently beside the single named chest (a double chest: the first half's name wins), then a brewing
+        // stand, a dispenser and a hopper with no name
+        giveNamedAt(110, 0, 54, 1, 0, "Chs2");
+        giveAt(110, 1, 379, 1, 0);
+        giveAt(110, 2, 23, 1, 0);
+        giveAt(110, 3, 154, 1, 0);
+        select(112, 0);
+        click(114, px + 2, f, r1, 1);
+        open(116, px + 3, r1);
+        select(120, 1);
+        click(122, px - 3, f, pz + 4, 1);
+        select(124, 2);
+        click(126, px - 1, f, pz + 4, 1);
+        select(128, 3);
+        click(130, px + 1, f, pz + 4, 1);
+        select(132, 4);
+        open(134, px - 3, pz + 4);
+        open(138, px - 1, pz + 4);
+        open(142, px + 1, pz + 4);
     }
 }
