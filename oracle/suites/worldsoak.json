@@ -1,2 +1,2 @@
-{"worldsoak": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 20000 soak", "boot": true, "heap": "10G",
+{"worldsoak": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 24000 soak", "boot": true, "heap": "12G",
                "uuid": true, "spawn-animals": "true", "spawn-monsters": "true"}}
