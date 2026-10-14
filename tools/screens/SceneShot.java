@@ -224,7 +224,8 @@ public final class SceneShot extends Minecraft {
             // the server's replies to the scene's commands ("Set the time to 6000") are not part of the frame
             this.gui.getChat().clear();
         }
-        if ((nameTags || hand) && !(this.gui instanceof NoHud)) {
+        // (debug=1 keeps the real GameGui: the F3 lines are its own)
+        if ((nameTags || hand) && !debug && !(this.gui instanceof NoHud)) {
             this.gui = new NoHud(this);
             if (!hand) {
                 this.gameRenderer.itemInHandRenderer = new NoHand(this);

@@ -728,8 +728,16 @@ impl Game {
                 }
             }
             None => {
-                for m in render_world::compile_all(&self.view_chunks, &self.atlas, &self.colors, self.fancy, self.ao, self.sky.dimension != -1 && self.sky.dimension != 1) {
-                    self.renderer.replace(m.key, Some(&m));
+                // `compile_all` of the viewed chunks, and each section's emptiness for the culling state (F3 counts)
+                let has_sky = self.sky.dimension != -1 && self.sky.dimension != 1;
+                let mut cols: Vec<(i32, i32)> = self.view_chunks.keys().copied().collect();
+                cols.sort();
+                let keys: Vec<(i32, i32, i32)> = cols.iter().flat_map(|&(cx, cz)| (0..16).map(move |sy| (cx, sy, cz))).collect();
+                for (key, mesh) in render_world::compile_chunks(&self.view_chunks, &self.atlas, &self.colors, self.fancy, self.ao, has_sky, &keys) {
+                    self.mesh.compiled(key, mesh.as_ref().is_none_or(|m| m.layers.iter().all(|l| l.as_ref().is_none_or(|b| b.is_empty()))));
+                    if mesh.is_some() {
+                        self.renderer.replace(key, mesh.as_ref());
+                    }
                 }
             }
         }
@@ -1935,12 +1943,15 @@ impl Game {
     /// `Frustum.getInstance()` + `FrustumCuller.prepare(camera)` + `WorldRenderer.cullChunks` over the sections of the loaded chunks.
     fn cull_chunks(&mut self, cam: (f64, f64, f64)) -> Frustum {
         let frustum = Frustum::from_gl();
-        let Some(w) = self.world.as_ref() else { return frustum };
-        let sections = w.chunk_map().keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z)));
-        self.mesh.cull(sections, |key| {
+        let visible = |key| {
             let (lo, hi) = mesh_queue::bounds(key);
             frustum.is_visible(cam, lo, hi)
-        });
+        };
+        // a viewed scene culls its own chunks (the F3 counts need the flags)
+        match self.world.as_ref() {
+            Some(w) => self.mesh.cull(w.chunk_map().keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible),
+            None => self.mesh.cull(self.view_chunks.keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible),
+        }
         frustum
     }
 
@@ -4055,10 +4066,21 @@ impl Game {
         let p = self.player.borrow();
         let (selected, survival, ticks, armor) = (p.selected as i32, !p.creative, p.gui_ticks, p.armor_protection());
         let bars = self.body.as_ref().map_or(Bars::FULL, |b| Bars::of(b));
-        let hotbar: Vec<_> = p.inv.items[..9].to_vec();
+        // a viewed scene's hotbar is the scene's: `hand=<id>` in the first slot (SceneShot), nothing else (its player
+        // holds nothing; the sandbox's kit is not in a scene)
+        let hotbar: Vec<_> = if self.world.is_none() {
+            let mut v: Vec<Option<ItemStack>> = vec![None; 9];
+            if self.scene_hand.is_some() {
+                v[0] = self.hand.item.clone();
+            }
+            v
+        } else {
+            p.inv.items[..9].to_vec()
+        };
         let pops: Vec<i32> = p.inv.pop[..9].to_vec();
         let pumpkin = p.inv.armor[3].as_ref().is_some_and(|s| s.id == 86);
-        let tool = if p.item_selected_timer > 0 { p.selected_name(&ctx.lang).map(|n| (n, p.item_selected_timer)) } else { None };
+        // (a viewed scene never changes its selection: no held item's name)
+        let tool = if p.item_selected_timer > 0 && self.world.is_some() { p.selected_name(&ctx.lang).map(|n| (n, p.item_selected_timer)) } else { None };
         drop(p);
         unsafe { gl::Enable(gl::BLEND) };
         if ctx.options.fancy_graphics {
