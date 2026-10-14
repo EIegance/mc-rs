@@ -601,6 +601,37 @@ def world_ents_torch():
     return w
 
 
+def world_anim():
+    """D202: the animated sprites (still and flowing water, lava, fire, a nether portal) in a row at z 8-10, and enchanting tables
+    (z 24, one near the player's spot, one far)."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    w.fill(8, 3, 8, 10, 3, 10, 9)  # a still water pool (the grass layer replaced)
+    w.set(12, 4, 9, 9)  # a lone water block: its sides show the flowing sprite
+    w.fill(14, 3, 8, 16, 3, 10, 11)  # lava
+    w.set(18, 4, 9, 11)
+    for x in (20, 22):  # fire on netherrack
+        w.set(x, 4, 9, 87)
+        w.set(x, 5, 9, 51, 0)
+    for x in range(24, 28):  # a nether portal in the x plane (seen from the south)
+        for y in range(4, 9):
+            edge = x in (24, 27) or y in (4, 8)
+            w.set(x, y, 9, 49 if edge else 90, 0 if edge else 1)
+    for pos in ((16, 4, 24), (30, 4, 24)):
+        w.set(*pos, 116)
+        w.tile(*pos, "EnchantTable")
+    return w
+
+
+def world_anim_mp():
+    """D202: the multiplayer world (world_mp) with one more enchanting table at (273, 4, 264), 2.4 blocks from the standing spot
+    (272.5, 262.5): the table of check_table_remote.py. The server sends no block entity for a table."""
+    w = world_mp()
+    w.set(273, 4, 264, 116)
+    w.tile(273, 4, 264, "EnchantTable")
+    return w
+
+
 def world_water():
     """D176: a pool of still water, 3 blocks deep (the view from under it: the underwater overlay, fog and field of view)."""
     w = World()
@@ -680,7 +711,7 @@ def world_mp_ents():
     return w
 
 
-WORLDS = {"mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "particles": (world_particles, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8))}
+WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents":(world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "particles": (world_particles, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8))}
 
 
 def main():

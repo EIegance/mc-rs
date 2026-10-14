@@ -380,6 +380,27 @@ public final class SceneShot extends Minecraft {
                 Names.field(o.getClass(), "ticks").setInt(o, 0);
             }
         }
+        // table=<ticks>:<seed> (D202): the tables' books after that many ticks of EnchantingTableBlockEntity.tick (the camera's player
+        // near) from rest with the shared static RANDOM = new Random(seed); redone after every client tick, which has ticked them itself
+        String table = scene.getProperty("table");
+        if (table != null) {
+            String[] ts = table.split(":");
+            int n = Integer.parseInt(ts[0].trim());
+            long seed = Long.parseLong(ts[1].trim());
+            Names.field(net.minecraft.block.entity.EnchantingTableBlockEntity.class, "RANDOM").set(null, new java.util.Random(seed));
+            java.lang.reflect.Method tick = Names.method(net.minecraft.block.entity.EnchantingTableBlockEntity.class, "tick");
+            List<Object> tables = new ArrayList<Object>();
+            for (Object o : new ArrayList<Object>(this.world.blockEntities)) {
+                if (o instanceof net.minecraft.block.entity.EnchantingTableBlockEntity) {
+                    tables.add(o);
+                }
+            }
+            for (int i = 0; i < n; i++) {
+                for (Object o : tables) {
+                    tick.invoke(o);
+                }
+            }
+        }
     }
 
     /** Every animated sprite of the block atlas shows frame anim % frames and never advances. */

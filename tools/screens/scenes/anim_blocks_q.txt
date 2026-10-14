@@ -1,0 +1,12 @@
+# D202: the same, closer, at tick 13
+world=anim
+seed=1
+time=6000
+weather=clear
+wait=200
+x=11.5
+y=6.5
+z=4.5
+yaw=0
+pitch=22
+anim=13

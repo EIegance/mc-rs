@@ -143,6 +143,11 @@ pub struct Game {
     local_name: String,
     renderer: WorldRenderer,
     atlas: Arc<Atlas>,
+    /// `TextureAtlas.animatedSprites` with their `activeFrame` / `frameTicks`; a scene that pins the frames switches it off.
+    atlas_anim: crate::atlas::AtlasAnimator,
+    anim_pinned: bool,
+    /// A scene's pinned book animation was made.
+    tables_pinned: bool,
     /// `options.ambientOcclusion` as the chunks are compiled.
     ao: i32,
     colors: Arc<Colormaps>,
@@ -313,6 +318,21 @@ fn mesh_hash(m: Option<&render_world::CompiledChunk>) -> u64 {
     h.finish()
 }
 
+/// `RenderChunk.compile`'s `world.getBlockEntity(x, y, z)` for the blocks of a section that have a block entity (y, z, x order).
+fn create_block_entities(w: &mut World, key: (i32, i32, i32)) {
+    let (cx, sy, cz) = key;
+    for y in sy * 16..sy * 16 + 16 {
+        for z in cz * 16..cz * 16 + 16 {
+            for x in cx * 16..cx * 16 + 16 {
+                let id = w.get_block(x, y, z);
+                if id != 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
+                    let _ = w.get_block_entity(x, y, z);
+                }
+            }
+        }
+    }
+}
+
 fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
     let s = if let Some(s) = p.downcast_ref::<&str>() {
         s.to_string()
@@ -327,7 +347,9 @@ fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
 impl Game {
     pub fn new(ctx: &mut Ctx, w: LoadedWorld) -> Self {
         let atlas = w.atlas.expect("the world is loaded with its atlas");
-        let renderer = WorldRenderer::new(&atlas, 0, ctx.options.view_distance, &w.meshes);
+        let mut renderer = WorldRenderer::new(&atlas, 0, ctx.options.view_distance, &w.meshes);
+        renderer.reset_atlas_first_frames(&atlas);
+        let atlas_anim = crate::atlas::AtlasAnimator::new(&atlas);
         let pos = (w.camera.0, w.camera.1, w.camera.2);
         let mut notes = w.notes;
         let mut world = w.world.map(|s| s.0);
@@ -348,6 +370,9 @@ impl Game {
             local_name: ctx.local.name.clone(),
             renderer,
             atlas,
+            atlas_anim,
+            anim_pinned: false,
+            tables_pinned: false,
             ao: w.ao,
             colors,
             fancy: w.fancy,
@@ -641,6 +666,30 @@ impl Game {
         // `options.particles` (all, decreased, minimal) is read by the particle factory of each tick
         self.particles.settings.particles = ctx.options.particles;
         self.reload_renderers(ctx);
+        // `Minecraft.tick`: `if (!paused) textureManager.tick()` - the block atlas's animated sprites
+        if !paused && !self.anim_pinned {
+            self.atlas_anim.tick(&self.atlas, self.renderer.atlas_texture());
+            // `MC_ATLAS_DUMP=<dir>`: the atlas texture as the GPU holds it after every tick (raw: width, height as u32, RGBA), for checks
+            if let Some(dir) = std::env::var("MC_ATLAS_DUMP").ok().filter(|_| self.age < 80) {
+                let (w, h) = (self.atlas.width, self.atlas.height);
+                let mut px = vec![0u8; (w * h * 4) as usize];
+                unsafe { gl::GetTexImage(gl::TEXTURE_2D, 0, gl::RGBA, gl::UNSIGNED_BYTE, px.as_mut_ptr() as *mut _) };
+                let mut out = Vec::with_capacity(px.len() + 8);
+                out.extend_from_slice(&(w as u32).to_le_bytes());
+                out.extend_from_slice(&(h as u32).to_le_bytes());
+                out.extend_from_slice(&px);
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("atlas_{}.raw", self.age)), out);
+            }
+        }
+        // `World.updateEntities` on the client (`if (!paused)`): the enchanting tables' books
+        if !paused && !self.anim_pinned {
+            let players = self.table_players();
+            let chunks = match self.world.as_ref() {
+                Some(w) => w.chunk_map(),
+                None => &self.view_chunks,
+            };
+            crate::block_entity_render::tick_tables(chunks, &players);
+        }
         self.sync_levels();
         self.store_container();
         self.tick_world(ctx, playing, paused);
@@ -703,8 +752,51 @@ impl Game {
         }
     }
 
+    /// What the items atlas's compass and clock read each tick (`Minecraft.world`, `Minecraft.player`): none outside a world.
+    pub fn sprite_world(&self) -> Option<crate::special_sprites::SpriteWorld> {
+        let w = self.world.as_ref()?;
+        let b = self.body.as_ref()?;
+        let sky = crate::sky::SkyEnv { day_time: w.day_time, dimension: w.dimension, ..Default::default() };
+        Some(crate::special_sprites::SpriteWorld {
+            time_of_day: sky.time_of_day(1.0),
+            natural: w.dimension == 0,
+            spawn: (w.spawn_point.0, w.spawn_point.2),
+            player: (b.base.x, b.base.z, self.yaw),
+        })
+    }
+
+    /// `World.players`: the body, and the other players of a server game (x, y, z of each: a player's y is the eyes').
+    fn table_players(&self) -> Vec<(f64, f64, f64)> {
+        let mut v: Vec<(f64, f64, f64)> = Vec::new();
+        if let Some(b) = self.body.as_ref() {
+            v.push((b.base.x, b.base.y, b.base.z));
+        }
+        if let Some(r) = self.remote.as_ref() {
+            let mut others: Vec<_> = r.net.entities.map.iter().filter_map(|(id, e)| if let Entity::Player(p) = &e.entity { Some((*id, (p.base.x, p.base.y, p.base.z))) } else { None }).collect();
+            others.sort_by_key(|o| o.0);
+            v.extend(others.into_iter().map(|o| o.1));
+        }
+        v
+    }
+
+    /// A scene's `table=<ticks>:<seed>`: the books as that many ticks after rest with that `Random`, the camera's player near.
+    pub fn pin_tables(&mut self, table: Option<(i32, i64)>, camera: (f64, f64, f64)) {
+        // (a scene without the key keeps its tables at rest, as the capture does)
+        let (ticks, seed) = table.unwrap_or((0, 0));
+        if self.tables_pinned {
+            return;
+        }
+        self.tables_pinned = true;
+        let chunks = match self.world.as_ref() {
+            Some(w) => w.chunk_map(),
+            None => &self.view_chunks,
+        };
+        crate::block_entity_render::pin_tables(chunks, camera, ticks, seed);
+    }
+
     /// A scene pins `WorldRenderer.ticks` (the clouds' drift) to its `anim`.
     pub fn pin_render_ticks(&mut self, ticks: i32) {
+        self.anim_pinned = true;
         self.render_ticks = ticks;
         self.renderer.set_atlas(&self.atlas, ticks);
     }
@@ -1903,6 +1995,15 @@ impl Game {
                         hashes.0.insert(key, mesh_hash(mesh.as_ref()));
                     }
                     self.renderer.replace(key, mesh.as_ref());
+                }
+                // `RenderChunk.compile` asks the world for the block entity of every block that has one: a client that never got one
+                // (the server sends only some of them) makes it there, so a table, chest, skull or beacon of a server's world is drawn
+                if self.remote.is_some() {
+                    if let Some(w) = self.world.as_mut() {
+                        for &k in &take {
+                            create_block_entities(w, k);
+                        }
+                    }
                 }
                 mesh_sched::observe(calls, started.elapsed().as_secs_f64() * 1000.0);
             }

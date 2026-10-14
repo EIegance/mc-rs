@@ -1,0 +1,13 @@
+# D202: 12 ticks, partial 0.5
+world=anim
+seed=1
+time=6000
+weather=clear
+wait=200
+x=17.2
+y=5.6
+z=22.0
+yaw=16
+pitch=28
+table=12:7
+partial=0.5

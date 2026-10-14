@@ -1,0 +1,12 @@
+# D202: water, lava, fire and a nether portal at the pinned animation tick 0
+world=anim
+seed=1
+time=6000
+weather=clear
+wait=200
+x=17.5
+y=9.0
+z=0.5
+yaw=0
+pitch=25
+anim=0

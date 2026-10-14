@@ -1,0 +1,13 @@
+# D202: 250 ticks (the book open and flipping), partial 0.7
+world=anim
+seed=1
+time=6000
+weather=clear
+wait=200
+x=17.2
+y=5.6
+z=22.0
+yaw=16
+pitch=28
+table=250:3
+partial=0.7
