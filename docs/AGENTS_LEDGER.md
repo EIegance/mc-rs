@@ -48,7 +48,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D197 protection enchantments / thorns / named stacks / nether star / End bed | verified + pushed (80fd33f) |
 | D201 boat fall passes damage to the rider | verified + pushed |
 | D200 thunderstorms + lightning | verified + pushed (02d62d6) |
-| D202 animated textures + enchanting book | merged, verify running |
+| D202 animated textures + enchanting book | verified + pushed (9d73067), screens 94/94 |
 
 ## Follow-ups promised to the user
 - Offer the user an easy-to-read breakdown of performance rounds 2-4 (PERF.md sections 8+), once round 4 is done
