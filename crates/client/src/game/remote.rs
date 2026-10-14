@@ -559,7 +559,7 @@ impl Game {
 
     /// `GameRenderer.updateTargetedEntity` over the server's entities: the nearest with a collision box that the view ray meets
     /// within the entity reach (3 blocks, 6 in creative; the box grown by 0.1) and before the targeted block.
-    fn pick_remote_entity(&self) -> Option<i32> {
+    pub(super) fn pick_remote_entity(&self) -> Option<i32> {
         let r = self.remote.as_ref()?;
         let creative = self.player.borrow().creative;
         let o = self.pos;
@@ -1008,6 +1008,11 @@ impl Game {
                 if let Some(b) = self.body.as_mut() {
                     add_explosion_velocity(b, velocity);
                 }
+            }
+            Event::Pickup { entity, hidden, collector } => {
+                // the collector is the entity with that id if the client has it, else the player (`minecraft.player`)
+                let who = (collector != r.info.entity_id && r.net.entities.map.contains_key(&collector)).then_some(collector);
+                self.pickup_effect(*entity, hidden, who);
             }
             Event::Attach { rider, vehicle } => {
                 if rider == r.info.entity_id {

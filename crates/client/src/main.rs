@@ -45,6 +45,8 @@ mod multiplayer;
 mod options;
 mod options_screens;
 mod particles;
+mod pick_block;
+mod pickup_fx;
 mod player;
 mod render_world;
 mod resources;
@@ -828,10 +830,13 @@ impl App {
                 self.handle(action, event_loop);
             } else if let Input::Button { button, pressed: true, .. } = input {
                 // in the game: left breaks, right places / uses
+                let pick_button = self.ctx.as_ref().unwrap().options.keys[12].code + 100;
                 if let Some(g) = self.game.as_mut() {
                     match button {
                         0 => g.break_block(),
                         1 => g.use_item(),
+                        // the pick item key (the middle button): `Minecraft.doPick()`
+                        b if b == pick_button => g.pick_block(),
                         _ => {}
                     }
                 }
@@ -848,6 +853,13 @@ impl App {
                     keys::F3 => {
                         if let Some(g) = self.game.as_mut() {
                             g.debug = !g.debug;
+                        }
+                    }
+                    // the drop key (Q): one item of the held stack; with Control all of it (`player.dropItem(Screen.isControlDown())`)
+                    c if c == self.ctx.as_ref().unwrap().options.keys[8].code => {
+                        let whole = self.ctx.as_ref().unwrap().ctrl;
+                        if let Some(g) = self.game.as_mut() {
+                            g.drop_item(whole);
                         }
                     }
                     // the inventory key (E)
@@ -1082,6 +1094,17 @@ impl App {
             "attack" => {
                 if let Some(g) = self.game.as_mut() {
                     g.break_block();
+                }
+            }
+            // drop[:all]: the drop key (Control with `all`); pick: the middle click
+            "drop" => {
+                if let Some(g) = self.game.as_mut() {
+                    g.drop_item(arg == "all");
+                }
+            }
+            "pick" => {
+                if let Some(g) = self.game.as_mut() {
+                    g.pick_block();
                 }
             }
             "inv" => self.open_inventory(event_loop),

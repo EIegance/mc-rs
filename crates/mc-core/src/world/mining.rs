@@ -1533,7 +1533,9 @@ impl World {
         if stack.size == 0 {
             return None;
         }
-        let y = p.base.y - 0.3f32 as f64 + 1.62f32 as f64;
+        // (`posY` is the feet of a server player, whose `yOffset` is 0; the client's body, which the sandbox drives, has 1.62:
+        // `y - yOffset` is the same feet position)
+        let y = p.base.y - p.base.eye_height as f64 - 0.3f32 as f64 + 1.62f32 as f64;
         let mut it = crate::entity::ItemEntity::new(p.base.x, y, p.base.z, stack);
         it.pickup_delay = 40;
         let pi = std::f32::consts::PI;

@@ -23,6 +23,7 @@
 //!   The body is put 3.5 blocks from the first, a flint and steel is used on the TNT through the real use path, and 450 ticks later the blocks of
 //!   the station's box and of its witness box are printed as `[tnt] blocks x0,y0,z0,x1,y1,z1: <hex>`; then the next station; the run exits
 //!   at the end (`tools/scripts/check_tnt_crater.py --sandbox` runs it and reads the lines).
+//! - `drop`, `xp`, `pick` (D207): the drop key, experience orbs and the middle click (see `play_items.rs`).
 //! - `fly[:<blocks a tick>]` (PERF.md round 2): from tick 20 the creative body flies east (+x) 30 blocks above where it stood,
 //!   at that speed (default 1), through new terrain: generation, population and meshing on the way (`MC_FRAME_LOG` times it).
 
@@ -31,7 +32,7 @@ use mc_core::entity::EffectInstance;
 
 impl Game {
     /// A flat patch, the body in survival standing on it facing south (+z), the camera on it.
-    fn play_setup(&mut self, pitch: f32) -> Option<(i32, i32, i32)> {
+    pub(super) fn play_setup(&mut self, pitch: f32) -> Option<(i32, i32, i32)> {
         let (x0, ground, z0) = self.flat_patch()?;
         self.scene_anchor = Some((x0, ground, z0));
         {
@@ -56,11 +57,11 @@ impl Game {
     }
 
     /// The crosshair on a face of a block (the middle of it).
-    fn aim_block(&mut self, x: i32, y: i32, z: i32, face: usize) {
+    pub(super) fn aim_block(&mut self, x: i32, y: i32, z: i32, face: usize) {
         self.target = Some(Hit { x, y, z, face, fx: 0.5, fy: if face == 1 { 1.0 } else { 0.5 }, fz: 0.5 });
     }
 
-    fn give(&mut self, slot: usize, id: i32, size: i32, meta: i32) {
+    pub(super) fn give(&mut self, slot: usize, id: i32, size: i32, meta: i32) {
         self.player.borrow_mut().inv.items[slot] = Some(ItemStack::new(id, size, meta));
     }
 
@@ -80,6 +81,7 @@ impl Game {
             "fly" => self.play_fly(arg),
             "anim" => self.play_anim(),
             "tnt" => self.play_tnt(),
+            "drop" | "xp" | "pick" => self.play_hands(kind, arg),
             _ => {
                 if self.age == 20 {
                     eprintln!("[play] unknown mode {mode}");

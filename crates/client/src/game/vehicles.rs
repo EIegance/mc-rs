@@ -71,7 +71,12 @@ impl Game {
     /// hunt the players of `player_ids`).
     pub(super) fn wants_mirror(&self) -> bool {
         // (`MC_SANDBOX_MIRROR=1`: always, to check the mirroring in the overworld)
-        self.riding() || self.keep_mirror || self.world.as_ref().is_some_and(|w| w.dimension != 0) || std::env::var("MC_SANDBOX_MIRROR").is_ok()
+        self.riding()
+            || self.keep_mirror
+            || self.world.as_ref().is_some_and(|w| w.dimension != 0)
+            || std::env::var("MC_SANDBOX_MIRROR").is_ok()
+            // an experience orb looks for the nearest player within 8 blocks (`World.getNearestPlayer`) and flies to it (D207)
+            || self.world.as_ref().is_some_and(|w| w.entities().any(|e| matches!(e, Entity::XpOrb(_))))
     }
 
     /// The body as an entity of the world (made at first use and kept: its id is the body's `base.id`).

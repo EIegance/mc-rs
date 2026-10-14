@@ -40,6 +40,8 @@ mod hand;
 mod play;
 pub mod remote;
 mod particles_demo;
+mod pickup;
+mod play_items;
 mod scenes;
 mod sleep;
 mod usage;
@@ -202,8 +204,13 @@ pub struct Game {
     scene_hand: Option<crate::worlds::SceneHand>,
     /// The FOV multiplier of the camera entity (`getAdjustedMovementSpeed`: 1.1 flying, as the oracle scenes pin it).
     pub fov_scale: f32,
-    /// The thrower of the GUI's drops (`player.random` in vanilla; the sandbox has no player entity).
+    /// The thrower of the GUI's drops when the body does not exist yet, and the client's own Random (`ClientNetworkHandler.random`:
+    /// the pitch of the pickup sound).
     drop_random: mc_jvm::JavaRandom,
+    /// `EntityPickupParticle`s in flight (D207).
+    pickups: Vec<crate::pickup_fx::PickupFx>,
+    /// State of the scripted item checks (`MC_SANDBOX_PLAY=drop|xp|pick`).
+    hands_script: play_items::HandsScript,
     /// No screen was open at the last tick (`KeyBinding.pressed` is cleared while one is): the player list may show.
     list_playing: bool,
     target: Option<Hit>,
@@ -406,6 +413,8 @@ impl Game {
             fov_scale: 1.0,
             scene_hand: None,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
+            pickups: Vec::new(),
+            hands_script: Default::default(),
             list_playing: false,
             target: None,
             message: None,
@@ -619,6 +628,13 @@ impl Game {
         if self.world.is_none() || self.remote.is_some() {
             return;
         }
+        // `PlayerEntity.dropItem(stack, false)` of the body: its own Random scatters the throw
+        if self.body.is_some() {
+            for stack in drops {
+                self.with_body(|w, b, _m| w.player_drop_item(b, stack));
+            }
+            return;
+        }
         for stack in drops {
             if stack.size == 0 {
                 continue;
@@ -693,6 +709,10 @@ impl Game {
         self.sync_levels();
         self.store_container();
         self.tick_world(ctx, playing, paused);
+        // `ParticleManager.tick`: the pickup particles
+        if !paused {
+            self.tick_pickups();
+        }
         self.audio_tick(ctx, paused);
         self.load_container();
         // GameRenderer.tick: the fog brightness eases towards the camera cell's; WorldRenderer.tick: ticks++
@@ -911,13 +931,8 @@ impl Game {
         if (ctx.mouse_right || self.scripted_use) && self.use_key_cooldown == 0 && self.body.as_ref().is_some_and(|b| b.item_in_use.is_none()) {
             self.use_item();
         }
-        // survival: the items lying around are picked up (the body's inventory is the player's, see `with_body`)
-        if !self.player.borrow().creative && !self.is_dead() {
-            self.with_body(|w, b, _m| {
-                w.player_collide_entities(b);
-                w.pickup_snapshots.clear();
-            });
-        }
+        // the items, orbs and arrows around are collected, in every game mode (the body's inventory is the player's, see `with_body`)
+        self.sandbox_pickups();
         // Minecraft.handleMouseDown: holding the button on a block mines it, anything else stops
         let holding = (ctx.mouse_down || self.scripted_hold) && !self.is_dead();
         match (holding, self.target) {
@@ -3662,6 +3677,8 @@ impl Game {
             }
             crate::entity_render::render_entity(ctx, e, &view);
         }
+        // the particles of picked-up entities (`EntityPickupParticle`)
+        self.render_pickups(ctx, &view, cam, partial);
         // `WorldRenderer.renderEntities`: the camera's own entity is drawn when it sleeps (the body, with the sandbox's inventory)
         if let Some(b) = self.body.as_ref().filter(|b| b.living.sleeping) {
             let mut copy = b.clone();

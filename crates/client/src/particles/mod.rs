@@ -397,6 +397,11 @@ impl ParticleManager {
     /// events, the explosions, the entity statuses and the note block's pitch. The others make none here.
     pub fn drain_events(&mut self, w: &mut World, colors: &Colormaps) {
         let events = std::mem::take(&mut w.entity_events);
+        // the sandbox logs the world's events while it ticks (`log_changes`), which keeps `World.entity_notify` from filing the
+        // audible ones under `heard`: the sound engine gets them from here
+        if w.log_sounds {
+            w.heard.extend(events.iter().filter(|e| matches!(e, EntityEvent::Sound { .. } | EntityEvent::WorldEvent { .. } | EntityEvent::GlobalEvent { .. })).copied());
+        }
         w.entity_add_log.clear();
         w.changed_blocks.clear();
         for ev in events {
