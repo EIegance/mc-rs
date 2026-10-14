@@ -1,0 +1,12 @@
+# D209: the block outline of a tripwire hook on the stone to the north
+world=outline
+seed=1
+time=6000
+weather=clear
+wait=200
+x=28.5
+y=5.62
+z=16.0
+yaw=-180.0
+pitch=16.42
+outline=28:4:12

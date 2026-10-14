@@ -165,6 +165,12 @@ pub struct SceneSpec {
     pub partial: f32,
     /// `nametags=1`: the GUI counts as displayed for the entities' name tags (the HUD stays off).
     pub name_tags: bool,
+    /// `debug=1`: the HUD is drawn with the F3 lines (`options.debugEnabled`, `options.hideGui` off).
+    pub debug: bool,
+    /// `outline=x:y:z` (D209): the block outline is drawn.
+    pub outline: bool,
+    /// The scene keys of D209 that carry data (boxed: `Action` holds a `WorldStart` by value).
+    pub extra: Box<SceneExtra>,
     /// The scene's `e<N>` entity lines (D170).
     pub entities: Vec<String>,
     /// The scene's `p<N>` particles (D178) with the seeds of the capture's `particles.txt`.
@@ -193,6 +199,17 @@ pub struct SceneMoving {
     pub world_metadata: i32,
     pub progress: f32,
     pub last_progress: f32,
+}
+
+/// `hotbar=<id>:<count>:<damage>:<pop>,...` with `hotbarsel=<slot>`: the HUD is drawn with those stacks; `nightvision=<ticks left>`: the
+/// camera's player has the night vision effect with that duration; the capture's `outline.txt` when the scene has `outlinedump=`
+/// (checked, then the process exits).
+#[derive(Clone, Debug, Default)]
+pub struct SceneExtra {
+    pub hotbar: Option<Vec<(i32, i32, i32, i32)>>,
+    pub hotbar_selected: usize,
+    pub night_vision: Option<i32>,
+    pub outline_dump: Option<String>,
 }
 
 /// What a scene pins of the camera's player besides its position (D176): `hand=<id>[:<damage>]` (the first person hand is drawn; id 0:

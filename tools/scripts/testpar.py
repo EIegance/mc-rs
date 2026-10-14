@@ -135,11 +135,29 @@ def heavy_slot(slots=None):
 
 def free_mb():
     if os.name != "nt":
+        # Linux: MemAvailable (elsewhere unknown: never wait)
+        try:
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    if line.startswith("MemAvailable:"):
+                        return int(line.split()[1]) // 1024
+        except (OSError, ValueError):
+            pass
         return 1 << 30
     m = _MemStatus()
     m.dwLength = ctypes.sizeof(m)
     ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
     return m.ullAvailPhys // (1 << 20)
+
+
+def wait_peak(proc):
+    """Waits for proc; returns (exit code, peak memory in MB). POSIX: wait4's rusage (ru_maxrss, KB on Linux)."""
+    if os.name == "nt":
+        rc = proc.wait()
+        return rc, peak_mb(proc)
+    _, status, ru = os.wait4(proc.pid, 0)
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    return proc.returncode, ru.ru_maxrss // 1024
 
 
 def peak_mb(proc):
@@ -281,8 +299,7 @@ def main(argv):
             else:
                 proc = subprocess.Popen([j["exe"]["exe"], "--exact", j["test"], "--test-threads", "1", "--nocapture"],
                                         cwd=j["exe"]["dir"], env=env, stdout=f, stderr=subprocess.STDOUT)
-            rc = proc.wait()
-            peak = peak_mb(proc)
+            rc, peak = wait_peak(proc)
         secs = time.time() - t0
         ok = rc == 0
         r = {"profile": j["profile"], "name": j["name"], "ok": ok, "secs": round(secs, 2), "peak_mb": peak, "log": str(log)}

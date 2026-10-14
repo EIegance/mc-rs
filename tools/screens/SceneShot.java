@@ -223,13 +223,56 @@ public final class SceneShot extends Minecraft {
         boolean nameTags = scene.getProperty("nametags") != null && !scene.getProperty("nametags").equals("0");
         // hand=...: the GUI counts as displayed (the hand is drawn: `GameRenderer.renderItemInHand`) but nothing of the HUD is
         boolean hand = scene.getProperty("hand") != null;
+        // debug=1: the F3 lines (`options.debugEnabled`) on the HUD, which is drawn as in vanilla (the real GameGui and the hand)
         // inventory=...: a screen is open: the GUI is drawn around it (hearts, hotbar, chat) unless replaced by the HUD that draws nothing
         boolean screenScene = scene.getProperty("inventory") != null;
-        this.options.hideGui = !(nameTags || hand);
-        if ((nameTags || hand || screenScene) && !(this.gui instanceof NoHud)) {
+        boolean debug = scene.getProperty("debug") != null && !scene.getProperty("debug").equals("0");
+        this.options.debugEnabled = debug;
+        if (debug) {
+            // the server's replies to the scene's commands ("Set the time to 6000") are not part of the frame
+            this.gui.getChat().clear();
+        }
+        // outline=<x>:<y>:<z> (D209): the block outline is drawn (it needs hideGui off) around the block the camera looks at; that block
+        // has been collided with once (a player near it does that every tick: some blocks keep their bounds from `addCollisions`)
+        boolean outline = scene.getProperty("outline") != null;
+        // hotbar=<id>:<count>:<damage>:<pop>,... (D209): the real HUD is drawn (creative: the hotbar and the crosshair) with those stacks in
+        // the hotbar slots, each with that `popAnimationTime`; no hand, no chat lines, no item name
+        boolean hud = scene.getProperty("hotbar") != null;
+        this.options.hideGui = !(nameTags || hand || debug || outline || hud);
+        if (hud) {
+            if (!(this.gameRenderer.itemInHandRenderer instanceof NoHand)) {
+                this.gameRenderer.itemInHandRenderer = new NoHand(this);
+            }
+            this.gui.getChat().clear();
+            Names.field(net.minecraft.client.gui.GameGui.class, "itemSelectedTimer").setInt(this.gui, 0);
+            String[] stacks = scene.getProperty("hotbar").split(",");
+            for (int i = 0; i < 9; i++) {
+                String[] f = i < stacks.length ? stacks[i].trim().split(":") : new String[] {"0"};
+                int id = Integer.parseInt(f[0]);
+                if (id == 0) {
+                    this.player.inventory.items[i] = null;
+                } else {
+                    net.minecraft.item.ItemStack st = new net.minecraft.item.ItemStack(id, f.length > 1 ? Integer.parseInt(f[1]) : 1, f.length > 2 ? Integer.parseInt(f[2]) : 0);
+                    st.popAnimationTime = f.length > 3 ? Integer.parseInt(f[3]) : 0;
+                    this.player.inventory.items[i] = st;
+                }
+            }
+            this.player.inventory.selectedSlot = Integer.parseInt(scene.getProperty("hotbarsel", "0"));
+        }
+        // (debug=1 keeps the real GameGui: the F3 lines are its own)
+        if ((nameTags || hand || outline || screenScene) && !debug && !(this.gui instanceof NoHud)) {
             this.gui = new NoHud(this);
             if (!hand) {
                 this.gameRenderer.itemInHandRenderer = new NoHand(this);
+            }
+        }
+        if (outline) {
+            String[] o = scene.getProperty("outline").split(":");
+            int ox = Integer.parseInt(o[0].trim()), oy = Integer.parseInt(o[1].trim()), oz = Integer.parseInt(o[2].trim());
+            int oid = this.world.getBlock(ox, oy, oz);
+            if (oid > 0) {
+                net.minecraft.block.Block.BY_ID[oid].addCollisions(this.world, ox, oy, oz,
+                    net.minecraft.util.math.Box.of(ox - 1, oy - 1, oz - 1, ox + 2, oy + 2, oz + 2), new ArrayList<net.minecraft.util.math.Box>(), null);
             }
         }
         if (scene.getProperty("swing") != null) {
@@ -264,6 +307,16 @@ public final class SceneShot extends Minecraft {
             this.player.damagedTimer = Integer.parseInt(h[0]);
             this.player.damagedTime = Integer.parseInt(h[1]);
             this.player.damagedSwingDir = Float.parseFloat(h[2]);
+        }
+        if (scene.getProperty("nightvision") != null) {
+            // nightvision=<ticks left> (D209): the player has the night vision effect with that duration (it counts down each tick:
+            // pinned again after it)
+            net.minecraft.entity.living.effect.StatusEffectInstance inst = this.player.getEffectInstance(net.minecraft.entity.living.effect.StatusEffect.NIGHTVISION);
+            if (inst == null) {
+                this.player.addStatusEffect(new net.minecraft.entity.living.effect.StatusEffectInstance(16, 1000));
+                inst = this.player.getEffectInstance(net.minecraft.entity.living.effect.StatusEffect.NIGHTVISION);
+            }
+            Names.field(net.minecraft.entity.living.effect.StatusEffectInstance.class, "duration").setInt(inst, Integer.parseInt(scene.getProperty("nightvision")));
         }
         if (scene.getProperty("fire") != null) {
             // fire=1: the player burns (the flames at the edges of the view)
@@ -613,6 +666,9 @@ public final class SceneShot extends Minecraft {
         if (scene.getProperty("dump") != null) {
             dumpLight(new File(out.getParentFile(), "light.txt"));
         }
+        if (scene.getProperty("outlinedump") != null) {
+            dumpOutlines(new File(out.getParentFile(), "outline.txt"));
+        }
         // the pause queued every chunk for the File IO Thread, which writes one chunk per 10 ms (ChunkIo.runTasks)
         // and dies with the JVM: wait for the queue to drain, or the save lacks most of the chunks of the frame
         Class<?> io = ChunkIo.class;
@@ -623,6 +679,45 @@ public final class SceneShot extends Minecraft {
         wait.invoke(instance);
         System.out.println("SceneShot: saved " + out + " (" + w + "x" + h + ", " + count + " chunks, tick " + ticksInWorld
             + ", chunk writes drained in " + (System.currentTimeMillis() - t0) + " ms)");
+    }
+
+    /**
+     * outlinedump=x0,y0,z0,x1,y1,z1 (D209): per block in the box, "x y z id meta minX minY minZ maxX maxY maxZ" (the doubles' raw bits as
+     * hex) of what {@code renderBlockOutline} draws: after the block's collision query (a player near it) and the ray trace
+     * (TorchBlock.rayTrace sets its facing's bounds), {@code updateShape} then {@code getOutlineShape}.
+     */
+    private void dumpOutlines(File file) throws Exception {
+        String[] p = scene.getProperty("outlinedump").split(",");
+        int[] b = new int[6];
+        for (int i = 0; i < 6; i++) {
+            b[i] = Integer.parseInt(p[i].trim());
+        }
+        Writer w = new OutputStreamWriter(new FileOutputStream(file), "UTF-8");
+        for (int y = b[1]; y <= b[4]; y++) {
+            for (int z = b[2]; z <= b[5]; z++) {
+                for (int x = b[0]; x <= b[3]; x++) {
+                    int id = this.world.getBlock(x, y, z);
+                    if (id <= 0) {
+                        continue;
+                    }
+                    net.minecraft.block.Block blk = net.minecraft.block.Block.BY_ID[id];
+                    if (blk == null) {
+                        continue;
+                    }
+                    blk.addCollisions(this.world, x, y, z, net.minecraft.util.math.Box.of(x - 1, y - 1, z - 1, x + 2, y + 2, z + 2),
+                        new ArrayList<net.minecraft.util.math.Box>(), null);
+                    blk.rayTrace(this.world, x, y, z, net.minecraft.util.math.Vec3d.of(x - 1.5, y + 0.5, z + 0.5),
+                        net.minecraft.util.math.Vec3d.of(x + 0.5, y + 0.5, z + 0.5));
+                    blk.updateShape(this.world, x, y, z);
+                    net.minecraft.util.math.Box o = blk.getOutlineShape(this.world, x, y, z);
+                    w.write(x + " " + y + " " + z + " " + id + " " + this.world.getBlockMetadata(x, y, z) + " "
+                        + Long.toHexString(Double.doubleToRawLongBits(o.minX)) + " " + Long.toHexString(Double.doubleToRawLongBits(o.minY)) + " "
+                        + Long.toHexString(Double.doubleToRawLongBits(o.minZ)) + " " + Long.toHexString(Double.doubleToRawLongBits(o.maxX)) + " "
+                        + Long.toHexString(Double.doubleToRawLongBits(o.maxY)) + " " + Long.toHexString(Double.doubleToRawLongBits(o.maxZ)) + "\n");
+                }
+            }
+        }
+        w.close();
     }
 
     /** Debug: "x y z block meta sky block lightColor" of the client world's chunk light over the box of the scene's "dump" key. */

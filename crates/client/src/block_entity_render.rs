@@ -836,6 +836,7 @@ fn render_spawner(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), d: (f64, f64, f
         let shadow_brightness = |_: i32, _: i32, _: i32| 0.0f32;
         let vehicle = |_: u64| None;
         let map = |_: i32| None;
+        let falling = |_: i32, _: i32, _: i32, _: i32, _: i32| {};
         let ev = crate::entity_render::View {
             cam: v.cam,
             partial: v.partial,
@@ -855,6 +856,7 @@ fn render_spawner(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), d: (f64, f64, f
             display_gui: false,
             vehicle: &vehicle,
             map: &map,
+            falling: &falling,
         };
         crate::entity_render::render_entity_with(ctx, entity, &ev, Some((0.0, 0.0, 0.0)));
         unsafe { gl::PopMatrix() };

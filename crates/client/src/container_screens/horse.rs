@@ -130,6 +130,7 @@ pub fn draw_entity(ctx: &mut Ctx, entity: &mc_core::entity::Entity, px: i32, py:
     let shadow_block = |_: i32, _: i32, _: i32| 0;
     let shadow_brightness = |_: i32, _: i32, _: i32| 0.0f32;
     let vehicle = |_: u64| None;
+    let falling = |_: i32, _: i32, _: i32, _: i32, _: i32| {};
     let view = crate::entity_render::View {
         cam: (0.0, 0.0, 0.0),
         partial: 1.0,
@@ -148,6 +149,7 @@ pub fn draw_entity(ctx: &mut Ctx, entity: &mc_core::entity::Entity, px: i32, py:
         display_gui: true,
         vehicle: &vehicle,
         map: &map,
+        falling: &falling,
     };
     crate::entity_render::begin_unlit();
     crate::entity_render::render_entity_with(ctx, &e, &view, Some((0.0, 0.0, 0.0)));

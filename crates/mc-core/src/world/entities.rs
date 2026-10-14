@@ -582,6 +582,7 @@ impl World {
             f.base.removed = true;
             return;
         }
+        (f.last_x, f.last_y, f.last_z) = (f.base.x, f.base.y, f.base.z);
         f.falling_ticks += 1;
         f.base.velocity_y -= 0.04f32 as f64;
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);

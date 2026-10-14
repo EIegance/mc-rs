@@ -777,7 +777,45 @@ def world_tnt():
     return w
 
 
-WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents":(world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18))}
+def world_outline():
+    """D209 (block outlines): a stage at z 11-13 (one block of each outline scene, with the wall it needs) and, from z 40 on,
+    every block id (the whole 16 metadata values for each) two apart in a grid: x = 2 + 2 * meta, z = 40 + 2 * row, for
+    the `outlinedump` scenes (the shape of each block against the original's)."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    # vine on a stone wall (bit 4: against the block to the north)
+    w.set(8, 4, 11, 1)
+    w.set(8, 4, 12, 106, 4)
+    w.set(12, 4, 12, 120, 0)
+    w.set(14, 4, 12, 50, 5)
+    w.set(16, 4, 11, 1)
+    w.set(16, 4, 12, 50, 3)
+    for x in (18, 19, 20):
+        w.set(x, 4, 12, 102)
+    for x, z in ((22, 12), (23, 12), (23, 13)):
+        w.set(x, 4, z, 101)
+    w.set(26, 4, 12, 92, 2)
+    w.set(28, 4, 11, 1)
+    w.set(28, 4, 12, 131, 0)
+    w.set(30, 4, 12, 53, 0)
+    w.set(32, 3, 12, 12)
+    w.set(32, 4, 12, 81)
+    for x, z in ((34, 12), (35, 12), (34, 13)):
+        w.set(x, 4, z, 85)
+    w.set(36, 4, 11, 1)
+    w.set(36, 4, 12, 65, 3)
+    w.set(38, 4, 12, 44, 8)
+    # the grid
+    skip = {8, 9, 10, 11, 36, 51, 90, 95, 119}
+    ids = [b for b in sorted(PROPS) if b not in skip]
+    for row_n, bid in enumerate(ids):
+        z = 40 + 2 * row_n
+        for meta in range(16):
+            w.set(2 + 2 * meta, 4, z, bid, meta)
+    return w
+
+
+WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents":(world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18))}
 
 
 def main():

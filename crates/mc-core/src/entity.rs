@@ -443,6 +443,10 @@ pub struct FallingBlockEntity {
     pub broke_anvil: bool,
     /// The entity's own `Random` (the anvil's wear draws from it).
     pub random: mc_jvm::JavaRandom,
+    /// `lastX` / `lastY` / `lastZ` (the renderer interpolates from them): the constructor's position, then each tick's start.
+    pub last_x: f64,
+    pub last_y: f64,
+    pub last_z: f64,
 }
 
 impl FallingBlockEntity {
@@ -452,7 +456,21 @@ impl FallingBlockEntity {
         base.set_size(0.98, 0.98);
         base.eye_height = base.height / 2.0;
         base.set_position(x, y, z);
-        Self { base, block, metadata, falling_ticks: 0, dropping: true, hurting_entities: false, fall_hurt_amount: 2.0, max_fall_hurt: 40, broke_anvil: false, random: mc_jvm::JavaRandom::new(0) }
+        Self {
+            base,
+            block,
+            metadata,
+            falling_ticks: 0,
+            dropping: true,
+            hurting_entities: false,
+            fall_hurt_amount: 2.0,
+            max_fall_hurt: 40,
+            broke_anvil: false,
+            random: mc_jvm::JavaRandom::new(0),
+            last_x: x,
+            last_y: y,
+            last_z: z,
+        }
     }
 }
 

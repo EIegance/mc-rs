@@ -149,6 +149,8 @@ pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
         "xporb" => Entity::XpOrb(mc_core::entity::XpOrbEntity::new(x, y, z, s.i("xp", 1), 0)),
         "arrow" => Entity::Arrow(mc_core::entity::ArrowEntity::new(x, y, z, 0)),
         "tnt" => Entity::PrimedTnt(mc_core::entity::PrimedTntEntity::new(x, y, z)),
+        // (x y z: the entity's position, its middle; `block=<id> dmg=<metadata>`)
+        "fallingblock" => Entity::FallingBlock(mc_core::entity::FallingBlockEntity::new(x, y, z, s.i("block", 12), s.i("dmg", 0))),
         "painting" => {
             let name = s.kv.get("motive").map_or("Kebab", |m| m.as_str());
             let motive = mc_core::entity::MOTIVES.iter().position(|m| m.0 == name).unwrap_or_else(|| panic!("painting motive {name}"));
@@ -173,7 +175,7 @@ pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
 /// eyes 0.2 up - looking where the camera does, the tick counter of the oracle's pin.
 pub fn sleeping_player(camera: (f64, f64, f64, f32, f32), bed: (i32, i32, i32)) -> Entity {
     let mut w = World::new(true);
-    let mut p = w.new_server_player("Oracle", (0, 0, 0), 10, 0);
+    let mut p = w.new_server_player("Oracle", (0, 0, 0), 10, 2);
     p.base.set_size(0.2, 0.2);
     p.base.eye_height = 0.2;
     p.base.set_position(camera.0, camera.1, camera.2);
@@ -250,6 +252,11 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
             a.last_yaw = s.f("lyaw", yaw);
         }
         Entity::PrimedTnt(t) => t.fuse = s.i("fuse", 40),
+        Entity::FallingBlock(f) => {
+            f.last_x = s.f64("px", x);
+            f.last_y = s.f64("py", y);
+            f.last_z = s.f64("pz", z);
+        }
         _ => {}
     }
     if let Entity::PathMob(m) = e {
