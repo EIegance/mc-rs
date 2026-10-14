@@ -245,11 +245,17 @@ impl World {
         p.base.first_tick = false;
         // LivingEntity.baseTick
         // (PlayerEntity.isInWall: not while sleeping)
-        if p.living.is_alive(&p.base) && !p.living.sleeping && self.is_in_wall(&p.base, &p.living) {
+        // (the eyes: 1.62 over the feet. The sandbox's body keeps its `y` at the eyes and a height offset of 1.62; a server
+        // player has `y` at the feet and the offset 0 - the same eyes. Adding `getEyeHeight()` to the eyes put them 1.62 too high:
+        // the lintel of a nether portal, 3 blocks over the feet, then suffocated a player standing in it)
+        // (a sleeping server player has the offset 0.2 with `y` still at the feet)
+        let offset = if p.living.sleeping { 0.0 } else { p.base.eye_height as f64 };
+        let eyes = p.base.y - offset + p.living.eye_height(&p.base) as f64;
+        if p.living.is_alive(&p.base) && !p.living.sleeping && self.is_in_wall_eyes(&p.base, eyes) {
             self.player_take_damage(p, PlayerDamage::InWall, 1.0);
         }
         let invulnerable = p.abilities.invulnerable;
-        if p.living.is_alive(&p.base) && self.is_submerged_in_water(&p.base, &p.living) {
+        if p.living.is_alive(&p.base) && self.is_submerged_in_water_eyes(&p.base, eyes) {
             if !invulnerable && !p.living.has_effect(super::effects::WATER_BREATHING) {
                 // updateBreathUnderwater (no respiration, no water breathing): one less per tick; at -20 the air is
                 // reset, 8 bubbles' positions are drawn (3 float differences each) and DROWN 2 hurts
