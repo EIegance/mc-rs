@@ -1,0 +1,12 @@
+# D209: the block outline of a vine on a stone wall: the 1/16 sheet, not the cube
+world=outline
+seed=1
+time=6000
+weather=clear
+wait=200
+x=8.5
+y=5.62
+z=16.0
+yaw=-180.0
+pitch=15.75
+outline=8:4:12

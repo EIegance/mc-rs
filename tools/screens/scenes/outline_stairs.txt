@@ -1,0 +1,12 @@
+# D209: the block outline of stairs: getOutlineShape is the base block's cube
+world=outline
+seed=1
+time=6000
+weather=clear
+wait=200
+x=30.5
+y=5.62
+z=16.0
+yaw=-180.0
+pitch=17.74
+outline=30:4:12

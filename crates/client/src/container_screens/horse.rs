@@ -115,6 +115,7 @@ pub fn render_preview(ctx: &mut Ctx, st: &ContainerState, horse: &mc_core::entit
     let shadow_block = |_: i32, _: i32, _: i32| 0;
     let shadow_brightness = |_: i32, _: i32, _: i32| 0.0f32;
     let vehicle = |_: u64| None;
+    let falling = |_: i32, _: i32, _: i32, _: i32, _: i32| {};
     let view = crate::entity_render::View {
         cam: (0.0, 0.0, 0.0),
         partial: 1.0,
@@ -133,6 +134,7 @@ pub fn render_preview(ctx: &mut Ctx, st: &ContainerState, horse: &mc_core::entit
         display_gui: true,
         vehicle: &vehicle,
         map: &map,
+        falling: &falling,
     };
     crate::entity_render::begin();
     crate::entity_render::render_entity_with(ctx, &e, &view, Some((0.0, 0.0, 0.0)));

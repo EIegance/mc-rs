@@ -199,6 +199,18 @@ pub struct Game {
     scene_entities: Vec<mc_core::entity::Entity>,
     /// A scene with the GUI displayed for the entities' name tags only (`Minecraft.isDisplayGui()`; the HUD stays off).
     pub scene_name_tags: bool,
+    /// A scene with the block outline drawn (`outline=x:y:z`, D209; the HUD stays off).
+    pub scene_outline: bool,
+    /// A scene with the HUD drawn (`hotbar=...`, D209).
+    pub scene_hud: bool,
+    /// `GameRenderer.lightMapDirty` (set by each tick), the pixels it last computed with the options' gamma and the dimension they
+    /// were for, and the torch flicker (`lightMapFlicker`, `lightMapFlickerTotal`, and the second pair `updateLightMap` never reads).
+    lightmap_dirty: bool,
+    lightmap_pixels: [u32; 256],
+    lightmap_key: (u32, i32),
+    flicker: [f32; 4],
+    /// `Math.random()`.
+    math_random: mc_jvm::JavaRandom,
     /// A hand scene (`hand=`): the stack in the hand and the arm's swing progress, pinned (D176).
     scene_hand: Option<crate::worlds::SceneHand>,
     /// The FOV multiplier of the camera entity (`getAdjustedMovementSpeed`: 1.1 flying, as the oracle scenes pin it).
@@ -427,6 +439,13 @@ impl Game {
             hide_gui: false,
             scene_entities: Vec::new(),
             scene_name_tags: false,
+            scene_outline: false,
+            scene_hud: false,
+            lightmap_dirty: true,
+            lightmap_pixels: [0; 256],
+            lightmap_key: (0, 0),
+            flicker: [0.0; 4],
+            math_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             fov_scale: 1.0,
             scene_hand: None,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
@@ -499,6 +518,51 @@ impl Game {
             w.insert_chunk(c.clone());
         }
         self.particles.make_scene(&mut w, &self.colors, self.pos, &sp, &|id, meta| Self::bounds_of(id, meta));
+    }
+
+    /// `outline=x:y:z` (D209): the block outline of the block the camera looks at is drawn (the HUD stays off).
+    pub fn set_scene_outline(&mut self, on: bool) {
+        self.scene_outline = on;
+        if on {
+            self.target = self.raycast();
+        }
+    }
+
+    /// `outlinedump=` (D209): the selection box of every block of the capture's `outline.txt` ("x y z id meta" and the original's
+    /// six doubles as hex) against ours. Prints one line per difference and a summary; the process exits with 3 on a difference.
+    pub fn check_outline_dump(&self, dump: &str) {
+        let (mut n, mut bad) = (0, 0);
+        for line in dump.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() != 11 {
+                continue;
+            }
+            let (x, y, z, id, meta): (i32, i32, i32, i32, i32) = (f[0].parse().unwrap(), f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap());
+            let want: Vec<f64> = f[5..].iter().map(|h| f64::from_bits(u64::from_str_radix(h, 16).unwrap())).collect();
+            n += 1;
+            let got = self.selection_box_at(x, y, z);
+            let here = self.chunk_at(x >> 4, z >> 4).map(|c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15)));
+            if here != Some((id, meta)) {
+                // (the capture's client world and the world the server saved a moment later differ where a random tick ran)
+                println!("outline note: ({x},{y},{z}) the world has {here:?}, the original {id}:{meta}");
+                continue;
+            }
+            // an `updateShape` with no case for the metadata keeps the bounds the block object had (the last block of its class
+            // that was drawn or traced): ladders outside 2..5 and buttons outside 1..4
+            if (id == 65 && !(2..=5).contains(&meta)) || ((id == 77 || id == 143) && !(1..=4).contains(&(meta & 7))) {
+                println!("outline note: ({x},{y},{z}) block {id}:{meta} keeps earlier bounds");
+                continue;
+            }
+            let same = got.is_some_and(|g| g.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()));
+            if !same {
+                bad += 1;
+                println!("outline: ({x},{y},{z}) block {id}:{meta} ours {got:?} original {want:?}");
+            }
+        }
+        println!("outline dump: {n} blocks, {bad} different");
+        if bad > 0 {
+            std::process::exit(3);
+        }
     }
 
     pub fn set_scene_hand(&mut self, hand: Option<crate::worlds::SceneHand>) {
@@ -732,6 +796,55 @@ impl Game {
             let target = self.fog_brightness_target(ctx);
             self.fog_brightness += (target - self.fog_brightness) * 0.1;
             self.render_ticks += 1;
+            self.tick_light_map();
+        }
+    }
+
+    /// `GameRenderer.tickLightMap`: the torch flicker takes a random step (a scene pins it to 0) and the lightmap is dirty.
+    fn tick_light_map(&mut self) {
+        if !self.anim_pinned {
+            let r = &self.math_random;
+            let [mut total, mut total2, mut flicker, mut flicker2] = self.flicker;
+            let step = || (r.next_double() - r.next_double()) * r.next_double() * r.next_double();
+            total = (total as f64 + step()) as f32;
+            total2 = (total2 as f64 + step()) as f32;
+            total = (total as f64 * 0.9) as f32;
+            total2 = (total2 as f64 * 0.9) as f32;
+            flicker += (total - flicker) * 1.0f32;
+            flicker2 += (total2 - flicker2) * 1.0f32;
+            self.flicker = [total, total2, flicker, flicker2];
+        }
+        self.lightmap_dirty = true;
+    }
+
+    /// `GameRenderer.getNightVisionScale(player, tickDelta)` while the player has the effect (id 16): 1 for more than 200 ticks
+    /// left, then a pulse that dips towards 0.4.
+    fn night_vision_scale(&self, partial: f32) -> Option<f32> {
+        let duration = self.player.borrow().effects.iter().find(|e| e.0 == 16)?.2;
+        Some(if duration > 200 { 1.0 } else { 0.7f32 + math_helper::sin((duration as f32 - partial) * std::f32::consts::PI * 0.2f32) * 0.3f32 })
+    }
+
+    /// `hotbar=<id>:<count>:<damage>:<pop>,...` of a viewed scene (D209): the creative HUD with those stacks in the hotbar, each with its
+    /// `popAnimationTime`, slot `selected` chosen.
+    pub fn set_scene_hotbar(&mut self, hotbar: Option<&[(i32, i32, i32, i32)]>, selected: usize) {
+        let Some(h) = hotbar else { return };
+        self.scene_hud = true;
+        self.show_tips = false;
+        let mut p = self.player.borrow_mut();
+        p.creative = true;
+        p.selected = selected;
+        p.item_selected_timer = 0;
+        for i in 0..9 {
+            let (id, count, damage, pop) = h.get(i).copied().unwrap_or((0, 0, 0, 0));
+            p.inv.items[i] = (id > 0).then(|| ItemStack::new(id, count, damage));
+            p.inv.pop[i] = pop;
+        }
+    }
+
+    /// `nightvision=<ticks left>` of a viewed scene: the player has the effect with that duration.
+    pub fn set_scene_night_vision(&mut self, duration: Option<i32>) {
+        if let Some(d) = duration {
+            self.player.borrow_mut().effects = vec![(16, 0, d)];
         }
     }
 
@@ -896,6 +1009,13 @@ impl Game {
                 self.message = None;
             }
             self.player.borrow_mut().gui_tick();
+        }
+        // PlayerEntity.mobTick -> PlayerInventory.tick -> ItemStack.tick: the pop animation of the hotbar's stacks counts down (a server
+        // game does it in tick_remote). Without it a picked-up stack stayed stretched and shaking for good
+        if self.remote.is_none() && !paused && !self.scene_hud {
+            for v in self.player.borrow_mut().inv.pop.iter_mut() {
+                *v = (*v - 1).max(0);
+            }
         }
         ctx.chat.borrow_mut().ticks = self.player.borrow().gui_ticks;
         self.announce_death(ctx);
@@ -2199,7 +2319,13 @@ impl Game {
     /// Ray against the selectable blocks (not air, liquids, fire): voxel walk, then the block's box.
     fn raycast(&mut self) -> Option<Hit> {
         let reach = reach(self.player.borrow().creative);
-        let w = self.world.as_mut()?;
+        let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
+        let chunks = match self.world.as_ref() {
+            Some(w) => w.chunk_map(),
+            None => &self.view_chunks,
+        };
+        let view = crate::block_renderer::ChunkMapView::new(chunks, has_sky);
+        let mut shapes = crate::block_renderer::BlockRenderer::new(&view, &self.atlas, &self.colors, self.fancy, self.ao);
         let o = self.pos;
         let d = {
             let (yaw, pitch) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
@@ -2222,14 +2348,16 @@ impl Game {
         );
         let dbg = std::env::var("MC_SANDBOX_RAYDEBUG").is_ok();
         loop {
-            if (0..256).contains(&y) && w.is_chunk_loaded_at(x >> 4, z >> 4) {
-                let id = w.get_block(x, y, z);
+            if (0..256).contains(&y) && chunks.contains_key(&(x >> 4, z >> 4)) {
+                use crate::block_renderer::BlockView;
+                let id = view.get_block(x, y, z);
                 if dbg {
                     eprintln!("[ray] o {:?} d {:?} voxel {x} {y} {z} id {id}", o, d);
                 }
                 if id != 0 && !(8..=11).contains(&id) && id != 51 && id != 90 {
-                    let meta = w.get_block_metadata(x, y, z);
-                    let b = Self::bounds_of(id, meta);
+                    // (the shape the outline draws: `Block.rayTrace`'s `updateShape` bounds, relative to the cell)
+                    let sb = shapes.selection_box(id, x, y, z);
+                    let b = [sb[0] - x as f64, sb[1] - y as f64, sb[2] - z as f64, sb[3] - x as f64, sb[4] - y as f64, sb[5] - z as f64];
                     // slab method on the block's box
                     let (mut t0, mut t1) = (0.0f64, reach);
                     let mut axis = 0;
@@ -3232,9 +3360,17 @@ impl Game {
         let fov = self.camera_fov(ctx, cam, partial, true);
         // (the hand has its own: 70 degrees, whatever the options and the speed)
         let hand_fov = self.camera_fov(ctx, cam, partial, false);
-        // the lightmap of this frame (the torch flicker is pinned to 0 here)
+        // the lightmap: recomputed once per tick (`lightMapDirty`) with that frame's partial tick for the night vision pulse; a scene
+        // pins the torch flicker to 0
         let env = self.sky_env(partial);
-        self.lightmap.upload(&env.light_map(ctx.options.gamma, 0.0, 0.0, None));
+        let key = (ctx.options.gamma.to_bits(), env.dimension);
+        if self.lightmap_dirty || self.lightmap_key != key {
+            let night_vision = self.night_vision_scale(partial);
+            self.lightmap_pixels = env.light_map(ctx.options.gamma, self.flicker[2], 0.0, night_vision);
+            self.lightmap_key = key;
+            self.lightmap_dirty = false;
+        }
+        self.lightmap.upload(&self.lightmap_pixels);
         if self.world.is_none() {
             // a viewed world does not tick: the smoothed fog brightness sits at its limit
             let b = self.fog_brightness_target(ctx);
@@ -3367,20 +3503,10 @@ impl Game {
             gl::Enable(gl::CULL_FACE);
             gl::Disable(gl::BLEND);
         }
-        if let Some(h) = self.target.filter(|_| !self.hide_gui) {
-            unsafe {
-                gl::Enable(gl::BLEND);
-                gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
-                gl::PushMatrix();
-                gl::Translated(h.x as f64 - cam.0, h.y as f64 - cam.1, h.z as f64 - cam.2);
-            }
-            // the selection box follows the block's own shape (the table's, slabs by metadata)
-            let b = self.bounds_of_target(h);
-            render_world::draw_outline(b.map(|v| v as f32));
-            unsafe {
-                gl::PopMatrix();
-                gl::Disable(gl::BLEND);
-                gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        if let Some(h) = self.target.filter(|_| !self.hide_gui || self.scene_outline) {
+            // `renderBlockOutline`: the box of `updateShape` + `getOutlineShape`, grown by 0.002, minus the camera
+            if let Some(b) = self.selection_box_at(h.x, h.y, h.z) {
+                render_world::draw_outline(b, cam);
             }
         }
         if let Some((pos, stage)) = self.remote.as_ref().map_or(self.mining.crack, |r| r.inter.crack) {
@@ -3526,6 +3652,18 @@ impl Game {
             r = (r as f64 * var14) as f32;
             g = (g as f64 * var14) as f32;
             b = (b as f64 * var14) as f32;
+        }
+        if let Some(scale) = self.night_vision_scale(partial) {
+            let mut var17 = 1.0f32 / r;
+            if var17 > 1.0f32 / g {
+                var17 = 1.0f32 / g;
+            }
+            if var17 > 1.0f32 / b {
+                var17 = 1.0f32 / b;
+            }
+            r = r * (1.0f32 - scale) + r * var17 * scale;
+            g = g * (1.0f32 - scale) + g * var17 * scale;
+            b = b * (1.0f32 - scale) + b * var17 * scale;
         }
         self.fog = [r, g, b];
         unsafe { gl::ClearColor(r, g, b, 0.0) };
@@ -3682,14 +3820,21 @@ impl Game {
         cell * (1.0 - far) + far
     }
 
-    fn bounds_of_target(&self, h: Hit) -> [f64; 6] {
-        // the world is borrowed immutably while drawing: read the block from the chunk directly
-        let (id, meta) = self
-            .world
-            .as_ref()
-            .and_then(|w| w.chunk(h.x >> 4, h.z >> 4))
-            .map_or((1, 0), |c| (c.get_block(h.x & 15, h.y, h.z & 15), c.get_metadata(h.x & 15, h.y, h.z & 15)));
-        Self::bounds_of(id, meta)
+    /// The box `renderBlockOutline` draws for the block at a cell (see `BlockRenderer::selection_box`); None for air.
+    fn selection_box_at(&self, x: i32, y: i32, z: i32) -> Option<[f64; 6]> {
+        use crate::block_renderer::BlockView;
+        let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
+        // the world is borrowed immutably while drawing: read the blocks from the chunk map
+        let chunks = match self.world.as_ref() {
+            Some(w) => w.chunk_map(),
+            None => &self.view_chunks,
+        };
+        let view = crate::block_renderer::ChunkMapView::new(chunks, has_sky);
+        let id = view.get_block(x, y, z);
+        if id <= 0 {
+            return None;
+        }
+        Some(crate::block_renderer::BlockRenderer::new(&view, &self.atlas, &self.colors, self.fancy, self.ao).selection_box(id, x, y, z))
     }
 
     /// The entities: falling blocks as cubes, everything else through `entity_render` (the vanilla renderers and models).
@@ -3753,6 +3898,10 @@ impl Game {
             }
         };
         let map = |id: i32| self.world.as_ref().and_then(|w| w.maps.get(&id));
+        // `FallingBlockRenderer`'s tesselation over the world around the entity
+        let falling = |id: i32, meta: i32, x: i32, y: i32, z: i32| {
+            crate::block_renderer::BlockRenderer::new(&cells, &self.atlas, &self.colors, self.fancy, self.ao).render_falling_block(id, meta, x, y, z);
+        };
         let view = crate::entity_render::View {
             cam,
             partial,
@@ -3771,6 +3920,7 @@ impl Game {
             display_gui: !self.hide_gui || self.scene_name_tags,
             vehicle: &vehicle,
             map: &map,
+            falling: &falling,
         };
         let Some(w) = self.world.as_ref() else {
             // a viewed scene: its frozen entities
@@ -3817,23 +3967,6 @@ impl Game {
             }
             // `WorldRenderer.renderEntities`: the camera's own entity is not drawn in the first person view (the mirror of the body)
             if matches!(e, Entity::Player(_)) && Some(b.id) == self.mirror_id {
-                continue;
-            }
-            if let Entity::FallingBlock(f) = e {
-                let (x, y, z) = (
-                    b.x + b.velocity_x * partial as f64 - cam.0,
-                    b.y + b.velocity_y * partial as f64 - cam.1,
-                    b.z + b.velocity_z * partial as f64 - cam.2,
-                );
-                unsafe {
-                    gl::PushMatrix();
-                    gl::Translated(x, y, z);
-                    gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id());
-                }
-                let level = light(b);
-                render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
-                render_world::draw_block_cube(&self.atlas, &self.colors, f.block, f.metadata, 0.98, false);
-                unsafe { gl::PopMatrix() };
                 continue;
             }
             crate::entity_render::render_entity(ctx, e, &view);
@@ -4180,7 +4313,7 @@ impl Game {
         let pops: Vec<i32> = p.inv.pop[..9].to_vec();
         let pumpkin = p.inv.armor[3].as_ref().is_some_and(|s| s.id == 86);
         // (a viewed scene never changes its selection: no held item's name)
-        let tool = if p.item_selected_timer > 0 && self.world.is_some() { p.selected_name(&ctx.lang).map(|n| (n, p.item_selected_timer)) } else { None };
+        let tool = if p.item_selected_timer > 0 && self.world.is_some() && !self.scene_hud { p.selected_name(&ctx.lang).map(|n| (n, p.item_selected_timer)) } else { None };
         drop(p);
         unsafe { gl::Enable(gl::BLEND) };
         if ctx.options.fancy_graphics {
