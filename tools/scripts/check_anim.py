@@ -42,7 +42,7 @@ def main():
         dump = tmp / "dump"
         dump.mkdir()
         game_dir = tmp / "game"
-        env = dict(os.environ, MC_ATLAS_DUMP=str(dump), MC_SANDBOX_PLAY="anim")
+        env = dict(os.environ, MC_ATLAS_DUMP=str(dump), MC_SANDBOX_PLAY="anim", MC_NO_FOCUS="1")
         subprocess.run([str(CLIENT), "--jar", str(JAR), "--gameDir", str(game_dir), "--open", "new:5", "--no-tips",
                         "--screenshot", str(tmp / "s.png"), "--frames", str(ticks * 3 + 60)], env=env, timeout=240,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

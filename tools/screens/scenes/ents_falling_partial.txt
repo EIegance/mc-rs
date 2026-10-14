@@ -1,0 +1,17 @@
+# D209: falling blocks (the previous position interpolated by the partial tick 0.35): FallingBlockRenderer (tesselateFallingBlock: fixed face shades, the brightness of the entity's cell;
+# an anvil and a dragon egg through their world tesselators), x y z = the entity's middle
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=14
+time=6000
+weather=clear
+wait=200
+partial=0.35
+e1=fallingblock 10.0 6.0 6.5 block=12 dmg=0 px=9.6 py=6.8 pz=6.2
+e2=fallingblock 13.0 6.0 6.5 block=13 dmg=0 px=12.6 py=6.8 pz=6.2
+e3=fallingblock 16.0 6.0 6.5 block=145 dmg=1 px=15.6 py=6.8 pz=6.2
+e4=fallingblock 19.0 6.0 6.5 block=122 dmg=0 px=18.6 py=6.8 pz=6.2

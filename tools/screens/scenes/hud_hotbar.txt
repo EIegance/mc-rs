@@ -1,0 +1,16 @@
+# D209: the creative HUD with a full hotbar whose stacks are mid pop animation (GameGui.renderInventorySlot: scale (1 / f, (f + 1) / 2) about the
+# slot's item with f = 1 + (popAnimationTime - partial) / 5 while that is above 0; the decoration is not scaled), partial 0.1
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=8.0
+yaw=0
+pitch=-10
+time=6000
+weather=clear
+wait=200
+partial=0.1
+opt.fancyGraphics=false
+hotbar=1:1:0:5,5:32:0:4,276:1:0:3,4:64:0:2,260:9:0:1,50:2:0:0,257:1:100:5,20:1:0:3,280:5:0:4
+hotbarsel=2

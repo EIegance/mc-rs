@@ -626,6 +626,11 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
 
     pub(super) fn tesselate_anvil(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
         let metadata = self.world.get_metadata(x, y, z);
+        self.tesselate_anvil_meta(id, x, y, z, metadata)
+    }
+
+    /// `tesselateAnvil(block, x, y, z, metadata)` (a falling anvil gives its own metadata).
+    pub(super) fn tesselate_anvil_meta(&mut self, id: i32, x: i32, y: i32, z: i32, metadata: i32) -> bool {
         let l = self.light_color(x, y, z);
         self.tess.brightness(l);
         let var7 = 1.0f32;
