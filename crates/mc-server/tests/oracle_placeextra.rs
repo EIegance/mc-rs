@@ -45,6 +45,8 @@ fn placeextra_matches_oracle() {
             assert_eq!(w.get_block(px + 6, py, pz + 5), 25, "a note block on the south side of stairs");
             assert_eq!(w.get_block(px + 3, py, pz + 4), 84, "a jukebox on the west side of a stone");
             assert_eq!(w.get_block(px, py - 1, pz + 4), 1, "a spawner on the stone floor: refused");
+            assert_eq!(w.get_block(px + 7, py, pz + 1), 0, "the flower on the stone is gone (the original's state)");
+            assert_eq!(w.get_block(px + 7, py + 1, pz + 1), 0, "a fence gate with no solid support below: refused");
         }
     });
 }

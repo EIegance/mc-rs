@@ -37,6 +37,8 @@ final class ScenarioPlaceextra extends StageBase {
             put(c, px + 2, py, pz + 4, 85, 0);
             put(c, px + 4, py, pz + 4, 1, 0);
             put(c, px + 6, py, pz + 4, 53, 0);
+            // a flower on the floor: no solid support for a gate on its top
+            put(c, px + 7, py, pz + 1, 37, 0);
             buildPlan();
             selectSlot(c, 0);
         }
@@ -98,5 +100,7 @@ final class ScenarioPlaceextra extends StageBase {
         add(52, 0, px, py, pz + 4, 0, 0.5F, none);
         add(116, 0, px + 6, py, pz + 4, 1, 0.5F, none);
         add(107, 0, px + 4, py, pz + 4, 1, 0.5F, 0.0F);
+        // a gate on a flower: the flower is not a solid support, nothing is placed
+        add(107, 0, px + 7, py, pz + 1, 1, 0.5F, 0.0F);
     }
 }
