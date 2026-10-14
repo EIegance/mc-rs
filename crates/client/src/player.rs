@@ -496,6 +496,62 @@ pub fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
 mod tests {
     use super::*;
 
+    /// A server game: a click runs on the client's own copy of the menu and goes out as a packet with the item it returned and
+    /// the next interaction id of that menu; the player's own menu and an open container count separately; the close names the
+    /// open window.
+    #[test]
+    fn clicks_go_out_with_their_interaction_ids() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.net = true;
+        p.inv = PlayerInventory::default();
+        p.inv.items[0] = Some(ItemStack::new(4, 10, 0));
+        p.click_player_menu(36, 0, 0);
+        p.click_player_menu(9, 0, 0);
+        let mut o = OpenContainer::new(MenuKind::CraftingTable(0, 0, 0), "container.crafting");
+        o.network_id = 7;
+        p.open = Some(o);
+        p.click_open_menu(10, 0, 0);
+        p.net_close();
+        let out: Vec<String> = p
+            .net_out
+            .iter()
+            .map(|o| match o {
+                NetOut::Click { window, slot, action, item, id, .. } => format!("click w{window} s{slot} m{action} #{id} {:?}", item.as_ref().map(|s| (s.id, s.size))),
+                NetOut::Close(w) => format!("close w{w}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        // (`onClickSlot` returns the stack of the clicked slot as it was: what the packet carries)
+        assert_eq!(out, ["click w0 s36 m0 #1 Some((4, 10))", "click w0 s9 m0 #2 None", "click w7 s10 m0 #1 Some((4, 10))", "close w7"]);
+        // the local copy did what the clicks do: the stack went to slot 9, and the click in the open window picked it up again
+        assert_eq!(p.inv.cursor.as_ref().map(|s| s.size), Some(10));
+    }
+
+    /// A server game's enchanting table menu does not work out the costs itself (the server sends them).
+    #[test]
+    fn a_client_menu_leaves_the_enchanting_costs_to_the_server() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.net = true;
+        p.inv = PlayerInventory::default();
+        p.inv.items[0] = Some(ItemStack::new(276, 1, 0));
+        let mut o = OpenContainer::new(MenuKind::Enchant(0, 0, 0), "container.enchant");
+        o.menu.client = true;
+        p.open = Some(o);
+        // shift click the sword (hotbar slot 0, slot 28 of the window) into the table: no costs of its own
+        p.click_open_menu(28, 0, 1);
+        assert!(p.open.as_ref().unwrap().menu.grid[0].is_some());
+        assert_eq!(p.open.as_ref().unwrap().menu.enchant.costs, [0, 0, 0]);
+        // the server's costs arrive: a button the check accepts goes out, one it refuses does not
+        p.open.as_mut().unwrap().menu.enchant.costs = [5, 0, 0];
+        p.xp_level = 6;
+        p.click_open_menu_button(0);
+        p.click_open_menu_button(1);
+        let buttons: Vec<i32> = p.net_out.iter().filter_map(|o| if let NetOut::Button { button, .. } = o { Some(*button) } else { None }).collect();
+        assert_eq!(buttons, [0]);
+    }
+
     /// An enchanting table menu: a sword shift-clicked into the slot gets costs, a button click enchants it and takes the
     /// levels (applied to the body by the game later), the costs are gone afterwards.
     #[test]

@@ -311,6 +311,9 @@ def main() -> int:
         need(f"[CHAT] <{NAME}> {LINE}" in ctext, "client log: the chat echo from the server")
         need("summary:" in ctext and "chunks=" in ctext, "client log: the world summary")
         need(server.left(stext), "server log: the client left")
+        if a.server == "original":
+            # the goodbye of a client that leaves (`Quitting`), which the original server logs as the reason of the lost connection
+            need(f"{NAME} lost connection: disconnect.quitting" in stext, "server log: the client's goodbye was read (disconnect.quitting)")
         # a refused or kicked client shows the server's reason
         need("kicked: You logged in from another location" in ktext + k1text, "a McKick client log: the server's reason for the second login")
         if a.server == "original":

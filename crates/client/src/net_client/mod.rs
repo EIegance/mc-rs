@@ -698,6 +698,7 @@ impl Remote {
     /// Leaves as `Minecraft.stopWorld` / `ClientNetworkHandler.disconnect` does: the quit packet, then the socket closes.
     pub fn disconnect(&mut self) {
         if self.phase != Phase::Closed {
+            eprintln!("[net] leaving: Quitting");
             // ClientWorld.disconnect: `new DisconnectPacket("Quitting")`
             self.conn.send(&Disconnect { reason: JString::from("Quitting") });
             self.conn.finish();
