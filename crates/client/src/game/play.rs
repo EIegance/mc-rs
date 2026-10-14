@@ -80,12 +80,48 @@ impl Game {
             "fly" => self.play_fly(arg),
             "anim" => self.play_anim(),
             "tnt" => self.play_tnt(),
+            "pause" => self.play_pause(arg),
             _ => {
                 if self.age == 20 {
                     eprintln!("[play] unknown mode {mode}");
                 }
             }
         }
+    }
+
+    /// `pause:inv|menu|chat` (D206): the body is put 6 blocks up and falls; at tick 24 the inventory, the game menu or the chat opens.
+    /// With `MC_SANDBOX_PROBE=1` (`play_probe`) the body's height and the world's time are printed every 5 ticks: the inventory and the
+    /// chat leave them running, the game menu stops them (and the view).
+    fn play_pause(&mut self, arg: &str) {
+        match self.age {
+            20 => {
+                if self.play_setup(0.0).is_none() {
+                    return;
+                }
+                self.pos.1 += 6.0;
+                self.prev = self.pos;
+                self.sync_body();
+            }
+            24 => match arg {
+                "menu" => self.open_menu_request = true,
+                _ => self.open_inventory_request = true,
+            },
+            _ => {}
+        }
+    }
+
+    /// `MC_SANDBOX_PROBE=1`: one `[probe]` line every 5 ticks from tick 20, whatever screen is open (the scripted modes only run
+    /// while none is).
+    pub(super) fn play_probe(&mut self, paused: bool) {
+        if self.age < 20 || self.age % 5 != 0 {
+            return;
+        }
+        let (time, day) = self.world.as_ref().map_or((0, 0), |w| (w.time, w.day_time));
+        let (y, vy, sleeping, st) = self.body.as_ref().map_or((0.0, 0.0, false, 0), |b| (b.base.y, b.base.velocity_y, b.living.sleeping, b.sleeping_time));
+        eprintln!(
+            "[probe] age {} paused {paused} y {y:.4} vy {vy:.4} time {time} day {day} sleeping {sleeping} sleep_ticks {st} render_ticks {} camera_y {:.4}",
+            self.age, self.render_ticks, self.pos.1
+        );
     }
 
     /// The summary line of what the last click changed: the block's id and metadata, a screen, the message line.

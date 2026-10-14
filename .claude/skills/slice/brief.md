@@ -30,6 +30,7 @@ ticks>, `compare_estates` every tick.
 These are defaults, not limits. Pick the setup the scenario needs: natural terrain, lava, mobs, death and respawn, or long walks are all fine when they are what you are testing. Then make sure the rest of the world can't interfere.
 - **Control the world.** Every server under test gets the same fresh, deterministic world each run. The default is a flat world built with `tools/screens/build_world.py`, covering everything the client can load ((2 x view distance + 1)^2 chunks, or a small `view-distance` plus a FLAT level.dat). Use a fixed seed for natural terrain. Keep hazards out unless the test is about them.
 - **Script the actions.** Use fixed coordinates, facings and walking paths, not positions found by searching. Walking is wanted coverage.
+- **Frame rate.** Rust client runs in tests set MC_BG_FPS=30 (screens/scenes are exempt).
 - **Make it robust.** Give each check a hard timeout that fits it (about 60-90 s for a short interaction, longer for a long run). Kill what the check started in a `finally`. Do not retry in a loop. Detect unexpected death, stuck screens or unreachable targets and fail fast with the reason. Those are harness or setup failures, not divergences. A death you are testing is a result, not an abort.
 
 ## Files you own

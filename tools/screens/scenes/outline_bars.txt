@@ -1,0 +1,12 @@
+# D209: the block outline of the corner of three iron bars: arms to the west and south
+world=outline
+seed=1
+time=6000
+weather=clear
+wait=200
+x=23.5
+y=5.62
+z=16.0
+yaw=-180.0
+pitch=17.74
+outline=23:4:12

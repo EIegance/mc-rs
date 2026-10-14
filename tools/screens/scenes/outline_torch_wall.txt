@@ -1,0 +1,12 @@
+# D209: the block outline of a wall torch (against the stone to the north)
+world=outline
+seed=1
+time=6000
+weather=clear
+wait=200
+x=16.5
+y=5.62
+z=16.0
+yaw=-180.0
+pitch=16.22
+outline=16:4:12

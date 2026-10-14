@@ -25,7 +25,7 @@ def main():
     shutil.rmtree(game, ignore_errors=True)
     game.mkdir(parents=True)
     shot = game / "torch.png"
-    env = dict(os.environ, MC_SANDBOX_PLAY="torch")
+    env = dict(os.environ, MC_SANDBOX_PLAY="torch", MC_NO_FOCUS="1")
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--open", "new:42", "--screenshot", str(shot), "--frames", "300", "--no-tips"]
     out = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=600)
     lines = [l for l in (out.stdout + out.stderr).splitlines() if l.startswith("[torch]")]

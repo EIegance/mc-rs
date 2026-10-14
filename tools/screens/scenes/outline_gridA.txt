@@ -1,0 +1,12 @@
+# D209: the selection box of every block in 0,4,40,40,4,200 against the original's (outline.txt); the picture is not compared
+world=outline
+seed=1
+time=6000
+weather=clear
+wait=200
+x=16.0
+y=6.0
+z=130.0
+yaw=0
+pitch=45
+outlinedump=0,4,40,40,4,200

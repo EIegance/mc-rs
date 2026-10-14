@@ -10,6 +10,24 @@ use crate::block_render_table::ATLAS_SPRITES;
 use render_gl::{gl, Image, Texture};
 use std::collections::HashMap;
 
+/// FNV-1a for the sprite names (`Atlas::sprite` hashes a name per face meshed; only lookups, never iterated).
+#[derive(Default)]
+pub struct NameHasher(u64);
+
+impl std::hash::Hasher for NameHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 { 0xcbf2_9ce4_8422_2325 } else { self.0 };
+        for &b in bytes {
+            h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = h;
+    }
+}
+
 /// A stitched sprite: its place in the atlas, its texture coordinates and its frames (ARGB, `width * height`).
 #[derive(Clone, Debug)]
 pub struct Sprite {
@@ -369,7 +387,7 @@ pub struct Atlas {
     pub width: i32,
     pub height: i32,
     pub sprites: Vec<Sprite>,
-    index: HashMap<String, usize>,
+    index: HashMap<String, usize, std::hash::BuildHasherDefault<NameHasher>>,
     missing: usize,
 }
 

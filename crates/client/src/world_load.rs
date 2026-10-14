@@ -69,11 +69,12 @@ pub fn start(
                 WorldStart::Scene(spec) => load(&spec.dir, "scene", &tx, Some(&spec)),
             };
             if let Ok(w) = &mut result {
-                stage(&tx, "Preparing terrain");
-                w.meshes = crate::frame_log::timed("compile_all", || match &w.world {
-                    Some(world) => crate::render_world::compile_all(world.0.chunk_map(), &atlas, &colors, fancy, ao, world.0.has_sky_light),
-                    None => crate::render_world::compile_all(&w.chunks, &atlas, &colors, fancy, ao, w.sky.dimension != -1 && w.sky.dimension != 1),
-                });
+                // a viewed world (a scene: nothing ticks, the picture is taken at once) is meshed whole here; a live
+                // world's sections start dirty and are compiled frame by frame in the game (`Game::new`), as vanilla's
+                if w.world.is_none() {
+                    stage(&tx, "Preparing terrain");
+                    w.meshes = crate::frame_log::timed("compile_all", || crate::render_world::compile_all(&w.chunks, &atlas, &colors, fancy, ao, w.sky.dimension != -1 && w.sky.dimension != 1));
+                }
                 w.atlas = Some(atlas.clone());
                 w.ao = ao;
                 w.colors = Some(colors.clone());
@@ -99,6 +100,35 @@ fn ground(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, x: i32, z: i32) -> i32 {
         }
     }
     64
+}
+
+/// `compression::zlib_compress` of every buffer, on up to 8 threads; the results in the input order.
+fn compress_all(raws: &[((i32, i32), Vec<u8>)]) -> Vec<Vec<u8>> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(raws.len().max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut out: Vec<Vec<u8>> = vec![Vec::new(); raws.len()];
+    let parts: Vec<Vec<(usize, Vec<u8>)>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let next = &next;
+                s.spawn(move || {
+                    let mut done = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= raws.len() {
+                            return done;
+                        }
+                        done.push((i, mc_core::compression::zlib_compress(&raws[i].1)));
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("a compression thread")).collect()
+    });
+    for (i, d) in parts.into_iter().flatten() {
+        out[i] = d;
+    }
+    out
 }
 
 fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Result<LoadedWorld, String> {
@@ -148,22 +178,27 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     let order = world.source.as_ref().map(|s| s.load_order.clone()).unwrap_or_default();
     let ticks: Vec<_> = world.scheduled_ticks().copied().collect();
     let mut regions: BTreeMap<(i32, i32), RegionFile<MemFile>> = BTreeMap::new();
-    let mut chunks = mc_core::pos_hash::ChunkMap::default();
     let secs = (now / 1000) as i32;
+    let mut raws: Vec<((i32, i32), Vec<u8>)> = Vec::with_capacity(order.len());
     for &(cx, cz) in &order {
         let Some(chunk) = world.chunk(cx, cz) else { continue };
         let level = chunk.write_nbt(world.time, world.has_sky_light, &ticks);
         let mut root = NbtCompound::new();
         root.put("Level", Nbt::Compound(level));
         let raw = nbt::write(&NamedCompound { name: JString::new(), compound: root }).map_err(|e| format!("{e:?}"))?;
+        raws.push(((cx, cz), raw));
+    }
+    // `write_chunk_nbt` is `write_chunk(zlib_compress(raw))` (the local coordinates are never outside the region):
+    // each chunk's zlib stream depends on its bytes alone, so they are compressed side by side and stored in order
+    let packed = compress_all(&raws);
+    for (((cx, cz), _), data) in raws.iter().zip(packed) {
         let region = match regions.entry((cx >> 5, cz >> 5)) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => e.insert(
                 RegionFile::open(MemFile::new(Vec::new()), Box::new(move || secs)).map_err(|e| format!("{e:?}"))?,
             ),
         };
-        region.write_chunk_nbt(cx & 31, cz & 31, &raw).map_err(|e| format!("{e:?}"))?;
-        chunks.insert((cx, cz), chunk.clone());
+        region.write_chunk(cx & 31, cz & 31, &data).map_err(|e| format!("{e:?}"))?;
     }
     for ((rx, rz), region) in regions {
         let path = dir.join("region").join(format!("r.{rx}.{rz}.mca"));
@@ -183,7 +218,7 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     };
     std::fs::write(dir.join("level.dat"), level.to_bytes()).map_err(|e| e.to_string())?;
     let (sx, _, sz) = started.spawn;
-    let feet = ground(&chunks, sx, sz);
+    let feet = ground(world.chunk_map(), sx, sz);
     // live play: vanilla's unseeded Randoms (Item.random, dispensers, enchanting tables) from the clock
     let mut live = started.world;
     live.seed_unpinned(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1));

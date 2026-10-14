@@ -1,0 +1,12 @@
+# D209: the block outline of a cake with two bites
+world=outline
+seed=1
+time=6000
+weather=clear
+wait=200
+x=26.5
+y=5.62
+z=16.0
+yaw=-178.36
+pitch=22.07
+outline=26:4:12
