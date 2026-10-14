@@ -1,0 +1,336 @@
+//! `ClientPlayerInteractionManager` for a multiplayer game: the mining state machine (`startMiningBlock`, `tickBlockMining`,
+//! `stopMiningBlock`) that sends the dig packets (14) as vanilla does, the client's own removal of a finished block, the
+//! use packets (15) and the slot the server must know (16). Placing a block is the server's: the block appears with its update.
+
+use super::chunks;
+use super::Remote;
+use mc_core::entity::PlayerEntity;
+use mc_core::item::ItemStack;
+use mc_core::world::World;
+
+/// `SwordItem` ids: a creative player cannot break blocks with a sword in hand.
+const SWORDS: [i32; 5] = [267, 268, 272, 276, 283];
+
+pub struct Interaction {
+    target: (i32, i32, i32),
+    tool: Option<ItemStack>,
+    progress: f32,
+    cooldown: i32,
+    mining: bool,
+    /// `selectedHotbarSlot`: the slot the server was told.
+    selected: i32,
+    /// The block with a crack overlay and its stage (0..=9).
+    pub crack: Option<((i32, i32, i32), i32)>,
+}
+
+impl Default for Interaction {
+    fn default() -> Self {
+        Self { target: (-1, -1, -1), tool: None, progress: 0.0, cooldown: 0, mining: false, selected: 0, crack: None }
+    }
+}
+
+fn face_offset(face: usize) -> (i32, i32, i32) {
+    [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)][face.min(5)]
+}
+
+impl Interaction {
+    fn set_crack(&mut self, pos: (i32, i32, i32), stage: i32) {
+        self.crack = (0..10).contains(&stage).then_some((pos, stage));
+    }
+
+    fn stage(&self) -> i32 {
+        (self.progress * 10.0f32) as i32 - 1
+    }
+
+    /// `updateSelectedHotbarSlot`.
+    pub fn update_slot(&mut self, net: &mut Remote, slot: i32) {
+        if slot != self.selected {
+            self.selected = slot;
+            net.send_slot(slot);
+        }
+    }
+
+    fn held(b: &PlayerEntity) -> Option<&ItemStack> {
+        b.inventory.items.get(b.selected_slot as usize).and_then(|s| s.as_ref())
+    }
+
+    /// `isMiningBlock(x, y, z)`: the same block with the same tool in hand.
+    fn is_mining_at(&self, b: &PlayerEntity, x: i32, y: i32, z: i32) -> bool {
+        let now = Self::held(b);
+        let same = match (&self.tool, now) {
+            (None, None) => true,
+            (Some(t), Some(n)) => n.id == t.id && crate::player::same_tag(n, t) && (n.max_damage() > 0 || n.metadata == t.metadata),
+            _ => false,
+        };
+        (x, y, z) == self.target && same
+    }
+
+    /// `World.extinguishFire(player, x, y, z, face)`.
+    fn extinguish_fire(world: &mut World, x: i32, y: i32, z: i32, face: usize) -> bool {
+        let (dx, dy, dz) = face_offset(face);
+        let (fx, fy, fz) = (x + dx, y + dy, z + dz);
+        if world.chunk(fx >> 4, fz >> 4).is_some_and(|c| c.get_block(fx & 15, fy, fz & 15) == 51) {
+            chunks::set_block(world, fx, fy, fz, 0, 0);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `finishMiningBlock`: the block goes at once on this side (the server confirms with its own update).
+    fn finish(&mut self, world: &mut World, b: &PlayerEntity, creative: bool, x: i32, y: i32, z: i32) -> bool {
+        if creative && Self::held(b).is_some_and(|s| SWORDS.contains(&s.id)) {
+            return false;
+        }
+        let id = world.chunk(x >> 4, z >> 4).map_or(0, |c| c.get_block(x & 15, y, z & 15));
+        if id == 0 {
+            return false;
+        }
+        chunks::set_block(world, x, y, z, 0, 0);
+        self.target.1 = -1;
+        true
+    }
+
+    /// `startMiningBlock(x, y, z, face)` (the click).
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(&mut self, net: &mut Remote, world: &mut World, b: &PlayerEntity, creative: bool, x: i32, y: i32, z: i32, face: usize) {
+        if creative {
+            net.send_dig(0, x, y, z, face as i32);
+            if !Self::extinguish_fire(world, x, y, z, face) {
+                self.finish(world, b, creative, x, y, z);
+            }
+            self.cooldown = 5;
+        } else if !self.mining || !self.is_mining_at(b, x, y, z) {
+            if self.mining {
+                net.send_dig(1, self.target.0, self.target.1, self.target.2, face as i32);
+            }
+            net.send_dig(0, x, y, z, face as i32);
+            let id = world.chunk(x >> 4, z >> 4).map_or(0, |c| c.get_block(x & 15, y, z & 15));
+            if id > 0 && world.player_mining_speed(b, x, y, z) >= 1.0 {
+                self.finish(world, b, creative, x, y, z);
+            } else {
+                self.mining = true;
+                self.target = (x, y, z);
+                self.tool = Self::held(b).cloned();
+                self.progress = 0.0;
+                let stage = self.stage();
+                self.set_crack((x, y, z), stage);
+            }
+        }
+    }
+
+    /// `stopMiningBlock()`.
+    pub fn stop(&mut self, net: &mut Remote) {
+        if self.mining {
+            net.send_dig(1, self.target.0, self.target.1, self.target.2, -1);
+        }
+        self.mining = false;
+        self.progress = 0.0;
+        self.crack = None;
+    }
+
+    /// `tickBlockMining(x, y, z, face)`: one tick with the button down on a block.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick(&mut self, net: &mut Remote, world: &mut World, b: &PlayerEntity, creative: bool, x: i32, y: i32, z: i32, face: usize) {
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+        } else if creative {
+            self.cooldown = 5;
+            net.send_dig(0, x, y, z, face as i32);
+            if !Self::extinguish_fire(world, x, y, z, face) {
+                self.finish(world, b, creative, x, y, z);
+            }
+        } else if self.is_mining_at(b, x, y, z) {
+            let id = world.chunk(x >> 4, z >> 4).map_or(0, |c| c.get_block(x & 15, y, z & 15));
+            if id == 0 {
+                self.mining = false;
+                return;
+            }
+            self.progress += world.player_mining_speed(b, x, y, z);
+            if self.progress >= 1.0 {
+                self.mining = false;
+                net.send_dig(2, x, y, z, face as i32);
+                self.finish(world, b, creative, x, y, z);
+                self.progress = 0.0;
+                self.cooldown = 5;
+            }
+            let (t, stage) = (self.target, self.stage());
+            self.set_crack(t, stage);
+        } else {
+            self.start(net, world, b, creative, x, y, z, face);
+        }
+    }
+
+    /// `useBlock`: the click on a block face (what the server places or opens), with the held stack.
+    #[allow(clippy::too_many_arguments)]
+    pub fn use_block(&mut self, net: &mut Remote, slot: i32, held: &Option<ItemStack>, x: i32, y: i32, z: i32, face: usize, cursor: (f32, f32, f32)) {
+        self.update_slot(net, slot);
+        net.send_use(x, y, z, face as i32, held, cursor);
+    }
+
+    /// `useItem`: the item used in the air (`-1, -1, -1`, face 255).
+    pub fn use_item(&mut self, net: &mut Remote, slot: i32, held: &Option<ItemStack>) {
+        self.update_slot(net, slot);
+        net.send_use(-1, -1, -1, 255, held, (0.0, 0.0, 0.0));
+    }
+
+    /// `stopUsingHand`: the button released while an item is used (food, a bow).
+    pub fn stop_using(&mut self, net: &mut Remote, slot: i32) {
+        self.update_slot(net, slot);
+        net.send_dig(5, 0, 0, 0, 255);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net_client::{conn::Connection, Settings};
+    use mc_core::chunk::Chunk;
+    use mc_net::In;
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    /// A `Remote` over a loopback socket and the server's end of it.
+    fn remote() -> (Remote, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conn = Connection::open("127.0.0.1", port).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let settings = Settings { language: "en_US".into(), view_distance: 8, chat_visibility: 0, chat_colors: true, difficulty: 1, show_cape: true };
+        (Remote::new(conn, "127.0.0.1", port as i32, "tester", settings), peer)
+    }
+
+    /// The packets the server's end received: `id: fields` (`Packet.dump`), the handshake first.
+    fn received(net: &mut Remote, peer: &mut TcpStream) -> Vec<String> {
+        net.flush();
+        let mut bytes = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match peer.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                Err(_) => break,
+            }
+        }
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            let id = bytes[at];
+            let mut p = mc_net::create(id).expect("a known packet");
+            let mut r = In::new(&bytes[at + 1..]);
+            p.read(&mut r).expect("a whole packet");
+            let used = bytes.len() - at - 1 - r.remaining();
+            out.push(format!("{id}: {}", p.dump()));
+            at += 1 + used;
+        }
+        out
+    }
+
+    /// A stone floor (y 0..=63) with leaves on top at (8, 64, 8) and a player standing next to it.
+    fn setup() -> (World, PlayerEntity) {
+        let mut w = World::new(true);
+        let mut blocks = vec![0u8; 16 * 16 * 128];
+        for bx in 0..16 {
+            for bz in 0..16 {
+                for y in 0..64 {
+                    blocks[bx << 11 | bz << 7 | y] = 1;
+                }
+            }
+        }
+        blocks[8 << 11 | 8 << 7 | 64] = 18;
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+            }
+        }
+        let mut b = w.new_server_player("t", (6, 64, 8), 0, 0);
+        b.base.eye_height = 1.62;
+        b.living.sends_sounds = false;
+        b.base.on_ground = true;
+        b.base.x = 6.5;
+        b.base.y = 64.0 + 1.62;
+        b.base.z = 8.5;
+        (w, b)
+    }
+
+    #[test]
+    fn a_creative_click_sends_the_dig_and_removes_the_block_here() {
+        let (mut net, mut peer) = remote();
+        let (mut w, b) = setup();
+        let mut inter = Interaction::default();
+        inter.start(&mut net, &mut w, &b, true, 8, 64, 8, 4);
+        let got = received(&mut net, &mut peer);
+        assert!(got[0].starts_with("2:"), "the handshake first: {got:?}");
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[1] == "14: x=8;y=64;z=8;face=4;action=0;", "{got:?}");
+        assert_eq!(w.get_block(8, 64, 8), 0, "the block goes at once on this side");
+    }
+
+    #[test]
+    fn a_survival_dig_sends_start_then_finish_when_the_progress_is_full() {
+        let (mut net, mut peer) = remote();
+        let (mut w, b) = setup();
+        let mut inter = Interaction::default();
+        inter.start(&mut net, &mut w, &b, false, 8, 64, 8, 4);
+        let mut ticks = 0;
+        while w.get_block(8, 64, 8) != 0 {
+            ticks += 1;
+            assert!(ticks < 200, "never broke");
+            inter.tick(&mut net, &mut w, &b, false, 8, 64, 8, 4);
+        }
+        let got = received(&mut net, &mut peer);
+        let digs: Vec<&String> = got.iter().filter(|g| g.starts_with("14: ")).collect();
+        assert_eq!(digs.len(), 2, "{got:?}");
+        assert_eq!(digs[0], "14: x=8;y=64;z=8;face=4;action=0;");
+        assert_eq!(digs[1], "14: x=8;y=64;z=8;face=4;action=2;");
+    }
+
+    #[test]
+    fn letting_go_aborts_the_dig_on_the_server() {
+        let (mut net, mut peer) = remote();
+        let (mut w, b) = setup();
+        let mut inter = Interaction::default();
+        inter.start(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        inter.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        inter.stop(&mut net);
+        let got = received(&mut net, &mut peer);
+        let digs: Vec<&String> = got.iter().filter(|g| g.starts_with("14: ")).collect();
+        assert_eq!(digs.len(), 2, "{got:?}");
+        assert_eq!(digs[0], "14: x=8;y=63;z=8;face=1;action=0;");
+        // (the abort carries face -1, an unsigned byte on the wire: `stopMiningBlock`)
+        assert_eq!(digs[1], "14: x=8;y=63;z=8;face=255;action=1;");
+    }
+
+    #[test]
+    fn placing_sends_the_slot_then_the_use_with_the_stack_and_the_cursor() {
+        let (mut net, mut peer) = remote();
+        let mut inter = Interaction::default();
+        let held = Some(ItemStack::new(4, 12, 0));
+        inter.use_block(&mut net, 3, &held, 8, 63, 8, 1, (0.25, 1.0, 0.75));
+        // the same slot again: no second slot packet
+        inter.use_block(&mut net, 3, &held, 8, 63, 8, 1, (0.25, 1.0, 0.75));
+        let got = received(&mut net, &mut peer);
+        let after: Vec<&String> = got.iter().skip(1).collect();
+        assert_eq!(after.len(), 3, "{got:?}");
+        assert_eq!(after[0], "16: slot=3;");
+        // the block clicked, the stack held (id 4, 12 of it, damage 0) and where on the face (0.25, 1.0, 0.75 as float bits)
+        assert_eq!(after[1], "15: x=8;y=63;z=8;face=1;itemInHand=item(4,12,0,-);faceX=f3e800000;faceY=f3f800000;faceZ=f3f400000;");
+        assert_eq!(after[2], after[1]);
+    }
+
+    #[test]
+    fn an_item_used_in_the_air_is_the_minus_one_position_and_face_255() {
+        let (mut net, mut peer) = remote();
+        let mut inter = Interaction::default();
+        inter.use_item(&mut net, 0, &Some(ItemStack::new(261, 1, 0)));
+        let got = received(&mut net, &mut peer);
+        let u = got.iter().find(|g| g.starts_with("15: ")).expect("the use");
+        // (-1, -1, -1 and face 255: the y goes out as an unsigned byte)
+        assert_eq!(u, "15: x=-1;y=255;z=-1;face=255;itemInHand=item(261,1,0,-);faceX=f00000000;faceY=f00000000;faceZ=f00000000;");
+        inter.stop_using(&mut net, 0);
+        let got = received(&mut net, &mut peer);
+        assert!(got.iter().any(|g| g == "14: x=0;y=0;z=0;face=255;action=5;"), "{got:?}");
+    }
+}

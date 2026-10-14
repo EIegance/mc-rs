@@ -13,6 +13,10 @@ path = "src/main.rs"
 render-gl = { version = "0.1.0", path = "../render-gl" }
 mc-jvm = { version = "0.1.0", path = "../mc-jvm" }
 mc-core = { version = "0.1.0", path = "../mc-core" }
+mc-net = { version = "0.1.0", path = "../mc-net" }
+aes = "0.8"
+rsa = "0.9"
+rand = "0.8"
 winit = "0.30.13"
 glutin = "0.32.3"
 glutin-winit = "0.5.0"
@@ -24,4 +28,5 @@ lewton = "0.10.2"
 zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+mc-server = { version = "0.1.0", path = "../mc-server" }
 tempfile = "3.27.0"

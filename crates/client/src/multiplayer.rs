@@ -1,8 +1,8 @@
 //! `MultiplayerScreen` with servers.dat (`ServerList`), `AddServerScreen` (add / edit) and `DirectConnectScreen`.
-//! Not ported: pinging servers, LAN discovery and connecting (joining opens a "not ported" note).
+//! Not ported: pinging servers and LAN discovery. Joining opens `ConnectScreen` (`connect.rs`).
 
 use crate::gui::{self, Button};
-use crate::screen::{render_background, Action, Base, ConfirmScreen, MessageScreen, Screen};
+use crate::screen::{render_background, Action, Base, ConfirmScreen, Screen};
 use crate::widgets::{ListWidget, TextField};
 use crate::Ctx;
 use mc_core::nbt::{self, NamedCompound, Nbt, NbtCompound, NbtList};
@@ -109,8 +109,9 @@ impl MultiplayerScreen {
         self.servers.len() + 1
     }
 
-    fn connect(&self, ctx: &Ctx) -> Action {
-        Action::Open(Box::new(MessageScreen::not_ported(ctx, "connect.connecting", "Joining a server")))
+    /// `connectToServer(server)`: `new ConnectScreen(this, minecraft, server)`.
+    fn connect(&self, _ctx: &Ctx, address: &str) -> Action {
+        Action::Connect(address.to_string())
     }
 
     fn button_clicked(&mut self, ctx: &mut Ctx, id: i32) -> Action {
@@ -132,7 +133,8 @@ impl MultiplayerScreen {
             }
             1 => {
                 if (self.selected as usize) < self.servers.len() {
-                    return self.connect(ctx);
+                    let ip = self.servers[self.selected as usize].ip.clone();
+                    return self.connect(ctx, &ip);
                 }
             }
             4 => {
@@ -214,7 +216,7 @@ impl Screen for MultiplayerScreen {
                 self.base.button(7).active = own;
                 self.base.button(2).active = own;
                 if double && join {
-                    ctx.pending = Some(self.connect(ctx));
+                    ctx.pending = Some(self.connect(ctx, &self.servers[i].ip));
                 } else if own && ctx.shift && prev >= 0 && (prev as usize) < self.servers.len() {
                     self.servers.swap(prev as usize, i);
                     save_servers(ctx, &self.servers);
@@ -310,7 +312,7 @@ impl Screen for MultiplayerScreen {
             }
             Dialog::Direct => {
                 if result {
-                    return self.connect(ctx);
+                    return self.connect(ctx, &entry.ip);
                 }
             }
             Dialog::Add => {

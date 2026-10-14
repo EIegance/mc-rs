@@ -28,6 +28,16 @@ pub enum Action {
     /// Leave the world (Save and Quit to Title).
     QuitWorld,
     Quit,
+    /// `minecraft.openScreen(screen)` in place of the current one (its parent stays): a `ConnectScreen` that failed.
+    Replace(Box<dyn Screen>),
+    /// The login finished (`handleLogin`): the game starts on the connection.
+    JoinRemote(Box<crate::net_client::Remote>, crate::net_client::LoginInfo),
+    /// The connection ended in the game: `handleDisconnect` / `onDisconnect` (the title, the server list, the message).
+    LeftRemote(crate::net_client::Failure),
+    /// `new ConnectScreen(parent, minecraft, address)` on top of the current screen.
+    Connect(String),
+    /// T / the command key: `openScreen(new ChatScreen(initial))`.
+    OpenChat(String),
 }
 
 /// One menu screen. `init` is called on open, when returning from a child screen and on resize.
@@ -68,6 +78,14 @@ pub trait Screen {
     }
     /// The sleep screen (`SleepingChatScreen`): the game closes it when the player wakes.
     fn is_sleep(&self) -> bool {
+        false
+    }
+    /// The screen shown after `handleLogin` until the first position packet.
+    fn is_downloading_terrain(&self) -> bool {
+        false
+    }
+    /// The chat screen.
+    fn is_chat(&self) -> bool {
         false
     }
 }

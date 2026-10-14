@@ -375,11 +375,27 @@ fn living_of(e: &Entity) -> Option<&mc_core::entity::LivingBase> {
 impl Net {
     /// The two trackable attributes' identity hashes (maxHealth, movementSpeed) of an entity, from the probe.
     fn attr_hash(&self, nid: i32, name: &str) -> i32 {
-        let (h, sp) = *self.attr_hashes.get(&nid).unwrap_or_else(|| panic!("the identity hashes of entity {nid}'s attribute instances are needed"));
+        // (live play, `mc_serve`: identity hashes are arbitrary in the original too - any fixed value per entity will do)
+        let live = |salt: i32| -> i32 {
+            let mut x = (nid as u32).wrapping_mul(0x9E37_79B1) ^ (salt as u32).wrapping_mul(0x85EB_CA6B);
+            x ^= x >> 15;
+            x = x.wrapping_mul(0x2C1B_3C6D);
+            x ^= x >> 12;
+            x as i32
+        };
+        let (h, sp) = match self.attr_hashes.get(&nid) {
+            Some(v) => *v,
+            None if self.net_mode => (live(1), live(2)),
+            None => panic!("the identity hashes of entity {nid}'s attribute instances are needed"),
+        };
         if name == "generic.maxHealth" {
             h
         } else if name == "horse.jumpStrength" {
-            *self.jump_hashes.get(&nid).unwrap_or_else(|| panic!("the identity hash of horse {nid}'s jump strength is needed"))
+            match self.jump_hashes.get(&nid) {
+                Some(v) => *v,
+                None if self.net_mode => live(3),
+                None => panic!("the identity hash of horse {nid}'s jump strength is needed"),
+            }
         } else {
             sp
         }

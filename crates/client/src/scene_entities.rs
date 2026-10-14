@@ -97,7 +97,7 @@ pub fn build(lines: &[String]) -> Vec<Entity> {
     out
 }
 
-fn make(w: &mut World, s: &Spec) -> Entity {
+pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
     let (x, y, z) = s.pos;
     let animal = |w: &mut World, k: MobKind| Entity::PathMob(w.new_animal(k, x, y, z));
     match s.kind.as_str() {
@@ -197,7 +197,7 @@ fn resize(m: &mut mc_core::entity::PathMob, w: f32, h: f32) {
 }
 
 /// Everything the renderers read, set from the line.
-fn pin(e: &mut Entity, s: &Spec) {
+pub(crate) fn pin(e: &mut Entity, s: &Spec) {
     let (x, y, z) = s.pos;
     let yaw = s.f("yaw", 0.0);
     if let Entity::Hanging(_) = e {
