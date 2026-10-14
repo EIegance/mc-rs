@@ -3149,7 +3149,23 @@ impl Game {
             let time = self.world.as_ref().map_or(0, |w| w.time);
             crate::block_entity_render::render_all(
                 ctx,
-                &crate::block_entity_render::View { chunks, cam, partial, has_sky, yaw: self.yaw, pitch: self.pitch, fancy: ctx.options.fancy_graphics, time, unproject },
+                &crate::block_entity_render::View {
+                    chunks,
+                    cam,
+                    partial,
+                    has_sky,
+                    yaw: self.yaw,
+                    pitch: self.pitch,
+                    fancy: ctx.options.fancy_graphics,
+                    time,
+                    unproject,
+                    blocks: Some(crate::block_entity_render::BlockTextures {
+                        atlas: &self.atlas,
+                        colors: &self.colors,
+                        atlas_id: self.renderer.atlas_id(),
+                        ambient_occlusion: ctx.options.ambient_occlusion,
+                    }),
+                },
             );
             crate::entity_render::end();
         }

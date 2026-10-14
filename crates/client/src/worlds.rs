@@ -172,6 +172,23 @@ pub struct SceneSpec {
     /// `hand=<id>[:<damage>]` (D176): the item in the first person hand (id 0: the empty hand) and `swing=<progress>`, the arm's swing
     /// progress. Without it the scene draws no hand.
     pub hand: Option<SceneHand>,
+    /// `mb<N>=x y z movedBlock movedMetadata facing extending source worldMetadata progress lastProgress` (D214): a block a piston is
+    /// moving, put into the loaded chunks (the oracle makes it on its client world and pins the progress).
+    pub moving: Vec<SceneMoving>,
+}
+
+/// One `mb<N>` line of a scene.
+#[derive(Clone, Copy, Debug)]
+pub struct SceneMoving {
+    pub pos: (i32, i32, i32),
+    pub moved_block: i32,
+    pub moved_metadata: i32,
+    pub facing: i32,
+    pub extending: bool,
+    pub source: bool,
+    pub world_metadata: i32,
+    pub progress: f32,
+    pub last_progress: f32,
 }
 
 /// What a scene pins of the camera's player besides its position (D176): `hand=<id>[:<damage>]` (the first person hand is drawn; id 0:

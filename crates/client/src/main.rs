@@ -1446,6 +1446,25 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         name_tags: keys.get("nametags").is_some_and(|v| v != "0"),
         entities: scene_entities::lines(&text),
         particles: particles::scene::parse(&text, &std::fs::read_to_string(game_dir.join("particles.txt")).unwrap_or_default()).map(Box::new),
+        moving: (1..)
+            .map_while(|n| keys.get(&format!("mb{n}")))
+            .map(|l| {
+                let t: Vec<&str> = l.split_whitespace().collect();
+                let i = |k: usize| t[k].parse::<i32>().unwrap_or_else(|_| fatal(&format!("mb: bad number {}", t[k])));
+                let f = |k: usize| t[k].parse::<f32>().unwrap_or_else(|_| fatal(&format!("mb: bad number {}", t[k])));
+                worlds::SceneMoving {
+                    pos: (i(0), i(1), i(2)),
+                    moved_block: i(3),
+                    moved_metadata: i(4),
+                    facing: i(5),
+                    extending: i(6) != 0,
+                    source: i(7) != 0,
+                    world_metadata: i(8),
+                    progress: f(9),
+                    last_progress: f(10),
+                }
+            })
+            .collect(),
         hand: ["hand", "hurt", "fire", "sleep"].iter().any(|k| keys.contains_key(*k)).then(|| worlds::SceneHand {
             item: keys.get("hand").map(|h| {
                 let mut it = h.split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));

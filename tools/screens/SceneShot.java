@@ -86,6 +86,10 @@ public final class SceneShot extends Minecraft {
     /** The scene's entities (D170): built once the world is up, re-pinned after every client tick. */
     private java.util.List<SceneEntities.Spec> specs;
     private boolean entitiesCreated;
+    /** The scene's moving piston blocks (D214, mb<N>): made on the client world once it is up, progress re-pinned after every tick. */
+    private final List<int[]> movingBlocks = new ArrayList<int[]>();
+    private final List<float[]> movingProgress = new ArrayList<float[]>();
+    private boolean movingCreated;
     /** The scene's particles (D178): made once the world is up, frozen as constructed after every client tick. */
     private SceneParticles particles;
 
@@ -305,6 +309,7 @@ public final class SceneShot extends Minecraft {
                 SceneEntities.pin(sp);
             }
         }
+        pinMovingBlocks();
         if (particles == null) {
             particles = new SceneParticles(scene);
         }
@@ -367,6 +372,36 @@ public final class SceneShot extends Minecraft {
             quietTicks = 0;
         }
         pinnedThisFrame = true;
+    }
+
+    /**
+     * mb&lt;N&gt;=x y z movedBlock movedMetadata facing extending source worldMetadata progress lastProgress (D214): the client world gets a
+     * MOVING_BLOCK there with the block entity of a piston's move (as {@code PistonBaseBlock.onEvent} makes it), its progress and last
+     * progress pinned after every client tick (which advances them by 0.5).
+     */
+    private void pinMovingBlocks() throws Exception {
+        if (!movingCreated && ticksInWorld >= 30) {
+            movingCreated = true;
+            for (int n = 1; scene.getProperty("mb" + n) != null; n++) {
+                String[] t = scene.getProperty("mb" + n).trim().split("\\s+");
+                int[] v = new int[9];
+                for (int i = 0; i < 9; i++) {
+                    v[i] = Integer.parseInt(t[i]);
+                }
+                this.world.setBlockWithMetadata(v[0], v[1], v[2], net.minecraft.block.Block.MOVING_BLOCK.id, v[8], 3);
+                this.world.setBlockEntity(v[0], v[1], v[2], net.minecraft.block.MovingBlock.createMovingBlockEntity(v[3], v[4], v[5], v[6] != 0, v[7] != 0));
+                movingBlocks.add(v);
+                movingProgress.add(new float[] {Float.parseFloat(t[9]), Float.parseFloat(t[10])});
+            }
+        }
+        for (int i = 0; i < movingBlocks.size(); i++) {
+            int[] v = movingBlocks.get(i);
+            Object be = this.world.getBlockEntity(v[0], v[1], v[2]);
+            if (be instanceof net.minecraft.block.entity.MovingBlockEntity) {
+                Names.field(be.getClass(), "progress").setFloat(be, movingProgress.get(i)[0]);
+                Names.field(be.getClass(), "lastProgress").setFloat(be, movingProgress.get(i)[1]);
+            }
+        }
     }
 
     /** The client ticks its block entities: an enchanting table's book animation is pinned to the resting state. */
