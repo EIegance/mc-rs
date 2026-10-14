@@ -741,3 +741,78 @@ list leak is gone (`#lists_shared` = 102 per frame in `l`: each was a new list b
    bytes), Krypton's libdeflate (different bytes), C2ME's parallel population and threaded lighting (order-dependent),
    Better Block Entities' baking (cannot be pixel-identical, 10.1), FerriteCore's structures (absent in 1.6.4),
    ImmediatelyFast's text batching (the whole GUI is 0.07 ms a frame).
+
+## 11. Round 5 (2026-10-14): frame pacing and load time (the user's live-play report)
+
+The report: live play felt very unsmooth (frame-time spikes), the average fps was lower than vanilla's, it got
+better after a long time in a world and worse again after a settings or dimension change, and creating or loading a
+world was much slower than vanilla. Method as before: `MC_FRAME_LOG` (wall time per frame, CPU per span), the
+`perf-probe` sampler, `MC_SANDBOX_PLAY=fly` (400 ticks east through new terrain), interleaved A / F runs of
+release + `perf-probe` builds (A = main at 84d41a2, F = this round), with the machine's load recorded per run (other
+agents kept it at 60-100 %). Frame statistics are over the frames after the first world frame (+5).
+
+### 11.1 Causes found
+
+| cause | evidence (A) |
+|---|---|
+| **Meshing per tick in a 12 ms budget** (D181's accepted deviation). Every frame that ran a tick also carried 13-20 ms of `compileChunks` (the budget is checked after each call). Vanilla calls `compileChunks` once per frame in `GameRenderer.renderWorld`. | uncapped fly: frames with a tick median 25.4 ms, frames without 5.1 ms; `remesh` median 13.8 ms in tick frames; 364 of 2221 frames over 20 ms |
+| **A live world meshed whole before its first frame** (`compile_all` on the loading thread, then every display list built in `Game::new`). Vanilla starts with every render chunk dirty and compiles them frame by frame. | new world: `compile_all` 6.8 s CPU, then 1.7 s of list uploads; first world frame at 12.9-16.5 s |
+| **World creation saved serially**: NBT write + zlib of 625 chunks one after another, plus a clone of every chunk that was never used. | "Saving chunks" 1.8 s |
+| **Lookups in the mesher**: a binary search of the render table per block, SipHash in the per-block `Block` bounds map (a fresh `RandomState` map per section) and SipHash of the sprite name per face. | about a third of `compile_chunk`'s samples (`select_unpredictable` / `binary_search_by` 16 %, SipHash 6 %, `Atlas::sprite`) |
+| **Culling**: a hash entry per loaded section per frame. | `cull` 0.6-0.9 ms a frame |
+| Not a cause: the timer (vanilla's `Timer`, at most 10 ticks a frame), vsync / `Display.sync` (as vanilla), the atlas animation (per-sprite subimages since D202), the lightmap (one 16 x 16 upload a frame, as vanilla), per-frame GL object creation (none found besides the meshing's own lists). | |
+
+### 11.2 Changes
+
+| commit | change | why what is drawn stays vanilla's |
+|---|---|---|
+| 013c79d | **`compileChunks` per frame with vanilla's limits** (`Game::update_chunks`, after `cull_chunks` in `render_world`): one call at frame rate "max" (`fpsLimit` 0); otherwise more calls while not done and `lastWorldRenderTime + 1e9 / getTargetFrameRate(fpsLimit)` is less than a second ahead and not passed. The tick only collects the dirty marks. | This *is* vanilla's per-frame work limit (`GameRenderer.renderWorld` / `updateCameraAndRender`); the deviation D181 accepted is gone. The picks are `take_next`'s, unchanged. Scenes are meshed whole at load as before (screens unaffected). |
+| 013c79d | **A live world is meshed progressively** (`Game::new` marks every section of the loaded chunks dirty, as `reload()` does); only a viewed world (a scene) is meshed up front. | As vanilla: the terrain fills in near-first after the first frame. |
+| 013c79d | **World creation compresses on up to 8 threads** and stores the chunks in the old order; no chunk clone. | `write_chunk_nbt` is `write_chunk(zlib_compress(raw))`; each stream depends on its bytes only. Region files and level.dat byte-identical (timestamp table and LastPlayed aside). |
+| 013c79d | **MeshQueue**: the far pick computes visibility, distance and id once per section; the flags are kept per column (one hash lookup per column in `cull`). | Equivalence test against the `compare` loop (400 random queues with ties and invisible sections); the existing ordering / stagger tests. |
+| 9c9b279 | **Mesher lookups**: `block_render_table::by_id` through an id-indexed table (the generator emits it), the bounds map as a small linear map, the atlas's name index on FNV-1a. | Same answers: `by_id` tested against the sorted search for ids -5000..9000; the maps are only looked up. Explore screenshot byte-identical. |
+### 11.3 Proof
+
+- Screens: **94 / 94 at 0.000 %** after each commit (013c79d, 9c9b279). The explore scene renders byte-identical
+  screenshots with A, with 013c79d and with 9c9b279.
+- testpar release at 013c79d: **540 passed, 0 failed**; testpar checked at 9c9b279: **540 passed, 0 failed**; clippy
+  clean (`--all-targets`, with the default features and with `client/perf-layer,client/perf-probe`); client tests 188
+  passed; `check_remesh.py`: REMESH OK (the torch's three neighbour sections re-meshed one tick later).
+- A world created by F and by A (seed 4242): region files byte-identical but for the timestamp table, level.dat
+  identical but for LastPlayed (`rawcmp.py` in the round's scratchpad; the comparison regcmp.py does plus raw sectors).
+- No core change: the server's tick, the generator and the saved bytes are untouched.
+
+### 11.4 Before / after (A = 84d41a2, F = 9c9b279; wall ms per frame; machine load per run in brackets)
+
+| run | A | F |
+|---|---|---|
+| fly, frame rate max, no vsync, round 1 (63 % / 100 %) | p50 3.4, p95 26.4, p99 34.5, max 216; 323 frames > 20 ms | p50 5.7, p95 17.1, p99 23.0; 66 > 20 ms (one 1.6 s wall stall at 100 % load with 4 ms of CPU) |
+| fly, max, round 2 (100 % / 100 %) | p50 7.8, p95 33.9, p99 41.2, max 433; 388 > 20 ms | p50 3.7, p95 12.8, p99 19.0, max 267; 33 > 20 ms |
+| fly, balanced (`fpsLimit` 1, the default), quiet round (39 % / 37 %) | p50 8.6, p95 25.9, p99 34.4, max 337; 292 > 20 ms | p50 11.1, p95 16.0, p99 19.1, max 202; **12 > 20 ms** |
+| new world, first frame with the world (39 % / 37 %) | 11.1 s (terrain 1.4 s, saving 1.1 s, meshing + lists 8.2 s) | **3.1 s** (terrain 2.2 s, saving 0.45 s); the terrain fills in after it, near sections first |
+| loading the save, first world frame (23 % / 15 %) | 10.4 s; p99 27.9, 92 frames > 20 ms | **1.2 s**; p99 16.0, none > 20 ms |
+| loading the save at 100 % load | 32.3 s | 5.6 s |
+| `compile_all` of the explore scene (CPU, 3 interleaved pairs at 100 %) | 4352 [3858-4909] ms (013c79d) | 2769 [2693-3081] ms |
+
+The median frame of F is sometimes higher than A's: A did no meshing at all in a frame without a tick (and 13-20 ms
+in a frame with one); F spreads vanilla's per-frame share over every frame. At "balanced" vanilla's own rule fills a
+frame with meshing up to 1/120 s after the last world render while sections are dirty, so frames are about 11-14 ms
+then (vanilla does the same). Vanilla 1.6.4's dedicated server (zulu8, same seed, 88 % load) prepares the spawn area
+in 4.5 s; the port's generation of the same 625 chunks takes 1.4-2.5 s, so creating a world is now faster than
+vanilla's.
+
+### 11.5 Rejected, and what is left (ranked)
+
+- **Rejected: a section-neighbourhood cache for the mesher** (`SectionView`: the 20^3 cells round a section copied
+  on first use, with an equivalence test against the map view). Six interleaved pairs: 1588 vs 1639 ms minimum: no
+  gain over the window lookups. Not committed.
+- **Left 1: the sandbox world ticks on the main thread.** Vanilla's integrated server has its own thread; here
+  `simulate` (chunk generation, two a tick; scheduled ticks, light, entities) is in the frame: tick frames are 2-15 ms
+  longer (median 2.2 ms, p99 ~10 ms). Moving it needs a server thread with chunk snapshots for the renderer; the
+  perf-layer's terrain workers (`--features client/perf-layer`) take part of the generation off the tick.
+- **Left 2: one far section a frame at "max"** costs 1-10 ms (AO tesselation); the faster mesher shortens it, the
+  rule (vanilla's) stays.
+- **Left 3: sections outside the render window are meshed** at short / tiny view distances (the sandbox keeps a
+  17 x 17 area loaded; the window is 9 or 5 columns wide). They are picked after every visible one, so they cost CPU
+  only after the window is done. Restricting the queue to the window would follow vanilla's torus more closely.
+- **Left 4: entities** are 20 % of a flying frame (vanilla's call sequence: items as immediate-mode cubes, models).
