@@ -46,6 +46,8 @@ final class ScenarioBlockuse2 extends StageBase {
             put(c, px + 3, py, pz + 2, 151, 0);
             // row D (z + 4): stone to place things on
             for (int x = px - 3; x <= px + 3; x++) put(c, x, py, pz + 4, 1, 0);
+            // a stone pillar in row C: a skull on its west face
+            put(c, px, py, pz + 3, 1, 0);
             buildPlan();
         }
         if (c.i < 2) return;
@@ -91,7 +93,8 @@ final class ScenarioBlockuse2 extends StageBase {
         click(t + 2, px, py, d, 1);
         click(t + 4, px + 1, py, d, 2);
         click(t + 6, px + 1, py, d, 0);
-        t += 10;
+        click(t + 8, px, py, pz + 3, 4);
+        t += 12;
         // the lead: on a fence (nothing happens), on stone, on the TNT's neighbour
         select(t, 3);
         click(t + 2, px - 1, py, a, 1);

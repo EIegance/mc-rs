@@ -20,6 +20,7 @@ fn blockuse2_matches_oracle() {
             assert_eq!(w.get_block(px - 1, py + 1, pz + 4), 71, "the iron door");
             assert_eq!(w.get_block(px, py + 1, pz + 4), 144, "the floor skull");
             assert_eq!(w.get_block(px + 3, py + 1, pz + 4), 51, "the fire");
+            assert_eq!(w.get_block(px - 1, py, pz + 3), 144, "the skull on the pillar's west face");
             // (the moving block there was removed by its use, then the wall skull took the cell)
             assert_eq!(w.get_block(px + 1, py, pz + 3), 144, "the wall skull");
             assert_eq!(w.get_block(px + 2, py, pz + 1), 0, "the lit TNT block is gone");
