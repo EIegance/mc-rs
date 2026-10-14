@@ -15,7 +15,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight
 | slice | agent | branch | state |
 |---|---|---|---|
-| D194 creative mining / creative item use / mob helmets oracle / chest minecart NBT | Sonnet | worktree-agent-ae1c7ed1cac8a00d6 | running |
 | D195 client: body ticking in empty chunks, player list, horse / trade / creative windows over the network, sounds 61 / 62, mc_serve packet 27 and riding save | Sonnet | worktree-agent-a1140b8a187b0d6fd | running |
 | D196 farmland trampling, beds in other dimensions, beacon jump boost, named items in combat, thorns, container tags / skull owner / nested chests | Sonnet | worktree-agent-a86878d81820b3557 | running |
 | Soak part 3: streamed probe, lazy golden, second night | Opus | worktree-agent-a250e17b1140b0050 | running, deadline 15:50 UTC |
@@ -40,6 +39,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D184 dye / leads / explosions | verified + pushed |
 | D193b performance round 2 (core + perf-layer + client) | verified + pushed (9a60323), screens 85/85 0.000% |
 | D193 placement gaps + dead-player body | verified + pushed (ebd0440) |
+| D194 creative mining / use, helmets, cart NBT | merged, unverified |
 
 ## Follow-ups promised to the user
 - Offer the user the same kind of easy-to-read breakdown for performance round 2 (PERF.md section 8)
@@ -47,6 +47,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- Refresh docs/NOT_PORTED.md (stale rows after D183-D194) - Haiku
+- Protection enchantments (pin the static EnchantmentHelper.RANDOM; a draw on every damage) (D194)
 - Adventure-mode placement (beds.rs:94, hanging.rs:184)
 - Container stacks with tags scattering (block_entities.rs:132), skull owner tag (:204), nested double chest (chests.rs:210)
 - Items entering the End (items.rs:46), liquid neighborChanged for the other blocks (liquid.rs:172)

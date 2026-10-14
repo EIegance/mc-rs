@@ -2171,3 +2171,11 @@ Verified: suite 930 / 465 / 465, including 1 and 3 workers with jitter; 21 stres
 - **Tests:** `worldpvpdead`, `worldcreativeplace`, `worldadventure`, `worldnamedcont`, `worldarmortag` are identical.
 - **Mutants:** 48, 42 killed; the 6 survivors are equivalent or unobservable.
 - **Open:** creative mining; in creative, the bucket, boat, bottle, carrot on a stick, empty map and splash potion; a named spawn egg; a named mob killing a player; thorns or a named weapon against a player.
+
+## D194: Creative mining, creative item use, mob helmets, chest minecart NBT (verified; a Sonnet)
+- **Creative mining** follows `startMiningBlock` / `tryMineBlock`. Fire is put out; otherwise the block is mined at once with the 2001 event for others, then `beforeMinedByPlayer` (bed foot, door lower half, the piston behind a head, a skull marked with bit 8), the removal and `onBroken`. The player gets a BlockUpdate. There is no wear, drop or stat. A creative player holding any sword (267, 268, 272, 276, 283) mines nothing.
+- **Creative `useItem`** gives the result stack the old size, plus the old damage when the item is damageable. The empty map, splash potion and glass bottle panics are gone. The bucket, boat and carrot-on-a-stick never change the stack in creative.
+- **Mob helmets:** the D192 port matches the oracle. Fire protection is observable only at level 6 or above on a worn piece (burns under 20 ticks, no damage). Lower levels draw fire damage from the unseeded static `EnchantmentHelper.RANDOM`, so they are non-deterministic.
+- **Chest minecart NBT** with loot saves, reloads and saves again identically (`World::saved_chunk_root`).
+- **Tests:** `worldcreativemine`, `worldcreativeuse`, `worldmobhelmets` and `worldcartchest` are identical. Mutants: `tests/mutants/D194.py`, 16 of 24 killed; the survivors are unreachable or equivalent.
+- **Open:** protection enchantments (they need the static RANDOM pinned, and a draw on every damage).
