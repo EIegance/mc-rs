@@ -1,0 +1,19 @@
+# D178: particles (item)
+world=particles
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=100
+p1=iconcrack_373_16385 12.8 5.3 5.0 0.1 0.15 -0.1 age=1
+p2=iconcrack_373_8193 13.8 5.3 5.0 -0.1 0.1 0.1
+p3=iconcrack_332 14.8 5.3 5.0 0 0 0 age=2
+p4=iconcrack_344 15.8 5.3 5.0 0.05 0.1 0 age=1
+p5=iconcrack_368 16.8 5.3 5.0 0 0.1 0.1
+p6=iconcrack_381 17.8 5.3 5.0 0.1 0.1 0
+p7=slime 18.8 5.3 5.0 0 0 0 age=1
+p8=snowballpoof 19.8 5.3 5.0 0 0 0

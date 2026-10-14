@@ -39,6 +39,7 @@ mod dimensions;
 mod hand;
 mod play;
 pub mod remote;
+mod particles_demo;
 mod scenes;
 mod sleep;
 mod usage;
@@ -209,6 +210,8 @@ pub struct Game {
     last_portal_time: f32,
     /// The game is on a server (D179): the connection and its state; the world is then the chunks the server sent.
     remote: Option<Box<remote::RemoteGame>>,
+    /// The client's particles (`ParticleManager`, D178): the layers, the block displays and the events' particles.
+    particles: crate::particles::ParticleManager,
 }
 
 /// `getHealth()` and `getMaxHealth()` of a living entity (None for the others: carts, boats).
@@ -357,6 +360,7 @@ impl Game {
             scripted_keys: None,
             portal_time: 0.0,
             last_portal_time: 0.0,
+            particles: crate::particles::ParticleManager::new(crate::clock_seed()),
             scene_anchor: None,
             scene_mark: None,
             remote: None,
@@ -373,6 +377,17 @@ impl Game {
 
     /// The first person hand of a viewed scene (`hand=<id>[:<damage>]`, `swing=<progress>`): what the original shows once its equip
     /// animation is over - the hand fully up, the head's eased angles caught up with its own.
+    /// The particles of a viewed scene (D178): made at once from the viewed chunks, as constructed; a viewed world never
+    /// ticks, so they stay as they are (the original's scene restores every field after each tick).
+    pub fn set_scene_particles(&mut self, p: Option<Box<crate::particles::scene::SceneParticles>>) {
+        let Some(sp) = p else { return };
+        let mut w = World::new(true);
+        for c in self.view_chunks.values() {
+            w.insert_chunk(c.clone());
+        }
+        self.particles.make_scene(&mut w, &self.colors, self.pos, &sp, &|id, meta| Self::bounds_of(id, meta));
+    }
+
     pub fn set_scene_hand(&mut self, hand: Option<crate::worlds::SceneHand>) {
         self.scene_hand = hand;
         if let Some((id, meta)) = hand.and_then(|h| h.item) {
@@ -560,6 +575,8 @@ impl Game {
     /// `paused`: the open screen pauses the game (`shouldPauseGame`); the inventory screens do not.
     pub fn tick(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
         self.view_distance = ctx.options.view_distance;
+        // `options.particles` (all, decreased, minimal) is read by the particle factory of each tick
+        self.particles.settings.particles = ctx.options.particles;
         self.reload_renderers(ctx);
         self.sync_levels();
         self.store_container();
@@ -751,6 +768,7 @@ impl Game {
                 self.with_body(|w, b, m| m.tick(w, b, creative, h.x, h.y, h.z, h.face));
                 // `handleMouseDown`: `player.swingArm()` while it mines (`canMineBlock`)
                 self.swing_arm();
+                self.hit_particles(h);
             }
             _ => self.mining.stop(),
         }
@@ -784,6 +802,9 @@ impl Game {
         }
         if let Ok(mode) = std::env::var("MC_SANDBOX_PLAY") {
             self.scripted_play(&mode);
+        }
+        if std::env::var("MC_SANDBOX_PARTICLES").is_ok() {
+            self.scripted_particles();
         }
         self.simulate();
         // the client's tick of the mob spawners (the spinning display mob)
@@ -1676,6 +1697,8 @@ impl Game {
         let frame_tick = self.sim_ticks.is_multiple_of(10);
         let w = self.world.as_mut().unwrap();
         w.idle_timeout = 0;
+        // the particles read the world's events of the tick (`EntityEvent`s are logged while this is on: see particles)
+        w.log_changes = true;
         let result = catch_unwind(AssertUnwindSafe(|| {
             // random ticks need a player; the entities tick without one in the overworld (a mirrored body is one for them)
             w.players = if ticking || pid.is_some() { vec![(eye.0, eye.1 - 1.62, eye.2)] } else { Vec::new() };
@@ -1704,6 +1727,15 @@ impl Game {
         }));
         w.players.clear();
         w.player_ids.clear();
+        // Minecraft.tick: the world's events of this tick, the random displays around the player, the particles' ticks
+        let body = self.body.as_ref().map(|b| crate::particles::kinds::PlayerView {
+            x: b.base.x,
+            y: b.base.y,
+            z: b.base.z,
+            min_y: b.base.shape.min_y,
+            velocity_y: b.base.velocity_y,
+        });
+        crate::particles::client_tick(&mut self.particles, w, &self.colors, self.pos, body);
         if let Some(id) = pid {
             self.mirror_out(id);
         }
@@ -1979,7 +2011,10 @@ impl Game {
             self.put_mirror(id, Some(book));
         }
         match r {
-            Ok(v) => Some(v),
+            Ok(v) => {
+                self.flush_breaks();
+                Some(v)
+            }
             Err(e) => {
                 let t = panic_text(e);
                 // the progress is dropped: the same panic would come every tick
@@ -1988,6 +2023,24 @@ impl Game {
                 self.say(format!("Not ported: {t}"));
                 None
             }
+        }
+    }
+
+    /// The break effect (world event 2001, `handleBlockBreaking`) of the blocks the player's mining finished since the last call:
+    /// the sandbox's mining and the remote interaction each keep a list.
+    pub(crate) fn flush_breaks(&mut self) {
+        let mut breaks = std::mem::take(&mut self.mining.broken);
+        if let Some(r) = self.remote.as_mut() {
+            breaks.append(&mut r.inter.broken);
+        }
+        if breaks.is_empty() {
+            return;
+        }
+        let colors = self.colors.clone();
+        let Some(w) = self.world.as_mut() else { return };
+        self.particles.settings.camera = self.pos;
+        for (x, y, z, id, meta) in breaks {
+            self.particles.handle_block_breaking(w, &colors, x, y, z, id, meta);
         }
     }
 
@@ -2868,6 +2921,8 @@ impl Game {
         unsafe { gl::ShadeModel(gl::FLAT) };
         self.lightmap.enable();
         self.render_entities(ctx, cam, partial);
+        // GameRenderer.renderWorld: the lit particles, then the rest (the lightmap still enabled)
+        self.render_particles(ctx, cam, partial);
         {
             // WorldRenderer.renderEntities' tile entity loop (Lighting.turnOn, the lightmap still enabled)
             let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
@@ -2981,6 +3036,39 @@ impl Game {
             self.render_clouds(ctx, cam, partial);
         }
         self.render_item_in_hand(ctx, partial, hand_fov, far as f32);
+    }
+
+    /// `Minecraft.handleMouseDown`: the block being hit sends its chip particles (`ParticleManager.handleBlockMining`).
+    fn hit_particles(&mut self, h: Hit) {
+        let colors = self.colors.clone();
+        let Some(w) = self.world.as_mut() else { return };
+        let id = w.get_block(h.x, h.y, h.z);
+        let meta = w.get_block_metadata(h.x, h.y, h.z);
+        let bounds = Self::bounds_of(id, meta);
+        self.particles.handle_block_mining(w, &colors, h.x, h.y, h.z, h.face as i32, bounds);
+    }
+
+    /// `GameRenderer`'s particle passes: the lit layer, then the others (`renderLit`, `render`), with the camera's
+    /// billboard vectors and the light of each cell (a cell whose chunk is not loaded has none).
+    fn render_particles(&mut self, ctx: &mut Ctx, cam: (f64, f64, f64), partial: f32) {
+        let view = crate::particles::fx::ViewVectors::from_angles(self.yaw, self.pitch);
+        let dimension = self.world.as_ref().map_or(self.sky.dimension, |w| w.dimension);
+        let table = crate::sky::brightness_table(dimension);
+        let atlas = self.atlas.clone();
+        let atlas_tex = self.renderer.atlas_id();
+        // taken out while the light of the cells is read from the game
+        let mut pm = std::mem::take(&mut self.particles);
+        pm.settings.camera = cam;
+        {
+            let this = &*self;
+            let light = |x: i32, y: i32, z: i32| -> Option<(i32, f32)> {
+                this.chunk_at(x >> 4, z >> 4)?;
+                Some((this.light_color(x, y, z), table[this.raw_brightness(x, y, z).clamp(0, 15) as usize]))
+            };
+            pm.render_lit(ctx, &atlas, partial, view, &light);
+            pm.render(ctx, &atlas, atlas_tex, partial, view, &light);
+        }
+        self.particles = pm;
     }
 
     /// `GameRenderer.setupClearColor(tickDelta)`: the fog colour of this frame from the sky, the dimension's fog,

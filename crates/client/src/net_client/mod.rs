@@ -123,6 +123,14 @@ pub enum Event {
     ChunkUnloaded(i32, i32),
     /// The entity the player is riding changed (`attach`): the id, or -1.
     Attach { rider: i32, vehicle: i32 },
+    /// `handleWorldEvent` (61): the event and its cell; `global` is `doGlobalEvent` (a sound heard anywhere).
+    Aux { event: i32, x: i32, y: i32, z: i32, data: i32, global: bool },
+    /// `handleParticle` (63): one particle of the packet (`ClientNetworkHandler.random` has scattered it).
+    Particle { name: String, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64 },
+    /// `handleEntityEvent` (38) of an entity the client has: the status and where the entity's box is.
+    Status { status: i8, x: f64, y: f64, z: f64, width: f32, height: f32 },
+    /// `handleExplosion` (60): the blast and the cells it destroyed.
+    Explosion { x: f64, y: f64, z: f64, power: f32, blocks: Vec<(i32, i32, i32)> },
 }
 
 #[derive(PartialEq, Debug, Clone, Copy)]
@@ -167,6 +175,8 @@ pub struct Remote {
     pub started: bool,
     pub chunks_loaded: u32,
     pub kicked: Option<String>,
+    /// `ClientNetworkHandler.random`: scatters the particles of packet 63.
+    random: mc_jvm::JavaRandom,
 }
 
 fn http_like_name(s: &str) -> String {
@@ -200,6 +210,7 @@ impl Remote {
             started: false,
             chunks_loaded: 0,
             kicked: None,
+            random: mc_jvm::JavaRandom::new(crate::clock_seed()),
         }
     }
 
@@ -449,6 +460,10 @@ impl Remote {
             38 => {
                 let p: EntityEvent = raw.parse();
                 self.entities.event(p.id, p.event);
+                if let Some(r) = self.entities.map.get(&p.id) {
+                    let b = r.entity.base();
+                    ev.push(Event::Status { status: p.event, x: b.x, y: b.y, z: b.z, width: b.width, height: b.height });
+                }
             }
             39 => {
                 let p: AttachEntity = raw.parse();
@@ -500,8 +515,25 @@ impl Remote {
             }
             60 => {
                 let p: mc_net::packets::Explosion = raw.parse();
+                let mut blocks = Vec::new();
                 for b in p.damagedBlocks.iter().flatten() {
-                    chunks::set_block(world, b.x + p.x as i32, b.y + p.y as i32, b.z + p.z as i32, 0, 0);
+                    let at = (b.x + p.x as i32, b.y + p.y as i32, b.z + p.z as i32);
+                    chunks::set_block(world, at.0, at.1, at.2, 0, 0);
+                    blocks.push(at);
+                }
+                ev.push(Event::Explosion { x: p.x, y: p.y, z: p.z, power: p.power, blocks });
+            }
+            61 => {
+                let p: WorldEvent = raw.parse();
+                ev.push(Event::Aux { event: p.event, x: p.x, y: p.y, z: p.z, data: p.data, global: p.global });
+            }
+            63 => {
+                let p: Particle = raw.parse();
+                for _ in 0..p.count {
+                    let (var3, var5, var7) = (self.random.next_gaussian() * p.velocityX as f64, self.random.next_gaussian() * p.velocityY as f64, self.random.next_gaussian() * p.velocityZ as f64);
+                    let s = p.velocityScale as f64;
+                    let (var9, var11, var13) = (self.random.next_gaussian() * s, self.random.next_gaussian() * s, self.random.next_gaussian() * s);
+                    ev.push(Event::Particle { name: p.r#type.to_string(), x: p.x as f64 + var3, y: p.y as f64 + var5, z: p.z as f64 + var7, vx: var9, vy: var11, vz: var13 });
                 }
             }
             70 => {

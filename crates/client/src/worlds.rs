@@ -165,6 +165,8 @@ pub struct SceneSpec {
     pub name_tags: bool,
     /// The scene's `e<N>` entity lines (D170).
     pub entities: Vec<String>,
+    /// The scene's `p<N>` particles (D178) with the seeds of the capture's `particles.txt`.
+    pub particles: Option<Box<crate::particles::scene::SceneParticles>>,
     /// `hand=<id>[:<damage>]` (D176): the item in the first person hand (id 0: the empty hand) and `swing=<progress>`, the arm's swing
     /// progress. Without it the scene draws no hand.
     pub hand: Option<SceneHand>,

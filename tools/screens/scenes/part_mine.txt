@@ -1,0 +1,16 @@
+# D178: particles (mine)
+world=particles
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=100
+p1=mine 12 4 6 1
+p2=mine 14 4 6 2
+p3=mine 16 4 6 0
+p4=mine 18 4 6 3
+p5=mine 20 4 6 5 age=1

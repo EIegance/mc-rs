@@ -21,11 +21,13 @@ pub struct Interaction {
     selected: i32,
     /// The block with a crack overlay and its stage (0..=9).
     pub crack: Option<((i32, i32, i32), i32)>,
+    /// The blocks finished here since the game last took them (x, y, z, id, metadata): the break effect (world event 2001).
+    pub broken: Vec<(i32, i32, i32, i32, i32)>,
 }
 
 impl Default for Interaction {
     fn default() -> Self {
-        Self { target: (-1, -1, -1), tool: None, progress: 0.0, cooldown: 0, mining: false, selected: 0, crack: None }
+        Self { target: (-1, -1, -1), tool: None, progress: 0.0, cooldown: 0, mining: false, selected: 0, crack: None, broken: Vec::new() }
     }
 }
 
@@ -86,6 +88,10 @@ impl Interaction {
         if id == 0 {
             return false;
         }
+        let meta = world.chunk(x >> 4, z >> 4).map_or(0, |c| c.get_metadata(x & 15, y, z & 15));
+        // `onPlayerDestroyBlock`: `world.doEvent(2001, ...)` on this side (the server's own goes to the others)
+        self.broken.push((x, y, z, id, meta));
+        crate::sound::with(|e| crate::game::audio::block_break(e, id, x, y, z));
         chunks::set_block(world, x, y, z, 0, 0);
         self.target.1 = -1;
         true

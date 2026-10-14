@@ -1,0 +1,17 @@
+# D178: particles (smoke)
+world=particles
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=100
+p1=smoke 13.2 5.3 5.0 0 0 0 age=3
+p2=flame 14.4 5.3 5.0 0 0 0
+p3=largesmoke 15.6 5.3 5.0 0 0 0 age=5
+p4=reddust 16.8 5.3 5.0 1 0 0 age=2
+p5=flame 18.0 5.3 5.0 0 0 0 age=4
+p6=smoke 19.2 5.3 5.0 0 0 0 age=9

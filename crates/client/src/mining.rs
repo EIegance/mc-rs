@@ -4,7 +4,7 @@
 //! items). The rules and numbers are mc-core's, verified against the original server (`player_mining_speed`,
 //! `held_item_mine_block`, `player_after_mined`); this file is the client's state machine around them.
 //!
-//! Left out (the sandbox has no sound or particles): the stepping sound every 4th mining tick, the block particles
+//! Left out: the stepping sound every 4th mining tick (the chips of the block being hit and the break grid are the game's: `hit_particles`, `broken`)
 //! and the arm swing; the packets (there is no network).
 
 use mc_core::entity::PlayerEntity;
@@ -28,6 +28,8 @@ pub struct Mining {
     pub is_mining: bool,
     /// `WorldRenderer.updateBlockMiningProgress`: the block with a crack overlay and its stage (0..=9).
     pub crack: Option<((i32, i32, i32), i32)>,
+    /// The blocks finished since the game last took them (x, y, z, id, metadata): the client's break effect (world event 2001).
+    pub broken: Vec<(i32, i32, i32, i32, i32)>,
 }
 
 impl Default for Mining {
@@ -40,6 +42,7 @@ impl Default for Mining {
             cooldown: 0,
             is_mining: false,
             crack: None,
+            broken: Vec::new(),
         }
     }
 }
@@ -118,7 +121,8 @@ impl Mining {
             return false;
         }
         let meta = w.get_block_metadata(x, y, z);
-        // doEvent 2001: the break sound (the particles are not ported)
+        // doEvent 2001: the break sound, and the grid of fragments the game makes from `broken`
+        self.broken.push((x, y, z, id, meta));
         crate::sound::with(|e| crate::game::audio::block_break(e, id, x, y, z));
         self.target.1 = -1;
         if creative {
