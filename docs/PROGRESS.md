@@ -9,6 +9,8 @@
 - In flight at the wrap-up: D176 client playability, D179 client multiplayer / chat, D180 squid flow fix, D182 F1 / F2, D167 / D172 mutation checks - merge each when its report arrives.
 - Next (Normal profile: max 20 % of each window, Haiku first, one Sonnet when needed): finish D178; the D181 chunk-meshing fixes (after D176); D183 PvP; D184.
 
+Merged after the wrap-up: D176 (client playability: block use, first-person hand, hurt / fire / water effects, sleeping, HUD bars; 25 new pixel scenes at 0.000 %), D182 (F1 / F2), D180 tests (`worldsquidflow` identical; `worldsquidriver` ignored, divergence narrowed to `liquid_flow` - see DECISIONS). Mutation D167: 10 killed / 10 survived (recheck: none flaky), survivors listed in the triage log, to classify; D172 not run. Next 3: classify D167 survivors and run D172 mutants; D180 flow fix; D181 chunk-meshing fixes.
+
 ## Session 38h — 2026-10-13: rendering pixel-identical, the client plays everything (D167-D171)
 - D167 horse inventory / breeding / maps; D168 Hard-difficulty zombie doors; D169 the client sandbox plays vehicles, portals, the Nether / End and the dragon (new renderers for carts, boats, crystals, the dragon, frames, spawners, beacon beams, end portals); **D170 the screenshot oracle covers entities - all 46 scenes (world and every mob / item / player) pixel-identical to the original client**; D171 public-release audit (repo stays private: the port transcribes decompiled code - keep it that way, see memory).
 - In flight at this point: D172 remaining mobs (witches, ocelots, silverfish, cave spiders, jockeys, leader zombies), D173 client screens (horse, anvil, beacon, maps).
