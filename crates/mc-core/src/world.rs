@@ -608,6 +608,9 @@ pub struct World {
     pub(super) removed_positions: HashMap<u64, (f64, f64, f64)>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: std::collections::HashSet<(i32, i32)>,
+    /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
+    /// metadata, the height and the sky access of a missing chunk read as the `EmptyChunk`'s 0 / false instead of panicking.
+    pub empty_for_missing: bool,
     /// The shared state of the `FlowingLiquidBlock` objects (water 0, lava 1): `adjacentSources`, `spread`,
     /// `distanceToGap`. Fields of the static block objects in vanilla, so recursive ticks share them.
     liquid_adjacent_sources: [i32; 2],
@@ -726,6 +729,7 @@ impl World {
             wire_neighbors: mc_jvm::JavaHashMap::new(),
             dropped_items: Vec::new(),
             assumed_loaded: std::collections::HashSet::new(),
+            empty_for_missing: false,
             source: None,
             random: std::rc::Rc::new(JavaRandom::new(0)),
             torch_toggles: Vec::new(),
@@ -1327,12 +1331,18 @@ impl World {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return 0;
         }
+        if self.empty_for_missing && !self.chunks.contains_key(&(x >> 4, z >> 4)) {
+            return 0;
+        }
         self.chunk_at(x >> 4, z >> 4).get_block(x & 15, y, z & 15)
     }
 
     /// `getBlockMetadata(x, y, z)`.
     pub fn get_block_metadata(&mut self, x: i32, y: i32, z: i32) -> i32 {
         if !in_world(x, z) || !(0..256).contains(&y) {
+            return 0;
+        }
+        if self.empty_for_missing && !self.chunks.contains_key(&(x >> 4, z >> 4)) {
             return 0;
         }
         self.chunk_at(x >> 4, z >> 4).get_metadata(x & 15, y, z & 15)
@@ -1348,6 +1358,9 @@ impl World {
 
     /// `hasSkyAccess(x, y, z)` (an `EmptyChunk` would answer false; unloaded chunks are not modelled).
     pub fn has_sky_access(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if self.empty_for_missing && !self.chunks.contains_key(&(x >> 4, z >> 4)) {
+            return false;
+        }
         self.chunk_at(x >> 4, z >> 4).has_sky_access_at(x & 15, y, z & 15)
     }
 

@@ -23,6 +23,30 @@ fn generator_type(name: &str) -> WorldGeneratorType {
     }
 }
 
+/// The console's `give <player> <id> [count] [damage]` (as the original's `CommandGive`, without the messages): the stack goes into
+/// the player's inventory; the tick sends the changed slots.
+fn give_command(server: &mut Server, line: &str) {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let num = |i: usize, d: i32| parts.get(i).and_then(|s| s.parse::<i32>().ok()).unwrap_or(d);
+    if parts.len() < 3 {
+        eprintln!("Usage: give <player> <id> [count] [damage]");
+        return;
+    }
+    let (id, count, damage) = (num(2, 0), num(3, 1), num(4, 0));
+    let name = parts[1].to_string();
+    let given = server.with_net(|net, world| {
+        let eid = net.players.iter().find(|p| p.name == name)?.eid;
+        Some(mc_server::handler::with_player(world, eid, |_, p| {
+            let mut stack = mc_core::item::ItemStack::new(id, count, damage);
+            p.inventory.add_item(&mut stack, false)
+        }))
+    });
+    match given {
+        Some(_) => eprintln!("Given {count} of item {id} to {name}"),
+        None => eprintln!("That player cannot be found"),
+    }
+}
+
 fn save(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
     server.save_players();
     if let Err(e) = server.world.save_all_chunks() {
@@ -156,6 +180,7 @@ fn main() {
     let mut port: u16 = 25565;
     let mut view = 10;
     let mut max = 20;
+    let mut spawn_protection = 16;
     let mut motd = "A Minecraft Server".to_string();
     // loopback by default (no firewall prompt); --host 0.0.0.0 for LAN players
     let mut host = "127.0.0.1".to_string();
@@ -168,6 +193,7 @@ fn main() {
             "--port" => port = v().parse().expect("a port"),
             "--view" => view = v().parse().expect("a number"),
             "--max" => max = v().parse().expect("a number"),
+            "--spawn-protection" => spawn_protection = v().parse().expect("a number"),
             "--motd" => motd = v(),
             "--host" => host = v(),
             "--world" => dir = PathBuf::from(v()),
@@ -240,7 +266,7 @@ fn main() {
     // World.getCalendar() (bats near Halloween): today's date, in UTC (the original uses the local time zone)
     world.calendar = civil_date(t.div_euclid(1_000_000_000).div_euclid(86_400));
     world.init_weather_and_darkness();
-    let mut server = Server::new(world, view, max, 16);
+    let mut server = Server::new(world, view, max, spawn_protection);
     // the Nether: its Randoms are unseeded in the original
     server.enable_nether(level.seed, t ^ 0x4E45_5448, r.next_int(), r.next_int_bounded(12000));
     server.with_nether(|w| w.storage = Some(RegionStorage::new(dir.join("DIM-1"))));
@@ -248,6 +274,7 @@ fn main() {
     server.enable_end(level.seed, t ^ 0x454E_4420, r.next_int(), r.next_int_bounded(12000));
     server.with_end(|w| w.storage = Some(RegionStorage::new(dir.join("DIM1"))));
     server.net().net_mode = true;
+    server.track_existing_entities();
     server.net().player_dir = Some(dir.join("players"));
     server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);
     std::fs::create_dir_all(&dir).expect("the world directory");
@@ -280,7 +307,8 @@ fn main() {
                     eprintln!("Saved the world");
                 }
                 "" => {}
-                other => eprintln!("Unknown command {other} (stop, save-all)"),
+                other if other.starts_with("give ") => give_command(&mut server, other),
+                other => eprintln!("Unknown command {other} (stop, save-all, give <player> <id> [count] [damage])"),
             }
         }
         listener.poll(&mut server);

@@ -20,6 +20,11 @@ pub fn stack_of(i: &Option<NetItem>) -> Option<ItemStack> {
     })
 }
 
+/// The wire form of a stack (`Packet.writeItemStack`).
+pub fn net_item(s: &ItemStack) -> NetItem {
+    NetItem { id: s.id, size: s.size, metadata: s.metadata, nbt: s.nbt.clone().map(|c| mc_core::nbt::NamedCompound { name: c.name.clone(), compound: c }) }
+}
+
 /// The scene-line kind of a mob's type id (`Entities.create`), None for those the client cannot draw yet.
 pub fn mob_kind(type_id: i32) -> Option<&'static str> {
     Some(match type_id {

@@ -14,7 +14,7 @@ use mc_core::item::ItemStack;
 use mc_core::world::World;
 use mc_net::packets::{CustomPayload, ClientSettings, PlayerAbilities, AddEntity, AddMob, AddPainting, AddPlayer, BlocksUpdate, ClientReply, EntityData, Key, Login, PlayerRespawn, PlayerUse, RemoveEntities, WorldChunk, WorldChunks};
 use mc_net::packets_gen::*;
-use mc_net::{JString, NetItem, Packet};
+use mc_net::{JString, Packet};
 use rsa::pkcs8::DecodePublicKey;
 use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,7 +109,9 @@ pub enum Event {
     /// `window == 0`: the player's inventory (slot 36..44 the hotbar).
     Slot { window: i32, slot: i32, item: Option<ItemStack> },
     Items { window: i32, items: Vec<Option<ItemStack>> },
-    OpenWindow { id: i32, kind: i32, title: String, slots: i32 },
+    OpenWindow { id: i32, kind: i32, title: String, slots: i32, custom_name: bool, owner: i32 },
+    /// `handleInventoryMenuData`: a window property (furnace progress, enchantment costs, ...).
+    MenuData { window: i32, id: i32, value: i32 },
     CloseWindow(i32),
     Confirm { window: i32, id: i16, accepted: bool },
     Time { time: i64, day_time: i64 },
@@ -553,7 +555,11 @@ impl Remote {
             }
             100 => {
                 let p: mc_net::packets::OpenInventoryMenu = raw.parse();
-                ev.push(Event::OpenWindow { id: p.menuId, kind: p.type_, title: p.displayName.to_string(), slots: p.size });
+                ev.push(Event::OpenWindow { id: p.menuId, kind: p.type_, title: p.displayName.to_string(), slots: p.size, custom_name: p.hasCustomName, owner: p.ownerId });
+            }
+            105 => {
+                let p: InventoryMenuData = raw.parse();
+                ev.push(Event::MenuData { window: p.menuId, id: p.dataId, value: p.value });
             }
             101 => ev.push(Event::CloseWindow(raw.parse::<CloseInventoryMenu>().id)),
             103 => {
@@ -577,10 +583,6 @@ impl Remote {
             106 => {
                 let p: InventoryMenuConfirm = raw.parse();
                 ev.push(Event::Confirm { window: p.menuId, id: p.interactionId, accepted: p.accepted });
-                if !p.accepted {
-                    // (vanilla answers a refused click with the same confirmation, accepted)
-                    self.send(&InventoryMenuConfirm { menuId: p.menuId, interactionId: p.interactionId, accepted: true });
-                }
             }
             203 => {
                 // handleCommandSuggestions: `getCommand().split("\u0000")`
@@ -672,8 +674,44 @@ impl Remote {
     /// `PlayerUsePacket` (15): the block clicked (y 255 / face -1 for an item used in the air).
     #[allow(clippy::too_many_arguments)]
     pub fn send_use(&mut self, x: i32, y: i32, z: i32, face: i32, item: &Option<ItemStack>, cursor: (f32, f32, f32)) {
-        let item = item.as_ref().map(|s| NetItem { id: s.id, size: s.size, metadata: s.metadata, nbt: None });
+        let item = item.as_ref().map(entities::net_item);
         self.send(&PlayerUse { x, y, z, face, itemInHand: item, faceX: cursor.0, faceY: cursor.1, faceZ: cursor.2 });
+    }
+
+    /// What the menus queued (`ClientPlayerInteractionManager.clickSlot`, `closeMenu`, `clickMenuButton`, the `MC|` payloads).
+    pub fn send_menu_out(&mut self, o: crate::player::NetOut) {
+        use crate::player::NetOut;
+        match o {
+            NetOut::Click { window, slot, click_data, action, item, id } => {
+                self.send(&InventoryMenuClickSlot { menuId: window, slot, clickData: click_data, interactionId: id, item: item.as_ref().map(entities::net_item), action });
+            }
+            NetOut::Close(window) => self.send(&CloseInventoryMenu { id: window }),
+            NetOut::Button { window, button } => self.send(&MenuClickButton { menuId: window, buttonId: button }),
+            NetOut::Payload { channel, data } => {
+                let size = data.len() as i32;
+                self.send(&CustomPayload { channel: JString::from(channel), size, data: Some(data) });
+            }
+        }
+    }
+
+    /// `InventoryMenuConfirmPacket(window, id, true)`: the answer to a refused click.
+    pub fn send_confirm(&mut self, window: i32, id: i16) {
+        self.send(&InventoryMenuConfirm { menuId: window, interactionId: id, accepted: true });
+    }
+
+    /// `PlayerInteractEntityPacket(player, target, action)`: 0 interact, 1 attack.
+    pub fn send_interact_entity(&mut self, target: i32, action: i32) {
+        let player = self.login.as_ref().map_or(0, |l| l.entity_id);
+        self.send(&PlayerInteractEntity { playerId: player, targetId: target, action });
+    }
+
+    /// `LocalClientPlayerEntity.tick` of a rider: the angles packet, then `PlayerInputPacket` (the sideways and forward speeds, jump, sneak).
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_ride(&mut self, yaw: f32, pitch: f32, on_ground: bool, sideways: f32, forward: f32, jumping: bool, sneaking: bool) {
+        self.send(&PlayerMoveAngles { x: 0.0, minY: 0.0, z: 0.0, y: 0.0, yaw, pitch, onGround: on_ground, hasPos: false, hasAngles: true });
+        self.send(&PlayerInput { sidewaysSpeed: sideways, forwardSpeed: forward, jumping, sneaking });
+        self.sent.yaw = yaw;
+        self.sent.pitch = pitch;
     }
 
     pub fn send_slot(&mut self, slot: i32) {
@@ -693,9 +731,10 @@ impl Remote {
     /// Leaves as `Minecraft.stopWorld` / `ClientNetworkHandler.disconnect` does: the quit packet, then the socket closes.
     pub fn disconnect(&mut self) {
         if self.phase != Phase::Closed {
+            eprintln!("[net] leaving: Quitting");
             // ClientWorld.disconnect: `new DisconnectPacket("Quitting")`
             self.conn.send(&Disconnect { reason: JString::from("Quitting") });
-            self.conn.flush();
+            self.conn.finish();
             self.phase = Phase::Closed;
         }
     }

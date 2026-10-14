@@ -77,7 +77,14 @@ fn soak_matches_oracle() {
     assert_eq!(run.records.iter().filter(|r| r.op == "spawnorder").count(), ticks - 1);
     let clientpkt2: Vec<Record> = run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect();
     let buckets = by_tick(std::mem::take(&mut run.records), ticks);
-    let limit = std::env::var("SOAK_TICKS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(ticks - 1);
+    // the suite's own length ("players N soak"): the shared golden may be longer while a soak extension is in flight
+    let suite_ticks = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../oracle/suites/worldsoak.json"))
+        .ok()
+        .and_then(|s| s.split("\"players ").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<usize>().ok()));
+    let limit = std::env::var("SOAK_TICKS").ok().and_then(|v| v.parse::<usize>().ok())
+        .or(suite_ticks)
+        .unwrap_or(ticks - 1)
+        .min(ticks - 1);
     let mut second: Option<(usize, u64)> = None;
     let mut total = 0usize;
     let mut entities = 0usize;

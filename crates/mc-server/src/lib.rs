@@ -717,6 +717,16 @@ impl Server {
         Self { world }
     }
 
+    /// The entities a loaded world already holds (the chunks of the spawn area were read before the server existed) are shown to the
+    /// entity tracker, as `World.addLoadedEntities` does in vanilla when it loads their chunk (the server binary calls this once).
+    pub fn track_existing_entities(&mut self) {
+        let mut ids: Vec<u64> = self.world.entity_map.iter().filter(|(_, e)| !matches!(e, mc_core::entity::Entity::Player(_))).map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        for id in ids {
+            self.world.entity_notify(mc_core::world::EntityEvent::Added(id));
+        }
+    }
+
     pub fn net(&mut self) -> &mut Net {
         self.world.hooks.as_mut().expect("the server's state").as_any_mut().downcast_mut::<Net>().expect("a Net")
     }

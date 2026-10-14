@@ -15,11 +15,10 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight
 | slice | agent | branch | state |
 |---|---|---|---|
-worktree-agent-abc7a07cda5e5b327 (WIP 4ca080d) | relaunched (new worktree) |
-worktree-agent-a5a91bb9f41f58404 (62d41bc, 11 commits) | relaunched (new worktree) |
-worktree-agent-aa16b235288276309 (6bf98d9, 8 commits) | relaunched (new worktree) |
-worktree-agent-aa3c037535fbd797b (WIP 7f9bf0d) | relaunched (new worktree), deadline 10:55 UTC |
-| Performance round 2: core hasher / chunk window, deterministic multithreaded + async generation and loading (feature flag), client optimizations with pixel parity | Opus | (new worktree) | running |
+| D184 dye / leads / explosions hurting mobs | Sonnet | worktree-agent-aaaa521937ab44b71 (from abc7a07c WIP 4ca080d) | running |
+| Soak test (D192), continuing to a full night (13000+ ticks) | Opus | worktree-agent-a0a58d88db253a150 (from main + the a5f033e2 bump) | running, deadline 10:50 UTC |
+| D193 placement gaps (creative, adventure, named containers, armour with tags) + tracker panic (dead player not respawned) | Sonnet | (new worktree) | running |
+| Performance round 2: core hasher / chunk window, deterministic multithreaded + async generation and loading (feature flag), client optimizations with pixel parity | Opus | worktree-agent-ae624f1a211523380 | running |
 
 ## Parked
 | slice | branch | note |
@@ -35,14 +34,15 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D183 PvP | verified + pushed |
 | D190 performance study (2 core fixes, PERF.md) | verified + pushed |
 | D192 soak 6000 ticks | verified + pushed |
-| D187 block use / mining / enchanted tools | merged, unverified |
+| D187 block use / mining / enchanted tools | merged, verify running |
+| D179 part 3 multiplayer vs original | merged, unverified |
 
 ## Follow-ups promised to the user
 - **About 16:10 UTC on 2026-10-14 (8.5 h after 07:40 UTC; 09:10 Pacific):** have the overnight report ready as an artifact page: everything merged, verified, found and open since the user went to bed, with links. After that, prepare a fresh client build for the user to test (release mc-client / mc-launcher / mc_serve, a short "what to try" list, and known issues).
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
-- Creative placement (interact.rs:654), named container placement (D187)
+- Client: the body ticks in empty chunks like vanilla (D179p3); player list; horse and trade windows over the network; mc_serve packet 27 dismount
 - Farmland trampling (hazards.rs:312, mobs.rs:1064)
 - Beds outside the overworld / while riding (beds.rs:196, 225, 226)
 - Beacon jump boost (beacon.rs:100)
@@ -52,5 +52,5 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - Armour with tags (mining.rs:234)
 - Minecart variants other than 0 / 1 on save
 - D190 next core perf: fast deterministic chunk-map hasher (2.3x generation; needs the screens check)
-- Tracker panic: a dead player not respawned before its body is removed (D183); named weapon / thorns on a player
+- Named weapon / thorns on a player (D183)
 - D172 survivors: spawner `Weight` default, the MinecartChest arm
