@@ -2489,3 +2489,18 @@ Generation and the server light stream were already identical, now proven by `or
   - The remote client doesn't simulate projectiles between server packets.
   - Fence gate, cocoa and skull `onPlaced`.
   - `mc_serve` now spawns monsters, so any unported spawn path panics its tick loop. This needs a soak before friend hosting.
+
+## D214: Projectile interpolation, moving pistons, F5, the inventory player model (a Sonnet; P14b, P15, P16)
+- **Interpolation.** Every entity is drawn at `prev + (pos - prev) * partial`. A remote client also ticks arrows, throwables, fireballs and fireworks itself between server packets (`world/client_ticks.rs`).
+- **Pistons.** A moving piston is drawn at its interpolated offset (`MovingBlockRenderer`), in the sandbox and in scenes.
+- **F5.** Perspectives 0 / 1 / 2, with the 8-ray camera cut and the player's own body drawn with the default Steve skin.
+- **Survival inventory.** The player model is drawn, following the mouse.
+- **Scenes.** `piston_push`, `view_back`, `view_front`, `view_back_wall` and `ents_projectile` are at 0.000 %. `inv_player` is at 0.255 % (max one level, on the "Crafting" label and the armour-slot icons), so it is parked as `.pending`.
+- **Findings.**
+  - An open container screen ends its frame with `Lighting.turnOn()`, so the next frame's sky dome is lit.
+  - `renderEntity` does not call `turnOn` again after the rotation.
+- **Open.**
+  - Remote moving pistons (block event 54).
+  - The F5 reset to first person when the camera is in a wall, and F5 ignored while a screen is open.
+  - The creative inventory model.
+  - The `inv_player` diff.

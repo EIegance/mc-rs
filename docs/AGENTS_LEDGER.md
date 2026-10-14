@@ -20,7 +20,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D207 item pickup, Q drop, creative xp orbs, pick block | Sonnet | P8 | running |
 | D208 vanilla commands + common panics (mob in minecart, arrows on plates, TNT fizz) | Sonnet | P17 | running |
 | D213 sound coverage audit + missing sounds | Sonnet | P5 | running |
-| D214 projectile interpolation, piston moving-block render, F5 modes, inventory player model | Sonnet | P14b, P15, P16 | running |
 
 ## Parked
 | slice | branch | note |
@@ -78,8 +77,8 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [P12 DONE D209] Hotbar slots sometimes stretch / shake their item (maybe after crossing dimensions)
 - [P13 DONE D209] Night vision does nothing
 - [P14a DONE D210; interpolation in D214] Throwables (xp bottles, potions, pearls, snowballs) fly too far / wrong arc; projectiles and arrows have no interpolation (choppy)
-- [P15] Pistons pushing: the moving block derenders and flashes instead of an interpolated moving-block render
-- [P16] No F5 camera modes; no player model in the inventory
+- [P15 DONE D214 sandbox; remote pistons open] Pistons pushing: the moving block derenders and flashes instead of an interpolated moving-block render
+- [P16 DONE D214; inv_player 0.255% pending] No F5 camera modes; no player model in the inventory
 - [P17] Commands for testing (give / tp / gamemode / time / weather / kill / effect / enchant / xp / gamerule / difficulty / spawnpoint / clear / toggledownfall ...); fewer simulation panics (e.g. a mob entering a minecart)
 - [P18 DONE D212] Background FPS cap ON by default for agent-run test clients (30 fps is enough)
 - [note, low priority] Minecart stress edge cases: mostly vanilla-like (even some of its bugginess); improve edge cases later
@@ -87,6 +86,7 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [prepared] Friend build + hosting: `tools/scripts/package_friend.py` (refuses Mojang material), `docs/HOSTING.md`, friend README (cloud agent, merged). Gaps before hosting: mc_serve has no whitelist / kick / ban (vanilla 1.6.4 has white-list.txt, banned-players.txt, ops.txt); the binaries embed tables generated from Mojang's jar (the user's call before sharing)
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- Client: remote moving pistons (block event 54); the inv_player scene at 0.255% (the lit Crafting label / armour icons); the creative inventory model; F5 edge cases (D214)
 - HIGH before friend hosting: an mc_serve live soak with monsters on (D210 turned spawning on, so unported spawn paths would panic the tick loop); remote projectile simulation between packets; fence gate / cocoa / skull onPlaced (D210)
 - Capture the oracle screenshots of D209's 26 new scenes (outline_*, ents_falling*, nv_*, hud_hotbar*) into the main checkout's run/screens: they were captured in the agent's worktree only, so main's screens diff checks 96 scenes (one scene at a time; Haiku)
 - Client: the sandbox world ticks on the main thread; vanilla's integrated server has its own thread (frames with a tick are 2-15 ms longer). Needs a deterministic design (D215) - Opus
