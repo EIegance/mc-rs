@@ -337,14 +337,16 @@ def capture_world(cp, out_dir, suite):
     work = BUILD / "worlds" / f"{suite}-{out_dir.name}"
     s.clear_dir(work)
     work.mkdir(parents=True, exist_ok=True)
-    props = {**SERVER_PROPERTIES, **{k: v for k, v in WORLDS[suite].items() if k not in ("mode", "boot")}}
+    props = {**SERVER_PROPERTIES, **{k: v for k, v in WORLDS[suite].items() if k not in ("mode", "boot", "heap")}}
     (work / "server.properties").write_text("".join(f"{k}={v}" + chr(10) for k, v in props.items()), encoding="latin-1")
     out_dir.mkdir(parents=True, exist_ok=True)
     golden = (out_dir / f"{suite}.golden").resolve()
     mode = WORLDS[suite]["mode"].split() if "mode" in WORLDS[suite] else []
     # suites with "boot": the oracle's java.util.Random (entity Randoms in construction order, D69)
     boot = [f"-Xbootclasspath/p:{compile_boot()}"] if WORLDS[suite].get("boot") else []
-    subprocess.run([str(s.JDK8 / "bin" / "java"), "-Xmx2G", *boot, f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
+    # "heap": a larger maximum heap for long suites (the probe keeps every record in memory until the end)
+    heap = WORLDS[suite].get("heap", "2G")
+    subprocess.run([str(s.JDK8 / "bin" / "java"), f"-Xmx{heap}", *boot, f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
                     "oracle.ServerProbe", str(golden), *mode],
                    cwd=work, check=True, stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     return hashlib.sha256(golden.read_bytes()).hexdigest()
