@@ -1,0 +1,21 @@
+# D214: projectiles drawn between two ticks (prevX + (x - prevX) * partialTick, partial 0.35): arrows, throwables, fireballs
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=200
+partial=0.35
+e1=arrow 12.0 5.5 7.0 yaw=250 lyaw=255 pitch=-20 lpitch=-14 px=13.2 py=5.9 pz=6.4
+e2=snowball 14.0 5.0 6.0 px=14.8 py=5.4 pz=5.5
+e3=egg 15.5 5.0 6.0 px=15.9 py=5.5 pz=5.1
+e4=pearl 17.0 5.0 6.0 px=17.4 py=5.3 pz=5.6
+e5=xpbottle 18.5 5.0 6.0 px=18.0 py=4.8 pz=5.2
+e6=potion 20.0 5.0 6.0 potion=16385 px=20.6 py=5.2 pz=5.4
+e7=fireball 22.0 5.5 7.5 px=21.5 py=5.3 pz=6.8
+e8=smallfireball 23.5 5.0 6.0 px=23.1 py=5.4 pz=5.5
+e9=arrow 19.0 6.5 9.0 yaw=100 lyaw=95 pitch=10 lpitch=14 px=18.2 py=6.3 pz=8.1

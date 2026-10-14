@@ -255,6 +255,12 @@ pub const DYE_COLORS: [[f32; 3]; 16] = [
 /// The state the batch of entities needs: `Lighting.turnOn()`, the texture and alpha test on, blending off.
 pub fn begin() {
     lighting::turn_on();
+    begin_unlit();
+}
+
+/// [`begin`] without `Lighting.turnOn()`: a model drawn in a GUI (`SurvivalInventoryScreen.renderEntity`) keeps the lights set once, in
+/// the rotated frame, before it.
+pub fn begin_unlit() {
     unsafe {
         gl::Enable(gl::TEXTURE_2D);
         gl::Enable(gl::ALPHA_TEST);
@@ -281,7 +287,8 @@ fn lerp_d(a: f64, b: f64, t: f32) -> f64 {
     a + (b - a) * t as f64
 }
 
-/// The interpolated position (`prevX + (x - prevX) * tickDelta`; only living entities keep the previous position).
+/// The interpolated position (`prevX + (x - prevX) * tickDelta`, set to the position at the entity's first frame): the living
+/// entities and vehicles keep it in their own fields, every other entity in its base.
 fn position(e: &Entity, partial: f32) -> (f64, f64, f64) {
     let b = e.base();
     let last = match e {
@@ -291,7 +298,7 @@ fn position(e: &Entity, partial: f32) -> (f64, f64, f64) {
         Entity::Minecart(m) => Some((m.last_x, m.last_y, m.last_z)),
         Entity::Boat(m) => Some((m.last_x, m.last_y, m.last_z)),
         Entity::FallingBlock(f) => Some((f.last_x, f.last_y, f.last_z)),
-        _ => None,
+        _ => Some((b.prev_x, b.prev_y, b.prev_z)),
     };
     match last {
         Some((lx, ly, lz)) if b.ticks > 0 => (lerp_d(lx, b.x, partial), lerp_d(ly, b.y, partial), lerp_d(lz, b.z, partial)),

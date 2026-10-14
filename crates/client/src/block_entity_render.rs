@@ -7,7 +7,7 @@
 
 use crate::block_renderer::{BlockView, ChunkMapView};
 use crate::entity_model::{Part, DEG};
-use crate::item_render::RESCALE_NORMAL;
+use crate::item_render::{lighting, RESCALE_NORMAL};
 use crate::Ctx;
 use std::cell::RefCell;
 use mc_core::block_entity::BlockEntity;
@@ -31,6 +31,18 @@ pub struct View<'a> {
     pub time: i64,
     /// `Camera.x / y / z`: the unprojected centre of the near plane (the end portal's projection).
     pub unproject: (f32, f32, f32),
+    /// The block atlas, the colour maps, its GL texture and `options.ambientOcclusion` (the moving piston's blocks go through the
+    /// block renderer).
+    pub blocks: Option<BlockTextures<'a>>,
+}
+
+/// What `MovingBlockRenderer` needs of the client to build a `BlockRenderer`.
+#[derive(Clone, Copy)]
+pub struct BlockTextures<'a> {
+    pub atlas: &'a crate::atlas::Atlas,
+    pub colors: &'a crate::render_world::Colormaps,
+    pub atlas_id: u32,
+    pub ambient_occlusion: i32,
 }
 
 impl View<'_> {
@@ -86,6 +98,7 @@ fn has_renderer(e: &BlockEntity) -> bool {
             | BlockEntity::MobSpawner(_)
             | BlockEntity::Beacon { .. }
             | BlockEntity::EndPortal
+            | BlockEntity::Piston(_)
     )
 }
 
@@ -102,8 +115,64 @@ fn render(ctx: &mut Ctx, v: &View, e: &BlockEntity, pos: (i32, i32, i32), d: (f6
         BlockEntity::MobSpawner(_) => render_spawner(ctx, v, pos, d),
         BlockEntity::Beacon { active, .. } => render_beacon(ctx, v, pos, *active, d),
         BlockEntity::EndPortal => render_end_portal(ctx, v, d),
+        BlockEntity::Piston(m) => render_moving_block(v, m, d),
         _ => {}
     }
+}
+
+const X_OFFSET: [i32; 6] = [0, 0, 0, 0, -1, 1];
+const Y_OFFSET: [i32; 6] = [-1, 1, 0, 0, 0, 0];
+const Z_OFFSET: [i32; 6] = [0, 0, -1, 1, 0, 0];
+
+/// `MovingBlockRenderer.render` (the piston's moving block): the block it moves through the block renderer, with every face, shifted
+/// by the progress of the move; a retracting base is its head (short for the first half) and the extended base.
+fn render_moving_block(v: &View, m: &mc_core::block_entity::MovingRef, d: (f64, f64, f64)) {
+    use crate::block_renderer::BlockRenderer;
+    let m = m.lock().unwrap().clone();
+    let Some(t) = v.blocks else { return };
+    if mc_core::block::by_id(m.moved_block).is_none() {
+        return;
+    }
+    let progress = m.get_progress(v.partial);
+    if progress >= 1.0 {
+        return;
+    }
+    let (id, x, y, z) = (m.moved_block, m.x, m.y, m.z);
+    // getRenderOffsetX / Y / Z (float arithmetic)
+    let f = if m.extending { progress - 1.0f32 } else { 1.0f32 - progress };
+    let f = f.to_owned();
+    let (ox, oy, oz) = (f * X_OFFSET[m.facing as usize] as f32, f * Y_OFFSET[m.facing as usize] as f32, f * Z_OFFSET[m.facing as usize] as f32);
+    unsafe {
+        gl::BindTexture(gl::TEXTURE_2D, t.atlas_id);
+    }
+    lighting::turn_off();
+    unsafe {
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        gl::Enable(gl::BLEND);
+        gl::Disable(gl::CULL_FACE);
+        gl::ShadeModel(if t.ambient_occlusion != 0 { gl::SMOOTH } else { gl::FLAT });
+    }
+    let view = ChunkMapView::new(v.chunks, v.has_sky);
+    let mut r = BlockRenderer::new(&view, t.atlas, t.colors, v.fancy, t.ambient_occlusion);
+    r.tess.begin();
+    r.tess.offset(((d.0 as f32) - x as f32 + ox) as f64, ((d.1 as f32) - y as f32 + oy) as f64, ((d.2 as f32) - z as f32 + oz) as f64);
+    r.tess.color_i(1, 1, 1, 255);
+    if id == 34 && progress < 0.5 {
+        r.render_piston_head(id, x, y, z, false);
+    } else if m.source && !m.extending {
+        // (the base's top sprite is on the head's front face)
+        let top = t.atlas.sprite(if id == 33 { "piston_top_sticky" } else { "piston_top_normal" });
+        r.set_piston_head_forced_sprite(Some(top));
+        r.render_piston_head(34, x, y, z, progress < 0.5);
+        r.set_piston_head_forced_sprite(None);
+        r.tess.offset((d.0 as f32 - x as f32) as f64, (d.1 as f32 - y as f32) as f64, (d.2 as f32 - z as f32) as f64);
+        r.render_extended_piston_base(id, x, y, z);
+    } else {
+        r.render_moving_block(id, x, y, z);
+    }
+    r.tess.offset(0.0, 0.0, 0.0);
+    r.tess.end();
+    lighting::turn_on();
 }
 
 fn is_christmas() -> bool {

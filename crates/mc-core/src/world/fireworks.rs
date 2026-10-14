@@ -13,7 +13,7 @@ const PI_F: f64 = std::f32::consts::PI as f64;
 impl World {
     /// `Entity.baseTick` of a rocket (the same as a throwable's): the water check (the splash draws from the entity's
     /// Random), the fire timer, lava, the void.
-    fn firework_base_tick(&mut self, t: &mut FireworkEntity) {
+    pub(super) fn firework_base_tick(&mut self, t: &mut FireworkEntity) {
         t.last_pitch = t.pitch;
         t.last_yaw = t.base.yaw;
         let b = t.base.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);

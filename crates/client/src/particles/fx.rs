@@ -467,13 +467,15 @@ pub struct ViewVectors {
 
 impl ViewVectors {
     /// `Camera.setup` for the first person: from the camera's yaw and pitch (degrees).
-    pub fn from_angles(yaw: f32, pitch: f32) -> Self {
+    pub fn from_angles(yaw: f32, pitch: f32, third_person_front: bool) -> Self {
         use mc_core::math_helper::{cos, sin};
         let pi = std::f32::consts::PI;
-        let dx = cos(yaw * pi / 180.0) * 1.0;
-        let dz = sin(yaw * pi / 180.0) * 1.0;
-        let forwards = -dz * sin(pitch * pi / 180.0) * 1.0;
-        let sideways = dx * sin(pitch * pi / 180.0) * 1.0;
+        // (1 - var4 * 2): the front view (F5 twice) turns the vectors round
+        let k = (1 - third_person_front as i32 * 2) as f32;
+        let dx = cos(yaw * pi / 180.0) * k;
+        let dz = sin(yaw * pi / 180.0) * k;
+        let forwards = -dz * sin(pitch * pi / 180.0) * k;
+        let sideways = dx * sin(pitch * pi / 180.0) * k;
         let dy = cos(pitch * pi / 180.0);
         ViewVectors { dx, dy, dz, forwards, sideways }
     }

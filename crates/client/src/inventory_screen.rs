@@ -65,11 +65,19 @@ pub struct InventoryScreen {
     player: SharedPlayer,
     /// `PlayerInventoryScreen.hasStatusEffect`: the panel moves right and the effects are listed on its left.
     has_effects: bool,
+    /// The player entity of the model in the frame (`minecraft.player`): drawn with the inventory's armour and held item.
+    preview: Option<Box<mc_core::entity::PlayerEntity>>,
 }
 
 impl InventoryScreen {
     pub fn new(player: SharedPlayer) -> Self {
-        Self { st: ContainerState::new(), player, has_effects: false }
+        Self { st: ContainerState::new(), player, has_effects: false, preview: None }
+    }
+
+    /// The body the model is drawn from (None: no model).
+    pub fn with_preview(mut self, body: Option<Box<mc_core::entity::PlayerEntity>>) -> Self {
+        self.preview = body;
+        self
     }
 }
 
@@ -115,12 +123,20 @@ impl Container for InventoryScreen {
     }
 
     /// `SurvivalInventoryScreen.renderMenuBackground`.
-    fn render_menu_background(&mut self, ctx: &mut Ctx, _delta: f32, _mouse_x: i32, _mouse_y: i32) {
+    fn render_menu_background(&mut self, ctx: &mut Ctx, _delta: f32, mouse_x: i32, mouse_y: i32) {
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
         ctx.bind("textures/gui/container/inventory.png");
         let (x, y) = (self.st.x, self.st.y);
         crate::gui::draw_texture(&mut ctx.tess, self.st.draw_offset, x, y, 0, 0, self.st.background_width, self.st.background_height);
-        // renderEntity(x + 51, y + 75, 30, ...): no player model in the port's renderer
+        // renderEntity(x + 51, y + 75, 30, x + 51 - mouseX, y + 75 - 50 - mouseY, player)
+        if let Some(b) = self.preview.as_ref() {
+            let mut b = b.clone();
+            b.inventory = self.player.borrow().inv.clone();
+            let e = mc_core::entity::Entity::Player(b);
+            crate::entity_render::set_camera_entity(true);
+            crate::container_screens::horse::draw_entity(ctx, &e, x + 51, y + 75, 30.0, (x + 51 - mouse_x) as f32, (y + 75 - 50 - mouse_y) as f32);
+            crate::entity_render::set_camera_entity(false);
+        }
     }
 
     /// `renderLabels`: "Crafting" at (86, 16).

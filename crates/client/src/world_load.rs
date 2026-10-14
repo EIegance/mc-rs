@@ -309,6 +309,9 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
     if failed > 0 {
         notes.push(format!("{failed} chunks could not be read."));
     }
+    for m in scene.map(|s| s.extra.moving.as_slice()).unwrap_or_default() {
+        put_moving_block(&mut chunks, m);
+    }
     if camera.1.is_nan() {
         camera.1 = ground(&chunks, d.spawn.0, d.spawn.2) as f64 + 1.62;
     }
@@ -364,6 +367,22 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
             temperature: 0.8,
         },
     })
+}
+
+/// A scene's `mb<N>`: the MOVING_BLOCK and the block entity `PistonBaseBlock.onEvent` makes, with the progress pinned.
+fn put_moving_block(chunks: &mut mc_core::pos_hash::ChunkMap<Chunk>, m: &crate::worlds::SceneMoving) {
+    let (x, y, z) = m.pos;
+    let c = chunks.get_mut(&(x >> 4, z >> 4)).unwrap_or_else(|| panic!("mb: the chunk of {x} {y} {z} is not loaded"));
+    let s = c.sections[(y >> 4) as usize].as_mut().unwrap_or_else(|| panic!("mb: no section at {x} {y} {z}"));
+    s.set_block(x & 15, y & 15, z & 15, 36);
+    s.set_metadata(x & 15, y & 15, z & 15, m.world_metadata);
+    let be = mc_core::block_entity::MovingBlockEntity::create(m.moved_block, m.moved_metadata, m.facing, m.extending, m.source);
+    {
+        let mut b = be.lock().unwrap();
+        b.progress = m.progress;
+        b.last_progress = m.last_progress;
+    }
+    c.add_block_entity(mc_core::block_entity::BlockEntity::Piston(be), x, y, z).expect("mb: the block entity");
 }
 
 /// `TileEntities` of a chunk file for the block entities `block_entity_render` draws (`BlockEntity.readNbt` of

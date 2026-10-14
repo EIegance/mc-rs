@@ -597,7 +597,7 @@ impl World {
     }
 
     /// `Entity.baseTick` for an arrow (as for throwables).
-    fn arrow_base_tick(&mut self, a: &mut crate::entity::ArrowEntity) {
+    pub(super) fn arrow_base_tick(&mut self, a: &mut crate::entity::ArrowEntity) {
         let mut t = ThrownEntity::new(ThrownKind::Snowball, 0.0, 0.0, 0.0, 0);
         std::mem::swap(&mut t.base, &mut a.base);
         std::mem::swap(&mut t.random, &mut a.random);

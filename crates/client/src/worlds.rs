@@ -180,6 +180,20 @@ pub struct SceneSpec {
     pub hand: Option<SceneHand>,
 }
 
+/// One `mb<N>` line of a scene.
+#[derive(Clone, Copy, Debug)]
+pub struct SceneMoving {
+    pub pos: (i32, i32, i32),
+    pub moved_block: i32,
+    pub moved_metadata: i32,
+    pub facing: i32,
+    pub extending: bool,
+    pub source: bool,
+    pub world_metadata: i32,
+    pub progress: f32,
+    pub last_progress: f32,
+}
+
 /// `hotbar=<id>:<count>:<damage>:<pop>,...` with `hotbarsel=<slot>`: the HUD is drawn with those stacks; `nightvision=<ticks left>`: the
 /// camera's player has the night vision effect with that duration; the capture's `outline.txt` when the scene has `outlinedump=`
 /// (checked, then the process exits).
@@ -189,6 +203,13 @@ pub struct SceneExtra {
     pub hotbar_selected: usize,
     pub night_vision: Option<i32>,
     pub outline_dump: Option<String>,
+    /// `mb<N>=x y z movedBlock movedMetadata facing extending source worldMetadata progress lastProgress` (D214): a block a piston is
+    /// moving, put into the loaded chunks (the oracle makes it on its client world and pins the progress).
+    pub moving: Vec<SceneMoving>,
+    /// `view=<N>` (D214): `options.perspective`, 1 behind the camera's player, 2 in front of it (the player is drawn).
+    pub view: i32,
+    /// `inventory=<mouseX>:<mouseY>` (D214): the survival inventory is open, the mouse pinned there (GUI units).
+    pub inventory: Option<(i32, i32)>,
 }
 
 /// What a scene pins of the camera's player besides its position (D176): `hand=<id>[:<damage>]` (the first person hand is drawn; id 0:

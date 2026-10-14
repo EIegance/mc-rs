@@ -640,6 +640,23 @@ def world_water():
     return w
 
 
+def world_ents_survival():
+    """D214: the entities world in survival mode (the player's inventory screen is the survival one only there)."""
+    w = world_ents()
+    w.game_type = 0
+    return w
+
+
+def world_pistons():
+    """D214: the moving piston blocks (scenes add them client-side with mb<N>): the extended bases that push stand here; the cells the
+    moving blocks occupy are air in the save."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    w.set(12, 4, 8, 29, 13)  # a piston facing east, extended
+    w.set(18, 4, 8, 29, 9)  # a piston facing up, extended
+    return w
+
+
 def world_bed():
     """D176: a bed (foot at z 8, head at z 9: facing 0) with a wall behind it, for the view from the pillow."""
     w = World()
@@ -798,7 +815,7 @@ def world_outline():
     return w
 
 
-WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents":(world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18))}
+WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents":(world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18))}
 
 
 def main():

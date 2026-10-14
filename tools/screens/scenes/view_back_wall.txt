@@ -1,0 +1,12 @@
+# D214: F5 behind the player with a wall behind it: the eight rays cut the distance (the stone wall at z 14 is 2.5 behind the player)
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=11.5
+yaw=180
+pitch=10
+time=6000
+weather=clear
+wait=200
+view=1

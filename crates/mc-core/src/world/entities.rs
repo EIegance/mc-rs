@@ -497,6 +497,11 @@ impl World {
             return;
         }
         let mut e = self.entity_map[&id].clone();
+        {
+            // `World.tickEntity`: the position before the tick is what the renderers interpolate from
+            let b = e.base_mut();
+            (b.prev_x, b.prev_y, b.prev_z) = (b.x, b.y, b.z);
+        }
         if e.base().in_chunk {
             e.base_mut().ticks += 1;
             match &mut e {

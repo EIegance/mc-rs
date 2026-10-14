@@ -279,7 +279,7 @@ impl World {
 
     /// `Entity.baseTick` of a fireball: the water check (the splash: its sound and the particle draws from the fireball's Random),
     /// the fire (burning every tick: the `ON_FIRE` damage only marks it damaged), lava, the void, the fire flag.
-    fn fireball_base_tick(&mut self, f: &mut FireballEntity) {
+    pub(super) fn fireball_base_tick(&mut self, f: &mut FireballEntity) {
         f.last_pitch = f.pitch;
         f.last_yaw = f.base.yaw;
         let b = f.base.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);

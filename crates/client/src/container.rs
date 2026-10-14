@@ -321,6 +321,7 @@ pub trait Container {
             gl::Enable(gl::DEPTH_TEST);
         }
         lighting::turn_on();
+        lighting::LEFT_ON.store(true, std::sync::atomic::Ordering::Relaxed);
         self.render_overlay(ctx, mouse_x, mouse_y);
     }
 

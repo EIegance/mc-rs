@@ -211,8 +211,12 @@ pub struct BlockRenderer<'a, V: BlockView> {
     pub ao_setting: i32,
     pub tess: Tesselator,
     forced_sprite: Option<&'a Sprite>,
+    /// `PistonHeadBlock.forcedSprite`: the face of a piston head that looks forwards (the moving base shows its own top).
+    piston_head_forced: Option<&'a Sprite>,
     render_flipped: bool,
     render_face_always: bool,
+    /// Set while a moving piston's extended base is drawn: its open face follows the block's bounds (`PistonBaseBlock.getSprite`).
+    moving_piston_base: bool,
     min_x: f64,
     max_x: f64,
     min_y: f64,
@@ -257,8 +261,10 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             ao_setting,
             tess: Tesselator::new(),
             forced_sprite: None,
+            piston_head_forced: None,
             render_flipped: false,
             render_face_always: false,
+            moving_piston_base: false,
             min_x: 0.0,
             max_x: 1.0,
             min_y: 0.0,
@@ -342,6 +348,34 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         self.forced_sprite = sprite;
     }
 
+    /// `Block.PISTON_HEAD.setForcedSprite(sprite)` / `clearForcedSprite()`.
+    pub fn set_piston_head_forced_sprite(&mut self, sprite: Option<&'a Sprite>) {
+        self.piston_head_forced = sprite;
+    }
+
+    /// `BlockRenderer.renderMovingBlock(block, x, y, z)`: every face of the block drawn, whatever lies next to it.
+    pub fn render_moving_block(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        self.render_face_always = true;
+        self.tesselate_in_world(id, x, y, z);
+        self.render_face_always = false;
+    }
+
+    /// `BlockRenderer.renderExtendedPistonBase(block, x, y, z)`.
+    pub fn render_extended_piston_base(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        self.render_face_always = true;
+        self.moving_piston_base = true;
+        self.tesselate_piston_base(id, x, y, z, true);
+        self.moving_piston_base = false;
+        self.render_face_always = false;
+    }
+
+    /// `BlockRenderer.renderPistonHead(block, x, y, z, isShort)`.
+    pub fn render_piston_head(&mut self, id: i32, x: i32, y: i32, z: i32, is_short: bool) {
+        self.render_face_always = true;
+        self.tesselate_piston_head(id, x, y, z, is_short);
+        self.render_face_always = false;
+    }
+
     /// `renderMovingBlock`'s flag: every face is drawn (falling blocks, pistons).
     pub fn set_render_face_always(&mut self, always: bool) {
         self.render_face_always = always;
@@ -409,6 +443,28 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 return self.atlas.sprite(n[((meta >> 2) % 3) as usize]);
             }
             return self.atlas.sprite("anvil_base");
+        }
+        if (id == 29 || id == 33) && self.moving_piston_base {
+            // PistonBaseBlock.getSprite: the open face shows the inner sprite when the metadata says extended or the block's bounds are
+            // not the whole cube (a base drawn extended while it moves)
+            let (facing, sticky) = (meta & 7, id == 33);
+            let top = if sticky { "piston_top_sticky" } else { "piston_top_normal" };
+            if facing > 5 {
+                return self.atlas.sprite(top);
+            }
+            if face == facing {
+                let b = self.block_shape(id);
+                let whole = b[0] <= 0.0 && b[1] <= 0.0 && b[2] <= 0.0 && b[3] >= 1.0 && b[4] >= 1.0 && b[5] >= 1.0;
+                return self.atlas.sprite(if meta & 8 == 0 && whole { top } else { "piston_inner" });
+            }
+            // (Directions.OPPOSITE)
+            return self.atlas.sprite(if face == [1, 0, 3, 2, 5, 4][facing as usize] { "piston_bottom" } else { "piston_side" });
+        }
+        if id == 34 && face == (meta & 7) {
+            // PistonHeadBlock.getSprite: the forced sprite on the front
+            if let Some(f) = self.piston_head_forced {
+                return f;
+            }
         }
         if id == 18 && !self.fancy {
             // LeavesBlock.getSprite: spriteIndex 1 (the opaque set) when culling is off (fast graphics)

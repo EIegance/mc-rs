@@ -205,6 +205,10 @@ pub fn rarity(stack: &ItemStack) -> i32 {
 pub mod lighting {
     use render_gl::gl;
 
+    /// A container screen ended its frame with `Lighting.turnOn()` (`InventoryMenuScreen.render`): vanilla leaves the lights on into the
+    /// next frame's sky and clouds. Taken by the frame loop, which turns the lights off after any other frame.
+    pub static LEFT_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
     /// `Lighting.turnOff()`.
     pub fn turn_off() {
         unsafe {

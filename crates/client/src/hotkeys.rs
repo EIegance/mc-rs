@@ -14,6 +14,7 @@ use crate::time;
 /// LWJGL key codes (`Keyboard.KEY_F1`, `KEY_F2`).
 const KEY_F1: i32 = 59;
 const KEY_F2: i32 = 60;
+const KEY_F5: i32 = 63;
 
 /// F2 was pressed since the last frame. `Screenshot.take` reads the framebuffer, so the picture is taken at the end
 /// of the frame, before the buffers are swapped (`take_screenshot`).
@@ -29,6 +30,12 @@ pub fn key_pressed(game: Option<&mut Game>, code: i32) {
             }
         }
         KEY_F2 => SCREENSHOT_PENDING.store(true, Ordering::Relaxed),
+        // F5: `options.perspective` 0 -> 1 -> 2 -> 0 (D214)
+        KEY_F5 => {
+            if let Some(g) = game {
+                g.cycle_perspective();
+            }
+        }
         _ => {}
     }
 }
