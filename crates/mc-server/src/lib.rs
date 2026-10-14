@@ -25,6 +25,8 @@ pub mod netio;
 pub mod console;
 pub mod interact;
 pub mod chat;
+pub mod commands;
+pub mod item_names;
 pub mod menu_net;
 pub mod respawn;
 
@@ -57,6 +59,9 @@ pub struct ServerPlayer {
     /// `Entity.networkId`.
     pub network_id: i32,
     pub name: String,
+    /// The address of the connection (`ServerPlayerEntity.getIp()`; None: no address, `getIp()` throws a NullPointerException,
+    /// as for the oracle's in-process connections).
+    pub ip: Option<String>,
     /// `pendingChunks` (a `LinkedList<ChunkPos>`).
     pub pending_chunks: Vec<(i32, i32)>,
     /// The performance layer: packets sent whose compression is still on a worker (`deferred.rs`).
@@ -167,6 +172,39 @@ pub struct Net {
     pub pending_console: Vec<String>,
     /// The next connection number.
     pub next_conn: u32,
+    /// Commands (D208): `PlayerManager.ops` (lower-cased names), the permission level operators have
+    /// (`op-permission-level`), whether this is a dedicated server (else an integrated one), `isSingleplayer()`, the world's
+    /// `allowCommands` (cheats), the integrated server's user, `PlayerManager.allowCommands`.
+    pub ops: mc_jvm::JavaHashMap<()>,
+    pub op_level: i32,
+    pub dedicated: bool,
+    pub singleplayer: bool,
+    pub cheats: bool,
+    pub single_user: String,
+    pub allow_commands: bool,
+    /// The command registry (built on first use), and the English text of the server's language (the console log).
+    pub(crate) registry: Option<Box<commands::Registry>>,
+    pub lang: commands::Lang,
+    /// What the console logged (`MinecraftServer.sendMessage`), for the tests and the binary's console.
+    pub console_lines: Vec<String>,
+    /// `new Random()` of `/weather` and `Collections.shuffle`'s Random, unpinned in vanilla: the oracle pins them.
+    pub cmd_random: Option<JavaRandom>,
+    pub shuffle_random: Option<JavaRandom>,
+    /// `WorldData.defaultGameMode` ("GameType") and `force-gamemode`; `hardcore`.
+    pub default_game_mode: i32,
+    pub force_game_mode: bool,
+    pub hardcore: bool,
+    /// Bans, IP bans, the white list and whether it is enforced; the folder their files live in; `setidletimeout`.
+    pub bans: commands::admin::BanList,
+    pub ip_bans: commands::admin::BanList,
+    pub whitelist: mc_jvm::JavaHashMap<()>,
+    pub enforce_whitelist: bool,
+    pub files_dir: Option<std::path::PathBuf>,
+    pub idle_timeout: i32,
+    /// `stop` / `save-all` asked for (the binary does it after the tick), `save-off`.
+    pub stop_requested: bool,
+    pub save_requested: bool,
+    pub saving_disabled: bool,
     /// The performance layer: the chunk packets' compression workers, and the next job's key.
     #[cfg(feature = "perf-layer")]
     pub(crate) chunk_zlib: Option<Box<deferred::ZlibPool>>,
@@ -229,6 +267,30 @@ impl Net {
             player_dir: None,
             pending_console: Vec::new(),
             next_conn: 1,
+            ops: mc_jvm::JavaHashMap::new(),
+            op_level: 4,
+            dedicated: true,
+            singleplayer: false,
+            cheats: false,
+            single_user: String::new(),
+            allow_commands: false,
+            registry: None,
+            lang: commands::Lang::default(),
+            console_lines: Vec::new(),
+            cmd_random: None,
+            shuffle_random: None,
+            default_game_mode: 0,
+            force_game_mode: false,
+            hardcore: false,
+            bans: Default::default(),
+            ip_bans: Default::default(),
+            whitelist: mc_jvm::JavaHashMap::new(),
+            enforce_whitelist: false,
+            files_dir: None,
+            idle_timeout: 0,
+            stop_requested: false,
+            save_requested: false,
+            saving_disabled: false,
             #[cfg(feature = "perf-layer")]
             chunk_zlib: None,
             #[cfg(feature = "perf-layer")]
@@ -340,8 +402,15 @@ impl Net {
     }
 
     fn world_time_packet(world: &World) -> WorldTime {
-        // (doDaylightCycle is on: the time of day is sent as it is)
-        WorldTime { time: world.time, timeOfDay: world.day_time }
+        // WorldTimePacket(time, timeOfDay, doDaylightCycle): without the cycle the time of day is sent negated (-1 for 0)
+        let mut time_of_day = world.day_time;
+        if !world.game_rules.get_bool("doDaylightCycle") {
+            time_of_day = time_of_day.wrapping_neg();
+            if time_of_day == 0 {
+                time_of_day = -1;
+            }
+        }
+        WorldTime { time: world.time, timeOfDay: time_of_day }
     }
 
     /// `PlayerManager.sendWorldInfo`: the time, and rain.
@@ -377,6 +446,7 @@ impl Net {
             eid: 0,
             network_id,
             name: name.clone(),
+            ip: None,
             pending_chunks: Vec::new(),
             #[cfg(feature = "perf-layer")]
             deferred: Vec::new(),
@@ -874,7 +944,7 @@ impl Server {
     pub fn login_at(&mut self, name: &str, tick: i32) -> usize {
         self.with_net(|net, world| {
             let spawn = world.spawn_point;
-            let mut p = world.new_server_player(name, spawn, net.spawn_protection, 0);
+            let mut p = world.new_server_player(name, spawn, net.spawn_protection, net.default_game_mode);
             let mut riding = None;
             // PlayerManager.load: the player's file, if it has one
             if let Some(dir) = &net.player_dir {
@@ -1040,12 +1110,6 @@ impl Server {
             self.with_net(|net, world| net.entity_map_tick(world));
             self.with_net(|net, world| net.swap_to(world, 0));
         }
-        // `DedicatedServer.tickWorlds` ends with `runPendingCommands`: before the connections' ticks
-        let lines = std::mem::take(&mut self.net().pending_console);
-        let t = self.net().ticks;
-        for line in lines {
-            console::run(self, &line, t);
-        }
         self.with_net(|net, world| {
             // (ConnectionListener's handler list: a player disconnected on the way leaves the list, the rest go on)
             // (the connection listener's handlers are in the order the connections were made: a respawned player moves
@@ -1065,6 +1129,13 @@ impl Server {
             #[cfg(feature = "perf-layer")]
             net.resolve_deferred();
         });
+        // `DedicatedServer.tickWorlds` ends with `runPendingCommands`: after `MinecraftServer.tickWorlds` (the worlds, the
+        // connections' ticks, the player manager's)
+        let lines = std::mem::take(&mut self.net().pending_console);
+        let t = self.net().ticks;
+        for line in lines {
+            console::run(self, &line, t);
+        }
     }
 }
 

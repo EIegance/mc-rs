@@ -18,6 +18,7 @@ use crate::overworld::OverworldGenerator;
 use crate::tree::LargeOakTreeFeature;
 use mc_jvm::JavaRandom;
 
+mod rules;
 mod block_entities;
 mod liquid;
 mod redstone;
@@ -483,6 +484,8 @@ pub struct World {
     pub do_mob_spawning: bool,
     /// The gamerule `mobGriefing` (default true): creeper explosions destroy blocks.
     pub mob_griefing: bool,
+    /// `getGameRules()` (D208: `/gamerule`; the rules the port acts on are mirrored into `do_mob_spawning`, `mob_griefing`, ...).
+    pub game_rules: crate::game_rules::GameRules,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
     pub explosions: std::collections::VecDeque<ExplosionRecord>,
     /// The tags of the equipment stacks whose `EntityEvent::Equipment` the server has not sent yet.
@@ -753,6 +756,7 @@ impl World {
             spawn_monsters: false,
             do_mob_spawning: true,
             mob_griefing: true,
+            game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),
             equipment_tags: std::collections::VecDeque::new(),
             all_players_sleeping: false,

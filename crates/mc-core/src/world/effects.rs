@@ -119,6 +119,9 @@ fn effects_color(effects: &JavaHashMap<EffectInstance, i32>) -> i32 {
 const ATTACK_STRENGTH_ID: (i64, i64) = (0x648D70646A604F59u64 as i64, 0x8ABEC2C23A6DD7A9u64 as i64);
 const ATTACK_WEAKNESS_ID: (i64, i64) = (0x22653B89116E49DCu64 as i64, 0x9B6B9971489B5BE5u64 as i64);
 
+/// The `UUID` of Health Boost's max health modifier.
+const HEALTH_BOOST_ID: (i64, i64) = (0x5D6F0BA2118646ACu64 as i64, 0xB896C61C5CEE99CCu64 as i64);
+
 /// The `UUID` of a movement-speed effect's attribute modifier.
 fn speed_modifier_id(id: i32) -> (i64, i64) {
     let (most, least) = if id == SPEED { (0x91AEAA56376B4498u64, 0x935B2F7F68070635u64) } else { (0x7107DE5E7CE84030u64, 0x940E514C1F160890u64) };
@@ -205,7 +208,19 @@ impl LivingBase {
                 attack.retain(|m| m.id != uuid);
                 attack.push(crate::entity::AttrMod { name: mc_jvm::JString::from(format!("{key} {amp}").as_str()), amount, operation, id: uuid });
             }
-            21 => panic!("the attribute modifier of the status effect {id} is not ported"),
+            // Health Boost: +4 maximum health per level (operation 0) on the MAX_HEALTH attribute
+            21 => {
+                let base = *self.health_base.get_or_insert(self.max_health as f64);
+                self.health_mods.retain(|m| m.id != HEALTH_BOOST_ID);
+                self.health_mods.push(crate::entity::AttrMod {
+                    name: mc_jvm::JString::from(format!("potion.healthBoost {amp}").as_str()),
+                    amount: 4.0 * (amp + 1) as f64,
+                    operation: 0,
+                    id: HEALTH_BOOST_ID,
+                });
+                self.max_health = crate::entity::attribute_value(base, &self.health_mods) as f32;
+                self.max_health_dirty = true;
+            }
             _ => {}
         }
     }
@@ -234,7 +249,16 @@ impl LivingBase {
                     None => self.attack_mods.retain(|m| m.id != uuid),
                 }
             }
-            21 => panic!("the attribute modifier of the status effect {id} is not ported"),
+            // HealthBoostStatusEffect.removeModifiers: the modifier goes, a health above the new maximum is cut
+            21 => {
+                let base = *self.health_base.get_or_insert(self.max_health as f64);
+                self.health_mods.retain(|m| m.id != HEALTH_BOOST_ID);
+                self.max_health = crate::entity::attribute_value(base, &self.health_mods) as f32;
+                self.max_health_dirty = true;
+                if self.health > self.max_health {
+                    self.health = self.max_health;
+                }
+            }
             _ => {}
         }
     }
@@ -341,6 +365,13 @@ impl World {
         }
     }
 
+    /// `removeStatusEffect(id)` on a player (`/effect <player> <id> 0`): the instance is removed, with its packet 42.
+    pub fn player_remove_effect(&mut self, p: &mut PlayerEntity, id: i32) {
+        if let Some(inst) = p.living.effects.remove(&id) {
+            self.player_effect_removed(p, &inst);
+        }
+    }
+
     /// `onStatusEffectRemoved` (the instance is out of the map already) with `ServerPlayerEntity`'s packet.
     fn player_effect_removed(&mut self, p: &mut PlayerEntity, inst: &EffectInstance) {
         p.living.effects_changed = true;
@@ -379,7 +410,12 @@ impl World {
                 }
                 None => {}
             },
-            23 => panic!("the status effect {id} acting is not ported"),
+            // Saturation: HungerManager.add(amplifier + 1, 1.0F)
+            23 => {
+                let food = amp + 1;
+                p.food_level = (food + p.food_level).min(20);
+                p.saturation = (p.saturation + food as f32 * 1.0f32 * 2.0f32).min(p.food_level as f32);
+            }
             _ => {}
         }
     }
@@ -453,7 +489,8 @@ impl World {
                             }
                             None => {}
                         },
-                        23 => panic!("the status effect {} acting is not ported", inst.id),
+                        // (Saturation feeds a player only)
+                        23 => {}
                         _ => {}
                     }
                 }

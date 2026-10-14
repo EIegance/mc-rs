@@ -81,6 +81,7 @@ pub fn loaded_world(info: &LoginInfo, name: &str, atlas: Arc<Atlas>, colors: Arc
         chunks: Default::default(),
         camera: (8.0, 65.62, 8.0, 0.0, 0.0),
         hardcore: info.hardcore,
+        allow_commands: false,
         notes: Vec::new(),
         meshes: Vec::new(),
         atlas: Some(atlas),

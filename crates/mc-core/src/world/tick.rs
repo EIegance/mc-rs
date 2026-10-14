@@ -90,8 +90,10 @@ impl World {
         }
         self.tick_weather();
         if self.can_skip_night() {
-            let t = self.day_time + 24000;
-            self.day_time = t - t % 24000;
+            if self.game_rules.get_bool("doDaylightCycle") {
+                let t = self.day_time + 24000;
+                self.day_time = t - t % 24000;
+            }
             self.wake_sleeping_players();
         }
         // the mob spawner (gamerule doMobSpawning; creatures every 400 ticks of the world time)
@@ -109,8 +111,9 @@ impl World {
         // (the Nether and the End read the overworld's time: `DerivedWorldData.setTime` does nothing; the server copies it)
         if self.dimension == 0 {
             self.time += 1;
-            // gamerule doDaylightCycle (default true)
-            self.day_time += 1;
+            if self.game_rules.get_bool("doDaylightCycle") {
+                self.day_time += 1;
+            }
         }
         self.do_scheduled_ticks(false);
         self.tick_chunks();

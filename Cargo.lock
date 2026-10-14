@@ -1518,6 +1518,7 @@ dependencies = [
  "mc-net",
  "rand",
  "rsa",
+ "zip",
 ]
 
 [[package]]

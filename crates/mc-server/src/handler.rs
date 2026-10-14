@@ -497,6 +497,11 @@ impl Net {
                 p.read(&mut r).expect("a well-formed packet");
                 return self.handle_chat(world, idx, &p.message);
             }
+            203 => {
+                let mut p = mc_net::packets::CommandSuggestions::default();
+                p.read(&mut r).expect("a well-formed packet");
+                return self.handle_command_suggestions(world, idx, &p.command.to_string_lossy());
+            }
             101 => return self.handle_menu_close(world, idx),
             205 => {
                 let mut p = mc_net::packets_gen::ClientStatus::default();

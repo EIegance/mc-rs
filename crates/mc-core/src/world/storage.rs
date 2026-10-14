@@ -344,6 +344,12 @@ impl World {
         d.put("raining", Nbt::Byte(self.weather.raining as i8));
         d.put("thunderTime", Nbt::Int(self.weather.thunder_time));
         d.put("thundering", Nbt::Byte(self.weather.thundering as i8));
+        // (the rules, a TreeMap: key order)
+        let mut rules = NbtCompound::new();
+        for (k, v) in self.game_rules.iter() {
+            rules.put(k.as_str(), Nbt::String(JString::from(v.as_str())));
+        }
+        d.put("GameRules", Nbt::Compound(rules));
         root.put("Data", Nbt::Compound(d));
         let raw = crate::nbt::write(&crate::nbt::NamedCompound { name: JString::new(), compound: root }).expect("level.dat");
         crate::compression::gzip_compress(&raw)

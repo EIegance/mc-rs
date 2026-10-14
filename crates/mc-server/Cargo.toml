@@ -12,6 +12,7 @@ mc-net = { path = "../mc-net" }
 aes = "0.8"
 rsa = "0.9"
 rand = "0.8"
+zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 mc-golden = { path = "../mc-golden" }

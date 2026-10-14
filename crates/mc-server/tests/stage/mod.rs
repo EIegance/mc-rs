@@ -10,7 +10,9 @@ use crate::common::*;
 use mc_core::entity::{Entity, MobKind};
 
 fn player_mut(run: &mut Run) -> &mut mc_core::entity::PlayerEntity {
-    let eid = run.eid;
+    // (a respawned player has a new entity: the connection's current one)
+    let conn = run.conn;
+    let eid = run.server.net().players.iter().find(|p| p.conn == conn).map_or(run.eid, |p| p.eid);
     match run.server.world.entity_map.get_mut(&eid) {
         Some(Entity::Player(p)) => p,
         _ => panic!("the player"),
@@ -35,6 +37,10 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
         let seed = r.v(0).l();
         run.server.world.item_random = Some(mc_jvm::JavaRandom::new(seed));
     }
+    // D208: the static Random of `Collections.shuffle(list)` (the selector `@r`) the probe seeded
+    if let Some(r) = run.records.iter().find(|r| r.op == "shufflerandom") {
+        run.server.net().shuffle_random = Some(mc_jvm::JavaRandom::new(r.v(0).l()));
+    }
     // D197: the static EnchantmentHelper.RANDOM the probe re-seeded
     if let Some(r) = run.records.iter().find(|r| r.op == "enchrandom") {
         run.server.world.enchant_random = Some(mc_jvm::JavaRandom::new(r.v(0).l()));
@@ -45,6 +51,26 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
     // the identity hashes of the jump strength attributes of the horses that appear (D199: generation around a rider)
     for r in run.records.iter().filter(|r| r.op == "horsehash") {
         run.server.net().jump_hashes.insert(r.v(0).i(), r.v(1).i());
+    }
+    // D208: an entity id the original used for several entities (a respawned player keeps its network id) has several `attrhash`
+    // records: the first one counts until the tick its successor is added (`entadd i:tick i:nid ..` right before it)
+    let mut later_hashes: Vec<(i32, i32, (i32, i32))> = Vec::new();
+    {
+        let mut seen = std::collections::HashSet::new();
+        let mut added: Option<(i32, i32)> = None;
+        for r in run.records.iter() {
+            if r.op == "entadd" {
+                added = Some((r.v(0).i(), r.v(1).i()));
+            } else if r.op == "attrhash" {
+                let nid = r.v(0).i();
+                let hashes = (r.v(1).i(), r.v(2).i());
+                if seen.insert(nid) {
+                    run.server.net().attr_hashes.insert(nid, hashes);
+                } else if let Some((tick, n)) = added.filter(|a| a.1 == nid) {
+                    later_hashes.push((tick, n, hashes));
+                }
+            }
+        }
     }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
@@ -78,6 +104,9 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             e.base_mut().teleporting = r.v(5).i() == 1;
             let added = run.server.add_entity_at(e, t);
             assert_eq!(added as i32, r.v(6).i(), "tick {t}: World.addEntity of a vehicle in a chunk that is not loaded");
+        }
+        for &(_, nid, hashes) in later_hashes.iter().filter(|h| h.0 == t) {
+            run.server.net().attr_hashes.insert(nid, hashes);
         }
         if t == 40 && has_second {
             let i = run.server.login_at("probe2", t);
@@ -195,6 +224,12 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                 }
                 _ => player_mut(&mut run).food_level = r.v(1).i(),
             }
+        }
+        // D208: a primed TNT set on fire (`tntfire i:tick d:x d:y d:z i:seconds`: `setOnFireFor`)
+        for r in run.records.iter().filter(|r| r.op == "tntfire" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let mut e = mc_core::entity::PrimedTntEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d());
+            e.base.on_fire_timer = r.v(4).i() * 20;
+            assert!(run.server.add_entity_at(mc_core::entity::Entity::PrimedTnt(e), t));
         }
         carts::apply(&mut run, t);
         combat::apply(&mut run, t);

@@ -548,11 +548,27 @@ impl World {
             a.shake = 7;
             a.critical = false;
             if a.block != 0 {
-                assert!(
-                    !matches!(a.block, 70 | 72 | 147 | 148 | 132 | 143 | 28 | 90 | 119 | 30),
-                    "an arrow hitting block {} (onEntityCollision) is not ported",
-                    a.block
-                );
+                // Block.onEntityCollision of the block the arrow stuck in
+                let (bx, by, bz) = (a.block_x, a.block_y, a.block_z);
+                match a.block {
+                    id @ (70 | 72 | 147 | 148) => self.plate_entity_collision(id, bx, by, bz),
+                    132 => self.tripwire_entity_collision(bx, by, bz),
+                    143 => self.button_entity_collision(143, bx, by, bz),
+                    // DetectorRailBlock.onEntityCollision
+                    28 => {
+                        let m = self.get_block_metadata(bx, by, bz);
+                        if m & 8 == 0 {
+                            self.detector_update_output_state(bx, by, bz, m);
+                        }
+                    }
+                    // CobwebBlock.onEntityCollision: Entity.onCobwebCollision
+                    30 => {
+                        a.base.in_cobweb = true;
+                        a.base.fall_distance = 0.0;
+                    }
+                    _ => {}
+                }
+                assert!(!matches!(a.block, 90 | 119), "an arrow hitting block {} (onEntityCollision) is not ported", a.block);
                 // TntBlock.onEntityCollision: a burning arrow primes it (the shooter, a living entity, is the igniter) and the block goes
                 if a.block == 46 && (a.base.on_fire_timer > 0 || a.base.fire_flag) {
                     let igniter = a.shooter.filter(|s| matches!(self.entity_map.get(s), Some(Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_))));

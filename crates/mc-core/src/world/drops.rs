@@ -217,6 +217,10 @@ impl World {
 
     /// `Block.dropItem(world, x, y, z, stack)`: one item entity holding the stack.
     pub(super) fn drop_item_stack(&mut self, x: i32, y: i32, z: i32, stack: ItemStack) {
+        // (the gamerule doTileDrops)
+        if !self.game_rules.get_bool("doTileDrops") {
+            return;
+        }
         let f = 0.7f32;
         let off = (1.0f32 - f) as f64 * 0.5;
         let dx = (self.random.next_float() * f) as f64 + off;

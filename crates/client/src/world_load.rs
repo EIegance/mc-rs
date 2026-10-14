@@ -29,6 +29,8 @@ pub struct LoadedWorld {
     /// The camera start: x, y (eye), z, yaw, pitch.
     pub camera: (f64, f64, f64, f32, f32),
     pub hardcore: bool,
+    /// The level's `allowCommands` (cheats): the sandbox's chat commands need it.
+    pub allow_commands: bool,
     /// What the preview could not do as vanilla would (shown once in the game view).
     pub notes: Vec<String>,
     pub meshes: Vec<crate::render_world::CompiledChunk>,
@@ -227,6 +229,7 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
         chunks: Default::default(),
         camera: (sx as f64 + 0.5, feet as f64 + 1.62, sz as f64 + 0.5, 0.0, 0.0),
         hardcore: s.hardcore,
+        allow_commands: s.allow_commands,
         notes,
         meshes: Vec::new(),
         atlas: None,
@@ -348,6 +351,7 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
         chunks,
         camera,
         hardcore: d.hardcore,
+        allow_commands: d.allow_commands,
         notes,
         meshes: Vec::new(),
         atlas: None,

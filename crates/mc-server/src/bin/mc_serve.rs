@@ -1,7 +1,10 @@
 //! A server the original 1.6.4 client can join:
-//! `mc_serve [--world DIR] [--host H] [--port P] [--seed N] [--view D] [--max N] [--motd TEXT]`.
+//! `mc_serve [--world DIR] [--host H] [--port P] [--seed N] [--view D] [--max N] [--motd TEXT] [--op NAME]... [--files DIR] [--jar FILE]`.
 //! Offline accounts only (online-mode=false). The world lives in DIR (default `world-rs`): Anvil region files and
-//! level.dat, loaded when present, saved every 900 ticks and on `save-all` / `stop` (typed on the console). Packets
+//! level.dat, loaded when present, saved every 900 ticks and on `save-all` / `stop` (typed on the console, which takes every
+//! vanilla command: `op NAME`, `give`, `gamemode`, `time set day`, ...; operators also type them in chat, with a slash).
+//! `ops.txt`, `white-list.txt`, `banned-players.txt` and `banned-ips.txt` live in `--files` (default the current folder);
+//! `--jar` (a 1.6.4 client or server jar, found in `vendor-private/1.6.4` by default) gives the console English text. Packets
 //! whose handling is not ported are ignored; features that are not ported panic (the server stops, with the reason).
 
 use mc_core::biome_layer::WorldGeneratorType;
@@ -20,58 +23,6 @@ fn generator_type(name: &str) -> WorldGeneratorType {
         "default_1_1" => WorldGeneratorType::Default11,
         "default" | "" => WorldGeneratorType::Default,
         other => panic!("the {other} world type is not ported"),
-    }
-}
-
-/// The console's `give <player> <id> [count] [damage]` (as the original's `CommandGive`, without the messages): the stack goes into
-/// the player's inventory; the tick sends the changed slots.
-fn give_command(server: &mut Server, line: &str) {
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    let num = |i: usize, d: i32| parts.get(i).and_then(|s| s.parse::<i32>().ok()).unwrap_or(d);
-    if parts.len() < 3 {
-        eprintln!("Usage: give <player> <id> [count] [damage]");
-        return;
-    }
-    let (id, count, damage) = (num(2, 0), num(3, 1), num(4, 0));
-    let name = parts[1].to_string();
-    let given = server.with_net(|net, world| {
-        let eid = net.players.iter().find(|p| p.name == name)?.eid;
-        Some(mc_server::handler::with_player(world, eid, |_, p| {
-            let mut stack = mc_core::item::ItemStack::new(id, count, damage);
-            p.inventory.add_item(&mut stack, false)
-        }))
-    });
-    match given {
-        Some(_) => eprintln!("Given {count} of item {id} to {name}"),
-        None => eprintln!("That player cannot be found"),
-    }
-}
-
-/// `tp <player> <x> <y> <z>` (`CommandServerTp`): the player is put there (its feet at y) and told (`ServerPlayNetworkHandler.teleport`).
-fn tp_command(server: &mut Server, line: &str) {
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    // (`CommandBase.func_82368_a`: a coordinate written without a decimal point is the middle of its block: 0.5 is added)
-    let num = |i: usize| parts.get(i).and_then(|s| s.parse::<f64>().ok().map(|v| if s.contains('.') { v } else { v + 0.5 }));
-    let (Some(x), Some(y), Some(z)) = (num(2), num(3), num(4)) else {
-        eprintln!("Usage: tp <player> <x> <y> <z>");
-        return;
-    };
-    let name = parts[1].to_string();
-    let found = server.with_net(|net, world| {
-        let idx = net.players.iter().position(|p| p.name == name)?;
-        let eid = net.players[idx].eid;
-        match world.entity_map.get(&eid) {
-            Some(mc_core::entity::Entity::Player(p)) => Some((idx, p.base.yaw, p.living.pitch)),
-            _ => None,
-        }
-    });
-    match found {
-        Some((idx, yaw, pitch)) => {
-            let tick = server.net().ticks;
-            server.teleport_player_at(idx, tick, x, y, z, yaw, pitch);
-            eprintln!("Teleported {name} to {x}, {y}, {z}");
-        }
-        None => eprintln!("That player cannot be found"),
     }
 }
 
@@ -215,6 +166,9 @@ fn main() {
     // loopback by default (no firewall prompt); --host 0.0.0.0 for LAN players
     let mut host = "127.0.0.1".to_string();
     let mut dir = PathBuf::from("world-rs");
+    let mut files = PathBuf::from(".");
+    let mut jar: Option<PathBuf> = None;
+    let mut ops: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().expect("a value after the option");
@@ -228,13 +182,16 @@ fn main() {
             "--no-monsters" => monsters = false,
             "--host" => host = v(),
             "--world" => dir = PathBuf::from(v()),
+            "--files" => files = PathBuf::from(v()),
+            "--jar" => jar = Some(PathBuf::from(v())),
+            "--op" => ops.push(v()),
             other => panic!("unknown option {other}"),
         }
     }
     let dat = std::fs::read(dir.join("level.dat")).ok();
     let old = std::fs::read(dir.join("level.dat_old")).ok();
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);
-    let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
+    let (mut world, mut level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
         LevelLoad::Loaded { data, .. } => {
             eprintln!("Loading {} (seed {})", dir.display(), data.seed);
             let name = data.generator_name.as_ref().map(|s| s.to_string_lossy()).unwrap_or_default();
@@ -244,6 +201,11 @@ fn main() {
             world.storage = Some(RegionStorage::new(&dir));
             load_villages(&mut world, &dir);
             load_maps(&mut world, &dir);
+            // GameRules (level.dat)
+            for (k, v) in &data.game_rules {
+                world.game_rules.set(&k.to_string_lossy(), &v.to_string_lossy());
+                world.apply_game_rule(&k.to_string_lossy());
+            }
             world.spawn_point = data.spawn;
             world.time = data.time;
             world.day_time = data.day_time;
@@ -311,10 +273,29 @@ fn main() {
     server.track_existing_entities();
     server.net().player_dir = Some(dir.join("players"));
     server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);
+    // the commands: the operators / ban lists / white list files, the level's default game mode, the English text of the console
+    {
+        let net = server.net();
+        net.files_dir = Some(files.clone());
+        net.load_ops();
+        net.load_bans();
+        net.load_whitelist();
+        for o in &ops {
+            net.ops.insert(mc_jvm::JString::from(o.to_lowercase().as_str()), ());
+        }
+        net.save_ops();
+        net.default_game_mode = level.game_type;
+        net.hardcore = level.hardcore;
+        if let Some(lang) = load_lang(jar.as_deref()) {
+            net.lang = lang;
+        } else {
+            eprintln!("(no 1.6.4 jar found: the console shows message keys; --jar FILE gives it English text)");
+        }
+    }
     std::fs::create_dir_all(&dir).expect("the world directory");
     save(&mut server, &dir, &level);
     let mut listener = Listener::bind(&host, port, &motd).expect("the port is free");
-    eprintln!("Done. Listening on {host}:{port} (type stop or save-all)");
+    eprintln!("Done. Listening on {host}:{port} (type op NAME, then use commands in chat; stop to quit)");
     // the console
     let (tx, rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
@@ -329,31 +310,35 @@ fn main() {
     let mut next = Instant::now();
     loop {
         while let Ok(cmd) = rx.try_recv() {
-            match cmd.as_str() {
-                "stop" => {
-                    eprintln!("Stopping the server: saving");
-                    save(&mut server, &dir, &level);
-                    return;
-                }
-                "save-all" => {
-                    eprintln!("Saving...");
-                    save(&mut server, &dir, &level);
-                    eprintln!("Saved the world");
-                }
-                "" => {}
-                other if other.starts_with("give ") => give_command(&mut server, other),
-                other if other.starts_with("tp ") => tp_command(&mut server, other),
+            if !cmd.is_empty() {
                 // (queued: it runs at the end of the next tick's worlds, as `DedicatedServer.queueCommand` does)
-                other if other.starts_with("gamemode ") => server.net().pending_console.push(other.to_string()),
-                other => eprintln!("Unknown command {other} (stop, save-all, give <player> <id> [count] [damage], tp <player> <x> <y> <z>, gamemode <0|1|2> <player>)"),
+                server.net().pending_console.push(cmd);
             }
         }
         listener.poll(&mut server);
         server.tick();
         listener.poll(&mut server);
-        // MinecraftServer.tick: every 900 ticks the worlds are saved
+        server.net().console_lines.clear();
+        // MinecraftServer.tick: every 900 ticks the worlds are saved (save-off keeps the chunks; the players are saved)
         if server.net().ticks % 900 == 0 {
+            if server.net().saving_disabled {
+                server.save_players();
+            } else {
+                level.game_type = server.net().default_game_mode;
+                save(&mut server, &dir, &level);
+            }
+        }
+        // `save-all` / `stop` ask for it; the players, the worlds and the data files are written after the tick
+        let (save_asked, stop_asked) = {
+            let net = server.net();
+            (std::mem::take(&mut net.save_requested), net.stop_requested)
+        };
+        if save_asked || stop_asked {
+            level.game_type = server.net().default_game_mode;
             save(&mut server, &dir, &level);
+        }
+        if stop_asked {
+            return;
         }
         next += tick;
         let now = Instant::now();
@@ -364,6 +349,29 @@ fn main() {
             next = now;
         }
     }
+}
+
+/// The English text of the console (`lang/en_US.lang` of a 1.6.4 jar): `--jar`, else the jars in `vendor-private/1.6.4`.
+fn load_lang(jar: Option<&std::path::Path>) -> Option<mc_server::commands::Lang> {
+    let mut candidates: Vec<PathBuf> = jar.map(|j| vec![j.to_path_buf()]).unwrap_or_default();
+    for base in [".", "..", "../..", "../../.."] {
+        for name in ["server.jar", "client.jar"] {
+            candidates.push(PathBuf::from(base).join("vendor-private").join("1.6.4").join(name));
+        }
+    }
+    for c in candidates {
+        let Ok(f) = std::fs::File::open(&c) else { continue };
+        let Ok(mut z) = zip::ZipArchive::new(f) else { continue };
+        for entry in ["assets/minecraft/lang/en_US.lang", "lang/en_US.lang"] {
+            if let Ok(mut e) = z.by_name(entry) {
+                let mut bytes = Vec::new();
+                if std::io::Read::read_to_end(&mut e, &mut bytes).is_ok() {
+                    return Some(mc_server::commands::Lang::load(&bytes));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// (month, day) of the day `days` after 1970-01-01 (the proleptic Gregorian calendar).
