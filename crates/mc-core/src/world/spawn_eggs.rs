@@ -2,7 +2,7 @@
 //! random yaw from `World.random`, `initialize(null)`, added, its ambient sound), shared by the player's use on a block
 //! and on water and by the dispenser.
 //!
-//! Not ported (panic): the egg of bats (65), named eggs.
+//! Not ported (panic): the egg of bats (65). An egg with a display name names the mob after it is added (`setCustomName`).
 
 use super::*;
 use crate::entity::{Entity, Loot, MobKind, PathMob, PlayerEntity};
@@ -12,6 +12,14 @@ use crate::math_helper::wrap_degrees_f;
 const DX: [i32; 6] = [0, 0, 0, 0, -1, 1];
 const DY: [i32; 6] = [-1, 1, 0, 0, 0, 0];
 const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
+
+/// `stack.hasCustomHoverName() ? stack.getHoverName() : none`.
+pub(super) fn egg_name(stack: &ItemStack) -> Option<mc_jvm::JString> {
+    if !crate::anvil::has_custom_hover_name(stack) {
+        return None;
+    }
+    stack.nbt.as_ref().and_then(|t| t.get_compound("display")).and_then(|d| d.get_string("Name")).cloned()
+}
 
 impl World {
     /// `SpawnEggItem.useOn`: the mob stands at the centre of the cell next to the clicked face (half a block higher on a
@@ -24,8 +32,8 @@ impl World {
         if face == 1 && clicked > 0 && crate::block::by_id(clicked).is_some_and(|b| b.render_type == 11) {
             off = 0.5;
         }
-        assert!(stack.nbt.is_none(), "a named spawn egg is not ported");
-        if self.spawn_egg_entity(stack.metadata, nx as f64 + 0.5, ny as f64 + off, nz as f64 + 0.5) && !p.abilities.creative_mode {
+        let name = egg_name(stack);
+        if self.spawn_egg_entity(stack.metadata, nx as f64 + 0.5, ny as f64 + off, nz as f64 + 0.5, name) && !p.abilities.creative_mode {
             stack.size -= 1;
         }
         true
@@ -40,8 +48,8 @@ impl World {
         if let Some(h) = self.player_use_target(p, true) {
             // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
             if self.get_material(h.x, h.y, h.z) == crate::block_table::Material::Water {
-                assert!(stack.nbt.is_none(), "a named spawn egg is not ported");
-                if self.spawn_egg_entity(stack.metadata, h.x as f64, h.y as f64, h.z as f64) && !p.abilities.creative_mode {
+                let name = egg_name(&stack);
+                if self.spawn_egg_entity(stack.metadata, h.x as f64, h.y as f64, h.z as f64, name) && !p.abilities.creative_mode {
                     stack.size -= 1;
                 }
             }
@@ -53,7 +61,7 @@ impl World {
 
     /// `SpawnEggItem.spawnEntity(world, id, x, y, z)`: false when `id` has no spawn egg (nothing is made); else the mob is
     /// made, placed, initialized and added.
-    pub fn spawn_egg_entity(&mut self, id: i32, x: f64, y: f64, z: f64) -> bool {
+    pub fn spawn_egg_entity(&mut self, id: i32, x: f64, y: f64, z: f64, name: Option<mc_jvm::JString>) -> bool {
         let kind = match id {
             50 => MobKind::Creeper,
             51 => MobKind::Skeleton,
@@ -89,8 +97,15 @@ impl World {
         m.living.body_yaw = m.base.yaw;
         self.initialize_kind(&mut m);
         let mut sound_copy = m.clone();
-        match self.add_entity_id(Entity::PathMob(m)) {
+        let added = self.add_entity_id(Entity::PathMob(m));
+        match added {
             Some(eid) => {
+                if name.is_some() && self.entity_events.contains(&EntityEvent::Added(eid)) {
+                    // `setCustomName` comes after `addEntity`: the tracker, which vanilla runs inside `addEntity`, sees the
+                    // mob without it (the name is sent as a change)
+                    let snapshot = self.entity_map[&eid].clone();
+                    self.add_snapshots.insert(eid, snapshot);
+                }
                 // the server's tracker sees the mob as it is when it is added: while its event is still queued (a packet
                 // handler is running) the sound waits for it
                 if self.entity_events.contains(&EntityEvent::Added(eid)) {
@@ -101,6 +116,11 @@ impl World {
             }
             // not added (its chunk is not loaded): the sound plays all the same
             None => self.mob_play_ambient_sound(&mut sound_copy),
+        }
+        if let (Some(n), Some(eid)) = (name, added) {
+            if let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&eid) {
+                m.living.custom_name = n;
+            }
         }
         true
     }

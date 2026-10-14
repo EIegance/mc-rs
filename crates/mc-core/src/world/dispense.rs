@@ -109,11 +109,11 @@ impl World {
                 }
             }
             383 => {
-                assert!(item.nbt.is_none(), "a named spawn egg is not ported");
                 let sx = x as f64 + 0.5 + DX[f] as f64;
                 let sy = (y as f32 + 0.2f32) as f64;
                 let sz = z as f64 + 0.5 + DZ[f] as f64;
-                self.spawn_egg_entity(item.metadata, sx, sy, sz);
+                let name = super::spawn_eggs::egg_name(&item);
+                self.spawn_egg_entity(item.metadata, sx, sy, sz, name);
                 item.size -= 1;
                 self.dispense_events(x, y, z, 1000, f);
                 item

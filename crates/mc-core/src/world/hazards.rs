@@ -57,6 +57,7 @@ fn attack_key(name: &str) -> &'static str {
         "outOfWorld" => "death.attack.outOfWorld",
         "mob" => "death.attack.mob",
         "player" => "death.attack.player",
+        "thorns" => "death.attack.thorns",
         "indirectMagic" => "death.attack.indirectMagic",
         "arrow" => "death.attack.arrow",
         "fireball" => "death.attack.fireball",
@@ -92,6 +93,18 @@ fn fell_accident_key(loc: Option<&'static str>) -> &'static str {
     }
 }
 
+/// `death.attack.<name>.item` for the sources whose message has a variant naming the weapon (`I18n.hasTranslation`).
+fn attack_item_key(name: &str) -> Option<&'static str> {
+    match name {
+        "player" => Some("death.attack.player.item"),
+        "arrow" => Some("death.attack.arrow.item"),
+        "fireball" => Some("death.attack.fireball.item"),
+        "thrown" => Some("death.attack.thrown.item"),
+        "indirectMagic" => Some("death.attack.indirectMagic.item"),
+        _ => None,
+    }
+}
+
 /// A player's name as a `&'static str` (the death message and its events carry static names): each distinct name is
 /// leaked once.
 pub(super) fn intern_name(name: &str) -> &'static str {
@@ -110,10 +123,10 @@ impl World {
     /// `Entity.getDisplayName()` of the entity `id` (a mob or a player; no scoreboard teams exist).
     fn attacker_name(&self, id: u64) -> &'static str {
         match self.entity_map.get(&id) {
-            Some(Entity::PathMob(c)) => {
-                assert!(c.living.custom_name.is_empty(), "a named mob killing a player is not ported");
-                mob_name(c.kind)
-            }
+            // MobEntity.getName: the custom name when there is one
+            Some(Entity::PathMob(c)) if !c.living.custom_name.is_empty() => intern_name(&c.living.custom_name.to_string()),
+            Some(Entity::PathMob(c)) => mob_name(c.kind),
+            Some(Entity::Bat(b)) if !b.living.custom_name.is_empty() => intern_name(&b.living.custom_name.to_string()),
             Some(Entity::Bat(_)) => "Bat",
             Some(Entity::Player(pl)) => intern_name(&pl.name),
             other => panic!("an attacker of that kind is not ported: {:?}", other.map(|_| "entity")),
@@ -460,21 +473,34 @@ impl World {
         }
     }
 
-    /// `DamageTracker.getDeathMessage()`: the translation key and the attacker's name (the player's name is the first
-    /// argument, added by the server).
-    pub(super) fn player_death_message(&mut self, p: &PlayerEntity, _source: PlayerDamage) -> (&'static str, Option<&'static str>) {
+    /// `entity.getDisplayItemInHand()`'s hover name when the stack has a custom one (the death message names the weapon): a
+    /// player's selected stack. (A mob holding a renamed stack is not ported: no mob gets one without NBT.)
+    fn display_item_name(&self, id: u64) -> Option<&'static str> {
+        match self.entity_map.get(&id) {
+            Some(Entity::Player(a)) => a.inventory.items[a.selected_slot as usize].as_ref().and_then(crate::anvil::custom_hover_name).map(|n| intern_name(&n)),
+            Some(Entity::PathMob(m)) => {
+                assert!(!m.living.equipment[0].as_ref().is_some_and(crate::anvil::has_custom_hover_name), "a renamed stack in a mob's hand in a death message is not ported");
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// The renamed stack in the hand of a record's attacker (a player acting out of the map carries it in the source).
+    fn record_item(&self, r: &crate::entity::DamageRecord) -> Option<&'static str> {
+        match r.source {
+            PlayerDamage::Player { item, .. } => item,
+            _ => r.attacker_id.and_then(|id| self.display_item_name(id)),
+        }
+    }
+
+    /// `DamageTracker.getDeathMessage()`: the translation key, the attacker's name and the name of its renamed weapon (the
+    /// player's name is the first argument, added by the server).
+    #[allow(clippy::type_complexity)]
+    pub(super) fn player_death_message(&mut self, p: &PlayerEntity, _source: PlayerDamage) -> (&'static str, Option<&'static str>, Option<&'static str>) {
         let t = &p.tracker;
         if t.records.is_empty() {
-            return ("death.attack.generic", None);
-        }
-        // (the message of an entity damage source has its own variant for a weapon with a custom name in the attacker's
-        // hand - `getDisplayItemInHand`, read now)
-        for r in &t.records {
-            if let (Some((_, _, true)), Some(id)) = (r.attacker, r.attacker_id) {
-                if let Some(Entity::Player(a)) = self.entity_map.get(&id) {
-                    assert!(!a.inventory.items[a.selected_slot as usize].as_ref().is_some_and(crate::anvil::has_custom_hover_name), "a renamed weapon in a death message is not ported");
-                }
-            }
+            return ("death.attack.generic", None, None);
         }
         let before = Self::damage_before_largest_fall(p).map(|i| &t.records[i]);
         let last = t.records.last().expect("a record");
@@ -482,27 +508,41 @@ impl World {
         if let (Some(b), PlayerDamage::Fall) = (before, last.source) {
             let before_name = b.attacker.map(|a| a.0);
             if b.source == PlayerDamage::Fall || b.source == PlayerDamage::OutOfWorld {
-                (fell_accident_key(b.fall_location), None)
+                (fell_accident_key(b.fall_location), None, None)
             } else if before_name.is_some() && (last_name.is_none() || before_name != last_name) {
-                ("death.fell.assist", before_name)
+                match self.record_item(b) {
+                    Some(item) => ("death.fell.assist.item", before_name, Some(item)),
+                    None => ("death.fell.assist", before_name, None),
+                }
             } else if last_name.is_some() {
-                ("death.fell.finish", last_name)
+                match self.record_item(last) {
+                    Some(item) => ("death.fell.finish.item", last_name, Some(item)),
+                    None => ("death.fell.finish", last_name, None),
+                }
             } else {
-                ("death.fell.killer", None)
+                ("death.fell.killer", None, None)
             }
         } else {
             // DamageSource.getDeathMessage(entity)
             match last.source {
                 PlayerDamage::Mob { .. }
                 | PlayerDamage::Player { .. }
+                | PlayerDamage::Thorns { .. }
                 | PlayerDamage::Arrow { .. }
                 | PlayerDamage::Fireball { .. }
                 | PlayerDamage::Explosion { source: Some(_) }
                 | PlayerDamage::PlayerExplosion { .. }
-                | PlayerDamage::IndirectMagic { .. } => (attack_key(last.source.name()), last_name),
+                | PlayerDamage::IndirectMagic { .. } => {
+                    // EntityDamageSource / ProjectileDamageSource.getDeathMessage: the weapon in the attacker's hand, when it
+                    // has a custom name and the message has a variant for it
+                    match (attack_item_key(last.source.name()), self.record_item(last)) {
+                        (Some(k), Some(item)) => (k, last_name, Some(item)),
+                        _ => (attack_key(last.source.name()), last_name, None),
+                    }
+                }
                 src => match (attack_player_key(src.name()), self.last_attacker(p)) {
-                    (Some(k), Some(a)) => (k, Some(a.0)),
-                    _ => (attack_key(src.name()), None),
+                    (Some(k), Some(a)) => (k, Some(a.0), None),
+                    _ => (attack_key(src.name()), None, None),
                 },
             }
         }
