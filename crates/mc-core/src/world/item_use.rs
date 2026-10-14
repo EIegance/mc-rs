@@ -56,12 +56,8 @@ impl World {
         let far = self.is_solid_block(x + dx, y, z + dz) as i32 + self.is_solid_block(x + dx, y + 1, z + dz) as i32;
         let near_door = self.get_block(x - dx, y, z - dz) == block || self.get_block(x - dx, y + 1, z - dz) == block;
         let far_door = self.get_block(x + dx, y, z + dz) == block || self.get_block(x + dx, y + 1, z + dz) == block;
-        let mut hinge = false;
-        if near_door && !far_door {
-            hinge = true;
-        } else if far > near {
-            hinge = true;
-        }
+        // (vanilla's two branches, kept as one test: a door on the near side only, or more solid blocks on the far side)
+        let hinge = near_door && !far_door || far > near;
         self.set_block_with_metadata(x, y, z, block, metadata, 2);
         self.set_block_with_metadata(x, y + 1, z, block, 8 | hinge as i32, 2);
         self.update_neighbors(x, y, z, block);
