@@ -1637,6 +1637,10 @@ impl Game {
 
     /// One server tick: the world, the entities, and generating the chunks around the camera.
     fn simulate(&mut self) {
+        crate::frame_log::span("simulate", || self.simulate_world());
+    }
+
+    fn simulate_world(&mut self) {
         if self.world.is_none() {
             return;
         }
@@ -1647,6 +1651,9 @@ impl Game {
         // (the other dimensions load what the integrated server's view distance of 10 does: a dragon far from the player ticks
         // only where the 65 x 65 blocks around it are loaded)
         let radius = if self.world.as_ref().is_some_and(|w| w.dimension != 0) { 10 } else { VIEW_CHUNKS };
+        // the performance layer (feature perf-layer): the square about to be generated, made ahead on workers (a no-op
+        // otherwise, and until the camera's chunk changes)
+        self.world.as_mut().unwrap().prefetch_around(cx, cz, radius + 1);
         'load: for r in 0..=radius {
             for dx in -r..=r {
                 for dz in -r..=r {
@@ -1758,8 +1765,10 @@ impl Game {
     /// `WorldRenderer.notifyBlockChanged` / `notifyLightChanged` for what the world logged since the last call, then
     /// `GameRenderer`'s `updatechunks` step: `compileChunks` until the time budget is used up or nothing is dirty.
     fn remesh(&mut self) {
-        self.collect_dirty();
-        self.compile_dirty(false);
+        crate::frame_log::span("remesh", || {
+            self.collect_dirty();
+            self.compile_dirty(false);
+        });
     }
 
     /// `Frustum.getInstance()` + `FrustumCuller.prepare(camera)` + `WorldRenderer.cullChunks` over the sections of the loaded chunks.
@@ -1798,6 +1807,7 @@ impl Game {
             if !take.is_empty() {
                 let w = self.world.as_ref().unwrap();
                 let meshed = render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, &take);
+                crate::frame_log::count("#sections", take.len() as u64);
                 for (key, mesh) in meshed {
                     self.mesh.compiled(key, mesh.as_ref().is_none_or(|m| m.layers.iter().all(|l| l.as_ref().is_none_or(|b| b.is_empty()))));
                     if let Some(hashes) = self.mesh_hashes.as_mut() {
@@ -2903,7 +2913,7 @@ impl Game {
             unsafe { gl::ShadeModel(gl::SMOOTH) };
         }
         // "culling": `Frustum.getInstance()` and `WorldRenderer.cullChunks` (the compile order reads the flags)
-        self.cull_chunks(cam);
+        crate::frame_log::span("cull", || self.cull_chunks(cam));
         if cam.1 < 128.0 {
             self.render_clouds(ctx, cam, partial);
         }
@@ -2916,13 +2926,13 @@ impl Game {
         lighting::turn_off();
         // the terrain through the lightmap (WorldRenderer.renderLastChunks enables it around the chunk lists)
         self.lightmap.enable();
-        self.renderer.render_pass(cam, ctx.options.view_distance, 0);
+        crate::frame_log::span("terrain", || self.renderer.render_pass(cam, ctx.options.view_distance, 0));
         render_gl::LightMapTexture::disable();
         unsafe { gl::ShadeModel(gl::FLAT) };
         self.lightmap.enable();
-        self.render_entities(ctx, cam, partial);
+        crate::frame_log::span("entities", || self.render_entities(ctx, cam, partial));
         // GameRenderer.renderWorld: the lit particles, then the rest (the lightmap still enabled)
-        self.render_particles(ctx, cam, partial);
+        crate::frame_log::span("particles", || self.render_particles(ctx, cam, partial));
         {
             // WorldRenderer.renderEntities' tile entity loop (Lighting.turnOn, the lightmap still enabled)
             let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);

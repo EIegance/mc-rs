@@ -24,6 +24,9 @@ mod entity_model;
 mod equipment_render;
 mod entity_render;
 mod font;
+mod frame_log;
+#[cfg(feature = "perf-probe")]
+mod profile;
 mod frustum;
 mod game;
 mod gui;
@@ -942,9 +945,11 @@ impl App {
             ctx.timer.advance();
             ctx.timer.ticks_this_frame
         };
-        for _ in 0..ticks {
-            self.tick(event_loop);
-        }
+        frame_log::span("ticks", || {
+            for _ in 0..ticks {
+                self.tick(event_loop);
+            }
+        });
         let (sw, sh, sw_f, sh_f) = self.scaled_size();
         let ctx = self.ctx.as_mut().unwrap();
         let partial = ctx.timer.partial_tick;
@@ -964,7 +969,7 @@ impl App {
         let partial = self.scene.as_ref().map_or(partial, |s| s.partial);
         if let Some(g) = self.game.as_mut() {
             g.audio_frame(partial);
-            g.render_world(ctx, partial);
+            frame_log::span("world", || g.render_world(ctx, partial));
         }
         unsafe {
             gl::Viewport(0, 0, dw, dh);
@@ -982,13 +987,15 @@ impl App {
             gl::Translatef(0.0, 0.0, -2000.0);
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
-        if let Some(g) = self.game.as_ref().filter(|g| !g.hide_gui) {
-            g.render_hud(ctx, sw, sh, partial);
-        }
-        if let Some(s) = self.stack.last_mut() {
-            unsafe { gl::Clear(gl::DEPTH_BUFFER_BIT) };
-            s.render(ctx, mouse_x, mouse_y, partial);
-        }
+        frame_log::span("gui", || {
+            if let Some(g) = self.game.as_ref().filter(|g| !g.hide_gui) {
+                g.render_hud(ctx, sw, sh, partial);
+            }
+            if let Some(s) = self.stack.last_mut() {
+                unsafe { gl::Clear(gl::DEPTH_BUFFER_BIT) };
+                s.render(ctx, mouse_x, mouse_y, partial);
+            }
+        });
         // the port's world renderer does not reset the lights the inventory screens leave on
         item_render::lighting::turn_off();
         unsafe { gl::Disable(item_render::RESCALE_NORMAL) };
@@ -1020,8 +1027,11 @@ impl App {
         // F2: the framebuffer is read before the swap (`handleScreenshotKey`)
         hotkeys::take_screenshot(&self.ctx.as_ref().unwrap().game_dir, self.game.as_mut(), dw, dh);
         let g = self.gl.as_ref().unwrap();
-        let _ = g.surface.swap_buffers(&g.context);
+        frame_log::span("swap", || {
+            let _ = g.surface.swap_buffers(&g.context);
+        });
         self.sync_frame_rate();
+        frame_log::end_frame();
     }
 
     /// `Minecraft.runGameLoop`'s `Display.sync(GameRenderer.getTargetFrameRate(max))` when `getMaxFramerate() > 0`
@@ -1395,6 +1405,9 @@ fn fatal(msg: &str) -> ! {
 }
 
 fn main() {
+    frame_log::init();
+    #[cfg(feature = "perf-probe")]
+    profile::start();
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let jar = arg("--jar").unwrap_or_else(|| {
@@ -1452,4 +1465,7 @@ fn main() {
     if let Err(e) = event_loop.run_app(&mut app) {
         fatal(&e.to_string());
     }
+    frame_log::finish();
+    #[cfg(feature = "perf-probe")]
+    profile::finish();
 }
