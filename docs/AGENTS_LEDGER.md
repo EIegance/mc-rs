@@ -17,6 +17,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 |---|---|---|---|
 | D184 dye / leads / explosions hurting mobs | Sonnet | worktree-agent-aaaa521937ab44b71 (from abc7a07c WIP 4ca080d) | running |
 | Soak test (D192), continuing to a full night (13000+ ticks) | Opus | worktree-agent-a0a58d88db253a150 (from main + the a5f033e2 bump) | running, deadline 10:50 UTC |
+| D193 placement gaps (creative, adventure, named containers, armour with tags) + tracker panic (dead player not respawned) | Sonnet | (new worktree) | running |
 | Performance round 2: core hasher / chunk window, deterministic multithreaded + async generation and loading (feature flag), client optimizations with pixel parity | Opus | worktree-agent-ae624f1a211523380 | running |
 
 ## Parked
@@ -42,7 +43,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
 - Client: the body ticks in empty chunks like vanilla (D179p3); player list; horse and trade windows over the network; mc_serve packet 27 dismount
-- Creative placement (interact.rs:654), named container placement (D187)
 - Farmland trampling (hazards.rs:312, mobs.rs:1064)
 - Beds outside the overworld / while riding (beds.rs:196, 225, 226)
 - Beacon jump boost (beacon.rs:100)
@@ -52,5 +52,5 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - Armour with tags (mining.rs:234)
 - Minecart variants other than 0 / 1 on save
 - D190 next core perf: fast deterministic chunk-map hasher (2.3x generation; needs the screens check)
-- Tracker panic: a dead player not respawned before its body is removed (D183); named weapon / thorns on a player
+- Named weapon / thorns on a player (D183)
 - D172 survivors: spawner `Weight` default, the MinecartChest arm
