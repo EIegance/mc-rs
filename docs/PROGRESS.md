@@ -3,6 +3,12 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Friend packaging - 2026-10-14 (branch `friend-packaging`)
+- Added `tools/scripts/package_friend.py` (release build of client / launcher / mc-server, zip into `dist/` with `tools/friend/README.txt` and `VERSION`; every zip entry is checked against Mojang material and the zip is refused on a match), its unit tests `tools/scripts/test_package_friend.py` (9 pass), and `docs/HOSTING.md` (mc_serve flags, firewall, port forwarding, public IP, offline-mode risk, virtual-LAN alternative, licence check before sharing).
+- Verified: release build of the three binaries, `--no-build` packaging (5 entries, check clean), `cargo test -p launcher`.
+- Gaps: mc_serve has no whitelist / kick / ban; the binaries need the VC++ runtime (VCRUNTIME140.dll).
+- Next 3: a whitelist-by-name option in mc_serve (still offline, so weak); a `play.bat` in the zip; a third-party crate licence list in the zip (`cargo about`).
+
 ## Session 38k - 2026-10-14: overnight Aggressive run, then a pause at the user's request
 - Merged and verified (each one: foreground merge, conflict check, verify.py, only the verified commit pushed). D178 particles, D179 part 3 (client vs the original server), D183 PvP, D184 dye / leads / explosions, D187 block use / mining, D190 / D193b / D198 / D205 performance rounds 1-4, D192 soak (300000 ticks identical, streamed, 0.13 GB), D193 placement / dead body, D194 creative / helmets / cart NBT, D195 client multiplayer gaps, D196 farmland / beds / beacon / named / thorns / containers, D197 protection enchantments, D199 cargo oracles for D195, D200 thunderstorms, D201 boat fall, D202 animated textures + enchanting book, D203 enchanted bows + lightning on all entities, D204 TNT craters (vanilla shape; fixed the remote ghost crater and live seeding).
 - Last verify: c0dc151, both profiles, clippy clean, screens 94 / 94 at 0.000 %. Release build in target/release (mc-client, mc-launcher, mc_serve).

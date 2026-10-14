@@ -1,0 +1,19 @@
+# D212: the F3 screen (vanilla GameGui.renderDebugInfo) with the HUD on: the lines, the render counts, the entity counts, the
+# light at the feet and the memory. The fps line and the memory column are masked in the diff (mask=x0,y0,x1,y1 in pixels:
+# the fps changes every second, the memory is the JVM's / the process's own)
+seed=13
+debug=1
+hand=0
+x=156.5
+y=71.0
+z=300.5
+yaw=30
+pitch=8
+time=6000
+weather=clear
+wait=200
+e1=pig 158.5 69.0 300.5 yaw=170
+e2=zombie 163.5 69.0 300.5 yaw=190
+e3=cow 156.5 69.0 296.5 yaw=60
+mask=0,0,440,19
+mask=480,0,853,40

@@ -1,0 +1,14 @@
+# D209: night vision (150 ticks left, partial 0.35): updateLightMap's scale (getNightVisionScale: 1 above 200 ticks left, else 0.7 + sin((left - partial) * PI * 0.2) * 0.3)
+# and the fog colour with it; torches and a stone wall under the sky
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=-4
+time=18000
+weather=clear
+wait=200
+partial=0.35
+nightvision=150

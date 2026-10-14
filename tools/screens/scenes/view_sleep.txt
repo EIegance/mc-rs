@@ -1,0 +1,12 @@
+# D206: the view from the pillow (GameRenderer.transformCamera with isSleeping): the bed of world=bed, head block (16, 4, 9)
+world=bed
+seed=1
+x=16.5
+y=4.9375
+z=9.9
+yaw=0
+pitch=0
+time=6000
+weather=clear
+wait=200
+sleep=16:4:9

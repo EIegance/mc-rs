@@ -69,6 +69,17 @@ BASE_OPTIONS = {
 }
 
 
+
+def no_activate():
+    """Windows: start a client's window without taking focus from the user (STARTUPINFO SW_SHOWNOACTIVATE); the
+    original client's LWJGL window honours it for its first ShowWindow. None elsewhere."""
+    if os.name != "nt":
+        return None
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 4  # SW_SHOWNOACTIVATE
+    return si
+
 def load_scene(name):
     path = SCENES / f"{name}.txt"
     keys, opts = {}, dict(BASE_OPTIONS)
@@ -124,7 +135,7 @@ def capture(cp, name):
     cmd = [str(s.JDK8 / "bin" / "java"), "-Xmx1G", f"-Djava.library.path={s.NATIVES}", f"-Doracle.mappings={o.NESTED_TINY}",
            "-cp", cp, "screens.SceneShot", str(path), str(game), str(s.ASSETS / "virtual" / "legacy"), str(out / "vanilla.png")]
     t = time.time()
-    r = subprocess.run(cmd, cwd=game, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    r = subprocess.run(cmd, cwd=game, startupinfo=no_activate(), timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (out / "client.log").write_text(r.stdout, encoding="utf-8")
     if not (out / "vanilla.png").exists():
         print(r.stdout[-3000:])
@@ -150,21 +161,44 @@ def render_rust(name, exe):
     shutil.copy(gold / "chunks.txt", game / "chunks.txt")
     if (gold / "particles.txt").exists():  # the seeds of the particles' own Randoms (D178)
         shutil.copy(gold / "particles.txt", game / "particles.txt")
+    if (gold / "outline.txt").exists():  # the original's selection boxes (D209, the `outlinedump` scenes)
+        shutil.copy(gold / "outline.txt", game / "outline.txt")
     out = RUN / name / "rust.png"
     if out.exists():
         out.unlink()
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--scene", str(path),
            "--screenshot", str(out), "--width", keys.get("width", "854"), "--height", keys.get("height", "480")]
-    r = subprocess.run(cmd, cwd=game, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    r = subprocess.run(cmd, cwd=game, env={**os.environ, "MC_NO_FOCUS": "1"}, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (RUN / name / "rust.log").write_text(r.stdout, encoding="utf-8")
+    if "outlinedump" in keys:
+        # a shape check, not a picture: the client prints the differences and the summary (exit 3 on a difference)
+        notes = 0
+        for line in r.stdout.splitlines():
+            if line.startswith("outline note"):
+                notes += 1
+            elif line.startswith("outline"):
+                print(f"{name}: {line}")
+        print(f"{name}: {notes} notes (blocks changed by a random tick, or keeping earlier bounds), see rust.log")
+        return
     if not out.exists():
         print(r.stdout[-3000:])
         raise SystemExit(f"{name}: no Rust render (exit {r.returncode})")
 
 
+def masks_of(name):
+    # `mask=x0,y0,x1,y1` lines of a scene: pixel boxes left out of the diff (values that differ by nature, e.g. the fps)
+    out = []
+    for line in (SCENES / f"{name}.txt").read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("mask="):
+            out.append(tuple(int(v) for v in line.strip()[5:].split(",")))
+    return out
+
+
 def diff(name, tol):
+    if "outlinedump" in load_scene(name)[1]:
+        return None
     a, b = GOLD / name / "vanilla.png", RUN / name / "rust.png"
-    r = screendiff.compare(a, b, RUN / name / "diff.png", tol)
+    r = screendiff.compare(a, b, RUN / name / "diff.png", tol, masks_of(name))
     print(f"{name:14} mismatch {r['mismatch']:7.3f}%  mean {r['mean']:6.3f}  max {r['max']:3}  {RUN / name / 'diff.png'}")
     if VERBOSE:
         for b in r["boxes"][:12]:

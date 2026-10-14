@@ -1,0 +1,299 @@
+//! The F3 numbers of `GameGui.render` (vanilla: `Minecraft 1.6.4 (fps, chunk updates)`, the render counts, the entity and
+//! particle counts, the player's position and the light at it, the memory on the right), and the sandbox's own
+//! diagnostics overlay (F6, not vanilla: frame times and a graph, tick rate, chunk updates, the mesh queue, memory).
+//!
+//! The counters that vanilla keeps as statics or fields of `WorldRenderer` / `Minecraft` are kept here or on the
+//! objects that own them: `CHUNK_UPDATES` is `RenderChunk.updateCounter` (a section compiled with blocks in it),
+//! `Perf` is `Minecraft.fpsCounter` / `currentFps` / `fpsDebugInfo` plus the sandbox's frame and tick rates.
+
+use crate::gui;
+use crate::Ctx;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+/// `RenderChunk.updateCounter`: the sections compiled with blocks in them since the last whole second.
+static CHUNK_UPDATES: AtomicU32 = AtomicU32::new(0);
+
+/// `RenderChunk.compile` with a non-empty region (`updateCounter++`).
+pub fn chunk_update() {
+    CHUNK_UPDATES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The counts of the last frame: `WorldRenderer.renderChunks` (layer 0: every render chunk of the window is counted,
+/// loaded or not) and `WorldRenderer.renderEntities` (`entityCount`, `renderedEntityCount`; `culledEntityCount` is
+/// never counted by vanilla, so it is 0).
+#[derive(Clone, Copy, Default)]
+pub struct RenderCounts {
+    pub chunks: i32,
+    pub compiled: i32,
+    pub invisible: i32,
+    pub occluded: i32,
+    pub empty: i32,
+    pub entities: i32,
+    pub rendered_entities: i32,
+}
+
+/// `Minecraft.fpsCounter` / `currentFps` / `fpsDebugInfo` (the frames of the last whole second and the chunk updates of
+/// it), the sandbox's frame times and its tick rate. Frames that are not drawn (minimized with the background cap) are
+/// not counted.
+pub struct Perf {
+    /// The F6 overlay (not vanilla; off by default).
+    pub overlay: bool,
+    /// `Minecraft.fpsDebugInfo`: empty until the first whole second, then `N fps, M chunk updates`.
+    pub fps_info: String,
+    /// The frames of the last second (`(when, took)`, milliseconds), for the current / average / 99th percentile.
+    frames: VecDeque<(Instant, f32)>,
+    /// The last frame's time (milliseconds).
+    pub last_frame_ms: f32,
+    /// The last frames' times for the graph (oldest first).
+    pub history: VecDeque<f32>,
+    frames_this_second: u32,
+    ticks_this_second: u32,
+    second_start: Instant,
+    /// The frames, the client ticks and the chunk updates of the last whole second.
+    pub fps: u32,
+    pub tps: u32,
+    pub chunk_updates: u32,
+}
+
+/// How many frame times the graph shows.
+const HISTORY: usize = 120;
+
+impl Default for Perf {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Perf {
+    pub fn new() -> Self {
+        Self {
+            overlay: false,
+            fps_info: String::new(),
+            frames: VecDeque::new(),
+            last_frame_ms: 0.0,
+            history: VecDeque::new(),
+            frames_this_second: 0,
+            ticks_this_second: 0,
+            second_start: Instant::now(),
+            fps: 0,
+            tps: 0,
+            chunk_updates: 0,
+        }
+    }
+
+    /// One client tick (`Minecraft.tick`).
+    pub fn on_tick(&mut self) {
+        self.ticks_this_second += 1;
+    }
+
+    /// One drawn frame that took `took`; at each whole second `fpsDebugInfo` is set and the counters start over
+    /// (`Minecraft.runGameLoop`: `while (getTime() >= timeAtLastSecond + 1000)`).
+    pub fn frame(&mut self, took: Duration) {
+        let now = Instant::now();
+        let ms = took.as_secs_f32() * 1000.0;
+        self.last_frame_ms = ms;
+        self.frames.push_back((now, ms));
+        if self.history.len() == HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(ms);
+        self.frames_this_second += 1;
+        while self.frames.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(1)) {
+            self.frames.pop_front();
+        }
+        while now.duration_since(self.second_start) >= Duration::from_secs(1) {
+            self.fps = self.frames_this_second;
+            self.tps = self.ticks_this_second;
+            self.chunk_updates = CHUNK_UPDATES.swap(0, Ordering::Relaxed);
+            self.fps_info = format!("{} fps, {} chunk updates", self.fps, self.chunk_updates);
+            self.frames_this_second = 0;
+            self.ticks_this_second = 0;
+            self.second_start += Duration::from_secs(1);
+        }
+    }
+
+    /// The last frame, the average and the 99th percentile over the last second (milliseconds).
+    pub fn frame_times(&self) -> (f32, f32, f32) {
+        if self.frames.is_empty() {
+            return (self.last_frame_ms, 0.0, 0.0);
+        }
+        let mut v: Vec<f32> = self.frames.iter().map(|&(_, ms)| ms).collect();
+        let avg = v.iter().sum::<f32>() / v.len() as f32;
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let idx = ((v.len() as f32 * 0.99).ceil() as usize).clamp(1, v.len()) - 1;
+        (self.last_frame_ms, avg, v[idx])
+    }
+}
+
+/// `Runtime.maxMemory()` / `totalMemory()` / `freeMemory()` in bytes. The port has no heap: `max` is the machine's
+/// physical memory, `allocated` the committed private memory, `used` the working set (Windows; zeros elsewhere).
+#[derive(Clone, Copy)]
+pub struct Memory {
+    pub used: u64,
+    pub allocated: u64,
+    pub max: u64,
+}
+
+#[cfg(windows)]
+pub fn memory() -> Memory {
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+    }
+    // SAFETY: plain Win32 calls with correctly sized, zeroed out-parameters
+    unsafe {
+        let mut pm: ProcessMemoryCounters = std::mem::zeroed();
+        pm.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+        let mut ms: MemoryStatusEx = std::mem::zeroed();
+        ms.length = std::mem::size_of::<MemoryStatusEx>() as u32;
+        let ok_pm = K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pm, pm.cb) != 0;
+        let ok_ms = GlobalMemoryStatusEx(&mut ms) != 0;
+        Memory {
+            used: if ok_pm { pm.working_set_size as u64 } else { 0 },
+            allocated: if ok_pm { pm.private_usage as u64 } else { 0 },
+            max: if ok_ms { ms.total_phys.max(1) } else { 1 },
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn memory() -> Memory {
+    Memory { used: 0, allocated: 0, max: 1 }
+}
+
+/// `String.format("%.Nf", v)` for a double: Java rounds the shortest decimal representation half-up (Rust's `Display`
+/// gives that shortest representation; `{:.N}` would round the binary value instead).
+pub fn java_fixed(v: f64, digits: usize) -> String {
+    if !v.is_finite() {
+        return if v.is_nan() { "NaN".into() } else if v > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+    }
+    let neg = v.is_sign_negative();
+    let s = format!("{}", v.abs());
+    let (int_part, frac) = s.split_once('.').unwrap_or((s.as_str(), ""));
+    let mut int_digits: Vec<u8> = int_part.bytes().map(|b| b - b'0').collect();
+    let mut frac_digits: Vec<u8> = frac.bytes().map(|b| b - b'0').collect();
+    let round_up = frac_digits.len() > digits && frac_digits[digits] >= 5;
+    frac_digits.resize(digits, 0);
+    if round_up {
+        // carry from the last fraction digit into the integer part
+        let mut carry = true;
+        for d in frac_digits.iter_mut().rev() {
+            if !carry {
+                break;
+            }
+            if *d == 9 {
+                *d = 0;
+            } else {
+                *d += 1;
+                carry = false;
+            }
+        }
+        for d in int_digits.iter_mut().rev() {
+            if !carry {
+                break;
+            }
+            if *d == 9 {
+                *d = 0;
+            } else {
+                *d += 1;
+                carry = false;
+            }
+        }
+        if carry {
+            int_digits.insert(0, 1);
+        }
+    }
+    let mut out = String::new();
+    if neg {
+        out.push('-');
+    }
+    for d in &int_digits {
+        out.push((b'0' + d) as char);
+    }
+    if digits > 0 {
+        out.push('.');
+        for d in &frac_digits {
+            out.push((b'0' + d) as char);
+        }
+    }
+    out
+}
+
+/// The sandbox overlay (F6, not vanilla): frame times with a graph, the tick rate, the chunk updates, the mesh queue,
+/// the loaded chunks, the entities, the particles and the memory. `lines` are drawn at the top right, `width` is the
+/// GUI's width; the graph is drawn below them.
+pub fn draw_overlay(ctx: &mut Ctx, width: i32, lines: &[String], history: &[f32]) {
+    let mut y = 24;
+    for l in lines {
+        let x = width - ctx.font.width(l) - 2;
+        gui::draw_string(ctx, l, x, y, 16777215);
+        y += 10;
+    }
+    // the graph: one bar per frame, 1 pixel per millisecond (the 60 fps and 30 fps lines are at 16.7 and 33.3)
+    let (w, h) = (HISTORY as i32, 40);
+    let (x0, y0) = (width - w - 2, y + 2);
+    gui::fill(&mut ctx.tess, x0 - 1, y0 - 1, x0 + w + 1, y0 + h + 1, 0x80000000u32 as i32);
+    let n = history.len() as i32;
+    for (i, ms) in history.iter().enumerate() {
+        let bar = (ms.ceil() as i32).clamp(1, h);
+        let rgb: u32 = if *ms <= 16.7 {
+            0xFF40C040
+        } else if *ms <= 33.4 {
+            0xFFE0E040
+        } else {
+            0xFFE04040
+        };
+        let color = rgb as i32;
+        let x = x0 + w - n + i as i32;
+        gui::fill(&mut ctx.tess, x, y0 + h - bar, x + 1, y0 + h, color);
+    }
+    // the 60 fps line
+    gui::fill(&mut ctx.tess, x0, y0 + h - 17, x0 + w, y0 + h - 16, 0x6000FF00u32 as i32);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::java_fixed;
+
+    #[test]
+    fn java_fixed_rounds_half_up_from_the_shortest_digits() {
+        assert_eq!(java_fixed(0.1f32 as f64, 3), "0.100");
+        assert_eq!(java_fixed(0.05f32 as f64, 3), "0.050");
+        assert_eq!(java_fixed(-12.34565, 5), "-12.34565");
+        assert_eq!(java_fixed(1.000005, 5), "1.00001");
+        assert_eq!(java_fixed(0.0000049, 5), "0.00000");
+        assert_eq!(java_fixed(9.999996, 5), "10.00000");
+        assert_eq!(java_fixed(64.5, 0), "65");
+        assert_eq!(java_fixed(-0.0, 3), "-0.000");
+    }
+}

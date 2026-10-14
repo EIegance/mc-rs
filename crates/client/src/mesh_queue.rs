@@ -49,7 +49,8 @@ pub struct MeshQueue {
     /// `dirtyChunks` (in insertion order) and the render chunks' `dirty` flags.
     list: Vec<Key>,
     dirty: HashSet<Key>,
-    state: HashMap<Key, State>,
+    /// The flags by column, one per section y (a column's entry holds the defaults until a section is touched: the same as absent).
+    state: HashMap<(i32, i32), [State; 16]>,
     /// `cullStep`.
     cull_step: i32,
 }
@@ -87,7 +88,7 @@ impl MeshQueue {
     }
 
     pub fn is_visible(&self, key: Key) -> bool {
-        self.state.get(&key).is_none_or(|s| s.visible)
+        self.state.get(&(key.0, key.2)).is_none_or(|c| c[key.1 as usize].visible)
     }
 
     /// Marks one render chunk dirty unless it is.
@@ -143,28 +144,33 @@ impl MeshQueue {
         (x * 16 + y) * self.count + z
     }
 
-    /// The index into `WorldRenderer.chunks` (`(z * chunkCountY + y) * chunkCountX + x`).
-    fn slot_index(&self, key: Key) -> i32 {
-        let (x, y, z) = self.slot(key);
-        (z * 16 + y) * self.count + x
-    }
-
     /// `WorldRenderer.cullChunks`: `visible_in` tests a section's bounds (relative to nothing: the callback does the offset).
     pub fn cull(&mut self, sections: impl Iterator<Item = Key>, mut visible_in: impl FnMut(Key) -> bool) {
         let step = self.cull_step;
+        let count = self.count;
+        // (the sections of a column usually come one after another: its entry is looked up once for them)
+        let mut column: Option<((i32, i32), &mut [State; 16])> = None;
         for key in sections {
-            let idx = self.slot_index(key);
-            let st = self.state.entry(key).or_default();
+            // the index into `WorldRenderer.chunks`: `(z * chunkCountY + y) * chunkCountX + x` of the slot
+            let (x, y, z) = (key.0.rem_euclid(count), key.1, key.2.rem_euclid(count));
+            let idx = (z * 16 + y) * count + x;
+            let col = (key.0, key.2);
+            let states = match column.take() {
+                Some((c, s)) if c == col => s,
+                _ => self.state.entry(col).or_default(),
+            };
+            let st = &mut states[key.1 as usize];
             if !st.is_empty() && (!st.visible || (idx.wrapping_add(step) & 15) == 0) {
                 st.visible = visible_in(key);
             }
+            column = Some((col, states));
         }
         self.cull_step = self.cull_step.wrapping_add(1);
     }
 
     /// A section was compiled: `RenderChunk.compile` sets `compiled` and the layers' emptiness.
     pub fn compiled(&mut self, key: Key, layers_empty: bool) {
-        let st = self.state.entry(key).or_default();
+        let st = &mut self.state.entry((key.0, key.2)).or_default()[key.1 as usize];
         st.compiled = true;
         st.layers_empty = layers_empty;
     }
@@ -203,14 +209,31 @@ impl MeshQueue {
     /// whether that is every dirty one. They leave the dirty list. (`force` takes the visible ones instead of the near ones.)
     pub fn take_next(&mut self, cam: (f64, f64, f64), force: bool) -> (Vec<Key>, bool) {
         let total = self.list.len();
-        let mut far: Option<Key> = None;
+        // the best far one so far with what `compare` reads of it (visible, distance, id), computed once per section
+        let mut far: Option<(Key, bool, f32, i32)> = None;
         let mut near: Vec<Key> = Vec::new();
         for &key in &self.list {
             if !force {
-                if Self::squared_distance(key, cam) > 256.0 {
-                    // the two-slot insertion only ever fills the last slot, with the best of the far ones
-                    if far.is_none_or(|o| self.compare(o, key, cam) <= 0) {
-                        far = Some(key);
+                let d = Self::squared_distance(key, cam);
+                if d > 256.0 {
+                    // the two-slot insertion only ever fills the last slot, with the best of the far ones:
+                    // `compare(best, key) <= 0` (the key goes first, or ties) replaces the best
+                    let v = self.is_visible(key);
+                    let replace = match far {
+                        None => true,
+                        Some((_, bv, bd, bid)) => {
+                            if bv != v {
+                                v
+                            } else {
+                                // the best goes first when nearer, or as near with the lower id
+                                #[allow(clippy::neg_cmp_op_on_partial_ord)]
+                                let r = !(bd < d) && (bd > d || bid >= self.chunk_id(key));
+                                r
+                            }
+                        }
+                    };
+                    if replace {
+                        far = Some((key, v, d, self.chunk_id(key)));
                     }
                     continue;
                 }
@@ -219,6 +242,7 @@ impl MeshQueue {
             }
             near.push(key);
         }
+        let far = far.map(|f| f.0);
         // `Collections.sort` ascending, compiled from the end
         let mut sorted = near;
         sorted.sort_by(|&a, &b| self.compare(a, b, cam).cmp(&0));
@@ -364,6 +388,43 @@ mod tests {
         let far: Vec<Key> = a.iter().copied().filter(|&k| MeshQueue::squared_distance(k, cam) > 256.0).collect();
         let d: Vec<f32> = far.iter().map(|&k| MeshQueue::squared_distance(k, cam)).collect();
         assert!(d.windows(2).all(|w| w[0] <= w[1]), "{far:?} {d:?}");
+    }
+
+    /// The far pick with cached visibility / distance / id is the old loop over `compare` (random queues, ties
+    /// included: many sections at the same distance, several visibilities).
+    #[test]
+    fn the_far_pick_is_the_compare_loop() {
+        let rng = mc_jvm::JavaRandom::new(7);
+        for round in 0..400 {
+            let mut m = MeshQueue::new(1 + rng.next_int_bounded(25));
+            let n = 1 + rng.next_int_bounded(60);
+            let span = 1 + rng.next_int_bounded(12);
+            let mut keys = Vec::new();
+            for _ in 0..n {
+                let k = (rng.next_int_bounded(2 * span) - span, rng.next_int_bounded(16), rng.next_int_bounded(2 * span) - span);
+                keys.push(k);
+                m.mark_section(k);
+            }
+            let hidden: HashSet<Key> = keys.iter().copied().filter(|_| rng.next_int_bounded(3) == 0).collect();
+            for _ in 0..17 {
+                m.cull(keys.clone().into_iter(), |k| !hidden.contains(&k));
+            }
+            // a camera on a section centre or a block corner (exact ties) or anywhere
+            let cam = match round % 3 {
+                0 => (8.0, 72.0, 8.0),
+                1 => (rng.next_int_bounded(64) as f64, rng.next_int_bounded(256) as f64, rng.next_int_bounded(64) as f64),
+                _ => (rng.next_double() * 100.0 - 50.0, rng.next_double() * 256.0, rng.next_double() * 100.0 - 50.0),
+            };
+            let mut old: Option<Key> = None;
+            for &key in &m.list {
+                if MeshQueue::squared_distance(key, cam) > 256.0 && old.is_none_or(|o| m.compare(o, key, cam) <= 0) {
+                    old = Some(key);
+                }
+            }
+            let (out, _) = m.take_next(cam, false);
+            let far = out.last().copied().filter(|&k| MeshQueue::squared_distance(k, cam) > 256.0);
+            assert_eq!(far, old, "round {round}");
+        }
     }
 
     #[test]
