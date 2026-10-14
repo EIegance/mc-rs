@@ -1,8 +1,8 @@
 //! `BlockEntityRenderDispatcher` and its renderers (D155 step 6): chests (single, double, trapped, ender), signs with
 //! their text, skulls. Immediate mode through the entity model parts, in the original's matrix order.
 //!
-//! The enchanting table's book is drawn in its resting state (`ticks`, the page angles and the rotation 0: the tick
-//! animation of the block entity is not ported). The mob spawner's spinning mob, the beacon's beam and the end portal's
+//! The enchanting table's book animates (D202: `tick_tables` is the client's `EnchantingTableBlockEntity.tick`; a scene pins it
+//! with `table=<ticks>:<seed>`). The mob spawner's spinning mob, the beacon's beam and the end portal's
 //! layers (D169) are drawn too. Not ported, and silently absent: the moving piston.
 
 use crate::block_renderer::{BlockView, ChunkMapView};
@@ -98,7 +98,7 @@ fn render(ctx: &mut Ctx, v: &View, e: &BlockEntity, pos: (i32, i32, i32), d: (f6
             let meta = v.meta(pos.0, pos.1, pos.2) & 7;
             render_skull(ctx, d.0 as f32, d.1 as f32, d.2 as f32, meta, *rotation as f32 * 360.0 / 16.0, *skull_type, &extra_type.to_string_lossy());
         }
-        BlockEntity::EnchantTable(_) => render_enchanting_table(ctx, v, d),
+        BlockEntity::EnchantTable(_) => render_enchanting_table(ctx, v, pos, d),
         BlockEntity::MobSpawner(_) => render_spawner(ctx, v, pos, d),
         BlockEntity::Beacon { active, .. } => render_beacon(ctx, v, pos, *active, d),
         BlockEntity::EndPortal => render_end_portal(ctx, v, d),
@@ -432,12 +432,164 @@ impl BookModel {
     }
 }
 
-/// `EnchantingTableRenderer.render` for a table whose animation fields are all 0 (a client that ticked it without a
-/// player near would have `rotation` advancing by 0.02 per tick).
-fn render_enchanting_table(ctx: &mut Ctx, v: &View, d: (f64, f64, f64)) {
+/// The client's copy of an `EnchantingTableBlockEntity`'s animation fields (the server's block entity keeps only the name).
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct TableClient {
+    pub ticks: i32,
+    pub page_angle: f32,
+    pub last_page_angle: f32,
+    pub flip: f32,
+    pub last_flip: f32,
+    pub page_turning_speed: f32,
+    pub last_page_turning_speed: f32,
+    pub page_rotation: f32,
+    pub last_page_rotation: f32,
+    pub rotation: f32,
+}
+
+thread_local! {
+    static TABLES: RefCell<HashMap<Pos, TableClient>> = RefCell::new(HashMap::new());
+    /// `EnchantingTableBlockEntity.RANDOM`: one `Random` shared by all the tables (`new Random()`: an unreproducible seed).
+    static TABLE_RANDOM: mc_jvm::JavaRandom = mc_jvm::JavaRandom::new(crate::clock_seed());
+}
+
+const FLOAT_PI: f32 = std::f64::consts::PI as f32;
+const FLOAT_TWO_PI: f32 = (std::f64::consts::PI * 2.0) as f32;
+
+impl TableClient {
+    /// `EnchantingTableBlockEntity.tick` for the table at `pos`; `players` are the world's players' x, y, z.
+    pub fn tick(&mut self, pos: Pos, players: &[(f64, f64, f64)], random: &mc_jvm::JavaRandom) {
+        self.last_page_turning_speed = self.page_turning_speed;
+        self.last_page_rotation = self.page_rotation;
+        // `getNearestPlayer(this.x + 0.5F, this.y + 0.5F, this.z + 0.5F, 3.0)` (the sums are floats)
+        let (cx, cy, cz) = ((pos.0 as f32 + 0.5f32) as f64, (pos.1 as f32 + 0.5f32) as f64, (pos.2 as f32 + 0.5f32) as f64);
+        let mut best = -1.0f64;
+        let mut near: Option<(f64, f64, f64)> = None;
+        for &p in players {
+            let (dx, dy, dz) = (p.0 - cx, p.1 - cy, p.2 - cz);
+            let d = dx * dx + dy * dy + dz * dz;
+            if d < 3.0 * 3.0 && (best == -1.0 || d < best) {
+                best = d;
+                near = Some(p);
+            }
+        }
+        if let Some(p) = near {
+            let var2 = p.0 - cx;
+            let var4 = p.2 - cz;
+            self.rotation = mc_jvm::strict_trig::atan2(var4, var2) as f32;
+            self.page_turning_speed += 0.1f32;
+            if self.page_turning_speed < 0.5f32 || random.next_int_bounded(40) == 0 {
+                let var6 = self.flip;
+                loop {
+                    let a = random.next_int_bounded(4);
+                    let b = random.next_int_bounded(4);
+                    self.flip += (a - b) as f32;
+                    if var6 != self.flip {
+                        break;
+                    }
+                }
+            }
+        } else {
+            self.rotation += 0.02f32;
+            self.page_turning_speed -= 0.1f32;
+        }
+        while self.page_rotation >= FLOAT_PI {
+            self.page_rotation -= FLOAT_TWO_PI;
+        }
+        while self.page_rotation < -FLOAT_PI {
+            self.page_rotation += FLOAT_TWO_PI;
+        }
+        while self.rotation >= FLOAT_PI {
+            self.rotation -= FLOAT_TWO_PI;
+        }
+        while self.rotation < -FLOAT_PI {
+            self.rotation += FLOAT_TWO_PI;
+        }
+        let mut var7 = self.rotation - self.page_rotation;
+        while var7 >= FLOAT_PI {
+            var7 -= FLOAT_TWO_PI;
+        }
+        while var7 < -FLOAT_PI {
+            var7 += FLOAT_TWO_PI;
+        }
+        self.page_rotation += var7 * 0.4f32;
+        if self.page_turning_speed < 0.0f32 {
+            self.page_turning_speed = 0.0f32;
+        }
+        if self.page_turning_speed > 1.0f32 {
+            self.page_turning_speed = 1.0f32;
+        }
+        self.ticks += 1;
+        self.last_page_angle = self.page_angle;
+        let mut var3 = (self.flip - self.page_angle) * 0.4f32;
+        let var8 = 0.2f32;
+        if var3 < -var8 {
+            var3 = -var8;
+        }
+        if var3 > var8 {
+            var3 = var8;
+        }
+        self.last_flip += (var3 - self.last_flip) * 0.9f32;
+        self.page_angle += self.last_flip;
+    }
+}
+
+/// The enchanting tables of the loaded chunks, sorted by position.
+fn tables_in(chunks: &mc_core::pos_hash::ChunkMap<Chunk>) -> Vec<Pos> {
+    let mut found: Vec<Pos> = Vec::new();
+    for (&(cx, cz), c) in chunks.iter() {
+        for (p, e) in c.block_entities.iter() {
+            if matches!(e, BlockEntity::EnchantTable(_)) {
+                found.push((cx * 16 + p.x, p.y, cz * 16 + p.z));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// `World.updateEntities`' block entity loop on the client, once per game tick: every enchanting table ticks (its state is made
+/// when the block entity first exists; one that is gone is forgotten).
+pub fn tick_tables(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, players: &[(f64, f64, f64)]) {
+    let found = tables_in(chunks);
+    TABLES.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let present: std::collections::HashSet<Pos> = found.iter().copied().collect();
+        map.retain(|k, _| present.contains(k));
+        TABLE_RANDOM.with(|random| {
+            for pos in found {
+                map.entry(pos).or_default().tick(pos, players, random);
+            }
+        });
+    });
+}
+
+/// A scene's `table=<ticks>:<seed>`: every table starts from rest, the shared `Random` is `new Random(seed)`, and the tables tick
+/// `ticks` times with the player at `player` (the capture does the same at the end of every client tick).
+pub fn pin_tables(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, player: (f64, f64, f64), ticks: i32, seed: i64) {
+    let found = tables_in(chunks);
+    let random = mc_jvm::JavaRandom::new(seed);
+    TABLES.with(|cell| {
+        let mut map = cell.borrow_mut();
+        map.clear();
+        for _ in 0..ticks {
+            for &pos in &found {
+                map.entry(pos).or_default().tick(pos, &[player], &random);
+            }
+        }
+        for &pos in &found {
+            map.entry(pos).or_default();
+        }
+    });
+}
+
+/// `EnchantingTableRenderer.render`: the book above the table, turning to the player, opening and flipping its pages.
+fn render_enchanting_table(ctx: &mut Ctx, v: &View, pos: Pos, d: (f64, f64, f64)) {
     use mc_core::math_helper::sin;
-    let ticks = 0i32;
-    let (page_angle, last_page_angle, page_turning, last_page_turning, page_rotation, last_page_rotation) = (0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
+    let st = TABLES.with(|cell| cell.borrow().get(&pos).copied()).unwrap_or_default();
+    let ticks = st.ticks;
+    let (page_angle, last_page_angle, page_turning, last_page_turning, page_rotation, last_page_rotation) =
+        (st.page_angle, st.last_page_angle, st.page_turning_speed, st.last_page_turning_speed, st.page_rotation, st.last_page_rotation);
     unsafe {
         gl::PushMatrix();
         gl::Translatef(d.0 as f32 + 0.5, d.1 as f32 + 0.75, d.2 as f32 + 0.5);

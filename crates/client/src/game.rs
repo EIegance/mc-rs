@@ -146,6 +146,8 @@ pub struct Game {
     /// `TextureAtlas.animatedSprites` with their `activeFrame` / `frameTicks`; a scene that pins the frames switches it off.
     atlas_anim: crate::atlas::AtlasAnimator,
     anim_pinned: bool,
+    /// A scene's pinned book animation was made.
+    tables_pinned: bool,
     /// `options.ambientOcclusion` as the chunks are compiled.
     ao: i32,
     colors: Arc<Colormaps>,
@@ -355,6 +357,7 @@ impl Game {
             atlas,
             atlas_anim,
             anim_pinned: false,
+            tables_pinned: false,
             ao: w.ao,
             colors,
             fancy: w.fancy,
@@ -663,6 +666,15 @@ impl Game {
                 let _ = std::fs::write(std::path::Path::new(&dir).join(format!("atlas_{}.raw", self.age)), out);
             }
         }
+        // `World.updateEntities` on the client (`if (!paused)`): the enchanting tables' books
+        if !paused && !self.anim_pinned {
+            let players = self.table_players();
+            let chunks = match self.world.as_ref() {
+                Some(w) => w.chunk_map(),
+                None => &self.view_chunks,
+            };
+            crate::block_entity_render::tick_tables(chunks, &players);
+        }
         self.sync_levels();
         self.store_container();
         self.tick_world(ctx, playing, paused);
@@ -723,6 +735,35 @@ impl Game {
             gl::Rotatef((math_helper::cos(var4 * pi - 0.2) * var5).abs() * 5.0, 1.0, 0.0, 0.0);
             gl::Rotatef(var6, 1.0, 0.0, 0.0);
         }
+    }
+
+    /// `World.players`: the body, and the other players of a server game (x, y, z of each: a player's y is the eyes').
+    fn table_players(&self) -> Vec<(f64, f64, f64)> {
+        let mut v: Vec<(f64, f64, f64)> = Vec::new();
+        if let Some(b) = self.body.as_ref() {
+            v.push((b.base.x, b.base.y, b.base.z));
+        }
+        if let Some(r) = self.remote.as_ref() {
+            let mut others: Vec<_> = r.net.entities.map.iter().filter_map(|(id, e)| if let Entity::Player(p) = &e.entity { Some((*id, (p.base.x, p.base.y, p.base.z))) } else { None }).collect();
+            others.sort_by_key(|o| o.0);
+            v.extend(others.into_iter().map(|o| o.1));
+        }
+        v
+    }
+
+    /// A scene's `table=<ticks>:<seed>`: the books as that many ticks after rest with that `Random`, the camera's player near.
+    pub fn pin_tables(&mut self, table: Option<(i32, i64)>, camera: (f64, f64, f64)) {
+        // (a scene without the key keeps its tables at rest, as the capture does)
+        let (ticks, seed) = table.unwrap_or((0, 0));
+        if self.tables_pinned {
+            return;
+        }
+        self.tables_pinned = true;
+        let chunks = match self.world.as_ref() {
+            Some(w) => w.chunk_map(),
+            None => &self.view_chunks,
+        };
+        crate::block_entity_render::pin_tables(chunks, camera, ticks, seed);
     }
 
     /// A scene pins `WorldRenderer.ticks` (the clouds' drift) to its `anim`.

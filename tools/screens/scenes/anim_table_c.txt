@@ -1,0 +1,12 @@
+# D202: 60 ticks, the player on the other side
+world=anim
+seed=1
+time=6000
+weather=clear
+wait=200
+x=13.8
+y=5.6
+z=25.0
+yaw=-80
+pitch=28
+table=60:99

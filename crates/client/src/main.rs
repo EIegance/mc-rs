@@ -1173,6 +1173,7 @@ impl App {
         if let (Some(g), Some(s)) = (self.game.as_mut(), self.scene.as_ref()) {
             g.pin_camera(s.camera);
             g.pin_render_ticks(s.anim);
+            g.pin_tables(s.table, (s.camera.0, s.camera.1, s.camera.2));
         }
         // a scene is a still frame: its partial tick is 0 (SceneShot pins the timer's)
         let partial = self.scene.as_ref().map_or(partial, |s| s.partial);
@@ -1364,6 +1365,11 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         chunks,
         camera: (coord("x", 0, 0.0), coord("y", 1, 64.0), coord("z", 2, 0.0), num("yaw", 0.0) as f32, num("pitch", 0.0) as f32),
         anim: num("anim", 0.0) as i32,
+        // `table=<ticks>:<seed>` (D202): the enchanting tables' book animation after that many ticks with `new Random(seed)`
+        table: keys.get("table").and_then(|t| {
+            let (n, s) = t.split_once(':')?;
+            Some((n.trim().parse().ok()?, s.trim().parse().ok()?))
+        }),
         partial: num("partial", 0.0) as f32,
         name_tags: keys.get("nametags").is_some_and(|v| v != "0"),
         entities: scene_entities::lines(&text),

@@ -159,6 +159,8 @@ pub struct SceneSpec {
     pub camera: (f64, f64, f64, f32, f32),
     /// The pinned animation counter (`WorldRenderer.ticks`, `GameRenderer.ticks`).
     pub anim: i32,
+    /// `table=<ticks>:<seed>` (D202): the enchanting tables' book state after that many ticks, the shared `Random` seeded.
+    pub table: Option<(i32, i64)>,
     /// The pinned partial tick of the frame (`Timer.partialTick`; 0 unless the scene says).
     pub partial: f32,
     /// `nametags=1`: the GUI counts as displayed for the entities' name tags (the HUD stays off).
