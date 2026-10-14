@@ -558,6 +558,8 @@ pub struct PrimedTntEntity {
     pub fuse: i32,
     /// `PrimedTntEntity.igniter` (the player who lit it with flint and steel): the explosion's credit.
     pub igniter: Option<u64>,
+    /// The entity's own `Random` (`Entity.random`: the fizz of a burning TNT put out by water draws from it).
+    pub random: mc_jvm::JavaRandom,
 }
 
 impl PrimedTntEntity {
@@ -567,7 +569,7 @@ impl PrimedTntEntity {
         base.eye_height = base.height / 2.0;
         base.set_position(x, y, z);
         base.velocity_y = 0.2f32 as f64;
-        Self { base, fuse: 80, igniter: None }
+        Self { base, fuse: 80, igniter: None, random: mc_jvm::JavaRandom::new(0) }
     }
 }
 

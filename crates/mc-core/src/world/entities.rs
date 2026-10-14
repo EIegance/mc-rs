@@ -159,6 +159,8 @@ impl World {
                 o.base.velocity_z = ((self.math_random.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 * 2.0f32) as f64;
             }
             Entity::PrimedTnt(t) => {
+                // (the constructor's `new Random()` took the seed `add_entity_id` has counted already)
+                t.random = mc_jvm::JavaRandom::new(self.entity_randoms - 1);
                 let a = (self.math_random.next_double() * std::f32::consts::PI as f64 * 2.0) as f32;
                 t.base.velocity_x = (-(mc_jvm::strict_trig::sin(a as f64) as f32) * 0.02f32) as f64;
                 t.base.velocity_z = (-(mc_jvm::strict_trig::cos(a as f64) as f32) * 0.02f32) as f64;

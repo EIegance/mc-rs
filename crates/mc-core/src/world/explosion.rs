@@ -45,9 +45,14 @@ impl World {
     pub(super) fn tnt_tick(&mut self, t: &mut PrimedTntEntity) {
         t.base.velocity_y -= 0.04f32 as f64;
         let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
-        // damage does nothing to it; a fizz (a burning TNT in water or rain: struck by lightning in a storm) would play a sound
+        // damage does nothing to it; a fizz (a burning TNT in water or rain) plays a sound
         let (damage, fizz) = self.move_entity(&mut t.base, vx, vy, vz, false);
-        assert!(!fizz, "a burning primed TNT put out by water or rain is not ported");
+        if fizz {
+            // Entity.move: `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from its own Random, at its position less yOffset
+            let pitch = 1.6f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
+            let (sx, sy, sz) = (t.base.x, t.base.y - t.base.eye_height as f64, t.base.z);
+            self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
+        }
         assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an entity but an item or an experience orb touching an end portal block is not ported");
         if !damage.is_empty() {
             t.base.damaged = true; // Entity.takeDamage: markDamaged
@@ -322,6 +327,32 @@ impl World {
                     b.living.damage_flags = crate::entity::DamageFlags::EXPLOSIVE;
                     Self::living_take_damage_from(self, &mut b.base, &mut b.living, damage as f32, false, false, Some(&mut b.roosting), who);
                     self.entity_map.insert(id, Entity::Bat(b));
+                }
+                // MinecartEntity.takeDamage / BoatEntity.takeDamage(explosion source): the swing and the damage; the attacker is
+                // the creeper or the igniting player (a creative one breaks it at once)
+                Entity::Minecart(_) | Entity::Boat(_) => {
+                    let mut igniter = igniter_pos.and_then(|(ig, _, _)| match self.entity_map.remove(&ig) {
+                        Some(Entity::Player(p)) => Some((ig, p)),
+                        Some(other) => {
+                            self.entity_map.insert(ig, other);
+                            None
+                        }
+                        None => None,
+                    });
+                    match self.entity_map.remove(&id).expect("entity") {
+                        Entity::Minecart(mut m) => {
+                            self.minecart_take_damage(&mut m, damage as f32, igniter.as_mut().map(|i| &mut *i.1));
+                            self.entity_map.insert(id, Entity::Minecart(m));
+                        }
+                        Entity::Boat(mut b) => {
+                            self.boat_take_damage(&mut b, damage as f32, igniter.as_mut().map(|i| &mut *i.1));
+                            self.entity_map.insert(id, Entity::Boat(b));
+                        }
+                        _ => unreachable!(),
+                    }
+                    if let Some((ig, p)) = igniter {
+                        self.entity_map.insert(ig, Entity::Player(p));
+                    }
                 }
                 // Entity.takeDamage: markDamaged
                 _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,

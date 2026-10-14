@@ -1,0 +1,93 @@
+package oracle;
+
+import net.minecraft.item.ItemStack;
+import net.minecraft.network.packet.PlayerMovePacket;
+import net.minecraft.network.packet.PlayerMovementActionPacket;
+import net.minecraft.util.math.MathHelper;
+
+/**
+ * Variant "fixes" (D208): paths that used to say "not ported". A minecart put on a raised line of rails is knocked east by a
+ * sprinting hit; a pig that stands on the line east of the cart climbs into it (a mob boards a moving rideable cart), the cart leaves the end
+ * of the line and falls into a pit (the pig rider takes the fall). A burning primed TNT sits in a pool of water: the fire is put
+ * out with a fizz drawn from its own Random ({@code tntfire i:tick d:x d:y d:z i:seconds}). A second player watches from 40.
+ */
+final class ScenarioFixes extends StageMode {
+    int cart2 = -1;
+
+    int find(Ctx c, int not) {
+        int id = -1;
+        for (Object o : c.world.entities) {
+            if (o instanceof net.minecraft.entity.vehicle.MinecartEntity && ((net.minecraft.entity.Entity) o).networkId != not) id = ((net.minecraft.entity.Entity) o).networkId;
+        }
+        return id;
+    }
+
+    void click(Ctx c, int x, int y, int z, int face) throws Exception {
+        ItemStack held = c.p.inventory.items[c.p.inventory.selectedSlot];
+        PlayerProbe.queue(c.conn, c.lines, c.i, PlayerProbe.use(x, y, z, face, held == null ? -1 : held.id, held == null ? 0 : held.size, 0, 0.5F, 0.5F, 0.5F));
+    }
+
+    void look(Ctx c, float yaw, float pitch) throws Exception {
+        PlayerMovePacket.Angles pk = new PlayerMovePacket.Angles();
+        pk.yaw = yaw;
+        pk.pitch = pitch;
+        pk.onGround = true;
+        PlayerProbe.queue(c.conn, c.lines, c.i, pk);
+    }
+
+    void action(Ctx c, int action) throws Exception {
+        PlayerMovementActionPacket pk = new PlayerMovementActionPacket();
+        pk.id = c.p.networkId;
+        pk.action = action;
+        pk.data = 0;
+        PlayerProbe.queue(c.conn, c.lines, c.i, pk);
+    }
+
+    void before(Ctx c) throws Exception {
+        standStill(c);
+        int i = c.i;
+        if (i == 1) PotionUtil.pinItemRandom(c, 208);
+        if (i == 2) {
+            px = MathHelper.floor(c.p.x);
+            py = MathHelper.floor(c.p.y);
+            pz = MathHelper.floor(c.p.z);
+            // the stage: air, a stone floor, and a pit at the west end where the line ends
+            fill(c, px - 10, py - 7, pz - 6, px + 10, py + 5, pz + 8, 0);
+            fill(c, px - 10, py - 1, pz - 6, px + 2, py - 1, pz + 8, 1);
+            fill(c, px + 3, py - 6, pz - 6, px + 10, py - 6, pz + 8, 1);
+            // the raised line: stone at py, rails at py + 1 from x - 6 to x + 2
+            for (int x = px - 6; x <= px + 2; x++) {
+                put(c, x, py, pz + 4, 1, 0);
+                put(c, x, py + 1, pz + 4, 66, 0);
+            }
+            // a pool for the burning TNT: stone around, water inside
+            fill(c, px - 6, py - 1, pz - 3, px - 4, py - 1, pz - 1, 1);
+            fill(c, px - 7, py, pz - 3, px - 7, py + 1, pz - 1, 1);
+            fill(c, px - 3, py, pz - 3, px - 3, py + 1, pz - 1, 1);
+            fill(c, px - 6, py, pz - 4, px - 4, py + 1, pz - 4, 1);
+            fill(c, px - 6, py, pz, px - 4, py + 1, pz, 1);
+            fill(c, px - 6, py, pz - 3, px - 4, py + 1, pz - 1, 9);
+            // a ledge beside the line for the pig (it is only brushed by the passing cart)
+            fill(c, px - 4, py, pz + 5, px + 1, py, pz + 5, 1);
+            give(c, 0, 328, 2, 0);
+            give(c, 1, 276, 1, 0);
+        }
+        // the pig on the line, near its west end
+        if (i == 36) D157.place(c, 90, px - 1.5, py + 1.0, pz + 5.5, 0.0F);
+        if (i == 40) click(c, px - 4, py + 1, pz + 4, 1);
+        if (i == 42) cart2 = find(c, -1);
+        if (i == 46) look(c, 270.0F, 0.0F);
+        if (i == 48) action(c, 4);
+        if (i == 49) selectSlot(c, 8);
+        if (i == 50) interact(c, cart2, 1);
+        // a burning TNT in the pool
+        if (i == 70) {
+            double x = px - 4.5, y = py + 0.5, z = pz - 1.5;
+            net.minecraft.entity.PrimedTntEntity t = new net.minecraft.entity.PrimedTntEntity(c.world, x, y, z, null);
+            t.setOnFireFor(5);
+            c.world.addEntity(t);
+            c.lines.add("tntfire i:" + i + " d:" + Long.toHexString(Double.doubleToRawLongBits(x)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(y)) + " d:"
+                    + Long.toHexString(Double.doubleToRawLongBits(z)) + " i:5");
+        }
+    }
+}

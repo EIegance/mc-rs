@@ -491,8 +491,13 @@ impl World {
         // Entity.checkFallDamage -> takeFallDamage -> rider.takeFallDamage: a ridden cart landing with a fall is not ported
         let had_fall = m.base.fall_distance > 0.0 && m.base.rider.is_some();
         let (ops, fizz) = self.move_entity(&mut m.base, dx, dy, dz, false);
-        assert!(!(had_fall && m.base.on_ground && m.base.fall_distance == 0.0 && dy < 0.0), "a ridden minecart landing from a fall is not ported");
-        let _ = fizz;
+        let _ = (had_fall, fizz);
+        // Entity.checkFallDamage -> takeFallDamage: the rider takes the fall
+        if m.base.landed_fall > 0.0 {
+            if let Some(r) = m.base.rider {
+                self.rider_take_fall_damage(r, m.base.landed_fall);
+            }
+        }
         for op in ops {
             match op {
                 crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Fire => {
@@ -835,9 +840,11 @@ impl World {
                 self.player_start_riding(&mut p, Some(vehicle));
                 self.entity_map.insert(rider, Entity::Player(p));
             }
-            Some(other) => {
+            // Entity.startRiding(vehicle) of a mob that rides it already: the deltas are reset
+            Some(mut other) => {
+                other.base_mut().riding_pitch_delta = 0.0;
+                other.base_mut().riding_yaw_delta = 0.0;
                 self.entity_map.insert(rider, other);
-                panic!("a mob rider of a destroyed vehicle is not ported");
             }
             None => {}
         }
@@ -948,10 +955,13 @@ impl World {
             return;
         }
         let moving = o.base.velocity_x * o.base.velocity_x + o.base.velocity_z * o.base.velocity_z > 0.01;
-        assert!(
-            player_or_golem || o.variant != 0 || !moving || o.base.rider.is_some() || pusher.vehicle.is_some(),
-            "a mob boarding a minecart is not ported"
-        );
+        // a mob (not a player or an iron golem) climbs into a moving rideable cart with nothing in it: Entity.startRiding(cart)
+        if !player_or_golem && o.variant == 0 && moving && o.base.rider.is_none() && pusher.vehicle.is_none() {
+            pusher.riding_pitch_delta = 0.0;
+            pusher.riding_yaw_delta = 0.0;
+            pusher.vehicle = Some(cart);
+            o.base.rider = Some(pusher.id);
+        }
         let dx = pusher.x - o.base.x;
         let dz = pusher.z - o.base.z;
         let d = dx * dx + dz * dz;

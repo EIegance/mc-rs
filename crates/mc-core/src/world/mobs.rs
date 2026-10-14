@@ -652,6 +652,10 @@ impl World {
             self.horse_take_fall_damage(e, l, distance);
             return;
         }
+        // Entity.takeFallDamage: the rider takes the fall first
+        if let Some(r) = e.rider {
+            self.rider_take_fall_damage(r, distance);
+        }
         let boost = l.effect_amplifier(super::effects::JUMP_BOOST).map_or(0.0f32, |a| (a + 1) as f32);
         let d = crate::math_helper::ceil_f(distance - 3.0f32 - boost);
         if d > 0 {
@@ -667,7 +671,6 @@ impl World {
                 self.living_sound(e, s.step_sound, s.volume * 0.5f32, s.pitch * 0.75f32);
             }
         }
-        assert!(e.rider.is_none() || d <= 0, "the fall of a ridden mob (the rider takes it too) is not ported");
         if let Some(fuse) = l.creeper_fuse.as_mut() {
             // CreeperEntity.takeFallDamage: the fall feeds the fuse, at most fuseTime - 5
             *fuse = (*fuse as f32 + distance * 1.5f32) as i32;

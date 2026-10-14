@@ -223,6 +223,12 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                 _ => player_mut(&mut run).food_level = r.v(1).i(),
             }
         }
+        // D208: a primed TNT set on fire (`tntfire i:tick d:x d:y d:z i:seconds`: `setOnFireFor`)
+        for r in run.records.iter().filter(|r| r.op == "tntfire" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let mut e = mc_core::entity::PrimedTntEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d());
+            e.base.on_fire_timer = r.v(4).i() * 20;
+            assert!(run.server.add_entity_at(mc_core::entity::Entity::PrimedTnt(e), t));
+        }
         carts::apply(&mut run, t);
         combat::apply(&mut run, t);
         boatfall::apply(&mut run, t);
