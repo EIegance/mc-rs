@@ -152,10 +152,10 @@ final class ScenarioBowench extends StageMode {
         }
         // the all-enchantments bow (power V, punch II, flame) at a zombie 3.5 blocks east: the arrow pushes and burns it, and a burning
         // zombie that hits sets its victim on fire; the scenario ends before it dies (the damage tracker, see above)
-        if (i == 520) selectSlot(c, 4);
-        if (i == 521) useHeld(c);
-        if (i == 540) victims[vk++ % 16] = D197.mob(c, 54, px + 3.5, py, pz + 0.5, 90.0F).networkId;
-        if (i == 543) {
+        if (i == 481) selectSlot(c, 4);
+        if (i == 482) useHeld(c);
+        if (i == 501) victims[vk++ % 16] = D197.mob(c, 54, px + 3.5, py, pz + 0.5, 90.0F).networkId;
+        if (i == 504) {
             Entity z = entity(c, victims[(vk - 1) % 16]);
             if (z != null && !z.removed) ScenarioBow.aim(c, z);
             ScenarioBow.release(c);
