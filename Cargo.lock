@@ -1500,6 +1500,7 @@ dependencies = [
 name = "mc-net"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "mc-core",
  "mc-golden",
  "mc-jvm",

@@ -369,7 +369,7 @@ impl World {
     }
 
     /// The player `pid` as `tickHolder` sees it: the player being ticked (`cur`, live) or the world's entity.
-    fn map_player<'a>(entity_map: &'a std::collections::HashMap<u64, Entity>, cur: Option<&'a PlayerEntity>, pid: u64) -> Option<&'a PlayerEntity> {
+    fn map_player<'a>(entity_map: &'a crate::pos_hash::PosMap<u64, Entity>, cur: Option<&'a PlayerEntity>, pid: u64) -> Option<&'a PlayerEntity> {
         if let Some(c) = cur {
             if c.base.id == pid {
                 return Some(c);

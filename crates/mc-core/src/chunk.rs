@@ -615,6 +615,17 @@ pub(crate) fn get_list(c: &NbtCompound, k: &str) -> Result<NbtList, ChunkError> 
     }
 }
 
+/// `getTagList(k)`'s elements, borrowed: a missing key is an empty list, another tag type the error, as `get_list`.
+/// The chunk loader used to clone the lists it only reads (a chunk's entity list just to test it for emptiness, its
+/// tile ticks) on every load (PERF.md 10.3).
+pub(crate) fn get_list_ref<'a>(c: &'a NbtCompound, k: &str) -> Result<&'a [Nbt], ChunkError> {
+    match c.get(k) {
+        None => Ok(&[]),
+        Some(Nbt::List(v)) => Ok(&v.elements),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
 pub(crate) fn get_short(c: &NbtCompound, k: &str) -> Result<i16, ChunkError> {
     match c.get(k) {
         None => Ok(0),
@@ -673,9 +684,9 @@ fn read_item_stack(t: &NbtCompound) -> Result<Option<crate::item::ItemStack>, Ch
 /// The `Items` list of a container (`size` slots); `mask` is whether the slot byte is `& 255`'d (chests, dispensers) or
 /// used as is (furnaces).
 fn read_inventory(t: &NbtCompound, size: usize, mask: bool) -> Result<Vec<Option<crate::item::ItemStack>>, ChunkError> {
-    let list = get_list(t, "Items")?;
+    let list = get_list_ref(t, "Items")?;
     let mut inv = vec![None; size];
-    for e in &list.elements {
+    for e in list {
         let s = as_compound(e)?;
         let slot = get_byte(s, "Slot")? as i32;
         let slot = if mask { slot & 255 } else { slot };
@@ -716,9 +727,9 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
         "MobSpawner" => {
             let mut s = MobSpawner { entity_type: get_string(t, "EntityId")?.to_string(), delay: get_short(t, "Delay")? as i32, ..MobSpawner::default() };
             if t.contains("SpawnPotentials") {
-                let list = get_list(t, "SpawnPotentials")?;
+                let list = get_list_ref(t, "SpawnPotentials")?;
                 let mut v = Vec::new();
-                for e in &list.elements {
+                for e in list {
                     let Nbt::Compound(c) = e else { return Err(ChunkError::EntitiesNotPorted) };
                     v.push(crate::block_entity::SpawnEntry::from_potential(c));
                 }
@@ -808,7 +819,7 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
         "Hopper" => {
             // (the custom name is read before the slots, the cooldown between: only the order of wrong-type errors)
             let inventory = {
-                let _ = get_list(t, "Items")?;
+                let _ = get_list_ref(t, "Items")?;
                 let custom_name = if t.contains("CustomName") { Some(get_string(t, "CustomName")?) } else { None };
                 let transfer_cooldown = get_int(t, "TransferCooldown")?;
                 let inventory = read_inventory(t, 5, false)?;
@@ -905,7 +916,7 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
     if nbt.contains("Biomes") {
         c.biomes = take_byte_array(nbt, "Biomes")?;
     }
-    if !get_list(nbt, "Entities")?.elements.is_empty() {
+    if !get_list_ref(nbt, "Entities")?.is_empty() {
         return Err(ChunkError::EntitiesNotPorted);
     }
     for e in take_list(nbt, "TileEntities")?.elements {
@@ -925,7 +936,7 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
         }
     }
     if nbt.contains("TileTicks") {
-        for e in &get_list(nbt, "TileTicks")?.elements {
+        for e in get_list_ref(nbt, "TileTicks")? {
             let t = as_compound(e)?;
             ticks.push(StoredTick {
                 x: get_int(t, "x")?,

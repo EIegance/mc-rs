@@ -1,0 +1,8 @@
+# Build settings for every cargo command in this repository (worktrees, testpar, verify and mutate included).
+
+[env]
+# zlib's longest_match compares two bytes at a time (`UNALIGNED_OK`, a compile option of zlib itself). It finds the
+# same matches, so deflate writes the same bytes; only the compare loop is faster: about 10 % of the region / chunk
+# compression (docs/PERF.md 10.3: identical output hash over 155 MB of chunk NBT, identical regions and packet
+# digests, the whole suite). The `[env]` value does not override a CFLAGS_* already set in the environment.
+CFLAGS_x86_64_pc_windows_msvc = "-DUNALIGNED_OK"

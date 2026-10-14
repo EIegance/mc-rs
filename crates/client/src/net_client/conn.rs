@@ -2,46 +2,13 @@
 //! non-blocking, polled once per tick. Offline mode only: the key exchange is answered with a fresh secret, but the
 //! session server is never contacted (the server id must be `-`, see `Remote`).
 
-use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
-use aes::Aes128;
 use mc_net::{In, NetError, Out, Packet};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 /// AES/CFB8/NoPadding, the key doubling as the IV (`EncryptionUtils`).
-pub struct Cfb8 {
-    cipher: Aes128,
-    iv: [u8; 16],
-}
-
-impl Cfb8 {
-    pub fn new(key: &[u8]) -> Self {
-        let mut iv = [0u8; 16];
-        iv.copy_from_slice(key);
-        Self { cipher: Aes128::new(GenericArray::from_slice(key)), iv }
-    }
-    fn keystream(&self) -> u8 {
-        let mut blk = GenericArray::clone_from_slice(&self.iv);
-        self.cipher.encrypt_block(&mut blk);
-        blk[0]
-    }
-    pub fn encrypt(&mut self, data: &mut [u8]) {
-        for b in data {
-            *b ^= self.keystream();
-            self.iv.copy_within(1.., 0);
-            self.iv[15] = *b;
-        }
-    }
-    pub fn decrypt(&mut self, data: &mut [u8]) {
-        for b in data {
-            let c = *b;
-            *b ^= self.keystream();
-            self.iv.copy_within(1.., 0);
-            self.iv[15] = c;
-        }
-    }
-}
+pub use mc_net::cfb8::Cfb8;
 
 /// A packet as received: the id, then its body (`parse` reads it again into the concrete type).
 #[derive(Clone)]

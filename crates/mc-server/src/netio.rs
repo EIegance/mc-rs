@@ -2,8 +2,6 @@
 //! `RemoteConnection`, so the original client can join this server. Non-blocking; polled once per server tick.
 
 use crate::Server;
-use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
-use aes::Aes128;
 use mc_net::packets::{ClientReply, Key, PingHost};
 use mc_net::packets_gen::{ClientStatus, Disconnect, Handshake};
 use mc_net::{In, JString, NetError, Out, Packet};
@@ -13,38 +11,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
 /// AES/CFB8/NoPadding, the key doubling as the IV (`EncryptionUtils`).
-struct Cfb8 {
-    cipher: Aes128,
-    iv: [u8; 16],
-}
-
-impl Cfb8 {
-    fn new(key: &[u8]) -> Self {
-        let mut iv = [0u8; 16];
-        iv.copy_from_slice(key);
-        Self { cipher: Aes128::new(GenericArray::from_slice(key)), iv }
-    }
-    fn keystream(&self) -> u8 {
-        let mut blk = GenericArray::clone_from_slice(&self.iv);
-        self.cipher.encrypt_block(&mut blk);
-        blk[0]
-    }
-    fn encrypt(&mut self, data: &mut [u8]) {
-        for b in data {
-            *b ^= self.keystream();
-            self.iv.copy_within(1.., 0);
-            self.iv[15] = *b;
-        }
-    }
-    fn decrypt(&mut self, data: &mut [u8]) {
-        for b in data {
-            let c = *b;
-            *b ^= self.keystream();
-            self.iv.copy_within(1.., 0);
-            self.iv[15] = c;
-        }
-    }
-}
+use mc_net::cfb8::Cfb8;
 
 #[derive(PartialEq)]
 enum State {

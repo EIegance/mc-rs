@@ -1,6 +1,8 @@
 # PERF.md - where the port spends its time, and how it could run much faster without changing what it does
 
-Status: round 1 study 2026-10-13; round 2 (core changes, the performance layer, the client) 2026-10-14, section 8. Parity is the first rule (CLAUDE.md). Each optimisation below is judged by one question:
+Status: round 1 study 2026-10-13; round 2 (core changes, the performance layer, the client) 2026-10-14, section 8;
+round 3, section 9; round 4 (what Lithium, C2ME, FerriteCore, ImmediatelyFast, Krypton, Dynamic FPS and Better Block
+Entities do, the parity-safe adoptions, the background frame cap) 2026-10-14, section 10. Parity is the first rule (CLAUDE.md). Each optimisation below is judged by one question:
 can it change the world, a `Random` draw, the tick order, a packet, a saved file or a pixel? The large speed-ups
 belong to a separate, later **performance layer**. They are not built into the faithful core now. Two mechanical,
 order-preserving fixes were found that make a large difference, and they are in the core already (section 5).
@@ -519,3 +521,223 @@ keeps the budget and pays for it in throughput. Indicative only.
   but replacing it needs the driver's exact matrices, and the cull flags decide the compile order (D181).
 - **Tick buckets** (`ticks_by_chunk`) as hash maps by tick id: saves about half of `insert_tick` (2-3 % of gen).
 - **NBT key allocation** (`JString::from`, `drop` of compounds: about 6 % of fly) and **a persistent meshing pool**.
+
+## 10. Round 4 (2026-10-14): what the modern optimisation mods do, and what of it keeps parity
+
+Round 4 studied seven mods that make modern Minecraft much faster while it still plays and looks vanilla, mapped
+their techniques onto 1.6.4 and this port, adopted the ones that keep complete parity, and added a background frame
+cap (Dynamic FPS) as an optional, non-vanilla convenience. Method as in 8.1 and 9 (probe digest, region compare,
+`MC_FRAME_LOG`, interleaved A B A B runs, CPU time). Licences were checked on GitHub (repository licence field and
+licence files) on 2026-10-14. No code was copied from any of them; where an idea was adopted, the code says so
+(D191).
+
+### 10.1 The mods
+
+**Lithium** (CaffeineMC/lithium, **LGPL-3.0**). About 170 small, separately switchable patches ("mixins") of the
+game's internals, on client and server.
+- *How it argues parity.* The README promises no change to game mechanics or visuals. Each patch is a self-contained
+  "patch set" that can be turned off on its own. Code that must mimic vanilla is marked `[VanillaCopy]`. Patches that
+  do change something are quarantined: `mixin.minimal_nonvanilla.*` documents each deviation (spawning sums in another
+  float order, chunk-ticket unload order, empty-space search within 1e-7), and some others carry a "Non-vanilla
+  behavior" note (`world.explosions.block_raycast.skip_air`: blocks placed by the same explosion survive it;
+  `ai.poi.fast_portals`: fewer chunks border-loaded for a tick). There is no differential test against vanilla in the
+  repository: equivalence rests on code review, the per-patch switches and bug reports. This project's oracle is the
+  stronger proof; Lithium's habit of naming every deviation is what transfers.
+- *Techniques and how they map onto 1.6.4 and this port:*
+
+| Lithium area | technique | here |
+|---|---|---|
+| `world.explosions.block_raycast` | an explosion ray reads each block once, not at every 0.3 step | **adopted** (10.3): exact, nothing changes the world during the rays |
+| `world.explosions.block_raycast.skip_air` | skip air blocks in the affected set | rejected: Lithium itself documents the deviation |
+| `world.explosions.entity_raycast` | fewer block reads in `getBlockDensity` | not done: `block_density` is a few % of an explosion; same idea as above, candidate |
+| `world.inline_block_access`, `world.chunk_access`, `util.chunk_access` | fewer indirections per block / chunk access | done in rounds 2-3 (single lookups, `ChunkLookup`) |
+| `entity.collisions.*`, `entity.fast_retrieval`, `chunk.entity_class_groups` | block collisions through direct section access; entity queries per section | the port already reads one section per block and queries entities per chunk section (`entities_in_box`); 3 % of a busy tick left |
+| `collections.entity_ticking`, `collections.entity_by_type` | cheaper entity collections | **adopted** in spirit: `World.entity_map` with the fast deterministic hasher (10.3) |
+| `world.tick_scheduler` | faster scheduled-tick collections | done in round 2 (`pop_first`, `VecDeque`, per-chunk buckets) |
+| `world.chunk_ticking.random_block_ticking` | decide the random tick early, fast block search | 1.6.4 already skips sections without random-ticking blocks (`getNeedsRandomTick`); the LCG draws per section must stay |
+| `world.block_entity_ticking.sleeping` (furnace, hopper, brewing stand, chest lid) | idle block entities stop ticking until woken | not done: a 1.6.4 chest counts `ticksSinceSync` every tick and a hopper its cooldown, so few ticks are true no-ops, and the Rust tick loop over them is cheap; it would need a proof per kind |
+| `block.hopper` | inventory caches and change listeners | not applicable as such: the port's hoppers look up block entities only (no minecart inventories yet) |
+| `ai.pathing` | a chunk cache for path finding | 1.6.4 already uses `ChunkCache`; the port's search map now uses the fast hasher (10.3) |
+| `alloc.*` | fewer allocations (`BlockPos`, `Direction.values()`, NBT maps) | mostly Java-only (boxing, `enum.values()` copies, streams). The port's equivalent is the NBT lookup without a key allocation (10.3) |
+| `alloc.nbt` | NBT compounds on a fastutil map | rejected: it changes the key order, and the saved bytes depend on the `JavaHashMap` order |
+| `ai.poi`, `ai.sensor`, `ai.task`, `collections.brain`, `world.game_events`, `shapes.*`, `block.flatten_states`, `chunk.palette`, `world.combined_heightmap_update`, `math.sine_lut` | brains, POIs, vibrations, voxel shapes, block states, palettes, four height maps | do not exist in 1.6.4 (sine: the port uses the vanilla 65536-entry table, which is already exact) |
+
+**C2ME** (RelativityMC/C2ME-fabric). Licence: **MIT** for everything except `c2me-opts-accel-opencl/`, which is
+**All Rights Reserved** (`LICENSE.md`, `licenses/LICENSE-ARR.txt`; the GitHub licence field shows NOASSERTION because
+of the mix). It runs chunk generation, loading and saving concurrently: a scheduler over generation stages (FlowSched),
+its own chunk serializer and IO, threaded lighting, a biome cache, native / vectorised math, fewer allocations.
+- *Determinism.* Its README notes that modern vanilla world generation is itself not deterministic across runs (same
+  seed, different worlds in places), and it does not promise more than vanilla does. It has modules that fix
+  vanilla's own threading bugs (`fixes-worldgen-threading-issues`, `fixes-chunkio-threading-issues`) and a checked
+  thread-local world Random that reports misuse. It asks users to report any behaviour that differs from vanilla.
+- *Here.* 1.6.4 generates serially and deterministically, and the port compares worlds byte for byte, so only the
+  pure stages may move: that is round 2's perf-layer (terrain, height map and sky light on workers; region read-ahead
+  and write-behind zlib). Population stays serial: it reseeds `World.random`, cascades into neighbours and
+  schedules ticks whose ids order equal-time ticks (section 4). Threaded lighting is ruled out: the 32768-entry queue
+  and its overflow decide the light values. Vectorised noise was studied in round 3 and left (9.4).
+
+**FerriteCore** (malte0811/FerriteCore, **MIT**). Memory, not speed: block-state neighbour tables replaced by one
+indexed map per block (about 600 MB saved in a large pack), property maps stored the same way (170 MB), multipart
+model predicates and model instances deduplicated (300-400 MB, 200 MB), duplicate strings in model resource
+locations removed (300 MB), shared shape caches.
+- *Here.* None of these structures exist in 1.6.4 or the port: a block is an id plus 4 bits of metadata, the block
+  table is generated and static, and there are no baked JSON models. The one analogue is the string lesson:
+  `NbtCompound::get(&str)` built a `JString` key (a heap allocation) for every lookup. It no longer does (10.3).
+
+**ImmediatelyFast** (RaphiMC/ImmediatelyFast, **LGPL-3.0**). Client: immediate-mode draws (entities, block entities,
+particles, text, GUI / HUD) go into large batched buffers with fewer state changes and uploads; maps are drawn from a
+texture atlas instead of one upload per map; the HUD and text have targeted rewrites. The README reports 2-4x fps
+with 1000 entities and 5-6x with 930 maps on screen.
+- *Here.* 1.6.4 is fixed-function OpenGL, and the port issues vanilla's call sequence. Round 3 already did the 1.6.4
+  form of this (model parts replayed from display lists, as vanilla's `ModelRenderer.compileDisplayList` does).
+  Text: vanilla and the port draw a glyph per `glBegin`; in a measured sandbox frame the whole GUI costs 0.07 ms, so
+  batching it is not worth a pixel risk. Particles are already one tesselator draw per layer. Maps: the port, like
+  vanilla, uploads 128 x 128 texels for every map drawn; uploading only when the colours changed is pixel-identical
+  (candidate, 10.6). The rule for any batching here: GL calls may be merged only within a run where no state that
+  affects the result changes, and in the same order, because blending is order-dependent.
+- *Found on the way* (10.3): every block entity model, the chest item and the cape built their parts afresh each
+  frame, and since round 3 each fresh part compiled a new display list and never deleted it. Fixed.
+
+**Krypton** (astei/krypton, **LGPL-3.0**). The network stack, derived from Velocity and Paper: native compression and
+AES-CFB8 (Velocity natives: libdeflate, OpenSSL), cheaper VarInt sizing and writing, a faster frame decoder, flush
+consolidation (older versions: `ConfigurableAutoFlush`), small allocation savings.
+- *Lesson.* Krypton keeps wire *compatibility*, not byte identity: its compressor (libdeflate at level 4) produces
+  different bytes from vanilla's zlib. This port byte-compares packets and region files, so that half is excluded
+  (as libdeflate / zlib-ng were in rounds 1-2).
+- *Here.* 1.6.4 has no VarInt framing and no packet compression (only chunk data is zlib-compressed). The server
+  already writes one buffer per connection per poll (flush consolidation by construction). Chunk-packet compression
+  moved to workers in round 2's perf-layer. **Adopted** (10.3): a cheaper CFB8 with the same bytes (no 16-byte shift
+  per byte; decryption in batches of independent blocks), shared by the server and the client, and the faster zlib
+  that keeps the same bytes: zlib's own `UNALIGNED_OK` compile option.
+
+**Dynamic FPS** (juliand665/Dynamic-FPS, **MIT**). Lowers the frame rate (down to none) when the window is
+unfocused, hovered, hidden or idle, and can mute or pause toasts; the render loop keeps checking at 15 Hz so the game
+reacts at once when focused again. **Adopted** as an option that is off by default (10.4).
+
+**Better Block Entities** (EdeenMC/betterblockentities, **LGPL-3.0**; for Minecraft 1.21.6+, Sodium required). It
+bakes static chests, signs, beds, bells, shulker boxes and decorated pots into the terrain mesh, and switches one back
+to the vanilla block-entity renderer while it animates (`InstancedBlockEntityManager`: idle / immediate / waiting for
+the section rebuild, then terrain again). `QuadLighter` emulates the entity shader's two directional lights on the CPU
+(0.6 x the clamped dot products + 0.4) with one light-map value per quad. Its README advertises the visual change:
+nicer smooth lighting and AO, block entities visible from much further away.
+- *Parity analysis for 1.6.4.* Vanilla draws these with `TileEntitySpecialRenderer` after the entities, with
+  fixed-function lighting (`RenderHelper.enableStandardItemLighting`) computed per vertex by the driver and
+  interpolated in float, the light-map coordinates of the block (`getLightBrightnessForSkyBlocks`), only within 64
+  blocks (`getMaxRenderDistanceSquared` 4096), and with the lid angle interpolated by the partial tick. Terrain
+  sections are drawn earlier (pass 0), with 8-bit vertex colours and the mesher's brightness, out to the view
+  distance. Baking would therefore (1) round the lighting to 8 bits before interpolation (off-by-one pixels),
+  (2) draw block entities beyond 64 blocks unless every section were split by distance, (3) change the frame in which
+  a chest switches between static and animated (the rebuild latency), and (4) cannot hold sign text, the enchanting
+  book, the beacon beam, skulls with player skins or moving pistons. So baking cannot be pixel-identical.
+- *What keeps parity:* removing the per-frame CPU work without changing a GL command. The display-list sharing of
+  10.3 is that step: a chest now replays three compiled lists instead of compiling new ones; the next step would be a
+  display list per block entity holding its whole static draw (the same commands, matrix operations included),
+  rebuilt when its state changes, and only while it is within the vanilla 64 blocks.
+
+### 10.2 Method additions
+
+- **Probe phase `tnt`** (`perf_probe ... tnt`): a 9 x 9 x 9 cube of TNT on the ground 8 blocks east of the spawn, its
+  centre lit, 300 ticks. The chain reaction, the crater and about 960 item / TNT entities are what explosions leave.
+- **`crates/mc-core/examples/zbench.rs DIR [ROUNDS]`**: the region writes' zlib (level 6) over every chunk of the region
+  files in DIR, in thread CPU, with a hash of all output bytes, so two builds of zlib can be compared for speed and
+  byte identity.
+- **Frame-log counters**: `#ticks` (ticks run in the frame), `#hidden` (a frame not drawn: the background cap),
+  `#lists` and `#lists_shared` (model-part display lists compiled / reused).
+- **Load.** Other agents' builds and this round's own mutation runs kept the machine between 0 and 100 %. The tables
+  below give the interleaved runs whose load stayed at or below 11 %, and the minimum over all runs per side.
+
+### 10.3 Adopted (each proven; commits on this round's branch)
+
+| commit | change | source of the idea | why it is the same |
+|---|---|---|---|
+| 0edf569 | **Model-part display lists shared by geometry** (client). The block entity renderers (chests, ender chests, signs, skulls, the enchanting book), the chest item and the cape build their parts afresh every frame; since round 3 each fresh part compiled a new display list on first use and never deleted it (102 new lists per frame in the chest scene, about 190 000 per 16 s run). A part now reuses the list of a part with exactly the same boxes at the same scale. | ImmediatelyFast / Better Block Entities: remove per-frame block-entity work, keep the commands | The key is every bit `draw_boxes` reads (scale, positions, UVs, normals): equal keys compile equal lists. |
+| ba0b797 | **Explosion rays read a block once** while the 0.3 steps stay in it, and skip re-inserting the position the previous step inserted. | Lithium `world.explosions.block_raycast` | Nothing changes the world during the rays; inserting an existing `JavaHashMap` key replaces the value only (no resize, no reordering). The f32 cost is computed in vanilla's order. |
+| ba0b797 | **`NbtCompound::get` / `get_mut` by `&str` without building a `JString`**: `JavaHashMap::get_hashed` finds the node by `String.hashCode` and `equals`; a tree bin still builds the key. | FerriteCore's string lesson; Lithium `alloc.*` | The same node as `get(&JString::from(key))` (unit test with colliding, non-ASCII and equal-hash-prefix keys). |
+| ba0b797 | **`World.entity_map` and the path search's node map on the fast deterministic hasher**. | Lithium `collections.*` | Both used `RandomState`, so their iteration order was already random per run; the order lives in `entity_order` and the search heap. |
+| ba0b797 | **The tracker read `MCS_TRACK` from the environment per entity per tick** (a debug trace): now once per process. | (found in the profile: about 2 % of a busy tick) | A debug switch only. |
+| 3cd8a4f | **`JavaHashMap` in a node arena.** A `Vec` per bucket (and new ones at every resize) became one arena of nodes chained by index, as Java chains `Node.next`; the map itself is one lazily allocated pointer. | Lithium `alloc.*`; FerriteCore's per-object overhead lesson | Buckets, chain order, the lo / hi resize split, the tree bins (the unchanged JDK 8 port) and so the iteration order are Java's: `oracle_hash_map` (order against Java, tree bins, 200 x 4000-op fuzz) plus a new content test against a plain map. A first version kept the arena inline: `Nbt` grew by 48 bytes and 195 server tests overflowed the 2 MB test-thread stack. Boxing it made `Nbt` smaller than before. |
+| 3cd8a4f | **CFB8**: the shift register slides over a 32-byte buffer (no 16-byte shift per byte), and decryption encrypts the blocks of 32 known ciphertext bytes at once (AES-NI pipelines them). Shared by the server and the client (`mc_net::cfb8`). | Krypton (native AES-CFB8) | CFB8 by definition; the unit test compares it with the textbook loop for every piece size, both directions. |
+| 8cb7300 | **zlib with `UNALIGNED_OK`** (`.cargo/config.toml` `[env]`): `longest_match` compares two bytes at a time. | Krypton's compression work, without its different-bytes libdeflate | zlib's own option finds the same matches. `zbench`: the same output hash over 155.7 MB of chunk NBT, 1.72 -> 1.55 s CPU per round (median of 3 interleaved pairs); identical regions and packet digests. |
+| 349f0c9 | **NBT strings without a heap buffer** (`read_fully` reads straight into its result; `read_utf` decodes up to 256 bytes from the stack) and **the chunk loader borrows the lists it only reads** (it cloned the whole `Entities` list to test it for emptiness, `TileTicks`, `Items`, `SpawnPotentials`). | FerriteCore / Lithium `alloc.*` | The stream sees the same read requests (unit test with a 3-bytes-per-read stream); the lists are read, never changed; the same errors in the same order. |
+
+### 10.4 The background frame cap (Dynamic FPS; not vanilla, off by default)
+
+- `MC_BG_FPS=N` or `--bg-fps N` (1-60; 0 = off): while the window is unfocused the client draws at most N frames a
+  second; while it is minimized it draws none, and the event loop runs the timer itself at the tick rate (a minimized
+  window may get no redraw events). The game tick is untouched: 20 a second, at most 10 a frame, as vanilla's `Timer`.
+- A frame that is drawn draws exactly what it would have drawn: only the number of frames changes. `--screenshot` and
+  `--scene` runs ignore the cap (the screenshot oracle renders every frame); a scripted run's `shot:` step always
+  draws its frame. Code: `crates/client/src/bg_fps.rs` (unit tests), `main.rs` (`pace`, `frame`, `about_to_wait`,
+  `sync_frame_rate`).
+- **Launcher**: the Play tab with the Rust port build has **Background FPS cap** (a check box and frames per second,
+  15 by default), saved in `launcher.json` as `background_fps` and passed to the client as `MC_BG_FPS` (0 when off, so
+  the launcher's own environment never leaks into an instance). Unit tests: an old `launcher.json` loads with the cap
+  off; the client command carries the variable.
+- **Measured** (a sandbox world, `MC_FRAME_LOG`, 15 s per state):
+
+| state | cap off: frames / s | cap 15: frames / s | ticks / s (both) | process CPU in 15 s: off -> cap 15 |
+|---|---|---|---|---|
+| focused | 81.5 | 81.7 | 19.8-19.9 | - |
+| minimized | 89.8 | **0** | 19.9 | 10.4 s -> 3.6 s (the integrated world's ticks remain) |
+| unfocused | 49.0 | **14.2** | 17.4 (off) / 20.0 (cap) | 11.5 s -> **1.8 s** |
+
+### 10.5 Proof
+
+- testpar at 349f0c9: release **523 passed, 0 failed**; checked **523 passed, 0 failed**; release with
+  `--features mc-server/perf-layer --features client/perf-layer` **526 passed, 0 failed**. Clippy clean with the
+  default features and with `mc-server/perf-probe,mc-server/perf-layer,client/perf-layer,client/perf-probe`.
+- Probe: region files (decompressed NBT and raw sectors) and per-tick packet digests identical in every run. Main
+  against the final build directly: 16 interleaved runs of fly / back / tnt / save / busy / savebusy (2158 chunks).
+  Along the way, each build against the previous one: 12 runs of the default phases (2170 chunks), 8 runs of tnt /
+  busy / savebusy (637 chunks), 12 more of the six phases, 6 of fly / back / save for the zlib flag. The perf-layer
+  build (off, w1, w2, w8, w2j7, w4j9) against main's core run: identical (2170 chunks).
+- Screens: **85 / 85 at 0.000 %** after the display-list sharing, again after the arena map and CFB8, and with
+  `MCR_CLIENT_FEATURES=perf-layer`. The chest, sign and skull scenes rendered 3 times each by the old and the new
+  client: all screenshots byte-identical.
+- Mutants `tests/mutants/R4_perf.py`: **13 of 13 killed** (explosion cache, `&str` lookups, the arena's split / unlink
+  / append, CFB8 register and batch, the stream reads). The first run had one survivor (a prefix match on equal hash
+  codes); the NBT lookup test now covers equal-hash prefixes ("", "\0", "\0\0") and kills it.
+
+### 10.6 Gains
+
+Server, CPU s of the tick thread, A = main (0edf569, the probe with the `tnt` phase) against F = round 4 (349f0c9),
+interleaved, 8 rounds; the two rounds at 0-11 % load, and the minimum per side over all 8:
+
+| phase | A (quiet rounds) | F (quiet rounds) | ratio | min A -> min F |
+|---|---|---|---|---|
+| fly (400 ticks, new terrain) | 10.41 / 9.92 | 9.27 / 9.31 | 1.10x | 9.92 -> 9.27 |
+| back (chunks from the region files) | 8.16 / 7.42 | 5.75 / 5.92 | **1.33x** | 6.34 -> 5.58 |
+| tnt (729 TNT, 300 ticks) | 1.88 / 1.94 | 1.52 / 1.51 | **1.26x** | 1.88 -> 1.47 |
+| save (866 chunks) | 0.82 / 0.81 | 0.74 / 0.75 | 1.10x | 0.78 -> 0.74 |
+| busy (1200 ticks, 330 entities, redstone) | 5.53 / 5.57 | 4.41 / 4.49 | **1.25x** | 5.17 -> 4.41 |
+| savebusy | 0.43 / 0.42 | 0.39 / 0.39 | 1.08x | 0.40 -> 0.39 |
+| gen (625 chunks) | 1.18 / 1.16 | 1.16 / 1.17 | - | - |
+
+Profiles of one quiet run each (main at the start of the round, round 4 before the stream change): busy 4.11 -> 3.15 s,
+back 5.45 -> 4.48 s. In busy the SipHash of the entity map (1.8 % of the samples) and the environment read (1.5 %)
+are gone. In back, allocation and freeing fell from 24.5 % to 21.7 % of a phase that is 18 % shorter (1.34 -> 0.97 s),
+and `JavaHashMap` work from 0.82 to 0.66 s.
+
+Client: the chest / sign / skull scenes (`blocks1l` / `m` / `n`), world span median per frame, 3 interleaved pairs:
+1.87 -> 1.12 ms (`l`), 2.02 -> 0.63 ms (`m`), 2.13 -> 1.83 ms (`n`, at 85-100 % load). The GL
+list leak is gone (`#lists_shared` = 102 per frame in `l`: each was a new list before).
+
+### 10.7 Not done, and what is next (ranked)
+
+1. **zlib is still 36-42 % of fly and back.** The profile shows the hash-chain walk (`deflate.c:1484`, `1526`) and
+   `INSERT_STRING` for every position of a match dominate, not the byte compare: an 8-bytes-at-a-time compare in a
+   patched zlib would give little, and the lazy-match inserts are what decide the bytes. The pure answer is the
+   perf-layer's workers (round 2), which already take chunk-packet and region compression off the tick thread.
+2. **A display list per block entity** for the whole static draw (Better Block Entities' cost without its baking),
+   with the 64-block distance kept per block entity; and `render_all`'s per-frame sort of every chunk key and the
+   linear block-entity lookup per entity (`block_entity_render.rs`, now that D202 has merged).
+3. **Lithium's `entity_raycast`** (`block_density`, about 10 % of an explosion tick) and the per-ray `JavaHashMap`
+   inserts that remain 8 % of the TNT phase.
+4. **Maps**: upload a map's texels only when its colours changed (ImmediatelyFast's map work, pixel-identical); a win
+   only with many maps in item frames.
+5. **NBT keys built from literals** (`NbtCompound::put`, 1.7 % of back) and the per-entity `tracker::current`
+   allocation (1 % of busy).
+6. Rejected this round: Lithium's `skip_air` (its documented deviation), `alloc.nbt` (key order is in the saved
+   bytes), Krypton's libdeflate (different bytes), C2ME's parallel population and threaded lighting (order-dependent),
+   Better Block Entities' baking (cannot be pixel-identical, 10.1), FerriteCore's structures (absent in 1.6.4),
+   ImmediatelyFast's text batching (the whole GUI is 0.07 ms a frame).

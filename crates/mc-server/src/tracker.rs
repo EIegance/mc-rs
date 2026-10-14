@@ -1433,7 +1433,9 @@ impl Net {
             self.tracked_mut(nid).vehicle = vehicle_nid;
             self.tracker_send(nid, &AttachEntity { r#type: 0, id: nid, attachedId: vehicle_nid.unwrap_or(-1) });
         }
-        if std::env::var("MCS_TRACK").ok().and_then(|v| v.parse::<i32>().ok()) == Some(nid) {
+        // (a debug trace; the variable is read once per process: reading it per entity per tick was ~2 % of a busy tick)
+        static TRACK: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+        if *TRACK.get_or_init(|| std::env::var("MCS_TRACK").ok().and_then(|v| v.parse::<i32>().ok())) == Some(nid) {
             let st = self.ticks;
             let t = self.tracked_mut(nid);
             eprintln!(

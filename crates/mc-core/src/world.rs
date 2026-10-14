@@ -400,7 +400,9 @@ pub struct World {
     /// The ticking entities: `World.entities` as an order of ids plus the entities by id (only the kinds ported so
     /// far - see `world::entities`).
     pub entity_order: Vec<u64>,
-    pub entity_map: HashMap<u64, crate::entity::Entity>,
+    /// (the fast deterministic hasher: with std's RandomState the iteration order was already random per run, so
+    /// nothing observable can depend on it; the order lives in `entity_order`. PERF.md 10.3)
+    pub entity_map: crate::pos_hash::PosMap<u64, crate::entity::Entity>,
     /// The chunks' entity lists (`WorldChunk.entities`, one per section) as ids.
     pub entity_sections: crate::pos_hash::ChunkMap<Vec<Vec<u64>>>,
     pub next_entity_id: u64,
@@ -710,7 +712,7 @@ impl World {
             shuffle_random: mc_jvm::JavaRandom::new(0),
             spawned_animals: Vec::new(),
             entity_order: Vec::new(),
-            entity_map: HashMap::new(),
+            entity_map: Default::default(),
             entity_sections: Default::default(),
             next_entity_id: 0,
             item_serial: 0,
