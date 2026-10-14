@@ -84,6 +84,8 @@ pub struct CreativeScreen {
     has_scroll_bar: bool,
     is_mouse_button_down: bool,
     search: TextField,
+    /// `PlayerInventoryScreen.hasStatusEffect`.
+    has_effects: bool,
     scrolling: bool,
     /// The creative menu's own click-drag state (`InventoryMenu.clickDragStage` / mode / slots).
     drag_stage: i32,
@@ -109,6 +111,7 @@ impl CreativeScreen {
             is_mouse_button_down: false,
             search: TextField::new(0, 0, 0, 0),
             scrolling: false,
+            has_effects: false,
             drag_stage: 0,
             drag_mode: 0,
             drag_slots: Vec::new(),
@@ -785,6 +788,8 @@ impl Screen for CreativeScreen {
     /// `init()`: the panel, the search field, the selected tab again.
     fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
         self.st.init(width, height);
+        // PlayerInventoryScreen.init: with status effects the panel moves right
+        self.has_effects = crate::inventory_screen::shift_for_effects(&mut self.st, &self.player.borrow().effects);
         let mut f = TextField::new(self.st.x + 82, self.st.y + 6, 89, 9);
         f.set_max_length(15);
         f.has_border = false;
@@ -828,6 +833,10 @@ impl Screen for CreativeScreen {
         }
         render_background(ctx, self.st.width, self.st.height);
         self.render_container(ctx, mouse_x, mouse_y, delta);
+        if self.has_effects {
+            let effects = self.player.borrow().effects.clone();
+            crate::inventory_screen::draw_status_effects(ctx, &self.st, &effects);
+        }
         for tab in 0..12 {
             if self.render_tab_tooltip_if_hovered(ctx, tab, mouse_x, mouse_y) {
                 break;

@@ -330,6 +330,8 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                 MobKind::Blaze => (Kind::Blaze, false),
                 MobKind::EnderDragon => {
                     if let Some(state) = m.living.dragon.as_deref() {
+                        // `EnderDragonRenderer.render`: `BossBar.update(dragon, false)`
+                        boss_bar_update(m.living.health / m.living.max_health);
                         let crystal = state.connected_crystal.and_then(|c| (v.crystal)(c));
                         crate::vehicle_render::render_dragon(ctx, &crate::vehicle_render::DragonView { base: &m.base, living: &m.living, state, crystal }, d, v);
                     }
@@ -527,6 +529,29 @@ fn post_render(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
     if is_on_fire(e) {
         render_on_fire(ctx, e, d, v);
     }
+}
+
+thread_local! {
+    /// `BossBar.health` and `BossBar.timer` (the static fields a boss' renderer sets, `GameGui.renderBossBars` reads).
+    static BOSS_BAR: std::cell::Cell<(f32, i32)> = const { std::cell::Cell::new((0.0, 0)) };
+}
+
+/// `BossBar.update(boss, modifiesSkyColor)`: the health fraction and a timer of 100 (the name is the dragon's).
+pub fn boss_bar_update(health: f32) {
+    BOSS_BAR.with(|b| b.set((health, 100)));
+}
+
+/// `GameGui.renderBossBars`' `BossBar.timer--`: the bar to draw (the health fraction), while the timer is above 0.
+pub fn boss_bar_tick() -> Option<f32> {
+    BOSS_BAR.with(|b| {
+        let (h, t) = b.get();
+        if t > 0 {
+            b.set((h, t - 1));
+            Some(h)
+        } else {
+            None
+        }
+    })
 }
 
 /// `Entity.isOnFire()` (a blaze's is its fire flag, a magma cube's is false).

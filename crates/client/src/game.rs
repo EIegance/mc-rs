@@ -33,7 +33,11 @@ use std::sync::Arc;
 
 mod demos;
 mod dimensions;
+mod hand;
+mod play;
 mod scenes;
+mod sleep;
+mod usage;
 mod vehicles;
 
 /// `ClientPlayerInteractionManager.getReach()`: 5 blocks in creative, 4.5 in survival.
@@ -154,6 +158,14 @@ pub struct Game {
     last_sim_ms: f32,
     /// `MC_SANDBOX_SURVIVAL`: the scripted scenario (hearts, air, death, eat) holds the right button.
     scripted_use: bool,
+    /// `Minecraft.useKeyCooldown`: holding the right button uses again every fourth tick.
+    use_key_cooldown: i32,
+    /// The body was asleep at the last tick (its view changes when it goes to sleep and wakes: `sleep.rs`).
+    was_sleeping: bool,
+    /// The body stays an entity of the world once it threw or shot something: the projectile's thrower must exist while it flies.
+    keep_mirror: bool,
+    /// A scripted scene wants the inventory screen opened (`MC_SANDBOX_PLAY=effects`).
+    open_inventory_request: bool,
     /// The dimensions the body is not in (D169): the overworld, the Nether and the End, one of them in the `world` slot.
     #[allow(clippy::vec_box)] // (the worlds are swapped with the `world` slot's box)
     others: Vec<Box<World>>,
@@ -291,6 +303,10 @@ impl Game {
             sim_ticks: 0,
             last_sim_ms: 0.0,
             scripted_use: false,
+            use_key_cooldown: 0,
+            was_sleeping: false,
+            keep_mirror: false,
+            open_inventory_request: false,
             others: Vec::new(),
             overworld_clock: (0, 0),
             left_overworld_at: 0,
@@ -633,12 +649,24 @@ impl Game {
             // the integrated server's difficulty is the options' (hunger damage, mob damage)
             w.difficulty = ctx.options.difficulty;
         }
+        self.skip_night();
         self.walk_body(&keys);
+        self.sleep_transition();
+        if let Some(b) = self.body.as_ref() {
+            self.player.borrow_mut().effects = b.living.effects.values().map(|e| (e.id, e.amplifier, e.duration)).collect();
+        }
         // the button released: `onStoppedUsingItem` (the food is not eaten)
         if !ctx.mouse_right && !self.scripted_use {
             self.stop_using();
         }
         self.target = self.raycast();
+        // `Minecraft.runTick`: the button held, no cooldown and no item in use: the use repeats
+        if self.use_key_cooldown > 0 {
+            self.use_key_cooldown -= 1;
+        }
+        if (ctx.mouse_right || self.scripted_use) && self.use_key_cooldown == 0 && self.body.as_ref().is_some_and(|b| b.item_in_use.is_none()) {
+            self.use_item();
+        }
         // survival: the items lying around are picked up (the body's inventory is the player's, see `with_body`)
         if !self.player.borrow().creative && !self.is_dead() {
             self.with_body(|w, b, _m| {
@@ -652,6 +680,8 @@ impl Game {
             (true, Some(h)) => {
                 let creative = self.player.borrow().creative;
                 self.with_body(|w, b, m| m.tick(w, b, creative, h.x, h.y, h.z, h.face));
+                // `handleMouseDown`: `player.swingArm()` while it mines (`canMineBlock`)
+                self.swing_arm();
             }
             _ => self.mining.stop(),
         }
@@ -682,6 +712,9 @@ impl Game {
         }
         if let Ok(mode) = std::env::var("MC_SANDBOX_MAP") {
             self.scripted_map(&mode);
+        }
+        if let Ok(mode) = std::env::var("MC_SANDBOX_PLAY") {
+            self.scripted_play(&mode);
         }
         self.simulate();
         // the client's tick of the mob spawners (the spinning display mob)
@@ -776,10 +809,10 @@ impl Game {
 
     /// `onStoppedUsingItem`: the held right button was released (or a screen opened) while eating.
     fn stop_using(&mut self) {
-        if let Some(b) = self.body.as_mut() {
-            if b.item_in_use.is_some() {
-                World::player_clear_item_in_use(b);
-            }
+        // `ClientPlayerInteractionManager.stopUsingItem` -> `PlayerEntity.stopUsingItem`: the item's `stopUsing` (a drawn bow shoots)
+        // and `clearItemInUse`
+        if self.body.as_ref().is_some_and(|b| b.item_in_use.is_some()) {
+            self.with_body(|w, b, _m| w.player_stop_using_item(b));
         }
     }
 
@@ -1890,9 +1923,13 @@ impl Game {
     pub fn break_block(&mut self) {
         // `ClientPlayerInteractionManager.attack`: an entity under the crosshair (before the block) is hit
         if let Some(what) = self.pick_entity() {
+            // `handleMouseClick(0)`: `player.swingArm()`, then `attackEntity`
+            self.swing_arm();
             self.attack_picked(what);
             return;
         }
+        // `handleMouseClick(0)`: `player.swingArm()` whatever the crosshair is on
+        self.swing_arm();
         let Some(h) = self.target else { return };
         let creative = self.player.borrow().creative;
         self.with_body(|w, b, m| m.start(w, b, creative, h.x, h.y, h.z, h.face));
@@ -2018,8 +2055,16 @@ impl Game {
         }
     }
 
-    /// Right click: use the targeted block (levers, flint and steel on TNT), else place what the hotbar holds.
+    /// Right click (`Minecraft.handleMouseClick(1)`): an entity under the crosshair takes the click (`interactEntity`); a block gets
+    /// `useBlock` (its `use`, else the held item's `useOn`: a swing when it took the click), and when nothing took it the held item's
+    /// `startUsing` (`useItem`: eating, drinking, a bow drawn, a throw, a bucket, ...).
     pub fn use_item(&mut self) {
+        if self.is_dead() || self.sleeping() {
+            return;
+        }
+        // `useKeyCooldown = 4`: holding the button repeats the use every fourth tick
+        self.use_key_cooldown = 4;
+        let held_before = self.player.borrow().selected_stack().map(|s| (s.id, s.size, s.metadata));
         // `interactWithEntity` first: a villager under the crosshair (nearer than the block) opens its trades
         if let Some(vid) = self.pick_villager() {
             if self.open_trade(vid) {
@@ -2029,85 +2074,171 @@ impl Game {
         // `interactWithEntity`: carts, boats, pigs, horses, item frames, animals take the click (a villager did above)
         if let Some(vehicles::Picked::Entity(id)) = self.pick_entity() {
             self.interact_entity(id);
-            return;
+            // (a bow or a sword is drawn / raised whatever is in front of it: no entity takes that click)
+            if !matches!(held_before.map(|h| h.0), Some(261 | 267 | 268 | 272 | 276 | 283)) || self.riding() {
+                return;
+            }
+        } else if self.target.is_some() {
+            // `useBlock`: true when the block's `use` or the item's `useOn` took the click
+            let used = self.use_on_block();
+            if used {
+                self.swing_arm();
+                let after = self.player.borrow().selected_stack().map(|s| (s.id, s.size, s.metadata));
+                // (`var3.size != var8 || hasCreativeInventory()`: the hand dips; a stack that went away leaves it alone)
+                if held_before.is_some() && after.is_some() && (after.map(|a| a.1) != held_before.map(|h| h.1) || self.player.borrow().creative) {
+                    self.hand.on_item_used();
+                }
+                return;
+            }
+            if held_before.is_none() {
+                return;
+            }
         }
-        // `sendUseItem` (after the block did not take the click): food starts to be eaten
-        let blocked = self.target.is_some_and(|h| {
-            let hit = self.world.as_mut().map_or(0, |w| w.get_block(h.x, h.y, h.z));
-            (matches!(hit, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 145 | 138 | 69)) && !(self.sneaking && self.player.borrow().current().is_some())
-        });
-        let food = self.player.borrow().selected_stack().is_some_and(|s| mc_core::world::mining::food(s.id).is_some());
-        if food && !blocked && !self.is_dead() {
-            self.with_body(|w, b, _m| w.player_start_eating(b));
+        // `useItem`: the held item's `startUsing`
+        if held_before.is_some() && self.use_held_item(held_before) {
+            self.hand.on_item_used();
         }
-        // a boat on the water ahead, a carrot on a stick, an eye of ender in the air, the thrown items
-        if !blocked && !self.is_dead() && self.body.is_some() && self.use_in_air() {
-            return;
-        }
-        // a bucket: the server's `BucketItem.startUsing` (mc-core): the liquid ray trace from the eyes, filling from a source,
-        // emptying against the face looked at (D145); without a walking body the sandbox's own rule below
-        let bucket = self.player.borrow().selected_stack().is_some_and(|s| matches!(s.id, 325..=327));
-        if bucket && !blocked && !self.is_dead() && self.body.is_some() {
-            self.with_body(|w, b, _m| w.player_use_bucket(b));
-            return;
-        }
-        self.use_on_block();
     }
 
-    /// `onPlayerRightClick`: the block under the crosshair takes the click (a menu, a lever), or the held item is placed.
-    fn use_on_block(&mut self) {
-        let Some(h) = self.target else { return };
+    /// `ClientPlayerInteractionManager.useItem` -> `ItemStack.startUsing` as the server dispatches it for a use in the air (packet 15
+    /// with face 255): food starts to be eaten, the bow drawn, a sword raised, milk and potions drunk, the throwables thrown, a
+    /// bucket / bottle / boat / eye / spawn egg / empty map / carrot on a stick used, armour put on. True when the stack changed
+    /// (`ItemStack != old || size differs`: the hand dips).
+    fn use_held_item(&mut self, before: Option<(i32, i32, i32)>) -> bool {
+        let Some((id, size, meta)) = before else { return false };
+        if self.body.is_none() {
+            return false;
+        }
+        let splash = id == 373 && mc_core::potion::is_splash(meta);
+        self.ensure_player_entity();
+        if matches!(id, 261 | 332 | 344 | 368 | 381 | 384) || splash {
+            self.keep_mirror = true;
+        }
+        let done = self.with_body(|w, b, _m| usage::start_using(w, b, id, meta));
+        if done.is_none() {
+            return false;
+        }
+        let after = self.player.borrow().selected_stack().map(|s| (s.id, s.size));
+        after != Some((id, size))
+    }
+
+    /// Whether `Block.use` does something ported for the block (the classes `World.block_use` handles).
+    fn block_has_use(id: i32) -> bool {
+        if matches!(id, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 145 | 138 | 116 | 117 | 130 | 69 | 46 | 26) {
+            return true;
+        }
+        matches!(
+            block::by_id(id).map(|b| b.class),
+            Some(
+                "NoteBlock" | "RepeaterBlock" | "ComparatorBlock" | "CakeBlock" | "FlowerPotBlock" | "CauldronBlock" | "JukeboxBlock" | "DragonEggBlock" | "DoorBlock"
+                    | "TrapdoorBlock" | "FenceGateBlock" | "LeverBlock" | "StoneButtonBlock" | "WoodenButtonBlock"
+            )
+        )
+    }
+
+    /// The held stack taken out of the selected slot for `f` (an item's `useOn`), put back after it (creative keeps the stack as it
+    /// was: `ServerPlayerInteractionManager.useBlock`); an emptied stack leaves the slot. Returns what `f` returned.
+    fn item_use_on_body(&mut self, f: impl FnOnce(&mut World, &mut PlayerEntity, &mut ItemStack) -> bool) -> bool {
+        let creative = self.player.borrow().creative;
+        self.with_body(|w, b, _m| {
+            let sel = b.selected_slot as usize;
+            let Some(mut st) = b.inventory.items[sel].take() else { return false };
+            let (size, damage) = (st.size, st.metadata);
+            let used = f(w, b, &mut st);
+            if creative {
+                st.size = size;
+                st.metadata = damage;
+            }
+            b.inventory.items[sel] = if st.size == 0 { None } else { Some(st) };
+            used
+        })
+        .unwrap_or(true)
+    }
+
+    /// `useBlock`: the block under the crosshair takes the click (a menu, a lever, a door, a bed ...), or the held item's `useOn`
+    /// places / uses it. True when either took the click.
+    fn use_on_block(&mut self) -> bool {
+        let Some(h) = self.target else { return false };
         if self.world.is_none() {
-            return;
+            return false;
         }
         let held = self.player.borrow().current();
+        let held_id = self.player.borrow().selected_stack().map(|s| s.id);
         let hit_id = self.world.as_mut().unwrap().get_block(h.x, h.y, h.z);
         let (px, py, pz) = (h.x + FACE[h.face].0, h.y + FACE[h.face].1, h.z + FACE[h.face].2);
-        let r = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
-            // the blocks that open a menu (`Block.use` first, unless sneaking with an item in hand)
-            if matches!(hit_id, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 145 | 138) && !(self.sneaking && held.is_some()) {
+        let r = catch_unwind(AssertUnwindSafe(|| -> Result<bool, String> {
+            // `Block.use` first, unless sneaking with an item in hand
+            if Self::block_has_use(hit_id) && !(self.sneaking && held_id.is_some()) {
                 let yaw = self.yaw;
-                let used = self.world.as_mut().unwrap().block_use(h.x, h.y, h.z, 0, yaw, None);
-                self.open_container(used, (h.x, h.y, h.z));
-                return Ok(());
-            }
-            // a lever flips
-            if hit_id == 69 {
-                let w = self.world.as_mut().unwrap();
-                let m = w.get_block_metadata(h.x, h.y, h.z);
-                let (f, on) = (m & 7, 8 - (m & 8));
-                w.set_block_metadata(h.x, h.y, h.z, f + on, 3);
-                w.update_neighbors(h.x, h.y, h.z, 69);
-                let (dx, dy, dz) = match f {
-                    1 => (-1, 0, 0),
-                    2 => (1, 0, 0),
-                    3 => (0, 0, -1),
-                    4 => (0, 0, 1),
-                    5 | 6 => (0, -1, 0),
-                    _ => (0, 1, 0),
+                let nid = self.body.as_ref().map_or(0, |b| b.base.network_id);
+                let used = if self.body.is_some() {
+                    // (a bed's messages are entity events, which the world keeps only while it logs changes)
+                    let bed = hit_id == 26;
+                    if bed {
+                        self.world.as_mut().unwrap().log_changes = true;
+                    }
+                    let u = self.with_body(|w, b, _m| w.block_use(h.x, h.y, h.z, nid, yaw, Some(b)));
+                    if bed {
+                        let w = self.world.as_mut().unwrap();
+                        w.log_changes = false;
+                        let keys: Vec<&str> = std::mem::take(&mut w.entity_events)
+                            .into_iter()
+                            .filter_map(|e| if let mc_core::world::EntityEvent::Message { key, .. } = e { Some(key) } else { None })
+                            .collect();
+                        for k in keys {
+                            self.say(Self::bed_message(k));
+                        }
+                        self.sleep_transition();
+                    }
+                    let Some(u) = u else { return Ok(true) };
+                    u
+                } else if self.world.as_mut().unwrap().block_use_needs_player(h.x, h.y, h.z) {
+                    return Err("Needs the walking body".into());
+                } else {
+                    self.world.as_mut().unwrap().block_use(h.x, h.y, h.z, nid, yaw, None)
                 };
-                w.update_neighbors(h.x + dx, h.y + dy, h.z + dz, 69);
-                return Ok(());
+                match used {
+                    BlockUse::Nothing => {}
+                    BlockUse::Used => return Ok(true),
+                    other => {
+                        self.open_container(other, (h.x, h.y, h.z));
+                        return Ok(true);
+                    }
+                }
             }
-            let Some(mut stack) = held else { return Ok(()) };
+            // the items with a `useOn` of their own the sandbox's stack kinds do not name
+            if self.body.is_some() {
+                match held_id {
+                    Some(323) => {
+                        let (used, editing) = {
+                            let mut editing = None;
+                            let used = self.item_use_on_body(|w, b, st| {
+                                let (used, e) = w.sign_item_use_on(b, st, h.x, h.y, h.z, h.face as i32);
+                                editing = e;
+                                used
+                            });
+                            (used, editing)
+                        };
+                        if editing.is_some() {
+                            self.say("The sign is placed blank: the sign editor is not ported.");
+                        }
+                        return Ok(used);
+                    }
+                    Some(355) => return Ok(self.item_use_on_body(|w, b, st| w.bed_item_use_on(b, st, h.x, h.y, h.z, h.face as i32))),
+                    Some(2256..=2267) => return Ok(self.item_use_on_body(|w, _b, st| w.music_disc_use_on(st, h.x, h.y, h.z))),
+                    _ => {}
+                }
+            }
+            // the items whose `useOn` places something the port has not got: doors, heads, leads
+            if let Some(id @ (324 | 330 | 397 | 420)) = held_id {
+                return Err(format!("Using item {id} on a block is not ported"));
+            }
+            let Some(mut stack) = held else { return Ok(false) };
             // the server's placement (mc-core `block_item_use_on`) for every item it handles; the sandbox's own rule below
             // only while there is no walking body to place with
             if let Stack::Placed { block, meta } = stack {
                 if self.body.is_some() {
-                    let creative = self.player.borrow().creative;
-                    self.with_body(|w, b, _m| {
-                        let sel = b.selected_slot as usize;
-                        let Some(mut st) = b.inventory.items[sel].take() else { return };
-                        let (size, damage) = (st.size, st.metadata);
-                        w.block_item_use_on(b, &mut st, h.x, h.y, h.z, h.face as i32, h.fx, h.fy, h.fz);
-                        // creative mode keeps the stack (ServerPlayerInteractionManager.useBlock)
-                        if creative {
-                            st.size = size;
-                            st.metadata = damage;
-                        }
-                        b.inventory.items[sel] = if st.size == 0 { None } else { Some(st) };
-                    });
-                    return Ok(());
+                    return Ok(self.item_use_on_body(|w, b, st| w.block_item_use_on(b, st, h.x, h.y, h.z, h.face as i32, h.fx, h.fy, h.fz)));
                 }
                 if block < 0 {
                     return Err("Needs the walking body".into());
@@ -2115,25 +2246,12 @@ impl Game {
                 stack = Stack::Block { id: block, meta };
             }
             match stack {
-                Stack::FlintAndSteel if self.body.is_some() => {
-                    // TntBlock.use with flint and steel in hand, else FlintAndSteelItem.useOn (D145)
-                    let creative = self.player.borrow().creative;
-                    let yaw = self.yaw;
-                    self.with_body(|w, b, _m| {
-                        if hit_id == 46 && !(b.base.sneaking) {
-                            w.block_use(h.x, h.y, h.z, 0, yaw, Some(b));
-                            return;
-                        }
-                        let sel = b.selected_slot as usize;
-                        let Some(mut st) = b.inventory.items[sel].take() else { return };
-                        let (size, damage) = (st.size, st.metadata);
-                        w.block_item_use_on(b, &mut st, h.x, h.y, h.z, h.face as i32, h.fx, h.fy, h.fz);
-                        if creative {
-                            st.size = size;
-                            st.metadata = damage;
-                        }
-                        b.inventory.items[sel] = if st.size == 0 { None } else { Some(st) };
-                    });
+                Stack::FlintAndSteel | Stack::WaterBucket | Stack::LavaBucket if self.body.is_some() => {
+                    // FlintAndSteelItem.useOn (D145); a bucket's `useOn` does nothing, `startUsing` acts (below)
+                    if stack == Stack::FlintAndSteel {
+                        return Ok(self.item_use_on_body(|w, b, st| w.block_item_use_on(b, st, h.x, h.y, h.z, h.face as i32, h.fx, h.fy, h.fz)));
+                    }
+                    Ok(false)
                 }
                 Stack::FlintAndSteel => {
                     let w = self.world.as_mut().unwrap();
@@ -2142,19 +2260,20 @@ impl Game {
                     } else if w.get_block(px, py, pz) == 0 {
                         w.set_block_with_metadata(px, py, pz, 51, 0, 3);
                     }
+                    Ok(true)
                 }
                 Stack::WaterBucket | Stack::LavaBucket => {
                     let w = self.world.as_mut().unwrap();
                     let liquid = if stack == Stack::WaterBucket { 8 } else { 10 };
                     if (0..256).contains(&py) {
                         let there = w.get_block(px, py, pz);
-                        let free = there == 0
-                            || (8..=11).contains(&there)
-                            || block::by_id(there).is_some_and(|b| b.material.props().replaceable);
+                        let free = there == 0 || (8..=11).contains(&there) || block::by_id(there).is_some_and(|b| b.material.props().replaceable);
                         if free {
                             w.set_block_with_metadata(px, py, pz, liquid, 0, 3);
+                            return Ok(true);
                         }
                     }
+                    Ok(false)
                 }
                 Stack::Placed { .. } => unreachable!("handled above"),
                 Stack::Block { id, meta } => {
@@ -2168,11 +2287,9 @@ impl Game {
                         return Err("Out of the world".into());
                     }
                     let there = self.world.as_mut().unwrap().get_block(tx, ty, tz);
-                    let free = there == 0
-                        || (8..=11).contains(&there)
-                        || block::by_id(there).is_some_and(|b| b.material.props().replaceable);
+                    let free = there == 0 || (8..=11).contains(&there) || block::by_id(there).is_some_and(|b| b.material.props().replaceable);
                     if !free {
-                        return Ok(());
+                        return Ok(false);
                     }
                     let m = self.placement_meta(id, meta, h.face, &h, (tx, ty, tz));
                     let w = self.world.as_mut().unwrap();
@@ -2181,16 +2298,20 @@ impl Game {
                     if matches!(id, 23 | 158 | 61 | 62 | 54 | 146 | 86 | 91 | 93) {
                         w.set_block_metadata(tx, ty, tz, m, 2);
                     }
+                    Ok(true)
                 }
             }
-            Ok(())
         }));
         match r {
-            Ok(Ok(())) => {}
-            Ok(Err(t)) => self.say(t),
+            Ok(Ok(used)) => used,
+            Ok(Err(t)) => {
+                self.say(t);
+                true
+            }
             Err(e) => {
                 let t = panic_text(e);
                 self.say(format!("Not ported: {t}"));
+                true
             }
         }
     }
@@ -2282,6 +2403,11 @@ impl Game {
         };
         self.player.borrow_mut().open = Some(open);
         self.screen_request = true;
+    }
+
+    /// A scripted scene asks for the inventory screen (the caller opens it); resets.
+    pub fn take_inventory_request(&mut self) -> bool {
+        std::mem::take(&mut self.open_inventory_request)
     }
 
     /// Whether the last click opened a container menu (the caller opens its screen); resets.
@@ -2596,26 +2722,24 @@ impl Game {
             gl::LoadIdentity();
             // transformCamera (first person): view bobbing, the eye 0.1 in front of the player's position, then the rotations
         }
+        // `GameRenderer.setupCamera`: the tilt of a hit, the bobbing, the swirl in a portal, then `transformCamera`
+        self.apply_hurt_cam(partial);
         if ctx.options.view_bobbing {
             self.apply_view_bobbing(partial);
         }
-        // `GameRenderer.setupCamera`: in a portal the view swirls and squeezes
         let portal = self.last_portal_time + (self.portal_time - self.last_portal_time) * partial;
         if portal > 0.0 {
+            let speed = if self.body.as_ref().is_some_and(|b| b.living.has_effect(9)) { 7.0f32 } else { 20.0f32 };
             let mut var6 = 5.0f32 / (portal * portal + 5.0) - portal * 0.04;
             var6 *= var6;
-            let t = (self.render_ticks as f32 + partial) * 20.0;
+            let t = (self.render_ticks as f32 + partial) * speed;
             unsafe {
                 gl::Rotatef(t, 0.0, 1.0, 1.0);
                 gl::Scalef(1.0 / var6, 1.0, 1.0);
                 gl::Rotatef(-t, 0.0, 1.0, 1.0);
             }
         }
-        unsafe {
-            gl::Translatef(0.0, 0.0, -0.1);
-            gl::Rotatef(self.pitch, 1.0, 0.0, 0.0);
-            gl::Rotatef(self.yaw + 180.0, 0.0, 1.0, 0.0);
-        }
+        self.transform_camera();
         if ctx.options.view_distance < 2 {
             self.setup_fog(ctx, -1, cam);
             self.sky_renderer.render_sky(ctx, &env, self.pos.1, partial);
@@ -2754,70 +2878,7 @@ impl Game {
         if cam.1 >= 128.0 {
             self.render_clouds(ctx, cam, partial);
         }
-        self.render_hand(ctx, partial, fov, far as f32);
-    }
-
-    /// `GameRenderer.renderItemInHand` and `ItemInHandRenderer.renderHand` for a filled map (the only held item the port draws): the
-    /// depth cleared, the hand's own projection, the view bobbing, the lightmap, the head's lag, then the two arms holding the map.
-    fn render_hand(&mut self, ctx: &mut Ctx, partial: f32, fov: f32, far: f32) {
-        let Some(stack) = self.hand.item.clone().filter(|s| s.id == mc_core::world::maps::FILLED_MAP) else { return };
-        if self.hide_gui {
-            return;
-        }
-        let Some(b) = self.body.as_ref() else { return };
-        let (last, cur) = (b.living.last_attack_animation_progress, b.living.attack_animation_progress);
-        let mut swing = cur - last;
-        if swing < 0.0 {
-            swing += 1.0;
-        }
-        let pose = crate::map_render::HandPose {
-            height: self.hand.last_height + (self.hand.height - self.hand.last_height) * partial,
-            pitch: self.last_pitch + (self.pitch - self.last_pitch) * partial,
-            swing: last + swing * partial,
-        };
-        let yaw = self.last_yaw + (self.yaw - self.last_yaw) * partial;
-        let eased_pitch = self.last_eased_pitch + (self.eased_pitch - self.last_eased_pitch) * partial;
-        let eased_yaw = self.last_eased_yaw + (self.eased_yaw - self.last_eased_yaw) * partial;
-        unsafe {
-            gl::Clear(gl::DEPTH_BUFFER_BIT);
-            gl::MatrixMode(gl::PROJECTION);
-            gl::PushMatrix();
-            gl::LoadIdentity();
-            glu_perspective(fov, ctx.display_width as f32 / ctx.display_height.max(1) as f32, 0.05, far * 2.0);
-            gl::MatrixMode(gl::MODELVIEW);
-            gl::PushMatrix();
-            gl::LoadIdentity();
-        }
-        if ctx.options.view_bobbing {
-            self.apply_view_bobbing(partial);
-        }
-        self.lightmap.enable();
-        unsafe {
-            gl::PushMatrix();
-            gl::Rotatef(pose.pitch, 1.0, 0.0, 0.0);
-            gl::Rotatef(yaw, 0.0, 1.0, 0.0);
-        }
-        lighting::turn_on();
-        unsafe {
-            gl::PopMatrix();
-            gl::Rotatef((self.pitch - eased_pitch) * 0.1, 1.0, 0.0, 0.0);
-            gl::Rotatef((self.yaw - eased_yaw) * 0.1, 0.0, 1.0, 0.0);
-        }
-        let level = self.light_color(self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
-        render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
-        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
-        let data = self.world.as_ref().and_then(|w| w.maps.get(&stack.metadata));
-        crate::map_render::render_held_map(ctx, &pose, data);
-        lighting::turn_off();
-        render_gl::LightMapTexture::disable();
-        unsafe {
-            gl::Disable(RESCALE_NORMAL);
-            gl::Color4f(1.0, 1.0, 1.0, 1.0);
-            gl::PopMatrix();
-            gl::MatrixMode(gl::PROJECTION);
-            gl::PopMatrix();
-            gl::MatrixMode(gl::MODELVIEW);
-        }
+        self.render_item_in_hand(ctx, partial, fov, far as f32);
     }
 
     /// `GameRenderer.setupClearColor(tickDelta)`: the fog colour of this frame from the sky, the dimension's fog,
@@ -3156,6 +3217,10 @@ impl Game {
             if b.removed {
                 continue;
             }
+            // `WorldRenderer.renderEntities`: the camera's own entity is not drawn in the first person view (the mirror of the body)
+            if matches!(e, Entity::Player(_)) && Some(b.id) == self.mirror_id {
+                continue;
+            }
             if let Entity::FallingBlock(f) = e {
                 let (x, y, z) = (
                     b.x + b.velocity_x * partial as f64 - cam.0,
@@ -3387,7 +3452,8 @@ impl Game {
         let row_step = (10 - (rows - 2)).max(3);
         let armor_y = base - (rows - 1) * row_step - 10;
         let mut absorb_left = absorption;
-        let regen = -1;
+        // `hasStatusEffect(REGENERATION)`: the heart at `ticks % ceil(maxHealth + 5)` jumps
+        let regen = if bars.regeneration { ticks % (max_health + 5.0).ceil() as i32 } else { -1 };
         for i in 0..10 {
             if armor > 0 {
                 let x = left + i * 8;
@@ -3404,7 +3470,14 @@ impl Game {
         }
         let mut i = ((max_health + absorption) / 2.0).ceil() as i32 - 1;
         while i >= 0 {
-            let u = 16;
+            // (poison and wither colour the hearts)
+            let u = if bars.poison {
+                16 + 36
+            } else if bars.wither {
+                16 + 72
+            } else {
+                16
+            };
             let bg = if blink { 1 } else { 0 };
             let row = ((i + 1) as f32 / 10.0).ceil() as i32 - 1;
             let x = left + i % 10 * 8;
@@ -3455,7 +3528,7 @@ impl Game {
                     left_rows -= n;
                     for i in 0..n {
                         let x = right - i * 8 - 9;
-                        draw(ctx, x, y, 52 + if blink { 9 } else { 0 }, 9);
+                        draw(ctx, x, y, 52, 9);
                         if i * 2 + 1 + done < shown {
                             draw(ctx, x, y, 52 + 36, 9);
                         }
@@ -3471,8 +3544,8 @@ impl Game {
         // no vehicle: the food row
         for i in 0..if vehicle.is_none() { 10 } else { 0 } {
             let mut y = base;
-            let u = 16;
-            let bg = 0;
+            // (the hunger effect: the dark-green food and its background)
+            let (u, bg) = if bars.hunger { (16 + 36, 13) } else { (16, 0) };
             if saturation <= 0.0 && ticks % (food * 3 + 1) == 0 {
                 y += random.next_int_bounded(3) - 1;
             }
@@ -3486,7 +3559,7 @@ impl Game {
             }
         }
         // air: the camera's eye block is water (isSubmergedIn(WATER))
-        if self.eyes_in_water() {
+        if self.submerged_in_water() {
             let air = bars.breath;
             let full = ((air - 2) as f64 * 10.0 / 300.0).ceil() as i32;
             let popping = (air as f64 * 10.0 / 300.0).ceil() as i32 - full;
@@ -3505,16 +3578,6 @@ impl Game {
         let v = self.body.as_ref()?.base.vehicle?;
         let w = self.world.as_ref()?;
         matches!(w.entity_map.get(&v), Some(Entity::PathMob(m)) if m.living.horse.is_some()).then_some(self.horse_jump_size)
-    }
-
-    /// `isSubmergedIn(Material.WATER)` at the camera (the liquid's surface height is not checked).
-    fn eyes_in_water(&self) -> bool {
-        let Some(w) = self.world.as_ref() else { return false };
-        let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
-        if !(0..256).contains(&y) {
-            return false;
-        }
-        w.chunk(x >> 4, z >> 4).is_some_and(|c| matches!(c.get_block(x & 15, y, z & 15), 8 | 9))
     }
 
     /// The HUD: `GameGui.render(tickDelta, screenOpen, mouseX, mouseY)` for the sandbox's player (the vignette, the
@@ -3555,6 +3618,22 @@ impl Game {
         }
         gui::draw_texture(&mut ctx.tess, offset, width / 2 - 7, height / 2 - 7, 0, 0, 16, 16);
         unsafe { gl::Disable(gl::BLEND) };
+        // `renderBossBars`: the health bar of the dragon seen in the last 100 frames
+        if let Some(health) = crate::entity_render::boss_bar_tick() {
+            ctx.bind("textures/gui/icons.png");
+            let (bw, bx, by) = (182, width / 2 - 91, 12);
+            let filled = (health * (bw + 1) as f32) as i32;
+            gui::draw_texture(&mut ctx.tess, offset, bx, by, 0, 74, bw, 5);
+            gui::draw_texture(&mut ctx.tess, offset, bx, by, 0, 74, bw, 5);
+            if filled > 0 {
+                gui::draw_texture(&mut ctx.tess, offset, bx, by, 0, 79, filled, 5);
+            }
+            let name = ctx.lang.translate("entity.EnderDragon.name");
+            let x = width / 2 - ctx.font.width(&name) / 2;
+            ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &name, x, by - 10, 16777215);
+            unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+            ctx.bind("textures/gui/icons.png");
+        }
         if survival {
             self.render_status_bars(ctx, width, height, offset, armor, ticks, bars);
         }
@@ -3591,6 +3670,7 @@ impl Game {
             gl::Disable(RESCALE_NORMAL);
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
+        self.render_sleep_fade(ctx, width, height);
         if let Some(size) = self.riding_jump_progress() {
             // `isRidingRideableMob()`: the jump bar instead of the experience bar (any game mode)
             ctx.bind("textures/gui/icons.png");

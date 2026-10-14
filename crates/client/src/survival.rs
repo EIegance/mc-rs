@@ -111,12 +111,17 @@ pub struct Bars {
     pub breath: i32,
     pub xp_progress: f32,
     pub xp_level: i32,
+    /// The effects the status bars show: regeneration (a heart jumps), poison and wither (the hearts' colour), hunger (the food's).
+    pub regeneration: bool,
+    pub poison: bool,
+    pub wither: bool,
+    pub hunger: bool,
 }
 
 impl Bars {
     /// A fresh player's.
     pub const FULL: Bars =
-        Bars { health: 20, prev_health: 20, blink: false, max_health: 20.0, absorption: 0.0, food: 20, saturation: 5.0, breath: 300, xp_progress: 0.0, xp_level: 0 };
+        Bars { health: 20, prev_health: 20, blink: false, max_health: 20.0, absorption: 0.0, food: 20, saturation: 5.0, breath: 300, xp_progress: 0.0, xp_level: 0, regeneration: false, poison: false, wither: false, hunger: false };
 
     /// The numbers of a body.
     pub fn of(b: &PlayerEntity) -> Bars {
@@ -132,6 +137,10 @@ impl Bars {
             breath: b.living.breath,
             xp_progress: b.xp_progress,
             xp_level: b.xp_level,
+            regeneration: b.living.has_effect(10),
+            poison: b.living.has_effect(19),
+            wither: b.living.has_effect(20),
+            hunger: b.living.has_effect(17),
         }
     }
 }

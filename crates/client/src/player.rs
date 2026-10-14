@@ -116,6 +116,8 @@ pub struct SandboxPlayer {
     /// What the beacon screen's Done button sent (`MC|Beacon`, after the payment was taken): the beacon's block and its
     /// chosen primary and secondary effects, for the game to set (`beacon_choose`).
     pub beacon_choices: Vec<(i32, i32, i32, i32, i32)>,
+    /// `getStatusEffects()` of the body (id, amplifier, duration), in the order of the effect map: the inventory screens list them.
+    pub effects: Vec<(i32, i32, i32)>,
 }
 
 pub type SharedPlayer = Rc<RefCell<SandboxPlayer>>;
@@ -145,6 +147,7 @@ impl SandboxPlayer {
             ender_items: vec![None; 27],
             anvil_used: Vec::new(),
             beacon_choices: Vec::new(),
+            effects: Vec::new(),
         }
     }
 

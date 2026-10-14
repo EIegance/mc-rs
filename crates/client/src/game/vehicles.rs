@@ -71,7 +71,7 @@ impl Game {
     /// hunt the players of `player_ids`).
     pub(super) fn wants_mirror(&self) -> bool {
         // (`MC_SANDBOX_MIRROR=1`: always, to check the mirroring in the overworld)
-        self.riding() || self.world.as_ref().is_some_and(|w| w.dimension != 0) || std::env::var("MC_SANDBOX_MIRROR").is_ok()
+        self.riding() || self.keep_mirror || self.world.as_ref().is_some_and(|w| w.dimension != 0) || std::env::var("MC_SANDBOX_MIRROR").is_ok()
     }
 
     /// The body as an entity of the world (made at first use and kept: its id is the body's `base.id`).
@@ -371,6 +371,8 @@ impl Game {
     /// Left click on an entity: `PlayerEntity.attack`.
     pub(super) fn attack_picked(&mut self, what: Picked) {
         self.ensure_player_entity();
+        // (the mob remembers who hit it: the attacker stays in the world)
+        self.keep_mirror = true;
         match what {
             Picked::Entity(id) => {
                 self.with_body(|w, b, _m| w.player_attack(b, id));
@@ -379,33 +381,6 @@ impl Game {
                 self.with_body(|w, b, _m| w.player_attack_dragon_part(b, id, k));
             }
         }
-    }
-
-    /// The items whose `startUsing` acts on the world: a boat on the water in front, a carrot on a stick, an eye of ender, the
-    /// thrown ones. True when the item was one of them.
-    pub(super) fn use_in_air(&mut self) -> bool {
-        let Some(id) = self.player.borrow().selected_stack().map(|s| s.id) else { return false };
-        if !matches!(id, 332 | 333 | 344 | 368 | 381 | 384 | 395 | 398) {
-            return false;
-        }
-        // an eye of ender pointed at a frame goes into it (`useOn` took the click)
-        if id == 381 {
-            if let (Some(h), Some(w)) = (self.target, self.world.as_mut()) {
-                if w.get_block(h.x, h.y, h.z) == 120 {
-                    return false;
-                }
-            }
-        }
-        self.ensure_player_entity();
-        self.with_body(|w, b, _m| match id {
-            333 => w.player_use_boat(b),
-            398 => w.player_use_carrot_stick(b),
-            381 => w.player_use_ender_eye(b),
-            // `EmptyMapItem.startUsing`: a new map around the player
-            395 => w.player_use_empty_map(b),
-            _ => w.player_throw(b, id),
-        });
-        true
     }
 
     /// The sandbox's riders on the world's side: the keys are the input of the tick (`PlayerInputPacket`).
