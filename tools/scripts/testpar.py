@@ -43,10 +43,19 @@ RESERVE_MB = 3000  # free physical memory kept before starting another test
 
 def cargo_env():
     env = dict(os.environ)
-    env["RUSTUP_HOME"] = str(ROOT / "tools" / "rust" / "rustup")
-    env["CARGO_HOME"] = str(ROOT / "tools" / "rust" / "cargo")
+    # resolved through the worktree junctions: every worktree then compiles registry crates from the same absolute
+    # paths, so the shared compile cache below hits across worktrees
+    rust = (ROOT / "tools" / "rust").resolve()
+    env["RUSTUP_HOME"] = str(rust / "rustup")
+    env["CARGO_HOME"] = str(rust / "cargo")
     env["JAVA_HOME"] = str(ROOT / "tools" / "jdk" / "zulu8")
     env["PATH"] = os.pathsep.join([env["CARGO_HOME"] + "/bin", env["JAVA_HOME"] + "/bin", env.get("PATH", "")])
+    # sccache (tools/rust/sccache, D189): one compile cache for all worktrees and target dirs; MCR_NO_SCCACHE=1 skips it
+    sc = rust / "sccache" / ("sccache.exe" if os.name == "nt" else "sccache")
+    if sc.exists() and os.environ.get("MCR_NO_SCCACHE") != "1":
+        env["RUSTC_WRAPPER"] = str(sc)
+        env.setdefault("SCCACHE_DIR", "U:/mcwt/sccache" if os.name == "nt" else "/tmp/mcwt-sccache")
+        env.setdefault("SCCACHE_CACHE_SIZE", "40G")
     return env
 
 
