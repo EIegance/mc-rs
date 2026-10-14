@@ -406,6 +406,12 @@ impl TextRenderer {
         (if i != len && space != -1 && space < i { space } else { i }) as usize
     }
 
+    /// `split(text, width)`: `insertLineBreaks(text, width).split("\n")` - the lines of a text wrapped at `width`, each
+    /// line after the first starting with the colour and styles that were active at the break (`isolateFormatting`).
+    pub fn split(&self, text: &str, width: i32) -> Vec<String> {
+        split_text(text, width, |c| self.char_width(c))
+    }
+
     /// `getWidth(text)`: formatting codes count 0; bold (`§l`) adds 1 per character until `§r`.
     pub fn width(&self, text: &str) -> i32 {
         let chars: Vec<char> = text.chars().collect();
@@ -500,5 +506,151 @@ impl TextRenderer {
             return (end - start) / 2 + 1;
         }
         0
+    }
+}
+
+/// `TextRenderer.split` over a glyph width function (`getWidth(char)`): the wrapped lines. (Java's `String.split` drops trailing
+/// empty strings.)
+pub fn split_text(text: &str, width: i32, char_width: impl Fn(char) -> i32) -> Vec<String> {
+    let mut rest: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    loop {
+        let at = index_at_width_fmt(&rest, width, &char_width);
+        if rest.len() <= at {
+            out.extend(rest.iter());
+            break;
+        }
+        let head: String = rest[..at].iter().collect();
+        let breaker = rest[at] == ' ' || rest[at] == '\n';
+        let mut next: Vec<char> = isolate_formatting(&rest[..at]).chars().collect();
+        next.extend_from_slice(&rest[at + usize::from(breaker)..]);
+        out.push_str(&head);
+        out.push('\n');
+        rest = next;
+    }
+    if !out.contains('\n') {
+        return vec![out];
+    }
+    let mut parts: Vec<String> = out.split('\n').map(String::from).collect();
+    while parts.last().is_some_and(|p| p.is_empty()) {
+        parts.pop();
+    }
+    parts
+}
+
+/// `indexAtWidth(text, width)` with the formatting codes (`\u{a7}` plus a character: no width, `\u{a7}l` makes the rest bold).
+fn index_at_width_fmt(chars: &[char], width: i32, char_width: &impl Fn(char) -> i32) -> usize {
+    let len = chars.len() as isize;
+    let (mut total, mut i, mut space, mut bold) = (0, 0isize, -1isize, false);
+    while i < len {
+        let c = chars[i as usize];
+        match c {
+            '\n' => i -= 1,
+            '\u{a7}' => {
+                if i < len - 1 {
+                    i += 1;
+                    let f = chars[i as usize];
+                    if f == 'l' || f == 'L' {
+                        bold = true;
+                    } else if f == 'r' || f == 'R' || is_color_code(f) {
+                        bold = false;
+                    }
+                }
+            }
+            _ => {
+                if c == ' ' {
+                    space = i;
+                }
+                total += char_width(c);
+                if bold {
+                    total += 1;
+                }
+            }
+        }
+        if c == '\n' {
+            i += 1;
+            space = i;
+            break;
+        }
+        if total > width {
+            break;
+        }
+        i += 1;
+    }
+    (if i != len && space != -1 && space < i { space } else { i }) as usize
+}
+
+fn is_color_code(c: char) -> bool {
+    c.is_ascii_digit() || ('a'..='f').contains(&c) || ('A'..='F').contains(&c)
+}
+
+fn is_formatting_code(c: char) -> bool {
+    ('k'..='o').contains(&c) || ('K'..='O').contains(&c) || c == 'r' || c == 'R'
+}
+
+/// `isolateFormatting(text)`: the colour code last given and the style codes after it.
+fn isolate_formatting(text: &[char]) -> String {
+    let mut out = String::new();
+    let len = text.len();
+    for (i, &c) in text.iter().enumerate() {
+        if c == '\u{a7}' && i + 1 < len {
+            let f = text[i + 1];
+            if is_color_code(f) {
+                out = format!("\u{a7}{f}");
+            } else if is_formatting_code(f) {
+                out.push('\u{a7}');
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::split_text;
+
+    /// Glyphs 6 wide, the space 4 (the font's: `a` is 6, the space 4).
+    fn w(c: char) -> i32 {
+        if c == ' ' {
+            4
+        } else {
+            6
+        }
+    }
+
+    #[test]
+    fn a_short_text_is_one_line() {
+        assert_eq!(split_text("hello", 100, w), vec!["hello"]);
+        assert_eq!(split_text("", 100, w), vec![""]);
+    }
+
+    #[test]
+    fn wraps_at_the_last_space_and_drops_it() {
+        // "aaa bbb ccc": 6+6+6+4 = 22, +6*3 = 40, ... width 40 fits "aaa bbb" (18 + 4 + 18 = 40)
+        assert_eq!(split_text("aaa bbb ccc", 40, w), vec!["aaa bbb", "ccc"]);
+    }
+
+    #[test]
+    fn a_word_longer_than_the_line_is_cut() {
+        assert_eq!(split_text("abcdefghij", 24, w), vec!["abcd", "efgh", "ij"]);
+    }
+
+    #[test]
+    fn the_colour_carries_over_the_break() {
+        assert_eq!(split_text("\u{a7}aaaa bbb ccc", 40, w), vec!["\u{a7}aaaa bbb", "\u{a7}accc"]);
+    }
+
+    #[test]
+    fn styles_after_the_colour_are_carried_too() {
+        let lines = split_text("\u{a7}c\u{a7}laaa bbb ccc", 47, w);
+        assert_eq!(lines[0], "\u{a7}c\u{a7}laaa bbb");
+        assert!(lines[1].starts_with("\u{a7}c\u{a7}l"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_newline_breaks_and_trailing_empty_lines_are_dropped() {
+        assert_eq!(split_text("a\nb", 100, w), vec!["a", "b"]);
+        assert_eq!(split_text("a\n", 100, w), vec!["a"]);
     }
 }

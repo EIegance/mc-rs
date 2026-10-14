@@ -281,6 +281,8 @@ impl Net {
                 return self.send_chat(idx, tick, &refused());
             }
             let name = self.players[idx].name.clone();
+            // (the console shows what is said: `PlayerManager.sendMessage` logs the text)
+            eprintln!("<{name}> {text}");
             let json = translatable("chat.type.text", None, &[&name, &text]);
             // PlayerManager.sendMessage(text, false): to everyone
             self.broadcast_chat(tick, &ChatMessage { message: JString::from(json.as_str()), system: false });

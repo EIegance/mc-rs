@@ -8,7 +8,7 @@ pub mod entities;
 pub mod interaction;
 pub mod text;
 
-use conn::{Connection, Raw};
+use conn::{Connection, OpenError, Raw};
 use entities::{stack_of, Entities};
 use mc_core::item::ItemStack;
 use mc_core::world::World;
@@ -43,13 +43,65 @@ pub struct Settings {
     pub show_cape: bool,
 }
 
+/// How a connection ended, as `DisconnectedScreen` shows it.
+#[derive(Clone, Debug)]
+pub enum Failure {
+    /// `handleDisconnect`: kicked, with the server's reason ("Disconnected by Server").
+    Kicked(String),
+    /// `onDisconnect(reason, args)`: the language key of the reason and its arguments ("Connection Lost").
+    Lost { key: String, args: Option<Vec<String>> },
+}
+
+impl Failure {
+    /// The title's key, the reason's key and its arguments of the `DisconnectedScreen`.
+    pub fn screen(&self) -> (&'static str, String, Option<Vec<String>>) {
+        match self {
+            Failure::Kicked(reason) => ("disconnect.disconnected", "disconnect.genericReason".into(), Some(vec![reason.clone()])),
+            Failure::Lost { key, args } => ("disconnect.lost", key.clone(), args.clone()),
+        }
+    }
+
+    /// `RemoteConnection`'s read errors: the end of the stream, anything else is an internal exception.
+    pub fn from_closed(reason: &str) -> Failure {
+        if reason == "End of stream" {
+            Failure::Lost { key: "disconnect.endOfStream".into(), args: None }
+        } else {
+            Failure::Lost { key: "disconnect.genericReason".into(), args: Some(vec![format!("Internal exception: {reason}")]) }
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Failure::Kicked(r) => format!("kicked: {r}"),
+            Failure::Lost { key, args } => format!("lost: {key} {args:?}"),
+        }
+    }
+}
+
+/// `ConnectScreen`'s failures to open the socket: the reason shown under "Failed to connect to the server".
+pub fn open_failure(e: &OpenError, address: &str) -> String {
+    match e {
+        OpenError::UnknownHost => format!("Unknown host '{address}'"),
+        OpenError::Other(m) => m.clone(),
+        OpenError::Failed(io) => match io.kind() {
+            std::io::ErrorKind::ConnectionRefused => "Connection refused: connect".to_string(),
+            std::io::ErrorKind::TimedOut => "Connection timed out: connect".to_string(),
+            _ => format!("java.net.ConnectException: {io}"),
+        },
+    }
+}
+
 /// What a packet asks the game to do.
 #[derive(Debug)]
 pub enum Event {
     /// The raw (JSON) chat line.
     Chat(String),
     /// The connection ended: kicked (the server's reason) or lost.
-    Disconnected(String),
+    Disconnected(Failure),
+    /// `handleCommandSuggestions`: the completions the server offers for the chat line.
+    Suggestions(Vec<String>),
+    /// A game event with a message (`GameEventPacket.EVENT_MESSAGES`): the language key, shown in the chat.
+    GameMessage(String),
     /// A position packet (13): the eye position (`minY` of the packet), the feet, the angles; the game moves the body and echoes it.
     Teleport { x: f64, eye_y: f64, feet_y: f64, z: f64, yaw: f32, pitch: f32 },
     Health { health: f32, food: i32, saturation: f32 },
@@ -101,7 +153,7 @@ pub struct Remote {
     phase: Phase,
     settings: Settings,
     pub host: String,
-    pub port: u16,
+    pub port: i32,
     pub username: String,
     pub login: Option<LoginInfo>,
     pub entities: Entities,
@@ -122,12 +174,16 @@ fn http_like_name(s: &str) -> String {
 }
 
 impl Remote {
-    /// Opens the socket and sends the handshake (`ClientNetworkHandler(minecraft, address, port)` + the login's first packet).
-    pub fn connect(host: &str, port: u16, username: &str, settings: Settings) -> Result<Remote, String> {
-        let mut conn = Connection::open(host, port).map_err(|e| format!("{e}"))?;
-        conn.send(&Handshake { version: 78, username: JString::from(username), address: JString::from(host), port: port as i32 });
+    /// Opens the socket (`new Socket(InetAddress.getByName(address), port)`); `ConnectScreen` does this on a thread of its own.
+    pub fn open(host: &str, port: u16) -> Result<Connection, OpenError> {
+        Connection::open(host, port)
+    }
+
+    /// The handshake of `ConnectScreen` (`HandshakePacket(78, username, address, port)`) over the opened socket.
+    pub fn new(mut conn: Connection, host: &str, port: i32, username: &str, settings: Settings) -> Remote {
+        conn.send(&Handshake { version: 78, username: JString::from(username), address: JString::from(host), port });
         conn.flush();
-        Ok(Remote {
+        Remote {
             conn,
             phase: Phase::WaitKey,
             settings,
@@ -144,11 +200,24 @@ impl Remote {
             started: false,
             chunks_loaded: 0,
             kicked: None,
-        })
+        }
     }
 
     pub fn closed(&self) -> bool {
         self.phase == Phase::Closed
+    }
+
+    /// Writes what is queued to the socket (done by every tick).
+    pub fn flush(&mut self) {
+        self.conn.flush();
+    }
+
+    pub fn bytes_received(&self) -> u64 {
+        self.conn.received
+    }
+
+    pub fn bytes_sent(&self) -> u64 {
+        self.conn.sent
     }
 
     pub fn send(&mut self, p: &dyn Packet) {
@@ -164,7 +233,7 @@ impl Remote {
 
     /// Reads the packets of the login until the login packet is in (the game then makes the world and calls [`Remote::tick`]). `Err`: the
     /// reason to show (`DisconnectedScreen`).
-    pub fn pump_login(&mut self) -> Result<Option<LoginInfo>, String> {
+    pub fn pump_login(&mut self) -> Result<Option<LoginInfo>, Failure> {
         while self.login.is_none() {
             let Some(raw) = self.conn.next_packet() else { break };
             *self.packets_in.entry(raw.id()).or_insert(0) += 1;
@@ -172,23 +241,29 @@ impl Remote {
                 (_, 255) => {
                     let d: Disconnect = raw.parse();
                     self.phase = Phase::Closed;
-                    return Err(d.reason.to_string());
+                    self.note(format!("kicked: {}", d.reason));
+                    return Err(Failure::Kicked(d.reason.to_string()));
                 }
                 (Phase::WaitKey, 253) => {
                     let k: Key = raw.parse();
                     if k.key.to_string() != "-" {
+                        // (`checkSession` would ask the session server: never, offline accounts only)
                         self.phase = Phase::Closed;
-                        return Err("This server wants a Mojang session (online-mode); only offline accounts are supported.".into());
+                        return Err(Failure::Lost {
+                            key: "disconnect.loginFailedInfo".into(),
+                            args: Some(vec!["This server wants a Mojang session (online-mode); only offline accounts are supported.".into()]),
+                        });
                     }
-                    let der = k.publicKey.clone().ok_or("the server sent no public key")?;
-                    let pubkey = RsaPublicKey::from_public_key_der(&der).map_err(|e| format!("bad public key: {e}"))?;
+                    let internal = |m: String| Failure::Lost { key: "disconnect.genericReason".into(), args: Some(vec![format!("Internal exception: {m}")]) };
+                    let der = k.publicKey.clone().ok_or_else(|| internal("the server sent no public key".into()))?;
+                    let pubkey = RsaPublicKey::from_public_key_der(&der).map_err(|e| internal(format!("bad public key: {e}")))?;
                     use rand::RngCore;
                     let mut rng = rand::thread_rng();
                     let mut secret = [0u8; 16];
                     rng.fill_bytes(&mut secret);
                     let reply = ClientReply {
-                        reply: pubkey.encrypt(&mut rng, Pkcs1v15Encrypt, &secret).map_err(|e| e.to_string())?,
-                        nonce: pubkey.encrypt(&mut rng, Pkcs1v15Encrypt, &k.nonce).map_err(|e| e.to_string())?,
+                        reply: pubkey.encrypt(&mut rng, Pkcs1v15Encrypt, &secret).map_err(|e| internal(e.to_string()))?,
+                        nonce: pubkey.encrypt(&mut rng, Pkcs1v15Encrypt, &k.nonce).map_err(|e| internal(e.to_string()))?,
                     };
                     self.conn.send(&reply);
                     self.conn.flush();
@@ -215,7 +290,7 @@ impl Remote {
                     self.phase = Phase::Play;
                     self.login = Some(info.clone());
                     let s = self.settings.clone();
-                    self.conn.send(&CustomPayload { channel: JString::from("MC|Brand"), size: 7, data: Some(b"vanilla".to_vec()) });
+                    // handleLogin: syncClientSettings, then the brand
                     self.conn.send(&ClientSettings {
                         language: JString::from(s.language.as_str()),
                         viewDistance: s.view_distance,
@@ -224,19 +299,20 @@ impl Remote {
                         difficulty: s.difficulty,
                         showCape: s.show_cape,
                     });
+                    self.conn.send(&CustomPayload { channel: JString::from("MC|Brand"), size: 7, data: Some(b"vanilla".to_vec()) });
                     self.conn.flush();
                     return Ok(Some(info));
                 }
                 (Phase::WaitLogin, 0) => self.keepalive(&raw),
                 (p, id) => {
                     self.phase = Phase::Closed;
-                    return Err(format!("Unexpected packet {id} during the login ({p:?})"));
+                    return Err(Failure::Lost { key: "disconnect.genericReason".into(), args: Some(vec![format!("Unexpected packet {id} during the login ({p:?})")]) });
                 }
             }
         }
         if let Some(r) = self.conn.closed.clone() {
             self.phase = Phase::Closed;
-            return Err(format!("Connection lost: {r}"));
+            return Err(Failure::from_closed(&r));
         }
         Ok(None)
     }
@@ -265,8 +341,9 @@ impl Remote {
         if self.phase != Phase::Closed {
             if let Some(r) = self.conn.closed.clone() {
                 self.phase = Phase::Closed;
-                let reason = if self.kicked.is_some() { self.kicked.clone().unwrap() } else { format!("Connection lost: {r}") };
-                ev.push(Event::Disconnected(reason));
+                let f = Failure::from_closed(&r);
+                self.note(f.text());
+                ev.push(Event::Disconnected(f));
             }
         }
         self.entities.tick();
@@ -429,6 +506,12 @@ impl Remote {
             }
             70 => {
                 let p: GameEvent = raw.parse();
+                // EVENT_MESSAGES = {"tile.bed.notValid", null, null, "gameMode.changed"}
+                match p.event {
+                    0 => ev.push(Event::GameMessage("tile.bed.notValid".into())),
+                    3 => ev.push(Event::GameMessage("gameMode.changed".into())),
+                    _ => {}
+                }
                 match p.event {
                     1 => ev.push(Event::Rain(true)),
                     2 => ev.push(Event::Rain(false)),
@@ -467,6 +550,15 @@ impl Remote {
                     self.send(&InventoryMenuConfirm { menuId: p.menuId, interactionId: p.interactionId, accepted: true });
                 }
             }
+            203 => {
+                // handleCommandSuggestions: `getCommand().split("\u0000")`
+                let p: mc_net::packets::CommandSuggestions = raw.parse();
+                let mut parts: Vec<String> = p.command.to_string().split('\0').map(String::from).collect();
+                while parts.last().is_some_and(|l| l.is_empty()) {
+                    parts.pop();
+                }
+                ev.push(Event::Suggestions(parts));
+            }
             202 => {
                 let p: PlayerAbilities = raw.parse();
                 ev.push(Event::Abilities { invulnerable: p.invulnerable, flying: p.flying, allow_flying: p.allowFlying, creative: p.creativeMode });
@@ -477,7 +569,7 @@ impl Remote {
                 self.note(format!("kicked: {reason}"));
                 self.kicked = Some(reason.clone());
                 self.phase = Phase::Closed;
-                ev.push(Event::Disconnected(reason));
+                ev.push(Event::Disconnected(Failure::Kicked(reason)));
             }
             // known, drawn or heard elsewhere (or not yet): block events, sounds, particles, effects, stats, scoreboards, signs, maps...
             id => {
@@ -530,17 +622,9 @@ impl Remote {
         }
     }
 
-    /// `handlePlayerMove`'s answer: the position the body took, the angles the packet had.
+    /// `handlePlayerMove`'s answer: the packet goes back with the position the body took (`sentX` and the others stay).
     pub fn send_teleport_echo(&mut self, x: f64, min_y: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
         self.send(&PlayerMovePositionAndAngles { x, minY: min_y, z, y, yaw, pitch, onGround: false, hasPos: true, hasAngles: true });
-        // (the echo is what the server compares the next move against)
-        self.sent.x = x;
-        self.sent.min_y = min_y;
-        self.sent.y = y;
-        self.sent.z = z;
-        self.sent.yaw = yaw;
-        self.sent.pitch = pitch;
-        self.sent.ticks_since_position = 0;
         self.started = true;
     }
 
@@ -577,7 +661,8 @@ impl Remote {
     /// Leaves as `Minecraft.stopWorld` / `ClientNetworkHandler.disconnect` does: the quit packet, then the socket closes.
     pub fn disconnect(&mut self) {
         if self.phase != Phase::Closed {
-            self.conn.send(&Disconnect { reason: JString::from("disconnect.quitting") });
+            // ClientWorld.disconnect: `new DisconnectPacket("Quitting")`
+            self.conn.send(&Disconnect { reason: JString::from("Quitting") });
             self.conn.flush();
             self.phase = Phase::Closed;
         }

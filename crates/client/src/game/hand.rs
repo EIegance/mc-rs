@@ -120,6 +120,10 @@ impl Game {
         if let Some(b) = self.body.as_mut() {
             start_swing(b);
         }
+        // LocalClientPlayerEntity.swingArm: the swing is also sent
+        if let Some(r) = self.remote.as_mut() {
+            r.net.send_swing();
+        }
     }
 
     /// `GameRenderer.applyHurtCam(tickDelta)`: the roll of a dying player and the tilt after a hit, away from where it came from.

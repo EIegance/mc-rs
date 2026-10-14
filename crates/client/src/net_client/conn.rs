@@ -59,6 +59,15 @@ impl Raw {
     }
 }
 
+/// Why [`Connection::open`] failed.
+#[derive(Debug)]
+pub enum OpenError {
+    UnknownHost,
+    Failed(std::io::Error),
+    /// Any other exception, as `Exception.toString()`.
+    Other(String),
+}
+
 pub struct Connection {
     stream: TcpStream,
     rbuf: Vec<u8>,
@@ -75,14 +84,16 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// `new Socket(InetAddress.getByName(address), port)`, then non-blocking.
-    pub fn open(host: &str, port: u16) -> std::io::Result<Self> {
+    /// `new Socket(InetAddress.getByName(address), port)`, then non-blocking. The errors are the ones `ConnectScreen` tells apart:
+    /// `UnknownHostException` and `ConnectException` (whose message the screen shows).
+    pub fn open(host: &str, port: u16) -> Result<Self, OpenError> {
         let addr = (host, port)
-            .to_socket_addrs()?
+            .to_socket_addrs()
+            .map_err(|_| OpenError::UnknownHost)?
             .next()
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "unknown host"))?;
-        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10))?;
-        stream.set_nonblocking(true)?;
+            .ok_or(OpenError::UnknownHost)?;
+        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).map_err(OpenError::Failed)?;
+        stream.set_nonblocking(true).map_err(OpenError::Failed)?;
         let _ = stream.set_nodelay(true);
         Ok(Self { stream, rbuf: Vec::new(), wbuf: Vec::new(), enc: None, dec: None, secret: None, closed: None, sent: 0, received: 0 })
     }

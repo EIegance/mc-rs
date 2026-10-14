@@ -292,10 +292,7 @@ impl Entities {
             e.base_mut().id = s.index as u64;
             e
         }));
-        match made {
-            Ok(e) => Some(e),
-            Err(_) => None,
-        }
+        made.ok()
     }
 
     fn dynamic_kv(e: &Entity) -> Vec<(&'static str, String)> {
@@ -356,9 +353,7 @@ impl Entities {
             Entity::Player(p) => {
                 p.selected_slot = 0;
                 p.inventory.items[0] = eq[0].clone();
-                for i in 0..4 {
-                    p.inventory.armor[i] = eq[i + 1].clone();
-                }
+                p.inventory.armor.clone_from_slice(&eq[1..5]);
             }
             Entity::PathMob(m) => {
                 for (i, s) in eq.iter().enumerate() {
@@ -742,12 +737,7 @@ impl Entities {
                 // CreeperEntity.onUpdate: the fuse runs with the state, 30 ticks at most
                 let state = r.creeper_state;
                 let mut fuse = m.living.creeper_fuse.unwrap_or(0) + state;
-                if fuse < 0 {
-                    fuse = 0;
-                }
-                if fuse >= 30 {
-                    fuse = 30;
-                }
+                fuse = fuse.clamp(0, 30);
                 m.living.creeper_fuse = (fuse > 0).then_some(fuse);
             }
             if let Entity::Item(it) = e {
@@ -757,6 +747,11 @@ impl Entities {
     }
 
     /// What to draw this frame.
+    pub fn iter(&self) -> impl Iterator<Item = &Entity> {
+        self.map.values().filter(|r| !r.hidden).map(|r| &r.entity)
+    }
+
+    /// What to draw this frame, cloned.
     pub fn list(&self) -> Vec<Entity> {
         self.map.values().filter(|r| !r.hidden).map(|r| r.entity.clone()).collect()
     }

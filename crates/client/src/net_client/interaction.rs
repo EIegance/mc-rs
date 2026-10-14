@@ -50,7 +50,7 @@ impl Interaction {
         }
     }
 
-    fn held<'a>(b: &'a PlayerEntity) -> Option<&'a ItemStack> {
+    fn held(b: &PlayerEntity) -> Option<&ItemStack> {
         b.inventory.items.get(b.selected_slot as usize).and_then(|s| s.as_ref())
     }
 
@@ -178,5 +178,159 @@ impl Interaction {
     pub fn stop_using(&mut self, net: &mut Remote, slot: i32) {
         self.update_slot(net, slot);
         net.send_dig(5, 0, 0, 0, 255);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net_client::{conn::Connection, Settings};
+    use mc_core::chunk::Chunk;
+    use mc_net::In;
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    /// A `Remote` over a loopback socket and the server's end of it.
+    fn remote() -> (Remote, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conn = Connection::open("127.0.0.1", port).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let settings = Settings { language: "en_US".into(), view_distance: 8, chat_visibility: 0, chat_colors: true, difficulty: 1, show_cape: true };
+        (Remote::new(conn, "127.0.0.1", port as i32, "tester", settings), peer)
+    }
+
+    /// The packets the server's end received: `id: fields` (`Packet.dump`), the handshake first.
+    fn received(net: &mut Remote, peer: &mut TcpStream) -> Vec<String> {
+        net.flush();
+        let mut bytes = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match peer.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                Err(_) => break,
+            }
+        }
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            let id = bytes[at];
+            let mut p = mc_net::create(id).expect("a known packet");
+            let mut r = In::new(&bytes[at + 1..]);
+            p.read(&mut r).expect("a whole packet");
+            let used = bytes.len() - at - 1 - r.remaining();
+            out.push(format!("{id}: {}", p.dump()));
+            at += 1 + used;
+        }
+        out
+    }
+
+    /// A stone floor (y 0..=63) with leaves on top at (8, 64, 8) and a player standing next to it.
+    fn setup() -> (World, PlayerEntity) {
+        let mut w = World::new(true);
+        let mut blocks = vec![0u8; 16 * 16 * 128];
+        for bx in 0..16 {
+            for bz in 0..16 {
+                for y in 0..64 {
+                    blocks[bx << 11 | bz << 7 | y] = 1;
+                }
+            }
+        }
+        blocks[8 << 11 | 8 << 7 | 64] = 18;
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+            }
+        }
+        let mut b = w.new_server_player("t", (6, 64, 8), 0, 0);
+        b.base.eye_height = 1.62;
+        b.living.sends_sounds = false;
+        b.base.on_ground = true;
+        b.base.x = 6.5;
+        b.base.y = 64.0 + 1.62;
+        b.base.z = 8.5;
+        (w, b)
+    }
+
+    #[test]
+    fn a_creative_click_sends_the_dig_and_removes_the_block_here() {
+        let (mut net, mut peer) = remote();
+        let (mut w, b) = setup();
+        let mut inter = Interaction::default();
+        inter.start(&mut net, &mut w, &b, true, 8, 64, 8, 4);
+        let got = received(&mut net, &mut peer);
+        assert!(got[0].starts_with("2:"), "the handshake first: {got:?}");
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[1] == "14: x=8;y=64;z=8;face=4;action=0;", "{got:?}");
+        assert_eq!(w.get_block(8, 64, 8), 0, "the block goes at once on this side");
+    }
+
+    #[test]
+    fn a_survival_dig_sends_start_then_finish_when_the_progress_is_full() {
+        let (mut net, mut peer) = remote();
+        let (mut w, b) = setup();
+        let mut inter = Interaction::default();
+        inter.start(&mut net, &mut w, &b, false, 8, 64, 8, 4);
+        let mut ticks = 0;
+        while w.get_block(8, 64, 8) != 0 {
+            ticks += 1;
+            assert!(ticks < 200, "never broke");
+            inter.tick(&mut net, &mut w, &b, false, 8, 64, 8, 4);
+        }
+        let got = received(&mut net, &mut peer);
+        let digs: Vec<&String> = got.iter().filter(|g| g.starts_with("14: ")).collect();
+        assert_eq!(digs.len(), 2, "{got:?}");
+        assert_eq!(digs[0], "14: x=8;y=64;z=8;face=4;action=0;");
+        assert_eq!(digs[1], "14: x=8;y=64;z=8;face=4;action=2;");
+    }
+
+    #[test]
+    fn letting_go_aborts_the_dig_on_the_server() {
+        let (mut net, mut peer) = remote();
+        let (mut w, b) = setup();
+        let mut inter = Interaction::default();
+        inter.start(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        inter.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        inter.stop(&mut net);
+        let got = received(&mut net, &mut peer);
+        let digs: Vec<&String> = got.iter().filter(|g| g.starts_with("14: ")).collect();
+        assert_eq!(digs.len(), 2, "{got:?}");
+        assert_eq!(digs[0], "14: x=8;y=63;z=8;face=1;action=0;");
+        // (the abort carries face -1, an unsigned byte on the wire: `stopMiningBlock`)
+        assert_eq!(digs[1], "14: x=8;y=63;z=8;face=255;action=1;");
+    }
+
+    #[test]
+    fn placing_sends_the_slot_then_the_use_with_the_stack_and_the_cursor() {
+        let (mut net, mut peer) = remote();
+        let mut inter = Interaction::default();
+        let held = Some(ItemStack::new(4, 12, 0));
+        inter.use_block(&mut net, 3, &held, 8, 63, 8, 1, (0.25, 1.0, 0.75));
+        // the same slot again: no second slot packet
+        inter.use_block(&mut net, 3, &held, 8, 63, 8, 1, (0.25, 1.0, 0.75));
+        let got = received(&mut net, &mut peer);
+        let after: Vec<&String> = got.iter().skip(1).collect();
+        assert_eq!(after.len(), 3, "{got:?}");
+        assert_eq!(after[0], "16: slot=3;");
+        // the block clicked, the stack held (id 4, 12 of it, damage 0) and where on the face (0.25, 1.0, 0.75 as float bits)
+        assert_eq!(after[1], "15: x=8;y=63;z=8;face=1;itemInHand=item(4,12,0,-);faceX=f3e800000;faceY=f3f800000;faceZ=f3f400000;");
+        assert_eq!(after[2], after[1]);
+    }
+
+    #[test]
+    fn an_item_used_in_the_air_is_the_minus_one_position_and_face_255() {
+        let (mut net, mut peer) = remote();
+        let mut inter = Interaction::default();
+        inter.use_item(&mut net, 0, &Some(ItemStack::new(261, 1, 0)));
+        let got = received(&mut net, &mut peer);
+        let u = got.iter().find(|g| g.starts_with("15: ")).expect("the use");
+        // (-1, -1, -1 and face 255: the y goes out as an unsigned byte)
+        assert_eq!(u, "15: x=-1;y=255;z=-1;face=255;itemInHand=item(261,1,0,-);faceX=f00000000;faceY=f00000000;faceZ=f00000000;");
+        inter.stop_using(&mut net, 0);
+        let got = received(&mut net, &mut peer);
+        assert!(got.iter().any(|g| g == "14: x=0;y=0;z=0;face=255;action=5;"), "{got:?}");
     }
 }

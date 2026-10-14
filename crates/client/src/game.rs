@@ -38,6 +38,7 @@ mod demos;
 mod dimensions;
 mod hand;
 mod play;
+pub mod remote;
 mod scenes;
 mod sleep;
 mod usage;
@@ -206,6 +207,8 @@ pub struct Game {
     /// `InputClientPlayerEntity.portalTime` / `lastPortalTime`: the purple overlay and the wobble of the camera.
     portal_time: f32,
     last_portal_time: f32,
+    /// The game is on a server (D179): the connection and its state; the world is then the chunks the server sent.
+    remote: Option<Box<remote::RemoteGame>>,
 }
 
 /// `getHealth()` and `getMaxHealth()` of a living entity (None for the others: carts, boats).
@@ -356,6 +359,7 @@ impl Game {
             last_portal_time: 0.0,
             scene_anchor: None,
             scene_mark: None,
+            remote: None,
         }
     }
 
@@ -454,7 +458,8 @@ impl Game {
     }
 
     pub fn can_edit(&self) -> bool {
-        self.world.is_some()
+        // (a server game has no inventory screens yet: their clicks are not sent)
+        self.world.is_some() && self.remote.is_none()
     }
 
     pub fn say(&mut self, text: impl Into<String>) {
@@ -673,8 +678,29 @@ impl Game {
         }
         // GameGui.tick runs with a screen open too
         self.player.borrow_mut().gui_tick();
+        ctx.chat.borrow_mut().ticks = self.player.borrow().gui_ticks;
         self.announce_death(ctx);
         self.throw_drops();
+        if self.remote.is_none() {
+            // the sandbox's chat: the integrated server says it back (`chat.type.text`); commands are not part of the sandbox
+            let lines = std::mem::take(&mut ctx.chat.borrow_mut().outgoing);
+            for l in lines {
+                if l.starts_with('/') {
+                    self.say(format!("Not ported: the command {l}"));
+                } else {
+                    let text = ctx.lang.translate_format("chat.type.text", &[self.local_name.as_str(), l.as_str()]);
+                    ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
+                }
+            }
+            ctx.chat.borrow_mut().completions.clear();
+        }
+        if self.remote.is_some() {
+            // (a server game ticks with a screen open too: the connection and the body do not wait)
+            let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
+            let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: ctx.ctrl };
+            self.tick_remote(ctx, playing, &keys);
+            return;
+        }
         if !playing {
             self.mining.stop();
             self.stop_using();
@@ -862,6 +888,9 @@ impl Game {
     /// `Respawn` of the death screen: `PlayerManager.respawn` makes a new player at the world's spawn point (the bed's when
     /// set), the camera is put on it facing 0, 0; what the old one carried is on the ground.
     pub fn respawn(&mut self) {
+        if self.remote.is_some() {
+            return self.remote_respawn();
+        }
         let creative = self.player.borrow().creative;
         // `PlayerManager.respawn(player, 0, false)`: the overworld, whichever dimension the body died in, and off any vehicle
         self.drop_player_entity();
@@ -1965,6 +1994,9 @@ impl Game {
     /// Left click: `startMiningBlock` on the targeted block (survival: the crack starts, an instant block goes at once;
     /// creative: the block goes, 5 ticks of cooldown). Holding the button goes on in the tick.
     pub fn break_block(&mut self) {
+        if self.remote.is_some() {
+            return self.remote_break_block();
+        }
         // `ClientPlayerInteractionManager.attack`: an entity under the crosshair (before the block) is hit
         if let Some(what) = self.pick_entity() {
             // `handleMouseClick(0)`: `player.swingArm()`, then `attackEntity`
@@ -2103,6 +2135,9 @@ impl Game {
     /// `useBlock` (its `use`, else the held item's `useOn`: a swing when it took the click), and when nothing took it the held item's
     /// `startUsing` (`useItem`: eating, drinking, a bow drawn, a throw, a bucket, ...).
     pub fn use_item(&mut self) {
+        if self.remote.is_some() {
+            return self.remote_use_item();
+        }
         if self.is_dead() || self.sleeping() {
             return;
         }
@@ -2908,7 +2943,7 @@ impl Game {
                 gl::Color4f(1.0, 1.0, 1.0, 1.0);
             }
         }
-        if let Some((pos, stage)) = self.mining.crack {
+        if let Some((pos, stage)) = self.remote.as_ref().map_or(self.mining.crack, |r| r.inter.crack) {
             let (id, meta) = self
                 .world
                 .as_ref()
@@ -3205,9 +3240,10 @@ impl Game {
         };
         let vehicle = |id: u64| -> Option<(f32, f32)> {
             use mc_core::entity::Entity;
-            let e = match self.world.as_ref() {
-                Some(w) => w.entity_map.get(&id),
-                None => self.scene_entities.iter().find(|e| e.base().id == id),
+            let e = match (self.remote.as_ref(), self.world.as_ref()) {
+                (Some(r), _) => r.net.entities.map.get(&(id as i32)).map(|r| &r.entity),
+                (None, Some(w)) => w.entity_map.get(&id),
+                (None, None) => self.scene_entities.iter().find(|e| e.base().id == id),
             };
             match e? {
                 Entity::PathMob(m) => Some((m.living.last_body_yaw, m.living.body_yaw)),
@@ -3286,6 +3322,12 @@ impl Game {
         };
         let culling = unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0;
         crate::entity_render::begin();
+        // a server game: the entities the server told about (interpolated between its packets)
+        if let Some(r) = self.remote.as_ref() {
+            for e in r.net.entities.iter() {
+                crate::entity_render::render_entity(ctx, e, &view);
+            }
+        }
         for e in w.entities() {
             let b = e.base();
             if b.removed {
@@ -3777,6 +3819,7 @@ impl Game {
         if let Some((m, _)) = &self.message {
             gui::draw_centered_string(ctx, m, width / 2, height - 62 - if survival { 14 } else { 0 }, 0xFF8080);
         }
+        self.render_chat(ctx, height);
         let cam = self.camera(partial);
         if self.debug {
             let feet = self.body.as_ref().map_or(cam.1 - 1.62, |b| b.base.shape.min_y);
@@ -3807,6 +3850,7 @@ impl Game {
                     .map_or((0, 0), |c| (c.get_block(h.x & 15, h.y, h.z & 15), c.get_metadata(h.x & 15, h.y, h.z & 15)));
                 lines.push(format!("looking at: {} {} {}  block {id}:{meta}  face {}", h.x, h.y, h.z, h.face));
             }
+            lines.extend(self.remote_debug_lines());
             for (i, l) in lines.iter().enumerate() {
                 gui::draw_string(ctx, l, 2, 2 + 10 * i as i32, 14737632);
             }
@@ -3880,10 +3924,15 @@ impl Screen for GameMenuScreen {
         let t = |k: &str| ctx.lang.translate(k);
         let o = -16;
         let (w2, h4) = (width / 2, height / 4);
-        self.base.buttons.push(Button::new(1, w2 - 100, h4 + 120 + o, &t("menu.returnToMenu")));
+        // (a server's world: the button disconnects, and "Open to LAN" is for the integrated server only)
+        let label = if ctx.multiplayer { t("menu.disconnect") } else { t("menu.returnToMenu") };
+        self.base.buttons.push(Button::new(1, w2 - 100, h4 + 120 + o, &label));
         self.base.buttons.push(Button::new(4, w2 - 100, h4 + 24 + o, &t("menu.returnToGame")));
         self.base.buttons.push(Button::sized(0, w2 - 100, h4 + 96 + o, 98, 20, &t("menu.options")));
         self.base.buttons.push(Button::sized(7, w2 + 2, h4 + 96 + o, 98, 20, &t("menu.shareToLan")));
+        if ctx.multiplayer {
+            self.base.button(7).active = false;
+        }
         self.base.buttons.push(Button::sized(5, w2 - 100, h4 + 48 + o, 98, 20, &t("gui.achievements")));
         self.base.buttons.push(Button::sized(6, w2 + 2, h4 + 48 + o, 98, 20, &t("gui.stats")));
     }

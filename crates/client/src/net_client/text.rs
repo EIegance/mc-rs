@@ -115,6 +115,7 @@ impl Text {
         Ok(t)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build(&self, lang: &Lang, formatting: bool, color: Option<char>, bold: bool, italic: bool, underlined: bool, obfuscated: bool) -> String {
         let mut out = String::new();
         let c = self.color.or(color);

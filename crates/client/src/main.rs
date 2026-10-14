@@ -14,6 +14,8 @@ mod atlas;
 mod block_render_table;
 mod block_entity_render;
 mod block_renderer;
+mod chat;
+mod connect;
 mod container;
 mod container_screens;
 mod creative;
@@ -118,6 +120,10 @@ pub struct Ctx {
     pub local: skins::LocalProfile,
     /// The player being drawn, while its entity renders (`entity_render`).
     pub look: Option<entity_render::PlayerLook>,
+    /// `minecraft.gui.getChat()`: the lines of the chat and what the chat screen hands the game.
+    pub chat: std::rc::Rc<std::cell::RefCell<chat::ChatGui>>,
+    /// The world is a server's (`!isIntegratedServerRunning()`): the game menu says "Disconnect".
+    pub multiplayer: bool,
 }
 
 impl Ctx {
@@ -366,6 +372,10 @@ struct App {
     no_tips: bool,
     /// `--scene FILE`: render an oracle scene (D155) and capture it with `--screenshot`.
     scene: Option<worlds::SceneSpec>,
+    /// `--connect HOST[:PORT]`: connect to a server at once (scripted runs).
+    connect: Option<String>,
+    /// `--say TEXT`: the chat line a scripted run sends once it stands in the server's world.
+    say: Option<String>,
     /// `--mouse X,Y` (window pixels from the top left): the cursor stays there (screenshots of hover states).
     fixed_mouse: bool,
     frames: u32,
@@ -507,16 +517,78 @@ impl App {
                 self.init_top();
             }
             Action::ResumeGame => self.resume(),
+            Action::Replace(screen) => {
+                if let Some(mut s) = self.stack.pop() {
+                    s.removed();
+                }
+                self.stack.push(screen);
+                self.init_top();
+            }
+            Action::Connect(address) => {
+                let ctx = self.ctx.as_ref().unwrap();
+                let screen = connect::ConnectScreen::new(ctx, &address);
+                self.handle(Action::Open(Box::new(screen)), event_loop);
+            }
+            Action::OpenChat(initial) => {
+                let ctx = self.ctx.as_ref().unwrap();
+                let screen = chat::ChatScreen::new(ctx, &initial);
+                self.set_grab(false);
+                self.handle(Action::Open(Box::new(screen)), event_loop);
+            }
+            Action::JoinRemote(remote, info) => self.join_remote(remote, info),
+            Action::LeftRemote(failure) => {
+                // handleDisconnect / onDisconnect: the world goes, then the message over the server list over the title
+                self.leave_world();
+                self.open_title();
+                self.handle(Action::Open(Box::new(multiplayer::MultiplayerScreen::new())), event_loop);
+                self.handle(Action::Open(Box::new(connect::disconnected_screen(&failure))), event_loop);
+            }
             Action::QuitWorld => {
                 self.game = None;
                 let ctx = self.ctx.as_mut().unwrap();
                 ctx.in_world = false;
+                ctx.multiplayer = false;
+                ctx.chat.borrow_mut().clear();
                 ctx.world_hardcore = false;
                 self.set_grab(false);
                 self.open_title();
             }
             Action::Quit => event_loop.exit(),
         }
+    }
+
+    /// `handleLogin`: the world of the server, the game on the connection, and `DownloadingTerrainScreen` until the first position.
+    fn join_remote(&mut self, remote: Box<net_client::Remote>, info: net_client::LoginInfo) {
+        let ctx = self.ctx.as_mut().unwrap();
+        let colors = self
+            .colormaps
+            .get_or_insert_with(|| std::sync::Arc::new(render_world::Colormaps::load(&mut ctx.res)))
+            .clone();
+        let atlas = self.atlas.get_or_insert_with(|| std::sync::Arc::new(atlas::Atlas::stitch(&mut ctx.res, 16384))).clone();
+        let name = format!("{}:{}", remote.host, remote.port);
+        let world = game::remote::loaded_world(&info, &name, atlas, colors, ctx.options.ambient_occlusion, ctx.options.fancy_graphics);
+        ctx.in_world = true;
+        ctx.world_hardcore = info.hardcore;
+        ctx.multiplayer = true;
+        ctx.chat.borrow_mut().clear();
+        let mut g = game::Game::new(ctx, world);
+        g.enter_remote(remote, info);
+        self.game = Some(g);
+        self.clear_stack();
+        self.stack.push(Box::new(connect::DownloadingTerrainScreen::new()));
+        self.init_top();
+    }
+
+    /// `minecraft.setWorld(null)` for a game that ended by itself.
+    fn leave_world(&mut self) {
+        self.game = None;
+        if let Some(ctx) = self.ctx.as_mut() {
+            ctx.in_world = false;
+            ctx.multiplayer = false;
+            ctx.world_hardcore = false;
+            ctx.chat.borrow_mut().clear();
+        }
+        self.set_grab(false);
     }
 
     /// The loading thread's progress; when it is done, the game starts (or the error is shown).
@@ -563,6 +635,12 @@ impl App {
                 self.resume();
                 // --gui ... / MC_SANDBOX_INVENTORY=1: open an inventory at once (for screenshots)
                 let gui = self.gui.clone().or_else(|| std::env::var("MC_SANDBOX_INVENTORY").ok().map(|_| "creative".to_string()));
+                // --gui chat[:TEXT]: the chat screen, with TEXT typed in
+                let chat = gui.as_deref().and_then(|g| g.strip_prefix("chat")).map(|t| t.trim_start_matches(':').to_string());
+                let gui = if chat.is_some() { None } else { gui };
+                if let Some(initial) = chat {
+                    self.handle(Action::OpenChat(initial), event_loop);
+                }
                 if let (Some(gui), Some(g)) = (gui, self.game.as_ref()) {
                     // creative:N opens the creative screen at tab N
                     let (gui, tab) = gui.split_once(':').map_or((gui.as_str(), None), |(a, b)| (a, b.parse().ok()));
@@ -734,6 +812,9 @@ impl App {
                     }
                     // the inventory key (E)
                     c if c == self.ctx.as_ref().unwrap().options.keys[9].code => self.open_inventory(event_loop),
+                    // the chat key (T) and the command key (/): `new ChatScreen()` / `new ChatScreen("/")`
+                    c if c == self.ctx.as_ref().unwrap().options.keys[10].code => self.handle(Action::OpenChat(String::new()), event_loop),
+                    c if c == self.ctx.as_ref().unwrap().options.keys[13].code => self.handle(Action::OpenChat("/".into()), event_loop),
                     // F4 (sandbox only): switch between creative and survival mode
                     62 => {
                         if let Some(g) = self.game.as_mut() {
@@ -806,8 +887,43 @@ impl App {
         } else if !sleeping && self.stack.last().is_some_and(|s| s.is_sleep()) {
             self.handle(Action::ResumeGame, event_loop);
         }
+        self.poll_remote(event_loop);
         self.poll_loading(event_loop);
         self.sync_options();
+    }
+
+    /// What a server game asks of the screens: the downloading screen closes on the first position packet (`openScreen(null)`),
+    /// opens again for another dimension, and a lost connection shows its message. A scripted run says its line here.
+    fn poll_remote(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(g) = self.game.as_mut().filter(|g| g.is_remote()) else { return };
+        let failure = g.take_remote_failure();
+        let again = g.take_downloading_again();
+        let entered = g.take_remote_entered();
+        let ready = g.remote_ready();
+        if let Some(f) = failure {
+            self.handle(Action::LeftRemote(f), event_loop);
+            return;
+        }
+        if again {
+            self.clear_stack();
+            self.stack.push(Box::new(connect::DownloadingTerrainScreen::new()));
+            self.init_top();
+            self.set_grab(false);
+        }
+        if entered {
+            self.resume();
+        }
+        if ready {
+            if let Some(line) = self.say.take() {
+                eprintln!("[client] saying: {line}");
+                self.ctx.as_ref().unwrap().chat.borrow_mut().outgoing.push(line);
+            }
+            // --gui chat[:TEXT]: the chat screen opens once the player stands in the world
+            if let Some(initial) = self.gui.as_deref().and_then(|g| g.strip_prefix("chat")).map(|t| t.trim_start_matches(':').to_string()) {
+                self.gui = None;
+                self.handle(Action::OpenChat(initial), event_loop);
+            }
+        }
     }
 
     /// `runGameLoop`: advance the timer, run the ticks, render (`GameRenderer.render`), swap.
@@ -882,6 +998,9 @@ impl App {
                 None => self.frames >= after,
             };
             if ready && self.loading.is_none() {
+                if let Some(summary) = self.game.as_ref().and_then(|g| g.remote_summary()) {
+                    eprintln!("[client] summary: {summary}");
+                }
                 if let Err(e) = save_screenshot(&path, dw, dh) {
                     fatal(&e);
                 }
@@ -928,6 +1047,10 @@ impl App {
     fn open_initial(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(s) = self.scene.clone() {
             self.handle(Action::StartWorld(worlds::WorldStart::Scene(s)), event_loop);
+            return;
+        }
+        if let Some(address) = self.connect.take() {
+            self.handle(Action::Connect(address), event_loop);
             return;
         }
         let Some(open) = self.open.clone() else { return };
@@ -1133,6 +1256,8 @@ impl ApplicationHandler for App {
             shift: false,
             ctrl: false,
             pending: None,
+            chat: Default::default(),
+            multiplayer: false,
         };
         ctx.set_language(&language);
         if self.screenshot.is_none() || std::env::var_os("MC_SOUND").is_some() {
@@ -1301,6 +1426,8 @@ fn main() {
         held_button: -1,
         no_tips: args.iter().any(|a| a == "--no-tips"),
         scene: arg("--scene").map(|f| read_scene(&f, &game_dir_for_scene)),
+        connect: arg("--connect"),
+        say: arg("--say"),
         fixed_mouse: false,
         frames: 0,
         last_sync: None,

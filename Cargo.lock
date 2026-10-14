@@ -390,15 +390,20 @@ dependencies = [
 name = "client"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "cpal",
  "glutin",
  "glutin-winit",
  "lewton",
  "mc-core",
  "mc-jvm",
+ "mc-net",
+ "mc-server",
  "png",
+ "rand",
  "raw-window-handle",
  "render-gl",
+ "rsa",
  "serde_json",
  "tempfile",
  "winit",

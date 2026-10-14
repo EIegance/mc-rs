@@ -134,7 +134,8 @@ impl TextField {
         }
     }
 
-    fn erase_chars(&mut self, font: &TextRenderer, offset: i32) {
+    /// `eraseCharacters(offset)`.
+    pub fn erase_chars(&mut self, font: &TextRenderer, offset: i32) {
         if self.text.is_empty() {
             return;
         }
@@ -161,6 +162,16 @@ impl TextField {
 
     /// `getWordSkipPosition(offset, cursor, true)`.
     fn word_skip(&self, offset: i32, cursor: usize) -> usize {
+        self.word_skip_position(offset, cursor, true)
+    }
+
+    /// `getCursor()`.
+    pub fn cursor(&self) -> usize {
+        self.selection_start
+    }
+
+    /// `getWordSkipPosition(offset, cursor, skipOverSpaces)`.
+    pub fn word_skip_position(&self, offset: i32, cursor: usize, skip_spaces: bool) -> usize {
         let mut p = cursor;
         for _ in 0..offset.abs() {
             if offset >= 0 {
@@ -169,13 +180,13 @@ impl TextField {
                     None => p = n,
                     Some(i) => {
                         p += i;
-                        while p < n && self.text[p] == ' ' {
+                        while skip_spaces && p < n && self.text[p] == ' ' {
                             p += 1;
                         }
                     }
                 }
             } else {
-                while p > 0 && self.text[p - 1] == ' ' {
+                while skip_spaces && p > 0 && self.text[p - 1] == ' ' {
                     p -= 1;
                 }
                 while p > 0 && self.text[p - 1] != ' ' {

@@ -228,3 +228,139 @@ pub fn apply_blocks(world: &mut World, p: &BlocksUpdate) {
 pub fn apply_block(world: &mut World, p: &BlockUpdate) {
     set_block(world, p.x, p.y, p.z, p.block, p.metadata);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_server::data::{chunk_packet, chunks_packet};
+
+    /// A server world of 2 x 2 chunks: stone below 60, a grass line, a metadata pattern and some light.
+    fn server_world() -> World {
+        let mut w = World::new(true);
+        for cx in 0..2 {
+            for cz in 0..2 {
+                let mut blocks = vec![0u8; 16 * 16 * 128];
+                for bx in 0..16 {
+                    for bz in 0..16 {
+                        for y in 0..60 {
+                            blocks[bx << 11 | bz << 7 | y] = 1;
+                        }
+                        blocks[bx << 11 | bz << 7 | 60] = if (bx + bz) % 2 == 0 { 3 } else { 2 };
+                    }
+                }
+                let mut c = Chunk::from_blocks(&blocks, cx, cz, true);
+                for i in 0..16 {
+                    if let Some(sec) = c.sections[i].as_mut() {
+                        for k in 0..2048 {
+                            sec.data[k] = (k * 7 + cx as usize * 3 + cz as usize) as u8;
+                            sec.block_light[k] = (k * 5) as u8;
+                            if let Some(sky) = sec.sky_light.as_mut() {
+                                sky[k] = (k * 3 + i) as u8;
+                            }
+                        }
+                    }
+                }
+                c.biomes.clear();
+                c.biomes.extend((0..256).map(|b| (b % 20) as u8));
+                w.insert_chunk(c);
+            }
+        }
+        w
+    }
+
+    fn same(a: &Chunk, b: &Chunk) {
+        for i in 0..16 {
+            match (a.sections[i].as_ref(), b.sections[i].as_ref()) {
+                (None, None) => {}
+                (Some(x), Some(y)) => {
+                    assert_eq!(x.blocks, y.blocks, "blocks of section {i}");
+                    assert_eq!(x.data, y.data, "metadata of section {i}");
+                    assert_eq!(x.block_light, y.block_light, "block light of section {i}");
+                    assert_eq!(x.sky_light, y.sky_light, "sky light of section {i}");
+                }
+                (x, y) => panic!("section {i}: {} / {}", x.is_some(), y.is_some()),
+            }
+        }
+        assert_eq!(a.biomes, b.biomes);
+    }
+
+    #[test]
+    fn a_chunk_packet_rebuilds_the_chunk_on_the_client() {
+        let server = server_world();
+        let mut client = World::new(true);
+        let p = chunk_packet(&server, 1, 0, true, 65535);
+        assert_eq!(apply_chunk(&mut client, &p), Ok(ChunkEvent::Loaded(1, 0)));
+        same(server.chunk(1, 0).unwrap(), client.chunk(1, 0).unwrap());
+        // the height map is the top of the opaque blocks
+        assert_eq!(client.chunk(1, 0).unwrap().height_map[0], 61);
+    }
+
+    #[test]
+    fn the_bulk_packet_loads_every_chunk_it_lists() {
+        let server = server_world();
+        let mut client = World::new(true);
+        let p = chunks_packet(&server, &[(0, 0), (0, 1), (1, 1)]);
+        let events = apply_chunks(&mut client, &p).unwrap();
+        assert_eq!(events, vec![ChunkEvent::Loaded(0, 0), ChunkEvent::Loaded(0, 1), ChunkEvent::Loaded(1, 1)]);
+        for (x, z) in [(0, 0), (0, 1), (1, 1)] {
+            same(server.chunk(x, z).unwrap(), client.chunk(x, z).unwrap());
+        }
+        assert!(client.chunk(1, 0).is_none());
+    }
+
+    #[test]
+    fn an_empty_full_chunk_packet_unloads_the_chunk() {
+        let server = server_world();
+        let mut client = World::new(true);
+        apply_chunk(&mut client, &chunk_packet(&server, 0, 0, true, 65535)).unwrap();
+        let mut gone = chunk_packet(&server, 0, 0, true, 0);
+        gone.sectionsWithData = 0;
+        assert_eq!(apply_chunk(&mut client, &gone), Ok(ChunkEvent::Unloaded(0, 0)));
+        assert!(client.chunk(0, 0).is_none());
+        // (a second one has nothing to remove)
+        assert_eq!(apply_chunk(&mut client, &gone), Ok(ChunkEvent::Ignored));
+    }
+
+    #[test]
+    fn a_block_change_is_stored_and_marked_for_the_renderer() {
+        let server = server_world();
+        let mut client = World::new(true);
+        client.track_dirty = true;
+        apply_chunk(&mut client, &chunk_packet(&server, 0, 0, true, 65535)).unwrap();
+        apply_block(&mut client, &BlockUpdate { x: 3, y: 61, z: 4, block: 54, metadata: 2 });
+        let c = client.chunk(0, 0).unwrap();
+        assert_eq!((c.get_block(3, 61, 4), c.get_metadata(3, 61, 4)), (54, 2));
+        assert!(client.dirty.contains(&(3, 61, 4)));
+        // a change in a chunk that is not loaded is ignored
+        apply_block(&mut client, &BlockUpdate { x: 100, y: 61, z: 4, block: 54, metadata: 0 });
+        assert!(client.chunk(6, 0).is_none());
+    }
+
+    #[test]
+    fn the_multi_block_packet_applies_each_short_pair() {
+        let server = server_world();
+        let mut client = World::new(true);
+        apply_chunk(&mut client, &chunk_packet(&server, 1, 1, true, 65535)).unwrap();
+        // position: x << 12 | z << 8 | y; value: id << 4 | metadata
+        let pairs: [(i32, i32, i32, i32, i32); 3] = [(1, 2, 70, 5, 3), (15, 15, 255, 20, 0), (0, 0, 0, 7, 15)];
+        let mut bytes = Vec::new();
+        for (x, z, y, id, meta) in pairs {
+            bytes.extend_from_slice(&((x << 12 | z << 8 | y) as i16).to_be_bytes());
+            bytes.extend_from_slice(&((id << 4 | meta) as i16).to_be_bytes());
+        }
+        apply_blocks(&mut client, &BlocksUpdate { chunkX: 1, chunkZ: 1, updates: Some(bytes), blockChangeCount: 3 });
+        let c = client.chunk(1, 1).unwrap();
+        assert_eq!((c.get_block(1, 70, 2), c.get_metadata(1, 70, 2)), (5, 3));
+        assert_eq!((c.get_block(15, 255, 15), c.get_metadata(15, 255, 15)), (20, 0));
+        assert_eq!((c.get_block(0, 0, 0), c.get_metadata(0, 0, 0)), (7, 15));
+    }
+
+    #[test]
+    fn a_short_chunk_packet_is_an_error_not_a_panic() {
+        let server = server_world();
+        let mut client = World::new(true);
+        let mut p = chunk_packet(&server, 0, 0, true, 65535);
+        p.data = p.data.map(|d| d[..100].to_vec());
+        assert!(apply_chunk(&mut client, &p).is_err());
+    }
+}
