@@ -2161,3 +2161,13 @@ Verified: suite 930 / 465 / 465, including 1 and 3 workers with jitter; 21 stres
 **Next, ranked:** load-aware meshing scheduler, chunk store with a last-chunk cache, SIMD noise, client entity rendering, region writes off the tick thread, per-connection encryption.
 
 **Merge note:** D179's `empty_for_missing` and the single-lookup reads were combined as: fast path first, then `EmptyChunk` 0 / false when a client world is missing the chunk.
+
+## D193: Placement gaps and the dead player's body (verified; a Sonnet)
+- **Creative placement** follows `ServerPlayerInteractionManager.useBlock`: the stack's size and damage are put back after `ItemStack.useOn`. `Server::set_game_mode_at` sends abilities, then game event 3.
+- **Adventure mode:** `canUseItemOn` is true for any held stack (`Item.canUseOnBlockInAdventureMode` is always true). So only mining is restricted, by `PlayerEntity.canMineBlock(x, y, z)` in `startMiningBlock` / `tryMineBlock`.
+- **Named containers** (furnace, chest, trapped chest, dispenser, dropper, hopper, brewing stand) keep the item's display name as `CustomName`, with window names and the custom-name flag. The dispenser counts any non-null name.
+- **Armour with tags** can be put on.
+- **Dead player's body:** a player whose body is removed (`tickPostDeath`) leaves the entity list and the tracker but stays in the player lists with its connection. So its entity stays in `entity_map`, unticked, until it respawns or quits. This fixes the tracker panic and respawning after 20 ticks.
+- **Tests:** `worldpvpdead`, `worldcreativeplace`, `worldadventure`, `worldnamedcont`, `worldarmortag` are identical.
+- **Mutants:** 48, 42 killed; the 6 survivors are equivalent or unobservable.
+- **Open:** creative mining; in creative, the bucket, boat, bottle, carrot on a stick, empty map and splash potion; a named spawn egg; a named mob killing a player; thorns or a named weapon against a player.
