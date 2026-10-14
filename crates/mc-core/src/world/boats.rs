@@ -145,6 +145,16 @@ impl World {
         }
         let (vx, vy, vz) = (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z);
         let (ops, _) = self.move_entity(&mut b.base, vx, vy, vz, false);
+        // Entity.checkFallDamage -> takeFallDamage -> rider.takeFallDamage: a player who may fly takes none; any other rider is not ported
+        if b.base.landed_fall > 0.0 {
+            if let Some(r) = b.base.rider {
+                match self.entity_map.get(&r) {
+                    Some(Entity::Player(p)) if p.abilities.allow_flying => {}
+                    Some(_) => panic!("a ridden boat landing from a fall is not ported"),
+                    None => {}
+                }
+            }
+        }
         for op in ops {
             match op {
                 crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Fire => {

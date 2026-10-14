@@ -268,6 +268,12 @@ impl World {
         }
     }
 
+    /// `World.addEntity` for an entity that was made from NBT (`read_entity`: its network id and Random seed were taken by its
+    /// constructor already): the id when it was added (`teleporting` adds it whatever its chunk).
+    pub fn add_read_entity(&mut self, e: Entity) -> Option<u64> {
+        self.add_entity_constructed(e, false)
+    }
+
     /// `World.loadEntities` for one entity read from a chunk's NBT: it is already in its chunk's lists (`WorldChunk.addEntity`
     /// ran when it was read); joins the world's list and is announced to the listeners.
     pub fn add_loaded_entity(&mut self, mut e: Entity) {

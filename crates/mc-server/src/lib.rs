@@ -480,12 +480,14 @@ impl Net {
         if let Some(rn) = riding {
             if let Some(mut e) = world.read_entity(&rn) {
                 e.base_mut().teleporting = true;
-                if let Some(vid) = world.add_entity_id(e) {
+                if let Some(vid) = world.add_read_entity(e) {
+                    // (addEntity's listeners ran inside it: the tracker took the vehicle on while it was still `teleporting`)
+                    self.drain_entity_events(world);
+                    handler::with_player(world, eid, |w, pl| w.player_start_riding(pl, Some(vid)));
+                    // (`var10.teleporting = false`, after `startRiding`)
                     if let Some(ve) = world.entity_map.get_mut(&vid) {
                         ve.base_mut().teleporting = false;
                     }
-                    self.drain_entity_events(world);
-                    handler::with_player(world, eid, |w, pl| w.player_start_riding(pl, Some(vid)));
                     self.drain_entity_events(world);
                 }
             }
