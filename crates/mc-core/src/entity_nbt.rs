@@ -94,6 +94,7 @@ fn save_id(e: &Entity) -> &'static str {
         Entity::Hanging(h) => match h.kind {
             crate::entity::HangingKind::Painting { .. } => "Painting",
             crate::entity::HangingKind::ItemFrame { .. } => "ItemFrame",
+            crate::entity::HangingKind::LeashKnot => "LeashKnot",
         },
     }
 }
@@ -204,12 +205,32 @@ fn write_living(n: &mut NbtCompound, l: &LivingBase, kind: Option<MobKind>) {
     n.put("DropChances", Nbt::List(dc));
     n.put("CustomName", Nbt::String(l.custom_name.clone()));
     put_bool(n, "CustomNameVisible", l.custom_name_visible);
-    put_bool(n, "Leashed", false);
+    put_bool(n, "Leashed", l.leashed);
+    if l.leash_holder.is_some() {
+        let mut c = NbtCompound::new();
+        match l.leash_tag {
+            Some(crate::entity::LeashTag::Living(most, least)) => {
+                c.put("UUIDMost", Nbt::Long(most));
+                c.put("UUIDLeast", Nbt::Long(least));
+            }
+            Some(crate::entity::LeashTag::Knot(x, y, z)) => {
+                c.put("X", Nbt::Int(x));
+                c.put("Y", Nbt::Int(y));
+                c.put("Z", Nbt::Int(z));
+            }
+            None => {}
+        }
+        n.put("Leash", Nbt::Compound(c));
+    }
 }
 
 /// `Entity.writeNbt(nbt)`: the id and the state; None for an entity that is removed.
 pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
     let b = e.base();
+    // LeadKnotEntity.writeNbtIfNotMount: false - a knot is never saved (a leashed mob keeps its block)
+    if matches!(e, Entity::Hanging(h) if matches!(h.kind, crate::entity::HangingKind::LeashKnot)) {
+        return None;
+    }
     // Entity.writeNbt: an entity with no registry key (EggEntity, D141) is not written; neither is a player
     // (EntityPlayerMP has no getEntityString, so writeToNBTOptional is false: players are saved in players/<name>.dat)
     if b.removed || matches!(e, Entity::Player(_)) || matches!(e, Entity::Thrown(t) if t.kind == ThrownKind::Egg) {
@@ -445,6 +466,7 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
         Entity::Boat(_) => {}
         Entity::Hanging(h) => {
             match &h.kind {
+                crate::entity::HangingKind::LeashKnot => unreachable!("a knot is not saved"),
                 crate::entity::HangingKind::Painting { motive } => {
                     n.put("Motive", Nbt::String(js(crate::entity::MOTIVES[motive.expect("NullPointerException: no motive")].0)));
                 }
@@ -631,8 +653,10 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
             l.drop_chances[i] = *v;
         }
     }
-    let leashed = get_boolean(n, "Leashed").ok()?;
-    assert!(!leashed, "a leashed mob is not ported");
+    l.leashed = get_boolean(n, "Leashed").ok()?;
+    if l.leashed && n.contains("Leash") {
+        l.leash_nbt = Some(get_compound(n, "Leash").ok()?);
+    }
     Some(())
 }
 

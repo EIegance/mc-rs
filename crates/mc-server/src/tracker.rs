@@ -758,6 +758,12 @@ impl Net {
                 let tick = self.ticks;
                 self.send(idx, tick, &AttachEntity { r#type: 0, id: nid, attachedId: vehicle.unwrap_or(-1) });
             }
+            EntityEvent::Leash { entity, holder } => {
+                // MobEntity.attachLeash / detachLeash: EntityMap.sendPacket(mob, AttachEntityPacket(1, mob, holder))
+                if matches!(self.entity_map.entities.get(&entity), Some(Some(_))) {
+                    self.tracker_send(entity, &AttachEntity { r#type: 1, id: entity, attachedId: holder.unwrap_or(-1) });
+                }
+            }
             EntityEvent::Animation { entity, action } => {
                 let pkt = EntityAnimation { id: entity, action };
                 if matches!(self.entity_map.entities.get(&entity), Some(Some(_))) {
@@ -1070,6 +1076,12 @@ impl Net {
                     let vn = Self::vehicle_network_id(world, v);
                     self.send(pidx, tick, &AttachEntity { r#type: 0, id: nid, attachedId: vn });
                 }
+                // a leashed mob is tied to its holder for the new viewer
+                if let Some(l) = living_of(&world.entity_map[&eid]) {
+                    if l.leash_holder.is_some() {
+                        self.send(pidx, tick, &AttachEntity { r#type: 1, id: nid, attachedId: l.leash_holder_nid });
+                    }
+                }
                 // the equipment of a living entity (players: the held item and the armour; mobs: what they hold and wear)
                 let eq: Vec<(usize, NetItem)> = match &world.entity_map[&eid] {
                     Entity::Player(pl) => (0..5).filter_map(|i| pl.equipment(i).map(|s| (i, net_item(s)))).collect(),
@@ -1172,6 +1184,13 @@ impl Net {
                     facing: h.dir,
                     motive: js(mc_core::entity::MOTIVES[motive.expect("a motive")].0),
                 }),
+                mc_core::entity::HangingKind::LeashKnot => {
+                    let mut p = add(77, 0);
+                    p.x = h.block_x.wrapping_mul(32);
+                    p.y = h.block_y.wrapping_mul(32);
+                    p.z = h.block_z.wrapping_mul(32);
+                    Box::new(p)
+                }
                 mc_core::entity::HangingKind::ItemFrame { .. } => {
                     let mut p = add(71, h.dir);
                     p.x = h.block_x.wrapping_mul(32);

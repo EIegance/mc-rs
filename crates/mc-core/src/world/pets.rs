@@ -442,7 +442,7 @@ impl World {
                     if *update_timer <= 0 {
                         *update_timer = 10;
                         let s = *speed;
-                        if !self.nav_move_to_entity(e, l, nav, (ox, min_y, oz), s, ax.safe_fall) && self.dist2_to(e, o) >= 144.0 {
+                        if !self.nav_move_to_entity(e, l, nav, (ox, min_y, oz), s, ax.safe_fall) && !l.leashed && self.dist2_to(e, o) >= 144.0 {
                             let x0 = floor_d(ox) - 2;
                             let z0 = floor_d(oz) - 2;
                             let y0 = floor_d(min_y);
