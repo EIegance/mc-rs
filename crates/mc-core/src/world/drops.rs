@@ -212,12 +212,16 @@ impl World {
 
     /// `Block.dropItem(world, x, y, z, new ItemStack(item, count, damage))`: one item entity holding `count`.
     pub(super) fn drop_item_n(&mut self, x: i32, y: i32, z: i32, item: i32, count: i32, damage: i32) {
+        self.drop_item_stack(x, y, z, ItemStack::new(item, count, damage));
+    }
+
+    /// `Block.dropItem(world, x, y, z, stack)`: one item entity holding the stack.
+    pub(super) fn drop_item_stack(&mut self, x: i32, y: i32, z: i32, stack: ItemStack) {
         let f = 0.7f32;
         let off = (1.0f32 - f) as f64 * 0.5;
         let dx = (self.random.next_float() * f) as f64 + off;
         let dy = (self.random.next_float() * f) as f64 + off;
         let dz = (self.random.next_float() * f) as f64 + off;
-        let stack = ItemStack::new(item, count, damage);
         self.dropped_items.push((x, y, z, stack.clone()));
         let mut e = crate::entity::ItemEntity::new(x as f64 + dx, y as f64 + dy, z as f64 + dz, stack);
         e.pickup_delay = 10;

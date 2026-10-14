@@ -61,8 +61,47 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             }
         }
         // D196: blocks set, mobs dropped in and the mobGriefing rule changed between ticks
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             match r.op.as_str() {
+                "cset" | "csetname" => {
+                    use mc_core::block_entity::BlockEntity as B;
+                    let (x, y, z, slot) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i() as usize);
+                    let inv: &mut [Option<mc_core::item::ItemStack>] = match run.server.world.get_block_entity(x, y, z) {
+                        Some(B::Chest(c)) => &mut c.inventory,
+                        Some(B::Furnace(f)) => &mut f.inventory,
+                        Some(B::Dispenser(d)) | Some(B::Dropper(d)) => &mut d.inventory,
+                        Some(B::Hopper(h)) => &mut h.inventory,
+                        Some(B::BrewingStand(b)) => &mut b.inventory,
+                        other => panic!("not a container: {other:?}"),
+                    };
+                    if r.op == "cset" {
+                        inv[slot] = Some(enchanted(r.v(5).i(), r.v(6).i(), r.v(7).i(), &r, 9, r.v(8).i() as usize));
+                    } else {
+                        mc_core::anvil::set_name(inv[slot].as_mut().expect("the stack to name"), &String::from_utf16(r.units(5)).expect("a name"));
+                    }
+                }
+                "skull" => {
+                    use mc_core::block_entity::BlockEntity as B;
+                    let (x, y, z, ty) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i());
+                    let owner = (r.tokens.len() > 5).then(|| String::from_utf16(r.units(5)).expect("a name"));
+                    run.server.world_edit_at(t, |w| {
+                        w.set_block_with_metadata(x, y, z, 144, 1, 2);
+                        match w.get_block_entity(x, y, z) {
+                            Some(B::Skull { skull_type, extra_type, .. }) => {
+                                *skull_type = ty;
+                                if let Some(o) = &owner {
+                                    *extra_type = mc_jvm::JString::from(o.as_str());
+                                }
+                            }
+                            other => panic!("not a skull: {other:?}"),
+                        }
+                    });
+                }
+                "chestset" => run.server.world.chest_set_item(r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), mc_core::item::ItemStack::new(r.v(5).i(), r.v(6).i(), r.v(7).i())),
+                "chestname" => match run.server.world.get_block_entity(r.v(1).i(), r.v(2).i(), r.v(3).i()) {
+                    Some(mc_core::block_entity::BlockEntity::Chest(c)) => c.custom_name = Some(mc_jvm::JString::from(String::from_utf16(r.units(4)).expect("a name").as_str())),
+                    other => panic!("not a chest: {other:?}"),
+                },
                 "health" => player_mut(&mut run).living.health = r.v(1).f(),
                 "settime" => run.server.world.day_time = r.v(1).l(),
                 "putlate" => set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), 2),

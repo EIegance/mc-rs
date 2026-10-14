@@ -623,6 +623,8 @@ impl World {
         let took = match &mut t {
             Entity::Player(p) => {
                 let at = attacker(self);
+                // ArrowEntity: ThornsEnchantment.applyDamageWildcard(shooter, target, the arrow's Random) after a hit
+                assert!(p.inventory.armor.iter().all(|s| super::monsters::ench_level(s.as_ref(), 7) == 0), "an arrow hitting a player in thorns armour is not ported");
                 let took = self.player_take_damage(p, super::mining::PlayerDamage::Arrow { shooter: at.id, x: at.x, z: at.z, player: at.player }, amount);
                 if took {
                     p.living.stuck_arrows = ((p.living.stuck_arrows + 1) as i8) as i32;

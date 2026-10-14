@@ -206,10 +206,9 @@ impl World {
     pub fn chest_menu_inventory(&mut self, x: i32, y: i32, z: i32) -> Option<ChestInventory> {
         let own = self.get_block(x, y, z);
         let parts = self.chest_halves(own, x, y, z)?;
-        if parts.len() > 2 {
-            panic!("a chest with chests on several sides (nested DoubleInventory) is not ported");
-        }
-        let name = if parts.len() == 2 { "container.chestDouble" } else { "container.chest" };
+        // (a chest with chests on several sides is nested `DoubleInventory`s: the slots are the chests' in `chest_halves`' order,
+        // the name is the first custom one of them, else "container.chestDouble")
+        let name = if parts.len() >= 2 { "container.chestDouble" } else { "container.chest" };
         Some(ChestInventory { parts, name })
     }
 
