@@ -12,6 +12,12 @@ mutation run on a fresh Linux machine. The machine starts with no Mojang files a
 | Linux fixes in `testpar.py`, `mutate.py`, `tools/env.sh`, `setup_reference.py` | in; the Windows paths are unchanged and were smoke-tested on Windows |
 | End-to-end pilot (capture 3 suites, tests, D203 mutants) | **pending**: the first pilot agent ran on the Windows host. WSL was refused by its sandbox and the Docker daemon was off, so it had no Linux machine |
 
+**Pilot attempt 2026-10-14 (Claude Code cloud container, 4 cores, 30 GB free disk, Limited network policy): blocked, no timings.**
+The environment's network policy returned 403 on CONNECT for `sh.rustup.rs`, `api.azul.com`, `piston-meta.mojang.com`,
+`resources.download.minecraft.net` and `maven.ornithemc.net` (only `static.rust-lang.org` answered). `cloud_setup.sh`
+therefore stops at its first step and nothing past it ran. The environment needs these hosts under Allowed domains
+before the pilot can run. The container does have a preinstalled cargo and a Java on PATH, but no Zulu 8 or jars.
+
 Fill in the timings below on the first real cloud run (`target/cloud-setup/timings.txt` records them).
 
 ## Never in git, never in an artifact
