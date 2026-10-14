@@ -207,7 +207,11 @@ impl World {
             // ChestBlock (trapped chest): the number of players with it open (0: no players), after getBlockEntity
             146 => {
                 self.get_block_entity(x, y, z);
-                0
+                // getDirectSignal: only upwards (dir 1); getSignal: clamp(viewerCount, 0, 15)
+                if direct && dir != 1 {
+                    return 0;
+                }
+                self.chest_entity(x, y, z).map_or(0, |c| c.viewers.clamp(0, 15))
             }
             // DaylightDetectorBlock: getSignal = the metadata, no direct signal
             151 => {

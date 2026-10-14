@@ -12,6 +12,11 @@ fn props(id: i32) -> &'static crate::block::BlockProps {
 }
 
 /// The held stack's item id (`PlayerEntity.getItemInHand`), if any.
+/// The held stack (`PlayerEntity.getDisplayItemInHand` on the server).
+fn held_stack(p: &PlayerEntity) -> Option<&crate::item::ItemStack> {
+    p.inventory.items[p.selected_slot as usize].as_ref()
+}
+
 fn held_id(p: &PlayerEntity) -> Option<i32> {
     p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id)
 }
@@ -347,19 +352,72 @@ impl World {
                 return true;
             }
             79 => {
+                // IceBlock.afterMinedByPlayer: silk touch drops the ice; otherwise the nether removes it (no water),
+                // else the (empty) drops and the water over a blocking or liquid floor
                 Self::add_fatigue(p);
-                self.drop_items(x, y, z, id, meta);
-                let mp = self.get_material(x, y - 1, z).props();
-                if mp.blocks_movement || mp.liquid {
-                    self.set_block_with_metadata(x, y, z, 8, 0, 3);
+                if self.has_silk_touch_drops(id) && super::monsters::ench_level(held_stack(p), 33) > 0 {
+                    let (sid, count, dmg) = self.silk_touch_drop(id, meta);
+                    self.drop_item_n(x, y, z, sid, count, dmg);
+                } else {
+                    if self.dimension == -1 {
+                        self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                        return false;
+                    }
+                    let fortune = super::monsters::ench_level(held_stack(p), 35);
+                    self.drop_items_f(x, y, z, id, meta, 1.0, fortune);
+                    let mp = self.get_material(x, y - 1, z).props();
+                    if mp.blocks_movement || mp.liquid {
+                        self.set_block_with_metadata(x, y, z, 8, 0, 3);
+                    }
                 }
             }
             _ => {
+                // Block.afterMinedByPlayer: silk touch drops the block's silk-touch stack, otherwise the drops with the
+                // fortune level of the held item
                 Self::add_fatigue(p);
-                self.drop_items(x, y, z, id, meta);
+                if self.has_silk_touch_drops(id) && super::monsters::ench_level(held_stack(p), 33) > 0 {
+                    let (sid, count, dmg) = self.silk_touch_drop(id, meta);
+                    self.drop_item_n(x, y, z, sid, count, dmg);
+                } else {
+                    let fortune = super::monsters::ench_level(held_stack(p), 35);
+                    self.drop_items_f(x, y, z, id, meta, 1.0, fortune);
+                }
             }
         }
         false
+    }
+
+    /// `Block.hasSilkTouchDrops()`: a cube without a block entity; the cobweb, the ender chest, glass and panes always.
+    fn has_silk_touch_drops(&self, id: i32) -> bool {
+        let b = props(id);
+        matches!(b.class, "CobwebBlock" | "EnderChestBlock" | "GlassBlock" | "PaneBlock") || (b.is_cube && !b.has_block_entity)
+    }
+
+    /// `Block.getSilkTouchDrop(metadata)` as (item, count, damage): the block with its metadata when its item has
+    /// custom data; the overrides of logs (`AxisBlock`), infested blocks, leaves, panes, quartz, redstone ore and slabs.
+    fn silk_touch_drop(&self, id: i32, meta: i32) -> (i32, i32, i32) {
+        match props(id).class {
+            "LogBlock" | "HayBlock" => (id, 1, meta & 3),
+            "InfestedBlock" => (
+                match meta {
+                    1 => 4,
+                    2 => 98,
+                    _ => 1,
+                },
+                1,
+                0,
+            ),
+            "LeavesBlock" => (id, 1, meta & 3),
+            "PaneBlock" => (id, 1, meta),
+            "QuartzBlock" if meta == 3 || meta == 4 => (id, 1, 2),
+            "RedstoneOreBlock" => (73, 1, 0),
+            "StoneSlabBlock" => (44, 2, meta & 7),
+            "WoodenSlabBlock" => (126, 2, meta & 7),
+            _ => {
+                let custom = crate::item::by_id(id).expect("Item.BY_ID[block id] is registered").has_custom_data;
+                (id, 1, if custom { meta } else { 0 })
+            }
+        }
     }
 }
 

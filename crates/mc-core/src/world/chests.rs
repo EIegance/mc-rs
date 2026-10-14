@@ -19,7 +19,7 @@ fn is_chest(id: i32) -> bool {
 }
 
 impl World {
-    fn chest_entity(&mut self, x: i32, y: i32, z: i32) -> Option<&mut crate::block_entity::ChestBlockEntity> {
+    pub(super) fn chest_entity(&mut self, x: i32, y: i32, z: i32) -> Option<&mut crate::block_entity::ChestBlockEntity> {
         match self.get_block_entity(x, y, z) {
             Some(BlockEntity::Chest(c)) => Some(c),
             _ => None,
