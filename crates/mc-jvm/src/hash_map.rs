@@ -179,6 +179,33 @@ impl<V, K: JavaKey> JavaHashMap<V, K> {
         }
     }
 
+    /// `get` for a key that is not built yet: `hash_code` is the key's `hashCode()` and `eq(stored)` its `equals`.
+    /// A list bin is searched with these alone; a tree bin (which compares keys) builds the key with `make`. The same
+    /// node is found as `get(&make())` finds (PERF.md 10.3: NBT lookups by `&str` without allocating a `JString`).
+    pub fn get_hashed(&self, hash_code: i32, eq: impl Fn(&K) -> bool, make: impl FnOnce() -> K) -> Option<&V> {
+        if self.table.is_empty() {
+            return None;
+        }
+        let hash = hash_code ^ ((hash_code as u32) >> 16) as i32;
+        match &self.table[self.index(hash)] {
+            Bin::List(l) => l.iter().find(|n| n.hash == hash && eq(&n.key)).map(|n| &n.value),
+            Bin::Tree(t) => t.find(hash, &make()).and_then(|i| t.nodes[i].value.as_ref()),
+        }
+    }
+
+    /// `get_mut` as [`Self::get_hashed`] does `get`.
+    pub fn get_mut_hashed(&mut self, hash_code: i32, eq: impl Fn(&K) -> bool, make: impl FnOnce() -> K) -> Option<&mut V> {
+        if self.table.is_empty() {
+            return None;
+        }
+        let hash = hash_code ^ ((hash_code as u32) >> 16) as i32;
+        let i = self.index(hash);
+        match &mut self.table[i] {
+            Bin::List(l) => l.iter_mut().find(|n| n.hash == hash && eq(&n.key)).map(|n| &mut n.value),
+            Bin::Tree(t) => t.find(hash, &make()).and_then(|i| t.nodes[i].value.as_mut()),
+        }
+    }
+
     pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
         if self.table.is_empty() {
             return None;

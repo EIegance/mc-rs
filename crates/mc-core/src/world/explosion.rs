@@ -160,15 +160,34 @@ impl World {
                     let mut strength = power * (0.7f32 + self.random.next_float() * 0.6f32);
                     let (mut px, mut py, mut pz) = (x, y, z);
                     let step = 0.3f32;
+                    // A 0.3 step stays in the same block for about three steps. Nothing changes the world during the
+                    // rays, so the block (and its resistance) read at the previous step is the block here, and an
+                    // insert of the position the previous step inserted changes nothing (an existing key: the value is
+                    // replaced, no resize, no reordering). Idea from Lithium's `world.explosions.block_raycast`
+                    // (CaffeineMC/lithium, LGPL-3.0); no code taken. PERF.md 10.3.
+                    let mut last: Option<(i32, i32, i32, Option<f32>)> = None;
+                    let mut last_inserted: Option<(i32, i32, i32)> = None;
                     while strength > 0.0 {
                         let (bx, by, bz) = (floor_d(px), floor_d(py), floor_d(pz));
-                        let id = self.get_block(bx, by, bz);
-                        if id > 0 {
-                            let res = block::by_id(id).expect("registered").blast_resistance / 5.0f32;
-                            strength -= (res + 0.3f32) * step;
+                        let cost = match last {
+                            Some((lx, ly, lz, c)) if (lx, ly, lz) == (bx, by, bz) => c,
+                            _ => {
+                                let id = self.get_block(bx, by, bz);
+                                // (none for air; else the cost as vanilla computes it, in f32 and in this order)
+                                let c = (id > 0).then(|| {
+                                    let res = block::by_id(id).expect("registered").blast_resistance / 5.0f32;
+                                    (res + 0.3f32) * step
+                                });
+                                last = Some((bx, by, bz, c));
+                                c
+                            }
+                        };
+                        if let Some(c) = cost {
+                            strength -= c;
                         }
-                        if strength > 0.0 {
+                        if strength > 0.0 && last_inserted != Some((bx, by, bz)) {
                             set.insert(BlockPos { x: bx, y: by, z: bz }, ());
+                            last_inserted = Some((bx, by, bz));
                         }
                         px += dx * step as f64;
                         py += dy * step as f64;

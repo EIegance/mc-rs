@@ -149,7 +149,8 @@ fn sq_dist(a: &Node, b: &Node) -> f32 {
 /// One search: the nodes (keyed by hash, as vanilla's `Int2ObjectHashMap`), the heap.
 struct Search {
     nodes: Vec<Node>,
-    by_hash: std::collections::HashMap<i32, usize>,
+    // (lookups only: the order is the heap's; the fast deterministic hasher, PERF.md 10.3)
+    by_hash: crate::pos_hash::PosMap<i32, usize>,
     heap: Vec<usize>,
     can_float: bool,
     can_open_doors: bool,
@@ -272,7 +273,7 @@ impl World {
     /// search makes it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pathfinder_blocking_type(&mut self, e: &EntityBase, x: i32, y: i32, z: i32, bounds: (i32, i32, i32), can_float: bool, can_open_doors: bool, can_walk_through_doors: bool) -> i32 {
-        let s = Search { nodes: Vec::new(), by_hash: std::collections::HashMap::new(), heap: Vec::new(), can_float, can_open_doors, can_walk_through_doors };
+        let s = Search { nodes: Vec::new(), by_hash: Default::default(), heap: Vec::new(), can_float, can_open_doors, can_walk_through_doors };
         self.blocking_type(e, &s, x, y, z, bounds)
     }
 
@@ -405,7 +406,7 @@ impl World {
         let (tx, ty, tz) = target;
         let mut s = Search {
             nodes: Vec::new(),
-            by_hash: std::collections::HashMap::new(),
+            by_hash: Default::default(),
             heap: Vec::new(),
             can_float: nav.can_float,
             can_open_doors: nav.can_open_doors,

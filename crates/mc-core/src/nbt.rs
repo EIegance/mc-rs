@@ -293,6 +293,20 @@ impl NbtList {
     }
 }
 
+/// `String.hashCode()` of `s` (its UTF-16 code units), as `JString::from(s).hash_code()`.
+fn str_hash(s: &str) -> i32 {
+    s.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32))
+}
+
+/// `s.equals(k)`, as `JString::from(s) == *k`.
+fn str_eq(s: &str, k: &JString) -> bool {
+    if s.is_ascii() {
+        k.0.len() == s.len() && k.0.iter().zip(s.bytes()).all(|(&a, b)| a == b as u16)
+    } else {
+        k.0.iter().copied().eq(s.encode_utf16())
+    }
+}
+
 impl NbtCompound {
     pub fn new() -> Self {
         Self::default()
@@ -307,7 +321,8 @@ impl NbtCompound {
     }
 
     pub fn get(&self, key: &str) -> Option<&Nbt> {
-        self.map.get(&JString::from(key))
+        // the same node as `get(&JString::from(key))`, without building the key (PERF.md 10.3)
+        self.map.get_hashed(str_hash(key), |k| str_eq(key, k), || JString::from(key))
     }
 
     pub fn get_j(&self, key: &JString) -> Option<&Nbt> {
@@ -320,7 +335,7 @@ impl NbtCompound {
 
     /// The compound child `key`, to change in place (`getCompound(key)` on an existing one).
     pub fn get_compound_mut(&mut self, key: &str) -> Option<&mut NbtCompound> {
-        match self.map.get_mut(&JString::from(key)) {
+        match self.get_mut(key) {
             Some(Nbt::Compound(c)) => Some(c),
             _ => None,
         }
@@ -342,12 +357,12 @@ impl NbtCompound {
 
     /// The child `key`, to change in place.
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Nbt> {
-        self.map.get_mut(&JString::from(key))
+        self.map.get_mut_hashed(str_hash(key), |k| str_eq(key, k), || JString::from(key))
     }
 
     /// The list child `key`, to change in place.
     pub fn get_list_mut(&mut self, key: &str) -> Option<&mut NbtList> {
-        match self.map.get_mut(&JString::from(key)) {
+        match self.get_mut(key) {
             Some(Nbt::List(l)) => Some(l),
             _ => None,
         }
@@ -486,5 +501,39 @@ impl Nbt {
         }
         w.write_byte(0);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    /// The `&str` lookups find exactly the node a lookup with the built `JString` finds: ASCII and non-ASCII keys,
+    /// keys with equal hash codes ("Aa" / "BB"), and a bucket that became a tree bin (many colliding keys).
+    #[test]
+    fn str_lookups_find_the_jstring_lookups_node() {
+        // "Aa" and "BB" collide, and so does every concatenation of n of them (2^n keys with one hash)
+        let mut colliding = vec![String::new()];
+        for _ in 0..5 {
+            colliding = colliding.iter().flat_map(|s| [format!("{s}Aa"), format!("{s}BB")]).collect();
+        }
+        let mut keys: Vec<String> = colliding;
+        keys.extend(["Pos", "Motion", "id", "x", "\u{c4}", "\u{65e5}\u{672c}", "\u{1F600}", "", "Rotation"].iter().map(|s| s.to_string()));
+        let mut c = NbtCompound::new();
+        for (i, k) in keys.iter().enumerate().filter(|(i, _)| i % 3 != 1) {
+            c.put(k.as_str(), Nbt::Int(i as i32));
+        }
+        assert!(c.map.has_tree_bins(), "the colliding keys make a tree bin");
+        let extra = ["Po", "Poss", "AaBB", "\u{c4}\u{0}"];
+        let probes: Vec<String> = keys.iter().cloned().chain(extra.iter().map(|s| s.to_string())).collect();
+        let mut found = 0;
+        for k in &probes {
+            assert_eq!(str_hash(k), JString::from(k.as_str()).hash_code(), "{k:?}");
+            let want = c.map.get(&JString::from(k.as_str())).map(|n| n as *const Nbt);
+            assert_eq!(c.get(k).map(|n| n as *const Nbt), want, "{k:?}");
+            assert_eq!(c.get_mut(k).map(|n| n as *const Nbt), want, "{k:?}");
+            found += want.is_some() as usize;
+        }
+        assert!(found > 20 && found < probes.len());
     }
 }

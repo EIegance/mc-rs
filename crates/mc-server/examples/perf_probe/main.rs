@@ -269,7 +269,7 @@ fn run() {
     std::fs::create_dir_all(&out).unwrap();
     let world_dir = out.join("world");
     let _ = std::fs::remove_dir_all(&world_dir);
-    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy"];
+    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt"];
     let sampler = profile.then(|| sampler::Sampler::start(1000));
     let mut results: Vec<Phase> = Vec::new();
     let mut net = Net { cipher: Cfb8::new(&[7; 16]), bytes: 0, enc_cpu: 0.0, digest: digest.then(Vec::new) };
@@ -361,6 +361,30 @@ fn run() {
                     *kinds.entry(kind(e)).or_default() += 1;
                 }
                 p.notes.push(format!("kinds {kinds:?}"));
+            }
+            "tnt" => {
+                // explosions (PERF.md 10.3): a 9 x 9 x 9 cube of TNT on the ground 8 blocks east of the spawn, the
+                // centre lit, 300 ticks: the chain goes off, the blocks and the item drops are what explosions leave
+                let (sx, sy, sz) = (spawn.0 + 8, server.world.get_height(spawn.0 + 8, spawn.2), spawn.2);
+                let tk = server.net().ticks + 1;
+                server.world_edit_at(tk, |w| {
+                    for dx in -4..=4 {
+                        for dy in 0..9 {
+                            for dz in -4..=4 {
+                                w.set_block_with_metadata(sx + dx, sy + dy, sz + dz, 46, 0, 3);
+                            }
+                        }
+                    }
+                    w.light_tnt_block(sx, sy + 4, sz);
+                });
+                for _ in 0..300 {
+                    let c = cpu();
+                    server.tick();
+                    net.drain(&mut server);
+                    p.tick_cpu.push(cpu() - c);
+                    p.ticks += 1;
+                }
+                p.notes.push(format!("TNT left {}, entities {}", (-4..=4).flat_map(|dx| (0..9).flat_map(move |dy| (-4..=4).map(move |dz| (dx, dy, dz)))).filter(|&(dx, dy, dz)| server.world.get_block(sx + dx, sy + dy, sz + dz) == 46).count(), server.world.entity_map.len()));
             }
             "save" | "savebusy" => {
                 let n = server.world.loaded_chunk_count();
