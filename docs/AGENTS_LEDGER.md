@@ -15,12 +15,12 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight
 | slice | agent | branch | state |
 |---|---|---|---|
-| D183 PvP | Sonnet | worktree-agent-a0aba71ce3130c1a4 | interrupted by user, WIP saved on branch |
-| D184 dye / leads / explosions hurting mobs | Sonnet | worktree-agent-a8bcd6008d1433a68 | interrupted by user, WIP saved on branch |
-| D187 block use / mining / enchanted tools / drops | Sonnet | worktree-agent-a6835e98028e69908 | interrupted by user, WIP saved on branch |
-| D178 particles (finishing the WIP from acb114bc) | Sonnet | worktree-agent-a2092d77df9fe2000 | interrupted by user, WIP saved on branch |
-| D179 part 3: multiplayer vs the original server, containers, attack, riding | Sonnet | worktree-agent-a2964cacd77d24269 | interrupted by user, WIP saved on branch |
-| Soak test: long natural-world divergence hunt | Fable | worktree-agent-ab6995e7d8bcd1523 | interrupted by user, WIP saved on branch |
+| D183 PvP | Sonnet | worktree-agent-af069b7817379d8af (from a0aba71c WIP c507bef) | running (relaunched) |
+| D184 dye / leads / explosions hurting mobs | Sonnet | worktree-agent-abc7a07cda5e5b327 (from a8bcd600 WIP 753e3f6) | running (relaunched) |
+| D187 block use / mining / enchanted tools / drops | Sonnet | worktree-agent-a5a91bb9f41f58404 (from a6835e98 WIP 6055401) | running (relaunched) |
+| D178 particles (finishing the WIP from acb114bc) | Sonnet | worktree-agent-abb2ba1706cfbd004 (from a2092d77 WIP 77e67ec) | running (relaunched) |
+| D179 part 3: multiplayer vs the original server, containers, attack, riding | Sonnet | worktree-agent-aa16b235288276309 (from a2964cac WIP edab93e) | running (relaunched) |
+| Soak test: long natural-world divergence hunt | Fable | worktree-agent-ab6995e7d8bcd1523 (WIP 2327ab0) | to relaunch at the 06:00 UTC window start |
 
 ## Parked
 | slice | branch | note |
@@ -31,7 +31,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## Merged, waiting for a batch verify
 | slice | merge commit |
 |---|---|
-| D188 mc_serve save with a player online | (verify running, b4ckui8ll) |
+| D188 mc_serve save with a player online | verified + pushed |
+| D189 heavy-run slots + sccache | verify running (bpn04bd9n) |
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
 - Farmland trampling (hazards.rs:312, mobs.rs:1064)

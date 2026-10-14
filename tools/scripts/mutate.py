@@ -154,8 +154,10 @@ def main(argv):
         cmd = " && ".join(f"cargo test -p {p} --release " + " ".join(f"--test {n}" for n in ns) for p, ns in by_pkg.items())
         pkgs = list(by_pkg)
     testpar.lower_priority()
+    testpar.heavy_slot()
     muts = load_mutants(a.mutants)
     env = testpar.cargo_env()
+    env["MCR_NO_HEAVY_LOCK"] = "1"
     env["CARGO_PROFILE_RELEASE_INCREMENTAL"] = "true"
     head = worktree.rev_parse("HEAD")
     name = Path(a.mutants).stem
