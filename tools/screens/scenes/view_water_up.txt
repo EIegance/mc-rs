@@ -1,0 +1,11 @@
+# D176: under water looking up at the surface
+world=water_pool
+seed=1
+x=16.5
+y=5.0
+z=8.5
+yaw=40
+pitch=-50
+time=6000
+weather=clear
+wait=200

@@ -115,6 +115,12 @@ public final class SceneShot extends Minecraft {
         }
         System.out.println("SceneShot: camera " + scene.getProperty("x") + " " + scene.getProperty("y") + " " + scene.getProperty("z"));
         commands.add("/tp " + getSessionName() + " " + scene.getProperty("x") + " " + scene.getProperty("y") + " " + scene.getProperty("z"));
+        // hand=<id>[:<damage>] (D176): that item in the first hotbar slot, which is selected; the first person hand is drawn
+        String hand = scene.getProperty("hand");
+        if (hand != null && !hand.split(":")[0].equals("0")) {
+            String[] h = hand.split(":");
+            commands.add("/give " + getSessionName() + " " + h[0] + " 1 " + (h.length > 1 ? h[1] : "0"));
+        }
     }
 
     private String getSessionName() {
@@ -206,10 +212,47 @@ public final class SceneShot extends Minecraft {
     private void pin() throws Exception {
         // nametags=1: the GUI counts as displayed (name tags, `Minecraft.isDisplayGui()`) but nothing of the HUD is drawn
         boolean nameTags = scene.getProperty("nametags") != null && !scene.getProperty("nametags").equals("0");
-        this.options.hideGui = !nameTags;
-        if (nameTags && !(this.gui instanceof NoHud)) {
+        // hand=...: the GUI counts as displayed (the hand is drawn: `GameRenderer.renderItemInHand`) but nothing of the HUD is
+        boolean hand = scene.getProperty("hand") != null;
+        this.options.hideGui = !(nameTags || hand);
+        if ((nameTags || hand) && !(this.gui instanceof NoHud)) {
             this.gui = new NoHud(this);
-            this.gameRenderer.itemInHandRenderer = new NoHand(this);
+            if (!hand) {
+                this.gameRenderer.itemInHandRenderer = new NoHand(this);
+            }
+        }
+        if (scene.getProperty("swing") != null) {
+            // the arm's swing progress of this frame (the partial tick is pinned: getAttackAnimationProgress returns the last value)
+            float swing = f("swing", "0");
+            this.player.lastAttackAnimationProgress = swing;
+            this.player.attackAnimationProgress = swing;
+        }
+        if (scene.getProperty("sleep") != null) {
+            // sleep=<x>:<y>:<z>: the player lies in the bed whose head block is there (the client's part of `trySleep`: the pose, the
+            // eyes 0.2 up, the camera offset); the scene's x y z must be where that puts it. The tick counter is pinned for the idle
+            // arm sway of the model
+            String[] b = scene.getProperty("sleep").split(":");
+            if (!this.player.isSleeping()) {
+                this.player.trySleep(Integer.parseInt(b[0]), Integer.parseInt(b[1]), Integer.parseInt(b[2]));
+            }
+            this.player.ticks = 200;
+        }
+        if (scene.getProperty("hurt") != null) {
+            // hurt=<damagedTimer>:<damagedTime>:<damagedSwingDir>: the camera's tilt after a hit (applyHurtCam)
+            String[] h = scene.getProperty("hurt").split(":");
+            this.player.damagedTimer = Integer.parseInt(h[0]);
+            this.player.damagedTime = Integer.parseInt(h[1]);
+            this.player.damagedSwingDir = Float.parseFloat(h[2]);
+        }
+        if (scene.getProperty("fire") != null) {
+            // fire=1: the player burns (the flames at the edges of the view)
+            this.player.setOnFireFor(100);
+        }
+        if (scene.getProperty("use") != null && this.player.inventory.getSelectedItem() != null) {
+            // use=<timer>: the selected item is in use with that much time left (eating, drinking, a drawn bow, a raised sword);
+            // after the tick that counted it down
+            Names.field(net.minecraft.entity.living.player.PlayerEntity.class, "itemInUse").set(this.player, this.player.inventory.getSelectedItem());
+            Names.field(net.minecraft.entity.living.player.PlayerEntity.class, "itemUseTimer").setInt(this.player, Integer.parseInt(scene.getProperty("use")));
         }
         this.player.abilities.flying = true;
         this.player.noClip = true;

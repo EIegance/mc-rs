@@ -551,6 +551,7 @@ impl App {
                     g.pin_camera(s.camera);
                     g.set_scene_entities(scene_entities::build(&s.entities));
                     g.scene_name_tags = s.name_tags;
+                    g.set_scene_hand(s.hand);
                 }
                 self.game = Some(g);
                 self.resume();
@@ -994,6 +995,23 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         partial: num("partial", 0.0) as f32,
         name_tags: keys.get("nametags").is_some_and(|v| v != "0"),
         entities: scene_entities::lines(&text),
+        hand: ["hand", "hurt", "fire", "sleep"].iter().any(|k| keys.contains_key(*k)).then(|| worlds::SceneHand {
+            item: keys.get("hand").map(|h| {
+                let mut it = h.split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));
+                (it.next().unwrap_or(0), it.next().unwrap_or(0))
+            }),
+            swing: num("swing", 0.0) as f32,
+            use_timer: num("use", 0.0) as i32,
+            hurt: keys.get("hurt").map(|h| {
+                let mut it = h.split(':').map(|n| n.trim().parse::<f32>().unwrap_or(0.0));
+                (it.next().unwrap_or(0.0) as i32, it.next().unwrap_or(0.0) as i32, it.next().unwrap_or(0.0))
+            }),
+            fire: keys.contains_key("fire"),
+            sleep: keys.get("sleep").map(|h| {
+                let mut it = h.split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));
+                (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+            }),
+        }),
     }
 }
 

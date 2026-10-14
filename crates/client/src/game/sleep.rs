@@ -25,7 +25,7 @@ pub(super) fn skip_night_if_due(w: &mut World, b: &mut PlayerEntity) -> bool {
 impl Game {
     /// The body is asleep (`isSleeping()`): the sleep screen is up.
     pub fn is_sleeping(&self) -> bool {
-        self.sleeping()
+        self.body.as_ref().is_some_and(|b| b.living.sleeping)
     }
 
     /// `getSleepingTime()` of the body (the screen fade of `GameGui`).

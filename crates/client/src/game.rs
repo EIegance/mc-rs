@@ -130,6 +130,8 @@ pub struct Game {
     scene_entities: Vec<mc_core::entity::Entity>,
     /// A scene with the GUI displayed for the entities' name tags only (`Minecraft.isDisplayGui()`; the HUD stays off).
     pub scene_name_tags: bool,
+    /// A hand scene (`hand=`): the stack in the hand and the arm's swing progress, pinned (D176).
+    scene_hand: Option<crate::worlds::SceneHand>,
     /// The FOV multiplier of the camera entity (`getAdjustedMovementSpeed`: 1.1 flying, as the oracle scenes pin it).
     pub fov_scale: f32,
     /// The thrower of the GUI's drops (`player.random` in vanilla; the sandbox has no player entity).
@@ -286,6 +288,7 @@ impl Game {
             scene_entities: Vec::new(),
             scene_name_tags: false,
             fov_scale: 1.0,
+            scene_hand: None,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             target: None,
             message: None,
@@ -337,6 +340,16 @@ impl Game {
         self.prev = self.pos;
         self.yaw = cam.3;
         self.pitch = cam.4;
+    }
+
+    /// The first person hand of a viewed scene (`hand=<id>[:<damage>]`, `swing=<progress>`): what the original shows once its equip
+    /// animation is over - the hand fully up, the head's eased angles caught up with its own.
+    pub fn set_scene_hand(&mut self, hand: Option<crate::worlds::SceneHand>) {
+        self.scene_hand = hand;
+        if let Some((id, meta)) = hand.and_then(|h| h.item) {
+            let item = (id > 0).then(|| ItemStack::new(id, 1, meta));
+            self.hand = crate::map_render::HandState { item, slot: 0, height: 1.0, last_height: 1.0 };
+        }
     }
 
     /// The entities of a viewed scene (D170).
@@ -615,7 +628,10 @@ impl Game {
             let p = self.player.borrow();
             (p.selected_stack().cloned(), p.selected)
         };
-        self.hand.tick(selected.as_ref(), slot);
+        // (a hand scene's stack is pinned: the sandbox's hotbar is not what the original shows)
+        if self.scene_hand.is_none() {
+            self.hand.tick(selected.as_ref(), slot);
+        }
     }
 
     fn tick_world(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
@@ -2689,13 +2705,34 @@ impl Game {
         )
     }
 
+    /// `GameRenderer.getFov(tickDelta, fovChanged)`: 70 degrees, with the options' FOV and the movement multiplier for the world
+    /// (`fovChanged`), narrowed while the player dies (`deathTicks`) and under water (60 / 70).
+    fn camera_fov(&self, ctx: &Ctx, cam: (f64, f64, f64), partial: f32, fov_changed: bool) -> f32 {
+        let mut fov = 70.0f32;
+        if fov_changed {
+            fov += ctx.options.fov * 40.0;
+            fov *= self.fov_scale;
+        }
+        if let Some(b) = self.body.as_ref().filter(|b| b.living.health <= 0.0) {
+            let t = b.living.death_ticks as f32 + partial;
+            fov /= (1.0 - 500.0 / (t + 500.0)) * 2.0 + 1.0;
+        }
+        let liquid = self.liquid_inside(cam);
+        if liquid != 0 && block::by_id(liquid).is_some_and(|b| b.material == mc_core::block::Material::Water) {
+            fov = fov * 60.0 / 70.0;
+        }
+        fov
+    }
+
     /// `GameRenderer.renderWorld(tickDelta)`: the clear colour and fog (`setupClearColor` / `setupFog`), the camera,
     /// the sky, the clouds, the terrain through the lightmap, the entities, the translucent pass (fancy: a depth-only
     /// pass first), the target's outline and the mining crack.
     pub fn render_world(&mut self, ctx: &mut Ctx, partial: f32) {
         let far = (256 >> ctx.options.view_distance) as f64;
         let cam = self.camera(partial);
-        let fov = (70.0 + ctx.options.fov * 40.0) * self.fov_scale;
+        let fov = self.camera_fov(ctx, cam, partial, true);
+        // (the hand has its own: 70 degrees, whatever the options and the speed)
+        let hand_fov = self.camera_fov(ctx, cam, partial, false);
         // the lightmap of this frame (the torch flicker is pinned to 0 here)
         let env = self.sky_env(partial);
         self.lightmap.upload(&env.light_map(ctx.options.gamma, 0.0, 0.0, None));
@@ -2878,7 +2915,7 @@ impl Game {
         if cam.1 >= 128.0 {
             self.render_clouds(ctx, cam, partial);
         }
-        self.render_item_in_hand(ctx, partial, fov, far as f32);
+        self.render_item_in_hand(ctx, partial, hand_fov, far as f32);
     }
 
     /// `GameRenderer.setupClearColor(tickDelta)`: the fog colour of this frame from the sky, the dimension's fog,
@@ -3207,6 +3244,13 @@ impl Game {
                 }
                 crate::entity_render::render_entity(ctx, e, &view);
             }
+            // a `sleep=` scene: the camera's own player in its bed (drawn when the camera sleeps)
+            if let Some(bed) = self.scene_hand.and_then(|h| h.sleep) {
+                let e = crate::scene_entities::sleeping_player((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch), bed);
+                crate::entity_render::set_camera_entity(true);
+                crate::entity_render::render_entity(ctx, &e, &view);
+                crate::entity_render::set_camera_entity(false);
+            }
             crate::entity_render::end();
             return;
         };
@@ -3239,6 +3283,15 @@ impl Game {
                 continue;
             }
             crate::entity_render::render_entity(ctx, e, &view);
+        }
+        // `WorldRenderer.renderEntities`: the camera's own entity is drawn when it sleeps (the body, with the sandbox's inventory)
+        if let Some(b) = self.body.as_ref().filter(|b| b.living.sleeping) {
+            let mut copy = b.clone();
+            copy.inventory = self.player.borrow().inv.clone();
+            let e = Entity::Player(copy);
+            crate::entity_render::set_camera_entity(true);
+            crate::entity_render::render_entity(ctx, &e, &view);
+            crate::entity_render::set_camera_entity(false);
         }
         crate::entity_render::end();
         unsafe {
@@ -3305,44 +3358,14 @@ impl Game {
     /// `Entity.getBrightness(tickDelta)` of a player whose eyes are at the camera: `world.getBrightness` at
     /// `floor(y - 1.62 + 1.8 * 0.66)` (`getRawBrightness(x, y, z, true)` through the dimension's brightness table).
     fn camera_brightness(&self) -> f32 {
-        let Some(w) = self.world.as_ref() else { return 0.0 };
         let (x, z) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
-        if w.chunk(x >> 4, z >> 4).is_none() {
+        if self.chunk_at(x >> 4, z >> 4).is_none() {
             return 0.0;
         }
         let h = (1.8f32 as f64 - 0.0) * 0.66;
         let y = (self.pos.1 - 1.62f32 as f64 + h).floor() as i32;
-        let raw = |x: i32, y: i32, z: i32| -> i32 {
-            if y < 0 {
-                return 0;
-            }
-            let y = y.min(255);
-            let Some(c) = w.chunk(x >> 4, z >> 4) else { return 0 };
-            let d = w.ambient_darkness;
-            match &c.sections[(y >> 4) as usize] {
-                None => {
-                    if w.has_sky_light && d < 15 {
-                        15 - d
-                    } else {
-                        0
-                    }
-                }
-                Some(sec) => {
-                    let sky = if w.has_sky_light { sec.get_sky_light(x & 15, y & 15, z & 15) - d } else { 0 };
-                    sky.max(sec.get_block_light(x & 15, y & 15, z & 15))
-                }
-            }
-        };
-        let id = w.chunk(x >> 4, z >> 4).map_or(0, |c| if (0..256).contains(&y) { c.get_block(x & 15, y, z & 15) } else { 0 });
-        let level = if block::uses_neighbor_light(id) {
-            [raw(x, y + 1, z), raw(x + 1, y, z), raw(x - 1, y, z), raw(x, y, z + 1), raw(x, y, z - 1)].into_iter().max().unwrap()
-        } else {
-            raw(x, y, z)
-        };
-        // Dimension.initBrightnessTable (overworld: no ambient light)
-        let ambient = if w.has_sky_light { 0.0f32 } else { 0.1f32 };
-        let f = 1.0f32 - level as f32 / 15.0f32;
-        (1.0 - f) / (f * 3.0 + 1.0) * (1.0 - ambient) + ambient
+        let dim = self.world.as_ref().map_or(self.sky.dimension, |w| w.dimension);
+        crate::sky::brightness_table(dim)[self.raw_brightness(x, y, z).clamp(0, 15) as usize]
     }
 
     /// `GameGui.renderVignette(brightnessAtEyes, width, height)`.

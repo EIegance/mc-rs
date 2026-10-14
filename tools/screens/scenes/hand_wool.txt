@@ -1,0 +1,12 @@
+# D176: the first person hand (pink wool: a coloured block)
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=5
+time=6000
+weather=clear
+wait=200
+hand=35:6

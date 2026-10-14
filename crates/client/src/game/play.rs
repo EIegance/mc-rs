@@ -8,6 +8,7 @@
 //! - `item:<id>[:meta]` with `MC_SANDBOX_PLAY_ACT=none|swing|use|punch` and `MC_SANDBOX_PLAY_FOOD=<level>`: that item held in the first
 //!   person view, optionally with a swing, held right button (eating, drinking, a bow drawn) or a left click on the ground.
 //! - `frame`: an item frame put on a wall, a sword put in it and the frame turned, by right clicks.
+//! - `armor`: iron armour with a diamond helmet worn (the armour bar).
 //! - `bed`: a bed at night, right-clicked: the body sleeps (the pillow view, the dimmed screen, the sleep screen); after 100 ticks the
 //!   night is skipped.
 //! - `hurt`, `fire`, `wall`, `water`: the hurt tilt, the burning overlay, the view from inside a block, the view under water.
@@ -60,6 +61,7 @@ impl Game {
             "item" => self.play_item(arg),
             "bed" => self.play_bed(),
             "frame" => self.play_frame(),
+            "armor" => self.play_armor(),
             "hurt" | "fire" | "wall" | "water" => self.play_view(kind),
             "effects" => self.play_effects(),
             "items" => self.play_items(),
@@ -223,8 +225,10 @@ impl Game {
                 eprintln!("[play] holding {id}:{meta}");
             }
             // (the equip animation is over after ~8 ticks)
+            // a bow drawn for 26 ticks and released
+            60 if act == "shoot" => self.scripted_use = false,
             34 => match act.as_str() {
-                "use" => self.scripted_use = true,
+                "use" | "shoot" => self.scripted_use = true,
                 "swing" => self.swing_arm(),
                 "punch" => {
                     self.target = self.raycast();
@@ -234,10 +238,12 @@ impl Game {
             },
             _ => {}
         }
-        if self.age >= 34 && self.age % 10 == 4 && self.age < 120 {
+        if self.age >= 34 && self.age % 10 == 4 && self.age < 130 {
             if let Some(b) = self.body.as_ref() {
+                let ents = self.world.as_ref().map_or(0, |w| w.entities().filter(|e| Some(e.base().id) != self.mirror_id).count());
+                let held = self.player.borrow().inv.items[0].as_ref().map(|s| (s.id, s.size));
                 eprintln!(
-                    "[play] tick {}: using {:?} timer {} swing {:.2} food {} hand height {:.2}",
+                    "[play] tick {}: using {:?} timer {} swing {:.2} food {} hand height {:.2} held {held:?} entities {ents}",
                     self.age, b.item_in_use, b.item_use_timer, b.living.attack_animation_progress, b.food_level, self.hand.height
                 );
             }
@@ -266,7 +272,7 @@ impl Game {
                 if let Some(w) = self.world.as_mut() {
                     for dx in -3..=3 {
                         for dy in 1..=4 {
-                            w.set_block_with_metadata(x0 + dx, g + dy, z0 + 4, 1, 0, 3);
+                            w.set_block_with_metadata(x0 + dx, g + dy, z0 + 3, 1, 0, 3);
                         }
                     }
                 }
@@ -277,7 +283,7 @@ impl Game {
             // the frame on the wall's near face
             26 => {
                 let Some((x0, g, z0)) = self.scene_anchor else { return };
-                self.aim_block(x0, g + 2, z0 + 4, 2);
+                self.aim_block(x0, g + 2, z0 + 3, 2);
                 self.use_item();
                 eprintln!("[play] frame placed: {} message {:?}", frame_state(self), self.message.as_ref().map(|m| m.0.clone()));
             }
@@ -286,12 +292,30 @@ impl Game {
                 if self.age == 30 {
                     self.player.borrow_mut().select(1);
                 }
-                self.pitch = 1.9;
+                self.pitch = 0.0;
                 self.target = self.raycast();
+                let hang: Vec<_> = self.world.as_ref().unwrap().entities().filter_map(|e| if let Entity::Hanging(h) = e { Some((h.base.x, h.base.y, h.base.z, h.base.shape)) } else { None }).collect();
+                eprintln!("[play] pick {:?} eye {:?} frames {hang:?}", self.pick_entity().is_some(), self.pos);
                 self.use_item();
                 eprintln!("[play] tick {}: {}", self.age, frame_state(self));
             }
             _ => {}
+        }
+    }
+
+    /// A body in iron armour (the armour bar), hit once.
+    fn play_armor(&mut self) {
+        if self.age == 20 {
+            if self.play_setup(10.0).is_none() {
+                return;
+            }
+            let mut p = self.player.borrow_mut();
+            // boots, leggings, chestplate, helmet (iron: 306 helmet .. 309 boots; the leather boots and a diamond helmet mixed in)
+            p.inv.armor[0] = Some(ItemStack::new(309, 1, 0));
+            p.inv.armor[1] = Some(ItemStack::new(308, 1, 0));
+            p.inv.armor[2] = Some(ItemStack::new(307, 1, 0));
+            p.inv.armor[3] = Some(ItemStack::new(310, 1, 0));
+            eprintln!("[play] armour protection {}", p.armor_protection());
         }
     }
 
@@ -316,6 +340,12 @@ impl Game {
                 self.use_item();
                 let sleeping = self.sleeping();
                 eprintln!("[play] bed clicked at day time {t0}: sleeping {sleeping} message {:?}", self.message.as_ref().map(|m| m.0.clone()));
+            }
+            // `MC_SANDBOX_PLAY_WAKE=<tick>`: "Leave Bed" is pressed at that tick
+            t if Some(t) == std::env::var("MC_SANDBOX_PLAY_WAKE").ok().and_then(|v| v.parse().ok()) => {
+                self.wake_up();
+                let b = self.body.as_ref();
+                eprintln!("[play] woke up at tick {t}: sleeping {} eyes {:?} spawn {:?}", self.sleeping(), self.pos, b.and_then(|b| b.spawn_point));
             }
             t if t >= 31 && t % 20 == 0 => {
                 let (dt, sl) = (self.world.as_ref().map_or(0, |w| w.day_time), self.body.as_ref().map_or(0, |b| b.sleeping_time));

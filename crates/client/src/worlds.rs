@@ -165,6 +165,27 @@ pub struct SceneSpec {
     pub name_tags: bool,
     /// The scene's `e<N>` entity lines (D170).
     pub entities: Vec<String>,
+    /// `hand=<id>[:<damage>]` (D176): the item in the first person hand (id 0: the empty hand) and `swing=<progress>`, the arm's swing
+    /// progress. Without it the scene draws no hand.
+    pub hand: Option<SceneHand>,
+}
+
+/// What a scene pins of the camera's player besides its position (D176): `hand=<id>[:<damage>]` (the first person hand is drawn; id 0:
+/// the empty hand), `swing=<progress>`, `use=<timer>`, `hurt=<damagedTimer>:<damagedTime>:<damagedSwingDir>`, `fire=1`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SceneHand {
+    /// The held item and its damage; None: no hand is drawn.
+    pub item: Option<(i32, i32)>,
+    /// The arm's swing progress of the frame.
+    pub swing: f32,
+    /// `getItemUseTimer()`: above 0 the item is in use (eating, drinking, a bow drawn, a sword raised).
+    pub use_timer: i32,
+    /// `damagedTimer`, `damagedTime` and `damagedSwingDir`: the tilt of the view after a hit.
+    pub hurt: Option<(i32, i32, f32)>,
+    /// The player burns.
+    pub fire: bool,
+    /// `sleep=<x>:<y>:<z>`: the player lies in the bed whose head block is there.
+    pub sleep: Option<(i32, i32, i32)>,
 }
 
 pub struct SelectWorldScreen {

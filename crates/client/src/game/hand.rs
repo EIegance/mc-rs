@@ -63,16 +63,21 @@ pub(super) struct HurtCam {
 
 /// `applyHurtCam`'s numbers for a living entity at `partial`.
 pub(super) fn hurt_cam(l: &mc_core::entity::LivingBase, partial: f32) -> HurtCam {
-    let mut var3 = l.damaged_timer as f32 - partial;
-    let death_roll = (l.health <= 0.0).then(|| {
-        let var4 = l.death_ticks as f32 + partial;
+    hurt_cam_of(l.damaged_timer, l.damaged_time, l.damaged_swing_dir, l.health, l.death_ticks, partial)
+}
+
+/// `applyHurtCam` from the fields it reads: `damagedTimer`, `damagedTime`, `damagedSwingDir`, the health and `deathTicks`.
+pub(super) fn hurt_cam_of(damaged_timer: i32, damaged_time: i32, swing_dir: f32, health: f32, death_ticks: i32, partial: f32) -> HurtCam {
+    let mut var3 = damaged_timer as f32 - partial;
+    let death_roll = (health <= 0.0).then(|| {
+        let var4 = death_ticks as f32 + partial;
         40.0 - 8000.0 / (var4 + 200.0)
     });
     // (`!(x < 0)`: true for NaN too, a hurt time of 0 divides 0 by 0 and the sine table reads index 0)
     let tilt = if !matches!(var3.partial_cmp(&0.0), Some(std::cmp::Ordering::Less)) {
-        var3 /= l.damaged_time as f32;
+        var3 /= damaged_time as f32;
         var3 = sin(var3 * var3 * var3 * var3 * std::f32::consts::PI);
-        Some((l.damaged_swing_dir, -var3 * 14.0))
+        Some((swing_dir, -var3 * 14.0))
     } else {
         None
     };
@@ -119,8 +124,12 @@ impl Game {
 
     /// `GameRenderer.applyHurtCam(tickDelta)`: the roll of a dying player and the tilt after a hit, away from where it came from.
     pub(super) fn apply_hurt_cam(&self, partial: f32) {
-        let Some(b) = self.body.as_ref() else { return };
-        let cam = hurt_cam(&b.living, partial);
+        let cam = match (self.body.as_ref(), self.scene_hand.and_then(|h| h.hurt)) {
+            (Some(b), _) => hurt_cam(&b.living, partial),
+            // a scene: the pinned fields of a living player
+            (None, Some((timer, time, dir))) => hurt_cam_of(timer, time, dir, 20.0, 0, partial),
+            (None, None) => return,
+        };
         unsafe {
             if let Some(roll) = cam.death_roll {
                 gl::Rotatef(roll, 0.0, 0.0, 1.0);
@@ -137,7 +146,8 @@ impl Game {
     /// player, the view from the pillow (turned to the bed's direction, the head's yaw and pitch reversed).
     pub(super) fn transform_camera(&self) {
         let sleeping = self.sleeping();
-        let mut var3 = self.body.as_ref().map_or(0.0, |b| if sleeping { b.base.eye_height - 1.62 } else { 0.0 });
+        // (a scene's sleeper has the eyes 0.2 up, as `trySleep` leaves it)
+        let mut var3 = if sleeping { self.body.as_ref().map_or(0.2, |b| b.base.eye_height) - 1.62 } else { 0.0 };
         unsafe {
             if sleeping {
                 var3 += 1.0;
@@ -160,7 +170,8 @@ impl Game {
     /// `GameRenderer.renderItemInHand(tickDelta)`: the depth cleared, the hand's own projection, the hurt tilt and the bobbing,
     /// the hand itself, then the screen effects.
     pub(super) fn render_item_in_hand(&mut self, ctx: &mut Ctx, partial: f32, fov: f32, far: f32) {
-        if self.body.is_none() {
+        // (a viewed scene has no body: only the screen effects, and the hand of a `hand=` scene)
+        if self.body.is_none() && self.world.is_some() {
             return;
         }
         let sleeping = self.sleeping();
@@ -179,7 +190,7 @@ impl Game {
         if ctx.options.view_bobbing {
             self.apply_view_bobbing(partial);
         }
-        if !sleeping && !self.hide_gui {
+        if !sleeping && (!self.hide_gui || self.scene_hand.is_some_and(|h| h.item.is_some())) {
             self.render_hand(ctx, partial);
         }
         unsafe { gl::PopMatrix() };
@@ -196,21 +207,30 @@ impl Game {
 
     /// `ItemInHandRenderer.renderHand(tickDelta)`.
     fn render_hand(&mut self, ctx: &mut Ctx, partial: f32) {
-        let Some(b) = self.body.as_ref() else { return };
         let stack = self.hand.item.clone();
-        let (last, cur) = (b.living.last_attack_animation_progress, b.living.attack_animation_progress);
-        let mut diff = cur - last;
-        if diff < 0.0 {
-            diff += 1.0;
-        }
-        // getAttackAnimationProgress(tickDelta)
-        let swing = last + diff * partial;
+        let (swing, use_timer, invisible, var4, yaw, eased_pitch, eased_yaw) = match (self.body.as_ref(), self.scene_hand.as_ref()) {
+            (Some(b), _) => {
+                let (last, cur) = (b.living.last_attack_animation_progress, b.living.attack_animation_progress);
+                let mut diff = cur - last;
+                if diff < 0.0 {
+                    diff += 1.0;
+                }
+                (
+                    // getAttackAnimationProgress(tickDelta)
+                    last + diff * partial,
+                    b.item_use_timer,
+                    b.base.invisible,
+                    self.last_pitch + (self.pitch - self.last_pitch) * partial,
+                    self.last_yaw + (self.yaw - self.last_yaw) * partial,
+                    self.last_eased_pitch + (self.eased_pitch - self.last_eased_pitch) * partial,
+                    self.last_eased_yaw + (self.eased_yaw - self.last_eased_yaw) * partial,
+                )
+            }
+            // a scene: the pinned swing, nothing in use, the angles still
+            (None, Some(h)) => (h.swing, h.use_timer, false, self.pitch, self.yaw, self.pitch, self.yaw),
+            (None, None) => return,
+        };
         let var2 = self.hand.last_height + (self.hand.height - self.hand.last_height) * partial;
-        let var4 = self.last_pitch + (self.pitch - self.last_pitch) * partial;
-        let yaw = self.last_yaw + (self.yaw - self.last_yaw) * partial;
-        let eased_pitch = self.last_eased_pitch + (self.eased_pitch - self.last_eased_pitch) * partial;
-        let eased_yaw = self.last_eased_yaw + (self.eased_yaw - self.last_eased_yaw) * partial;
-        let (use_timer, invisible) = (b.item_use_timer, b.base.invisible);
         let pi = std::f32::consts::PI;
         self.lightmap.enable();
         unsafe {
@@ -374,13 +394,14 @@ impl Game {
 
     /// `Entity.isOnFire()` of the body.
     fn body_on_fire(&self) -> bool {
-        self.body.as_ref().is_some_and(|b| !b.base.immune_to_fire && (b.base.on_fire_timer > 0 || b.base.fire_flag))
+        self.body.as_ref().map_or_else(|| self.scene_hand.is_some_and(|h| h.fire), |b| !b.base.immune_to_fire && (b.base.on_fire_timer > 0 || b.base.fire_flag))
     }
 
     /// `Entity.isInWall()` of the body (the client's `y` is the eyes; `getEyeHeight()` of a player is 0.12).
     pub(super) fn body_in_wall(&self) -> bool {
-        let Some(b) = self.body.as_ref() else { return false };
-        !b.living.sleeping && in_wall(b.base.width, self.pos, |x, y, z| self.solid_at(x, y, z))
+        // (a scene's player is the oracle's: 0.6 wide, no body to read)
+        let (width, sleeping) = self.body.as_ref().map_or((0.6, false), |b| (b.base.width, b.living.sleeping));
+        !sleeping && in_wall(width, self.pos, |x, y, z| self.solid_at(x, y, z))
     }
 
     /// `World.isSolidBlock(x, y, z)` of the loaded chunks.
@@ -421,6 +442,7 @@ impl Game {
                 self.render_in_wall_effect(ctx, id);
             }
         }
+        // (a viewed scene has no world to read the brightness from: no overlay there)
         if self.submerged_in_water() {
             self.render_in_water_effect(ctx);
         }
@@ -522,7 +544,7 @@ impl Game {
 
     /// The body is asleep in a bed.
     pub(super) fn sleeping(&self) -> bool {
-        self.body.as_ref().is_some_and(|b| b.living.sleeping)
+        self.body.as_ref().is_some_and(|b| b.living.sleeping) || self.scene_hand.is_some_and(|h| h.sleep.is_some())
     }
 }
 
