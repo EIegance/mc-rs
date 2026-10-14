@@ -1,0 +1,379 @@
+//! The particle system of the client: `ParticleManager` (`EffectRenderer`) with its four layers, and `WorldRenderer`'s
+//! `addParticle` factory (`tryAddParticle`: the particle names, the 16-block cull around the camera, the particles
+//! option). Layer 0 is the `particles.png` sheet, 1 the block atlas, 2 the items, 3 the lit ones drawn after the
+//! entities (`renderLit`). Each layer keeps at most 4000 particles (the oldest goes first).
+//!
+//! The tick and the render follow `ParticleManager.tick` / `render` / `renderLit`; the ways particles come about are in
+//! [`events`] (the world events and entity statuses the client gets) and [`display`] (`randomDisplayTick` of the
+//! blocks around the player, `handleBlockBreaking`, `handleBlockMining`).
+//!
+//! Unseeded in vanilla: the particle draws come from the manager's own `JavaRandom`, the world's Random is not drawn.
+
+pub mod display;
+pub mod events;
+pub mod fx;
+pub mod kinds;
+
+use crate::atlas::Atlas;
+use crate::render_world::Colormaps;
+use crate::Ctx;
+use fx::{LightFn, Particle, Surface, ViewVectors};
+use kinds::{Kind, PlayerView, Spawn};
+use mc_core::world::EntityEvent;
+use mc_core::world::World;
+use mc_jvm::JavaRandom;
+use render_gl::{gl, Tesselator};
+use std::collections::BTreeSet;
+
+/// `ParticleManager.add`: the most particles one layer keeps.
+pub const MAX_PER_LAYER: usize = 4000;
+
+/// The state the factory reads: the camera (the player's eye, `minecraft.camera`) and `options.particles` (0 all,
+/// 1 decreased, 2 minimal).
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    pub camera: (f64, f64, f64),
+    pub particles: i32,
+}
+
+pub struct ParticleManager {
+    layers: [Vec<Particle>; 4],
+    /// `ParticleManager.random`, and the draws of the particles' constructors and ticks.
+    rnd: JavaRandom,
+    pub settings: Settings,
+    /// The factory names that are not ported, each reported once.
+    reported: BTreeSet<String>,
+}
+
+impl ParticleManager {
+    pub fn new(seed: i64) -> Self {
+        Self {
+            layers: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            rnd: JavaRandom::new(seed),
+            settings: Settings { camera: (0.0, 0.0, 0.0), particles: 0 },
+            reported: BTreeSet::new(),
+        }
+    }
+
+    /// The number of particles in each layer (`getDebugInfo`).
+    pub fn counts(&self) -> [usize; 4] {
+        [self.layers[0].len(), self.layers[1].len(), self.layers[2].len(), self.layers[3].len()]
+    }
+
+    /// `ParticleManager.add(particle)`: into the layer of its kind, dropping the layer's oldest at the cap. Returns the
+    /// particle's place (layer, index) for the caller that sets its colour after the add.
+    pub fn add(&mut self, p: Particle) -> (usize, usize) {
+        let l = kinds::atlas_type(&p.kind);
+        if self.layers[l].len() >= MAX_PER_LAYER {
+            self.layers[l].remove(0);
+        }
+        self.layers[l].push(p);
+        (l, self.layers[l].len() - 1)
+    }
+
+    /// The particle at a place returned by [`ParticleManager::add`].
+    pub fn at_mut(&mut self, place: (usize, usize)) -> Option<&mut Particle> {
+        self.layers[place.0].get_mut(place.1)
+    }
+
+    /// `ParticleManager.tick()`: every particle of each layer ticks in order; the particles a tick adds (`addParticle`
+    /// from a tick) are ticked in the same pass when they land in the layer that is running, as the list grows.
+    pub fn tick(&mut self, world: &mut World, player: Option<PlayerView>) {
+        for l in 0..4 {
+            let mut i = 0;
+            while i < self.layers[l].len() {
+                let mut spawns: Vec<Spawn> = Vec::new();
+                kinds::tick(&mut self.layers[l][i], world, &self.rnd, &mut spawns, player);
+                for s in spawns {
+                    self.try_add(world, s.name, s.x, s.y, s.z, s.vx, s.vy, s.vz);
+                }
+                if self.layers[l][i].removed {
+                    self.layers[l].remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    /// `WorldRenderer.addParticle(type, x, y, z, vx, vy, vz)` (`tryAddParticle`): the particle of that name, if the
+    /// particles option and the camera's distance let it be made. Returns its place.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_add(&mut self, world: &mut World, name: &str, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Option<(usize, usize)> {
+        let mut particles = self.settings.particles;
+        if particles == 1 && self.rnd.next_int_bounded(3) == 0 {
+            particles = 2;
+        }
+        let cam = self.settings.camera;
+        let (dx, dy, dz) = (cam.0 - x, cam.1 - y, cam.2 - z);
+        // the explosions are made whatever the option and the distance
+        match name {
+            "hugeexplosion" => {
+                let p = kinds::huge_explosion(&self.rnd, x, y, z);
+                return Some(self.add(p));
+            }
+            "largeexplode" => {
+                let p = kinds::large_explosion(&self.rnd, x, y, z, vx);
+                return Some(self.add(p));
+            }
+            "fireworksSpark" => {
+                report_once(&mut self.reported, name);
+                return None;
+            }
+            _ => {}
+        }
+        if dx * dx + dy * dy + dz * dz > 16.0 * 16.0 {
+            return None;
+        }
+        if particles > 1 {
+            return None;
+        }
+        let r = &self.rnd;
+        let p: Option<Particle> = if name == "bubble" {
+            Some(kinds::water_bubble(r, x, y, z, vx, vy, vz))
+        } else if name == "suspended" {
+            Some(kinds::suspended(r, x, y, z, vx, vy, vz))
+        } else if name == "depthsuspend" || name == "townaura" {
+            Some(kinds::depth_suspend(r, x, y, z, vx, vy, vz))
+        } else if name == "crit" {
+            Some(kinds::crit(world, r, x, y, z, vx, vy, vz, 1.0))
+        } else if name == "magicCrit" {
+            let mut p = kinds::crit(world, r, x, y, z, vx, vy, vz, 1.0);
+            p.set_color(p.red * 0.3, p.green * 0.8, p.blue);
+            p.increment_sprite_row();
+            Some(p)
+        } else if name == "smoke" {
+            Some(kinds::smoke(r, x, y, z, vx, vy, vz, 1.0))
+        } else if name == "mobSpell" || name == "mobSpellAmbient" {
+            let mut p = kinds::spell(r, x, y, z, 0.0, 0.0, 0.0);
+            if name == "mobSpellAmbient" {
+                p.set_alpha(0.15);
+            }
+            p.set_color(vx as f32, vy as f32, vz as f32);
+            Some(p)
+        } else if name == "spell" {
+            Some(kinds::spell(r, x, y, z, vx, vy, vz))
+        } else if name == "instantSpell" {
+            let mut p = kinds::spell(r, x, y, z, vx, vy, vz);
+            p.kind = Kind::Spell { misc_tex_offset: 144 };
+            Some(p)
+        } else if name == "witchMagic" {
+            let mut p = kinds::spell(r, x, y, z, vx, vy, vz);
+            p.kind = Kind::Spell { misc_tex_offset: 144 };
+            let c = r.next_float() * 0.5 + 0.35;
+            p.set_color(1.0 * c, 0.0 * c, 1.0 * c);
+            Some(p)
+        } else if name == "note" {
+            Some(kinds::note(r, x, y, z, vx, vy, vz))
+        } else if name == "portal" {
+            Some(kinds::portal(r, x, y, z, vx, vy, vz))
+        } else if name == "enchantmenttable" {
+            Some(kinds::enchanting(r, x, y, z, vx, vy, vz))
+        } else if name == "explode" {
+            Some(kinds::explosion(r, x, y, z, vx, vy, vz))
+        } else if name == "flame" {
+            Some(kinds::flame(r, x, y, z, vx, vy, vz))
+        } else if name == "lava" {
+            Some(kinds::lava(r, x, y, z))
+        } else if name == "footstep" {
+            Some(kinds::footstep(r, x, y, z))
+        } else if name == "splash" {
+            Some(kinds::water_splash(r, x, y, z, vx, vy, vz))
+        } else if name == "largesmoke" {
+            Some(kinds::smoke(r, x, y, z, vx, vy, vz, 2.5))
+        } else if name == "cloud" {
+            Some(kinds::cloud(r, x, y, z, vx, vy, vz))
+        } else if name == "reddust" {
+            Some(kinds::redstone(r, x, y, z, 1.0, vx as f32, vy as f32, vz as f32))
+        } else if name == "snowballpoof" {
+            Some(kinds::item(r, x, y, z, 0.0, 0.0, 0.0, "snowball"))
+        } else if name == "dripWater" {
+            Some(kinds::liquid_drip(r, x, y, z, mc_core::block::Material::Water))
+        } else if name == "dripLava" {
+            Some(kinds::liquid_drip(r, x, y, z, mc_core::block::Material::Lava))
+        } else if name == "snowshovel" {
+            Some(kinds::snow_shovel(r, x, y, z, vx, vy, vz, 1.0))
+        } else if name == "slime" {
+            Some(kinds::item(r, x, y, z, 0.0, 0.0, 0.0, "slimeball"))
+        } else if name == "heart" {
+            Some(kinds::emotion(r, x, y, z, vx, vy, vz, 2.0))
+        } else if name == "angryVillager" {
+            let mut p = kinds::emotion(r, x, y + 0.5, z, vx, vy, vz, 2.0);
+            p.set_texture_coordinates(81);
+            p.set_color(1.0, 1.0, 1.0);
+            Some(p)
+        } else if name == "happyVillager" {
+            let mut p = kinds::depth_suspend(r, x, y, z, vx, vy, vz);
+            p.set_texture_coordinates(82);
+            p.set_color(1.0, 1.0, 1.0);
+            Some(p)
+        } else if let Some(rest) = name.strip_prefix("iconcrack_") {
+            // `iconcrack_<item id>[_<metadata>]`
+            let mut parts = rest.splitn(2, '_');
+            let id: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let meta: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let sprite = item_sprite(id, meta);
+            match sprite {
+                Some(s) => Some(kinds::item(r, x, y, z, vx, vy, vz, s)),
+                None => {
+                    report_once(&mut self.reported, name);
+                    None
+                }
+            }
+        } else if let Some(rest) = name.strip_prefix("tilecrack_") {
+            // `tilecrack_<block id>_<metadata>`: a block fragment; its colour is the block's map colour, which is not
+            // ported yet, so the fragment keeps the plain 0.6 tint
+            let mut parts = rest.splitn(2, '_');
+            let id: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let meta: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let sprite = crate::block_render_table::by_id(id).and_then(|b| b.sprite(0, meta));
+            report_once(&mut self.reported, "tilecrack colour (updateColor: map colour not ported)");
+            Some(kinds::block(r, x, y, z, vx, vy, vz, sprite))
+        } else {
+            None
+        };
+        p.map(|p| self.add(p))
+    }
+
+    /// `ParticleManager.render(camera, tickDelta)`: the layers 0 to 2, each as one batch with its texture (the items one
+    /// particle at a time, each binding its own image). `light` gives the packed light and brightness of a cell.
+    pub fn render(&mut self, ctx: &mut Ctx, atlas: &Atlas, atlas_tex: u32, tick: f32, view: ViewVectors, light: &LightFn) {
+        let cam = self.settings.camera;
+        for l in 0..3 {
+            if self.layers[l].is_empty() {
+                continue;
+            }
+            match l {
+                0 => ctx.bind("textures/particle/particles.png"),
+                1 => unsafe { gl::BindTexture(gl::TEXTURE_2D, atlas_tex) },
+                _ => {}
+            }
+            unsafe {
+                gl::Color4f(1.0, 1.0, 1.0, 1.0);
+                gl::DepthMask(gl::FALSE);
+                gl::Enable(gl::BLEND);
+                gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+                gl::AlphaFunc(gl::GREATER, 0.003_921_569);
+            }
+            if l == 2 {
+                for i in 0..self.layers[2].len() {
+                    let name = match &self.layers[2][i].surface {
+                        Surface::Item(name) => name.clone(),
+                        _ => continue,
+                    };
+                    ctx.bind_sprite(1, Some(&name));
+                    let p = &mut self.layers[2][i];
+                    let b = kinds::light_level(p, tick, light);
+                    let t = &mut ctx.tess;
+                    t.begin();
+                    t.brightness(b);
+                    kinds::render(p, t, atlas, tick, view, cam, light);
+                    t.end();
+                }
+            } else {
+                let t: &mut Tesselator = &mut ctx.tess;
+                t.begin();
+                for p in self.layers[l].iter_mut() {
+                    let b = kinds::light_level(p, tick, light);
+                    t.brightness(b);
+                    kinds::render(p, t, atlas, tick, view, cam, light);
+                }
+                t.end();
+            }
+            unsafe {
+                gl::Disable(gl::BLEND);
+                gl::DepthMask(gl::TRUE);
+                gl::AlphaFunc(gl::GREATER, 0.1);
+            }
+        }
+    }
+
+    /// `ParticleManager.renderLit`: layer 3 (the explosions, the footsteps), each particle with its own batch; the
+    /// caller has the light map enabled.
+    pub fn render_lit(&mut self, ctx: &mut Ctx, atlas: &Atlas, tick: f32, view: ViewVectors, light: &LightFn) {
+        let cam = self.settings.camera;
+        for i in 0..self.layers[3].len() {
+            if let Surface::Own(path) = self.layers[3][i].surface {
+                ctx.bind(path);
+            }
+            let p = &mut self.layers[3][i];
+            let b = kinds::light_level(p, tick, light);
+            let t = &mut ctx.tess;
+            t.brightness(b);
+            kinds::render(p, t, atlas, tick, view, cam, light);
+        }
+    }
+}
+
+/// The items' sprite names for the particles of `iconcrack_<id>[_<meta>]` (`Item.getSprite(meta)`): the names of the
+/// items this port makes particles for. None: not a known item (the particle is not made).
+pub fn item_sprite(id: i32, _meta: i32) -> Option<&'static str> {
+    Some(match id {
+        332 => "snowball",
+        344 => "egg",
+        368 => "eyeOfEnder",
+        341 => "slimeball",
+        _ => return None,
+    })
+}
+
+/// Reports a factory name that is not ported (once per name): the particle is not drawn.
+fn report_once(reported: &mut BTreeSet<String>, name: &str) {
+    if reported.insert(name.to_string()) {
+        eprintln!("particle {name}: not ported, not drawn");
+    }
+}
+
+impl Default for ParticleManager {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+/// `Minecraft.tick`'s particle part for the sandbox's world `w` (after its tick): the events the world made this tick
+/// (`log_changes` is on while the client ticks it), the random displays of the player's cell, then the particles' ticks.
+pub fn client_tick(pm: &mut ParticleManager, w: &mut World, colors: &Colormaps, camera: (f64, f64, f64), body: Option<PlayerView>) {
+    pm.settings.camera = camera;
+    pm.drain_events(w, colors);
+    let (px, py, pz) = (camera.0.floor() as i32, camera.1.floor() as i32, camera.2.floor() as i32);
+    pm.random_display_ticks(w, px, py, pz);
+    pm.tick(w, body);
+}
+
+impl ParticleManager {
+    /// The world's events of the tick that the particles show (`EntityEvent`s the client takes from `World`): the world
+    /// events, the explosions, the entity statuses and the note block's pitch. The others make none here.
+    pub fn drain_events(&mut self, w: &mut World, colors: &Colormaps) {
+        let events = std::mem::take(&mut w.entity_events);
+        w.entity_add_log.clear();
+        w.changed_blocks.clear();
+        for ev in events {
+            match ev {
+                EntityEvent::WorldEvent { event, x, y, z, data, .. } => self.world_event(w, colors, event, x, y, z, data),
+                EntityEvent::Explosion => {
+                    if let Some(rec) = w.explosions.pop_front() {
+                        self.explosion(w, &rec);
+                    }
+                }
+                EntityEvent::Status { entity, status } => {
+                    let target = w.entity_map.values().find(|e| e.base().network_id == entity).map(|e| {
+                        let b = e.base();
+                        (b.x, b.y, b.z, b.width, b.height)
+                    });
+                    if let Some((x, y, z, width, height)) = target {
+                        if !self.entity_status(w, status, x, y, z, width, height) && status != 2 {
+                            report_once(&mut self.reported, &format!("entity status {status}"));
+                        }
+                    }
+                }
+                EntityEvent::BlockEvent { x, y, z, block, kind, data } => {
+                    // NoteBlock.onBlockEvent: the note's pitch as the particle's x velocity
+                    if block == 25 && kind == 0 {
+                        self.try_add(w, "note", x as f64 + 0.5, y as f64 + 1.2, z as f64 + 0.5, data as f64 / 24.0, 0.0, 0.0);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
