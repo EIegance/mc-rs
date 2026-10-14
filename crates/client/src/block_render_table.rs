@@ -714,9 +714,35 @@ static BLOCKS: &[(i32, BlockRender)] = &[
     (173, BlockRender { render_type: 0, render_layer: 0, is_cube: true, solid_render: true, shape: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], sprites: [[243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243], [243, 243, 243, 243, 243, 243]] }),
 ];
 
-/// The entry of a block id, if the original registers one.
+/// The entry of a block id, if the original registers one (through an id-indexed table: the meshing asks per block).
 pub fn by_id(id: i32) -> Option<&'static BlockRender> {
+    static INDEX: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
+    let index = INDEX.get_or_init(|| {
+        let mut v = vec![u16::MAX; 4096];
+        for (k, (i, _)) in BLOCKS.iter().enumerate() {
+            v[*i as usize] = k as u16;
+        }
+        v
+    });
+    match index.get(usize::try_from(id).ok()?) {
+        Some(&k) if k != u16::MAX => Some(&BLOCKS[k as usize].1),
+        _ => None,
+    }
+}
+
+/// The sorted-table search `by_id` replaces (for the equivalence test).
+#[cfg(test)]
+pub fn by_id_searched(id: i32) -> Option<&'static BlockRender> {
     BLOCKS.binary_search_by_key(&id, |(i, _)| *i).ok().map(|k| &BLOCKS[k].1)
+}
+
+#[cfg(test)]
+#[test]
+fn by_id_is_the_sorted_search() {
+    assert!(BLOCKS.windows(2).all(|w| w[0].0 < w[1].0), "ids sorted and unique");
+    for id in -5000..9000 {
+        assert_eq!(by_id(id).map(|b| b as *const BlockRender), by_id_searched(id).map(|b| b as *const BlockRender), "{id}");
+    }
 }
 
 impl BlockRender {

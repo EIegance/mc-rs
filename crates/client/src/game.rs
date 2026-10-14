@@ -55,8 +55,9 @@ fn reach(creative: bool) -> f64 {
 }
 /// Chunks around the camera that are kept loaded (generated on demand, two per tick).
 const VIEW_CHUNKS: i32 = 8;
-/// Milliseconds per tick spent re-meshing changed sections.
-const MESH_BUDGET_MS: u128 = 12;
+/// The performance layer's group budget for a frame without a time limit (frame rate "max": vanilla makes one
+/// `compileChunks` call; the layer merges up to this many milliseconds of calls into it).
+const MESH_GROUP_MS: f64 = 4.0;
 
 /// The performance layer's meshing scheduler (PERF.md, round 3): how many `compileChunks` calls `compile_dirty` merges
 /// into one parallel group. It tracks the measured wall time per call (an exponential average over groups, kept across
@@ -277,6 +278,8 @@ pub struct Game {
     /// `InputClientPlayerEntity.portalTime` / `lastPortalTime`: the purple overlay and the wobble of the camera.
     portal_time: f32,
     last_portal_time: f32,
+    /// `GameRenderer.lastWorldRenderTime`: when the last frame's world render ended (the next frame's chunk compile limit).
+    last_world_render: Option<std::time::Instant>,
     /// The game is on a server (D179): the connection and its state; the world is then the chunks the server sent.
     remote: Option<Box<remote::RemoteGame>>,
     /// The client's particles (`ParticleManager`, D178): the layers, the block displays and the events' particles.
@@ -376,6 +379,16 @@ impl Game {
             None => notes.push("View only: this world cannot be simulated yet.".into()),
         }
         let colors = w.colors.unwrap_or_else(|| Arc::new(Colormaps::load(&mut ctx.res)));
+        // a live world starts with every render chunk dirty (`WorldRenderer.setWorld` -> `reload()`): the sections are
+        // compiled frame by frame as vanilla's are (`world_load` meshes everything up front only for a viewed world)
+        let mut mesh = MeshQueue::new(render_world::chunk_count(ctx.options.view_distance));
+        if let Some(wd) = world.as_ref() {
+            for &(x, z) in wd.chunk_map().keys() {
+                for sy in 0..16 {
+                    mesh.mark_section((x, sy, z));
+                }
+            }
+        }
         Self {
             name: w.name,
             local_name: ctx.local.name.clone(),
@@ -420,7 +433,7 @@ impl Game {
             list_playing: false,
             target: None,
             message: None,
-            mesh: MeshQueue::new(render_world::chunk_count(ctx.options.view_distance)),
+            mesh,
             mesh_hashes: None,
             known,
             paused: false,
@@ -462,6 +475,7 @@ impl Game {
             particles: crate::particles::ParticleManager::new(crate::clock_seed()),
             scene_anchor: None,
             scene_mark: None,
+            last_world_render: None,
             remote: None,
         }
     }
@@ -1189,7 +1203,7 @@ impl Game {
     /// Re-meshes everything that changed now (the scripts' screenshots must not wait for the time budget).
     fn remesh_now(&mut self) {
         self.collect_dirty();
-        self.compile_dirty(true);
+        self.compile_dirty(true, None);
     }
 
     /// `MC_SANDBOX_MINE=1`: survival mining by script, for screenshots. A clear spot is made at tick 20; at tick 60
@@ -1973,12 +1987,32 @@ impl Game {
         }
     }
 
-    /// `WorldRenderer.notifyBlockChanged` / `notifyLightChanged` for what the world logged since the last call, then
-    /// `GameRenderer`'s `updatechunks` step: `compileChunks` until the time budget is used up or nothing is dirty.
+    /// `WorldRenderer.notifyBlockChanged` / `notifyLightChanged` for what the world logged in the tick. The sections are
+    /// compiled per frame, in `render_world` (`update_chunks`), as vanilla's `GameRenderer.renderWorld` does.
     fn remesh(&mut self) {
-        crate::frame_log::span("remesh", || {
+        crate::frame_log::span("remesh", || self.collect_dirty());
+    }
+
+    /// `GameRenderer.renderWorld`'s `updatechunks` step, once per frame after `cullChunks`:
+    /// `while (!compileChunks(camera, false) && renderTimeLimit != 0) { if the time left is < 0 or > 1 s: break }`.
+    /// `renderTimeLimit` is 0 with the frame rate at "max" (`fpsLimit` 0: one call a frame), otherwise the end of the
+    /// previous frame's world render plus `1e9 / getTargetFrameRate(fpsLimit)` ns.
+    fn update_chunks(&mut self, fps_limit: i32) {
+        // (`GameRenderer.getTargetFrameRate`: 200, 120 for 1 (balanced), 35 for 2 (power saver))
+        let target = match fps_limit {
+            1 => 120,
+            2 => 35,
+            _ => 200,
+        };
+        let deadline = if fps_limit == 0 {
+            None
+        } else {
+            // `lastWorldRenderTime` is 0 before the first world frame: the limit has passed, one call
+            Some(self.last_world_render.map_or_else(std::time::Instant::now, |t| t + std::time::Duration::from_nanos(1_000_000_000 / target)))
+        };
+        crate::frame_log::span("updatechunks", || {
             self.collect_dirty();
-            self.compile_dirty(false);
+            self.compile_dirty(false, deadline);
         });
     }
 
@@ -2069,25 +2103,29 @@ impl Game {
     }
 
     /// Compiles what `MeshQueue::take_next` picks; `all` goes on until the queue is empty (the scripts' screenshots must not
-    /// wait for the time budget), otherwise until `MESH_BUDGET_MS` is used (`renderTimeLimit`, at least one call).
-    fn compile_dirty(&mut self, all: bool) {
+    /// wait for the time budget), otherwise one `compileChunks` call, then more while the queue is not done and
+    /// `deadline` (`renderTimeLimit`) is less than a second ahead and not passed.
+    fn compile_dirty(&mut self, all: bool, deadline: Option<std::time::Instant>) {
         if self.mesh.is_empty() || self.world.is_none() {
             return;
         }
-        let start = std::time::Instant::now();
         // the performance layer (feature perf-layer): the picks of several `compileChunks` calls at once, compiled side
         // by side and uploaded in the calls' order (the picks do not depend on the compiles: `take_next` reads the dirty
-        // list, the visibility and the distances). The budget is checked after the group instead of after each call,
-        // so a frame may get more sections ready than inline (documented in PERF.md, round 2).
+        // list, the visibility and the distances). The time limit is checked after the group instead of after each call,
+        // so a frame may get more sections ready than vanilla (documented in PERF.md, round 2).
         #[cfg(feature = "perf-layer")]
         let max_group = if mc_core::perf::config().enabled { mc_core::perf::config().workers.max(2) } else { 1 };
         #[cfg(not(feature = "perf-layer"))]
         let max_group = 1;
+        let remaining_ms = |d: Option<std::time::Instant>| match d {
+            Some(d) => d.saturating_duration_since(std::time::Instant::now()).as_secs_f64() * 1000.0,
+            None => MESH_GROUP_MS,
+        };
         loop {
             // the load-aware scheduler (perf-layer, PERF.md round 3): how many `compileChunks` calls to merge, from the
             // measured wall time of a call (including the other cores being busy), so that a group fits what is left
-            // of the frame's budget instead of always being `workers` calls long
-            let group = if all { max_group } else { mesh_sched::group_for(MESH_BUDGET_MS as f64 - start.elapsed().as_secs_f64() * 1000.0, max_group) };
+            // of the frame's time limit instead of always being `workers` calls long
+            let group = if all { max_group } else { mesh_sched::group_for(remaining_ms(deadline), max_group) };
             let (mut take, mut done) = self.mesh.take_next(self.pos, false);
             let mut calls = 1;
             for _ in 1..group {
@@ -2126,7 +2164,16 @@ impl Game {
                 }
                 mesh_sched::observe(calls, started.elapsed().as_secs_f64() * 1000.0);
             }
-            if done || (!all && start.elapsed().as_millis() >= MESH_BUDGET_MS) {
+            if done {
+                break;
+            }
+            if all {
+                continue;
+            }
+            // `renderTimeLimit != 0`, then `var15 = renderTimeLimit - System.nanoTime(); if (var15 < 0 || var15 > 1e9) break`
+            let Some(d) = deadline else { break };
+            let now = std::time::Instant::now();
+            if now >= d || d - now > std::time::Duration::from_secs(1) {
                 break;
             }
         }
@@ -3241,6 +3288,7 @@ impl Game {
         // "culling": `Frustum.getInstance()` and `WorldRenderer.cullChunks` (the compile order reads the flags)
         let frustum = crate::frame_log::span("cull", || self.cull_chunks(cam));
         self.count_render(cam, &frustum);
+        self.update_chunks(ctx.options.fps_limit);
         if cam.1 < 128.0 {
             self.render_clouds(ctx, cam, partial);
         }
@@ -3373,6 +3421,7 @@ impl Game {
             self.render_clouds(ctx, cam, partial);
         }
         self.render_item_in_hand(ctx, partial, hand_fov, far as f32);
+        self.last_world_render = Some(std::time::Instant::now());
     }
 
     /// `Minecraft.handleMouseDown`: the block being hit sends its chip particles (`ParticleManager.handleBlockMining`).

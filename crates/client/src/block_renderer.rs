@@ -17,7 +17,23 @@ use mc_core::biome::Biome;
 use mc_core::block::{self, Material};
 use mc_core::chunk::Chunk;
 use render_gl::Tesselator;
-use std::collections::HashMap;
+/// The bounds each `Block` object holds (`Block.minX` ...), by block id: a small map searched linearly (a section
+/// meets a few dozen ids; the lookups happen per block, where hashing cost more than the search).
+#[derive(Default)]
+struct ShapeMap(Vec<(i32, [f64; 6])>);
+
+impl ShapeMap {
+    fn get(&self, id: &i32) -> Option<&[f64; 6]> {
+        self.0.iter().find(|e| e.0 == *id).map(|e| &e.1)
+    }
+
+    fn insert(&mut self, id: i32, shape: [f64; 6]) {
+        match self.0.iter_mut().find(|e| e.0 == id) {
+            Some(e) => e.1 = shape,
+            None => self.0.push((id, shape)),
+        }
+    }
+}
 
 mod generated;
 mod special;
@@ -206,7 +222,7 @@ pub struct BlockRenderer<'a, V: BlockView> {
     max_ambient_occlusion: bool,
     /// The bounds of each `Block` object (`Block.minX` ...): `updateShape` and the piston's `setShapeForRendering`
     /// write them, `Block.shouldRenderFace` reads them; separate from the renderer's own `minX` ... after `prepare`.
-    block_shapes: HashMap<i32, [f64; 6]>,
+    block_shapes: ShapeMap,
     /// `AnvilBlock.currentRenderPart`.
     anvil_part: i32,
     north_face_rotation: i32,
@@ -250,7 +266,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             min_z: 0.0,
             max_z: 1.0,
             max_ambient_occlusion: false,
-            block_shapes: HashMap::new(),
+            block_shapes: ShapeMap::default(),
             anvil_part: 0,
             north_face_rotation: 0,
             south_face_rotation: 0,
@@ -2735,3 +2751,4 @@ pub fn height_loss(mut state: i32) -> f32 {
     }
     (state + 1) as f32 / 9.0
 }
+
