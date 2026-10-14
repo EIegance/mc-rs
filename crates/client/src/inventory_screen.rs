@@ -63,11 +63,13 @@ pub fn player_slot_inventory(i: usize) -> u8 {
 pub struct InventoryScreen {
     st: ContainerState,
     player: SharedPlayer,
+    /// `PlayerInventoryScreen.hasStatusEffect`: the panel moves right and the effects are listed on its left.
+    has_effects: bool,
 }
 
 impl InventoryScreen {
     pub fn new(player: SharedPlayer) -> Self {
-        Self { st: ContainerState::new(), player }
+        Self { st: ContainerState::new(), player, has_effects: false }
     }
 }
 
@@ -130,13 +132,18 @@ impl Container for InventoryScreen {
 
 impl Screen for InventoryScreen {
     fn init(&mut self, _ctx: &mut Ctx, width: i32, height: i32) {
-        // PlayerInventoryScreen.init: no status effects in the sandbox
         self.st.init(width, height);
+        // PlayerInventoryScreen.init: with status effects the panel moves right
+        self.has_effects = shift_for_effects(&mut self.st, &self.player.borrow().effects);
     }
 
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, delta: f32) {
         render_background(ctx, self.st.width, self.st.height);
         self.render_container(ctx, mouse_x, mouse_y, delta);
+        if self.has_effects {
+            let effects = self.player.borrow().effects.clone();
+            draw_status_effects(ctx, &self.st, &effects);
+        }
     }
 
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
@@ -168,5 +175,117 @@ impl Screen for InventoryScreen {
     /// `InventoryMenuScreen.removed()` after `player.closeMenu()`.
     fn removed(&mut self) {
         self.player.borrow_mut().close_menu();
+    }
+}
+
+/// `PlayerInventoryScreen.init`'s part: with status effects `x = 160 + (width - backgroundWidth - 200) / 2`. True when it moved.
+pub fn shift_for_effects(st: &mut ContainerState, effects: &[(i32, i32, i32)]) -> bool {
+    if effects.is_empty() {
+        return false;
+    }
+    st.x = 160 + (st.width - st.background_width - 200) / 2;
+    true
+}
+
+/// `StatusEffect` icon index (`setIcon(column, row)`: column + row * 8) and translation key of an effect id; the instant effects
+/// have no icon.
+pub fn effect_info(id: i32) -> Option<(&'static str, Option<i32>)> {
+    Some(match id {
+        1 => ("potion.moveSpeed", Some(0)),
+        2 => ("potion.moveSlowdown", Some(1)),
+        3 => ("potion.digSpeed", Some(2)),
+        4 => ("potion.digSlowDown", Some(3)),
+        5 => ("potion.damageBoost", Some(4)),
+        6 => ("potion.heal", None),
+        7 => ("potion.harm", None),
+        8 => ("potion.jump", Some(10)),
+        9 => ("potion.confusion", Some(11)),
+        10 => ("potion.regeneration", Some(7)),
+        11 => ("potion.resistance", Some(14)),
+        12 => ("potion.fireResistance", Some(15)),
+        13 => ("potion.waterBreathing", Some(16)),
+        14 => ("potion.invisibility", Some(8)),
+        15 => ("potion.blindness", Some(13)),
+        16 => ("potion.nightVision", Some(12)),
+        17 => ("potion.hunger", Some(9)),
+        18 => ("potion.weakness", Some(5)),
+        19 => ("potion.poison", Some(6)),
+        20 => ("potion.wither", Some(17)),
+        21 => ("potion.healthBoost", Some(18)),
+        22 => ("potion.absorption", Some(18)),
+        23 => ("potion.saturation", None),
+        _ => return None,
+    })
+}
+
+/// `StringUtils.getDurationString(ticks)`: minutes and seconds.
+pub fn duration_string(ticks: i32) -> String {
+    let mut sec = ticks / 20;
+    let min = sec / 60;
+    sec %= 60;
+    if sec < 10 {
+        format!("{min}:0{sec}")
+    } else {
+        format!("{min}:{sec}")
+    }
+}
+
+/// `PlayerInventoryScreen.drawStatusEffects()`: a 140 x 32 plate per effect left of the panel with its icon, name (II, III, IV for
+/// the amplifiers 1 to 3) and the time left, `33` apart (`132 / (n - 1)` with more than five).
+pub fn draw_status_effects(ctx: &mut Ctx, st: &ContainerState, effects: &[(i32, i32, i32)]) {
+    if effects.is_empty() {
+        return;
+    }
+    let x = st.x - 124;
+    let mut y = st.y;
+    unsafe {
+        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        gl::Disable(gl::LIGHTING);
+    }
+    let mut step = 33;
+    if effects.len() > 5 {
+        step = 132 / (effects.len() as i32 - 1);
+    }
+    for &(id, amplifier, duration) in effects {
+        let Some((key, icon)) = effect_info(id) else { continue };
+        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+        ctx.bind("textures/gui/container/inventory.png");
+        crate::gui::draw_texture(&mut ctx.tess, st.draw_offset, x, y, 0, 166, 140, 32);
+        if let Some(i) = icon {
+            crate::gui::draw_texture(&mut ctx.tess, st.draw_offset, x + 6, y + 7, i % 8 * 18, 198 + i / 8 * 18, 18, 18);
+        }
+        let mut name = ctx.lang.translate(key);
+        match amplifier {
+            1 => name.push_str(" II"),
+            2 => name.push_str(" III"),
+            3 => name.push_str(" IV"),
+            _ => {}
+        }
+        ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &name, x + 10 + 18, y + 6, 16777215);
+        ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &duration_string(duration), x + 10 + 18, y + 6 + 10, 8355711);
+        y += step;
+    }
+}
+
+#[cfg(test)]
+mod effect_tests {
+    use super::*;
+
+    /// `StringUtils.getDurationString`: m:ss with the seconds padded.
+    #[test]
+    fn durations() {
+        assert_eq!(duration_string(0), "0:00");
+        assert_eq!(duration_string(20 * 9 + 19), "0:09");
+        assert_eq!(duration_string(20 * 75), "1:15");
+        assert_eq!(duration_string(3600 * 20), "60:00");
+    }
+
+    /// Speed is the first icon, regeneration the last of the first row, the instant effects have none.
+    #[test]
+    fn icons() {
+        assert_eq!(effect_info(1), Some(("potion.moveSpeed", Some(0))));
+        assert_eq!(effect_info(10), Some(("potion.regeneration", Some(7))));
+        assert_eq!(effect_info(6).map(|e| e.1), Some(None));
+        assert_eq!(effect_info(99), None);
     }
 }

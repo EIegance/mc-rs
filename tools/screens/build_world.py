@@ -587,7 +587,25 @@ def world_ents_torch():
     return w
 
 
-WORLDS = {"blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8))}
+def world_water():
+    """D176: a pool of still water, 3 blocks deep (the view from under it: the underwater overlay, fog and field of view)."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    w.fill(6, 4, 2, 26, 6, 22, 9)
+    return w
+
+
+def world_bed():
+    """D176: a bed (foot at z 8, head at z 9: facing 0) with a wall behind it, for the view from the pillow."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    w.set(16, 4, 8, 26, 0)
+    w.set(16, 4, 9, 26, 8)
+    w.fill(12, 4, 14, 20, 7, 14, 1)
+    return w
+
+
+WORLDS = {"bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8))}
 
 
 def main():

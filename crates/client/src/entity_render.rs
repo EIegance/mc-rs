@@ -158,6 +158,47 @@ pub struct PlayerLook {
     /// `walkDistance` (interpolated). The port keeps no `lastWalkDistance`, so the two ends are equal (a small
     /// difference in the cape's swing while walking; see the report).
     pub walk: f32,
+    /// A player asleep in a bed (`PlayerRenderer.applyTranslation / applyRotation`).
+    pub sleeping: Option<SleepPose>,
+}
+
+/// What `PlayerRenderer` reads of a sleeping player: `getSleepingCameraAngle()` (the bed's direction) and the offset
+/// `setSleepingCameraOffset(facing)` stored when the bed was entered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SleepPose {
+    pub angle: f32,
+    pub offset: (f32, f32, f32),
+}
+
+/// The pose of a player asleep at `sleeping_pos`: its bed block's facing (`metadata & 3`) gives both numbers.
+pub fn sleep_pose(facing: Option<i32>) -> SleepPose {
+    // getSleepingCameraAngle
+    let angle = match facing {
+        Some(0) => 90.0,
+        Some(1) => 0.0,
+        Some(2) => 270.0,
+        Some(3) => 180.0,
+        _ => 0.0,
+    };
+    // setSleepingCameraOffset
+    let offset = match facing {
+        Some(0) => (0.0, 0.0, -1.8),
+        Some(1) => (1.8, 0.0, 0.0),
+        Some(2) => (0.0, 0.0, 1.8),
+        Some(3) => (-1.8, 0.0, 0.0),
+        _ => (0.0, 0.0, 0.0),
+    };
+    SleepPose { angle, offset }
+}
+
+thread_local! {
+    /// The entity being drawn is the camera's own (a sleeping player seen from its pillow): `shouldRenderNameTag` refuses it.
+    static CAMERA_ENTITY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The next `render_entity` is of the camera entity (no name tag).
+pub fn set_camera_entity(on: bool) {
+    CAMERA_ENTITY.with(|c| c.set(on));
 }
 
 /// The texture of a player: the profile's skin for the player with the profile's name, Steve for everyone else.
@@ -330,6 +371,8 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                 MobKind::Blaze => (Kind::Blaze, false),
                 MobKind::EnderDragon => {
                     if let Some(state) = m.living.dragon.as_deref() {
+                        // `EnderDragonRenderer.render`: `BossBar.update(dragon, false)`
+                        boss_bar_update(m.living.health / m.living.max_health);
                         let crystal = state.connected_crystal.and_then(|c| (v.crystal)(c));
                         crate::vehicle_render::render_dragon(ctx, &crate::vehicle_render::DragonView { base: &m.base, living: &m.living, state, crystal }, d, v);
                     }
@@ -431,9 +474,11 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                 cape_offset: (cape_now.0 - p.0, cape_now.1 - p.1, cape_now.2 - p.2),
                 bob: lerp_f(pl.last_bob, pl.bob, t),
                 walk: lerp_f(pl.base.walk_distance, pl.base.walk_distance, t),
+                // (`isAlive() && isSleeping()`; the bed is read where the player lies)
+                sleeping: (pl.living.sleeping && pl.living.health > 0.0).then(|| sleep_pose(pl.sleeping_pos.map(|(x, y, z)| (v.block)(x, y, z).1 & 3))),
             });
             let eq = player_equip(pl);
-            NAME.with(|n| *n.borrow_mut() = Some(NameInfo { name: pl.name.clone(), show: true, hides_cape: pl.player_flags & 2 != 0, player: true }));
+            NAME.with(|n| *n.borrow_mut() = Some(NameInfo { name: pl.name.clone(), show: !CAMERA_ENTITY.with(|c| c.get()), hides_cape: pl.player_flags & 2 != 0, player: true }));
             render_living(ctx, Kind::Player, &pl.base, &pl.living, false, d, v, bright, &eq);
             ctx.look = None;
         }
@@ -527,6 +572,29 @@ fn post_render(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
     if is_on_fire(e) {
         render_on_fire(ctx, e, d, v);
     }
+}
+
+thread_local! {
+    /// `BossBar.health` and `BossBar.timer` (the static fields a boss' renderer sets, `GameGui.renderBossBars` reads).
+    static BOSS_BAR: std::cell::Cell<(f32, i32)> = const { std::cell::Cell::new((0.0, 0)) };
+}
+
+/// `BossBar.update(boss, modifiesSkyColor)`: the health fraction and a timer of 100 (the name is the dragon's).
+pub fn boss_bar_update(health: f32) {
+    BOSS_BAR.with(|b| b.set((health, 100)));
+}
+
+/// `GameGui.renderBossBars`' `BossBar.timer--`: the bar to draw (the health fraction), while the timer is above 0.
+pub fn boss_bar_tick() -> Option<f32> {
+    BOSS_BAR.with(|b| {
+        let (h, t) = b.get();
+        if t > 0 {
+            b.set((h, t - 1));
+            Some(h)
+        } else {
+            None
+        }
+    })
 }
 
 /// `Entity.isOnFire()` (a blaze's is its fire flag, a magma cube's is false).
@@ -1330,8 +1398,10 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         }
     }
     let pitch = l.last_pitch + (l.pitch - l.last_pitch) * t;
-    // applyTranslation
-    unsafe { gl::Translatef(d.0 as f32, dy as f32, d.2 as f32) };
+    // applyTranslation (`PlayerRenderer`: a sleeping player is moved by the camera offset of its bed)
+    let sleep = if matches!(k, Kind::Player) { ctx.look.and_then(|l| l.sleeping) } else { None };
+    let so = sleep.map_or((0.0f32, 0.0f32, 0.0f32), |s| s.offset);
+    unsafe { gl::Translatef((d.0 + so.0 as f64) as f32, (dy + so.1 as f64) as f32, (d.2 + so.2 as f64) as f32) };
     let ticks = base.ticks as f32 + t;
     let bob = match k {
         Kind::Chicken { bob } => bob,
@@ -1342,6 +1412,12 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     };
     // applyRotation
     unsafe {
+        if let Some(sleep) = sleep {
+            // PlayerRenderer.applyRotation: along the bed, lying on its back
+            gl::Rotatef(sleep.angle, 0.0, 1.0, 0.0);
+            gl::Rotatef(k.death_yaw(), 0.0, 0.0, 1.0);
+            gl::Rotatef(270.0, 0.0, 1.0, 0.0);
+        } else {
         match k {
             Kind::Squid { pitch, roll, .. } => {
                 gl::Translatef(0.0, 0.5, 0.0);
@@ -1395,6 +1471,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                     }
                 }
             }
+        }
         }
         gl::Enable(RESCALE_NORMAL);
         gl::Scalef(-1.0, -1.0, 1.0);

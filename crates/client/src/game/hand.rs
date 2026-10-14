@@ -1,0 +1,646 @@
+//! The first-person view of the body (D176): `GameRenderer.renderItemInHand` with `ItemInHandRenderer.renderHand` for every item
+//! (a block as the 3D block, a flat item with the 1/16 extrusion, the empty hand's arm, a filled map in both hands), the swing and
+//! equip animations, eating / drinking, the bow drawn, a sword blocking; `applyHurtCam`; `renderScreenEffects` (on fire, in a wall,
+//! under water); and the body's `swingArm`.
+
+use super::*;
+use crate::equipment_render::{item_in_hand, wielded};
+use mc_core::math_helper::{cos, sin};
+
+/// `UseAction` of an item (`getUseAction`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum UseAction {
+    None,
+    Eat,
+    Drink,
+    Block,
+    Bow,
+}
+
+/// `ItemStack.getUseAction()`: food eats; the milk bucket and every potion drink; swords block; the bow draws.
+pub(super) fn use_action(stack: &ItemStack) -> UseAction {
+    if mc_core::world::mining::food(stack.id).is_some() {
+        return UseAction::Eat;
+    }
+    match stack.id {
+        335 | 373 => UseAction::Drink,
+        267 | 268 | 272 | 276 | 283 => UseAction::Block,
+        261 => UseAction::Bow,
+        _ => UseAction::None,
+    }
+}
+
+/// `ItemStack.getUseDuration()`: 32 for food, milk and potions, 72000 for the bow and the swords, else 0.
+pub(super) fn use_duration(stack: &ItemStack) -> i32 {
+    match use_action(stack) {
+        UseAction::Eat | UseAction::Drink => 32,
+        UseAction::Block | UseAction::Bow => 72000,
+        UseAction::None => 0,
+    }
+}
+
+/// `MathHelper.sqrt(float)`.
+fn sqrt(x: f32) -> f32 {
+    (x as f64).sqrt() as f32
+}
+
+/// `LivingEntity.swingArm()`: a swing starts unless one is past its first half.
+pub(super) fn start_swing(b: &mut PlayerEntity) {
+    if !b.arm_swinging || b.arm_swinging_ticks >= b.living.arm_swing_duration() / 2 || b.arm_swinging_ticks < 0 {
+        b.arm_swinging_ticks = -1;
+        b.arm_swinging = true;
+    }
+}
+
+/// What `GameRenderer.applyHurtCam` turns the view by: the roll of a dying player, and after a hit the yaw of the push and the
+/// tilt about the view axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct HurtCam {
+    pub death_roll: Option<f32>,
+    /// (`damagedSwingDir`, the tilt in degrees)
+    pub tilt: Option<(f32, f32)>,
+}
+
+/// `applyHurtCam`'s numbers for a living entity at `partial`.
+pub(super) fn hurt_cam(l: &mc_core::entity::LivingBase, partial: f32) -> HurtCam {
+    hurt_cam_of(l.damaged_timer, l.damaged_time, l.damaged_swing_dir, l.health, l.death_ticks, partial)
+}
+
+/// `applyHurtCam` from the fields it reads: `damagedTimer`, `damagedTime`, `damagedSwingDir`, the health and `deathTicks`.
+pub(super) fn hurt_cam_of(damaged_timer: i32, damaged_time: i32, swing_dir: f32, health: f32, death_ticks: i32, partial: f32) -> HurtCam {
+    let mut var3 = damaged_timer as f32 - partial;
+    let death_roll = (health <= 0.0).then(|| {
+        let var4 = death_ticks as f32 + partial;
+        40.0 - 8000.0 / (var4 + 200.0)
+    });
+    // (`!(x < 0)`: true for NaN too, a hurt time of 0 divides 0 by 0 and the sine table reads index 0)
+    let tilt = if !matches!(var3.partial_cmp(&0.0), Some(std::cmp::Ordering::Less)) {
+        var3 /= damaged_time as f32;
+        var3 = sin(var3 * var3 * var3 * var3 * std::f32::consts::PI);
+        Some((swing_dir, -var3 * 14.0))
+    } else {
+        None
+    };
+    HurtCam { death_roll, tilt }
+}
+
+/// `Entity.isInWall()` of a player (width `width`) whose `y` is `eyes` (`getEyeHeight()` of a player is 0.12): one of the 8 points
+/// round its eyes is in a solid block.
+pub(super) fn in_wall(width: f32, eyes: (f64, f64, f64), solid: impl Fn(i32, i32, i32) -> bool) -> bool {
+    for k in 0..8 {
+        let ox = ((k % 2) as f32 - 0.5) * width * 0.8;
+        let oy = (((k >> 1) % 2) as f32 - 0.5) * 0.1;
+        let oz = (((k >> 2) % 2) as f32 - 0.5) * width * 0.8;
+        let (x, y, z) = ((eyes.0 + ox as f64).floor() as i32, (eyes.1 + 0.12f32 as f64 + oy as f64).floor() as i32, (eyes.2 + oz as f64).floor() as i32);
+        if solid(x, y, z) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `Entity.isSubmergedIn(WATER)` of a player whose `y` is `eyes`: the cell at `y + 0.12` holds water and the eyes are below its
+/// surface (`height_loss(meta) - 1/9` down from the top of the cell).
+pub(super) fn submerged_in_water(eyes: (f64, f64, f64), block_at: impl Fn(i32, i32, i32) -> (i32, i32)) -> bool {
+    let eye = eyes.1 + 0.12f32 as f64;
+    let (x, y, z) = (eyes.0.floor() as i32, eye.floor() as i32, eyes.2.floor() as i32);
+    let (id, meta) = block_at(x, y, z);
+    if matches!(id, 8 | 9) {
+        let loss = crate::block_renderer::height_loss(meta) - 0.11111111;
+        let top = (y + 1) as f32 - loss;
+        eye < top as f64
+    } else {
+        false
+    }
+}
+
+impl Game {
+    /// `LivingEntity.swingArm()` of the body: a swing starts unless one is past its first half.
+    pub(super) fn swing_arm(&mut self) {
+        if let Some(b) = self.body.as_mut() {
+            start_swing(b);
+        }
+    }
+
+    /// `GameRenderer.applyHurtCam(tickDelta)`: the roll of a dying player and the tilt after a hit, away from where it came from.
+    pub(super) fn apply_hurt_cam(&self, partial: f32) {
+        let cam = match (self.body.as_ref(), self.scene_hand.and_then(|h| h.hurt)) {
+            (Some(b), _) => hurt_cam(&b.living, partial),
+            // a scene: the pinned fields of a living player
+            (None, Some((timer, time, dir))) => hurt_cam_of(timer, time, dir, 20.0, 0, partial),
+            (None, None) => return,
+        };
+        unsafe {
+            if let Some(roll) = cam.death_roll {
+                gl::Rotatef(roll, 0.0, 0.0, 1.0);
+            }
+            if let Some((dir, tilt)) = cam.tilt {
+                gl::Rotatef(-dir, 0.0, 1.0, 0.0);
+                gl::Rotatef(tilt, 0.0, 0.0, 1.0);
+                gl::Rotatef(dir, 0.0, 1.0, 0.0);
+            }
+        }
+    }
+
+    /// `GameRenderer.transformCamera` after the bobbing: the eye 0.1 in front of the origin and the rotations - or, for a sleeping
+    /// player, the view from the pillow (turned to the bed's direction, the head's yaw and pitch reversed).
+    pub(super) fn transform_camera(&self) {
+        let sleeping = self.sleeping();
+        // (a scene's sleeper has the eyes 0.2 up, as `trySleep` leaves it)
+        let mut var3 = if sleeping { self.body.as_ref().map_or(0.2, |b| b.base.eye_height) - 1.62 } else { 0.0 };
+        unsafe {
+            if sleeping {
+                var3 += 1.0;
+                gl::Translatef(0.0, 0.3, 0.0);
+                let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+                if let Some((26, meta)) = self.chunk_at(x >> 4, z >> 4).filter(|_| (0..256).contains(&y)).map(|c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15))) {
+                    gl::Rotatef((meta & 3) as f32 * 90.0, 0.0, 1.0, 0.0);
+                }
+                gl::Rotatef(self.yaw + 180.0, 0.0, -1.0, 0.0);
+                gl::Rotatef(self.pitch, -1.0, 0.0, 0.0);
+            } else {
+                gl::Translatef(0.0, 0.0, -0.1);
+            }
+            gl::Rotatef(self.pitch, 1.0, 0.0, 0.0);
+            gl::Rotatef(self.yaw + 180.0, 0.0, 1.0, 0.0);
+            gl::Translatef(0.0, var3, 0.0);
+        }
+    }
+
+    /// `GameRenderer.renderItemInHand(tickDelta)`: the depth cleared, the hand's own projection, the hurt tilt and the bobbing,
+    /// the hand itself, then the screen effects.
+    pub(super) fn render_item_in_hand(&mut self, ctx: &mut Ctx, partial: f32, fov: f32, far: f32) {
+        // (a viewed scene has no body: only the screen effects, and the hand of a `hand=` scene)
+        if self.body.is_none() && self.world.is_some() {
+            return;
+        }
+        let sleeping = self.sleeping();
+        unsafe {
+            gl::Clear(gl::DEPTH_BUFFER_BIT);
+            gl::MatrixMode(gl::PROJECTION);
+            gl::PushMatrix();
+            gl::LoadIdentity();
+            glu_perspective(fov, ctx.display_width as f32 / ctx.display_height.max(1) as f32, 0.05, far * 2.0);
+            gl::MatrixMode(gl::MODELVIEW);
+            gl::PushMatrix();
+            gl::LoadIdentity();
+            gl::PushMatrix();
+        }
+        self.apply_hurt_cam(partial);
+        if ctx.options.view_bobbing {
+            self.apply_view_bobbing(partial);
+        }
+        if !sleeping && (!self.hide_gui || self.scene_hand.is_some_and(|h| h.item.is_some())) {
+            self.render_hand(ctx, partial);
+        }
+        unsafe { gl::PopMatrix() };
+        if !sleeping {
+            self.render_screen_effects(ctx, partial);
+        }
+        unsafe {
+            gl::PopMatrix();
+            gl::MatrixMode(gl::PROJECTION);
+            gl::PopMatrix();
+            gl::MatrixMode(gl::MODELVIEW);
+        }
+    }
+
+    /// `ItemInHandRenderer.renderHand(tickDelta)`.
+    fn render_hand(&mut self, ctx: &mut Ctx, partial: f32) {
+        let stack = self.hand.item.clone();
+        let (swing, use_timer, invisible, var4, yaw, eased_pitch, eased_yaw) = match (self.body.as_ref(), self.scene_hand.as_ref()) {
+            (Some(b), _) => {
+                let (last, cur) = (b.living.last_attack_animation_progress, b.living.attack_animation_progress);
+                let mut diff = cur - last;
+                if diff < 0.0 {
+                    diff += 1.0;
+                }
+                (
+                    // getAttackAnimationProgress(tickDelta)
+                    last + diff * partial,
+                    b.item_use_timer,
+                    b.base.invisible,
+                    self.last_pitch + (self.pitch - self.last_pitch) * partial,
+                    self.last_yaw + (self.yaw - self.last_yaw) * partial,
+                    self.last_eased_pitch + (self.eased_pitch - self.last_eased_pitch) * partial,
+                    self.last_eased_yaw + (self.eased_yaw - self.last_eased_yaw) * partial,
+                )
+            }
+            // a scene: the pinned swing, nothing in use, the angles still
+            (None, Some(h)) => (h.swing, h.use_timer, false, self.pitch, self.yaw, self.pitch, self.yaw),
+            (None, None) => return,
+        };
+        let var2 = self.hand.last_height + (self.hand.height - self.hand.last_height) * partial;
+        let pi = std::f32::consts::PI;
+        self.lightmap.enable();
+        unsafe {
+            gl::PushMatrix();
+            gl::Rotatef(var4, 1.0, 0.0, 0.0);
+            gl::Rotatef(yaw, 0.0, 1.0, 0.0);
+        }
+        lighting::turn_on();
+        unsafe {
+            gl::PopMatrix();
+            gl::Rotatef((self.pitch - eased_pitch) * 0.1, 1.0, 0.0, 0.0);
+            gl::Rotatef((self.yaw - eased_yaw) * 0.1, 0.0, 1.0, 0.0);
+        }
+        let level = self.light_color(self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+        render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
+        let var9 = 1.0f32;
+        let gui = stack.as_ref().and_then(crate::item_render::gui);
+        match &stack {
+            Some(s) => {
+                let tint = gui.map_or(0xFFFFFF, |g| g.tint[0]);
+                let (r, g, bl) = ((tint >> 16 & 0xFF) as f32 / 255.0, (tint >> 8 & 0xFF) as f32 / 255.0, (tint & 0xFF) as f32 / 255.0);
+                let _ = s;
+                unsafe { gl::Color4f(var9 * r, var9 * g, var9 * bl, 1.0) };
+            }
+            None => unsafe { gl::Color4f(var9, var9, var9, 1.0) },
+        }
+        if let Some(s) = stack.as_ref().filter(|s| s.id == mc_core::world::maps::FILLED_MAP) {
+            let pose = crate::map_render::HandPose { height: var2, pitch: var4, swing };
+            let data = self.world.as_ref().and_then(|w| w.maps.get(&s.metadata));
+            crate::map_render::render_held_map(ctx, &pose, data);
+        } else if let Some(s) = stack.as_ref() {
+            let var22 = 0.8f32;
+            let action = use_action(s);
+            unsafe {
+                gl::PushMatrix();
+                if use_timer > 0 {
+                    if action == UseAction::Eat || action == UseAction::Drink {
+                        let var36 = use_timer as f32 - partial + 1.0;
+                        let var44 = 1.0 - var36 / use_duration(s) as f32;
+                        let mut var14 = 1.0 - var44;
+                        var14 = var14 * var14 * var14;
+                        var14 = var14 * var14 * var14;
+                        var14 = var14 * var14 * var14;
+                        let var15 = 1.0 - var14;
+                        let bob = (cos(var36 / 4.0 * pi) * 0.1).abs() * if var44 as f64 > 0.2 { 1.0 } else { 0.0 };
+                        gl::Translatef(0.0, bob, 0.0);
+                        gl::Translatef(var15 * 0.6, -var15 * 0.5, 0.0);
+                        gl::Rotatef(var15 * 90.0, 0.0, 1.0, 0.0);
+                        gl::Rotatef(var15 * 10.0, 1.0, 0.0, 0.0);
+                        gl::Rotatef(var15 * 30.0, 0.0, 0.0, 1.0);
+                    }
+                } else {
+                    let var35 = sin(swing * pi);
+                    let var43 = sin(sqrt(swing) * pi);
+                    gl::Translatef(-var43 * 0.4, sin(sqrt(swing) * pi * 2.0) * 0.2, -var35 * 0.2);
+                }
+                gl::Translatef(0.7 * var22, -0.65 * var22 - (1.0 - var2) * 0.6, -0.9 * var22);
+                gl::Rotatef(45.0, 0.0, 1.0, 0.0);
+                gl::Enable(RESCALE_NORMAL);
+                let var37 = sin(swing * swing * pi);
+                let var45 = sin(sqrt(swing) * pi);
+                gl::Rotatef(-var37 * 20.0, 0.0, 1.0, 0.0);
+                gl::Rotatef(-var45 * 20.0, 0.0, 0.0, 1.0);
+                gl::Rotatef(-var45 * 80.0, 1.0, 0.0, 0.0);
+                let var54 = 0.4f32;
+                gl::Scalef(var54, var54, var54);
+                if use_timer > 0 {
+                    if action == UseAction::Block {
+                        gl::Translatef(-0.5, 0.2, 0.0);
+                        gl::Rotatef(30.0, 0.0, 1.0, 0.0);
+                        gl::Rotatef(-80.0, 1.0, 0.0, 0.0);
+                        gl::Rotatef(60.0, 0.0, 1.0, 0.0);
+                    } else if action == UseAction::Bow {
+                        gl::Rotatef(-18.0, 0.0, 0.0, 1.0);
+                        gl::Rotatef(-12.0, 0.0, 1.0, 0.0);
+                        gl::Rotatef(-8.0, 1.0, 0.0, 0.0);
+                        gl::Translatef(-0.9, 0.2, 0.0);
+                        let var16 = use_duration(s) as f32 - (use_timer as f32 - partial + 1.0);
+                        let var17 = var16 / 20.0;
+                        let mut var67 = (var17 * var17 + var17 * 2.0) / 3.0;
+                        if var67 > 1.0 {
+                            var67 = 1.0;
+                        }
+                        if var67 > 0.1 {
+                            gl::Translatef(0.0, sin((var16 - 0.1) * 1.3) * 0.01 * (var67 - 0.1), 0.0);
+                        }
+                        gl::Translatef(0.0, 0.0, var67 * 0.1);
+                        gl::Rotatef(-335.0, 0.0, 0.0, 1.0);
+                        gl::Rotatef(-50.0, 0.0, 1.0, 0.0);
+                        gl::Translatef(0.0, 0.5, 0.0);
+                        let var18 = 1.0 + var67 * 0.2;
+                        gl::Scalef(1.0, 1.0, var18);
+                        gl::Translatef(0.0, -0.5, 0.0);
+                        gl::Rotatef(50.0, 0.0, 1.0, 0.0);
+                        gl::Rotatef(335.0, 0.0, 0.0, 1.0);
+                    }
+                }
+                if wielded(s.id).1 {
+                    gl::Rotatef(180.0, 0.0, 1.0, 0.0);
+                }
+            }
+            // the pulled bow's sprite (PlayerEntity.getItemSprite: an item in use that is the bow)
+            let bow_sprite = if s.id == 261 && use_timer > 0 {
+                let used = 72000 - use_timer;
+                if used >= 18 {
+                    Some("bow_pulling_2")
+                } else if used > 13 {
+                    Some("bow_pulling_1")
+                } else if used > 0 {
+                    Some("bow_pulling_0")
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let layered = gui.is_some_and(|g| g.layered);
+            if layered {
+                item_in_hand(ctx, s, 0, bow_sprite);
+                let tint = gui.map_or(0xFFFFFF, |g| g.tint[1]);
+                let (r, g, bl) = ((tint >> 16 & 0xFF) as f32 / 255.0, (tint >> 8 & 0xFF) as f32 / 255.0, (tint & 0xFF) as f32 / 255.0);
+                unsafe { gl::Color4f(var9 * r, var9 * g, var9 * bl, 1.0) };
+                item_in_hand(ctx, s, 1, None);
+            } else {
+                item_in_hand(ctx, s, 0, bow_sprite);
+            }
+            unsafe { gl::PopMatrix() };
+        } else if !invisible {
+            let var23 = 0.8f32;
+            unsafe {
+                gl::PushMatrix();
+                let var38 = sin(swing * pi);
+                let var46 = sin(sqrt(swing) * pi);
+                gl::Translatef(-var46 * 0.3, sin(sqrt(swing) * pi * 2.0) * 0.4, -var38 * 0.4);
+                gl::Translatef(0.8 * var23, -0.75 * var23 - (1.0 - var2) * 0.6, -0.9 * var23);
+                gl::Rotatef(45.0, 0.0, 1.0, 0.0);
+                gl::Enable(RESCALE_NORMAL);
+                let var39 = sin(swing * swing * pi);
+                let var46 = sin(sqrt(swing) * pi);
+                gl::Rotatef(var46 * 70.0, 0.0, 1.0, 0.0);
+                gl::Rotatef(-var39 * 20.0, 0.0, 0.0, 1.0);
+            }
+            crate::entity_render::bind_local_skin(ctx);
+            unsafe {
+                gl::Translatef(-1.0, 3.6, 3.5);
+                gl::Rotatef(120.0, 0.0, 0.0, 1.0);
+                gl::Rotatef(200.0, 1.0, 0.0, 0.0);
+                gl::Rotatef(-135.0, 0.0, 1.0, 0.0);
+                gl::Scalef(1.0, 1.0, 1.0);
+                gl::Translatef(5.6, 0.0, 0.0);
+                gl::Scalef(1.0, 1.0, 1.0);
+            }
+            crate::entity_render::render_right_arm(ctx);
+            unsafe { gl::PopMatrix() };
+        }
+        unsafe { gl::Disable(RESCALE_NORMAL) };
+        lighting::turn_off();
+        render_gl::LightMapTexture::disable();
+        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+    }
+
+    /// `Entity.isOnFire()` of the body.
+    fn body_on_fire(&self) -> bool {
+        self.body.as_ref().map_or_else(|| self.scene_hand.is_some_and(|h| h.fire), |b| !b.base.immune_to_fire && (b.base.on_fire_timer > 0 || b.base.fire_flag))
+    }
+
+    /// `Entity.isInWall()` of the body (the client's `y` is the eyes; `getEyeHeight()` of a player is 0.12).
+    pub(super) fn body_in_wall(&self) -> bool {
+        // (a scene's player is the oracle's: 0.6 wide, no body to read)
+        let (width, sleeping) = self.body.as_ref().map_or((0.6, false), |b| (b.base.width, b.living.sleeping));
+        !sleeping && in_wall(width, self.pos, |x, y, z| self.solid_at(x, y, z))
+    }
+
+    /// `World.isSolidBlock(x, y, z)` of the loaded chunks.
+    fn solid_at(&self, x: i32, y: i32, z: i32) -> bool {
+        self.block_at(x, y, z).0 > 0 && block::is_solid(self.block_at(x, y, z).0)
+    }
+
+    /// The block id and metadata of a cell (air outside the world and in unloaded chunks).
+    pub(super) fn block_at(&self, x: i32, y: i32, z: i32) -> (i32, i32) {
+        if !(0..256).contains(&y) {
+            return (0, 0);
+        }
+        self.chunk_at(x >> 4, z >> 4).map_or((0, 0), |c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15)))
+    }
+
+    /// `ItemInHandRenderer.renderScreenEffects(tickDelta)`.
+    fn render_screen_effects(&mut self, ctx: &mut Ctx, _partial: f32) {
+        unsafe { gl::Disable(gl::ALPHA_TEST) };
+        if self.body_on_fire() {
+            self.render_on_fire_effect(ctx);
+        }
+        if self.body_in_wall() {
+            let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+            let mut id = self.block_at(x, y, z).0;
+            if !self.solid_at(x, y, z) {
+                let (w, h) = self.body.as_ref().map_or((0.6, 1.8), |b| (b.base.width, b.base.height));
+                for k in 0..8 {
+                    let ox = ((k % 2) as f32 - 0.5) * w * 0.9;
+                    let oy = (((k >> 1) % 2) as f32 - 0.5) * h * 0.2;
+                    let oz = (((k >> 2) % 2) as f32 - 0.5) * w * 0.9;
+                    let (cx, cy, cz) = ((x as f32 + ox).floor() as i32, (y as f32 + oy).floor() as i32, (z as f32 + oz).floor() as i32);
+                    if self.solid_at(cx, cy, cz) {
+                        id = self.block_at(cx, cy, cz).0;
+                    }
+                }
+            }
+            if block::by_id(id).is_some() {
+                self.render_in_wall_effect(ctx, id);
+            }
+        }
+        // (a viewed scene has no world to read the brightness from: no overlay there)
+        if self.submerged_in_water() {
+            self.render_in_water_effect(ctx);
+        }
+        unsafe { gl::Enable(gl::ALPHA_TEST) };
+    }
+
+    /// `renderInWallEffect(tickDelta, sprite)`: the block's side sprite (`getSprite(2)`) dark across the screen.
+    fn render_in_wall_effect(&mut self, ctx: &mut Ctx, id: i32) {
+        let name = crate::block_render_table::by_id(id).and_then(|b| b.sprite(2, 0));
+        let s = self.atlas.sprite(name.unwrap_or("missingno"));
+        let (u0, u1, v0, v1) = (s.u_min() as f64, s.u_max() as f64, s.v_min() as f64, s.v_max() as f64);
+        unsafe {
+            gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id());
+            gl::Color4f(0.1, 0.1, 0.1, 0.5);
+            gl::PushMatrix();
+        }
+        let t = &mut ctx.tess;
+        t.begin();
+        t.vertex_uv(-1.0, -1.0, -0.5, u1, v1);
+        t.vertex_uv(1.0, -1.0, -0.5, u0, v1);
+        t.vertex_uv(1.0, 1.0, -0.5, u0, v0);
+        t.vertex_uv(-1.0, 1.0, -0.5, u1, v0);
+        t.end();
+        unsafe {
+            gl::PopMatrix();
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        }
+    }
+
+    /// `renderInWaterEffect(tickDelta)`: the underwater texture, scrolling with the head, in the brightness at the eyes.
+    fn render_in_water_effect(&mut self, ctx: &mut Ctx) {
+        ctx.bind("textures/misc/underwater.png");
+        let var3 = self.camera_brightness();
+        unsafe {
+            gl::Color4f(var3, var3, var3, 0.5);
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            gl::PushMatrix();
+        }
+        let var4 = 4.0f32;
+        let var10 = -self.yaw / 64.0;
+        let var11 = self.pitch / 64.0;
+        let f = |v: f32| v as f64;
+        let t = &mut ctx.tess;
+        t.begin();
+        t.vertex_uv(-1.0, -1.0, -0.5, f(var4 + var10), f(var4 + var11));
+        t.vertex_uv(1.0, -1.0, -0.5, f(0.0 + var10), f(var4 + var11));
+        t.vertex_uv(1.0, 1.0, -0.5, f(0.0 + var10), f(0.0 + var11));
+        t.vertex_uv(-1.0, 1.0, -0.5, f(var4 + var10), f(0.0 + var11));
+        t.end();
+        unsafe {
+            gl::PopMatrix();
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            gl::Disable(gl::BLEND);
+        }
+    }
+
+    /// `renderOnFireEffect(tickDelta)`: two flames of the fire block's second sprite at the edges of the view.
+    fn render_on_fire_effect(&mut self, ctx: &mut Ctx) {
+        unsafe {
+            gl::Color4f(1.0, 1.0, 1.0, 0.9);
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        }
+        let s = self.atlas.sprite("fire_layer_1");
+        let (u0, u1, v0, v1) = (s.u_min() as f64, s.u_max() as f64, s.v_min() as f64, s.v_max() as f64);
+        let var3 = 1.0f32;
+        for k in 0..2 {
+            let side = (k * 2 - 1) as f32;
+            unsafe {
+                gl::PushMatrix();
+                gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id());
+                gl::Translatef(-side * 0.24, -0.3, 0.0);
+                gl::Rotatef(side * 10.0, 0.0, 1.0, 0.0);
+            }
+            let var10 = ((0.0 - var3) / 2.0) as f64;
+            let var11 = var10 + var3 as f64;
+            let var12 = (0.0 - var3 / 2.0) as f64;
+            let var13 = var12 + var3 as f64;
+            let t = &mut ctx.tess;
+            t.begin();
+            t.vertex_uv(var10, var12, -0.5, u1, v1);
+            t.vertex_uv(var11, var12, -0.5, u0, v1);
+            t.vertex_uv(var11, var13, -0.5, u0, v0);
+            t.vertex_uv(var10, var13, -0.5, u1, v0);
+            t.end();
+            unsafe { gl::PopMatrix() };
+        }
+        unsafe {
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            gl::Disable(gl::BLEND);
+        }
+    }
+
+    /// `isSubmergedIn(Material.WATER)` of the body.
+    pub(super) fn submerged_in_water(&self) -> bool {
+        submerged_in_water(self.pos, |x, y, z| self.block_at(x, y, z))
+    }
+
+    /// The body is asleep in a bed.
+    pub(super) fn sleeping(&self) -> bool {
+        self.body.as_ref().is_some_and(|b| b.living.sleeping) || self.scene_hand.is_some_and(|h| h.sleep.is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::survival;
+    use mc_core::chunk::Chunk;
+
+    fn body() -> Box<PlayerEntity> {
+        let mut w = World::new(true);
+        let mut blocks = vec![0u8; 16 * 16 * 256];
+        for bx in 0..16 {
+            for bz in 0..16 {
+                blocks[bx << 11 | bz << 7] = 1;
+            }
+        }
+        w.insert_chunk(Chunk::from_blocks(&blocks, 0, 0, true));
+        survival::make_body(&mut w, "Player", (8, 1, 8), false)
+    }
+
+    /// The use action and duration of the items the hand animates.
+    #[test]
+    fn use_actions() {
+        let s = |id| ItemStack::new(id, 1, 0);
+        assert_eq!(use_action(&s(260)), UseAction::Eat);
+        assert_eq!(use_action(&s(335)), UseAction::Drink);
+        assert_eq!(use_action(&s(373)), UseAction::Drink);
+        assert_eq!(use_action(&s(276)), UseAction::Block);
+        assert_eq!(use_action(&s(261)), UseAction::Bow);
+        assert_eq!(use_action(&s(1)), UseAction::None);
+        assert_eq!((use_duration(&s(260)), use_duration(&s(373)), use_duration(&s(261)), use_duration(&s(276)), use_duration(&s(1))), (32, 32, 72000, 72000, 0));
+    }
+
+    /// `swingArm`: a swing starts; another within the first half does nothing; past the half (3 of 6 ticks) it starts again.
+    #[test]
+    fn the_swing_restarts_only_past_its_first_half() {
+        let mut b = body();
+        start_swing(&mut b);
+        assert_eq!((b.arm_swinging, b.arm_swinging_ticks), (true, -1));
+        b.arm_swinging_ticks = 1;
+        start_swing(&mut b);
+        assert_eq!(b.arm_swinging_ticks, 1, "still in the first half");
+        b.arm_swinging_ticks = 3;
+        start_swing(&mut b);
+        assert_eq!(b.arm_swinging_ticks, -1, "restarted");
+    }
+
+    /// `applyHurtCam`: nothing without a hit; after one (10 ticks) the view tilts up to 14 degrees along `sin(t^4 * pi)` with `t` the
+    /// fraction of the time left, away from `damagedSwingDir`; a dead player rolls by `40 - 8000 / (deathTicks + 200)`.
+    #[test]
+    fn the_hurt_tilt_follows_the_timer() {
+        let mut b = body();
+        b.living.damaged_time = 0;
+        b.living.damaged_timer = 0;
+        let idle = hurt_cam(&b.living, 0.0);
+        assert_eq!(idle.death_roll, None);
+        assert_eq!(idle.tilt.map(|t| t.1), Some(-0.0), "0 / 0 is NaN: the table's index 0");
+        b.living.damaged_time = 10;
+        b.living.damaged_timer = 10;
+        b.living.damaged_swing_dir = 90.0;
+        let (dir, tilt) = hurt_cam(&b.living, 0.0).tilt.unwrap();
+        assert_eq!(dir, 90.0);
+        assert!(tilt.abs() < 0.01, "sin(pi) is 0 at the first instant: {tilt}");
+        b.living.damaged_timer = 5;
+        let expected = -sin(0.5f32.powi(4) * std::f32::consts::PI) * 14.0;
+        assert_eq!(hurt_cam(&b.living, 0.0).tilt.map(|t| t.1), Some(expected));
+        assert!(expected < -2.0 && expected > -3.0, "{expected}");
+        // the timer ran out before this tick's fraction: no tilt
+        b.living.damaged_timer = 0;
+        assert_eq!(hurt_cam(&b.living, 0.5).tilt, None);
+        b.living.health = 0.0;
+        b.living.death_ticks = 20;
+        assert_eq!(hurt_cam(&b.living, 0.0).death_roll, Some(40.0 - 8000.0 / 220.0));
+    }
+
+    /// `isInWall`: a point of the 0.48 x 0.1 x 0.48 box round the eyes (y + 0.12) in a solid block.
+    #[test]
+    fn walls_around_the_eyes() {
+        let stone = |x: i32, y: i32, z: i32| (x, y, z) == (3, 65, 5);
+        assert!(in_wall(0.6, (3.5, 65.3, 5.5), stone), "the eyes are in the block");
+        assert!(!in_wall(0.6, (3.5, 66.6, 5.5), stone), "above it");
+        // at the edge of the block only the corner points reach into the next cell
+        assert!(in_wall(0.6, (2.9, 65.3, 5.5), stone), "0.1 off the edge: the 0.24 reach goes in");
+        assert!(!in_wall(0.6, (2.6, 65.3, 5.5), stone), "0.4 off the edge");
+    }
+
+    /// `isSubmergedIn(WATER)`: the cell at y + 0.12 is water and the eyes are below the flowing surface (a source's top is the cell's;
+    /// a flowing block's is lower by `(meta + 1) / 9 - 1/9`).
+    #[test]
+    fn eyes_under_the_water_surface() {
+        let water = |meta: i32| move |x: i32, y: i32, z: i32| if (x, y, z) == (0, 66, 0) { (9, meta) } else { (0, 0) };
+        assert!(submerged_in_water((0.5, 65.9, 0.5), water(0)));
+        assert!(submerged_in_water((0.5, 66.8, 0.5), water(0)), "a source reaches the top of its cell");
+        assert!(!submerged_in_water((0.5, 66.8, 0.5), water(7)), "the lowest flowing block ends at 66.22");
+        assert!(submerged_in_water((0.5, 66.0, 0.5), water(7)));
+        assert!(!submerged_in_water((0.5, 64.0, 0.5), water(0)), "air at the eyes");
+    }
+}

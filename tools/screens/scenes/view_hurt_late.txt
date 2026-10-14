@@ -1,0 +1,12 @@
+# D176: the tilt, later in the hit
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=5
+time=6000
+weather=clear
+wait=200
+hurt=2:10:200

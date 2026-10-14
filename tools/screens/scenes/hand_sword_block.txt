@@ -1,0 +1,13 @@
+# D176: the first person hand (a sword raised to block)
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=5
+time=6000
+weather=clear
+wait=200
+hand=276
+use=71990

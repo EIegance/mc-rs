@@ -143,6 +143,11 @@ fn same_stack(a: &Option<ItemStack>, b: &Option<ItemStack>) -> bool {
 }
 
 impl HandState {
+    /// `ItemInHandRenderer.onBlockUsed()` / `onItemUsed()`: the hand drops and comes up again.
+    pub fn on_item_used(&mut self) {
+        self.height = 0.0;
+    }
+
     /// `ItemInHandRenderer.tick()`: `handHeight` moves towards 1 (by at most 0.4) while the stack in the hand is the selected one
     /// (the same slot, or any slot with the same item and damage), towards 0 while it is not; below 0.1 the hand takes the new
     /// stack. (Java compares the stacks by identity: a stack that changed size is the same one, here the same item and damage.)

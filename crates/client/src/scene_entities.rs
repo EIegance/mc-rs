@@ -169,6 +169,28 @@ fn make(w: &mut World, s: &Spec) -> Entity {
     }
 }
 
+/// The camera's own player asleep in the bed whose head block is `bed` (a `sleep=` scene): what `trySleep` leaves - 0.2 x 0.2 with the
+/// eyes 0.2 up - looking where the camera does, the tick counter of the oracle's pin.
+pub fn sleeping_player(camera: (f64, f64, f64, f32, f32), bed: (i32, i32, i32)) -> Entity {
+    let mut w = World::new(true);
+    let mut p = w.new_server_player("Oracle", (0, 0, 0), 10, 0);
+    p.base.set_size(0.2, 0.2);
+    p.base.eye_height = 0.2;
+    p.base.set_position(camera.0, camera.1, camera.2);
+    p.base.yaw = camera.3;
+    p.base.ticks = 200;
+    p.living.pitch = camera.4;
+    p.living.last_pitch = camera.4;
+    p.living.head_yaw = camera.3;
+    p.living.last_head_yaw = camera.3;
+    p.living.body_yaw = camera.3;
+    p.living.last_body_yaw = camera.3;
+    (p.living.last_x, p.living.last_y, p.living.last_z) = (camera.0, camera.1, camera.2);
+    p.living.sleeping = true;
+    p.sleeping_pos = Some(bed);
+    Entity::Player(Box::new(p))
+}
+
 /// `setSize(width, height)` of a mob (the shape follows the position set afterwards).
 fn resize(m: &mut mc_core::entity::PathMob, w: f32, h: f32) {
     m.base.set_size(w, h);

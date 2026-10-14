@@ -66,6 +66,10 @@ pub trait Screen {
     fn is_title(&self) -> bool {
         false
     }
+    /// The sleep screen (`SleepingChatScreen`): the game closes it when the player wakes.
+    fn is_sleep(&self) -> bool {
+        false
+    }
 }
 
 /// The buttons every screen has, and the click dispatch of `Screen.mouseClicked` (which also remembers the button
