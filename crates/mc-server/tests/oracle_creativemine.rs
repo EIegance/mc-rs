@@ -19,7 +19,8 @@ fn creativemine_matches_oracle() {
             // the floor under the fire stays; the piston, its head and the redstone block are gone
             assert_eq!(w.get_block(px - 3, py - 1, pz + 4), 1, "the stone under the fire stays");
             assert_eq!(w.get_block(px - 3, py, pz + 4), 0, "the fire is put out");
-            assert_eq!(w.get_block(px + 2, py, pz + 4), 0, "bedrock is mined in creative mode");
+            assert_eq!(w.get_block(px + 1, py, pz + 4), 0, "bedrock is mined in creative mode");
+            assert_eq!(w.get_block(px + 2, py, pz + 4), 0, "the foot goes with the head of the bed");
             assert_eq!(w.get_block(px - 2, py, pz + 3), 0, "the piston went with its head");
             // (the items in the world are the scenery's, from the terrain the stage was cut into; the comparison with the
             // original covers every item entity)

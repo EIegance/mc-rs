@@ -9,7 +9,7 @@ import net.minecraft.util.math.MathHelper;
  * sword mines nothing. At 3 the player becomes creative. The stage (px-3..px+3, rows pz+1..pz+4): stone, a bed (head
  * mined, foot mined), a door (upper half), primed-on-break TNT, an infested block, a skull, a cake, a furnace, a
  * bookshelf, diamond ore, a torch, a piston under its head powered by a redstone block, a lone head, leaves, ice, a
- * trapped chest, a stone under sand, bedrock, fire over a stone, stones mined holding swords, and a tripwire with shears.
+ * trapped chest, a stone under sand, bedrock, a second bed (facing +x, head mined), fire over a stone, stones mined holding swords, and a tripwire with shears.
  * Slots: 0 empty, 1 iron sword, 2 golden sword, 3 shears. The static {@code Item.random} is pinned at tick 1. A second
  * player watches from 40.
  */
@@ -58,7 +58,9 @@ final class ScenarioCreativemine extends StageMode {
             put(c, px - 2, py, e, 1, 0);
             put(c, px - 1, py, e, 1, 0);
             put(c, px, py, e, 132, 0);
-            put(c, px + 2, py, e, 7, 0);
+            put(c, px + 1, py, e, 7, 0);
+            put(c, px + 2, py, e, 26, 3);
+            put(c, px + 3, py, e, 26, 11);
             buildPlan();
         }
         if (c.i == 3) gameMode(c, 1);
@@ -90,12 +92,14 @@ final class ScenarioCreativemine extends StageMode {
         mine(50, 0, px + 1, py, d);
         mine(52, 0, px + 2, py, d);
         mine(54, 0, px + 3, py, d);
+        // the head of a bed facing +x: its foot is the block before it (before the TNT blows at 98)
+        mine(56, 0, px + 3, py, e);
         // the stone under the sand
         mine(58, 0, px, py, d);
         // the stone floor under the fire: the fire is put out and the stone stays
         mine(64, 65, px - 3, py - 1, e);
         // bedrock
-        mine(68, 0, px + 2, py, e);
+        mine(68, 0, px + 1, py, e);
         // swords: nothing is mined
         select(70, 1);
         mine(72, 73, px - 2, py, e);
