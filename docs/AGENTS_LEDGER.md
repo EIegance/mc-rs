@@ -15,10 +15,10 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight
 | slice | agent | branch | state |
 |---|---|---|---|
-worktree-agent-abc7a07cda5e5b327 (WIP 4ca080d) | interrupted again by the user, waiting for the go-ahead to relaunch |
-worktree-agent-a5a91bb9f41f58404 (62d41bc, 11 commits) | interrupted again by the user, waiting for the go-ahead to relaunch |
-worktree-agent-aa16b235288276309 (6bf98d9, 8 commits) | interrupted again by the user, waiting for the go-ahead to relaunch |
-worktree-agent-aa3c037535fbd797b (WIP 7f9bf0d) | interrupted again by the user, waiting for the go-ahead to relaunch |
+worktree-agent-abc7a07cda5e5b327 (WIP 4ca080d) | relaunched (new worktree) |
+worktree-agent-a5a91bb9f41f58404 (62d41bc, 11 commits) | relaunched (new worktree) |
+worktree-agent-aa16b235288276309 (6bf98d9, 8 commits) | relaunched (new worktree) |
+worktree-agent-aa3c037535fbd797b (WIP 7f9bf0d) | relaunched (new worktree), deadline 10:55 UTC |
 | Performance round 2: core hasher / chunk window, deterministic multithreaded + async generation and loading (feature flag), client optimizations with pixel parity | Opus | (new worktree) | running |
 
 ## Parked
