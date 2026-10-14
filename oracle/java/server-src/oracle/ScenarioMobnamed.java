@@ -5,7 +5,9 @@ import net.minecraft.util.math.MathHelper;
 /**
  * Variant "mobnamed" (D197): a skeleton holding a renamed bow ("Sniper") shoots the player to death. The death message is
  * {@code ProjectileDamageSource.getDeathMessage}: the shooter's hand stack has a custom name and the language file has
- * {@code death.attack.arrow.item}, so the message names the bow. A night (18000), a flat stone stage; the player's health is
+
+ * {@code death.attack.arrow.item}, so the message names the bow. The bow has power II ({@code SkeletonEntity.doRangedAttack}:
+ * the arrow's damage grows by {@code level * 0.5 + 0.5}). A night (18000), a flat stone stage; the player's health is
  * 4 from 6; the skeleton (not initialized, the bow in its hand) stands eight blocks west. {@code Item.random} (197) and
  * {@code EnchantmentHelper.RANDOM} (1972) are pinned at 1. A second player joins at 40. 220 ticks. See {@link ScenarioMobnamed2}.
  */
@@ -20,7 +22,7 @@ class ScenarioMobnamed extends StageMode {
     }
 
     D197.Piece[] gear() {
-        return new D197.Piece[]{D197.piece(0, 261, 0).named("Sniper")};
+        return new D197.Piece[]{D197.piece(0, 261, 0).e(48, 2).named("Sniper")};
     }
 
     void before(Ctx c) throws Exception {

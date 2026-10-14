@@ -10,7 +10,7 @@ import net.minecraft.item.ItemStack;
  * <li>{@code enchrandom l:seed}: the static {@code EnchantmentHelper.RANDOM} re-seeded (it is {@code new Random()});</li>
  * <li>{@code m197 i:tick i:kind d:x d:y d:z f:yaw i:n (i:slot i:id i:damage i:ne (i:ench i:level){ne} i:named [u:name]){n}}: a mob
  * (not initialized) with equipment, added;</li>
- * <li>{@code ctnt i:tick d:x d:y d:z i:fuse}: a primed TNT without an igniter; {@code citem i:tick d:x d:y d:z i:id i:count
+ * <li>{@code ctnt i:tick d:x d:y d:z i:fuse [i:lit]}: a primed TNT without an igniter (lit 0) or lit by the player; {@code citem i:tick d:x d:y d:z i:id i:count
  * i:damage}: an item entity.</li>
  * </ul>
  */
@@ -95,10 +95,15 @@ final class D197 {
 
     /** A primed TNT lit by nobody. */
     static void tnt(Scenario.Ctx c, double x, double y, double z, int fuse) {
-        net.minecraft.entity.PrimedTntEntity t = new net.minecraft.entity.PrimedTntEntity(c.world, x, y, z, null);
+        tnt(c, x, y, z, fuse, false);
+    }
+
+    /** A primed TNT, lit by the player ({@code lit}: the explosion's source is a player) or by nobody. */
+    static void tnt(Scenario.Ctx c, double x, double y, double z, int fuse, boolean lit) {
+        net.minecraft.entity.PrimedTntEntity t = new net.minecraft.entity.PrimedTntEntity(c.world, x, y, z, lit ? c.p : null);
         t.fuseTimer = fuse;
         c.world.addEntity(t);
-        c.lines.add("ctnt i:" + c.i + " d:" + d(x) + " d:" + d(y) + " d:" + d(z) + " i:" + fuse);
+        c.lines.add("ctnt i:" + c.i + " d:" + d(x) + " d:" + d(y) + " d:" + d(z) + " i:" + fuse + " i:" + (lit ? 1 : 0));
     }
 
     /** An item entity dropped into the world. */

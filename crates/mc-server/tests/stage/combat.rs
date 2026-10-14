@@ -43,6 +43,9 @@ pub fn apply(run: &mut Run, t: i32) {
             "ctnt" => {
                 let mut tnt = PrimedTntEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d());
                 tnt.fuse = r.v(4).i();
+                if r.tokens.len() > 5 && r.v(5).i() == 1 {
+                    tnt.igniter = Some(run.eid);
+                }
                 assert!(run.server.add_entity_at(Entity::PrimedTnt(tnt), t));
             }
             _ => {
