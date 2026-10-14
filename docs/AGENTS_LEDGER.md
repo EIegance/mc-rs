@@ -16,6 +16,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | slice | agent | branch | state |
 |---|---|---|---|
 | D197 protection enchantments, thorns on mobs / arrows, named mob stacks, nether star, End bed, NOT_PORTED marking | Sonnet | (new worktree) | running, deadline 15:45 UTC |
+| D199 cargo oracle tests for D195 (creative slot 107, riding login, packet 27, socket forwarding) | Sonnet | (new worktree) | running, deadline 15:45 UTC |
 | Soak part 3: streamed probe, lazy golden, second night | Opus | worktree-agent-a250e17b1140b0050 | running, deadline 15:50 UTC |
 
 ## Parked
@@ -55,7 +56,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - Items entering the End (items.rs:46), liquid neighborChanged for the other blocks (liquid.rs:172)
 - Armour with tags (mining.rs:234)
 - Minecart variants other than 0 / 1 on save
-- D195: cargo oracle tests for the creative menu slot (107: drop cooldown, slot -1 throw, NBT copy), login teleporting / riding, and socket forwarding of 27 / 107 (20 mutation survivors)
 - D195 follow-ups: scoreboard / teams in the player list; mc_serve `give` throws; far-away dig.grass events on mc_serve (check against the original)
 - Performance round 4: zlib (40 % of fly; same bytes means patching the vendored C or an exact Rust deflate), tick buckets by id, NBT key allocation, SIMD noise, region writes off the tick thread, per-connection encryption
 - D172 survivors: spawner `Weight` default, the MinecartChest arm
