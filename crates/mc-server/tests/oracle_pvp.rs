@@ -4,6 +4,8 @@
 //! sprinting attacker (the extra knockback), until it dies ("death.attack.player" to both, its inventory dropped, the
 //! killer's players-killed statistic); a dead player is hit once more; its client respawns it. The packets of both
 //! connections, every entity's state and the victim's state before each tick match the original's.
+//! `worldpvpquit` (ScenarioPvpquit): the second player boards a boat and its connection is lost: the boat is removed
+//! at once, the player gets off it (the attach and teleport packets to the connection that goes away).
 //! `worldpvpoff`: the same with `pvp=false` (every blow refused). `worldpvpbow` (ScenarioPvpbow): arrows shot by a
 //! player at the second player: bounced off while it is spawn-protected, then hits (the shooter's game event 6, the
 //! stuck arrows, the armour) until "death.attack.arrow"; `worldpvpbowoff`: with `pvp=false` the arrows fly through.
@@ -28,6 +30,11 @@ fn pvpbow_matches_oracle() {
 }
 
 #[test]
+fn pvpquit_matches_oracle() {
+    run_pvp("worldpvpquit.golden", true);
+}
+
+#[test]
 fn pvpbowoff_matches_oracle() {
     run_pvp("worldpvpbowoff.golden", false);
 }
@@ -44,7 +51,7 @@ fn run_pvp(golden: &str, pvp: bool) {
     }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
-    assert_eq!(ticks, 200);
+    assert!(ticks == 200 || ticks == 130);
     // the identity hashes of the attribute instances, from the tick each player entity was added in (the respawned victim
     // keeps its network id)
     let mut attr: Vec<(i32, i32, i32, i32)> = Vec::new();
@@ -75,7 +82,7 @@ fn run_pvp(golden: &str, pvp: bool) {
                 run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
             }
         }
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "wfill" | "give" | "p2at" | "p2armor" | "p2health") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "wfill" | "give" | "p2at" | "p2armor" | "p2health" | "boatat" | "p2quit") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let eid = run.eid;
             match r.op.as_str() {
                 "wfill" => {
@@ -93,9 +100,21 @@ fn run_pvp(golden: &str, pvp: bool) {
                     }
                 }
                 "p2at" => {
-                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&second.expect("the second player")) {
+                    let eid2 = second.expect("the second player");
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid2) {
                         mc_core::world::World::set_position_and_angles(&mut p.base, &mut p.living, r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f(), r.v(5).f());
                     }
+                    // (the world's ticking chunks read the players' live positions)
+                    run.server.world.sync_player_pos_from_map(eid2);
+                }
+                "boatat" => {
+                    let boat = run.server.world.new_boat(r.v(1).d(), r.v(2).d(), r.v(3).d());
+                    assert!(run.server.add_entity_at(boat, t), "the boat is added at tick {t}");
+                }
+                "p2quit" => {
+                    // the second player's connection is lost between ticks (PlayerManager.remove)
+                    let idx = run.server.net().players.iter().position(|p| Some(p.conn) == conn2).expect("the second player");
+                    run.server.lost_connection(idx, t);
                 }
                 "p2health" => {
                     if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&second.expect("the second player")) {
