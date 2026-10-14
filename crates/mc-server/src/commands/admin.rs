@@ -171,6 +171,27 @@ impl Net {
         v
     }
 
+    /// `PlayerManager.canLogin(address, name)`: the reason a player may not log in (a ban, the white list, an IP ban), or None.
+    pub fn can_login(&self, ip: &str, name: &str) -> Option<String> {
+        if self.bans.is_banned(name) {
+            let e = self.bans.bans.get(&JString::from(name.to_lowercase().as_str()))?;
+            return Some(format!("You are banned from this server!
+Reason: {}", e.reason));
+        }
+        // isWhitelisted: not enforced, an operator, or listed
+        let n = jv::trim(name).to_lowercase();
+        let listed = self.whitelist.contains_key(&JString::from(n.as_str()));
+        if self.enforce_whitelist && !self.is_op(name) && !listed {
+            return Some("You are not white-listed on this server!".to_string());
+        }
+        if self.ip_bans.is_banned(ip) {
+            let e = self.ip_bans.bans.get(&JString::from(ip.to_lowercase().as_str()))?;
+            return Some(format!("Your IP address is banned from this server!
+Reason: {}", e.reason));
+        }
+        None
+    }
+
     // ---- ops
 
     pub(super) fn cmd_op(&mut self, src: &Source, args: &[String]) -> R<()> {
