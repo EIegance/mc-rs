@@ -27,7 +27,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D212 F3 like vanilla, debug overlay, FPS cap default on for test clients | Haiku | P6, P18 | running |
 | D213 sound coverage audit + missing sounds | Sonnet | P5 | running |
 | D214 projectile interpolation, piston moving-block render, F5 modes, inventory player model | Sonnet | P14b, P15, P16 | running |
-| Friend-build packaging + hosting guide (cloud agent, branch friend-packaging) | Sonnet (remote) | later item | running |
 
 ## Parked
 | slice | branch | note |
@@ -91,9 +90,10 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [P18] Background FPS cap ON by default for agent-run test clients (30 fps is enough)
 - [note, low priority] Minecart stress edge cases: mostly vanilla-like (even some of its bugginess); improve edge cases later
 - [keep] Dimension crossing is instant with no "loading terrain" screen: the user likes it, don't change it for now
-- [later] A private build for a friend, plus server hosting with simple port forwarding
+- [prepared] Friend build + hosting: `tools/scripts/package_friend.py` (refuses Mojang material), `docs/HOSTING.md`, friend README (cloud agent, merged). Gaps before hosting: mc_serve has no whitelist / kick / ban (vanilla 1.6.4 has white-list.txt, banned-players.txt, ops.txt); the binaries embed tables generated from Mojang's jar (the user's call before sharing)
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- HIGH before friend hosting: mc_serve whitelist / kick / ban / ops files like vanilla 1.6.4 (white-list.txt, banned-players.txt, banned-ips.txt, ops.txt, server.properties white-list)
 - Live play: the item-scatter pins (pin_after_notify, item branch) make drops scatter the same way every session (D204)
 - D203 open: the mob damage tracker (getInitialAttacker), explosions breaking boats / minecarts, arrows vs endermen, arrows vs plates / tripwire / buttons (panic), a mob riding a struck boat / minecart (panic), primed TNT fizz (needs its own Random), an oracle test of the boat / falling block / rocket fizz; NOT_PORTED rows to drop (listed in the D203 report)
 - Client: item-frame / map compass and clock; enchanting tables sharing RANDOM in creation order; clean up block entities created at compile time on chunk unload (D202)
