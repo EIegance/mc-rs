@@ -86,6 +86,8 @@ public final class SceneShot extends Minecraft {
     /** The scene's entities (D170): built once the world is up, re-pinned after every client tick. */
     private java.util.List<SceneEntities.Spec> specs;
     private boolean entitiesCreated;
+    /** The scene's particles (D178): made once the world is up, frozen as constructed after every client tick. */
+    private SceneParticles particles;
 
     private SceneShot(Session s, File gameDir, File assets, Properties scene, File out) {
         super(s, Integer.parseInt(scene.getProperty("width", "854")), Integer.parseInt(scene.getProperty("height", "480")),
@@ -303,6 +305,15 @@ public final class SceneShot extends Minecraft {
                 SceneEntities.pin(sp);
             }
         }
+        if (particles == null) {
+            particles = new SceneParticles(scene);
+        }
+        if (particles.any() && !particles.created() && ticksInWorld >= 30) {
+            particles.create(this, scene);
+        }
+        if (particles.created()) {
+            particles.pin(this);
+        }
         GameRenderer gr = this.gameRenderer;
         for (String n : new String[] {"lightMapFlicker", "lightMapFlickerTotal", "lightMapFlicker2", "lightMapFlickerTotal2"}) {
             Names.field(GameRenderer.class, n).setFloat(gr, 0.0F);
@@ -490,6 +501,9 @@ public final class SceneShot extends Minecraft {
                     + sp.entity.z + " ticks " + sp.entity.ticks + "\n");
             }
             ew.close();
+        }
+        if (particles != null && particles.created()) {
+            particles.write(new File(out.getParentFile(), "particles.txt"));
         }
         if (scene.getProperty("dump") != null) {
             dumpLight(new File(out.getParentFile(), "light.txt"));

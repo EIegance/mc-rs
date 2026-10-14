@@ -605,7 +605,16 @@ def world_bed():
     return w
 
 
-WORLDS = {"bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8))}
+def world_particles():
+    """D178 particles: open flat grass; a row of blocks to hit (stone, dirt, grass, sand, planks, log, leaves, wool) at z 6."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    for n, bid in enumerate((1, 3, 2, 12, 5, 17, 18, 35)):
+        w.set(10 + 2 * n, 4, 6, bid, 0)
+    return w
+
+
+WORLDS = {"bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8))}
 
 
 def main():
