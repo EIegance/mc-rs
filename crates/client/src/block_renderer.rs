@@ -267,6 +267,60 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         }
     }
 
+    /// `FallingBlockRenderer.render` after the matrix and texture are set: the block at the entity's cell (x, y, z) with its own
+    /// metadata, drawn at the origin. An anvil and a dragon egg go through their world tesselators (the tesselator's offset puts the
+    /// cell at the origin), every other block through `tesselateFallingBlock`: fixed face shades, the brightness of the cell.
+    pub fn render_falling_block(&mut self, id: i32, meta: i32, x: i32, y: i32, z: i32) {
+        let Some(b) = info(id) else { return };
+        if id == 145 && b.render_type == 35 {
+            self.tess.begin();
+            self.tess.offset(((-x) as f32 - 0.5f32) as f64, ((-y) as f32 - 0.5f32) as f64, ((-z) as f32 - 0.5f32) as f64);
+            self.tesselate_anvil_meta(id, x, y, z, meta);
+            self.tess.offset(0.0, 0.0, 0.0);
+            self.tess.end();
+        } else if b.render_type == 27 {
+            self.tess.begin();
+            self.tess.offset(((-x) as f32 - 0.5f32) as f64, ((-y) as f32 - 0.5f32) as f64, ((-z) as f32 - 0.5f32) as f64);
+            self.tesselate_dragon_egg(id, x, y, z);
+            self.tess.offset(0.0, 0.0, 0.0);
+            self.tess.end();
+        } else {
+            // `prepare(block)`: the block object's bounds
+            let s = self.block_shape(id);
+            self.prepare(s[0], s[1], s[2], s[3], s[4], s[5]);
+            self.tesselate_falling_block(id, meta, x, y, z);
+        }
+    }
+
+    /// `tesselateFallingBlock(block, world, x, y, z, metadata)`.
+    fn tesselate_falling_block(&mut self, id: i32, meta: i32, x: i32, y: i32, z: i32) {
+        let (var7, var8, var9, var10) = (0.5f32, 1.0f32, 0.8f32, 0.6f32);
+        let l = self.light_color(x, y, z);
+        self.tess.begin();
+        self.tess.brightness(l);
+        // (`var13 = 1.0F; if (var13 < var12) var13 = var12` with var12 = 1.0F: no change)
+        let k = 1.0f32;
+        self.tess.color_f3(var7 * k, var7 * k, var7 * k);
+        let s = self.sprite(id, 0, meta);
+        self.tesselate_bottom_face(-0.5, -0.5, -0.5, s);
+        self.tess.color_f3(var8 * k, var8 * k, var8 * k);
+        let s = self.sprite(id, 1, meta);
+        self.tesselate_top_face(-0.5, -0.5, -0.5, s);
+        self.tess.color_f3(var9 * k, var9 * k, var9 * k);
+        let s = self.sprite(id, 2, meta);
+        self.tesselate_north_face(-0.5, -0.5, -0.5, s);
+        self.tess.color_f3(var9 * k, var9 * k, var9 * k);
+        let s = self.sprite(id, 3, meta);
+        self.tesselate_south_face(-0.5, -0.5, -0.5, s);
+        self.tess.color_f3(var10 * k, var10 * k, var10 * k);
+        let s = self.sprite(id, 4, meta);
+        self.tesselate_west_face(-0.5, -0.5, -0.5, s);
+        self.tess.color_f3(var10 * k, var10 * k, var10 * k);
+        let s = self.sprite(id, 5, meta);
+        self.tesselate_east_face(-0.5, -0.5, -0.5, s);
+        self.tess.end();
+    }
+
     /// `setForcedSprite` / `clearForcedSprite` (the mining crack).
     pub fn set_forced_sprite(&mut self, sprite: Option<&'a Sprite>) {
         self.forced_sprite = sprite;

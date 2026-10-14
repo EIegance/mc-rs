@@ -534,44 +534,6 @@ fn face_uv(d: usize, p: [f32; 3]) -> (f32, f32) {
     }
 }
 
-fn rgb(c: u32, f: f32) -> [f32; 3] {
-    [(c >> 16 & 255) as f32 / 255.0 * f, (c >> 8 & 255) as f32 / 255.0 * f, (c & 255) as f32 / 255.0 * f]
-}
-
-/// The colour a block face is tinted with when no biome is at hand (plains).
-fn tint_color(id: i32, face: usize, colors: &Colormaps) -> u32 {
-    match (id, face) {
-        (2, 1) => Colormaps::lookup(&colors.grass, 0.8, 0.4) & 0xFFFFFF,
-        (18, _) => Colormaps::lookup(&colors.foliage, 0.8, 0.4) & 0xFFFFFF,
-        _ => 0xFFFFFF,
-    }
-}
-
-/// Draws a block as a cube of edge `size` centred on the origin of the current matrix (an entity); the atlas must
-/// be bound. `flash` draws it unshaded (a primed TNT's white flash).
-pub fn draw_block_cube(atlas: &Atlas, colors: &Colormaps, id: i32, meta: i32, size: f32, flash: bool) {
-    let info = table::by_id(id);
-    unsafe {
-        gl::Begin(gl::QUADS);
-        for (d, &shade_d) in SHADE.iter().enumerate() {
-            let sprite = match info.and_then(|b| b.sprite(d as i32, meta)) {
-                Some(n) => atlas.sprite(n),
-                None => atlas.missing(),
-            };
-            let (u0, v0, u1, v1) = (sprite.u_min(), sprite.v_min(), sprite.u_max(), sprite.v_max());
-            let shade = if flash { 1.0 } else { shade_d };
-            let c = rgb(tint_color(id, d, colors), shade);
-            gl::Color3f(c[0], c[1], c[2]);
-            for p in face_quad(d, full()) {
-                let (u, v) = face_uv(d, p);
-                gl::TexCoord2f(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v);
-                gl::Vertex3f((p[0] - 0.5) * size, (p[1] - 0.5) * size, (p[2] - 0.5) * size);
-            }
-        }
-        gl::End();
-    }
-}
-
 /// A small untextured cube (an item that is not a block).
 #[allow(dead_code)]
 pub fn draw_plain_cube(size: f32, color: [f32; 3]) {

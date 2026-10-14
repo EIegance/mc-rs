@@ -3632,6 +3632,10 @@ impl Game {
             }
         };
         let map = |id: i32| self.world.as_ref().and_then(|w| w.maps.get(&id));
+        // `FallingBlockRenderer`'s tesselation over the world around the entity
+        let falling = |id: i32, meta: i32, x: i32, y: i32, z: i32| {
+            crate::block_renderer::BlockRenderer::new(&cells, &self.atlas, &self.colors, self.fancy, self.ao).render_falling_block(id, meta, x, y, z);
+        };
         let view = crate::entity_render::View {
             cam,
             partial,
@@ -3650,6 +3654,7 @@ impl Game {
             display_gui: !self.hide_gui || self.scene_name_tags,
             vehicle: &vehicle,
             map: &map,
+            falling: &falling,
         };
         let Some(w) = self.world.as_ref() else {
             // a viewed scene: its frozen entities
@@ -3694,23 +3699,6 @@ impl Game {
             }
             // `WorldRenderer.renderEntities`: the camera's own entity is not drawn in the first person view (the mirror of the body)
             if matches!(e, Entity::Player(_)) && Some(b.id) == self.mirror_id {
-                continue;
-            }
-            if let Entity::FallingBlock(f) = e {
-                let (x, y, z) = (
-                    b.x + b.velocity_x * partial as f64 - cam.0,
-                    b.y + b.velocity_y * partial as f64 - cam.1,
-                    b.z + b.velocity_z * partial as f64 - cam.2,
-                );
-                unsafe {
-                    gl::PushMatrix();
-                    gl::Translated(x, y, z);
-                    gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id());
-                }
-                let level = light(b);
-                render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
-                render_world::draw_block_cube(&self.atlas, &self.colors, f.block, f.metadata, 0.98, false);
-                unsafe { gl::PopMatrix() };
                 continue;
             }
             crate::entity_render::render_entity(ctx, e, &view);
