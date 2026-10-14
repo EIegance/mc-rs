@@ -16,7 +16,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | slice | agent | branch | state |
 |---|---|---|---|
 | D193 placement gaps (creative, adventure, named containers, armour with tags) + tracker panic (dead player not respawned) | Sonnet | (new worktree) | running |
-| Performance round 2: core hasher / chunk window, deterministic multithreaded + async generation and loading (feature flag), client optimizations with pixel parity | Opus | worktree-agent-ae624f1a211523380 | running |
 
 ## Parked
 | slice | branch | note |
@@ -36,8 +35,10 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D179 part 3 multiplayer vs original | verified + pushed (17f6513) |
 | D192 part 2 soak 24000 ticks | verified + pushed (6b868c4) |
 | D184 dye / leads / explosions | verified + pushed |
+| D193b performance round 2 (core + perf-layer + client) | merged, unverified; screens check pending |
 
 ## Follow-ups promised to the user
+- Offer the user the same kind of easy-to-read breakdown for performance round 2 (PERF.md section 8)
 - **About 16:10 UTC on 2026-10-14 (8.5 h after 07:40 UTC; 09:10 Pacific):** have the overnight report ready as an artifact page: everything merged, verified, found and open since the user went to bed, with links. After that, prepare a fresh client build for the user to test (release mc-client / mc-launcher / mc_serve, a short "what to try" list, and known issues).
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
@@ -53,6 +54,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - Items entering the End (items.rs:46), liquid neighborChanged for the other blocks (liquid.rs:172)
 - Armour with tags (mining.rs:234)
 - Minecart variants other than 0 / 1 on save
-- D190 next core perf: fast deterministic chunk-map hasher (2.3x generation; needs the screens check)
+- Performance round 3: load-aware meshing scheduler, chunk store with a last-chunk cache, SIMD noise, client entity rendering, region writes off the tick thread
 - Named weapon / thorns on a player (D183)
 - D172 survivors: spawner `Weight` default, the MinecartChest arm

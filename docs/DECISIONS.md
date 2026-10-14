@@ -2133,3 +2133,31 @@ Three Sonnet porters (two interrupted).
 - not covered by the oracle: leash NBT by UUID; persistence after age 600; pigman reinforcements, which need Hard
 
 **Open.** Rays through a moving piston; an end portal or skull hit by a blast.
+
+## D193b: Performance round 2 (docs/PERF.md section 8; an Opus)
+**Core changes, no flag:**
+- fast position hasher for the chunk maps (client types adapted)
+- single-lookup chunk reads
+- `pop_first` / `VecDeque` scheduled ticks
+- chunk loading moves the NBT instead of copying it
+- pending ticks bucketed per chunk, so a save no longer scans the whole world (off for priorities >= 2^30, with a debug check)
+
+Verified: testpar 924 (both profiles); regions and per-tick packet digests identical in 18 runs across 6 binaries; screens 85 / 85 at 0.000 %. Gains vs main (CPU, under load, indicative only): generation 2.6x, fly 2.5x, back 1.4x, save 1.6x.
+
+**Performance layer** (`perf-layer`, off by default; `MC_PERF_LAYER` / `MC_PERF_WORKERS` / `MC_PERF_JITTER`; `testpar --features`):
+- terrain + height map + sky light on workers, with the generator Random state copied back on the tick thread (structure scans and population stay there, in order)
+- region read-ahead, invalidated when a write overlaps its sectors
+- write-behind zlib for region saves, applied in order
+- chunk-packet zlib encoded into reserved stream slots at tick end
+- client meshing on scoped threads
+
+Verified: suite 930 / 465 / 465, including 1 and 3 workers with jitter; 21 stress runs (off, 1 / 2 / 8 / 16 workers, with and without jitter) identical to main; screens 85 / 85. Quiet-machine gains: generation 1.75 -> 1.05 s, fly 11.9 -> 8.7 s wall, save 3.3x, savebusy 6x. It stays off by default because on a saturated machine the workers get no cores and wall time can be worse.
+
+**Client:**
+- tooling: `MC_FRAME_LOG`, sampling profiler (`perf-probe`), `MC_SANDBOX_PLAY=fly`
+- default build: fast render-chunk hashing, 3 x 3 chunk window for meshing, no allocation per tesselator batch (meshing 1.19x, screens byte-identical)
+- layer: parallel `compile_all` (7.5x wall); grouped meshing can change which sections are ready in which frame, so it stays behind the flag
+
+**Next, ranked:** load-aware meshing scheduler, chunk store with a last-chunk cache, SIMD noise, client entity rendering, region writes off the tick thread, per-connection encryption.
+
+**Merge note:** D179's `empty_for_missing` and the single-lookup reads were combined as: fast path first, then `EmptyChunk` 0 / false when a client world is missing the chunk.
