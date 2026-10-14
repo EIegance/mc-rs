@@ -1512,7 +1512,6 @@ pub struct EnderState {
     pub ticks_since_creepy_sound: i32,
     pub last_target: Option<u64>,
     pub attacked_by_player: bool,
-    pub angry: bool,
     pub carried_block: i32,
     pub carried_meta: i32,
 }
@@ -1867,6 +1866,17 @@ pub struct LivingBase {
     pub eye_factor: f32,
     /// A wolf's `takeDamage`: `sitGoal.setEnabledWithOwner(false)`, and a non-player attacker's damage is halved.
     pub is_wolf: bool,
+    /// An enderman: its `takeDamage` (every source) first calls `setAngry(true)`.
+    pub is_enderman: bool,
+    /// A bat: its `takeDamage` wakes it (`setRoosting(false)`); a damage whose caller has no access to the flag (a fire
+    /// or cactus touched while moving) sets `bat_woken`, which the bat's tick applies.
+    pub is_bat: bool,
+    pub bat_woken: bool,
+    /// An enderman's synced data 18 (`isAngry`); set through [`LivingBase::set_ender_angry`].
+    pub ender_angry: bool,
+    /// Counts the changes of `ender_angry`: `setAngry(true)` then `setAngry(false)` in one tick leaves the entry dirty,
+    /// so the tracker sends it although it is back at its value.
+    pub ender_angry_version: u32,
     /// A villager.
     pub is_villager: bool,
     /// An iron golem (its collisions with monsters pick an attack target; kept in `push_attack_target`).
@@ -2029,6 +2039,14 @@ pub struct LivingBase {
 }
 
 impl LivingBase {
+    /// `EndermanEntity.setAngry`: `syncedData.update(18, ...)`, which marks the entry dirty when the value changes.
+    pub fn set_ender_angry(&mut self, v: bool) {
+        if self.ender_angry != v {
+            self.ender_angry = v;
+            self.ender_angry_version += 1;
+        }
+    }
+
     /// The `zombie.spawnReinforcements` attribute's value (`RangedEntityAttribute` 0 .. 1).
     pub fn reinforcement_value(&self) -> f64 {
         let v = attribute_value(self.reinforcements, &self.reinforce_mods);
@@ -2150,6 +2168,11 @@ impl LivingBase {
             movement_blocked: false,
             eye_factor: 0.85f32,
             is_wolf: false,
+            is_enderman: false,
+            is_bat: false,
+            bat_woken: false,
+            ender_angry: false,
+            ender_angry_version: 0,
             is_villager: false,
             is_iron_golem: false,
             push_attack_target: None,
@@ -2308,6 +2331,9 @@ pub struct BatEntity {
     /// Bit 1 of synced data 16.
     pub roosting: bool,
     pub hang_pos: Option<(i32, i32, i32)>,
+    /// Counts the changes of `roosting`: roosting and woken in one tick leaves the entry dirty, so the tracker sends it
+    /// although it is back at its value.
+    pub roost_version: u32,
 }
 
 /// `FireballEntity` (1 x 1) and `SmallFireballEntity` (0.3125 x 0.3125), both `ProjectileEntity`: accelerated along

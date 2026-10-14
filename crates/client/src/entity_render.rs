@@ -398,7 +398,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                     (Kind::Squid { tentacle: lerp(0), pitch: lerp(1), roll: lerp(2) }, false)
                 }
                 MobKind::Slime => (Kind::Slime { size: m.slime.size }, false),
-                MobKind::Enderman => (Kind::Enderman { block: m.ender.carried_block, angry: m.ender.angry }, false),
+                MobKind::Enderman => (Kind::Enderman { block: m.ender.carried_block, angry: m.living.ender_angry }, false),
                 MobKind::MushroomCow => (Kind::Mooshroom, m.age < 0),
                 MobKind::Wolf => {
                     let t = &m.tame;

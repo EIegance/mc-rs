@@ -376,7 +376,7 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
             }
             MobKind::Enderman => {
                 m.ender.carried_block = s.i("block", 0);
-                m.ender.angry = s.b("angry");
+                m.living.ender_angry = s.b("angry");
             }
             MobKind::Ghast => m.ghast.charging = s.b("charging") as i8,
             MobKind::Blaze => m.blaze.fire_active = s.b("fire"),

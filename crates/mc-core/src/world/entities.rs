@@ -700,7 +700,9 @@ impl World {
             e.velocity_y = 0.0;
             e.velocity_z = 0.0;
         }
-        if e.on_ground && e.sneaking {
+        // `this.onGround && this.isSneaking() && this instanceof PlayerEntity` (`portal_player`: players only); a sneaking
+        // ocelot does walk off an edge
+        if e.on_ground && e.sneaking && e.portal_player {
             // a sneaking player does not walk off an edge: each component shrinks by 0.05 while nothing is a block below
             let step = 0.05;
             let shrink = |v: f64| if v < step && v >= -step { 0.0 } else if v > 0.0 { v - step } else { v + step };

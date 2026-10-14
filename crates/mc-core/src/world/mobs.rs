@@ -101,13 +101,19 @@ impl World {
         living.sound_pitch_factor = 0.95;
         base.set_size(0.5, 0.9);
         base.set_position(x, y, z);
-        BatEntity { base, living, mob: MobBase::default(), roosting: true, hang_pos: None }
+        living.is_bat = true;
+        BatEntity { base, living, mob: MobBase::default(), roosting: true, hang_pos: None, roost_version: 0 }
     }
 
     /// `BatEntity.tick`.
     pub(super) fn bat_tick(&mut self, b: &mut BatEntity) {
         // LivingEntity.tick: Entity.tick (baseTick: MobEntity -> LivingEntity -> Entity)
+        b.living.bat_woken = false;
+        let r0 = b.roosting;
         self.living_base_tick(&mut b.base, &mut b.living, Some(&mut b.roosting));
+        if b.roosting != r0 {
+            b.roost_version += 1;
+        }
         assert!(b.base.pending_dimension.is_none(), "a bat changing dimension is not ported");
         // MobEntity.baseTick: the ambient sound
         if b.living.is_alive(&b.base) {
@@ -128,9 +134,22 @@ impl World {
         self.living_sync_equipment(&b.base, &mut b.living);
         self.living_mob_tick(&mut b.base, &mut b.living, |w, base, living| {
             w.mob_server_tick_ai(base, living, &mut b.mob);
+            let r1 = b.roosting;
             w.bat_server_tick_ai(base, living, &mut b.roosting, &mut b.hang_pos);
+            if b.roosting != r1 {
+                b.roost_version += 1;
+            }
         });
+        // BatEntity.takeDamage of a fire or cactus touched while moving: setRoosting(false)
+        let woken = |b: &mut BatEntity| {
+            if std::mem::take(&mut b.living.bat_woken) && b.roosting {
+                b.roosting = false;
+                b.roost_version += 1;
+            }
+        };
+        woken(b);
         self.living_tick_rest(&mut b.base, &mut b.living, Some(&mut b.mob));
+        woken(b);
         // MobEntity.tick: the leash. BatEntity.tick:
         self.bat_update_leash_status(b);
         if b.roosting {
@@ -386,6 +405,10 @@ impl World {
             // EnderDragonEntity.takeDamage(source, amount) is false (damageDragon calls LivingEntity's with the state out)
             return false;
         }
+        if l.is_enderman {
+            // EndermanEntity.takeDamage: setAngry(true) first, whatever the source (a fall, fire, the drowning in rain)
+            l.set_ender_angry(true);
+        }
         if l.is_ocelot {
             // OcelotEntity.takeDamage: sitGoal.setEnabledWithOwner(false)
             l.sit_enabled = false;
@@ -404,6 +427,8 @@ impl World {
         }
         if let Some(r) = roosting {
             *r = false;
+        } else if l.is_bat {
+            l.bat_woken = true;
         }
         l.far_from_player_ticks = 0;
         if l.health <= 0.0 {
@@ -1542,7 +1567,7 @@ impl World {
             MobKind::Silverfish => ("mob.silverfish.say", 1.0f32),
             MobKind::Witch => ("mob.witch.idle", 1.0f32),
             MobKind::Ocelot => (Self::ocelot_ambient_sound(c), 0.4f32),
-            MobKind::Enderman => (if c.ender.angry { "mob.endermen.scream" } else { "mob.endermen.idle" }, 1.0f32),
+            MobKind::Enderman => (if c.living.ender_angry { "mob.endermen.scream" } else { "mob.endermen.idle" }, 1.0f32),
             MobKind::Villager => (if c.vil.customer.is_some() { "mob.villager.haggle" } else { "mob.villager.idle" }, 1.0f32),
             // GolemEntity.getAmbientSound: the string "none"
             MobKind::IronGolem | MobKind::SnowGolem => ("none", 1.0f32),
@@ -1634,6 +1659,7 @@ impl World {
         }
         if kind == MobKind::Enderman {
             base.step_height = 1.0;
+            living.is_enderman = true;
         }
         if kind == MobKind::Squid {
             living.ai_enabled = false;

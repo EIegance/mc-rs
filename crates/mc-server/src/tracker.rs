@@ -323,7 +323,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Slime | K::MagmaCube => v.push((16, Byte(c.slime.size as i8))),
                 K::Ghast => v.push((16, Byte(c.ghast.charging))),
                 K::Blaze => v.push((16, Byte(c.blaze.fire_active as i8))),
-                K::Enderman => v.extend([(16, Byte(c.ender.carried_block as i8)), (17, Byte(c.ender.carried_meta as i8)), (18, Byte(c.ender.angry as i8))]),
+                K::Enderman => v.extend([(16, Byte(c.ender.carried_block as i8)), (17, Byte(c.ender.carried_meta as i8)), (18, Byte(c.living.ender_angry as i8))]),
             }
         }
         Entity::Crystal(c) => {
@@ -509,6 +509,10 @@ pub struct Tracked {
     item_version: u32,
     /// A wolf's flags version the synced entry has seen.
     tame_version: u32,
+    /// An enderman's `angry` version the synced entry has seen.
+    ender_version: u32,
+    /// A bat's `roosting` version the synced entry has seen.
+    bat_version: u32,
     /// The attributes changed since the last packet (name, base): `getTracked()`.
     tracked_attrs: Vec<(&'static str, f64)>,
 }
@@ -908,6 +912,14 @@ impl Net {
             Entity::PathMob(m) => m.tame.flags_version,
             _ => 0,
         };
+        let ender_version = match e {
+            Entity::PathMob(m) => m.living.ender_angry_version,
+            _ => 0,
+        };
+        let bat_version = match e {
+            Entity::Bat(b) => b.roost_version,
+            _ => 0,
+        };
         // FireworksEntity.registerSyncedData: add(8, 5) (the item); the constructor updates it when the stack has a tag
         if let Entity::Firework(f) = e {
             synced.add(8, 5);
@@ -969,6 +981,8 @@ impl Net {
             synced,
             item_version,
             tame_version,
+            ender_version,
+            bat_version,
             tracked_attrs,
         };
         self.entity_map.entities.insert(nid, Some(t));
@@ -1330,6 +1344,18 @@ impl Net {
                     t.tame_version = m.tame.flags_version;
                     t.synced.mark_dirty(16);
                 }
+                // EndermanEntity.setAngry: angry and calm again since the last look (a drowning hit, then the water)
+                if m.living.ender_angry_version != t.ender_version {
+                    t.ender_version = m.living.ender_angry_version;
+                    t.synced.mark_dirty(18);
+                }
+            }
+            if let Entity::Bat(b) = e {
+                // BatEntity.setRoosting: roosting and woken again since the last look (a fire touched while moving)
+                if b.roost_version != t.bat_version {
+                    t.bat_version = b.roost_version;
+                    t.synced.mark_dirty(16);
+                }
             }
             if let Entity::Hanging(h) = e {
                 // ItemFrameEntity.setDisplayItem: update(2, copy) and markDirty(2), each time
@@ -1570,6 +1596,22 @@ impl Net {
                     Some(i) => entries[i] = e,
                     None => entries.push(e),
                 }
+            }
+            if entries.len() > 1 {
+                // getTracked() is a HashSet: an attribute changed since the entity was tracked (a leader zombie's health
+                // bonus, set after its spawn) still goes by its identity hash's bucket, ties in insertion order
+                let name = |e: &AttrEntry| {
+                    if e.id == js("generic.maxHealth") {
+                        "generic.maxHealth"
+                    } else if e.id == js("horse.jumpStrength") {
+                        "horse.jumpStrength"
+                    } else {
+                        "generic.movementSpeed"
+                    }
+                };
+                let mut keyed: Vec<(i32, usize, AttrEntry)> = entries.into_iter().enumerate().map(|(i, e)| (bucket16(self.attr_hash(nid, name(&e))), i, e)).collect();
+                keyed.sort_by_key(|&(b, i, _)| (b, i));
+                entries = keyed.into_iter().map(|(_, _, e)| e).collect();
             }
             if !entries.is_empty() {
                 let p = EntityAttributes { id: nid, entries };
