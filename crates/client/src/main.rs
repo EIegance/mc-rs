@@ -977,6 +977,8 @@ impl App {
         let nums = |s: &str| -> Vec<f64> { s.split(',').map(|n| n.trim().parse::<f64>().unwrap_or(0.0)).collect() };
         match name {
             "wait" => self.script_wait = arg.parse().unwrap_or(0),
+            // tab:N: the creative screen opens at tab N (11 is the survival inventory)
+            "tab" => creative::set_selected_tab(arg.parse().unwrap_or(0)),
             // hold:CODE / release:CODE: a key (LWJGL code) is down / up, as the keyboard would have it
             "hold" => {
                 if let Some(ctx) = self.ctx.as_mut() {
@@ -1059,6 +1061,12 @@ impl App {
             "untilitem" => {
                 let slot: usize = arg.parse().unwrap_or(0);
                 if !self.game.as_ref().is_some_and(|g| g.player.borrow().menu_slot(slot).is_some()) {
+                    self.script.push_front(step.clone());
+                }
+            }
+            "untilcreative" => {
+                // the server put the player in creative mode (game event 3)
+                if !self.game.as_ref().is_some_and(|g| g.player.borrow().creative) {
                     self.script.push_front(step.clone());
                 }
             }

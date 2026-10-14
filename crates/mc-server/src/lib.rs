@@ -96,6 +96,8 @@ pub struct ServerPlayer {
     pub menu_tracked: Vec<Option<mc_core::item::ItemStack>>,
     /// `ServerPlayNetworkHandler.messageCooldown`.
     pub message_cooldown: i32,
+    /// `ServerPlayNetworkHandler.dropItemCooldown` (the creative menu's drops, packet 107).
+    pub drop_item_cooldown: i32,
     /// `ServerPlayerEntity.chatVisibility` (0 everything, 1 commands only, 2 hidden).
     pub chat_visibility: i32,
     /// `keepAliveTime`, `savedKeepAliveTime`: when and which keep-alive id was last sent (network mode measures the ping).
@@ -394,6 +396,7 @@ impl Net {
             interaction: Default::default(),
             menu_tracked: vec![None; 45],
             message_cooldown: 0,
+            drop_item_cooldown: 0,
             chat_visibility: 0,
             keepalive_sent: None,
             menu_synced: true,
@@ -680,6 +683,9 @@ impl Net {
         }
         if sp.message_cooldown > 0 {
             sp.message_cooldown -= 1;
+        }
+        if sp.drop_item_cooldown > 0 {
+            sp.drop_item_cooldown -= 1;
         }
         if due_keepalive {
             let id = self.keepalive_random.next_int();

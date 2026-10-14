@@ -384,6 +384,84 @@ def scenario_playerlist(run):
     run.check(shot.exists() and shot.stat().st_size > 20000, "playerlist: the screenshot with Tab held was saved")
 
 
+def scenario_creative(run):
+    """D195 part 4: the creative inventory over the network (packet 107, `CreativeMenuSlotPacket`). In creative mode the item list's
+    clicks put stacks into the hotbar and throw one, the survival-inventory tab moves, throws and clears; the server's own window 0 (a
+    second session) must be what the client had, and the thrown stacks are items in the world."""
+    name = "McCreator"
+    # (the stacks are thrown forward: looking down they would land at the player's feet and be picked up again by the second session)
+    clicks_a = [
+        "click:0,0,1", "click:45,0,0",            # the whole stack of list slot 0 into hotbar slot 0 (the packet names slot 36)
+        "click:1,0,0", "click:46,0,0",            # one of the list's second item into hotbar slot 1
+        "click:2,0,1", "click:47,1,0",            # a stack, one of it into hotbar slot 2 (right click)
+        "click:-999,0,0",                         # the rest is thrown (packet 107, slot -1)
+    ]
+    steps = ["untilcreative", "wait:20", "look:0,0", "inv", "wait:10", "dump:open", *clicks_a, "wait:10", "dump:clicked", "esc", "wait:10", "dump:closed", "quit"]
+    a = start_player(run, name, steps, "creative-a.log", gives=None)
+    run.server.proc.send(f"gamemode 1 {name}")
+    text = run.finish(a)
+    d = dumps(text)
+    ok = {"open", "clicked", "closed"} <= set(d)
+    run.check(ok, "creative: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    w = d["closed"]["w0"]
+    got = [w.get(str(k)) for k in (36, 37, 38)]
+    run.check(got[0] is not None and got[0].split("*")[1].split("@")[0] == "64" and got[1] is not None and got[1].split("*")[1].split("@")[0] == "1" and got[2] is not None,
+              f"creative: the hotbar slots hold what the clicks put there ({got})")
+    items = [k for k in d["clicked"]["table"] if "item" in k.lower()]
+    count = sum(len(d["clicked"]["table"][k]) for k in items)
+    run.check(count >= 1, f"creative: the thrown stack is an item in the world ({count}: {items})")
+    refused = len(re.findall(r"transaction \d+ of window \d+ refused", text))
+    run.check(refused == 0, f"creative: the server refused {refused} clicks")
+    again = second_session(run, name, "creative")
+    run.check(again is not None, "creative: the second session printed its dump")
+    if again:
+        same = steady(d["closed"]["w0"]) == steady(again["w0"])
+        run.check(same, "creative: the client's inventory after the clicks is the server's")
+        if not same:
+            print("client:", steady(d["closed"]["w0"]))
+            print("server:", steady(again["w0"]))
+
+
+def scenario_creativeinv(run):
+    """The survival-inventory tab of the creative screen over the network: clicks on the player's own menu go out as the slots that
+    changed (packet 107), a throw as slot -1, and the bin with shift clears all 45 slots (as `null` stacks)."""
+    name = "McCreatorB"
+    clicks = [
+        "click:36,0,0", "click:9,0,0",            # slot 36's stack into slot 9
+        "click:38,0,1",                           # shift click
+        "click:37,0,4",                           # one thrown from slot 37 (packet 107, slot -1)
+        "wait:8", "dump:moved",
+        "click:44,0,0", "click:10,1,0",           # (right click: half into slot 10)
+        "wait:8", "dump:before_clear",
+        "click:45,0,1",                           # the bin with shift: every slot is cleared
+    ]
+    steps = ["untilitem:44", "untilcreative", "wait:10", "look:0,0", "tab:11", "inv", "wait:10", *clicks, "wait:10", "dump:cleared", "esc", "wait:10", "dump:closed", "quit"]
+    a = start_player(run, name, steps, "creativeinv-a.log")
+    run.server.proc.send(f"gamemode 1 {name}")
+    text = run.finish(a)
+    d = dumps(text)
+    ok = {"moved", "before_clear", "cleared", "closed"} <= set(d)
+    run.check(ok, "creativeinv: the client printed its dumps")
+    if not ok:
+        print(text[-3000:])
+        return
+    run.check(len(steady(d["before_clear"]["w0"])) >= 6, f"creativeinv: the player still has items before the bin ({len(steady(d['before_clear']['w0']))})")
+    run.check(not steady(d["cleared"]["w0"]) or not any(v for v in steady(d["cleared"]["w0"]).values() if v), f"creativeinv: the bin cleared the inventory ({steady(d['cleared']['w0'])})")
+    items = [k for k in d["moved"]["table"] if "item" in k.lower()]
+    run.check(sum(len(d["moved"]["table"][k]) for k in items) >= 1, f"creativeinv: the thrown stack is an item in the world ({items})")
+    again = second_session(run, name, "creativeinv")
+    run.check(again is not None, "creativeinv: the second session printed its dump")
+    if again:
+        same = steady(d["closed"]["w0"]) == steady(again["w0"])
+        run.check(same, "creativeinv: the client's inventory after the clicks is the server's")
+        if not same:
+            print("client:", steady(d["closed"]["w0"]))
+            print("server:", steady(again["w0"]))
+
+
 def scenario_menus(run):
     """The survival inventory over the network: the clicks of every mode that needs only the player's own window, the crafting grid
     and its result, then the server's own idea of the result (a second session)."""
@@ -665,7 +743,7 @@ def scenario_ridequit(run):
         run.check(again["ride"] != -1 and any(c[0] == again["ride"] for c in carts), "ridequit: the saved `Riding` cart is read back and the player rides it")
 
 
-SCENARIOS = {"playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
+SCENARIOS = {"creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
              "ridequit": scenario_ridequit, "pvp": scenario_pvp}
 ORIGINAL_ONLY = {"pvp"}
 

@@ -476,8 +476,8 @@ impl Game {
     }
 
     pub fn can_edit(&self) -> bool {
-        // (a server game: the survival inventory sends its clicks; the creative screen's packets (107) are not ported)
-        self.world.is_some() && (self.remote.is_none() || !self.player.borrow().creative)
+        // (a server game: the survival inventory sends its clicks, the creative screen its slots (packet 107))
+        self.world.is_some()
     }
 
     pub fn say(&mut self, text: impl Into<String>) {

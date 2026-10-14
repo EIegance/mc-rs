@@ -508,6 +508,11 @@ impl Net {
                 p.read(&mut r).expect("a well-formed packet");
                 return self.handle_menu_click(world, idx, &p);
             }
+            107 => {
+                let mut p = mc_net::packets_gen::CreativeMenuSlot::default();
+                p.read(&mut r).expect("a well-formed packet");
+                return self.handle_creative_slot(world, idx, &p);
+            }
             108 => {
                 let mut p = mc_net::packets_gen::MenuClickButton::default();
                 p.read(&mut r).expect("a well-formed packet");

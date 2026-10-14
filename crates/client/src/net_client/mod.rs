@@ -722,6 +722,10 @@ impl Remote {
             }
             NetOut::Close(window) => self.send(&CloseInventoryMenu { id: window }),
             NetOut::Button { window, button } => self.send(&MenuClickButton { menuId: window, buttonId: button }),
+            NetOut::Creative { slot, item } => {
+                eprintln!("[net] creative slot {slot} {:?}", item.as_ref().map(|s| (s.id, s.size, s.metadata)));
+                self.send(&mc_net::packets_gen::CreativeMenuSlot { slot, item: item.as_ref().map(entities::net_item) });
+            }
             NetOut::Payload { channel, data } => {
                 let size = data.len() as i32;
                 self.send(&CustomPayload { channel: JString::from(channel), size, data: Some(data) });

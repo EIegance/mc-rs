@@ -271,6 +271,55 @@ impl Net {
         self.send(idx, tick, &InventoryMenuSlotContent { menuId: -1, slot: -1, item: cursor });
     }
 
+    /// `handleCreativeMenuSlot(packet)`: a creative player sets a slot of its own menu (1 to 44), or throws a stack (slot < 0, at most
+    /// one every 20 ticks within a budget of 200: the dropped item lives 1200 ticks, `resetAge`).
+    pub(crate) fn handle_creative_slot(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets_gen::CreativeMenuSlot) {
+        let eid = self.players[idx].eid;
+        if !matches!(&world.entity_map[&eid], Entity::Player(p) if p.game_mode == 1) {
+            return;
+        }
+        let throw = pk.slot < 0;
+        let item = pk.item.as_ref();
+        let in_menu = pk.slot >= 1 && pk.slot < 36 + 9;
+        let known = item.is_none_or(|i| i.id >= 0 && i.id < 32000 && mc_core::item::by_id(i.id).is_some());
+        let sane = item.is_none_or(|i| i.metadata >= 0 && i.size <= 64 && i.size > 0);
+        let stack = item.map(|i| {
+            let mut s = ItemStack::new(i.id, i.size, i.metadata);
+            s.metadata = i.metadata;
+            s.nbt = i.nbt.as_ref().map(|n| {
+                let mut c = n.compound.clone();
+                c.name = n.name.clone();
+                c
+            });
+            s
+        });
+        if in_menu && known && sane {
+            let slot = pk.slot as usize;
+            with_player(world, eid, |_w, p| {
+                let mut m = Menu { inv: &mut p.inventory, menu: &mut p.menu, creative: true, events: Vec::new() };
+                m.set_item(slot, stack);
+            });
+            // playerMenu.setSynced(player, true): window 0's flag (the current menu's when no container is open)
+            let sp = &mut self.players[idx];
+            if sp.open_id == 0 {
+                sp.menu_synced = true;
+            } else {
+                sp.own_synced = true;
+            }
+        } else if throw && known && sane && self.players[idx].drop_item_cooldown < 200 {
+            self.players[idx].drop_item_cooldown += 20;
+            if let Some(s) = stack {
+                if let Some(id) = with_player(world, eid, |w, p| w.player_drop_item(p, s)) {
+                    // ItemEntity.resetAge()
+                    if let Some(Entity::Item(it)) = world.entity_map.get_mut(&id) {
+                        it.age = 4800;
+                    }
+                }
+                self.drain_entity_events(world);
+            }
+        }
+    }
+
     /// `handleInventoryMenuClickSlot(packet)`.
     pub(crate) fn handle_menu_click(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets_gen::InventoryMenuClickSlot) {
         if pk.menuId != self.menu_id(idx) || !self.players[idx].menu_synced {

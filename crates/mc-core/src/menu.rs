@@ -304,6 +304,11 @@ impl Menu<'_> {
         };
     }
 
+    /// `menu.setItem(slot, item)` (`InventoryMenu.setItem`: the slot's `setItem`).
+    pub fn set_item(&mut self, slot: usize, item: Option<ItemStack>) {
+        self.set(slot, item);
+    }
+
     /// `slot.setItem(item)`.
     fn set(&mut self, slot: usize, item: Option<ItemStack>) {
         let mut item = item;

@@ -47,6 +47,24 @@ fn give_command(server: &mut Server, line: &str) {
     }
 }
 
+/// `gamemode <0|1|2> <player>` (`CommandGameMode`): the abilities and the game event 3 go to the player.
+fn gamemode_command(server: &mut Server, line: &str) {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let (Some(mode), Some(name)) = (parts.get(1).and_then(|s| s.parse::<i32>().ok()).filter(|m| (0..=2).contains(m)), parts.get(2)) else {
+        eprintln!("Usage: gamemode <0|1|2> <player>");
+        return;
+    };
+    let idx = server.with_net(|net, _| net.players.iter().position(|p| p.name == *name));
+    match idx {
+        Some(idx) => {
+            let tick = server.net().ticks;
+            server.set_game_mode_at(idx, tick, mode);
+            eprintln!("Set {name}'s game mode to {mode}");
+        }
+        None => eprintln!("That player cannot be found"),
+    }
+}
+
 /// `tp <player> <x> <y> <z>` (`CommandServerTp`): the player is put there (its feet at y) and told (`ServerPlayNetworkHandler.teleport`).
 fn tp_command(server: &mut Server, line: &str) {
     let parts: Vec<&str> = line.split_whitespace().collect();
@@ -337,7 +355,8 @@ fn main() {
                 "" => {}
                 other if other.starts_with("give ") => give_command(&mut server, other),
                 other if other.starts_with("tp ") => tp_command(&mut server, other),
-                other => eprintln!("Unknown command {other} (stop, save-all, give <player> <id> [count] [damage], tp <player> <x> <y> <z>)"),
+                other if other.starts_with("gamemode ") => gamemode_command(&mut server, other),
+                other => eprintln!("Unknown command {other} (stop, save-all, give <player> <id> [count] [damage], tp <player> <x> <y> <z>, gamemode <0|1|2> <player>)"),
             }
         }
         listener.poll(&mut server);
