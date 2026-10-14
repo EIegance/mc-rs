@@ -2,7 +2,7 @@
 //! random yaw from `World.random`, `initialize(null)`, added, its ambient sound), shared by the player's use on a block
 //! and on water and by the dispenser.
 //!
-//! Not ported (panic): the eggs of cave spiders, silverfish, bats, witches and ocelots, named eggs.
+//! Not ported (panic): the egg of bats (65), named eggs.
 
 use super::*;
 use crate::entity::{Entity, Loot, MobKind, PathMob, PlayerEntity};
