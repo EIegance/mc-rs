@@ -119,8 +119,8 @@ impl World {
                     // ServerPlayerEntity.takeDamage(DamageSource.player(this), total): spawn protection, canAttack (pvp), then
                     // PlayerEntity / LivingEntity.takeDamage (not scaled with the difficulty). EntityDamageSource.getDeathMessage
                     // has a variant for a renamed weapon in the attacker's hand
-                    assert!(!held.as_ref().is_some_and(crate::anvil::has_custom_hover_name), "a renamed weapon hitting a player is not ported");
-                    let src = super::mining::PlayerDamage::Player { id: p.base.id, x: p.base.x, z: p.base.z, name: super::hazards::intern_name(&p.name) };
+                    let item = held.as_ref().and_then(crate::anvil::custom_hover_name).map(|n| super::hazards::intern_name(&n));
+                    let src = super::mining::PlayerDamage::Player { id: p.base.id, x: p.base.x, z: p.base.z, name: super::hazards::intern_name(&p.name), item };
                     self.player_take_damage(pt, src, total)
                 }
                 _ => unreachable!(),
@@ -130,9 +130,6 @@ impl World {
                 // ThornsEnchantment.applyDamageWildcard: a thorns level on the target's equipment draws
                 if let Entity::PathMob(m) = &t {
                     assert!(m.living.equipment.iter().all(|s| super::monsters::ench_level(s.as_ref(), 7) == 0), "thorns on a mob is not ported");
-                }
-                if let Entity::Player(pt) = &t {
-                    assert!(pt.inventory.armor.iter().all(|s| super::monsters::ench_level(s.as_ref(), 7) == 0), "thorns on a player's armour is not ported");
                 }
                 // PlayerEntity.attack: setLastAttackedMob(target)
                 p.living.last_attacked_mob = Some(target);
@@ -158,6 +155,16 @@ impl World {
                 if total >= 18.0f32 {
                     // the overkill achievement
                     self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 5242880 + 25, amount: 1 });
+                }
+                // ThornsEnchantment.applyDamageWildcard(this, target, this.random): the target player's armour
+                if let Entity::Player(pt) = &mut t {
+                    let (damage, worn) = self.thorns_roll(pt, &p.living.random);
+                    if let Some(d) = damage {
+                        let src = super::mining::PlayerDamage::Thorns { id: pt.base.id, x: pt.base.x, z: pt.base.z };
+                        self.player_take_damage(p, src, d as f32);
+                        self.living_sound(&p.base, "damage.thorns", 0.5f32, 1.0f32);
+                    }
+                    self.thorns_wear(pt, worn, damage.is_some());
                 }
             }
             // ItemStack.attack: swords wear by 1, tools by 2; the used-item stat
@@ -368,6 +375,34 @@ impl World {
 }
 
 impl World {
+    /// The deciding half of `ThornsEnchantment.applyDamageWildcard(attacker, victim, random)` for a player victim: the
+    /// highest thorns level among the armour, the roll `random.nextFloat() < 0.15F * level` (none for level 0) and, on a
+    /// success, the damage for the attacker (`1 + nextInt(4)`, or `level - 10` above level 10); the index of the first armour
+    /// piece with thorns, which then wears ([`World::thorns_wear`]) after the attacker took the damage.
+    pub(super) fn thorns_roll(&mut self, victim: &PlayerEntity, random: &mc_jvm::JavaRandom) -> (Option<i32>, Option<usize>) {
+        let level = victim.inventory.armor.iter().map(|s| super::monsters::ench_level(s.as_ref(), 7)).max().unwrap_or(0);
+        let worn = victim.inventory.armor.iter().position(|s| super::monsters::ench_level(s.as_ref(), 7) > 0);
+        if level > 0 && random.next_float() < 0.15f32 * level as f32 {
+            let damage = if level > 10 { level - 10 } else { 1 + random.next_int_bounded(4) };
+            (Some(damage), worn)
+        } else {
+            (None, worn)
+        }
+    }
+
+    /// The end of `ThornsEnchantment.applyDamageWildcard`: the armour piece with thorns takes `takeDamageAndBreak(3)` when the
+    /// attacker was hurt, else `takeDamageAndBreak(1)` (a broken piece counts in the items-broken statistic; its emptied stack
+    /// stays in the slot).
+    pub(super) fn thorns_wear(&mut self, victim: &mut PlayerEntity, worn: Option<usize>, hurt: bool) {
+        let Some(i) = worn else { return };
+        let Some(mut st) = victim.inventory.armor[i].take() else { return };
+        let id = st.id;
+        if self.stack_take_damage_and_break(victim, &mut st, if hurt { 3 } else { 1 }) {
+            self.entity_notify(EntityEvent::Stat { player: victim.base.id, stat: 16973824 + id, amount: 1 });
+        }
+        victim.inventory.armor[i] = Some(st);
+    }
+
     /// `ZombieEntity.tryDamage(target)` over `MonsterEntity.tryDamage`, for a zombie whose hands are empty (no
     /// enchantments: no extra damage, knockback or fire aspect, no draws) and a player target: `target.takeDamage(
     /// DamageSource.mob(this), ATTACK_DAMAGE)`, the thorns of the player's equipment (level 0: no draw), then a burning
@@ -401,8 +436,16 @@ impl World {
                         e.velocity_x *= 0.6;
                         e.velocity_z *= 0.6;
                     }
-                    // ThornsEnchantment.applyDamageWildcard: a thorns level on the player's armour draws
-                    assert!(p.inventory.armor.iter().all(|s| super::monsters::ench_level(s.as_ref(), 7) == 0), "thorns on a mob's target is not ported");
+                    // ThornsEnchantment.applyDamageWildcard(this, target, this.random): the player's armour
+                    let (damage, worn) = self.thorns_roll(&p, &l.random);
+                    if let Some(d) = damage {
+                        // (a zombie hurt on hard difficulty calls reinforcements, a walk target is the attacker's: neither is modelled here)
+                        assert!(self.difficulty < 3 || !matches!(kind, MobKind::Zombie | MobKind::ZombiePigman), "thorns hurting a zombie on hard difficulty is not ported");
+                        let atk = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true };
+                        Self::living_take_damage_from(self, e, l, d as f32, false, false, None, Some(atk));
+                        self.living_sound(e, "damage.thorns", 0.5f32, 1.0f32);
+                    }
+                    self.thorns_wear(&mut p, worn, damage.is_some());
                     // SkeletonEntity.tryDamage: a wither skeleton's hit adds the wither effect for 200 ticks
                     if l.wither_attack {
                         self.player_add_effect(&mut p, crate::entity::EffectInstance::new(20, 200, 0));

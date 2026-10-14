@@ -1575,8 +1575,13 @@ pub enum PlayerDamage {
     Arrow { shooter: u64, x: f64, z: f64, player: bool },
     /// `DamageSource.player(attacker)` (D183): a player's blow (`PlayerEntity.attack`): an entity damage source "player"
     /// whose attacker is the player (not scaled with the difficulty), exhaustion 0.3; the attacker's id, position and
-    /// display name (the attacker may be out of the entity map while it acts).
-    Player { id: u64, x: f64, z: f64, name: &'static str },
+    /// display name (the attacker may be out of the entity map while it acts) and the display name of the stack it holds when
+    /// that has one (`getDisplayItemInHand().getHoverName()`: the death message has an `.item` variant).
+    Player { id: u64, x: f64, z: f64, name: &'static str, item: Option<&'static str> },
+    /// `DamageSource.thorns(wearer)` (D196): an entity damage source "thorns" whose attacker is the player wearing the thorns
+    /// (the id and position; the knockback points away from it); magic, but not bypassing armour; not scaled with the
+    /// difficulty (the attacker is a player); exhaustion 0.3.
+    Thorns { id: u64, x: f64, z: f64 },
     /// `DamageSource.fireball(fireball, shooter)`: a projectile source whose attacker is the shooter (like an arrow:
     /// not scaled with the difficulty), a fire source (fire resistance blocks it); exhaustion 0.3.
     Fireball { shooter: u64, x: f64, z: f64 },
@@ -1634,6 +1639,7 @@ impl PlayerDamage {
             PlayerDamage::Mob { .. } => "mob",
             PlayerDamage::Arrow { .. } => "arrow",
             PlayerDamage::Player { .. } => "player",
+            PlayerDamage::Thorns { .. } => "thorns",
             PlayerDamage::Fireball { .. } => "fireball",
             PlayerDamage::Thrown { .. } => "thrown",
             PlayerDamage::Explosion { source: Some(_) } => "explosion.player",
@@ -1669,6 +1675,7 @@ impl PlayerDamage {
         match self {
             PlayerDamage::Mob { id, .. } => Some(id),
             PlayerDamage::Player { id, .. } => Some(id),
+            PlayerDamage::Thorns { id, .. } => Some(id),
             PlayerDamage::Arrow { shooter, .. } => Some(shooter),
             PlayerDamage::Fireball { shooter, .. } => Some(shooter),
             PlayerDamage::Explosion { source: Some((id, _, _)) } => Some(id),
@@ -1680,7 +1687,7 @@ impl PlayerDamage {
 
     /// `source.getAttacker() instanceof PlayerEntity`.
     pub fn attacker_is_player(self) -> bool {
-        matches!(self, PlayerDamage::Player { .. } | PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { player: true, .. } | PlayerDamage::Arrow { player: true, .. } | PlayerDamage::Thrown { player: true })
+        matches!(self, PlayerDamage::Player { .. } | PlayerDamage::Thorns { .. } | PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { player: true, .. } | PlayerDamage::Arrow { player: true, .. } | PlayerDamage::Thrown { player: true })
     }
 }
 
@@ -1772,7 +1779,7 @@ impl World {
                 p.base.damaged = p.living.random.next_double() >= 0.0;
             }
             match source {
-                PlayerDamage::Mob { x, z, .. } | PlayerDamage::Player { x, z, .. } | PlayerDamage::Arrow { x, z, .. } | PlayerDamage::Fireball { x, z, .. } | PlayerDamage::Explosion { source: Some((_, x, z)) } | PlayerDamage::PlayerExplosion { x, z, .. } | PlayerDamage::IndirectMagic { x, z, .. } => {
+                PlayerDamage::Mob { x, z, .. } | PlayerDamage::Player { x, z, .. } | PlayerDamage::Thorns { x, z, .. } | PlayerDamage::Arrow { x, z, .. } | PlayerDamage::Fireball { x, z, .. } | PlayerDamage::Explosion { source: Some((_, x, z)) } | PlayerDamage::PlayerExplosion { x, z, .. } | PlayerDamage::IndirectMagic { x, z, .. } => {
                     let mut dx = x - p.base.x;
                     let mut dz = z - p.base.z;
                     while dx * dx + dz * dz < 1.0E-4 {
@@ -1844,9 +1851,9 @@ impl World {
     /// `ServerPlayerEntity.die(source)`: the death message, the inventory dropped (`dropAll`), the deaths statistic.
     fn player_die(&mut self, p: &mut PlayerEntity, source: PlayerDamage) {
         let id = p.base.id;
-        let (key, attacker) = self.player_death_message(p, source);
+        let (key, attacker, item) = self.player_death_message(p, source);
         self.last_player_death = Some((key, attacker));
-        self.entity_notify(EntityEvent::DeathMessage { key, player: id, attacker });
+        self.entity_notify(EntityEvent::DeathMessage { key, player: id, attacker, item });
         // (keepInventory is off) PlayerInventory.dropAll: the main slots, then the armour, each dropItem(stack, true)
         for i in 0..36 {
             if let Some(s) = p.inventory.items[i].take() {

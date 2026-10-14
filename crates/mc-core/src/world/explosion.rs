@@ -301,10 +301,16 @@ impl World {
                 // Entity.takeDamage: markDamaged
                 _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,
             }
-            let b = self.entity_map.get_mut(&id).expect("entity").base_mut();
-            b.velocity_x += nx * impact;
-            b.velocity_y += ny * impact;
-            b.velocity_z += nz * impact;
+            // (an item dropped a moment ago, whose pin by the oracle waits for the server's handling of its addition, takes the push
+            // after the pin, as vanilla's order of things)
+            if matches!(self.entity_map.get(&id), Some(Entity::Item(_))) {
+                self.add_item_velocity(id, nx * impact, ny * impact, nz * impact);
+            } else {
+                let b = self.entity_map.get_mut(&id).expect("entity").base_mut();
+                b.velocity_x += nx * impact;
+                b.velocity_y += ny * impact;
+                b.velocity_z += nz * impact;
+            }
         }
         (blocks, hurt_players)
     }

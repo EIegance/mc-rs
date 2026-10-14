@@ -128,9 +128,6 @@ impl World {
     /// `ChestBlock.onRemoved`'s scatter of one stack (the same in the furnace, dispenser and hopper blocks): an offset
     /// in the block, then pieces of 10-30 thrown by Gaussians of 0.05 (+0.2 up).
     fn container_scatter(&mut self, block: i32, x: i32, y: i32, z: i32, mut stack: ItemStack) {
-        if stack.nbt.is_some() {
-            panic!("a container's stack with tags scattering is not ported");
-        }
         let r = self.container_random(block).clone();
         let fx = r.next_float() * 0.8f32 + 0.1f32;
         let fy = r.next_float() * 0.8f32 + 0.1f32;
@@ -145,6 +142,10 @@ impl World {
             it.base.velocity_x = (r.next_gaussian() as f32 * 0.05f32) as f64;
             it.base.velocity_y = (r.next_gaussian() as f32 * 0.05f32 + 0.2f32) as f64;
             it.base.velocity_z = (r.next_gaussian() as f32 * 0.05f32) as f64;
+            // (all but the brewing stand copy the stack's tags onto the pieces)
+            if block != 117 && stack.nbt.is_some() {
+                it.stack.nbt = stack.nbt.clone();
+            }
             it.velocity_set = true;
             self.add_entity(crate::entity::Entity::Item(it));
         }
@@ -197,12 +198,18 @@ impl World {
         }
         if old == 144 && old_meta & 8 == 0 {
             // SkullBlock.onRemoved (not multiplayer): the skull item of the stored type drops (its metadata is the type)
-            let (skull_type, owned) = match self.get_block_entity(x, y, z) {
-                Some(BlockEntity::Skull { skull_type, extra_type, .. }) => (*skull_type, *skull_type == 3 && !extra_type.0.is_empty()),
+            let (skull_type, owner) = match self.get_block_entity(x, y, z) {
+                Some(BlockEntity::Skull { skull_type, extra_type, .. }) => (*skull_type, (*skull_type == 3 && !extra_type.0.is_empty()).then(|| extra_type.clone())),
                 other => panic!("ClassCastException: skull block entity expected, got {other:?}"),
             };
-            assert!(!owned, "a skull with an owner name (its tag on the dropped item) is not ported");
-            self.drop_item(x, y, z, 397, skull_type);
+            let mut stack = ItemStack::new(397, 1, skull_type);
+            if let Some(name) = owner {
+                // a player head keeps its owner: the tag `SkullOwner`
+                let mut tag = crate::nbt::NbtCompound::new();
+                tag.put("SkullOwner", crate::nbt::Nbt::String(name));
+                stack.nbt = Some(tag);
+            }
+            self.drop_item_stack(x, y, z, stack);
         }
         // World.removeBlockEntity: getBlockEntity first (which creates one if the new block has a block entity and
         // none is stored), then WorldChunk.removeBlockEntityAt (the chunk is loaded); a chest's markRemoved tells its

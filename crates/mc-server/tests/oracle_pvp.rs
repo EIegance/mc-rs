@@ -19,6 +19,14 @@ fn pvp_matches_oracle() {
     run_pvp("worldpvp.golden", true);
 }
 
+/// `worldpvpthorns` (ScenarioPvpthorns, D196): the attacker's sword is renamed ("death.attack.player.item") and the victim's
+/// chestplate and helmet have thorns III and I (`ThornsEnchantment.applyDamageWildcard` on the attacker's Random: the
+/// "thorns" damage, its sound, the armour's wear).
+#[test]
+fn pvpthorns_matches_oracle() {
+    run_pvp("worldpvpthorns.golden", true);
+}
+
 #[test]
 fn pvpoff_matches_oracle() {
     run_pvp("worldpvpoff.golden", false);
@@ -90,7 +98,7 @@ fn run_pvp(golden: &str, pvp: bool) {
                 run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
             }
         }
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "wfill" | "give" | "p2at" | "p2armor" | "p2health" | "p2xp" | "boatat" | "p2quit") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "wfill" | "give" | "p2at" | "p2armor" | "p2health" | "p2xp" | "boatat" | "p2quit" | "p1name" | "p2ench") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let eid = run.eid;
             match r.op.as_str() {
                 "wfill" => {
@@ -129,6 +137,20 @@ fn run_pvp(golden: &str, pvp: bool) {
                         p.xp_level = r.v(1).i();
                     }
                 }
+                "p1name" => {
+                    // a renamed stack in the first player's hotbar (D196)
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
+                        let st = p.inventory.items[r.v(1).i() as usize].as_mut().expect("the stack to rename");
+                        mc_core::anvil::set_name(st, &String::from_utf16(r.units(2)).expect("a name"));
+                    }
+                }
+                "p2ench" => {
+                    // an enchantment on the second player's armour piece (D196)
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&second.expect("the second player")) {
+                        let st = p.inventory.armor[r.v(1).i() as usize].as_mut().expect("the armour piece");
+                        mc_core::enchant::add_enchantment(st, r.v(2).i(), r.v(3).i());
+                    }
+                }
                 "p2health" => {
                     if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&second.expect("the second player")) {
                         p.living.health = r.v(1).f();
@@ -143,6 +165,12 @@ fn run_pvp(golden: &str, pvp: bool) {
                         p.inventory.items[3] = Some(ItemStack::new(260, 3, 0));
                     }
                 }
+            }
+        }
+        // the first player's Random before the tick (ScenarioPvpthorns records it: the thorns rolls draw from it)
+        if let Some(want) = run.records.iter().find(|r| r.op == "p1seed" && r.v(0).i() == t) {
+            if let Some(Entity::Player(p)) = run.server.world.entity_map.get(&run.eid) {
+                assert_eq!(p.living.random.internal_seed(), want.v(1).l(), "tick {t}: the first player's Random");
             }
         }
         // the victim's state before the tick (recorded by the scenario after its changes)

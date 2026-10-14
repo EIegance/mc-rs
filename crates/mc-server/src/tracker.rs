@@ -786,11 +786,12 @@ impl Net {
                     self.send(i, tick, &Stat { statId: stat, value: amount });
                 }
             }
-            EntityEvent::DeathMessage { key, player, attacker } => {
+            EntityEvent::DeathMessage { key, player, attacker, item } => {
                 let name = self.players.iter().find(|p| p.eid == player).map(|p| p.name.clone()).unwrap_or_default();
-                let json = match attacker {
-                    Some(a) => crate::chat::translatable(key, None, &[&name, a]),
-                    None => crate::chat::translatable(key, None, &[&name]),
+                let json = match (attacker, item) {
+                    (Some(a), Some(i)) => crate::chat::translatable(key, None, &[&name, a, i]),
+                    (Some(a), None) => crate::chat::translatable(key, None, &[&name, a]),
+                    (None, _) => crate::chat::translatable(key, None, &[&name]),
                 };
                 let tick = self.ticks;
                 self.broadcast_chat(tick, &ChatMessage { message: js(&json), system: true });

@@ -5,7 +5,7 @@
 mod carts;
 
 use crate::common::*;
-use mc_core::entity::Entity;
+use mc_core::entity::{Entity, MobKind};
 
 fn player_mut(run: &mut Run) -> &mut mc_core::entity::PlayerEntity {
     let eid = run.eid;
@@ -59,6 +59,73 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                     }
                 } else {
                     set_block_at(&mut run, t, r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), 2);
+                }
+            }
+        }
+        // D196: blocks set, mobs dropped in and the mobGriefing rule changed between ticks
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            match r.op.as_str() {
+                // a dispenser's own Random, `new Random()` in vanilla, pinned to a seed: dpin i:tick i:x i:y i:z l:seed
+                "dpin" => match run.server.world.get_block_entity(r.v(1).i(), r.v(2).i(), r.v(3).i()) {
+                    Some(mc_core::block_entity::BlockEntity::Dispenser(d)) | Some(mc_core::block_entity::BlockEntity::Dropper(d)) => d.random = Some(mc_jvm::JavaRandom::new(r.v(4).l())),
+                    other => panic!("not a dispenser: {other:?}"),
+                },
+                "cset" | "csetname" => {
+                    use mc_core::block_entity::BlockEntity as B;
+                    let (x, y, z, slot) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i() as usize);
+                    let inv: &mut [Option<mc_core::item::ItemStack>] = match run.server.world.get_block_entity(x, y, z) {
+                        Some(B::Chest(c)) => &mut c.inventory,
+                        Some(B::Furnace(f)) => &mut f.inventory,
+                        Some(B::Dispenser(d)) | Some(B::Dropper(d)) => &mut d.inventory,
+                        Some(B::Hopper(h)) => &mut h.inventory,
+                        Some(B::BrewingStand(b)) => &mut b.inventory,
+                        other => panic!("not a container: {other:?}"),
+                    };
+                    if r.op == "cset" {
+                        inv[slot] = Some(enchanted(r.v(5).i(), r.v(6).i(), r.v(7).i(), &r, 9, r.v(8).i() as usize));
+                    } else {
+                        mc_core::anvil::set_name(inv[slot].as_mut().expect("the stack to name"), &String::from_utf16(r.units(5)).expect("a name"));
+                    }
+                }
+                "skull" => {
+                    use mc_core::block_entity::BlockEntity as B;
+                    let (x, y, z, ty) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i());
+                    let owner = (r.tokens.len() > 5).then(|| String::from_utf16(r.units(5)).expect("a name"));
+                    run.server.world_edit_at(t, |w| {
+                        w.set_block_with_metadata(x, y, z, 144, 1, 2);
+                        match w.get_block_entity(x, y, z) {
+                            Some(B::Skull { skull_type, extra_type, .. }) => {
+                                *skull_type = ty;
+                                if let Some(o) = &owner {
+                                    *extra_type = mc_jvm::JString::from(o.as_str());
+                                }
+                            }
+                            other => panic!("not a skull: {other:?}"),
+                        }
+                    });
+                }
+                "chestset" => run.server.world.chest_set_item(r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), mc_core::item::ItemStack::new(r.v(5).i(), r.v(6).i(), r.v(7).i())),
+                "chestname" => match run.server.world.get_block_entity(r.v(1).i(), r.v(2).i(), r.v(3).i()) {
+                    Some(mc_core::block_entity::BlockEntity::Chest(c)) => c.custom_name = Some(mc_jvm::JString::from(String::from_utf16(r.units(4)).expect("a name").as_str())),
+                    other => panic!("not a chest: {other:?}"),
+                },
+                "health" => player_mut(&mut run).living.health = r.v(1).f(),
+                "settime" => run.server.world.day_time = r.v(1).l(),
+                // (an optional last token: the flags, 2 by default)
+                "putlate" => set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), if r.tokens.len() > 6 { r.v(6).i() } else { 2 }),
+                "rule" => run.server.world.mob_griefing = r.v(1).i() != 0,
+                _ => {
+                    let kind = match r.v(1).i() {
+                        90 => MobKind::Pig,
+                        91 => MobKind::Sheep,
+                        92 => MobKind::Cow,
+                        93 => MobKind::Chicken,
+                        k => panic!("mob kind {k} is not ported in the stage test"),
+                    };
+                    let (x, y, z, yaw) = (r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
+                    let mut m = run.server.world.new_animal(kind, x, y, z);
+                    mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
                 }
             }
         }
