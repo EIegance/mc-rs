@@ -1334,6 +1334,11 @@ impl App {
                 s.render(ctx, mouse_x, mouse_y, partial);
             }
         });
+        if self.stack.is_empty() {
+            // the port's HUD leaves lights on where vanilla's turns them off: only an open screen's lights go on into the next frame
+            item_render::lighting::turn_off();
+            unsafe { gl::Disable(item_render::RESCALE_NORMAL) };
+        }
         // (the lights an inventory screen leaves on - `InventoryMenuScreen.render` ends with `Lighting.turnOn()` - stay on into the next
         // frame's sky and clouds, as in vanilla: the sky dome is drawn darker while the inventory is open; `renderWorld` turns them off
         // before the terrain)

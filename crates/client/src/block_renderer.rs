@@ -439,7 +439,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             }
             return self.atlas.sprite("anvil_base");
         }
-        if id == 29 || id == 33 {
+        if (id == 29 || id == 33) && self.render_face_always {
             // PistonBaseBlock.getSprite: the open face shows the inner sprite when the metadata says extended or the block's bounds are
             // not the whole cube (a base drawn extended while it moves)
             let (facing, sticky) = (meta & 7, id == 33);
