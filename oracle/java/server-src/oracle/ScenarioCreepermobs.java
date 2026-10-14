@@ -10,16 +10,16 @@ import net.minecraft.util.math.MathHelper;
  * skeleton around a primed TNT with no igniter (fuse 20, spawned at 5). Group B (20 east, 10 south): a zombie pigman, a
  * villager, a sheep and a zombie around a primed TNT lit by the player (the igniter): the blast's attacker is a player.
  * Both TNTs have blocks of the classes whose shape a ray reads (pistons, signs, ladders, levers, buttons, trap doors,
- * stems, tripwire hooks, carpets) in the cells around them. Eight more TNTs (columns 34 and 54 east) have four sheep each
- * on the axes and one such block per cell out to three cells along the axes. At 30 a creeper stands 9 blocks east of the
+ * stems, tripwire hooks, carpets, pressure plates, cocoa, daylight detectors) in the cells around them. Eight more TNTs
+ * (columns 34 and 54 east) have eight sheep each (on the axes at 4, on the diagonals at 3 and 3) and a shape block in each of the
+ * eight cells of the first ring (where the rays are highest above the sheep's feet), and one block per cell on the axes at 2 and 3. At 30 a creeper stands 9 blocks east of the
  * player, which walks up to it and explodes beside a cow, a pig and a sheep placed next to the player at 28
  * ({@code placeMobs}); the cow is fed wheat at 31 (in love: the blast ends it). More groups (TNT unlit, spawned at 5): C (20 east,
  * 28 south) a wolf, a horse, an ocelot, a mooshroom, a squid, a slime, a magma cube and a silverfish 7 blocks away, D (44 east,
  * 40 south) an iron golem, a snow golem and a villager; group B gets a silverfish too. A monster egg block stands 6 blocks
- * beyond each silverfish (the lit blast starts its call for help, the unlit one does not). The static {@code Item.random} is pinned (seed 184). 130 ticks, the second player joins at 40.
+ * beyond each silverfish, on a dirt floor (on stone it would hide in it): the lit blast starts its call for help, the unlit one does not. The static {@code Item.random} is pinned (seed 184). 130 ticks, the second player joins at 40.
  * Left out on purpose: an enderman (it teleports to the player and keeps the creeper that hurt it as a stale walk target),
- * pressure plates (an item or mob on a plate), cocoa, skulls, daylight detectors, the end portal (item and collision
- * paths that are not ported).
+ * skulls and the end portal (an item touching the portal; not ported).
  */
 final class ScenarioCreepermobs extends Scenario {
     int px, py, pz;
@@ -51,13 +51,13 @@ final class ScenarioCreepermobs extends Scenario {
 
     /** (id, metadata) of the blocks around the two TNTs: the classes whose shape a ray reads (D184). */
     static final int[][] SHAPES = {
+        {70, 0}, {72, 0}, {147, 0}, {148, 0}, {127, 0}, {127, 5}, {127, 10}, {151, 0}, {68, 0}, {68, 1},
         {33, 0}, {33, 1}, {33, 2}, {33, 11}, {33, 12}, {33, 5}, {29, 8}, {29, 1}, {34, 0}, {34, 1}, {34, 2}, {34, 3}, {34, 4}, {34, 5},
         {63, 0}, {63, 8}, {68, 2}, {68, 3}, {68, 4}, {68, 5}, {65, 2}, {65, 3}, {65, 4}, {65, 5},
         {69, 1}, {69, 2}, {69, 3}, {69, 4}, {69, 5}, {69, 6}, {69, 7}, {69, 0}, {69, 9}, {69, 12}, {33, 13}, {29, 11}, {34, 8}, {34, 13},
         {77, 1}, {77, 2}, {77, 3}, {77, 4}, {77, 9}, {143, 3}, {143, 12}, {96, 0}, {96, 4}, {96, 8}, {96, 13}, {104, 0}, {104, 5}, {105, 3}, {105, 7}, {105, 0},
         {131, 1}, {131, 2}, {96, 1}, {96, 6}, {131, 0}, {131, 1}, {131, 2}, {131, 3}, {66, 1}, {66, 5}, {50, 1}, {50, 3}, {50, 0}, {69, 7}, {171, 0}, {171, 5},
         {50, 5}, {66, 0}, {83, 0}, {106, 1}, {55, 3}, {92, 0}, {118, 2}, {117, 0},
-        {70, 0}, {72, 0}, {147, 0}, {148, 0}, {127, 0}, {127, 5}, {127, 10}, {151, 0}, {68, 0}, {68, 1},
     };
 
     /** The blocks on the axes (they lie on the rays to the mobs) first, then on the rest of the three rings (Chebyshev radius
@@ -91,15 +91,23 @@ final class ScenarioCreepermobs extends Scenario {
         return g;
     }
 
-    /** Around each shape group's TNT, the four axes out to three cells carry one block each, from the two lists in turn. */
+    /** Around each shape group's TNT, the eight cells of the first ring carry eight blocks of the shape list (a ray from the
+     * TNT crosses the first cell where it is highest above the mobs' feet), and the axes out to three cells one block each
+     * of the other list. */
     void shapeBlocks(Ctx c) {
-        int k = 0;
+        int k = 0, n = 0;
+        int[][] ring = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
         int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         for (int[] g : shapeGroups()) {
-            for (int r = 1; r <= 3; r++) {
+            for (int[] d : ring) {
+                int[] v = SHAPES[(18 + n++) % SHAPES.length];
+                int x = g[0] + d[0], z = g[1] + d[1];
+                c.world.setBlockWithMetadata(x, py, z, v[0], v[1], 2);
+                c.lines.add("wblock i:" + c.i + " i:" + x + " i:" + py + " i:" + z + " i:" + v[0] + " i:" + v[1]);
+            }
+            for (int r = 2; r <= 3; r++) {
                 for (int[] d : dirs) {
-                    int[] v = k % 2 == 0 ? SHAPES[(k / 2) % SHAPES.length] : AXIS[(k / 2) % AXIS.length];
-                    k++;
+                    int[] v = AXIS[k++ % AXIS.length];
                     int x = g[0] + d[0] * r, z = g[1] + d[1] * r;
                     c.world.setBlockWithMetadata(x, py, z, v[0], v[1], 2);
                     c.lines.add("wblock i:" + c.i + " i:" + x + " i:" + py + " i:" + z + " i:" + v[0] + " i:" + v[1]);
@@ -127,6 +135,9 @@ final class ScenarioCreepermobs extends Scenario {
             rings(c);
             shapeBlocks(c);
             int[][] eggs = {{px + 7, pz + 10}, {px + 7, pz + 28}};
+            // a dirt floor (nine by nine) under each silverfish: on stone it would hide in it within a few ticks
+            fill(c, px + 9, py - 1, pz + 6, px + 17, py - 1, pz + 14, 3);
+            fill(c, px + 9, py - 1, pz + 24, px + 17, py - 1, pz + 32, 3);
             for (int[] e : eggs) {
                 c.world.setBlockWithMetadata(e[0], py, e[1], 97, 0, 2);
                 c.lines.add("wblock i:" + c.i + " i:" + e[0] + " i:" + py + " i:" + e[1] + " i:97 i:0");
@@ -166,6 +177,10 @@ final class ScenarioCreepermobs extends Scenario {
                 mob(c, 91, gx - 4, py, gz);
                 mob(c, 91, gx, py, gz + 4);
                 mob(c, 91, gx, py, gz - 4);
+                mob(c, 91, gx + 3, py, gz + 3);
+                mob(c, 91, gx - 3, py, gz + 3);
+                mob(c, 91, gx + 3, py, gz - 3);
+                mob(c, 91, gx - 3, py, gz - 3);
             }
         }
         if (c.i == 5) {

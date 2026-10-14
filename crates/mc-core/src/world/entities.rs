@@ -1107,7 +1107,12 @@ impl World {
             26 => Some(table(&props.shape)),
             // AnvilBlock: the bounds as last set (the constructor's full cube, or updateShape from a ray trace)
             145 => Some(table(&self.block_bounds.get(&id).copied().unwrap_or(props.shape))),
-            151 => panic!("collision box of block {id} (bounds from updateShape state) not ported"),
+            // TrapdoorBlock / CocoaBlock.getCollisionShape: updateShape(metadata), then the box it set; the daylight
+            // detector's box is its constructor's (`ray_shapes.rs` has all three)
+            96 | 127 | 151 => {
+                let s = self.ray_extra_bounds(id, x, y, z).expect("a ray shape for the class");
+                Some(table(&s))
+            }
             _ if DEFAULT_COLLISION.contains(&id) => Some(table(&props.shape)),
             other => panic!("collision box of block {other} ({}) not ported", props.class),
         }
