@@ -15,12 +15,12 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight
 | slice | agent | branch | state |
 |---|---|---|---|
-| D183 PvP | Sonnet | worktree-agent-a0aba71ce3130c1a4 | running |
-| D184 dye / leads / explosions hurting mobs | Sonnet | worktree-agent-a8bcd6008d1433a68 | running |
-| D187 block use / mining / enchanted tools / drops | Sonnet | worktree-agent-a6835e98028e69908 | running |
-| D178 particles (finishing the WIP from acb114bc) | Sonnet | worktree-agent-a2092d77df9fe2000 | running |
-| D179 part 3: multiplayer vs the original server, containers, attack, riding | Sonnet | worktree-agent-a2964cacd77d24269 | running |
-| Soak test: long natural-world divergence hunt | Fable | worktree-agent-ab6995e7d8bcd1523 | running, hard stop 06:00 UTC 2026-10-14 |
+| D183 PvP | Sonnet | worktree-agent-a0aba71ce3130c1a4 | interrupted by user, WIP saved on branch |
+| D184 dye / leads / explosions hurting mobs | Sonnet | worktree-agent-a8bcd6008d1433a68 | interrupted by user, WIP saved on branch |
+| D187 block use / mining / enchanted tools / drops | Sonnet | worktree-agent-a6835e98028e69908 | interrupted by user, WIP saved on branch |
+| D178 particles (finishing the WIP from acb114bc) | Sonnet | worktree-agent-a2092d77df9fe2000 | interrupted by user, WIP saved on branch |
+| D179 part 3: multiplayer vs the original server, containers, attack, riding | Sonnet | worktree-agent-a2964cacd77d24269 | interrupted by user, WIP saved on branch |
+| Soak test: long natural-world divergence hunt | Fable | worktree-agent-ab6995e7d8bcd1523 | interrupted by user, WIP saved on branch |
 
 ## Parked
 | slice | branch | note |
