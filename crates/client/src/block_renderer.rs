@@ -553,7 +553,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             171 => [0.0, 0.0, 0.0, 1.0, f(1.0 / 16.0), 1.0],
             70 | 72 | 147 | 148 => {
                 let var3 = 0.0625f32;
-                if meta > 0 {
+                // (`getPower(metadata)`: the stone and wooden plates are pressed at metadata 1 only, the weighted ones above 0)
+                if if id < 147 { meta == 1 } else { meta > 0 } {
                     [f(var3), 0.0, f(var3), f(1.0 - var3), f(0.03125), f(1.0 - var3)]
                 } else {
                     [f(var3), 0.0, f(var3), f(1.0 - var3), f(0.0625), f(1.0 - var3)]
@@ -639,6 +640,120 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         };
         self.block_shapes.insert(id, shape);
         self.prepare(shape[0], shape[1], shape[2], shape[3], shape[4], shape[5]);
+    }
+
+    /// The box of block `id` at (x, y, z) in world coordinates that `WorldRenderer.renderBlockOutline` draws (before it is grown by
+    /// 0.002) and `Minecraft.getMouseOver` aims at (D209): the ray trace first (`TorchBlock.rayTrace` sets its facing's bounds; every
+    /// other `rayTrace` is `updateShape` then the box), then `updateShape` and `getOutlineShape`. A block with no own `updateShape`
+    /// keeps the bounds its object has: the constructor's, or for the end portal frame the 0.8125 high box `addCollisions` /
+    /// `resetShape` leave (a player near it does that; the chunk renderer only changes the renderer's own bounds).
+    pub fn selection_box(&mut self, id: i32, x: i32, y: i32, z: i32) -> [f64; 6] {
+        let meta = self.world.get_metadata(x, y, z);
+        let f = |v: f32| v as f64;
+        let s: [f64; 6] = if matches!(id, 50 | 75 | 76) {
+            // TorchBlock.rayTrace: bounds by facing (floats)
+            let mut w = 0.15f32;
+            match meta & 7 {
+                1 => [0.0, f(0.2), f(0.5 - w), f(w * 2.0), f(0.8), f(0.5 + w)],
+                2 => [f(1.0 - w * 2.0), f(0.2), f(0.5 - w), 1.0, f(0.8), f(0.5 + w)],
+                3 => [f(0.5 - w), f(0.2), 0.0, f(0.5 + w), f(0.8), f(w * 2.0)],
+                4 => [f(0.5 - w), f(0.2), f(1.0 - w * 2.0), f(0.5 + w), f(0.8), 1.0],
+                _ => {
+                    w = 0.1;
+                    [f(0.5 - w), 0.0, f(0.5 - w), f(0.5 + w), f(0.6), f(0.5 + w)]
+                }
+            }
+        } else if id == 120 {
+            [0.0, 0.0, 0.0, 1.0, f(0.8125), 1.0]
+        } else if let Some(s) = self.selection_only_shape(id, x, y, z, meta) {
+            s
+        } else {
+            self.update_shape(id, x, y, z);
+            self.block_shape(id)
+        };
+        let (fx, fy, fz) = (x as f64, y as f64, z as f64);
+        match id {
+            // CactusBlock.getOutlineShape: `x + var5` and `x + 1 - var5` are float sums
+            81 => {
+                let e = 0.0625f32;
+                [f(x as f32 + e), fy, f(z as f32 + e), f((x + 1) as f32 - e), fy + 1.0, f((z + 1) as f32 - e)]
+            }
+            // CakeBlock.getOutlineShape (floats again, the top is `y + 0.5F`)
+            92 => {
+                let e = 0.0625f32;
+                let bites = (1 + meta * 2) as f32 / 16.0f32;
+                [f(x as f32 + bites), fy, f(z as f32 + e), f((x + 1) as f32 - e), f(y as f32 + 0.5f32), f((z + 1) as f32 - e)]
+            }
+            // StairsBlock.getOutlineShape: the base block's (a full cube)
+            53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 => [fx, fy, fz, fx + 1.0, fy + 1.0, fz + 1.0],
+            _ => [fx + s[0], fy + s[1], fz + s[2], fx + s[3], fy + s[4], fz + s[5]],
+        }
+    }
+
+    /// The `updateShape` of the classes the chunk renderer does not need the bounds of (vines, rails, wall signs, skulls): only the
+    /// outline and the aim read them.
+    fn selection_only_shape(&self, id: i32, x: i32, y: i32, z: i32, meta: i32) -> Option<[f64; 6]> {
+        let f = |v: f32| v as f64;
+        Some(match id {
+            // VineBlock.updateShape: a thin sheet against each side it grows on, else under a block above
+            106 => {
+                let (mut v7, mut v8, mut v9, mut v10, mut v11, mut v12) = (1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32);
+                let mut any = meta > 0;
+                if meta & 2 != 0 {
+                    v10 = v10.max(0.0625f32);
+                    (v7, v8, v11, v9, v12) = (0.0, 0.0, 1.0, 0.0, 1.0);
+                    any = true;
+                }
+                if meta & 8 != 0 {
+                    v7 = v7.min(0.9375f32);
+                    (v10, v8, v11, v9, v12) = (1.0, 0.0, 1.0, 0.0, 1.0);
+                    any = true;
+                }
+                if meta & 4 != 0 {
+                    v12 = v12.max(0.0625f32);
+                    (v9, v7, v10, v8, v11) = (0.0, 0.0, 1.0, 0.0, 1.0);
+                    any = true;
+                }
+                if meta & 1 != 0 {
+                    v9 = v9.min(0.9375f32);
+                    (v12, v7, v10, v8, v11) = (1.0, 0.0, 1.0, 0.0, 1.0);
+                    any = true;
+                }
+                if !any && self.is_solid_block(x, y + 1, z) {
+                    v8 = v8.min(0.9375f32);
+                    (v11, v7, v10, v9, v12) = (1.0, 0.0, 1.0, 0.0, 1.0);
+                }
+                [f(v7), f(v8), f(v9), f(v10), f(v11), f(v12)]
+            }
+            // AbstractRailBlock.updateShape: a slope (2..5) is 5/8 high, the rest 1/8
+            66 | 27 | 28 | 157 => {
+                if (2..=5).contains(&meta) {
+                    [0.0, 0.0, 0.0, 1.0, f(0.625), 1.0]
+                } else {
+                    [0.0, 0.0, 0.0, 1.0, f(0.125), 1.0]
+                }
+            }
+            // SignBlock.updateShape: a wall sign is a flat board on its wall
+            68 => {
+                let (a, b, t) = (0.28125f32, 0.78125f32, 0.125f32);
+                match meta {
+                    2 => [0.0, f(a), f(1.0 - t), 1.0, f(b), 1.0],
+                    3 => [0.0, f(a), 0.0, 1.0, f(b), f(t)],
+                    4 => [f(1.0 - t), f(a), 0.0, 1.0, f(b), 1.0],
+                    5 => [0.0, f(a), 0.0, f(t), f(b), 1.0],
+                    _ => [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                }
+            }
+            // SkullBlock.updateShape (metadata & 7): the floor skull by default
+            144 => match meta & 7 {
+                2 => [0.25, 0.25, 0.5, 0.75, 0.75, 1.0],
+                3 => [0.25, 0.25, 0.0, 0.75, 0.75, 0.5],
+                4 => [0.5, 0.25, 0.25, 1.0, 0.75, 0.75],
+                5 => [0.0, 0.25, 0.25, 0.5, 0.75, 0.75],
+                _ => [0.25, 0.0, 0.25, 0.75, 0.5, 0.75],
+            },
+            _ => return None,
+        })
     }
 
     /// `Block.setShape` right after `prepare`: the block object takes the renderer's bounds (the stairs' steps).

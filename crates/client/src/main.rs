@@ -663,6 +663,10 @@ impl App {
                     g.pin_camera(s.camera);
                     g.set_scene_entities(scene_entities::build(&s.entities));
                     g.scene_name_tags = s.name_tags;
+                    g.set_scene_outline(s.outline);
+                    if let Some(d) = s.outline_dump.as_ref() {
+                        g.check_outline_dump(d);
+                    }
                     g.set_scene_hand(s.hand);
                     g.set_scene_particles(s.particles.clone());
                 }
@@ -1444,6 +1448,8 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         }),
         partial: num("partial", 0.0) as f32,
         name_tags: keys.get("nametags").is_some_and(|v| v != "0"),
+        outline: keys.contains_key("outline"),
+        outline_dump: keys.get("outlinedump").and_then(|_| std::fs::read_to_string(game_dir.join("outline.txt")).ok()),
         entities: scene_entities::lines(&text),
         particles: particles::scene::parse(&text, &std::fs::read_to_string(game_dir.join("particles.txt")).unwrap_or_default()).map(Box::new),
         hand: ["hand", "hurt", "fire", "sleep"].iter().any(|k| keys.contains_key(*k)).then(|| worlds::SceneHand {

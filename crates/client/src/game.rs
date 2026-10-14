@@ -198,6 +198,8 @@ pub struct Game {
     scene_entities: Vec<mc_core::entity::Entity>,
     /// A scene with the GUI displayed for the entities' name tags only (`Minecraft.isDisplayGui()`; the HUD stays off).
     pub scene_name_tags: bool,
+    /// A scene with the block outline drawn (`outline=x:y:z`, D209; the HUD stays off).
+    pub scene_outline: bool,
     /// A hand scene (`hand=`): the stack in the hand and the arm's swing progress, pinned (D176).
     scene_hand: Option<crate::worlds::SceneHand>,
     /// The FOV multiplier of the camera entity (`getAdjustedMovementSpeed`: 1.1 flying, as the oracle scenes pin it).
@@ -403,6 +405,7 @@ impl Game {
             hide_gui: false,
             scene_entities: Vec::new(),
             scene_name_tags: false,
+            scene_outline: false,
             fov_scale: 1.0,
             scene_hand: None,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
@@ -472,6 +475,51 @@ impl Game {
             w.insert_chunk(c.clone());
         }
         self.particles.make_scene(&mut w, &self.colors, self.pos, &sp, &|id, meta| Self::bounds_of(id, meta));
+    }
+
+    /// `outline=x:y:z` (D209): the block outline of the block the camera looks at is drawn (the HUD stays off).
+    pub fn set_scene_outline(&mut self, on: bool) {
+        self.scene_outline = on;
+        if on {
+            self.target = self.raycast();
+        }
+    }
+
+    /// `outlinedump=` (D209): the selection box of every block of the capture's `outline.txt` ("x y z id meta" and the original's
+    /// six doubles as hex) against ours. Prints one line per difference and a summary; the process exits with 3 on a difference.
+    pub fn check_outline_dump(&self, dump: &str) {
+        let (mut n, mut bad) = (0, 0);
+        for line in dump.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() != 11 {
+                continue;
+            }
+            let (x, y, z, id, meta): (i32, i32, i32, i32, i32) = (f[0].parse().unwrap(), f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap());
+            let want: Vec<f64> = f[5..].iter().map(|h| f64::from_bits(u64::from_str_radix(h, 16).unwrap())).collect();
+            n += 1;
+            let got = self.selection_box_at(x, y, z);
+            let here = self.chunk_at(x >> 4, z >> 4).map(|c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15)));
+            if here != Some((id, meta)) {
+                // (the capture's client world and the world the server saved a moment later differ where a random tick ran)
+                println!("outline note: ({x},{y},{z}) the world has {here:?}, the original {id}:{meta}");
+                continue;
+            }
+            // an `updateShape` with no case for the metadata keeps the bounds the block object had (the last block of its class
+            // that was drawn or traced): ladders outside 2..5 and buttons outside 1..4
+            if (id == 65 && !(2..=5).contains(&meta)) || ((id == 77 || id == 143) && !(1..=4).contains(&(meta & 7))) {
+                println!("outline note: ({x},{y},{z}) block {id}:{meta} keeps earlier bounds");
+                continue;
+            }
+            let same = got.is_some_and(|g| g.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()));
+            if !same {
+                bad += 1;
+                println!("outline: ({x},{y},{z}) block {id}:{meta} ours {got:?} original {want:?}");
+            }
+        }
+        println!("outline dump: {n} blocks, {bad} different");
+        if bad > 0 {
+            std::process::exit(3);
+        }
     }
 
     pub fn set_scene_hand(&mut self, hand: Option<crate::worlds::SceneHand>) {
@@ -2033,7 +2081,13 @@ impl Game {
     /// Ray against the selectable blocks (not air, liquids, fire): voxel walk, then the block's box.
     fn raycast(&mut self) -> Option<Hit> {
         let reach = reach(self.player.borrow().creative);
-        let w = self.world.as_mut()?;
+        let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
+        let chunks = match self.world.as_ref() {
+            Some(w) => w.chunk_map(),
+            None => &self.view_chunks,
+        };
+        let view = crate::block_renderer::ChunkMapView::new(chunks, has_sky);
+        let mut shapes = crate::block_renderer::BlockRenderer::new(&view, &self.atlas, &self.colors, self.fancy, self.ao);
         let o = self.pos;
         let d = {
             let (yaw, pitch) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
@@ -2056,14 +2110,16 @@ impl Game {
         );
         let dbg = std::env::var("MC_SANDBOX_RAYDEBUG").is_ok();
         loop {
-            if (0..256).contains(&y) && w.is_chunk_loaded_at(x >> 4, z >> 4) {
-                let id = w.get_block(x, y, z);
+            if (0..256).contains(&y) && chunks.contains_key(&(x >> 4, z >> 4)) {
+                use crate::block_renderer::BlockView;
+                let id = view.get_block(x, y, z);
                 if dbg {
                     eprintln!("[ray] o {:?} d {:?} voxel {x} {y} {z} id {id}", o, d);
                 }
                 if id != 0 && !(8..=11).contains(&id) && id != 51 && id != 90 {
-                    let meta = w.get_block_metadata(x, y, z);
-                    let b = Self::bounds_of(id, meta);
+                    // (the shape the outline draws: `Block.rayTrace`'s `updateShape` bounds, relative to the cell)
+                    let sb = shapes.selection_box(id, x, y, z);
+                    let b = [sb[0] - x as f64, sb[1] - y as f64, sb[2] - z as f64, sb[3] - x as f64, sb[4] - y as f64, sb[5] - z as f64];
                     // slab method on the block's box
                     let (mut t0, mut t1) = (0.0f64, reach);
                     let mut axis = 0;
@@ -3194,20 +3250,10 @@ impl Game {
             gl::Enable(gl::CULL_FACE);
             gl::Disable(gl::BLEND);
         }
-        if let Some(h) = self.target.filter(|_| !self.hide_gui) {
-            unsafe {
-                gl::Enable(gl::BLEND);
-                gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
-                gl::PushMatrix();
-                gl::Translated(h.x as f64 - cam.0, h.y as f64 - cam.1, h.z as f64 - cam.2);
-            }
-            // the selection box follows the block's own shape (the table's, slabs by metadata)
-            let b = self.bounds_of_target(h);
-            render_world::draw_outline(b.map(|v| v as f32));
-            unsafe {
-                gl::PopMatrix();
-                gl::Disable(gl::BLEND);
-                gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        if let Some(h) = self.target.filter(|_| !self.hide_gui || self.scene_outline) {
+            // `renderBlockOutline`: the box of `updateShape` + `getOutlineShape`, grown by 0.002, minus the camera
+            if let Some(b) = self.selection_box_at(h.x, h.y, h.z) {
+                render_world::draw_outline(b, cam);
             }
         }
         if let Some((pos, stage)) = self.remote.as_ref().map_or(self.mining.crack, |r| r.inter.crack) {
@@ -3508,14 +3554,21 @@ impl Game {
         cell * (1.0 - far) + far
     }
 
-    fn bounds_of_target(&self, h: Hit) -> [f64; 6] {
-        // the world is borrowed immutably while drawing: read the block from the chunk directly
-        let (id, meta) = self
-            .world
-            .as_ref()
-            .and_then(|w| w.chunk(h.x >> 4, h.z >> 4))
-            .map_or((1, 0), |c| (c.get_block(h.x & 15, h.y, h.z & 15), c.get_metadata(h.x & 15, h.y, h.z & 15)));
-        Self::bounds_of(id, meta)
+    /// The box `renderBlockOutline` draws for the block at a cell (see `BlockRenderer::selection_box`); None for air.
+    fn selection_box_at(&self, x: i32, y: i32, z: i32) -> Option<[f64; 6]> {
+        use crate::block_renderer::BlockView;
+        let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
+        // the world is borrowed immutably while drawing: read the blocks from the chunk map
+        let chunks = match self.world.as_ref() {
+            Some(w) => w.chunk_map(),
+            None => &self.view_chunks,
+        };
+        let view = crate::block_renderer::ChunkMapView::new(chunks, has_sky);
+        let id = view.get_block(x, y, z);
+        if id <= 0 {
+            return None;
+        }
+        Some(crate::block_renderer::BlockRenderer::new(&view, &self.atlas, &self.colors, self.fancy, self.ao).selection_box(id, x, y, z))
     }
 
     /// The entities: falling blocks as cubes, everything else through `entity_render` (the vanilla renderers and models).

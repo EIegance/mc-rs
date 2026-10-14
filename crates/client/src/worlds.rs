@@ -165,6 +165,10 @@ pub struct SceneSpec {
     pub partial: f32,
     /// `nametags=1`: the GUI counts as displayed for the entities' name tags (the HUD stays off).
     pub name_tags: bool,
+    /// `outline=x:y:z` (D209): the block outline is drawn.
+    pub outline: bool,
+    /// The capture's `outline.txt` when the scene has `outlinedump=` (D209): checked, then the process exits.
+    pub outline_dump: Option<String>,
     /// The scene's `e<N>` entity lines (D170).
     pub entities: Vec<String>,
     /// The scene's `p<N>` particles (D178) with the seeds of the capture's `particles.txt`.

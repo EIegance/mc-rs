@@ -589,27 +589,45 @@ pub fn draw_plain_cube(size: f32, color: [f32; 3]) {
     }
 }
 
-/// The wire frame of the targeted block (slightly larger than the block).
-pub fn draw_outline(bounds: [f32; 6]) {
-    let e = 0.002;
-    let [x0, y0, z0, x1, y1, z1] = bounds;
-    let (x0, y0, z0, x1, y1, z1) = (x0 - e, y0 - e, z0 - e, x1 + e, y1 + e, z1 + e);
+/// `WorldRenderer.renderBlockOutline` for the box `bounds` (world coordinates, the block's `getOutlineShape`): blended black
+/// 0.4 lines 2 wide without depth writes or alpha test, the box grown by 0.002F and moved by minus the camera in double
+/// arithmetic, then two line loops and the four verticals as `renderOutline` orders them.
+pub fn draw_outline(bounds: [f64; 6], cam: (f64, f64, f64)) {
+    let e = 0.002f32 as f64;
+    let (x0, y0, z0) = (bounds[0] - e + -cam.0, bounds[1] - e + -cam.1, bounds[2] - e + -cam.2);
+    let (x1, y1, z1) = (bounds[3] + e + -cam.0, bounds[4] + e + -cam.1, bounds[5] + e + -cam.2);
+    let v = |x: f64, y: f64, z: f64| unsafe { gl::Vertex3f(x as f32, y as f32, z as f32) };
     unsafe {
-        gl::Disable(gl::TEXTURE_2D);
-        gl::LineWidth(2.0);
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
         gl::Color4f(0.0, 0.0, 0.0, 0.4);
-        gl::Begin(gl::LINES);
-        let edges = [
-            ([x0, y0, z0], [x1, y0, z0]), ([x0, y1, z0], [x1, y1, z0]), ([x0, y0, z1], [x1, y0, z1]), ([x0, y1, z1], [x1, y1, z1]),
-            ([x0, y0, z0], [x0, y1, z0]), ([x1, y0, z0], [x1, y1, z0]), ([x0, y0, z1], [x0, y1, z1]), ([x1, y0, z1], [x1, y1, z1]),
-            ([x0, y0, z0], [x0, y0, z1]), ([x1, y0, z0], [x1, y0, z1]), ([x0, y1, z0], [x0, y1, z1]), ([x1, y1, z0], [x1, y1, z1]),
-        ];
-        for (a, b) in edges {
-            gl::Vertex3f(a[0], a[1], a[2]);
-            gl::Vertex3f(b[0], b[1], b[2]);
+        gl::LineWidth(2.0);
+        gl::Disable(gl::TEXTURE_2D);
+        gl::DepthMask(gl::FALSE);
+        gl::Disable(gl::ALPHA_TEST);
+        for y in [y0, y1] {
+            gl::Begin(gl::LINE_STRIP);
+            v(x0, y, z0);
+            v(x1, y, z0);
+            v(x1, y, z1);
+            v(x0, y, z1);
+            v(x0, y, z0);
+            gl::End();
         }
+        gl::Begin(gl::LINES);
+        v(x0, y0, z0);
+        v(x0, y1, z0);
+        v(x1, y0, z0);
+        v(x1, y1, z0);
+        v(x1, y0, z1);
+        v(x1, y1, z1);
+        v(x0, y0, z1);
+        v(x0, y1, z1);
         gl::End();
+        gl::Enable(gl::ALPHA_TEST);
+        gl::DepthMask(gl::TRUE);
         gl::Enable(gl::TEXTURE_2D);
+        gl::Disable(gl::BLEND);
     }
 }
 

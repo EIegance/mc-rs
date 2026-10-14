@@ -216,11 +216,23 @@ public final class SceneShot extends Minecraft {
         boolean nameTags = scene.getProperty("nametags") != null && !scene.getProperty("nametags").equals("0");
         // hand=...: the GUI counts as displayed (the hand is drawn: `GameRenderer.renderItemInHand`) but nothing of the HUD is
         boolean hand = scene.getProperty("hand") != null;
-        this.options.hideGui = !(nameTags || hand);
-        if ((nameTags || hand) && !(this.gui instanceof NoHud)) {
+        // outline=<x>:<y>:<z> (D209): the block outline is drawn (it needs hideGui off) around the block the camera looks at; that block
+        // has been collided with once (a player near it does that every tick: some blocks keep their bounds from `addCollisions`)
+        boolean outline = scene.getProperty("outline") != null;
+        this.options.hideGui = !(nameTags || hand || outline);
+        if ((nameTags || hand || outline) && !(this.gui instanceof NoHud)) {
             this.gui = new NoHud(this);
             if (!hand) {
                 this.gameRenderer.itemInHandRenderer = new NoHand(this);
+            }
+        }
+        if (outline) {
+            String[] o = scene.getProperty("outline").split(":");
+            int ox = Integer.parseInt(o[0].trim()), oy = Integer.parseInt(o[1].trim()), oz = Integer.parseInt(o[2].trim());
+            int oid = this.world.getBlock(ox, oy, oz);
+            if (oid > 0) {
+                net.minecraft.block.Block.BY_ID[oid].addCollisions(this.world, ox, oy, oz,
+                    net.minecraft.util.math.Box.of(ox - 1, oy - 1, oz - 1, ox + 2, oy + 2, oz + 2), new ArrayList<net.minecraft.util.math.Box>(), null);
             }
         }
         if (scene.getProperty("swing") != null) {
@@ -529,6 +541,9 @@ public final class SceneShot extends Minecraft {
         if (scene.getProperty("dump") != null) {
             dumpLight(new File(out.getParentFile(), "light.txt"));
         }
+        if (scene.getProperty("outlinedump") != null) {
+            dumpOutlines(new File(out.getParentFile(), "outline.txt"));
+        }
         // the pause queued every chunk for the File IO Thread, which writes one chunk per 10 ms (ChunkIo.runTasks)
         // and dies with the JVM: wait for the queue to drain, or the save lacks most of the chunks of the frame
         Class<?> io = ChunkIo.class;
@@ -539,6 +554,45 @@ public final class SceneShot extends Minecraft {
         wait.invoke(instance);
         System.out.println("SceneShot: saved " + out + " (" + w + "x" + h + ", " + count + " chunks, tick " + ticksInWorld
             + ", chunk writes drained in " + (System.currentTimeMillis() - t0) + " ms)");
+    }
+
+    /**
+     * outlinedump=x0,y0,z0,x1,y1,z1 (D209): per block in the box, "x y z id meta minX minY minZ maxX maxY maxZ" (the doubles' raw bits as
+     * hex) of what {@code renderBlockOutline} draws: after the block's collision query (a player near it) and the ray trace
+     * (TorchBlock.rayTrace sets its facing's bounds), {@code updateShape} then {@code getOutlineShape}.
+     */
+    private void dumpOutlines(File file) throws Exception {
+        String[] p = scene.getProperty("outlinedump").split(",");
+        int[] b = new int[6];
+        for (int i = 0; i < 6; i++) {
+            b[i] = Integer.parseInt(p[i].trim());
+        }
+        Writer w = new OutputStreamWriter(new FileOutputStream(file), "UTF-8");
+        for (int y = b[1]; y <= b[4]; y++) {
+            for (int z = b[2]; z <= b[5]; z++) {
+                for (int x = b[0]; x <= b[3]; x++) {
+                    int id = this.world.getBlock(x, y, z);
+                    if (id <= 0) {
+                        continue;
+                    }
+                    net.minecraft.block.Block blk = net.minecraft.block.Block.BY_ID[id];
+                    if (blk == null) {
+                        continue;
+                    }
+                    blk.addCollisions(this.world, x, y, z, net.minecraft.util.math.Box.of(x - 1, y - 1, z - 1, x + 2, y + 2, z + 2),
+                        new ArrayList<net.minecraft.util.math.Box>(), null);
+                    blk.rayTrace(this.world, x, y, z, net.minecraft.util.math.Vec3d.of(x - 1.5, y + 0.5, z + 0.5),
+                        net.minecraft.util.math.Vec3d.of(x + 0.5, y + 0.5, z + 0.5));
+                    blk.updateShape(this.world, x, y, z);
+                    net.minecraft.util.math.Box o = blk.getOutlineShape(this.world, x, y, z);
+                    w.write(x + " " + y + " " + z + " " + id + " " + this.world.getBlockMetadata(x, y, z) + " "
+                        + Long.toHexString(Double.doubleToRawLongBits(o.minX)) + " " + Long.toHexString(Double.doubleToRawLongBits(o.minY)) + " "
+                        + Long.toHexString(Double.doubleToRawLongBits(o.minZ)) + " " + Long.toHexString(Double.doubleToRawLongBits(o.maxX)) + " "
+                        + Long.toHexString(Double.doubleToRawLongBits(o.maxY)) + " " + Long.toHexString(Double.doubleToRawLongBits(o.maxZ)) + "\n");
+                }
+            }
+        }
+        w.close();
     }
 
     /** Debug: "x y z block meta sky block lightColor" of the client world's chunk light over the box of the scene's "dump" key. */
