@@ -18,6 +18,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D197 protection enchantments, thorns on mobs / arrows, named mob stacks, nether star, End bed, NOT_PORTED marking | Sonnet | (new worktree) | running, deadline 15:45 UTC |
 | D200 thunderstorms + lightning (bolts, fire, charged creeper, pigman, packet 71) | Sonnet | (new worktree) | running |
 | D201 boat fall passes damage to the rider (live-play crash) | Sonnet | (new worktree) | running, deadline 16:30 UTC |
+| D202 client: animated textures in live play (water, lava, fire, portal, compass, clock), enchanting-table book (user report) | Sonnet | (new worktree) | running, deadline 17:30 UTC |
 
 ## Parked
 | slice | branch | note |
