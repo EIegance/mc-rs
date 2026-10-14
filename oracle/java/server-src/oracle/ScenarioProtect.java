@@ -18,11 +18,16 @@ import net.minecraft.util.math.MathHelper;
  * positions: feather falling counts for the fall damage); armour B at 260 (every piece with protection IV, blast protection
  * IV, projectile protection IV and fire protection IV: the sum is capped at 25 and the 20 counts); a second TNT at 262 with a
  * pig (helmet with blast protection XX: the push is cut by {@code floor(impact * 3)}) and a zombie (blast protection II) next
- * to it, lit by the player (the blast is the player's: "explosion.player"); a pig in fire protection III boots in lava (80 to
- * 135) and a pig in feather falling IV boots dropped eight blocks (100); fire in the cell of the second fall (231); a skeleton with a bow eight blocks west from 300 shoots at the player (projectile protection; a stuck arrow). The
+ * to it, lit by the player (the blast is the player's: "explosion.player"); a pig in fire protection III boots in lava (90 to
+ * 93, the burning goes on) and a pig in feather falling IV boots dropped eight blocks (100); fire in the cell of the second fall (231) and of a third one, 6 blocks at 330 (329); a skeleton with a bow eight blocks west from 300 shoots at the player (projectile protection; a stuck arrow). The
  * health is set back to 20 before each event. A second player joins at 40. 420 ticks.
  */
-final class ScenarioProtect extends StageMode {
+class ScenarioProtect extends StageMode {
+    /** The tick the lava under the burning pig goes (the variant {@link ScenarioProtect2} takes it away at 93). */
+    int lavaOff() {
+        return 135;
+    }
+
     int zombie = -1;
     double fx, fz, fy, vy, bottom;
     boolean falling = false;
@@ -87,11 +92,11 @@ final class ScenarioProtect extends StageMode {
             Entity z = entity(c, zombie);
             if (z != null && !z.removed) interact(c, zombie, 1);
         }
-        if (i == 40 || i == 112 || i == 150 || i == 160 || i == 230 || i == 258 || i == 300 || i == 340 || i == 380) PotionUtil.setHealth(c, 20.0F);
+        if (i == 40 || i == 112 || i == 150 || i == 160 || i == 230 || i == 258 || i == 300 || i == 328 || i == 340 || i == 380) PotionUtil.setHealth(c, 20.0F);
         // a pig in fire protection III boots stands in lava (the lava damage, the burning: ON_FIRE counts the protection)
         if (i == 80) D197.mob(c, 90, px - 5.5, py, pz - 5.5, 0.0F, D197.piece(1, 309, 0).e(1, 3));
         if (i == 90) D197.putLate(c, px - 6, py, pz - 6, 11, 0);
-        if (i == 135) D197.putLate(c, px - 6, py, pz - 6, 0, 0);
+        if (i == lavaOff()) D197.putLate(c, px - 6, py, pz - 6, 0, 0);
         // a pig in feather falling IV boots falls eight blocks (FALL counts the protection of a mob too)
         if (i == 100) D197.mob(c, 90, px - 3.5, py + 8, pz - 3.5, 0.0F, D197.piece(0, 309, 0).e(2, 4));
         if (i == 115) D197.putLate(c, px, py, pz, 11, 0);
@@ -103,7 +108,9 @@ final class ScenarioProtect extends StageMode {
         }
         // fire in the cell the client lands in: the fire damage and the burning (setOnFireFor(8) shortened by fire protection)
         if (i == 231) D197.putLate(c, px, py, pz, 51, 0);
-        if (fall(c, 200, 7.0) | fall(c, 232, 9.5)) sent = true;
+        // (the lava's burning ended before 329: the third fall lands in fire again and sets the client alight)
+        if (i == 329) D197.putLate(c, px, py, pz, 51, 0);
+        if (fall(c, 200, 7.0) | fall(c, 232, 9.5) | fall(c, 330, 6.0)) sent = true;
         if (i == 260) {
             for (int s = 0; s < 4; s++) armor(c, s, 309 - s, 0, 4, 3, 4, 4, 4, 1, 4);
         }

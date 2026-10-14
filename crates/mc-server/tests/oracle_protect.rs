@@ -35,3 +35,8 @@ fn protect_matches_oracle() {
     assert!(!died, "the player survived");
     assert!(star_after_blast, "the nether star survived the blast");
 }
+
+#[test]
+fn protect2_matches_oracle() {
+    stage::run_stage("worldprotect2.golden", 420, "protect2", |_run, _t| {});
+}
