@@ -197,18 +197,36 @@ impl<S: JavaInputStream> DataInputStream<S> {
     }
 
     /// `readFully(new byte[len])`.
+    ///
+    /// The stream sees the same `read_into` calls as before PERF.md 10.3 (requests of `min(rest, MAX_CHUNK)` until
+    /// `len` bytes are in); the bytes are read straight into the result instead of through a second buffer.
     pub fn read_fully(&mut self, len: usize) -> Result<Vec<u8>, JavaIoError> {
         let mut out = Vec::with_capacity(len.min(MAX_CHUNK));
-        let mut chunk = vec![0u8; len.min(MAX_CHUNK)];
         while out.len() < len {
-            let want = (len - out.len()).min(MAX_CHUNK);
-            let n = self.inner.read_into(&mut chunk[..want])?;
+            let start = out.len();
+            let want = (len - start).min(MAX_CHUNK);
+            out.resize(start + want, 0);
+            let n = self.inner.read_into(&mut out[start..start + want])?;
             if n < 0 {
                 return Err(JavaIoError::Eof);
             }
-            out.extend_from_slice(&chunk[..n as usize]);
+            out.truncate(start + n as usize);
         }
         Ok(out)
+    }
+
+    /// `readFully` into `buf` (the same `read_into` calls as [`Self::read_fully`] of `buf.len()` bytes).
+    fn read_fully_into(&mut self, buf: &mut [u8]) -> Result<(), JavaIoError> {
+        let mut done = 0;
+        while done < buf.len() {
+            let want = (buf.len() - done).min(MAX_CHUNK);
+            let n = self.inner.read_into(&mut buf[done..done + want])?;
+            if n < 0 {
+                return Err(JavaIoError::Eof);
+            }
+            done += n as usize;
+        }
+        Ok(())
     }
 
     pub fn read_byte(&mut self) -> Result<i8, JavaIoError> {
@@ -258,6 +276,12 @@ impl<S: JavaInputStream> DataInputStream<S> {
     /// `readUTF`: unsigned-short length, `readFully`, then modified UTF-8 decoding.
     pub fn read_utf(&mut self) -> Result<JString, JavaIoError> {
         let len = self.read_unsigned_short()? as usize;
+        // (NBT names and short strings: no heap buffer for the bytes, only the string itself)
+        if len <= 256 {
+            let mut buf = [0u8; 256];
+            self.read_fully_into(&mut buf[..len])?;
+            return JString::from_modified_utf8(&buf[..len]);
+        }
         let bytes = self.read_fully(len)?;
         JString::from_modified_utf8(&bytes)
     }
@@ -306,5 +330,55 @@ impl DataOutput {
 
     pub fn write_utf(&mut self, s: &JString) -> Result<(), JavaIoError> {
         s.write_modified_utf8(&mut self.buf)
+    }
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+
+    /// A stream that hands out at most 3 bytes per read and records each request's length.
+    struct Trickle<'a> {
+        data: &'a [u8],
+        pos: usize,
+        asks: Vec<usize>,
+    }
+
+    impl JavaInputStream for Trickle<'_> {
+        fn read_into(&mut self, buf: &mut [u8]) -> Result<i32, JavaIoError> {
+            self.asks.push(buf.len());
+            if self.pos >= self.data.len() {
+                return Ok(-1);
+            }
+            let n = buf.len().min(3).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n as i32)
+        }
+        fn available(&mut self) -> Result<i32, JavaIoError> {
+            Ok((self.data.len() - self.pos) as i32)
+        }
+    }
+
+    /// Short and long UTF strings and `read_fully` over partial reads: the bytes, the requests the stream sees (the
+    /// remaining length each time), and EOF in the middle.
+    #[test]
+    fn partial_reads_and_requests() {
+        for len in [0usize, 1, 5, 200, 255, 256, 257, 1000] {
+            let s: String = (0..len).map(|i| if i % 7 == 0 { '\u{e9}' } else { (b'a' + (i % 26) as u8) as char }).collect();
+            let mut w = DataOutput::new();
+            w.write_utf(&JString::from(s.as_str())).unwrap();
+            let mut r = DataInputStream::new(Trickle { data: &w.buf, pos: 0, asks: vec![] });
+            assert_eq!(r.read_utf().unwrap().to_string_lossy(), s);
+            // the 2-byte length (two single reads), then each request asks for what is still missing
+            let blen = w.buf.len() - 2;
+            let want: Vec<usize> = (0..blen).step_by(3).map(|done| blen - done).collect();
+            assert_eq!(&r.inner().asks[2..], &want[..], "len {len}");
+        }
+        let data: Vec<u8> = (0..20).collect();
+        let mut r = DataInputStream::new(Trickle { data: &data, pos: 0, asks: vec![] });
+        assert_eq!(r.read_fully(8).unwrap(), (0..8).collect::<Vec<u8>>());
+        assert_eq!(r.inner().asks, vec![8, 5, 2]);
+        assert!(matches!(r.read_fully(13), Err(JavaIoError::Eof)));
     }
 }
