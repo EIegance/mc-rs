@@ -2217,3 +2217,12 @@ Verified: suite 930 / 465 / 465, including 1 and 3 workers with jitter; 21 stres
   - mc_serve's `give` should throw the items
   - mc_serve sent far-away `dig.grass` events once, probably animal spawning; not chased
   - no mutation run on this slice
+D195 mutation check (Haiku): `tests/mutants/D195.py`, 30 mutants, 10 killed and 20 survived, none flaky (report `U:\mcwt\reports\D195-20261014-060525`). The survivors sit on paths that only the live multiplayer scripts exercise (`check_multiplayer_net.py`), not cargo tests:
+- console `gamemode`
+- the creative drop cooldown and slot -1 throw
+- the NBT copy and creative flag in `handleCreativeMenuSlot`
+- the teleporting flags at login and in the tracker
+- the spawner `chunk_at`, which is already loaded in the tests
+- socket forwarding of packets 27 / 107
+
+These need cargo-level oracle tests, which are queued.
