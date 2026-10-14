@@ -47,7 +47,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D199 cargo oracles for D195 + login vehicle fix | verified + pushed |
 | D197 protection enchantments / thorns / named stacks / nether star / End bed | verified + pushed (80fd33f) |
 | D201 boat fall passes damage to the rider | verified + pushed |
-| D200 thunderstorms + lightning | merged, unverified |
+| D200 thunderstorms + lightning | verified + pushed (02d62d6) |
 
 ## Follow-ups promised to the user
 - Offer the user an easy-to-read breakdown of performance rounds 2-4 (PERF.md sections 8+), once round 4 is done
