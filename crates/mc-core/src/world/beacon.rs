@@ -2,8 +2,6 @@
 //! up to four layers of emerald, gold, diamond and iron blocks) and the effects are spread over the players within
 //! `levels * 10 + 10`; the effects a player may choose (`setPrimaryEffect` / `setSecondaryEffect`); `BeaconBlock.use`
 //! and the beacon menu's payment slot (the beacon's own inventory).
-//!
-//! Not ported (panics): jump boost as a beacon effect (the status effect is not ported).
 
 use super::*;
 use crate::block_entity::BlockEntity;
@@ -97,7 +95,6 @@ impl World {
     }
 
     fn beacon_effect_on(&mut self, id: u64, inst: EffectInstance) {
-        assert!(inst.id != 8, "a beacon's jump boost is not ported");
         let Some(Entity::Player(p)) = self.entity_map.get(&id) else { return };
         let mut p = p.clone();
         self.player_add_effect(&mut p, inst);

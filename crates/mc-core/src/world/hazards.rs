@@ -346,7 +346,8 @@ impl World {
             return;
         }
         // (the fallen-centimetres statistic is local)
-        let d = ceil_f(distance - 3.0f32 - 0.0f32);
+        let boost = p.living.effect_amplifier(super::effects::JUMP_BOOST).map_or(0.0f32, |a| (a + 1) as f32);
+        let d = ceil_f(distance - 3.0f32 - boost);
         if d > 0 {
             self.living_sound(&p.base, if d > 4 { "damage.fallbig" } else { "damage.fallsmall" }, 1.0f32, 1.0f32);
             self.player_take_damage(p, PlayerDamage::Fall, d as f32);
