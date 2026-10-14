@@ -2115,3 +2115,21 @@ Harness:
 - Suites may set `heap` and `uuid`. The soak needs `-j 1` and a 12G heap.
 
 Cost: the golden is 1.31 GB, and the test takes about 6.5 GB of RAM and 166 s. Every test of the suite reads the whole file, so going longer needs streamed probe output and lazy golden reading.
+
+## D184: Dye, name tags, leads, and explosions hurting mobs (verified)
+Three Sonnet porters (two interrupted).
+- **Dye.** A sheep's colour is `~damage & 15`.
+- **Name tags.** A name tag names the mob and makes it persistent.
+- **Leads.** `LeashKnot`, leash physics, attach packet 39, a lead on a fence, freeing a mob, and the leash NBT.
+- **Explosion damage.** All of it goes through `pathmob_take_damage_src` with an optional attacker: a player for lit TNT, a creeper, or none. Bats are included.
+- **Explosion rays.** `ray_shapes.rs` gives rays the shapes of the thin-block classes. Trap doors, cocoa and daylight detectors also get collision boxes (`ray_extra_bounds`, the same `updateShape`).
+- **Teleport fix.** A server `teleport` now moves `world.players` at once, because vanilla `tickChunks` reads the live `player.x` (handler.rs).
+
+**Tests.** `worlddyesheep`, `worldlead` (130 ticks) and `worldcreepermobs` (24 mob kinds, 130 ticks) are identical. The mob oracle keeps silverfish on dirt: on stone they hide.
+
+**Mutants.** `tests/mutants/D184.py`: 22 of 33 killed. The survivors are:
+- equivalent: knot width 9 vs 10
+- unreachable: the bat egg assert, a defensive arm
+- not covered by the oracle: leash NBT by UUID; persistence after age 600; pigman reinforcements, which need Hard
+
+**Open.** Rays through a moving piston; an end portal or skull hit by a blast.
