@@ -103,3 +103,37 @@ fn live_worlds_do_not_repeat_each_others_bowls() {
     let both = bowls(&mut w, &[(0, 0), (40, 0), (-40, 0)]);
     assert!(both[0] != both[1] || both[1] != both[2], "the same bowl three times");
 }
+
+#[test]
+fn live_seeds_are_not_the_oracles_constants() {
+    let pinned = World::new(true);
+    let (a, b) = (plateau(5), plateau(6));
+    assert_ne!(a.random.internal_seed(), pinned.random.internal_seed(), "World.random is clock-seeded in live play");
+    assert_ne!(a.random.internal_seed(), b.random.internal_seed());
+    let draws = |w: &World| (w.math_random.next_double(), w.math_random.next_double());
+    assert_ne!(draws(&a), draws(&pinned), "Math.random() is unseeded in live play");
+    assert_ne!(draws(&a), draws(&b));
+    let fire = |w: &World| (w.explosion_random.next_int_bounded(1 << 20), w.explosion_random.next_int_bounded(1 << 20));
+    assert_ne!(fire(&a), fire(&pinned), "Explosion's own Random is unseeded in live play");
+    assert_ne!(fire(&a), fire(&b));
+}
+
+/// The oracle pins a TNT's hop to `new Random(7000 + k)`, whose first floats are nearly equal for consecutive k: every TNT goes
+/// the same way. A live world's TNTs go every way (`Math.random()`).
+#[test]
+fn live_tnts_hop_every_way() {
+    let mut w = plateau(99);
+    let mut v = Vec::new();
+    for k in 0..6 {
+        assert!(w.add_entity(Entity::PrimedTnt(PrimedTntEntity::new(10.5 * k as f64, 70.0, 0.5))));
+    }
+    for e in w.entities() {
+        if let Entity::PrimedTnt(t) = e {
+            v.push((t.base.velocity_x, t.base.velocity_z));
+            let speed = (t.base.velocity_x.powi(2) + t.base.velocity_z.powi(2)).sqrt();
+            assert!((speed - 0.02f32 as f64).abs() < 1e-6, "a hop of 0.02 in some direction, got {speed}");
+        }
+    }
+    let spread = v.iter().map(|p| p.0).fold(f64::MIN, f64::max) - v.iter().map(|p| p.0).fold(f64::MAX, f64::min);
+    assert!(spread > 0.005, "the TNTs all hopped the same way ({v:?})");
+}

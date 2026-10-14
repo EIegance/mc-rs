@@ -89,6 +89,13 @@ pub fn loaded_world(info: &LoginInfo, name: &str, atlas: Arc<Atlas>, colors: Arc
     }
 }
 
+/// `handleExplosion`: `player.velocity += packet.getPlayerVelocity()` (the packet's floats widened).
+fn add_explosion_velocity(b: &mut PlayerEntity, v: (f32, f32, f32)) {
+    b.base.velocity_x += v.0 as f64;
+    b.base.velocity_y += v.1 as f64;
+    b.base.velocity_z += v.2 as f64;
+}
+
 /// The body of `minecraft.player`: made away from the real world (the chunks around the player may not be there yet) and put
 /// where the first position packet says.
 fn make_remote_body(name: &str, creative: bool) -> Box<PlayerEntity> {
@@ -998,11 +1005,8 @@ impl Game {
                     let rec = mc_core::world::ExplosionRecord { x, y, z, power, blocks, velocities: Vec::new() };
                     self.particles.explosion(w, &rec);
                 }
-                // `handleExplosion`: `player.velocity += packet.getPlayerVelocity()` (floats widened)
                 if let Some(b) = self.body.as_mut() {
-                    b.base.velocity_x += velocity.0 as f64;
-                    b.base.velocity_y += velocity.1 as f64;
-                    b.base.velocity_z += velocity.2 as f64;
+                    add_explosion_velocity(b, velocity);
                 }
             }
             Event::Attach { rider, vehicle } => {
@@ -1202,6 +1206,17 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The blast's push is added to the body's velocity as it is (D204).
+    #[test]
+    fn an_explosion_pushes_the_body() {
+        let mut b = make_remote_body("Pushed", false);
+        b.base.velocity_x = 0.5;
+        b.base.velocity_y = -0.25;
+        b.base.velocity_z = 0.0;
+        add_explosion_velocity(&mut b, (0.25, 0.5, -1.0));
+        assert_eq!((b.base.velocity_x, b.base.velocity_y, b.base.velocity_z), (0.75, 0.25, -1.0));
+    }
 
     /// `ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived: the random display ticks and the
     /// physics of the first ticks read air, never a panic (found against the original server, which sends the chunks after packet 13).
