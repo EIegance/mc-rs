@@ -16,7 +16,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | slice | agent | branch | state |
 |---|---|---|---|
 | D197 protection enchantments, thorns on mobs / arrows, named mob stacks, nether star, End bed, NOT_PORTED marking | Sonnet | (new worktree) | running, deadline 15:45 UTC |
-| D199 cargo oracle tests for D195 (creative slot 107, riding login, packet 27, socket forwarding) | Sonnet | (new worktree) | running, deadline 15:45 UTC |
 | D200 thunderstorms + lightning (bolts, fire, charged creeper, pigman, packet 71) | Sonnet | (new worktree) | running |
 
 ## Parked
@@ -45,6 +44,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D195 client multiplayer gaps | verified + pushed (a37722c) |
 | D198 performance round 3 (+ ChunkLookup soundness fix) | verified + pushed (a396ae5) |
 | D192 part 3 soak: 300000 ticks identical, streaming, 0.13 GB | verified + pushed (e06054e) |
+| D199 cargo oracles for D195 + login vehicle fix | merged, unverified |
 
 ## Follow-ups promised to the user
 - Offer the user an easy-to-read breakdown of performance rounds 2 + 3 (PERF.md sections 8 and 9)
@@ -52,6 +52,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- HIGH (live play crash): a ridden boat landing from a fall with a non-flying rider panics; vanilla passes the fall damage to the rider (needs a mutable rider in boat_tick) (D199)
 - Housekeeping: delete oracle/golden/worldsoak.golden (1.31 GB plain) once D197 / D199 (branched before the gz soak) are merged
 - Soak with a thunderstorm (after D200)
 - Adventure-mode placement (beds.rs:94, hanging.rs:184)

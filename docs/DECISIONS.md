@@ -2255,3 +2255,12 @@ D192 part 3 (Opus): `worldsoak` is identical to the original for **300000 ticks*
 **Mutants.** `tests/mutants/D192c_soak.py`: 8 of 8 killed. Two of them only die under `SOAK_TICKS` >= 123237 / 243000.
 
 **Open.** Thunderstorms (lightning still asserts "not ported" at difficulty 2).
+
+## D199: Cargo-level oracles for the D195 survivors (a Sonnet)
+New tests:
+- `worldcreativeslot`: packet 107, the drop cooldown, the synced flag, and console `gamemode`, which is now queued and run at the end of `tickWorlds` like `DedicatedServer.queueCommand` (`mc_server::console`).
+- `worldridelogin`: a saved `Riding` boat, packet 27 steering, a sneak dismount, and a third player.
+- `worldridelogin2`: teleporting adds into unloaded chunks.
+- `socket_forward`: a real client sends 27 / 107 through `netio`, over RSA / AES.
+
+All identical. Fix: `Server::login_at` allocated the vehicle's network id twice and reset `teleporting` before the tracker saw it. It now uses `add_read_entity`, drains events, runs `startRiding`, then resets. D195 mutants: 27 of 30 killed; #14, #15 and #27 are equivalent. Open: a ridden boat landing from a fall with a non-flying rider now panics "not ported" (vanilla passes the fall damage to the rider). This needs a mutable rider in `boat_tick`, and it can be hit in live play, so it is a high priority.
