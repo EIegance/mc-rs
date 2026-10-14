@@ -337,7 +337,7 @@ pub struct World {
     /// `scheduledTicksInOrder` (the `scheduledTicks` hash set holds the same ticks; see [`World::schedule_tick`]).
     ticks: BTreeSet<OrderedTick>,
     /// `scheduledTicksThisTick`: the ticks `doScheduledTicks` has taken out and not yet run.
-    ticks_this_tick: Vec<TickEntry>,
+    ticks_this_tick: std::collections::VecDeque<TickEntry>,
     /// `scheduledTicks` (the hash set): blocks with a pending tick per position. Its lookups are exact in the
     /// original - `ScheduledTick` implements the raw `Comparable`, so JDK 8 tree bins search the whole bin - and
     /// nothing iterates it, so its layout is unobservable (D28).
@@ -645,7 +645,7 @@ impl World {
             queue: vec![0; 32768],
             time: 0,
             ticks: BTreeSet::new(),
-            ticks_this_tick: Vec::new(),
+            ticks_this_tick: Default::default(),
             ticks_at: Default::default(),
             next_tick_id: 0,
             do_ticks_immediately: false,

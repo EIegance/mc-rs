@@ -77,12 +77,17 @@ impl World {
     /// A chunk from storage, as the world reads it: its entities go to the saved-entity list (made when the chunk is
     /// loaded), the rest to [`World::reload_saved_chunk`].
     pub(super) fn chunk_from_storage(&mut self, cx: i32, cz: i32) -> Option<NbtCompound> {
-        let root = self.storage.as_mut()?.read(cx, cz)?;
-        let mut level = root.get_compound("Level")?.clone();
+        let mut root = self.storage.as_mut()?.read(cx, cz)?;
+        // the root is dropped: its Level is moved out, not copied
+        let mut level = match root.take("Level")? {
+            Nbt::Compound(c) => c,
+            _ => return None,
+        };
         let entities: Vec<NbtCompound> = level
-            .get_list("Entities")
-            .map(|l| l.elements.iter().filter_map(|e| if let Nbt::Compound(c) = e { Some(c.clone()) } else { None }).collect())
+            .get_list_mut("Entities")
+            .map(|l| std::mem::take(&mut l.elements).into_iter().filter_map(|e| if let Nbt::Compound(c) = e { Some(c) } else { None }).collect())
             .unwrap_or_default();
+        // put on the existing key: replaced in place, so the compound's iteration order is unchanged
         level.put("Entities", Nbt::List(NbtList::new()));
         // the stored list is the chunk's whole truth: the kept entities are read again from it
         self.foreign_entities.remove(&(cx, cz));

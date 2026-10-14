@@ -463,11 +463,11 @@ impl World {
         let n = self.ticks.len().min(1000);
         let mut this_tick = Vec::with_capacity(n);
         for _ in 0..n {
-            let first = *self.ticks.iter().next().expect("tick");
+            let first = *self.ticks.first().expect("tick");
             if !flush && first.0.time > self.time {
                 break;
             }
-            self.ticks.remove(&first);
+            self.ticks.pop_first();
             let t = first.0;
             if let Some(at) = self.ticks_at.get_mut(&(t.x, t.y, t.z)) {
                 if let Some(i) = at.iter().position(|&b| blocks_equal(b, t.block)) {
@@ -481,9 +481,8 @@ impl World {
         }
         // scheduledTicksThisTick (an ArrayList walked by an iterator that removes each element): the ticks still to run
         // are what DiodeBlock.willTickThisTick sees
-        self.ticks_this_tick = this_tick;
-        while !self.ticks_this_tick.is_empty() {
-            let t = self.ticks_this_tick.remove(0);
+        self.ticks_this_tick = std::collections::VecDeque::from(this_tick);
+        while let Some(t) = self.ticks_this_tick.pop_front() {
             if self.is_area_loaded_box(t.x, t.y, t.z, t.x, t.y, t.z) {
                 let id = self.get_block(t.x, t.y, t.z);
                 if id > 0 && blocks_equal(id, t.block) {
