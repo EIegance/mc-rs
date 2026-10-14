@@ -4,7 +4,7 @@
 //!   25 ticks later (inside the pickup delay of 40) and stays there. Prints the item as it was made (`[hands] dropped`) from the body's
 //!   Random, pinned to a seed, the slot after the key, and the tick the stack came back (`[hands] picked up`).
 //! - `xp[:survival]`: two experience orbs (5 and 17) at the body's feet and 4 blocks away, creative by default: the experience
-//!   the body has after 60 ticks (`[hands] xp`).
+//!   the body has at ticks 26 and 140 (the far orb looks for a player only `networkId % 100` ticks after it was made) (`[hands] xp`).
 //! - `pick[:creative]`: the middle click on a row of blocks (stone, wool, lapis ore, a log, a double slab, wheat, a bed's foot is not
 //!   made); the selected slot and its stack after each click (`[hands] pick`).
 
@@ -131,11 +131,11 @@ impl Game {
                 }
                 eprintln!("[hands] two orbs added (5 at the feet, 17 four blocks away)");
             }
-            a if a == 26 || a == 40 || a == 80 => {
+            a if a == 26 || a == 80 || a == 140 => {
                 let (total, level) = self.body.as_ref().map_or((0, 0), |b| (b.xp, b.xp_level));
                 let orbs = self.world.as_ref().map_or(0, |w| w.entities().filter(|e| matches!(e, Entity::XpOrb(_))).count());
                 eprintln!("[hands] xp at tick {a}: total {total} level {level}, {orbs} orbs left, {} pickup particles", self.pickups.len());
-                if a == 80 {
+                if a == 140 {
                     std::process::exit(0);
                 }
             }

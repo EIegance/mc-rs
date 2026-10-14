@@ -105,13 +105,13 @@ def check_drop(text, whole, creative):
 
 def check_xp(text):
     t26 = re.search(r"xp at tick 26: total (\d+) level (\d+), (\d+) orbs left, (\d+) pickup", text)
-    t40 = re.search(r"xp at tick 40: total (\d+) level (\d+), (\d+) orbs left", text)
+    t40 = re.search(r"xp at tick 140: total (\d+) level (\d+), (\d+) orbs left", text)
     check(bool(t26 and t40), "xp: the script reported")
     if not (t26 and t40):
         print(text[-2000:])
         return
     check(t26.group(1) == "5" and t26.group(4) == "1", f"xp: the orb at the feet is absorbed in creative at once ({t26.group(0)})")
-    check(t40.group(1) == "22" and t40.group(2) == "1" and t40.group(3) == "0", f"xp: the orb four blocks away flew to the player and was absorbed too ({t40.group(0)})")
+    check(t40.group(1) == "22" and t40.group(2) == "1" and t40.group(3) == "0", f"xp: the orb four blocks away flew to the player (it looks for one `networkId % 100` ticks after it was made) and was absorbed too ({t40.group(0)})")
     check(len(re.findall(r"\[sound\] random\.orb", text)) >= 4, "xp: both orb sounds of both orbs")
 
 
