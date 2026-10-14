@@ -20,7 +20,7 @@ final class ScenarioBlockuse2 extends StageBase {
             pz = MathHelper.floor(c.p.z);
             give(c, 0, 324, 8, 0);
             give(c, 1, 330, 2, 0);
-            give(c, 2, 397, 4, 0);
+            give(c, 2, 397, 6, 0);
             give(c, 3, 420, 2, 0);
             give(c, 4, 259, 1, 0);
             give(c, 5, 325, 1, 0);
@@ -150,5 +150,8 @@ final class ScenarioBlockuse2 extends StageBase {
         click(t + 18, px - 6, py - 1, pz + 1, 1);
         yaw(t + 20, 270.0F);
         click(t + 22, px - 4, py - 1, pz + 1, 1);
+        // a skull aimed at a taken cell (the face of the pillar towards the command block): not placed
+        select(t + 24, 2);
+        click(t + 26, px, py, pz + 3, 2);
     }
 }
