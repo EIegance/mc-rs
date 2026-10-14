@@ -510,7 +510,7 @@ impl World {
                 | PlayerDamage::PlayerExplosion { .. }
                 | PlayerDamage::IndirectMagic { .. } => (attack_key(last.source.name()), last_name),
                 src => match (attack_player_key(src.name()), self.last_attacker(p)) {
-                    (Some(k), Some(a)) => (k, Some(a)),
+                    (Some(k), Some(a)) => (k, Some(a.0)),
                     _ => (attack_key(src.name()), None),
                 },
             }

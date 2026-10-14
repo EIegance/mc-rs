@@ -247,6 +247,8 @@ pub enum EntityEvent {
     Stat { player: u64, stat: i32, amount: i32 },
     /// `PlayerManager.sendSystemMessage(text)`: a player's death message (`death.attack.<source>` with its name).
     DeathMessage { key: &'static str, player: u64, attacker: Option<&'static str> },
+    /// A `GameEventPacket(event, 0)` to the player itself only (`ArrowEntity`: event 6, the shooter hit a player).
+    GameEventTo { player: u64, event: i32 },
     /// An `EntityEventPacket` to the player itself only (the network handler's `sendPacket`).
     SelfStatus { player: u64, status: i8 },
     /// `ServerWorld.tickWeather`: `isRaining()` changed - a `GameEventPacket` to every player (`begin`: it started, event

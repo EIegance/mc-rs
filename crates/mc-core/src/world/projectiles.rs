@@ -286,7 +286,7 @@ impl World {
         });
         match &mut target {
             Entity::Player(p) => {
-                self.player_take_damage(p, super::mining::PlayerDamage::Thrown, 0.0);
+                self.player_take_damage(p, super::mining::PlayerDamage::Thrown { player: attacker.is_some_and(|a| a.player) }, 0.0);
             }
             Entity::PathMob(m) => {
                 if matches!(m.kind, MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::Squid) {
@@ -486,7 +486,10 @@ impl World {
         let mut block_hit = block_hit;
         if let Some(hid) = hit_entity {
             if let Entity::Player(p) = &self.entity_map[&hid] {
-                if p.abilities.invulnerable {
+                // (`this.shooter instanceof PlayerEntity && !shooter.canAttack(target)`: ServerPlayerEntity.canAttack is
+                // false without pvp; no scoreboard teams exist)
+                let shooter_player = a.shooter.is_some_and(|s| matches!(self.entity_map.get(&s), Some(Entity::Player(_))));
+                if p.abilities.invulnerable || shooter_player && !self.pvp {
                     hit_entity = None;
                     block_hit = None;
                 }
@@ -501,7 +504,13 @@ impl World {
             }
             assert!(a.base.on_fire_timer <= 0, "a burning arrow hitting an entity is not ported");
             if self.arrow_damage_entity(a, hid, dmg as f32) {
-                // (stuck arrows, the shooter's thorns check: done) the hit sound, then the arrow is gone
+                // (stuck arrows, the shooter's thorns check: done) the shooter's hit-a-player packet
+                if let (Some(s), Some(Entity::Player(_))) = (a.shooter, self.entity_map.get(&hid)) {
+                    if s != hid && matches!(self.entity_map.get(&s), Some(Entity::Player(_))) {
+                        self.entity_notify(EntityEvent::GameEventTo { player: s, event: 6 });
+                    }
+                }
+                // the hit sound, then the arrow is gone
                 let pitch = 1.2f32 / (a.random.next_float() * 0.2f32 + 0.9f32);
                 let (x, y, z) = (a.base.x, a.base.y - a.base.eye_height as f64, a.base.z);
                 self.entity_notify(EntityEvent::Sound { name: "random.bowhit", x, y, z, volume: 1.0f32, pitch, except: None });
@@ -614,8 +623,7 @@ impl World {
         let took = match &mut t {
             Entity::Player(p) => {
                 let at = attacker(self);
-                assert!(!at.player, "an arrow shot by a player hitting a player is not ported");
-                let took = self.player_take_damage(p, super::mining::PlayerDamage::Arrow { shooter: at.id, x: at.x, z: at.z }, amount);
+                let took = self.player_take_damage(p, super::mining::PlayerDamage::Arrow { shooter: at.id, x: at.x, z: at.z, player: at.player }, amount);
                 if took {
                     p.living.stuck_arrows = ((p.living.stuck_arrows + 1) as i8) as i32;
                 }
