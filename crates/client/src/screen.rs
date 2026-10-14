@@ -96,6 +96,7 @@ impl Base {
             for (i, b) in self.buttons.iter_mut().enumerate() {
                 if b.mouse_clicked(ctx, mouse_x, mouse_y) {
                     self.last_clicked = Some(i);
+                    crate::sound::click();
                     ids.push(b.id);
                 }
             }

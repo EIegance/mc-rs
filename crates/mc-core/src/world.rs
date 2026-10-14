@@ -408,6 +408,10 @@ pub struct World {
     /// `Removed`): the server drains [`World::changed_blocks`] and [`World::entity_events`] (the chunk map and the
     /// entity tracker are `ServerWorld`'s event listeners).
     pub log_changes: bool,
+    /// A client that only listens: the audible events (`Sound`, `WorldEvent`, `GlobalEvent`) are kept in [`World::heard`]
+    /// (when `log_changes` is off; the server's tracker takes them otherwise).
+    pub log_sounds: bool,
+    pub heard: Vec<EntityEvent>,
     pub changed_blocks: Vec<(i32, i32, i32)>,
     pub entity_events: Vec<EntityEvent>,
     /// Entities added while their Added event waits in [`World::entity_events`]: the oracle's pin (after the server's
@@ -667,6 +671,8 @@ impl World {
             dirty: Vec::new(),
             track_dirty: false,
             log_changes: false,
+            log_sounds: false,
+            heard: Vec::new(),
             changed_blocks: Vec::new(),
             entity_events: Vec::new(),
             pending_pins: Vec::new(),

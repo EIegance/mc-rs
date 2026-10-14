@@ -1,0 +1,194 @@
+//! The game's side of the sound system (D177): what `Minecraft.runTick` / `GameRenderer` / `WorldRenderer.doEvent` do with it.
+//! The world's audible events (`EntityEvent::Sound`, `WorldEvent`, `GlobalEvent`; the sandbox world is its own server) become
+//! `ClientWorld.playSound` and `WorldRenderer.doEvent` calls on the engine of `sound.rs`.
+
+use super::Game;
+use crate::sound::{self, SoundEngine};
+use crate::Ctx;
+use mc_core::world::EntityEvent;
+use mc_jvm::JavaRandom;
+
+/// `MusicDiscItem` ids: `RECORD_13` is 2000 + 256 and so on.
+const RECORDS: [&str; 12] = ["13", "cat", "blocks", "chirp", "far", "mall", "mellohi", "stal", "strad", "ward", "11", "wait"];
+
+/// `WorldRenderer.doEvent` / `doGlobalEvent` (the sound part; the particles are not ported) and `ClientWorld.playSound` for
+/// one event the world made. `rng` is `world.random` and `Math.random()` of the original, which only vary the pitch.
+pub fn play_event(e: &mut SoundEngine, camera: (f64, f64, f64), ev: &EntityEvent, rng: &JavaRandom) {
+    match *ev {
+        EntityEvent::Sound { name, x, y, z, volume, pitch, .. } => e.client_play(camera, x, y, z, name, volume, pitch, false),
+        EntityEvent::WorldEvent { event, x, y, z, data, .. } => {
+            let (xd, yd, zd) = (x as f64, y as f64, z as f64);
+            let c = (xd + 0.5, yd + 0.5, zd + 0.5);
+            // `(var7.nextFloat() - var7.nextFloat()) * 0.2F + 1.0F`
+            let spread = |rng: &JavaRandom| (rng.next_float() - rng.next_float()) * 0.2f32 + 1.0f32;
+            let door = |rng: &JavaRandom| rng.next_float() * 0.1f32 + 0.9f32;
+            let at = |e: &mut SoundEngine, p: (f64, f64, f64), name: &str, v: f32, pitch: f32| e.client_play(camera, p.0, p.1, p.2, name, v, pitch, false);
+            match event {
+                1000 => at(e, (xd, yd, zd), "random.click", 1.0, 1.0),
+                1001 => at(e, (xd, yd, zd), "random.click", 1.0, 1.2),
+                1002 => at(e, (xd, yd, zd), "random.bow", 1.0, 1.2),
+                1003 => {
+                    let open = (rng.next_float() as f64) < 0.5;
+                    let p = door(rng);
+                    at(e, c, if open { "random.door_open" } else { "random.door_close" }, 1.0, p);
+                }
+                1004 => {
+                    let p = 2.6f32 + (rng.next_float() - rng.next_float()) * 0.8f32;
+                    at(e, c, "random.fizz", 0.5, p)
+                }
+                1005 => {
+                    let rec = data.checked_sub(2256).and_then(|i| RECORDS.get(i as usize).copied());
+                    e.play_record(rec, x as f32, y as f32, z as f32);
+                }
+                1007 => at(e, c, "mob.ghast.charge", 10.0, spread(rng)),
+                1008 => at(e, c, "mob.ghast.fireball", 10.0, spread(rng)),
+                1009 => at(e, c, "mob.ghast.fireball", 2.0, spread(rng)),
+                1010 => at(e, c, "mob.zombie.wood", 2.0, spread(rng)),
+                1011 => at(e, c, "mob.zombie.metal", 2.0, spread(rng)),
+                1012 => at(e, c, "mob.zombie.woodbreak", 2.0, spread(rng)),
+                1014 => at(e, c, "mob.wither.shoot", 2.0, spread(rng)),
+                1015 => at(e, c, "mob.bat.takeoff", 0.05, spread(rng)),
+                1016 => at(e, c, "mob.zombie.infect", 2.0, spread(rng)),
+                1017 => at(e, c, "mob.zombie.unfect", 2.0, spread(rng)),
+                1020 => at(e, c, "random.anvil_break", 1.0, door(rng)),
+                1021 => at(e, c, "random.anvil_use", 1.0, door(rng)),
+                1022 => at(e, c, "random.anvil_land", 0.3, door(rng)),
+                2001 => block_break(e, data & 4095, x, y, z),
+                2002 => at(e, c, "random.glass", 1.0, door(rng)),
+                _ => {}
+            }
+        }
+        EntityEvent::GlobalEvent { event, x, y, z, .. } if event == 1013 || event == 1018 => {
+            // the sound comes from 2 blocks away from the camera, towards the event
+            let (dx, dy, dz) = (x as f64 - camera.0, y as f64 - camera.1, z as f64 - camera.2);
+            let d = (dx * dx + dy * dy + dz * dz).sqrt();
+            let mut p = camera;
+            if d > 0.0 {
+                p = (p.0 + dx / d * 2.0, p.1 + dy / d * 2.0, p.2 + dz / d * 2.0);
+            }
+            let (name, v) = if event == 1013 { ("mob.wither.spawn", 1.0) } else { ("mob.enderdragon.end", 5.0) };
+            e.client_play(camera, p.0, p.1, p.2, name, v, 1.0, false);
+        }
+        _ => {}
+    }
+}
+
+/// World event 2001: `soundEngine.play(break sound, x + 0.5F, ..., (volume + 1) / 2, pitch * 0.8)` (no distance check).
+pub fn block_break(e: &mut SoundEngine, id: i32, x: i32, y: i32, z: i32) {
+    if id > 0 {
+        if let Some(b) = mc_core::block::by_id(id) {
+            let s = &b.sounds;
+            e.play(s.break_sound, x as f32 + 0.5f32, y as f32 + 0.5f32, z as f32 + 0.5f32, (s.volume + 1.0f32) / 2.0f32, s.pitch * 0.8f32);
+        }
+    }
+}
+
+/// `ClientPlayerInteractionManager.tickBlockMining`: the step sound of the block every fourth mining tick.
+pub fn mining_hit(e: &mut SoundEngine, id: i32, x: i32, y: i32, z: i32) {
+    if let Some(b) = mc_core::block::by_id(id) {
+        let s = &b.sounds;
+        e.play(s.step_sound, x as f32 + 0.5f32, y as f32 + 0.5f32, z as f32 + 0.5f32, (s.volume + 1.0f32) / 8.0f32, s.pitch * 0.5f32);
+    }
+}
+
+impl Game {
+    /// One tick of the sound system: the world's audible events of the last tick, the delayed sounds, the music timer, the
+    /// sliders of the options.
+    pub(super) fn audio_tick(&mut self, ctx: &Ctx, paused: bool) {
+        if sound::with(|_| ()).is_none() {
+            return;
+        }
+        sound::set_volumes(ctx.options.sound, ctx.options.music);
+        let camera = self.pos;
+        let in_world = self.world.is_some();
+        let events: Vec<EntityEvent> = match self.world.as_mut() {
+            Some(w) => {
+                w.log_sounds = true;
+                std::mem::take(&mut w.heard)
+            }
+            None => Vec::new(),
+        };
+        // the body sends its step, hurt and fall sounds (`PlayerEntity.playSound`; the engine plays them for the one player)
+        if let Some(b) = self.body.as_mut() {
+            b.living.sends_sounds = true;
+        }
+        let rng = &self.drop_random;
+        sound::with(|e| {
+            for ev in &events {
+                play_event(e, camera, ev, rng);
+            }
+            if !paused {
+                e.tick_delayed();
+                if in_world {
+                    e.tick_music();
+                }
+            }
+        });
+    }
+
+    /// `soundEngine.update(player, partialTick)` once per frame.
+    pub fn audio_frame(&self, partial: f32) {
+        let t = partial as f64;
+        let pos = (
+            self.prev.0 + (self.pos.0 - self.prev.0) * t,
+            self.prev.1 + (self.pos.1 - self.prev.1) * t,
+            self.prev.2 + (self.pos.2 - self.prev.2) * t,
+        );
+        let yaw = self.last_yaw + (self.yaw - self.last_yaw) * partial;
+        let pitch = self.last_pitch + (self.pitch - self.last_pitch) * partial;
+        sound::with(|e| e.update(pos, yaw, pitch));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sound::NullOutput;
+
+    fn engine() -> SoundEngine {
+        let d = tempfile::tempdir().unwrap().keep();
+        for f in ["sound/random/door_open.ogg", "sound/random/door_close.ogg", "sound/dig/stone1.ogg", "sound/step/stone1.ogg", "sound/random/click.ogg", "records/cat.ogg", "sound/random/pop.ogg"] {
+            let p = d.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        SoundEngine::scan(&d, Box::new(NullOutput::default()), 1)
+    }
+
+    #[test]
+    fn world_events_become_their_sounds() {
+        let mut e = engine();
+        let rng = JavaRandom::new(5);
+        let cam = (0.0, 0.0, 0.0);
+        play_event(&mut e, cam, &EntityEvent::WorldEvent { event: 1000, x: 1, y: 2, z: 3, data: 0, except: None }, &rng);
+        play_event(&mut e, cam, &EntityEvent::WorldEvent { event: 1003, x: 1, y: 2, z: 3, data: 0, except: None }, &rng);
+        play_event(&mut e, cam, &EntityEvent::WorldEvent { event: 2001, x: 1, y: 2, z: 3, data: 1, except: None }, &rng);
+        play_event(&mut e, cam, &EntityEvent::WorldEvent { event: 1005, x: 1, y: 2, z: 3, data: 2257, except: None }, &rng);
+        play_event(&mut e, cam, &EntityEvent::Sound { name: "random.pop", x: 2.0, y: 0.0, z: 0.0, volume: 0.2, pitch: 1.5, except: Some(3) }, &rng);
+        let names: Vec<_> = e.log.iter().map(|p| (p.name.as_str(), p.volume)).collect();
+        assert_eq!(names[0], ("random.click", 1.0));
+        assert!(names[1].0 == "random.door_open" || names[1].0 == "random.door_close");
+        // stone: volume 1, so (1 + 1) / 2 = 1 at pitch 1 * 0.8
+        assert_eq!(names[2], ("dig.stone", 1.0));
+        assert_eq!(e.log[2].pitch, 0.8);
+        assert_eq!(e.log[2].pos, Some([1.5, 2.5, 3.5]));
+        assert_eq!(names[3].0, "cat");
+        assert_eq!(names[4], ("random.pop", 0.2));
+    }
+
+    #[test]
+    fn mining_hits_are_an_eighth_loud_at_half_pitch() {
+        let mut e = engine();
+        mining_hit(&mut e, 1, 4, 5, 6);
+        let p = e.log.last().unwrap();
+        assert_eq!((p.name.as_str(), p.volume, p.pitch), ("step.stone", 0.25, 0.5));
+    }
+
+    #[test]
+    fn far_sounds_are_not_played() {
+        let mut e = engine();
+        let rng = JavaRandom::new(5);
+        play_event(&mut e, (100.0, 0.0, 0.0), &EntityEvent::Sound { name: "random.pop", x: 0.0, y: 0.0, z: 0.0, volume: 1.0, pitch: 1.0, except: None }, &rng);
+        assert!(e.log.is_empty());
+    }
+}
