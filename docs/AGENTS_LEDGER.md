@@ -19,7 +19,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D187 block use / mining / enchanted tools / drops | Sonnet | worktree-agent-a5a91bb9f41f58404 (from a6835e98 WIP 6055401) | running (relaunched) |
 | D179 part 3: multiplayer vs the original server, containers, attack, riding | Sonnet | worktree-agent-aa16b235288276309 (from a2964cac WIP edab93e) | running (relaunched) |
 | Soak test: long natural-world divergence hunt | Fable | worktree-agent-ab6995e7d8bcd1523 (WIP 2327ab0) | relaunched as a new agent (from WIP 2327ab0), deadline 10:55 UTC |
-| Performance study (docs/PERF.md; server: chunks, generation, lighting, threading; Pumpkin / FerrumC prior art; parity first) | Opus | worktree-agent-a5dd2bf99194713c3 | running |
 
 ## Parked
 | slice | branch | note |
@@ -33,6 +32,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D189 heavy-run slots + sccache | verified + pushed (904 passed) |
 | D178 particles | verified + pushed |
 | D183 PvP | merged, unverified |
+| D190 performance study (2 core fixes, PERF.md) | merged, unverified |
 
 ## Follow-ups promised to the user
 - When the performance study (Opus) is fully done and merged, have a Sonnet write the user an easy-to-digest breakdown: what it learned, what it implemented, the numbers, Pumpkin / FerrumC takeaways, and anything else interesting. Publish it as an artifact page and send the link.
@@ -46,5 +46,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - Items entering the End (items.rs:46), liquid neighborChanged for the other blocks (liquid.rs:172)
 - Armour with tags (mining.rs:234)
 - Minecart variants other than 0 / 1 on save
+- D190 next core perf: fast deterministic chunk-map hasher (2.3x generation; needs the screens check)
 - Tracker panic: a dead player not respawned before its body is removed (D183); named weapon / thorns on a player
 - D172 survivors: spawner `Weight` default, the MinecartChest arm
