@@ -25,7 +25,7 @@ class ScenarioPvp extends Scenario {
         return Integer.toHexString(Float.floatToRawIntBits(v));
     }
 
-    void fill(Ctx c, int x0, int y0, int z0, int x1, int y1, int z1, int id) {
+    static void fill(Ctx c, int x0, int y0, int z0, int x1, int y1, int z1, int id) {
         for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) c.world.setBlockWithMetadata(x, y, z, id, 0, 2);
         c.lines.add("wfill i:" + c.i + " i:" + x0 + " i:" + y0 + " i:" + z0 + " i:" + x1 + " i:" + y1 + " i:" + z1 + " i:" + id);
     }

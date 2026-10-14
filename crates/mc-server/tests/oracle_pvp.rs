@@ -1,9 +1,12 @@
-//! Differential test (D183): a player hits a player (oracle/golden/worldpvp.golden, ScenarioPvp). The second player
+//! Differential tests (D183): a player hits a player (oracle/golden/worldpvp.golden, ScenarioPvp). The second player
 //! (joined at 40, put beside the first at 42) is punched while spawn-protected (refused), then hit with a diamond sword
 //! through iron armour (the armour wears, the knockback, the invulnerability window refuses a second blow), by a
 //! sprinting attacker (the extra knockback), until it dies ("death.attack.player" to both, its inventory dropped, the
-//! killer's players-killed statistic); a dead player is hit once more. The packets of both connections, every entity's
-//! state and the victim's state before each tick match the original's.
+//! killer's players-killed statistic); a dead player is hit once more; its client respawns it. The packets of both
+//! connections, every entity's state and the victim's state before each tick match the original's.
+//! `worldpvpoff`: the same with `pvp=false` (every blow refused). `worldpvpbow` (ScenarioPvpbow): arrows shot by a
+//! player at the second player: bounced off while it is spawn-protected, then hits (the shooter's game event 6, the
+//! stuck arrows, the armour) until "death.attack.arrow"; `worldpvpbowoff`: with `pvp=false` the arrows fly through.
 
 mod common;
 use common::*;
@@ -11,7 +14,27 @@ use mc_core::entity::Entity;
 
 #[test]
 fn pvp_matches_oracle() {
-    let mut run = start("worldpvp.golden");
+    run_pvp("worldpvp.golden", true);
+}
+
+#[test]
+fn pvpoff_matches_oracle() {
+    run_pvp("worldpvpoff.golden", false);
+}
+
+#[test]
+fn pvpbow_matches_oracle() {
+    run_pvp("worldpvpbow.golden", true);
+}
+
+#[test]
+fn pvpbowoff_matches_oracle() {
+    run_pvp("worldpvpbowoff.golden", false);
+}
+
+fn run_pvp(golden: &str, pvp: bool) {
+    let mut run = start(golden);
+    run.server.world.pvp = pvp;
     run.server.world.spawn_animals = true;
     run.server.world.do_mob_spawning = false;
     let seed = run.records.iter().find(|r| r.op == "itemrandom").expect("the pinned seed").v(0).l();
@@ -52,7 +75,7 @@ fn pvp_matches_oracle() {
                 run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
             }
         }
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "wfill" | "give" | "p2at" | "p2armor") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "wfill" | "give" | "p2at" | "p2armor" | "p2health") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let eid = run.eid;
             match r.op.as_str() {
                 "wfill" => {
@@ -72,6 +95,11 @@ fn pvp_matches_oracle() {
                 "p2at" => {
                     if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&second.expect("the second player")) {
                         mc_core::world::World::set_position_and_angles(&mut p.base, &mut p.living, r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f(), r.v(5).f());
+                    }
+                }
+                "p2health" => {
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&second.expect("the second player")) {
+                        p.living.health = r.v(1).f();
                     }
                 }
                 _ => {
@@ -105,7 +133,6 @@ fn pvp_matches_oracle() {
             );
             assert_eq!(mine, wantv, "tick {t}: the victim before the tick");
         }
-        if std::env::var("PVP_DEBUG").is_ok() { eprintln!("tick {t}"); }
         set_identities(&mut run, k);
         run.server.tick();
         check_world(&mut run, k);
@@ -118,5 +145,5 @@ fn pvp_matches_oracle() {
         }
         total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
     }
-    eprintln!("pvp: {total} packets in {ticks} ticks identical");
+    eprintln!("{golden}: {total} packets in {ticks} ticks identical");
 }
