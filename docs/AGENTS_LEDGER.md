@@ -19,7 +19,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 |---|---|---|---|
 | D207 item pickup, Q drop, creative xp orbs, pick block | Sonnet | P8 | running |
 | D208 vanilla commands + common panics (mob in minecart, arrows on plates, TNT fizz) | Sonnet | P17 | running |
-| D213 sound coverage audit + missing sounds | Sonnet | P5 | running |
 
 ## Parked
 | slice | branch | note |
@@ -67,7 +66,7 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [P2 DONE D211] Lighting: natural overhangs left as black unlit shadows (vanilla has some of this, ours is much worse)
 - [P3 DONE D206] Menus (inventory, trade) partly pause the game (movement frozen, water still flows); vanilla only pauses on Esc in single player. The Esc pause makes the body / screen shake fast
 - [P4 DONE D206 (sandbox); remote bed packet 17 open] Sleeping: x-ray plus the time-freeze pause glitch, so you never wake
-- [P5] Sounds: block placing and many others missing
+- [P5 DONE D213] Sounds: block placing and many others missing
 - [P6 DONE D212] F3 like vanilla, plus a separate debug overlay toggle (fps, frametime, tps, diagnostics)
 - [P7 DONE D209] Falling sand rendered darkened (vanilla: normal brightness)
 - [P8] No item pickup; Q doesn't drop the held item; xp orbs not absorbed in creative; pick block (middle click) missing

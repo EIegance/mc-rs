@@ -2504,3 +2504,21 @@ Generation and the server light stream were already identical, now proven by `or
   - The F5 reset to first person when the camera is in a wall, and F5 ignored while a screen is open.
   - The creative inventory model.
   - The `inv_player` diff.
+
+## D213: Sound coverage (docs/SOUNDS.md audit; a Sonnet; P5)
+In 1.6.4 `WorldRenderer.playSound` is empty, so a client hears packets 62 / 61 plus whatever its own code plays. The single-player bug: the sandbox's world events went to the particle queue and never reached the sound engine, so placing a block, and most world sounds, were silent. `audio::hear_logged` now copies them across.
+
+Added:
+- **Server games:** the client's own sounds (eating bites, fall, hurt, its own door click, the arrow ding) via `mc-core/world/client_player.rs`.
+- **Both modes:**
+  - display-tick sounds (fire, water, lava, portal) and `tickRain`
+  - minecart loops, fireworks blast / twinkle
+  - zombie cure, dragon wings
+  - the record "Now playing" overlay
+
+Verified:
+- `tools/scripts/check_sounds.py` gives identical names, volumes and order against mc_serve and the original server.
+- 20 unit tests of the formulas.
+- testpar 572.
+
+Open: wither and bobber sounds, firework sparks, server-game dragon / portal sounds, rain using the block's own `minY`.
