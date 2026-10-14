@@ -9,8 +9,8 @@ import net.minecraft.util.math.MathHelper;
  * journey of {@link ScenarioNether} the Nether around the arrival is a room (73 x 73 x 61 blocks) of air in a shell of glass
  * (the floor 14 layers thick, the walls four) over netherrack: the blast can start no fire (the fire needs a block that renders
  * solid under an air block it reaches; the roll uses an unseeded Random), and it digs into glass only. The client walks ten
- * blocks away from the portal; at 100 ticks after the arrival a bed (foot and head, set with flags 2) appears six blocks
- * ahead of it, and at 102 the client right-clicks the head with the held diamond sword.
+ * blocks away from the portal; at 100 ticks after the arrival two beds in a row (set with flags 2) appear six blocks
+ * ahead of it, and at 102 the client right-clicks the head of the first with the held diamond sword.
  */
 final class ScenarioNetherbed extends ScenarioNether {
     ScenarioNetherbed() {
@@ -31,11 +31,15 @@ final class ScenarioNetherbed extends ScenarioNether {
             int x = MathHelper.floor(c.p.x + offX(6.0, 0.0));
             int y = MathHelper.floor(c.p.y);
             int z = MathHelper.floor(c.p.z + offZ(6.0, 0.0));
-            nsetb(c, x, y, z, 26, 0, 2);
-            nsetb(c, x, y, z + 1, 26, 8, 2);
-            hx = x;
+            // two beds in a row facing east (metadata 3: the head is the foot's eastern neighbour): the blast is centred on the
+            // block east of the clicked head, which is the second bed's foot (removed by the explosion code, not by a neighbour update)
+            nsetb(c, x, y, z, 26, 3, 2);
+            nsetb(c, x + 1, y, z, 26, 11, 2);
+            nsetb(c, x + 2, y, z, 26, 3, 2);
+            nsetb(c, x + 3, y, z, 26, 11, 2);
+            hx = x + 1;
             hy = y;
-            hz = z + 1;
+            hz = z;
         }
         if (since == 102) {
             ItemStack held = c.p.inventory.items[c.p.inventory.selectedSlot];

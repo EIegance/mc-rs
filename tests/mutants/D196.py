@@ -48,4 +48,6 @@ MUTS = [
     ('crates/mc-core/src/world/beds.rs', '        if p.base.vehicle.is_some() {\n            self.player_start_riding(p, None);\n        }\n        p.base.set_size(0.2f32, 0.2f32);', '        p.base.set_size(0.2f32, 0.2f32);'),
     ('crates/mc-core/src/world/beds.rs', '            let id = p.base.id;\n            self.entity_map.insert(id, Entity::Player(Box::new(p.clone())));', '            let id = p.base.id;'),
     ('crates/mc-core/src/world/beacon.rs', '        let Some(Entity::Player(p)) = self.entity_map.get(&id) else { return };', '        let Some(Entity::Player(p)) = self.entity_map.get(&id) else { return };\n        if inst.id == 8 {\n            return;\n        }'),
+    ('crates/mc-core/src/world/dispense.rs', '                let name = super::spawn_eggs::egg_name(&item);', '                let name = None;'),
+    ('crates/mc-core/src/world/spawn_eggs.rs', '    if !crate::anvil::has_custom_hover_name(stack) {\n        return None;\n    }', '    if crate::anvil::has_custom_hover_name(stack) {\n        return None;\n    }'),
 ]
