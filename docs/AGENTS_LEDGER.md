@@ -17,6 +17,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 |---|---|---|---|
 | D195 client: body ticking in empty chunks, player list, horse / trade / creative windows over the network, sounds 61 / 62, mc_serve packet 27 and riding save | Sonnet | worktree-agent-a1140b8a187b0d6fd | running |
 | D196 farmland trampling, beds in other dimensions, beacon jump boost, named items in combat, thorns, container tags / skull owner / nested chests | Sonnet | worktree-agent-a86878d81820b3557 | running |
+| Performance round 3: chunk store with last-chunk cache, SIMD noise, client entity rendering, load-aware meshing (perf-layer) | Sonnet | worktree-agent-abf4bd0c62ee01123 | running, deadline 15:45 UTC |
+| NOT_PORTED.md refresh | Haiku | main checkout | running |
 | Soak part 3: streamed probe, lazy golden, second night | Opus | worktree-agent-a250e17b1140b0050 | running, deadline 15:50 UTC |
 
 ## Parked
@@ -47,12 +49,11 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
-- Refresh docs/NOT_PORTED.md (stale rows after D183-D194) - Haiku
 - Protection enchantments (pin the static EnchantmentHelper.RANDOM; a draw on every damage) (D194)
 - Adventure-mode placement (beds.rs:94, hanging.rs:184)
 - Container stacks with tags scattering (block_entities.rs:132), skull owner tag (:204), nested double chest (chests.rs:210)
 - Items entering the End (items.rs:46), liquid neighborChanged for the other blocks (liquid.rs:172)
 - Armour with tags (mining.rs:234)
 - Minecart variants other than 0 / 1 on save
-- Performance round 3: load-aware meshing scheduler, chunk store with a last-chunk cache, SIMD noise, client entity rendering, region writes off the tick thread
+- Performance: region writes off the tick thread, per-connection encryption (after round 3)
 - D172 survivors: spawner `Weight` default, the MinecartChest arm
