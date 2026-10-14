@@ -9,8 +9,9 @@ import net.minecraft.util.math.MathHelper;
  * ({@code wfill}), a boat is placed on it two and a half blocks east of the player ({@code boatat}), and four snowballs
  * are put in hotbar slot 0 ({@code give}). The player looks east and down at the boat (yaw 270, pitch 33) and throws
  * one snowball at 5 and another at 25 (use air). A snowball that meets the boat calls
- * {@code takeDamage(thrown, 0)}: the boat swings and its damage timer is set, with no damage and no break. 40 ticks,
- * no natural spawning.
+ * {@code takeDamage(thrown, 0)}: the boat swings and its damage timer is set, with no damage and no break. The static
+ * {@code Item.random} (the throw sound's pitch) is pinned to seed 171 at tick 1 ({@code itemrandom}). 40 ticks, no
+ * natural spawning.
  */
 final class ScenarioSnowboat extends Scenario {
     int px, py, pz;
@@ -43,6 +44,8 @@ final class ScenarioSnowboat extends Scenario {
 
     void before(Ctx c) throws Exception {
         standStill(c);
+        // the throw sound's pitch comes from the static Item.random, unseeded in vanilla (a clock seed): pinned (D64)
+        if (c.i == 1) PotionUtil.pinItemRandom(c, 171);
         if (c.i == 2) {
             px = MathHelper.floor(c.p.x);
             py = MathHelper.floor(c.p.y);
