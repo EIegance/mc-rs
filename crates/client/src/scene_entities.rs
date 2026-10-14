@@ -173,7 +173,7 @@ pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
 /// eyes 0.2 up - looking where the camera does, the tick counter of the oracle's pin.
 pub fn sleeping_player(camera: (f64, f64, f64, f32, f32), bed: (i32, i32, i32)) -> Entity {
     let mut w = World::new(true);
-    let mut p = w.new_server_player("Oracle", (0, 0, 0), 10, 0);
+    let mut p = w.new_server_player("Oracle", (0, 0, 0), 10, 2);
     p.base.set_size(0.2, 0.2);
     p.base.eye_height = 0.2;
     p.base.set_position(camera.0, camera.1, camera.2);
