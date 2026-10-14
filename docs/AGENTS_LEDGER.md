@@ -40,8 +40,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D184 dye / leads / explosions | verified + pushed |
 | D193b performance round 2 (core + perf-layer + client) | verified + pushed (9a60323), screens 85/85 0.000% |
 | D193 placement gaps + dead-player body | verified + pushed (ebd0440) |
-| D194 creative mining / use, helmets, cart NBT | merged, verify running |
-| NOT_PORTED.md refresh (338 -> 298 sites) | 4e0c129, in the next batch |
+| D194 creative mining / use, helmets, cart NBT | verified + pushed (3fe5828) |
+| NOT_PORTED.md refresh (338 -> 298 sites) | pushed (docs only) |
 
 ## Follow-ups promised to the user
 - Offer the user the same kind of easy-to-read breakdown for performance round 2 (PERF.md section 8)
