@@ -41,11 +41,11 @@ def free_port() -> int:
 class Proc:
     """A child process whose output is collected on a thread (and written to a log file)."""
 
-    def __init__(self, cmd, log: Path, cwd=None, stdin=False):
+    def __init__(self, cmd, log: Path, cwd=None, stdin=False, env=None):
         self.log = log.open("w", encoding="utf-8", errors="replace")
         self.lines = []
         self.p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE if stdin else None, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True, errors="replace")
+                                  stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
         self.t = threading.Thread(target=self._read, daemon=True)
         self.t.start()
 

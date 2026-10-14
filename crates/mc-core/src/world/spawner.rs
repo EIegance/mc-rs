@@ -194,7 +194,8 @@ impl World {
 
     /// `NaturalSpawner.getRandomPosInChunk`: x and z in the chunk, y below the top of its highest section.
     fn random_pos_in_chunk(&mut self, cx: i32, cz: i32) -> (i32, i32, i32) {
-        let top = self.chunk(cx, cz).expect("a spawning chunk is loaded").highest_section_offset();
+        // (`World.getChunkAt` loads the chunk of a position the spawner picked, wherever the player is)
+        let top = self.chunk_at(cx, cz).highest_section_offset();
         let x = cx * 16 + self.random.next_int_bounded(16);
         let z = cz * 16 + self.random.next_int_bounded(16);
         let y = self.random.next_int_bounded(top + 16 - 1);

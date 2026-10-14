@@ -109,10 +109,10 @@ class Run:
             self.server.proc.stop()
             self.server = None
 
-    def spawn(self, name, script, log, game="game-a"):
+    def spawn(self, name, script, log, game="game-a", env=None):
         cmd = [str(self.client), "--jar", str(self.jar), "--gameDir", str(self.work / game), "--username", name, "--no-tips",
                "--connect", f"127.0.0.1:{self.port}", "--do", script]
-        p = Proc(cmd, self.work / log)
+        p = Proc(cmd, self.work / log, env={**os.environ, **env} if env else None)
         self.procs.append(p)
         return p
 
@@ -203,6 +203,102 @@ def second_session(run, name, tag):
     time.sleep(1.0)
     b = run.spawn(name, "|".join(["wait:20", "dump:again", "quit"]), tag + "-b.log", game="game-b")
     return dumps(run.finish(b)).get("again")
+
+
+def trace_of(text):
+    """The `[trace]` lines (`MC_TRACE_BODY=1`) in order: ("tp", x, feet_y, z) for a position packet and
+    ("tick", started, chunk_loaded, x, feet_y, z, on_ground, vy) for a tick of the body."""
+    out = []
+    for m in re.finditer(r"\[trace\] (?:teleport pos=(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)|body started=(\w+) chunk=(\w+) pos=(-?[\d.]+),(-?[\d.]+),(-?[\d.]+) ground=(\w+) vy=(-?[\d.]+))", text):
+        g = m.groups()
+        if g[0] is not None:
+            out.append(("tp", float(g[0]), float(g[1]), float(g[2])))
+        else:
+            out.append(("tick", g[3] == "true", g[4] == "true", float(g[5]), float(g[6]), float(g[7]), g[8] == "true", float(g[9])))
+    return out
+
+
+def free_fall(y0, n):
+    """`n` ticks of `LivingEntity.travel` in the air from rest: the move with the old motion, then gravity and drag."""
+    ys, vy = [], 0.0
+    y = y0
+    for _ in range(n):
+        y += vy
+        ys.append(y)
+        vy = (vy - 0.08) * 0.9800000190734863
+    return ys
+
+
+def fall_runs(tr):
+    """The runs of consecutive ticks of the body whose chunk is missing, each started by the first tick or a position packet:
+    [(after_teleport, [ticks])]."""
+    runs, cur, after = [], [], False
+    for e in tr:
+        if e[0] == "tp":
+            if cur:
+                runs.append((after, cur))
+            cur, after = [], True
+        elif e[2]:
+            if cur:
+                runs.append((after, cur))
+            cur = []
+        else:
+            cur.append(e)
+    if cur:
+        runs.append((after, cur))
+    return runs
+
+
+def scenario_download(run):
+    """D195 part 1: the body ticks while its chunk is missing (`ClientChunkCache.hasChunk` is always true), so it falls during the
+    terrain download, and after a teleport to a place whose chunks are not there yet (the console's `tp`). Every run of ticks without the
+    chunk must be the free fall of `LivingEntity.travel` from rest (the spawn point's (8.5, 65, 8.5) before the first position packet,
+    the server's position after one); the real server must accept all of it, and the other player must see where it ends up."""
+    name, peer = "McFall", "McSeer"
+    a = run.spawn(name, "|".join(["wait:30", "dump:ready", "wait:300", "dump:end", "quit"]), "download-a.log", env={"MC_TRACE_BODY": "1"})
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    if not a.wait_for("step: dump:ready", 90):
+        raise Abort("the client did not get ready within 90 s (harness failure)")
+    # a second player watches from the standing spot, then the first is sent 170 blocks away (twice: back again as well)
+    b = run.spawn(peer, "|".join(["wait:100", "dump:seen", "quit"]), "download-b.log", game="game-b")
+    run.check(wait_login(run, peer), f"{peer}: the client is in")
+    time.sleep(2.0)
+    run.server.proc.send(f"tp {name} 100.5 4 262.5")
+    text = run.finish(a)
+    tb = run.finish(b)
+    tr = trace_of(text)
+    ticks = [e for e in tr if e[0] == "tick"]
+    run.check(len(ticks) >= 100, f"download: the body ticked {len(ticks)} times")
+    run.check(any(e[0] == "tp" for e in tr[1:]), "download: the console's tp reached the client")
+    runs = fall_runs(tr)
+    print("download: %d ticks, runs without the chunk (after a teleport, ticks): %s" % (len(ticks), [(r[0], len(r[1])) for r in runs]))
+    pre = [e for e in ticks if not e[1]]
+    if pre:
+        run.check(abs(pre[0][3] - 8.5) < 1e-9 and abs(pre[0][4] - 65.0) < 1e-9 and abs(pre[0][5] - 8.5) < 1e-9,
+                  f"download: before the first position packet the body stands at the spawn point (8.5, 65, 8.5): {pre[0][3:6]}")
+    run.check(any(after for after, _ in runs), "download: the body fell for some ticks in the missing chunk after the teleport")
+    for after, r in runs:
+        want = free_fall(r[0][4], len(r))
+        got = [t[4] for t in r]
+        run.check(all(abs(g - w) < 3e-6 for g, w in zip(got, want)) and not any(t[6] for t in r),
+                  f"download: {len(r)} ticks {'after' if after else 'before'} the first position packet without the chunk are the free fall ({got[:3]}...)")
+    # the server corrects a client that is in a block (`teleport(lastgood)`): the position it names is one the client really sent
+    for i, e in enumerate(tr):
+        if e[0] == "tp" and i > 0 and tr[i - 1][0] == "tick" and not tr[i - 1][2]:
+            sent = [t[4] for t in tr[:i] if t[0] == "tick"]
+            run.check(any(abs(e[2] - y) < 2e-6 for y in sent), f"download: the server's correction to y {e[2]:.6f} is a position the client sent")
+    last = ticks[-1]
+    d, db = dumps(text), dumps(tb)
+    run.check("end" in d and "seen" in db, "download: both clients printed their dumps")
+    if "end" in d and "seen" in db:
+        mine = d["end"]["pos"]
+        seen = db["seen"]["table"].get("player", db["seen"]["table"].get(name, []))
+        print("download: final feet y %.4f ground %s; the other player sees %s" % (last[4], last[6], seen))
+        run.check(bool(seen) and abs(seen[0][1] - mine[0]) < 1.0 and abs(seen[0][3] - mine[2]) < 1.0 and abs(seen[0][2] - (mine[1] - 1.62)) < 1.0,
+                  f"download: the server's idea of the player is the client's ({mine} vs {seen})")
+    slog = run.server.proc.text()
+    bad = [l for l in slog.splitlines() if "moved wrongly" in l or "moved too quickly" in l or "Illegal" in l]
+    run.check(not bad, f"download: the server accepted every position ({bad[:2]})")
 
 
 def scenario_menus(run):
@@ -486,7 +582,7 @@ def scenario_ridequit(run):
         run.check(again["ride"] != -1 and any(c[0] == again["ride"] for c in carts), "ridequit: the saved `Riding` cart is read back and the player rides it")
 
 
-SCENARIOS = {"menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
+SCENARIOS = {"download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
              "ridequit": scenario_ridequit, "pvp": scenario_pvp}
 ORIGINAL_ONLY = {"pvp"}
 

@@ -50,6 +50,12 @@ pub(super) struct RemoteGame {
     pub script_keys: Option<(WalkKeys, i32)>,
 }
 
+/// `MC_TRACE_BODY=1`: every tick of the body prints its position (the checks compare the fall during the terrain download).
+fn trace_body() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MC_TRACE_BODY").is_some())
+}
+
 /// The `ClientWorld` of a login: `new ClientWorld(handler, settings, dimension, difficulty)` with the spawn point at (8, 64, 8).
 pub fn client_world(info: &LoginInfo) -> World {
     let mut w = World::new(info.dimension != -1 && info.dimension != 1);
@@ -105,8 +111,28 @@ fn apply_mode(b: &mut PlayerEntity, mode: i32) {
 }
 
 impl Game {
+    /// `Minecraft.setWorld` / `respawnPlayer`: `createPlayer(world)` (at the client world's spawn point, one block up: the
+    /// `PlayerEntity` constructor) and `resetPos()` (nothing collides in a world without chunks). It ticks from now on, whatever
+    /// the first position packet and the chunks say (`ClientChunkCache.hasChunk` is always true).
+    fn new_remote_body(&mut self, mode: i32) {
+        let creative = self.player.borrow().creative;
+        let mut b = make_remote_body(&self.local_name, creative);
+        apply_mode(&mut b, mode);
+        let spawn = self.world.as_ref().map_or((8, 64, 8), |w| w.spawn_point);
+        World::set_position_and_angles(&mut b.base, &mut b.living, spawn.0 as f64 + 0.5, (spawn.1 + 1) as f64, spawn.2 as f64 + 0.5, 0.0, 0.0);
+        b.base.velocity_x = 0.0;
+        b.base.velocity_y = 0.0;
+        b.base.velocity_z = 0.0;
+        self.pos = (b.base.x, b.base.y, b.base.z);
+        self.prev = self.pos;
+        self.yaw = 0.0;
+        self.pitch = 0.0;
+        self.body = Some(b);
+    }
+
     /// `ClientNetworkHandler.handleLogin` for the game: the connection is the game's from now on.
     pub fn enter_remote(&mut self, net: Box<Remote>, info: LoginInfo) {
+        let mode = info.game_mode;
         {
             let mut p = self.player.borrow_mut();
             p.inv = PlayerInventory::default();
@@ -138,6 +164,7 @@ impl Game {
             stand: None,
             script_keys: None,
         }));
+        self.new_remote_body(mode);
     }
 
     pub fn is_remote(&self) -> bool {
@@ -527,12 +554,8 @@ impl Game {
     /// `sendMovement`. The server's health and hunger are the body's (the client neither heals nor starves).
     fn tick_remote_body(&mut self, r: &mut RemoteGame, keys: &WalkKeys) {
         let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) else { return };
-        if !r.started {
-            return;
-        }
-        if !w.is_chunk_loaded_at((b.base.x.floor() as i32) >> 4, (b.base.z.floor() as i32) >> 4) {
-            return;
-        }
+        // (`LocalClientPlayerEntity.tick` asks `world.isChunkLoaded(x, 0, z)`, which is `ClientChunkCache.hasChunk`: always true.
+        // The body ticks - and falls - before the first position packet and before its chunk arrives)
         b.base.yaw = self.yaw;
         b.living.pitch = self.pitch;
         // riding (`startRiding`): the rider is where the vehicle puts it (`updateRiderPosition`: its mounted offset of -0.3 plus the
@@ -574,6 +597,9 @@ impl Game {
             return;
         }
         self.pos = (b.base.x, b.base.y, b.base.z);
+        if trace_body() {
+            eprintln!("[trace] body started={} chunk={} pos={:.6},{:.6},{:.6} ground={} vy={:.6}", r.started, w.is_chunk_loaded_at((b.base.x.floor() as i32) >> 4, (b.base.z.floor() as i32) >> 4), b.base.x, b.base.shape.min_y, b.base.z, b.base.on_ground, b.base.velocity_y);
+        }
         self.last_portal_time = self.portal_time;
         self.portal_time = (self.portal_time - 0.05).max(0.0);
         r.net.send_movement(b.base.x, b.base.shape.min_y, b.base.y, b.base.z, b.base.yaw, b.living.pitch, b.base.on_ground, keys.sneak, b.base.sprinting);
@@ -608,6 +634,9 @@ impl Game {
                 b.base.velocity_y = 0.0;
                 b.base.velocity_z = 0.0;
                 World::update_position_and_angles(&mut b.base, &mut b.living, x, eye_y, z, yaw, pitch);
+                if trace_body() {
+                    eprintln!("[trace] teleport pos={:.6},{:.6},{:.6}", b.base.x, b.base.shape.min_y, b.base.z);
+                }
                 // handlePlayerMove: the packet goes back with where the player is now
                 r.net.send_teleport_echo(b.base.x, b.base.shape.min_y, b.base.y, b.base.z, yaw, pitch);
                 self.pos = (b.base.x, b.base.y, b.base.z);
@@ -826,13 +855,16 @@ impl Game {
                     r.net.chunks_loaded = 0;
                     r.downloading_again = true;
                 }
-                // minecraft.respawnPlayer: a new player (the server then puts it somewhere)
-                self.body = None;
+                // minecraft.respawnPlayer: `world.resetSpawnPoint()`, a new player (the server then puts it somewhere)
+                if let Some(w) = self.world.as_mut() {
+                    w.spawn_point = (8, 64, 8);
+                }
                 r.health_initialized = false;
                 r.vitals = (20.0, 20, 5.0);
                 self.walk = WalkClient::default();
                 self.player.borrow_mut().creative = game_mode == 1;
                 r.info.game_mode = game_mode;
+                self.new_remote_body(game_mode);
             }
             Event::Abilities { invulnerable, flying, allow_flying, creative } => {
                 if let Some(b) = self.body.as_mut() {
