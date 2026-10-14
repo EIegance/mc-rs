@@ -169,7 +169,7 @@ pub fn load(name: &str) -> Vec<Record> {
 /// A golden file read lazily, line by line: `<name>.gz` (gzip-framed, the streamed soak suites) when it exists, else
 /// the plain file. Nothing is kept but the current line.
 pub struct Lines {
-    reader: Box<dyn std::io::BufRead>,
+    reader: Box<dyn std::io::BufRead + Send>,
     line: usize,
     buf: String,
 }
@@ -184,7 +184,7 @@ impl Lines {
                 p.display()
             )
         });
-        let reader: Box<dyn std::io::BufRead> = if p.extension().is_some_and(|e| e == "gz") {
+        let reader: Box<dyn std::io::BufRead + Send> = if p.extension().is_some_and(|e| e == "gz") {
             Box::new(std::io::BufReader::with_capacity(1 << 20, flate2::read::GzDecoder::new(std::io::BufReader::with_capacity(1 << 20, f))))
         } else {
             Box::new(std::io::BufReader::with_capacity(1 << 20, f))
@@ -219,9 +219,13 @@ impl Lines {
 /// Records of the `tick_ops` (first value: the tick they belong to) are put into per-tick buckets; records of the
 /// `global_ops` are handed out in file order as they are read ([`TickStream::globals`]); every other record after the
 /// header is skipped unparsed. The file is in tick order except that a tick's last records may follow the next tick's
-/// first ones, so a bucket is complete once a bucketed record `lead` ticks later has been read.
+/// first ones, so a bucket is complete once a bucketed record `lead` ticks later has been read. After the header a
+/// thread of its own reads, decompresses and parses ahead (a bounded queue of batches), while the test runs its ticks.
 pub struct TickStream {
-    lines: Lines,
+    /// The file until the reader thread takes it (the first [`TickStream::take`]).
+    lines: Option<Lines>,
+    feed: Option<std::sync::mpsc::Receiver<Vec<(bool, Record)>>>,
+    reader: Option<std::thread::JoinHandle<()>>,
     tick_ops: Vec<String>,
     global_ops: Vec<String>,
     lead: i32,
@@ -235,7 +239,9 @@ pub struct TickStream {
 impl TickStream {
     pub fn new(name: &str, tick_ops: &[&str], global_ops: &[&str], lead: i32) -> TickStream {
         TickStream {
-            lines: Lines::open(name),
+            lines: Some(Lines::open(name)),
+            feed: None,
+            reader: None,
             tick_ops: tick_ops.iter().map(|s| s.to_string()).collect(),
             global_ops: global_ops.iter().map(|s| s.to_string()).collect(),
             lead,
@@ -249,8 +255,9 @@ impl TickStream {
     /// Every record (of any op, parsed) before the first bucketed record of tick `first` or later, which is kept for
     /// its bucket. Called once, first.
     pub fn header(&mut self, first: i32) -> Vec<Record> {
+        let lines = self.lines.as_mut().expect("the header is read first");
         let mut out = Vec::new();
-        while let Some(r) = self.lines.next_record() {
+        while let Some(r) = lines.next_record() {
             if self.tick_ops.contains(&r.op) {
                 let t = r.v(0).i();
                 if t >= first {
@@ -265,22 +272,51 @@ impl TickStream {
         out
     }
 
+    /// The reader thread: the rest of the file's wanted records, parsed, in batches (`true`: bucketed).
+    fn start_feed(&mut self) {
+        let Some(mut lines) = self.lines.take() else { return };
+        let (tick_ops, global_ops) = (self.tick_ops.clone(), self.global_ops.clone());
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<(bool, Record)>>(32);
+        self.reader = Some(std::thread::spawn(move || {
+            let mut batch = Vec::with_capacity(1024);
+            while let Some((n, l)) = lines.next_line() {
+                let op = l.split(' ').next().unwrap_or("");
+                let bucketed = tick_ops.iter().any(|o| o == op);
+                if bucketed || global_ops.iter().any(|o| o == op) {
+                    batch.push((bucketed, parse_line(n, l)));
+                    if batch.len() == 1024 && tx.send(std::mem::replace(&mut batch, Vec::with_capacity(1024))).is_err() {
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(batch);
+        }));
+        self.feed = Some(rx);
+    }
+
     /// The records of tick `t` in file order (read up to a bucketed record of tick `t + lead`); the buckets of earlier
     /// ticks are dropped.
     pub fn take(&mut self, t: i32) -> Vec<Record> {
+        if !self.eof && self.feed.is_none() {
+            self.start_feed();
+        }
         while !self.eof && self.seen < t + self.lead {
-            let Some((n, l)) = self.lines.next_line() else {
+            let Ok(batch) = self.feed.as_ref().expect("the reader").recv() else {
+                // the end of the file, or a panic of the reader (a bad token), which fails the test here too
+                if self.reader.take().is_some_and(|h| h.join().is_err()) {
+                    panic!("the golden's reader thread failed");
+                }
                 self.eof = true;
                 break;
             };
-            let op = l.split(' ').next().unwrap_or("");
-            if self.tick_ops.iter().any(|o| o == op) {
-                let r = parse_line(n, l);
-                let k = r.v(0).i();
-                self.seen = self.seen.max(k);
-                self.buckets.entry(k).or_default().push(r);
-            } else if self.global_ops.iter().any(|o| o == op) {
-                self.globals.push(parse_line(n, l));
+            for (bucketed, r) in batch {
+                if bucketed {
+                    let k = r.v(0).i();
+                    self.seen = self.seen.max(k);
+                    self.buckets.entry(k).or_default().push(r);
+                } else {
+                    self.globals.push(r);
+                }
             }
         }
         while self.buckets.first_key_value().is_some_and(|(&k, _)| k < t) {

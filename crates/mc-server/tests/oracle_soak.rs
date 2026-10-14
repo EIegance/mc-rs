@@ -165,5 +165,9 @@ fn soak_matches_oracle() {
         ran = k + 1;
     }
     assert!(ran > 0, "no tick of the soak was compared");
-    eprintln!("soak: {total} packets in {ran} ticks identical, {entities} entities at the end");
+    let w = run.server.world.weather;
+    eprintln!(
+        "soak: {total} packets in {ran} ticks identical, {entities} entities at the end (raining {} for {} more ticks, thundering {} for {})",
+        w.raining, w.rain_time, w.thundering, w.thunder_time
+    );
 }
