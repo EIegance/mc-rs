@@ -1154,7 +1154,12 @@ impl World {
                         }
                     }
                 }
-                assert!(id != 73 && id != 74, "stepping on redstone ore is not ported");
+                // RedstoneOreBlock.onSteppedOn: interact (the particles' draws, unlit ore lights); the other blocks' is a
+                // no-op (stairs pass it to their base block)
+                if id == 73 || id == 74 {
+                    let (x, y, z) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
+                    self.redstone_ore_interact(x, y, z);
+                }
             }
         }
         let (damage, fizz) = self.move_tail(e, l.in_water);

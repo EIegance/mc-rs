@@ -7,24 +7,16 @@ use crate::block_table::Material;
 use crate::entity::{Entity, PlayerEntity};
 use crate::math_helper::floor_d;
 
-/// The block classes that override `startMining`, `beforeMinedByPlayer`, `onBroken`, `afterMinedByPlayer`,
-/// `getMiningSpeed` or `getMiningTime` and are not ported yet (D134 part I ported the rest: leaves, tall grass, dead
-/// bush, vine, tripwire, stairs, trapdoor, buttons, doors, note block, ice, snow layer, redstone ore, TNT, repeaters and
-/// comparators). Cake and dragon egg (the teleport in startMining changes the block the speed was taken from), infested
-/// stone (a silverfish), skull (block entity drop) and piston head (not verified: a piston base placed extended is
-/// retracted by vanilla at placement, tile.piston.in at the next tick, which the port does not do; see the D134 report)
-/// stay.
-const OVERRIDING: [&str; 4] = ["CakeBlock", "DragonEggBlock", "PistonHeadBlock", "SkullBlock"];
-
 fn props(id: i32) -> &'static crate::block::BlockProps {
-    let b = crate::block::by_id(id).expect("a registered block");
-    if OVERRIDING.contains(&b.class) {
-        panic!("mining a {} is not ported", b.class);
-    }
-    b
+    crate::block::by_id(id).expect("a registered block")
 }
 
 /// The held stack's item id (`PlayerEntity.getItemInHand`), if any.
+/// The held stack (`PlayerEntity.getDisplayItemInHand` on the server).
+fn held_stack(p: &PlayerEntity) -> Option<&crate::item::ItemStack> {
+    p.inventory.items[p.selected_slot as usize].as_ref()
+}
+
 fn held_id(p: &PlayerEntity) -> Option<i32> {
     p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id)
 }
@@ -63,11 +55,15 @@ impl World {
         if hardness < 0.0f32 {
             return 0.0f32;
         }
-        // inventory.getMiningSpeed(block): the held item's (1 for an empty hand); efficiency needs enchantments
+        // inventory.getMiningSpeed(block): the held item's (1 for an empty hand); efficiency (32) adds level * level + 1 to
+        // a speed above 1 (`!canMineBlock && !(speed > 1)` can not hold inside that test: always the plain addition)
         let held = p.inventory.items.get(p.selected_slot as usize).and_then(|s| s.as_ref());
         let mut speed = held.map_or(1.0f32, |h| crate::tool_table::tool_for(h.id, b.id).0);
-        if speed > 1.0f32 && held.is_some_and(|h| h.nbt.is_some()) {
-            panic!("enchanted tools are not ported");
+        if speed > 1.0f32 {
+            let eff = super::monsters::ench_level(held, 32);
+            if eff > 0 && held.is_some() {
+                speed += (eff * eff + 1) as f32;
+            }
         }
         if let Some(amp) = p.living.effect_amplifier(super::effects::HASTE) {
             speed *= 1.0f32 + (amp + 1) as f32 * 0.2f32;
@@ -75,7 +71,8 @@ impl World {
         if let Some(amp) = p.living.effect_amplifier(super::effects::MINING_FATIGUE) {
             speed *= 1.0f32 - (amp + 1) as f32 * 0.2f32;
         }
-        if self.player_submerged_in_water(p) {
+        // isSubmergedIn(WATER) and no aqua affinity (6) on any worn armour piece
+        if self.player_submerged_in_water(p) && !p.inventory.armor.iter().any(|a| super::monsters::ench_level(a.as_ref(), 6) > 0) {
             speed /= 5.0f32;
         }
         if !p.base.on_ground {
@@ -239,10 +236,13 @@ impl World {
     }
 
     /// `Block.startMining(world, x, y, z, player)` for the ported blocks: the note block plays its note (`playNote` with
-    /// the block entity's note; no change), redstone ore lights (`RedstoneOreBlock.interact`). Others do nothing.
-    pub fn player_start_mining(&mut self, x: i32, y: i32, z: i32) {
+    /// the block entity's note; no change), redstone ore lights (`RedstoneOreBlock.interact`), a cake is eaten
+    /// (`CakeBlock.eat`, the same as its `use`) and a dragon egg teleports. Others do nothing.
+    pub fn player_start_mining(&mut self, p: &mut PlayerEntity, x: i32, y: i32, z: i32) {
         let id = self.get_block(x, y, z);
         match props(id).class {
+            "CakeBlock" => self.cake_use(x, y, z, p),
+            "DragonEggBlock" => self.dragon_egg_teleport(x, y, z),
             "NoteBlock" => {
                 let note = match self.get_block_entity(x, y, z) {
                     Some(crate::block_entity::BlockEntity::Note { note, .. }) => Some(*note),
@@ -260,7 +260,7 @@ impl World {
 
     /// `RedstoneOreBlock.interact` (`startMining`): `addParticles` draws three `nextFloat` for each of its six
     /// particles (the server's listeners ignore them), then unlit ore (73) becomes lit ore (74, flags 3).
-    fn redstone_ore_interact(&mut self, x: i32, y: i32, z: i32) {
+    pub(super) fn redstone_ore_interact(&mut self, x: i32, y: i32, z: i32) {
         for _ in 0..6 {
             self.random.next_float();
             self.random.next_float();
@@ -352,31 +352,74 @@ impl World {
                 return true;
             }
             79 => {
+                // IceBlock.afterMinedByPlayer: silk touch drops the ice; otherwise the nether removes it (no water),
+                // else the (empty) drops and the water over a blocking or liquid floor
                 Self::add_fatigue(p);
-                self.drop_items(x, y, z, id, meta);
-                let mp = self.get_material(x, y - 1, z).props();
-                if mp.blocks_movement || mp.liquid {
-                    self.set_block_with_metadata(x, y, z, 8, 0, 3);
+                if self.has_silk_touch_drops(id) && super::monsters::ench_level(held_stack(p), 33) > 0 {
+                    let (sid, count, dmg) = self.silk_touch_drop(id, meta);
+                    self.drop_item_n(x, y, z, sid, count, dmg);
+                } else {
+                    if self.dimension == -1 {
+                        self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                        return false;
+                    }
+                    let fortune = super::monsters::ench_level(held_stack(p), 35);
+                    self.drop_items_f(x, y, z, id, meta, 1.0, fortune);
+                    let mp = self.get_material(x, y - 1, z).props();
+                    if mp.blocks_movement || mp.liquid {
+                        self.set_block_with_metadata(x, y, z, 8, 0, 3);
+                    }
                 }
             }
             _ => {
+                // Block.afterMinedByPlayer: silk touch drops the block's silk-touch stack, otherwise the drops with the
+                // fortune level of the held item
                 Self::add_fatigue(p);
-                self.drop_items(x, y, z, id, meta);
+                if self.has_silk_touch_drops(id) && super::monsters::ench_level(held_stack(p), 33) > 0 {
+                    let (sid, count, dmg) = self.silk_touch_drop(id, meta);
+                    self.drop_item_n(x, y, z, sid, count, dmg);
+                } else {
+                    let fortune = super::monsters::ench_level(held_stack(p), 35);
+                    self.drop_items_f(x, y, z, id, meta, 1.0, fortune);
+                }
             }
         }
         false
     }
-}
 
-/// The classes that override `Block.use` (right-clicking them does something).
-const USABLE: [&str; 33] = [
-    "AnvilBlock", "BeaconBlock", "BedBlock", "BrewingStandBlock", "ButtonBlock", "StoneButtonBlock", "WoodenButtonBlock",
-    "CakeBlock", "CauldronBlock", "CommandBlock", "ComparatorBlock", "DispenserBlock",
-    "DropperBlock", "DoorBlock", "DragonEggBlock", "EnchantingTableBlock", "EnderChestBlock", "FenceBlock",
-    "FenceGateBlock", "FlowerPotBlock", "HopperBlock", "JukeboxBlock", "LeverBlock", "MovingBlock",
-    "NoteBlock", "PistonBaseBlock", "RedstoneOreBlock", "RepeaterBlock", "StairsBlock", "TntBlock", "TrapdoorBlock",
-    "DaylightDetectorBlock", "TrappedChestBlock",
-];
+    /// `Block.hasSilkTouchDrops()`: a cube without a block entity; the cobweb, the ender chest, glass and panes always.
+    fn has_silk_touch_drops(&self, id: i32) -> bool {
+        let b = props(id);
+        matches!(b.class, "CobwebBlock" | "EnderChestBlock" | "GlassBlock" | "PaneBlock") || (b.is_cube && !b.has_block_entity)
+    }
+
+    /// `Block.getSilkTouchDrop(metadata)` as (item, count, damage): the block with its metadata when its item has
+    /// custom data; the overrides of logs (`AxisBlock`), infested blocks, leaves, panes, quartz, redstone ore and slabs.
+    fn silk_touch_drop(&self, id: i32, meta: i32) -> (i32, i32, i32) {
+        match props(id).class {
+            "LogBlock" | "HayBlock" => (id, 1, meta & 3),
+            "InfestedBlock" => (
+                match meta {
+                    1 => 4,
+                    2 => 98,
+                    _ => 1,
+                },
+                1,
+                0,
+            ),
+            "LeavesBlock" => (id, 1, meta & 3),
+            "PaneBlock" => (id, 1, meta),
+            "QuartzBlock" if meta == 3 || meta == 4 => (id, 1, 2),
+            "RedstoneOreBlock" => (73, 1, 0),
+            "StoneSlabBlock" => (44, 2, meta & 7),
+            "WoodenSlabBlock" => (126, 2, meta & 7),
+            _ => {
+                let custom = crate::item::by_id(id).expect("Item.BY_ID[block id] is registered").has_custom_data;
+                (id, 1, if custom { meta } else { 0 })
+            }
+        }
+    }
+}
 
 /// What right-clicking a block did.
 #[derive(Clone, Debug, PartialEq)]
@@ -439,7 +482,7 @@ pub fn is_placeable_item(id: i32) -> bool {
 /// places or plants something (seeds, carrots, potatoes, nether wart, sugar cane, string, cake, repeater, comparator,
 /// redstone, dye). Bone meal (dye 15) panics when used.
 pub fn is_item_use_on_ported(id: i32) -> bool {
-    is_placeable_item(id) || matches!(id, 295 | 361 | 362 | 372 | 391 | 392 | 338 | 354 | 287 | 356 | 404 | 379 | 380 | 390 | 331 | 351 | 259 | 290..=294 | 328 | 342)
+    is_placeable_item(id) || matches!(id, 295 | 361 | 362 | 372 | 391 | 392 | 338 | 354 | 287 | 356 | 404 | 379 | 380 | 390 | 331 | 351 | 259 | 290..=294 | 328 | 342 | 324 | 330 | 397 | 420)
 }
 
 /// `BlockItem.getBlockMetadata(damage)` of a placed block item: the damage for the VariantBlockItems (planks, saplings,
@@ -599,8 +642,27 @@ impl World {
                 // is leashed to the player (leashes are not ported, so no mob can be): false
                 return BlockUse::Nothing;
             }
-            if USABLE.contains(&b.class) {
-                panic!("using a {} is not ported", b.class);
+            match b.class {
+                // StairsBlock.use -> baseBlock.use (planks, cobblestone, bricks, sandstone, quartz: all plain blocks),
+                // PistonBaseBlock.use and every class with no `use` of its own (daylight detector, ...): false
+                "StairsBlock" | "PistonBaseBlock" => return BlockUse::Nothing,
+                // RedstoneOreBlock.use: interact (the particles' draws, unlit ore lights), then Block.use: false
+                "RedstoneOreBlock" => {
+                    self.redstone_ore_interact(x, y, z);
+                    return BlockUse::Nothing;
+                }
+                // CommandBlock.use: true; ServerPlayerEntity.openSignEditor only opens a sign's editor, so nothing opens
+                "CommandBlock" => return BlockUse::Used,
+                // MovingBlock.use: a moving block with no block entity is removed
+                "MovingBlock" => {
+                    return if self.get_block_entity(x, y, z).is_none() {
+                        self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                        BlockUse::Used
+                    } else {
+                        BlockUse::Nothing
+                    };
+                }
+                _ => {}
             }
         }
         BlockUse::Nothing
@@ -1298,6 +1360,12 @@ impl World {
             290..=294 => return self.hoe_use_on(p, stack, x, y, z, face),
             // PotionItem.useOn (false) and the glass bottle's Item.useOn: they act through startUsing only
             373 | 374 => return false,
+            324 | 330 => return self.door_item_use_on(p, stack, x, y, z, face),
+            397 => return self.skull_item_use_on(p, stack, x, y, z, face),
+            420 => return self.lead_item_use_on(x, y, z),
+            // every other item above the block ids has the default `Item.useOn`: false (the buckets, tools, food, ...
+            // act through `startUsing` / `onItemRightClick`)
+            256.. => return false,
             _ => {}
         }
         let b = match crate::block::by_id(block) {
