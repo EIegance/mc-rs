@@ -535,5 +535,12 @@ mod lookup_tests {
             found += want.is_some() as usize;
         }
         assert!(found > 20 && found < probes.len());
+        // keys with equal hash codes where one is a prefix of the other ("", "\0" and "\0\0" all hash to 0)
+        let mut z = NbtCompound::new();
+        z.put("\u{0}\u{0}", Nbt::Int(2));
+        assert!(z.get("").is_none() && z.get("\u{0}").is_none());
+        z.put("\u{0}", Nbt::Int(1));
+        assert!(z.get("").is_none());
+        assert!(matches!(z.get("\u{0}"), Some(Nbt::Int(1))) && matches!(z.get("\u{0}\u{0}"), Some(Nbt::Int(2))));
     }
 }
