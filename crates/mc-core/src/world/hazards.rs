@@ -323,7 +323,8 @@ impl World {
         if l.death_ticks + 1 != 20 {
             return;
         }
-        let mut xp = (level * 7).min(100);
+        // getXpDrop: none with keepInventory
+        let mut xp = if self.game_rules.get_bool("keepInventory") { 0 } else { (level * 7).min(100) };
         while xp > 0 {
             let r = crate::entity::XpOrbEntity::round_size(xp);
             xp -= r;

@@ -101,6 +101,10 @@ impl World {
 
     /// `FireBlock.tick(world, x, y, z, random)` (doFireTick on; `random` is `World.random`).
     pub(super) fn fire_tick(&mut self, x: i32, y: i32, z: i32) {
+        // (the gamerule doFireTick: the whole tick, the next one included, is skipped)
+        if !self.game_rules.get_bool("doFireTick") {
+            return;
+        }
         let mut on_netherrack = self.get_block(x, y - 1, z) == NETHERRACK;
         // (the End: fire on bedrock burns forever, as on netherrack)
         if self.dimension == 1 && self.get_block(x, y - 1, z) == 7 {

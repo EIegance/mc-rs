@@ -1875,15 +1875,17 @@ impl World {
         let (key, attacker, item) = self.player_death_message(p, source);
         self.last_player_death = Some((key, attacker));
         self.entity_notify(EntityEvent::DeathMessage { key, player: id, attacker, item });
-        // (keepInventory is off) PlayerInventory.dropAll: the main slots, then the armour, each dropItem(stack, true)
-        for i in 0..36 {
-            if let Some(s) = p.inventory.items[i].take() {
-                self.player_drop_dead(p, s);
+        // PlayerInventory.dropAll (unless the gamerule keepInventory is on): the main slots, then the armour, each dropItem(stack, true)
+        if !self.game_rules.get_bool("keepInventory") {
+            for i in 0..36 {
+                if let Some(s) = p.inventory.items[i].take() {
+                    self.player_drop_dead(p, s);
+                }
             }
-        }
-        for i in 0..4 {
-            if let Some(s) = p.inventory.armor[i].take() {
-                self.player_drop_dead(p, s);
+            for i in 0..4 {
+                if let Some(s) = p.inventory.armor[i].take() {
+                    self.player_drop_dead(p, s);
+                }
             }
         }
         // (no scoreboard objectives) getLastAttacker().takeKillScore(this, this.score)

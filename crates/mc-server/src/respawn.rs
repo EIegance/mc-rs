@@ -80,6 +80,7 @@ impl Net {
         sp.last_sent_xp = -1;
         sp.last_health = -1.0;
         sp.last_hunger = -1;
+        let keep_inventory = !alive && world.game_rules.get_bool("keepInventory");
         if alive {
             // copyFrom(player, true): the inventory, health, hunger manager, experience, score and facing
             p.inventory = old_player.inventory.clone();
@@ -94,6 +95,14 @@ impl Net {
             p.xp_progress = old_player.xp_progress;
             p.score = old_player.score;
             p.base.facing = old_player.base.facing;
+        } else if keep_inventory {
+            // copyFrom(player, false) with the gamerule keepInventory: the inventory, experience and score
+            p.inventory = old_player.inventory.clone();
+            p.selected_slot = old_player.selected_slot;
+            p.xp_level = old_player.xp_level;
+            p.xp = old_player.xp;
+            p.xp_progress = old_player.xp_progress;
+            p.score = old_player.score;
         }
         // copyGameMode: setGameMode(the old mode), then setGameModeIfNotSet(the level's): each syncs the abilities
         p.game_mode = game_mode;
@@ -180,8 +189,8 @@ impl Net {
         world.add_entity(Entity::Player(Box::new(p)));
         assert_eq!(*world.entity_order.last().expect("the player was added"), new_eid, "the new player's entity id");
         self.drain_entity_events(world);
-        // initMenu: the 45 slots (empty after a death), then the cursor
-        if alive {
+        // initMenu: the 45 slots (empty after a death, unless the gamerule keepInventory kept them), then the cursor
+        if alive || keep_inventory {
             self.send_menu_contents(world, i);
             let pl = match &world.entity_map[&new_eid] {
                 Entity::Player(p) => (**p).clone(),

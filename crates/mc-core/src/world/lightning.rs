@@ -29,7 +29,7 @@ impl World {
         let fire_attempts = random.next_int_bounded(3) + 1;
         let bolt = LightningBolt { base, random, stage: 2, seed, fire_attempts, in_water: false };
         // (!world.isMultiplayer && doFireTick (default on) && difficulty >= 2 && isAreaLoaded(.., 10))
-        if self.difficulty >= 2 && self.is_area_loaded(floor_d(x), floor_d(y), floor_d(z), 10) {
+        if self.game_rules.get_bool("doFireTick") && self.difficulty >= 2 && self.is_area_loaded(floor_d(x), floor_d(y), floor_d(z), 10) {
             let (bx, by, bz) = (floor_d(x), floor_d(y), floor_d(z));
             if self.get_block(bx, by, bz) == 0 && self.fire_can_be_placed(bx, by, bz) {
                 self.set_block_with_metadata(bx, by, bz, FIRE_BLOCK, 0, 3);
@@ -100,7 +100,7 @@ impl World {
                 b.fire_attempts -= 1;
                 b.stage = 1;
                 b.seed = b.random.next_long();
-                if self.is_area_loaded(floor_d(x), floor_d(y), floor_d(z), 10) {
+                if self.game_rules.get_bool("doFireTick") && self.is_area_loaded(floor_d(x), floor_d(y), floor_d(z), 10) {
                     let (bx, by, bz) = (floor_d(x), floor_d(y), floor_d(z));
                     if self.get_block(bx, by, bz) == 0 && self.fire_can_be_placed(bx, by, bz) {
                         self.set_block_with_metadata(bx, by, bz, FIRE_BLOCK, 0, 3);

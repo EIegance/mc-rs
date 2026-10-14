@@ -259,7 +259,7 @@ impl World {
         if p.pressed_jump_twice_timer > 0 {
             p.pressed_jump_twice_timer -= 1;
         }
-        if self.difficulty == 0 && p.living.health < p.living.max_health && p.base.ticks % 20 * 12 == 0 {
+        if self.difficulty == 0 && p.living.health < p.living.max_health && self.game_rules.get_bool("naturalRegeneration") && p.base.ticks % 20 * 12 == 0 {
             // heal(1)
             p.living.health = (p.living.health + 1.0f32).clamp(0.0, p.living.max_health);
         }
@@ -479,7 +479,7 @@ impl World {
             }
         }
         let needs_healing = p.living.health > 0.0 && p.living.health < p.living.max_health;
-        if p.food_level >= 18 && needs_healing {
+        if self.game_rules.get_bool("naturalRegeneration") && p.food_level >= 18 && needs_healing {
             p.starvation_timer += 1;
             if p.starvation_timer >= 80 {
                 // heal(1), addExhaustion(3)

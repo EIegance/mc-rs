@@ -399,8 +399,15 @@ impl Net {
     }
 
     fn world_time_packet(world: &World) -> WorldTime {
-        // (doDaylightCycle is on: the time of day is sent as it is)
-        WorldTime { time: world.time, timeOfDay: world.day_time }
+        // WorldTimePacket(time, timeOfDay, doDaylightCycle): without the cycle the time of day is sent negated (-1 for 0)
+        let mut time_of_day = world.day_time;
+        if !world.game_rules.get_bool("doDaylightCycle") {
+            time_of_day = time_of_day.wrapping_neg();
+            if time_of_day == 0 {
+                time_of_day = -1;
+            }
+        }
+        WorldTime { time: world.time, timeOfDay: time_of_day }
     }
 
     /// `PlayerManager.sendWorldInfo`: the time, and rain.

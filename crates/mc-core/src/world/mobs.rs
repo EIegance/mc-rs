@@ -573,7 +573,7 @@ impl World {
             }
         }
         l.dead = true;
-        if !l.baby {
+        if !l.baby && self.game_rules.get_bool("doMobLoot") {
             self.living_drops(e, l, l.player_hit_timer > 0);
             self.living_drop_equipment(e, l, l.player_hit_timer > 0);
             if l.player_hit_timer > 0 {
@@ -723,7 +723,7 @@ impl World {
         }
         l.death_ticks += 1;
         if l.death_ticks == 20 {
-            if mob_xp && l.player_hit_timer > 0 && !l.baby {
+            if mob_xp && l.player_hit_timer > 0 && !l.baby && self.game_rules.get_bool("doMobLoot") {
                 let mut xp = match l.xp_drop {
                     -1 => 1 + self.random.next_int_bounded(3),
                     // MobEntity.getXpDrop: 1 .. 3 more for every piece of equipment that is not a sure drop

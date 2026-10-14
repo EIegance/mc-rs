@@ -1613,6 +1613,11 @@ impl Net {
                     m.living.max_health_dirty = false;
                     Some((m.living.health_base.unwrap_or(m.living.max_health as f64), mc_core::entity::java_modifier_order(&m.living.health_mods)))
                 }
+                // a player's Health Boost
+                Some(Entity::Player(p)) if p.living.max_health_dirty => {
+                    p.living.max_health_dirty = false;
+                    Some((p.living.health_base.unwrap_or(p.living.max_health as f64), mc_core::entity::java_modifier_order(&p.living.health_mods)))
+                }
                 _ => None,
             };
             if let Some((base, mods)) = hp_changed {
