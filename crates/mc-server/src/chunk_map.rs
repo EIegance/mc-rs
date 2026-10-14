@@ -230,6 +230,8 @@ impl Net {
         self.drain_changes(world);
         let (cx, cz) = ((x as i32) >> 4, (z as i32) >> 4);
         let v = self.chunk_map.view_distance;
+        // the performance layer: the view square and a margin are about to be generated
+        world.prefetch_around(cx, cz, v + 2);
         for gx in cx - v..=cx + v {
             for gz in cz - v..=cz + v {
                 self.get_holder(world, gx, gz, true);
@@ -274,6 +276,8 @@ impl Net {
             _ => unreachable!(),
         };
         let (cx, cz) = ((x as i32) >> 4, (z as i32) >> 4);
+        // the performance layer: the chunks ahead (a no-op until the player's chunk changes)
+        world.prefetch_around(cx, cz, self.chunk_map.view_distance + 2);
         let (tx, tz) = (self.players[idx].tracked_x, self.players[idx].tracked_z);
         let (dx, dz) = (tx - x, tz - z);
         #[allow(clippy::neg_cmp_op_on_partial_ord)]

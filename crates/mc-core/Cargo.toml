@@ -10,5 +10,10 @@ flate2 = { version = "1.1.10", default-features = false, features = ["zlib"] }
 libz-sys = { version = "1.1.29", default-features = false, features = ["static"] }
 mc-jvm = { path = "../mc-jvm" }
 
+[features]
+# The performance layer (docs/PERF.md round 2): pure work on worker threads, committed in vanilla order. Off by
+# default; `MC_PERF_LAYER=0` turns it off at run time when built in.
+perf-layer = []
+
 [dev-dependencies]
 mc-golden = { path = "../mc-golden" }

@@ -39,6 +39,7 @@ pub use walk::{PlayerTravel, WalkClient, WalkInput, WalkKeys};
 mod beds;
 mod hazards;
 pub mod storage;
+mod prefetch;
 pub mod mining;
 pub mod chests;
 mod explosion;
@@ -1117,10 +1118,14 @@ impl World {
             return;
         }
         if let Some(saved) = self.saved_chunks.get(&(cx, cz)).cloned() {
+            #[cfg(feature = "perf-layer")]
+            self.prefetch_discard(cx, cz);
             self.reload_saved_chunk(cx, cz, saved);
             return;
         }
         if let Some(level) = self.chunk_from_storage(cx, cz) {
+            #[cfg(feature = "perf-layer")]
+            self.prefetch_discard(cx, cz);
             self.reload_saved_chunk(cx, cz, level);
             self.saved_entities.remove(&(cx, cz));
             return;
@@ -1129,14 +1134,26 @@ impl World {
         let world_random = &self.random;
         let source = self.source.as_mut().expect("no chunk source");
         let nether = source.nether.is_some();
-        let raw = if let Some(n) = source.nether.as_mut() {
+        // the performance layer: the same chunk (terrain, blocks, biomes, height map and sky light) made by a worker,
+        // with the generator Random's state after its terrain (overworld only)
+        #[cfg(feature = "perf-layer")]
+        let made = if nether || source.end.is_some() { None } else { source.terrain.as_mut().and_then(|t| t.take(cx, cz)) };
+        #[cfg(not(feature = "perf-layer"))]
+        let made: Option<(Chunk, JavaRandom)> = None;
+        let made = made.map(|(c, r)| {
+            source.generator.random.copy_state_from(&r);
+            c
+        });
+        let raw = if made.is_some() {
+            None
+        } else if let Some(n) = source.nether.as_mut() {
             // NetherChunkGenerator.getChunk: every biome is HELL; no height map pass (only the border light checks reset)
-            crate::overworld::RawChunk { blocks: n.generate(cx, cz), biomes: [crate::nether::HELL; 256] }
+            Some(crate::overworld::RawChunk { blocks: n.generate(cx, cz), biomes: [crate::nether::HELL; 256] })
         } else if let Some(e) = source.end.as_mut() {
             // TheEndChunkGenerator.getChunk: every biome is THE_END; populateHeightMap as the overworld
-            crate::overworld::RawChunk { blocks: e.generate(cx, cz), biomes: [crate::end::SKY; 256] }
+            Some(crate::overworld::RawChunk { blocks: e.generate(cx, cz), biomes: [crate::end::SKY; 256] })
         } else {
-            source.generator.generate(cx, cz)
+            Some(source.generator.generate(cx, cz))
         };
         if source.place_structures {
             // getChunk: mineshaft, village, stronghold, temple scans (their starts are created here)
@@ -1146,14 +1163,11 @@ impl World {
         if source.populating > 0 {
             source.cascades.push((cx, cz));
         }
-        let mut c = Chunk::from_blocks(&raw.blocks, cx, cz, has_sky);
-        c.biomes = raw.biomes.to_vec();
-        if !nether {
-            c.populate_height_map(has_sky);
-        } else {
-            // NetherChunkGenerator.getChunk ends with resetBorderLightChecks()
-            c.next_border_light_check = 0;
-        }
+        let c = match (made, raw) {
+            (Some(c), _) => c,
+            (None, Some(raw)) => Self::chunk_from_raw(&raw, cx, cz, has_sky, nether),
+            (None, None) => unreachable!(),
+        };
         self.chunk_list.push((cx, cz));
         self.chunks.insert((cx, cz), c);
         // chunk.load(): adds its entities / block entities to the world (none when generated)
@@ -1283,6 +1297,20 @@ impl World {
                 s.populating -= 1;
             }
         }
+    }
+
+    /// The end of `getChunk`: the chunk from the generated block array, its biome ids, and (except in the Nether)
+    /// `populateHeightMap` (height map and sky light). A pure function of its arguments.
+    pub(crate) fn chunk_from_raw(raw: &crate::overworld::RawChunk, cx: i32, cz: i32, has_sky: bool, nether: bool) -> Chunk {
+        let mut c = Chunk::from_blocks(&raw.blocks, cx, cz, has_sky);
+        c.biomes = raw.biomes.to_vec();
+        if !nether {
+            c.populate_height_map(has_sky);
+        } else {
+            // NetherChunkGenerator.getChunk ends with resetBorderLightChecks()
+            c.next_border_light_check = 0;
+        }
+        c
     }
 
     fn loaded(&self, cx: i32, cz: i32) -> &Chunk {
@@ -1928,6 +1956,13 @@ pub struct ChunkSource {
     /// Populations in progress (nesting depth), and chunks generated while one was (cascading generation).
     pub(crate) populating: usize,
     pub cascades: Vec<(i32, i32)>,
+    pub generator_type: crate::biome_layer::WorldGeneratorType,
+    /// The performance layer's terrain workers (overworld only; made on the first prediction).
+    #[cfg(feature = "perf-layer")]
+    pub(crate) terrain: Option<Box<crate::perf::terrain::TerrainPrefetch>>,
+    /// The last [`World::prefetch_around`] call (centre, radius): repeated calls are free.
+    #[cfg(feature = "perf-layer")]
+    pub(crate) prefetch_last: Option<(i32, i32, i32)>,
 }
 
 impl ChunkSource {
@@ -1952,6 +1987,11 @@ impl ChunkSource {
             .collect(),
             populating: 0,
             cascades: Vec::new(),
+            generator_type,
+            #[cfg(feature = "perf-layer")]
+            terrain: None,
+            #[cfg(feature = "perf-layer")]
+            prefetch_last: None,
         }
     }
 

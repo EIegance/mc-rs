@@ -284,7 +284,11 @@ fn run() {
     if let Some(d) = net.digest.as_mut() {
         d.push(format!("gen spawn {spawn:?} rnd {} chunks {n}", server.world.random.internal_seed()));
     }
-    results.push(Phase { name: "gen", cpu: c, wall: w, ticks: 0, tick_cpu: vec![], notes: vec![format!("{n} chunks loaded, {:.3} ms cpu per chunk", c * 1000.0 / n as f64)] });
+    #[cfg(feature = "perf-layer")]
+    let gen_note = server.world.prefetch_stats().map(|(st, sz)| format!("terrain layer {st:?}, queued/running/held {sz:?}"));
+    #[cfg(not(feature = "perf-layer"))]
+    let gen_note: Option<String> = None;
+    results.push(Phase { name: "gen", cpu: c, wall: w, ticks: 0, tick_cpu: vec![], notes: std::iter::once(format!("{n} chunks loaded, {:.3} ms cpu per chunk", c * 1000.0 / n as f64)).chain(gen_note).collect() });
 
     let idx = server.login("perf");
     let eid = server.net().players[idx].eid;
@@ -372,6 +376,14 @@ fn run() {
         let bytes = net.bytes - b0;
         if bytes > 0 {
             p.notes.push(format!("{:.1} MB to the client, CFB8 encryption {:.3} s cpu", bytes as f64 / 1e6, net.enc_cpu - e0));
+        }
+        #[cfg(feature = "perf-layer")]
+        if let Some((st, sz)) = server.world.prefetch_stats() {
+            p.notes.push(format!("terrain layer {st:?}, queued/running/held {sz:?}"));
+        }
+        #[cfg(feature = "perf-layer")]
+        if let Some((r, w)) = server.world.storage.as_ref().and_then(|s| s.io_stats()) {
+            p.notes.push(format!("region reads {r:?}, region writes {w:?}"));
         }
         p.notes.push(format!(
             "pending block ticks {}, entities {}, chunks unloaded so far {}",

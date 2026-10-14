@@ -22,6 +22,8 @@ Usage:
   --nice          below-normal CPU priority (background runs: verify.py and mutate.py always use it)
   --report FILE   write the JSON report there (default: <target-dir>/testpar/report.json)
   --show-builds   print cargo's "Compiling <crate>" lines (mutate.py uses it to check that a mutant was rebuilt)
+  --features F    cargo features for the build (repeatable, e.g. mc-core/perf-layer: the performance layer, PERF.md);
+                  without --target-dir they build in <root>/target/features-<names> (no rebuild churn in target/)
 
 Prints one line per finished test, failures with their output's tail, a summary, the slowest tests; exit status 0 when
 everything passed. Outputs of every test go to <target-dir>/testpar/<profile>/.
@@ -150,13 +152,15 @@ def peak_mb(proc):
     return 0
 
 
-def build(profile, root, target_dir, packages, env, show_builds=False):
+def build(profile, root, target_dir, packages, env, show_builds=False, features=()):
     """`cargo test --no-run` for the profile: the test executables (package, target, kind, exe, manifest dir).
     show_builds: cargo's "Compiling <crate>" lines are printed (mutate.py checks which crates a mutant rebuilt)."""
     cmd = [cargo_exe(env), "test", "--profile", profile, "--no-run", "--message-format=json-render-diagnostics"]
     cmd += [x for p in packages for x in ("-p", p)] if packages else ["--workspace"]
     if target_dir:
         cmd += ["--target-dir", str(target_dir)]
+    if features:
+        cmd += ["--features", ",".join(features)]
     t0 = time.time()
     proc = subprocess.run(cmd, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                           encoding="utf-8", errors="replace")
@@ -205,6 +209,7 @@ def main(argv):
     ap.add_argument("--fail-fast", action="store_true")
     ap.add_argument("--nice", action="store_true")
     ap.add_argument("--report")
+    ap.add_argument("--features", action="append", default=[])
     ap.add_argument("--show-builds", action="store_true", help="print cargo's Compiling lines (mutate.py)")
     a = ap.parse_args(argv)
     if a.nice:
@@ -213,6 +218,8 @@ def main(argv):
         heavy_slot()
     profiles = a.profile or ["checked", "release"]
     root = Path(a.root)
+    if a.features and not a.target_dir:
+        a.target_dir = str(root / "target" / ("features-" + "-".join(f.replace("/", "_") for f in sorted(a.features))))
     target = Path(a.target_dir) if a.target_dir else root / "target"
     env = cargo_env()
     out_root = target / "testpar"
@@ -226,7 +233,7 @@ def main(argv):
     t_start = time.time()
     jobs = []
     for prof in profiles:
-        exes = build(prof, root, a.target_dir, a.p, env, a.show_builds)
+        exes = build(prof, root, a.target_dir, a.p, env, a.show_builds, a.features)
         (out_root / prof).mkdir(parents=True, exist_ok=True)
         for exe in exes:
             for name in list_tests(exe, env):
@@ -268,6 +275,8 @@ def main(argv):
                 cmd += [x for p in a.p for x in ("-p", p)] if a.p else ["--workspace"]
                 if a.target_dir:
                     cmd += ["--target-dir", a.target_dir]
+                if a.features:
+                    cmd += ["--features", ",".join(a.features)]
                 proc = subprocess.Popen(cmd, cwd=root, env=env, stdout=f, stderr=subprocess.STDOUT)
             else:
                 proc = subprocess.Popen([j["exe"]["exe"], "--exact", j["test"], "--test-threads", "1", "--nocapture"],

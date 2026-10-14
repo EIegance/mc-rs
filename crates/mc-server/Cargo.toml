@@ -19,6 +19,8 @@ mc-golden = { path = "../mc-golden" }
 [features]
 # The performance probe (docs/PERF.md); off by default, nothing in the port depends on it.
 perf-probe = []
+# The performance layer (docs/PERF.md round 2), off by default.
+perf-layer = ["mc-core/perf-layer"]
 
 [[example]]
 name = "perf_probe"

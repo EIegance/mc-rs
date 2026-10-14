@@ -38,6 +38,14 @@ impl JavaRandom {
         self.pin.set((bound, value));
     }
 
+    /// Takes over another Random's whole state (the seed and the cached Gaussian), not its pin: the performance
+    /// layer hands back a generator Random computed on a worker thread.
+    pub fn copy_state_from(&self, other: &JavaRandom) {
+        self.seed.set(other.seed.get());
+        self.next_next_gaussian.set(other.next_next_gaussian.get());
+        self.have_next_next_gaussian.set(other.have_next_next_gaussian.get());
+    }
+
     /// The internal 48-bit state (`Random.seed`'s value), for comparing with the original's.
     pub fn internal_seed(&self) -> i64 {
         self.seed.get()
