@@ -239,6 +239,8 @@ pub struct Game {
     keep_mirror: bool,
     /// A scripted scene wants the inventory screen opened (`MC_SANDBOX_PLAY=effects`).
     open_inventory_request: bool,
+    /// A scripted run wants the game menu (`MC_SANDBOX_PLAY=pause:menu`; Escape does it by hand).
+    open_menu_request: bool,
     /// The dimensions the body is not in (D169): the overworld, the Nether and the End, one of them in the `world` slot.
     #[allow(clippy::vec_box)] // (the worlds are swapped with the `world` slot's box)
     others: Vec<Box<World>>,
@@ -344,6 +346,13 @@ fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
     s.chars().take(160).collect()
 }
 
+/// `WorldRenderer.renderEntities`: `culler.isVisible(entity.shape)` for the camera's own entity (drawn only when it sleeps), against the
+/// frustum of the GL matrices as they stand (the camera's), with the camera at `cam`.
+fn camera_entity_in_frustum(b: &mc_core::entity::EntityBase, cam: (f64, f64, f64)) -> bool {
+    let s = &b.shape;
+    Frustum::from_gl().is_visible(cam, [s.min_x, s.min_y, s.min_z], [s.max_x, s.max_y, s.max_z])
+}
+
 impl Game {
     pub fn new(ctx: &mut Ctx, w: LoadedWorld) -> Self {
         let atlas = w.atlas.expect("the world is loaded with its atlas");
@@ -427,6 +436,7 @@ impl Game {
             was_sleeping: false,
             keep_mirror: false,
             open_inventory_request: false,
+            open_menu_request: false,
             others: Vec::new(),
             overworld_clock: (0, 0),
             left_overworld_at: 0,
@@ -695,11 +705,17 @@ impl Game {
         self.tick_world(ctx, playing, paused);
         self.audio_tick(ctx, paused);
         self.load_container();
+        if std::env::var("MC_SANDBOX_PROBE").is_ok() {
+            self.play_probe(paused);
+        }
         // GameRenderer.tick: the fog brightness eases towards the camera cell's; WorldRenderer.tick: ticks++
-        self.last_fog_brightness = self.fog_brightness;
-        let target = self.fog_brightness_target(ctx);
-        self.fog_brightness += (target - self.fog_brightness) * 0.1;
-        self.render_ticks += 1;
+        // (both only `if (!paused)`: the clouds and the fog stand still behind the game menu)
+        if !paused {
+            self.last_fog_brightness = self.fog_brightness;
+            let target = self.fog_brightness_target(ctx);
+            self.fog_brightness += (target - self.fog_brightness) * 0.1;
+            self.render_ticks += 1;
+        }
     }
 
     /// `GameOptions.set` for graphics, ambient occlusion and advanced OpenGL: `WorldRenderer.reload()` - the chunk
@@ -844,15 +860,18 @@ impl Game {
     fn tick_world(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
         self.age += 1;
         self.prev = self.pos;
-        self.tick_hand();
-        if let Some((_, t)) = self.message.as_mut() {
-            *t -= 1;
+        // `Minecraft.tick`: `if (!paused) gui.tick()`, `gameRenderer.tick()` (the hand's equip animation): the game menu stops them,
+        // the inventories and the sleep screen do not
+        if !paused {
+            self.tick_hand();
+            if let Some((_, t)) = self.message.as_mut() {
+                *t -= 1;
+            }
+            if self.message.as_ref().is_some_and(|m| m.1 <= 0) {
+                self.message = None;
+            }
+            self.player.borrow_mut().gui_tick();
         }
-        if self.message.as_ref().is_some_and(|m| m.1 <= 0) {
-            self.message = None;
-        }
-        // GameGui.tick runs with a screen open too
-        self.player.borrow_mut().gui_tick();
         ctx.chat.borrow_mut().ticks = self.player.borrow().gui_ticks;
         self.announce_death(ctx);
         self.throw_drops();
@@ -880,6 +899,10 @@ impl Game {
             self.mining.stop();
             self.stop_using();
             if !paused {
+                // a screen that does not pause (the inventories, the sleep screen) leaves the world and the player ticking
+                // (`World.tickEntities` runs the player too): the keys were released when the screen opened (`KeyBinding.releaseAll`),
+                // so it falls, drifts and sleeps on with no input; the integrated server's night skip goes on as well
+                self.tick_player_unattended();
                 self.simulate();
             }
             // the chunk renderers keep compiling behind a menu (the options screens change how they compile)
@@ -893,12 +916,7 @@ impl Game {
             // the integrated server's difficulty is the options' (hunger damage, mob damage)
             w.difficulty = ctx.options.difficulty;
         }
-        self.skip_night();
-        self.walk_body(&keys);
-        self.sleep_transition();
-        if let Some(b) = self.body.as_ref() {
-            self.player.borrow_mut().effects = b.living.effects.values().map(|e| (e.id, e.amplifier, e.duration)).collect();
-        }
+        self.tick_player(&keys);
         // the button released: `onStoppedUsingItem` (the food is not eaten)
         if !ctx.mouse_right && !self.scripted_use {
             self.stop_using();
@@ -911,13 +929,7 @@ impl Game {
         if (ctx.mouse_right || self.scripted_use) && self.use_key_cooldown == 0 && self.body.as_ref().is_some_and(|b| b.item_in_use.is_none()) {
             self.use_item();
         }
-        // survival: the items lying around are picked up (the body's inventory is the player's, see `with_body`)
-        if !self.player.borrow().creative && !self.is_dead() {
-            self.with_body(|w, b, _m| {
-                w.player_collide_entities(b);
-                w.pickup_snapshots.clear();
-            });
-        }
+        self.pick_up_items();
         // Minecraft.handleMouseDown: holding the button on a block mines it, anything else stops
         let holding = (ctx.mouse_down || self.scripted_hold) && !self.is_dead();
         match (holding, self.target) {
@@ -974,6 +986,36 @@ impl Game {
             self.pin_mobs();
         }
         self.remesh();
+    }
+
+    /// One tick of the player under the given keys: the night skip of the integrated server, the body (`walk_body`), the view change of
+    /// going to sleep or waking, the effects shown by the HUD.
+    fn tick_player(&mut self, keys: &WalkKeys) {
+        self.skip_night();
+        self.walk_body(keys);
+        self.sleep_transition();
+        if let Some(b) = self.body.as_ref() {
+            self.player.borrow_mut().effects = b.living.effects.values().map(|e| (e.id, e.amplifier, e.duration)).collect();
+        }
+    }
+
+    /// The same with a screen open that does not pause the game: no key is down. The player still picks up what lies around it.
+    fn tick_player_unattended(&mut self) {
+        self.sneaking = false;
+        if self.body.is_some() {
+            self.tick_player(&WalkKeys::default());
+            self.pick_up_items();
+        }
+    }
+
+    /// Survival: the items lying around are picked up (the body's inventory is the player's, see `with_body`).
+    fn pick_up_items(&mut self) {
+        if !self.player.borrow().creative && !self.is_dead() {
+            self.with_body(|w, b, _m| {
+                w.player_collide_entities(b);
+                w.pickup_snapshots.clear();
+            });
+        }
     }
 
     /// The body is put where the camera is (a teleport: the demo, the scripted test), at rest.
@@ -2739,6 +2781,11 @@ impl Game {
         std::mem::take(&mut self.open_inventory_request)
     }
 
+    /// A scripted run asks for the game menu (the caller opens it); resets.
+    pub fn take_menu_request(&mut self) -> bool {
+        std::mem::take(&mut self.open_menu_request)
+    }
+
     /// Whether the last click opened a container menu (the caller opens its screen); resets.
     pub fn take_screen_request(&mut self) -> bool {
         std::mem::take(&mut self.screen_request)
@@ -3613,9 +3660,11 @@ impl Game {
             // a `sleep=` scene: the camera's own player in its bed (drawn when the camera sleeps)
             if let Some(bed) = self.scene_hand.and_then(|h| h.sleep) {
                 let e = crate::scene_entities::sleeping_player((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch), bed);
-                crate::entity_render::set_camera_entity(true);
-                crate::entity_render::render_entity(ctx, &e, &view);
-                crate::entity_render::set_camera_entity(false);
+                if camera_entity_in_frustum(e.base(), cam) {
+                    crate::entity_render::set_camera_entity(true);
+                    crate::entity_render::render_entity(ctx, &e, &view);
+                    crate::entity_render::set_camera_entity(false);
+                }
             }
             crate::entity_render::end();
             return;
@@ -3663,7 +3712,9 @@ impl Game {
             crate::entity_render::render_entity(ctx, e, &view);
         }
         // `WorldRenderer.renderEntities`: the camera's own entity is drawn when it sleeps (the body, with the sandbox's inventory)
-        if let Some(b) = self.body.as_ref().filter(|b| b.living.sleeping) {
+        // (through the same `culler.isVisible(shape)` as every entity: the 0.2 box under the pillow camera is out of the view, so
+        // the body is never seen from inside)
+        if let Some(b) = self.body.as_ref().filter(|b| b.living.sleeping && camera_entity_in_frustum(&b.base, cam)) {
             let mut copy = b.clone();
             copy.inventory = self.player.borrow().inv.clone();
             let e = Entity::Player(copy);

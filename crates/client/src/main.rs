@@ -415,6 +415,12 @@ struct App {
     last_sync: Option<std::time::Instant>,
     /// `MC_BG_FPS` / `--bg-fps`: the background frame cap (not vanilla, off by default; `bg_fps`).
     bg: bg_fps::BgFps,
+    /// `Minecraft.paused` as `runGameLoop` last left it (D206): a pausing screen over a single player game. It is read before the
+    /// next frame's `Timer.advance` (so it lags the screen by one frame, as vanilla).
+    paused: bool,
+    /// `MC_SHOT_AGES=<tick>:<file>,...` (scripted local games): the screenshots to take when the game's tick count reaches each tick
+    /// (like a `--do shot:` step, which only server games have), in order.
+    shot_plan: std::collections::VecDeque<(i32, std::path::PathBuf)>,
 }
 
 pub fn clock_seed() -> i64 {
@@ -896,7 +902,7 @@ impl App {
             s.tick(ctx);
         }
         let playing = self.stack.is_empty();
-        let paused = self.stack.last().is_some_and(|s| s.pauses_game());
+        let paused = self.game.as_ref().is_some_and(|g| !g.is_remote()) && self.stack.last().is_some_and(|s| s.pauses_game());
         // `Minecraft.tick`: `if (!paused) textureManager.tick()` - the items atlas's compass and clock (the block atlas ticks in `Game::tick`)
         if !paused {
             let sprite_world = self.game.as_ref().and_then(|g| g.sprite_world());
@@ -923,6 +929,10 @@ impl App {
         }
         if playing && self.game.as_mut().is_some_and(|g| g.take_inventory_request()) {
             self.open_inventory(event_loop);
+        }
+        if playing && self.game.as_mut().is_some_and(|g| g.take_menu_request()) {
+            self.set_grab(false);
+            self.handle(Action::Open(Box::new(game::GameMenuScreen::new())), event_loop);
         }
         // `Minecraft.tick`: a sleeping player gets the sleep screen, and it closes when the player is up again
         let sleeping = self.game.as_ref().is_some_and(|g| g.is_sleeping());
@@ -1208,7 +1218,15 @@ impl App {
         let pace = self.pace();
         let ticks = {
             let ctx = self.ctx.as_mut().unwrap();
-            ctx.timer.advance();
+            // `Minecraft.runGameLoop`: while paused (with a world) the partial tick is frozen - the view stands still - though the
+            // timer's delta goes on (the ticks are still counted, and do nothing)
+            if self.paused {
+                let frozen = ctx.timer.partial_tick;
+                ctx.timer.advance();
+                ctx.timer.partial_tick = frozen;
+            } else {
+                ctx.timer.advance();
+            }
             ctx.timer.ticks_this_frame
         };
         frame_log::span("ticks", || {
@@ -1223,6 +1241,7 @@ impl App {
             if let Some(a) = self.ctx.as_mut().unwrap().pending.take() {
                 self.handle(a, event_loop);
             }
+            self.paused = self.game_paused();
             frame_log::end_frame();
             self.bg.wait_hidden();
             return;
@@ -1303,6 +1322,9 @@ impl App {
                 return;
             }
         }
+        if self.shot_plan.front().is_some_and(|(age, _)| self.game.as_ref().is_some_and(|g| g.age() >= *age)) {
+            self.script_shot = self.shot_plan.pop_front().map(|(_, p)| p);
+        }
         if let Some(path) = self.script_shot.take() {
             if let Err(e) = save_screenshot(&path, dw, dh) {
                 eprintln!("[client] screenshot failed: {e}");
@@ -1317,7 +1339,15 @@ impl App {
             let _ = g.surface.swap_buffers(&g.context);
         });
         self.sync_frame_rate(pace);
+        // `Minecraft.runGameLoop`, last lines: `paused = isSingleplayer() && screen != null && screen.shouldPauseGame() && !LAN`
+        self.paused = self.game_paused();
         frame_log::end_frame();
+    }
+
+    /// `isSingleplayer() && screen != null && screen.shouldPauseGame()`: only a pausing screen (the game menu, the options) over a game
+    /// of our own stops the world. The inventories, the chat and the sleep screen do not, and a server game never pauses.
+    fn game_paused(&self) -> bool {
+        self.game.as_ref().is_some_and(|g| !g.is_remote()) && self.stack.last().is_some_and(|s| s.pauses_game())
     }
 
     /// `Minecraft.runGameLoop`'s `Display.sync(GameRenderer.getTargetFrameRate(max))` when `getMaxFramerate() > 0`
@@ -1763,6 +1793,10 @@ fn main() {
         frames: 0,
         last_sync: None,
         bg,
+        paused: false,
+        shot_plan: std::env::var("MC_SHOT_AGES")
+            .map(|v| v.split(',').filter_map(|e| e.split_once(':').and_then(|(a, f)| Some((a.parse().ok()?, std::path::PathBuf::from(f))))).collect())
+            .unwrap_or_default(),
     };
     if let Some((x, y)) = arg("--mouse").and_then(|m| m.split_once(',').map(|(a, b)| (a.parse::<i32>(), b.parse::<i32>()))) {
         if let (Ok(x), Ok(y)) = (x, y) {

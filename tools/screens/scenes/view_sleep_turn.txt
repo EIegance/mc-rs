@@ -1,0 +1,12 @@
+# D206: the pillow view ignores where the head points (yaw / pitch cancel in transformCamera); the bed of world=bed seen with the head turned
+world=bed
+seed=1
+x=16.5
+y=4.9375
+z=9.9
+yaw=135
+pitch=-25
+time=6000
+weather=clear
+wait=200
+sleep=16:4:9

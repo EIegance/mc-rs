@@ -113,4 +113,15 @@ mod tests {
         assert!(f.is_visible((100.0, 64.0, 100.0), [99.0, 63.0, 89.0], [101.0, 65.0, 91.0]));
         assert!(!f.is_visible((100.0, 64.0, 100.0), [99.0, 63.0, 109.0], [101.0, 65.0, 111.0]));
     }
+
+    /// D206: the 0.2 x 0.2 box of a sleeping player lies 0.12 to 0.32 under the pillow camera (the entity's position is its eyes,
+    /// 0.2 above the box's floor, and the camera sits 0.12 above that): even a 90 degree view does not reach it, so
+    /// `renderEntities` never draws the body the camera looks from.
+    #[test]
+    fn the_box_under_the_pillow_camera_is_culled() {
+        let f = looking_down_z();
+        assert!(!f.contains([-0.1, -0.32, -0.1], [0.1, -0.12, 0.1]));
+        // (a box as low but a metre ahead is in view)
+        assert!(f.contains([-0.1, -0.32, -1.1], [0.1, -0.12, -0.9]));
+    }
 }
