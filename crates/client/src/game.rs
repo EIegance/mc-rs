@@ -229,6 +229,8 @@ pub struct Game {
     mine_broke: i32,
     sim_ticks: u64,
     last_sim_ms: f32,
+    /// The F3 counts of the last frame (`WorldRenderer` / `renderEntities`, `debug_info`).
+    render_counts: crate::debug_info::RenderCounts,
     /// `MC_SANDBOX_SURVIVAL`: the scripted scenario (hearts, air, death, eat) holds the right button.
     scripted_use: bool,
     /// `Minecraft.useKeyCooldown`: holding the right button uses again every fourth tick.
@@ -422,6 +424,7 @@ impl Game {
             mine_broke: 0,
             sim_ticks: 0,
             last_sim_ms: 0.0,
+            render_counts: Default::default(),
             scripted_use: false,
             use_key_cooldown: 0,
             was_sleeping: false,
@@ -725,8 +728,16 @@ impl Game {
                 }
             }
             None => {
-                for m in render_world::compile_all(&self.view_chunks, &self.atlas, &self.colors, self.fancy, self.ao, self.sky.dimension != -1 && self.sky.dimension != 1) {
-                    self.renderer.replace(m.key, Some(&m));
+                // `compile_all` of the viewed chunks, and each section's emptiness for the culling state (F3 counts)
+                let has_sky = self.sky.dimension != -1 && self.sky.dimension != 1;
+                let mut cols: Vec<(i32, i32)> = self.view_chunks.keys().copied().collect();
+                cols.sort();
+                let keys: Vec<(i32, i32, i32)> = cols.iter().flat_map(|&(cx, cz)| (0..16).map(move |sy| (cx, sy, cz))).collect();
+                for (key, mesh) in render_world::compile_chunks(&self.view_chunks, &self.atlas, &self.colors, self.fancy, self.ao, has_sky, &keys) {
+                    self.mesh.compiled(key, mesh.as_ref().is_none_or(|m| m.layers.iter().all(|l| l.as_ref().is_none_or(|b| b.is_empty()))));
+                    if mesh.is_some() {
+                        self.renderer.replace(key, mesh.as_ref());
+                    }
                 }
             }
         }
@@ -1930,14 +1941,76 @@ impl Game {
     }
 
     /// `Frustum.getInstance()` + `FrustumCuller.prepare(camera)` + `WorldRenderer.cullChunks` over the sections of the loaded chunks.
-    fn cull_chunks(&mut self, cam: (f64, f64, f64)) {
+    fn cull_chunks(&mut self, cam: (f64, f64, f64)) -> Frustum {
         let frustum = Frustum::from_gl();
-        let Some(w) = self.world.as_ref() else { return };
-        let sections = w.chunk_map().keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z)));
-        self.mesh.cull(sections, |key| {
+        let visible = |key| {
             let (lo, hi) = mesh_queue::bounds(key);
             frustum.is_visible(cam, lo, hi)
-        });
+        };
+        // a viewed scene culls its own chunks (the F3 counts need the flags)
+        match self.world.as_ref() {
+            Some(w) => self.mesh.cull(w.chunk_map().keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible),
+            None => self.mesh.cull(self.view_chunks.keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible),
+        }
+        frustum
+    }
+
+    /// The F3 counts of this frame: `WorldRenderer.renderChunks` over the window (after the culling) and the entity
+    /// counts of `renderEntities`, which `render_entities` draws in the same frame.
+    fn count_render(&mut self, cam: (f64, f64, f64), frustum: &Frustum) {
+        let mut c = self.renderer.chunk_counts(|key| self.mesh.is_visible(key));
+        let camera = 1; // the camera's own player is in the entity list (`LocalClientPlayerEntity`), not drawn
+        let (total, rendered) = if let Some(r) = self.remote.as_ref() {
+            let list: Vec<&Entity> = r.net.entities.iter().collect();
+            let rendered = list.iter().filter(|e| Self::entity_drawn(e, cam, frustum, &|x, z| self.chunk_at(x >> 4, z >> 4).is_some(), true)).count();
+            (list.len() as i32 + camera, rendered as i32)
+        } else if let Some(w) = self.world.as_ref() {
+            let list: Vec<&Entity> = w.entities().collect();
+            let loaded = |x: i32, z: i32| self.chunk_at(x >> 4, z >> 4).is_some();
+            // the camera's own player is not drawn in the first person view (`perspective` 0)
+            let rendered = list
+                .iter()
+                .filter(|e| !(matches!(e, Entity::Player(_)) && Some(e.base().id) == self.mirror_id))
+                .filter(|e| Self::entity_drawn(e, cam, frustum, &loaded, false))
+                .count();
+            (list.len() as i32, rendered as i32)
+        } else {
+            // a viewed scene: its frozen entities (the camera's own player is in the scene, not drawn)
+            let loaded = |x: i32, z: i32| self.chunk_at(x >> 4, z >> 4).is_some();
+            let list: Vec<&mc_core::entity::EntityBase> = self.scene_entities.iter().map(|e| e.base()).collect();
+            let rendered = list.iter().filter(|b| Self::base_drawn(b, cam, frustum, &loaded)).count();
+            (list.len() as i32 + camera, rendered as i32)
+        };
+        c.entities = total;
+        c.rendered_entities = rendered;
+        self.render_counts = c;
+    }
+
+    /// `shouldRender(cameraPos)` and `culler.isVisible(shape)` (or `ignoreCameraFrustum`, or ridden by the camera), in a
+    /// loaded chunk; a leashed mob also counts when its holder is in the frustum. `remote`: other players are
+    /// `RemoteClientPlayerEntity`s with `viewDistanceScaling` 10.
+    fn entity_drawn(e: &Entity, cam: (f64, f64, f64), frustum: &Frustum, loaded: &dyn Fn(i32, i32) -> bool, remote: bool) -> bool {
+        let b = e.base();
+        let scale = if remote && matches!(e, Entity::Player(_)) { 10.0 } else { 1.0 };
+        let ignore = matches!(e, Entity::PathMob(m) if m.kind == mc_core::entity::MobKind::EnderDragon);
+        Self::base_drawn_scaled(b, cam, frustum, loaded, scale, ignore)
+    }
+
+    fn base_drawn(b: &mc_core::entity::EntityBase, cam: (f64, f64, f64), frustum: &Frustum, loaded: &dyn Fn(i32, i32) -> bool) -> bool {
+        Self::base_drawn_scaled(b, cam, frustum, loaded, 1.0, false)
+    }
+
+    /// `Entity.shouldRender(Vec3d)`: the squared distance is below (average side x 64 x scale)^2.
+    fn base_drawn_scaled(b: &mc_core::entity::EntityBase, cam: (f64, f64, f64), frustum: &Frustum, loaded: &dyn Fn(i32, i32) -> bool, scale: f64, ignore: bool) -> bool {
+        let (dx, dy, dz) = (b.x - cam.0, b.y - cam.1, b.z - cam.2);
+        let s = &b.shape;
+        let avg = ((s.max_x - s.min_x) + (s.max_y - s.min_y) + (s.max_z - s.min_z)) / 3.0;
+        let r = avg * 64.0 * scale;
+        if dx * dx + dy * dy + dz * dz >= r * r {
+            return false;
+        }
+        let inside = ignore || frustum.is_visible(cam, [s.min_x, s.min_y, s.min_z], [s.max_x, s.max_y, s.max_z]);
+        inside && loaded(b.x.floor() as i32, b.z.floor() as i32)
     }
 
     /// The world's change logs into the render chunk queue.
@@ -1990,6 +2063,10 @@ impl Game {
                 let meshed = render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, &take);
                 crate::frame_log::count("#sections", take.len() as u64);
                 for (key, mesh) in meshed {
+                    // `RenderChunk.updateCounter++` (a section compiled with blocks in it)
+                    if mesh.is_some() {
+                        crate::debug_info::chunk_update();
+                    }
                     self.mesh.compiled(key, mesh.as_ref().is_none_or(|m| m.layers.iter().all(|l| l.as_ref().is_none_or(|b| b.is_empty()))));
                     if let Some(hashes) = self.mesh_hashes.as_mut() {
                         hashes.0.insert(key, mesh_hash(mesh.as_ref()));
@@ -3115,7 +3192,8 @@ impl Game {
             unsafe { gl::ShadeModel(gl::SMOOTH) };
         }
         // "culling": `Frustum.getInstance()` and `WorldRenderer.cullChunks` (the compile order reads the flags)
-        crate::frame_log::span("cull", || self.cull_chunks(cam));
+        let frustum = crate::frame_log::span("cull", || self.cull_chunks(cam));
+        self.count_render(cam, &frustum);
         if cam.1 < 128.0 {
             self.render_clouds(ctx, cam, partial);
         }
@@ -3988,10 +4066,21 @@ impl Game {
         let p = self.player.borrow();
         let (selected, survival, ticks, armor) = (p.selected as i32, !p.creative, p.gui_ticks, p.armor_protection());
         let bars = self.body.as_ref().map_or(Bars::FULL, |b| Bars::of(b));
-        let hotbar: Vec<_> = p.inv.items[..9].to_vec();
+        // a viewed scene's hotbar is the scene's: `hand=<id>` in the first slot (SceneShot), nothing else (its player
+        // holds nothing; the sandbox's kit is not in a scene)
+        let hotbar: Vec<_> = if self.world.is_none() {
+            let mut v: Vec<Option<ItemStack>> = vec![None; 9];
+            if self.scene_hand.is_some() {
+                v[0] = self.hand.item.clone();
+            }
+            v
+        } else {
+            p.inv.items[..9].to_vec()
+        };
         let pops: Vec<i32> = p.inv.pop[..9].to_vec();
         let pumpkin = p.inv.armor[3].as_ref().is_some_and(|s| s.id == 86);
-        let tool = if p.item_selected_timer > 0 { p.selected_name(&ctx.lang).map(|n| (n, p.item_selected_timer)) } else { None };
+        // (a viewed scene never changes its selection: no held item's name)
+        let tool = if p.item_selected_timer > 0 && self.world.is_some() { p.selected_name(&ctx.lang).map(|n| (n, p.item_selected_timer)) } else { None };
         drop(p);
         unsafe { gl::Enable(gl::BLEND) };
         if ctx.options.fancy_graphics {
@@ -4127,40 +4216,8 @@ impl Game {
         }
         self.render_chat(ctx, height);
         self.render_player_list(ctx, width);
-        let cam = self.camera(partial);
         if self.debug {
-            let feet = self.body.as_ref().map_or(cam.1 - 1.62, |b| b.base.shape.min_y);
-            let facing = ((self.yaw * 4.0 / 360.0) as f64 + 0.5).floor() as i32 & 3;
-            let mut lines = vec![
-                "Minecraft 1.6.4 (Rust port, sandbox build)".to_string(),
-                format!("x: {:.5} ({}) // c: {} ({})", cam.0, cam.0.floor() as i32, cam.0.floor() as i32 >> 4, cam.0.floor() as i32 & 15),
-                format!("y: {:.3} (feet pos, {:.3} eyes pos)", feet, cam.1),
-                format!("z: {:.5} ({}) // c: {} ({})", cam.2, cam.2.floor() as i32, cam.2.floor() as i32 >> 4, cam.2.floor() as i32 & 15),
-                format!("f: {} ({}) / {}", facing, ["SOUTH", "WEST", "NORTH", "EAST"][facing as usize], self.yaw.rem_euclid(360.0)),
-            ];
-            if let Some(w) = self.world.as_ref() {
-                lines.push(format!(
-                    "chunks: {}  entities: {}  scheduled ticks: {}  sim: {:.1} ms{}",
-                    w.chunk_map().len(),
-                    w.entities().count(),
-                    w.scheduled_ticks().count(),
-                    self.last_sim_ms,
-                    if self.paused { "  PAUSED" } else { "" }
-                ));
-                lines.push(format!("time: {}  moving blocks: {}  meshes queued: {}", w.time, w.moving_list.len(), self.mesh.len()));
-            }
-            if let Some(h) = self.target {
-                let (id, meta) = self
-                    .world
-                    .as_ref()
-                    .and_then(|w| w.chunk(h.x >> 4, h.z >> 4))
-                    .map_or((0, 0), |c| (c.get_block(h.x & 15, h.y, h.z & 15), c.get_metadata(h.x & 15, h.y, h.z & 15)));
-                lines.push(format!("looking at: {} {} {}  block {id}:{meta}  face {}", h.x, h.y, h.z, h.face));
-            }
-            lines.extend(self.remote_debug_lines());
-            for (i, l) in lines.iter().enumerate() {
-                gui::draw_string(ctx, l, 2, 2 + 10 * i as i32, 14737632);
-            }
+            self.render_f3(ctx, width);
         } else if self.age < 300 && self.show_tips {
             let mut lines = vec![
                 format!("{} - sandbox build (vanilla movement, survival mining)", self.name),
@@ -4171,6 +4228,158 @@ impl Game {
             for (i, l) in lines.iter().enumerate() {
                 gui::draw_string(ctx, l, 2, 2 + 10 * i as i32, 16777215);
             }
+        }
+        if ctx.perf.overlay {
+            let lines = self.overlay_lines(ctx);
+            let history: Vec<f32> = ctx.perf.history.iter().copied().collect();
+            crate::debug_info::draw_overlay(ctx, width, &lines, &history);
+        }
+    }
+
+    /// Whether the dimension has sky light (`!dimension.noSky`): the world's, or the viewed scene's dimension.
+    fn has_sky_light(&self) -> bool {
+        self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light)
+    }
+
+    /// The HUD's F3 lines (`GameGui.render`: vanilla's text, positions and colours; the chunk and entity counts are the
+    /// last frame's). `render_hud` draws them when `debug` is on.
+    fn render_f3(&self, ctx: &mut Ctx, width: i32) {
+        use crate::debug_info::{java_fixed, memory};
+        let white = 16777215;
+        let grey = 14737632;
+        let counts = self.render_counts;
+        let fps_info = ctx.perf.fps_info.clone();
+        let particles: usize = self.particles.counts()[..3].iter().sum();
+        let chunks_loaded = match self.world.as_ref() {
+            Some(w) => w.chunk_map().len(),
+            None => self.view_chunks.len(),
+        };
+        let (px, py, pz) = self.pos;
+        let body = self.body.as_ref();
+        // `player.x` / `player.y` (the eyes) / `player.z` and `player.shape.minY` (the feet), the tick's values
+        let feet = body.map_or(py - 1.62, |b| b.base.shape.min_y);
+        let (fx, fy, fz) = (px.floor() as i32, py.floor() as i32, pz.floor() as i32);
+        let facing = ((self.yaw * 4.0 / 360.0) as f64 + 0.5).floor() as i32 & 3;
+        let names = ["SOUTH", "WEST", "NORTH", "EAST"];
+        let m = memory();
+        let pct = |a: u64| a * 100 / m.max;
+        let mb = |a: u64| a / 1024 / 1024;
+        let right = [
+            format!("Used memory: {}% ({}MB) of {}MB", pct(m.used), mb(m.used), mb(m.max)),
+            format!("Allocated memory: {}% ({}MB)", pct(m.allocated), mb(m.allocated)),
+        ];
+        for (i, l) in right.iter().enumerate() {
+            let x = width - ctx.font.width(l) - 2;
+            gui::draw_string(ctx, l, x, 2 + 10 * i as i32, grey);
+        }
+        let entities = counts.entities;
+        let top = [
+            format!("Minecraft 1.6.4 ({})", fps_info),
+            format!("C: {}/{}. F: {}, O: {}, E: {}", counts.compiled, counts.chunks, counts.invisible, counts.occluded, counts.empty),
+            format!("E: {}/{}. B: 0, I: {}", counts.rendered_entities, entities, entities - counts.rendered_entities),
+            format!("P: {}. T: All: {}", particles, entities),
+            format!("MultiplayerChunkCache: {}", chunks_loaded),
+        ];
+        for (i, l) in top.iter().enumerate() {
+            gui::draw_string(ctx, l, 2, 2 + 10 * i as i32, white);
+        }
+        let position = [
+            format!("x: {} ({}) // c: {} ({})", java_fixed(px, 5), fx, fx >> 4, fx & 15),
+            format!("y: {} (feet pos, {} eyes pos)", java_fixed(feet, 3), java_fixed(py, 3)),
+            format!("z: {} ({}) // c: {} ({})", java_fixed(pz, 5), fz, fz >> 4, fz & 15),
+            format!("f: {} ({}) / {}", facing, names[facing as usize], crate::options::java_float(mc_core::math_helper::wrap_degrees_f(self.yaw))),
+        ];
+        for (i, l) in position.iter().enumerate() {
+            gui::draw_string(ctx, l, 2, 64 + 8 * i as i32, grey);
+        }
+        // `if (world.isChunkLoaded(x, y, z))`: the light and the biome at the feet's cell, and the walk and fly speeds
+        if let Some(c) = self.chunk_at(fx >> 4, fz >> 4) {
+            let (lx, lz) = (fx & 15, fz & 15);
+            let y = fy.clamp(0, 255);
+            let has_sky = self.has_sky_light();
+            let biome = mc_core::biome::Biome::get(c.biomes[(lz << 4 | lx) as usize] as i32).name;
+            let lc = format!(
+                "lc: {} b: {} bl: {} sl: {} rl: {}",
+                c.highest_section_offset() + 15,
+                biome,
+                chunk_light(c, false, lx, y, lz, has_sky),
+                chunk_light(c, true, lx, y, lz, has_sky),
+                chunk_actual_light(c, lx, y, lz, has_sky)
+            );
+            let (walk, fly, on_ground) = match body {
+                Some(b) => (b.abilities.walk_speed, b.abilities.fly_speed, b.base.on_ground),
+                None => (0.1, 0.05, false),
+            };
+            let ws = format!("ws: {}, fs: {}, g: {}, fl: {}", java_fixed(walk as f64, 3), java_fixed(fly as f64, 3), on_ground, c.get_height(lx, lz));
+            gui::draw_string(ctx, &lc, 2, 96, grey);
+            gui::draw_string(ctx, &ws, 2, 104, grey);
+        }
+    }
+
+    /// The F6 overlay's lines (not vanilla): the frame times, the tick rate, the chunk updates, the mesh queue, the
+    /// loaded chunks, the entities, the particles, the memory, and the sandbox's own state.
+    fn overlay_lines(&self, ctx: &Ctx) -> Vec<String> {
+        let (last, avg, p99) = ctx.perf.frame_times();
+        let mb = |a: u64| a / 1024 / 1024;
+        let m = crate::debug_info::memory();
+        let chunks_loaded = match self.world.as_ref() {
+            Some(w) => w.chunk_map().len(),
+            None => self.view_chunks.len(),
+        };
+        let server = if self.remote.is_some() {
+            "remote (not measured)".to_string()
+        } else if self.world.is_some() {
+            format!("integrated {} tps", ctx.perf.tps)
+        } else {
+            "none".to_string()
+        };
+        let mut v = vec![
+            format!("frame {:.1} ms  avg {:.1} ms  p99 {:.1} ms  ({} fps)", last, avg, p99, ctx.perf.fps),
+            format!("client {} tps  server {}", ctx.perf.tps, server),
+            format!("chunk updates/s: {}  mesh queue: {}  loaded chunks: {}", ctx.perf.chunk_updates, self.mesh.len(), chunks_loaded),
+            format!(
+                "entities: {}  particles: {}  memory {}/{} MB",
+                self.render_counts.entities,
+                self.particles.counts()[..3].iter().sum::<usize>(),
+                mb(m.used),
+                mb(m.max)
+            ),
+        ];
+        if let Some(w) = self.world.as_ref() {
+            let paused = if self.paused { "  PAUSED" } else { "" };
+            v.push(format!("sim: {:.1} ms{}  time: {}  moving blocks: {}", self.last_sim_ms, paused, w.time, w.moving_list.len()));
+        }
+        if let Some(h) = self.target {
+            v.push(format!("looking at: {} {} {}  face {}", h.x, h.y, h.z, h.face));
+        }
+        v.extend(self.remote_debug_lines());
+        v
+    }
+}
+
+/// `WorldChunk.getLightAt(type, localX, y, localZ)`: a missing section gives the type's default (sky light 15 under the
+/// sky, else 0; block light 0). `has_sky`: `!dimension.noSky`.
+fn chunk_light(c: &mc_core::chunk::Chunk, sky: bool, lx: i32, y: i32, lz: i32, has_sky: bool) -> i32 {
+    match c.sections[(y >> 4) as usize].as_ref() {
+        None => i32::from(sky && c.has_sky_access_at(lx, y, lz)) * 15,
+        Some(s) if sky => {
+            if has_sky {
+                s.get_sky_light(lx, y & 15, lz)
+            } else {
+                0
+            }
+        }
+        Some(s) => s.get_block_light(lx, y & 15, lz),
+    }
+}
+
+/// `WorldChunk.getActualLightAt(localX, y, localZ, 0)`: the brighter of the sky light and the block light.
+fn chunk_actual_light(c: &mc_core::chunk::Chunk, lx: i32, y: i32, lz: i32, has_sky: bool) -> i32 {
+    match c.sections[(y >> 4) as usize].as_ref() {
+        None => i32::from(has_sky) * 15,
+        Some(s) => {
+            let sky = if has_sky { s.get_sky_light(lx, y & 15, lz) } else { 0 };
+            sky.max(s.get_block_light(lx, y & 15, lz))
         }
     }
 }

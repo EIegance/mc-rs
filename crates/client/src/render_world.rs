@@ -481,6 +481,27 @@ impl WorldRenderer {
         count
     }
 
+    /// The layer 0 counts of `WorldRenderer.renderChunks` (F3 `C:` / `F:` / `O:` / `E:`): every render chunk of the window
+    /// (`sortedChunks`, loaded or not) is counted; one with no opaque geometry (no compiled section: vanilla's `layerEmpty`)
+    /// is empty, else one the frustum test left out (`visible`) is invisible, else it is compiled. Occluded is always 0:
+    /// the occlusion queries run only with `advancedOpengl`, which the port does not do.
+    pub fn chunk_counts(&self, visible: impl Fn((i32, i32, i32)) -> bool) -> crate::debug_info::RenderCounts {
+        let mut c = crate::debug_info::RenderCounts { chunks: self.sorted.len() as i32, ..Default::default() };
+        for &s in &self.sorted {
+            let o = self.slots[s].origin;
+            let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
+            let drawn = self.sections.get(&key).is_some_and(|l| l.0[0] != 0);
+            if !drawn {
+                c.empty += 1;
+            } else if !visible(key) {
+                c.invisible += 1;
+            } else {
+                c.compiled += 1;
+            }
+        }
+        c
+    }
+
     fn atlas_bind(&self) {
         self.atlas.bind();
     }
