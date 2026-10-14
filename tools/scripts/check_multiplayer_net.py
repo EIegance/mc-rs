@@ -82,6 +82,8 @@ class Run:
         self.work.mkdir()
         for d in ("game-a", "game-b"):
             (self.work / d).mkdir()
+            # (a window that is not focused would open the game menu: `pauseOnLostFocus`)
+            (self.work / d / "options.txt").write_text("pauseOnLostFocus:false\n")
         self.port = free_port()
         cls = RustServer if self.a.server == "rust" else OriginalServer
         self.server = cls(self.work, self.port, self.a.seed, not self.a.no_build, world_src=self.world_src)
@@ -343,6 +345,43 @@ def scenario_sounds(run):
                   "sounds: the door's sound is at the door, full volume")
     refused = len(re.findall(r"transaction \d+ of window \d+ refused", ta))
     run.check(refused == 0, f"sounds: the server refused {refused} clicks")
+
+
+def player_lists(text):
+    """{dump name: [(player, ping)]} of the `list=[...]` part of the dumps (the client's player list, packet 201)."""
+    out = {}
+    for m in re.finditer(r"\[client\] dump (\S*): .* list=\[([^\]]*)\]", text):
+        out[m.group(1)] = [(e.rpartition(":")[0], int(e.rpartition(":")[2])) for e in m.group(2).split(";") if e]
+    return out
+
+
+def scenario_playerlist(run):
+    """D195 part 2: the player list (packet 201). Two players join and the first one's list holds both, in the order they joined, with
+    pings the server measured; when the second leaves, the list drops it. The first holds Tab for a screenshot of the list."""
+    first, second = "McListA", "McListB"
+    shot = run.work / "playerlist.png"
+    a = run.spawn(first, "|".join(["wait:20", "dump:alone", "untilentity:" + second, "wait:60", "dump:both", "hold:15", "wait:5", "shot:" + str(shot).replace("\\", "/"),
+                                   "wait:5", "release:15", "untilnoentity:" + second, "wait:40", "dump:after", "quit"]), "playerlist-a.log")
+    run.check(wait_login(run, first), f"{first}: the client is in")
+    if not a.wait_for("step: dump:alone", 90):
+        raise Abort("the first client did not get ready within 90 s (harness failure)")
+    time.sleep(0.5)
+    b = run.spawn(second, "|".join(["wait:100", "dump:peer", "quit"]), "playerlist-b.log", game="game-b")
+    run.check(wait_login(run, second), f"{second}: the client is in")
+    ta = run.finish(a)
+    tb = run.finish(b)
+    la, lb = player_lists(ta), player_lists(tb)
+    print("playerlist:", la, lb)
+    run.check({"alone", "both", "after"} <= set(la) and "peer" in lb, "playerlist: the clients printed their dumps")
+    if not ({"alone", "both", "after"} <= set(la) and "peer" in lb):
+        print(ta[-1500:])
+        return
+    run.check([n for n, _ in la["alone"]] == [first], f"playerlist: alone, the list is the player itself ({la['alone']})")
+    run.check([n for n, _ in la["both"]] == [first, second], f"playerlist: both players are listed in the order they joined ({la['both']})")
+    run.check([n for n, _ in lb["peer"]] == [first, second], f"playerlist: the second player's list has both ({lb['peer']})")
+    run.check(all(p >= 0 for _, p in la["both"]), "playerlist: the pings are the server's (not negative)")
+    run.check([n for n, _ in la["after"]] == [first], f"playerlist: the list drops the player who left ({la['after']})")
+    run.check(shot.exists() and shot.stat().st_size > 20000, "playerlist: the screenshot with Tab held was saved")
 
 
 def scenario_menus(run):
@@ -626,7 +665,7 @@ def scenario_ridequit(run):
         run.check(again["ride"] != -1 and any(c[0] == again["ride"] for c in carts), "ridequit: the saved `Riding` cart is read back and the player rides it")
 
 
-SCENARIOS = {"sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
+SCENARIOS = {"playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
              "ridequit": scenario_ridequit, "pvp": scenario_pvp}
 ORIGINAL_ONLY = {"pvp"}
 

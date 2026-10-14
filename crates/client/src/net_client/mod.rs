@@ -137,6 +137,13 @@ pub enum Event {
     Explosion { x: f64, y: f64, z: f64, power: f32, blocks: Vec<(i32, i32, i32)> },
 }
 
+/// `PlayerInfo`: a name of the server's player list and its ping.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnlinePlayer {
+    pub name: String,
+    pub ping: i32,
+}
+
 #[derive(PartialEq, Debug, Clone, Copy)]
 enum Phase {
     WaitKey,
@@ -173,6 +180,8 @@ pub struct Remote {
     /// The log of what happened (the scripted run prints it).
     pub log: Vec<String>,
     pub packets_in: BTreeMap<u8, u32>,
+    /// `ClientNetworkHandler.onlinePlayers`: the player list (packet 201), in the order the players came.
+    pub online: Vec<OnlinePlayer>,
     ignored: BTreeSet<u8>,
     sent: Sent,
     /// The first position packet came (`started`): the player stands in the world.
@@ -209,6 +218,7 @@ impl Remote {
             window0: vec![None; 45],
             log: Vec::new(),
             packets_in: BTreeMap::new(),
+            online: Vec::new(),
             ignored: BTreeSet::new(),
             sent: Sent::default(),
             started: false,
@@ -599,6 +609,24 @@ impl Remote {
                     parts.pop();
                 }
                 ev.push(Event::Suggestions(parts));
+            }
+            201 => {
+                // handlePlayerInfo: a name that is not known and comes online is added; one that goes offline is removed;
+                // an online one has its ping set
+                let p: mc_net::packets_gen::PlayerInfo = raw.parse();
+                let name = p.playerName.to_string();
+                let at = self.online.iter().position(|o| o.name == name);
+                if at.is_none() && p.online {
+                    self.online.push(OnlinePlayer { name: name.clone(), ping: 0 });
+                }
+                if let (Some(i), false) = (at, p.online) {
+                    self.online.remove(i);
+                }
+                if p.online {
+                    if let Some(o) = self.online.iter_mut().find(|o| o.name == name) {
+                        o.ping = p.ping;
+                    }
+                }
             }
             202 => {
                 let p: PlayerAbilities = raw.parse();

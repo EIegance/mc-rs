@@ -260,8 +260,9 @@ impl Game {
                 .collect::<Vec<_>>()
                 .join(";")
         });
+        let list = self.remote.as_ref().map_or(String::new(), |r| r.net.online.iter().map(|o| format!("{}:{}", o.name, o.ping)).collect::<Vec<_>>().join(";"));
         format!(
-            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}]",
+            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}]",
             w0.join(" "),
             fmt(p.inv.cursor.as_ref()),
             p.selected,
@@ -271,7 +272,8 @@ impl Game {
             self.pos.1,
             self.pos.2,
             self.remote.as_ref().and_then(|r| r.vehicle).unwrap_or(-1),
-            ents
+            ents,
+            list
         )
     }
 
@@ -1027,6 +1029,69 @@ impl Game {
 }
 
 impl Game {
+    /// `GameGui.render`'s player list (the key held, a server game): the names in columns of at most 20 slots, each with its
+    /// ping bars. (The scoreboard's list objective and the teams' colours are not ported: no objective, no team.)
+    pub(super) fn render_player_list(&self, ctx: &mut Ctx, width: i32) {
+        let Some(r) = self.remote.as_ref() else { return };
+        if !self.list_playing || !ctx.keys_down.contains(&ctx.options.keys[11].code) {
+            return;
+        }
+        let max = r.info.max_players;
+        let mut rows = max;
+        let mut columns = 1;
+        while rows > 20 {
+            columns += 1;
+            rows = (max + columns - 1) / columns;
+        }
+        let mut cell = 300 / columns;
+        if cell > 150 {
+            cell = 150;
+        }
+        let left = (width - columns * cell) / 2;
+        let top = 10;
+        // (the state `GameGui.render` is in after the chat: blending on, the alpha test off)
+        unsafe {
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            gl::Disable(gl::ALPHA_TEST);
+        }
+        crate::gui::fill(&mut ctx.tess, left - 1, top - 1, left + cell * columns, top + 9 * rows, i32::MIN);
+        for i in 0..max {
+            let x = left + i % columns * cell;
+            let y = top + i / columns * 9;
+            crate::gui::fill(&mut ctx.tess, x, y, x + cell - 1, y + 8, 553648127);
+            unsafe {
+                gl::Color4f(1.0, 1.0, 1.0, 1.0);
+                gl::Enable(gl::ALPHA_TEST);
+            }
+            if let Some(o) = r.net.online.get(i as usize) {
+                ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &o.name, x, y, 16777215);
+                unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+                ctx.bind("textures/gui/icons.png");
+                let bars = if o.ping < 0 {
+                    5
+                } else if o.ping < 150 {
+                    0
+                } else if o.ping < 300 {
+                    1
+                } else if o.ping < 600 {
+                    2
+                } else if o.ping < 1000 {
+                    3
+                } else {
+                    4
+                };
+                crate::gui::draw_texture(&mut ctx.tess, 100.0, x + cell - 12, y, 0, 176 + bars * 8, 10, 8);
+            }
+        }
+        unsafe {
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            gl::Disable(gl::LIGHTING);
+            gl::Enable(gl::ALPHA_TEST);
+            gl::Disable(gl::BLEND);
+        }
+    }
+
     /// `GameGui.render`: the chat above the hotbar, with the origin moved to `(0, height - 48)`.
     pub(super) fn render_chat(&self, ctx: &mut Ctx, height: i32) {
         let chat = ctx.chat.clone();
