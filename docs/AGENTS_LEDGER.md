@@ -34,7 +34,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D192 soak 6000 ticks | verified + pushed |
 | D187 block use / mining / enchanted tools | verified + pushed |
 | D179 part 3 multiplayer vs original | verified + pushed (17f6513) |
-| D192 part 2 soak 24000 ticks | verified (see verify log) |
+| D192 part 2 soak 24000 ticks | verified + pushed (6b868c4) |
 | D184 dye / leads / explosions | merged, unverified |
 
 ## Follow-ups promised to the user
