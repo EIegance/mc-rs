@@ -2,7 +2,8 @@
 //! monsters spawning naturally, nothing pinned or shifted). A survival player standing still in a stone box; the
 //! spawner's chunk map uses the original's identity hashes (`spawnorder`, recorded after each tick, so the last tick is
 //! not run); a second player watches (joined at 40); both connections and every entity's state are compared with the
-//! original's (oracle/golden/worldsoak.golden[.gz], ScenarioSoak), up to the suite's own length ("players N soak").
+//! original's (oracle/golden/worldsoak.golden[.gz], ScenarioSoak). The capture is 170000 ticks (seven nights, rain
+//! from 151057 to 164149); the everyday run compares the suite's "test-ticks" (two nights), `SOAK_TICKS=170000` all.
 //!
 //! The golden is gigabytes, so it is read lazily tick by tick (`mc_golden::TickStream`): only the records the test
 //! uses are parsed, a tick's records are dropped once compared, and so are the packets already compared.
@@ -91,10 +92,13 @@ fn soak_matches_oracle() {
     }
     compare(&mut run, 0, &[]);
     run.records.clear();
-    // the suite's own length ("players N soak"): the shared golden may be longer while a soak extension is in flight
-    let suite_ticks = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../oracle/suites/worldsoak.json"))
-        .ok()
-        .and_then(|s| s.split("\"players ").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<usize>().ok()));
+    // the ticks compared: SOAK_TICKS, else the suite's "test-ticks" (the everyday run), else its own length ("players N
+    // soak"); the shared golden may be longer while a soak extension is in flight
+    let suite = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../oracle/suites/worldsoak.json")).unwrap_or_default();
+    let number_after = |key: &str| {
+        suite.split(key).nth(1).and_then(|r| r.trim_start_matches([':', ' ']).split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse::<usize>().ok())
+    };
+    let suite_ticks = number_after("\"test-ticks\"").or_else(|| number_after("\"players "));
     let limit = std::env::var("SOAK_TICKS").ok().and_then(|v| v.parse::<usize>().ok()).or(suite_ticks).unwrap_or(usize::MAX);
     let dump = std::env::var("SOAK_DUMP").ok().and_then(|v| v.parse::<i32>().ok());
     let mut second: Option<(usize, u64)> = None;

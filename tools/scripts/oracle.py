@@ -354,7 +354,7 @@ def capture_world(cp, out_dir, suite):
     work = BUILD / "worlds" / f"{suite}-{out_dir.name}"
     s.clear_dir(work)
     work.mkdir(parents=True, exist_ok=True)
-    props = {**SERVER_PROPERTIES, **{k: v for k, v in WORLDS[suite].items() if k not in ("mode", "boot", "heap", "uuid", "stream", "gzip")}}
+    props = {**SERVER_PROPERTIES, **{k: v for k, v in WORLDS[suite].items() if k not in ("mode", "boot", "heap", "uuid", "stream", "gzip", "test-ticks")}}
     (work / "server.properties").write_text("".join(f"{k}={v}" + chr(10) for k, v in props.items()), encoding="latin-1")
     out_dir.mkdir(parents=True, exist_ok=True)
     # "gzip": the golden is gzip-framed (<suite>.golden.gz; mc_golden reads either)
@@ -367,7 +367,8 @@ def capture_world(cp, out_dir, suite):
         boot = [f"-Xbootclasspath/p:{compile_boot_uuid()}{os.pathsep}{compile_boot()}"]
     # "heap": a larger maximum heap for long suites (without "stream" the probe keeps every record until the end)
     heap = WORLDS[suite].get("heap", "2G")
-    # "stream": the probe writes each record as it is made instead of keeping them all (same bytes)
+    # "stream": the probe writes each record as it is made instead of keeping them all (same bytes); ("test-ticks" is for
+    # the suite's test only: how many of the captured ticks the everyday run compares)
     stream = ["-Doracle.stream=1"] if WORLDS[suite].get("stream") else []
     subprocess.run([str(s.JDK8 / "bin" / "java"), f"-Xmx{heap}", *boot, *stream, f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
                     "oracle.ServerProbe", str(golden), *mode],

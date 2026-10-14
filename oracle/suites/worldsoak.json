@@ -1,2 +1,2 @@
-{"worldsoak": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 48000 soak", "boot": true, "heap": "4G",
-               "uuid": true, "stream": true, "gzip": true, "spawn-animals": "true", "spawn-monsters": "true"}}
+{"worldsoak": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 170000 soak", "test-ticks": 48000, "boot": true,
+               "heap": "4G", "uuid": true, "stream": true, "gzip": true, "spawn-animals": "true", "spawn-monsters": "true"}}
