@@ -2400,3 +2400,11 @@ Lessons:
 **Added (non-vanilla, off by default): background FPS cap.** `MC_BG_FPS=N` / `--bg-fps N`, or the launcher's "Background FPS cap" option on the Play tab for the Rust port build. Unfocused, the client draws at most N frames a second; minimized, none. Ticks stay at 20 a second, and scene and screenshot runs ignore it. CPU per 15 s: unfocused 11.5 -> 1.8 s, minimized 10.4 -> 3.6 s.
 
 **Next:** a display list per block entity for its static draw, Lithium's entity raycast for explosion damage, map texture upload only on change, NBT keys from literals. zlib is still about 40 % of flying, and its cost decides the output bytes.
+
+## D212: The F3 screen like vanilla's, the F6 diagnostics overlay, an FPS cap for test clients (a Haiku; user play test)
+- **F3** is vanilla `renderDebugInfo`, ported line by line: the same text, positions and colours (`render_f3`, `debug_info.rs`). The memory figures are the process's own (working set / committed / total RAM), not a JVM heap. Not ported: the Shift+F3 profiler chart. The occluded count is always 0, since there's no advanced OpenGL.
+- **F6 diagnostics overlay** (non-vanilla, off by default; docs/SANDBOX.md): fps, frame time (current / average / p99 plus a graph), client and server tps, chunk updates, mesh queue, entities, particles.
+- **Agent test scripts** (`check_multiplayer*.py`, `check_table_remote.py`, `check_tnt_crater.py`) run the client with `MC_BG_FPS=30`. Screenshot runs are exempt, and normal play keeps the cap off.
+- **Scene tooling:** `SceneShot` `debug=1` keeps the real GUI; `screendiff` supports masks.
+- **The `f3_debug` scene is pending** (`tools/screens/scenes/f3_debug.pending`). Vanilla reports F 895 rendered chunks on the same frame where the port reports 805. A direct frustum test gives 805 too, so the client's frustum geometry diverges (queued).
+- **Verified:** testpar 539 passed, clippy clean, all 94 existing scenes at 0.000 %.

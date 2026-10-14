@@ -24,10 +24,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D209 selection boxes, falling-block brightness, night vision, hotbar shake | Sonnet | P7, P9, P12, P13 | running |
 | D210 eye of ender facing, tripwire hooks, nether mob population, portal suffocation, throwable trajectories | Sonnet | P10, P11, P14a | running |
 | D211 overhang lighting (generated light vs the original) | Sonnet | P2 | running |
-| D212 F3 like vanilla, debug overlay, FPS cap default on for test clients | Haiku | P6, P18 | running |
 | D213 sound coverage audit + missing sounds | Sonnet | P5 | running |
 | D214 projectile interpolation, piston moving-block render, F5 modes, inventory player model | Sonnet | P14b, P15, P16 | running |
-| Real cloud pilot: routine trig_01VWqs6FESQsex2bNEe62sxj (run once at 20:45 UTC, anthropic_cloud, Sonnet) running cloud_setup.sh + D203 mutants, branch cloud-pilot-run | cloud routine | infra (user OK'd cloud use as long as there is no extra charge; extra usage is disabled) | scheduled |
 
 ## Parked
 | slice | branch | note |
@@ -76,7 +74,7 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [P3] Menus (inventory, trade) partly pause the game (movement frozen, water still flows); vanilla only pauses on Esc in single player. The Esc pause makes the body / screen shake fast
 - [P4] Sleeping: x-ray plus the time-freeze pause glitch, so you never wake
 - [P5] Sounds: block placing and many others missing
-- [P6] F3 like vanilla, plus a separate debug overlay toggle (fps, frametime, tps, diagnostics)
+- [P6 DONE D212] F3 like vanilla, plus a separate debug overlay toggle (fps, frametime, tps, diagnostics)
 - [P7] Falling sand rendered darkened (vanilla: normal brightness)
 - [P8] No item pickup; Q doesn't drop the held item; xp orbs not absorbed in creative; pick block (middle click) missing
 - [P9] Selection boxes: vines, end portal frame, torch, connected panes / iron bars, cake, tripwire hooks show full-block outlines
@@ -88,12 +86,13 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [P15] Pistons pushing: the moving block derenders and flashes instead of an interpolated moving-block render
 - [P16] No F5 camera modes; no player model in the inventory
 - [P17] Commands for testing (give / tp / gamemode / time / weather / kill / effect / enchant / xp / gamerule / difficulty / spawnpoint / clear / toggledownfall ...); fewer simulation panics (e.g. a mob entering a minecart)
-- [P18] Background FPS cap ON by default for agent-run test clients (30 fps is enough)
+- [P18 DONE D212] Background FPS cap ON by default for agent-run test clients (30 fps is enough)
 - [note, low priority] Minecart stress edge cases: mostly vanilla-like (even some of its bugginess); improve edge cases later
 - [keep] Dimension crossing is instant with no "loading terrain" screen: the user likes it, don't change it for now
 - [prepared] Friend build + hosting: `tools/scripts/package_friend.py` (refuses Mojang material), `docs/HOSTING.md`, friend README (cloud agent, merged). Gaps before hosting: mc_serve has no whitelist / kick / ban (vanilla 1.6.4 has white-list.txt, banned-players.txt, ops.txt); the binaries embed tables generated from Mojang's jar (the user's call before sharing)
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- Compute offload: Anthropic cloud routines are not worth it (user; the pilot was blocked by the environment's network policy and the sandbox has 4 cores). Proposed instead: an Oracle Cloud Always Free ARM VM (4 cores / 24 GB) or a Google Cloud $300 burst VM, driven over SSH: no Claude on the VM, just our scripts. Waiting for the user to create the account and VM
 - Client frustum geometry differs from vanilla: on the F3 screen the original shows F 895 rendered chunks, the port 805 (same C 441 / E 3378), found by D212. A direct frustum test gives 805, so the geometry (planes / projection / the render-chunk box) diverges. It can change which chunks are drawn; it matters for pixel parity in live play
 - HIGH before friend hosting: mc_serve whitelist / kick / ban / ops files like vanilla 1.6.4 (white-list.txt, banned-players.txt, banned-ips.txt, ops.txt, server.properties white-list)
 - Live play: the item-scatter pins (pin_after_notify, item branch) make drops scatter the same way every session (D204)
