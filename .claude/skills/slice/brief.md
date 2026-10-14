@@ -27,7 +27,10 @@ ticks>, `compare_estates` every tick.
 <explicit list>
 
 ## Live / scripted play checks (if any)
-Never on random generated terrain. Use a pre-built flat world (`tools/screens/build_world.py`) with fixed coordinates and facings (walk scripted paths on the built floor: walking is wanted coverage), and give every server under test the same fresh copy each run. Every chunk the client can load must be built: at least (2 x view distance + 1)^2 chunks, or a small `view-distance` plus a FLAT level.dat. No liquids or caves nearby. Each check needs a hard timeout (60-90 s), must abort when the player dies, must kill what it started in a `finally`, and must not loop on retries. A failure caused by the setup (an unreachable block, a wrong standing spot, a death) is a harness bug, not a divergence.
+These are defaults, not limits. Pick the setup the scenario needs: natural terrain, lava, mobs, death and respawn, or long walks are all fine when they are what you are testing. Then make sure the rest of the world can't interfere.
+- **Control the world.** Every server under test gets the same fresh, deterministic world each run. The default is a flat world built with `tools/screens/build_world.py`, covering everything the client can load ((2 x view distance + 1)^2 chunks, or a small `view-distance` plus a FLAT level.dat). Use a fixed seed for natural terrain. Keep hazards out unless the test is about them.
+- **Script the actions.** Use fixed coordinates, facings and walking paths, not positions found by searching. Walking is wanted coverage.
+- **Make it robust.** Give each check a hard timeout that fits it (about 60-90 s for a short interaction, longer for a long run). Kill what the check started in a `finally`. Do not retry in a loop. Detect unexpected death, stuck screens or unreachable targets and fail fast with the reason. Those are harness or setup failures, not divergences. A death you are testing is a result, not an abort.
 
 ## Files you own
 <list>; do not touch docs/.
