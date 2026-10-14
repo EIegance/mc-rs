@@ -249,9 +249,12 @@ impl World {
             match self.entity_map.get(&id).expect("entity") {
                 Entity::Item(it) => {
                     // ItemEntity.takeDamage (explosions spare only nether stars)
-                    assert!(it.stack.id != 399, "a nether star in an explosion is not ported");
+                    let star = it.stack.id == 399;
                     let Some(Entity::Item(it)) = self.entity_map.get_mut(&id) else { unreachable!() };
-                    items::small_take_damage(&mut it.base, &mut it.health, damage as f32);
+                    // (ItemEntity.takeDamage: a nether star is immune to an explosive source - before markDamaged)
+                    if !star {
+                        items::small_take_damage(&mut it.base, &mut it.health, damage as f32);
+                    }
                 }
                 Entity::XpOrb(_) => {
                     let Some(Entity::XpOrb(o)) = self.entity_map.get_mut(&id) else { unreachable!() };
@@ -289,12 +292,14 @@ impl World {
                 Entity::PathMob(_) => {
                     let who = explosion_attacker(attacker, igniter_pos);
                     let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
+                    m.living.damage_flags = crate::entity::DamageFlags::EXPLOSIVE;
                     self.pathmob_take_damage_src(&mut m, who, damage as f32, false);
                     self.entity_map.insert(id, Entity::PathMob(m));
                 }
                 Entity::Bat(_) => {
                     let who = explosion_attacker(attacker, igniter_pos);
                     let Some(Entity::Bat(mut b)) = self.entity_map.remove(&id) else { unreachable!() };
+                    b.living.damage_flags = crate::entity::DamageFlags::EXPLOSIVE;
                     Self::living_take_damage_from(self, &mut b.base, &mut b.living, damage as f32, false, false, Some(&mut b.roosting), who);
                     self.entity_map.insert(id, Entity::Bat(b));
                 }
@@ -303,13 +308,20 @@ impl World {
             }
             // (an item dropped a moment ago, whose pin by the oracle waits for the server's handling of its addition, takes the push
             // after the pin, as vanilla's order of things)
+            // ProtectionEnchantment.modifyExplosionDamage(entity, impact): blast protection on a living entity's equipment
+            let push = match self.entity_map.get(&id) {
+                Some(Entity::Player(p)) => super::protection::modify_explosion_damage(&p.inventory.armor, impact),
+                Some(Entity::PathMob(m)) => super::protection::modify_explosion_damage(&m.living.equipment, impact),
+                Some(Entity::Bat(m)) => super::protection::modify_explosion_damage(&m.living.equipment, impact),
+                _ => impact,
+            };
             if matches!(self.entity_map.get(&id), Some(Entity::Item(_))) {
-                self.add_item_velocity(id, nx * impact, ny * impact, nz * impact);
+                self.add_item_velocity(id, nx * push, ny * push, nz * push);
             } else {
                 let b = self.entity_map.get_mut(&id).expect("entity").base_mut();
-                b.velocity_x += nx * impact;
-                b.velocity_y += ny * impact;
-                b.velocity_z += nz * impact;
+                b.velocity_x += nx * push;
+                b.velocity_y += ny * push;
+                b.velocity_z += nz * push;
             }
         }
         (blocks, hurt_players)

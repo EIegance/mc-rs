@@ -67,6 +67,7 @@ mod monsters;
 mod enchanting;
 mod old_ai;
 mod combat;
+mod protection;
 mod targets;
 mod pets;
 mod horses;
@@ -562,6 +563,13 @@ pub struct World {
     pub be_list: Vec<(i32, i32, i32)>,
     /// The static `Item.random` (`new Random()`, unseeded): None until the oracle pins it.
     pub item_random: Option<JavaRandom>,
+    /// The static `EnchantmentHelper.RANDOM` (`new Random()`, unseeded; D197): drawn on every damage a living entity takes
+    /// (`modifyProtection`). None until the oracle pins it; a draw that cannot be seen (no protection enchantment worn) is
+    /// then skipped, one that can panics.
+    pub enchant_random: Option<JavaRandom>,
+    /// The display names of entities taken out of the entity map while they act (a mob in thorns armour that is being hurt;
+    /// D197): the death message and the damage records look the attacker up by id.
+    pub acting_names: Vec<(u64, &'static str)>,
     /// The flint-and-steel dispense behaviour's `ignited` and the dye behaviour's `dyed` (fields of the registry's single
     /// instances: a failure clears them for good).
     pub dispense_ignited: bool,
@@ -643,6 +651,9 @@ impl World {
     pub fn seed_unpinned(&mut self, seed: i64) {
         if self.item_random.is_none() {
             self.item_random = Some(JavaRandom::new(seed ^ 0x0005_DEEC_E66D));
+        }
+        if self.enchant_random.is_none() {
+            self.enchant_random = Some(JavaRandom::new(seed ^ 0x0005_DEEC_E66D ^ 0xE4C4));
         }
         self.live_seed = Some(seed);
         // the static Random behind Collections.shuffle(list) (the villagers' offers): clock-seeded in vanilla
@@ -766,6 +777,8 @@ impl World {
             ignore_furnace_removal: false,
             be_list: Vec::new(),
             item_random: None,
+            enchant_random: None,
+            acting_names: Vec::new(),
             dispense_ignited: true,
             pending_ambient: Vec::new(),
             pending_rocket_items: Vec::new(),

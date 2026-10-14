@@ -431,6 +431,7 @@ impl World {
                 self.dragon_damage(c, d, Some(at), amount);
             }
             DragonDamage::Explosion => {
+                c.living.damage_flags = crate::entity::DamageFlags::EXPLOSIVE;
                 self.dragon_damage(c, d, None, amount);
             }
             DragonDamage::Other => {}

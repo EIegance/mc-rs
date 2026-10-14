@@ -69,7 +69,7 @@ fn sword_damage(id: i32) -> Option<f32> {
 }
 
 /// `ArmorItem.protection` (the tier's damage reduction of the piece).
-fn armor_protection(id: i32) -> Option<i32> {
+pub(super) fn armor_protection(id: i32) -> Option<i32> {
     if !(298..=317).contains(&id) {
         return None;
     }
@@ -117,7 +117,7 @@ pub(super) fn add_random_enchantment(random: &mc_jvm::JavaRandom, stack: &mut It
 
 /// The `ench` entries of a stack as (id, level), in list order (`ItemStack.getEnchantments`; `getShort` of a missing key
 /// is 0).
-fn ench_entries(stack: Option<&ItemStack>) -> Vec<(i32, i32)> {
+pub(super) fn ench_entries(stack: Option<&ItemStack>) -> Vec<(i32, i32)> {
     let Some(Nbt::List(l)) = stack.and_then(|s| s.nbt.as_ref()).and_then(|t| t.get("ench")) else { return Vec::new() };
     l.elements
         .iter()

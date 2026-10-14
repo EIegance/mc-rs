@@ -189,6 +189,8 @@ impl World {
         }
         let (bx, bz) = (floor_d(c.base.x), floor_d(c.base.z));
         if self.get_biome(bx, bz).temperature > 1.0f32 {
+            // (DamageSource.ON_FIRE)
+            c.living.damage_flags = crate::entity::DamageFlags::FIRE;
             Self::living_take_damage(self, &mut c.base, &mut c.living, 1.0, true, false, None);
         }
         for i in 0..4 {

@@ -494,13 +494,13 @@ impl World {
         let ticks = seconds * 20;
         match self.entity_map.get_mut(&id) {
             Some(Entity::Player(p)) => {
-                assert!(p.inventory.armor.iter().all(|s| super::monsters::ench_level(s.as_ref(), 1) == 0), "fire protection armour is not ported");
+                let ticks = super::protection::modify_on_fire_timer(&p.inventory.armor, ticks);
                 if p.base.on_fire_timer < ticks {
                     p.base.on_fire_timer = ticks;
                 }
             }
             Some(Entity::PathMob(m)) => {
-                assert!(m.living.equipment.iter().all(|s| super::monsters::ench_level(s.as_ref(), 1) == 0), "fire protection armour is not ported");
+                let ticks = super::protection::modify_on_fire_timer(&m.living.equipment, ticks);
                 if m.base.on_fire_timer < ticks {
                     m.base.on_fire_timer = ticks;
                 }
@@ -536,6 +536,8 @@ impl World {
             }
             Some(Entity::PathMob(_)) => {
                 let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&hid) else { unreachable!() };
+                // DamageSource.fireball: a fire and projectile source (the protection enchantments read both)
+                m.living.damage_flags = crate::entity::DamageFlags { fire: true, projectile: true, ..Default::default() };
                 let hit = if m.kind == MobKind::Ghast && attacker.player {
                     // GhastEntity.takeDamage: "fireball" from a player: super.takeDamage(source, 1000), the achievement
                     let _ = self.pathmob_take_damage(&mut m, attacker, 1000.0f32);

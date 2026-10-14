@@ -253,6 +253,7 @@ impl World {
             } else {
                 // 1 damage (ON_FIRE, bypasses armor) every 20 ticks
                 if e.on_fire_timer % 20 == 0 {
+                    l.damage_flags = crate::entity::DamageFlags::FIRE;
                     Self::living_take_damage(self, e, l, 1.0, true, false, roosting.as_deref_mut());
                 }
                 e.on_fire_timer -= 1;
@@ -261,15 +262,18 @@ impl World {
         if self.is_in_lava(e) {
             // takeLavaDamage (unless fire-immune): LAVA 4 (armor applies), on fire for 15 seconds; the fall halves
             if !e.immune_to_fire {
+                l.damage_flags = crate::entity::DamageFlags::FIRE;
                 Self::living_take_damage(self, e, l, 4.0, false, false, roosting.as_deref_mut());
-                if e.on_fire_timer < 300 {
-                    e.on_fire_timer = 300;
+                let ticks = super::protection::modify_on_fire_timer(&l.equipment, 300);
+                if e.on_fire_timer < ticks {
+                    e.on_fire_timer = ticks;
                 }
             }
             e.fall_distance *= 0.5f32;
         }
         if e.y < -64.0 {
             // voidTick: OUT_OF_WORLD 4 (bypasses armor)
+            l.damage_flags = crate::entity::DamageFlags::OUT_OF_WORLD;
             Self::living_take_damage(self, e, l, 4.0, true, false, roosting.as_deref_mut());
         }
         e.set_fire_flag(e.on_fire_timer > 0);
@@ -401,6 +405,8 @@ impl World {
     /// towards it; on death the kill is the player's (`takeKillScore`: the mobs-killed stat; `onKill`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn living_take_damage_from(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, mut amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>, attacker: Option<Attacker>) -> bool {
+        // (the kind of the source, set by the caller for this call only)
+        let flags = std::mem::take(&mut l.damage_flags);
         if l.dragon.is_some() {
             // EnderDragonEntity.takeDamage(source, amount) is false (damageDragon calls LivingEntity's with the state out)
             return false;
@@ -441,14 +447,14 @@ impl World {
                 return false;
             }
             let d = amount - l.last_damage_taken;
-            Self::living_apply_damage(l, d, bypasses_armor, attacker.is_some_and(|a| a.id == e.id));
+            Self::living_apply_damage(w, l, flags, d, bypasses_armor, attacker.is_some_and(|a| a.id == e.id));
             l.last_damage_taken = amount;
             fresh = false;
         } else {
             l.last_damage_taken = amount;
             l.prev_health = l.health;
             l.invulnerable_timer = 20;
-            Self::living_apply_damage(l, amount, bypasses_armor, attacker.is_some_and(|a| a.id == e.id));
+            Self::living_apply_damage(w, l, flags, amount, bypasses_armor, attacker.is_some_and(|a| a.id == e.id));
             l.damaged_timer = 10;
             l.damaged_time = 10;
         }
@@ -648,6 +654,7 @@ impl World {
             if l.sends_sounds {
                 self.living_sound(e, if d > 4 { "damage.fallbig" } else { "damage.fallsmall" }, 1.0f32, 1.0f32);
             }
+            l.damage_flags = crate::entity::DamageFlags::FALL;
             Self::living_take_damage(self, e, l, d as f32, true, false, None);
             // the landing block's step sound (half volume, 0.75 pitch)
             let id = self.get_block(floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
@@ -666,18 +673,18 @@ impl World {
         }
     }
 
-    /// `LivingEntity.applyDamage`: armor (bypassed), no effects; enchantment protection 0 (its static Random's
-    /// `nextInt(1)` is drawn - unobservable, not modelled); absorption first, then health (clamped).
-    fn living_apply_damage(l: &mut LivingBase, mut damage: f32, bypasses_armor: bool, from_self: bool) {
+    /// `LivingEntity.applyDamage`: armor (bypassed), resistance (a mob has none here), the enchantment protection of the
+    /// equipment (D197: the static Random is drawn for every damage above 0); absorption first, then health (clamped).
+    fn living_apply_damage(w: &mut World, l: &mut LivingBase, flags: crate::entity::DamageFlags, mut damage: f32, bypasses_armor: bool, from_self: bool) {
         if !bypasses_armor {
             // getDamageAfterArmor: (25 - armor) / 25 (no armor items to damage)
-            let f = damage * (25 - l.armor) as f32;
+            let f = damage * (25 - super::protection::mob_armor_protection(l)) as f32;
             damage = f / 25.0f32;
         }
         if damage <= 0.0 {
             damage = 0.0;
         } else {
-            // modifyProtection: no armor, 0
+            damage = w.damage_after_protection(&l.equipment, flags, damage);
         }
         // WitchEntity.getDamageAfterEffectsAndEnchantments: its own damage is 0, magic damage 0.15 times
         let magic = std::mem::take(&mut l.damage_magic);
@@ -1191,7 +1198,8 @@ impl World {
                 }
             }
         }
-        let (damage, fizz) = self.move_tail(e, l.in_water);
+        let fire_protection = if l.hazard_ops.is_some() { l.fire_protection } else { super::protection::highest_level(&l.equipment, 1) };
+        let (damage, fizz) = self.move_tail(e, l.in_water, fire_protection);
         // cactus (CACTUS) and fire (IN_FIRE): armor applies
         if let Some(ops) = l.hazard_ops.as_mut() {
             // a player: the damage is taken by the player code (`player_drain_hazards`), in order
@@ -1208,6 +1216,9 @@ impl World {
                 // portal and its next base tick would change its dimension (not ported: see `living_base_tick`)
                 e.on_portal_collision(l.last_x, l.last_z);
                 continue;
+            }
+            if op == crate::entity::HazardOp::Fire {
+                l.damage_flags = crate::entity::DamageFlags::FIRE;
             }
             Self::living_take_damage(self, e, l, 1.0, false, false, None);
         }
