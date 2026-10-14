@@ -1,0 +1,10 @@
+# D211: natural terrain (seed 3) at a pocket under a rock shelf that the port's start state leaves unlit (16 dark cells at 226,66,226)
+seed=3
+x=229.5
+y=68.62
+z=230.5
+yaw=142
+pitch=25
+time=6000
+weather=clear
+wait=200
