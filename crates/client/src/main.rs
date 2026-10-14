@@ -11,6 +11,7 @@
 
 mod animal_models;
 mod atlas;
+mod bg_fps;
 mod block_render_table;
 mod block_entity_render;
 mod block_renderer;
@@ -392,6 +393,8 @@ struct App {
     frames: u32,
     /// `Display.sync`: when the last frame ended.
     last_sync: Option<std::time::Instant>,
+    /// `MC_BG_FPS` / `--bg-fps`: the background frame cap (not vanilla, off by default; `bg_fps`).
+    bg: bg_fps::BgFps,
 }
 
 pub fn clock_seed() -> i64 {
@@ -1148,7 +1151,22 @@ impl App {
     }
 
     /// `runGameLoop`: advance the timer, run the ticks, render (`GameRenderer.render`), swap.
+    /// The background frame cap's pace for this frame (`Full` when it is off, without asking the window).
+    fn pace(&self) -> bg_fps::Pace {
+        if !self.bg.enabled() {
+            return bg_fps::Pace::Full;
+        }
+        let Some(g) = self.gl.as_ref() else { return bg_fps::Pace::Full };
+        let pace = self.bg.pace(g.window.has_focus(), g.window.is_minimized().unwrap_or(false));
+        // a scripted run's `shot:` step draws its frame
+        if pace == bg_fps::Pace::Hidden && self.script_shot.is_some() {
+            return bg_fps::Pace::Full;
+        }
+        pace
+    }
+
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        let pace = self.pace();
         let ticks = {
             let ctx = self.ctx.as_mut().unwrap();
             ctx.timer.advance();
@@ -1159,6 +1177,18 @@ impl App {
                 self.tick(event_loop);
             }
         });
+        frame_log::count("#ticks", ticks.max(0) as u64);
+        if pace == bg_fps::Pace::Hidden {
+            // minimized with the background cap: the ticks ran, no frame is drawn
+            frame_log::count("#hidden", 1);
+            if let Some(a) = self.ctx.as_mut().unwrap().pending.take() {
+                self.handle(a, event_loop);
+            }
+            frame_log::end_frame();
+            self.bg.wait_hidden();
+            return;
+        }
+        self.bg.drew();
         let (sw, sh, sw_f, sh_f) = self.scaled_size();
         let ctx = self.ctx.as_mut().unwrap();
         let partial = ctx.timer.partial_tick;
@@ -1246,25 +1276,28 @@ impl App {
         frame_log::span("swap", || {
             let _ = g.surface.swap_buffers(&g.context);
         });
-        self.sync_frame_rate();
+        self.sync_frame_rate(pace);
         frame_log::end_frame();
     }
 
     /// `Minecraft.runGameLoop`'s `Display.sync(GameRenderer.getTargetFrameRate(max))` when `getMaxFramerate() > 0`
     /// (the title screen: 2, i.e. 35 frames per second): waits until a frame's time has passed since the last one.
-    fn sync_frame_rate(&mut self) {
+    /// With the background cap (`pace` `Cap`), the target is lowered to the cap; `Full` is the vanilla sync.
+    fn sync_frame_rate(&mut self, pace: bg_fps::Pace) {
         let title = self.stack.last().is_some_and(|s| s.is_title());
         let max = if title { 2 } else { self.ctx.as_ref().map_or(0, |c| c.options.fps_limit) };
-        if max <= 0 {
+        // GameRenderer.getTargetFrameRate: 200, 120 for 1 (balanced), 35 for 2 (power saver)
+        let vanilla = match max {
+            m if m <= 0 => None,
+            1 => Some(120),
+            2 => Some(35),
+            _ => Some(200),
+        };
+        let Some(fps) = bg_fps::BgFps::target_fps(pace, vanilla) else {
             self.last_sync = None;
             return;
-        }
-        // GameRenderer.getTargetFrameRate: 200, 120 for 1 (balanced), 35 for 2 (power saver)
-        let fps = match max {
-            1 => 120,
-            2 => 35,
-            _ => 200,
         };
+        let fps = fps as u64;
         let frame = std::time::Duration::from_nanos(1_000_000_000 / fps);
         let now = std::time::Instant::now();
         if let Some(last) = self.last_sync {
@@ -1608,7 +1641,12 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // minimized with the background cap: the loop runs the ticks itself (a minimized window may get no redraws)
+        if self.pace() == bg_fps::Pace::Hidden {
+            self.frame(event_loop);
+            return;
+        }
         if let Some(g) = self.gl.as_ref() {
             g.window.request_redraw();
         }
@@ -1634,6 +1672,9 @@ fn main() {
     let game_dir = arg("--gameDir").map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let game_dir_for_scene = game_dir.clone();
     let event_loop = EventLoop::new().unwrap_or_else(|e| fatal(&e.to_string()));
+    // the screenshot oracle and scene runs always render every frame
+    let oracle = arg("--screenshot").is_some() || arg("--scene").is_some();
+    let bg = bg_fps::BgFps::new(arg("--bg-fps").as_deref(), std::env::var("MC_BG_FPS").ok().as_deref(), oracle);
     let setup = skins::Setup {
         name: arg("--username").unwrap_or_else(|| "Player".into()),
         skin: arg("--skin").map(PathBuf::from),
@@ -1674,6 +1715,7 @@ fn main() {
         fixed_mouse: false,
         frames: 0,
         last_sync: None,
+        bg,
     };
     if let Some((x, y)) = arg("--mouse").and_then(|m| m.split_once(',').map(|(a, b)| (a.parse::<i32>(), b.parse::<i32>()))) {
         if let (Ok(x), Ok(y)) = (x, y) {

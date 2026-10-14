@@ -103,3 +103,23 @@ Command-line flags:
   opens its screen (for screenshots of the container screens).
 - `--no-tips` hides the controls tip in the top left (for screenshots).
 - `--mouse X,Y` keeps the cursor at window pixel X,Y (for screenshots of hover states).
+
+## Background frame cap (not vanilla; off by default)
+
+For running many clients in the background (test clients, a world left open) without them using the machine:
+
+- `MC_BG_FPS=N` (or `--bg-fps N`; N from 1 to 60, 0 = off) caps the frame rate at N while the window is
+  **unfocused**, and draws **no frames** while it is **minimized**. Focus the window and it is back to the vanilla
+  frame rate at once (the next frame comes within 1/N s).
+- The game tick is untouched: the timer still runs 20 ticks a second (at most 10 per frame, as vanilla's `Timer`),
+  so a hidden client keeps ticking its world, sending and receiving packets and running its script. Only the number of
+  frames drawn changes, never what a frame draws.
+- `--screenshot` and `--scene` runs (the screenshot oracle) ignore it and render every frame; a scripted run's
+  `shot:` step always draws its frame.
+- Launcher: on the Play tab with the Rust port build, tick **Background FPS cap** and set the frames per second
+  (15 by default). The launcher passes it as `MC_BG_FPS` (0 when off, so its own environment never leaks in).
+- Measured (PERF.md 10.4), a sandbox world: minimized 0 frames instead of ~90 a second, unfocused 14 instead of ~49,
+  20 ticks a second throughout; the process used 1.8 s of CPU in 15 s unfocused instead of 11.5 s.
+
+This is the idea of the Dynamic FPS mod (MIT) for modern Minecraft; vanilla 1.6.4 renders as fast as it can (or at
+the options' frame limit) whether the window is focused or not.

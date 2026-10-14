@@ -268,6 +268,22 @@ impl eframe::App for App {
             });
             ui.checkbox(&mut self.settings.join_local_server, "Join the local server when playing");
             if self.settings.build == Build::Rust {
+                ui.horizontal(|ui| {
+                    let mut on = self.settings.background_fps > 0;
+                    let r = ui.checkbox(&mut on, "Background FPS cap");
+                    r.on_hover_text(
+                        "Not vanilla: while the Rust client's window is unfocused it draws at most this many frames a                          second, and none while minimized. The game still ticks 20 times a second.",
+                    );
+                    if on && self.settings.background_fps == 0 {
+                        self.settings.background_fps = 15;
+                    } else if !on {
+                        self.settings.background_fps = 0;
+                    }
+                    // (shown only when on: the range would clamp 0 = off up to 1)
+                    if on {
+                        ui.add(egui::DragValue::new(&mut self.settings.background_fps).range(1..=60).suffix(" fps"));
+                    }
+                });
                 ui.weak("The Rust port shows the profile's skin and cape, and the selected texture pack.");
             } else {
                 ui.weak("Java builds show the texture pack only; skins and capes need Mojang's skin server.");

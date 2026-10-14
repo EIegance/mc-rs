@@ -187,6 +187,8 @@ impl Layout {
             if let Some(folder) = open {
                 cmd.args(["--open", folder]);
             }
+            // always set, so a cap in the launcher's own environment does not leak into an instance set to off
+            cmd.env("MC_BG_FPS", settings.background_fps.min(60).to_string());
             return Ok(cmd);
         }
         let pack_name = match &settings.texture_pack {
@@ -337,6 +339,9 @@ pub struct Settings {
     pub profile: String,
     /// The texture pack's file name in the launcher's `resourcepacks/`, or none (the default textures).
     pub texture_pack: Option<String>,
+    /// The Rust client's background frame cap (`MC_BG_FPS`): frames per second while its window is unfocused, none
+    /// while minimized; 0 = off (vanilla). Not vanilla behaviour, a convenience for running clients in the background.
+    pub background_fps: u32,
 }
 
 impl Default for Settings {
@@ -349,6 +354,7 @@ impl Default for Settings {
             join_local_server: false,
             profile: "Player".into(),
             texture_pack: None,
+            background_fps: 0,
         }
     }
 }
@@ -432,6 +438,30 @@ mod tests {
         assert!(rules_allow(&serde_json::Value::Null));
         assert!(!rules_allow(&osx_only));
         assert!(rules_allow(&not_old_osx));
+    }
+
+    #[test]
+    fn background_fps_defaults_to_off() {
+        // a launcher.json from before the setting loads with the cap off
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve","memory_mb":2048}"#).unwrap();
+        assert_eq!(old.background_fps, 0);
+        assert_eq!(Settings::default().background_fps, 0);
+    }
+
+    /// The Rust client gets the cap as `MC_BG_FPS`, also when it is off (0), so the launcher's own environment never
+    /// leaks into an instance. Skipped when `mc-client.exe` is not built.
+    #[test]
+    fn the_rust_client_gets_the_background_cap() {
+        let Ok(layout) = Layout::discover() else { return };
+        if layout.rust_client().is_err() {
+            return;
+        }
+        for (fps, want) in [(0, "0"), (15, "15"), (99, "60")] {
+            let settings = Settings { background_fps: fps, ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            let env: Vec<_> = cmd.get_envs().filter(|(k, _)| *k == "MC_BG_FPS").map(|(_, v)| v.map(|v| v.to_owned())).collect();
+            assert_eq!(env, vec![Some(std::ffi::OsString::from(want))]);
+        }
     }
 
     /// Starts the named dedicated server through the same code the Start/Stop buttons use.
