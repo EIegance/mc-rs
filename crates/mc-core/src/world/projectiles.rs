@@ -548,10 +548,15 @@ impl World {
             a.critical = false;
             if a.block != 0 {
                 assert!(
-                    !matches!(a.block, 70 | 72 | 147 | 148 | 132 | 143 | 28 | 90 | 119 | 46 | 30),
+                    !matches!(a.block, 70 | 72 | 147 | 148 | 132 | 143 | 28 | 90 | 119 | 30),
                     "an arrow hitting block {} (onEntityCollision) is not ported",
                     a.block
                 );
+                // TntBlock.onEntityCollision: a burning arrow primes it (the shooter, a living entity, is the igniter) and the block goes
+                if a.block == 46 && (a.base.on_fire_timer > 0 || a.base.fire_flag) {
+                    let igniter = a.shooter.filter(|s| matches!(self.entity_map.get(s), Some(Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_))));
+                    self.light_tnt_block_by(a.block_x, a.block_y, a.block_z, igniter);
+                }
             }
         }
         a.base.x += a.base.velocity_x;

@@ -58,7 +58,13 @@ impl World {
         } else {
             b.in_water = false;
         }
-        assert!(b.base.on_fire_timer <= 0, "a burning boat is not ported");
+        // Entity.baseTick: a burning boat (a boat is never fire-immune) takes `takeDamage(ON_FIRE, 1)` once a second
+        if b.base.on_fire_timer > 0 {
+            if b.base.on_fire_timer % 20 == 0 {
+                self.boat_take_damage(b, 1.0f32, None);
+            }
+            b.base.on_fire_timer -= 1;
+        }
         assert!(!self.is_in_lava(&b.base), "a boat in lava is not ported");
         if b.base.y < -64.0 {
             b.base.removed = true;
