@@ -243,7 +243,7 @@ impl World {
             MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Creeper | MobKind::Blaze | MobKind::Enderman => {
                 if m.kind == MobKind::Enderman {
                     // EndermanEntity.takeDamage: setAngry(true); an EntityDamageSource with a player attacker: attackedByPlayer
-                    m.ender.angry = true;
+                    m.living.set_ender_angry(true);
                     if attacker.is_some_and(|a| a.player) {
                         m.ender.attacked_by_player = true;
                     }

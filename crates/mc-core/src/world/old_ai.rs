@@ -118,7 +118,7 @@ impl World {
                     ender.ticks_since_creepy_sound += 1;
                     if t == 5 {
                         ender.ticks_since_creepy_sound = 0;
-                        ender.angry = true;
+                        l.set_ender_angry(true);
                         return Some(p);
                     }
                 } else {
@@ -513,7 +513,7 @@ impl World {
             l.in_water || w.is_raining_at(floor_d(e.x), floor_d(e.y), floor_d(e.z)) || w.is_raining_at(floor_d(e.x), floor_d(e.y + e.height as f64), floor_d(e.z))
         };
         if in_water_or_rain(self, e, l) {
-            self.enderman_take_drowning(e, l, m, s);
+            self.enderman_take_drowning(e, l, m);
         }
         if s.last_target != m.walk_target {
             // the attacking speed boost (operation 0, 6.2F) follows the target
@@ -562,19 +562,19 @@ impl World {
                 && l.random.next_float() * 30.0f32 < (b - 0.4f32) * 2.0f32
             {
                 m.walk_target = None;
-                s.angry = false;
+                l.set_ender_angry(false);
                 s.attacked_by_player = false;
                 self.enderman_teleport(e, l);
             }
         }
         if in_water_or_rain(self, e, l) || e.on_fire_timer > 0 {
             m.walk_target = None;
-            s.angry = false;
+            l.set_ender_angry(false);
             s.attacked_by_player = false;
             self.enderman_teleport(e, l);
         }
-        if s.angry && !s.attacked_by_player && l.random.next_int_bounded(100) == 0 {
-            s.angry = false;
+        if l.ender_angry && !s.attacked_by_player && l.random.next_int_bounded(100) == 0 {
+            l.set_ender_angry(false);
         }
         l.jumping = false;
         if let Some(t) = m.walk_target {
@@ -602,7 +602,7 @@ impl World {
                     s.target_far_away_ticks = 0;
                 }
             } else {
-                s.angry = false;
+                l.set_ender_angry(false);
                 s.target_far_away_ticks = 0;
             }
         }
@@ -610,8 +610,8 @@ impl World {
 
     /// `takeDamage(DamageSource.DROWN, 1.0F)` of an enderman: `setAngry(true)`, then `MonsterEntity.takeDamage` (a hit
     /// clears the walk target: the source has no attacker).
-    fn enderman_take_drowning(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, s: &mut EnderState) {
-        s.angry = true;
+    fn enderman_take_drowning(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase) {
+        l.set_ender_angry(true);
         if Self::living_take_damage(self, e, l, 1.0, true, true, None) {
             m.walk_target = None;
         }

@@ -386,6 +386,10 @@ impl World {
             // EnderDragonEntity.takeDamage(source, amount) is false (damageDragon calls LivingEntity's with the state out)
             return false;
         }
+        if l.is_enderman {
+            // EndermanEntity.takeDamage: setAngry(true) first, whatever the source (a fall, fire, the drowning in rain)
+            l.set_ender_angry(true);
+        }
         if l.is_ocelot {
             // OcelotEntity.takeDamage: sitGoal.setEnabledWithOwner(false)
             l.sit_enabled = false;
@@ -1518,7 +1522,7 @@ impl World {
             MobKind::Silverfish => ("mob.silverfish.say", 1.0f32),
             MobKind::Witch => ("mob.witch.idle", 1.0f32),
             MobKind::Ocelot => (Self::ocelot_ambient_sound(c), 0.4f32),
-            MobKind::Enderman => (if c.ender.angry { "mob.endermen.scream" } else { "mob.endermen.idle" }, 1.0f32),
+            MobKind::Enderman => (if c.living.ender_angry { "mob.endermen.scream" } else { "mob.endermen.idle" }, 1.0f32),
             MobKind::Villager => (if c.vil.customer.is_some() { "mob.villager.haggle" } else { "mob.villager.idle" }, 1.0f32),
             // GolemEntity.getAmbientSound: the string "none"
             MobKind::IronGolem | MobKind::SnowGolem => ("none", 1.0f32),
@@ -1610,6 +1614,7 @@ impl World {
         }
         if kind == MobKind::Enderman {
             base.step_height = 1.0;
+            living.is_enderman = true;
         }
         if kind == MobKind::Squid {
             living.ai_enabled = false;

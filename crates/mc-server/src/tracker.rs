@@ -323,7 +323,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::Slime | K::MagmaCube => v.push((16, Byte(c.slime.size as i8))),
                 K::Ghast => v.push((16, Byte(c.ghast.charging))),
                 K::Blaze => v.push((16, Byte(c.blaze.fire_active as i8))),
-                K::Enderman => v.extend([(16, Byte(c.ender.carried_block as i8)), (17, Byte(c.ender.carried_meta as i8)), (18, Byte(c.ender.angry as i8))]),
+                K::Enderman => v.extend([(16, Byte(c.ender.carried_block as i8)), (17, Byte(c.ender.carried_meta as i8)), (18, Byte(c.living.ender_angry as i8))]),
             }
         }
         Entity::Crystal(c) => {
@@ -509,6 +509,8 @@ pub struct Tracked {
     item_version: u32,
     /// A wolf's flags version the synced entry has seen.
     tame_version: u32,
+    /// An enderman's `angry` version the synced entry has seen.
+    ender_version: u32,
     /// The attributes changed since the last packet (name, base): `getTracked()`.
     tracked_attrs: Vec<(&'static str, f64)>,
 }
@@ -907,6 +909,10 @@ impl Net {
             Entity::PathMob(m) => m.tame.flags_version,
             _ => 0,
         };
+        let ender_version = match e {
+            Entity::PathMob(m) => m.living.ender_angry_version,
+            _ => 0,
+        };
         // FireworksEntity.registerSyncedData: add(8, 5) (the item); the constructor updates it when the stack has a tag
         if let Entity::Firework(f) = e {
             synced.add(8, 5);
@@ -968,6 +974,7 @@ impl Net {
             synced,
             item_version,
             tame_version,
+            ender_version,
             tracked_attrs,
         };
         self.entity_map.entities.insert(nid, Some(t));
@@ -1328,6 +1335,11 @@ impl Net {
                 if m.tame.flags_version != t.tame_version {
                     t.tame_version = m.tame.flags_version;
                     t.synced.mark_dirty(16);
+                }
+                // EndermanEntity.setAngry: angry and calm again since the last look (a drowning hit, then the water)
+                if m.living.ender_angry_version != t.ender_version {
+                    t.ender_version = m.living.ender_angry_version;
+                    t.synced.mark_dirty(18);
                 }
             }
             if let Entity::Hanging(h) = e {

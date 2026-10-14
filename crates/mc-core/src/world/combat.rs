@@ -75,7 +75,7 @@ impl World {
                 Entity::PathMob(m) => {
                     if m.kind == MobKind::Enderman {
                         // EndermanEntity.takeDamage: angry, and a player's hit makes it stay so
-                        m.ender.angry = true;
+                        m.living.set_ender_angry(true);
                         m.ender.attacked_by_player = true;
                     }
                     if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Enderman | MobKind::Blaze) {
