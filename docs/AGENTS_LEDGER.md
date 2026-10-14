@@ -43,7 +43,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D196 farmland / beds / beacon / named / thorns / containers | verified + pushed (c70d3f7) |
 | D195 client multiplayer gaps | verified + pushed (a37722c) |
 | D198 performance round 3 (+ ChunkLookup soundness fix) | verified + pushed (a396ae5) |
-| D192 part 3 soak: 300000 ticks identical, streaming, 0.13 GB | merged, unverified |
+| D192 part 3 soak: 300000 ticks identical, streaming, 0.13 GB | verified + pushed (e06054e) |
 
 ## Follow-ups promised to the user
 - Offer the user an easy-to-read breakdown of performance rounds 2 + 3 (PERF.md sections 8 and 9)
