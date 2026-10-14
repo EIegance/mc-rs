@@ -648,11 +648,13 @@ impl Game {
         self.last_walk_distance = b.base.walk_distance;
         swap_inventory(&self.player, b);
         let walk = &mut self.walk;
+        super::third_person::pose_before(b);
         let result = catch_unwind(AssertUnwindSafe(|| {
             let keys = if b.living.health <= 0.0 { WalkKeys::default() } else { *keys };
             walk.tick(w, b, &keys);
         }));
         swap_inventory(&self.player, b);
+        super::third_person::pose_after(b);
         // (the client's health is the server's: LocalClientPlayerEntity.heal / takeDamage do nothing)
         b.food_level = r.vitals.1;
         b.saturation = r.vitals.2;

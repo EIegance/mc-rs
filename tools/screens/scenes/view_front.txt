@@ -1,0 +1,14 @@
+# D214: F5 twice, the view in front of the player looking back (options.perspective 2)
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=15
+time=6000
+weather=clear
+wait=200
+view=2
+e1=pig 15.0 4 -2.0 yaw=20
+e2=zombie 18.0 4 -2.5 yaw=340

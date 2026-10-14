@@ -42,6 +42,7 @@ pub mod remote;
 mod particles_demo;
 mod scenes;
 mod sleep;
+pub mod third_person;
 mod usage;
 mod vehicles;
 
@@ -194,6 +195,12 @@ pub struct Game {
     pub show_tips: bool,
     /// `options.hideGui` (a scene capture): no HUD, no block outline.
     pub hide_gui: bool,
+    /// `options.perspective` (F5): 0 first person, 1 behind the player, 2 in front of it (D214).
+    pub perspective: i32,
+    /// `Camera.x / y / z` of a third person view (the camera's offset from the eye), as the last frame's setup left it.
+    camera_offset: Cell<(f64, f64, f64)>,
+    /// A viewed scene's chunks as a world, for the third person camera's rays (made when first needed).
+    scene_rays: Option<Box<World>>,
     /// The entities of a viewed scene (D170): frozen, drawn by `render_entities`.
     scene_entities: Vec<mc_core::entity::Entity>,
     /// A scene with the GUI displayed for the entities' name tags only (`Minecraft.isDisplayGui()`; the HUD stays off).
@@ -401,6 +408,9 @@ impl Game {
             mob_line: Vec::new(),
             show_tips: true,
             hide_gui: false,
+            perspective: 0,
+            camera_offset: Cell::new((0.0, 0.0, 0.0)),
+            scene_rays: None,
             scene_entities: Vec::new(),
             scene_name_tags: false,
             fov_scale: 1.0,
@@ -1015,8 +1025,10 @@ impl Game {
         swap_inventory(&self.player, b);
         let walk = &mut self.walk;
         self.last_walk_distance = b.base.walk_distance;
+        third_person::pose_before(b);
         let result = catch_unwind(AssertUnwindSafe(|| survival::tick_body(w, b, walk, keys)));
         swap_inventory(&self.player, b);
+        third_person::pose_after(b);
         if let Err(e) = result {
             let t = panic_text(e);
             self.say(format!("Not ported: {t}"));
@@ -3104,7 +3116,9 @@ impl Game {
                 gl::Rotatef(-t, 0.0, 1.0, 1.0);
             }
         }
-        self.transform_camera();
+        let third = (self.perspective > 0 && !self.sleeping()).then(|| self.third_person_distance(cam));
+        self.transform_camera(third);
+        self.camera_offset.set(third.map_or((0.0, 0.0, 0.0), |d| self.third_person_offset(d)));
         if ctx.options.view_distance < 2 {
             self.setup_fog(ctx, -1, cam);
             self.sky_renderer.render_sky(ctx, &env, self.pos.1, partial);
@@ -3279,7 +3293,7 @@ impl Game {
     /// `GameRenderer`'s particle passes: the lit layer, then the others (`renderLit`, `render`), with the camera's
     /// billboard vectors and the light of each cell (a cell whose chunk is not loaded has none).
     fn render_particles(&mut self, ctx: &mut Ctx, cam: (f64, f64, f64), partial: f32) {
-        let view = crate::particles::fx::ViewVectors::from_angles(self.yaw, self.pitch);
+        let view = crate::particles::fx::ViewVectors::from_angles(self.yaw, self.pitch, self.perspective == 2);
         let dimension = self.world.as_ref().map_or(self.sky.dimension, |w| w.dimension);
         let table = crate::sky::brightness_table(dimension);
         let atlas = self.atlas.clone();
@@ -3460,6 +3474,8 @@ impl Game {
     /// `Camera.getLiquidInside`: the block the camera is in, when a liquid (the block above it when the eye is over
     /// the liquid's surface).
     fn liquid_inside(&self, cam: (f64, f64, f64)) -> i32 {
+        let o = self.camera_offset.get();
+        let cam = (cam.0 + o.0, cam.1 + o.1, cam.2 + o.2);
         let (x, y, z) = (cam.0.floor() as i32, cam.1.floor() as i32, cam.2.floor() as i32);
         let at = |x: i32, y: i32, z: i32| -> (i32, i32) {
             if !(0..256).contains(&y) {
@@ -3598,7 +3614,7 @@ impl Game {
         let view = crate::entity_render::View {
             cam,
             partial,
-            yaw: self.yaw,
+            yaw: self.billboard_yaw(),
             pitch: self.pitch,
             fancy: ctx.options.fancy_graphics,
             light: &light,
@@ -3617,6 +3633,13 @@ impl Game {
         let Some(w) = self.world.as_ref() else {
             // a viewed scene: its frozen entities
             crate::entity_render::begin();
+            // a `view=` scene: the camera's own player (the first entity of the world's list), drawn from the third person views
+            if self.perspective != 0 && self.scene_hand.is_none_or(|h| h.sleep.is_none()) {
+                let e = crate::scene_entities::own_player((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch));
+                crate::entity_render::set_camera_entity(true);
+                crate::entity_render::render_entity(ctx, &e, &view);
+                crate::entity_render::set_camera_entity(false);
+            }
             static DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             let dump = std::env::var_os("MC_SCENE_DUMP").is_some() && !DUMPED.swap(true, std::sync::atomic::Ordering::Relaxed);
             for e in &self.scene_entities {
@@ -3679,7 +3702,7 @@ impl Game {
             crate::entity_render::render_entity(ctx, e, &view);
         }
         // `WorldRenderer.renderEntities`: the camera's own entity is drawn when it sleeps (the body, with the sandbox's inventory)
-        if let Some(b) = self.body.as_ref().filter(|b| b.living.sleeping) {
+        if let Some(b) = self.body.as_ref().filter(|_| self.body_visible()) {
             let mut copy = b.clone();
             copy.inventory = self.player.borrow().inv.clone();
             let e = Entity::Player(copy);

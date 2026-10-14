@@ -1,0 +1,14 @@
+# D214: F5, the view behind the player (options.perspective 1): the camera's own player drawn, steve skin
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=15
+time=6000
+weather=clear
+wait=200
+view=1
+e1=pig 15.0 4 6.0 yaw=200
+e2=zombie 18.0 4 6.5 yaw=160

@@ -175,6 +175,8 @@ pub struct SceneSpec {
     /// `mb<N>=x y z movedBlock movedMetadata facing extending source worldMetadata progress lastProgress` (D214): a block a piston is
     /// moving, put into the loaded chunks (the oracle makes it on its client world and pins the progress).
     pub moving: Vec<SceneMoving>,
+    /// `view=<N>` (D214): `options.perspective`, 1 behind the camera's player, 2 in front of it (the player is drawn).
+    pub view: i32,
 }
 
 /// One `mb<N>` line of a scene.

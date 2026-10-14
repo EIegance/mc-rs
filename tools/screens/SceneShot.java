@@ -243,6 +243,12 @@ public final class SceneShot extends Minecraft {
             }
             this.player.ticks = 200;
         }
+        if (scene.getProperty("view") != null) {
+            // view=<N> (D214): options.perspective (1 behind the player, 2 in front of it); the player is drawn, its tick counter pinned
+            // for the idle arm sway of the model
+            this.options.perspective = Integer.parseInt(scene.getProperty("view"));
+            this.player.ticks = 200;
+        }
         if (scene.getProperty("hurt") != null) {
             // hurt=<damagedTimer>:<damagedTime>:<damagedSwingDir>: the camera's tilt after a hit (applyHurtCam)
             String[] h = scene.getProperty("hurt").split(":");

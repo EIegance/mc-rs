@@ -148,7 +148,7 @@ impl Game {
 
     /// `GameRenderer.transformCamera` after the bobbing: the eye 0.1 in front of the origin and the rotations - or, for a sleeping
     /// player, the view from the pillow (turned to the bed's direction, the head's yaw and pitch reversed).
-    pub(super) fn transform_camera(&self) {
+    pub(super) fn transform_camera(&self, third_person: Option<f64>) {
         let sleeping = self.sleeping();
         // (a scene's sleeper has the eyes 0.2 up, as `trySleep` leaves it)
         let mut var3 = if sleeping { self.body.as_ref().map_or(0.2, |b| b.base.eye_height) - 1.62 } else { 0.0 };
@@ -162,6 +162,18 @@ impl Game {
                 }
                 gl::Rotatef(self.yaw + 180.0, 0.0, -1.0, 0.0);
                 gl::Rotatef(self.pitch, -1.0, 0.0, 0.0);
+            } else if let Some(dist) = third_person {
+                // options.perspective > 0: back by thirdPersonDistance (the walls cut it); 2 looks back at the player
+                let (yaw, pitch) = (self.yaw, self.pitch);
+                let var33 = if self.perspective == 2 { pitch + 180.0 } else { pitch };
+                if self.perspective == 2 {
+                    gl::Rotatef(180.0, 0.0, 1.0, 0.0);
+                }
+                gl::Rotatef(pitch - var33, 1.0, 0.0, 0.0);
+                gl::Rotatef(yaw - yaw, 0.0, 1.0, 0.0);
+                gl::Translatef(0.0, 0.0, (-dist) as f32);
+                gl::Rotatef(yaw - yaw, 0.0, 1.0, 0.0);
+                gl::Rotatef(var33 - pitch, 1.0, 0.0, 0.0);
             } else {
                 gl::Translatef(0.0, 0.0, -0.1);
             }
@@ -194,11 +206,11 @@ impl Game {
         if ctx.options.view_bobbing {
             self.apply_view_bobbing(partial);
         }
-        if !sleeping && (!self.hide_gui || self.scene_hand.is_some_and(|h| h.item.is_some())) {
+        if !sleeping && self.perspective == 0 && (!self.hide_gui || self.scene_hand.is_some_and(|h| h.item.is_some())) {
             self.render_hand(ctx, partial);
         }
         unsafe { gl::PopMatrix() };
-        if !sleeping {
+        if !sleeping && self.perspective == 0 {
             self.render_screen_effects(ctx, partial);
         }
         unsafe {

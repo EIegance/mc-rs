@@ -191,6 +191,39 @@ pub fn sleeping_player(camera: (f64, f64, f64, f32, f32), bed: (i32, i32, i32)) 
     Entity::Player(Box::new(p))
 }
 
+/// The camera's own player standing where the camera is (a `view=` scene; the local player's `yOffset` is 1.62 and its y the eye's):
+/// pinned as the oracle's pin leaves it - at rest, the tick counter 200, looking where the camera does.
+pub fn own_player(camera: (f64, f64, f64, f32, f32)) -> Entity {
+    let mut w = World::new(true);
+    // (the constructor's spawn search needs the chunks around the origin)
+    for cx in -1..2 {
+        for cz in -1..2 {
+            w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
+        }
+    }
+    let mut p = w.new_server_player("Oracle", (0, 0, 0), 10, 0);
+    p.base.eye_height = 1.62;
+    p.base.set_position(camera.0, camera.1, camera.2);
+    p.base.yaw = camera.3;
+    p.base.ticks = 200;
+    p.base.on_ground = false;
+    p.living.pitch = camera.4;
+    p.living.last_pitch = camera.4;
+    p.living.head_yaw = camera.3;
+    p.living.last_head_yaw = camera.3;
+    // the body started facing 0 and turned towards the pinned yaw at most 75 degrees behind it (`bodyMovement`): the ticks of the
+    // oracle's wait leave it settled
+    p.living.body_yaw = 0.0;
+    p.living.last_body_yaw = 0.0;
+    (p.living.last_x, p.living.last_y, p.living.last_z) = (camera.0, camera.1, camera.2);
+    for _ in 0..60 {
+        crate::game::third_person::pose_before(&mut p);
+        crate::game::third_person::pose_after(&mut p);
+    }
+    p.base.ticks = 200;
+    Entity::Player(Box::new(p))
+}
+
 /// `setSize(width, height)` of a mob (the shape follows the position set afterwards).
 fn resize(m: &mut mc_core::entity::PathMob, w: f32, h: f32) {
     m.base.set_size(w, h);

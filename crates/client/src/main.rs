@@ -664,6 +664,7 @@ impl App {
                     g.set_scene_entities(scene_entities::build(&s.entities));
                     g.scene_name_tags = s.name_tags;
                     g.set_scene_hand(s.hand);
+                    g.perspective = s.view;
                     g.set_scene_particles(s.particles.clone());
                 }
                 self.game = Some(g);
@@ -1446,6 +1447,7 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         name_tags: keys.get("nametags").is_some_and(|v| v != "0"),
         entities: scene_entities::lines(&text),
         particles: particles::scene::parse(&text, &std::fs::read_to_string(game_dir.join("particles.txt")).unwrap_or_default()).map(Box::new),
+        view: num("view", 0.0) as i32,
         moving: (1..)
             .map_while(|n| keys.get(&format!("mb{n}")))
             .map(|l| {
