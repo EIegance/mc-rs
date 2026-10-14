@@ -2179,3 +2179,17 @@ Verified: suite 930 / 465 / 465, including 1 and 3 workers with jitter; 21 stres
 - **Chest minecart NBT** with loot saves, reloads and saves again identically (`World::saved_chunk_root`).
 - **Tests:** `worldcreativemine`, `worldcreativeuse`, `worldmobhelmets` and `worldcartchest` are identical. Mutants: `tests/mutants/D194.py`, 16 of 24 killed; the survivors are unreachable or equivalent.
 - **Open:** protection enchantments (they need the static RANDOM pinned, and a draw on every damage).
+
+## D196: Reachable gaps closed (verified; a Sonnet)
+- **Farmland.** `Block.onFallenOn` runs for a player (`handleFall`) or a mob after the water check. It draws `nextFloat() < fallDistance - 0.5F` and sets dirt (flags 3). A mob returns after the draw if `mobGriefing` is off.
+- **Beds.** Outside the overworld, `BedBlock.use` removes the head (and a foot that is a bed) and explodes at the block beyond the head: power 5, fire. `trySleep` dismounts a rider after its checks.
+- **Beacon.** Jump boost changes fall damage: `ceil(distance - 3 - (amplifier + 1))`.
+- **Named eggs.** `setCustomName` runs after `addEntity`, so the spawn packet carries no name and the metadata follows.
+- **Death messages.** The attacker's custom name is used. The `.item` keys apply when the attacker's hand stack has a custom name.
+- **Thorns.** `ThornsEnchantment.applyDamageWildcard` uses the attacker's own Random: a roll `< 0.15F * level`, then `1 + nextInt(4)`, then the damage, the sound and the wear.
+- **Sprint.** A sprinting player over a block draws two `nextFloat` for the crack particle.
+- **Containers.** Scattered stacks keep their NBT (the brewing stand's don't). A player skull keeps `SkullOwner`. `ChestBlock.getInventory` nests west / east / north / south.
+- **Explosion.** An item that is still waiting for the oracle's pin gets the push after the pin.
+- **Tests.** `farmland`, `beaconjump`, `netherbed`, `bedriding`, `eggnamed`, `eggdisp`, `namedkill`, `pvpthorns`, `chestmulti`, `contags`: all identical.
+- **Mutants.** `tests/mutants/D196.py`, 28 of 33 killed. The survivors are unexercised or need too many rolls.
+- **Open.** Thorns on mob victims and from arrows. A named stack in a mob's hand. A nether star in an explosion. A bed in the End (same path, untested).
