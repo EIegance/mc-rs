@@ -21,6 +21,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D178 particles (finishing the WIP from acb114bc) | Sonnet | worktree-agent-abb2ba1706cfbd004 (from a2092d77 WIP 77e67ec) | running (relaunched) |
 | D179 part 3: multiplayer vs the original server, containers, attack, riding | Sonnet | worktree-agent-aa16b235288276309 (from a2964cac WIP edab93e) | running (relaunched) |
 | Soak test: long natural-world divergence hunt | Fable | worktree-agent-ab6995e7d8bcd1523 (WIP 2327ab0) | to relaunch at the 06:00 UTC window start |
+| Performance study (docs/PERF.md; server: chunks, generation, lighting, threading; Pumpkin / FerrumC prior art; parity first) | Opus | worktree-agent-a5dd2bf99194713c3 | running |
 
 ## Parked
 | slice | branch | note |
