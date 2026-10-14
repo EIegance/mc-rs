@@ -72,6 +72,7 @@ mod targets;
 mod pets;
 mod horses;
 mod fire;
+mod lightning;
 mod portal;
 mod nether_mobs;
 mod the_end;
@@ -302,6 +303,9 @@ pub enum EntityEvent {
     /// `ServerPlayerEntity.setMenu(playerMenu)` (a cauldron filling a bottle): the player's own menu is sent as it was
     /// (the oldest entry of [`World::menu_snapshots`]).
     PlayerMenuContents { player: u64 },
+    /// `ServerWorld.addGlobalEntity(lightning)`: an `AddGlobalEntityPacket` (type 1) to the players of the dimension
+    /// within 512 blocks.
+    GlobalEntity { network_id: i32, x: f64, y: f64, z: f64 },
 }
 
 /// What an `ExplosionPacket` carries: the position, the power, the destroyed blocks and the velocity change of each
@@ -513,8 +517,11 @@ pub struct World {
     pub ticking_block_entities: bool,
     pub moving_list: Vec<crate::block_entity::MovingRef>,
     pub moving_pending: Vec<crate::block_entity::MovingRef>,
-    /// Lightning bolts added (`World.globalEntities`): position; they are not ticked.
+    /// Where the lightning bolts added since the last `tick_entities` struck (a log; the tests of the no-entity ticks
+    /// read it).
     pub lightning_strikes: Vec<(i32, i32, i32)>,
+    /// `World.globalEntities`: the lightning bolts, ticked before the other entities.
+    pub global_entities: Vec<crate::entity::LightningBolt>,
     /// Witches placed by witch huts (x, y, z). Entities are not ported.
     pub spawned_witches: Vec<(i32, i32, i32)>,
     /// `RedstoneWireBlock.shouldSignal` (a field of the block object, cleared while a wire measures its input).
@@ -757,6 +764,7 @@ impl World {
             moving_list: Vec::new(),
             moving_pending: Vec::new(),
             lightning_strikes: Vec::new(),
+            global_entities: Vec::new(),
             wire_should_signal: true,
             wire_neighbors: mc_jvm::JavaHashMap::new(),
             dropped_items: Vec::new(),

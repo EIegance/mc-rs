@@ -48,7 +48,7 @@ impl World {
     }
 
     /// `hasFlammableNeighbor`: x+1, x-1, y-1, y+1, z-1, z+1.
-    fn fire_has_flammable_neighbor(&mut self, x: i32, y: i32, z: i32) -> bool {
+    pub(super) fn fire_has_flammable_neighbor(&mut self, x: i32, y: i32, z: i32) -> bool {
         self.fire_is_flammable(x + 1, y, z)
             || self.fire_is_flammable(x - 1, y, z)
             || self.fire_is_flammable(x, y - 1, z)

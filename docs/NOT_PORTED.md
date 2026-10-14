@@ -71,7 +71,6 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/random_ticks.rs:155` - pressed weighted plate tick not ported yet
 - `crates/mc-core/src/world/random_ticks.rs:157` - pressed button tick not ported yet
 - `crates/mc-core/src/world/reinforce.rs:75` - a reinforcement added in an unloaded chunk is not ported
-- `crates/mc-core/src/world/tick.rs:184` - lightning setting fire (difficulty >= 2) is not ported
 - `crates/mc-core/src/world/tools.rs:56` - water evaporating in the Nether is not ported
 
 ### Redstone, pistons, dispensers and hoppers (16)
@@ -212,6 +211,10 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/horses.rs:277` - spawn eggs on horses are not ported
 - `crates/mc-core/src/world/leash.rs:257` - a leash holder without a UUID is not ported **[FALLBACK]**
 - `crates/mc-core/src/world/leash.rs:349` - a leashed horse eating hay is not ported (not traced) **[REACHABLE]**
+- `crates/mc-core/src/world/lightning.rs:167` - a lightning bolt striking a part of an ender dragon is not ported
+- `crates/mc-core/src/world/lightning.rs:215` - fire resistance on a mob (or, at :224, a bat) struck by lightning is not ported
+- `crates/mc-core/src/world/lightning.rs:242` - a lightning bolt striking {other:?} (a boat, a minecart, an arrow ...: only players, mobs, items and experience orbs are ported) is not ported **[FALLBACK]**
+- `crates/mc-core/src/world/lightning.rs:157` - a lightning bolt in lava is not ported
 - `crates/mc-core/src/world/pig_ride.rs:37` - a pig ridden by something but a player is not ported
 - `crates/mc-core/src/world/vehicles.rs:113` - riding {:?} is not ported
 - `crates/mc-core/src/world/vehicles.rs:177` - dismounting from a vehicle that is not in the world is not ported
@@ -243,7 +246,6 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/entity_nbt.rs:1064` - a minecart with a custom display block (a command-set tile) is not ported **[FALLBACK]**
 - `crates/mc-core/src/entity_nbt.rs:1105` - a map in an item frame is not ported
 - `crates/mc-core/src/entity_nbt.rs:1340` - a sleeping player's data is not ported
-- `crates/mc-core/src/world/entities.rs:358` - ticking lightning bolts is not ported
 - `crates/mc-core/src/world/entities.rs:575` - an entity but an item or an experience orb touching an end portal block is not ported
 - `crates/mc-core/src/world/entities.rs:602` - a falling block landing in a moving piston block is not ported
 - `crates/mc-core/src/world/entities.rs:604` - falling block {} landing not ported

@@ -361,8 +361,7 @@ impl World {
     /// the block entities' ticks (checked to change nothing, see [`World::check_block_entity_ticks`]).
     pub fn tick_entities(&mut self) {
         self.entities_ticked = true;
-        // the global entities tick first: a lightning bolt strikes the entities around it
-        assert!(self.lightning_strikes.is_empty(), "ticking lightning bolts is not ported");
+        self.lightning_strikes.clear();
         if self.players.is_empty() {
             let idle = self.idle_timeout;
             self.idle_timeout += 1;
@@ -372,6 +371,8 @@ impl World {
         } else {
             self.idle_timeout = 0;
         }
+        // the global entities tick first: a lightning bolt strikes the entities around it
+        self.tick_global_entities();
         // the entities of chunks unloaded since the last tick leave (World.entitiesToRemove)
         for id in std::mem::take(&mut self.entities_to_remove) {
             if let Some(p) = self.entity_order.iter().position(|&e| e == id) {
