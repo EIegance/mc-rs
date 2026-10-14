@@ -303,12 +303,12 @@ impl Game {
             }
             26 => {
                 let mut frames = Vec::new();
-                for i in 0..4 {
+                for (i, &yaw) in yaws.iter().enumerate() {
                     let (x, sy, z) = STATE.with(|s| s.borrow().ground[i]);
                     let got = self.block_at(x, sy + 1, z);
                     frames.push((x, sy + 1, z));
-                    let ok = got == (120, wanted(yaws[i]));
-                    self.d210_check(ok, &format!("frame placed looking at yaw {}: {got:?}, wanted (120, {})", yaws[i], wanted(yaws[i])));
+                    let ok = got == (120, wanted(yaw));
+                    self.d210_check(ok, &format!("frame placed looking at yaw {}: {got:?}, wanted (120, {})", yaw, wanted(yaw)));
                 }
                 STATE.with(|s| s.borrow_mut().cells = frames);
                 let k = slot(self, 381);

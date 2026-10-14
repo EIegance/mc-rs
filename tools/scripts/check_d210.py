@@ -48,7 +48,7 @@ def run(name):
     game.mkdir(parents=True)
     # (a window that is not focused would pause the game)
     (game / "options.txt").write_text("pauseOnLostFocus:false\n")
-    env = dict(os.environ, MC_BG_FPS="30", **env_extra)
+    env = dict(os.environ, MC_BG_FPS="30", MC_NO_FOCUS="1", **env_extra)
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--open", "new:42", "--no-tips"]
     p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
@@ -101,7 +101,7 @@ def run_remote():
         if not server.wait_for("Listening on", 600):
             print("the server did not start:\n" + server.text()[-1500:])
             return False
-        env = dict(os.environ, MC_BG_FPS="30", MC_SANDBOX_PLAY="d210:remote")
+        env = dict(os.environ, MC_BG_FPS="30", MC_NO_FOCUS="1", MC_SANDBOX_PLAY="d210:remote")
         cmd = [str(client_exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(work / "game"), "--username", name, "--no-tips", "--connect", f"127.0.0.1:{port}"]
         client = cm.Proc(cmd, work / "client.log", env=env)
         if not client.wait_for("[d210] remote ready", 240):
