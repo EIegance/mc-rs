@@ -159,7 +159,7 @@ impl World {
                         m.living.damage_magic = true;
                         match attacker {
                             Some(a) => {
-                                self.pathmob_take_damage_src(m, a, n as f32, true);
+                                self.pathmob_take_damage_src(m, Some(a), n as f32, true);
                             }
                             None => {
                                 Self::living_take_damage(self, &mut m.base, &mut m.living, n as f32, true, false, None);

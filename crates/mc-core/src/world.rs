@@ -42,6 +42,8 @@ pub mod storage;
 pub mod mining;
 pub mod chests;
 mod explosion;
+mod ray_shapes;
+mod mob_items;
 mod tools;
 mod hoppers;
 mod dispense;

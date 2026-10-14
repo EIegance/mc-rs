@@ -212,13 +212,19 @@ impl World {
         let held = p.inventory.items[sel].as_ref().map(|s| s.id);
         let creative = p.abilities.creative_mode;
         let Some(Entity::PathMob(m)) = self.entity_map.get(&target) else {
-            assert!(held.is_none() || !matches!(self.entity_map.get(&target), Some(Entity::Bat(_))), "using an item on a bat is not ported");
+            if matches!(self.entity_map.get(&target), Some(Entity::Bat(_))) {
+                // a bat has no interactMob: the held item's interact (a name tag); other items do nothing
+                assert!(held != Some(420) && held != Some(383), "a lead or a spawn egg on a bat is not ported");
+                if held.is_some() {
+                    self.mob_item_interact(p, target, sel);
+                }
+            }
             return;
         };
         let kind = m.kind;
         let sheep_shearable = !matches!(m.living.loot, Loot::Sheep { sheared: true, .. }) && !m.living.baby;
         if let Some(id) = held {
-            assert!(id != 420 && id != 421, "leads and name tags on mobs are not ported");
+            assert!(id != 420, "leads on mobs are not ported");
         }
         // VillagerEntity.interactMob: a living, adult villager with no customer opens its trades (not for a spawn egg)
         if kind == MobKind::Villager && held != Some(383) {
@@ -268,7 +274,6 @@ impl World {
             MobKind::Ocelot => id == 349,
             _ => false,
         });
-        assert!(!(kind == MobKind::Sheep && held == Some(351)), "dyeing a sheep is not ported");
         if kind == MobKind::Zombie && held == Some(322) && self.zombie_interact(p, target, sel) {
             return;
         }
@@ -308,6 +313,11 @@ impl World {
             if !creative && p.inventory.items[sel].as_ref().is_some_and(|s| s.size <= 0) {
                 p.inventory.items[sel] = None;
             }
+            return;
+        }
+        // the dye on a sheep, the name tag on a mob (D184)
+        if held.is_some() {
+            self.mob_item_interact(p, target, sel);
         }
     }
 
