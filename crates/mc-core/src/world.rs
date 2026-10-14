@@ -663,6 +663,11 @@ impl World {
             self.enchant_random = Some(JavaRandom::new(seed ^ 0x0005_DEEC_E66D ^ 0xE4C4));
         }
         self.live_seed = Some(seed);
+        // `World.random`, `Math.random()` and `Explosion`'s own Random are `new Random()` / the JDK's: clock-seeded in vanilla (a TNT blast's
+        // rays and drops, its fuse's hop, the fire a fireball starts); the oracle pins them and never gets here
+        self.random.set_seed(seed ^ 0x0005_DEEC_E66D ^ 0x3C01);
+        self.math_random = JavaRandom::new(seed ^ 0x0005_DEEC_E66D ^ 0x3C02);
+        self.explosion_random = JavaRandom::new(seed ^ 0x0005_DEEC_E66D ^ 0x3C03);
         // the static Random behind Collections.shuffle(list) (the villagers' offers): clock-seeded in vanilla
         self.shuffle_random = JavaRandom::new(seed ^ 0x0005_DEEC_E66D ^ 0x7A11);
     }

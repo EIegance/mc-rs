@@ -135,8 +135,8 @@ pub enum Event {
     Particle { name: String, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64 },
     /// `handleEntityEvent` (38) of an entity the client has: the status and where the entity's box is.
     Status { status: i8, x: f64, y: f64, z: f64, width: f32, height: f32 },
-    /// `handleExplosion` (60): the blast and the cells it destroyed.
-    Explosion { x: f64, y: f64, z: f64, power: f32, blocks: Vec<(i32, i32, i32)> },
+    /// `handleExplosion` (60): the blast, the cells it destroyed and the change of the player's own velocity.
+    Explosion { x: f64, y: f64, z: f64, power: f32, blocks: Vec<(i32, i32, i32)>, velocity: (f32, f32, f32) },
 }
 
 /// `PlayerInfo`: a name of the server's player list and its ping.
@@ -551,13 +551,7 @@ impl Remote {
             }
             60 => {
                 let p: mc_net::packets::Explosion = raw.parse();
-                let mut blocks = Vec::new();
-                for b in p.damagedBlocks.iter().flatten() {
-                    let at = (b.x + p.x as i32, b.y + p.y as i32, b.z + p.z as i32);
-                    chunks::set_block(world, at.0, at.1, at.2, 0, 0);
-                    blocks.push(at);
-                }
-                ev.push(Event::Explosion { x: p.x, y: p.y, z: p.z, power: p.power, blocks });
+                ev.push(explosion_event(&p, world));
             }
             61 => {
                 let p: WorldEvent = raw.parse();
@@ -818,9 +812,70 @@ impl Drop for Remote {
     }
 }
 
+/// `handleExplosion`: `Explosion.damageBlocks(true)` over the packet's list (no ray is cast here: the cells are the server's), then
+/// the player's own velocity change (left to the game). The packet's `read` already added the blast's cell to each offset: the list
+/// is absolute (a second addition carved a copy of the crater, displaced by the blast's cell, wherever the client had blocks).
+fn explosion_event(p: &mc_net::packets::Explosion, world: &mut World) -> Event {
+    let mut blocks = Vec::new();
+    for b in p.damagedBlocks.iter().flatten() {
+        let at = (b.x, b.y, b.z);
+        chunks::set_block(world, at.0, at.1, at.2, 0, 0);
+        blocks.push(at);
+    }
+    Event::Explosion { x: p.x, y: p.y, z: p.z, power: p.power, blocks, velocity: (p.playerVelocityX, p.playerVelocityY, p.playerVelocityZ) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Packet 60 as the server writes it (offsets from the blast's cell) read back: the cells that go are the server's, and a
+    /// stone block a cell-offset away from them stays (D204: the cell was added twice).
+    #[test]
+    fn an_explosion_packet_removes_the_cells_it_names() {
+        use mc_core::chunk::Chunk;
+        use mc_net::packets::Explosion;
+        let mut w = World::new(true);
+        let mut blocks = vec![0u8; 16 * 16 * 256];
+        for bx in 0..16 {
+            for bz in 0..16 {
+                for y in 0..70 {
+                    blocks[bx << 11 | bz << 7 | y] = 1;
+                }
+            }
+        }
+        for cx in 0..14 {
+            for cz in 0..14 {
+                w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+            }
+        }
+        // a blast at (50.5, 10.5, 50.5) that took the cell next to it and one 3 below
+        let sent = Explosion {
+            x: 50.5,
+            y: 10.5,
+            z: 50.5,
+            power: 4.0,
+            damagedBlocks: Some(vec![mc_net::packets::BlockPos { x: 51, y: 10, z: 50 }, mc_net::packets::BlockPos { x: 49, y: 7, z: 53 }]),
+            playerVelocityX: 0.25,
+            playerVelocityY: -0.5,
+            playerVelocityZ: 1.0,
+        };
+        let mut out = mc_net::Out::new();
+        sent.write(&mut out).unwrap();
+        let mut got = Explosion::default();
+        got.read(&mut mc_net::In::new(&out.buf)).unwrap();
+        let ev = explosion_event(&got, &mut w);
+        assert_eq!((w.get_block(51, 10, 50), w.get_block(49, 7, 53)), (0, 0), "the named cells are gone");
+        // (the copies a second addition of the blast's cell (50, 10, 50) made, and the blast's own cell)
+        assert_eq!((w.get_block(101, 20, 100), w.get_block(99, 17, 103), w.get_block(50, 10, 50)), (1, 1, 1));
+        match ev {
+            Event::Explosion { blocks, velocity, .. } => {
+                assert_eq!(blocks, vec![(51, 10, 50), (49, 7, 53)]);
+                assert_eq!(velocity, (0.25, -0.5, 1.0));
+            }
+            _ => panic!("an explosion event"),
+        }
+    }
 
     /// `TradeOffers.serialize` of the server read back by `TradeOffers.deserialize`: the window id, the payments and result, the second
     /// payment when there is one, and a used-up offer.

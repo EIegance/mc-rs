@@ -19,6 +19,10 @@
 //!   `[torch]` lines and `[torch] result PASS` / `FAIL`.
 //! - `anim` (D202): water, lava, fire, a nether portal and an enchanting table in front of the camera, a compass and a clock in
 //!   the hotbar: for checking that the textures animate (shots some ticks apart differ) and that the book is drawn.
+//! - `tnt` (D204): the world `tools/screens/build_world.py tnt` (open it with `--open play:tnt`): four stations, each a TNT block in front of a wall.
+//!   The body is put 3.5 blocks from the first, a flint and steel is used on the TNT through the real use path, and 450 ticks later the blocks of
+//!   the station's box and of its witness box are printed as `[tnt] blocks x0,y0,z0,x1,y1,z1: <hex>`; then the next station; the run exits
+//!   at the end (`tools/scripts/check_tnt_crater.py --sandbox` runs it and reads the lines).
 //! - `fly[:<blocks a tick>]` (PERF.md round 2): from tick 20 the creative body flies east (+x) 30 blocks above where it stood,
 //!   at that speed (default 1), through new terrain: generation, population and meshing on the way (`MC_FRAME_LOG` times it).
 
@@ -75,6 +79,7 @@ impl Game {
             "torch" => self.play_torch(),
             "fly" => self.play_fly(arg),
             "anim" => self.play_anim(),
+            "tnt" => self.play_tnt(),
             _ => {
                 if self.age == 20 {
                     eprintln!("[play] unknown mode {mode}");
@@ -205,6 +210,56 @@ impl Game {
 
     /// `MC_SANDBOX_PLAY=torch`: see the module comment. Tick 20 builds the patch, 30 takes the meshes' hashes and places the torch
     /// (block 50, metadata 5: standing on the floor) at local (5, _, 5) of its chunk, 31..=45 watch which sections got a new mesh.
+    /// `MC_SANDBOX_PLAY=tnt` (D204), see the module documentation.
+    fn play_tnt(&mut self) {
+        const STATIONS: [(i32, i32); 4] = [(24, 24), (56, 24), (24, 56), (88, 24)];
+        const START: i32 = 40;
+        const SPAN: i32 = 520;
+        if self.age < START {
+            return;
+        }
+        let k = ((self.age - START) / SPAN) as usize;
+        let t = (self.age - START) % SPAN;
+        if k >= STATIONS.len() {
+            eprintln!("[tnt] done");
+            std::process::exit(0);
+        }
+        let (x, z) = STATIONS[k];
+        match t {
+            0 => {
+                self.pos = (x as f64 + 0.5, 4.0 + 1.62, z as f64 - 3.5);
+                self.prev = self.pos;
+                self.sync_body();
+                self.yaw = 0.0;
+                self.pitch = 12.0;
+                eprintln!("[tnt] station {x},{z}: the body at {:?}", self.pos);
+            }
+            40 => {
+                self.give(0, 259, 1, 0);
+                self.player.borrow_mut().select(0);
+                let before = self.block_at(x, 4, z);
+                self.aim_block(x, 4, z, 2);
+                self.use_item();
+                eprintln!("[tnt] station {x},{z}: used on {before:?}, now {:?}", self.block_at(x, 4, z));
+            }
+            t if t == 40 + 450 => {
+                for b in [(x - 12, 3, z - 8, x + 12, 16, z + 12), (2 * x - 12, 4, 2 * z - 12, 2 * x + 12, 18, 2 * z + 12)] {
+                    let mut hex = String::new();
+                    for bx in b.0..=b.3 {
+                        for by in b.1..=b.4 {
+                            for bz in b.2..=b.5 {
+                                let (id, meta) = self.block_at(bx, by, bz);
+                                hex.push_str(&format!("{:02x}{:02x}", id as u8, meta as u8));
+                            }
+                        }
+                    }
+                    eprintln!("[tnt] blocks {},{},{},{},{},{}: {hex}", b.0, b.1, b.2, b.3, b.4, b.5);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn play_torch(&mut self) {
         const WATCH: usize = 3;
         match self.age {

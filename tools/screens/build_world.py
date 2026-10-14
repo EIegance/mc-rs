@@ -711,7 +711,56 @@ def world_mp_ents():
     return w
 
 
-WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents":(world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "particles": (world_particles, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8))}
+# D204: the stations of the TNT crater checks (tools/scripts/check_tnt_crater.py): (x, z of the TNT block, kind). The TNT block is at
+# (x, 4, z), the wall (x - 7 .. x + 7, 4 .. 10, z + 2 .. z + 6), the player stands at (x + 0.5, z - 3.5). The stations are near the
+# origin on purpose: a client that read the explosion packet's cells wrongly (the blast's own cell added twice) removes a copy of the crater
+# displaced by (x, 4, z) from where it belongs, and that copy is inside its view only here. The witnesses are stone boxes where those
+# copies would fall (`TNT_WITNESS`: x0, z0, x1, z1 at y 4 .. 18).
+TNT_STATIONS = [(24, 24, "layers"), (56, 24, "mix"), (24, 56, "water"), (88, 24, "chain")]
+TNT_WITNESS = [(38, 40, 58, 60), (102, 40, 122, 60), (38, 105, 58, 125)]
+
+
+def world_tnt():
+    """D204: four stations on a stone floor (y 3) under open air, each a TNT block in front of a wall five thick and seven high:
+    layers (stone, dirt, sand, gravel, cobblestone, planks, glass from the floor up) with an obsidian shield in its middle and
+    glass / planks behind it; mix (a seeded random mix of the blocks that differ most in blast resistance: tough ones too);
+    water (the layered wall, a curtain of water in front of it); chain (a cluster of TNT blocks, the first is lit). Creative."""
+    import random
+    w = World()
+    w.game_type = 1
+    w.generator = "default"
+    w.ring = 40
+    w.fill(0, 3, 0, 140, 3, 140, 1)
+    for x0, z0, x1, z1 in TNT_WITNESS:
+        w.fill(x0, 4, z0, x1, 18, z1, 1)
+    rnd = random.Random(204)
+    palette = [1, 1, 1, 3, 12, 13, 4, 5, 20, 17, 18, 24, 45, 82, 98, 35, 42, 47, 7, 49, 85, 102]
+    for x, z, kind in TNT_STATIONS:
+        for xx in range(x - 7, x + 8):
+            for y in range(4, 11):
+                for zz in range(z + 2, z + 7):
+                    if kind == "mix":
+                        w.set(xx, y, zz, rnd.choice(palette))
+                    else:
+                        w.set(xx, y, zz, [1, 3, 12, 13, 4, 5, 20][y - 4])
+            if kind != "mix":
+                for y in range(4, 7):
+                    w.set(xx, y, z + 7, 20 if xx % 2 else 5)
+        if kind in ("layers", "chain"):
+            w.fill(x - 3, 4, z + 5, x + 3, 8, z + 5, 49)  # the obsidian shield
+        if kind == "water":
+            w.fill(x - 3, 4, z + 1, x + 3, 5, z + 1, 9)  # a curtain of water two high between the TNT and the wall
+        if kind == "chain":
+            for dx in (-1, 0, 1):
+                for dy in (0, 1):
+                    w.set(x + dx, 4 + dy, z, 46)
+                    w.set(x + dx, 4 + dy, z - 1, 46)
+        else:
+            w.set(x, 4, z, 46)
+    return w
+
+
+WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents":(world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "particles": (world_particles, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18))}
 
 
 def main():
