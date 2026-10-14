@@ -565,6 +565,10 @@ pub trait Container {
     /// `keyPressed(chr, key)`: true when the screen closes (`player.closeMenu()`).
     fn container_key_pressed(&mut self, ctx: &mut Ctx, key: i32) -> bool {
         let close = key == crate::keys::ESCAPE || key == ctx.options.keys[9].code;
+        if close {
+            // `player.closeMenu()` (the close packet in a server game) comes before the other key handling
+            self.player().borrow_mut().net_close();
+        }
         self.move_hovered_slot_to_hotbar(key);
         if let Some(h) = self.st_ref().hovered {
             if self.slot_item(h).is_some() {

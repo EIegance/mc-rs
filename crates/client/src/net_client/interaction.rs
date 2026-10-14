@@ -56,6 +56,19 @@ impl Interaction {
         b.inventory.items.get(b.selected_slot as usize).and_then(|s| s.as_ref())
     }
 
+    /// `attackEntity(player, target)`: the slot the server must know, then the attack packet (the local `player.attack` has no
+    /// effect on an entity of a multiplayer world but the swing, which the caller does).
+    pub fn attack_entity(&mut self, net: &mut Remote, slot: i32, target: i32) {
+        self.update_slot(net, slot);
+        net.send_interact_entity(target, 1);
+    }
+
+    /// `interactEntity(player, target)`: the slot, then the interact packet.
+    pub fn interact_entity(&mut self, net: &mut Remote, slot: i32, target: i32) {
+        self.update_slot(net, slot);
+        net.send_interact_entity(target, 0);
+    }
+
     /// `isMiningBlock(x, y, z)`: the same block with the same tool in hand.
     fn is_mining_at(&self, b: &PlayerEntity, x: i32, y: i32, z: i32) -> bool {
         let now = Self::held(b);
