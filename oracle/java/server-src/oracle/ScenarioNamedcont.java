@@ -7,7 +7,7 @@ import net.minecraft.util.math.MathHelper;
  * {@code setCustomName(getHoverName())} in {@code FurnaceBlock}, {@code ChestBlock}, {@code DispenserBlock},
  * {@code HopperBlock} and {@code BrewingStandBlock.onPlaced}). At 5 the player gets named items ({@code givenamed}): a
  * furnace, two chests, a dispenser, a dropper, a hopper, a brewing stand and a trapped chest, an unnamed chest and a
- * furnace named with the empty string. They are placed on the stone floor (survival; row 1: furnace, chest, dispenser,
+ * furnace named with the empty string (and, at 100, a dropper named with the empty string). They are placed on the stone floor (survival; row 1: furnace, chest, dispenser,
  * dropper, hopper, brewing stand, a chest; row 2: a named chest beside a named chest, an unnamed chest beside a named one;
  * row 3: the trapped chest and the furnace with the empty name), then each is opened with the empty hand (the window's name and
  * its custom-name flag go out: the first half of a double chest that has a name gives it, else the second) and closed. At
@@ -97,5 +97,10 @@ final class ScenarioNamedcont extends StageMode {
         open(u + 36, px + 1, r2);
         open(u + 40, px + 3, r3);
         open(u + 44, px - 1, r3);
+        // a dropper named with the empty string (the dispenser's hasCustomName only tests for null): placed, opened
+        giveNamedAt(100, 0, 158, 1, 0, "");
+        select(102, 0);
+        click(104, px + 2, f, r3, 1);
+        open(106, px + 2, r3);
     }
 }

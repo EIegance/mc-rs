@@ -26,7 +26,7 @@ impl World {
     /// `EnderEyeItem.useOn(stack, player, world, x, y, z, face, ...)`: an eye into a frame without one (metadata + 4, the
     /// comparators told, the stack one smaller, sixteen smoke particles' draws from `Item.random`), and when the frame
     /// completes a ring of twelve the nine portal blocks.
-    pub(super) fn ender_eye_use_on(&mut self, p: &mut PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, _face: i32) -> bool {
+    pub(super) fn ender_eye_use_on(&mut self, _p: &mut PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, _face: i32) -> bool {
         let block = self.get_block(x, y, z);
         let meta = self.get_block_metadata(x, y, z);
         // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)

@@ -1193,7 +1193,7 @@ impl World {
     }
 
     /// `SeedsItem.useOn` / `CropItem.useOn`: the plant on top of its soil.
-    fn seeds_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32) -> bool {
+    fn seeds_item_use_on(&mut self, _p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32) -> bool {
         let (plant, soil) = match stack.id {
             295 => (59, 60),
             361 => (104, 60),
@@ -1263,7 +1263,7 @@ impl World {
     }
 
     /// `RedstoneItem.useOn`: redstone wire on the free cell next to the face.
-    fn redstone_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, face: i32) -> bool {
+    fn redstone_item_use_on(&mut self, _p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, face: i32) -> bool {
         if self.get_block(x, y, z) != 78 {
             match face {
                 0 => y -= 1,
@@ -1287,7 +1287,7 @@ impl World {
     }
 
     /// `DyeItem.useOn`: cocoa beans (damage 3) on the side of a jungle log; bone meal (damage 15) is `bone_meal_use_on`.
-    fn dye_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, y: i32, mut z: i32, face: i32) -> bool {
+    fn dye_item_use_on(&mut self, _p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, y: i32, mut z: i32, face: i32) -> bool {
         // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         if stack.metadata == 15 {
             return self.bone_meal_use_on(stack, x, y, z);
@@ -1324,7 +1324,7 @@ impl World {
 
     /// `SlabItem.useOn` for a single slab item before `BlockItem.useOn`: merging into the clicked slab (`Some(true)`),
     /// into the one next to it, or `None` to go on with the plain placement.
-    fn slab_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32) -> Option<bool> {
+    fn slab_item_use_on(&mut self, _p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32) -> Option<bool> {
         if stack.size == 0 {
             return Some(false);
         }
