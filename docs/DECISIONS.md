@@ -2193,3 +2193,27 @@ Verified: suite 930 / 465 / 465, including 1 and 3 workers with jitter; 21 stres
 - **Tests.** `farmland`, `beaconjump`, `netherbed`, `bedriding`, `eggnamed`, `eggdisp`, `namedkill`, `pvpthorns`, `chestmulti`, `contags`: all identical.
 - **Mutants.** `tests/mutants/D196.py`, 28 of 33 killed. The survivors are unexercised or need too many rolls.
 - **Open.** Thorns on mob victims and from arrows. A named stack in a mob's hand. A nether star in an explosion. A bed in the End (same path, untested).
+
+## D195: The client's multiplayer gaps closed against the original server (a Sonnet)
+`check_multiplayer_net.py` adds scenarios `download`, `sounds`, `playerlist`, `creative`, `creativeinv`, `trade`, `horse`, `horseride` and `ridequit`. `riding` and `pvp` now run on both mc_serve and the original server. All pass on both. `check_multiplayer.py` passes on both, with the vanilla client in the original run. Screens are 85 / 85 at 0.000 %.
+- **Body:** ticks from login at (8.5, 65, 8.5), because `ClientChunkCache.hasChunk` is always true, and falls in empty chunks. After a teleport to unloaded chunks, the original's correction packet equals a position the client sent. The pre-teleport start is not checkable (login and the first position packet arrive in one burst).
+- **Player list and sounds:** packet 201 drives the Tab list, in join order with ping bars (no scoreboard or teams). Packets 61 / 62 play through `sound.rs`.
+- **Creative inventory (107):** the listener keeps `playerMenu.items`; `dropItemFromCreativeMenu` is slot -1.
+- **Trader window:** parses `TradeOffers.deserialize`. Horse window: the armour slot comes from synced data 19.
+- **mc_serve:**
+  - adds `handleCreativeMenuSlot` with `dropItemCooldown`
+  - the socket layer now forwards 27 / 107 / 108
+  - `onLogin` reads `Riding` and mounts the player
+  - `addEntity` honours `teleporting`
+  - the spawner's `getRandomPosInChunk` loads its chunk
+  - new console `tp` / `gamemode`
+- **Harness traps:**
+  - `give`, creative throws and trade leftovers become item entities, so scenarios throw forward or return leftovers first
+  - vanilla `tp` adds 0.5 to coordinates written without a decimal point
+  - shift-clicking a trade result repeats the trade
+  - mobs wander, so each use is preceded by `goto`
+- **Open:**
+  - scoreboard / team entries in the player list
+  - mc_serve's `give` should throw the items
+  - mc_serve sent far-away `dig.grass` events once, probably animal spawning; not chased
+  - no mutation run on this slice
