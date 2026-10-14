@@ -1,0 +1,116 @@
+//! `Frustum` + `FrustumData.contains` + `FrustumCuller`: the six clip planes from the GL projection and model-view matrices
+//! (as the original reads them back from the pipeline), and the box test, with the original's `float` arithmetic.
+
+use render_gl::gl;
+
+/// `Frustum.getInstance()`'s planes.
+#[derive(Clone, Copy, Debug)]
+pub struct Frustum {
+    planes: [[f32; 4]; 6],
+}
+
+impl Frustum {
+    /// `Frustum.compute`: `clip = model * projection` (row by row, as the original writes it), then the planes
+    /// right, left, bottom, top, far, near, each normalised by `MathHelper.sqrt(a*a + b*b + c*c)`.
+    pub fn from_matrices(projection: &[f32; 16], model: &[f32; 16]) -> Self {
+        let (p, m) = (projection, model);
+        let mut c = [0f32; 16];
+        for r in 0..4 {
+            for col in 0..4 {
+                c[r * 4 + col] = m[r * 4] * p[col] + m[r * 4 + 1] * p[4 + col] + m[r * 4 + 2] * p[8 + col] + m[r * 4 + 3] * p[12 + col];
+            }
+        }
+        let mut planes = [[0f32; 4]; 6];
+        // (the sign of the clip column and which one: `c3 -/+ c0`, `c3 +/- c1`, `c3 -/+ c2`)
+        let defs: [(usize, f32); 6] = [(0, -1.0), (0, 1.0), (1, 1.0), (1, -1.0), (2, -1.0), (2, 1.0)];
+        for (i, &(k, sign)) in defs.iter().enumerate() {
+            let mut v = [0f32; 4];
+            for (row, slot) in v.iter_mut().enumerate() {
+                let (a, b) = (c[row * 4 + 3], c[row * 4 + k]);
+                *slot = if sign > 0.0 { a + b } else { a - b };
+            }
+            let len = ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) as f64).sqrt() as f32;
+            for x in v.iter_mut() {
+                *x /= len;
+            }
+            planes[i] = v;
+        }
+        Self { planes }
+    }
+
+    /// `FrustumData.contains`: false when all eight corners are behind one plane. Boxes are relative to the camera.
+    pub fn contains(&self, min: [f64; 3], max: [f64; 3]) -> bool {
+        for pl in &self.planes {
+            let (a, b, c, d) = (pl[0] as f64, pl[1] as f64, pl[2] as f64, pl[3] as f64);
+            let mut any = false;
+            for corner in 0..8 {
+                let x = if corner & 1 == 0 { min[0] } else { max[0] };
+                let y = if corner & 2 == 0 { min[1] } else { max[1] };
+                let z = if corner & 4 == 0 { min[2] } else { max[2] };
+                if a * x + b * y + c * z + d > 0.0 {
+                    any = true;
+                    break;
+                }
+            }
+            if !any {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `FrustumCuller.isVisible(box)` with the camera at `offset`.
+    pub fn is_visible(&self, offset: (f64, f64, f64), min: [f64; 3], max: [f64; 3]) -> bool {
+        self.contains([min[0] - offset.0, min[1] - offset.1, min[2] - offset.2], [max[0] - offset.0, max[1] - offset.1, max[2] - offset.2])
+    }
+
+    /// Reads the current GL matrices (`glGetFloat(GL_PROJECTION_MATRIX / GL_MODELVIEW_MATRIX)`).
+    pub fn from_gl() -> Self {
+        let (mut p, mut m) = ([0f32; 16], [0f32; 16]);
+        unsafe {
+            gl::GetFloatv(gl::PROJECTION_MATRIX, p.as_mut_ptr());
+            gl::GetFloatv(gl::MODELVIEW_MATRIX, m.as_mut_ptr());
+        }
+        Self::from_matrices(&p, &m)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A column-major `gluPerspective(90, 1, 0.05, 100)` and the identity model-view (the camera looks down -z).
+    fn looking_down_z() -> Frustum {
+        let (n, f) = (0.05f32, 100.0f32);
+        let mut p = [0f32; 16];
+        p[0] = 1.0;
+        p[5] = 1.0;
+        p[10] = (f + n) / (n - f);
+        p[11] = -1.0;
+        p[14] = 2.0 * f * n / (n - f);
+        let mut m = [0f32; 16];
+        for i in 0..4 {
+            m[i * 5] = 1.0;
+        }
+        Frustum::from_matrices(&p, &m)
+    }
+
+    #[test]
+    fn boxes_in_front_are_visible_and_behind_are_not() {
+        let f = looking_down_z();
+        assert!(f.contains([-1.0, -1.0, -11.0], [1.0, 1.0, -9.0]));
+        assert!(!f.contains([-1.0, -1.0, 9.0], [1.0, 1.0, 11.0]));
+        // beyond the far plane, and far off to the side
+        assert!(!f.contains([-1.0, -1.0, -210.0], [1.0, 1.0, -200.0]));
+        assert!(!f.contains([60.0, -1.0, -11.0], [62.0, 1.0, -9.0]));
+        // a box that only touches the view from the side still counts
+        assert!(f.contains([8.0, -1.0, -11.0], [12.0, 1.0, -9.0]));
+    }
+
+    #[test]
+    fn the_camera_offset_moves_the_box() {
+        let f = looking_down_z();
+        assert!(f.is_visible((100.0, 64.0, 100.0), [99.0, 63.0, 89.0], [101.0, 65.0, 91.0]));
+        assert!(!f.is_visible((100.0, 64.0, 100.0), [99.0, 63.0, 109.0], [101.0, 65.0, 111.0]));
+    }
+}

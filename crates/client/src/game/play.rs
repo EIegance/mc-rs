@@ -14,6 +14,9 @@
 //! - `hurt`, `fire`, `wall`, `water`: the hurt tilt, the burning overlay, the view from inside a block, the view under water.
 //! - `effects`: potion effects on the body (the hearts, the food, the inventory's effect list).
 //! - `items`: every item id right-clicked on the ground in turn; what each one did (or refused) is printed.
+//! - `torch` (D181): a torch placed 5 blocks inside a chunk in both directions; the sections beside and diagonal to it (across the
+//!   chunk edges, not face-adjacent to the torch's section) must get new meshes with the new light within a few ticks. Prints
+//!   `[torch]` lines and `[torch] result PASS` / `FAIL`.
 
 use super::*;
 use mc_core::entity::EffectInstance;
@@ -65,6 +68,7 @@ impl Game {
             "hurt" | "fire" | "wall" | "water" => self.play_view(kind),
             "effects" => self.play_effects(),
             "items" => self.play_items(),
+            "torch" => self.play_torch(),
             _ => {
                 if self.age == 20 {
                     eprintln!("[play] unknown mode {mode}");
@@ -187,6 +191,53 @@ impl Game {
                 if id == 116 {
                     // the sword goes into the table's slot (a shift-click)
                     self.player.borrow_mut().click_open_menu(28, 0, 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `MC_SANDBOX_PLAY=torch`: see the module comment. Tick 20 builds the patch, 30 takes the meshes' hashes and places the torch
+    /// (block 50, metadata 5: standing on the floor) at local (5, _, 5) of its chunk, 31..=45 watch which sections got a new mesh.
+    fn play_torch(&mut self) {
+        const WATCH: usize = 3;
+        match self.age {
+            20 => {
+                self.mesh_hashes = Some((Default::default(), Default::default()));
+                let Some((x0, g, z0)) = self.play_setup(30.0) else { return };
+                eprintln!("[torch] patch at {x0} {g} {z0}");
+            }
+            30 => {
+                let Some((x0, g, z0)) = self.scene_anchor else { return };
+                let xb = (x0 - 6..=x0 + 9).find(|x| x & 15 == 5).unwrap();
+                let zb = (z0 + 2..=z0 + 17).find(|z| z & 15 == 5).unwrap();
+                if let Some(h) = self.mesh_hashes.as_mut() {
+                    h.1 = h.0.clone();
+                }
+                if let Some(w) = self.world.as_mut() {
+                    w.set_block_with_metadata(xb, g + 1, zb, 50, 5, 3);
+                    eprintln!("[torch] placed at {xb} {} {zb}: light {} at the torch, {} six blocks west, {} diagonally across the corner", g + 1, w.get_light(mc_core::world::LightType::Block, xb, g + 1, zb), w.get_light(mc_core::world::LightType::Block, xb - 6, g + 1, zb), w.get_light(mc_core::world::LightType::Block, xb - 6, g + 1, zb - 6));
+                }
+            }
+            31..=45 => {
+                let Some((x0, g, z0)) = self.scene_anchor else { return };
+                let xb = (x0 - 6..=x0 + 9).find(|x| x & 15 == 5).unwrap();
+                let zb = (z0 + 2..=z0 + 17).find(|z| z & 15 == 5).unwrap();
+                let (cx, cz, sy) = (xb >> 4, zb >> 4, g >> 4);
+                // the ground's top faces read the light of the cells above them: the section across the x edge, across the z edge, and the diagonal one
+                let watch: [(i32, i32, i32); WATCH] = [(cx - 1, sy, cz), (cx, sy, cz - 1), (cx - 1, sy, cz - 1)];
+                let Some((now, base)) = self.mesh_hashes.as_ref() else { return };
+                let changed: Vec<bool> = watch.iter().map(|k| now.get(k) != base.get(k)).collect();
+                let tick = self.age - 30;
+                if self.age == 31 || changed.iter().all(|&c| c) || self.age == 45 {
+                    eprintln!("[torch] {tick} ticks after the torch: sections {watch:?} re-meshed {changed:?}, queue {}", self.mesh.len());
+                }
+                if changed.iter().all(|&c| c) {
+                    eprintln!("[torch] result PASS after {tick} ticks");
+                    self.mesh_hashes = None;
+                } else if self.age == 45 {
+                    eprintln!("[torch] result FAIL: not all re-meshed within 15 ticks");
+                    self.mesh_hashes = None;
                 }
             }
             _ => {}

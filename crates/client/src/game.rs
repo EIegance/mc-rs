@@ -12,6 +12,8 @@ use crate::item_render::{lighting, ItemRenderer, RESCALE_NORMAL};
 use crate::player::{OpenContainer, SandboxPlayer, SharedPlayer, Stack};
 use crate::options_screens::OptionsScreen;
 use crate::atlas::Atlas;
+use crate::frustum::Frustum;
+use crate::mesh_queue::{self, MeshQueue};
 use crate::render_world::{self, Colormaps, WorldRenderer};
 use crate::survival::{self, Bars};
 use crate::screen::{draw_background_texture, render_background, Action, Base, MessageScreen, Screen};
@@ -140,9 +142,10 @@ pub struct Game {
     target: Option<Hit>,
     /// A line shown above the hotbar (what could not be done, or what the port refused) and its remaining ticks.
     message: Option<(String, i32)>,
-    /// Sections to re-mesh: those next to edited blocks first, then those of chunks that appeared.
-    urgent: HashSet<(i32, i32, i32)>,
-    pending: HashSet<(i32, i32, i32)>,
+    /// The dirty render chunks and their order of compiling (`WorldRenderer.dirtyChunks`, D181).
+    mesh: MeshQueue,
+    /// `MC_SANDBOX_PLAY=torch`: the hash of the mesh each section got last, and a snapshot of them (None: not recording).
+    mesh_hashes: Option<MeshHashes>,
     known: HashSet<(i32, i32)>,
     paused: bool,
     /// The sneak key was down at the last tick (a sneaking click with an item in hand does not use the block).
@@ -224,6 +227,26 @@ fn swap_inventory(player: &SharedPlayer, b: &mut PlayerEntity) {
 }
 
 /// The message of a caught panic.
+type MeshHashes = (std::collections::HashMap<(i32, i32, i32), u64>, std::collections::HashMap<(i32, i32, i32), u64>);
+
+/// A checksum of a compiled section's vertex data (0: nothing drawn), for the scripted re-mesh checks.
+fn mesh_hash(m: Option<&render_world::CompiledChunk>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let Some(m) = m else { return 0 };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for l in &m.layers {
+        match l {
+            Some(b) => {
+                1u8.hash(&mut h);
+                b.vertex_count.hash(&mut h);
+                b.data.hash(&mut h);
+            }
+            None => 0u8.hash(&mut h),
+        }
+    }
+    h.finish()
+}
+
 fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
     let s = if let Some(s) = p.downcast_ref::<&str>() {
         s.to_string()
@@ -247,6 +270,7 @@ impl Game {
             Some(wd) => {
                 known = wd.chunk_map().keys().copied().collect();
                 wd.dirty.clear();
+                wd.light_dirty.clear();
                 wd.track_dirty = true;
                 notes.push("Sandbox: changes are not saved.".into());
             }
@@ -293,8 +317,8 @@ impl Game {
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             target: None,
             message: None,
-            urgent: HashSet::new(),
-            pending: HashSet::new(),
+            mesh: MeshQueue::new(render_world::chunk_count(ctx.options.view_distance)),
+            mesh_hashes: None,
             known,
             paused: false,
             sneaking: false,
@@ -556,12 +580,13 @@ impl Game {
         self.ao = o.ambient_occlusion;
         self.advanced_opengl = o.advanced_opengl;
         self.renderer.reset_window();
+        self.mesh.reload(render_world::chunk_count(ctx.options.view_distance));
         match self.world.as_ref() {
             Some(w) => {
                 let keys: Vec<(i32, i32)> = w.chunk_map().keys().copied().collect();
                 for (x, z) in keys {
                     for sy in 0..16 {
-                        self.pending.insert((x, sy, z));
+                        self.mesh.mark_section((x, sy, z));
                     }
                 }
             }
@@ -902,10 +927,8 @@ impl Game {
 
     /// Re-meshes everything that changed now (the scripts' screenshots must not wait for the time budget).
     fn remesh_now(&mut self) {
-        self.remesh();
-        while !self.urgent.is_empty() {
-            self.remesh();
-        }
+        self.collect_dirty();
+        self.compile_dirty(true);
     }
 
     /// `MC_SANDBOX_MINE=1`: survival mining by script, for screenshots. A clear spot is made at tick 20; at tick 60
@@ -1602,11 +1625,8 @@ impl Game {
         let now: Vec<(i32, i32)> = self.world.as_ref().unwrap().chunk_map().keys().copied().filter(|k| !self.known.contains(k)).collect();
         for (x, z) in now {
             self.known.insert((x, z));
-            for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
-                for sy in 0..16 {
-                    self.pending.insert((x + dx, sy, z + dz));
-                }
-            }
+            // the client's chunk packet: notifyRegionChanged over the whole column, the eight neighbours included
+            self.mesh.notify_chunk(x, z);
         }
         if self.paused {
             return;
@@ -1674,53 +1694,59 @@ impl Game {
         }
     }
 
-    /// Collects the sections of the changed blocks and re-meshes some of them.
+    /// `WorldRenderer.notifyBlockChanged` / `notifyLightChanged` for what the world logged since the last call, then
+    /// `GameRenderer`'s `updatechunks` step: `compileChunks` until the time budget is used up or nothing is dirty.
     fn remesh(&mut self) {
+        self.collect_dirty();
+        self.compile_dirty(false);
+    }
+
+    /// `Frustum.getInstance()` + `FrustumCuller.prepare(camera)` + `WorldRenderer.cullChunks` over the sections of the loaded chunks.
+    fn cull_chunks(&mut self, cam: (f64, f64, f64)) {
+        let frustum = Frustum::from_gl();
+        let Some(w) = self.world.as_ref() else { return };
+        let sections = w.chunk_map().keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z)));
+        self.mesh.cull(sections, |key| {
+            let (lo, hi) = mesh_queue::bounds(key);
+            frustum.is_visible(cam, lo, hi)
+        });
+    }
+
+    /// The world's change logs into the render chunk queue.
+    fn collect_dirty(&mut self) {
         let Some(w) = self.world.as_mut() else { return };
         let dirty = std::mem::take(&mut w.dirty);
-        // the section of a changed block, and the neighbours across the faces it touches (light is not followed further)
+        let light = std::mem::take(&mut w.light_dirty);
         for (x, y, z) in dirty {
-            let (lx, ly, lz) = (x & 15, y & 15, z & 15);
-            let (cx, sy, cz) = (x >> 4, (y >> 4).clamp(0, 15), z >> 4);
-            self.urgent.insert((cx, sy, cz));
-            if lx == 0 {
-                self.urgent.insert((cx - 1, sy, cz));
-            }
-            if lx == 15 {
-                self.urgent.insert((cx + 1, sy, cz));
-            }
-            if lz == 0 {
-                self.urgent.insert((cx, sy, cz - 1));
-            }
-            if lz == 15 {
-                self.urgent.insert((cx, sy, cz + 1));
-            }
-            if ly == 0 && sy > 0 {
-                self.urgent.insert((cx, sy - 1, cz));
-            }
-            if ly == 15 && sy < 15 {
-                self.urgent.insert((cx, sy + 1, cz));
-            }
+            self.mesh.notify_position(x, y, z);
         }
-        if self.urgent.is_empty() && self.pending.is_empty() {
+        for (x, y, z) in light {
+            self.mesh.notify_position(x, y, z);
+        }
+    }
+
+    /// Compiles what `MeshQueue::take_next` picks; `all` goes on until the queue is empty (the scripts' screenshots must not
+    /// wait for the time budget), otherwise until `MESH_BUDGET_MS` is used (`renderTimeLimit`, at least one call).
+    fn compile_dirty(&mut self, all: bool) {
+        if self.mesh.is_empty() || self.world.is_none() {
             return;
         }
-        // as many as fit in a few milliseconds (empty sections cost nothing)
         let start = std::time::Instant::now();
-        while start.elapsed().as_millis() < MESH_BUDGET_MS {
-            let from_urgent = !self.urgent.is_empty();
-            let queue = if from_urgent { &mut self.urgent } else { &mut self.pending };
-            let take: Vec<(i32, i32, i32)> = queue.iter().copied().take(8).collect();
-            if take.is_empty() {
+        loop {
+            let (take, done) = self.mesh.take_next(self.pos, false);
+            if !take.is_empty() {
+                let w = self.world.as_ref().unwrap();
+                let meshed = render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, &take);
+                for (key, mesh) in meshed {
+                    self.mesh.compiled(key, mesh.as_ref().is_none_or(|m| m.layers.iter().all(|l| l.as_ref().is_none_or(|b| b.is_empty()))));
+                    if let Some(hashes) = self.mesh_hashes.as_mut() {
+                        hashes.0.insert(key, mesh_hash(mesh.as_ref()));
+                    }
+                    self.renderer.replace(key, mesh.as_ref());
+                }
+            }
+            if done || (!all && start.elapsed().as_millis() >= MESH_BUDGET_MS) {
                 break;
-            }
-            for k in &take {
-                queue.remove(k);
-            }
-            let w = self.world.as_ref().unwrap();
-            let meshed = render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, &take);
-            for (key, mesh) in meshed {
-                self.renderer.replace(key, mesh.as_ref());
             }
         }
     }
@@ -2788,6 +2814,8 @@ impl Game {
         if ctx.options.ambient_occlusion != 0 {
             unsafe { gl::ShadeModel(gl::SMOOTH) };
         }
+        // "culling": `Frustum.getInstance()` and `WorldRenderer.cullChunks` (the compile order reads the flags)
+        self.cull_chunks(cam);
         if cam.1 < 128.0 {
             self.render_clouds(ctx, cam, partial);
         }
@@ -3769,7 +3797,7 @@ impl Game {
                     self.last_sim_ms,
                     if self.paused { "  PAUSED" } else { "" }
                 ));
-                lines.push(format!("time: {}  moving blocks: {}  meshes queued: {}", w.time, w.moving_list.len(), self.pending.len() + self.urgent.len()));
+                lines.push(format!("time: {}  moving blocks: {}  meshes queued: {}", w.time, w.moving_list.len(), self.mesh.len()));
             }
             if let Some(h) = self.target {
                 let (id, meta) = self

@@ -205,7 +205,7 @@ pub struct WorldRenderer {
 }
 
 /// `WorldRenderer.reload`'s window size: `64 << 3 - viewDistance` blocks (at most 400), `/ 16 + 1` chunks.
-fn chunk_count(view_distance: i32) -> i32 {
+pub fn chunk_count(view_distance: i32) -> i32 {
     let mut n = 64i32 << (3 - view_distance);
     if n > 400 {
         n = 400;

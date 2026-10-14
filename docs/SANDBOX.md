@@ -74,8 +74,9 @@ is open. Escape or E closes them.
   just breaks again through its own neighbour update; doors, beds and signs are not offered.
 - The renderer is the preview renderer (D39): flat lighting, simplified shapes (fences are posts, panes are crossed
   plates, rails are flat, a block in transit is not drawn), items are shown as small cubes (non-block items as a plain
-  coloured cube), no sky colour changes, no clouds, no particles. Light is not re-propagated in the picture beyond the
-  section of a changed block and its face neighbours (the simulation's light is right; the mesh lags).
+  coloured cube), no sky colour changes, no clouds, no particles. The chunk meshes follow `WorldRenderer`'s dirty rules
+  (D181): a block or light change marks the 3 x 3 x 3 box, a new chunk its eight neighbours, and the compile order is
+  `DirtyChunkSorter`'s (within 16 blocks all at once, then the best far section per call).
 - No saving, no multiplayer, no sounds.
 
 ## Automation (for checking the build without a mouse)
@@ -89,6 +90,8 @@ Environment variables, used with `--open new:<seed>` (creates "Preview <seed>") 
   becomes stone and is held until it breaks (the crack grows), the cobblestone drop is picked up into the hotbar
   (`Game::scripted_mine`; it prints `[mine]` lines).
 - `MC_SANDBOX_INVENTORY=1` opens the creative inventory as soon as the world is up.
+- `MC_SANDBOX_PLAY=torch` (D181) places a torch 5 blocks inside a chunk and prints `[torch] result PASS` once the sections across
+  the chunk edges (side and diagonal) have new meshes with the new light; `python -I tools/scripts/check_remesh.py` runs it.
 - `MC_SANDBOX_DEBUG=1` shows the F3 lines from the start.
 - `MC_SANDBOX_RAYDEBUG=1` prints the voxels the aiming ray visits.
 
