@@ -518,7 +518,7 @@ pub enum BlockUse {
 /// grass (`PlantBlock.canBePlaced`: grass, dirt or farmland below) and carpets (`CarpetBlock.canBePlaced`: not air
 /// below) have their support checked in `can_place`. Not here (part II): logs, leaves, slabs, stairs, torches, the
 /// cauldron (118: its collision box is not ported, `collision_box` panics), ...
-const PLACEABLE_ITEMS: [i32; 121] = [
+const PLACEABLE_ITEMS: [i32; 132] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 24, 30, 31, 35, 37, 38, 41, 42, 45, 46, 47, 48,
     49, 56, 57, 58, 60, 73, 74, 79, 80, 82, 85, 87, 88, 89, 97, 98, 99, 100, 101, 102, 103, 110, 112, 113, 121, 122, 123,
     124, 129, 132, 133, 139, 152, 153, 159, 171, 172, 173,
@@ -535,6 +535,9 @@ const PLACEABLE_ITEMS: [i32; 121] = [
     // end portal frames (onPlaced: the facing from the player's yaw), tripwire hooks (canBePlaced(face), getPlacementMetadata,
     // onPlaced(metadata): updateState) (D210)
     120, 131,
+    // D217: note blocks, jukeboxes, spawners, enchanting tables, daylight sensors, pressure plates (wood, stone, gold, iron),
+    // trapdoors and fence gates
+    25, 84, 52, 116, 151, 70, 72, 147, 148, 96, 107,
 ];
 
 /// Whether `block_item_use_on` places the block item `id` (the set above).
@@ -771,6 +774,18 @@ impl World {
                     || (face == 4 && self.is_solid_block(x + 1, y, z))
                     || (face == 5 && self.is_solid_block(x - 1, y, z))
             }
+            // AbstractPressurePlateBlock.canBePlaced: a solid top below, or a fence (the static FenceBlock.shouldConnectTo)
+            70 | 72 | 147 | 148 => self.has_solid_top(x, y - 1, z) || matches!(below, 85 | 113),
+            // TrapdoorBlock.canBePlaced(face): the block behind the clicked side is canBePlacedOn (never up or down)
+            96 => match face {
+                2 => Self::trapdoor_can_be_placed_on(self.get_block(x, y, z + 1)),
+                3 => Self::trapdoor_can_be_placed_on(self.get_block(x, y, z - 1)),
+                4 => Self::trapdoor_can_be_placed_on(self.get_block(x + 1, y, z)),
+                5 => Self::trapdoor_can_be_placed_on(self.get_block(x - 1, y, z)),
+                _ => false,
+            },
+            // FenceGateBlock.canBePlaced: a solid material below, then Block's
+            107 => free && self.get_material(x, y - 1, z).props().solid,
             // LadderBlock.canBePlaced
             65 => self.is_solid_block(x - 1, y, z) || self.is_solid_block(x + 1, y, z) || self.is_solid_block(x, y, z - 1) || self.is_solid_block(x, y, z + 1),
             // LeverBlock.canBePlaced(face)
@@ -959,6 +974,20 @@ impl World {
                 }
                 m
             }
+            // TrapdoorBlock.getPlacementMetadata: the clicked side (2 0, 3 1, 4 2, 5 3), | 8 for a hit above the middle
+            96 => {
+                let mut m = match dir {
+                    2 => 0,
+                    3 => 1,
+                    4 => 2,
+                    5 => 3,
+                    _ => 0,
+                };
+                if dir != 1 && dir != 0 && dy > 0.5f32 {
+                    m |= 8;
+                }
+                m
+            }
             // LadderBlock
             65 => {
                 let mut m = meta;
@@ -1088,6 +1117,7 @@ impl World {
             Some(BlockEntity::Dispenser(d)) | Some(BlockEntity::Dropper(d)) => d.custom_name = Some(name),
             Some(BlockEntity::Hopper(h)) => h.custom_name = Some(name),
             Some(BlockEntity::BrewingStand(b)) => b.custom_name = Some(name),
+            Some(BlockEntity::EnchantTable(n)) => *n = Some(name),
             other => panic!("NullPointerException or ClassCastException: no container block entity to name ({other:?})"),
         }
     }
@@ -1137,6 +1167,12 @@ impl World {
                 let m = ((quarter & 3) + 2) % 4;
                 self.set_block_metadata(x, y, z, m, 2);
             }
+            // FenceGateBlock.onPlaced: the facing from the player's yaw
+            107 => {
+                self.set_block_metadata(x, y, z, quarter & 3, 2);
+            }
+            // EnchantingTableBlock.onPlaced: the item's custom name
+            116 => self.name_placed_container(x, y, z, stack),
             // PumpkinBlock.onPlaced: facing the player
             86 | 91 => {
                 let m = floor_d((yaw * 4.0f32 / 360.0f32) as f64 + 2.5) & 3;
