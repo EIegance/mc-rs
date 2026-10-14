@@ -41,6 +41,8 @@ mod resources;
 mod scene_entities;
 mod screen;
 mod skins;
+mod sound;
+mod sound_mixer;
 mod sky;
 mod sky_render;
 mod survival;
@@ -811,6 +813,7 @@ impl App {
         // a scene is a still frame: its partial tick is 0 (SceneShot pins the timer's)
         let partial = self.scene.as_ref().map_or(partial, |s| s.partial);
         if let Some(g) = self.game.as_mut() {
+            g.audio_frame(partial);
             g.render_world(ctx, partial);
         }
         unsafe {
@@ -1083,6 +1086,9 @@ impl ApplicationHandler for App {
             pending: None,
         };
         ctx.set_language(&language);
+        if self.screenshot.is_none() || std::env::var_os("MC_SOUND").is_some() {
+            sound::init(&self.jar, &self.game_dir, &ctx.options);
+        }
         let fullscreen = ctx.options.fullscreen;
         self.ctx = Some(ctx);
         self.gl = Some(Gl { window, surface, context });

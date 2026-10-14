@@ -1,0 +1,334 @@
+//! The audio output of the client (D177): Ogg Vorbis decoding (lewton) and a small software mixer behind a `cpal` stream, in
+//! place of paulscode's OpenAL library. The mixer reproduces what 1.6.4 asks of OpenAL: a source with a position and a
+//! maximum distance (`ATTENUATION_LINEAR`: the gain falls linearly from 1 at the listener to 0 at the range), a pitch
+//! (playback speed), a volume, and the listener's position and orientation; streams (music, records) play beside the
+//! sound effects. Sound files stay the user's own (never committed).
+
+use crate::sound::{Kind, Listener, NewVoice, Output};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// A decoded Ogg file: interleaved 16 bit samples.
+pub struct Decoded {
+    pub rate: u32,
+    pub channels: usize,
+    pub data: Vec<i16>,
+}
+
+/// Decodes an Ogg Vorbis file (`CodecJOrbis`).
+pub fn decode_ogg(bytes: &[u8]) -> Result<Decoded, String> {
+    let mut r = lewton::inside_ogg::OggStreamReader::new(std::io::Cursor::new(bytes)).map_err(|e| format!("{e:?}"))?;
+    let channels = r.ident_hdr.audio_channels as usize;
+    let rate = r.ident_hdr.audio_sample_rate;
+    let mut data = Vec::new();
+    while let Some(p) = r.read_dec_packet_itl().map_err(|e| format!("{e:?}"))? {
+        data.extend_from_slice(&p);
+    }
+    Ok(Decoded { rate, channels: channels.max(1), data })
+}
+
+struct Voice {
+    kind: Kind,
+    data: Arc<Decoded>,
+    /// The position in source frames.
+    pos: f64,
+    pitch: f32,
+    gain: f32,
+    spatial: Option<([f32; 3], f32)>,
+}
+
+struct State {
+    voices: Vec<Voice>,
+    listener: Listener,
+    /// Streams being decoded (they are "playing" for the music timer).
+    pending: [bool; 3],
+}
+
+/// The shared mixer: the audio callback and the game thread both reach it.
+pub struct Mixer {
+    state: Mutex<State>,
+    rate: u32,
+}
+
+/// `Source.calculateGain` for `ATTENUATION_LINEAR` (OpenAL's `AL_LINEAR_DISTANCE_CLAMPED` with a reference distance of 0).
+pub fn attenuation(distance: f32, range: f32) -> f32 {
+    if distance <= 0.0 {
+        1.0
+    } else if distance >= range {
+        0.0
+    } else {
+        1.0 - distance / range
+    }
+}
+
+/// The left and right gain of a source at `rel` (the vector from the listener) for a listener facing `at` with `up`
+/// (right = at x up).
+pub fn pan_gains(rel: [f32; 3], at: [f32; 3], up: [f32; 3]) -> (f32, f32) {
+    let right = [at[1] * up[2] - at[2] * up[1], at[2] * up[0] - at[0] * up[2], at[0] * up[1] - at[1] * up[0]];
+    let len = (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt();
+    let p = if len > 1.0e-4 { ((rel[0] * right[0] + rel[1] * right[1] + rel[2] * right[2]) / len).clamp(-1.0, 1.0) } else { 0.0 };
+    let a = (p + 1.0) * std::f32::consts::FRAC_PI_4;
+    (a.cos() * std::f32::consts::SQRT_2, a.sin() * std::f32::consts::SQRT_2)
+}
+
+fn kind_index(k: Kind) -> usize {
+    match k {
+        Kind::Sfx => 0,
+        Kind::Music => 1,
+        Kind::Record => 2,
+    }
+}
+
+impl Mixer {
+    fn new(rate: u32) -> Arc<Self> {
+        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3] }), rate })
+    }
+
+    fn add(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
+        let mut s = self.state.lock().unwrap();
+        s.pending[kind_index(kind)] = false;
+        s.voices.push(Voice { kind, data, pos: 0.0, pitch, gain, spatial });
+    }
+
+    /// Mixes `frames` stereo frames into `out` (interleaved L R).
+    fn fill(&self, out: &mut [f32]) {
+        out.fill(0.0);
+        let mut s = self.state.lock().unwrap();
+        let st = &mut *s;
+        let l = st.listener;
+        let dev = self.rate as f64;
+        st.voices.retain_mut(|v| {
+            let (gl, gr) = match v.spatial {
+                Some((p, range)) => {
+                    let rel = [p[0] - l.pos[0], p[1] - l.pos[1], p[2] - l.pos[2]];
+                    let d = (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt();
+                    let a = attenuation(d, range) * v.gain;
+                    let (pl, pr) = pan_gains(rel, l.at, l.up);
+                    (a * pl, a * pr)
+                }
+                None => (v.gain, v.gain),
+            };
+            let ch = v.data.channels;
+            let frames = v.data.data.len() / ch;
+            let step = v.pitch as f64 * v.data.rate as f64 / dev;
+            let spatial = v.spatial.is_some();
+            #[allow(clippy::chunks_exact_to_as_chunks)]
+            for f in out.chunks_exact_mut(2) {
+                let i = v.pos as usize;
+                if i + 1 >= frames {
+                    return false;
+                }
+                let t = (v.pos - i as f64) as f32;
+                let at = |frame: usize, c: usize| v.data.data[frame * ch + c.min(ch - 1)] as f32 * (1.0 / 32768.0);
+                let (sl, sr) = {
+                    let l0 = at(i, 0);
+                    let l1 = at(i + 1, 0);
+                    let r0 = at(i, 1);
+                    let r1 = at(i + 1, 1);
+                    (l0 + (l1 - l0) * t, r0 + (r1 - r0) * t)
+                };
+                if spatial {
+                    let m = (sl + sr) * 0.5;
+                    f[0] += m * gl;
+                    f[1] += m * gr;
+                } else {
+                    f[0] += sl * gl;
+                    f[1] += sr * gr;
+                }
+                v.pos += step;
+            }
+            true
+        });
+        for o in out.iter_mut() {
+            *o = o.clamp(-1.0, 1.0);
+        }
+    }
+}
+
+/// The `cpal` output with the mixer behind it.
+pub struct MixerOutput {
+    mixer: Arc<Mixer>,
+    root: PathBuf,
+    cache: HashMap<PathBuf, Arc<Decoded>>,
+}
+
+impl MixerOutput {
+    /// Opens the default output device; the stream lives on its own thread (it is not `Send`).
+    pub fn open(root: &Path) -> Result<Self, String> {
+        let (tx, rx) = std::sync::mpsc::channel::<Result<Arc<Mixer>, String>>();
+        std::thread::Builder::new()
+            .name("audio".into())
+            .spawn(move || {
+                use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+                let setup = || -> Result<(Arc<Mixer>, cpal::Stream), String> {
+                    let host = cpal::default_host();
+                    let device = host.default_output_device().ok_or("no audio output device")?;
+                    let cfg = device.default_output_config().map_err(|e| e.to_string())?;
+                    let rate = cfg.sample_rate().0;
+                    let channels = cfg.channels() as usize;
+                    let format = cfg.sample_format();
+                    let config: cpal::StreamConfig = cfg.into();
+                    let mixer = Mixer::new(rate);
+                    let m = mixer.clone();
+                    let err = |e| eprintln!("audio stream error: {e}");
+                    let stream = match format {
+                        cpal::SampleFormat::F32 => device.build_output_stream(&config, callback::<f32>(m, channels), err, None),
+                        cpal::SampleFormat::I16 => device.build_output_stream(&config, callback::<i16>(m, channels), err, None),
+                        cpal::SampleFormat::U16 => device.build_output_stream(&config, callback::<u16>(m, channels), err, None),
+                        other => return Err(format!("unsupported sample format {other:?}")),
+                    }
+                    .map_err(|e| e.to_string())?;
+                    stream.play().map_err(|e| e.to_string())?;
+                    Ok((mixer, stream))
+                };
+                match setup() {
+                    Ok((mixer, stream)) => {
+                        let _ = tx.send(Ok(mixer));
+                        let _keep = stream;
+                        loop {
+                            std::thread::park();
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let mixer = rx.recv().map_err(|e| e.to_string())??;
+        Ok(Self { mixer, root: root.to_path_buf(), cache: HashMap::new() })
+    }
+}
+
+fn callback<T: cpal::SizedSample + cpal::FromSample<f32>>(mixer: Arc<Mixer>, channels: usize) -> impl FnMut(&mut [T], &cpal::OutputCallbackInfo) + Send + 'static {
+    let mut scratch: Vec<f32> = Vec::new();
+    move |data: &mut [T], _| {
+        let frames = data.len() / channels;
+        scratch.resize(frames * 2, 0.0);
+        mixer.fill(&mut scratch);
+        for (i, frame) in data.chunks_exact_mut(channels).enumerate() {
+            let (l, r) = (scratch[i * 2], scratch[i * 2 + 1]);
+            for (c, o) in frame.iter_mut().enumerate() {
+                let v = match (channels, c) {
+                    (1, _) => (l + r) * 0.5,
+                    (_, 0) => l,
+                    (_, 1) => r,
+                    _ => 0.0,
+                };
+                *o = T::from_sample(v);
+            }
+        }
+    }
+}
+
+impl Output for MixerOutput {
+    fn play(&mut self, v: NewVoice) {
+        let path = self.root.join(&v.file);
+        match v.kind {
+            Kind::Sfx => {
+                let data = match self.cache.get(&path) {
+                    Some(d) => d.clone(),
+                    None => match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| decode_ogg(&b)) {
+                        Ok(d) => {
+                            let d = Arc::new(d);
+                            self.cache.insert(path, d.clone());
+                            d
+                        }
+                        Err(e) => {
+                            eprintln!("sound {}: {e}", v.file);
+                            return;
+                        }
+                    },
+                };
+                self.mixer.add(v.kind, data, v.pitch, v.gain, v.spatial);
+            }
+            Kind::Music | Kind::Record => {
+                // a stream: decoded in the background, started when ready
+                self.mixer.state.lock().unwrap().pending[kind_index(v.kind)] = true;
+                let mixer = self.mixer.clone();
+                std::thread::spawn(move || match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| decode_ogg(&b)) {
+                    Ok(d) => mixer.add(v.kind, Arc::new(d), v.pitch, v.gain, v.spatial),
+                    Err(e) => {
+                        eprintln!("music {}: {e}", path.display());
+                        mixer.state.lock().unwrap().pending[kind_index(v.kind)] = false;
+                    }
+                });
+            }
+        }
+    }
+
+    fn playing(&self, kind: Kind) -> bool {
+        let s = self.mixer.state.lock().unwrap();
+        s.pending[kind_index(kind)] || s.voices.iter().any(|v| v.kind == kind)
+    }
+
+    fn stop(&mut self, kind: Kind) {
+        let mut s = self.mixer.state.lock().unwrap();
+        s.voices.retain(|v| v.kind != kind);
+        s.pending[kind_index(kind)] = false;
+    }
+
+    fn set_gain(&mut self, kind: Kind, gain: f32) {
+        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.kind == kind) {
+            v.gain = gain;
+        }
+    }
+
+    fn set_listener(&mut self, l: Listener) {
+        self.mixer.state.lock().unwrap().listener = l;
+    }
+
+    fn sfx_voices(&self) -> usize {
+        self.mixer.state.lock().unwrap().voices.iter().filter(|v| v.kind == Kind::Sfx).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linear_attenuation_reaches_zero_at_the_range() {
+        assert_eq!(attenuation(0.0, 16.0), 1.0);
+        assert_eq!(attenuation(8.0, 16.0), 0.5);
+        assert_eq!(attenuation(16.0, 16.0), 0.0);
+        assert_eq!(attenuation(40.0, 16.0), 0.0);
+    }
+
+    #[test]
+    fn a_source_on_the_right_is_louder_on_the_right() {
+        // the listener faces -z with up +y: right is +x ... at x up = (-z, 0, x) = (1, 0, 0) for at = (0, 0, -1)
+        let (l, r) = pan_gains([5.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+        assert!(r > l);
+        let (l, r) = pan_gains([0.0, 0.0, -5.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+        assert!((l - r).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn the_mixer_plays_a_voice_to_its_end_and_pitch_speeds_it_up() {
+        let m = Mixer::new(1000);
+        let d = Arc::new(Decoded { rate: 1000, channels: 1, data: vec![16384; 100] });
+        m.add(Kind::Sfx, d.clone(), 1.0, 1.0, None);
+        m.add(Kind::Music, d, 2.0, 1.0, None);
+        let mut out = vec![0.0f32; 2 * 30];
+        m.fill(&mut out);
+        assert!((out[0] - 1.0).abs() < 1.0e-3, "two voices of 0.5 add up: {}", out[0]);
+        let mut out = vec![0.0f32; 2 * 30];
+        m.fill(&mut out);
+        // the double-speed voice (100 frames) ended after 50 output frames; the other still plays
+        let mut out = vec![0.0f32; 2 * 30];
+        m.fill(&mut out);
+        assert!(m.state.lock().unwrap().voices.iter().all(|v| v.kind == Kind::Sfx));
+    }
+
+    /// The user's own click sound decodes (skipped without the game assets).
+    #[test]
+    fn a_real_ogg_decodes() {
+        let Some(root) = crate::sound::find_assets(Path::new("../../vendor-private/1.6.4/client.jar"), Path::new(".")) else { return };
+        let bytes = std::fs::read(root.join("sound/random/click.ogg")).unwrap();
+        let d = decode_ogg(&bytes).unwrap();
+        assert!(d.rate >= 8000 && d.channels >= 1 && d.data.len() > 100);
+        assert!(d.data.iter().any(|&s| s.abs() > 100), "not silence");
+    }
+}

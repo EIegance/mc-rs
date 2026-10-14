@@ -31,6 +31,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::Arc;
 
+pub mod audio;
 mod demos;
 mod dimensions;
 mod scenes;
@@ -505,6 +506,7 @@ impl Game {
         self.sync_levels();
         self.store_container();
         self.tick_world(ctx, playing, paused);
+        self.audio_tick(ctx, paused);
         self.load_container();
         // GameRenderer.tick: the fog brightness eases towards the camera cell's; WorldRenderer.tick: ticks++
         self.last_fog_brightness = self.fog_brightness;

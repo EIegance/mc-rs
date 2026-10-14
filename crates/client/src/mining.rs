@@ -118,7 +118,8 @@ impl Mining {
             return false;
         }
         let meta = w.get_block_metadata(x, y, z);
-        // (doEvent 2001, the break particles and sound, is the client's)
+        // doEvent 2001: the break sound (the particles are not ported)
+        crate::sound::with(|e| crate::game::audio::block_break(e, id, x, y, z));
         self.target.1 = -1;
         if creative {
             // the creative server removes the block and drops nothing
@@ -216,6 +217,9 @@ impl Mining {
                 return;
             }
             self.progress += w.player_mining_speed(b, x, y, z);
+            if self.sound_timer % 4.0 == 0.0 {
+                crate::sound::with(|e| crate::game::audio::mining_hit(e, id, x, y, z));
+            }
             self.sound_timer += 1.0;
             if self.progress >= 1.0 {
                 self.is_mining = false;
