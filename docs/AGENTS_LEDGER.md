@@ -15,11 +15,10 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight
 | slice | agent | branch | state |
 |---|---|---|---|
-worktree-agent-abc7a07cda5e5b327 (WIP 4ca080d) | relaunched (new worktree) |
-worktree-agent-a5a91bb9f41f58404 (62d41bc, 11 commits) | relaunched (new worktree) |
-worktree-agent-aa16b235288276309 (6bf98d9, 8 commits) | relaunched (new worktree) |
-worktree-agent-aa3c037535fbd797b (WIP 7f9bf0d) | relaunched (new worktree), deadline 10:55 UTC |
-| Performance round 2: core hasher / chunk window, deterministic multithreaded + async generation and loading (feature flag), client optimizations with pixel parity | Opus | (new worktree) | running |
+| D184 dye / leads / explosions hurting mobs | Sonnet | worktree-agent-aaaa521937ab44b71 (from abc7a07c WIP 4ca080d) | running |
+| D179 part 3: multiplayer vs the original server, containers, attack, riding | Sonnet | worktree-agent-abc4981e7ae9dad3e (from aa16b235 6bf98d9) | running |
+| Soak test (D192), continuing to a full night (13000+ ticks) | Opus | worktree-agent-a0a58d88db253a150 (from main + the a5f033e2 bump) | running, deadline 10:50 UTC |
+| Performance round 2: core hasher / chunk window, deterministic multithreaded + async generation and loading (feature flag), client optimizations with pixel parity | Opus | worktree-agent-ae624f1a211523380 | running |
 
 ## Parked
 | slice | branch | note |
