@@ -22,6 +22,7 @@ use mc_net::{JString, Out, Packet};
 
 pub use chunk_map::ChunkMap;
 pub mod netio;
+pub mod console;
 pub mod interact;
 pub mod chat;
 pub mod menu_net;
@@ -160,6 +161,8 @@ pub struct Net {
     log_tick: Option<i32>,
     /// `AlphaWorldStorage.playerDataDir` (`players/`): player files are read on login and written on leaving / saving.
     pub player_dir: Option<std::path::PathBuf>,
+    /// Console lines queued for the end of the tick's worlds (`DedicatedServer.queueCommand`; `console::run`).
+    pub pending_console: Vec<String>,
     /// The next connection number.
     pub next_conn: u32,
     /// The performance layer: the chunk packets' compression workers, and the next job's key.
@@ -221,6 +224,7 @@ impl Net {
             departed: Vec::new(),
             log_tick: None,
             player_dir: None,
+            pending_console: Vec::new(),
             next_conn: 1,
             #[cfg(feature = "perf-layer")]
             chunk_zlib: None,
@@ -476,12 +480,14 @@ impl Net {
         if let Some(rn) = riding {
             if let Some(mut e) = world.read_entity(&rn) {
                 e.base_mut().teleporting = true;
-                if let Some(vid) = world.add_entity_id(e) {
+                if let Some(vid) = world.add_read_entity(e) {
+                    // (addEntity's listeners ran inside it: the tracker took the vehicle on while it was still `teleporting`)
+                    self.drain_entity_events(world);
+                    handler::with_player(world, eid, |w, pl| w.player_start_riding(pl, Some(vid)));
+                    // (`var10.teleporting = false`, after `startRiding`)
                     if let Some(ve) = world.entity_map.get_mut(&vid) {
                         ve.base_mut().teleporting = false;
                     }
-                    self.drain_entity_events(world);
-                    handler::with_player(world, eid, |w, pl| w.player_start_riding(pl, Some(vid)));
                     self.drain_entity_events(world);
                 }
             }
@@ -1030,6 +1036,12 @@ impl Server {
             self.with_net(|net, world| net.process_transfers(world));
             self.with_net(|net, world| net.entity_map_tick(world));
             self.with_net(|net, world| net.swap_to(world, 0));
+        }
+        // `DedicatedServer.tickWorlds` ends with `runPendingCommands`: before the connections' ticks
+        let lines = std::mem::take(&mut self.net().pending_console);
+        let t = self.net().ticks;
+        for line in lines {
+            console::run(self, &line, t);
         }
         self.with_net(|net, world| {
             // (ConnectionListener's handler list: a player disconnected on the way leaves the list, the rest go on)

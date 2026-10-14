@@ -1,10 +1,10 @@
-"""D195 mutants: mutgen output for 62b0041, 64b33c5 and 4c35d08 (server paths), plus hand-written riding, teleporting, spawner and socket-forwarding mutants."""
+"""D195 mutants (the console ones moved to console.rs in D199): mutgen output for 62b0041, 64b33c5 and 4c35d08 (server paths), plus hand-written riding, teleporting, spawner and socket-forwarding mutants."""
 MUTS = [
     ('crates/mc-core/src/world/entities.rs', '        if (matches!(e, Entity::Player(_)) || e.base().teleporting) && self.source.is_some() {', '        if (matches!(e, Entity::Player(_)) || e.base().teleporting) || self.source.is_some() {'),
     ('crates/mc-core/src/menu.rs', '        self.set(slot, item);', '        // (mutant: deleted)'),
-    ('crates/mc-server/src/bin/mc_serve.rs', '    let (Some(mode), Some(name)) = (parts.get(1).and_then(|s| s.parse::<i32>().ok()).filter(|m| (0..=2).contains(m)), parts.get(2)) else {', '    let (Some(mode), Some(name)) = (parts.get(2).and_then(|s| s.parse::<i32>().ok()).filter(|m| (0..=2).contains(m)), parts.get(2)) else {'),
-    ('crates/mc-server/src/bin/mc_serve.rs', '    let idx = server.with_net(|net, _| net.players.iter().position(|p| p.name == *name));', '    let idx = server.with_net(|net, _| net.players.iter().position(|p| p.name != *name));'),
-    ('crates/mc-server/src/bin/mc_serve.rs', '            server.set_game_mode_at(idx, tick, mode);', '            // (mutant: deleted)'),
+    ('crates/mc-server/src/console.rs', '    let (Some(mode), Some(name)) = (parts.get(1).and_then(|s| parse_game_mode(s)), parts.get(2)) else {', '    let (Some(mode), Some(name)) = (parts.get(2).and_then(|s| parse_game_mode(s)), parts.get(2)) else {'),
+    ('crates/mc-server/src/console.rs', '    let idx = server.with_net(|net, _| net.players.iter().position(|p| p.name == *name));', '    let idx = server.with_net(|net, _| net.players.iter().position(|p| p.name != *name));'),
+    ('crates/mc-server/src/console.rs', '            server.set_game_mode_at(idx, tick, mode);', '            // (mutant: deleted)'),
     ('crates/mc-server/src/handler.rs', '            107 => {', '            108 => {'),
     ('crates/mc-server/src/lib.rs', '        if sp.drop_item_cooldown > 0 {', '        if sp.drop_item_cooldown >= 0 {'),
     ('crates/mc-server/src/lib.rs', '        if sp.drop_item_cooldown > 0 {', '        if sp.drop_item_cooldown > 1 {'),

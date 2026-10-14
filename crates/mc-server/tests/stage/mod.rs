@@ -36,16 +36,48 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }
+    // the identity hashes of the jump strength attributes of the horses that appear (D199: generation around a rider)
+    for r in run.records.iter().filter(|r| r.op == "horsehash") {
+        run.server.net().jump_hashes.insert(r.v(0).i(), r.v(1).i());
+    }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(ticks, ticks_expected);
     let mut second: Option<u64> = None;
+    let mut third: Option<u64> = None;
     let mut total = 0usize;
     for k in 0..ticks {
         let t = k as i32 + 1;
+        // a third player the scenario logs in (D199: `login3 i:tick`; its connection's packets are `sent3`)
+        if run.records.iter().any(|r| r.op == "login3" && r.v(0).i() == t) {
+            let i = run.server.login_at("probe3", t);
+            third = Some(run.server.net().players[i].eid);
+        }
+        // the save file of the second player (D199: `playerdat i:tick <gzip hex>`, written before its login at 40; the
+        // scenario's `Riding` compound is read by `PlayerManager.onLogin`)
+        for r in run.records.iter().filter(|r| r.op == "playerdat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let dir = std::env::temp_dir().join(format!("mc-stage-players-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("the players directory");
+            std::fs::write(dir.join("probe2.dat"), r.bytes(1)).expect("the save file");
+            run.server.net().player_dir = Some(dir);
+        }
+        // a boat or rideable minecart the scenario adds between ticks, perhaps `teleporting`, in a chunk that is not loaded (D199:
+        // `addfar i:tick d:x d:y d:z i:cart i:teleporting i:result`)
+        for r in run.records.iter().filter(|r| r.op == "addfar" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (x, y, z) = (r.v(1).d(), r.v(2).d(), r.v(3).d());
+            let mut e = if r.v(4).i() == 1 { run.server.world.new_minecart(0, x, y, z) } else { run.server.world.new_boat(x, y, z) };
+            e.base_mut().teleporting = r.v(5).i() == 1;
+            let added = run.server.add_entity_at(e, t);
+            assert_eq!(added as i32, r.v(6).i(), "tick {t}: World.addEntity of a vehicle in a chunk that is not loaded");
+        }
         if t == 40 {
             let i = run.server.login_at("probe2", t);
             second = Some(run.server.net().players[i].eid);
+            // what the second client sends (D199: `clientpkt2`)
+            for r in run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect::<Vec<_>>() {
+                run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
+            }
         }
         if t == 2 {
             for r in run.records.iter().filter(|r| r.op == "fill" || r.op == "put").cloned().collect::<Vec<_>>() {
@@ -129,6 +161,11 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                 }
             }
         }
+        // a console line the scenario queues (D199: `console i:tick u:<UTF-16>`; it runs at the end of the tick's worlds)
+        for r in run.records.iter().filter(|r| r.op == "console" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let line = String::from_utf16(r.units(1)).expect("a console line");
+            run.server.net().pending_console.push(line);
+        }
         // the game mode the scenario sets before the tick (D193: ServerPlayerEntity.setGameMode)
         for r in run.records.iter().filter(|r| r.op == "gamemode" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             run.server.set_game_mode_at(run.idx, t, r.v(1).i());
@@ -202,7 +239,14 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             let sent2 = net.players.iter().chain(net.departed.iter()).find(|p| p.eid == eid).expect("the second player").sent.clone();
             compare_sent(&run.records, &sent2, t, "sent2", &[]);
         }
+        if let Some(eid) = third {
+            let net = run.server.net();
+            let sent3 = net.players.iter().chain(net.departed.iter()).find(|p| p.eid == eid).expect("the third player").sent.clone();
+            compare_sent(&run.records, &sent3, t, "sent3", &[]);
+            total += want_for_tag(&run.records, t, "sent3").len();
+        }
         total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
     }
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("mc-stage-players-{}-{name}", std::process::id())));
     eprintln!("{name}: {total} packets in {ticks} ticks identical");
 }
