@@ -36,7 +36,7 @@ fn lead_matches_oracle() {
     }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
-    assert_eq!(ticks, 120);
+    assert_eq!(ticks, 130);
     let mut second: Option<u64> = None;
     let mut total = 0usize;
     for k in 0..ticks {

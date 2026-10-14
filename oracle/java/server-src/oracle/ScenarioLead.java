@@ -16,7 +16,9 @@ import net.minecraft.util.math.MathHelper;
  * lead (the knot goes, the mobs are freed on their next tick and each drops a lead); at 70 the player leads the cow
  * again and at 74 frees it by clicking it with an empty hand (slot 1); at 80 the cow is led again and at 82 a lead is used on the fence (the knot again), at 86 the empty hand
  * clicks the knot (it goes); at 90 the cow is led again, at 95 the server moves the player 8 blocks away (the pull) and at 105 another 8
- * (the lead breaks and drops). The static {@code Item.random} is pinned. 120 ticks.
+ * (the lead breaks and drops). At 107 the server moves the player back 16 blocks; at 110 the cow is led again, at 112 a click
+ * with wheat in hand frees it (and does not feed it), at 114 it is led again and at 116 a click on the fence while sneaking
+ * (115 to 117) ties it to a new knot (the lead item's own use). The static {@code Item.random} is pinned. 130 ticks.
  */
 final class ScenarioLead extends Scenario {
     int px, py, pz;
@@ -58,6 +60,15 @@ final class ScenarioLead extends Scenario {
 
     int tpTick = -10;
 
+    /** The client starts (1) or stops (2) sneaking. */
+    void sneak(Ctx c, int action) throws Exception {
+        net.minecraft.network.packet.PlayerMovementActionPacket pk = new net.minecraft.network.packet.PlayerMovementActionPacket();
+        pk.id = c.p.networkId;
+        pk.action = action;
+        pk.data = 0;
+        PlayerProbe.queue(c.conn, c.lines, c.i, pk);
+    }
+
     void before(Ctx c) throws Exception {
         if (c.i == tpTick + 1) {
             // the client answers the teleport with its new position
@@ -75,6 +86,8 @@ final class ScenarioLead extends Scenario {
             fill(c, px + 2, py, pz, px + 2, py, pz, 85);
             c.p.inventory.items[0] = new ItemStack(420, 12, 0);
             c.lines.add("give i:" + c.i + " i:0 i:420 i:12 i:0");
+            c.p.inventory.items[2] = new ItemStack(296, 5, 0);
+            c.lines.add("give i:" + c.i + " i:2 i:296 i:5 i:0");
         }
         if (c.i == 3) {
             ids[0] = mob(c, 92, px + 2.5, py, pz + 1.5);
@@ -121,5 +134,17 @@ final class ScenarioLead extends Scenario {
             tp(c, -8.0);
             tpTick = 105;
         }
+        if (c.i == 107) {
+            tp(c, 16.0);
+            tpTick = 107;
+        }
+        if (c.i == 110) clickMob(c, ids[0]);
+        if (c.i == 111) selectSlot(c, 2);
+        if (c.i == 112) clickMob(c, ids[0]);
+        if (c.i == 113) selectSlot(c, 0);
+        if (c.i == 114) clickMob(c, ids[0]);
+        if (c.i == 115) sneak(c, 1);
+        if (c.i == 116) clickFence(c, 420, 4);
+        if (c.i == 117) sneak(c, 2);
     }
 }

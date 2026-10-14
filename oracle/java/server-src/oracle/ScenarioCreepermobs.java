@@ -13,13 +13,18 @@ import net.minecraft.util.math.MathHelper;
  * stems, tripwire hooks, carpets) in the cells around them. Eight more TNTs (columns 34 and 54 east) have four sheep each
  * on the axes and one such block per cell out to three cells along the axes. At 30 a creeper stands 9 blocks east of the
  * player, which walks up to it and explodes beside a cow, a pig and a sheep placed next to the player at 28
- * ({@code placeMobs}). The static {@code Item.random} is pinned (seed 184). 130 ticks, the second player joins at 40.
+ * ({@code placeMobs}); the cow is fed wheat at 31 (in love: the blast ends it). More groups (TNT unlit, spawned at 5): C (20 east,
+ * 28 south) a wolf, a horse, an ocelot, a mooshroom, a squid, a slime, a magma cube and a silverfish 7 blocks away, D (44 east,
+ * 40 south) an iron golem, a snow golem and a villager; group B gets a silverfish too. A monster egg block stands 6 blocks
+ * beyond each silverfish (the lit blast starts its call for help, the unlit one does not). The static {@code Item.random} is pinned (seed 184). 130 ticks, the second player joins at 40.
  * Left out on purpose: an enderman (it teleports to the player and keeps the creeper that hurt it as a stale walk target),
  * pressure plates (an item or mob on a plate), cocoa, skulls, daylight detectors, the end portal (item and collision
  * paths that are not ported).
  */
 final class ScenarioCreepermobs extends Scenario {
     int px, py, pz;
+    int[] near;
+    final java.util.Set<Integer> hashed = new java.util.HashSet<Integer>();
 
     static String hex(double v) {
         return Long.toHexString(Double.doubleToRawLongBits(v));
@@ -52,6 +57,7 @@ final class ScenarioCreepermobs extends Scenario {
         {77, 1}, {77, 2}, {77, 3}, {77, 4}, {77, 9}, {143, 3}, {143, 12}, {96, 0}, {96, 4}, {96, 8}, {96, 13}, {104, 0}, {104, 5}, {105, 3}, {105, 7}, {105, 0},
         {131, 1}, {131, 2}, {96, 1}, {96, 6}, {131, 0}, {131, 1}, {131, 2}, {131, 3}, {66, 1}, {66, 5}, {50, 1}, {50, 3}, {50, 0}, {69, 7}, {171, 0}, {171, 5},
         {50, 5}, {66, 0}, {83, 0}, {106, 1}, {55, 3}, {92, 0}, {118, 2}, {117, 0},
+        {70, 0}, {72, 0}, {147, 0}, {148, 0}, {127, 0}, {127, 5}, {127, 10}, {151, 0}, {68, 0}, {68, 1},
     };
 
     /** The blocks on the axes (they lie on the rays to the mobs) first, then on the rest of the three rings (Chebyshev radius
@@ -107,6 +113,8 @@ final class ScenarioCreepermobs extends Scenario {
         if (c.i == 1) {
             c.world.getData().setTimeOfDay(15000L);
             PotionUtil.pinItemRandom(c, 184);
+            c.p.inventory.items[0] = new net.minecraft.item.ItemStack(296, 4, 0);
+            c.lines.add("give i:" + c.i + " i:0 i:296 i:4 i:0");
         }
         if (c.i == 2) {
             px = MathHelper.floor(c.p.x);
@@ -115,7 +123,15 @@ final class ScenarioCreepermobs extends Scenario {
             fill(c, px - 12, py - 8, pz - 20, px + 62, py - 1, pz + 45, 1);
             fill(c, px - 12, py, pz - 20, px + 62, py + 24, pz + 45, 0);
         }
-        if (c.i == 3) { rings(c); shapeBlocks(c); }
+        if (c.i == 3) {
+            rings(c);
+            shapeBlocks(c);
+            int[][] eggs = {{px + 7, pz + 10}, {px + 7, pz + 28}};
+            for (int[] e : eggs) {
+                c.world.setBlockWithMetadata(e[0], py, e[1], 97, 0, 2);
+                c.lines.add("wblock i:" + c.i + " i:" + e[0] + " i:" + py + " i:" + e[1] + " i:97 i:0");
+            }
+        }
         if (c.i == 4) {
             double ax = px + 20.5, az = pz - 8.5, bx = px + 20.5, bz = pz + 10.5, y = py;
             mob(c, 54, ax + 5, y, az);
@@ -127,6 +143,21 @@ final class ScenarioCreepermobs extends Scenario {
             mob(c, 120, bx - 5, y, bz);
             mob(c, 91, bx, y, bz - 5);
             mob(c, 54, bx + 4, y, bz + 4);
+            mob(c, 60, bx - 7, y, bz);
+            double cx = px + 20.5, cz = pz + 28.5;
+            mob(c, 95, cx + 3, y, cz);
+            mob(c, 100, cx, y, cz + 4.5);
+            mob(c, 98, cx - 3.5, y, cz + 3);
+            mob(c, 96, cx + 3.5, y, cz - 3.5);
+            mob(c, 94, cx - 3, y, cz - 3);
+            mob(c, 55, cx + 2, y, cz + 2);
+            mob(c, 62, cx - 2, y, cz - 4);
+            mob(c, 60, cx - 7, y, cz);
+            double dx = px + 44.5, dz = pz + 40.5;
+            mob(c, 99, dx + 3, y, dz);
+            mob(c, 97, dx - 3, y, dz);
+            mob(c, 120, dx, y, dz - 3);
+            D167.hashes(c, hashed);
         }
         if (c.i == 4) {
             for (int[] g : shapeGroups()) {
@@ -141,8 +172,11 @@ final class ScenarioCreepermobs extends Scenario {
             for (int[] g : shapeGroups()) tnt(c, g[0] + 0.5, py + 0.5, g[1] + 0.5, false);
             tnt(c, px + 20.5, py + 0.5, pz - 8.5, false);
             tnt(c, px + 20.5, py + 0.5, pz + 10.5, true);
+            tnt(c, px + 20.5, py + 0.5, pz + 28.5, false);
+            tnt(c, px + 44.5, py + 0.5, pz + 40.5, false);
         }
-        if (c.i == 28) placeMobs(c, 92, 90, 91);
+        if (c.i == 28) near = placeMobs(c, 92, 90, 91);
+        if (c.i == 31) interact(c, near[0], 0);
         if (c.i == 30) mob(c, 50, px + 9.5, py, pz + 0.5);
     }
 }

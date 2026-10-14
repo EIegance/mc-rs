@@ -19,6 +19,16 @@ fn make(run: &mut Run, kind: i32, x: f64, y: f64, z: f64, yaw: f32) -> Entity {
         50 => w.new_animal(MobKind::Creeper, x, y, z),
         57 => w.new_animal(MobKind::ZombiePigman, x, y, z),
         58 => w.new_enderman(x, y, z),
+        95 => w.new_animal(MobKind::Wolf, x, y, z),
+        100 => w.new_animal(MobKind::Horse, x, y, z),
+        98 => w.new_animal(MobKind::Ocelot, x, y, z),
+        96 => w.new_animal(MobKind::MushroomCow, x, y, z),
+        94 => w.new_animal(MobKind::Squid, x, y, z),
+        55 => w.new_slime(x, y, z),
+        62 => w.new_animal(MobKind::MagmaCube, x, y, z),
+        60 => w.new_animal(MobKind::Silverfish, x, y, z),
+        99 => w.new_iron_golem(x, y, z),
+        97 => w.new_snow_golem(x, y, z),
         120 => w.new_villager(0, x, y, z),
         65 => {
             let mut b = w.new_bat(x, y, z);
@@ -38,6 +48,9 @@ fn creepermobs_matches_oracle() {
     run.server.world.do_mob_spawning = false;
     let seed = run.records.iter().find(|r| r.op == "itemrandom").expect("the pinned seed").v(0).l();
     run.server.world.item_random = Some(mc_jvm::JavaRandom::new(seed));
+    for r in run.records.iter().filter(|r| r.op == "horsehash") {
+        run.server.net().jump_hashes.insert(r.v(0).i(), r.v(1).i());
+    }
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }
@@ -58,7 +71,7 @@ fn creepermobs_matches_oracle() {
             let i = run.server.login_at("probe2", t);
             second = Some(run.server.net().players[i].eid);
         }
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "wfill" | "wblock" | "cmob" | "ctnt") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "wfill" | "wblock" | "cmob" | "ctnt" | "give") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             match r.op.as_str() {
                 "wfill" => {
                     for x in r.v(1).i()..=r.v(4).i() {
@@ -67,6 +80,12 @@ fn creepermobs_matches_oracle() {
                                 set_block_at(&mut run, t, x, y, z, r.v(7).i(), 0, 2);
                             }
                         }
+                    }
+                }
+                "give" => {
+                    let eid = run.eid;
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
+                        p.inventory.items[r.v(1).i() as usize] = Some(mc_core::item::ItemStack::new(r.v(2).i(), r.v(3).i(), r.v(4).i()));
                     }
                 }
                 "wblock" => set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), 2),
