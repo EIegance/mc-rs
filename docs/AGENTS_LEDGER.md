@@ -13,7 +13,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - **Never drop a slice.** A WIP or parked branch stays listed until it is merged or abandoned (with a reason).
 
 ## PAUSE REQUESTED (user, 2026-10-14 ~16:30 UTC)
-Start NO new slices or agents. Let the agents in flight finish (D203, D204, performance round 4; no rush), merge and verify them, write the promised round 4 report (the coordinator writes it, no new agent), then stop at a clean pause point so the user can test and restart the PC. Resume only when the user says so.
+Start NO new slices or agents. Let the agents in flight finish (D203, D204, performance round 4; no rush), merge and verify them, write the promised round 4 report with a Sonnet (user: cheaper; the one allowed new agent), then stop at a clean pause point so the user can test and restart the PC. Resume only when the user says so.
 
 ## In flight
 | slice | agent | branch | state |
