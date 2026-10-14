@@ -27,7 +27,7 @@ ticks>, `compare_estates` every tick.
 <explicit list>
 
 ## Live / scripted play checks (if any)
-Never on random generated terrain. Use a pre-built flat world (`tools/screens/build_world.py`) with fixed coordinates and facings, and give every server under test the same fresh copy each run. Every chunk the client can load must be built: at least (2 x view distance + 1)^2 chunks, or a small `view-distance` plus a FLAT level.dat. No liquids or caves nearby. Each check needs a hard timeout (60-90 s), must abort when the player dies, must kill what it started in a `finally`, and must not loop on retries. A failure caused by the setup (an unreachable block, a wrong standing spot, a death) is a harness bug, not a divergence.
+Never on random generated terrain. Use a pre-built flat world (`tools/screens/build_world.py`) with fixed coordinates and facings (walk scripted paths on the built floor: walking is wanted coverage), and give every server under test the same fresh copy each run. Every chunk the client can load must be built: at least (2 x view distance + 1)^2 chunks, or a small `view-distance` plus a FLAT level.dat. No liquids or caves nearby. Each check needs a hard timeout (60-90 s), must abort when the player dies, must kill what it started in a `finally`, and must not loop on retries. A failure caused by the setup (an unreachable block, a wrong standing spot, a death) is a harness bug, not a divergence.
 
 ## Files you own
 <list>; do not touch docs/.
