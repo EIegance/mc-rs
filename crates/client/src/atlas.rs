@@ -164,7 +164,17 @@ impl AtlasAnimator {
     /// uploads it (`TextureUtil.upload`: `glTexSubImage2D` of the sprite's rectangle). Returns the uploads made.
     pub fn tick(&mut self, atlas: &Atlas, texture: Texture) -> usize {
         texture.bind();
-        let mut uploads = 0;
+        let changed = self.advance(atlas);
+        for &(i, frame) in &changed {
+            let s = &atlas.sprites[i];
+            upload_sub(&s.frames[frame], s.width, s.height, s.x, s.y);
+        }
+        changed.len()
+    }
+
+    /// `TextureAtlasSprite.tick()` of every animated sprite, without the upload: the (sprite index, strip frame) pairs it uploads.
+    pub fn advance(&mut self, atlas: &Atlas) -> Vec<(usize, usize)> {
+        let mut changed = Vec::new();
         for st in self.sprites.iter_mut() {
             let s = &atlas.sprites[st.0];
             let a = s.anim.as_ref().unwrap();
@@ -175,12 +185,11 @@ impl AtlasAnimator {
                 st.2 = 0;
                 let var3 = a.index[st.1];
                 if var1 != var3 && var3 < s.frames.len() {
-                    upload_sub(&s.frames[var3], s.width, s.height, s.x, s.y);
-                    uploads += 1;
+                    changed.push((st.0, var3));
                 }
             }
         }
-        uploads
+        changed
     }
 }
 
@@ -522,5 +531,37 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, atlas.sprites.len(), "sprite count");
+    }
+
+    /// `TextureAtlasSprite.tick`: the frame list and times of the jar's `.mcmeta` files, tick by tick.
+    #[test]
+    fn animation_ticks_follow_the_mcmeta() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let jar = root.join("vendor-private/1.6.4/client.jar");
+        if !jar.exists() {
+            eprintln!("no client jar: skipped");
+            return;
+        }
+        let mut res = crate::resources::Resources::open(&jar).expect("resources");
+        let atlas = Atlas::stitch(&mut res, 16384);
+        let id = |n: &str| atlas.sprites.iter().position(|s| s.name == n).unwrap();
+        let (water, lava, fire0, fire1, portal) = (id("water_still"), id("lava_still"), id("fire_layer_0"), id("fire_layer_1"), id("portal"));
+        let mut an = AtlasAnimator::new(&atlas);
+        let mut seen: std::collections::HashMap<usize, Vec<(usize, usize)>> = std::collections::HashMap::new();
+        for t in 1..=140 {
+            for (sprite, frame) in an.advance(&atlas) {
+                seen.entry(sprite).or_default().push((t, frame));
+            }
+        }
+        // water_still: frametime 2, 32 frames in order: frame 1 at tick 2, frame 2 at tick 4, ..., back to 0 at tick 64
+        assert_eq!(&seen[&water][..3], &[(2, 1), (4, 2), (6, 3)]);
+        assert!(seen[&water].contains(&(64, 0)) && seen[&water].contains(&(128, 0)));
+        // lava_still: frametime 2, the ping-pong list 0..19, 18..1 (38 entries)
+        assert_eq!(&seen[&lava][..3], &[(2, 1), (4, 2), (6, 3)]);
+        assert!(seen[&lava].contains(&(2 * 19, 19)) && seen[&lava].contains(&(2 * 20, 18)) && seen[&lava].contains(&(2 * 38, 0)));
+        // fire_layer_0: frametime 1, the list starts at frame 16: the first change is at tick 1, to frame 17; fire_layer_1 / portal: 1 tick each
+        assert_eq!(&seen[&fire0][..2], &[(1, 17), (2, 18)]);
+        assert_eq!(&seen[&fire1][..2], &[(1, 1), (2, 2)]);
+        assert_eq!(&seen[&portal][..2], &[(1, 1), (2, 2)]);
     }
 }

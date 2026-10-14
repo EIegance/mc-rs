@@ -56,6 +56,7 @@ mod sound;
 mod sound_mixer;
 mod sky;
 mod sky_render;
+mod special_sprites;
 mod survival;
 mod time;
 mod vehicle_models;
@@ -95,6 +96,8 @@ pub struct Ctx {
     pub galactic: font::TextRenderer,
     pub lang: lang::Lang,
     textures: HashMap<String, Texture>,
+    /// The items atlas's compass and clock (D202).
+    special: special_sprites::SpecialSprites,
     pub timer: timer::TickTimer,
     pub display_width: i32,
     pub display_height: i32,
@@ -131,6 +134,17 @@ pub struct Ctx {
 }
 
 impl Ctx {
+    /// `TextureAtlas.tick` of the items atlas (once per `Minecraft.tick` unless paused): the compass and the clock pick their frames; a
+    /// sprite that is a texture already gets the new frame uploaded.
+    pub fn tick_special_sprites(&mut self, world: Option<special_sprites::SpriteWorld>) {
+        for name in self.special.tick(world) {
+            if let (Some(t), Some((size, rgba))) = (self.textures.get(&format!("#sprite/1/{name}")), self.special.current(name)) {
+                t.bind();
+                special_sprites::upload(size, rgba);
+            }
+        }
+    }
+
     /// `TextureManager.bind(Identifier)`: loaded on first use; a missing texture becomes the magenta and black
     /// "missing" checkerboard.
     pub fn bind(&mut self, path: &str) {
@@ -220,6 +234,12 @@ impl Ctx {
                 if img.height > img.width {
                     img.rgba.truncate((img.width * img.width * 4) as usize);
                     img.height = img.width;
+                }
+                // the compass and the clock show the frame their sprite is at (`CompassSprite` / `ClockSprite`, D202)
+                if let Some((size, rgba)) = name.filter(|_| atlas == 1).and_then(|n| self.special.current(n)) {
+                    if size as u32 == img.width {
+                        img.rgba.copy_from_slice(rgba);
+                    }
                 }
                 img
             }
@@ -874,6 +894,11 @@ impl App {
         }
         let playing = self.stack.is_empty();
         let paused = self.stack.last().is_some_and(|s| s.pauses_game());
+        // `Minecraft.tick`: `if (!paused) textureManager.tick()` - the items atlas's compass and clock (the block atlas ticks in `Game::tick`)
+        if !paused {
+            let sprite_world = self.game.as_ref().and_then(|g| g.sprite_world());
+            ctx.tick_special_sprites(sprite_world);
+        }
         if let Some(g) = self.game.as_mut() {
             if std::mem::take(&mut ctx.respawn) {
                 g.respawn();
@@ -1473,8 +1498,10 @@ impl ApplicationHandler for App {
         let interval = if self.vsync { SwapInterval::Wait(NonZeroU32::new(1).unwrap()) } else { SwapInterval::DontWait };
         let _ = surface.set_swap_interval(&context, interval);
         let language = options.language.clone();
+        let special = special_sprites::SpecialSprites::load(&mut res);
         let mut ctx = Ctx {
             res,
+            special,
             local,
             look: None,
             tess: Tesselator::new(),

@@ -318,6 +318,21 @@ fn mesh_hash(m: Option<&render_world::CompiledChunk>) -> u64 {
     h.finish()
 }
 
+/// `RenderChunk.compile`'s `world.getBlockEntity(x, y, z)` for the blocks of a section that have a block entity (y, z, x order).
+fn create_block_entities(w: &mut World, key: (i32, i32, i32)) {
+    let (cx, sy, cz) = key;
+    for y in sy * 16..sy * 16 + 16 {
+        for z in cz * 16..cz * 16 + 16 {
+            for x in cx * 16..cx * 16 + 16 {
+                let id = w.get_block(x, y, z);
+                if id != 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
+                    let _ = w.get_block_entity(x, y, z);
+                }
+            }
+        }
+    }
+}
+
 fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
     let s = if let Some(s) = p.downcast_ref::<&str>() {
         s.to_string()
@@ -735,6 +750,19 @@ impl Game {
             gl::Rotatef((math_helper::cos(var4 * pi - 0.2) * var5).abs() * 5.0, 1.0, 0.0, 0.0);
             gl::Rotatef(var6, 1.0, 0.0, 0.0);
         }
+    }
+
+    /// What the items atlas's compass and clock read each tick (`Minecraft.world`, `Minecraft.player`): none outside a world.
+    pub fn sprite_world(&self) -> Option<crate::special_sprites::SpriteWorld> {
+        let w = self.world.as_ref()?;
+        let b = self.body.as_ref()?;
+        let sky = crate::sky::SkyEnv { day_time: w.day_time, dimension: w.dimension, ..Default::default() };
+        Some(crate::special_sprites::SpriteWorld {
+            time_of_day: sky.time_of_day(1.0),
+            natural: w.dimension == 0,
+            spawn: (w.spawn_point.0, w.spawn_point.2),
+            player: (b.base.x, b.base.z, self.yaw),
+        })
     }
 
     /// `World.players`: the body, and the other players of a server game (x, y, z of each: a player's y is the eyes').
@@ -1967,6 +1995,15 @@ impl Game {
                         hashes.0.insert(key, mesh_hash(mesh.as_ref()));
                     }
                     self.renderer.replace(key, mesh.as_ref());
+                }
+                // `RenderChunk.compile` asks the world for the block entity of every block that has one: a client that never got one
+                // (the server sends only some of them) makes it there, so a table, chest, skull or beacon of a server's world is drawn
+                if self.remote.is_some() {
+                    if let Some(w) = self.world.as_mut() {
+                        for &k in &take {
+                            create_block_entities(w, k);
+                        }
+                    }
                 }
                 mesh_sched::observe(calls, started.elapsed().as_secs_f64() * 1000.0);
             }
