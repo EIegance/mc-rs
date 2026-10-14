@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-mutate.py - mutation testing of a slice in parallel git worktrees (U:/mcwt/w<N>, see worktree.py), each with its own
-target directory (U:/mcwt/target<N>), all reset to the main tree's HEAD (the committed state: commit the slice first).
+mutate.py - mutation testing of a slice in parallel git worktrees (U:/mcwt/w<N> on Windows, <checkout>/../mcwt/w<N>
+elsewhere, $MCR_WT overrides; see worktree.py), each with its own target directory (<that dir>/target<N>), all reset to
+the main tree's HEAD (the committed state: commit the slice first). Linux works the same (docs/CLOUD.md).
 
 A mutants file is Python defining MUTS = [(path, old, new), ...]: `old` must occur exactly once in the file (else
 SKIP). Each mutant is applied, the test command run, the file restored byte for byte. Verdicts: KILLED only on "test
@@ -49,12 +50,21 @@ COMPILING = re.compile(r"^\s*Compiling (\S+) v", re.M)
 PKG_FLAG = re.compile(r"(?:-p|--package)[ =]+([\w.-]+)")
 
 
+# POSIX: every test command starts a session of its own (its pid is the process group), so a timeout can kill the
+# shell, cargo and the test binaries together; killing only the shell would leave cargo holding the output pipe
+POPEN_GROUP = {} if os.name == "nt" else {"start_new_session": True}
+
+
 def kill_tree(proc):
-    """Kills a process and its children (Windows: taskkill /T; elsewhere the process group is not tracked: kill it)."""
+    """Kills a process and its children (Windows: taskkill /T; POSIX: the process group POPEN_GROUP started)."""
     if os.name == "nt":
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
     else:
-        proc.kill()
+        import signal
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
 
 
 def load_mutants(path):
@@ -103,12 +113,12 @@ def execute(cmd, testpar_args, d, wenv, a):
     """Runs the tests once in worktree d. Returns (output, timed_out)."""
     if testpar_args is None:
         proc = subprocess.Popen(cmd, shell=True, cwd=d, env=wenv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, encoding="utf-8", errors="replace")
+                                text=True, encoding="utf-8", errors="replace", **POPEN_GROUP)
     else:
         tp = [sys.executable, "-I", str(HERE / "testpar.py"), "--root", str(d), "--target-dir", wenv["CARGO_TARGET_DIR"],
               "--profile", "release", "--no-doc", "--fail-fast", "--show-builds", "-j", str(a.j), *testpar_args.split()]
         proc = subprocess.Popen(tp, cwd=d, env=wenv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                encoding="utf-8", errors="replace")
+                                encoding="utf-8", errors="replace", **POPEN_GROUP)
     try:
         out = proc.communicate(timeout=a.timeout)[0] or ""
     except subprocess.TimeoutExpired:
