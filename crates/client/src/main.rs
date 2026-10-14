@@ -378,6 +378,9 @@ struct App {
     say: Option<String>,
     /// `--walk N`: a scripted run walks forward for N ticks once it stands in the server's world.
     walk: Option<i32>,
+    /// `--do STEP|STEP|...`: a scripted run's steps once it stands in the server's world (`run_script_step`).
+    script: std::collections::VecDeque<String>,
+    script_wait: i32,
     /// `--mouse X,Y` (window pixels from the top left): the cursor stays there (screenshots of hover states).
     fixed_mouse: bool,
     frames: u32,
@@ -902,6 +905,8 @@ impl App {
         let again = g.take_downloading_again();
         let entered = g.take_remote_entered();
         let ready = g.remote_ready();
+        let close = g.take_remote_close();
+        let open_screen = g.take_screen_request();
         if ready {
             if let Some(n) = self.walk.take() {
                 g.script_walk(n);
@@ -920,6 +925,15 @@ impl App {
         if entered {
             self.resume();
         }
+        if close && !self.stack.is_empty() && !entered {
+            self.handle(Action::ResumeGame, event_loop);
+        }
+        if open_screen {
+            self.open_container_screen(event_loop);
+        }
+        if ready {
+            self.run_script(event_loop);
+        }
         if ready {
             if let Some(line) = self.say.take() {
                 eprintln!("[client] saying: {line}");
@@ -930,6 +944,124 @@ impl App {
                 self.gui = None;
                 self.handle(Action::OpenChat(initial), event_loop);
             }
+        }
+    }
+
+    /// One tick of `--do`: waits count down, a `goto` or `keys` step holds the script until it is done, else the next step runs.
+    fn run_script(&mut self, event_loop: &ActiveEventLoop) {
+        if self.script_wait > 0 {
+            self.script_wait -= 1;
+            return;
+        }
+        if self.game.as_ref().is_some_and(|g| g.goto_active() || g.script_keys_active()) {
+            return;
+        }
+        let Some(step) = self.script.pop_front() else { return };
+        let (name, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
+        if !name.starts_with("until") {
+            eprintln!("[client] step: {step}");
+        }
+        let nums = |s: &str| -> Vec<f64> { s.split(',').map(|n| n.trim().parse::<f64>().unwrap_or(0.0)).collect() };
+        match name {
+            "wait" => self.script_wait = arg.parse().unwrap_or(0),
+            "say" => {
+                if let Some(ctx) = self.ctx.as_ref() {
+                    ctx.chat.borrow_mut().outgoing.push(arg.to_string());
+                }
+            }
+            "slot" => {
+                if let Some(g) = self.game.as_ref() {
+                    g.player.borrow_mut().select(arg.parse().unwrap_or(0));
+                }
+            }
+            "look" => {
+                let n = nums(arg);
+                if let Some(g) = self.game.as_mut() {
+                    g.script_look(n.first().copied().unwrap_or(0.0) as f32, n.get(1).copied().unwrap_or(0.0) as f32);
+                }
+            }
+            "goto" => {
+                if let Some(g) = self.game.as_mut() {
+                    g.script_goto(arg);
+                }
+            }
+            "keys" => {
+                let (k, t) = arg.split_once(',').unwrap_or((arg, "1"));
+                if let Some(g) = self.game.as_mut() {
+                    g.script_keys(k, t.parse().unwrap_or(1));
+                }
+            }
+            "use" => {
+                if let Some(g) = self.game.as_mut() {
+                    g.use_item();
+                }
+            }
+            "attack" => {
+                if let Some(g) = self.game.as_mut() {
+                    g.break_block();
+                }
+            }
+            "inv" => self.open_inventory(event_loop),
+            "esc" => {
+                let ctx = self.ctx.as_mut().unwrap();
+                if let Some(s) = self.stack.last_mut() {
+                    let a = s.key_pressed(ctx, '\0', keys::ESCAPE);
+                    self.handle(a, event_loop);
+                }
+            }
+            "click" => {
+                let n = nums(arg);
+                if self.stack.is_empty() {
+                    eprintln!("[client] click: no screen is open");
+                }
+                if let Some(s) = self.stack.last_mut() {
+                    s.script_click(n.first().copied().unwrap_or(0.0) as i32, n.get(1).copied().unwrap_or(0.0) as i32, n.get(2).copied().unwrap_or(0.0) as i32);
+                }
+            }
+            // blocking steps: the script waits here until the condition holds
+            "untilitem" => {
+                let slot: usize = arg.parse().unwrap_or(0);
+                if !self.game.as_ref().is_some_and(|g| g.player.borrow().menu_slot(slot).is_some()) {
+                    self.script.push_front(step.clone());
+                }
+            }
+            "untilscreen" => {
+                if self.stack.is_empty() {
+                    self.script.push_front(step.clone());
+                }
+            }
+            "untilopen" => {
+                // a container window is open: the player's open menu holds items (or any slot in it)
+                if !self.game.as_ref().is_some_and(|g| g.player.borrow().open.is_some()) || self.stack.is_empty() {
+                    self.script.push_front(step.clone());
+                }
+            }
+            "untilslot" => {
+                // untilslot:N waits for a stack in slot N of the open container (N >= 0)
+                let slot: usize = arg.parse().unwrap_or(0);
+                if !self.game.as_ref().is_some_and(|g| g.player.borrow().open_slot(slot).is_some()) {
+                    self.script.push_front(step.clone());
+                }
+            }
+            "untilentity" => {
+                if !self.game.as_ref().is_some_and(|g| g.remote_dump().contains(&format!(":{arg}"))) {
+                    self.script.push_front(step.clone());
+                }
+            }
+            "dump" => {
+                if let Some(g) = self.game.as_ref() {
+                    eprintln!("[client] dump {arg}: {}", g.remote_dump());
+                }
+            }
+            "quit" => {
+                if let Some(g) = self.game.as_ref() {
+                    if let Some(summary) = g.remote_summary() {
+                        eprintln!("[client] summary: {summary}");
+                    }
+                }
+                event_loop.exit();
+            }
+            other => eprintln!("[client] unknown step {other}"),
         }
     }
 
@@ -1435,6 +1567,8 @@ fn main() {
         scene: arg("--scene").map(|f| read_scene(&f, &game_dir_for_scene)),
         connect: arg("--connect"),
         say: arg("--say"),
+        script: arg("--do").map(|d| d.split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
+        script_wait: 0,
         walk: arg("--walk").and_then(|n| n.parse().ok()),
         fixed_mouse: false,
         frames: 0,

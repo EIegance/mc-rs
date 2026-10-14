@@ -458,8 +458,8 @@ impl Game {
     }
 
     pub fn can_edit(&self) -> bool {
-        // (a server game has no inventory screens yet: their clicks are not sent)
-        self.world.is_some() && self.remote.is_none()
+        // (a server game: the survival inventory sends its clicks; the creative screen's packets (107) are not ported)
+        self.world.is_some() && (self.remote.is_none() || !self.player.borrow().creative)
     }
 
     pub fn say(&mut self, text: impl Into<String>) {
@@ -514,7 +514,8 @@ impl Game {
         for e in errors {
             self.say(format!("Not ported: {e}"));
         }
-        if self.world.is_none() {
+        // (a client drops nothing into the world: `joinEntityItemWithWorld` of the multiplayer player does nothing)
+        if self.world.is_none() || self.remote.is_some() {
             return;
         }
         for stack in drops {
@@ -632,6 +633,9 @@ impl Game {
     /// The levels a menu took (`addXp(-cost)`) go to the body, and the body's level to the player (the enchanting table
     /// reads it).
     fn sync_levels(&mut self) {
+        if self.remote.is_some() {
+            return;
+        }
         let pending = std::mem::take(&mut self.player.borrow_mut().pending_levels);
         if pending != 0 {
             self.with_body(|w, b, _m| w.player_add_levels(b, pending));
@@ -2497,6 +2501,18 @@ impl Game {
     /// Writes the menu's slots into the container after clicks (before the world ticks), and releases the container
     /// once its screen is closed (`ChestMenu.close`: the chests' `onClose`).
     fn store_container(&mut self) {
+        if self.remote.is_some() {
+            // a server's container is not a block of this world: the menu's copy is all there is, until its screen is closed
+            let mut p = self.player.borrow_mut();
+            p.trade_events.clear();
+            p.beacon_choices.clear();
+            p.anvil_used.clear();
+            p.pending_levels = 0;
+            if p.open.as_ref().is_some_and(|o| o.closing) {
+                p.open = None;
+            }
+            return;
+        }
         let Some(w) = self.world.as_mut() else { return };
         let mut guard = self.player.borrow_mut();
         let p = &mut *guard;
@@ -2550,6 +2566,9 @@ impl Game {
     /// After the world's tick: the menu's copy of the container (a furnace burns, a hopper moves items) and its
     /// properties, and `isValid` (the block entity still there, the player within 8).
     fn load_container(&mut self) {
+        if self.remote.is_some() {
+            return;
+        }
         let Some(w) = self.world.as_mut() else { return };
         let (px, py, pz) = (self.pos.0, self.pos.1 - 1.62, self.pos.2);
         let mut p = self.player.borrow_mut();
