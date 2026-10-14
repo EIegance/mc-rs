@@ -11,6 +11,7 @@ use crate::net_client::interaction::Interaction;
 use crate::net_client::{Event, Failure, LoginInfo, Remote};
 use mc_core::chunk::Chunk;
 use mc_core::inventory::PlayerInventory;
+use mc_core::menu::MenuKind;
 use mc_net::packets::CommandSuggestions;
 use mc_net::packets_gen::{CloseInventoryMenu, KeepAlive};
 
@@ -33,10 +34,20 @@ pub(super) struct RemoteGame {
     pub left: Option<Failure>,
     /// A container the server opened that this client cannot show was reported once.
     pub told_windows: bool,
+    /// `handleCloseInventoryMenu`: the screen closes (`openScreen(null)`).
+    pub close_screen: bool,
     /// An item that is used for a while (food, a bow, a drink, a raised sword) was started: letting go of the button stops it.
     pub using: bool,
     /// `--walk N` (scripted runs): ticks left of walking forward (jumping) without keys.
     pub script_walk: i32,
+    /// The network id of the entity the player rides (`attach`, packet 39).
+    pub vehicle: Option<i32>,
+    /// `--do goto:NAME`: walk towards the entity of that name until within reach, looking at it.
+    pub goto: Option<String>,
+    /// `--do stand:X,Z`: walk to that point (within a third of a block), looking at it.
+    pub stand: Option<(f64, f64)>,
+    /// `--do keys:...`: keys held for some ticks.
+    pub script_keys: Option<(WalkKeys, i32)>,
 }
 
 /// The `ClientWorld` of a login: `new ClientWorld(handler, settings, dimension, difficulty)` with the spawn point at (8, 64, 8).
@@ -98,6 +109,10 @@ impl Game {
         {
             let mut p = self.player.borrow_mut();
             p.inv = PlayerInventory::default();
+            p.net = true;
+            p.net_out.clear();
+            p.open = None;
+            p.window0_counter = 0;
             p.creative = info.game_mode == 1;
             p.selected = 0;
         }
@@ -114,8 +129,13 @@ impl Game {
             vitals: (20.0, 20, 5.0),
             left: None,
             told_windows: false,
+            close_screen: false,
             using: false,
             script_walk: 0,
+            vehicle: None,
+            goto: None,
+            stand: None,
+            script_keys: None,
         }));
     }
 
@@ -130,9 +150,110 @@ impl Game {
         }
     }
 
+    /// Scripted runs: look in a direction.
+    pub fn script_look(&mut self, yaw: f32, pitch: f32) {
+        self.yaw = yaw;
+        self.pitch = pitch;
+    }
+
+    /// Scripted runs: walk to the entity called `name`.
+    pub fn script_goto(&mut self, name: &str) {
+        if let Some(r) = self.remote.as_mut() {
+            r.goto = Some(name.to_string());
+        }
+    }
+
+    pub fn goto_active(&self) -> bool {
+        self.remote.as_ref().is_some_and(|r| r.goto.is_some() || r.stand.is_some())
+    }
+
+    /// Scripted runs: walk to the point (x, z).
+    pub fn script_stand(&mut self, x: f64, z: f64) {
+        if let Some(r) = self.remote.as_mut() {
+            r.stand = Some((x, z));
+        }
+    }
+
+    /// Scripted runs: look at the point (x, y, z) from the eyes.
+    pub fn script_lookat(&mut self, x: f64, y: f64, z: f64) {
+        let (dx, dy, dz) = (x - self.pos.0, y - self.pos.1, z - self.pos.2);
+        let flat = (dx * dx + dz * dz).sqrt();
+        self.yaw = (-dx.atan2(dz)).to_degrees() as f32;
+        self.pitch = (-dy.atan2(flat)).to_degrees() as f32;
+    }
+
+    /// Scripted runs: hold keys (`f` forward, `b` back, `l`, `r`, `j` jump, `s` sneak) for `ticks`.
+    pub fn script_keys(&mut self, keys: &str, ticks: i32) {
+        let mut k = WalkKeys::default();
+        for c in keys.chars() {
+            match c {
+                'f' => k.forward = true,
+                'b' => k.back = true,
+                'l' => k.left = true,
+                'r' => k.right = true,
+                'j' => k.jump = true,
+                's' => k.sneak = true,
+                _ => {}
+            }
+        }
+        if let Some(r) = self.remote.as_mut() {
+            r.script_keys = Some((k, ticks));
+        }
+    }
+
+    pub fn script_keys_active(&self) -> bool {
+        self.remote.as_ref().is_some_and(|r| r.script_keys.is_some())
+    }
+
+    /// What a scripted run prints at `dump`: the player's window, the cursor, the open window and the entity table.
+    pub fn remote_dump(&self) -> String {
+        let fmt = |s: Option<&ItemStack>| s.map_or(String::new(), |s| format!("{}*{}@{}", s.id, s.size, s.metadata));
+        let p = self.player.borrow();
+        let w0: Vec<String> = (0..45).filter_map(|i| p.menu_slot(i).map(|s| format!("{i}={}", fmt(Some(s))))).collect();
+        let open = p.open.as_ref().map(|o| {
+            let n = o.menu.slots();
+            let items: Vec<String> = (0..n).filter_map(|i| mc_core::menu::slot_of(&p.inv, &o.menu, i).map(|s| format!("{i}={}", fmt(Some(s))))).collect();
+            format!(" open[{}/{:?}]={{{}}} data={:?}", o.network_id, crate::container_screens::Kind::of(&o.menu.kind), items.join(" "), o.furnace)
+        });
+        let ents = self.remote.as_ref().map_or(String::new(), |r| {
+            r.net
+                .entities
+                .map
+                .values()
+                .map(|e| {
+                    let b = e.entity.base();
+                    let hp = match e.data.get(&6) {
+                        Some(mc_net::packets::SyncedValue::Float(h)) => format!("#{h}"),
+                        _ => String::new(),
+                    };
+                    format!("{}:{}@{:.2},{:.2},{:.2}{hp}", e.id, if e.name.is_empty() { &e.kind } else { &e.name }, b.x, b.y, b.z)
+                })
+                .collect::<Vec<_>>()
+                .join(";")
+        });
+        format!(
+            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}]",
+            w0.join(" "),
+            fmt(p.inv.cursor.as_ref()),
+            p.selected,
+            open.unwrap_or_default(),
+            self.body.as_ref().map_or(0.0, |b| b.living.health),
+            self.pos.0,
+            self.pos.1,
+            self.pos.2,
+            self.remote.as_ref().and_then(|r| r.vehicle).unwrap_or(-1),
+            ents
+        )
+    }
+
     /// The first position packet came: the screen of the download closes.
     pub fn take_remote_entered(&mut self) -> bool {
         self.remote.as_mut().is_some_and(|r| std::mem::take(&mut r.entered))
+    }
+
+    /// The server closed the window: the open screen closes (`openScreen(null)`).
+    pub fn take_remote_close(&mut self) -> bool {
+        self.remote.as_mut().is_some_and(|r| std::mem::take(&mut r.close_screen))
     }
 
     /// A dimension change: the downloading screen opens again.
@@ -155,7 +276,7 @@ impl Game {
         let r = self.remote.as_ref()?;
         let chunks = self.world.as_ref().map_or(0, |w| w.chunk_map().len());
         Some(format!(
-            "chunks={chunks} entities={} players={} packets={} player={:.2},{:.2},{:.2} peers=[{}]",
+            "chunks={chunks} entities={} players={} packets={} player={:.2},{:.2},{:.2} peers=[{}] ids={:?}",
             r.net.entities.map.len(),
             r.net.entities.map.values().filter(|e| e.kind == "player").count(),
             r.net.packets_in.values().sum::<u32>(),
@@ -169,7 +290,8 @@ impl Game {
                 .filter(|e| e.kind == "player")
                 .map(|e| format!("{}@{:.2},{:.2}", e.name, e.entity.base().x, e.entity.base().z))
                 .collect::<Vec<_>>()
-                .join(" ")
+                .join(" "),
+            r.net.packets_in
         ))
     }
 
@@ -202,6 +324,11 @@ impl Game {
         }
         for t in tabs {
             r.net.send(&CommandSuggestions { command: mc_net::JString::from(t.as_str()) });
+        }
+        // the clicks, closes and button presses of the menus (`clickSlot`, `closeMenu`, `clickMenuButton`) go out in order
+        let outs = std::mem::take(&mut self.player.borrow_mut().net_out);
+        for o in outs {
+            r.net.send_menu_out(o);
         }
         // PlayerInventory.tick: the pop animation of the stacks
         {
@@ -245,7 +372,49 @@ impl Game {
             self.remote_event(ctx, &mut r, e);
         }
         // the player's update: the keys only while no screen is open (`Input.tick` after `unPressAllKeys`)
-        let keys = if r.script_walk > 0 {
+        let goto_keys = r.goto.clone().and_then(|name| {
+            let target = r.net.entities.map.values().find(|e| e.name == name || e.kind == name).map(|e| {
+                let b = e.entity.base();
+                (b.x, (b.shape.min_y + b.shape.max_y) / 2.0, b.z)
+            });
+            let Some((tx, ty, tz)) = target else { return Some(WalkKeys::default()) };
+            let (dx, dy, dz) = (tx - self.pos.0, ty - self.pos.1, tz - self.pos.2);
+            let flat = (dx * dx + dz * dz).sqrt();
+            self.yaw = (-dx.atan2(dz)).to_degrees() as f32;
+            self.pitch = (-dy.atan2(flat)).to_degrees() as f32;
+            if flat > 1.8 {
+                Some(WalkKeys { forward: true, jump: true, ..WalkKeys::default() })
+            } else {
+                None
+            }
+        });
+        if r.goto.is_some() && goto_keys.is_none() {
+            r.goto = None;
+        }
+        let stand_keys = r.stand.and_then(|(tx, tz)| {
+            let (dx, dz) = (tx - self.pos.0, tz - self.pos.2);
+            if (dx * dx + dz * dz).sqrt() > 0.3 {
+                self.yaw = (-dx.atan2(dz)).to_degrees() as f32;
+                self.pitch = 0.0;
+                Some(WalkKeys { forward: true, ..WalkKeys::default() })
+            } else {
+                None
+            }
+        });
+        if r.stand.is_some() && stand_keys.is_none() {
+            r.stand = None;
+        }
+        let keys = if let Some(k) = stand_keys {
+            k
+        } else if let Some(k) = goto_keys {
+            k
+        } else if let Some((k, n)) = r.script_keys.as_mut().map(|(k, n)| (*k, n)) {
+            *n -= 1;
+            if *n <= 0 {
+                r.script_keys = None;
+            }
+            k
+        } else if r.script_walk > 0 {
             r.script_walk -= 1;
             WalkKeys { forward: true, jump: true, ..WalkKeys::default() }
         } else if playing {
@@ -294,6 +463,39 @@ impl Game {
         self.remesh();
     }
 
+    /// `GameRenderer.updateTargetedEntity` over the server's entities: the nearest with a collision box that the view ray meets
+    /// within the entity reach (3 blocks, 6 in creative; the box grown by 0.1) and before the targeted block.
+    fn pick_remote_entity(&self) -> Option<i32> {
+        let r = self.remote.as_ref()?;
+        let creative = self.player.borrow().creative;
+        let o = self.pos;
+        let (yaw, pitch) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
+        let d = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
+        let reach = if creative { 6.0 } else { 3.0 };
+        let block = self.target.map(|h| {
+            let p = (h.x as f64 + h.fx as f64, h.y as f64 + h.fy as f64, h.z as f64 + h.fz as f64);
+            ((p.0 - o.0).powi(2) + (p.1 - o.1).powi(2) + (p.2 - o.2).powi(2)).sqrt()
+        });
+        let limit = block.map_or(reach, |b| b.min(reach));
+        let end = (o.0 + d.0 * reach, o.1 + d.1 * reach, o.2 + d.2 * reach);
+        let mut best: Option<(f64, i32)> = None;
+        for (id, e) in r.net.entities.map.iter() {
+            // the vehicle that carries the camera is looked through
+            if r.vehicle == Some(*id) || e.hidden || e.entity.base().removed || !e.entity.has_collision() {
+                continue;
+            }
+            let bb = e.entity.base().shape.grown(0.1, 0.1, 0.1);
+            let inside = o.0 > bb.min_x && o.0 < bb.max_x && o.1 > bb.min_y && o.1 < bb.max_y && o.2 > bb.min_z && o.2 < bb.max_z;
+            let dist = if inside { Some(0.0) } else { bb.clip(o, end).map(|p| ((p.0 - o.0).powi(2) + (p.1 - o.1).powi(2) + (p.2 - o.2).powi(2)).sqrt()) };
+            if let Some(dist) = dist {
+                if dist < limit && best.is_none_or(|(b, _)| dist < b) {
+                    best = Some((dist, *id));
+                }
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
     /// `f` with the connection, the world and the body, the body holding the inventory the player sees.
     fn remote_parts<R>(&mut self, f: impl FnOnce(&mut RemoteGame, &mut World, &mut PlayerEntity) -> R) -> Option<R> {
         let (Some(r), Some(w), Some(b)) = (self.remote.as_mut(), self.world.as_mut(), self.body.as_mut()) else { return None };
@@ -332,6 +534,27 @@ impl Game {
         }
         b.base.yaw = self.yaw;
         b.living.pitch = self.pitch;
+        // riding (`startRiding`): the rider is where the vehicle puts it (`updateRiderPosition`: its mounted offset of -0.3 plus the
+        // player's offset of 1.62 - 0.5), only the angles and the input go out
+        if let Some(vid) = r.vehicle {
+            if let Some(e) = r.net.entities.map.get(&vid) {
+                let vb = e.entity.base();
+                let (yaw, pitch) = (self.yaw, self.pitch);
+                World::update_position_and_angles(&mut b.base, &mut b.living, vb.x, vb.y + (-0.3f32 as f64) + (1.62f32 - 0.5f32) as f64, vb.z, yaw, pitch);
+                b.base.velocity_x = 0.0;
+                b.base.velocity_y = 0.0;
+                b.base.velocity_z = 0.0;
+                self.pos = (b.base.x, b.base.y, b.base.z);
+                let mut forward = (keys.forward as i32 - keys.back as i32) as f32;
+                let mut sideways = (keys.left as i32 - keys.right as i32) as f32;
+                if keys.sneak {
+                    forward = (forward as f64 * 0.3) as f32;
+                    sideways = (sideways as f64 * 0.3) as f32;
+                }
+                r.net.send_ride(yaw, pitch, b.base.on_ground, sideways, forward, keys.jump, keys.sneak);
+                return;
+            }
+        }
         self.last_walk_distance = b.base.walk_distance;
         swap_inventory(&self.player, b);
         let walk = &mut self.walk;
@@ -429,35 +652,137 @@ impl Game {
                 }
             }
             Event::Slot { window, slot, item } => {
-                if window == 0 && (0..45).contains(&slot) {
-                    let mut p = self.player.borrow_mut();
-                    // handleInventoryMenuSlotContent: a bigger stack in the hotbar pops
-                    if (36..45).contains(&slot) {
-                        let old = p.menu_slot(slot as usize).map(|s| s.size);
-                        if item.as_ref().is_some_and(|n| old.is_none_or(|o| o < n.size)) {
-                            p.inv.pop[(slot - 36) as usize] = 5;
-                        }
+                let mut guard = self.player.borrow_mut();
+                let p = &mut *guard;
+                if window == -1 {
+                    // handleInventoryMenuSlotContent: menu -1 is the cursor
+                    p.inv.cursor = item;
+                } else if window == 0 && (36..45).contains(&slot) {
+                    // a bigger stack in the hotbar pops
+                    let old = p.menu_slot(slot as usize).map(|s| s.size);
+                    if item.as_ref().is_some_and(|n| old.is_none_or(|o| o < n.size)) {
+                        p.inv.pop[(slot - 36) as usize] = 5;
                     }
                     *p.menu_slot_mut(slot as usize) = item;
+                } else {
+                    // (`menuId == player.menu.networkId`: the open container's, else the player's own)
+                    match p.open.as_mut() {
+                        Some(o) if o.network_id == window && slot >= 0 => {
+                            if let Some(dst) = mc_core::menu::slot_of_mut(&mut p.inv, &mut o.menu, slot as usize) {
+                                *dst = item;
+                            }
+                        }
+                        Some(_) => {}
+                        None if window == 0 && (0..45).contains(&slot) => *p.menu_slot_mut(slot as usize) = item,
+                        None => {}
+                    }
                 }
             }
             Event::Items { window, items } => {
+                let mut guard = self.player.borrow_mut();
+                let p = &mut *guard;
                 if window == 0 {
-                    let mut p = self.player.borrow_mut();
                     for (i, it) in items.into_iter().enumerate().take(45) {
                         *p.menu_slot_mut(i) = it;
                     }
+                } else if let Some(o) = p.open.as_mut().filter(|o| o.network_id == window) {
+                    for (i, it) in items.into_iter().enumerate() {
+                        if let Some(dst) = mc_core::menu::slot_of_mut(&mut p.inv, &mut o.menu, i) {
+                            *dst = it;
+                        }
+                    }
                 }
             }
-            Event::OpenWindow { id, kind, title, slots: _ } => {
-                // (the container screens are not ported on this path: the window is closed again so the server does not wait on it)
-                r.net.send(&CloseInventoryMenu { id });
-                if !r.told_windows {
-                    r.told_windows = true;
-                    self.say(format!("Not ported: the container screen {kind} ({title}) of a server"));
+            Event::MenuData { window, id, value } => {
+                // `menu.setData(id, value)` of the open menu
+                let mut guard = self.player.borrow_mut();
+                if let Some(o) = guard.open.as_mut().filter(|o| o.network_id == window) {
+                    match &o.menu.kind {
+                        MenuKind::Furnace(..) => match id {
+                            0 => o.furnace.0 = value,
+                            1 => o.furnace.1 = value,
+                            2 => o.furnace.2 = value,
+                            _ => {}
+                        },
+                        MenuKind::Enchant(..) => {
+                            if (0..=2).contains(&id) {
+                                o.menu.enchant.costs[id as usize] = value;
+                            }
+                        }
+                        MenuKind::Brewing(..) => {
+                            if id == 0 {
+                                o.furnace.0 = value;
+                            }
+                        }
+                        MenuKind::Beacon(..) => match id {
+                            0 => o.furnace.0 = value,
+                            1 => o.furnace.1 = value,
+                            2 => o.furnace.2 = value,
+                            _ => {}
+                        },
+                        MenuKind::Anvil(..) => {
+                            if id == 0 {
+                                o.menu.anvil.repair_cost = value;
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
-            Event::CloseWindow(_) | Event::Confirm { .. } => {}
+            Event::OpenWindow { id, kind, title, slots, custom_name: _, owner: _ } => {
+                // `handleOpenInventoryMenu`: the screen of that kind over an inventory that is empty until the contents arrive
+                let chest = |n: usize| {
+                    MenuKind::Chest(mc_core::world::chests::ChestInventory {
+                        parts: vec![(0, 0, 0); n],
+                        name: if n == 1 { "container.chest" } else { "container.chestDouble" },
+                    })
+                };
+                let kind_of = match kind {
+                    0 if slots == 27 => Some(chest(1)),
+                    0 if slots == 54 => Some(chest(2)),
+                    1 => Some(MenuKind::CraftingTable(0, 0, 0)),
+                    2 => Some(MenuKind::Furnace(0, 0, 0)),
+                    3 | 10 => Some(MenuKind::Dispenser(0, 0, 0)),
+                    4 => Some(MenuKind::Enchant(0, 0, 0)),
+                    5 => Some(MenuKind::Brewing(0, 0, 0)),
+                    7 => Some(MenuKind::Beacon(0, 0, 0)),
+                    8 => Some(MenuKind::Anvil(0, 0, 0)),
+                    9 => Some(MenuKind::Hopper(0, 0, 0)),
+                    _ => None,
+                };
+                match kind_of {
+                    Some(k) => {
+                        let mut o = crate::player::OpenContainer::new(k, &title);
+                        o.network_id = id;
+                        o.menu.client = true;
+                        self.player.borrow_mut().open = Some(o);
+                        self.screen_request = true;
+                    }
+                    None => {
+                        // (the trade and horse screens are not ported on this path: the window is closed again so the server does not wait on it)
+                        r.net.send(&CloseInventoryMenu { id });
+                        if !r.told_windows {
+                            r.told_windows = true;
+                            self.say(format!("Not ported: the container screen {kind} ({title}) of a server"));
+                        }
+                    }
+                }
+            }
+            Event::CloseWindow(_) => {
+                // handleCloseInventoryMenu -> doCloseMenu: the cursor is gone and the screen closes
+                self.player.borrow_mut().inv.cursor = None;
+                r.close_screen = true;
+            }
+            Event::Confirm { window, id, accepted } => {
+                // handleInventoryMenuConfirm: a refused click is answered with the same confirmation, accepted
+                let current = self.player.borrow().open.as_ref().map_or(0, |o| o.network_id);
+                if !accepted {
+                    eprintln!("[client] transaction {id} of window {window} refused by the server");
+                }
+                if !accepted && (window == 0 || window == current) {
+                    r.net.send_confirm(window, id);
+                }
+            }
             Event::Time { time, day_time } => {
                 if let Some(w) = self.world.as_mut() {
                     w.time = time;
@@ -557,8 +882,25 @@ impl Game {
                 }
             }
             Event::Attach { rider, vehicle } => {
-                if rider == r.info.entity_id && vehicle >= 0 {
-                    self.say("Not ported: riding a vehicle on a server");
+                if rider == r.info.entity_id {
+                    if vehicle >= 0 {
+                        // handleAttachEntity: `startRiding`, and the hint of how to get off (the first time: `var2.vehicle == null`)
+                        if r.vehicle.is_none() {
+                            let key = crate::keys::name(ctx.options.keys[7].code);
+                            let text = ctx.lang.translate_format("mount.onboard", &[key.as_str()]);
+                            self.say(text);
+                        }
+                        r.vehicle = Some(vehicle);
+                    } else if let Some(old) = r.vehicle.take() {
+                        // `startRiding(null)`: put on top of the vehicle it leaves
+                        if let (Some(e), Some(b)) = (r.net.entities.map.get(&old), self.body.as_mut()) {
+                            let vb = e.entity.base();
+                            let (yaw, pitch) = (b.base.yaw, b.living.pitch);
+                            World::update_position_and_angles(&mut b.base, &mut b.living, vb.x, vb.shape.max_y + 1.62, vb.z, yaw, pitch);
+                            self.pos = (b.base.x, b.base.y, b.base.z);
+                        }
+                        self.walk = WalkClient::default();
+                    }
                 }
             }
         }
@@ -568,6 +910,14 @@ impl Game {
     pub(super) fn remote_break_block(&mut self) {
         // `handleMouseClick(0)`: `player.swingArm()` whatever the crosshair is on
         self.swing_arm();
+        // an entity under the crosshair (nearer than the block) is attacked: `attackEntity`
+        if let Some(id) = self.pick_remote_entity() {
+            let slot = self.player.borrow().selected as i32;
+            if let Some(r) = self.remote.as_mut() {
+                r.inter.attack_entity(&mut r.net, slot, id);
+            }
+            return;
+        }
         let Some(h) = self.target else { return };
         let creative = self.player.borrow().creative;
         self.remote_parts(|r, w, b| r.inter.start(&mut r.net, w, b, creative, h.x, h.y, h.z, h.face));
@@ -585,10 +935,22 @@ impl Game {
         let held = self.player.borrow().selected_stack().cloned();
         let slot = self.player.borrow().selected as i32;
         let sneaking = self.sneaking;
+        // `interactEntity` first: the entity under the crosshair gets the click; a vehicle takes it (`interact` is true), and then
+        // the held item is not used as well
+        if let Some(id) = self.pick_remote_entity() {
+            let kind = self.remote.as_ref().and_then(|r| r.net.entities.map.get(&id)).map(|e| e.kind.clone()).unwrap_or_default();
+            if let Some(r) = self.remote.as_mut() {
+                r.inter.interact_entity(&mut r.net, slot, id);
+            }
+            if matches!(kind.as_str(), "minecart" | "boat") {
+                return;
+            }
+        }
         let mut in_air = true;
         if let Some(h) = self.target {
             let id = self.world.as_ref().and_then(|w| w.chunk(h.x >> 4, h.z >> 4)).map_or(0, |c| c.get_block(h.x & 15, h.y, h.z & 15));
             if id != 0 {
+                eprintln!("[client] use on block {id} at {},{},{} face {} with {:?}", h.x, h.y, h.z, h.face, held.as_ref().map(|s| s.id));
                 // (the client's own `Block.use` and `BlockItem.onPlace` predict the result: a placeable block or a block with a
                 // use is taken as used here)
                 let block_uses = !(sneaking && held.is_some()) && Self::block_has_use(id);

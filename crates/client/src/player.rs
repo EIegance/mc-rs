@@ -76,15 +76,36 @@ pub struct OpenContainer {
     pub name: String,
     /// The horse of a horse menu as it is now (the screen draws it: `HorseScreen.horse`).
     pub preview: Option<Box<mc_core::entity::Entity>>,
+    /// A server game: the window id the server gave (`menu.networkId`) and `nextInteractionId`.
+    pub network_id: i32,
+    pub counter: i16,
 }
 
 impl OpenContainer {
     pub fn new(kind: MenuKind, name: &str) -> Self {
-        Self { menu: PlayerMenu::new(kind), dirty: false, closing: false, invalid: false, furnace: (0, 0, 0), name: name.to_string(), preview: None }
+        Self { menu: PlayerMenu::new(kind), dirty: false, closing: false, invalid: false, furnace: (0, 0, 0), name: name.to_string(), preview: None, network_id: 0, counter: 0 }
     }
 }
 
+/// What the menus ask of the connection in a server game (the game sends it, in order).
+#[derive(Clone, Debug)]
+pub enum NetOut {
+    /// `InventoryMenuClickSlotPacket(window, slot, clickData, action, result, interactionId)`.
+    Click { window: i32, slot: i32, click_data: i32, action: i32, item: Option<ItemStack>, id: i16 },
+    /// `CloseInventoryMenuPacket(window)`.
+    Close(i32),
+    /// `MenuClickButtonPacket(window, button)`.
+    Button { window: i32, button: i32 },
+    /// `CustomPayloadPacket(channel, data)`.
+    Payload { channel: &'static str, data: Vec<u8> },
+}
+
 pub struct SandboxPlayer {
+    /// A server game: the menus' clicks go out as packets (`net_out`), their drops and level costs are the server's.
+    pub net: bool,
+    pub net_out: Vec<NetOut>,
+    /// `playerMenu.nextInteractionId`.
+    pub window0_counter: i16,
     pub inv: PlayerInventory,
     /// The container menu the right-clicked block opened, if any.
     pub open: Option<OpenContainer>,
@@ -131,6 +152,9 @@ impl SandboxPlayer {
             inv.items[i] = Some(ItemStack::new(id, n, 0));
         }
         Self {
+            net: false,
+            net_out: Vec::new(),
+            window0_counter: 0,
             inv,
             open: None,
             menu: PlayerMenu::default(),
@@ -219,12 +243,29 @@ impl SandboxPlayer {
         let creative = self.creative;
         let result = catch_unwind(AssertUnwindSafe(|| {
             let mut m = Menu { inv: &mut self.inv, menu: &mut self.menu, creative, events: Vec::new() };
-            m.click(id, click_data, action);
-            m.events
+            let item = m.click(id, click_data, action);
+            (item, m.events)
         }));
         match result {
-            Ok(events) => self.take_events(events),
+            Ok((item, events)) => {
+                self.take_events(events);
+                if self.net {
+                    // ClientPlayerInteractionManager.clickSlot: `nextInteractionId`, the local click, then the packet with its result
+                    self.window0_counter = self.window0_counter.wrapping_add(1);
+                    let counter = self.window0_counter;
+                    self.net_out.push(NetOut::Click { window: 0, slot: id, click_data, action, item, id: counter });
+                }
+            }
             Err(p) => self.errors.push(panic_text(p)),
+        }
+    }
+
+    /// `LocalClientPlayerEntity.closeMenu` in a server game: the close packet of the window the player has open (the menu
+    /// itself is closed by the screen's `removed`).
+    pub fn net_close(&mut self) {
+        if self.net {
+            let window = self.open.as_ref().map_or(0, |o| o.network_id);
+            self.net_out.push(NetOut::Close(window));
         }
     }
 
@@ -253,12 +294,19 @@ impl SandboxPlayer {
         let inv = &mut self.inv;
         let result = catch_unwind(AssertUnwindSafe(|| {
             let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new() };
-            m.click(id, click_data, action);
-            m.events
+            let item = m.click(id, click_data, action);
+            (item, m.events)
         }));
         open.dirty = true;
         match result {
-            Ok(events) => self.take_events(events),
+            Ok((item, events)) => {
+                open.counter = open.counter.wrapping_add(1);
+                let (window, counter) = (open.network_id, open.counter);
+                self.take_events(events);
+                if self.net {
+                    self.net_out.push(NetOut::Click { window, slot: id, click_data, action, item, id: counter });
+                }
+            }
             Err(p) => self.errors.push(panic_text(p)),
         }
     }
@@ -287,15 +335,30 @@ impl SandboxPlayer {
         let creative = self.creative;
         let xp = self.xp_level;
         let Some(open) = self.open.as_mut() else { return };
+        if self.net {
+            // EnchantingTableMenu.onButtonClick on a client (`world.isMultiplayer`): the check only, the server enchants
+            let cost = open.menu.enchant.costs.get(id as usize).copied().unwrap_or(0);
+            if cost > 0 && open.menu.grid.first().is_some_and(|g| g.is_some()) && (xp >= cost || creative) {
+                self.net_out.push(NetOut::Button { window: open.network_id, button: id });
+            }
+            return;
+        }
         let inv = &mut self.inv;
         let result = catch_unwind(AssertUnwindSafe(|| {
             let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new() };
-            m.button_click(id, xp);
-            m.events
+            let accepted = m.button_click(id, xp);
+            (accepted, m.events)
         }));
         open.dirty = true;
+        let window = open.network_id;
         match result {
-            Ok(events) => self.take_events(events),
+            Ok((accepted, events)) => {
+                self.take_events(events);
+                // EnchantingTableScreen.mouseClicked: only a button the menu accepted is sent
+                if self.net && accepted {
+                    self.net_out.push(NetOut::Button { window, button: id });
+                }
+            }
             Err(p) => self.errors.push(panic_text(p)),
         }
     }
@@ -310,8 +373,11 @@ impl SandboxPlayer {
         if !matches!(open.menu.kind, MenuKind::Anvil(..)) {
             return;
         }
-        let name: String = name.chars().filter(|&c| c != '\u{a7}' && c >= ' ').collect();
-        if name.encode_utf16().count() > 30 {
+        // (a server game: the raw text goes to the menu and the server, which cuts it itself: `sendRenameUpdates`)
+        let name: String = if self.net { name.to_string() } else { name.chars().filter(|&c| c != '\u{a7}' && c >= ' ').collect() };
+        if self.net {
+            self.net_out.push(NetOut::Payload { channel: "MC|ItemName", data: name.as_bytes().to_vec() });
+        } else if name.encode_utf16().count() > 30 {
             return;
         }
         open.menu.anvil.xp_level = xp;
@@ -332,6 +398,13 @@ impl SandboxPlayer {
     /// on the beacon (`BeaconBlockEntity.setPrimaryEffect`, `setSecondaryEffect`).
     pub fn beacon_confirm(&mut self, primary: i32, secondary: i32) {
         let creative = self.creative;
+        if self.net {
+            // BeaconScreen.buttonClicked: the two effects, the server takes the payment
+            let mut data = primary.to_be_bytes().to_vec();
+            data.extend_from_slice(&secondary.to_be_bytes());
+            self.net_out.push(NetOut::Payload { channel: "MC|Beacon", data });
+            return;
+        }
         let Some(open) = self.open.as_mut() else { return };
         let MenuKind::Beacon(x, y, z) = open.menu.kind else { return };
         let inv = &mut self.inv;
@@ -355,6 +428,9 @@ impl SandboxPlayer {
     /// `MC|TrSel` (the trade screen's page buttons): `TraderMenu.setRecipeIndex(index)` on the open menu.
     pub fn trade_select(&mut self, index: i32) {
         let creative = self.creative;
+        if self.net {
+            self.net_out.push(NetOut::Payload { channel: "MC|TrSel", data: index.to_be_bytes().to_vec() });
+        }
         let Some(open) = self.open.as_mut() else { return };
         let inv = &mut self.inv;
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -419,6 +495,62 @@ pub fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server game: a click runs on the client's own copy of the menu and goes out as a packet with the item it returned and
+    /// the next interaction id of that menu; the player's own menu and an open container count separately; the close names the
+    /// open window.
+    #[test]
+    fn clicks_go_out_with_their_interaction_ids() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.net = true;
+        p.inv = PlayerInventory::default();
+        p.inv.items[0] = Some(ItemStack::new(4, 10, 0));
+        p.click_player_menu(36, 0, 0);
+        p.click_player_menu(9, 0, 0);
+        let mut o = OpenContainer::new(MenuKind::CraftingTable(0, 0, 0), "container.crafting");
+        o.network_id = 7;
+        p.open = Some(o);
+        p.click_open_menu(10, 0, 0);
+        p.net_close();
+        let out: Vec<String> = p
+            .net_out
+            .iter()
+            .map(|o| match o {
+                NetOut::Click { window, slot, action, item, id, .. } => format!("click w{window} s{slot} m{action} #{id} {:?}", item.as_ref().map(|s| (s.id, s.size))),
+                NetOut::Close(w) => format!("close w{w}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        // (`onClickSlot` returns the stack of the clicked slot as it was: what the packet carries)
+        assert_eq!(out, ["click w0 s36 m0 #1 Some((4, 10))", "click w0 s9 m0 #2 None", "click w7 s10 m0 #1 Some((4, 10))", "close w7"]);
+        // the local copy did what the clicks do: the stack went to slot 9, and the click in the open window picked it up again
+        assert_eq!(p.inv.cursor.as_ref().map(|s| s.size), Some(10));
+    }
+
+    /// A server game's enchanting table menu does not work out the costs itself (the server sends them).
+    #[test]
+    fn a_client_menu_leaves_the_enchanting_costs_to_the_server() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.net = true;
+        p.inv = PlayerInventory::default();
+        p.inv.items[0] = Some(ItemStack::new(276, 1, 0));
+        let mut o = OpenContainer::new(MenuKind::Enchant(0, 0, 0), "container.enchant");
+        o.menu.client = true;
+        p.open = Some(o);
+        // shift click the sword (hotbar slot 0, slot 28 of the window) into the table: no costs of its own
+        p.click_open_menu(28, 0, 1);
+        assert!(p.open.as_ref().unwrap().menu.grid[0].is_some());
+        assert_eq!(p.open.as_ref().unwrap().menu.enchant.costs, [0, 0, 0]);
+        // the server's costs arrive: a button the check accepts goes out, one it refuses does not
+        p.open.as_mut().unwrap().menu.enchant.costs = [5, 0, 0];
+        p.xp_level = 6;
+        p.click_open_menu_button(0);
+        p.click_open_menu_button(1);
+        let buttons: Vec<i32> = p.net_out.iter().filter_map(|o| if let NetOut::Button { button, .. } = o { Some(*button) } else { None }).collect();
+        assert_eq!(buttons, [0]);
+    }
 
     /// An enchanting table menu: a sword shift-clicked into the slot gets costs, a button click enchants it and takes the
     /// levels (applied to the body by the game later), the costs are gone afterwards.

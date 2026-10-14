@@ -119,7 +119,12 @@ class World:
     def __init__(self, ground_top=3):
         self.blocks = {}
         self.tiles = {}
+        self.entities = []  # (x, z, compound): entities saved in the chunk that holds them
         self.ground_top = ground_top  # the y of the grass layer (superflat default: 0 bedrock, 1-2 dirt, 3 grass)
+        # how many chunks around the touched ones are written too, the game mode and the generator named in level.dat
+        self.ring = 2
+        self.game_type = 1
+        self.generator = "flat"
 
     def set(self, x, y, z, bid, meta=0):
         self.blocks[(x, y, z)] = (bid, meta)
@@ -132,6 +137,15 @@ class World:
 
     def tile(self, x, y, z, tid, **kw):
         self.tiles[(x, y, z)] = comp(id=s(tid), x=i(x), y=i(y), z=i(z), **kw)
+
+    def entity(self, eid, x, y, z, **kw):
+        """An entity of the saved chunk: its id, position, no motion, facing 0, and the extra fields."""
+        fields = dict(id=s(eid), Pos=lst(DOUBLE, [d(x), d(y), d(z)]), Motion=lst(DOUBLE, [d(0.0), d(0.0), d(0.0)]),
+                      Rotation=lst(FLOAT, [f(0.0), f(0.0)]), FallDistance=f(0.0), Fire=sh(-1), Air=sh(300), OnGround=b_(1),
+                      Dimension=i(0), Invulnerable=b_(0), PortalCooldown=i(0), UUIDMost=lo(0x1234 + len(self.entities)),
+                      UUIDLeast=lo(0x5678 + len(self.entities)))
+        fields.update(kw)
+        self.entities.append((x, z, comp(**fields)))
 
     def block_at(self, x, y, z):
         if (x, y, z) in self.blocks:
@@ -147,7 +161,7 @@ class World:
     def prepare_light(self, ring=2):
         """Heightmaps and the sky / block light of every cell, as the server's light engine would settle them
         (World.computeLightValue to a fixed point), so that its random light checks never change a saved chunk."""
-        touched = {(x >> 4, z >> 4) for (x, y, z) in list(self.blocks) + list(self.tiles)}
+        touched = {(x >> 4, z >> 4) for (x, y, z) in list(self.blocks) + list(self.tiles)} | {(int(x) >> 4, int(z) >> 4) for (x, z, _) in self.entities}
         xs = [c[0] for c in touched]
         zs = [c[1] for c in touched]
         self.chunks = {(cx, cz) for cx in range(min(xs) - ring, max(xs) + ring + 1) for cz in range(min(zs) - ring, max(zs) + ring + 1) if 0 <= cx < 32 and 0 <= cz < 32}
@@ -267,7 +281,7 @@ class World:
         tiles = [t for (x, y, z), t in self.tiles.items() if x >> 4 == cx and z >> 4 == cz]
         level = comp(xPos=i(cx), zPos=i(cz), LastUpdate=lo(0), LightPopulated=b_(1), TerrainPopulated=b_(1), V=b_(1),
                      InhabitedTime=lo(0), Biomes=(BYTES, bytes([1] * 256)), HeightMap=(INTS, heights),
-                     Sections=lst(COMPOUND, sections), Entities=lst(COMPOUND, []), TileEntities=lst(COMPOUND, tiles))
+                     Sections=lst(COMPOUND, sections), Entities=lst(COMPOUND, [(COMPOUND, e[2][1]) for e in self.entities if int(e[0]) >> 4 == cx and int(e[1]) >> 4 == cz]), TileEntities=lst(COMPOUND, tiles))
         return nbt_bytes("", {"Level": level})
 
     def write(self, dest, spawn):
@@ -277,7 +291,7 @@ class World:
         body = bytearray()
         sector = 2
         # the chunks with placed blocks and a ring around them (region r.0.0); the rest is generated flat by the server
-        self.prepare_light()
+        self.prepare_light(self.ring)
         for cx, cz in sorted(self.chunks):
             raw = zlib.compress(self.chunk(cx, cz))
             rec = struct.pack(">IB", len(raw) + 1, 2) + raw
@@ -289,9 +303,9 @@ class World:
             sector += n
         (dest / "region" / "r.0.0.mca").write_bytes(bytes(header) + bytes(body))
         data = comp(
-            RandomSeed=lo(0), generatorName=s("flat"), generatorVersion=i(0), generatorOptions=s(""), MapFeatures=b_(0),
+            RandomSeed=lo(0), generatorName=s(self.generator), generatorVersion=i(0), generatorOptions=s(""), MapFeatures=b_(0),
             version=i(19133), initialized=b_(1), LevelName=s("scene"), SpawnX=i(spawn[0]), SpawnY=i(spawn[1]),
-            SpawnZ=i(spawn[2]), Time=lo(0), DayTime=lo(6000), LastPlayed=lo(0), SizeOnDisk=lo(0), GameType=i(1),
+            SpawnZ=i(spawn[2]), Time=lo(0), DayTime=lo(6000), LastPlayed=lo(0), SizeOnDisk=lo(0), GameType=i(self.game_type),
             hardcore=b_(0), allowCommands=b_(1), raining=b_(0), rainTime=i(1000000), thundering=b_(0), thunderTime=i(1000000),
         )
         (dest / "level.dat").write_bytes(gzip.compress(nbt_bytes("", {"Data": data})))
@@ -614,7 +628,41 @@ def world_particles():
     return w
 
 
-WORLDS = {"bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8))}
+def world_mp():
+    """D179 part 3: the world of the multiplayer checks (tools/scripts/check_multiplayer_net.py). A stone floor (y 3) under open air,
+    the world spawn at (264, 4, 250), and a ring of the blocks that open windows around the standing spot (272, 262) three
+    blocks away in the eight directions, each with its block entity. Survival. All 32 x 32 chunks of the region file are written
+    (plain grass over dirt, no liquid, no cave, no structure): the servers prepare a spawn area of 25 x 25 chunks and send 9 x 9, so
+    no chunk is ever generated (the Rust server has no flat generator, so level.dat names the default one, which never runs)."""
+    w = World()
+    w.game_type = 0
+    w.generator = "default"
+    w.ring = 40
+    w.fill(240, 3, 230, 300, 3, 300, 1)
+    cx, cz = 272, 262
+    empty = lst(COMPOUND, [])
+    w.set(cx, 4, cz + 3, 58)  # crafting table, south
+    w.set(cx - 3, 4, cz, 54, 5)  # chest, west
+    w.tile(cx - 3, 4, cz, "Chest", Items=empty)
+    w.set(cx + 3, 4, cz, 61, 4)  # furnace, east
+    w.tile(cx + 3, 4, cz, "Furnace", BurnTime=sh(0), CookTime=sh(0), Items=empty)
+    w.set(cx, 4, cz - 3, 23, 3)  # dispenser, north
+    w.tile(cx, 4, cz - 3, "Trap", Items=empty)
+    w.set(cx + 2, 4, cz + 2, 116)  # enchanting table
+    w.tile(cx + 2, 4, cz + 2, "EnchantTable")
+    w.set(cx - 2, 4, cz + 2, 117)  # brewing stand
+    w.tile(cx - 2, 4, cz + 2, "Cauldron", BrewTime=sh(0), Items=empty)
+    w.set(cx - 2, 4, cz - 2, 145, 0)  # anvil
+    w.set(cx + 2, 4, cz - 2, 154, 0)  # hopper
+    w.tile(cx + 2, 4, cz - 2, "Hopper", TransferCooldown=i(-1), Items=empty)
+    # a cow standing still on the floor north of the spawn area (the entity checks hit it)
+    w.entity("Cow", 262.5, 4.0, 256.5, Health=sh(10), HealF=f(10.0), AbsorptionAmount=f(0.0), DeathTime=sh(0), HurtTime=sh(0), AttackTime=sh(0), CanPickUpLoot=b_(0), PersistenceRequired=b_(1),
+             CustomNameVisible=b_(0), Leashed=b_(0),
+             Age=i(0), InLove=i(0), ForcedAge=i(0))
+    return w
+
+
+WORLDS = {"bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "particles": (world_particles, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8))}
 
 
 def main():

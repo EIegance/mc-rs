@@ -92,6 +92,9 @@ pub struct PlayerMenu {
     /// While a shift-click moves the stack of a slot (`moveItem`), that slot's stack as the moving object is now: the slot
     /// itself is empty in the model, but the listener's snapshots see the stack (Java moves the slot's own object).
     pub moving: Option<(usize, ItemStack)>,
+    /// The menu of a multiplayer client (`world.isMultiplayer`): what the server decides (the enchanting costs) is not worked
+    /// out here, it arrives as window properties.
+    pub client: bool,
 }
 
 impl Default for PlayerMenu {
@@ -117,7 +120,7 @@ impl PlayerMenu {
             MenuKind::Beacon(..) => 1,
             MenuKind::Horse(c) => c.size,
         };
-        Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default(), anvil: Default::default(), moving: None }
+        Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default(), anvil: Default::default(), moving: None, client: false }
     }
 
     /// The crafting grid's width.
@@ -570,6 +573,13 @@ impl Menu<'_> {
     /// (`nextLong`) and the three costs (`getRequiredXpLevel`) from the menu's Random and updates the listeners; anything
     /// else zeroes the costs.
     fn enchant_dirty(&mut self) {
+        if self.menu.client {
+            // (a client draws the seed from a Random nobody sees and, for an enchantable item, waits for the server's costs)
+            if !self.menu.grid[0].as_ref().is_some_and(crate::enchant::is_enchantable) {
+                self.menu.enchant.costs = [0; 3];
+            }
+            return;
+        }
         let stack = self.menu.grid[0].as_ref().filter(|s| crate::enchant::is_enchantable(s)).cloned();
         match stack {
             Some(st) => {
@@ -1406,6 +1416,27 @@ impl Menu<'_> {
             }
         }
         self.menu.result = None;
+    }
+}
+
+/// The storage of menu slot `slot` of a player (a client that is told a slot's stack by the server stores it here:
+/// `Menu.setItem(slot, stack)`); None past the menu's slots.
+pub fn slot_of_mut<'a>(inv: &'a mut PlayerInventory, menu: &'a mut PlayerMenu, slot: usize) -> Option<&'a mut Option<ItemStack>> {
+    let g = menu.grid.len();
+    let m = menu.main_start();
+    let base = menu.container_base();
+    if slot >= menu.slots() {
+        None
+    } else if slot == 0 && menu.has_result() {
+        Some(&mut menu.result)
+    } else if slot < base + g {
+        Some(&mut menu.grid[slot - base])
+    } else if slot < m {
+        Some(&mut inv.armor[3 - (slot - 5)])
+    } else if slot < m + 27 {
+        Some(&mut inv.items[slot - m + 9])
+    } else {
+        Some(&mut inv.items[slot - m - 27])
     }
 }
 
