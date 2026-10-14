@@ -126,6 +126,34 @@ fn wing_downbeat(last_wing_position: f32, wing_position: f32) -> bool {
     last <= -0.3f32 && wing >= -0.3f32
 }
 
+/// The rockets of the world before its tick: network id, place and what their explosions will be (the entity is gone when the tick's
+/// status 17 comes out).
+pub type Rockets = Vec<(i32, (f64, f64, f64), Vec<(i8, bool)>)>;
+
+pub fn rockets_of(w: &mc_core::world::World) -> Rockets {
+    w.entity_map
+        .values()
+        .filter_map(|e| match e {
+            mc_core::entity::Entity::Firework(f) => {
+                let fireworks = f.item.as_ref().and_then(|i| i.nbt.as_ref()).and_then(|n| n.get_compound("Fireworks"));
+                Some((f.base.network_id, (f.base.x, f.base.y, f.base.z), crate::particles::fireworks::explosions_of(fireworks)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `FireworksEntity.doEvent(17)` on the client's copy: the rocket's status makes a starter (`addFireworksParticle`) at the rocket.
+pub fn firework_starters(w: &mc_core::world::World, rockets: &Rockets, particles: &mut crate::particles::ParticleManager) {
+    for ev in &w.entity_events {
+        if let EntityEvent::Status { entity, status: 17 } = *ev {
+            if let Some((_, pos, explosions)) = rockets.iter().find(|r| r.0 == entity) {
+                particles.add_firework_starter(*pos, explosions);
+            }
+        }
+    }
+}
+
 /// World event 2001: `soundEngine.play(break sound, x + 0.5F, ..., (volume + 1) / 2, pitch * 0.8)` (no distance check).
 pub fn block_break(e: &mut SoundEngine, id: i32, x: i32, y: i32, z: i32) {
     if id > 0 {
@@ -178,7 +206,7 @@ impl Game {
             }
             // the random displays (fire, water, lava, the portal) and the rain: `ClientWorld.playSound(..., false)`
             for s in &client_sounds {
-                e.client_play(camera, s.x, s.y, s.z, s.name, s.volume, s.pitch, false);
+                e.client_play(camera, s.x, s.y, s.z, s.name, s.volume, s.pitch, s.far);
             }
             if !paused {
                 e.tick_delayed();

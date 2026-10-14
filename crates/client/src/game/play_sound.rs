@@ -15,6 +15,7 @@ impl Game {
             "place" => self.sound_place(),
             "step" => self.sound_step(),
             "ambient" => self.sound_ambient(),
+            "fireworks" => self.sound_fireworks(),
             _ => {
                 if self.age == 20 {
                     eprintln!("[play] unknown sound scene {arg}");
@@ -66,6 +67,38 @@ impl Game {
             90 => self.scripted_keys = Some(walking(true, true, false)),
             130 => self.scripted_keys = Some(walking(true, false, true)),
             170 => self.scripted_keys = None,
+            _ => {}
+        }
+    }
+
+    /// A rocket with a large flickering star shot from the hand at the ground: the launch, the blast and, 16 ticks later, the twinkle.
+    fn sound_fireworks(&mut self) {
+        use mc_core::nbt::{Nbt, NbtCompound, NbtList};
+        match self.age {
+            20 => {
+                if self.play_setup(60.0).is_none() {
+                    return;
+                }
+                let mut star = NbtCompound::new();
+                star.put("Type", Nbt::Byte(1));
+                star.put("Flicker", Nbt::Byte(1));
+                star.put("Colors", Nbt::IntArray(vec![0xFF0000]));
+                let mut list = NbtList::default();
+                list.elements.push(Nbt::Compound(star));
+                let mut tag = NbtCompound::new();
+                tag.put("Flight", Nbt::Byte(1));
+                tag.put("Explosions", Nbt::List(list));
+                let mut root = NbtCompound::new();
+                root.put("Fireworks", Nbt::Compound(tag));
+                let mut stack = mc_core::item::ItemStack::new(401, 1, 0);
+                stack.nbt = Some(root);
+                self.player.borrow_mut().inv.items[0] = Some(stack);
+            }
+            30 => {
+                let Some((x0, g, z0)) = self.scene_anchor else { return };
+                self.aim_block(x0, g, z0 + 2, 1);
+                self.use_item();
+            }
             _ => {}
         }
     }

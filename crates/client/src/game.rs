@@ -1872,6 +1872,7 @@ impl Game {
         let frame_tick = self.sim_ticks.is_multiple_of(10);
         let w = self.world.as_mut().unwrap();
         w.idle_timeout = 0;
+        let rockets = audio::rockets_of(w);
         // the particles read the world's events of the tick (`EntityEvent`s are logged while this is on: see particles)
         w.log_changes = true;
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -1912,6 +1913,7 @@ impl Game {
         });
         // the same events the sound engine hears (`log_changes` sent them to the particles' queue, not to `heard`)
         audio::hear_logged(w, &self.drop_random);
+        audio::firework_starters(w, &rockets, &mut self.particles);
         crate::particles::client_tick(&mut self.particles, w, &self.colors, self.pos, body);
         if let Some(id) = pid {
             self.mirror_out(id);
