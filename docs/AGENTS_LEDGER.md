@@ -17,6 +17,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 |---|---|---|---|
 | Performance round 4: lessons from Lithium / C2ME / FerriteCore / ImmediatelyFast / Krypton / Dynamic FPS / BetterBlockEntities; parity-safe adoptions; background FPS cap as a launcher option (user request) | Opus | (new worktree) | running, no deadline (user: worth taking time on) |
 | D203 live crashes: enchanted bows (power / punch / flame / infinity), lightning striking boats / minecarts / arrows / items / fire-resistant mobs / lava, mob-vs-mob thorns | Sonnet | (new worktree) | running |
+| D204 TNT crater parity (user report: blasts feel "too circular"): worldtntcrater oracle + sandbox / remote client explosion paths | Sonnet | (new worktree) | running |
 
 ## Parked
 | slice | branch | note |
