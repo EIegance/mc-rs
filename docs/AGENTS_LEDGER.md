@@ -16,7 +16,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | slice | agent | branch | state |
 |---|---|---|---|
 | D200 thunderstorms + lightning (bolts, fire, charged creeper, pigman, packet 71) | Sonnet | (new worktree) | running |
-| D201 boat fall passes damage to the rider (live-play crash) | Sonnet | (new worktree) | running, deadline 16:30 UTC |
 | D202 client: animated textures in live play (water, lava, fire, portal, compass, clock), enchanting-table book (user report) | Sonnet | (new worktree) | running, deadline 17:30 UTC |
 
 ## Parked
@@ -46,7 +45,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D198 performance round 3 (+ ChunkLookup soundness fix) | verified + pushed (a396ae5) |
 | D192 part 3 soak: 300000 ticks identical, streaming, 0.13 GB | verified + pushed (e06054e) |
 | D199 cargo oracles for D195 + login vehicle fix | verified + pushed |
-| D197 protection enchantments / thorns / named stacks / nether star / End bed | merged, unverified |
+| D197 protection enchantments / thorns / named stacks / nether star / End bed | verified + pushed (80fd33f) |
+| D201 boat fall passes damage to the rider | merged, unverified |
 
 ## Follow-ups promised to the user
 - Offer the user an easy-to-read breakdown of performance rounds 2 + 3 (PERF.md sections 8 and 9)

@@ -2281,3 +2281,15 @@ All identical. Fix: `Server::login_at` allocated the vehicle's network id twice 
   - Mob-vs-mob thorns.
   - Punch / flame skeleton bows.
   - The player's enchanted bow on release (this one is reachable in live play).
+
+## D201: A ridden boat landing from a fall (verified; a Sonnet)
+A boat landing from a fall now runs `Entity.checkFallDamage` → `takeFallDamage` → `rider.takeFallDamage`:
+- players go through `player_take_fall_damage` (no damage if they may fly)
+- mobs go through `living_take_fall_damage` (the creeper fuse applies; no-fall mobs are skipped)
+- bats take nothing
+
+1.6.4's `BoatEntity` has no fall breakage: a 40-block fall kills the zombie rider, but the boat survives. Boats only break from a horizontal hit at speed.
+
+`get_block_collisions` (`World.getBlockCollisions`) no longer includes boats' boxes. The old behaviour pushed a zombie's drops wrongly when they spawned inside its boat.
+
+Oracle `worldboatfall` (`oracle_boatfall`) is identical. Mutants `tests/mutants/D201.py`: 6 of 8 killed; the 2 survivors are equivalent dead-end arms.
