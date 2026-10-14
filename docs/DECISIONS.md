@@ -2264,3 +2264,20 @@ New tests:
 - `socket_forward`: a real client sends 27 / 107 through `netio`, over RSA / AES.
 
 All identical. Fix: `Server::login_at` allocated the vehicle's network id twice and reset `teleporting` before the tracker saw it. It now uses `add_read_entity`, drains events, runs `startRiding`, then resets. D195 mutants: 27 of 30 killed; #14, #15 and #27 are equivalent. Open: a ridden boat landing from a fall with a non-flying rider now panics "not ported" (vanilla passes the fall damage to the rider). This needs a mutable rider in `boat_tick`, and it can be hit in live play, so it is a high priority.
+
+## D197: Protection enchantments, thorns on mobs and from arrows, named mob stacks, nether star, End bed (verified; a Sonnet)
+- **Protection.** `getDamageAfterEffectsAndEnchantments` calls `modifyProtection(getEquipment(), source)` after resistance. The sum is capped at 25, then becomes `(sum + 1) >> 1 + RANDOM.nextInt((sum >> 1) + 1)`, clamped to 20 and applied as `(25 - p) / 25`. The static `EnchantmentHelper.RANDOM` is `World::enchant_random`: the probe pins it (`enchrandom`), and live play seeds it from the clock (`seed_unpinned`).
+- **Mob armour points** now add the worn armour to the kind's base value. This was a latent bug: worn pieces were ignored.
+- **Burns** go through `modifyOnFireTimer`. `modifyExplosionDamage` reduces only the entity's push.
+- **Thorns.** On a mob victim it uses the attacker's Random. On arrows it uses the arrow's Random and hurts the shooter.
+- **Named stacks in death messages.** A named bow gives `death.attack.arrow.item`. A named sword in a zombie's hand gives plain `death.attack.mob` (there is no `.item` key for it).
+- **Nether star.** `ItemEntity.takeDamage` ignores explosive sources for it, but it is still pushed.
+- **End bed.** Takes the Nether path.
+- **Skeleton bows with power** now add the power damage (any tagged bow used to panic).
+- **NOT_PORTED.md:** 282 sites.
+- **Tests:** `protect`, `protect2`, `thornsmob`, `thornskill`, `mobnamed`, `mobnamed2`, `endbed` are identical. Mutants: `tests/mutants/D197.py`, about 33 of 38 killed; survivors are equivalent float / boundary cases or unexercised paths.
+- **Open:**
+  - A burn-timer lead: a fire-out-then-relight variant differed at tick 340, a missing own-health metadata packet. Reverted, not chased.
+  - Mob-vs-mob thorns.
+  - Punch / flame skeleton bows.
+  - The player's enchanted bow on release (this one is reachable in live play).
