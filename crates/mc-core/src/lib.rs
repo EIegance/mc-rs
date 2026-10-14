@@ -17,6 +17,7 @@ pub mod feature;
 pub mod inventory;
 pub mod anvil;
 pub mod enchant;
+pub mod game_rules;
 pub mod item_names;
 pub mod item;
 pub mod menu;

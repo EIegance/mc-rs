@@ -341,6 +341,13 @@ impl World {
         }
     }
 
+    /// `removeStatusEffect(id)` on a player (`/effect <player> <id> 0`): the instance is removed, with its packet 42.
+    pub fn player_remove_effect(&mut self, p: &mut PlayerEntity, id: i32) {
+        if let Some(inst) = p.living.effects.remove(&id) {
+            self.player_effect_removed(p, &inst);
+        }
+    }
+
     /// `onStatusEffectRemoved` (the instance is out of the map already) with `ServerPlayerEntity`'s packet.
     fn player_effect_removed(&mut self, p: &mut PlayerEntity, inst: &EffectInstance) {
         p.living.effects_changed = true;

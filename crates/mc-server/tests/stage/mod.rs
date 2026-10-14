@@ -35,6 +35,10 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
         let seed = r.v(0).l();
         run.server.world.item_random = Some(mc_jvm::JavaRandom::new(seed));
     }
+    // D208: the static Random of `Collections.shuffle(list)` (the selector `@r`) the probe seeded
+    if let Some(r) = run.records.iter().find(|r| r.op == "shufflerandom") {
+        run.server.net().shuffle_random = Some(mc_jvm::JavaRandom::new(r.v(0).l()));
+    }
     // D197: the static EnchantmentHelper.RANDOM the probe re-seeded
     if let Some(r) = run.records.iter().find(|r| r.op == "enchrandom") {
         run.server.world.enchant_random = Some(mc_jvm::JavaRandom::new(r.v(0).l()));
