@@ -60,6 +60,10 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                 }
             }
         }
+        // the game mode the scenario sets before the tick (D193: ServerPlayerEntity.setGameMode)
+        for r in run.records.iter().filter(|r| r.op == "gamemode" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            run.server.set_game_mode_at(run.idx, t, r.v(1).i());
+        }
         for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "give" | "food" | "armor") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             match r.op.as_str() {
                 "give" => {

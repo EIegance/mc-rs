@@ -653,11 +653,11 @@ impl Net {
                         }
                     }
                 } else if held_id.is_some() {
-                    if self.is_creative(world, idx) {
-                        panic!("creative placement is not ported");
-                    }
+                    // ServerPlayerInteractionManager.useBlock: in creative mode the stack's damage and size are put back after useOn
+                    let creative = self.is_creative(world, idx);
                     let (used, editing) = with_player(world, eid, |w, p| {
                         let mut st = p.inventory.items[sel].take().expect("the held stack");
+                        let (kept_damage, kept_size) = (st.metadata, st.size);
                         // SignItem.useOn (the sign editor is opened for the player), else BlockItem.useOn
                         let (used, editing) = if st.id == 323 {
                             w.sign_item_use_on(p, &mut st, x, y, z, face)
@@ -668,6 +668,10 @@ impl Net {
                         } else {
                             (w.block_item_use_on(p, &mut st, x, y, z, face, pk.faceX, pk.faceY, pk.faceZ), None)
                         };
+                        if creative {
+                            st.metadata = kept_damage;
+                            st.size = kept_size;
+                        }
                         p.inventory.items[sel] = Some(st);
                         (used.then_some(sel), editing)
                     });
