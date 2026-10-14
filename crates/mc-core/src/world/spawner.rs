@@ -92,6 +92,14 @@ fn spawn_entries(category: Category, biome: i32) -> Vec<(&'static str, i32, i32,
 }
 
 impl World {
+    /// `World.setAllowedMobSpawns(spawnMonsters, spawnAnimals)`: what `MinecraftServer.setDifficulty` gives every world (a
+    /// dedicated server: `spawn-monsters` and `spawn-animals` of server.properties, true by default; singleplayer: monsters unless
+    /// peaceful, animals always). The oracle probes' server.properties switch both off, which is why `World::new` leaves monsters off.
+    pub fn set_allowed_mob_spawns(&mut self, spawn_monsters: bool, spawn_animals: bool) {
+        self.spawn_monsters = spawn_monsters;
+        self.spawn_animals = spawn_animals;
+    }
+
     /// `NaturalSpawner.tick(world, spawnMonsters, spawnAnimals, spawnRareMobs)` (the return value is unused).
     pub(super) fn natural_spawner_tick(&mut self, spawn_monsters: bool, spawn_animals: bool, rare: bool) {
         if !spawn_monsters && !spawn_animals {

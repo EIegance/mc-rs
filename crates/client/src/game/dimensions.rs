@@ -68,6 +68,7 @@ impl Game {
         next.light_dirty.clear();
         next.track_dirty = true;
         next.difficulty = cur.difficulty;
+        next.set_allowed_mob_spawns(cur.spawn_monsters, cur.spawn_animals);
         self.others.push(cur);
         self.known = next.chunk_map().keys().copied().collect();
         self.world = Some(next);

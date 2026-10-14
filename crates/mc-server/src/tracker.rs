@@ -385,7 +385,7 @@ impl Net {
         };
         let (h, sp) = match self.attr_hashes.get(&nid) {
             Some(v) => *v,
-            None if self.net_mode => (live(1), live(2)),
+            None if self.net_mode || self.arbitrary_attr_hashes => (live(1), live(2)),
             None => panic!("the identity hashes of entity {nid}'s attribute instances are needed"),
         };
         if name == "generic.maxHealth" {
@@ -393,7 +393,7 @@ impl Net {
         } else if name == "horse.jumpStrength" {
             match self.jump_hashes.get(&nid) {
                 Some(v) => *v,
-                None if self.net_mode => live(3),
+                None if self.net_mode || self.arbitrary_attr_hashes => live(3),
                 None => panic!("the identity hash of horse {nid}'s jump strength is needed"),
             }
         } else {

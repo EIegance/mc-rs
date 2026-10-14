@@ -396,6 +396,7 @@ dependencies = [
  "glutin-winit",
  "lewton",
  "mc-core",
+ "mc-golden",
  "mc-jvm",
  "mc-net",
  "mc-server",

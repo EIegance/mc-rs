@@ -82,6 +82,7 @@ impl Game {
             "anim" => self.play_anim(),
             "tnt" => self.play_tnt(),
             "drop" | "xp" | "pick" => self.play_hands(kind, arg),
+            "d210" => self.play_d210(arg),
             "pause" => self.play_pause(arg),
             _ => {
                 if self.age == 20 {

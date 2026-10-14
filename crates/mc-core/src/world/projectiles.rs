@@ -216,7 +216,8 @@ impl World {
         t.base.yaw = yaw;
         t.pitch = pitch;
         let x = p.base.x - (crate::math_helper::cos(yaw / 180.0f32 * pi) * 0.16f32) as f64;
-        let y = p.base.y + 1.62f32 as f64 - 0.1f32 as f64;
+        // (the feet: `y` less the height offset the sandbox's body keeps, 1.62; 0 on a server player)
+        let y = p.base.y - p.base.eye_height as f64 + 1.62f32 as f64 - 0.1f32 as f64;
         let z = p.base.z - (crate::math_helper::sin(yaw / 180.0f32 * pi) * 0.16f32) as f64;
         t.base.set_position(x, y, z);
         t.base.eye_height = 0.0;
@@ -807,7 +808,7 @@ impl World {
         a.pitch = pitch;
         let pi = std::f32::consts::PI;
         let x = shooter.base.x - (crate::math_helper::cos(yaw / 180.0f32 * pi) * 0.16f32) as f64;
-        let y = shooter.base.y + 1.62f32 as f64 - 0.1f32 as f64;
+        let y = shooter.base.y - shooter.base.eye_height as f64 + 1.62f32 as f64 - 0.1f32 as f64;
         let z = shooter.base.z - (crate::math_helper::sin(yaw / 180.0f32 * pi) * 0.16f32) as f64;
         a.base.set_position(x, y, z);
         a.base.eye_height = 0.0;

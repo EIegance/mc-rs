@@ -348,4 +348,58 @@ mod tests {
         assert_eq!(b.living.invulnerable_timer, 17);
         assert!(Bars::of(&b).blink);
     }
+
+    /// D210: a standing body with its eyes (1.62 over the feet) in a water block two deep holds its breath: `isSubmergedIn(WATER)`
+    /// reads the eyes, not 1.62 over them.
+    #[test]
+    fn a_standing_body_in_two_blocks_of_water_loses_its_breath() {
+        let mut w = plateau();
+        for y in 64..=65 {
+            for x in 6..=10 {
+                for z in 6..=10 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+        let mut b = body(&mut w, 64.0);
+        let mut walk = WalkClient::default();
+        for _ in 0..5 {
+            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+        }
+        assert!(b.living.breath < 300, "the breath is {}", b.living.breath);
+    }
+
+    /// D210: the sandbox body (`y` at the eyes, 1.62 above the feet) standing in a nether portal - 3 blocks of portal between
+    /// obsidian - is not in a wall: `Entity.isInWall` looks at the eyes, not 1.62 above them, so the obsidian lintel (3 blocks
+    /// over the feet) is out of reach of the eight points.
+    #[test]
+    fn standing_in_a_nether_portal_does_not_suffocate() {
+        let mut w = plateau();
+        // the frame in the xy plane at z 8: obsidian x 9..=12, y 64..=68 round the portal x 10..=11, y 65..=67
+        for x in 9..=12 {
+            for y in 64..=68 {
+                let inside = (10..=11).contains(&x) && (65..=67).contains(&y);
+                w.set_block_with_metadata(x, y, 8, if inside { 90 } else { 49 }, 0, 0);
+            }
+        }
+        // the body in the portal, its feet on the bottom row of obsidian
+        let mut b = body(&mut w, 65.0);
+        place(&mut b, 11.0, 65.0, 8.5, 0.0, 0.0);
+        let mut walk = WalkClient::default();
+        let eyes = b.base.y;
+        assert!((eyes - 66.62).abs() < 1e-5, "the eyes are at {eyes}");
+        for t in 0..70 {
+            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+            assert_eq!(b.living.health, 20.0, "tick {t}: suffocating in the portal");
+        }
+        // a stone block in the eyes' cell does suffocate
+        let mut w = plateau();
+        w.set_block_with_metadata(10, 66, 8, 1, 0, 0);
+        let mut b = body(&mut w, 65.0);
+        place(&mut b, 10.5, 65.0, 8.5, 0.0, 0.0);
+        for _ in 0..5 {
+            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+        }
+        assert!(b.living.health < 20.0, "stone at the eyes (66.62) is a wall");
+    }
 }
