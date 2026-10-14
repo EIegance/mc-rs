@@ -4301,7 +4301,8 @@ impl Game {
         let bars = self.body.as_ref().map_or(Bars::FULL, |b| Bars::of(b));
         // a viewed scene's hotbar is the scene's: `hand=<id>` in the first slot (SceneShot), nothing else (its player
         // holds nothing; the sandbox's kit is not in a scene)
-        let hotbar: Vec<_> = if self.world.is_none() {
+        // (a `hotbar=` scene, D209, draws its own stacks)
+        let hotbar: Vec<_> = if self.world.is_none() && !self.scene_hud {
             let mut v: Vec<Option<ItemStack>> = vec![None; 9];
             if self.scene_hand.is_some() {
                 v[0] = self.hand.item.clone();
