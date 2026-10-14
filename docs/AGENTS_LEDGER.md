@@ -47,7 +47,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D192 part 3 soak: 300000 ticks identical, streaming, 0.13 GB | verified + pushed (e06054e) |
 | D199 cargo oracles for D195 + login vehicle fix | verified + pushed |
 | D197 protection enchantments / thorns / named stacks / nether star / End bed | verified + pushed (80fd33f) |
-| D201 boat fall passes damage to the rider | merged, unverified |
+| D201 boat fall passes damage to the rider | verified + pushed |
 
 ## Follow-ups promised to the user
 - Offer the user an easy-to-read breakdown of performance rounds 2-4 (PERF.md sections 8+), once round 4 is done
