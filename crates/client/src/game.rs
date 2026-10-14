@@ -38,6 +38,7 @@ mod demos;
 mod dimensions;
 mod hand;
 mod play;
+mod play_d210;
 pub mod remote;
 mod particles_demo;
 mod scenes;
@@ -873,6 +874,10 @@ impl Game {
             // (a server game ticks with a screen open too: the connection and the body do not wait)
             let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
             let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: ctx.ctrl };
+            // D210: the scripted check of a server game (`MC_SANDBOX_PLAY=d210:remote`, see play_d210.rs)
+            if std::env::var("MC_SANDBOX_PLAY").is_ok_and(|m| m == "d210:remote") {
+                self.scripted_play("d210:remote");
+            }
             self.tick_remote(ctx, playing, &keys);
             return;
         }
