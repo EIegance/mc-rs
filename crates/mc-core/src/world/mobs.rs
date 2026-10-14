@@ -674,13 +674,18 @@ impl World {
     /// `LivingEntity.tickPostDeath`: after 20 ticks the experience when a player hit it (orbs at the entity), removed,
     /// 20 particles' draws.
     pub(super) fn living_tick_post_death(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
+        self.living_tick_post_death_xp(e, l, true)
+    }
+
+    /// `LivingEntity.tickPostDeath`; `mob_xp` false for a player, whose experience is `player_death_xp`'s (`getXpDrop`).
+    pub(super) fn living_tick_post_death_xp(&mut self, e: &mut EntityBase, l: &mut LivingBase, mob_xp: bool) {
         if l.dragon.is_some() {
             // EnderDragonEntity.tickPostDeath
             return self.dragon_tick_post_death(e, l);
         }
         l.death_ticks += 1;
         if l.death_ticks == 20 {
-            if l.player_hit_timer > 0 && !l.baby {
+            if mob_xp && l.player_hit_timer > 0 && !l.baby {
                 let mut xp = match l.xp_drop {
                     -1 => 1 + self.random.next_int_bounded(3),
                     // MobEntity.getXpDrop: 1 .. 3 more for every piece of equipment that is not a sure drop

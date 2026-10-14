@@ -209,14 +209,19 @@ fn write_living(n: &mut NbtCompound, l: &LivingBase, kind: Option<MobKind>) {
 
 /// `Entity.writeNbt(nbt)`: the id and the state; None for an entity that is removed.
 pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
+    // writeNbtIfNotMount (the chunk's save): an entity somebody rides is not written
+    if e.base().rider.is_some() {
+        return None;
+    }
+    write_entity_with_rider(e)
+}
+
+/// `Entity.writeNbt(nbt)` itself (the `Riding` compound of a player's save is its vehicle's, rider and all).
+pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
     let b = e.base();
     // Entity.writeNbt: an entity with no registry key (EggEntity, D141) is not written; neither is a player
     // (EntityPlayerMP has no getEntityString, so writeToNBTOptional is false: players are saved in players/<name>.dat)
     if b.removed || matches!(e, Entity::Player(_)) || matches!(e, Entity::Thrown(t) if t.kind == ThrownKind::Egg) {
-        return None;
-    }
-    // writeNbtIfNotMount (the chunk's save): an entity somebody rides is not written
-    if b.rider.is_some() {
         return None;
     }
     let mut n = NbtCompound::new();
@@ -1183,7 +1188,6 @@ impl World {
 pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
     let b = &p.base;
     let l = &p.living;
-    assert!(b.vehicle.is_none(), "saving a riding player (the Riding compound) is not ported");
     let mut n = NbtCompound::new();
     n.put("Pos", doubles(&[b.x, b.y + b.eye_height_sneak_offset as f64, b.z]));
     n.put("Motion", doubles(&[b.velocity_x, b.velocity_y, b.velocity_z]));

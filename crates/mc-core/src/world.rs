@@ -584,9 +584,6 @@ pub struct World {
     pub last_player_death: Option<(&'static str, Option<&'static str>)>,
     /// `server.properties` `pvp` (default true): `MinecraftServer.isPvpEnabled()`, `ServerPlayerEntity.canAttack`.
     pub pvp: bool,
-    /// Kill scores (killer's entity id, the victim's score) of players who killed while out of the entity map (a player
-    /// acting on a packet); the acting player takes them when its blow is done.
-    pub pending_kill_scores: Vec<(u64, i32)>,
     /// `World.randomTickLCG` (unseeded in vanilla: `new Random().nextInt()`).
     pub random_tick_lcg: i32,
     /// `World.ambientSoundCooldown` (unseeded in vanilla: `random.nextInt(12000)` at construction).
@@ -766,7 +763,6 @@ impl World {
             pickup_snapshots: Vec::new(),
             last_player_death: None,
             pvp: true,
-            pending_kill_scores: Vec::new(),
             random_tick_lcg: 0,
             ambient_sound_cooldown: 0,
             ticking_chunks: mc_jvm::JavaHashMap::new(),

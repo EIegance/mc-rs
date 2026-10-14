@@ -65,7 +65,7 @@ impl World {
             knockback += 1;
         }
         if dmg > 0.0 || extra > 0.0 {
-            let crit = p.base.fall_distance > 0.0 && !p.base.on_ground && !self.is_climbing(&p.base, &p.living) && !p.living.in_water && p.base.vehicle.is_none();
+            let crit = p.base.fall_distance > 0.0 && !p.base.on_ground && !self.is_climbing(&p.base, &p.living) && !p.living.in_water && !p.living.has_effect(super::effects::BLINDNESS) && p.base.vehicle.is_none();
             if crit && dmg > 0.0 {
                 dmg *= 1.5f32;
             }
@@ -121,14 +121,7 @@ impl World {
                     // has a variant for a renamed weapon in the attacker's hand
                     assert!(!held.as_ref().is_some_and(crate::anvil::has_custom_hover_name), "a renamed weapon hitting a player is not ported");
                     let src = super::mining::PlayerDamage::Player { id: p.base.id, x: p.base.x, z: p.base.z, name: super::hazards::intern_name(&p.name) };
-                    let hit = self.player_take_damage(pt, src, total);
-                    // the victim's death: takeKillScore of this (acting, out of the map) player
-                    for (k, score) in std::mem::take(&mut self.pending_kill_scores) {
-                        if k == p.base.id {
-                            p.score = p.score.wrapping_add(score);
-                        }
-                    }
-                    hit
+                    self.player_take_damage(pt, src, total)
                 }
                 _ => unreachable!(),
             };

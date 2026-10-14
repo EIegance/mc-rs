@@ -463,8 +463,18 @@ impl Net {
         // remove: the player file is written, the entity is flagged removed and leaves the world's players, the chunk
         // map lets go of it, it leaves the list, the others are told
         let eid = self.players[idx].eid;
-        assert!(world.entity_map[&eid].base().vehicle.is_none(), "a player leaving while riding is not ported");
         self.save_player(world, eid, &name);
+        // a player on a vehicle: the vehicle is removed at once (and its tracking ends), then the player gets off it
+        // (`removeEntity(player)` -> `startRiding(null)`: `dismountRider` beside the vehicle's last position, the
+        // attach and teleport packets to the connection that is going away)
+        if let Some(v) = world.entity_map[&eid].base().vehicle {
+            let gone = world.remove_entity_now(v).expect("the vehicle");
+            world.removed_entities.insert(v, gone);
+            self.on_entity_removed(world, v);
+            handler::with_player(world, eid, |w, p| w.player_start_riding(p, None));
+            self.drain_entity_events(world);
+            world.removed_entities.remove(&v);
+        }
         if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
             p.base.removed = true;
         }
@@ -489,7 +499,13 @@ impl Net {
     pub fn save_player(&self, world: &World, eid: u64, name: &str) {
         let Some(dir) = &self.player_dir else { return };
         let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { return };
-        let nbt = mc_core::entity_nbt::write_player(p);
+        let mut nbt = mc_core::entity_nbt::write_player(p);
+        // Entity.writeNbtWithoutId, last: the vehicle's compound
+        if let Some(v) = p.base.vehicle {
+            let ve = world.entity_map.get(&v).expect("the vehicle of a saved player");
+            let riding = mc_core::entity_nbt::write_entity_with_rider(ve).expect("a vehicle that can be saved");
+            nbt.put("Riding", mc_core::nbt::Nbt::Compound(riding));
+        }
         let raw = mc_core::nbt::write_ref(&JString::new(), &nbt).expect("player NBT encodes");
         let bytes = mc_core::compression::gzip_compress(&raw);
         let _ = std::fs::create_dir_all(dir);

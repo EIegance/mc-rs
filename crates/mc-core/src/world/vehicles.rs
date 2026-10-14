@@ -168,7 +168,8 @@ impl World {
 
     /// `LivingEntity.dismountRider(entity)`: beside the vehicle where there is room and a floor, else on top of it.
     pub(super) fn player_dismount_rider(&mut self, p: &mut PlayerEntity, vehicle: u64) {
-        let (vx, vtop, vz) = match self.entity_map.get(&vehicle) {
+        // (a vehicle removed a moment ago - its rider is leaving the game - is still read)
+        let (vx, vtop, vz) = match self.entity_map.get(&vehicle).or_else(|| self.removed_entities.get(&vehicle)) {
             Some(v) => {
                 let b = v.base();
                 (b.x, b.shape.min_y + b.height as f64, b.z)

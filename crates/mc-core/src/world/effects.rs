@@ -22,6 +22,7 @@ pub const RESISTANCE: i32 = 11;
 pub const FIRE_RESISTANCE: i32 = 12;
 pub const WATER_BREATHING: i32 = 13;
 pub const INVISIBILITY: i32 = 14;
+pub const BLINDNESS: i32 = 15;
 pub const HUNGER: i32 = 17;
 pub const POISON: i32 = 19;
 pub const ABSORPTION: i32 = 22;

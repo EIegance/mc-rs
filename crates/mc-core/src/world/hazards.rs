@@ -244,7 +244,7 @@ impl World {
         if l.health <= 0.0 {
             let level = p.xp_level;
             self.player_death_xp(e, l, level);
-            self.living_tick_post_death(e, l);
+            self.living_tick_post_death_xp(e, l, false);
         }
         if l.player_hit_timer > 0 {
             l.player_hit_timer -= 1;
@@ -273,13 +273,12 @@ impl World {
 
     /// The experience a dead player drops (`LivingEntity.tickPostDeath` at the 20th tick: `shouldDropXp()` is true for a
     /// player, `getXpDrop` is `min(level * 7, 100)` unless keepInventory): orbs of `roundSize` pieces, added before the
-    /// body is removed. (A player killed by a player - `playerHitTimer` - is not ported: both would drop.)
+    /// body is removed. (`playerHitTimer > 0 || shouldDropXp()` is true for a player either way.)
     fn player_death_xp(&mut self, e: &crate::entity::EntityBase, l: &crate::entity::LivingBase, level: i32) {
         if l.death_ticks + 1 != 20 {
             return;
         }
         let mut xp = (level * 7).min(100);
-        assert!(xp == 0 || l.player_hit_timer <= 0, "a player killed by a player (experience of the attacker's hit) is not ported");
         while xp > 0 {
             let r = crate::entity::XpOrbEntity::round_size(xp);
             xp -= r;
@@ -428,25 +427,14 @@ impl World {
         p.living.attacker.map(|id| (self.attacker_name(id), id))
     }
 
-    /// `PlayerEntity.takeKillScore(victim, score)` of the dying player's last attacker (`ServerPlayerEntity.die`): a
-    /// player gains the victim's score (the synced data 18) and the players-killed statistic; any other attacker does
-    /// nothing. `source` is the killing blow (its attacker may be out of the entity map while it acts: the score is then
-    /// left in `pending_kill_scores` for the one who acts).
+    /// `PlayerEntity.takeKillScore(victim, this.score)` of the dying player's last attacker (`ServerPlayerEntity.die`): a
+    /// player adds the victim's `LivingEntity.score` - a field nothing ever writes, so 0, which changes nothing in the
+    /// synced score - and counts the players-killed statistic; any other attacker does nothing.
     pub(super) fn player_take_kill_score(&mut self, p: &mut PlayerEntity, source: PlayerDamage) {
         let Some((_, k)) = self.last_attacker(p) else { return };
         let acting = source.attacker() == Some(k) && source.attacker_is_player();
-        let killer_player = acting || matches!(self.entity_map.get(&k), Some(Entity::Player(_)));
-        if !killer_player {
-            return;
-        }
-        self.entity_notify(EntityEvent::Stat { player: k, stat: 2024, amount: 1 });
-        let score = p.score;
-        if k == p.base.id {
-            p.score = p.score.wrapping_add(score);
-        } else if let Some(Entity::Player(killer)) = self.entity_map.get_mut(&k) {
-            killer.score = killer.score.wrapping_add(score);
-        } else {
-            self.pending_kill_scores.push((k, score));
+        if acting || matches!(self.entity_map.get(&k), Some(Entity::Player(_))) {
+            self.entity_notify(EntityEvent::Stat { player: k, stat: 2024, amount: 1 });
         }
     }
 
