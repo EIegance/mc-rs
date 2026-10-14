@@ -20,6 +20,18 @@ impl World {
         }
     }
 
+    /// `ClientChunkCache.unloadChunk` (a client world: the chunk goes at once, nothing is saved). False when it was not there.
+    pub fn remove_chunk(&mut self, cx: i32, cz: i32) -> bool {
+        if self.chunks.remove(&(cx, cz)).is_none() {
+            return false;
+        }
+        self.be_list.retain(|&(x, _, z)| !(x >> 4 == cx && z >> 4 == cz));
+        if let Some(p) = self.chunk_list.iter().position(|&c| c == (cx, cz)) {
+            self.chunk_list.remove(p);
+        }
+        true
+    }
+
     /// `ServerChunkCache.unloadAllChunks()`: every loaded chunk is queued, in the order they were added.
     pub fn unload_all_chunks(&mut self) {
         for (cx, cz) in self.chunk_list.clone() {
