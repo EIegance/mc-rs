@@ -78,6 +78,11 @@ abstract class StageBase extends Scenario {
         plan.add(new int[]{tick, -3, id, 0, 0, 0});
     }
 
+    /** The client turning to {@code yaw} degrees (a position-and-look packet at the player's position). */
+    void yaw(int tick, float yaw) {
+        plan.add(new int[]{tick, -4, Float.floatToRawIntBits(yaw), 0, 0, 0});
+    }
+
     void click(int tick, int x, int y, int z, int face) {
         plan.add(new int[]{tick, -2, x, y, z, face});
     }
@@ -88,6 +93,8 @@ abstract class StageBase extends Scenario {
             if (e[0] != c.i) continue;
             if (e[1] == -1) {
                 selectSlot(c, e[2]);
+            } else if (e[1] == -4) {
+                PlayerProbe.queue(c.conn, c.lines, c.i, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(c.p.x, c.p.y, c.p.y + 1.62, c.p.z, Float.intBitsToFloat(e[2]), c.p.pitch, true));
             } else if (e[1] == -3) {
                 PlayerProbe.queue(c.conn, c.lines, c.i, new net.minecraft.network.packet.CloseInventoryMenuPacket(e[2]));
             } else if (e[1] == -2) {

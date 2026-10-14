@@ -60,6 +60,9 @@ final class ScenarioEnchmine extends StageBase {
         // last: an infested cobblestone with silk touch (a silverfish comes out whatever the tool; it kills the player
         // some 400 ticks later, which the scenario does not wait for)
         cell(-3, 0, 1, 0, 97, 1);
+        // and the infested stone and stone brick (the silk touch drops of the other two variants)
+        cell(-3, 1, 0, 0, 97, 0);
+        cell(3, 1, 0, 0, 97, 2);
     }
 
     void before(Ctx c) throws Exception {

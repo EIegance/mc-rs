@@ -11,8 +11,8 @@ fn blockuse2_matches_oracle() {
     // the stage: row A is at z + 1 and starts at x - 3 (the first `put` record)
     let first = mc_golden::load("worldblockuse2.golden").iter().find(|r| r.op == "put").cloned().expect("a put");
     let (px, py, pz) = (first.v(0).i() + 3, first.v(1).i(), first.v(2).i() - 1);
-    stage::run_stage("worldblockuse2.golden", 120, "blockuse2", |run, t| {
-        if t == 120 {
+    stage::run_stage("worldblockuse2.golden", 140, "blockuse2", |run, t| {
+        if t == 140 {
             let w = &mut run.server.world;
             // the doors, the floor skull and the fire stand on row D (z + 4); the moving block of row C is gone
             assert_eq!(w.get_block(px - 3, py + 1, pz + 4), 64, "the wooden door");
@@ -25,6 +25,16 @@ fn blockuse2_matches_oracle() {
             // (the moving block there was removed by its use, then the wall skull took the cell)
             assert_eq!(w.get_block(px + 1, py, pz + 3), 144, "the wall skull");
             assert_eq!(w.get_block(px + 2, py, pz + 1), 0, "the lit TNT block is gone");
+            // the annex doors: the upper half's metadata is 8 | hinge
+            let upper = |w: &mut mc_core::world::World, x: i32, z: i32| (w.get_block(x, py + 1, z), w.get_block_metadata(x, py + 1, z));
+            assert_eq!(upper(w, px + 5, pz + 1), (64, 8), "a door with nothing beside it");
+            assert_eq!(upper(w, px + 4, pz + 1), (64, 9), "a door beside a door on the near side");
+            assert_eq!(upper(w, px + 5, pz + 2), (64, 8), "one solid block on each side");
+            assert_eq!(w.get_block(px + 5, py, pz + 3), 1, "no door in a taken cell");
+            assert_eq!(w.get_block(px + 6, py, pz + 3), 0, "no door under a taken cell");
+            assert_eq!(upper(w, px - 5, pz + 3), (64, 9), "facing 2");
+            assert_eq!(upper(w, px - 6, pz + 1), (64, 9), "facing 3");
+            assert_eq!(upper(w, px - 4, pz + 1), (64, 9), "facing 0");
         }
     });
 }
