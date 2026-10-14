@@ -142,7 +142,9 @@ pub fn compile_chunk(
     Some(CompiledChunk { key, layers })
 }
 
-/// Compiles the given sections; None where a section draws nothing. (One thread: the chunks hold `Cell`s.)
+/// Compiles the given sections; None where a section draws nothing. The results are in the order of `keys` (the
+/// order they are uploaded in). With the performance layer (feature `perf-layer`) several sections compile at once
+/// on scoped threads: each mesh is a function of the chunk data alone, so the meshes are the same.
 pub fn compile_chunks(
     chunks: &mc_core::pos_hash::ChunkMap<Chunk>,
     atlas: &Atlas,
@@ -152,7 +154,64 @@ pub fn compile_chunks(
     has_sky: bool,
     keys: &[(i32, i32, i32)],
 ) -> Vec<((i32, i32, i32), Option<CompiledChunk>)> {
+    #[cfg(feature = "perf-layer")]
+    {
+        let cfg = mc_core::perf::config();
+        if cfg.enabled && keys.len() > 1 {
+            return compile_parallel(chunks, atlas, colors, fancy, ao, has_sky, keys, cfg.workers.max(2));
+        }
+    }
     keys.iter().map(|&k| (k, compile_chunk(chunks, atlas, colors, fancy, ao, has_sky, k))).collect()
+}
+
+/// The chunk map shared with the meshing threads for the length of a `std::thread::scope`.
+#[cfg(feature = "perf-layer")]
+struct SharedChunks<'a>(&'a mc_core::pos_hash::ChunkMap<Chunk>);
+
+// SAFETY: a chunk is not `Sync` only because of `Cell`s it never changes while it is meshed (an `NbtList`'s element
+// type in kept block entities); the meshing threads only read (sections, height map, biomes) and the thread that owns
+// the map waits inside the scope, so nothing writes while they read.
+#[cfg(feature = "perf-layer")]
+unsafe impl Sync for SharedChunks<'_> {}
+
+#[cfg(feature = "perf-layer")]
+#[allow(clippy::too_many_arguments)]
+fn compile_parallel(
+    chunks: &mc_core::pos_hash::ChunkMap<Chunk>,
+    atlas: &Atlas,
+    colors: &Colormaps,
+    fancy: bool,
+    ao: i32,
+    has_sky: bool,
+    keys: &[(i32, i32, i32)],
+    workers: usize,
+) -> Vec<((i32, i32, i32), Option<CompiledChunk>)> {
+    let shared = SharedChunks(chunks);
+    let n = workers.min(keys.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut out: Vec<Option<Option<CompiledChunk>>> = (0..keys.len()).map(|_| None).collect();
+    let parts: Vec<Vec<(usize, Option<CompiledChunk>)>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..n)
+            .map(|_| {
+                let (shared, next) = (&shared, &next);
+                s.spawn(move || {
+                    let mut done = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= keys.len() {
+                            return done;
+                        }
+                        done.push((i, compile_chunk(shared.0, atlas, colors, fancy, ao, has_sky, keys[i])));
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("a meshing thread")).collect()
+    });
+    for (i, m) in parts.into_iter().flatten() {
+        out[i] = Some(m);
+    }
+    keys.iter().zip(out).map(|(&k, m)| (k, m.expect("every section compiled"))).collect()
 }
 
 /// Compiles every section of the loaded chunks.

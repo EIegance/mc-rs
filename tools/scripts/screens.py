@@ -5,6 +5,7 @@ and compare them pixel by pixel.
     python -I tools/scripts/screens.py rust [SCENE ...]     mc-client (release build) -> run/screens/<scene>/rust.png
     python -I tools/scripts/screens.py diff [SCENE ...]     mismatch % per scene, diff images run/screens/<scene>/diff.png
     python -I tools/scripts/screens.py all [SCENE ...]      rust + diff (the oracle capture is kept; re-run it explicitly)
+    MCR_CLIENT_FEATURES=perf-layer python -I tools/scripts/screens.py all    the same with the client's performance layer
 
 Scenes are tools/screens/scenes/<name>.txt (key=value): seed, x y z (the player position = the eye), yaw, pitch,
 time, weather (clear|rain|thunder), wait (ticks before the capture), anim (the pinned animation counter), and
@@ -200,7 +201,10 @@ def main(argv):
     if cmd in ("rust", "all"):
         exe = s.ROOT / "target" / "release" / ("mc-client.exe" if os.name == "nt" else "mc-client")
         env = testpar.cargo_env()
-        subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client"], cwd=s.ROOT, env=env, check=True)
+        # MCR_CLIENT_FEATURES=perf-layer: the client with the performance layer (PERF.md round 2)
+        feats = os.environ.get("MCR_CLIENT_FEATURES", "")
+        subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client"] + (["--features", feats] if feats else []),
+                       cwd=s.ROOT, env=env, check=True)
         for n in names:
             render_rust(n, exe)
     if cmd in ("diff", "all"):

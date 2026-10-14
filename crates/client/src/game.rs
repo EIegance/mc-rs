@@ -1802,8 +1802,24 @@ impl Game {
             return;
         }
         let start = std::time::Instant::now();
+        // the performance layer (feature perf-layer): the picks of several `compileChunks` calls at once, compiled side
+        // by side and uploaded in the calls' order (the picks do not depend on the compiles: `take_next` reads the dirty
+        // list, the visibility and the distances). The budget is checked after the group instead of after each call,
+        // so a frame may get more sections ready than inline (documented in PERF.md, round 2).
+        #[cfg(feature = "perf-layer")]
+        let group = if mc_core::perf::config().enabled { mc_core::perf::config().workers.max(2) } else { 1 };
+        #[cfg(not(feature = "perf-layer"))]
+        let group = 1;
         loop {
-            let (take, done) = self.mesh.take_next(self.pos, false);
+            let (mut take, mut done) = self.mesh.take_next(self.pos, false);
+            for _ in 1..group {
+                if done {
+                    break;
+                }
+                let (more, d) = self.mesh.take_next(self.pos, false);
+                take.extend(more);
+                done = d;
+            }
             if !take.is_empty() {
                 let w = self.world.as_ref().unwrap();
                 let meshed = render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, &take);

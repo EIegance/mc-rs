@@ -54,6 +54,20 @@ fn rate() -> f64 {
     }
 }
 
+/// With `MC_FRAME_LOG` set (any thread): runs `f` and prints `[frame-log] <what>: <ms> ms cpu` (this thread's cycles,
+/// plus `f`'s wall time); otherwise just runs `f`.
+pub fn timed<R>(what: &str, f: impl FnOnce() -> R) -> R {
+    if std::env::var_os("MC_FRAME_LOG").is_none() {
+        return f();
+    }
+    static HZ: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    let hz = *HZ.get_or_init(rate);
+    let (c0, w0) = (cycles(), std::time::Instant::now());
+    let r = f();
+    eprintln!("[frame-log] {what}: {:.1} ms cpu, {:.1} ms wall", (cycles() - c0) as f64 * 1000.0 / hz, w0.elapsed().as_secs_f64() * 1000.0);
+    r
+}
+
 /// Starts logging if `MC_FRAME_LOG` is set (call once, on the main thread).
 pub fn init() {
     let Some(path) = std::env::var_os("MC_FRAME_LOG") else { return };
