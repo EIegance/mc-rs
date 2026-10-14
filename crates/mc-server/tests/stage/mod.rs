@@ -46,6 +46,10 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
         if t == 40 {
             let i = run.server.login_at("probe2", t);
             second = Some(run.server.net().players[i].eid);
+            // what the second client sends (D199: `clientpkt2`)
+            for r in run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect::<Vec<_>>() {
+                run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
+            }
         }
         if t == 2 {
             for r in run.records.iter().filter(|r| r.op == "fill" || r.op == "put").cloned().collect::<Vec<_>>() {
@@ -128,6 +132,11 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                     assert!(run.server.add_entity_at(Entity::PathMob(m), t));
                 }
             }
+        }
+        // a console line the scenario queues (D199: `console i:tick u:<UTF-16>`; it runs at the end of the tick's worlds)
+        for r in run.records.iter().filter(|r| r.op == "console" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let line = String::from_utf16(r.units(1)).expect("a console line");
+            run.server.net().pending_console.push(line);
         }
         // the game mode the scenario sets before the tick (D193: ServerPlayerEntity.setGameMode)
         for r in run.records.iter().filter(|r| r.op == "gamemode" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
