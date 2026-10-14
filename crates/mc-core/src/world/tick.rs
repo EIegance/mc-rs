@@ -467,7 +467,7 @@ impl World {
             if !flush && first.0.time > self.time {
                 break;
             }
-            self.ticks.pop_first();
+            self.pop_first_tick();
             let t = first.0;
             if let Some(at) = self.ticks_at.get_mut(&(t.x, t.y, t.z)) {
                 if let Some(i) = at.iter().position(|&b| blocks_equal(b, t.block)) {

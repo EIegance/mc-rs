@@ -217,7 +217,28 @@ impl World {
         let x1 = x0.wrapping_add(16 + 2);
         let z0 = (cz << 4).wrapping_sub(2);
         let z1 = z0.wrapping_add(16 + 2);
-        self.scheduled_ticks().filter(|t| t.x >= x0 && t.x < x1 && t.z >= z0 && t.z < z1).copied().collect()
+        let wanted = |t: &crate::chunk::TickEntry| t.x >= x0 && t.x < x1 && t.z >= z0 && t.z < z1;
+        if self.tick_buckets_usable(cx, cz) {
+            // x in [cx*16 - 2, cx*16 + 16): the ticks of chunk cx and the last two columns of chunk cx - 1 (the same for
+            // z), sorted back into the set's order (a total order while no priority is wild)
+            let mut v: Vec<OrderedTick> = Vec::new();
+            for k in [(cx - 1, cz - 1), (cx, cz - 1), (cx - 1, cz), (cx, cz)] {
+                if let Some(b) = self.ticks_by_chunk.get(&k) {
+                    v.extend(b.iter().filter(|o| wanted(&o.0)).copied());
+                }
+            }
+            v.sort();
+            let out: Vec<crate::chunk::TickEntry> = v.into_iter().map(|o| o.0).collect();
+            debug_assert_eq!(out, self.scheduled_ticks().filter(|t| wanted(t)).copied().collect::<Vec<_>>(), "chunk {cx},{cz}'s tick buckets");
+            return out;
+        }
+        self.scheduled_ticks().filter(|t| wanted(t)).copied().collect()
+    }
+
+    /// Whether [`World::chunk_ticks`] can take chunk (cx, cz)'s ticks from the chunk buckets: no wild priority, and no
+    /// wrapping arithmetic for the chunk.
+    pub(super) fn tick_buckets_usable(&self, cx: i32, cz: i32) -> bool {
+        !self.wild_tick_priority && cx.abs() < TICK_INDEX_CHUNK_LIMIT && cz.abs() < TICK_INDEX_CHUNK_LIMIT
     }
 
     /// The pending ticks by the chunks whose saves write them (see [`World::chunk_ticks`]), in one pass over the ordered
@@ -290,7 +311,8 @@ impl World {
         let mut keys: Vec<(i32, i32)> = self.chunks.keys().copied().collect();
         keys.sort();
         // (nothing below changes the pending ticks: one index serves every chunk)
-        let index = self.tick_index();
+        // (the chunk buckets serve every chunk unless a priority is wild: then one index of the set)
+        let index = if self.wild_tick_priority { self.tick_index() } else { None };
         let stamp = self.tick_set_stamp();
         for (cx, cz) in keys {
             let ents = self.chunk_entities_nbt(cx, cz);
@@ -620,10 +642,25 @@ mod tests {
         add(&mut w, i32::MIN + 3, 20);
         add(&mut w, 7, i32::MAX - 3);
         assert!(w.tick_index().is_none());
-        let all: Vec<crate::chunk::TickEntry> = w.scheduled_ticks().copied().collect();
-        for &(cx, cz) in &chunks {
-            let want = bytes(&w.chunks[&(cx, cz)].write_nbt(w.time, true, &all));
-            assert_eq!(bytes(&w.chunks[&(cx, cz)].write_nbt(w.time, true, &w.chunk_ticks(cx, cz, None))), want, "chunk {cx},{cz}");
+        let check_all = |w: &World| {
+            let all: Vec<crate::chunk::TickEntry> = w.scheduled_ticks().copied().collect();
+            for &(cx, cz) in &chunks {
+                let want = bytes(&w.chunks[&(cx, cz)].write_nbt(w.time, true, &all));
+                assert_eq!(bytes(&w.chunks[&(cx, cz)].write_nbt(w.time, true, &w.chunk_ticks(cx, cz, None))), want, "chunk {cx},{cz}");
+            }
+        };
+        check_all(&w);
+        // the chunk buckets follow the ticks leaving the set (doScheduledTicks takes the first ones)
+        for _ in 0..1500 {
+            w.pop_first_tick();
         }
+        assert!(w.tick_buckets_usable(0, 0));
+        check_all(&w);
+        // a wild priority (`priority - other.priority` can wrap): the buckets are not used, the set is filtered
+        let t = crate::chunk::TickEntry { block: 8, x: 3, y: 4, z: 5, time: 10, priority: i32::MAX };
+        w.restore_scheduled_tick(t);
+        w.restore_scheduled_tick(crate::chunk::TickEntry { priority: i32::MIN, ..t });
+        assert!(!w.tick_buckets_usable(0, 0));
+        check_all(&w);
     }
 }

@@ -343,6 +343,13 @@ pub struct World {
     /// original - `ScheduledTick` implements the raw `Comparable`, so JDK 8 tree bins search the whole bin - and
     /// nothing iterates it, so its layout is unobservable (D28).
     ticks_at: crate::pos_hash::PosMap<(i32, i32, i32), Vec<i32>>,
+    /// `ticks` again, by the chunk of the tick's position (x >> 4, z >> 4): a chunk save takes its ticks from the four
+    /// buckets that can hold them instead of the whole set (`World::chunk_ticks`). Kept in step with `ticks` by
+    /// `insert_ordered_tick` and `do_scheduled_ticks`.
+    ticks_by_chunk: crate::pos_hash::ChunkMap<BTreeSet<OrderedTick>>,
+    /// A tick with |priority| >= 2^30 was added: `priority - other.priority` may wrap, the order is then not a total
+    /// order and a bucket's order could differ from the set's, so the buckets are not used (the whole set is filtered).
+    wild_tick_priority: bool,
     /// `ScheduledTick.idCounter` (global in the original; only the relative order within a world matters).
     next_tick_id: u64,
     /// `World.doTicksImmediately` (set by the liquid-fall / liquid-pocket features around their direct tick).
@@ -648,6 +655,8 @@ impl World {
             ticks: BTreeSet::new(),
             ticks_this_tick: Default::default(),
             ticks_at: Default::default(),
+            ticks_by_chunk: Default::default(),
+            wild_tick_priority: false,
             next_tick_id: 0,
             do_ticks_immediately: false,
             yeets_water: false,
@@ -791,7 +800,30 @@ impl World {
         if !at.iter().any(|&b| blocks_equal(t.block, b)) {
             at.push(t.block);
         }
-        self.ticks.insert(OrderedTick(t, id));
+        self.insert_ordered_tick(OrderedTick(t, id));
+    }
+
+    /// `scheduledTicksInOrder.add(t)`, and the tick's chunk bucket.
+    fn insert_ordered_tick(&mut self, o: OrderedTick) {
+        if self.ticks.insert(o) {
+            self.ticks_by_chunk.entry((o.0.x >> 4, o.0.z >> 4)).or_default().insert(o);
+        }
+        if o.0.priority.unsigned_abs() >= 1 << 30 {
+            self.wild_tick_priority = true;
+        }
+    }
+
+    /// The first pending tick leaves the ordered set (and its chunk bucket).
+    pub(super) fn pop_first_tick(&mut self) {
+        if let Some(o) = self.ticks.pop_first() {
+            let k = (o.0.x >> 4, o.0.z >> 4);
+            if let Some(b) = self.ticks_by_chunk.get_mut(&k) {
+                b.remove(&o);
+                if b.is_empty() {
+                    self.ticks_by_chunk.remove(&k);
+                }
+            }
+        }
     }
 
     /// Adds an existing pending tick (e.g. from a save) behind all current ones with equal time and priority, as a
@@ -819,7 +851,7 @@ impl World {
             return;
         }
         at.push(t.block);
-        self.ticks.insert(OrderedTick(t, id));
+        self.insert_ordered_tick(OrderedTick(t, id));
     }
 
     /// `ServerWorld.scheduleTick(x, y, z, block, delay, priority)` (`doTicksImmediately` false: it is only set by
