@@ -1582,6 +1582,22 @@ impl Net {
                     None => entries.push(e),
                 }
             }
+            if entries.len() > 1 {
+                // getTracked() is a HashSet: an attribute changed since the entity was tracked (a leader zombie's health
+                // bonus, set after its spawn) still goes by its identity hash's bucket, ties in insertion order
+                let name = |e: &AttrEntry| {
+                    if e.id == js("generic.maxHealth") {
+                        "generic.maxHealth"
+                    } else if e.id == js("horse.jumpStrength") {
+                        "horse.jumpStrength"
+                    } else {
+                        "generic.movementSpeed"
+                    }
+                };
+                let mut keyed: Vec<(i32, usize, AttrEntry)> = entries.into_iter().enumerate().map(|(i, e)| (bucket16(self.attr_hash(nid, name(&e))), i, e)).collect();
+                keyed.sort_by_key(|&(b, i, _)| (b, i));
+                entries = keyed.into_iter().map(|(_, _, e)| e).collect();
+            }
             if !entries.is_empty() {
                 let p = EntityAttributes { id: nid, entries };
                 self.tracker_send_all(world, eid, nid, &p);

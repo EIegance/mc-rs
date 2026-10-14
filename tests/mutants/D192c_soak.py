@@ -10,4 +10,6 @@ MUTS = [
     ('crates/mc-core/src/entity.rs', '            self.ender_angry = v;\n            self.ender_angry_version += 1;', '            self.ender_angry = v;'),
     # the tracker does not resend an entry that went angry and calm again
     ('crates/mc-server/src/tracker.rs', '                    t.synced.mark_dirty(18);', '                    // (mutant: deleted)'),
+    # an attribute changed after the spawn (a leader zombie's health bonus) goes last, not by its bucket (SOAK_TICKS=123237)
+    ('crates/mc-server/src/tracker.rs', '                keyed.sort_by_key(|&(b, i, _)| (b, i));', '                keyed.sort_by_key(|&(_, i, _)| i);'),
 ]
