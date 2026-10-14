@@ -94,6 +94,7 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [prepared] Friend build + hosting: `tools/scripts/package_friend.py` (refuses Mojang material), `docs/HOSTING.md`, friend README (cloud agent, merged). Gaps before hosting: mc_serve has no whitelist / kick / ban (vanilla 1.6.4 has white-list.txt, banned-players.txt, ops.txt); the binaries embed tables generated from Mojang's jar (the user's call before sharing)
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- Client frustum geometry differs from vanilla: on the F3 screen the original shows F 895 rendered chunks, the port 805 (same C 441 / E 3378), found by D212. A direct frustum test gives 805, so the geometry (planes / projection / the render-chunk box) diverges. It can change which chunks are drawn; it matters for pixel parity in live play
 - HIGH before friend hosting: mc_serve whitelist / kick / ban / ops files like vanilla 1.6.4 (white-list.txt, banned-players.txt, banned-ips.txt, ops.txt, server.properties white-list)
 - Live play: the item-scatter pins (pin_after_notify, item branch) make drops scatter the same way every session (D204)
 - D203 open: the mob damage tracker (getInitialAttacker), explosions breaking boats / minecarts, arrows vs endermen, arrows vs plates / tripwire / buttons (panic), a mob riding a struck boat / minecart (panic), primed TNT fizz (needs its own Random), an oracle test of the boat / falling block / rocket fizz; NOT_PORTED rows to drop (listed in the D203 report)
