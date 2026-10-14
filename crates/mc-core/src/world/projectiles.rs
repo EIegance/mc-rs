@@ -269,7 +269,8 @@ impl World {
     /// 0)` (the blaze's 3 is not ported: no blazes). A player target takes it at 0 damage, which does nothing but wake a
     /// sleeping player (`PlayerEntity.takeDamage` returns at 0; pvp is on in the probe). An animal or squid: the
     /// `AnimalEntity.takeDamage` prelude (the flee cooldown, out of love; not for a squid), then `LivingEntity.takeDamage`
-    /// with the thrower as the attacker (none when dispensed: no knockback, a random swing). Other kinds panic.
+    /// with the thrower as the attacker (none when dispensed: no knockback, a random swing). A boat takes it as
+    /// `BoatEntity.takeDamage` (a swing, 0 damage; a creative thrower breaks it). Other kinds panic.
     fn thrown_damage_entity(&mut self, hid: u64, thrower: Option<u64>, kind: ThrownKind) {
         // (a player stays in the map while it is hurt: the hurt copy replaces it)
         let hit_player = matches!(self.entity_map.get(&hid), Some(Entity::Player(_)));
@@ -303,6 +304,19 @@ impl World {
                 }
             }
             Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {}
+            // BoatEntity.takeDamage(thrown, 0): the swing and the damage timer; the thrower is the attacker, so a creative
+            // player's boat breaks at once (no item). The thrower is out of the map while the boat is hurt (a rider
+            // among them is remounted through it, as vanilla's `rider.startRiding`).
+            Entity::Boat(b) => match thrower.filter(|t| matches!(self.entity_map.get(t), Some(Entity::Player(_)))) {
+                Some(tid) => {
+                    let Some(Entity::Player(mut tp)) = self.entity_map.remove(&tid) else { unreachable!("the thrower is a player") };
+                    self.boat_take_damage(b, 0.0, Some(&mut tp));
+                    self.entity_map.insert(tid, Entity::Player(tp));
+                }
+                None => {
+                    self.boat_take_damage(b, 0.0, None);
+                }
+            },
             // EnderCrystalEntity.takeDamage: any damage (here 0) makes it explode
             Entity::Crystal(_) => {
                 self.entity_map.insert(hid, target);

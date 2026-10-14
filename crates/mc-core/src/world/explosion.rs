@@ -732,10 +732,22 @@ impl World {
                     [0.0, 0.0, 0.125f32 as f64, 1.0, 1.0, 0.875f32 as f64]
                 }
             }
+            // TripwireBlock.updateShape: a band on the ground (bit 2 clear), half a block when suspended, a thin band
+            // when attached to a hook (bit 4); (floats, as setShape stores them)
+            132 => {
+                let (y0, y1) = if meta & 2 == 0 {
+                    (0.0f32, 0.09375f32)
+                } else if meta & 4 == 0 {
+                    (0.0f32, 0.5f32)
+                } else {
+                    (0.0625f32, 0.15625f32)
+                };
+                [0.0, y0 as f64, 0.0, 1.0, y1 as f64, 1.0]
+            }
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
             other => panic!("ray tracing through block {other} ({}) is not ported", props.class),
         };
-        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90 | 66 | 27 | 28 | 157 | 145) {
+        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90 | 66 | 27 | 28 | 157 | 145 | 132) {
             self.block_bounds.insert(id, bounds);
         }
         ray_hit_point(&bounds, x, y, z, from, to).map(|(face, point)| RayHit { x, y, z, face, point })
