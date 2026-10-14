@@ -879,9 +879,9 @@ impl World {
         (damage, fizz)
     }
 
-    /// `World.getBlockCollisions(box)`: as `getCollisions` without entities.
+    /// `World.getBlockCollisions(box)`: as `getCollisions` without entities (a boat's box is not in it).
     pub fn get_block_collisions(&mut self, b: &Aabb) -> Vec<Aabb> {
-        self.get_collisions(b)
+        self.block_collisions_list(b)
     }
 
     /// `World.getCollisions(entity, box)`: the collision boxes of the blocks in the columns the box covers (loaded

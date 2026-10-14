@@ -145,14 +145,10 @@ impl World {
         }
         let (vx, vy, vz) = (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z);
         let (ops, _) = self.move_entity(&mut b.base, vx, vy, vz, false);
-        // Entity.checkFallDamage -> takeFallDamage -> rider.takeFallDamage: a player who may fly takes none; any other rider is not ported
+        // Entity.checkFallDamage -> takeFallDamage: the rider takes the fall (a boat has no fall of its own in 1.6.4)
         if b.base.landed_fall > 0.0 {
             if let Some(r) = b.base.rider {
-                match self.entity_map.get(&r) {
-                    Some(Entity::Player(p)) if p.abilities.allow_flying => {}
-                    Some(_) => panic!("a ridden boat landing from a fall is not ported"),
-                    None => {}
-                }
+                self.rider_take_fall_damage(r, b.base.landed_fall);
             }
         }
         for op in ops {
@@ -212,6 +208,32 @@ impl World {
             if self.entity_map.get(&r).is_none_or(|e| e.base().removed) {
                 b.base.rider = None;
             }
+        }
+    }
+
+    /// `rider.takeFallDamage(distance)` of a vehicle's rider: a player (none when it may fly) or a mob (`LivingEntity`, with
+    /// the creeper fuse; a chicken, a golem, a bat and the like take none).
+    pub(super) fn rider_take_fall_damage(&mut self, rider: u64, distance: f32) {
+        match self.entity_map.remove(&rider) {
+            Some(Entity::Player(mut p)) => {
+                self.player_take_fall_damage(&mut p, distance);
+                self.entity_map.insert(rider, Entity::Player(p));
+            }
+            Some(Entity::PathMob(mut m)) => {
+                if m.living.fall_damage {
+                    self.living_take_fall_damage(&mut m.base, &mut m.living, distance);
+                }
+                self.entity_map.insert(rider, Entity::PathMob(m));
+            }
+            Some(Entity::Bat(b)) => {
+                // BatEntity.takeFallDamage: nothing
+                self.entity_map.insert(rider, Entity::Bat(b));
+            }
+            Some(other) => {
+                self.entity_map.insert(rider, other);
+                panic!("the fall of a rider that is not a living entity is not ported");
+            }
+            None => {}
         }
     }
 

@@ -363,7 +363,7 @@ impl World {
 
     /// `PlayerEntity.takeFallDamage` -> `LivingEntity.takeFallDamage`: the fall sound, FALL damage of
     /// `ceil(distance - 3)`, the landing block's step sound.
-    fn player_take_fall_damage(&mut self, p: &mut PlayerEntity, distance: f32) {
+    pub(super) fn player_take_fall_damage(&mut self, p: &mut PlayerEntity, distance: f32) {
         if p.abilities.allow_flying {
             return;
         }

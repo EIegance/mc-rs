@@ -67,7 +67,7 @@ class ScenarioRidelogin extends StageBase {
         tpitch = c.p.pitch;
         tag.put("Pos", dlist(tx, ty, tz));
         // the saved player is creative, so it may fly (a boat that lands passes its fall to the rider, who ignores it then)
-        tag.putInt("playerGameType", 1);
+        tag.putInt("playerGameType", gameType());
         NbtCompound r = new NbtCompound("Riding");
         r.putString("id", vehicleId());
         r.put("Pos", dlist(vx, vy, vz));
@@ -108,6 +108,11 @@ class ScenarioRidelogin extends StageBase {
         net.minecraft.network.packet.Packet pk = new net.minecraft.network.packet.PlayerInputPacket();
         pk.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
         return pk;
+    }
+
+    /** The saved player's game mode (1: creative, which may fly). */
+    int gameType() {
+        return 1;
     }
 
     /** A third player joins at 60. */
