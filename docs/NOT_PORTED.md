@@ -1,6 +1,6 @@
 # What still panics as "not ported"
 
-Refreshed 2026-10-14 by grep over `crates/mc-core/src`, `crates/mc-server/src` and `crates/client/src` (test code and comment lines skipped), after D183 to D194 (PvP, dye, leads, explosions, block use, mining, enchanted tools, placement, creative mode, helmets). Total: **298 sites** whose message says not ported, not yet or not implemented: mc-core 240, mc-server 43, client 15. The 2026-10-13 header said 338 by a broader count (it also counted `expect` messages and multi-line panics), so the totals are not directly comparable. Per row: 272 old rows kept (line numbers refreshed where the code moved), 66 deleted (site gone), 26 added.
+Updated after D196 and D197 (2026-10-14): 19 rows closed (beacon jump boost, farmland, beds outside the overworld, scattered stacks with tags, skull owners, nested double chests, named spawn eggs, fire protection, thorns on a mob victim and from arrows, a nether star in a blast, a named stack in a mob's hand, a renamed weapon), five rows were added for the new guards, two stale rows were dropped (a player attacking a player, D183; sleeping while riding, D196), and the line numbers of the older rows below were left as listed; the total is now **282 rows** (mc-core 224, mc-server 43, client 15). The earlier refresh of 2026-10-14 (298 sites) was a grep over `crates/mc-core/src`, `crates/mc-server/src` and `crates/client/src` (test code and comment lines skipped), after D183 to D194 (PvP, dye, leads, explosions, block use, mining, enchanted tools, placement, creative mode, helmets). Total: **298 sites** whose message says not ported, not yet or not implemented: mc-core 240, mc-server 43, client 15. The 2026-10-13 header said 338 by a broader count (it also counted `expect` messages and multi-line panics), so the totals are not directly comparable. Per row: 272 old rows kept (line numbers refreshed where the code moved), 66 deleted (site gone), 26 added.
 
 Rates are judgement from 1.6.4 survival and multiplayer play, from reading the code only (no builds or tests run). Check any slice against the oracle before relying on it.
 
@@ -9,8 +9,8 @@ Rates are judgement from 1.6.4 survival and multiplayer play, from reading the c
 | Class | 2026-10-13 | 2026-10-14 |
 |---|---|---|
 | Top-40 rows, REACHABLE / FALLBACK / GONE | 28 / 11 / 1 | folded into the tables below |
-| Tagged rows in the full list, REACHABLE / FALLBACK / GONE | 17 / 8 / 0 | 25 / 17 / 0 |
-| Table rows below, REACHABLE / FALLBACK / GONE / PORTED | 7 / 3 / 1 / 4 (of 15) | 6 / 3 / 1 / 1 (of 11) |
+| Tagged rows in the full list, REACHABLE / FALLBACK / GONE | 17 / 8 / 0 | 17 / 18 / 0 after D196 and D197 |
+| Table rows below, REACHABLE / FALLBACK / GONE / PORTED | 7 / 3 / 1 / 4 (of 15) | 3 / 3 / 1 / 4 (of 11) after D196 and D197 |
 
 The 2026-10-13 top-40 section is folded in: its surviving rows are in the table and the full list. Rows whose site is gone were deleted, not reclassified.
 
@@ -22,12 +22,12 @@ Deleted this refresh: PvP melee and PvP arrow (`combat.rs:112`, `projectiles.rs:
 |---|---|---|---|---|
 | 1 | `crates/mc-core/src/world/spawner.rs:274` | natural spawn of an unlisted kind (wolf, horse and mushroom cow are ported at `spawner.rs:253-255`) | minutes | FALLBACK |
 | 2 | `crates/mc-core/src/world/mobs.rs:2079` (was 2065) | population of an unlisted entity kind; the cited arm now succeeds, this residual arm is the only one left | minutes | GONE (cited arm now succeeds) |
-| 3 | `crates/mc-core/src/world/combat.rs:122` | a renamed weapon hitting a player (PvP) | minutes (multiplayer) | REACHABLE (new) |
+| 3 | `crates/mc-core/src/world/combat.rs:122` | a renamed weapon hitting a player (PvP) | minutes (multiplayer) | PORTED (D196) |
 | 4 | `crates/mc-core/src/world/projectiles.rs:819` | an enchanted bow stopping use | minutes | REACHABLE (new) |
 | 5 | `crates/mc-core/src/world/drops.rs:187` (was 178) | dropItems of a block class with no drop arm (hopper, dropper, stained glass, jukebox, ...) | minutes | REACHABLE |
-| 6 | `crates/mc-core/src/world/beacon.rs:100` | a beacon's jump boost | minutes to hours (once a beacon is built) | REACHABLE |
+| 6 | `crates/mc-core/src/world/beacon.rs:100` | a beacon's jump boost | minutes to hours (once a beacon is built) | PORTED (D196) |
 | 7 | `crates/mc-core/src/world/mining.rs:1439` (was 1305) | placing a block item with no arm in `block_item_use_on` (non-block items are ported) | minutes | REACHABLE |
-| 8 | `crates/mc-core/src/world/hazards.rs:327` (was 312) and `crates/mc-core/src/world/mobs.rs:1070` (was 1061) | a player or mob falling onto farmland | hours (farming) | REACHABLE |
+| 8 | `crates/mc-core/src/world/hazards.rs:327` (was 312) and `crates/mc-core/src/world/mobs.rs:1070` (was 1061) | a player or mob falling onto farmland | hours (farming) | PORTED (D196) |
 | 9 | `crates/mc-core/src/world/vehicles.rs:1013` (was 1012) | placing a minecart item other than the plain minecart | hours | FALLBACK |
 | 10 | `crates/mc-core/src/world/combat.rs:442` (was 416) | a monster attacking a kind outside its list | hours | FALLBACK |
 | 11 | `crates/mc-core/src/world/explosion.rs:749` (was 736) | an explosion ray through a block class with no arm | minutes | PORTED (D184) |
@@ -35,12 +35,12 @@ Deleted this refresh: PvP melee and PvP arrow (`combat.rs:112`, `projectiles.rs:
 ## Top 10 REACHABLE, most likely to be hit first
 
 1. `drops.rs:187` - breaking a hopper, dropper, stained glass, jukebox, fence gate, enchanting table, trapped chest, weighted plate or daylight sensor (minutes).
-2. `hazards.rs:327` - a player falling onto farmland (minutes, farming).
-3. `beacon.rs:100` - a beacon's jump boost (minutes to hours).
-4. `combat.rs:122` - a renamed weapon hitting a player (minutes, multiplayer).
+2. `hazards.rs:327` - a player falling onto farmland (minutes, farming). **PORTED (D196)**
+3. `beacon.rs:100` - a beacon's jump boost (minutes to hours). **PORTED (D196)**
+4. `combat.rs:122` - a renamed weapon hitting a player (minutes, multiplayer). **PORTED (D196)**
 5. `projectiles.rs:819` - an enchanted bow stopping use (minutes).
 6. `mining.rs:1439` - placing a block item with no arm (minutes; which items not traced).
-7. `mobs.rs:1070` - a mob falling onto farmland (hours).
+7. `mobs.rs:1070` - a mob falling onto farmland (hours). **PORTED (D196)**
 8. `client/src/game.rs:2504`, `:2515`, `:2530`, `:2552` - a named furnace, dispenser, brewing stand or hopper placed (hours).
 9. `mc-server/src/interact.rs:356` - mining a block another player removed (hours, multiplayer).
 10. `mc-server/src/menu_net.rs:614` - the menu of a zombie or skeleton horse (hours).
@@ -49,18 +49,12 @@ Deleted this refresh: PvP melee and PvP arrow (`combat.rs:112`, `projectiles.rs:
 
 Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 2026-10-13 list where the row still matches. New rows are classified from the code around them; `(not traced)` marks a class taken from the message alone.
 
-### Blocks, mining, placement and world ticks (28)
+### Blocks, mining, placement and world ticks (22)
 
 - `crates/mc-core/src/world.rs:1641` - block callbacks for a block outside REMOVABLE or PLACEABLE are not ported **[FALLBACK]**
 - `crates/mc-core/src/world.rs:1726` - an end portal block placed outside the overworld by anything but the dragon is not ported **[FALLBACK]**
-- `crates/mc-core/src/world/beacon.rs:100` - a beacon's jump boost is not ported **[REACHABLE]**
-- `crates/mc-core/src/world/beds.rs:194` - using a bed outside the overworld is not ported **[REACHABLE]**
 - `crates/mc-core/src/world/beds.rs:223` - sleeping outside the overworld is not ported **[REACHABLE]**
-- `crates/mc-core/src/world/beds.rs:224` - sleeping while riding is not ported **[REACHABLE]**
 - `crates/mc-core/src/world/block_entities.rs:39` - setting a block entity while block entities tick is not ported **[FALLBACK]**
-- `crates/mc-core/src/world/block_entities.rs:132` - a container's stack with tags scattering is not ported **[REACHABLE]**
-- `crates/mc-core/src/world/block_entities.rs:204` - a skull with an owner name (its tag on the dropped item) is not ported **[REACHABLE]**
-- `crates/mc-core/src/world/chests.rs:210` - a chest with chests on several sides (nested DoubleInventory) is not ported **[REACHABLE]**
 - `crates/mc-core/src/world/drops.rs:187` - dropItems of block {other} not ported yet **[REACHABLE]**
 - `crates/mc-core/src/world/items.rs:46` - an item entering the End is not ported **[REACHABLE]**
 - `crates/mc-core/src/world/liquid.rs:172` - neighborChanged of block {other} not ported yet **[REACHABLE]**
@@ -80,10 +74,9 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/tick.rs:184` - lightning setting fire (difficulty >= 2) is not ported
 - `crates/mc-core/src/world/tools.rs:56` - water evaporating in the Nether is not ported
 
-### Redstone, pistons, dispensers and hoppers (17)
+### Redstone, pistons, dispensers and hoppers (16)
 
 - `crates/mc-core/src/world/dispense.rs:102` - a splash potion with custom effects is not ported
-- `crates/mc-core/src/world/dispense.rs:112` - a named spawn egg is not ported
 - `crates/mc-core/src/world/dispense.rs:220` - dispensing an enchanted flint and steel is not ported
 - `crates/mc-core/src/world/dispense.rs:263` - dispensing the minecart item {other} is not ported
 - `crates/mc-core/src/world/dispense.rs:278` - a named minecart item is not ported
@@ -100,7 +93,7 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/redstone.rs:1078` - jukebox analog signal not ported ({other:?})
 - `crates/mc-core/src/world/redstone_io.rs:29` - use of block {other} is not ported
 
-### Mob AI, spawning and special mobs (56)
+### Mob AI, spawning and special mobs (53)
 
 - `crates/mc-core/src/populate.rs:122` - creature spawn entries of biome {other} not ported
 - `crates/mc-core/src/world/dragon.rs:230` - the ender dragon hurting a mob is not ported
@@ -116,7 +109,6 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/mob_spawner.rs:174` - a spawner entry that does not read back is not ported
 - `crates/mc-core/src/world/mobs.rs:111` - a bat changing dimension is not ported
 - `crates/mc-core/src/world/mobs.rs:633` - the fall of a ridden mob (the rider takes it too) is not ported
-- `crates/mc-core/src/world/mobs.rs:1070` - a living entity falling on farmland (trampling) is not ported
 - `crates/mc-core/src/world/mobs.rs:1177` - an entity but an item or an experience orb touching an end portal block is not ported
 - `crates/mc-core/src/world/mobs.rs:1250` - bodyMovement without a mob is not ported
 - `crates/mc-core/src/world/mobs.rs:1340` - a mob's movement control is not ported
@@ -134,8 +126,6 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/monsters.rs:680` - a spider jockey initialized before its spider is added is not ported
 - `crates/mc-core/src/world/monsters.rs:714` - initializing a {other:?} is not ported
 - `crates/mc-core/src/world/monsters.rs:726` - a skeleton turning into a wither skeleton after its first tick is not ported
-- `crates/mc-core/src/world/nether_mobs.rs:497` - fire protection armour is not ported
-- `crates/mc-core/src/world/nether_mobs.rs:503` - fire protection armour is not ported
 - `crates/mc-core/src/world/nether_mobs.rs:526` - a fireball whose shooter is gone is not ported
 - `crates/mc-core/src/world/nether_mobs.rs:529` - a fireball without a shooter hitting something is not ported
 - `crates/mc-core/src/world/nether_mobs.rs:557` - a fireball hurting {other:?} is not ported
@@ -159,23 +149,19 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/villagers.rs:564` - a mate that left the world is not ported
 - `crates/mc-core/src/world/witch.rs:122` - a witch attacking {other:?} is not ported
 
-### Combat, damage, projectiles and effects (49)
+### Combat, damage, projectiles and effects (45)
 
 - `crates/mc-core/src/world/combat.rs:63` - fire aspect is not ported
-- `crates/mc-core/src/world/combat.rs:122` - a renamed weapon hitting a player is not ported **[REACHABLE]**
-- `crates/mc-core/src/world/combat.rs:132` - thorns on a mob is not ported
-- `crates/mc-core/src/world/combat.rs:135` - a player attacking a player is not ported
 - `crates/mc-core/src/world/combat.rs:236` - using an item on a bat is not ported
 - `crates/mc-core/src/world/combat.rs:319` - spawn eggs on mobs are not ported
 - `crates/mc-core/src/world/combat.rs:381` - a mob kind outside the listed set in the shear path is not ported (defensive; caller not traced) **[FALLBACK]**
 - `crates/mc-core/src/world/combat.rs:390` - fire aspect on a mob's weapon is not ported
-- `crates/mc-core/src/world/combat.rs:405` - thorns on a mob's target is not ported
 - `crates/mc-core/src/world/combat.rs:426` - a cave spider poisoning a mob is not ported
 - `crates/mc-core/src/world/combat.rs:429` - knockback and fire aspect on a mob's weapon hitting a mob are not ported
-- `crates/mc-core/src/world/combat.rs:430` - thorns on a mob is not ported
 - `crates/mc-core/src/world/combat.rs:442` - a monster attacking {other:?} is not ported
 - `crates/mc-core/src/world/combat.rs:445` - a burning zombie setting its target on fire is not ported
 - `crates/mc-core/src/world/combat.rs:458` - an attack damage modifier of operation {} is not ported
+- `crates/mc-core/src/world/combat.rs:539` - thorns on a mob hurt by another mob is not ported
 - `crates/mc-core/src/world/effects.rs:208` - the attribute modifier of the status effect {id} is not ported
 - `crates/mc-core/src/world/effects.rs:237` - the attribute modifier of the status effect {id} is not ported
 - `crates/mc-core/src/world/effects.rs:382` - the status effect {id} acting is not ported
@@ -183,15 +169,11 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/explosion.rs:50` - an entity but an item or an experience orb touching an end portal block is not ported
 - `crates/mc-core/src/world/explosion.rs:181` - an explosion's block set with tree bins (identity-hash order) is not ported
 - `crates/mc-core/src/world/explosion.rs:247` - an explosion credited to a player who left is not ported
-- `crates/mc-core/src/world/explosion.rs:252` - a nether star in an explosion is not ported
 - `crates/mc-core/src/world/explosion.rs:749` - ray tracing through block {other} ({}) is not ported (now only the moving piston block; D184)
 - `crates/mc-core/src/world/hazards.rs:68` - the death message of damage source {name} is not ported
 - `crates/mc-core/src/world/hazards.rs:91` - the fall location {other} is not ported
-- `crates/mc-core/src/world/hazards.rs:114` - a named mob killing a player is not ported
 - `crates/mc-core/src/world/hazards.rs:119` - an attacker of an unlisted kind in a death message is not ported **[FALLBACK]**
 - `crates/mc-core/src/world/hazards.rs:176` - a player changing dimension outside the server's tick is not ported
-- `crates/mc-core/src/world/hazards.rs:327` - a player falling on farmland (trampling) is not ported
-- `crates/mc-core/src/world/hazards.rs:472` - a renamed weapon in a fall death message is not ported **[REACHABLE]**
 - `crates/mc-core/src/world/orbs.rs:14` - an experience orb changing dimension is not ported
 - `crates/mc-core/src/world/orbs.rs:64` - an experience orb entering the End is not ported
 - `crates/mc-core/src/world/projectiles.rs:147` - a throwable entering a nether portal is not ported
@@ -207,10 +189,14 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/projectiles.rs:644` - an arrow hitting a monster is not ported
 - `crates/mc-core/src/world/projectiles.rs:669` - a creative player's arrow hitting a minecart is not ported
 - `crates/mc-core/src/world/projectiles.rs:673` - a creative player's arrow hitting a boat is not ported
-- `crates/mc-core/src/world/projectiles.rs:784` - a skeleton with an enchanted bow is not ported
+- `crates/mc-core/src/world/projectiles.rs:709` - an arrow hitting its own shooter in thorns armour is not ported
+- `crates/mc-core/src/world/projectiles.rs:732` - thorns damage to an arrow's shooter that is not a player or a path mob is not ported
+- `crates/mc-core/src/world/projectiles.rs:835` - a skeleton with a punch or flame bow is not ported (power is ported, D197)
 - `crates/mc-core/src/world/projectiles.rs:811` - releasing an item that left its slot is not ported
 - `crates/mc-core/src/world/projectiles.rs:819` - an enchanted bow stopping use is not ported **[REACHABLE]**
 
+- `crates/mc-core/src/world/protection.rs:78` - an enchantment id outside 0..255 (ArrayIndexOutOfBoundsException) is not ported
+- `crates/mc-core/src/world/protection.rs:91` - the static EnchantmentHelper.RANDOM unpinned while a protection enchantment is worn (live play seeds it) **[FALLBACK]**
 ### Vehicles, boats, riding and horses (30)
 
 - `crates/mc-core/src/world/boats.rs:26` - a boat changing dimension is not ported
@@ -265,7 +251,7 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/entities.rs:677` - a non-living entity but an item touching a nether portal is not ported
 - `crates/mc-core/src/world/entities.rs:1128` - collision box of block {other} ({}) not ported
 
-### Items: enchanting, anvil, potions, maps, eggs, brewing (35)
+### Items: enchanting, anvil, potions, maps, eggs, brewing (33)
 
 - `crates/mc-core/src/anvil.rs:117` - ClassCastException: a StoredEnchantments tag that is not a list is not ported
 - `crates/mc-core/src/anvil.rs:129` - ClassCastException: an ench tag that is not a list is not ported
@@ -298,8 +284,6 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/potions.rs:119` - a potion thrown by something other than a player or a mob is not ported
 - `crates/mc-core/src/world/potions.rs:133` - a potion hitting a bat is not ported
 - `crates/mc-core/src/world/potions.rs:147` - a potion hitting a bat is not ported
-- `crates/mc-core/src/world/spawn_eggs.rs:27` - a named spawn egg is not ported
-- `crates/mc-core/src/world/spawn_eggs.rs:43` - a named spawn egg is not ported
 - `crates/mc-core/src/world/spawn_eggs.rs:81` - spawning entity {id} from an egg is not ported
 - `crates/mc-core/src/world/trade.rs:300` - a trader that left the world is not ported
 
