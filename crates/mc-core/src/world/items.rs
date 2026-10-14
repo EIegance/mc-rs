@@ -63,7 +63,10 @@ impl World {
                 it.base.velocity_z = ((it.random.next_float() - it.random.next_float()) * 0.2f32) as f64;
                 it.random.next_float(); // the fizz sound's pitch
             }
-            self.item_merge_nearby(it);
+            // (`!world.isMultiplayer`: a client that has the items from a server does not merge them)
+            if !self.empty_for_missing {
+                self.item_merge_nearby(it);
+            }
         }
         let mut f = 0.98f32;
         if it.base.on_ground {
@@ -80,9 +83,18 @@ impl World {
             it.base.velocity_y *= -0.5;
         }
         it.age += 1;
-        if it.age >= 6000 {
+        if !self.empty_for_missing && it.age >= 6000 {
             it.base.removed = true;
         }
+    }
+
+    /// `ItemEntity.tick` on a client world (`ClientWorld`, which has `empty_for_missing`) for an item the server told about:
+    /// gravity, the blocks, the friction; no merging and no despawn (`world.isMultiplayer`). The server's position packets set the
+    /// item right.
+    pub fn client_item_tick(&mut self, it: &mut ItemEntity) {
+        self.item_tick(it);
+        // (a portal the item touched: the server moves it, not the client)
+        self.pending_transfers.clear();
     }
 
     /// `Entity.baseTick` for an item: water drag (`ItemEntity.checkWaterCollisions`: the full box, and it does not

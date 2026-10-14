@@ -1137,6 +1137,13 @@ impl App {
                     self.script.push_front(step.clone());
                 }
             }
+            // untilxp:N waits until the player's experience total (the server's, packet 43) is N or more
+            "untilxp" => {
+                let n: i32 = arg.parse().unwrap_or(1);
+                if !self.game.as_ref().is_some_and(|g| g.script_xp() >= n) {
+                    self.script.push_front(step.clone());
+                }
+            }
             "untilhurt" => {
                 // the player's health is below 20 (something hit it)
                 if !self.game.as_ref().is_some_and(|g| g.remote_dump().contains(" health=") && !g.remote_dump().contains(" health=20 ")) {

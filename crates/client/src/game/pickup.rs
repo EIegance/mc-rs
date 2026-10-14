@@ -138,6 +138,13 @@ impl Game {
             Entity::XpOrb(o) => ("random.orb", &o.base),
             other => ("random.pop", other.base()),
         };
+        let what = match &entity {
+            Entity::Item(it) => format!("item {}x{}", it.stack.id, it.stack.size),
+            Entity::XpOrb(o) => format!("xp_orb {}", o.xp),
+            Entity::Arrow(_) => "arrow".to_string(),
+            _ => "entity".to_string(),
+        };
+        eprintln!("[client] pickup {what} collector={}", collector.map_or("local".to_string(), |c| c.to_string()));
         let pitch = ((self.drop_random.next_float() - self.drop_random.next_float()) * 0.7f32 + 1.0f32) * 2.0f32;
         // `World.playSound(entity, ...)`: at the entity, `y - yOffset`
         let (x, y, z) = (b.x, b.y - b.eye_height as f64, b.z);
