@@ -2226,3 +2226,13 @@ D195 mutation check (Haiku): `tests/mutants/D195.py`, 30 mutants, 10 killed and 
 - socket forwarding of packets 27 / 107
 
 These need cargo-level oracle tests, which are queued.
+
+## D198: Performance round 3 (docs/PERF.md section 9; a Sonnet)
+- **Core, noise.** Branch-free Perlin gradients make `ImprovedNoise::add` 3x faster. They are bit-identical to the old code: `noise_tests.rs` compares every hash, the special operands, and more than 1M samples.
+- **Core, chunk lookups.** `ChunkLookup` (`world/chunk_lookup.rs`) puts a lookups-only, 64-slot direct-mapped cache of chunk addresses in front of `World.chunks`. Iteration order is untouched, and debug builds verify every hit. Lookups dropped from about 20 % of generation to 8 %.
+- **Soundness fix (coordinator).** `get_mut` now reuses only slots filled by `HashMap::get_mut` (a `writable` flag). Before, it cast an address from a shared borrow to `*mut`.
+- **Core gains.** Generation 1.65x faster (CPU, interleaved runs, under load); fly 1.25x.
+- **Client.** No per-frame `glIsEnabled`, and model parts draw from display lists (about 10 % fewer cycles, indicative only).
+- **perf-layer.** A load-aware meshing scheduler; `MC_MESH_SCHED=fixed` brings back the old one for A / B runs.
+- **Verified.** testpar 486 release, 486 checked, 489 with the layer on. 9 region / digest runs identical. Screens 85 / 85 at 0.000 % in both builds.
+- **Not done.** SIMD noise: `add` is now 13 % of generation, and the lanes would have to reproduce vanilla's corner-reuse quirk. zlib: 40 % of fly, and a speedup that keeps the same bytes means patching the vendored C. Tick buckets by id. NBT key allocation.

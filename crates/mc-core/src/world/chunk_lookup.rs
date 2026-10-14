@@ -29,10 +29,13 @@ struct Slot {
     x: i32,
     z: i32,
     /// Null = empty.
-    chunk: *const Chunk,
+    chunk: *mut Chunk,
+    /// The address came from `HashMap::get_mut` (write provenance): only then may `get_mut` reuse it. A slot filled by
+    /// a shared lookup serves `get` only, so no `&mut` is ever derived from a shared borrow.
+    writable: bool,
 }
 
-const EMPTY: Slot = Slot { x: 0, z: 0, chunk: std::ptr::null() };
+const EMPTY: Slot = Slot { x: 0, z: 0, chunk: std::ptr::null_mut(), writable: false };
 
 #[derive(Default)]
 pub struct ChunkLookup {
@@ -67,22 +70,27 @@ impl ChunkLookup {
     }
 
     #[inline(always)]
-    fn cached(&self, cx: i32, cz: i32) -> Option<*const Chunk> {
+    fn cached_slot(&self, cx: i32, cz: i32) -> Option<Slot> {
         let s = self.cache.0[Self::slot(cx, cz)].get();
         if s.x == cx && s.z == cz && !s.chunk.is_null() {
             #[cfg(debug_assertions)]
             debug_assert!(std::ptr::eq(s.chunk, self.map.get(&(cx, cz)).expect("a stale chunk slot")), "chunk slot {cx},{cz}");
-            Some(s.chunk)
+            Some(s)
         } else {
             None
         }
+    }
+
+    #[inline(always)]
+    fn cached(&self, cx: i32, cz: i32) -> Option<*const Chunk> {
+        self.cached_slot(cx, cz).map(|s| s.chunk as *const Chunk)
     }
 
     #[cold]
     #[inline(never)]
     fn fill(&self, cx: i32, cz: i32) -> Option<*const Chunk> {
         let c = self.map.get(&(cx, cz))? as *const Chunk;
-        self.cache.0[Self::slot(cx, cz)].set(Slot { x: cx, z: cz, chunk: c });
+        self.cache.0[Self::slot(cx, cz)].set(Slot { x: cx, z: cz, chunk: c as *mut Chunk, writable: false });
         Some(c)
     }
 
@@ -113,13 +121,17 @@ impl ChunkLookup {
     /// `HashMap::get_mut`.
     #[inline(always)]
     pub fn get_mut(&mut self, k: &(i32, i32)) -> Option<&mut Chunk> {
-        let p = match self.cached(k.0, k.1) {
-            Some(p) => p,
-            None => self.fill(k.0, k.1)?,
+        let p = match self.cached_slot(k.0, k.1) {
+            Some(s) if s.writable => s.chunk,
+            _ => {
+                let c = self.map.get_mut(k)? as *mut Chunk;
+                self.cache.0[Self::slot(k.0, k.1)].set(Slot { x: k.0, z: k.1, chunk: c, writable: true });
+                c
+            }
         };
-        // SAFETY: as in `get`; `&mut self` makes this the only access to the chunk while the reference lives. The
-        // address came from the map's own storage, so it is writable.
-        Some(unsafe { &mut *(p as *mut Chunk) })
+        // SAFETY: `p` came from `HashMap::get_mut` (write provenance) and is the chunk with this key in `self.map`
+        // (module docs); `&mut self` makes this the only access to the chunk while the reference lives.
+        Some(unsafe { &mut *p })
     }
 
     /// `HashMap::insert` (clears the cache: the table may move its elements).

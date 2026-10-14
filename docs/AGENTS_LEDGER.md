@@ -15,7 +15,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight
 | slice | agent | branch | state |
 |---|---|---|---|
-| Performance round 3: chunk store with last-chunk cache, SIMD noise, client entity rendering, load-aware meshing (perf-layer) | Sonnet | worktree-agent-abf4bd0c62ee01123 | running, deadline 15:45 UTC |
 | D197 protection enchantments, thorns on mobs / arrows, named mob stacks, nether star, End bed, NOT_PORTED marking | Sonnet | (new worktree) | running, deadline 15:45 UTC |
 | Soak part 3: streamed probe, lazy golden, second night | Opus | worktree-agent-a250e17b1140b0050 | running, deadline 15:50 UTC |
 
@@ -43,9 +42,10 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | NOT_PORTED.md refresh (338 -> 298 sites) | pushed (docs only) |
 | D196 farmland / beds / beacon / named / thorns / containers | verified + pushed (c70d3f7) |
 | D195 client multiplayer gaps | verified + pushed (a37722c) |
+| D198 performance round 3 (+ ChunkLookup soundness fix) | merged, unverified |
 
 ## Follow-ups promised to the user
-- Offer the user the same kind of easy-to-read breakdown for performance round 2 (PERF.md section 8)
+- Offer the user an easy-to-read breakdown of performance rounds 2 + 3 (PERF.md sections 8 and 9)
 - **About 16:10 UTC on 2026-10-14 (8.5 h after 07:40 UTC; 09:10 Pacific):** have the overnight report ready as an artifact page: everything merged, verified, found and open since the user went to bed, with links. After that, prepare a fresh client build for the user to test (release mc-client / mc-launcher / mc_serve, a short "what to try" list, and known issues).
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
@@ -57,5 +57,5 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - Minecart variants other than 0 / 1 on save
 - D195: cargo oracle tests for the creative menu slot (107: drop cooldown, slot -1 throw, NBT copy), login teleporting / riding, and socket forwarding of 27 / 107 (20 mutation survivors)
 - D195 follow-ups: scoreboard / teams in the player list; mc_serve `give` throws; far-away dig.grass events on mc_serve (check against the original)
-- Performance: region writes off the tick thread, per-connection encryption (after round 3)
+- Performance round 4: zlib (40 % of fly; same bytes means patching the vendored C or an exact Rust deflate), tick buckets by id, NBT key allocation, SIMD noise, region writes off the tick thread, per-connection encryption
 - D172 survivors: spawner `Weight` default, the MinecartChest arm
