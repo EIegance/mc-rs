@@ -103,6 +103,9 @@ pub struct Part {
     pub translate: [f32; 3],
     pub boxes: Vec<CuboidBox>,
     pub children: Vec<Part>,
+    /// `ModelPart.compile(scale)`: the display lists of the boxes, by the bits of the scale they were compiled with
+    /// (a clone shares them: the lists are never deleted, and `add_box` forgets them).
+    lists: std::cell::RefCell<Vec<(u32, u32)>>,
 }
 
 impl Part {
@@ -124,6 +127,7 @@ impl Part {
             translate: [0.0; 3],
             boxes: Vec::new(),
             children: Vec::new(),
+            lists: Default::default(),
         }
     }
 
@@ -138,6 +142,7 @@ impl Part {
     #[allow(clippy::too_many_arguments)]
     pub fn add_box(&mut self, x: f32, y: f32, z: f32, sx: i32, sy: i32, sz: i32, increase: f32) -> &mut Self {
         self.boxes.push(CuboidBox::new(self.flipped, self.tex_w, self.tex_h, self.u, self.v, x, y, z, sx, sy, sz, increase));
+        self.lists.borrow_mut().clear();
         self
     }
 
@@ -148,7 +153,31 @@ impl Part {
         self.z = z;
     }
 
+    /// `glCallList(list)` of the part's boxes, compiled on first use at this scale (`ModelPart.compile`). The list holds
+    /// the same commands the immediate-mode draw issued, in the same order, so replaying it draws and leaves the
+    /// current normal and texture coordinate exactly as they were (PERF.md, round 3: about 66 GL calls per box became 1).
     fn call_list(&self, scale: f32) {
+        if self.boxes.is_empty() {
+            return;
+        }
+        let bits = scale.to_bits();
+        let found = self.lists.borrow().iter().find(|e| e.0 == bits).map(|e| e.1);
+        let id = match found {
+            Some(id) => id,
+            None => {
+                let id = unsafe { gl::GenLists(1) };
+                unsafe { gl::NewList(id, gl::COMPILE) };
+                self.draw_boxes(scale);
+                unsafe { gl::EndList() };
+                self.lists.borrow_mut().push((bits, id));
+                id
+            }
+        };
+        unsafe { gl::CallList(id) };
+    }
+
+    /// The boxes' quads in immediate mode.
+    fn draw_boxes(&self, scale: f32) {
         for b in &self.boxes {
             for q in &b.quads {
                 unsafe {
