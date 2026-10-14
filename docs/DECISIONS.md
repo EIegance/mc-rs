@@ -2522,3 +2522,49 @@ Verified:
 - testpar 572.
 
 Open: wither and bobber sounds, firework sparks, server-game dragon / portal sounds, rain using the block's own `minY`.
+
+## D207: Player item interactions (a Sonnet; P8)
+The drop key sends packet 14 (status 4, or 3 with Ctrl) in server games and calls `PlayerEntity.dropItem` in the sandbox, with a pickup delay of 40.
+
+`Minecraft.doPick` is ported (`pick_block.rs`):
+- `getPickItem` / `getPickItemMetadata` for each block class
+- entity picks in creative
+- `selectSlot` / `creativePickItem`
+- packet 107
+
+The sandbox picks up items, orbs and arrows in every game mode. XP orbs home in on a mirrored body. Packet 22 plays `random.pop` / `random.orb` with an `EntityPickupParticle`. The remote client ticks items locally, and a metadata rebuild no longer loses an orb's value or an item's velocity.
+
+Verified by `check_interactions.py` and by `check_multiplayer_net.py --only drop,dropcreative,xp,pick` on mc_serve and the original server.
+
+Merge note: D207 and D213 both copied sandbox sounds into `heard`; only D213's `audio::hear_logged` is kept, because two copies would double every sound.
+
+Open: remote orbs don't move locally, partial-stack pickups, and one flaky rust-server `drop` run.
+
+## D208: Vanilla commands, server files, common panics (a Sonnet; P17)
+**Commands.** `mc_server::commands` is one implementation shared by chat, the console and packet 203. It covers all of 1.6.4's `CommandManager` except `scoreboard`, `spreadplayers` and `debug`, which answer "not ported" instead of panicking. Supported:
+- op levels and `chat.type.admin` notices
+- `@p` / `@a` / `@r` with their arguments
+- tab completion in vanilla's HashMap order
+- the game rules `doDaylightCycle`, `keepInventory`, `doTileDrops`, `doMobLoot`, `doFireTick` and `naturalRegeneration`
+
+**mc_serve.**
+- New flags: `--op NAME`, and `--files DIR` for `ops.txt`, the ban lists and the **white list**, which are enforced at login.
+- `--jar` gives English console text.
+- Console commands run after the connections tick, as `DedicatedServer.tickWorlds` does.
+
+**Sandbox.** Commands run in `game/commands.rs` when the world's `allowCommands` is on.
+
+**Panics fixed:**
+- a mob entering a moving rideable minecart
+- cart and mob riders taking fall damage
+- a destroyed cart's mob rider
+- explosions hurting carts and boats
+- primed TNT's own Random
+- health boost and saturation
+
+**Tests.** `oracle_cmds` 1-4 and `oracle_fixes` are identical. Mutants: 9 of 28 killed. Most survivors are untested paths. The TNT fizz and the cart explosion are weakly covered.
+
+**Open:**
+- `scoreboard`, `spreadplayers`, `debug`
+- about 13 block items still panic on placing: pressure plates, trapdoor, fence gate, note block, jukebox, enchanting table, daylight sensor, tripwire hook, spawner, end portal frame (re-check after D210)
+- sandbox tab completion

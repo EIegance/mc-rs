@@ -17,8 +17,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight (started 2026-10-14 20:05 UTC, from the user's play test)
 | slice | agent | covers | state |
 |---|---|---|---|
-| D207 item pickup, Q drop, creative xp orbs, pick block | Sonnet | P8 | running |
-| D208 vanilla commands + common panics (mob in minecart, arrows on plates, TNT fizz) | Sonnet | P17 | running |
 
 ## Parked
 | slice | branch | note |
@@ -69,7 +67,7 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [P5 DONE D213] Sounds: block placing and many others missing
 - [P6 DONE D212] F3 like vanilla, plus a separate debug overlay toggle (fps, frametime, tps, diagnostics)
 - [P7 DONE D209] Falling sand rendered darkened (vanilla: normal brightness)
-- [P8] No item pickup; Q doesn't drop the held item; xp orbs not absorbed in creative; pick block (middle click) missing
+- [P8 DONE D207] No item pickup; Q doesn't drop the held item; xp orbs not absorbed in creative; pick block (middle click) missing
 - [P9 DONE D209] Selection boxes: vines, end portal frame, torch, connected panes / iron bars, cake, tripwire hooks show full-block outlines
 - [P10 DONE D210] Eye of ender in frames always faces N/S instead of the player's direction; tripwire hooks only place facing south and float when connected in other directions
 - [P11 DONE D210] The Nether has no mob population; standing in a nether portal suffocates you
@@ -78,7 +76,7 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [P14a DONE D210; interpolation in D214] Throwables (xp bottles, potions, pearls, snowballs) fly too far / wrong arc; projectiles and arrows have no interpolation (choppy)
 - [P15 DONE D214 sandbox; remote pistons open] Pistons pushing: the moving block derenders and flashes instead of an interpolated moving-block render
 - [P16 DONE D214; inv_player 0.255% pending] No F5 camera modes; no player model in the inventory
-- [P17] Commands for testing (give / tp / gamemode / time / weather / kill / effect / enchant / xp / gamerule / difficulty / spawnpoint / clear / toggledownfall ...); fewer simulation panics (e.g. a mob entering a minecart)
+- [P17 DONE D208] Commands for testing (give / tp / gamemode / time / weather / kill / effect / enchant / xp / gamerule / difficulty / spawnpoint / clear / toggledownfall ...); fewer simulation panics (e.g. a mob entering a minecart)
 - [P18 DONE D212] Background FPS cap ON by default for agent-run test clients (30 fps is enough)
 - [note, low priority] Minecart stress edge cases: mostly vanilla-like (even some of its bugginess); improve edge cases later
 - [keep] Dimension crossing is instant with no "loading terrain" screen: the user likes it, don't change it for now
@@ -92,7 +90,8 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - Remote sleeping: packet 17 use-bed + wake-up animation on the client; no chunk loading in simulate_world while paused (D206)
 - Compute offload: Anthropic cloud routines are not worth it (user; the pilot was blocked by the environment's network policy and the sandbox has 4 cores). Proposed instead: an Oracle Cloud Always Free ARM VM (4 cores / 24 GB) or a Google Cloud $300 burst VM, driven over SSH: no Claude on the VM, just our scripts. Waiting for the user to create the account and VM
 - Client frustum geometry differs from vanilla: on the F3 screen the original shows F 895 rendered chunks, the port 805 (same C 441 / E 3378), found by D212. A direct frustum test gives 805, so the geometry (planes / projection / the render-chunk box) diverges. It can change which chunks are drawn; it matters for pixel parity in live play
-- HIGH before friend hosting: mc_serve whitelist / kick / ban / ops files like vanilla 1.6.4 (white-list.txt, banned-players.txt, banned-ips.txt, ops.txt, server.properties white-list)
+- DONE (D208): mc_serve whitelist / bans / ops (`--files DIR`, `--op NAME`)
+- HIGH: placing ~13 block items still panics (pressure plates, trapdoor, fence gate, note block, jukebox, enchanting table, daylight sensor, tripwire hook, spawner, end portal frame); re-check after D210 (D208)
 - Live play: the item-scatter pins (pin_after_notify, item branch) make drops scatter the same way every session (D204)
 - D203 open: the mob damage tracker (getInitialAttacker), explosions breaking boats / minecarts, arrows vs endermen, arrows vs plates / tripwire / buttons (panic), a mob riding a struck boat / minecart (panic), primed TNT fizz (needs its own Random), an oracle test of the boat / falling block / rocket fizz; NOT_PORTED rows to drop (listed in the D203 report)
 - Client: item-frame / map compass and clock; enchanting tables sharing RANDOM in creation order; clean up block entities created at compile time on chunk unload (D202)
