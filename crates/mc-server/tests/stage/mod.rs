@@ -2,6 +2,8 @@
 //! `fill` records are set at tick 2, `give` / `food` / `armor` at their ticks, the recorded client packets are queued,
 //! and every tick's packets and entity states are compared with the original's (the second player joins at 40).
 
+mod carts;
+
 use crate::common::*;
 use mc_core::entity::Entity;
 
@@ -82,6 +84,7 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                 _ => player_mut(&mut run).food_level = r.v(1).i(),
             }
         }
+        carts::apply(&mut run, t);
         // the time of day the scenario sets (`wtime i:tick l:time`) and the mobs it adds with worn pieces (D194: `mobeq i:tick
         // i:kind d:x d:y d:z f:yaw i:n (i:slot i:id i:damage i:ench i:level){n}`, ench -1: none; not initialized)
         for r in run.records.iter().filter(|r| r.op == "wtime" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
