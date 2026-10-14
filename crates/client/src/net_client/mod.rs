@@ -706,6 +706,7 @@ impl Remote {
     }
 
     /// `LocalClientPlayerEntity.tick` of a rider: the angles packet, then `PlayerInputPacket` (the sideways and forward speeds, jump, sneak).
+    #[allow(clippy::too_many_arguments)]
     pub fn send_ride(&mut self, yaw: f32, pitch: f32, on_ground: bool, sideways: f32, forward: f32, jumping: bool, sneaking: bool) {
         self.send(&PlayerMoveAngles { x: 0.0, minY: 0.0, z: 0.0, y: 0.0, yaw, pitch, onGround: on_ground, hasPos: false, hasAngles: true });
         self.send(&PlayerInput { sidewaysSpeed: sideways, forwardSpeed: forward, jumping, sneaking });

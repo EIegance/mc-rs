@@ -721,11 +721,7 @@ impl Game {
                             2 => o.furnace.2 = value,
                             _ => {}
                         },
-                        MenuKind::Anvil(..) => {
-                            if id == 0 {
-                                o.menu.anvil.repair_cost = value;
-                            }
-                        }
+                        MenuKind::Anvil(..) if id == 0 => o.menu.anvil.repair_cost = value,
                         _ => {}
                     }
                 }
