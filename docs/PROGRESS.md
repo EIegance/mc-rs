@@ -13,14 +13,14 @@
 - **Merged:** D206 pause / sleep, D207 pickup / Q / pick block, D208 commands (whitelist / bans / ops) + panics, D209 outlines / falling blocks / night vision / hotbar, D210 portal frames / tripwires / mob spawning / eye height, D211 overhang lighting, D212 F3 + F6 overlay, D213 sounds, D214 interpolation / pistons / F5 / inventory model, D215 frame pacing / load time, D216 no-focus test windows, friend packaging (docs/HOSTING.md), cloud scripts (docs/CLOUD.md).
 - **Verify state:**
   - Last pushed verified: 1dc1345 (D213 + D214 batch), but check that its screens run reached 96 / 96 (task log `boelzyovu`).
-  - The D207 + D208 batch (acf4709) is NOT yet verified or pushed. Run `verify.py` + `screens.py rust/diff` (require >= 96 scenes at 0.000 %) and push only that commit.
-- **Agents:** none running.
+  - The D207 + D208 batch passed (129 / 129 scenes) and is pushed: 61bd0b9.
+- **Agents:** a Haiku on D217 (block items that still panic when placed), in its own worktree.
 - **Usage:** the window was at 72 % with 3 h left at handoff. The coordinator's context (about 800k tokens) was the main cost, hence this handoff.
-- **Oracle VM** (user's, NOT always-free: VM.Standard.E5.Flex x86, 4 OCPU / 8 vCPU, 8 GB, 75 GB; trial credits; recommend switching to A1.Flex):
-  - `ssh -i ~/.ssh/oracle_mc.key ubuntu@146.235.234.63`
-  - The repo is cloned from a git bundle at `~/mc-rs` (no GitHub access there; refresh with `git bundle create` + scp + `git pull`).
-  - `cloud_setup.sh` needs Python >= 3.10, but Ubuntu 20.04 has 3.8: install python3.10 (deadsnakes PPA) or use `uv`, then run `bash tools/scripts/cloud_setup.sh -j 4 worldbowench worldboltmix worldthornsmm`.
-  - Goal: run the heavy headless jobs there (verify, mutate, oracle captures, soaks), driven over SSH. Screenshots stay on the user's PC.
+- **Oracle VM (current):** `ssh -i ~/.ssh/oracle_build.key ubuntu@147.224.55.70`
+  - mc-rs-build: VM.Standard.E5.Flex, 10 OCPU / 20 vCPU, 48 GB RAM, 193 GB disk, Ubuntu 24.04, Python 3.12. Paid from trial credits; the user wants to use the $300 within a week. The old 146.235.234.63 instance was terminated.
+  - The repo is at `~/mc-rs`, cloned from a git bundle (no GitHub access; refresh with `git bundle create /tmp/mcrs.bundle main` + scp + `git pull ~/mcrs.bundle main`).
+  - `cloud_setup.sh -j 8 worldbowench worldboltmix worldthornsmm` was started with nohup at about 23:50 UTC; log in `~/setup.log`.
+  - Next on the VM: when it finishes, run the 3 oracle tests, then `mutate.py tests/mutants/D203.py` (local result: 42 of 55 killed), fill in docs/CLOUD.md, and give testpar / verify / mutate a "run on the VM over SSH" mode for the heavy headless jobs (screenshots stay local).
 - **Next (ledger queue):**
   1. Verify and push acf4709.
   2. Finish the VM set-up.
