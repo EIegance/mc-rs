@@ -2089,3 +2089,17 @@ Mutants: `tests/mutants/D187.py`, 20 mutants, 16 killed. The 4 survivors:
 - client `player_start_mining`, which no server test reaches
 
 Open: creative placement (`interact.rs:654`), adventure-mode placement, named-container placement, armour with tags.
+
+D179 part 3 (verified; Sonnet porters, two of them interrupted).
+- **Against the original server.** The Rust client is verified against Mojang's original 1.6.4 server on loopback with offline accounts only (`tools/scripts/check_multiplayer_net.py --server original` and `check_multiplayer.py --server original --vanilla-client`), and against mc_serve.
+- **Scenarios.** Each runs on a fresh copy of the deterministic `mp_net` world (`build_world.py`), in survival. Coverage:
+  - player-window click modes 0-6 and throws
+  - six block windows
+  - packet 7 on a cow and on a player
+  - riding a minecart (39 / 27)
+
+  Each scenario is compared with the server's own inventory record. The original issued zero refused transactions.
+- **Fix: missing chunks.** The original server sends chunks after packet 13, so a client world reads a missing chunk as `ClientChunkCache`'s `EmptyChunk` (`World.empty_for_missing`: block 0, meta 0, no sky, height 0).
+- **Open: body ticking.** Vanilla's body ticks even in empty chunks (`hasChunk` is always true); the port skips until its own chunk exists. This is unverified.
+- **Not ported:** the player list, packet 61 / 62 sounds, creative packet 107 over the network, the horse and trade windows, and mc_serve's packet 27 dismount and saving a riding player.
+- **Harness rule:** `goto` jump keys cause crits, so attacks wait 20 ticks after a `goto`.
