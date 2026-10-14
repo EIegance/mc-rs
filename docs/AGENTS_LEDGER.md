@@ -17,6 +17,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 |---|---|---|---|
 | Performance round 3: chunk store with last-chunk cache, SIMD noise, client entity rendering, load-aware meshing (perf-layer) | Sonnet | worktree-agent-abf4bd0c62ee01123 | running, deadline 15:45 UTC |
 | D197 protection enchantments, thorns on mobs / arrows, named mob stacks, nether star, End bed, NOT_PORTED marking | Sonnet | (new worktree) | running, deadline 15:45 UTC |
+| D195 mutation run | Haiku | (new worktree) | running |
 | Soak part 3: streamed probe, lazy golden, second night | Opus | worktree-agent-a250e17b1140b0050 | running, deadline 15:50 UTC |
 
 ## Parked
@@ -55,6 +56,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - Items entering the End (items.rs:46), liquid neighborChanged for the other blocks (liquid.rs:172)
 - Armour with tags (mining.rs:234)
 - Minecart variants other than 0 / 1 on save
-- D195 follow-ups: mutation run; scoreboard / teams in the player list; mc_serve `give` throws; far-away dig.grass events on mc_serve (check against the original)
+- D195 follow-ups: scoreboard / teams in the player list; mc_serve `give` throws; far-away dig.grass events on mc_serve (check against the original)
 - Performance: region writes off the tick thread, per-connection encryption (after round 3)
 - D172 survivors: spawner `Weight` default, the MinecartChest arm
