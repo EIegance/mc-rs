@@ -2308,3 +2308,13 @@ Tests: `oracle_storm` (680 ticks, 23470 packets, up to 240 bolts at once) and `o
 Open:
 - Bolts striking boats, minecarts, arrows, a dragon part, a fire-resistant mob, or lava still panic (reachable in live play during storms).
 - `worldstormsoak` captures are not stable across runs. Five captures split into variants diverging at tick 479 / 566 in identity-hash order. Each capture is self-consistent, but the cause is unknown: a harness non-determinism like D161.
+
+## D202: Animated textures and the enchanting-table book in live play (verified; a Sonnet; user report)
+- **Block texture animation.** `TextureAtlas.bindAndTick` runs once per unpaused game tick (`Game::tick`). Each animated sprite keeps its own `activeFrame` / `frameTicks` and follows the `.mcmeta` `frametime` and per-frame `time`. Only the changed sprite is uploaded, with `glTexSubImage2D`. A live game starts from strip frame 0; scenes keep their pinned `anim % frames` frames.
+- **Compass and clock.** `CompassSprite` / `ClockSprite` (`special_sprites.rs`) are ported, including the `Math.random()` branch outside the overworld.
+- **Enchanting table.** Its client `tick` is ported, using one shared Random as vanilla's static `RANDOM` does: the book turns toward the nearest player within 3 blocks, opens, and flips pages. A server never sends a table's block entity, so the client creates block entities when it compiles a section (`RenderChunk.compile`). Before this, the book was missing in server games.
+- **Verified.** 9 new `anim_*` scenes (water, lava, fire and portal at pinned ticks; the book at pinned states) and all 94 scenes are at 0.000 %. The new SceneShot key `table=<ticks>:<seed>` seeds the static RANDOM. Also verified: `check_anim.py` (the atlas matches an independent vanilla tick for 60 ticks) and `check_table_remote.py`.
+- **Open:**
+  - Item-frame and map compasses / clocks are not updated.
+  - Several tables share the RANDOM in position order rather than vanilla's creation order.
+  - Block entities created at compile time are not cleaned up on chunk unload.

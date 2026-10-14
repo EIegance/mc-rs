@@ -15,7 +15,6 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight
 | slice | agent | branch | state |
 |---|---|---|---|
-| D202 client: animated textures in live play (water, lava, fire, portal, compass, clock), enchanting-table book (user report) | Sonnet | (new worktree) | running, deadline 17:30 UTC |
 | Performance round 4: lessons from Lithium / C2ME / FerriteCore / ImmediatelyFast / Krypton / Dynamic FPS / BetterBlockEntities; parity-safe adoptions; background FPS cap as a launcher option (user request) | Opus | (new worktree) | running, no deadline (user: worth taking time on) |
 | D203 live crashes: enchanted bows (power / punch / flame / infinity), lightning striking boats / minecarts / arrows / items / fire-resistant mobs / lava, mob-vs-mob thorns | Sonnet | (new worktree) | running |
 
@@ -49,6 +48,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D197 protection enchantments / thorns / named stacks / nether star / End bed | verified + pushed (80fd33f) |
 | D201 boat fall passes damage to the rider | verified + pushed |
 | D200 thunderstorms + lightning | verified + pushed (02d62d6) |
+| D202 animated textures + enchanting book | merged, verify running |
 
 ## Follow-ups promised to the user
 - Offer the user an easy-to-read breakdown of performance rounds 2-4 (PERF.md sections 8+), once round 4 is done
@@ -56,6 +56,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- Client: item-frame / map compass and clock; enchanting tables sharing RANDOM in creation order; clean up block entities created at compile time on chunk unload (D202)
 - The burn-timer lead at tick 340 (D197)
 - Housekeeping: delete oracle/golden/worldsoak.golden (1.31 GB plain) once D197 / D199 (branched before the gz soak) are merged
 - worldstormsoak capture non-determinism (identity-hash order diverges at tick 479 / 566 between captures; like D161) - Opus
