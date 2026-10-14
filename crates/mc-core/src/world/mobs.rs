@@ -2367,7 +2367,7 @@ impl World {
                 if c.lay_egg_cooldown <= 0 {
                     let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + 1.0f32;
                     self.living_sound(&c.base, "mob.chicken.plop", 1.0f32, pitch);
-                    self.entity_drop_stack(&c.base, crate::item::ItemStack::new(88, 1, 0), 0.0);
+                    self.entity_drop_stack(&c.base, crate::item::ItemStack::new(344, 1, 0), 0.0);
                     c.lay_egg_cooldown = c.living.random.next_int_bounded(6000) + 6000;
                 }
             }
@@ -3524,9 +3524,40 @@ impl World {
                 && l.random.next_float() * 30.0f32 < (b - 0.4f32) * 2.0f32
                 && self.has_sky_access(floor_d(e.x), floor_d(e.y), floor_d(e.z))
             {
-                // setOnFireFor(8): no fire protection
-                if e.on_fire_timer < 160 {
-                    e.on_fire_timer = 160;
+                // a helmet takes `nextInt(2)` damage when damageable (broken: onBrokenItem, the slot emptied) and
+                // stops the burning
+                let mut burn = true;
+                if let Some(h) = l.equipment[4].as_mut() {
+                    if h.max_damage() > 0 {
+                        // ItemStack.setDamage clamps at 0
+                        h.metadata = (h.metadata + l.random.next_int_bounded(2)).max(0);
+                        if h.metadata >= h.max_damage() {
+                            // LivingEntity.onBrokenItem: the sound (World.random), five particles (the mob's Random
+                            // three times and Math.random once each; the particles are the client's)
+                            let pitch = 0.8f32 + self.random.next_float() * 0.4f32;
+                            self.living_sound(e, "random.break", 0.8f32, pitch);
+                            for _ in 0..5 {
+                                l.random.next_float();
+                                self.math_random.next_double();
+                                l.random.next_float();
+                                l.random.next_float();
+                            }
+                            l.equipment[4] = None;
+                        }
+                    }
+                    burn = false;
+                }
+                if burn {
+                    // setOnFireFor(8): ProtectionEnchantment.modifyOnFireTimer, the highest fire protection (1) of
+                    // the equipment
+                    let level = l.equipment.iter().map(|s| super::monsters::ench_level(s.as_ref(), 1)).max().unwrap_or(0);
+                    let mut ticks = 160;
+                    if level > 0 {
+                        ticks -= (ticks as f32 * (level as f32 * 0.15f32)).floor() as i32;
+                    }
+                    if e.on_fire_timer < ticks {
+                        e.on_fire_timer = ticks;
+                    }
                 }
             }
         }

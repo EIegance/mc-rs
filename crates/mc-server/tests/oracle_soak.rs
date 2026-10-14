@@ -1,5 +1,5 @@
-//! Differential test: a long natural-world soak (seed 3, dusk into night, animals and monsters spawning naturally,
-//! nothing pinned or shifted). A survival player standing still in a stone box; the spawner's chunk map uses the
+//! Differential test: a long natural-world soak (seed 3, 13000 ticks from dusk through the night into the next
+//! morning, animals and monsters spawning naturally, nothing pinned or shifted). A survival player standing still in a stone box; the spawner's chunk map uses the
 //! original's identity hashes (`spawnorder`, recorded after each tick, so the last tick is not run); a second player
 //! watches (joined at 40); both connections and every entity's state are compared with the original's
 //! (oracle/golden/worldsoak.golden, ScenarioSoak).
@@ -30,6 +30,38 @@ fn order_of(bucket: &[Record], op: &str) -> std::collections::HashMap<(i32, i32)
     (0..(o.tokens.len() - 1) / 3).map(|j| ((o.v(1 + 3 * j).i(), o.v(2 + 3 * j).i()), o.v(3 + 3 * j).i())).collect()
 }
 
+/// Diagnosis (`SOAK_DUMP=<tick>`): runs only the world's part of that tick (a panic is caught) and prints every
+/// entity by network id, kind and position bits, to set against the golden's `entadd` / `estate` records.
+fn dump_world_tick(run: &mut Run) {
+    use mc_core::entity::Entity;
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run.server.world.tick_server();
+        run.server.world.tick_entities();
+    }))
+    .is_ok();
+    let mut v: Vec<_> = run
+        .server
+        .world
+        .entities()
+        .map(|e| {
+            let kind = match e {
+                Entity::PathMob(m) => format!("{:?}", m.kind),
+                Entity::Item(i) => format!("Item {}", i.stack.id),
+                Entity::Minecart(m) => format!("Minecart {}", m.variant),
+                Entity::Player(_) => "Player".to_string(),
+                _ => "other".to_string(),
+            };
+            let b = e.base();
+            (b.network_id, kind, b.x.to_bits(), b.y.to_bits(), b.z.to_bits())
+        })
+        .collect();
+    v.sort_by_key(|x| x.0);
+    for (nid, kind, x, y, z) in v {
+        eprintln!("dump {nid} {kind} {x:x} {y:x} {z:x}");
+    }
+    eprintln!("dump: the world's tick {}", if ok { "ran" } else { "panicked" });
+}
+
 #[test]
 fn soak_matches_oracle() {
     let mut run = start("worldsoak.golden");
@@ -44,6 +76,10 @@ fn soak_matches_oracle() {
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(run.records.iter().filter(|r| r.op == "spawnorder").count(), ticks - 1);
     let clientpkt2: Vec<Record> = run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect();
+    // the leader zombies' modifier UUIDs (the suite's counter-based UUID.randomUUID)
+    for r in run.records.iter().filter(|r| r.op == "leaderuuid") {
+        run.server.world.leader_uuids.insert(r.v(1).i(), (r.v(2).l(), r.v(3).l()));
+    }
     let buckets = by_tick(std::mem::take(&mut run.records), ticks);
     // the suite's own length ("players N soak"): the shared golden may be longer while a soak extension is in flight
     let suite_ticks = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../oracle/suites/worldsoak.json"))
@@ -86,6 +122,10 @@ fn soak_matches_oracle() {
         }
         run.server.world.spawn_identity_override = Some(order_of(bucket, "spawnorder"));
         run.server.world.identity_override = Some(order_of(bucket, "tickorder"));
+        if std::env::var("SOAK_DUMP").ok().and_then(|v| v.parse::<i32>().ok()) == Some(t) {
+            dump_world_tick(&mut run);
+            return;
+        }
         run.server.tick();
         // MinecraftServer.tick: every 900 ticks the worlds are saved (after the tick)
         if t % 900 == 0 {
