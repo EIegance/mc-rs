@@ -84,6 +84,12 @@ impl CuboidBox {
     }
 }
 
+thread_local! {
+    /// The display lists compiled so far, by part geometry and scale (`Part::geometry_key`); never deleted, like the
+    /// parts' own lists. Bounded by the distinct (model part, scale) pairs ever drawn.
+    static SHARED_LISTS: std::cell::RefCell<std::collections::HashMap<Vec<u32>, u32>> = Default::default();
+}
+
 /// `ModelPart`.
 #[derive(Clone, Debug)]
 pub struct Part {
@@ -165,15 +171,47 @@ impl Part {
         let id = match found {
             Some(id) => id,
             None => {
-                let id = unsafe { gl::GenLists(1) };
-                unsafe { gl::NewList(id, gl::COMPILE) };
-                self.draw_boxes(scale);
-                unsafe { gl::EndList() };
+                // A part built afresh every frame (the block entity renderers, the chest item, the cape) has no lists
+                // yet: the list of a part with exactly the same boxes at the same scale holds the same commands, so it
+                // is reused instead of compiling (and leaking) a new list per part per frame. Vanilla keeps one model
+                // per renderer and compiles each part once.
+                let key = self.geometry_key(bits);
+                let shared = SHARED_LISTS.with(|m| m.borrow().get(&key).copied());
+                let id = match shared {
+                    Some(id) => {
+                        // (each of these was a new list compiled, and never deleted, before)
+                        crate::frame_log::count("#lists_shared", 1);
+                        id
+                    }
+                    None => {
+                        let id = unsafe { gl::GenLists(1) };
+                        unsafe { gl::NewList(id, gl::COMPILE) };
+                        self.draw_boxes(scale);
+                        unsafe { gl::EndList() };
+                        crate::frame_log::count("#lists", 1);
+                        SHARED_LISTS.with(|m| m.borrow_mut().insert(key, id));
+                        id
+                    }
+                };
                 self.lists.borrow_mut().push((bits, id));
                 id
             }
         };
         unsafe { gl::CallList(id) };
+    }
+
+    /// Everything `draw_boxes(scale)` reads, as bits: two parts with equal keys compile to equal lists.
+    fn geometry_key(&self, scale_bits: u32) -> Vec<u32> {
+        let mut key = Vec::with_capacity(1 + self.boxes.len() * 6 * 23);
+        key.push(scale_bits);
+        for b in &self.boxes {
+            for q in &b.quads {
+                key.extend(q.pos.iter().flatten().map(|f| f.to_bits()));
+                key.extend(q.uv.iter().flatten().map(|f| f.to_bits()));
+                key.extend(q.normal.iter().map(|f| f.to_bits()));
+            }
+        }
+        key
     }
 
     /// The boxes' quads in immediate mode.
