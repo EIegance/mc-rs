@@ -17,6 +17,8 @@ import net.minecraft.util.math.MathHelper;
  * <li>130: a bolt on the zombie pigman (it burns not) and the villager;</li>
  * <li>160/170: a wooden house of planks, wool and leaves west of the player, and a bolt on top of it (fire at difficulty 2
  * on the planks, spreading in the rain);</li>
+ * <li>200/201: a bolt over a free spot, and water placed at its feet one tick later: the bolt splashes (the draws of
+ * {@code checkWaterCollisions} from its own Random, the sound);</li>
  * <li>320: {@code World.random.nextInt(100000)} is pinned to 0 for one tick ({@code wpin}): every ticking chunk's thunder
  * roll succeeds, so a bolt strikes at the LCG position in each of the 225 chunks around the player.</li>
  * </ul>
@@ -102,6 +104,8 @@ final class ScenarioStorm extends Scenario {
             fill(c, px - 9, py + 2, pz + 3, px - 7, py + 2, pz + 5, 18, 0, 2);
         }
         if (c.i == 170) bolt(c, px - 8 + 0.5, py + 3, pz + 4 + 0.5);
+        if (c.i == 200) bolt(c, px - 4 + 0.5, py, pz - 6 + 0.5);
+        if (c.i == 201) fill(c, px - 4, py, pz - 6, px - 4, py, pz - 6, 9, 0, 2);
         if (c.i == 320) PinRandom.world(c, 100000, 0);
         if (c.i == 321) PinRandom.world(c, 0, 0);
     }
