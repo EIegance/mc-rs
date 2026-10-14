@@ -15,6 +15,10 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight
 | slice | agent | branch | state |
 |---|---|---|---|
+| D194 creative mining / creative item use / mob helmets oracle / chest minecart NBT | Sonnet | worktree-agent-ae1c7ed1cac8a00d6 | running |
+| D195 client: body ticking in empty chunks, player list, horse / trade / creative windows over the network, sounds 61 / 62, mc_serve packet 27 and riding save | Sonnet | worktree-agent-a1140b8a187b0d6fd | running |
+| D196 farmland trampling, beds in other dimensions, beacon jump boost, named items in combat, thorns, container tags / skull owner / nested chests | Sonnet | worktree-agent-a86878d81820b3557 | running |
+| Soak part 3: streamed probe, lazy golden, second night | Opus | worktree-agent-a250e17b1140b0050 | running, deadline 15:50 UTC |
 
 ## Parked
 | slice | branch | note |
@@ -43,17 +47,10 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
-- Oracle check for helmets blocking daylight burning, and fire protection (D192p2, ported unverified); a chest minecart NBT round-trip test
-- Soak: stream the probe output and read the golden lazily, then go past 24000 ticks
-- Client: the body ticks in empty chunks like vanilla (D179p3); player list; horse and trade windows over the network; mc_serve packet 27 dismount
-- Farmland trampling (hazards.rs:312, mobs.rs:1064)
-- Beds outside the overworld / while riding (beds.rs:196, 225, 226)
-- Beacon jump boost (beacon.rs:100)
 - Adventure-mode placement (beds.rs:94, hanging.rs:184)
 - Container stacks with tags scattering (block_entities.rs:132), skull owner tag (:204), nested double chest (chests.rs:210)
 - Items entering the End (items.rs:46), liquid neighborChanged for the other blocks (liquid.rs:172)
 - Armour with tags (mining.rs:234)
 - Minecart variants other than 0 / 1 on save
 - Performance round 3: load-aware meshing scheduler, chunk store with a last-chunk cache, SIMD noise, client entity rendering, region writes off the tick thread
-- Creative mining; creative bucket / boat / bottle / carrot on a stick / empty map / splash potion; named spawn egg; named mob killing a player; thorns / named weapon on a player (D193, D183)
 - D172 survivors: spawner `Weight` default, the MinecartChest arm
