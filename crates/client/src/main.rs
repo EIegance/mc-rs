@@ -38,6 +38,7 @@ mod options_screens;
 mod player;
 mod render_world;
 mod resources;
+mod net_client;
 mod scene_entities;
 mod screen;
 mod skins;

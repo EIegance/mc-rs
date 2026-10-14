@@ -160,6 +160,12 @@ impl Section {
         nibble_set(&mut self.block_light, x, y, z, light);
     }
 
+    /// `validateBlockCounters` for a section filled from outside (the client's chunk packets): the block counters are
+    /// recounted; ids without a block are erased as vanilla does.
+    pub fn recount_blocks(&mut self) {
+        let _ = self.validate_block_counters();
+    }
+
     /// `validateBlockCounters`: recounts, and **erases unregistered block ids** (vanilla data loss for ids without
     /// a block, e.g. from mods). Iterates x, then y, then z, like the original.
     fn validate_block_counters(&mut self) -> Result<(), ChunkError> {
