@@ -3,7 +3,6 @@
 use crate::data;
 use crate::{Net, ServerHooks};
 use mc_core::world::World;
-use std::collections::HashMap;
 
 /// `ChunkMap.ChunkHolder`.
 #[derive(Debug)]
@@ -22,7 +21,7 @@ pub struct Holder {
 #[derive(Debug)]
 pub struct ChunkMap {
     pub players: Vec<u64>,
-    pub holders: HashMap<(i32, i32), Holder>,
+    pub holders: mc_core::pos_hash::ChunkMap<Holder>,
     /// `chunks`: the holders in creation order.
     chunks: Vec<(i32, i32)>,
     dirty: Vec<(i32, i32)>,
@@ -36,7 +35,7 @@ impl ChunkMap {
     pub fn new(view_distance: i32) -> Self {
         assert!(view_distance <= 15, "Too big view radius!");
         assert!(view_distance >= 3, "Too small view radius!");
-        Self { players: Vec::new(), holders: HashMap::new(), chunks: Vec::new(), dirty: Vec::new(), view_distance, last_update_time: 0 }
+        Self { players: Vec::new(), holders: Default::default(), chunks: Vec::new(), dirty: Vec::new(), view_distance, last_update_time: 0 }
     }
 
     /// `ChunkMap.onBlockChanged(x, y, z)`.
@@ -231,6 +230,8 @@ impl Net {
         self.drain_changes(world);
         let (cx, cz) = ((x as i32) >> 4, (z as i32) >> 4);
         let v = self.chunk_map.view_distance;
+        // the performance layer: the view square and a margin are about to be generated
+        world.prefetch_around(cx, cz, v + 2);
         for gx in cx - v..=cx + v {
             for gz in cz - v..=cz + v {
                 self.get_holder(world, gx, gz, true);
@@ -275,6 +276,8 @@ impl Net {
             _ => unreachable!(),
         };
         let (cx, cz) = ((x as i32) >> 4, (z as i32) >> 4);
+        // the performance layer: the chunks ahead (a no-op until the player's chunk changes)
+        world.prefetch_around(cx, cz, self.chunk_map.view_distance + 2);
         let (tx, tz) = (self.players[idx].tracked_x, self.players[idx].tracked_z);
         let (dx, dz) = (tx - x, tz - z);
         #[allow(clippy::neg_cmp_op_on_partial_ord)]

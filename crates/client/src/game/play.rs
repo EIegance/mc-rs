@@ -17,6 +17,8 @@
 //! - `torch` (D181): a torch placed 5 blocks inside a chunk in both directions; the sections beside and diagonal to it (across the
 //!   chunk edges, not face-adjacent to the torch's section) must get new meshes with the new light within a few ticks. Prints
 //!   `[torch]` lines and `[torch] result PASS` / `FAIL`.
+//! - `fly[:<blocks a tick>]` (PERF.md round 2): from tick 20 the creative body flies east (+x) 30 blocks above where it stood,
+//!   at that speed (default 1), through new terrain: generation, population and meshing on the way (`MC_FRAME_LOG` times it).
 
 use super::*;
 use mc_core::entity::EffectInstance;
@@ -69,6 +71,7 @@ impl Game {
             "effects" => self.play_effects(),
             "items" => self.play_items(),
             "torch" => self.play_torch(),
+            "fly" => self.play_fly(arg),
             _ => {
                 if self.age == 20 {
                     eprintln!("[play] unknown mode {mode}");
@@ -403,6 +406,31 @@ impl Game {
                 eprintln!("[play] tick {t}: sleeping {} time {sl} day time {dt} spawn {:?}", self.sleeping(), self.body.as_ref().and_then(|b| b.spawn_point));
             }
             _ => {}
+        }
+    }
+
+    fn play_fly(&mut self, arg: &str) {
+        let speed: f64 = arg.parse().unwrap_or(1.0);
+        if self.age == 20 {
+            self.player.borrow_mut().creative = true;
+            if let Some(b) = self.body.as_mut() {
+                survival::set_mode(b, true);
+                b.abilities.flying = true;
+            }
+            self.pos.1 += 30.0;
+            self.yaw = -90.0;
+            self.pitch = 10.0;
+            self.prev = self.pos;
+            self.sync_body();
+            eprintln!("[play] fly from {:.1} {:.1} {:.1} at {speed} blocks a tick", self.pos.0, self.pos.1, self.pos.2);
+        } else if self.age > 20 {
+            self.prev = self.pos;
+            self.pos.0 += speed;
+            self.sync_body();
+            if self.age % 100 == 0 {
+                let n = self.world.as_ref().map_or(0, |w| w.chunk_map().len());
+                eprintln!("[play] fly tick {} at x {:.1}, {n} chunks", self.age, self.pos.0);
+            }
         }
     }
 

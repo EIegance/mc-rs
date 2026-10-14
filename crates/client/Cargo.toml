@@ -9,6 +9,12 @@ publish.workspace = true
 name = "mc-client"
 path = "src/main.rs"
 
+[features]
+# The performance layer (docs/PERF.md round 2): the sandbox's chunk generation ahead on worker threads. Off by default.
+perf-layer = ["mc-core/perf-layer"]
+# MC_PROFILE=<dir>: the perf probe's sampling profiler on the main thread (src/profile.rs). Off by default.
+perf-probe = []
+
 [dependencies]
 render-gl = { version = "0.1.0", path = "../render-gl" }
 mc-jvm = { version = "0.1.0", path = "../mc-jvm" }

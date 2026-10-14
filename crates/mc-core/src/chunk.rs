@@ -541,17 +541,35 @@ impl Chunk {
         if !root.contains("Level") {
             return Ok(None);
         }
-        let level = get_compound(root, "Level")?;
+        let level = match root.get("Level") {
+            Some(Nbt::Compound(c)) => c.clone(),
+            _ => return Err(ChunkError::WrongTagType),
+        };
+        Self::load_level(level, chunk_x, chunk_z, has_sky_light, ticks)
+    }
+
+    /// [`Chunk::load_nbt`] for the `Level` compound itself, taken by value: its arrays move into the chunk (nothing
+    /// reads the compound afterwards, so this is the same chunk without a copy of every array).
+    pub fn load_level(
+        mut level: NbtCompound,
+        chunk_x: i32,
+        chunk_z: i32,
+        has_sky_light: bool,
+        ticks: &mut Vec<StoredTick>,
+    ) -> Result<Option<Chunk>, ChunkError> {
         if !level.contains("Sections") {
             return Ok(None);
         }
-        let loaded = create_from_nbt(&level, has_sky_light, ticks)?;
+        let first = ticks.len();
+        let loaded = create_from_nbt(&mut level, has_sky_light, ticks)?;
         if loaded.x == chunk_x && loaded.z == chunk_z {
             return Ok(Some(loaded));
         }
-        // nbt.putInt("xPos"/"zPos") on the root, then createChunkFromNbt(Level) again: same chunk, and its ticks are
-        // handed to the world a second time (de-duplicated there).
-        Ok(Some(create_from_nbt(&level, has_sky_light, ticks)?))
+        // nbt.putInt("xPos"/"zPos") on the root, then createChunkFromNbt(Level) again: the same chunk (a function of
+        // the same compound), and its ticks are handed to the world a second time (de-duplicated there).
+        let again: Vec<StoredTick> = ticks[first..].to_vec();
+        ticks.extend(again);
+        Ok(Some(loaded))
     }
 }
 
@@ -577,22 +595,6 @@ pub(crate) fn get_byte(c: &NbtCompound, k: &str) -> Result<i8, ChunkError> {
     match c.get(k) {
         None => Ok(0),
         Some(Nbt::Byte(v)) => Ok(*v),
-        Some(_) => Err(ChunkError::WrongTagType),
-    }
-}
-
-pub(crate) fn get_byte_array(c: &NbtCompound, k: &str) -> Result<Vec<u8>, ChunkError> {
-    match c.get(k) {
-        None => Ok(Vec::new()),
-        Some(Nbt::ByteArray(v)) => Ok(v.clone()),
-        Some(_) => Err(ChunkError::WrongTagType),
-    }
-}
-
-pub(crate) fn get_int_array(c: &NbtCompound, k: &str) -> Result<Vec<i32>, ChunkError> {
-    match c.get(k) {
-        None => Ok(Vec::new()),
-        Some(Nbt::IntArray(v)) => Ok(v.clone()),
         Some(_) => Err(ChunkError::WrongTagType),
     }
 }
@@ -841,26 +843,59 @@ fn as_compound(e: &Nbt) -> Result<&NbtCompound, ChunkError> {
     }
 }
 
-/// `createChunkFromNbt(world, Level)`.
-fn create_from_nbt(nbt: &NbtCompound, has_sky_light: bool, ticks: &mut Vec<StoredTick>) -> Result<Chunk, ChunkError> {
+/// `getByteArray` (missing: empty; another tag type: ClassCastException), moving the array out: the compound is not
+/// read again.
+fn take_byte_array(c: &mut NbtCompound, k: &str) -> Result<Vec<u8>, ChunkError> {
+    match c.get_mut(k) {
+        None => Ok(Vec::new()),
+        Some(Nbt::ByteArray(v)) => Ok(std::mem::take(v)),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
+/// `getIntArray`, moving the array out.
+fn take_int_array(c: &mut NbtCompound, k: &str) -> Result<Vec<i32>, ChunkError> {
+    match c.get_mut(k) {
+        None => Ok(Vec::new()),
+        Some(Nbt::IntArray(v)) => Ok(std::mem::take(v)),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
+/// [`get_list`] that moves the list out.
+fn take_list(c: &mut NbtCompound, k: &str) -> Result<NbtList, ChunkError> {
+    match c.get_mut(k) {
+        None => Ok(NbtList::new()),
+        Some(Nbt::List(v)) => Ok(std::mem::take(v)),
+        Some(_) => Err(ChunkError::WrongTagType),
+    }
+}
+
+/// `createChunkFromNbt` of a `Level` compound the caller gives up: arrays and lists move into the chunk (the values
+/// read, and the order of every check and error, are those of the read-only original).
+fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<StoredTick>) -> Result<Chunk, ChunkError> {
     let mut c = Chunk::empty(get_int(nbt, "xPos")?, get_int(nbt, "zPos")?);
-    c.height_map = get_int_array(nbt, "HeightMap")?;
+    c.height_map = take_int_array(nbt, "HeightMap")?;
     c.terrain_populated = get_byte(nbt, "TerrainPopulated")? != 0;
     c.inhabited_time = get_long(nbt, "InhabitedTime")?;
-    let list = get_list(nbt, "Sections")?;
+    let list = take_list(nbt, "Sections")?;
     let mut sections: [Option<Box<Section>>; 16] = Default::default();
-    for e in &list.elements {
-        let s = as_compound(e)?;
+    for e in list.elements {
+        let mut s = match e {
+            Nbt::Compound(s) => s,
+            _ => return Err(ChunkError::ClassCast),
+        };
+        let s = &mut s;
         let y = get_byte(s, "Y")? as i32;
         let mut sec = Section::new(y << 4, has_sky_light);
-        sec.blocks = get_byte_array(s, "Blocks")?;
+        sec.blocks = take_byte_array(s, "Blocks")?;
         if s.contains("Add") {
-            sec.add = Some(get_byte_array(s, "Add")?);
+            sec.add = Some(take_byte_array(s, "Add")?);
         }
-        sec.data = get_byte_array(s, "Data")?;
-        sec.block_light = get_byte_array(s, "BlockLight")?;
+        sec.data = take_byte_array(s, "Data")?;
+        sec.block_light = take_byte_array(s, "BlockLight")?;
         if has_sky_light {
-            sec.sky_light = Some(get_byte_array(s, "SkyLight")?);
+            sec.sky_light = Some(take_byte_array(s, "SkyLight")?);
         }
         sec.validate_block_counters()?;
         let slot = sections.get_mut(usize::try_from(y).map_err(|_| ChunkError::ArrayIndexOutOfBounds)?);
@@ -868,21 +903,24 @@ fn create_from_nbt(nbt: &NbtCompound, has_sky_light: bool, ticks: &mut Vec<Store
     }
     c.sections = sections;
     if nbt.contains("Biomes") {
-        c.biomes = get_byte_array(nbt, "Biomes")?;
+        c.biomes = take_byte_array(nbt, "Biomes")?;
     }
     if !get_list(nbt, "Entities")?.elements.is_empty() {
         return Err(ChunkError::EntitiesNotPorted);
     }
-    for e in &get_list(nbt, "TileEntities")?.elements {
-        let t = as_compound(e)?;
-        match read_block_entity(t)? {
+    for e in take_list(nbt, "TileEntities")?.elements {
+        let t = match e {
+            Nbt::Compound(t) => t,
+            _ => return Err(ChunkError::ClassCast),
+        };
+        match read_block_entity(&t)? {
             Some((be, x, y, z)) => c.add_block_entity(be, x, y, z)?,
             // an id the port does not read: kept verbatim (`TileEntity.getInteger` gives 0 for a missing key)
             None => c.kept_block_entities.push(KeptBlockEntity {
-                x: get_int(t, "x").unwrap_or(0),
-                y: get_int(t, "y").unwrap_or(0),
-                z: get_int(t, "z").unwrap_or(0),
-                nbt: t.clone(),
+                x: get_int(&t, "x").unwrap_or(0),
+                y: get_int(&t, "y").unwrap_or(0),
+                z: get_int(&t, "z").unwrap_or(0),
+                nbt: t,
             }),
         }
     }

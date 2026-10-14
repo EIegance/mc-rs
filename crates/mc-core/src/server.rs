@@ -48,6 +48,17 @@ pub fn init_spawn_point(world: &mut World, seed: i64) -> (i32, i32, i32) {
 
 /// `MinecraftServer.prepareWorlds`: load the 25x25 chunks around the spawn point, x outer, z inner.
 pub fn prepare_spawn_area(world: &mut World, spawn: (i32, i32, i32)) {
+    // the performance layer: the area (and the ring its population may generate), in loading order
+    let (sx, sz) = (spawn.0 >> 4, spawn.2 >> 4);
+    let mut keys: Vec<(i32, i32)> = (-192..=192).step_by(16).flat_map(|dx| (-192..=192).step_by(16).map(move |dz| ((spawn.0 + dx) >> 4, (spawn.2 + dz) >> 4))).collect();
+    for dx in -13..=13 {
+        for dz in -13..=13 {
+            if dx == -13 || dx == 13 || dz == -13 || dz == 13 {
+                keys.push((sx + dx, sz + dz));
+            }
+        }
+    }
+    world.prefetch_chunks(&keys);
     let mut dx = -192;
     while dx <= 192 {
         let mut dz = -192;

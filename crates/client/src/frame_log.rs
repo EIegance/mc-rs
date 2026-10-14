@@ -1,0 +1,192 @@
+//! `MC_FRAME_LOG=<file>`: the main thread's CPU time per frame, split by named spans (PERF.md round 2). Off unless
+//! the variable is set; then each [`span`] adds its thread-cycle time (`QueryThreadCycleTime`, so time spent waiting
+//! for a core or for the GPU / vsync is not counted) to the frame's row, and [`end_frame`] closes the row. At exit
+//! ([`finish`]) the file gets a summary (per span: total, median / p90 / max per frame) and the rows.
+//! Nothing here changes what is drawn.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+struct Log {
+    path: std::path::PathBuf,
+    hz: f64,
+    names: Vec<&'static str>,
+    frame: Vec<u64>,
+    rows: Vec<(Vec<u64>, f64)>,
+    frame_start_wall: std::time::Instant,
+    depth: usize,
+}
+
+thread_local! {
+    static LOG: RefCell<Option<Log>> = const { RefCell::new(None) };
+}
+
+#[cfg(windows)]
+fn cycles() -> u64 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn QueryThreadCycleTime(h: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
+    }
+    let mut c = 0u64;
+    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut c) };
+    c
+}
+
+#[cfg(not(windows))]
+fn cycles() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
+
+fn rate() -> f64 {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        let t = std::time::Instant::now();
+        let a = unsafe { core::arch::x86_64::_rdtsc() };
+        while t.elapsed().as_millis() < 100 {}
+        let b = unsafe { core::arch::x86_64::_rdtsc() };
+        (b - a) as f64 / t.elapsed().as_secs_f64()
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        1e9
+    }
+}
+
+/// With `MC_FRAME_LOG` set (any thread): runs `f` and prints `[frame-log] <what>: <ms> ms cpu` (this thread's cycles,
+/// plus `f`'s wall time); otherwise just runs `f`.
+pub fn timed<R>(what: &str, f: impl FnOnce() -> R) -> R {
+    if std::env::var_os("MC_FRAME_LOG").is_none() {
+        return f();
+    }
+    static HZ: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    let hz = *HZ.get_or_init(rate);
+    let (c0, w0) = (cycles(), std::time::Instant::now());
+    let r = f();
+    eprintln!("[frame-log] {what}: {:.1} ms cpu, {:.1} ms wall", (cycles() - c0) as f64 * 1000.0 / hz, w0.elapsed().as_secs_f64() * 1000.0);
+    r
+}
+
+/// Starts logging if `MC_FRAME_LOG` is set (call once, on the main thread).
+pub fn init() {
+    let Some(path) = std::env::var_os("MC_FRAME_LOG") else { return };
+    let hz = rate();
+    LOG.with(|l| {
+        *l.borrow_mut() = Some(Log {
+            path: path.into(),
+            hz,
+            names: Vec::new(),
+            frame: Vec::new(),
+            rows: Vec::new(),
+            frame_start_wall: std::time::Instant::now(),
+            depth: 0,
+        })
+    });
+}
+
+/// Runs `f`, adding its CPU time to span `name` of the current frame. Nested spans count in both (the outer one is
+/// inclusive).
+pub fn span<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
+    let on = LOG.with(|l| {
+        let mut l = l.borrow_mut();
+        match l.as_mut() {
+            Some(log) => {
+                log.depth += 1;
+                true
+            }
+            None => false,
+        }
+    });
+    if !on {
+        return f();
+    }
+    let c0 = cycles();
+    let r = f();
+    let dc = cycles() - c0;
+    LOG.with(|l| {
+        if let Some(log) = l.borrow_mut().as_mut() {
+            log.depth -= 1;
+            let i = match log.names.iter().position(|n| *n == name) {
+                Some(i) => i,
+                None => {
+                    log.names.push(name);
+                    log.names.len() - 1
+                }
+            };
+            if log.frame.len() <= i {
+                log.frame.resize(i + 1, 0);
+            }
+            log.frame[i] += dc;
+        }
+    });
+    r
+}
+
+/// Adds `n` to the counter `name` of the current frame (a name starting with `#`: reported as a count, not as time).
+pub fn count(name: &'static str, n: u64) {
+    LOG.with(|l| {
+        if let Some(log) = l.borrow_mut().as_mut() {
+            let i = match log.names.iter().position(|x| *x == name) {
+                Some(i) => i,
+                None => {
+                    log.names.push(name);
+                    log.names.len() - 1
+                }
+            };
+            if log.frame.len() <= i {
+                log.frame.resize(i + 1, 0);
+            }
+            log.frame[i] += n;
+        }
+    });
+}
+
+/// Closes the frame's row (its wall time is from the previous call).
+pub fn end_frame() {
+    LOG.with(|l| {
+        if let Some(log) = l.borrow_mut().as_mut() {
+            let row = std::mem::take(&mut log.frame);
+            let wall = log.frame_start_wall.elapsed().as_secs_f64();
+            log.frame_start_wall = std::time::Instant::now();
+            log.rows.push((row, wall));
+        }
+    });
+}
+
+/// Writes the summary and the rows (at exit).
+pub fn finish() {
+    LOG.with(|l| {
+        let Some(log) = l.borrow_mut().take() else { return };
+        let ms = |c: u64| c as f64 * 1000.0 / log.hz;
+        let val = |i: usize, c: u64| if log.names[i].starts_with('#') { c as f64 } else { ms(c) };
+        let mut out = String::new();
+        out.push_str(&format!("frames {}\n", log.rows.len()));
+        // the first frames load the world: report them apart
+        let skip = log.rows.len().min(5);
+        let mut per: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+        for (row, _) in &log.rows[skip..] {
+            for i in 0..log.names.len() {
+                per.entry(i).or_default().push(val(i, row.get(i).copied().unwrap_or(0)));
+            }
+        }
+        let mut walls: Vec<f64> = log.rows[skip..].iter().map(|r| r.1 * 1000.0).collect();
+        walls.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let q = |v: &[f64], f: f64| if v.is_empty() { 0.0 } else { v[((v.len() - 1) as f64 * f) as usize] };
+        out.push_str(&format!("{:<22} {:>10} {:>9} {:>9} {:>9}   (ms cpu; frames after the first {skip})\n", "span", "total", "median", "p90", "max"));
+        for (i, mut v) in per {
+            let total: f64 = v.iter().sum();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            out.push_str(&format!("{:<22} {:>10.1} {:>9.3} {:>9.3} {:>9.3}\n", log.names[i], total, q(&v, 0.5), q(&v, 0.9), q(&v, 1.0)));
+        }
+        out.push_str(&format!("{:<22} {:>10.1} {:>9.3} {:>9.3} {:>9.3}\n", "(wall per frame)", walls.iter().sum::<f64>(), q(&walls, 0.5), q(&walls, 0.9), q(&walls, 1.0)));
+        out.push_str("rows: frame wall_ms then each span's ms in the order above\n");
+        out.push_str(&format!("names {}\n", log.names.join(" ")));
+        for (k, (row, wall)) in log.rows.iter().enumerate() {
+            let cols: Vec<String> = (0..log.names.len()).map(|i| format!("{:.3}", val(i, row.get(i).copied().unwrap_or(0)))).collect();
+            out.push_str(&format!("{k} {:.3} {}\n", wall * 1000.0, cols.join(" ")));
+        }
+        let _ = std::fs::write(&log.path, out);
+        eprintln!("[frame-log] {} frames written to {}", log.rows.len(), log.path.display());
+    });
+}

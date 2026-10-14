@@ -9,7 +9,7 @@ use mc_jvm::JString;
 use std::path::PathBuf;
 
 /// The pending ticks each chunk's save writes, by chunk position, in the ordered set's order ([`World::tick_index`]).
-pub(super) type TickIndex = HashMap<(i32, i32), Vec<crate::chunk::TickEntry>>;
+pub(super) type TickIndex = crate::pos_hash::ChunkMap<Vec<crate::chunk::TickEntry>>;
 /// Ticks with |x| or |z| below this cannot make `x + 2` wrap.
 const TICK_INDEX_BLOCK_LIMIT: i32 = 1 << 30;
 /// Chunks with |cx| and |cz| below this have `cx * 16 - 2 .. cx * 16 + 16` without wrapping.
@@ -18,8 +18,12 @@ const TICK_INDEX_CHUNK_LIMIT: i32 = 1 << 26;
 /// The region files of one dimension's directory.
 pub struct RegionStorage {
     pub dir: PathBuf,
-    regions: HashMap<(i32, i32), RegionFile<MemFile>>,
-    dirty: std::collections::HashSet<(i32, i32)>,
+    regions: crate::pos_hash::ChunkMap<RegionFile<MemFile>>,
+    dirty: crate::pos_hash::PosSet<(i32, i32)>,
+    /// The performance layer's read-ahead and write-behind compression (made on the first write or read-ahead when
+    /// the layer is on).
+    #[cfg(feature = "perf-layer")]
+    io: Option<crate::perf::region_io::RegionIo>,
 }
 
 fn now_secs() -> i32 {
@@ -28,7 +32,13 @@ fn now_secs() -> i32 {
 
 impl RegionStorage {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), regions: HashMap::new(), dirty: Default::default() }
+        Self {
+            dir: dir.into(),
+            regions: Default::default(),
+            dirty: Default::default(),
+            #[cfg(feature = "perf-layer")]
+            io: None,
+        }
     }
 
     fn path(&self, rx: i32, rz: i32) -> PathBuf {
@@ -47,20 +57,118 @@ impl RegionStorage {
 
     /// The chunk's root compound (`{Level: ...}`), if the region file has it.
     pub fn read(&mut self, cx: i32, cz: i32) -> Option<NbtCompound> {
+        #[cfg(feature = "perf-layer")]
+        {
+            // every queued write of the region first (a read sees the writes before it); then a read-ahead of the
+            // bytes as they are now, if one was made
+            self.apply_pending(Some((cx >> 5, cz >> 5)));
+            if let Some(r) = self.io.as_mut().and_then(|io| io.take_read(cx, cz)) {
+                return r;
+            }
+        }
         let r = self.region(cx, cz);
         let s = r.chunk_stream(cx & 31, cz & 31)?;
         s.read_nbt().ok().map(|n| n.compound)
     }
 
+    /// Whether the region file has the chunk (opens the region in memory, as a read would; nothing is written).
+    pub fn has_chunk(&mut self, cx: i32, cz: i32) -> bool {
+        self.region(cx, cz).has_chunk(cx & 31, cz & 31).unwrap_or(false)
+    }
+
     /// Writes the chunk's root compound.
     pub fn write(&mut self, cx: i32, cz: i32, root: &NbtCompound) {
         let bytes = crate::nbt::write_ref(&JString::new(), root).expect("chunk NBT encodes");
-        self.region(cx, cz).write_chunk_nbt(cx & 31, cz & 31, &bytes).expect("the region file takes the chunk");
         self.dirty.insert((cx >> 5, cz >> 5));
+        #[cfg(feature = "perf-layer")]
+        if let Some(io) = self.layer_io() {
+            // compressed by a worker; written in order (as soon as it is ready, at the latest before the region is
+            // read, written synchronously or flushed)
+            io.queue_write(cx, cz, bytes);
+            while self.io.as_ref().is_some_and(|io| io.front_ready()) {
+                self.apply_front();
+            }
+            return;
+        }
+        self.region(cx, cz).write_chunk_nbt(cx & 31, cz & 31, &bytes).expect("the region file takes the chunk");
+    }
+
+    /// The layer's region IO, made on first use (None: the layer is off).
+    #[cfg(feature = "perf-layer")]
+    fn layer_io(&mut self) -> Option<&mut crate::perf::region_io::RegionIo> {
+        let cfg = crate::perf::config();
+        if self.io.is_none() && cfg.enabled {
+            self.io = Some(crate::perf::region_io::RegionIo::new(cfg));
+        }
+        self.io.as_mut()
+    }
+
+    /// Applies the oldest queued write: its compressed bytes into the region file (`write_chunk_nbt`'s
+    /// `write_chunk`), and drops the read-aheads of the sectors it replaced.
+    #[cfg(feature = "perf-layer")]
+    fn apply_front(&mut self) {
+        let Some(io) = self.io.as_mut() else { return };
+        let Some((seq, cx, cz)) = io.pending.pop_front() else { return };
+        let data = io.take_write(seq);
+        self.apply_write(cx, cz, &data);
+    }
+
+    #[cfg(feature = "perf-layer")]
+    fn apply_write(&mut self, cx: i32, cz: i32, compressed: &[u8]) {
+        let key = (cx >> 5, cz >> 5);
+        let r = self.region(cx, cz);
+        let old = r.location(cx & 31, cz & 31).unwrap_or(0);
+        r.write_chunk(cx & 31, cz & 31, compressed).expect("the region file takes the chunk");
+        let new = r.location(cx & 31, cz & 31).unwrap_or(0);
+        if let Some(io) = self.io.as_mut() {
+            io.invalidate(cx, cz, key, &[(old >> 8, old & 0xFF), (new >> 8, new & 0xFF)]);
+        }
+    }
+
+    /// Applies the queued writes of one region (all regions: `None`), in their order.
+    #[cfg(feature = "perf-layer")]
+    fn apply_pending(&mut self, region: Option<(i32, i32)>) {
+        let Some(io) = self.io.as_mut() else { return };
+        if io.pending.is_empty() {
+            return;
+        }
+        let (mine, rest): (std::collections::VecDeque<_>, std::collections::VecDeque<_>) =
+            std::mem::take(&mut io.pending).into_iter().partition(|&(_, cx, cz)| region.is_none_or(|k| (cx >> 5, cz >> 5) == k));
+        io.pending = rest;
+        for (seq, cx, cz) in mine {
+            let data = self.io.as_mut().unwrap().take_write(seq);
+            self.apply_write(cx, cz, &data);
+        }
+    }
+
+    /// The performance layer: parse the stored chunk on a worker before it is read (nothing if the region does not
+    /// have it, or a read-ahead exists).
+    #[cfg(feature = "perf-layer")]
+    pub fn read_ahead(&mut self, cx: i32, cz: i32) {
+        if self.layer_io().is_none_or(|io| io.has_read_ahead(cx, cz)) {
+            return;
+        }
+        self.apply_pending(Some((cx >> 5, cz >> 5)));
+        let r = self.region(cx, cz);
+        let loc = r.location(cx & 31, cz & 31).unwrap_or(0);
+        if loc == 0 {
+            return;
+        }
+        let Some(stream) = r.chunk_stream(cx & 31, cz & 31) else { return };
+        let span = crate::perf::region_io::Span { region: (cx >> 5, cz >> 5), start: loc >> 8, count: loc & 0xFF };
+        self.io.as_mut().unwrap().read_ahead(cx, cz, span, stream);
+    }
+
+    /// The layer's counters: (reads, writes).
+    #[cfg(feature = "perf-layer")]
+    pub fn io_stats(&self) -> Option<(crate::perf::pool::PoolStats, crate::perf::pool::PoolStats)> {
+        self.io.as_ref().map(|io| io.stats())
     }
 
     /// Writes the changed region files to disk.
     pub fn flush(&mut self) -> std::io::Result<()> {
+        #[cfg(feature = "perf-layer")]
+        self.apply_pending(None);
         if self.dirty.is_empty() {
             return Ok(());
         }
@@ -77,12 +185,17 @@ impl World {
     /// A chunk from storage, as the world reads it: its entities go to the saved-entity list (made when the chunk is
     /// loaded), the rest to [`World::reload_saved_chunk`].
     pub(super) fn chunk_from_storage(&mut self, cx: i32, cz: i32) -> Option<NbtCompound> {
-        let root = self.storage.as_mut()?.read(cx, cz)?;
-        let mut level = root.get_compound("Level")?.clone();
+        let mut root = self.storage.as_mut()?.read(cx, cz)?;
+        // the root is dropped: its Level is moved out, not copied
+        let mut level = match root.take("Level")? {
+            Nbt::Compound(c) => c,
+            _ => return None,
+        };
         let entities: Vec<NbtCompound> = level
-            .get_list("Entities")
-            .map(|l| l.elements.iter().filter_map(|e| if let Nbt::Compound(c) = e { Some(c.clone()) } else { None }).collect())
+            .get_list_mut("Entities")
+            .map(|l| std::mem::take(&mut l.elements).into_iter().filter_map(|e| if let Nbt::Compound(c) = e { Some(c) } else { None }).collect())
             .unwrap_or_default();
+        // put on the existing key: replaced in place, so the compound's iteration order is unchanged
         level.put("Entities", Nbt::List(NbtList::new()));
         // the stored list is the chunk's whole truth: the kept entities are read again from it
         self.foreign_entities.remove(&(cx, cz));
@@ -104,14 +217,35 @@ impl World {
         let x1 = x0.wrapping_add(16 + 2);
         let z0 = (cz << 4).wrapping_sub(2);
         let z1 = z0.wrapping_add(16 + 2);
-        self.scheduled_ticks().filter(|t| t.x >= x0 && t.x < x1 && t.z >= z0 && t.z < z1).copied().collect()
+        let wanted = |t: &crate::chunk::TickEntry| t.x >= x0 && t.x < x1 && t.z >= z0 && t.z < z1;
+        if self.tick_buckets_usable(cx, cz) {
+            // x in [cx*16 - 2, cx*16 + 16): the ticks of chunk cx and the last two columns of chunk cx - 1 (the same for
+            // z), sorted back into the set's order (a total order while no priority is wild)
+            let mut v: Vec<OrderedTick> = Vec::new();
+            for k in [(cx - 1, cz - 1), (cx, cz - 1), (cx - 1, cz), (cx, cz)] {
+                if let Some(b) = self.ticks_by_chunk.get(&k) {
+                    v.extend(b.iter().filter(|o| wanted(&o.0)).copied());
+                }
+            }
+            v.sort();
+            let out: Vec<crate::chunk::TickEntry> = v.into_iter().map(|o| o.0).collect();
+            debug_assert_eq!(out, self.scheduled_ticks().filter(|t| wanted(t)).copied().collect::<Vec<_>>(), "chunk {cx},{cz}'s tick buckets");
+            return out;
+        }
+        self.scheduled_ticks().filter(|t| wanted(t)).copied().collect()
+    }
+
+    /// Whether [`World::chunk_ticks`] can take chunk (cx, cz)'s ticks from the chunk buckets: no wild priority, and no
+    /// wrapping arithmetic for the chunk.
+    pub(super) fn tick_buckets_usable(&self, cx: i32, cz: i32) -> bool {
+        !self.wild_tick_priority && cx.abs() < TICK_INDEX_CHUNK_LIMIT && cz.abs() < TICK_INDEX_CHUNK_LIMIT
     }
 
     /// The pending ticks by the chunks whose saves write them (see [`World::chunk_ticks`]), in one pass over the ordered
     /// set: a tick at x belongs to chunks x >> 4 ..= (x + 2) >> 4 (and the same for z). None when a tick is so far out
     /// that `x + 2` could wrap (then every chunk filters the whole set). Valid until the tick set changes.
     pub(super) fn tick_index(&self) -> Option<TickIndex> {
-        let mut ix: TickIndex = HashMap::new();
+        let mut ix: TickIndex = TickIndex::default();
         for t in self.scheduled_ticks() {
             if t.x.abs() >= TICK_INDEX_BLOCK_LIMIT || t.z.abs() >= TICK_INDEX_BLOCK_LIMIT {
                 return None;
@@ -177,7 +311,8 @@ impl World {
         let mut keys: Vec<(i32, i32)> = self.chunks.keys().copied().collect();
         keys.sort();
         // (nothing below changes the pending ticks: one index serves every chunk)
-        let index = self.tick_index();
+        // (the chunk buckets serve every chunk unless a priority is wild: then one index of the set)
+        let index = if self.wild_tick_priority { self.tick_index() } else { None };
         let stamp = self.tick_set_stamp();
         for (cx, cz) in keys {
             let ents = self.chunk_entities_nbt(cx, cz);
@@ -507,10 +642,25 @@ mod tests {
         add(&mut w, i32::MIN + 3, 20);
         add(&mut w, 7, i32::MAX - 3);
         assert!(w.tick_index().is_none());
-        let all: Vec<crate::chunk::TickEntry> = w.scheduled_ticks().copied().collect();
-        for &(cx, cz) in &chunks {
-            let want = bytes(&w.chunks[&(cx, cz)].write_nbt(w.time, true, &all));
-            assert_eq!(bytes(&w.chunks[&(cx, cz)].write_nbt(w.time, true, &w.chunk_ticks(cx, cz, None))), want, "chunk {cx},{cz}");
+        let check_all = |w: &World| {
+            let all: Vec<crate::chunk::TickEntry> = w.scheduled_ticks().copied().collect();
+            for &(cx, cz) in &chunks {
+                let want = bytes(&w.chunks[&(cx, cz)].write_nbt(w.time, true, &all));
+                assert_eq!(bytes(&w.chunks[&(cx, cz)].write_nbt(w.time, true, &w.chunk_ticks(cx, cz, None))), want, "chunk {cx},{cz}");
+            }
+        };
+        check_all(&w);
+        // the chunk buckets follow the ticks leaving the set (doScheduledTicks takes the first ones)
+        for _ in 0..1500 {
+            w.pop_first_tick();
         }
+        assert!(w.tick_buckets_usable(0, 0));
+        check_all(&w);
+        // a wild priority (`priority - other.priority` can wrap): the buckets are not used, the set is filtered
+        let t = crate::chunk::TickEntry { block: 8, x: 3, y: 4, z: 5, time: 10, priority: i32::MAX };
+        w.restore_scheduled_tick(t);
+        w.restore_scheduled_tick(crate::chunk::TickEntry { priority: i32::MIN, ..t });
+        assert!(!w.tick_buckets_usable(0, 0));
+        check_all(&w);
     }
 }

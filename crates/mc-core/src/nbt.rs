@@ -335,6 +335,24 @@ impl NbtCompound {
         self.map.remove(&JString::from(key));
     }
 
+    /// Removes the child `key` and hands it over (no copy).
+    pub fn take(&mut self, key: &str) -> Option<Nbt> {
+        self.map.remove(&JString::from(key))
+    }
+
+    /// The child `key`, to change in place.
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Nbt> {
+        self.map.get_mut(&JString::from(key))
+    }
+
+    /// The list child `key`, to change in place.
+    pub fn get_list_mut(&mut self, key: &str) -> Option<&mut NbtList> {
+        match self.map.get_mut(&JString::from(key)) {
+            Some(Nbt::List(l)) => Some(l),
+            _ => None,
+        }
+    }
+
     /// Children in the order the original writes them.
     pub fn iter(&self) -> impl Iterator<Item = (&JString, &Nbt)> {
         self.map.iter()

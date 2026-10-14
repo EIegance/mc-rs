@@ -31,7 +31,10 @@ pub mod nbt;
 pub mod nether;
 pub mod noise;
 pub mod overworld;
+#[cfg(feature = "perf-layer")]
+pub mod perf;
 pub mod populate;
+pub mod pos_hash;
 pub mod potion;
 pub mod region;
 pub mod server;

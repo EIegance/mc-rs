@@ -95,7 +95,7 @@ pub struct Game {
     last_walk_distance: f32,
     world: Option<Box<World>>,
     /// The chunks of a world that is only viewed (a scene, D155): what the sky and light lookups read then.
-    view_chunks: std::collections::HashMap<(i32, i32), mc_core::chunk::Chunk>,
+    view_chunks: mc_core::pos_hash::ChunkMap<mc_core::chunk::Chunk>,
     /// The saved sky state of a viewed world (a live world carries its own).
     sky: crate::sky::SkyEnv,
     /// `GameRenderer.lightmapTexture` and its pixels (`updateLightMap` each frame).
@@ -233,7 +233,7 @@ fn swap_inventory(player: &SharedPlayer, b: &mut PlayerEntity) {
 }
 
 /// The message of a caught panic.
-type MeshHashes = (std::collections::HashMap<(i32, i32, i32), u64>, std::collections::HashMap<(i32, i32, i32), u64>);
+type MeshHashes = (mc_core::pos_hash::PosMap<(i32, i32, i32), u64>, mc_core::pos_hash::PosMap<(i32, i32, i32), u64>);
 
 /// A checksum of a compiled section's vertex data (0: nothing drawn), for the scripted re-mesh checks.
 fn mesh_hash(m: Option<&render_world::CompiledChunk>) -> u64 {
@@ -1641,6 +1641,10 @@ impl Game {
 
     /// One server tick: the world, the entities, and generating the chunks around the camera.
     fn simulate(&mut self) {
+        crate::frame_log::span("simulate", || self.simulate_world());
+    }
+
+    fn simulate_world(&mut self) {
         if self.world.is_none() {
             return;
         }
@@ -1651,6 +1655,9 @@ impl Game {
         // (the other dimensions load what the integrated server's view distance of 10 does: a dragon far from the player ticks
         // only where the 65 x 65 blocks around it are loaded)
         let radius = if self.world.as_ref().is_some_and(|w| w.dimension != 0) { 10 } else { VIEW_CHUNKS };
+        // the performance layer (feature perf-layer): the square about to be generated, made ahead on workers (a no-op
+        // otherwise, and until the camera's chunk changes)
+        self.world.as_mut().unwrap().prefetch_around(cx, cz, radius + 1);
         'load: for r in 0..=radius {
             for dx in -r..=r {
                 for dz in -r..=r {
@@ -1762,8 +1769,10 @@ impl Game {
     /// `WorldRenderer.notifyBlockChanged` / `notifyLightChanged` for what the world logged since the last call, then
     /// `GameRenderer`'s `updatechunks` step: `compileChunks` until the time budget is used up or nothing is dirty.
     fn remesh(&mut self) {
-        self.collect_dirty();
-        self.compile_dirty(false);
+        crate::frame_log::span("remesh", || {
+            self.collect_dirty();
+            self.compile_dirty(false);
+        });
     }
 
     /// `Frustum.getInstance()` + `FrustumCuller.prepare(camera)` + `WorldRenderer.cullChunks` over the sections of the loaded chunks.
@@ -1797,11 +1806,28 @@ impl Game {
             return;
         }
         let start = std::time::Instant::now();
+        // the performance layer (feature perf-layer): the picks of several `compileChunks` calls at once, compiled side
+        // by side and uploaded in the calls' order (the picks do not depend on the compiles: `take_next` reads the dirty
+        // list, the visibility and the distances). The budget is checked after the group instead of after each call,
+        // so a frame may get more sections ready than inline (documented in PERF.md, round 2).
+        #[cfg(feature = "perf-layer")]
+        let group = if mc_core::perf::config().enabled { mc_core::perf::config().workers.max(2) } else { 1 };
+        #[cfg(not(feature = "perf-layer"))]
+        let group = 1;
         loop {
-            let (take, done) = self.mesh.take_next(self.pos, false);
+            let (mut take, mut done) = self.mesh.take_next(self.pos, false);
+            for _ in 1..group {
+                if done {
+                    break;
+                }
+                let (more, d) = self.mesh.take_next(self.pos, false);
+                take.extend(more);
+                done = d;
+            }
             if !take.is_empty() {
                 let w = self.world.as_ref().unwrap();
                 let meshed = render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, &take);
+                crate::frame_log::count("#sections", take.len() as u64);
                 for (key, mesh) in meshed {
                     self.mesh.compiled(key, mesh.as_ref().is_none_or(|m| m.layers.iter().all(|l| l.as_ref().is_none_or(|b| b.is_empty()))));
                     if let Some(hashes) = self.mesh_hashes.as_mut() {
@@ -2918,7 +2944,7 @@ impl Game {
             unsafe { gl::ShadeModel(gl::SMOOTH) };
         }
         // "culling": `Frustum.getInstance()` and `WorldRenderer.cullChunks` (the compile order reads the flags)
-        self.cull_chunks(cam);
+        crate::frame_log::span("cull", || self.cull_chunks(cam));
         if cam.1 < 128.0 {
             self.render_clouds(ctx, cam, partial);
         }
@@ -2931,13 +2957,13 @@ impl Game {
         lighting::turn_off();
         // the terrain through the lightmap (WorldRenderer.renderLastChunks enables it around the chunk lists)
         self.lightmap.enable();
-        self.renderer.render_pass(cam, ctx.options.view_distance, 0);
+        crate::frame_log::span("terrain", || self.renderer.render_pass(cam, ctx.options.view_distance, 0));
         render_gl::LightMapTexture::disable();
         unsafe { gl::ShadeModel(gl::FLAT) };
         self.lightmap.enable();
-        self.render_entities(ctx, cam, partial);
+        crate::frame_log::span("entities", || self.render_entities(ctx, cam, partial));
         // GameRenderer.renderWorld: the lit particles, then the rest (the lightmap still enabled)
-        self.render_particles(ctx, cam, partial);
+        crate::frame_log::span("particles", || self.render_particles(ctx, cam, partial));
         {
             // WorldRenderer.renderEntities' tile entity loop (Lighting.turnOn, the lightmap still enabled)
             let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
@@ -3330,7 +3356,7 @@ impl Game {
             None => &self.view_chunks,
         };
         let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
-        let cells = crate::block_renderer::ChunkMapView { chunks, has_sky };
+        let cells = crate::block_renderer::ChunkMapView::new(chunks, has_sky);
         let light = |b: &mc_core::entity::EntityBase| -> i32 {
             use crate::block_renderer::BlockView;
             let (x, z) = (b.x.floor() as i32, b.z.floor() as i32);

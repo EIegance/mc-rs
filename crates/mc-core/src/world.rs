@@ -40,6 +40,7 @@ pub use walk::{PlayerTravel, WalkClient, WalkInput, WalkKeys};
 mod beds;
 mod hazards;
 pub mod storage;
+mod prefetch;
 pub mod mining;
 pub mod chests;
 mod explosion;
@@ -332,7 +333,7 @@ pub fn chunk_pos_to_long(x: i32, z: i32) -> i64 {
 }
 
 pub struct World {
-    chunks: HashMap<(i32, i32), Chunk>,
+    chunks: crate::pos_hash::ChunkMap<Chunk>,
     /// `ServerChunkCache.chunks`: the loaded chunks in the order they were added (`unloadAllChunks` walks it).
     chunk_list: Vec<(i32, i32)>,
     /// `!dimension.noSky`.
@@ -344,11 +345,18 @@ pub struct World {
     /// `scheduledTicksInOrder` (the `scheduledTicks` hash set holds the same ticks; see [`World::schedule_tick`]).
     ticks: BTreeSet<OrderedTick>,
     /// `scheduledTicksThisTick`: the ticks `doScheduledTicks` has taken out and not yet run.
-    ticks_this_tick: Vec<TickEntry>,
+    ticks_this_tick: std::collections::VecDeque<TickEntry>,
     /// `scheduledTicks` (the hash set): blocks with a pending tick per position. Its lookups are exact in the
     /// original - `ScheduledTick` implements the raw `Comparable`, so JDK 8 tree bins search the whole bin - and
     /// nothing iterates it, so its layout is unobservable (D28).
-    ticks_at: HashMap<(i32, i32, i32), Vec<i32>>,
+    ticks_at: crate::pos_hash::PosMap<(i32, i32, i32), Vec<i32>>,
+    /// `ticks` again, by the chunk of the tick's position (x >> 4, z >> 4): a chunk save takes its ticks from the four
+    /// buckets that can hold them instead of the whole set (`World::chunk_ticks`). Kept in step with `ticks` by
+    /// `insert_ordered_tick` and `do_scheduled_ticks`.
+    ticks_by_chunk: crate::pos_hash::ChunkMap<BTreeSet<OrderedTick>>,
+    /// A tick with |priority| >= 2^30 was added: `priority - other.priority` may wrap, the order is then not a total
+    /// order and a bucket's order could differ from the set's, so the buckets are not used (the whole set is filtered).
+    wild_tick_priority: bool,
     /// `ScheduledTick.idCounter` (global in the original; only the relative order within a world matters).
     next_tick_id: u64,
     /// `World.doTicksImmediately` (set by the liquid-fall / liquid-pocket features around their direct tick).
@@ -388,7 +396,7 @@ pub struct World {
     pub entity_order: Vec<u64>,
     pub entity_map: HashMap<u64, crate::entity::Entity>,
     /// The chunks' entity lists (`WorldChunk.entities`, one per section) as ids.
-    pub entity_sections: HashMap<(i32, i32), Vec<Vec<u64>>>,
+    pub entity_sections: crate::pos_hash::ChunkMap<Vec<Vec<u64>>>,
     pub next_entity_id: u64,
     /// Items added so far (the oracle pins each one's motion by this serial) and the spawns not yet taken by a test.
     pub item_serial: i64,
@@ -481,16 +489,16 @@ pub struct World {
     /// `ServerChunkCache.chunksToUnload` (a `HashSet<Long>` of `ChunkPos.toLong`).
     pub chunks_to_unload: mc_jvm::JavaHashMap<(), i64>,
     /// Chunks that were unloaded: their saved data (`AnvilChunkStorage`), a `Level` compound; a load reads it back.
-    pub saved_chunks: HashMap<(i32, i32), NbtCompound>,
+    pub saved_chunks: crate::pos_hash::ChunkMap<NbtCompound>,
     /// A world directory: chunks are read from and written to its region files (else they stay in memory).
     pub storage: Option<storage::RegionStorage>,
     /// The `Entities` lists of the saved chunks (`AnvilChunkStorage.saveEntities`).
-    pub saved_entities: HashMap<(i32, i32), Vec<NbtCompound>>,
+    pub saved_entities: crate::pos_hash::ChunkMap<Vec<NbtCompound>>,
     /// The entities of each chunk whose id the port cannot make (`read_entity` gives None: villagers, item frames,
     /// paintings, minecarts, ...), as stored, in their list order. Inert: never ticked, tracked or sent; written back
     /// unchanged after the port's own entities whenever the chunk is saved (see `chunk_root_indexed`). Kept by position, so a
     /// chunk that unloads and loads again keeps them.
-    pub foreign_entities: HashMap<(i32, i32), Vec<NbtCompound>>,
+    pub foreign_entities: crate::pos_hash::ChunkMap<Vec<NbtCompound>>,
     /// `World.entitiesToRemove`.
     pub entities_to_remove: Vec<u64>,
     /// How many chunks were unloaded (statistics for the tests).
@@ -616,7 +624,7 @@ pub struct World {
     /// reads the dead object's position).
     pub(super) removed_positions: HashMap<u64, (f64, f64, f64)>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
-    assumed_loaded: std::collections::HashSet<(i32, i32)>,
+    assumed_loaded: crate::pos_hash::PosSet<(i32, i32)>,
     /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
     /// metadata, the height and the sky access of a missing chunk read as the `EmptyChunk`'s 0 / false instead of panicking.
     pub empty_for_missing: bool,
@@ -652,14 +660,16 @@ impl World {
 impl World {
     pub fn new(has_sky_light: bool) -> Self {
         Self {
-            chunks: HashMap::new(),
+            chunks: Default::default(),
             chunk_list: Vec::new(),
             has_sky_light,
             queue: vec![0; 32768],
             time: 0,
             ticks: BTreeSet::new(),
-            ticks_this_tick: Vec::new(),
-            ticks_at: HashMap::new(),
+            ticks_this_tick: Default::default(),
+            ticks_at: Default::default(),
+            ticks_by_chunk: Default::default(),
+            wild_tick_priority: false,
             next_tick_id: 0,
             do_ticks_immediately: false,
             yeets_water: false,
@@ -677,7 +687,7 @@ impl World {
             spawned_animals: Vec::new(),
             entity_order: Vec::new(),
             entity_map: HashMap::new(),
-            entity_sections: HashMap::new(),
+            entity_sections: Default::default(),
             next_entity_id: 0,
             item_serial: 0,
             tnt_serial: 0,
@@ -723,10 +733,10 @@ impl World {
             spawn_identities: Default::default(),
             spawn_identity_override: None,
             chunks_to_unload: mc_jvm::JavaHashMap::new(),
-            saved_chunks: HashMap::new(),
+            saved_chunks: Default::default(),
             storage: None,
-            saved_entities: HashMap::new(),
-            foreign_entities: HashMap::new(),
+            saved_entities: Default::default(),
+            foreign_entities: Default::default(),
             entities_to_remove: Vec::new(),
             chunks_unloaded_total: 0,
             block_events: [Vec::new(), Vec::new()],
@@ -738,7 +748,7 @@ impl World {
             wire_should_signal: true,
             wire_neighbors: mc_jvm::JavaHashMap::new(),
             dropped_items: Vec::new(),
-            assumed_loaded: std::collections::HashSet::new(),
+            assumed_loaded: Default::default(),
             empty_for_missing: false,
             source: None,
             random: std::rc::Rc::new(JavaRandom::new(0)),
@@ -805,7 +815,30 @@ impl World {
         if !at.iter().any(|&b| blocks_equal(t.block, b)) {
             at.push(t.block);
         }
-        self.ticks.insert(OrderedTick(t, id));
+        self.insert_ordered_tick(OrderedTick(t, id));
+    }
+
+    /// `scheduledTicksInOrder.add(t)`, and the tick's chunk bucket.
+    fn insert_ordered_tick(&mut self, o: OrderedTick) {
+        if self.ticks.insert(o) {
+            self.ticks_by_chunk.entry((o.0.x >> 4, o.0.z >> 4)).or_default().insert(o);
+        }
+        if o.0.priority.unsigned_abs() >= 1 << 30 {
+            self.wild_tick_priority = true;
+        }
+    }
+
+    /// The first pending tick leaves the ordered set (and its chunk bucket).
+    pub(super) fn pop_first_tick(&mut self) {
+        if let Some(o) = self.ticks.pop_first() {
+            let k = (o.0.x >> 4, o.0.z >> 4);
+            if let Some(b) = self.ticks_by_chunk.get_mut(&k) {
+                b.remove(&o);
+                if b.is_empty() {
+                    self.ticks_by_chunk.remove(&k);
+                }
+            }
+        }
     }
 
     /// Adds an existing pending tick (e.g. from a save) behind all current ones with equal time and priority, as a
@@ -833,7 +866,7 @@ impl World {
             return;
         }
         at.push(t.block);
-        self.ticks.insert(OrderedTick(t, id));
+        self.insert_ordered_tick(OrderedTick(t, id));
     }
 
     /// `ServerWorld.scheduleTick(x, y, z, block, delay, priority)` (`doTicksImmediately` false: it is only set by
@@ -1068,7 +1101,7 @@ impl World {
     }
 
     /// Every chunk in memory, by chunk position.
-    pub fn chunk_map(&self) -> &HashMap<(i32, i32), Chunk> {
+    pub fn chunk_map(&self) -> &crate::pos_hash::ChunkMap<Chunk> {
         &self.chunks
     }
 
@@ -1098,7 +1131,11 @@ impl World {
 
     /// `getChunkAt` for a chunk that must be loaded (see the module docs).
     fn missing_chunk(&self, cx: i32, cz: i32) -> ! {
-        if self.assumed_loaded.contains(&(cx, cz)) {
+        Self::missing_chunk_in(&self.assumed_loaded, cx, cz)
+    }
+
+    fn missing_chunk_in(assumed_loaded: &crate::pos_hash::PosSet<(i32, i32)>, cx: i32, cz: i32) -> ! {
+        if assumed_loaded.contains(&(cx, cz)) {
             panic!("chunk {cx},{cz} is loaded in the original but its data was not captured");
         }
         panic!("chunk {cx},{cz} not loaded (would be loaded/generated)")
@@ -1107,7 +1144,7 @@ impl World {
     /// `getChunkAt` / `ServerChunkCache.getChunk`: the chunk, loaded or generated if missing (the server's
     /// `forceLoad` is always true). Without a chunk source, a missing chunk panics.
     pub(crate) fn chunk_at(&mut self, cx: i32, cz: i32) -> &mut Chunk {
-        if !self.chunks.contains_key(&(cx, cz)) && self.source.is_some() {
+        if self.source.is_some() && !self.chunks.contains_key(&(cx, cz)) {
             self.load_chunk(cx, cz);
         }
         self.loaded_mut(cx, cz)
@@ -1128,10 +1165,14 @@ impl World {
             return;
         }
         if let Some(saved) = self.saved_chunks.get(&(cx, cz)).cloned() {
+            #[cfg(feature = "perf-layer")]
+            self.prefetch_discard(cx, cz);
             self.reload_saved_chunk(cx, cz, saved);
             return;
         }
         if let Some(level) = self.chunk_from_storage(cx, cz) {
+            #[cfg(feature = "perf-layer")]
+            self.prefetch_discard(cx, cz);
             self.reload_saved_chunk(cx, cz, level);
             self.saved_entities.remove(&(cx, cz));
             return;
@@ -1140,14 +1181,26 @@ impl World {
         let world_random = &self.random;
         let source = self.source.as_mut().expect("no chunk source");
         let nether = source.nether.is_some();
-        let raw = if let Some(n) = source.nether.as_mut() {
+        // the performance layer: the same chunk (terrain, blocks, biomes, height map and sky light) made by a worker,
+        // with the generator Random's state after its terrain (overworld only)
+        #[cfg(feature = "perf-layer")]
+        let made = if nether || source.end.is_some() { None } else { source.terrain.as_mut().and_then(|t| t.take(cx, cz)) };
+        #[cfg(not(feature = "perf-layer"))]
+        let made: Option<(Chunk, JavaRandom)> = None;
+        let made = made.map(|(c, r)| {
+            source.generator.random.copy_state_from(&r);
+            c
+        });
+        let raw = if made.is_some() {
+            None
+        } else if let Some(n) = source.nether.as_mut() {
             // NetherChunkGenerator.getChunk: every biome is HELL; no height map pass (only the border light checks reset)
-            crate::overworld::RawChunk { blocks: n.generate(cx, cz), biomes: [crate::nether::HELL; 256] }
+            Some(crate::overworld::RawChunk { blocks: n.generate(cx, cz), biomes: [crate::nether::HELL; 256] })
         } else if let Some(e) = source.end.as_mut() {
             // TheEndChunkGenerator.getChunk: every biome is THE_END; populateHeightMap as the overworld
-            crate::overworld::RawChunk { blocks: e.generate(cx, cz), biomes: [crate::end::SKY; 256] }
+            Some(crate::overworld::RawChunk { blocks: e.generate(cx, cz), biomes: [crate::end::SKY; 256] })
         } else {
-            source.generator.generate(cx, cz)
+            Some(source.generator.generate(cx, cz))
         };
         if source.place_structures {
             // getChunk: mineshaft, village, stronghold, temple scans (their starts are created here)
@@ -1157,14 +1210,11 @@ impl World {
         if source.populating > 0 {
             source.cascades.push((cx, cz));
         }
-        let mut c = Chunk::from_blocks(&raw.blocks, cx, cz, has_sky);
-        c.biomes = raw.biomes.to_vec();
-        if !nether {
-            c.populate_height_map(has_sky);
-        } else {
-            // NetherChunkGenerator.getChunk ends with resetBorderLightChecks()
-            c.next_border_light_check = 0;
-        }
+        let c = match (made, raw) {
+            (Some(c), _) => c,
+            (None, Some(raw)) => Self::chunk_from_raw(&raw, cx, cz, has_sky, nether),
+            (None, None) => unreachable!(),
+        };
         self.chunk_list.push((cx, cz));
         self.chunks.insert((cx, cz), c);
         // chunk.load(): adds its entities / block entities to the world (none when generated)
@@ -1202,10 +1252,9 @@ impl World {
     /// `ServerChunkCache.loadChunk` for a chunk in storage: read back (its scheduled ticks reach the world as it is
     /// read), the structure scan (`placeStructures`), `WorldChunk.load()` (block entities), `populate`.
     fn reload_saved_chunk(&mut self, cx: i32, cz: i32, level: NbtCompound) {
-        let mut root = NbtCompound::new();
-        root.put("Level", crate::nbt::Nbt::Compound(level));
         let mut ticks = Vec::new();
-        let chunk = Chunk::load_nbt(&root, cx, cz, self.has_sky_light, &mut ticks)
+        // (`load_nbt` of {Level: level}, the compound handed over instead of copied)
+        let chunk = Chunk::load_level(level, cx, cz, self.has_sky_light, &mut ticks)
             .expect("a saved chunk reads back")
             .expect("a saved chunk has a Level and Sections");
         for t in &ticks {
@@ -1297,15 +1346,29 @@ impl World {
         }
     }
 
+    /// The end of `getChunk`: the chunk from the generated block array, its biome ids, and (except in the Nether)
+    /// `populateHeightMap` (height map and sky light). A pure function of its arguments.
+    pub(crate) fn chunk_from_raw(raw: &crate::overworld::RawChunk, cx: i32, cz: i32, has_sky: bool, nether: bool) -> Chunk {
+        let mut c = Chunk::from_blocks(&raw.blocks, cx, cz, has_sky);
+        c.biomes = raw.biomes.to_vec();
+        if !nether {
+            c.populate_height_map(has_sky);
+        } else {
+            // NetherChunkGenerator.getChunk ends with resetBorderLightChecks()
+            c.next_border_light_check = 0;
+        }
+        c
+    }
+
     fn loaded(&self, cx: i32, cz: i32) -> &Chunk {
         self.chunks.get(&(cx, cz)).unwrap_or_else(|| self.missing_chunk(cx, cz))
     }
 
     fn loaded_mut(&mut self, cx: i32, cz: i32) -> &mut Chunk {
-        if !self.chunks.contains_key(&(cx, cz)) {
-            self.missing_chunk(cx, cz);
+        match self.chunks.get_mut(&(cx, cz)) {
+            Some(c) => c,
+            None => Self::missing_chunk_in(&self.assumed_loaded, cx, cz),
         }
-        self.chunks.get_mut(&(cx, cz)).unwrap()
     }
 
     /// `isAreaLoaded(x, y, z, range)`.
@@ -1341,7 +1404,11 @@ impl World {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return 0;
         }
-        if self.empty_for_missing && !self.chunks.contains_key(&(x >> 4, z >> 4)) {
+        // a loaded chunk in one lookup; otherwise getChunkAt loads or generates it
+        if let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) {
+            return c.get_block(x & 15, y, z & 15);
+        }
+        if self.empty_for_missing {
             return 0;
         }
         self.chunk_at(x >> 4, z >> 4).get_block(x & 15, y, z & 15)
@@ -1352,7 +1419,10 @@ impl World {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return 0;
         }
-        if self.empty_for_missing && !self.chunks.contains_key(&(x >> 4, z >> 4)) {
+        if let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) {
+            return c.get_metadata(x & 15, y, z & 15);
+        }
+        if self.empty_for_missing {
             return 0;
         }
         self.chunk_at(x >> 4, z >> 4).get_metadata(x & 15, y, z & 15)
@@ -1360,15 +1430,22 @@ impl World {
 
     /// `getHeight(x, z)`: 0 outside the world or for unloaded chunks.
     pub fn get_height(&self, x: i32, z: i32) -> i32 {
-        if !in_world(x, z) || !self.is_chunk_loaded_at(x >> 4, z >> 4) {
+        if !in_world(x, z) {
             return 0;
         }
-        self.loaded(x >> 4, z >> 4).get_height(x & 15, z & 15)
+        match self.chunks.get(&(x >> 4, z >> 4)) {
+            Some(c) => c.get_height(x & 15, z & 15),
+            None if self.assumed_loaded.contains(&(x >> 4, z >> 4)) => self.missing_chunk(x >> 4, z >> 4),
+            None => 0,
+        }
     }
 
     /// `hasSkyAccess(x, y, z)` (an `EmptyChunk` would answer false; unloaded chunks are not modelled).
     pub fn has_sky_access(&mut self, x: i32, y: i32, z: i32) -> bool {
-        if self.empty_for_missing && !self.chunks.contains_key(&(x >> 4, z >> 4)) {
+        if let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) {
+            return c.has_sky_access_at(x & 15, y, z & 15);
+        }
+        if self.empty_for_missing {
             return false;
         }
         self.chunk_at(x >> 4, z >> 4).has_sky_access_at(x & 15, y, z & 15)
@@ -1377,10 +1454,15 @@ impl World {
     /// `getLight(type, x, y, z)`: y is clamped to 0..255 (unlike `setLight`), unloaded chunks give the default.
     pub fn get_light(&self, t: LightType, x: i32, y: i32, z: i32) -> i32 {
         let y = y.clamp(0, 255);
-        if !in_world(x, z) || !self.is_chunk_loaded_at(x >> 4, z >> 4) {
+        if !in_world(x, z) {
             return t.default_value();
         }
-        let c = self.loaded(x >> 4, z >> 4);
+        // one lookup: a chunk only assumed loaded (no data) panics as `loaded` does
+        let c = match self.chunks.get(&(x >> 4, z >> 4)) {
+            Some(c) => c,
+            None if self.assumed_loaded.contains(&(x >> 4, z >> 4)) => self.missing_chunk(x >> 4, z >> 4),
+            None => return t.default_value(),
+        };
         let (lx, lz) = (x & 15, z & 15);
         match &c.sections[(y >> 4) as usize] {
             None => {
@@ -1406,11 +1488,15 @@ impl World {
     /// `setLight(type, x, y, z, light)` -> `WorldChunk.setLightAt`, which creates a missing section and then
     /// re-runs `populateHeightMap` for the whole chunk (vanilla).
     pub fn set_light(&mut self, t: LightType, x: i32, y: i32, z: i32, light: i32) {
-        if !in_world(x, z) || !(0..256).contains(&y) || !self.is_chunk_loaded_at(x >> 4, z >> 4) {
+        if !in_world(x, z) || !(0..256).contains(&y) {
             return;
         }
         let has_sky = self.has_sky_light;
-        let c = self.loaded_mut(x >> 4, z >> 4);
+        let c = match self.chunks.get_mut(&(x >> 4, z >> 4)) {
+            Some(c) => c,
+            None if self.assumed_loaded.contains(&(x >> 4, z >> 4)) => Self::missing_chunk_in(&self.assumed_loaded, x >> 4, z >> 4),
+            None => return,
+        };
         let created = c.sections[(y >> 4) as usize].is_none();
         if created {
             c.sections[(y >> 4) as usize] = Some(Box::new(Section::new((y >> 4) << 4, has_sky)));
@@ -1449,7 +1535,7 @@ impl World {
         // (`getChunkAt`: a chunk that is not loaded is loaded or generated)
         self.chunk_at(x >> 4, z >> 4);
         // vanilla reads the old block only with flag 1, and passes it (not the new one) to the neighbours
-        let old = if flags & 1 != 0 { self.chunk_at(x >> 4, z >> 4).get_block(x & 15, y, z & 15) } else { 0 };
+        let old = if flags & 1 != 0 { self.loaded(x >> 4, z >> 4).get_block(x & 15, y, z & 15) } else { 0 };
         let changed = self.set_block_in_chunk(x >> 4, z >> 4, x & 15, y, z & 15, id, metadata);
         self.check_light(x, y, z);
         // flag 2: notifyBlockChanged (the server's chunk map), before the neighbours are told
@@ -1926,6 +2012,13 @@ pub struct ChunkSource {
     /// Populations in progress (nesting depth), and chunks generated while one was (cascading generation).
     pub(crate) populating: usize,
     pub cascades: Vec<(i32, i32)>,
+    pub generator_type: crate::biome_layer::WorldGeneratorType,
+    /// The performance layer's terrain workers (overworld only; made on the first prediction).
+    #[cfg(feature = "perf-layer")]
+    pub(crate) terrain: Option<Box<crate::perf::terrain::TerrainPrefetch>>,
+    /// The last [`World::prefetch_around`] call (centre, radius): repeated calls are free.
+    #[cfg(feature = "perf-layer")]
+    pub(crate) prefetch_last: Option<(i32, i32, i32)>,
 }
 
 impl ChunkSource {
@@ -1950,6 +2043,11 @@ impl ChunkSource {
             .collect(),
             populating: 0,
             cascades: Vec::new(),
+            generator_type,
+            #[cfg(feature = "perf-layer")]
+            terrain: None,
+            #[cfg(feature = "perf-layer")]
+            prefetch_last: None,
         }
     }
 

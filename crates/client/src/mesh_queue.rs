@@ -14,7 +14,8 @@
 //!   `DirtyChunkSorter` (a visible one before any invisible one, then the nearer, then the lower `id`) is. The call reports
 //!   whether the dirty list is empty afterwards.
 
-use std::collections::{HashMap, HashSet};
+// (position hashing: these sets and maps are only looked up, never iterated - the order lives in `list`)
+use mc_core::pos_hash::{PosMap as HashMap, PosSet as HashSet};
 
 /// A section: chunk x, section y (0..16), chunk z.
 pub type Key = (i32, i32, i32);
@@ -61,7 +62,7 @@ pub fn bounds(key: Key) -> ([f64; 3], [f64; 3]) {
 
 impl MeshQueue {
     pub fn new(chunk_count: i32) -> Self {
-        Self { count: chunk_count, list: Vec::new(), dirty: HashSet::new(), state: HashMap::new(), cull_step: 0 }
+        Self { count: chunk_count, list: Vec::new(), dirty: HashSet::default(), state: HashMap::default(), cull_step: 0 }
     }
 
     /// `WorldRenderer.reload()`: no render chunk is dirty or compiled; the caller marks the ones that exist.

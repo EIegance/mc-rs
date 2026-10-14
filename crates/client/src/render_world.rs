@@ -12,7 +12,8 @@ use crate::block_renderer::{BlockRenderer, BlockView, ChunkMapView};
 use mc_core::biome::Biome;
 use mc_core::chunk::Chunk;
 use render_gl::{gl, Image, TessBuffer, Texture};
-use std::collections::HashMap;
+// (position hashing: the sections are looked up in the sorted slot order; only Drop iterates them)
+use mc_core::pos_hash::PosMap as HashMap;
 
 /// The grass and foliage colour maps (`textures/colormap/*.png`), ARGB 256x256.
 pub struct Colormaps {
@@ -78,7 +79,7 @@ fn report_approximated(set: &std::collections::BTreeSet<i32>) {
 /// (the second only when a block of another layer was met), with the chunk map as the `WorldRegion`. None where the
 /// section draws nothing.
 pub fn compile_chunk(
-    chunks: &HashMap<(i32, i32), Chunk>,
+    chunks: &mc_core::pos_hash::ChunkMap<Chunk>,
     atlas: &Atlas,
     colors: &Colormaps,
     fancy: bool,
@@ -95,7 +96,8 @@ pub fn compile_chunk(
         return None;
     }
     // (`has_sky`: the dimension has sky light; the Nether's and the End's sections store none)
-    let view = ChunkMapView { chunks, has_sky };
+    // the section's column and its eight neighbours, looked up once (every block the compile reads is in them)
+    let view = ChunkMapView::around(chunks, has_sky, cx, cz);
     let mut r = BlockRenderer::new(&view, atlas, colors, fancy, ao);
     let (ox, oy, oz) = (cx * 16, sy * 16, cz * 16);
     let mut layers: [Option<TessBuffer>; 2] = [None, None];
@@ -140,9 +142,11 @@ pub fn compile_chunk(
     Some(CompiledChunk { key, layers })
 }
 
-/// Compiles the given sections; None where a section draws nothing. (One thread: the chunks hold `Cell`s.)
+/// Compiles the given sections; None where a section draws nothing. The results are in the order of `keys` (the
+/// order they are uploaded in). With the performance layer (feature `perf-layer`) several sections compile at once
+/// on scoped threads: each mesh is a function of the chunk data alone, so the meshes are the same.
 pub fn compile_chunks(
-    chunks: &HashMap<(i32, i32), Chunk>,
+    chunks: &mc_core::pos_hash::ChunkMap<Chunk>,
     atlas: &Atlas,
     colors: &Colormaps,
     fancy: bool,
@@ -150,11 +154,68 @@ pub fn compile_chunks(
     has_sky: bool,
     keys: &[(i32, i32, i32)],
 ) -> Vec<((i32, i32, i32), Option<CompiledChunk>)> {
+    #[cfg(feature = "perf-layer")]
+    {
+        let cfg = mc_core::perf::config();
+        if cfg.enabled && keys.len() > 1 {
+            return compile_parallel(chunks, atlas, colors, fancy, ao, has_sky, keys, cfg.workers.max(2));
+        }
+    }
     keys.iter().map(|&k| (k, compile_chunk(chunks, atlas, colors, fancy, ao, has_sky, k))).collect()
 }
 
+/// The chunk map shared with the meshing threads for the length of a `std::thread::scope`.
+#[cfg(feature = "perf-layer")]
+struct SharedChunks<'a>(&'a mc_core::pos_hash::ChunkMap<Chunk>);
+
+// SAFETY: a chunk is not `Sync` only because of `Cell`s it never changes while it is meshed (an `NbtList`'s element
+// type in kept block entities); the meshing threads only read (sections, height map, biomes) and the thread that owns
+// the map waits inside the scope, so nothing writes while they read.
+#[cfg(feature = "perf-layer")]
+unsafe impl Sync for SharedChunks<'_> {}
+
+#[cfg(feature = "perf-layer")]
+#[allow(clippy::too_many_arguments)]
+fn compile_parallel(
+    chunks: &mc_core::pos_hash::ChunkMap<Chunk>,
+    atlas: &Atlas,
+    colors: &Colormaps,
+    fancy: bool,
+    ao: i32,
+    has_sky: bool,
+    keys: &[(i32, i32, i32)],
+    workers: usize,
+) -> Vec<((i32, i32, i32), Option<CompiledChunk>)> {
+    let shared = SharedChunks(chunks);
+    let n = workers.min(keys.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut out: Vec<Option<Option<CompiledChunk>>> = (0..keys.len()).map(|_| None).collect();
+    let parts: Vec<Vec<(usize, Option<CompiledChunk>)>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..n)
+            .map(|_| {
+                let (shared, next) = (&shared, &next);
+                s.spawn(move || {
+                    let mut done = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= keys.len() {
+                            return done;
+                        }
+                        done.push((i, compile_chunk(shared.0, atlas, colors, fancy, ao, has_sky, keys[i])));
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("a meshing thread")).collect()
+    });
+    for (i, m) in parts.into_iter().flatten() {
+        out[i] = Some(m);
+    }
+    keys.iter().zip(out).map(|(&k, m)| (k, m.expect("every section compiled"))).collect()
+}
+
 /// Compiles every section of the loaded chunks.
-pub fn compile_all(chunks: &HashMap<(i32, i32), Chunk>, atlas: &Atlas, colors: &Colormaps, fancy: bool, ao: i32, has_sky: bool) -> Vec<CompiledChunk> {
+pub fn compile_all(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, atlas: &Atlas, colors: &Colormaps, fancy: bool, ao: i32, has_sky: bool) -> Vec<CompiledChunk> {
     let mut cols: Vec<_> = chunks.keys().copied().collect();
     cols.sort();
     let keys: Vec<(i32, i32, i32)> = cols.iter().flat_map(|&(cx, cz)| (0..16).map(move |sy| (cx, sy, cz))).collect();
@@ -219,7 +280,7 @@ impl WorldRenderer {
         let mut r = Self {
             atlas: atlas.upload(anim),
             atlas_anim: anim,
-            sections: HashMap::with_capacity(meshes.len()),
+            sections: HashMap::with_capacity_and_hasher(meshes.len(), Default::default()),
             view_distance: -1,
             count_x: 0,
             count_z: 0,

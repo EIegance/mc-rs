@@ -1,7 +1,7 @@
 //! Performance probe (docs/PERF.md): drives the port in-process through the workloads of a live `mc_serve` and
 //! reports the main thread's CPU time per phase, with an optional sampling profile (`--profile`, Windows x64).
 //! Built only with the feature `perf-probe`:
-//!   cargo run --release -p mc-server --features perf-probe --example perf_probe -- [--profile] [--out DIR] [phases]
+//!   cargo run --release -p mc-server --features perf-probe --example perf_probe -- [--profile] [--digest] [--out DIR] [phases]
 //! Phases: gen (spawn area of a new world), fly (a creative player flies 3 blocks a tick through new terrain, chunks
 //! unload to region files), back (the same flight again over the saved chunks), busy (night, monsters, animals, 16
 //! repeater clocks around a standing player), save (save-all of the worlds). Nothing here changes the port; the
@@ -89,11 +89,17 @@ struct Net {
     cipher: Cfb8,
     bytes: u64,
     enc_cpu: f64,
+    /// One line per drained tick (`--digest`): the packet stream's hash, `World.random`'s seed, the entity and
+    /// pending-tick counts. The determinism check compares these files between runs (PERF.md, round 2).
+    digest: Option<Vec<String>>,
 }
 
 impl Net {
     /// What `Listener::poll` does with a player's outbox: frame (already framed: id + body), encrypt, write.
     fn drain(&mut self, server: &mut Server) {
+        if let Some(d) = self.digest.as_mut() {
+            d.push(digest_line(server));
+        }
         let t = cpu();
         for p in server.net().players.iter_mut() {
             let mut out = std::mem::take(&mut p.outbox);
@@ -103,6 +109,28 @@ impl Net {
         }
         self.enc_cpu += cpu() - t;
     }
+}
+
+/// The `--digest` line of one tick: the packet stream's hash, `World.random`'s seed, the entity and pending-tick counts.
+fn digest_line(server: &mut Server) -> String {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut n = 0usize;
+    for p in server.net().players.iter() {
+        h.write(&p.outbox);
+        n += p.outbox.len();
+    }
+    let tick = server.net().ticks;
+    format!(
+        "tick {} out {:016x} {} rnd {} ents {} pending {} chunks {}",
+        tick,
+        h.finish(),
+        n,
+        server.world.random.internal_seed(),
+        server.world.entity_map.len(),
+        server.world.scheduled_ticks().count(),
+        server.world.loaded_chunk_count()
+    )
 }
 
 fn set_phase(p: u32) {
@@ -220,6 +248,7 @@ fn run() {
     let mut seed = 3i64;
     let mut fly_ticks = 400u32;
     let mut busy_ticks = 1200u32;
+    let mut digest = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -228,6 +257,7 @@ fn run() {
             "--seed" => seed = args.next().unwrap().parse().unwrap(),
             "--fly" => fly_ticks = args.next().unwrap().parse().unwrap(),
             "--busy" => busy_ticks = args.next().unwrap().parse().unwrap(),
+            "--digest" => digest = true,
             p => phases.push(p.to_string()),
         }
     }
@@ -242,7 +272,7 @@ fn run() {
     let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy"];
     let sampler = profile.then(|| sampler::Sampler::start(1000));
     let mut results: Vec<Phase> = Vec::new();
-    let mut net = Net { cipher: Cfb8::new(&[7; 16]), bytes: 0, enc_cpu: 0.0 };
+    let mut net = Net { cipher: Cfb8::new(&[7; 16]), bytes: 0, enc_cpu: 0.0, digest: digest.then(Vec::new) };
 
     // gen: MinecraftServer.prepareWorlds of a new world (the spawn search + 625 chunks)
     set_phase(1);
@@ -251,7 +281,14 @@ fn run() {
     let (c, w) = t.stop();
     set_phase(0);
     let n = server.world.loaded_chunk_count();
-    results.push(Phase { name: "gen", cpu: c, wall: w, ticks: 0, tick_cpu: vec![], notes: vec![format!("{n} chunks loaded, {:.3} ms cpu per chunk", c * 1000.0 / n as f64)] });
+    if let Some(d) = net.digest.as_mut() {
+        d.push(format!("gen spawn {spawn:?} rnd {} chunks {n}", server.world.random.internal_seed()));
+    }
+    #[cfg(feature = "perf-layer")]
+    let gen_note = server.world.prefetch_stats().map(|(st, sz)| format!("terrain layer {st:?}, queued/running/held {sz:?}"));
+    #[cfg(not(feature = "perf-layer"))]
+    let gen_note: Option<String> = None;
+    results.push(Phase { name: "gen", cpu: c, wall: w, ticks: 0, tick_cpu: vec![], notes: std::iter::once(format!("{n} chunks loaded, {:.3} ms cpu per chunk", c * 1000.0 / n as f64)).chain(gen_note).collect() });
 
     let idx = server.login("perf");
     let eid = server.net().players[idx].eid;
@@ -340,6 +377,14 @@ fn run() {
         if bytes > 0 {
             p.notes.push(format!("{:.1} MB to the client, CFB8 encryption {:.3} s cpu", bytes as f64 / 1e6, net.enc_cpu - e0));
         }
+        #[cfg(feature = "perf-layer")]
+        if let Some((st, sz)) = server.world.prefetch_stats() {
+            p.notes.push(format!("terrain layer {st:?}, queued/running/held {sz:?}"));
+        }
+        #[cfg(feature = "perf-layer")]
+        if let Some((r, w)) = server.world.storage.as_ref().and_then(|s| s.io_stats()) {
+            p.notes.push(format!("region reads {r:?}, region writes {w:?}"));
+        }
         p.notes.push(format!(
             "pending block ticks {}, entities {}, chunks unloaded so far {}",
             server.world.scheduled_ticks().count(),
@@ -347,6 +392,9 @@ fn run() {
             server.world.chunks_unloaded_total
         ));
         results.push(p);
+    }
+    if let Some(d) = &net.digest {
+        std::fs::write(out.join("digest.txt"), d.join("\n") + "\n").unwrap();
     }
     println!("perf_probe seed {seed} fly {fly_ticks} busy {busy_ticks}");
     for p in &results {

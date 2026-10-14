@@ -7,6 +7,8 @@
 
 pub mod chunk_map;
 pub mod data;
+#[cfg(feature = "perf-layer")]
+pub mod deferred;
 pub mod dimension;
 pub mod handler;
 pub mod tracker;
@@ -56,6 +58,9 @@ pub struct ServerPlayer {
     pub name: String,
     /// `pendingChunks` (a `LinkedList<ChunkPos>`).
     pub pending_chunks: Vec<(i32, i32)>,
+    /// The performance layer: packets sent whose compression is still on a worker (`deferred.rs`).
+    #[cfg(feature = "perf-layer")]
+    pub(crate) deferred: Vec<deferred::Deferred>,
     pub tracked_x: f64,
     pub tracked_z: f64,
     pub ping: i32,
@@ -155,6 +160,11 @@ pub struct Net {
     pub player_dir: Option<std::path::PathBuf>,
     /// The next connection number.
     pub next_conn: u32,
+    /// The performance layer: the chunk packets' compression workers, and the next job's key.
+    #[cfg(feature = "perf-layer")]
+    pub(crate) chunk_zlib: Option<Box<deferred::ZlibPool>>,
+    #[cfg(feature = "perf-layer")]
+    pub(crate) next_deferred: u64,
 }
 
 fn js(s: &str) -> JString {
@@ -210,6 +220,10 @@ impl Net {
             log_tick: None,
             player_dir: None,
             next_conn: 1,
+            #[cfg(feature = "perf-layer")]
+            chunk_zlib: None,
+            #[cfg(feature = "perf-layer")]
+            next_deferred: 0,
         }
     }
 
@@ -355,6 +369,8 @@ impl Net {
             network_id,
             name: name.clone(),
             pending_chunks: Vec::new(),
+            #[cfg(feature = "perf-layer")]
+            deferred: Vec::new(),
             tracked_x: 0.0,
             tracked_z: 0.0,
             ping: 0,
@@ -585,8 +601,15 @@ impl Net {
                 }
             }
             if !list.is_empty() {
-                let pkt = data::chunks_packet(world, &list);
-                self.send(idx, tick, &pkt);
+                // the performance layer: compressed on a worker, encoded into its place at the end of the tick
+                #[cfg(feature = "perf-layer")]
+                let sent = self.send_chunks_deferred(world, idx, tick, &list);
+                #[cfg(not(feature = "perf-layer"))]
+                let sent = false;
+                if !sent {
+                    let pkt = data::chunks_packet(world, &list);
+                    self.send(idx, tick, &pkt);
+                }
                 for (x, y, z) in entities {
                     if let Some(pkt) = data::block_entity_packet(world, x, y, z) {
                         self.send(idx, tick, pkt.as_ref());
@@ -728,7 +751,11 @@ impl Server {
     }
 
     pub fn net(&mut self) -> &mut Net {
-        self.world.hooks.as_mut().expect("the server's state").as_any_mut().downcast_mut::<Net>().expect("a Net")
+        let net = self.world.hooks.as_mut().expect("the server's state").as_any_mut().downcast_mut::<Net>().expect("a Net");
+        // (the performance layer: whoever looks at the packet streams sees every packet in place)
+        #[cfg(feature = "perf-layer")]
+        net.resolve_deferred();
+        net
     }
 
     /// Runs `f` on the server's state and the world (the state is taken out of the world meanwhile: do not tick the
@@ -976,6 +1003,8 @@ impl Server {
             }
             net.enter_dim(world, 0);
             net.player_manager_tick();
+            #[cfg(feature = "perf-layer")]
+            net.resolve_deferred();
         });
     }
 }

@@ -46,7 +46,7 @@ impl World {
             return;
         }
         // unloading changes no pending tick: with several chunks to save, one index of the ticks serves them all
-        let index = if self.chunks_to_unload.len() >= 4 { self.tick_index() } else { None };
+        let index = if self.wild_tick_priority && self.chunks_to_unload.len() >= 4 { self.tick_index() } else { None };
         let stamp = self.tick_set_stamp();
         for _ in 0..100 {
             let Some(&key) = self.chunks_to_unload.keys().next() else { break };
