@@ -41,6 +41,27 @@ public final class ServerProbe {
             "rotationSpeed", "speed", "jumpingCooldown", "absorption"};
 
 
+    /** A streaming suite's golden file (-Doracle.stream), written as the probe goes, or null. */
+    static Writer streamOut;
+
+    /** The golden file's writer: UTF-8, gzip-framed when the name ends in ".gz". */
+    static Writer openGolden(File out) throws IOException {
+        java.io.OutputStream os = new FileOutputStream(out);
+        if (out.getName().endsWith(".gz")) os = new java.util.zip.GZIPOutputStream(os, 1 << 16);
+        return new BufferedWriter(new OutputStreamWriter(os, "UTF-8"), 1 << 16);
+    }
+
+    /**
+     * A streaming suite: the records so far are written and dropped (PlayerProbe, before each tick). JDK classes only:
+     * a class loaded from the probe jar would draw identity hashes on this thread (ZipFile's WeakHashMap of streams),
+     * and the goldens record those.
+     */
+    static void flushLines(java.util.List<String> lines) throws IOException {
+        if (streamOut == null) return;
+        for (int i = 0; i < lines.size(); i++) streamOut.write(lines.get(i) + "\n");
+        lines.clear();
+    }
+
     public static void main(String[] args) {
         try {
             // for the oracle's java.util.Random (boot class path, D69): which constructor's new Random() is an entity's
@@ -69,6 +90,9 @@ public final class ServerProbe {
             }
             System.exit(0); // no save: the edits are only recorded
         }
+        // -Doracle.stream (suites with "stream"): the records go to the file tick by tick (flushLines), not kept until
+        // the end; a golden named *.gz is gzip-framed. The bytes (decompressed) are the same either way.
+        if (System.getProperty("oracle.stream") != null) streamOut = openGolden(out);
         java.util.List<String> tickLines = new java.util.ArrayList<String>();
         generationState(server.worlds[0], tickLines);
         if (args.length > 2 && args[1].equals("ticks"))
@@ -77,8 +101,10 @@ public final class ServerProbe {
                     args.length > 4 ? args[4] : (args.length > 3 && (args[3].equals("entities") || args[3].equals("tnt") || args[3].equals("firetnt") || args[3].equals("pistons") || args[3].equals("circuits") || args[3].equals("furnaces") || args[3].equals("hoppers") || args[3].equals("dispensers") || args[3].equals("bats") || args[3].equals("chickens") || args[3].equals("animals") || args[3].equals("zombies") || args[3].equals("monsters") || args[3].equals("redstone") || args[3].equals("spiders") || args[3].equals("hazards") || args[3].equals("squids")) ? args[3] : "")));
         if (args.length > 2 && args[1].equals("entitynbt"))
             tickLines.addAll(EntityNbtProbe.run(server.worlds[0], Integer.parseInt(args[2])));
-        if (args.length > 2 && args[1].equals("players"))
+        if (args.length > 2 && args[1].equals("players")) {
+            flushLines(tickLines);
             tickLines.addAll(PlayerProbe.run(server, server.worlds[0], Integer.parseInt(args[2]), args.length > 3 ? args[3] : ""));
+        }
         boolean endWorld = args.length > 1 && args[1].equals("endworld");
         if (endWorld) {
             // Mode "endworld" (suite worldend): raw chunks from a fresh TheEndChunkGenerator (endraw), then the End's
@@ -120,7 +146,7 @@ public final class ServerProbe {
                 for (int cz = -10; cz <= 10; cz++) nw.getChunkAt(cx, cz);
         }
         server.shutdown();
-        try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), "UTF-8"))) {
+        try (Writer w = streamOut != null ? streamOut : openGolden(out)) {
             for (String l : tickLines) w.write(l + "\n");
             if (netherWorld || endWorld) {
                 File[] nregions = new File(netherWorld ? "world/DIM-1/region" : "world/DIM1/region").listFiles();

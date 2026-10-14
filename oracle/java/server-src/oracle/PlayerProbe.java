@@ -513,6 +513,7 @@ final class PlayerProbe {
         for (int i = 1; i <= n; i++) {
             tick[0] = i;
             if (gate) drainIo();
+            ServerProbe.flushLines(lines);
             if ((variant.equals("pickup") || variant.equals("place")) && i >= 85 && i <= 99) walkToDrop(world, p, conn, lines, i);
             if (variant.equals("place") && i == 100) {
                 // the dirt back on the block the player first stood on; then a click into the player's own position with an

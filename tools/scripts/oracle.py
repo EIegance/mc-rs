@@ -354,22 +354,38 @@ def capture_world(cp, out_dir, suite):
     work = BUILD / "worlds" / f"{suite}-{out_dir.name}"
     s.clear_dir(work)
     work.mkdir(parents=True, exist_ok=True)
-    props = {**SERVER_PROPERTIES, **{k: v for k, v in WORLDS[suite].items() if k not in ("mode", "boot", "heap", "uuid")}}
+    props = {**SERVER_PROPERTIES, **{k: v for k, v in WORLDS[suite].items() if k not in ("mode", "boot", "heap", "uuid", "stream", "gzip")}}
     (work / "server.properties").write_text("".join(f"{k}={v}" + chr(10) for k, v in props.items()), encoding="latin-1")
     out_dir.mkdir(parents=True, exist_ok=True)
-    golden = (out_dir / f"{suite}.golden").resolve()
+    # "gzip": the golden is gzip-framed (<suite>.golden.gz; mc_golden reads either)
+    golden = (out_dir / golden_name(suite)).resolve()
     mode = WORLDS[suite]["mode"].split() if "mode" in WORLDS[suite] else []
     # suites with "boot": the oracle's java.util.Random (entity Randoms in construction order, D69)
     boot = [f"-Xbootclasspath/p:{compile_boot()}"] if WORLDS[suite].get("boot") else []
     # suites with "uuid": also the oracle's java.util.UUID (counter-based randomUUID)
     if WORLDS[suite].get("uuid"):
         boot = [f"-Xbootclasspath/p:{compile_boot_uuid()}{os.pathsep}{compile_boot()}"]
-    # "heap": a larger maximum heap for long suites (the probe keeps every record in memory until the end)
+    # "heap": a larger maximum heap for long suites (without "stream" the probe keeps every record until the end)
     heap = WORLDS[suite].get("heap", "2G")
-    subprocess.run([str(s.JDK8 / "bin" / "java"), f"-Xmx{heap}", *boot, f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
+    # "stream": the probe writes each record as it is made instead of keeping them all (same bytes)
+    stream = ["-Doracle.stream=1"] if WORLDS[suite].get("stream") else []
+    subprocess.run([str(s.JDK8 / "bin" / "java"), f"-Xmx{heap}", *boot, *stream, f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
                     "oracle.ServerProbe", str(golden), *mode],
                    cwd=work, check=True, stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-    return hashlib.sha256(golden.read_bytes()).hexdigest()
+    return sha256_file(golden)
+
+
+def golden_name(suite):
+    return f"{suite}.golden.gz" if WORLDS[suite].get("gzip") else f"{suite}.golden"
+
+
+def sha256_file(p):
+    """The file's sha256, read in chunks (soak goldens are gigabytes)."""
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 22), b""):
+            h.update(b)
+    return h.hexdigest()
 
 
 def capture(cp, out_dir, suites):
@@ -413,12 +429,12 @@ def main(argv):
             futs = {(w, which): ex.submit(capture_world, scp, GOLDEN if which == 0 else BUILD / "rerun", w)
                     for w in todo for which in (0, 1)}
         for (w, which), f in futs.items():
-            (first if which == 0 else second)[f"{w}.golden"] = f.result()
+            (first if which == 0 else second)[golden_name(w)] = f.result()
     bad = [n for n in first if first[n] != second.get(n)]
     if bad:
         raise SystemExit(f"NON-DETERMINISTIC golden output: {bad}")
     manifest = GOLDEN / "MANIFEST.sha256"
-    every = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(GOLDEN.glob("*.golden"))}
+    every = {p.name: sha256_file(p) for p in sorted([*GOLDEN.glob("*.golden"), *GOLDEN.glob("*.golden.gz")])}
     manifest.write_text("".join(f"{h}  {n}\n" for n, h in every.items()))
     for n, h in first.items():
         log(f"{n}: {(GOLDEN / n).stat().st_size:>10} bytes  sha256 {h[:16]}...  deterministic")

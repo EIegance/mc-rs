@@ -29,8 +29,14 @@ pub fn start(file: &str) -> Run {
 }
 
 /// [`start`] for a world of another seed.
+#[allow(dead_code)]
 pub fn start_seeded(file: &str, seed: i64) -> Run {
-    let records = load(file);
+    start_records(load(file), seed)
+}
+
+/// [`start_seeded`] from records already read (a streamed golden's header, `mc_golden::TickStream::header`).
+#[allow(dead_code)]
+pub fn start_records(records: Vec<Record>, seed: i64) -> Run {
     let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
     let mut world = started.world;
     let generated = records.iter().find(|r| r.op == "worldrandom").expect("worldrandom").v(0).l();

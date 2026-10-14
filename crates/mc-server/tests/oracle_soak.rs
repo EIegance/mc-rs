@@ -1,28 +1,41 @@
-//! Differential test: a long natural-world soak (seed 3, 13000 ticks from dusk through the night into the next
-//! morning, animals and monsters spawning naturally, nothing pinned or shifted). A survival player standing still in a stone box; the spawner's chunk map uses the
-//! original's identity hashes (`spawnorder`, recorded after each tick, so the last tick is not run); a second player
-//! watches (joined at 40); both connections and every entity's state are compared with the original's
-//! (oracle/golden/worldsoak.golden, ScenarioSoak).
+//! Differential test: a long natural-world soak (seed 3, from dusk through the night and the next day, animals and
+//! monsters spawning naturally, nothing pinned or shifted). A survival player standing still in a stone box; the
+//! spawner's chunk map uses the original's identity hashes (`spawnorder`, recorded after each tick, so the last tick is
+//! not run); a second player watches (joined at 40); both connections and every entity's state are compared with the
+//! original's (oracle/golden/worldsoak.golden[.gz], ScenarioSoak), up to the suite's own length ("players N soak").
 //!
-//! The golden is long (hundreds of thousands of packets), so the records are bucketed per tick once and the packet
-//! histories are read behind a cursor; the shared helpers would rescan everything every tick.
+//! The golden is gigabytes, so it is read lazily tick by tick (`mc_golden::TickStream`): only the records the test
+//! uses are parsed, a tick's records are dropped once compared, and so are the packets already compared.
 
 mod common;
 use common::*;
-use mc_golden::Record;
+use mc_golden::{Record, TickStream};
 
-/// The records of one tick: the ones whose first value is the tick they belong to.
-fn by_tick(records: Vec<Record>, ticks: usize) -> Vec<Vec<Record>> {
-    let mut out: Vec<Vec<Record>> = (0..=ticks).map(|_| Vec::new()).collect();
-    for r in records {
-        if matches!(r.op.as_str(), "sent" | "sentx" | "sent2" | "sent2x" | "estate" | "wfill" | "tickstate" | "tickorder" | "spawnorder") {
-            let t = r.v(0).i();
-            if t >= 0 && (t as usize) < out.len() {
-                out[t as usize].push(r);
-            }
+/// The records bucketed by their tick (the first value).
+const TICK_OPS: &[&str] = &["sent", "sentx", "sent2", "sent2x", "estate", "wfill", "tickstate", "tickorder", "spawnorder"];
+/// The records applied as soon as they are read (the client packets are queued for their tick; the others are keyed by
+/// network id).
+const GLOBAL_OPS: &[&str] = &["clientpkt", "clientpkt2", "attrhash", "leaderuuid", "calendar"];
+
+/// A record of [`GLOBAL_OPS`] (or of the header): queues a client packet, or sets what the original's run recorded.
+fn apply_global(run: &mut Run, second: Option<usize>, clientpkt2: &mut Vec<Record>, r: Record) {
+    match r.op.as_str() {
+        "clientpkt" => run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec()),
+        "clientpkt2" => match second {
+            Some(i) => run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec()),
+            None => clientpkt2.push(r),
+        },
+        // the identity hashes of a living entity's attribute instances
+        "attrhash" => {
+            run.server.net().attr_hashes.insert(r.v(0).i(), (r.v(1).i(), r.v(2).i()));
         }
+        // the leader zombies' modifier UUIDs (the suite's counter-based UUID.randomUUID)
+        "leaderuuid" => {
+            run.server.world.leader_uuids.insert(r.v(1).i(), (r.v(2).l(), r.v(3).l()));
+        }
+        "calendar" => run.server.world.calendar = (r.v(0).i(), r.v(1).i()),
+        _ => {}
     }
-    out
 }
 
 fn order_of(bucket: &[Record], op: &str) -> std::collections::HashMap<(i32, i32), i32> {
@@ -62,41 +75,42 @@ fn dump_world_tick(run: &mut Run) {
     eprintln!("dump: the world's tick {}", if ok { "ran" } else { "panicked" });
 }
 
+
 #[test]
 fn soak_matches_oracle() {
-    let mut run = start("worldsoak.golden");
+    let mut golden = TickStream::new("worldsoak.golden", TICK_OPS, GLOBAL_OPS, 2);
+    let header = golden.header(1);
+    let mut run = start_records(header, 3);
     run.server.world.spawn_animals = true;
     run.server.world.spawn_monsters = true;
-    let cal = run.records.iter().find(|r| r.op == "calendar").expect("calendar").clone();
-    run.server.world.calendar = (cal.v(0).i(), cal.v(1).i());
-    for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
-        run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
+    let mut clientpkt2: Vec<Record> = Vec::new();
+    // (start has set the header's attribute hashes; setting them again changes nothing)
+    let globals: Vec<Record> = run.records.iter().filter(|r| GLOBAL_OPS.contains(&r.op.as_str())).cloned().collect();
+    for r in globals {
+        apply_global(&mut run, None, &mut clientpkt2, r);
     }
     compare(&mut run, 0, &[]);
-    let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
-    assert_eq!(run.records.iter().filter(|r| r.op == "spawnorder").count(), ticks - 1);
-    let clientpkt2: Vec<Record> = run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect();
-    // the leader zombies' modifier UUIDs (the suite's counter-based UUID.randomUUID)
-    for r in run.records.iter().filter(|r| r.op == "leaderuuid") {
-        run.server.world.leader_uuids.insert(r.v(1).i(), (r.v(2).l(), r.v(3).l()));
-    }
-    let buckets = by_tick(std::mem::take(&mut run.records), ticks);
+    run.records.clear();
     // the suite's own length ("players N soak"): the shared golden may be longer while a soak extension is in flight
     let suite_ticks = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../oracle/suites/worldsoak.json"))
         .ok()
         .and_then(|s| s.split("\"players ").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<usize>().ok()));
-    let limit = std::env::var("SOAK_TICKS").ok().and_then(|v| v.parse::<usize>().ok())
-        .or(suite_ticks)
-        .unwrap_or(ticks - 1)
-        .min(ticks - 1);
+    let limit = std::env::var("SOAK_TICKS").ok().and_then(|v| v.parse::<usize>().ok()).or(suite_ticks).unwrap_or(usize::MAX);
+    let dump = std::env::var("SOAK_DUMP").ok().and_then(|v| v.parse::<i32>().ok());
     let mut second: Option<(usize, u64)> = None;
     let mut total = 0usize;
     let mut entities = 0usize;
-    // the packets compared so far on each connection (the histories only grow)
-    let (mut pos1, mut pos2) = (0usize, 0usize);
+    let mut ran = 0usize;
     for k in 0..limit {
         let t = k as i32 + 1;
-        let bucket = &buckets[t as usize];
+        let bucket = golden.take(t);
+        // the file's last tick has no spawnorder (it is recorded before the next tick), so it is not run
+        if golden.seen() <= t {
+            break;
+        }
+        for r in golden.globals() {
+            apply_global(&mut run, second.map(|s| s.0), &mut clientpkt2, r);
+        }
         if t == 1 {
             // setTimeOfDay(12000) and difficulty 2 before the first tick
             run.server.world.day_time = 12000;
@@ -105,7 +119,7 @@ fn soak_matches_oracle() {
         if t == 40 {
             let i = run.server.login_at("probe2", t);
             let eid = run.server.net().players[i].eid;
-            for r in &clientpkt2 {
+            for r in std::mem::take(&mut clientpkt2) {
                 run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
             }
             second = Some((i, eid));
@@ -120,9 +134,9 @@ fn soak_matches_oracle() {
                 }
             }
         }
-        run.server.world.spawn_identity_override = Some(order_of(bucket, "spawnorder"));
-        run.server.world.identity_override = Some(order_of(bucket, "tickorder"));
-        if std::env::var("SOAK_DUMP").ok().and_then(|v| v.parse::<i32>().ok()) == Some(t) {
+        run.server.world.spawn_identity_override = Some(order_of(&bucket, "spawnorder"));
+        run.server.world.identity_override = Some(order_of(&bucket, "tickorder"));
+        if dump == Some(t) {
             dump_world_tick(&mut run);
             return;
         }
@@ -135,18 +149,21 @@ fn soak_matches_oracle() {
         assert_eq!(run.server.world.random.internal_seed(), s.v(2).l(), "tick {t}: World.random");
         assert_eq!(run.server.world.scheduled_ticks().count() as i32, s.v(3).i(), "tick {t}: pending scheduled ticks");
         assert_eq!(run.server.world.random_tick_lcg, s.v(4).i(), "tick {t}: randomTickLCG");
-        entities = compare_estates(bucket, &run.server.world, t);
+        entities = compare_estates(&bucket, &run.server.world, t);
         let conn = run.conn;
         let net = run.server.net();
-        let sent = &net.players.iter().chain(net.departed.iter()).find(|p| p.conn == conn).expect("the first player").sent;
-        compare_sent(bucket, &sent[pos1..], t, "sent", &[]);
-        pos1 = sent.len();
+        // the packets of this tick are compared and dropped (the histories would otherwise hold the whole soak)
+        let p1 = net.players.iter_mut().chain(net.departed.iter_mut()).find(|p| p.conn == conn).expect("the first player");
+        compare_sent(&bucket, &p1.sent, t, "sent", &[]);
+        p1.sent.clear();
         if let Some((_, eid)) = second {
-            let sent2 = &net.players.iter().chain(net.departed.iter()).find(|p| p.eid == eid).expect("the second player").sent;
-            compare_sent(bucket, &sent2[pos2..], t, "sent2", &[]);
-            pos2 = sent2.len();
+            let p2 = net.players.iter_mut().chain(net.departed.iter_mut()).find(|p| p.eid == eid).expect("the second player");
+            compare_sent(&bucket, &p2.sent, t, "sent2", &[]);
+            p2.sent.clear();
         }
-        total += want_for(bucket, t).len() + want_for_tag(bucket, t, "sent2").len();
+        total += want_for(&bucket, t).len() + want_for_tag(&bucket, t, "sent2").len();
+        ran = k + 1;
     }
-    eprintln!("soak: {total} packets in {limit} ticks identical, {entities} entities at the end");
+    assert!(ran > 0, "no tick of the soak was compared");
+    eprintln!("soak: {total} packets in {ran} ticks identical, {entities} entities at the end");
 }

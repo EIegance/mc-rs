@@ -1484,6 +1484,10 @@ dependencies = [
 [[package]]
 name = "mc-golden"
 version = "0.1.0"
+dependencies = [
+ "flate2",
+ "libz-sys",
+]
 
 [[package]]
 name = "mc-jvm"
