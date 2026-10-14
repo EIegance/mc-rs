@@ -2,6 +2,7 @@
 //! `fill` records are set at tick 2, `give` / `food` / `armor` at their ticks, the recorded client packets are queued,
 //! and every tick's packets and entity states are compared with the original's (the second player joins at 40).
 
+mod boatfall;
 mod carts;
 mod combat;
 
@@ -195,6 +196,7 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
         }
         carts::apply(&mut run, t);
         combat::apply(&mut run, t);
+        boatfall::apply(&mut run, t);
         // the time of day the scenario sets (`wtime i:tick l:time`) and the mobs it adds with worn pieces (D194: `mobeq i:tick
         // i:kind d:x d:y d:z f:yaw i:n (i:slot i:id i:damage i:ench i:level){n}`, ench -1: none; not initialized)
         for r in run.records.iter().filter(|r| r.op == "wtime" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
