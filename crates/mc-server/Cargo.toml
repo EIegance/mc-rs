@@ -15,3 +15,12 @@ rand = "0.8"
 
 [dev-dependencies]
 mc-golden = { path = "../mc-golden" }
+
+[features]
+# The performance probe (docs/PERF.md); off by default, nothing in the port depends on it.
+perf-probe = []
+
+[[example]]
+name = "perf_probe"
+path = "examples/perf_probe/main.rs"
+required-features = ["perf-probe"]

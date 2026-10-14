@@ -1,0 +1,444 @@
+//! Performance probe (docs/PERF.md): drives the port in-process through the workloads of a live `mc_serve` and
+//! reports the main thread's CPU time per phase, with an optional sampling profile (`--profile`, Windows x64).
+//! Built only with the feature `perf-probe`:
+//!   cargo run --release -p mc-server --features perf-probe --example perf_probe -- [--profile] [--out DIR] [phases]
+//! Phases: gen (spawn area of a new world), fly (a creative player flies 3 blocks a tick through new terrain, chunks
+//! unload to region files), back (the same flight again over the saved chunks), busy (night, monsters, animals, 16
+//! repeater clocks around a standing player), save (save-all of the worlds). Nothing here changes the port; the
+//! packets a client would get are encrypted with AES/CFB8 as `netio` does and then dropped.
+
+mod sampler;
+
+use mc_core::biome_layer::WorldGeneratorType;
+use mc_core::entity::Entity;
+use mc_core::world::storage::RegionStorage;
+use mc_net::Packet;
+use mc_server::Server;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentThread() -> *mut std::ffi::c_void;
+    fn QueryThreadCycleTime(h: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
+}
+
+static TSC_HZ: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+
+/// The calling thread's CPU time in seconds: its cycle count (`QueryThreadCycleTime`, TSC ticks while it runs, so
+/// waiting for a core on a loaded machine does not count; GetThreadTimes has a 15.6 ms granularity) over the TSC rate.
+fn cpu() -> f64 {
+    let hz = *TSC_HZ.get_or_init(|| {
+        let t = std::time::Instant::now();
+        let a = unsafe { core::arch::x86_64::_rdtsc() };
+        while t.elapsed().as_millis() < 200 {}
+        let b = unsafe { core::arch::x86_64::_rdtsc() };
+        (b - a) as f64 / t.elapsed().as_secs_f64()
+    });
+    let mut c = 0u64;
+    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut c) };
+    c as f64 / hz
+}
+
+struct Phase {
+    name: &'static str,
+    cpu: f64,
+    wall: f64,
+    ticks: u32,
+    tick_cpu: Vec<f64>,
+    notes: Vec<String>,
+}
+
+struct Timer {
+    cpu: f64,
+    wall: std::time::Instant,
+}
+impl Timer {
+    fn start() -> Self {
+        Self { cpu: cpu(), wall: std::time::Instant::now() }
+    }
+    fn stop(&self) -> (f64, f64) {
+        (cpu() - self.cpu, self.wall.elapsed().as_secs_f64())
+    }
+}
+
+/// AES/CFB8 as `netio::Cfb8` (one AES block per byte).
+struct Cfb8 {
+    cipher: aes::Aes128,
+    iv: [u8; 16],
+}
+impl Cfb8 {
+    fn new(key: &[u8; 16]) -> Self {
+        use aes::cipher::{generic_array::GenericArray, KeyInit};
+        Self { cipher: aes::Aes128::new(GenericArray::from_slice(key)), iv: *key }
+    }
+    fn encrypt(&mut self, data: &mut [u8]) {
+        use aes::cipher::{generic_array::GenericArray, BlockEncrypt};
+        for b in data {
+            let mut blk = GenericArray::clone_from_slice(&self.iv);
+            self.cipher.encrypt_block(&mut blk);
+            *b ^= blk[0];
+            self.iv.copy_within(1.., 0);
+            self.iv[15] = *b;
+        }
+    }
+}
+
+struct Net {
+    cipher: Cfb8,
+    bytes: u64,
+    enc_cpu: f64,
+}
+
+impl Net {
+    /// What `Listener::poll` does with a player's outbox: frame (already framed: id + body), encrypt, write.
+    fn drain(&mut self, server: &mut Server) {
+        let t = cpu();
+        for p in server.net().players.iter_mut() {
+            let mut out = std::mem::take(&mut p.outbox);
+            self.bytes += out.len() as u64;
+            self.cipher.encrypt(&mut out);
+            std::hint::black_box(&out);
+        }
+        self.enc_cpu += cpu() - t;
+    }
+}
+
+fn set_phase(p: u32) {
+    sampler::PHASE.store(p, Ordering::Relaxed);
+}
+
+fn move_packet(x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool) -> Vec<u8> {
+    let pk = mc_net::packets_gen::PlayerMovePositionAndAngles { x, minY: y, z, y: y + 1.62, yaw, pitch, onGround: on_ground, hasPos: true, hasAngles: true };
+    let mut o = mc_net::Out::new();
+    pk.write(&mut o).unwrap();
+    let mut v = vec![pk.id()];
+    v.extend_from_slice(&o.buf);
+    v
+}
+
+fn player_pos(server: &Server, eid: u64) -> (f64, f64, f64, f32, f32) {
+    match &server.world.entity_map[&eid] {
+        Entity::Player(p) => (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch),
+        _ => unreachable!(),
+    }
+}
+
+fn new_server(seed: i64, dir: &std::path::Path) -> (Server, (i32, i32, i32)) {
+    let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
+    let mut world = started.world;
+    world.seed_unpinned(12345);
+    world.storage = Some(RegionStorage::new(dir));
+    world.random_tick_lcg = 7;
+    world.init_weather_and_darkness();
+    let mut server = Server::new(world, 10, 20, 16);
+    server.net().net_mode = true;
+    (server, started.spawn)
+}
+
+/// A creative player at spawn flies `ticks` ticks at `speed` blocks a tick along +x (40 blocks up), as the fly probe.
+fn fly(server: &mut Server, idx: usize, net: &mut Net, ticks: u32, speed: f64, ph: &mut Phase) {
+    let eid = server.net().players[idx].eid;
+    let (x0, y0, z0, yaw, pitch) = player_pos(server, eid);
+    let start_tick = server.net().ticks;
+    // the client answers the login teleport first
+    server.queue_incoming(idx, start_tick + 1, move_packet(x0, y0, z0, yaw, pitch, true));
+    let alt = y0 + 40.0;
+    for t in 1..=ticks {
+        let x = x0 + speed * t as f64;
+        let y = alt + if t % 10 == 0 { -1.0 } else if t % 10 == 5 { 1.0 } else { 0.0 };
+        server.queue_incoming(idx, start_tick + 1 + t as i32, move_packet(x, y, z0, ((t * 7) % 360) as f32 - 180.0, ((t * 3) % 90) as f32 - 45.0, false));
+    }
+    for _ in 0..=ticks {
+        let c = cpu();
+        server.tick();
+        net.drain(server);
+        ph.tick_cpu.push(cpu() - c);
+        ph.ticks += 1;
+    }
+    // the client's pending chunks, if it kept flying would still arrive: let the queue drain a little
+    let pending = server.net().players[idx].pending_chunks.len();
+    ph.notes.push(format!("pending chunks at the end {pending}, loaded chunks {}", server.world.loaded_chunk_count()));
+}
+
+/// 16 repeater clocks (4 repeaters at delay 4 and 4 dust corners on stone, one repeater starting powered) on a
+/// platform 20 blocks above the spawn.
+fn build_clocks(server: &mut Server, spawn: (i32, i32, i32)) {
+    let t = server.net().ticks + 1;
+    server.world_edit_at(t, |w| {
+        let y = spawn.1 + 20;
+        for k in 0..16 {
+            let ox = spawn.0 - 16 + (k % 4) * 8;
+            let oz = spawn.2 - 16 + (k / 4) * 8;
+            for dx in 0..3 {
+                for dz in 0..3 {
+                    w.set_block_with_metadata(ox + dx, y - 1, oz + dz, 1, 0, 3);
+                }
+            }
+            // clockwise: top row +x (dir 1), right side +z (2), bottom -x (3), left -z (0); delay 4 = bits 12
+            for (dx, dz) in [(0, 0), (2, 0), (2, 2), (0, 2)] {
+                w.set_block_with_metadata(ox + dx, y, oz + dz, 55, 0, 3);
+            }
+            w.set_block_with_metadata(ox + 2, y, oz + 1, 93, 2 | 12, 3);
+            w.set_block_with_metadata(ox + 1, y, oz + 2, 93, 3 | 12, 3);
+            w.set_block_with_metadata(ox, y, oz + 1, 93, 12, 3);
+            w.set_block_with_metadata(ox + 1, y, oz, 94, 1 | 12, 3);
+        }
+    });
+}
+
+fn report_phase(p: &Phase) {
+    let mut v = p.tick_cpu.clone();
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let q = |f: f64| if v.is_empty() { 0.0 } else { v[((v.len() - 1) as f64 * f) as usize] * 1000.0 };
+    println!(
+        "phase {:<6} cpu {:8.3} s  wall {:8.3} s  ticks {:5}  tick cpu ms: median {:7.3} p90 {:7.3} p99 {:7.3} max {:7.3}",
+        p.name,
+        p.cpu,
+        p.wall,
+        p.ticks,
+        q(0.5),
+        q(0.9),
+        q(0.99),
+        q(1.0)
+    );
+    for n in &p.notes {
+        println!("       {n}");
+    }
+}
+
+fn main() {
+    // (as mc_serve: generation recurses deeply)
+    std::thread::Builder::new().stack_size(256 << 20).spawn(run).unwrap().join().unwrap();
+}
+
+fn run() {
+    let mut profile = false;
+    let mut out = PathBuf::from("perf-out");
+    let mut phases: Vec<String> = Vec::new();
+    let mut seed = 3i64;
+    let mut fly_ticks = 400u32;
+    let mut busy_ticks = 1200u32;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--profile" => profile = true,
+            "--out" => out = PathBuf::from(args.next().unwrap()),
+            "--seed" => seed = args.next().unwrap().parse().unwrap(),
+            "--fly" => fly_ticks = args.next().unwrap().parse().unwrap(),
+            "--busy" => busy_ticks = args.next().unwrap().parse().unwrap(),
+            p => phases.push(p.to_string()),
+        }
+    }
+    if phases.is_empty() {
+        phases = ["fly", "back", "save", "busy", "savebusy"].iter().map(|s| s.to_string()).collect();
+    }
+    cpu();
+    println!("TSC {:.4} GHz", TSC_HZ.get().unwrap() / 1e9);
+    std::fs::create_dir_all(&out).unwrap();
+    let world_dir = out.join("world");
+    let _ = std::fs::remove_dir_all(&world_dir);
+    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy"];
+    let sampler = profile.then(|| sampler::Sampler::start(1000));
+    let mut results: Vec<Phase> = Vec::new();
+    let mut net = Net { cipher: Cfb8::new(&[7; 16]), bytes: 0, enc_cpu: 0.0 };
+
+    // gen: MinecraftServer.prepareWorlds of a new world (the spawn search + 625 chunks)
+    set_phase(1);
+    let t = Timer::start();
+    let (mut server, spawn) = new_server(seed, &world_dir);
+    let (c, w) = t.stop();
+    set_phase(0);
+    let n = server.world.loaded_chunk_count();
+    results.push(Phase { name: "gen", cpu: c, wall: w, ticks: 0, tick_cpu: vec![], notes: vec![format!("{n} chunks loaded, {:.3} ms cpu per chunk", c * 1000.0 / n as f64)] });
+
+    let idx = server.login("perf");
+    let eid = server.net().players[idx].eid;
+    if let Some(Entity::Player(p)) = server.world.entity_map.get_mut(&eid) {
+        p.abilities.creative_mode = true;
+        p.abilities.allow_flying = true;
+        p.abilities.flying = true;
+        p.abilities.invulnerable = true;
+    }
+    net.drain(&mut server);
+    for ph in phases.iter().filter(|p| *p != "gen") {
+        let id = names.iter().position(|n| n == ph).expect("a phase name") as u32;
+        let t = Timer::start();
+        let b0 = net.bytes;
+        let e0 = net.enc_cpu;
+        let mut p = Phase { name: names[id as usize], cpu: 0.0, wall: 0.0, ticks: 0, tick_cpu: vec![], notes: vec![] };
+        set_phase(id);
+        match ph.as_str() {
+            "fly" | "back" => {
+                if ph == "back" {
+                    // back to the spawn (the chunks on the way were unloaded to the region files)
+                    let (x, y, z) = (spawn.0 as f64 + 0.5, spawn.1 as f64 + 2.0, spawn.2 as f64 + 0.5);
+                    let tk = server.net().ticks + 1;
+                    server.teleport_player_at(idx, tk, x, y, z, 0.0, 0.0);
+                    for _ in 0..60 {
+                        server.tick();
+                        net.drain(&mut server);
+                    }
+                    let tk = server.net().ticks + 1;
+                    server.teleport_player_at(idx, tk, x, y, z, 0.0, 0.0);
+                }
+                let gen0 = server.world.loaded_chunk_count();
+                fly(&mut server, idx, &mut net, fly_ticks, 3.0, &mut p);
+                p.notes.push(format!("loaded chunks before {gen0}"));
+            }
+            "busy" => {
+                let (x, y, z) = (spawn.0 as f64 + 0.5, spawn.1 as f64 + 2.0, spawn.2 as f64 + 0.5);
+                let tk = server.net().ticks + 1;
+                server.teleport_player_at(idx, tk, x, y, z, 0.0, 0.0);
+                if let Some(Entity::Player(pl)) = server.world.entity_map.get_mut(&eid) {
+                    pl.abilities.creative_mode = false;
+                    pl.abilities.invulnerable = true;
+                }
+                server.world.day_time = 13800;
+                server.world.difficulty = 2;
+                server.world.spawn_animals = true;
+                server.world.spawn_monsters = true;
+                build_clocks(&mut server, spawn);
+                let (px, py, pz, yaw, pitch) = player_pos(&server, eid);
+                let start = server.net().ticks;
+                for t in 1..=busy_ticks as i32 {
+                    // the client stands still: a position packet each tick
+                    server.queue_incoming(idx, start + t, move_packet(px, py, pz, yaw, pitch, true));
+                }
+                for k in 0..busy_ticks {
+                    let c = cpu();
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.tick()));
+                    if let Err(e) = r {
+                        let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                        p.notes.push(format!("stopped at busy tick {k}: {msg}"));
+                        break;
+                    }
+                    net.drain(&mut server);
+                    p.tick_cpu.push(cpu() - c);
+                    p.ticks += 1;
+                }
+                p.notes.push(format!("entities at the end {}, loaded chunks {}", server.world.entity_map.len(), server.world.loaded_chunk_count()));
+                let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+                for e in server.world.entity_map.values() {
+                    *kinds.entry(kind(e)).or_default() += 1;
+                }
+                p.notes.push(format!("kinds {kinds:?}"));
+            }
+            "save" | "savebusy" => {
+                let n = server.world.loaded_chunk_count();
+                server.world.save_all_chunks().unwrap();
+                p.notes.push(format!("{n} chunks saved"));
+            }
+            other => panic!("unknown phase {other}"),
+        }
+        set_phase(0);
+        let (c, w) = t.stop();
+        p.cpu = c;
+        p.wall = w;
+        let bytes = net.bytes - b0;
+        if bytes > 0 {
+            p.notes.push(format!("{:.1} MB to the client, CFB8 encryption {:.3} s cpu", bytes as f64 / 1e6, net.enc_cpu - e0));
+        }
+        p.notes.push(format!(
+            "pending block ticks {}, entities {}, chunks unloaded so far {}",
+            server.world.scheduled_ticks().count(),
+            server.world.entity_map.len(),
+            server.world.chunks_unloaded_total
+        ));
+        results.push(p);
+    }
+    println!("perf_probe seed {seed} fly {fly_ticks} busy {busy_ticks}");
+    for p in &results {
+        report_phase(p);
+    }
+    if let Some(s) = sampler {
+        let samples = s.finish();
+        write_profile(&samples, &names, &out);
+    }
+}
+
+/// Per phase: the self (leaf) and total (inclusive) share of each function, and collapsed stacks for a flame graph.
+fn write_profile(s: &sampler::Samples, names: &[&str], out: &std::path::Path) {
+    let mut syms = sampler::Symbols::new();
+    let mut offset = 0usize;
+    // phase -> (stack string -> weight)
+    let mut collapsed: BTreeMap<u32, BTreeMap<String, u64>> = BTreeMap::new();
+    let mut selfw: BTreeMap<u32, BTreeMap<String, u64>> = BTreeMap::new();
+    let mut total: BTreeMap<u32, BTreeMap<String, u64>> = BTreeMap::new();
+    let mut leaf_lines: BTreeMap<u32, BTreeMap<String, u64>> = BTreeMap::new();
+    let mut phase_w: BTreeMap<u32, u64> = BTreeMap::new();
+    for &(phase, w, n) in &s.head {
+        let frames = &s.frames[offset..offset + n as usize];
+        offset += n as usize;
+        let mut names_stack: Vec<String> = Vec::new();
+        for (i, &a) in frames.iter().enumerate() {
+            for f in syms.resolve(a, i > 0) {
+                names_stack.push(f.clone());
+            }
+        }
+        // only the frames below main (and std's runtime) are interesting
+        if let Some(p) = names_stack.iter().position(|f| f.ends_with("perf_probe::main")) {
+            names_stack.truncate(p + 1);
+        }
+        *phase_w.entry(phase).or_default() += w;
+        if let Some(leaf) = names_stack.first() {
+            *selfw.entry(phase).or_default().entry(leaf.clone()).or_default() += w;
+            if let Some(l) = sampler::line_of(frames[0]) {
+                *leaf_lines.entry(phase).or_default().entry(format!("{leaf} @ {l}")).or_default() += w;
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for f in &names_stack {
+            if seen.insert(f.as_str()) {
+                *total.entry(phase).or_default().entry(f.clone()).or_default() += w;
+            }
+        }
+        let st: Vec<&str> = names_stack.iter().rev().map(|s| s.as_str()).collect();
+        *collapsed.entry(phase).or_default().entry(st.join(";")).or_default() += w;
+    }
+    let mut report = String::new();
+    for (phase, pw) in &phase_w {
+        let name = names.get(*phase as usize).copied().unwrap_or("?");
+        report.push_str(&format!("\n=== phase {name}: {} samples-weight {:.3} Gcycles\n", s.head.iter().filter(|h| h.0 == *phase).count(), *pw as f64 / 1e9));
+        let top = |m: &BTreeMap<String, u64>, k: usize, r: &mut String| {
+            let mut v: Vec<_> = m.iter().collect();
+            v.sort_by(|a, b| b.1.cmp(a.1));
+            for (f, w) in v.into_iter().take(k) {
+                r.push_str(&format!("  {:6.2}%  {}\n", *w as f64 * 100.0 / *pw as f64, shorten(f)));
+            }
+        };
+        report.push_str("-- self\n");
+        top(&selfw[phase], 45, &mut report);
+        report.push_str("-- total (inclusive)\n");
+        top(&total[phase], 90, &mut report);
+        report.push_str("-- hottest leaf lines\n");
+        if let Some(m) = leaf_lines.get(phase) {
+            top(m, 30, &mut report);
+        }
+        let mut f = String::new();
+        for (st, w) in &collapsed[phase] {
+            f.push_str(&format!("{st} {w}\n"));
+        }
+        std::fs::write(out.join(format!("stacks-{name}.txt")), f).unwrap();
+    }
+    std::fs::write(out.join("profile.txt"), &report).unwrap();
+    println!("profile: {} samples, written to {}", s.head.len(), out.join("profile.txt").display());
+}
+
+fn kind(e: &Entity) -> String {
+    match e {
+        Entity::PathMob(m) => format!("{:?}", m.kind),
+        Entity::Item(_) => "Item".into(),
+        Entity::Player(_) => "Player".into(),
+        Entity::Bat(_) => "Bat".into(),
+        Entity::XpOrb(_) => "XpOrb".into(),
+        Entity::Arrow(_) => "Arrow".into(),
+        _ => "other".into(),
+    }
+}
+
+fn shorten(f: &str) -> String {
+    let s: String = f.chars().take(160).collect();
+    s
+}

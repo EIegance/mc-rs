@@ -8,6 +8,13 @@ use crate::region::{MemFile, RegionFile};
 use mc_jvm::JString;
 use std::path::PathBuf;
 
+/// The pending ticks each chunk's save writes, by chunk position, in the ordered set's order ([`World::tick_index`]).
+pub(super) type TickIndex = HashMap<(i32, i32), Vec<crate::chunk::TickEntry>>;
+/// Ticks with |x| or |z| below this cannot make `x + 2` wrap.
+const TICK_INDEX_BLOCK_LIMIT: i32 = 1 << 30;
+/// Chunks with |cx| and |cz| below this have `cx * 16 - 2 .. cx * 16 + 16` without wrapping.
+const TICK_INDEX_CHUNK_LIMIT: i32 = 1 << 26;
+
 /// The region files of one dimension's directory.
 pub struct RegionStorage {
     pub dir: PathBuf,
@@ -83,9 +90,50 @@ impl World {
         Some(level)
     }
 
-    /// The chunk and its entities as the chunk storage writes them (`{Level: {..., Entities: [...]}}`).
-    pub(super) fn chunk_root(&self, cx: i32, cz: i32, entities: &[NbtCompound]) -> NbtCompound {
-        let ticks: Vec<crate::chunk::TickEntry> = self.scheduled_ticks().copied().collect();
+    /// The pending ticks [`Chunk::write_nbt`] writes for chunk (cx, cz) - x in `[cx*16 - 2, cx*16 + 16)`, the same for
+    /// z, with its wrapping arithmetic - in the order of the world's ordered set: the same subsequence `write_nbt`
+    /// would pick from all of them (it filters again and keeps every one), without copying the whole set per chunk.
+    /// With an index ([`World::tick_index`]) and a chunk where no arithmetic wraps, the index's bucket.
+    pub(super) fn chunk_ticks(&self, cx: i32, cz: i32, index: Option<&TickIndex>) -> Vec<crate::chunk::TickEntry> {
+        if let Some(ix) = index {
+            if cx.abs() < TICK_INDEX_CHUNK_LIMIT && cz.abs() < TICK_INDEX_CHUNK_LIMIT {
+                return ix.get(&(cx, cz)).cloned().unwrap_or_default();
+            }
+        }
+        let x0 = (cx << 4).wrapping_sub(2);
+        let x1 = x0.wrapping_add(16 + 2);
+        let z0 = (cz << 4).wrapping_sub(2);
+        let z1 = z0.wrapping_add(16 + 2);
+        self.scheduled_ticks().filter(|t| t.x >= x0 && t.x < x1 && t.z >= z0 && t.z < z1).copied().collect()
+    }
+
+    /// The pending ticks by the chunks whose saves write them (see [`World::chunk_ticks`]), in one pass over the ordered
+    /// set: a tick at x belongs to chunks x >> 4 ..= (x + 2) >> 4 (and the same for z). None when a tick is so far out
+    /// that `x + 2` could wrap (then every chunk filters the whole set). Valid until the tick set changes.
+    pub(super) fn tick_index(&self) -> Option<TickIndex> {
+        let mut ix: TickIndex = HashMap::new();
+        for t in self.scheduled_ticks() {
+            if t.x.abs() >= TICK_INDEX_BLOCK_LIMIT || t.z.abs() >= TICK_INDEX_BLOCK_LIMIT {
+                return None;
+            }
+            for cx in (t.x >> 4)..=((t.x + 2) >> 4) {
+                for cz in (t.z >> 4)..=((t.z + 2) >> 4) {
+                    ix.entry((cx, cz)).or_default().push(*t);
+                }
+            }
+        }
+        Some(ix)
+    }
+
+    /// A fingerprint of the tick set, to check that it did not change while an index of it was in use.
+    pub(super) fn tick_set_stamp(&self) -> (usize, u64) {
+        (self.ticks.len(), self.next_tick_id)
+    }
+
+    /// The chunk and its entities as the chunk storage writes them (`{Level: {..., Entities: [...]}}`); its pending
+    /// ticks from an index of the current tick set when one is given.
+    pub(super) fn chunk_root_indexed(&self, cx: i32, cz: i32, entities: &[NbtCompound], index: Option<&TickIndex>) -> NbtCompound {
+        let ticks = self.chunk_ticks(cx, cz, index);
         let mut level = self.chunks[&(cx, cz)].write_nbt(self.time, self.has_sky_light, &ticks);
         let mut list = NbtList::new();
         for e in entities {
@@ -128,11 +176,15 @@ impl World {
         }
         let mut keys: Vec<(i32, i32)> = self.chunks.keys().copied().collect();
         keys.sort();
+        // (nothing below changes the pending ticks: one index serves every chunk)
+        let index = self.tick_index();
+        let stamp = self.tick_set_stamp();
         for (cx, cz) in keys {
             let ents = self.chunk_entities_nbt(cx, cz);
-            let root = self.chunk_root(cx, cz, &ents);
+            let root = self.chunk_root_indexed(cx, cz, &ents, index.as_ref());
             self.storage.as_mut().unwrap().write(cx, cz, &root);
         }
+        debug_assert_eq!(stamp, self.tick_set_stamp(), "the pending ticks changed while saving");
         self.storage.as_mut().unwrap().flush()
     }
 
@@ -405,5 +457,60 @@ mod tests {
         let back = RegionStorage::new(&dir).read(0, 0).expect("the chunk is saved");
         assert!(list_of(&back, "Entities").is_empty(), "the chunk holds no player");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tick_index_picks_what_write_nbt_picks() {
+        // ticks around chunk borders (both signs, the -2 / +16 margins) and far out (the wrapping fallbacks): every
+        // chunk's save from the index (and from the per-chunk filter) equals the save from the whole ordered set
+        let mut w = World::new(true);
+        let chunks: Vec<(i32, i32)> =
+            (-3..=3).flat_map(|x| (-3..=3).map(move |z| (x, z))).chain([((1 << 26) + 5, 0), (-(1 << 27), 3), (0, i32::MAX >> 4)]).collect();
+        for &(cx, cz) in &chunks {
+            w.insert_chunk(Chunk::empty(cx, cz));
+        }
+        let rnd = mc_jvm::JavaRandom::new(42);
+        let add = |w: &mut World, x: i32, z: i32| {
+            let t = crate::chunk::TickEntry {
+                block: 8 + rnd.next_int_bounded(4),
+                x,
+                y: rnd.next_int_bounded(256),
+                z,
+                time: rnd.next_int_bounded(50) as i64,
+                priority: rnd.next_int_bounded(3) - 1,
+            };
+            w.restore_scheduled_tick(t);
+        };
+        for _ in 0..3000 {
+            add(&mut w, rnd.next_int_bounded(120) - 60, rnd.next_int_bounded(120) - 60);
+        }
+        for x in [-50, -49, -48, -47, -34, -33, -32, -31, -18, -17, -16, -15, -2, -1, 0, 1, 14, 15, 16, 17, 18, 30, 31, 32, 33, 34, 46, 47, 48, 49, 50] {
+            add(&mut w, x, x);
+            add(&mut w, x, -x);
+            add(&mut w, x, 7);
+        }
+        let all: Vec<crate::chunk::TickEntry> = w.scheduled_ticks().copied().collect();
+        let check = |w: &World, index: Option<&TickIndex>| {
+            for &(cx, cz) in &chunks {
+                let want = bytes(&w.chunks[&(cx, cz)].write_nbt(w.time, true, &all));
+                let ticks = w.chunk_ticks(cx, cz, index);
+                assert_eq!(bytes(&w.chunks[&(cx, cz)].write_nbt(w.time, true, &ticks)), want, "chunk {cx},{cz}");
+                assert_eq!(bytes(&w.chunk_root_indexed(cx, cz, &[], index)), bytes(&w.chunk_root_indexed(cx, cz, &[], None)), "chunk {cx},{cz}");
+            }
+        };
+        let index = w.tick_index().expect("no tick is far out");
+        assert!(index.values().map(|v| v.len()).sum::<usize>() > all.len(), "border ticks belong to several chunks");
+        check(&w, Some(&index));
+        check(&w, None);
+        // ticks far out: no index; the far chunks' wrapping selection still matches
+        add(&mut w, i32::MAX - 1, 5);
+        add(&mut w, i32::MIN + 3, 20);
+        add(&mut w, 7, i32::MAX - 3);
+        assert!(w.tick_index().is_none());
+        let all: Vec<crate::chunk::TickEntry> = w.scheduled_ticks().copied().collect();
+        for &(cx, cz) in &chunks {
+            let want = bytes(&w.chunks[&(cx, cz)].write_nbt(w.time, true, &all));
+            assert_eq!(bytes(&w.chunks[&(cx, cz)].write_nbt(w.time, true, &w.chunk_ticks(cx, cz, None))), want, "chunk {cx},{cz}");
+        }
     }
 }

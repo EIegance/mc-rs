@@ -41,16 +41,24 @@ impl World {
 
     /// `ServerChunkCache.tick()`: up to 100 queued chunks are unloaded and saved.
     pub(super) fn chunk_cache_tick(&mut self) {
+        // (an empty queue stays empty: the remaining iterations would do nothing)
+        if self.chunks_to_unload.is_empty() {
+            return;
+        }
+        // unloading changes no pending tick: with several chunks to save, one index of the ticks serves them all
+        let index = if self.chunks_to_unload.len() >= 4 { self.tick_index() } else { None };
+        let stamp = self.tick_set_stamp();
         for _ in 0..100 {
-            let Some(&key) = self.chunks_to_unload.keys().next() else { continue };
+            let Some(&key) = self.chunks_to_unload.keys().next() else { break };
             let (cx, cz) = (key as i32, (key >> 32) as i32);
-            self.unload_chunk_now(cx, cz);
+            self.unload_chunk_now(cx, cz, index.as_ref());
             self.chunks_to_unload.remove(&key);
         }
+        debug_assert_eq!(stamp, self.tick_set_stamp(), "the pending ticks changed while unloading");
     }
 
     /// `WorldChunk.unload()` + `saveChunk` + `saveEntities`, then the chunk leaves the cache.
-    fn unload_chunk_now(&mut self, cx: i32, cz: i32) {
+    fn unload_chunk_now(&mut self, cx: i32, cz: i32, index: Option<&super::storage::TickIndex>) {
         // WorldChunk.unload(): its entities are queued for removal (at the next tickEntities); saveEntities writes them
         // (section by section, in list order)
         let mut ids: Vec<u64> = Vec::new();
@@ -67,7 +75,7 @@ impl World {
                 }
             }
         }
-        let root = self.storage.is_some().then(|| self.chunk_root(cx, cz, &saved));
+        let root = self.storage.is_some().then(|| self.chunk_root_indexed(cx, cz, &saved, index));
         if root.is_none() {
             self.saved_entities.insert((cx, cz), saved);
         }
@@ -81,7 +89,7 @@ impl World {
             // (a world directory: written to its region file)
             self.storage.as_mut().unwrap().write(cx, cz, &root);
         } else {
-            let ticks: Vec<crate::chunk::TickEntry> = self.scheduled_ticks().copied().collect();
+            let ticks = self.chunk_ticks(cx, cz, index);
             let level = self.chunks[&(cx, cz)].write_nbt(self.time, self.has_sky_light, &ticks);
             self.saved_chunks.insert((cx, cz), level);
         }

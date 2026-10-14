@@ -300,13 +300,8 @@ impl<V, K: JavaKey> JavaHashMap<V, K> {
     }
 
     /// Iteration in Java order: buckets ascending; within a bucket its `next` chain.
-    pub fn iter(&self) -> Box<dyn Iterator<Item = (&K, &V)> + '_> {
-        Box::new(self.table.iter().flat_map(|b| -> Box<dyn Iterator<Item = (&K, &V)> + '_> {
-            match b {
-                Bin::List(l) => Box::new(l.iter().map(|n| (&n.key, &n.value))),
-                Bin::Tree(t) => Box::new(t.chain().map(move |i| (&t.nodes[i].key, t.nodes[i].value.as_ref().expect("live node")))),
-            }
-        }))
+    pub fn iter(&self) -> Iter<'_, K, V> {
+        Iter { bins: self.table.iter(), list: [].iter(), tree: None }
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &K> {
@@ -320,6 +315,43 @@ impl<V, K: JavaKey> JavaHashMap<V, K> {
     /// Keys in iteration order (owned), for callers that then mutate the map.
     pub fn key_list(&self) -> Vec<K> {
         self.keys().cloned().collect()
+    }
+}
+
+/// [`JavaHashMap::iter`]: the buckets ascending; a list bucket in list order, a tree bucket along its `next` chain
+/// (from `first`). Allocation-free (an empty bucket costs a check).
+pub struct Iter<'a, K, V> {
+    bins: std::slice::Iter<'a, Bin<K, V>>,
+    /// The rest of the current list bucket.
+    list: std::slice::Iter<'a, Node<K, V>>,
+    /// The current tree bucket and its next node.
+    tree: Option<(&'a TreeBin<K, V>, Link)>,
+}
+
+impl<'a, K, V> Iterator for Iter<'a, K, V> {
+    type Item = (&'a K, &'a V);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(n) = self.list.next() {
+                return Some((&n.key, &n.value));
+            }
+            if let Some((t, Some(i))) = self.tree {
+                let node = &t.nodes[i];
+                self.tree = Some((t, node.next));
+                return Some((&node.key, node.value.as_ref().expect("live node")));
+            }
+            match self.bins.next()? {
+                Bin::List(l) => {
+                    self.list = l.iter();
+                    self.tree = None;
+                }
+                Bin::Tree(t) => {
+                    self.list = [].iter();
+                    self.tree = Some((t, t.first));
+                }
+            }
+        }
     }
 }
 
