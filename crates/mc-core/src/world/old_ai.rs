@@ -584,7 +584,7 @@ impl World {
             if let Some(t) = m.walk_target {
                 let is_player = matches!(self.entity_map.get(&t), Some(Entity::Player(_)));
                 let (dx, dy, dz) = {
-                    let b = self.entity_map[&t].base();
+                    let b = self.entity_map.get(&t).unwrap_or_else(|| panic!("an enderman's walk target that left the world (a creeper that exploded) is not ported")).base();
                     (b.x - e.x, b.y - e.y, b.z - e.z)
                 };
                 let d2 = dx * dx + dy * dy + dz * dz;
