@@ -642,6 +642,9 @@ impl World {
                     m.living.reinforce_mods.push(AttrMod { name: mc_jvm::JString::from("Leader zombie bonus"), amount: bonus, operation: 0, id: (0, 0) });
                     let health = m.living.random.next_double() * 3.0 + 1.0;
                     Self::add_health_modifier(&mut m.living, "Leader zombie bonus", health, 2);
+                    if let Some(&id) = self.leader_uuids.get(&m.base.network_id) {
+                        m.living.health_mods.last_mut().expect("the modifier").id = id;
+                    }
                 }
                 if m.kind == MobKind::ZombiePigman {
                     // ZombiePigmanEntity.initialize: setType(false) after the zombie's

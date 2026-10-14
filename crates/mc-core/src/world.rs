@@ -446,6 +446,9 @@ pub struct World {
     pub spawn_point: (i32, i32, i32),
     /// Whether the chunk population makes its animals real entities (they are only logged otherwise).
     pub populate_entities: bool,
+    /// The UUID of a leader zombie's "Leader zombie bonus" max health modifier (`UUID.randomUUID`, sent in packet 44),
+    /// by network id, as an oracle run had it (the probe's `leaderuuid` records); (0, 0) for the others.
+    pub leader_uuids: HashMap<i32, (i64, i64)>,
     /// The data a group of horses shares while it is initialized (`HorseBaseEntity.Data`: type, variant).
     pub horse_group: Option<(i32, i32)>,
     /// `server.properties` `spawn-animals`: when false, `ServerWorld.tickEntity` removes animals and water mobs.
@@ -698,6 +701,7 @@ impl World {
             removed_entities: HashMap::new(),
             hooks: None,
             next_network_id: 0,
+            leader_uuids: HashMap::new(),
             spawn_point: (0, 64, 0),
             populate_entities: false,
             horse_group: None,

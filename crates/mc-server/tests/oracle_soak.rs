@@ -76,6 +76,10 @@ fn soak_matches_oracle() {
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(run.records.iter().filter(|r| r.op == "spawnorder").count(), ticks - 1);
     let clientpkt2: Vec<Record> = run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect();
+    // the leader zombies' modifier UUIDs (the suite's counter-based UUID.randomUUID)
+    for r in run.records.iter().filter(|r| r.op == "leaderuuid") {
+        run.server.world.leader_uuids.insert(r.v(1).i(), (r.v(2).l(), r.v(3).l()));
+    }
     let buckets = by_tick(std::mem::take(&mut run.records), ticks);
     // the suite's own length ("players N soak"): the shared golden may be longer while a soak extension is in flight
     let suite_ticks = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../oracle/suites/worldsoak.json"))

@@ -31,8 +31,31 @@ final class ScenarioSoak extends Scenario {
         c.lines.add(so.toString());
     }
 
+    /** Leader zombies already recorded (by network id). */
+    final java.util.HashSet<Integer> leaders = new java.util.HashSet<Integer>();
+
+    /**
+     * Each zombie with a "Leader zombie bonus" max health modifier, once, as after that tick:
+     * {@code leaderuuid i:tick i:nid l:most l:least} (the suite's counter-based java.util.UUID makes the UUID the same in
+     * every run; the port takes it from here).
+     */
+    void leaderUuids(Ctx c, int tick) {
+        for (Object o : c.world.entities) {
+            if (!(o instanceof net.minecraft.entity.living.mob.monster.ZombieEntity)) continue;
+            net.minecraft.entity.living.LivingEntity l = (net.minecraft.entity.living.LivingEntity) o;
+            if (leaders.contains(l.networkId)) continue;
+            for (Object m : l.getAttribute(net.minecraft.entity.living.attribute.EntityAttributes.MAX_HEALTH).getModifiers()) {
+                net.minecraft.entity.living.attribute.AttributeModifier am = (net.minecraft.entity.living.attribute.AttributeModifier) m;
+                if (!am.getName().equals("Leader zombie bonus")) continue;
+                leaders.add(l.networkId);
+                c.lines.add("leaderuuid i:" + tick + " i:" + l.networkId + " l:" + am.getId().getMostSignificantBits() + " l:" + am.getId().getLeastSignificantBits());
+            }
+        }
+    }
+
     void before(Ctx c) throws Exception {
         if (c.i > 1) order(c, c.i - 1);
+        if (c.i > 1) leaderUuids(c, c.i - 1);
         if (c.i == 1) {
             PlayerProbe.queue(c.conn, c.lines, 1, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(c.p.x, c.p.y, c.p.y + 1.62, c.p.z, c.p.yaw, c.p.pitch, true));
             java.util.Calendar cal = c.world.getCalendar();

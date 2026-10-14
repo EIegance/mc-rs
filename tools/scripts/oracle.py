@@ -332,18 +332,38 @@ def compile_boot():
     return out
 
 
+_BOOT_UUID = []
+
+
+def compile_boot_uuid():
+    """The oracle's clean-room java.util.UUID whose randomUUID() returns counter-based UUIDs (a leader zombie's modifier
+    in packet 44), for -Xbootclasspath/p of the suites with "uuid" (compiled once per run)."""
+    out = BUILD / "boot-uuid"
+    if _BOOT_UUID:
+        return out
+    s.clear_dir(out)
+    out.mkdir(parents=True, exist_ok=True)
+    srcs = [str(p) for p in (ORACLE / "java" / "boot-uuid").rglob("*.java")]
+    subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn", "-d", str(out), *srcs], check=True)
+    _BOOT_UUID.append(out)
+    return out
+
+
 def capture_world(cp, out_dir, suite):
     """Runs the server probe in a fresh directory; returns the golden file's sha256."""
     work = BUILD / "worlds" / f"{suite}-{out_dir.name}"
     s.clear_dir(work)
     work.mkdir(parents=True, exist_ok=True)
-    props = {**SERVER_PROPERTIES, **{k: v for k, v in WORLDS[suite].items() if k not in ("mode", "boot", "heap")}}
+    props = {**SERVER_PROPERTIES, **{k: v for k, v in WORLDS[suite].items() if k not in ("mode", "boot", "heap", "uuid")}}
     (work / "server.properties").write_text("".join(f"{k}={v}" + chr(10) for k, v in props.items()), encoding="latin-1")
     out_dir.mkdir(parents=True, exist_ok=True)
     golden = (out_dir / f"{suite}.golden").resolve()
     mode = WORLDS[suite]["mode"].split() if "mode" in WORLDS[suite] else []
     # suites with "boot": the oracle's java.util.Random (entity Randoms in construction order, D69)
     boot = [f"-Xbootclasspath/p:{compile_boot()}"] if WORLDS[suite].get("boot") else []
+    # suites with "uuid": also the oracle's java.util.UUID (counter-based randomUUID)
+    if WORLDS[suite].get("uuid"):
+        boot = [f"-Xbootclasspath/p:{compile_boot_uuid()}{os.pathsep}{compile_boot()}"]
     # "heap": a larger maximum heap for long suites (the probe keeps every record in memory until the end)
     heap = WORLDS[suite].get("heap", "2G")
     subprocess.run([str(s.JDK8 / "bin" / "java"), f"-Xmx{heap}", *boot, f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
@@ -386,6 +406,8 @@ def main(argv):
         todo = worlds or list(WORLDS)
         if any(WORLDS[w].get("boot") for w in todo):
             compile_boot()
+        if any(WORLDS[w].get("uuid") for w in todo):
+            compile_boot_uuid()
         # each suite and its rerun are independent processes (own directories, ephemeral loopback ports)
         with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
             futs = {(w, which): ex.submit(capture_world, scp, GOLDEN if which == 0 else BUILD / "rerun", w)
