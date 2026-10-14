@@ -10,7 +10,11 @@ comes back: the second session's window 0 is the server's own idea of the invent
 
 A failure that comes from the set-up (a block out of reach, the wrong standing spot) is a bug of this harness, never a divergence.
 
-Run: python -I tools/scripts/check_multiplayer_net.py [--server rust|original] [--only menus,tables,more,entities,riding] [--no-build]
+D195 added: download (the body ticks and falls in empty chunks; the original server's own correction names a position the client sent),
+sounds (packets 61 / 62), playerlist (201, Tab), creative / creativeinv (107), trade (100 type 6, MC|TrList, MC|TrSel), horse and horseride
+(100 type 11, the inventory key on a horse), ridequit (a saved `Riding`), and riding now ends with the dismount on both servers.
+
+Run: python -I tools/scripts/check_multiplayer_net.py [--server rust|original] [--only menus,tables,more,entities,riding,...] [--no-build]
 Output: run/multiplayer-net[-original]/<scenario>/{server.log, *.log}
 """
 import argparse
@@ -476,7 +480,7 @@ def scenario_trade(run):
     shows both (as the server listed them); an emerald is bought with the first selected, a diamond with the second (`page`)."""
     name = "McTrader"
     steps = [
-        "wait:1", "untilitem:44", "wait:10", "dump:pre", "goto:villager", "wait:10", "use", "untilopen", "wait:15", "dump:open",
+        "wait:1", "look:0,90", "untilitem:44", "wait:10", "dump:pre", "goto:villager", "wait:10", "use", "untilopen", "wait:15", "dump:open",
         "click:30,0,0", "click:0,0,0", "wait:8", "dump:cobble", "click:2,0,1", "wait:8", "dump:emerald",        # offer 0: eight cobblestone
         "page:1", "wait:6", "click:0,0,1", "click:38,0,0", "click:0,0,0", "click:35,0,0", "click:1,0,0", "wait:8", "dump:sticks",
         "click:2,0,1", "wait:8", "dump:diamond",
@@ -527,7 +531,7 @@ def scenario_horse(run):
     into the armour slot, and when the window is opened again the server has it."""
     name = "McHorser"
     steps = [
-        "wait:1", "untilitem:36", "wait:10", "goto:horse", "wait:10", "sneak:on", "wait:4", "use", "untilopen", "wait:15", "dump:open",
+        "wait:1", "look:0,90", "untilitem:36", "wait:10", "goto:horse", "wait:10", "sneak:on", "wait:4", "use", "untilopen", "wait:15", "dump:open",
         "click:29,0,0", "click:1,0,0", "wait:8", "dump:armour", "esc", "wait:10", "sneak:off", "wait:10", "dump:closed",
         "goto:horse", "wait:10", "sneak:on", "wait:4", "use", "untilopen", "wait:15", "dump:again", "esc", "wait:10", "dump:end", "quit",
     ]
@@ -783,8 +787,7 @@ def scenario_entities(run):
 
 
 def scenario_pvp(run):
-    """Packet 7 against a player (the original server only: `mc_serve` does not port a player hitting a player): three punches take
-    three half hearts, and a right click on a player is harmless."""
+    """Packet 7 against a player: three punches take three half hearts, and a right click on a player is harmless."""
     victim, attacker = "McVictim", "McAttacker"
     b = run.spawn(victim, "|".join(["untilhurt", "wait:40", "dump:victim", "quit"]), "pvp-b.log", game="game-b")
     run.check(wait_login(run, victim), f"{victim}: the client is in")
@@ -860,14 +863,14 @@ def scenario_ridequit(run):
 
 SCENARIOS = {"horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
              "ridequit": scenario_ridequit, "pvp": scenario_pvp}
-ORIGINAL_ONLY = {"pvp"}
+ORIGINAL_ONLY = set()
 WORLD_OF = {"horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--server", choices=("rust", "original"), default="rust")
-    ap.add_argument("--only", default=None, help="comma separated; default: all (pvp only with --server original)")
+    ap.add_argument("--only", default=None, help="comma separated; default: all")
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--seed", type=int, default=3)
     a = ap.parse_args()

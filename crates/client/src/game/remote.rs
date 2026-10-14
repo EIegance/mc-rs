@@ -3,8 +3,9 @@
 //! prediction, sending its position at the vanilla rate (`sendMovement`) - and the other entities are the server's, interpolated.
 //! Nothing here ticks the world as a server would: no random ticks, no scheduled ticks, no spawning.
 //!
-//! Not ported on this path: the inventory and container screens (their clicks, `clickSlot`), attacking and using entities,
-//! riding, the client's prediction of `useOn` (the server's block change arrives instead), sounds and particles of the packets.
+//! The windows (every kind a server opens: the player's, the creative inventory, containers, the trader and the horse), attacking and
+//! using entities, riding, the player list and the sounds of packets 61 / 62 are ported (D179, D195). Not ported on this path: the
+//! client's prediction of `useOn` (the server's block change arrives instead), scoreboards and teams, chat links.
 
 use super::*;
 use crate::net_client::interaction::Interaction;
@@ -588,7 +589,7 @@ impl Game {
         }
     }
 
-    /// `LocalClientPlayerEntity.tick`: while the chunk under it is loaded, the movement (`InputClientPlayerEntity`) and
+    /// `LocalClientPlayerEntity.tick`: the movement (`InputClientPlayerEntity`, whether or not its chunk has arrived) and
     /// `sendMovement`. The server's health and hunger are the body's (the client neither heals nor starves).
     fn tick_remote_body(&mut self, r: &mut RemoteGame, keys: &WalkKeys) {
         let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) else { return };
