@@ -188,6 +188,15 @@ impl World {
                 let change = Self::portal_step(e, p_invulnerable);
                 assert!(!change, "a player changing dimension outside the server's tick is not ported");
             }
+            // Entity.baseTick: a sprinting entity out of the water spawns a block-crack particle over a block (nothing on a
+            // server, but its two `nextFloat` for the position are drawn from the entity's Random)
+            if e.sprinting && !l.in_water {
+                let (bx, by, bz) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
+                if self.get_block(bx, by, bz) > 0 {
+                    l.random.next_float();
+                    l.random.next_float();
+                }
+            }
             self.living_check_water_pub(e, l);
         }
         if p.base.on_fire_timer > 0 {
