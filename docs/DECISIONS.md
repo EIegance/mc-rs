@@ -2064,3 +2064,10 @@ Both are verified: 906 passed, clippy clean, and 6 probe runs gave byte-identica
 **Why.** Faster progress on a performant core. Under GPL-3.0, private modification and use carry no obligations; the obligations start only when the work is conveyed (distributed) to others.
 
 **Caveat.** If any build of this project is ever shared, even a launcher or exe given to a friend, the GPL terms cover the combined work. The source-attribution comments make it possible to find and replace that code first.
+
+## D192: The natural-world soak test (first part)
+A Fable run (three attempts, two of them interrupted). `worldsoak` (seed 3, animals and monsters on, a probe player at spawn) is identical to the original for 6000 ticks. Fixes it found:
+- A sheep eating grass now sends its events.
+- `ChickenEntity.mobTick`: a grown chicken counts its cooldown down and at 0 plops (`mob.chicken.plop`, pitch from two `nextFloat` draws), drops an egg, then re-rolls `nextInt(6000) + 6000`. The port had asserted "not ported" and also counted babies down.
+
+oracle_soak buckets the golden per tick, so 6000 ticks run in 23 s. Next: lengthen it to 13000+ ticks (a full night), now with an Opus. The user notes Opus 5.5 is stronger and cheaper than Fable, so Fable is being phased out. Branch `worktree-agent-a5f033e2da857de83` holds the 13000-tick suite bump (not captured yet).

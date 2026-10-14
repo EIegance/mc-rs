@@ -34,6 +34,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D178 particles | verified + pushed |
 | D183 PvP | verified + pushed |
 | D190 performance study (2 core fixes, PERF.md) | verified + pushed |
+| D192 soak 6000 ticks | merged, unverified |
 
 ## Follow-ups promised to the user
 - DONE: performance breakdown published, https://claude.ai/artifact/16eipUp9LWJkx3My6grYfR
