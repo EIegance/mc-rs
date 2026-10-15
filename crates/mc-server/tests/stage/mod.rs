@@ -125,6 +125,8 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(ticks, ticks_expected);
     let mut second: Option<u64> = None;
+    // (the second player's connection: a respawned player has a new entity but keeps its connection's packet log)
+    let mut second_conn: Option<u32> = None;
     let mut third: Option<u64> = None;
     // (a scenario can do without the second player: `Scenario.secondPlayer()` false leaves no `sent2` record)
     let has_second = run.records.iter().any(|r| r.op == "sent2");
@@ -160,9 +162,15 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
         if t == 40 && has_second {
             let i = run.server.login_at("probe2", t);
             second = Some(run.server.net().players[i].eid);
+            second_conn = Some(run.server.net().players[i].conn);
             // what the second client sends (D199: `clientpkt2`)
             for r in run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect::<Vec<_>>() {
                 run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
+            }
+        }
+        if let Some(conn) = second_conn {
+            if let Some(p) = run.server.net().players.iter().find(|p| p.conn == conn) {
+                second = Some(p.eid);
             }
         }
         if t == 2 {
@@ -181,7 +189,7 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             }
         }
         // D196: blocks set, mobs dropped in and the mobGriefing rule changed between ticks
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin" | "fall" | "wbolt") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin" | "fall" | "wbolt" | "p2health" | "p2at" | "p2quit") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             match r.op.as_str() {
                 // a dispenser's own Random, `new Random()` in vanilla, pinned to a seed: dpin i:tick i:x i:y i:z l:seed
                 "dpin" => match run.server.world.get_block_entity(r.v(1).i(), r.v(2).i(), r.v(3).i()) {
@@ -228,6 +236,25 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                     other => panic!("not a chest: {other:?}"),
                 },
                 "health" => player_mut(&mut run).living.health = r.v(1).f(),
+                // D22x: the second player put somewhere (`p2at i:tick d:x d:y d:z f:yaw f:pitch`, as the pvp test does)
+                "p2at" => {
+                    let eid2 = second.expect("the second player");
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid2) {
+                        mc_core::world::World::set_position_and_angles(&mut p.base, &mut p.living, r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f(), r.v(5).f());
+                    }
+                    run.server.world.sync_player_pos_from_map(eid2);
+                }
+                // D22x: the second player's connection is lost between ticks (`PlayerManager.remove`; `p2quit i:tick`)
+                "p2quit" => {
+                    let idx = run.server.net().players.iter().position(|p| Some(p.conn) == second_conn).expect("the second player");
+                    run.server.lost_connection(idx, t);
+                }
+                // D22x: the second player's health (`p2health i:tick f:health`)
+                "p2health" => {
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&second.expect("the second player")) {
+                        p.living.health = r.v(1).f();
+                    }
+                }
                 // D208 (cmds5): the fall distance the probe gives the player; a lightning bolt it adds (wbolt i:tick d:x d:y d:z)
                 "fall" => player_mut(&mut run).base.fall_distance = r.v(1).f(),
                 "wbolt" => {
@@ -340,9 +367,9 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
         check_world(&mut run, k);
         compare_estates(&run.records, &run.server.world, t);
         compare(&mut run, t, &[]);
-        if let Some(eid) = second {
+        if second.is_some() {
             let net = run.server.net();
-            let sent2 = net.players.iter().chain(net.departed.iter()).find(|p| p.eid == eid).expect("the second player").sent.clone();
+            let sent2 = net.players.iter().chain(net.departed.iter()).find(|p| Some(p.conn) == second_conn).expect("the second player").sent.clone();
             compare_sent(&run.records, &sent2, t, "sent2", &[]);
         }
         if let Some(eid) = third {
