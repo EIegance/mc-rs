@@ -44,6 +44,11 @@ pub struct LoadedWorld {
     pub fancy: bool,
     /// The sky state of a world that has no live simulation (a scene): the saved day time, weather and dimension.
     pub sky: crate::sky::SkyEnv,
+    /// The save's folder: a live world is written back there (chunks, level.dat with the player) when it is left and now and then.
+    pub dir: Option<PathBuf>,
+    /// level.dat's `Player` (the integrated server's host: position, inventory, health, abilities ...) and its dimension.
+    pub saved_player: Option<NbtCompound>,
+    pub saved_dimension: i32,
 }
 
 pub enum Progress {
@@ -224,6 +229,8 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     // live play: vanilla's unseeded Randoms (Item.random, dispensers, enchanting tables) from the clock
     let mut live = started.world;
     live.seed_unpinned(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1));
+    // the world is saved where it was created (its chunks go back to the region files, with their entities)
+    live.storage = Some(mc_core::world::storage::RegionStorage::new(&dir));
     Ok(LoadedWorld {
         name: s.name.clone(),
         chunks: Default::default(),
@@ -238,6 +245,9 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
         colors: None,
         fancy: true,
         sky: Default::default(),
+        dir: Some(dir),
+        saved_player: None,
+        saved_dimension: 0,
     })
 }
 
@@ -255,8 +265,17 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
     let d = mc_core::level::LevelData::from_nbt(&data).map_err(|e| format!("{e:?}"))?;
     let mut camera = (d.spawn.0 as f64 + 0.5, f64::NAN, d.spawn.2 as f64 + 0.5, 0.0f32, 0.0f32);
     let mut notes = Vec::new();
+    let gen_name = d.generator_name.as_ref().map(|n| n.to_string_lossy()).unwrap_or_else(|| "default".into());
+    let gen_type = match gen_name.to_ascii_lowercase().as_str() {
+        "default" => Some(WorldGeneratorType::Default),
+        "largebiomes" => Some(WorldGeneratorType::LargeBiomes),
+        "default_1_1" => Some(WorldGeneratorType::Default11),
+        _ => None,
+    };
+    // a live world (the sandbox ticks, edits and saves it): a ported generator, the overworld, the Nether or the End
+    let live = scene.is_none() && gen_type.is_some() && matches!(d.dimension, -1..=1);
     if let Some(p) = &d.player {
-        if d.dimension != 0 {
+        if d.dimension != 0 && !live {
             notes.push("The player is in another dimension; the preview shows the overworld spawn.".into());
         } else {
             if let Some(Nbt::List(pos)) = p.get("Pos") {
@@ -279,6 +298,8 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
     let (ccx, ccz) = ((camera.0.floor() as i32) >> 4, (camera.2.floor() as i32) >> 4);
     let wanted: Vec<(i32, i32)> = match scene {
         Some(s) => s.chunks.clone(),
+        // (a live world reads its chunks whole - entities, block entities, scheduled ticks - as the game needs them)
+        None if live => Vec::new(),
         None => (ccx - LOAD_RADIUS..=ccx + LOAD_RADIUS).flat_map(|cx| (ccz - LOAD_RADIUS..=ccz + LOAD_RADIUS).map(move |cz| (cx, cz))).collect(),
     };
     let mut regions: HashMap<(i32, i32), Option<RegionFile<MemFile>>> = HashMap::new();
@@ -315,29 +336,47 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
     for m in scene.map(|s| s.extra.moving.as_slice()).unwrap_or_default() {
         put_moving_block(&mut chunks, m);
     }
-    if camera.1.is_nan() {
+    if camera.1.is_nan() && !live {
         camera.1 = ground(&chunks, d.spawn.0, d.spawn.2) as f64 + 1.62;
     }
-    // a live world for the sandbox: the chunks that were read, and the generator for the rest
-    let gen_name = d.generator_name.as_ref().map(|n| n.to_string_lossy()).unwrap_or_else(|| "default".into());
-    let gen_type = match gen_name.to_ascii_lowercase().as_str() {
-        "default" => Some(WorldGeneratorType::Default),
-        "largebiomes" => Some(WorldGeneratorType::LargeBiomes),
-        "default_1_1" => Some(WorldGeneratorType::Default11),
-        _ => None,
-    };
-    let world = match (gen_type, d.dimension) {
-        (_, _) if scene.is_some() => None,
-        (Some(t), 0) => {
+    // a live world for the sandbox: the save's chunks as the game asks for them (storage), the generator for the rest
+    let world = match gen_type {
+        _ if scene.is_some() => None,
+        Some(t) if live => {
             let mut w = mc_core::world::World::new(true);
             // live play: vanilla's unseeded Randoms (Item.random, dispensers) from the clock
             w.seed_unpinned(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1));
             w.source = Some(Box::new(mc_core::world::ChunkSource::new(d.seed, t, d.map_features)));
+            w.storage = Some(mc_core::world::storage::RegionStorage::new(dir));
+            // (level.dat's rules, as `mc_serve` loads them)
+            for (k, v) in &d.game_rules {
+                w.game_rules.set(&k.to_string_lossy(), &v.to_string_lossy());
+                w.apply_game_rule(&k.to_string_lossy());
+            }
             w.spawn_point = d.spawn;
             w.time = d.time;
             w.day_time = d.day_time;
-            for (_, c) in std::mem::take(&mut chunks) {
-                w.insert_chunk(c);
+            w.weather.rain_time = d.rain_time;
+            w.weather.raining = d.raining;
+            w.weather.thunder_time = d.thunder_time;
+            w.weather.thundering = d.thundering;
+            w.init_weather_and_darkness();
+            // the chunks round a player in the overworld, whole and at once: the first frame has ground (the others follow in play)
+            if d.dimension == 0 {
+                'preload: for r in 0..=5i32 {
+                    for dx in -r..=r {
+                        for dz in -r..=r {
+                            if dx.abs().max(dz.abs()) != r {
+                                continue;
+                            }
+                            let (x, z) = (ccx + dx, ccz + dz);
+                            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.load_chunk(x, z))).is_err() {
+                                notes.push(format!("Chunk {x},{z} could not be read."));
+                                break 'preload;
+                            }
+                        }
+                    }
+                }
             }
             Some(SendWorld(Box::new(w)))
         }
@@ -346,6 +385,10 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
             None
         }
     };
+    if camera.1.is_nan() {
+        // (a live world without a player yet: the ground at the spawn point, read with the preloaded chunks)
+        camera.1 = world.as_ref().map_or(65.62, |w| ground(w.0.chunk_map(), d.spawn.0, d.spawn.2) as f64 + 1.62);
+    }
     Ok(LoadedWorld {
         name: name.into(),
         chunks,
@@ -359,6 +402,9 @@ fn load(dir: &Path, name: &str, tx: &mpsc::Sender<Progress>, scene: Option<&crat
         world,
         colors: None,
         fancy: true,
+        dir: live.then(|| dir.to_path_buf()),
+        saved_player: if live { d.player.clone() } else { None },
+        saved_dimension: if live { d.dimension } else { 0 },
         // the gradients a long-standing weather has reached on the client (`World.tickWeather`: 0.01 per tick)
         sky: crate::sky::SkyEnv {
             day_time: d.day_time,
@@ -499,5 +545,53 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         assert!(saved == relit, "the saved chunks hold the light after the light-gap pass");
+    }
+
+    /// D230: a single-player world is saved when it is left and loaded again as it was: a block put into it, the player's
+    /// position, rotation, inventory and experience, the clock - the integrated server's `saveAllWorlds` and the host's `Player`.
+    #[test]
+    fn a_saved_world_comes_back_with_its_changes_and_its_player() {
+        let dir = std::env::temp_dir().join(format!("mc-rust-d230-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (tx, _rx) = mpsc::channel();
+        let settings = CreateSettings {
+            folder: "w".into(),
+            name: "w".into(),
+            seed: 3,
+            game_type: 1,
+            hardcore: false,
+            structures: false,
+            allow_commands: true,
+            bonus_chest: false,
+            generator: 0,
+            generator_options: String::new(),
+        };
+        let created = create(&dir, &settings, &tx).expect("create");
+        let folder = created.dir.clone().expect("a live world has its folder");
+        let mut w = created.world.expect("a live world").0;
+        let (sx, _, sz) = w.spawn_point;
+        // a change, and the player
+        w.set_block_with_metadata(sx, 200, sz, 41, 0, 3);
+        let mut p = w.new_server_player("probe", w.spawn_point, 10, 0);
+        mc_core::world::World::set_position_and_angles(&mut p.base, &mut p.living, sx as f64 + 5.5, 90.25, sz as f64 - 3.5, 45.0, 10.0);
+        p.inventory.items[3] = Some(mc_core::item::ItemStack::new(276, 1, 0));
+        p.xp_level = 7;
+        let tag = mc_core::entity_nbt::write_player(&p);
+        crate::game::save::write_save(&folder, &mut [&mut *w], (12345, 6789), Some(tag)).expect("saved");
+        drop(w);
+
+        let l = load(&folder, "w", &tx, None).expect("loaded");
+        assert!((l.camera.0 - (sx as f64 + 5.5)).abs() < 1e-9 && (l.camera.2 - (sz as f64 - 3.5)).abs() < 1e-9, "the camera is at the saved player");
+        assert_eq!((l.camera.3, l.camera.4), (45.0, 10.0));
+        let mut live = l.world.expect("a live world").0;
+        assert_eq!(live.get_block(sx, 200, sz), 41, "the block put into the world is in the save");
+        assert_eq!((live.time, live.day_time), (12345, 6789));
+        let saved = l.saved_player.expect("the saved player");
+        let mut q = live.new_server_player("probe", live.spawn_point, 10, 0);
+        mc_core::entity_nbt::read_player(&mut q, &saved).expect("the saved player reads");
+        assert_eq!(q.inventory.items[3].as_ref().map(|s| s.id), Some(276));
+        assert_eq!(q.xp_level, 7);
+        assert!((q.base.x - (sx as f64 + 5.5)).abs() < 1e-9 && (q.base.y - 90.25).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

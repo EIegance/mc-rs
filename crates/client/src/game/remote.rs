@@ -91,6 +91,9 @@ pub fn loaded_world(info: &LoginInfo, name: &str, atlas: Arc<Atlas>, colors: Arc
         colors: Some(colors),
         fancy,
         sky: crate::sky::SkyEnv::default(),
+        dir: None,
+        saved_player: None,
+        saved_dimension: 0,
     }
 }
 

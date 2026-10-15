@@ -598,6 +598,7 @@ impl App {
             }
             Action::QuitWorld => {
                 sound::world_changed();
+                self.save_game();
                 self.game = None;
                 let ctx = self.ctx.as_mut().unwrap();
                 ctx.in_world = false;
@@ -632,6 +633,19 @@ impl App {
         self.clear_stack();
         self.stack.push(Box::new(connect::DownloadingTerrainScreen::new()));
         self.init_top();
+    }
+
+    /// A single-player world is written when it is left (`MinecraftServer.stopServer` -> `saveAllWorlds`); a failure is told on the
+    /// console (the screen is going away).
+    fn save_game(&mut self) {
+        if let Some(g) = self.game.as_mut() {
+            if g.has_save() {
+                match g.save_world(true) {
+                    Ok(()) => eprintln!("[client] saved the world"),
+                    Err(e) => eprintln!("[client] saving the world failed: {e}"),
+                }
+            }
+        }
     }
 
     /// `minecraft.setWorld(null)` for a game that ended by itself.
@@ -1292,6 +1306,16 @@ impl App {
                     eprintln!("[client] dump {arg}: {}", g.remote_dump());
                 }
             }
+            // savequit: the world is saved as it is on leaving it (`save_game`), then the client ends; state: the body and the hotbar
+            "savequit" => {
+                self.save_game();
+                event_loop.exit();
+            }
+            "state" => {
+                if let Some(g) = self.game.as_ref() {
+                    eprintln!("[client] state {}", g.script_state());
+                }
+            }
             "quit" => {
                 if let Some(g) = self.game.as_ref() {
                     if let Some(summary) = g.remote_summary() {
@@ -1779,7 +1803,10 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.save_game();
+                event_loop.exit()
+            }
             WindowEvent::Resized(size) => self.resized(size.width, size.height),
             WindowEvent::CursorMoved { position, .. } => {
                 if self.screenshot.is_some() && self.fixed_mouse {

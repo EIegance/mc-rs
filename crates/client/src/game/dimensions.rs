@@ -27,6 +27,10 @@ impl Game {
         // (live play: the unseeded Randoms from the clock; nobody listens to the entity events)
         w.random_tick_lcg = (random_seed >> 8) as i32;
         w.ambient_sound_cooldown = 0;
+        // a save: the dimension's chunks are read from and written to its folder
+        if let Some(dir) = &self.save_dir {
+            w.storage = Some(mc_core::world::storage::RegionStorage::new(dir.join(if dim == -1 { "DIM-1" } else { "DIM1" })));
+        }
         w.log_changes = false;
         w.track_dirty = true;
         w.dirty.clear();
@@ -89,7 +93,7 @@ impl Game {
 
     /// The body as the integrated server's player entity (`y` is the feet, as `ServerPlayerEntity` has it), for `f`; the client's
     /// eye height is put back after.
-    fn server_view<R>(&mut self, f: impl FnOnce(&mut Self, &mut PlayerEntity) -> R) -> Option<R> {
+    pub(super) fn server_view<R>(&mut self, f: impl FnOnce(&mut Self, &mut PlayerEntity) -> R) -> Option<R> {
         let mut b = self.body.take()?;
         vehicles::to_server_view(&mut b);
         let r = f(self, &mut b);

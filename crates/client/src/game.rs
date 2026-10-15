@@ -39,6 +39,7 @@ mod demos;
 mod dimensions;
 mod hand;
 mod play;
+pub(crate) mod save;
 mod play_sound;
 mod play_d210;
 pub mod remote;
@@ -278,6 +279,12 @@ pub struct Game {
     /// The dimensions the body is not in (D169): the overworld, the Nether and the End, one of them in the `world` slot.
     #[allow(clippy::vec_box)] // (the worlds are swapped with the `world` slot's box)
     others: Vec<Box<World>>,
+    /// The save's folder (a live world is written there: `save.rs`), the player level.dat had (put into the body when it is made),
+    /// the dimension that player was in, and the tick of the last save.
+    save_dir: Option<std::path::PathBuf>,
+    saved_player: Option<mc_core::nbt::NbtCompound>,
+    saved_dimension: i32,
+    last_save: u64,
     /// The overworld's time and day time when the body left it, and the tick it left at.
     overworld_clock: (i64, i64),
     left_overworld_at: u64,
@@ -407,7 +414,6 @@ impl Game {
                 wd.dirty.clear();
                 wd.light_dirty.clear();
                 wd.track_dirty = true;
-                notes.push("Sandbox: changes are not saved.".into());
             }
             None => notes.push("View only: this world cannot be simulated yet.".into()),
         }
@@ -500,6 +506,10 @@ impl Game {
             open_inventory_request: false,
             open_menu_request: false,
             others: Vec::new(),
+            save_dir: w.dir,
+            saved_player: w.saved_player,
+            saved_dimension: w.saved_dimension,
+            last_save: 0,
             overworld_clock: (0, 0),
             left_overworld_at: 0,
             mirror_id: None,
@@ -1222,10 +1232,19 @@ impl Game {
     fn walk_body(&mut self, keys: &WalkKeys) {
         let creative = self.player.borrow().creative;
         if self.body.is_none() {
-            let Some(w) = self.world.as_mut() else { return };
+            if self.world.is_none() {
+                return;
+            }
             let spawn = (self.pos.0.floor() as i32, (self.pos.1 - 1.62).floor() as i32, self.pos.2.floor() as i32);
+            // a save whose player was in the Nether or the End: that world is entered first (its chunks come from DIM-1 / DIM1)
+            if self.saved_dimension != 0 {
+                let dim = std::mem::take(&mut self.saved_dimension);
+                self.swap_world_to(dim);
+            }
+            let Some(w) = self.world.as_mut() else { return };
             self.body = Some(survival::make_body(w, &self.local_name, spawn, creative));
             self.sync_body();
+            self.restore_saved_player();
         }
         // on a vehicle the body does not walk: its keys are the rider's input, the vehicle's tick carries it (D169)
         if self.riding() {
@@ -2087,6 +2106,7 @@ impl Game {
         if self.paused {
             return;
         }
+        self.autosave_due();
         let ticking = self.ticking_area_loaded();
         let eye = self.pos;
         // riding and the other dimensions: the body is a player entity of the world for the tick (see `vehicles.rs`)
