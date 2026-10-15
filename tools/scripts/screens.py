@@ -41,6 +41,7 @@ reads the frame with glReadPixels and saves the world: oracle/golden/screens/<sc
 """
 import os
 import shutil
+import threading
 import subprocess
 import sys
 import time
@@ -115,6 +116,10 @@ def compile_shot():
     return os.pathsep.join([str(jar), str(s.GAME / "client.jar"), *libs])
 
 
+_WORLD_LOCKS = {}
+_WORLDS_BUILT = set()
+
+
 def capture(cp, name):
     path, keys, opts = load_scene(name)
     game = s.ROOT / "run" / "screens-vanilla" / name
@@ -124,9 +129,14 @@ def capture(cp, name):
     if "world" in keys:
         # a synthetic world (tools/screens/build_world.py): the original server loads this save instead of generating
         built = RUN / "worlds" / keys["world"]
-        if built.exists():
-            shutil.rmtree(built)
-        subprocess.run([sys.executable, "-I", str(SRC / "build_world.py"), keys["world"], str(built)], check=True)
+        # built once per run under a per-world lock: scenes captured in parallel (-j) share the world and must not
+        # delete it while another scene copies it
+        with _WORLD_LOCKS.setdefault(keys["world"], threading.Lock()):
+            if keys["world"] not in _WORLDS_BUILT:
+                if built.exists():
+                    shutil.rmtree(built)
+                subprocess.run([sys.executable, "-I", str(SRC / "build_world.py"), keys["world"], str(built)], check=True)
+                _WORLDS_BUILT.add(keys["world"])
         shutil.copytree(built, game / "saves" / keys.get("save", "scene"))
     out = GOLD / name
     if out.exists():

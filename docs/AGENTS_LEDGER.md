@@ -35,6 +35,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 
 - PUSHED 2faa92d (D228) and 9f0989c (D229; VERIFY OK, tests + clippy; the screens oracle captures were wiped by the 20:35 incident: re-capturing all 138 scenes, then screens all)
 
+- PUSHED bebb061 (D230 + D231; VERIFY OK). Screens oracle re-captured (138 scenes): ALL 0.000% vs the Rust client (hand_rod needed one re-capture: the original's capture once came out with an empty hand - harness flake); screens.py -j N race on shared synthetic worlds fixed (per-world lock, built once per run)
+
 ## Overnight run 2026-10-15 00:00-09:00 PDT (user asleep; report due ~09:00 PDT = 16:00 UTC)
 User: work through every item in .gib/Playtest notes (ledger "User play-test 2 report"), keep each 5 h window paced to ~99%, and keep refining performance (fast chunk rendering + server, 100% parity). PC fully free for tests; VMs too; up to 450 GB under D:\mc-offload.
 Window 07:00-12:00 UTC: resumed crash sweep (Q1/Q2) + minecart variants; new: verify-gate fixes (furnace / place / witherbuild / packets), client crashes Q3, client remote rendering Q4a, performance round 5 (architect)
