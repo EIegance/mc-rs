@@ -28,6 +28,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | PORT mob AI when a target / owner / mate left the world (multiplayer logoffs) | porter | mobs / pets / villagers / golems; GCP | started 2026-10-15 |
 | Oracle VM mutation reruns with the baseline gate | triage | D208 7/28, D196 21/28, D197 18/38, D193 33/48, D195 10/27, D194 17/24, D204 6/12, D210 14/20, D184 16/33 (89f16f7) | done |
 | PORT the Wither (building, entity, heads AI, skulls, death) | porter | Oracle VM | started 2026-10-15 |
+| PORT the scoreboard (objectives, scores, teams, packets 206-209, selectors, scoreboard.dat) | porter | GCP | started 2026-10-15 |
 
 ## INCIDENT 2026-10-14 20:35 PDT (coordinator)
 `git worktree remove --force` of agent-a2b4c1883e86ab5b5 followed its junctions and emptied the main checkout's oracle/golden (23 GB), reference/, tools/jdk, tools/bin (vendor-private, tools/rust, run/, U:/mcwt intact). Recovery needs the user's go-ahead (PC CPU or a download from the VMs). Rule: remove junctions first (memory: worktree-junction-deletion).
