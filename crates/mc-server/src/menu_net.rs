@@ -867,6 +867,56 @@ impl Net {
         }
     }
 
+    /// `MC|BEdit` and `MC|BSign` (`ServerPlayNetworkHandler.handleCustomPayload`): the book the client edited or signed.
+    /// The payload is an item (`Packet.readItem`) whose tag must be valid (`BookAndQuillItem.isValid`: "pages" a list of
+    /// strings of at most 256 characters; a written book also a "title" string of at most 16 characters and an "author");
+    /// the held stack must be a book and quill (an edit also needs the payload's item to be one: its pages are put in the
+    /// held stack's tag; a signature needs a written book in the payload: author (the player's name), title and pages are
+    /// put, and the held stack becomes a written book). Anything that throws in vanilla (an unreadable item, a missing
+    /// tag, a wrong tag type, an empty hand: `printStackTrace`) changes nothing.
+    pub(crate) fn book_payload(&mut self, world: &mut World, idx: usize, data: Option<&[u8]>, sign: bool) {
+        use mc_core::nbt::Nbt;
+        let Some(data) = data else { return };
+        let Ok(Some(item)) = mc_net::In::new(data).item() else { return };
+        let Some(tag) = item.nbt.as_ref().map(|n| &n.compound) else { return };
+        // BookAndQuillItem.isValid
+        let Some(Nbt::List(pages)) = tag.get("pages") else { return };
+        for e in &pages.elements {
+            match e {
+                Nbt::String(v) if v.len() <= 256 => {}
+                _ => return,
+            }
+        }
+        let mut title = None;
+        if sign {
+            // WrittenBookItem.isValid
+            let Some(Nbt::String(t)) = tag.get("title") else { return };
+            if t.len() > 16 || !tag.contains("author") {
+                return;
+            }
+            title = Some(t.clone());
+        }
+        let pages = pages.clone();
+        let author = mc_net::JString::from(self.players[idx].name.as_str());
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |_w, p| {
+            let sel = p.selected_slot as usize;
+            // (an empty hand: NullPointerException)
+            let Some(held) = p.inventory.items[sel].as_mut() else { return };
+            if sign {
+                if item.id == 387 && held.id == 386 {
+                    let nbt = held.nbt.get_or_insert_with(Default::default);
+                    nbt.put("author", Nbt::String(author));
+                    nbt.put("title", Nbt::String(title.expect("a title")));
+                    nbt.put("pages", Nbt::List(pages));
+                    held.id = 387;
+                }
+            } else if item.id == 386 && held.id == 386 {
+                held.nbt.get_or_insert_with(Default::default).put("pages", Nbt::List(pages));
+            }
+        });
+    }
+
     /// `ServerPlayerEntity.openBeaconMenu(beacon)`: `OpenInventoryMenu` (type 7, the beacon's name, 1 slot, a custom name
     /// or not), the menu, `addListener` (the slots and cursor, the changed slots, then the levels and the two effects as
     /// window properties 0..2).
