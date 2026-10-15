@@ -29,19 +29,20 @@ start "" mc-client.exe --jar "vendor-private\1.6.4\client.jar" --gameDir "game" 
 """
 
 HOST_BAT = r"""@echo off
-rem Hosts a Rust server for friends on the internet or the LAN (port 25565; forward TCP 25565 on the router for internet play).
+rem Hosts a Rust server (port 52047 by default: forward TCP 52047 on the router for internet play; change PORT below).
 rem Console commands: stop, save-all, op <name>, whitelist add <name>, ... (vanilla 1.6.4 commands)
 cd /d "%~dp0"
 if not exist server mkdir server
-mc_serve.exe --host 0.0.0.0 --port 25565 --world "server\world" --files "server" --jar "vendor-private\1.6.4\client.jar"
+set PORT=52047
+mc_serve.exe --host 0.0.0.0 --port %PORT% --world "server\world" --files "server" --jar "vendor-private\1.6.4\client.jar"
 pause
 """
 
 README = """Minecraft 1.6.4 Rust port - personal test build (contains your own game files: do not share)
 
 Join a server:   double-click play.bat, enter a name, then Multiplayer > Direct Connect > host:port
-Host a server:   double-click host-server.bat (Windows Firewall: allow mc_serve on Private networks;
-                 for internet play forward TCP 25565 on the router; see docs/HOSTING.md in the repo)
+Host a server:   double-click host-server.bat (port 52047; Windows Firewall: allow mc_serve; for internet play forward
+                 TCP 52047 on the router; whitelist: type "whitelist on" and "whitelist add NAME" in its console)
 Launcher:        mc-launcher.exe also works ("Rust port" build)
 
 Saves and options go to the "game" folder next to play.bat.
