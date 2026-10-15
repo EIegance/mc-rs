@@ -704,6 +704,10 @@ impl App {
                     g.debug |= s.debug;
                     g.fov_pin = Some(1.1);
                     g.pin_camera(s.camera);
+                    // (pinned from the start, not from the first frame: a tick that runs before it - the timer catches up
+                    // after a slow load, more likely with the performance layer's threads competing - would step the torch
+                    // flicker with `Math.random()` and the lightmap of the capture would differ by a level here and there)
+                    g.pin_render_ticks(s.anim);
                     g.set_scene_entities(scene_entities::build(&s.entities));
                     g.scene_name_tags = s.name_tags;
                     g.set_scene_outline(s.outline);
