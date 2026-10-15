@@ -62,6 +62,11 @@ fn run_portal(golden: &str, expect_ticks: usize, expect_log: &[&str], second_pla
             }
             second = Some(eid);
         }
+        // a console line the scenario queues (D208: console i:tick u:<UTF-16>; it runs at the end of the tick's worlds)
+        for r in run.records.iter().filter(|r| r.op == "console" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let line = String::from_utf16(r.units(1)).expect("a console line");
+            run.server.net().pending_console.push(line);
+        }
         if t == 2 {
             // the iron-free part of the probe's tick 2: flint and steel in the first slot
             let eid = run.server.net().players[run.idx].eid;
@@ -227,4 +232,11 @@ fn portal_narrow_matches_oracle() {
 #[test]
 fn portal_with_a_second_player_matches_oracle() {
     run_portal("worldportal2p.golden", 400, &["built", "found", "cached"], true);
+}
+
+/// D208: the second player (an operator) runs target selectors while the first is in the Nether: `@a` reaches every dimension, a
+/// position or radius argument restricts the search to the sender's dimension.
+#[test]
+fn portal_selectors_across_dimensions_match_oracle() {
+    run_portal("worldportal2pcmd.golden", 400, &["built", "found", "cached"], true);
 }
