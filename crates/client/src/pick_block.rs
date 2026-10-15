@@ -159,7 +159,7 @@ fn egg_entity_id(e: &Entity) -> Option<i32> {
             MobKind::Horse => 100,
             MobKind::Villager => 120,
             // registered without an egg: `SPAWN_EGG_DATA` has no entry
-            MobKind::IronGolem | MobKind::SnowGolem | MobKind::EnderDragon => return None,
+            MobKind::IronGolem | MobKind::SnowGolem | MobKind::EnderDragon | MobKind::Wither => return None,
         },
         _ => return None,
     })

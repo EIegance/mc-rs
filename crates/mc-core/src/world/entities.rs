@@ -360,6 +360,17 @@ impl World {
         self.entity_sections.entry((cx, cz)).or_insert_with(|| vec![Vec::new(); 16])[cy as usize].push(b.id);
     }
 
+    /// The display name a mob that left the world had: an arrow it shot may still hit something, and the damage source names its
+    /// shooter (vanilla's arrow keeps the shooter object).
+    fn note_removed_name(&mut self, id: u64, gone: &Entity) {
+        let name = match gone {
+            Entity::PathMob(c) => super::hazards::path_mob_name(c),
+            Entity::Bat(b) => super::hazards::bat_name(b),
+            _ => return,
+        };
+        self.removed_names.insert(id, name);
+    }
+
     /// `WorldChunk.removeEntity(entity, chunkY)` (`List.remove(Object)`: the first occurrence).
     /// `World.removeEntityNow(entity)`: removed, out of its chunk section and the list at once. (Its
     /// `notifyEntityRemoved` comes after the caller's own `EntityMap.onEntityRemoved` - the respawn - and changes
@@ -424,6 +435,7 @@ impl World {
     /// the block entities' ticks (checked to change nothing, see [`World::check_block_entity_ticks`]).
     pub fn tick_entities(&mut self) {
         self.entities_ticked = true;
+        self.removed_network_ids.clear();
         self.lightning_strikes.clear();
         if self.players.is_empty() {
             let idle = self.idle_timeout;
@@ -443,6 +455,8 @@ impl World {
             }
             if let Some(gone) = self.entity_map.remove(&id) {
                 self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
+                self.removed_network_ids.insert(id, gone.base().network_id);
+                self.note_removed_name(id, &gone);
                 self.bury(id, &gone);
                 if self.log_changes {
                     self.removed_entities.insert(id, gone);
@@ -487,6 +501,8 @@ impl World {
                 }
                 let gone = self.entity_map.remove(&id).unwrap();
                 self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
+                self.removed_network_ids.insert(id, gone.base().network_id);
+                self.note_removed_name(id, &gone);
                 self.bury(id, &gone);
                 if self.log_changes {
                     // (the tracker looks the removed entity up while it handles the event)

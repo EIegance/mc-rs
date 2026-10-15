@@ -34,14 +34,14 @@ Deleted this refresh: PvP melee and PvP arrow (`combat.rs:112`, `projectiles.rs:
 
 ## Top 10 REACHABLE, most likely to be hit first
 
-1. `drops.rs:187` - breaking a hopper, dropper, stained glass, jukebox, fence gate, enchanting table, trapped chest, weighted plate or daylight sensor (minutes).
+1. `drops.rs:187` - now only unreachable ids (air, the moving piston) fall through; every other registered block has a drop arm (hopper, dropper, jukebox, fence gate, enchanting table, trapped chest, weighted plates, daylight sensor were verified by `oracle_mineodd`). **PORTED**
 2. `hazards.rs:327` - a player falling onto farmland (minutes, farming). **PORTED (D196)**
 3. `beacon.rs:100` - a beacon's jump boost (minutes to hours). **PORTED (D196)**
 4. `combat.rs:122` - a renamed weapon hitting a player (minutes, multiplayer). **PORTED (D196)**
 5. `projectiles.rs:819` - an enchanted bow stopping use (minutes).
-6. `mining.rs:1439` - placing a block item with no arm (minutes; which items not traced).
+6. `mining.rs:1439` - placing a block item with no arm. **PORTED (D221)**: all 163 registered block ids place (`oracle_placeall`).
 7. `mobs.rs:1070` - a mob falling onto farmland (hours). **PORTED (D196)**
-8. `client/src/game.rs:2504`, `:2515`, `:2530`, `:2552` - a named furnace, dispenser, brewing stand or hopper placed (hours).
+8. `client/src/game.rs` (~3019, 3030, 3045, 3067) - the SANDBOX's menu of a named furnace, dispenser, brewing stand or hopper. The server side (naming on placement, menu title) was ported in D193 (`oracle_namedcont`); only the client sandbox panics.
 9. `mc-server/src/interact.rs:356` - mining a block another player removed (hours, multiplayer).
 10. `mc-server/src/menu_net.rs:614` - the menu of a zombie or skeleton horse (hours).
 
@@ -258,7 +258,7 @@ D22x closed the "X that left the world" rows (a goal / village / fireball holdin
 - `crates/mc-core/src/world/anvil.rs:95` - an anvil or a falling block on a {other:?} is not ported
 - `crates/mc-core/src/world/anvil.rs:112` - an anvil or a falling block on a vehicle is not ported
 - `crates/mc-core/src/world/anvil.rs:113` - an anvil or a falling block on a bat is not ported
-- `crates/mc-core/src/world/item_use.rs:106` - SkullBlock.trySpawn (building a wither) is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/wither.rs` - a wither skull without a shooter (one read from a chunk) hitting something is not ported; a wither skull whose shooter is not a mob in the map, a wither hurt by an attacker that is not a mob, a bat or a player, are not ported (D223; SkullBlock.trySpawn itself is ported, the row of `item_use.rs:106` is closed)
 - `crates/mc-core/src/world/maps.rs:154` - a map of the Nether is not ported
 - `crates/mc-core/src/world/maps.rs:198` - width is not ported
 - `crates/mc-core/src/world/maps.rs:203` - a map with another number of colours is not ported

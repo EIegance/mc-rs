@@ -120,6 +120,8 @@ fn track_params(e: &Entity) -> Option<(i32, i32, bool)> {
         Entity::Item(_) => (64, 20, true),
         Entity::Bat(_) => (80, 3, false),
         Entity::PathMob(c) if c.kind == mc_core::entity::MobKind::Squid => (64, 3, true),
+        // WitherEntity: 80, 3, no velocity sync (before SpawnableEntity)
+        Entity::PathMob(c) if c.kind == mc_core::entity::MobKind::Wither => (80, 3, false),
         Entity::PathMob(_) => (80, 3, true),
         Entity::PrimedTnt(_) => (160, 10, true),
         Entity::Minecart(_) | Entity::Boat(_) => (80, 3, true),
@@ -169,6 +171,7 @@ fn mob_type_id(e: &Entity) -> i32 {
             K::Villager => 120,
             K::IronGolem => 99,
             K::SnowGolem => 97,
+            K::Wither => 64,
         },
         _ => unreachable!("not a mob"),
     }
@@ -186,6 +189,8 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
             v.extend(living);
             v.extend([(16, Byte(0)), (17, Float(0.0)), (18, Int(0))]);
         }
+        // WitherSkullEntity.registerSyncedData: 10 (isCharged)
+        Entity::Fireball(f) if f.wither => v.push((10, Byte(0))),
         Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) | Entity::EnderEye(_) | Entity::Hanging(_) | Entity::Firework(_) => {}
         Entity::Crystal(_) => v.push((8, Int(0))),
         Entity::Arrow(_) => v.push((16, Byte(0))),
@@ -211,6 +216,8 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::EnderDragon => {}
                 K::SnowGolem => {}
                 K::Squid => {}
+                // WitherEntity: 17 to 19 (the heads' targets), 20 (the invulnerability timer)
+                K::Wither => v.extend([(17, Int(0)), (18, Int(0)), (19, Int(0)), (20, Int(0))]),
                 K::Zombie | K::ZombiePigman => v.extend([(12, Byte(0)), (13, Byte(0)), (14, Byte(0))]),
                 K::Skeleton => v.push((13, Byte(0))),
                 K::Creeper => v.extend([(16, Byte(-1)), (17, Byte(0))]),
@@ -245,6 +252,10 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
         Entity::Arrow(a) => {
             v.push((1, Short(300)));
             v.push((16, Byte(a.critical as i8)));
+        }
+        Entity::Fireball(f) if f.wither => {
+            v.push((1, Short(300)));
+            v.push((10, Byte(f.charged as i8)));
         }
         Entity::Minecart(m) => {
             v.push((1, Short(300)));
@@ -309,6 +320,10 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
                 K::SnowGolem => {}
                 K::EnderDragon => {}
                 K::Squid => {}
+                K::Wither => {
+                    let w = c.living.wither.as_ref().expect("a wither");
+                    v.extend([(17, Int(w.tracked[0])), (18, Int(w.tracked[1])), (19, Int(w.tracked[2])), (20, Int(w.invulnerability))]);
+                }
                 K::Zombie | K::ZombiePigman => v.extend([(12, Byte(c.zombie_baby as i8)), (13, Byte(c.zombie_villager as i8)), (14, Byte((c.zombie_conversion >= 0) as i8))]),
                 K::Skeleton => v.push((13, Byte(c.skeleton_type as i8))),
                 K::Creeper => v.extend([(16, Byte(c.living.creeper_dir as i8)), (17, Byte(c.creeper_powered as i8))]),
@@ -562,8 +577,10 @@ impl Net {
         let tick = self.ticks;
         let players: Vec<i32> = self.tracked_mut(nid).players.key_list();
         for p in players {
-            let idx = self.player_by_network_id(p);
-            self.send(idx, tick, packet);
+            // (a viewer that left is still in the set until its body is removed: the packet goes nowhere)
+            if let Some(idx) = self.players.iter().position(|q| q.network_id == p) {
+                self.send(idx, tick, packet);
+            }
         }
     }
 
@@ -655,8 +672,9 @@ impl Net {
         self.tracker_send(nid, packet);
         if matches!(world.entity_map.get(&eid), Some(Entity::Player(_))) {
             let tick = self.ticks;
-            let idx = self.player_by_network_id(nid);
-            self.send(idx, tick, packet);
+            if let Some(idx) = self.players.iter().position(|q| q.network_id == nid) {
+                self.send(idx, tick, packet);
+            }
         }
     }
 
@@ -1044,8 +1062,19 @@ impl Net {
             }
             // onRemoved: every player tracking it is told
             for p in t.players.key_list() {
-                let idx = self.player_by_network_id(p);
-                self.players[idx].removed_entities.push(nid);
+                // (a viewer that left in the same tick has no connection any more: vanilla's packet goes to its closed handler)
+                if let Some(idx) = self.players.iter().position(|q| q.network_id == p) {
+                    self.players[idx].removed_entities.push(nid);
+                }
+            }
+        }
+    }
+
+    /// Takes a player that left the server out of every viewer set, without a packet (see `lost_connection`).
+    pub(crate) fn tracker_forget_viewer(&mut self, player: i32) {
+        for k in self.entity_map.entities.key_list() {
+            if let Some(Some(t)) = self.entity_map.entities.get_mut(&k) {
+                t.players.remove(&player);
             }
         }
     }
@@ -1278,7 +1307,7 @@ impl Net {
             }
             // TrackedEntity.createAddEntityPacket: a ProjectileEntity names its shooter (0 without), carries its acceleration * 8000
             Entity::Fireball(f) => {
-                let mut p = add(if f.small { 64 } else { 63 }, if f.shooter.is_some() { f.shooter_network_id } else { 0 });
+                let mut p = add(if f.small { 64 } else if f.wither { 66 } else { 63 }, if f.shooter.is_some() { f.shooter_network_id } else { 0 });
                 p.velocityX = (f.accel.0 * 8000.0) as i32;
                 p.velocityY = (f.accel.1 * 8000.0) as i32;
                 p.velocityZ = (f.accel.2 * 8000.0) as i32;
@@ -1564,7 +1593,11 @@ impl Net {
     /// The network id of the vehicle with world id `v` (it may have been removed since: the removed entities are kept for
     /// the tick).
     fn vehicle_network_id(world: &World, v: u64) -> i32 {
-        world.entity_map.get(&v).or_else(|| world.removed_entities.get(&v)).expect("the vehicle of a tracked rider").base().network_id
+        match world.entity_map.get(&v).or_else(|| world.removed_entities.get(&v)) {
+            Some(e) => e.base().network_id,
+            // (removed in this tick's entity pass after the rider boarded it again: the rider still holds the reference)
+            None => *world.removed_network_ids.get(&v).expect("the vehicle of a tracked rider"),
+        }
     }
 
     /// `TrackedEntity.sendDataAndAttributes()`.

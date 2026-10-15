@@ -2569,6 +2569,26 @@ Open: remote orbs don't move locally, partial-stack pickups, and one flaky rust-
 - about 13 block items still panic on placing: pressure plates, trapdoor, fence gate, note block, jukebox, enchanting table, daylight sensor, tripwire hook, spawner, end portal frame (re-check after D210)
 - sandbox tab completion
 
+### D208 follow-up: the survivors (GCP; 28 mutants, 7 killed -> 21 killed)
+The 21 survivors of the first GCP run (`oracle_cmds`, `oracle_cmds2`, `oracle_cmds4`, `oracle_fixes`; `oracle_cmds3` fails on Linux by one ulp of a thrown stack, so the mutants only it caught survived) are killed by six new scenarios, all captured on the GCP VM:
+- `cmds5` = `cmds3`'s script without the one `/give @a` that differs on Linux, plus: the radius (4th positional argument) of `@a[x,y,z,r]` with two players apart, `/xp` tab completion, `/whitelist list` after a reload (a files directory; the saved-player count needs a `players/` directory), every game rule's default, every potion effect's name, the time packet with `doDaylightCycle` off at time 0, a burning primed TNT in the rain (the fizz, from its own Random, in a column where it rains) and a lightning bolt with `doFireTick` off. The stage replay did not compare the player's state (`pstate`); `stage::compare_pstate` does now, for `cmds5`, `cmds6` and `beds2`.
+- `cmds6`: `/defaultgamemode` on a `force-gamemode=true` server resets the fall distance (the player is kept off the ground by a not-on-ground move packet).
+- `fixes2` = `fixes` + a TNT that destroys the cart the pig rides and hurts a second cart without breaking it, a pig in a cart at rest, arrows into a stone and a wooden plate, a detector rail and a cobweb. `beds2`: a lone sleeper, `/time set 23999` in the tick the sleep timer reaches 100 (the night skip). `portal2pcmd`: selectors run by the overworld player while the other is in the Nether (`@a` reaches every dimension, a position or radius argument keeps to the sender's).
+
+**Two real divergences found and fixed (bug for bug):**
+- A pressure plate pressed or released played no click (`AbstractPressurePlateBlock.updateOutputState`: `random.click` 0.3 at `y + 0.1`, pitch 0.6 pressed / 0.5 released, after the neighbour updates).
+- A mob that stands in a cart destroyed in the same entity pass boards it again (`MinecartEntity.push` does not look at `removed`); the tracker then looks up the removed vehicle's network id: `World::removed_network_ids` keeps it for the tick (the Rust tracker panicked).
+
+**Survivors left (7), none observable:**
+- `commands/mod.rs` `seed` + `singleplayer`: the oracle is a dedicated server, `singleplayer` is never true there (the sandbox's flag is outside the oracle).
+- `commands/mod.rs` `scoreboard players` selector index: `scoreboard` answers "not ported", so the arguments are never used. Untestable until it is ported.
+- `effects.rs` `health > max_health` -> `>=`: assigns `max_health` to a health that equals it.
+- `projectiles.rs` plate (70) / detector rail (28) in an arrow's block-hit path: the arrow's box at that moment is the box the previous tick's `checkBlockCollisions` already used, so the same block was told then; the next call at the end of the tick follows. Mutating the match arm of the stone plate (70 -> 71) makes `rustc` 1.99 crash on `mc_serve` about one run in three, which is a compile error, not a kill.
+- `projectiles.rs` cobweb `fall_distance = 0.0` on a stuck arrow: `Entity.checkBlockCollisions` sets it again at the end of the same tick, and an arrow's fall distance is never read.
+- `vehicles.rs` `rider_remount`'s `riding_pitch_delta = 0.0` for a mob rider: the cart is removed in that call, the rider is let go at its next turn before `updateRiding` reads the delta, and boarding again resets it.
+
+Evidence: `remote.py mutate tests/mutants/D208.py --test mc-server/oracle_cmds{,2,4,5,6} --test mc-server/oracle_fixes{,2} --test mc-server/oracle_beds2 --test mc-server/oracle_portal --vm gcp -n 12 -- --recheck --allow-baseline-fail`: 18 killed, 7 survived, 3 compile errors (a `rustc` ICE under load; the effect clamp 14 survived and was flagged flaky because its recheck hit one); rerun alone: 3 killed (help footer, saturation, cart boarding), the clamp survived again, the plate arm crashed `rustc` again. Final: 21 killed, 7 survived.
+
 ## D217: Placing the remaining block items (verified; a Haiku)
 Pressure plates (4 kinds), trapdoors, fence gates, note blocks, jukeboxes, spawners, enchanting tables and daylight sensors now place through `block_item_use_on`:
 - Plates need a solid top or a fence below.
@@ -2598,3 +2618,126 @@ Open: command block (137) placement still panics.
 - An arrow vs an ender dragon part, creative-player arrows vs vehicles.
 - A lone iron golem in a cell diverges from tick 6 (its Random), unrelated to arrows.
 - The 12 older tests (`skeleton`, `protect`, `namedkill`, `wolves`, `naturaljockey`, `survival`, `death`, `furnace`, `cmds3`, `place`, `farmland`, `adventure`) fail on the VM with and without this change (Linux-captured goldens differ).
+## D220: Why Linux goldens differed from Windows ones - the identity-hash stream and Linux JVM math (an Opus)
+**Question.** On the GCP / Oracle VMs 224 of 283 goldens differed in size from the PC's and 18 tests failed in both
+profiles. Tool: `tools/scripts/golden_diff.py SUITE A B` (sides `local`, `gcp`, `oracle`, `gcp:/dir`). Each machine
+hashes its own golden record by record; only the hashes and per-token summaries of the first differing records travel.
+Differences are bucketed: identity-hash (with stream indices), NaN sign, ulp, order, missing, path, other.
+
+**Cause 1 - harness / JDK: the main thread's identity-hash stream (almost all of the differences).** HotSpot 8
+(`-XX:hashCode=5`) draws identity hashes from a per-thread xorshift. The main thread is seeded by the VM's first
+`os::random()` (1422014746 everywhere), so every recorded `System.identityHashCode` maps to its draw index
+(`golden_diff.py` prints it). In every player suite the first recorded hash (the player's `attrhash`) is draw 177876
+on Windows and 177877 on Linux: the Linux JDK makes one draw fewer on the main thread before the world is generated.
+From there the tree-bin orders differ and the worlds drift apart (entities, chunks, packets).
+- Proof: a Linux capture with one extra draw at the start of `ServerProbe.main` is **byte-identical** to the Windows
+  golden for worldbowench, worldcreativeplace, worldcmds4, worldfixes, worldplaceextra and worldthrowarc. The
+  insensitive worldticks / worlddefault stay identical. worldcmds3 then differs only in 2 `estate` records (cause 2).
+- Intel (GCP) and AMD (Oracle) give the same goldens (180 of 182 common files identical): the CPU model does not
+  matter. JVM flags, locale, encoding, line separator, paths, time zone and CPU count (`-XX:ActiveProcessorCount`)
+  change nothing.
+- A JVMTI agent (wrapping `Object.hashCode` / `System.identityHashCode` under `-Xint`, replaying the xorshift) listed
+  every Linux draw with its stack. The platform-dependent JDK code on the main thread before world generation is the
+  security provider list (`UUID.randomUUID` in `MinecraftServer.<init>`, BouncyCastle's `Security.addProvider` in
+  `init`: Linux's `SunEntries` registers 3 NativePRNG services, Windows loads SunMSCAPI), plus NIO, logging and locale
+  set-up. Which single Windows draw it is was not traced (no Java on the PC).
+
+**Fix (probe harness only).** `ServerProbe.main` draws one identity hash first when not on Windows (`identityDraw`:
+allocation + `identityHashCode` only) and checks that it is draw 111. A JDK build whose start-up draws differently
+fails loudly instead of capturing silently different goldens. `-Doracle.noalign` turns it off; `-Doracle.hashperturb=N`
+adds N draws (diagnosis). The Windows stream stays the reference, so **the existing Windows goldens stay valid** and
+nothing needs re-capturing on the PC.
+- Re-captured on GCP with it: worldadventure, farmland, namedkill, protect, protect2, throwarc, bowench, creativeplace
+  and packets are byte-identical to the Windows ones. Their tests pass on GCP, and so do death, naturaljockey,
+  skeleton, survival, wolves and the client throw test (20 of 23 run).
+- Tried and dropped: aligning the stream to a fixed index (2^22) at the start of main plus running the platform JDK
+  set-up on a helper thread. It is platform-independent by construction (perturbations of 1 to 5000 draws gave the
+  same golden; no security / NIO frames were left on the main thread), but it changes every player golden on every
+  platform: a full re-capture and a re-check of every scenario assertion. Kept in the D220 worktree history
+  (169bb53c, 813bbb5b) in case the Linux rule ever breaks.
+
+**Stale goldens (not platform).** Several PC goldens predate later probe changes that shift the stream (D161: a jar
+class load or reflection on the main thread costs draws). worldfurnace and worldplace (2026-10-12), for example,
+predate D150's `worldvillager` records (3 records, 5 draws). Re-captured with today's probe on either OS they differ,
+and `oracle_furnace` (sent tick 257, one packet differs) and `oracle_place` ("the dirt was placed": the scenario
+relied on the old world) fail on the fresh goldens. That is port / scenario work, not platform.
+
+**Cause 2 - genuine JVM platform math (Linux HotSpot 8, Zulu 8.0.504).** Measured by sweeping the probe's 200000
+`javaMath` inputs on both VMs (Intel and AMD agree bit for bit):
+- `Math.sin` / `Math.cos`: x87 `fsin` / `fcos` at 64-bit precision for |x| < pi/4, fdlibm (StrictMath) otherwise
+  (HotSpot 8's `MacroAssembler::trigfunc`, the same in the interpreter and C2). This model has 0 mismatches; 599 of
+  the 10283 inputs inside pi/4 differ from StrictMath by 1 ulp. The Windows goldens match StrictMath at the sites seen
+  (worldcmds3 tick 71, `PlayerEntity.dropItem`'s `Math.cos(var10)` scatter: Linux ...4b43, Windows and the port
+  ...4b44).
+- `float %` / `double %` with an invalid result: Linux gives the negative default NaN (glibc `fmod`: `+inf % 360` ->
+  `0xffc00000`), Windows the dividend's sign (`0x7fc00000`; `mc_jvm::java_frem` follows Windows). Seen in math.golden.
+- `Math.pow(x, 2.0)`: interpreted it differs from `x * x` on 44 of 200000 inputs (1 ulp); C2 compiles it to `x * x`.
+  So it depends on the JIT state on Linux (javamath `jmath` powOk false). `Math.pow(2, y)` differs from StrictMath on
+  about 10 % of inputs, deterministically.
+- `Math.atan2` / `atan` / `sqrt` and MathHelper are identical (fdlibm, exact, tables).
+
+Non-MathHelper call sites (server): sin / cos in LookAroundGoal, EnderEyeEntity, PlayerEntity.dropItem (scatter),
+PrimedTntEntity, BoatEntity (3 places), MinecartEntity, Dimension (celestial angle, `cos(x * pi)`),
+NetherChunkGenerator (cos table), LargeOakTreeFeature and StrongholdStructure; pow in NoteBlock (pitch),
+EnderDragonEntity and LargeOakTreeFeature.
+
+**Plan (`mc_jvm::java_math`, not implemented yet).** `sin`, `cos`, `pow`, `frem`, `drem` per target:
+- `linux-x86_64`: the x87 model above (inline `fsin` / `fcos`; the |x| < pi/4 boundary pinned by a probe sweep at and
+  around pi/4) and glibc's NaN sign for `%`.
+- Windows: today's behaviour (StrictMath, the dividend's sign).
+- The call sites above switch from `strict_trig` to it. A probe suite (`javamath2`: raw bits of sin / cos / pow / frem
+  over sweeps and boundaries), captured per platform, pins it. `oracle_math` / `oracle_strict_trig` compare against
+  the golden of the platform they run on (on Linux the javamath fact powOk is false).
+- `Math.pow(x, 2.0)` stays `x * x` (C2): the interpreted 1-ulp cases cannot be reproduced without modelling the JIT.
+- Expected to fix oracle_cmds3, oracle_math and oracle_strict_trig on Linux, and probably the Linux soak divergence
+  (oracle_soak 300000, tick 32720, a skeleton's x). That soak golden was captured before this fix, in the Linux-stream
+  world; it is being re-captured on the Oracle VM (see the ledger).
+
+**Gate.** Once the player suites are re-captured on GCP with this probe, `remote.py verify` on GCP can gate pushes for
+everything except the Linux-math tests (cmds3, math, strict_trig, possibly soak) until `java_math` exists, and
+furnace / place / d172_nbt, which need the porter work above (they would fail on the PC too after a re-capture).
+
+## D221: Placing every registered block id as a BlockItem (placeholder number; parallel agents; a Sonnet-class porter)
+Brief items 1 and 3 were already done: the drop arms of hopper, dropper, jukebox, fence gate, enchanting table, trapped chest, weighted plates and daylight sensor exist and are covered by `oracle_mineodd`; custom names on placed containers are D193 (`oracle_namedcont`). The NOT_PORTED rows for them were stale (the sandbox client's named menus remain unported).
+Real gap: `block_item_use_on` panicked for the 31 block ids whose item form is another id (bed 26, piston head 34, moving piston 36, fire 51, wire 55, wheat 59, lit furnace 62, signs 63/68, doors 64/71, cane 83, portal 90, cake 92, repeaters 93/94, April Fools chest 95, stems 104/105, wart 115, brewing stand 117, cauldron 118, end portal 119, cocoa 127, command block 137, pot 140, carrots 141, potatoes 142, skull 144, comparators 149/150), reachable with a /give of the block id. Now all place through the plain BlockItem path:
+- `can_be_placed`: piston head / moving piston never; April Fools chest always; fire (solid top or flammable neighbour); doors (solid top, both cells free); crops and stems need farmland, wart soul sand.
+- `onPlaced`: the lit furnace shares the furnace facing and naming; cocoa and skull take their yaw metadata; a named command block keeps its name.
+- The April Fools chest (95) is added to REMOVABLE / PLACEABLE in world.rs.
+Verified: `oracle_placeall` (worldplaceall, 70 ticks, 1325 packets identical), 33 clicks incl. refusals on wrong ground. Scenario lesson: clicks farther than 8 blocks from the feet are silently ignored by the server, so the grid keeps within 6 in x.
+Not done: the sandbox client's named-container menus (client/src/game.rs).
+Mutants (tests/mutants/D221_placeall.py, GCP): 10 killed; survivor: the door height limit `y >= 255` (needs a click at y 254; the scenario's floor is at the surface, an equivalent-looking boundary left untested, listed as follow-up); one mutant dropped the use of `top_free` and failed to compile (unused variable lint), so the upper-cell check is not mutation-covered either.
+## D222: mc_bot protocol bot and the first live mc_serve soak with players (a Sonnet)
+**What.** `mc_bot` (`crates/mc-server/src/bin/mc_bot.rs`): N offline players that log in over the real protocol (key exchange, no session server), tick at 20 Hz, walk, chat, run commands (`/gamemode`, `/tp` high up, `/kill`, `/give`, `/time`), dig / place, attack mobs, and respawn after every death. Results and rerun recipe: docs/SOAK_SERVE.md.
+**Why.** The 48-minute soak had no players, so no mob spawning, AI, combat or death path ran. A respawn panic had reached a real user.
+**Decisions.**
+- The bot has no world model: it falls with gravity until the server corrects it. Cheaper than parsing chunks, and it exercises the server's move validation; the price is "Flying is not enabled" kicks (kept: they exercise the disconnect paths).
+- Three panics found in about 1500 deaths over 7 runs, all fixed with regression tests (`dead_quit`, `arrow_gone_shooter`): a viewer without a connection in the trackers (quit while dead; several players leaving in one tick) and an arrow whose shooter left the world. For the tracker, vanilla leaves such a viewer in the set and sends to a closed handler, so skipping it (and dropping it when a dead player quits) is not observable; for the arrow, vanilla keeps the shooter object, so its last position and name are used (as D-thrown / fireball code did).
+- Alternatives: let the tracker panic keep surfacing (rejected: one stray disconnect would stop a hosted server); parse chunk data for ground (rejected for now).
+**Open.** An arrow shot by a player who has left still panics; the kick rate against the original server is unchecked; the `/tp` console line prints `%.2f` unsubstituted.
+**Verified.** Bot soak: last build `b4203d1` ran 35 min with 6 bots, no panic, clean stop. Tests via `remote.py test --vm gcp`: see the commit messages; the full regression run is in the report.
+
+## D223: The wither (verified; an Opus; the number is a placeholder: several agents run in parallel, the coordinator renumbers)
+**Ported** (`world/wither.rs`, hooks in `mobs.rs`, `nether_mobs.rs`, `explosion.rs`, `targets.rs`, `golems.rs`, `effects.rs`, `entity_nbt.rs`, `mc-server/src/tracker.rs`):
+- `SkullBlock.trySpawn` (placing the third wither skeleton skull on soul sand in a T): both orientations and the three windows, the no-drop mark (metadata 8), the ten blocks cleared (flags 2), the wither at the right spot and `bodyYaw` (90 for the z-axis T only), `onSummoned()` (220 ticks, a third of the health), the 120 particles' `World.random` draws, the seven neighbour updates. Difficulty 0 builds nothing. The row of NOT_PORTED.md is closed.
+- `WitherEntity`: the goal AI (swim, `ProjectileAttackGoal` 1.0 / 40 / 20, wander, look, revenge and an `ActiveTargetGoal<MobEntity>` with the non-undead filter = `TargetGoal::ActiveNonUndead`), `mobTick` (the vertical damping and climb, the pull towards the first head's target, the yaw), `serverTickAi` (the 220-tick countdown with the heal of 10 every 10 ticks and the explosion of power 7 + global event 1013; then the side heads: cooldowns, the charged shots at hard enough difficulty, the target search with its `Random` draws, the skull from head `h + 1` (an off-by-one of vanilla: heads 2 and 3 shoot), the first head's target, the block breaking countdown, the regeneration), `takeDamage` (refused when invulnerable, drowning, summoning, an arrow at half health, a non-player undead attacker; the countdown of 20 and the charged counters + 3), armour 4, `addStatusEffect` / cobwebs / falls ignored, `checkDespawn`, drops (a nether star), xp 50, NBT (`WitherBoss`, `Invul`), the tracker (AddMob 64, range 80 / interval 3 / no velocity sync, synced data 17 to 20), the particle arguments' `Random` draws.
+- `WitherSkullEntity`: a `FireballEntity` with `wither` / `charged` (drag 0.73 charged, no collision, `takeDamage` false so the explosion does not mark it damaged), the hit (8 damage as the shooter's mob attack, the shooter heals 5 on a kill, the wither effect 10 / 40 seconds at normal / hard, power 1 explosion with the charged blast resistance cap 0.8 but for bedrock and the end blocks), NBT (`WitherSkull`), spawn object type 66 with the acceleration.
+- **Not in 1.6.4 (checked in the decompiled sources):** no wither achievement, no sound or event on its death. The side heads' angles (`sideHeadYaws` / `Pitches`) only feed the renderer: unobservable on the server, ported all the same.
+
+**Found on the way, fixed:**
+- `LivingEntity.getLastAttacker()` is the `DamageTracker`'s initial attacker (the player with the biggest single hit if it is at least a third of the biggest hit of any living attacker, else that attacker), then the attacking player, then the attacker. The port used the last two only: a mob a wither skull hurt for 8 and a player shot for 2 gave the player a kill statistic the original does not send. `LivingBase::record_damage` / `initial_attacker` (mobs only; the player's own tracker and its death messages are not touched).
+- A ranged attack goal keeps its target after it died and was removed from the world (the navigation still runs): the port panicked ("a ranged attack's target that left the world is not ported"), also for witches, snow golems and skeletons. `World::removed_bodies` keeps the body (position, eye height, box bottom, width) a removed living entity had; `target_body` falls back to it.
+- The explosion marked a small fireball / wither skull in its box as damaged (`Entity.takeDamage`); their `takeDamage` is false.
+- `DamageFlags::arrow` (the wither refuses arrows at half health; thrown snowballs and eggs are not arrows).
+- `mob_deal_damage` handles bats, crystals, minecarts, boats, hangings, falling blocks and primed TNT (as the explosion's arms do). Untested: a skull's direct hit on any of them.
+
+**Deviations that stay (not ported, avoided by the scenarios):**
+- `Vec3dPool` reuse: the explosion's per-player velocity vector comes from the world's vector pool; `Vec3d`'s constructor turns a -0.0 component into 0.0 but a reused pooled vector does not (`subtract`), so a player whose blast density is 0 gets -0.0 or 0.0 in the `ExplosionPacket` depending on the pool's high-water mark. The port always sends 0.0. `oracle_protect` on the VM differs in an `ExplosionPacket` at tick 282, perhaps for this reason (not checked). The wither scenarios keep the player where it has a non-zero velocity (creative, in the open) or out of reach.
+- A player whose health went down and up between two metadata sends: the original's data entry stays dirty (a packet with the same value); the port's tracker compares values and sends nothing. The fight scenario heals only when the health did not change in the tick before.
+- A kicked player (`Flying is not enabled`: 80 move packets without a block under it): the original's disconnect releases the item in use (a drawn bow shoots an arrow); the port's does not. The fight scenario puts bedrock under the player.
+
+**Tests** (goldens captured on the Oracle VM, Linux):
+- `oracle_witherbuild` (`worldwitherbuild`, 780 ticks, a creative player; six T shapes: three summon a wither in both orientations and three windows, one complete T at peaceful, two decoys with a skeleton skull in the middle; the wither hit during its summoning; sand above the skulls falls; two groups of animals die to the explosions or the skulls; charged skulls after a long time without targets; the saved NBT of the first wither three times, read back and written again) and `oracle_witherfight` (`worldwitherfight`, 380 ticks, hard difficulty; an iron-armoured player with a Smite sword and a bow; arrows that hurt and, at half health, bounce; hits 19 ticks apart; blocks round the wither that its block breaking takes or spares; the wither's death with the nether star and the experience; the saved NBT of the wither and of a skull): the packets of the connection and every entity's state, with its `Random`, identical.
+- Mutants `tests/mutants/D223_wither.py` (118, from `mutgen.py`): 95 killed, 23 survived (VM, `-n 8 --recheck`, 0 flaky). Survivors explained: the side heads' angles and head 1's height (client-only, 9 mutants); `get_int("Invul")` default when the tag is missing; the 11th target candidate (`tries <= 10`); easy difficulty gives a 0-tick wither effect (`duration > 0`: no easy-difficulty skull hit in the scenarios); a drowning wither (no water in the arena); a hit that comes when the block breaking countdown stands at exactly 1 (`<= 1`); the skull's box 0.3126 (no grazing hit); `vy < 0.1` (a climb speed between 0 and 0.1); two neighbour-update list entries whose neighbours are inert; the metadata 9 instead of 8 (the same no-drop bit); the extra window `dz` 1 (cannot contain the placed skull); the lava branch of a skull's burning; the large fireball's `ExplosionPower` tag (`oracle_entity_nbt` covers it); `nid > 1` (no entity has network id 1 here); a bat or a player as a non-player attacker (unreachable).
+- Regression (VM, `testpar -p mc-server -p mc-core --no-doc`): the same tests fail as before this change (the known Linux-golden failures plus the suites whose goldens are not on that VM).
+
+**Open:** a skull hitting a large fireball (panics); a wither read from a chunk (its skulls lose their shooter: the hit panics); `WitherBoss` in a mob spawner; the wither in the Nether / End (portals); riding (`startRiding` is a no-op in vanilla); the skull's flight through lava; a wither on easy difficulty; the client does not draw it.

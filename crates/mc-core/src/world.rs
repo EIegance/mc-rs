@@ -80,6 +80,7 @@ mod portal;
 mod nether_mobs;
 mod the_end;
 mod dragon;
+mod wither;
 pub use portal::PortalSubject;
 pub use dragon::{dragon_part_id, dragon_part_of, part_shape as dragon_part_shape, DragonDamage};
 pub mod dimension;
@@ -138,11 +139,11 @@ const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0];
 /// bookshelf, doors, ladder, iron bars, stone bricks, end portal frame (no callbacks); stairs (`StairsBlock.onRemoved`
 /// is the base block's: cobblestone, stone bricks); the stone button unpowered (a pressed one panics).
 /// Soul sand, melon, stems, nether wart: no `onRemoved` (Block's no-op).
-const REMOVABLE: [i32; 163] = [
+const REMOVABLE: [i32; 164] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
     31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
     62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93,
-    94, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125,
+    94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125,
     126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157,
     158, 159, 170, 171, 172, 173,
 ];
@@ -156,11 +157,11 @@ const REMOVABLE: [i32; 163] = [
 /// Strongholds: double slab, bookshelf, doors, ladder, iron bars, stone bricks, end portal frame, stone button (no
 /// `onAdded`); stairs (`StairsBlock.onAdded`: its own `neighborChanged`, not overridden, then the base block's).
 /// Soul sand, melon, stems, nether wart: no `onAdded` (Block's no-op).
-const PLACEABLE: [i32; 163] = [
+const PLACEABLE: [i32; 164] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
     31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
     62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93,
-    94, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125,
+    94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125,
     126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157,
     158, 159, 170, 171, 172, 173,
 ];
@@ -466,6 +467,9 @@ pub struct World {
     pub entity_add_log: Vec<(i32, &'static str)>,
     /// The entities removed since the last drain of [`World::entity_events`] (while `log_changes`).
     pub removed_entities: HashMap<u64, crate::entity::Entity>,
+    /// The network ids of the entities removed during this tick's entity pass: a rider that boarded a vehicle which was removed
+    /// before the rider's turn still names it (vanilla keeps the reference) when the tracker looks at the rider.
+    pub removed_network_ids: HashMap<u64, i32>,
     /// The server's side of the entities that need one (players: their connection): see [`ServerHooks`].
     pub hooks: Option<Box<dyn ServerHooks>>,
     /// `Entity.nextNetworkId` (the static counter): the next constructed entity's network id.
@@ -487,6 +491,8 @@ pub struct World {
     pub do_mob_spawning: bool,
     /// The gamerule `mobGriefing` (default true): creeper explosions destroy blocks.
     pub mob_griefing: bool,
+    /// The exploder of the explosion being made is a charged wither skull (`WitherSkullEntity.getBlastResistance`).
+    pub explosion_charged_skull: bool,
     /// `getGameRules()` (D208: `/gamerule`; the rules the port acts on are mirrored into `do_mob_spawning`, `mob_griefing`, ...).
     pub game_rules: crate::game_rules::GameRules,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
@@ -654,6 +660,8 @@ pub struct World {
     /// Bounded: when it outgrows [`GHOST_LIMIT`] the oldest quarter is forgotten.
     pub(super) ghosts: HashMap<u64, crate::entity::Entity>,
     pub(super) ghost_order: std::collections::VecDeque<u64>,
+    /// The display names of the mobs that left the world (the damage source of an arrow they shot names them; D222).
+    pub(super) removed_names: HashMap<u64, &'static str>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: crate::pos_hash::PosSet<(i32, i32)>,
     /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
@@ -755,6 +763,7 @@ impl World {
             container_seed: 6000,
             entity_add_log: Vec::new(),
             removed_entities: HashMap::new(),
+            removed_network_ids: HashMap::new(),
             hooks: None,
             next_network_id: 0,
             leader_uuids: HashMap::new(),
@@ -765,6 +774,7 @@ impl World {
             spawn_monsters: false,
             do_mob_spawning: true,
             mob_griefing: true,
+            explosion_charged_skull: false,
             game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),
             equipment_tags: std::collections::VecDeque::new(),
@@ -827,6 +837,7 @@ impl World {
             removed_positions: HashMap::new(),
             ghosts: HashMap::new(),
             ghost_order: std::collections::VecDeque::new(),
+            removed_names: HashMap::new(),
             decay_region: Vec::new(),
             xp_dropped: 0,
             players: Vec::new(),

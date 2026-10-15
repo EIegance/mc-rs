@@ -649,7 +649,12 @@ impl World {
             Some(sid) => match w.entity_map.get(&sid) {
                 Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true },
                 Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false },
-                _ => panic!("an arrow whose shooter is gone is not ported"),
+                // a shooter that died, despawned or was unloaded keeps its last position (the arrow still holds the object; as for
+                // thrown items and fireballs); a shooter that was a player who left counts as a mob here (the kind is not kept)
+                _ => match w.removed_positions.get(&sid) {
+                    Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: false },
+                    None => panic!("an arrow whose shooter is gone is not ported"),
+                },
             },
             None => panic!("an arrow without a shooter hitting a living entity is not ported"),
         };
@@ -669,7 +674,7 @@ impl World {
             Entity::PathMob(m) => {
                 // every kind's own takeDamage (monsters, the pigman's anger, the enderman's teleport, animals) with the shooter as attacker
                 let at = attacker(self);
-                m.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
+                m.living.damage_flags = crate::entity::DamageFlags::ARROW;
                 let took = self.pathmob_take_damage_src(m, Some(at), amount, false);
                 if took {
                     m.living.stuck_arrows = ((m.living.stuck_arrows + 1) as i8) as i32;
@@ -681,7 +686,7 @@ impl World {
             }
             Entity::Bat(b) => {
                 let at = attacker(self);
-                b.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
+                b.living.damage_flags = crate::entity::DamageFlags::ARROW;
                 let took = Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), Some(at));
                 if took {
                     b.living.stuck_arrows = ((b.living.stuck_arrows + 1) as i8) as i32;
