@@ -105,7 +105,7 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - Remote: install the D218 apt packages on the Oracle VM; remote.py mutate untested
 - Mutation gaps from the VMs (docs/MUTANTS_VM.md): D195 17 survivors, D194 7, D204 6, D210 5, D184 16
 - Client: remote moving pistons (block event 54); the inv_player scene at 0.255% (the lit Crafting label / armour icons); the creative inventory model; F5 edge cases (D214)
-- HIGH before friend hosting: an mc_serve live soak with monsters on (D210 turned spawning on, so unported spawn paths would panic the tick loop); remote projectile simulation between packets; fence gate / cocoa / skull onPlaced (D210)
+- HIGH before friend hosting: a headless protocol bot (login, keepalive, stand / walk near spawn; mc-net) so mc_serve soaks actually spawn monsters. The 48-min soak (docs/SOAK_SERVE.md) had no players, so no panics but no mob coverage; then an mc_serve live soak with monsters on (D210 turned spawning on, so unported spawn paths would panic the tick loop); remote projectile simulation between packets; fence gate / cocoa / skull onPlaced (D210)
 - Capture the oracle screenshots of D209's 26 new scenes (outline_*, ents_falling*, nv_*, hud_hotbar*) into the main checkout's run/screens: they were captured in the agent's worktree only, so main's screens diff checks 96 scenes (one scene at a time; Haiku)
 - Client: the sandbox world ticks on the main thread; vanilla's integrated server has its own thread (frames with a tick are 2-15 ms longer). Needs a deterministic design (D215) - Opus
 - Remote sleeping: packet 17 use-bed + wake-up animation on the client; no chunk loading in simulate_world while paused (D206)
