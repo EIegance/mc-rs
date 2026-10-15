@@ -423,7 +423,23 @@ impl World {
     /// `WitherSkullEntity.onHit(hit)` (server side): 8 damage as the shooter's mob attack (the shooter heals 5 when it kills), the
     /// wither effect on a living victim on normal and hard, the explosion of power 1 and the end of the skull.
     pub(super) fn wither_skull_on_hit(&mut self, f: &mut FireballEntity, hit: Option<u64>) {
-        if let Some(hid) = hit {
+        // A part of the ender dragon: `EnderDragonPart.takeDamage` -> `EnderDragonEntity.takeDamage(part, source, amount)` is always
+        // true, so the shooter never heals (`!hit.entity.isAlive()`: a part is never removed); the part is no `LivingEntity` (no wither
+        // effect). Only a source whose attacker is a player goes on to hurt the dragon (`DamageSource.mob(player)`; the shooterless
+        // skull's `DamageSource.MAGIC` has no attacker).
+        if let Some((did, k)) = hit.and_then(super::dragon::dragon_part_of) {
+            let (source, amount) = match f.shooter {
+                None => (super::dragon::DragonDamage::Other, 5.0f32),
+                Some(sid) => match self.entity_map.get(&sid) {
+                    Some(Entity::Player(sp)) => {
+                        (super::dragon::DragonDamage::Player(Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true }), 8.0f32)
+                    }
+                    Some(Entity::PathMob(_)) => (super::dragon::DragonDamage::Other, 8.0f32),
+                    other => panic!("a wither skull whose shooter is {other:?} hitting an ender dragon part is not ported"),
+                },
+            };
+            self.dragon_part_take_damage(did, k, source, amount);
+        } else if let Some(hid) = hit {
             let Some(sid) = f.shooter else { panic!("a wither skull without a shooter hitting something is not ported") };
             let attacker = match self.entity_map.get(&sid) {
                 Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },

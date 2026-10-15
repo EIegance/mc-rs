@@ -384,8 +384,12 @@ impl World {
         let f38 = sin(f5);
         let f7 = cos(f5);
         let (x, y, z) = (c.base.x, c.base.y, c.base.z);
+        // (each part's `tick()` - `Entity.baseTick`: a burning part takes its fire damage - runs before the part is placed)
+        self.dragon_part_tick(c, &mut d, DRAGON_BODY);
         d.parts[DRAGON_BODY].place(x + (f38 * 0.5f32) as f64, y, z - (f7 * 0.5f32) as f64);
+        self.dragon_part_tick(c, &mut d, DRAGON_RIGHT_WING);
         d.parts[DRAGON_RIGHT_WING].place(x + (f7 * 4.5f32) as f64, y + 2.0, z + (f38 * 4.5f32) as f64);
+        self.dragon_part_tick(c, &mut d, DRAGON_LEFT_WING);
         d.parts[DRAGON_LEFT_WING].place(x - (f7 * 4.5f32) as f64, y + 2.0, z - (f38 * 4.5f32) as f64);
         if c.living.damaged_timer == 0 {
             let id = c.base.id;
@@ -404,6 +408,7 @@ impl World {
         let hy = c.base.yaw * PI_F / 180.0f32 - c.living.rotation_speed * 0.01f32;
         let f43 = sin(hy);
         let f45 = cos(hy);
+        self.dragon_part_tick(c, &mut d, DRAGON_HEAD);
         d.parts[DRAGON_HEAD].place(x + (f43 * 5.5f32 * f3) as f64, y + (seg0[1] - seg5[1]) * 1.0 + (f36 * 5.5f32) as f64, z - (f45 * 5.5f32 * f3) as f64);
         for k in 0..3 {
             let part = [DRAGON_TAIL_BASE, DRAGON_TAIL_MIDDLE, DRAGON_TAIL_END][k];
@@ -414,6 +419,7 @@ impl World {
             let f49 = cos(f47);
             let f50 = 1.5f32;
             let f52 = (k as f32 + 1.0f32) * 2.0f32;
+            self.dragon_part_tick(c, &mut d, part);
             d.parts[part].place(
                 x - ((f38 * f50 + f48 * f52) * f3) as f64,
                 y + (seg[1] - seg5[1]) * 1.0 - ((f52 + f50) * f36) as f64 + 1.5,
@@ -426,6 +432,37 @@ impl World {
         let b = self.dragon_destroy_blocks(c, body_box);
         d.restrict_movement = a | b;
         c.living.dragon = Some(d);
+    }
+
+    /// `Entity.tick()` (`baseTick`, server side) of the dragon's part `k`, as `EnderDragonEntity.mobTick` calls it before placing the
+    /// part: a burning part (`setOnFireFor` by a fireball) takes `DamageSource.ON_FIRE` for 1 whenever its timer is a multiple of 20
+    /// (`EnderDragonPart.takeDamage` -> the dragon turns), then the timer runs down. A part in water (it would be put out), lava or the
+    /// void, and the portal steps, are not reached: the box is checked.
+    fn dragon_part_tick(&mut self, c: &mut PathMob, d: &mut DragonState, k: usize) {
+        let p = d.parts[k];
+        let wet = p.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);
+        assert!(!self.contains_material_pub(&wet, Material::Water), "an ender dragon part in water is not ported");
+        let hot = p.shape.grown(-0.1f32 as f64, -0.4f32 as f64, -0.1f32 as f64);
+        assert!(!self.contains_material_pub(&hot, Material::Lava), "an ender dragon part in lava is not ported");
+        assert!(p.y >= -64.0, "an ender dragon part in the void is not ported");
+        if p.fire > 0 {
+            if p.fire % 20 == 0 {
+                self.dragon_hit_part(c, d, k, DragonDamage::Other, 1.0f32);
+            }
+            d.parts[k].fire -= 1;
+        }
+    }
+
+    /// `part.setOnFireFor(seconds)` of the dragon `id`'s part `k` (a living entity's armour would shorten it; a part wears none).
+    pub(super) fn dragon_part_set_on_fire_for(&mut self, id: u64, k: usize, seconds: i32) {
+        if let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&id) {
+            if let Some(d) = m.living.dragon.as_mut() {
+                let ticks = seconds * 20;
+                if d.parts[k].fire < ticks {
+                    d.parts[k].fire = ticks;
+                }
+            }
+        }
     }
 
     /// `EnderDragonEntity.takeDamage(part, source, amount)`: a part but the head takes a quarter plus one; the dragon turns

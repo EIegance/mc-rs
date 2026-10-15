@@ -141,6 +141,11 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
                 _ => panic!("the player is not in its dimension"),
             });
         }
+        // the player's game mode set by the probe (`setGameMode`)
+        for r in run.records.iter().filter(|r| r.op == "gamemode" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let idx = run.idx;
+            run.server.set_game_mode_at(idx, t, r.v(1).i());
+        }
         // the dragon put somewhere (`setPositionAndAngles`) or given other health (`setHealth`) by the probe
         for r in run.records.iter().filter(|r| r.op == "dmove" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (nid, x, y, z, yaw, pitch) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f(), r.v(6).f());

@@ -1274,6 +1274,9 @@ pub struct DragonPart {
     pub width: f32,
     pub height: f32,
     pub shape: Aabb,
+    /// `onFireTimer` (`Entity.setOnFireFor`): a part is a plain `Entity` the dragon ticks, so it burns and takes the fire damage
+    /// every 20 ticks (which turns the dragon: `EnderDragonEntity.takeDamage(part, source, amount)`).
+    pub fire: i32,
 }
 
 impl DragonPart {
@@ -1281,7 +1284,7 @@ impl DragonPart {
     pub fn new(width: f32, height: f32) -> Self {
         let mut b = EntityBase::new();
         b.set_size(width, height);
-        Self { x: 0.0, y: 0.0, z: 0.0, width, height, shape: b.shape }
+        Self { x: 0.0, y: 0.0, z: 0.0, width, height, shape: b.shape, fire: 0 }
     }
 
     /// `setPositionAndAngles(x, y, z, 0, 0)` (an `Entity`'s eye height 0): the box around the position.
