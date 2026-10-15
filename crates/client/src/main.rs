@@ -1772,6 +1772,7 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
                 let mut it = h.split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));
                 (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
             }),
+            cast: scene_entities::lines(&text).iter().any(|l| l.starts_with("bobber ") && l.split_whitespace().any(|t| t == "thrower=me")),
         }),
     }
 }

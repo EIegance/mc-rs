@@ -1,0 +1,16 @@
+# D233: another player's bobber and line (the model's hand at body yaw, eye height 1.82), attack progress and body yaw between two ticks
+world=pond
+seed=1
+x=23.0
+y=5.62
+z=7.0
+yaw=90
+pitch=15
+time=6000
+weather=clear
+wait=200
+partial=0.35
+e1=player 14.5 4 3.0 yaw=10 body=0 lbody=-20 attack=0.3 lattack=0.2 held=346 px=14.4 pz=2.9
+e2=bobber 14.0 3.75 9.0 thrower=1 px=14.1 py=3.76 pz=8.9
+e3=player 18.5 4 3.0 yaw=200 lyaw=190 body=210 lbody=215 attack=0.1 lattack=0.9 held=346
+e4=bobber 19.5 3.75 11.0 thrower=3 px=19.4 py=3.74 pz=11.1

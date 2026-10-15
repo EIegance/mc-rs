@@ -2330,8 +2330,9 @@ impl Game {
     /// `RemoteClientPlayerEntity`s with `viewDistanceScaling` 10.
     fn entity_drawn(e: &Entity, cam: (f64, f64, f64), frustum: &Frustum, loaded: &dyn Fn(i32, i32) -> bool, remote: bool) -> bool {
         let b = e.base();
-        let scale = if remote && matches!(e, Entity::Player(_)) { 10.0 } else { 1.0 };
-        let ignore = matches!(e, Entity::PathMob(m) if m.kind == mc_core::entity::MobKind::EnderDragon);
+        // (`FishingBobberEntity.shouldRender`: four times the distance; it ignores the camera frustum, as the dragon does)
+        let scale = if remote && matches!(e, Entity::Player(_)) { 10.0 } else if matches!(e, Entity::Bobber(_)) { 4.0 } else { 1.0 };
+        let ignore = matches!(e, Entity::PathMob(m) if m.kind == mc_core::entity::MobKind::EnderDragon) || matches!(e, Entity::Bobber(_));
         Self::base_drawn_scaled(b, cam, frustum, loaded, scale, ignore)
     }
 
@@ -4168,6 +4169,51 @@ impl Game {
                 None => self.world.as_ref()?.entity_map.get(&id).map(|e| of(e, false)),
             }
         };
+        // `FishingBobberEntity.thrower`: a player of the table, the local player, or (a viewed scene) one of its entities / the camera's
+        // own player (id 0)
+        let thrower = |id: u64| -> Option<crate::entity_render::BobberThrower> {
+            use crate::entity_render::BobberThrower;
+            let of_player = |p: &mc_core::entity::PlayerEntity, local: bool| BobberThrower {
+                local,
+                last: (p.living.last_x, p.living.last_y, p.living.last_z),
+                pos: (p.base.x, p.base.y, p.base.z),
+                angles: (p.living.last_yaw, p.base.yaw, p.living.last_pitch, p.living.pitch),
+                body: (p.living.last_body_yaw, p.living.body_yaw),
+                attack: (p.living.last_attack_animation_progress, p.living.attack_animation_progress),
+                // (`RemoteClientPlayerEntity.getEyeHeight()`; the local player's is not read)
+                eye_height: 1.82,
+            };
+            if self.remote.is_none() && self.world.is_none() {
+                if id == 0 {
+                    let Entity::Player(mut p) = crate::scene_entities::own_player((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch)) else { return None };
+                    // (the oracle's pin: `lastYaw = yaw` exactly, after the range checks of its ticks)
+                    p.living.last_yaw = p.base.yaw;
+                    if let Some(h) = self.scene_hand {
+                        (p.living.last_attack_animation_progress, p.living.attack_animation_progress) = (h.swing, h.swing);
+                    }
+                    return Some(of_player(&p, true));
+                }
+                return match self.scene_entities.iter().find(|e| e.base().id == id)? {
+                    Entity::Player(p) => Some(of_player(p, false)),
+                    _ => None,
+                };
+            }
+            match self.remote.as_ref() {
+                Some(r) => {
+                    if Some(id as i32) == r.net.entities.own_id {
+                        return self.body.as_ref().map(|b| of_player(b, true));
+                    }
+                    match &r.net.entities.map.get(&(id as i32))?.entity {
+                        Entity::Player(p) => Some(of_player(p, false)),
+                        _ => None,
+                    }
+                }
+                None => match self.world.as_ref()?.entity_map.get(&id)? {
+                    Entity::Player(p) => Some(of_player(p, Some(id) == self.mirror_id)),
+                    _ => None,
+                },
+            }
+        };
         let map = |id: i32| self.world.as_ref().and_then(|w| w.maps.get(&id));
         // `FallingBlockRenderer`'s tesselation over the world around the entity
         let falling = |id: i32, meta: i32, x: i32, y: i32, z: i32| {
@@ -4193,13 +4239,28 @@ impl Game {
             vehicle: &vehicle,
             map: &map,
             falling: &falling,
+            perspective: self.perspective,
+            thrower: &thrower,
         };
         let Some(w) = self.world.as_ref() else {
             // a viewed scene: its frozen entities
             crate::entity_render::begin();
             // a `view=` scene: the camera's own player (the first entity of the world's list), drawn from the third person views
             if self.perspective != 0 && self.scene_hand.is_none_or(|h| h.sleep.is_none()) {
-                let e = crate::scene_entities::own_player((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch));
+                let mut e = crate::scene_entities::own_player((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch));
+                // a scene bobber thrown by the camera's player (`thrower=me`): its `fishingBobber` (the model holds a stick)
+                if let Entity::Player(p) = &mut e {
+                    // (`swing=<progress>`: the arm's swing, pinned as the last and the current value)
+                    if let Some(h) = self.scene_hand {
+                        (p.living.last_attack_animation_progress, p.living.attack_animation_progress) = (h.swing, h.swing);
+                    }
+                    // (`hand=<id>` gave the item: the first hotbar slot, which is selected)
+                    if let Some((id, dmg)) = self.scene_hand.and_then(|h| h.item).filter(|i| i.0 > 0) {
+                        p.selected_slot = 0;
+                        p.inventory.items[0] = Some(mc_core::item::ItemStack::new(id, 1, dmg));
+                    }
+                    p.fish_hook =self.scene_entities.iter().find(|e| matches!(e, Entity::Bobber(b) if b.thrower == 0)).map(|e| e.base().id);
+                }
                 crate::entity_render::set_camera_entity(true);
                 crate::entity_render::render_entity(ctx, &e, &view);
                 crate::entity_render::set_camera_entity(false);

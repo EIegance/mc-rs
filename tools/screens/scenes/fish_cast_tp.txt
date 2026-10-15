@@ -1,0 +1,15 @@
+# D233: the view behind the player (options.perspective 1): the model holds a stick, the line leaves the model's hand
+world=pond
+seed=1
+x=16.5
+y=5.62
+z=1.5
+yaw=0
+pitch=20
+time=6000
+weather=clear
+wait=200
+partial=0.35
+view=1
+hand=346
+e1=bobber 15.6 3.75 8.5 thrower=me px=15.7 py=3.76 pz=8.4

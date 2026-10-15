@@ -2873,6 +2873,11 @@ pub struct BobberEntity {
     pub hooked_entity: Option<u64>,
     pub in_water: bool,
     pub random: mc_jvm::JavaRandom,
+    /// A client's interpolation towards the server's last position packet (`lerpSteps`, `lerpX / Y / Z`, `lerpYaw`, `lerpPitch`) and
+    /// the velocity packet's values (`lerpVelocityX / Y / Z`).
+    pub lerp_steps: i32,
+    pub lerp: (f64, f64, f64, f64, f64),
+    pub lerp_velocity: (f64, f64, f64),
 }
 
 impl BobberEntity {
@@ -2899,7 +2904,24 @@ impl BobberEntity {
             hooked_entity: None,
             in_water: false,
             random: mc_jvm::JavaRandom::new(seed),
+            lerp_steps: 0,
+            lerp: (0.0, 0.0, 0.0, 0.0, 0.0),
+            lerp_velocity: (0.0, 0.0, 0.0),
         }
+    }
+
+    /// `FishingBobberEntity.lerpPositionAndAngles(x, y, z, yaw, pitch, steps)`: the target and the steps, and the velocity the last
+    /// velocity packet gave.
+    pub fn lerp_position_and_angles(&mut self, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, steps: i32) {
+        self.lerp = (x, y, z, yaw as f64, pitch as f64);
+        self.lerp_steps = steps;
+        (self.base.velocity_x, self.base.velocity_y, self.base.velocity_z) = self.lerp_velocity;
+    }
+
+    /// `FishingBobberEntity.lerpVelocity(vx, vy, vz)`.
+    pub fn lerp_velocity(&mut self, vx: f64, vy: f64, vz: f64) {
+        self.lerp_velocity = (vx, vy, vz);
+        (self.base.velocity_x, self.base.velocity_y, self.base.velocity_z) = (vx, vy, vz);
     }
 
     /// `FishingBobberEntity.thrown(vx, vy, vz, scale, min)`: as [`ThrownEntity::dispense`] (normalized by a float length,

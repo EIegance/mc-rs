@@ -690,6 +690,14 @@ def world_water():
     return w
 
 
+def world_pond():
+    """D233: the entities world with a pond (still water, x 8..24, z 4..14, three blocks deep: the grass layer and the dirt under it
+    replaced; the surface is at y 3.89): the fishing bobbers float in it."""
+    w = world_ents()
+    w.fill(8, 1, 4, 24, 3, 14, 9)
+    return w
+
+
 def world_ents_survival():
     """D214: the entities world in survival mode (the player's inventory screen is the survival one only there)."""
     w = world_ents()
@@ -962,7 +970,7 @@ def world_outline():
     return w
 
 
-WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_mobs": (world_mp_mobs, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
+WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "pond": (world_pond, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_mobs": (world_mp_mobs, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
 
 
 def main():

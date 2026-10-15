@@ -371,6 +371,8 @@ public final class SceneShot extends Minecraft {
         }
         if (!entitiesCreated && ticksInWorld >= 30) {
             entitiesCreated = true;
+            SceneEntities.me = this.player;
+            SceneEntities.all = specs;
             for (SceneEntities.Spec sp : specs) {
                 Entity en = SceneEntities.create(this.world, sp);
                 if (!this.world.addEntity(en)) {

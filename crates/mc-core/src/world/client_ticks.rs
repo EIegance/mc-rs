@@ -26,6 +26,11 @@ impl World {
     /// client: their ids and boxes, those that `hasCollision()` (what an arrow can hit).
     pub fn client_tick_projectile(&mut self, e: &mut Entity, others: &[(u64, Aabb)]) -> Vec<ClientParticle> {
         let mut out = Vec::new();
+        // (the sounds these ticks make - the splash of entering water - are a client's own: they are collected, not sent as the
+        // server's events)
+        let muted = matches!(e, Entity::Thrown(_) | Entity::Arrow(_) | Entity::Firework(_) | Entity::Bobber(_));
+        let remote = self.remote_mob_move;
+        self.remote_mob_move = remote || muted;
         match e {
             Entity::Thrown(t) => self.thrown_client_tick(t, &mut out),
             Entity::Arrow(a) => self.arrow_client_tick(a, others, &mut out),
@@ -33,7 +38,12 @@ impl World {
             Entity::Firework(f) => self.firework_client_tick(f, &mut out),
             Entity::EnderEye(e) => self.ender_eye_client_tick(e, &mut out),
             Entity::FallingBlock(f) => self.falling_block_client_tick(f),
+            Entity::Bobber(b) => self.bobber_client_tick(b, others, &mut out),
             _ => {}
+        }
+        self.remote_mob_move = remote;
+        if muted {
+            self.remote_sounds.clear();
         }
         out
     }

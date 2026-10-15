@@ -23,6 +23,10 @@ import oracle.Names;
 final class SceneEntities {
     private SceneEntities() {}
 
+    /** The camera's own player and the scene's entity lines (a fishing bobber's {@code thrower=me} / {@code thrower=<N>}). */
+    static Entity me;
+    static List<Spec> all;
+
     static final class Spec {
         final int index;
         final String kind;

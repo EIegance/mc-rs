@@ -59,6 +59,28 @@ pub struct View<'a> {
     pub map: &'a dyn Fn(i32) -> Option<&'a mc_core::world::MapData>,
     /// A falling block's tesselation (`BlockRenderer.render_falling_block`) for (id, metadata) at a cell, drawn over the world.
     pub falling: &'a dyn Fn(i32, i32, i32, i32, i32),
+    /// `options.perspective` (the fishing line leaves the rod's tip in the first person view, the hand of the model otherwise).
+    pub perspective: i32,
+    /// The player with that entity id as the thrower of a fishing bobber (`FishingBobberEntity.thrower`).
+    pub thrower: &'a dyn Fn(u64) -> Option<BobberThrower>,
+}
+
+/// What `FishingBobberRenderer.render` reads of the bobber's thrower.
+#[derive(Clone, Copy, Debug)]
+pub struct BobberThrower {
+    /// `thrower == Minecraft.player`.
+    pub local: bool,
+    /// `lastX / Y / Z` and `x / y / z`.
+    pub last: (f64, f64, f64),
+    pub pos: (f64, f64, f64),
+    /// `lastYaw`, `yaw`, `lastPitch`, `pitch`.
+    pub angles: (f32, f32, f32, f32),
+    /// `lastBodyYaw`, `bodyYaw`.
+    pub body: (f32, f32),
+    /// `lastAttackAnimationProgress`, `attackAnimationProgress`.
+    pub attack: (f32, f32),
+    /// `getEyeHeight()`.
+    pub eye_height: f32,
 }
 
 /// What `MobRenderer.renderRiders` reads of the entity that holds a mob's lead.
@@ -551,8 +573,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
         Entity::Arrow(a) => render_arrow(ctx, a, d, v),
         Entity::PrimedTnt(t) => render_tnt(ctx, t, d, v, bright),
         Entity::Thrown(t) => render_thrown(ctx, t, d, v),
-        // (FishingBobberEntity: the client port does not draw the bobber nor its line)
-        Entity::Bobber(_) => {}
+        Entity::Bobber(b) => render_bobber(ctx, b, d, v),
         Entity::FallingBlock(f) => render_falling_block(f, d, v),
         Entity::Fireball(f) if f.wither => render_wither_skull(ctx, f, d, v),
         Entity::Fireball(f) => render_fireball(ctx, f, d, v),
@@ -2734,6 +2755,104 @@ fn render_thrown(ctx: &mut Ctx, t: &mc_core::entity::ThrownEntity, d: (f64, f64,
         billboard_quad(item_render::UMIN, item_render::UMAX, item_render::UMAX, item_render::UMIN);
         gl::Disable(RESCALE_NORMAL);
         gl::PopMatrix();
+    }
+}
+
+/// `FishingBobberRenderer.render`: the bobber (the particle sheet's cell (1, 2), a billboard half a block wide) and, when its thrower is
+/// known, the line from the rod's tip (the first person hand) or the model's hand to the bobber, 16 segments of a parabola.
+fn render_bobber(ctx: &mut Ctx, b: &mc_core::entity::BobberEntity, d: (f64, f64, f64), v: &View) {
+    use mc_core::math_helper::sqrt_f;
+    ctx.bind("textures/particle/particles.png");
+    unsafe {
+        gl::PushMatrix();
+        gl::Translatef(d.0 as f32, d.1 as f32, d.2 as f32);
+        gl::Enable(RESCALE_NORMAL);
+        gl::Scalef(0.5, 0.5, 0.5);
+    }
+    // (var11 = 1, var12 = 2: `(var11 * 8 + 0) / 128.0F` ...)
+    let (u0, u1) = (8.0f32 / 128.0f32, 16.0f32 / 128.0f32);
+    let (v0, v1) = (16.0f32 / 128.0f32, 24.0f32 / 128.0f32);
+    let (w, hx, hy) = (1.0f32, 0.5f32, 0.5f32);
+    unsafe {
+        gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
+        gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
+    }
+    tb_begin();
+    tb_normal(0.0, 1.0, 0.0);
+    tv(0.0 - hx, 0.0 - hy, 0.0, u0, v1);
+    tv(w - hx, 0.0 - hy, 0.0, u1, v1);
+    tv(w - hx, 1.0 - hy, 0.0, u1, v0);
+    tv(0.0 - hx, 1.0 - hy, 0.0, u0, v0);
+    tb_end();
+    unsafe {
+        gl::Disable(RESCALE_NORMAL);
+        gl::PopMatrix();
+    }
+    let Some(t) = (v.thrower)(b.thrower) else { return };
+    let td = v.partial;
+    let pi = std::f32::consts::PI;
+    // thrower.getAttackAnimationProgress(tickDelta)
+    let mut diff = t.attack.1 - t.attack.0;
+    if diff < 0.0 {
+        diff += 1.0;
+    }
+    let var20 = t.attack.0 + diff * td;
+    let var21 = sin(sqrt_f(var20) * pi);
+    // Vec3d(-0.5, 0.03, 0.8).rotateX(..).rotateY(..).rotateY(..).rotateX(..)
+    let mut vec = (-0.5f64, 0.03f64, 0.8f64);
+    let rot_x = |p: &mut (f64, f64, f64), angle: f32| {
+        let (c, s) = (cos(angle), sin(angle));
+        let (y, z) = (p.1 * c as f64 + p.2 * s as f64, p.2 * c as f64 - p.1 * s as f64);
+        p.1 = y;
+        p.2 = z;
+    };
+    let rot_y = |p: &mut (f64, f64, f64), angle: f32| {
+        let (c, s) = (cos(angle), sin(angle));
+        let (x, z) = (p.0 * c as f64 + p.2 * s as f64, p.2 * c as f64 - p.0 * s as f64);
+        p.0 = x;
+        p.2 = z;
+    };
+    rot_x(&mut vec, -(t.angles.2 + (t.angles.3 - t.angles.2) * td) * pi / 180.0);
+    rot_y(&mut vec, -(t.angles.0 + (t.angles.1 - t.angles.0) * td) * pi / 180.0);
+    rot_y(&mut vec, var21 * 0.5);
+    rot_x(&mut vec, -var21 * 0.7);
+    let mut var23 = lerp_d(t.last.0, t.pos.0, td) + vec.0;
+    let mut var25 = lerp_d(t.last.1, t.pos.1, td) + vec.1;
+    let mut var27 = lerp_d(t.last.2, t.pos.2, td) + vec.2;
+    let var29 = if t.local { 0.0 } else { t.eye_height as f64 };
+    if v.perspective > 0 || !t.local {
+        let var31 = (t.body.0 + (t.body.1 - t.body.0) * td) * pi / 180.0;
+        let var32 = sin(var31) as f64;
+        let var34 = cos(var31) as f64;
+        var23 = lerp_d(t.last.0, t.pos.0, td) - var34 * 0.35 - var32 * 0.85;
+        var25 = t.last.1 + var29 + (t.pos.1 - t.last.1) * td as f64 - 0.45;
+        var27 = lerp_d(t.last.2, t.pos.2, td) - var32 * 0.35 + var34 * 0.85;
+    }
+    let (px, py, pz) = (b.base.prev_x, b.base.prev_y, b.base.prev_z);
+    let var46 = lerp_d(px, b.base.x, td);
+    let var33 = lerp_d(py, b.base.y, td) + 0.25;
+    let var35 = lerp_d(pz, b.base.z, td);
+    let var37 = (var23 - var46) as f32 as f64;
+    let var39 = (var25 - var33) as f32 as f64;
+    let var41 = (var27 - var35) as f32 as f64;
+    unsafe {
+        gl::Disable(gl::TEXTURE_2D);
+        gl::Disable(gl::LIGHTING);
+    }
+    TB.with(|tb| {
+        let mut tb = tb.borrow_mut();
+        tb.begin_mode(gl::LINE_STRIP);
+        tb.color_rgb(0);
+        for i in 0..=16 {
+            let var45 = i as f32 / 16.0f32;
+            let f = var45 as f64;
+            tb.vertex(d.0 + var37 * f, d.1 + var39 * (var45 * var45 + var45) as f64 * 0.5 + 0.25, d.2 + var41 * f);
+        }
+        tb.end();
+    });
+    unsafe {
+        gl::Enable(gl::LIGHTING);
+        gl::Enable(gl::TEXTURE_2D);
     }
 }
 

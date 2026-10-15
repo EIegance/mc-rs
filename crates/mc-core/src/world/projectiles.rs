@@ -38,8 +38,16 @@ impl World {
         let b = t.base.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);
         if self.apply_liquid_drag_pub(&b, Material::Water, &mut t.base) {
             if !t.in_water && !t.base.first_tick {
-                t.random.next_float();
-                t.random.next_float();
+                // `playSound("liquid.splash", volume from the velocity, 1.0F + (nextFloat - nextFloat) * 0.4F)`: the sound goes to every
+                // listener (a throwable is no player: nobody is left out)
+                let v = &t.base;
+                let sum = v.velocity_x * v.velocity_x * 0.2f32 as f64 + v.velocity_y * v.velocity_y + v.velocity_z * v.velocity_z * 0.2f32 as f64;
+                let mut vol = crate::math_helper::sqrt_d(sum) * 0.2f32;
+                if vol > 1.0f32 {
+                    vol = 1.0f32;
+                }
+                let pitch = 1.0f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
+                self.living_sound(&t.base, "liquid.splash", vol, pitch);
                 let n = 1.0f32 + t.base.width * 20.0f32;
                 let mut k = 0;
                 while (k as f32) < n {

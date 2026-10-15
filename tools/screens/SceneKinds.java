@@ -3,6 +3,7 @@ package screens;
 import net.minecraft.entity.EnderCrystalEntity;
 import net.minecraft.entity.EnderEyeEntity;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.FishingBobberEntity;
 import net.minecraft.entity.decoration.LeadKnotEntity;
 import net.minecraft.entity.living.mob.monster.boss.WitherEntity;
 import net.minecraft.entity.projectile.WitherSkullEntity;
@@ -141,6 +142,13 @@ final class SceneKinds {
                 return new WitherEntity(w);
             case "witherskull":
                 return new WitherSkullEntity(w, s.x, s.y, s.z, 0.1, 0.0, 0.0);
+            case "bobber": {
+                // thrower=me (the camera's player, default) or thrower=<N> (the player of entity N, made before): the constructor
+                // makes the bobber that player's fishingBobber
+                String who = s.s("thrower", "me");
+                Entity th = who.equals("me") ? SceneEntities.me : SceneEntities.all.get(Integer.parseInt(who) - 1).entity;
+                return new FishingBobberEntity(w, s.x, s.y, s.z, (PlayerEntity) th);
+            }
             case "knot":
                 return new LeadKnotEntity(w, (int) s.x, (int) s.y, (int) s.z);
             case "painting":

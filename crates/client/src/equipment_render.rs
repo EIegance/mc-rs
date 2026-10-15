@@ -28,7 +28,8 @@ pub fn mob_equip(l: &LivingBase) -> Equip {
 
 /// A player's equipment: the selected hotbar item and the armour slots.
 pub fn player_equip(p: &PlayerEntity) -> Equip {
-    let held = p.equipment(0).cloned();
+    // PlayerRenderer.renderSpecials: with a bobber out (`fishingBobber != null`) the held item is drawn as a stick
+    let held = p.equipment(0).cloned().map(|h| if p.fish_hook.is_some() { ItemStack::new(280, 1, 0) } else { h });
     let mut use_action = 0;
     if let Some(h) = &held {
         if p.item_use_timer > 0 {

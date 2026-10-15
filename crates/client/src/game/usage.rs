@@ -25,6 +25,9 @@ pub(super) fn start_using(w: &mut World, b: &mut PlayerEntity, id: i32, meta: i3
         w.player_use_bucket(b);
     } else if id == 398 {
         w.player_use_carrot_stick(b);
+    } else if id == 346 {
+        // FishingRodItem.startUsing: the cast, or the line reeled in
+        w.player_use_fishing_rod(b);
     } else if id == 383 {
         w.player_use_spawn_egg(b);
     } else if id == 395 {
@@ -273,12 +276,17 @@ mod tests {
         }
     }
 
-    /// The fishing rod's `startUsing` is not ported (the sandbox shows the panic as a message).
+    /// The fishing rod: the first use casts a bobber (the player's `fishingBobber`), the second reels it in.
     #[test]
-    #[should_panic(expected = "using item 346 is not ported")]
-    fn the_fishing_rod_is_not_ported() {
+    fn the_fishing_rod_casts_and_reels_in() {
         let mut w = plateau();
+        w.seed_unpinned(7);
         let mut b = body_with(&mut w, Some(ItemStack::new(346, 1, 0)), false);
         start_using(&mut w, &mut b, 346, 0);
+        let hook = b.fish_hook.expect("a bobber is out");
+        assert!(matches!(w.entity_map.get(&hook), Some(mc_core::entity::Entity::Bobber(_))));
+        start_using(&mut w, &mut b, 346, 0);
+        assert_eq!(b.fish_hook, None);
+        assert!(w.entity_map.get(&hook).is_none_or(|e| e.base().removed));
     }
 }

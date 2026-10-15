@@ -194,6 +194,13 @@ impl World {
         }
         let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
         self.bobber_move(t, vx, vy, vz);
+        self.bobber_after_move(t, None);
+    }
+
+    /// The rest of `FishingBobberEntity.tick` after `move`: the angles, the five water slices, the bite roll with its splash, the
+    /// drag. `particles`: a client's `addParticle` calls (the bubbles and the splash of a bite) are collected there; a server draws
+    /// the same floats and shows nothing.
+    fn bobber_after_move(&mut self, t: &mut BobberEntity, mut particles: Option<&mut Vec<super::client_ticks::ClientParticle>>) {
         let h = sqrt_d(t.base.velocity_x * t.base.velocity_x + t.base.velocity_z * t.base.velocity_z);
         let pi_f = (std::f64::consts::PI as f32) as f64; // Java: atan2(..) * 180.0 / (float) Math.PI, left to right
         t.base.yaw = (mc_jvm::strict_trig::atan2(t.base.velocity_x, t.base.velocity_z) * 180.0 / pi_f) as f32;
@@ -242,17 +249,35 @@ impl World {
                     let pitch = 1.0f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
                     self.living_sound(&t.base, "random.splash", 0.25f32, pitch);
                     let n = 1.0f32 + t.base.width * 20.0f32;
+                    let surface = floor_d(t.base.shape.min_y) as f32 + 1.0f32;
+                    let width = t.base.width;
                     let mut k = 0;
                     while (k as f32) < n {
-                        t.random.next_float();
-                        t.random.next_float();
-                        t.random.next_float();
+                        let dx = (t.random.next_float() * 2.0f32 - 1.0f32) * width;
+                        let dz = (t.random.next_float() * 2.0f32 - 1.0f32) * width;
+                        let dvy = t.random.next_float() * 0.2f32;
+                        if let Some(out) = particles.as_deref_mut() {
+                            let b = &t.base;
+                            out.push(super::client_ticks::ClientParticle {
+                                name: "bubble".into(),
+                                pos: (b.x + dx as f64, surface as f64, b.z + dz as f64),
+                                vel: (b.velocity_x, b.velocity_y - dvy as f64, b.velocity_z),
+                            });
+                        }
                         k += 1;
                     }
                     let mut k = 0;
                     while (k as f32) < n {
-                        t.random.next_float();
-                        t.random.next_float();
+                        let dx = (t.random.next_float() * 2.0f32 - 1.0f32) * width;
+                        let dz = (t.random.next_float() * 2.0f32 - 1.0f32) * width;
+                        if let Some(out) = particles.as_deref_mut() {
+                            let b = &t.base;
+                            out.push(super::client_ticks::ClientParticle {
+                                name: "splash".into(),
+                                pos: (b.x + dx as f64, surface as f64, b.z + dz as f64),
+                                vel: (b.velocity_x, b.velocity_y, b.velocity_z),
+                            });
+                        }
                         k += 1;
                     }
                 }
@@ -275,6 +300,85 @@ impl World {
         t.base.velocity_z *= drag as f64;
         let (x, y, z) = (t.base.x, t.base.y, t.base.z);
         t.base.set_position(x, y, z);
+    }
+
+    /// `FishingBobberEntity.tick()` on a client (`world.isMultiplayer`): the thrower and hooked-entity checks are the server's, the
+    /// bobber eases towards the position packets (`lerpSteps`), otherwise it flies and floats as on the server, with the entities
+    /// the client knows (`others`: ids and boxes of those that `hasCollision()`; `takeDamage` of a client entity hooks nothing the
+    /// client reads). The bubbles and the splash of a bite are returned; the sounds are a client's own and are not made.
+    pub(super) fn bobber_client_tick(&mut self, t: &mut BobberEntity, others: &[(u64, Aabb)], out: &mut Vec<super::client_ticks::ClientParticle>) {
+        let _ = self.bobber_base_tick(t);
+        if t.lerp_steps > 0 {
+            let n = t.lerp_steps as f64;
+            let (lx, ly, lz, lyaw, lpitch) = t.lerp;
+            let x = t.base.x + (lx - t.base.x) / n;
+            let y = t.base.y + (ly - t.base.y) / n;
+            let z = t.base.z + (lz - t.base.z) / n;
+            let dyaw = crate::math_helper::wrap_degrees_d(lyaw - t.base.yaw as f64);
+            t.base.yaw = (t.base.yaw as f64 + dyaw / n) as f32;
+            t.pitch = (t.pitch as f64 + (lpitch - t.pitch as f64) / n) as f32;
+            t.lerp_steps -= 1;
+            t.base.set_position(x, y, z);
+            // setRotation(yaw, pitch): the angles modulo 360
+            t.base.yaw %= 360.0;
+            t.pitch %= 360.0;
+            return;
+        }
+        if t.shake > 0 {
+            t.shake -= 1;
+        }
+        if t.in_ground {
+            if self.get_block(t.block_x, t.block_y, t.block_z) == t.block {
+                t.in_block_ticks += 1;
+                if t.in_block_ticks == 1200 {
+                    t.base.removed = true;
+                }
+                return;
+            }
+            t.in_ground = false;
+            t.base.velocity_x *= (t.random.next_float() * 0.2f32) as f64;
+            t.base.velocity_y *= (t.random.next_float() * 0.2f32) as f64;
+            t.base.velocity_z *= (t.random.next_float() * 0.2f32) as f64;
+            t.in_block_ticks = 0;
+            t.in_air_ticks = 0;
+        } else {
+            t.in_air_ticks += 1;
+        }
+        let from = (t.base.x, t.base.y, t.base.z);
+        let mut to = (t.base.x + t.base.velocity_x, t.base.y + t.base.velocity_y, t.base.z + t.base.velocity_z);
+        let block_hit = self.ray_trace(from, to);
+        if let Some(h) = &block_hit {
+            to = h.point;
+        }
+        let area = t.base.shape.expanded(t.base.velocity_x, t.base.velocity_y, t.base.velocity_z).grown(1.0, 1.0, 1.0);
+        let mut hit_entity = false;
+        let mut best = 0.0f64;
+        for (id, shape) in others {
+            if *id == t.base.id || !shape.intersects(&area) {
+                continue;
+            }
+            if *id == t.thrower && t.in_air_ticks < 5 {
+                continue;
+            }
+            let g = 0.3f32 as f64;
+            if let Some(p) = shape.grown(g, g, g).clip(from, to) {
+                let d = ((p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2)).sqrt();
+                if d < best || best == 0.0 {
+                    hit_entity = true;
+                    best = d;
+                }
+            }
+        }
+        // an entity hit replaces the block hit; `takeDamage` hooks nothing on a client
+        if !hit_entity && block_hit.is_some() {
+            t.in_ground = true;
+        }
+        if t.in_ground {
+            return;
+        }
+        let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
+        self.bobber_move(t, vx, vy, vz);
+        self.bobber_after_move(t, Some(out));
     }
 
     /// `Entity.move(dx, dy, dz)` of a bobber (`makesSteps()` is true: the step distance, the swim sound in water, the
@@ -324,6 +428,8 @@ impl World {
         let (damage, fizz) = self.move_tail(&mut t.base, t.in_water, 0);
         for op in damage {
             match op {
+                // (a client only flags the portal; the server's dimension change is not ported)
+                crate::entity::HazardOp::Portal | crate::entity::HazardOp::EndPortal if self.remote_mob_move => {}
                 crate::entity::HazardOp::Portal | crate::entity::HazardOp::EndPortal => panic!("a fishing bobber touching a portal is not ported"),
                 // takeDamage(CACTUS / FIRE, 1): Entity.takeDamage only marks it damaged
                 _ => t.base.damaged |= !t.base.invulnerable,
