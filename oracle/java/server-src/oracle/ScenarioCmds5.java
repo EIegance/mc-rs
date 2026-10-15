@@ -214,6 +214,8 @@ final class ScenarioCmds5 extends CmdBase {
             net.minecraft.entity.PrimedTntEntity t = new net.minecraft.entity.PrimedTntEntity(c.world, x, y, z, null);
             t.setOnFireFor(5);
             c.world.addEntity(t);
+            c.lines.add("rainlog i:" + i + " z:" + (c.world.isRaining() ? 1 : 0) + " z:" + (c.world.isRaining((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z)) ? 1 : 0)
+                    + " z:" + (c.world.isRaining((int) Math.floor(c.p.x), (int) Math.floor(c.p.y), (int) Math.floor(c.p.z)) ? 1 : 0) + " i:" + c.world.getBiome((int) Math.floor(x), (int) Math.floor(z)).id);
             c.lines.add("tntfire i:" + i + " d:" + Long.toHexString(Double.doubleToRawLongBits(x)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(y)) + " d:"
                     + Long.toHexString(Double.doubleToRawLongBits(z)) + " i:5");
         }
