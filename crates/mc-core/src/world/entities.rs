@@ -177,8 +177,13 @@ impl World {
         if !self.is_chunk_loaded_at(cx, cz) {
             return None;
         }
-        self.next_entity_id += 1;
-        e.base_mut().id = self.next_entity_id;
+        e.base_mut().id = match self.preset_entity_key.take() {
+            Some(k) => k,
+            None => {
+                self.next_entity_id += 1;
+                self.next_entity_id
+            }
+        };
         self.section_add(e.base_mut(), cx, cz);
         let id = e.base().id;
         if matches!(e, Entity::Minecart(_) | Entity::Boat(_)) {

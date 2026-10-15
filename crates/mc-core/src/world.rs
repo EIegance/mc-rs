@@ -456,6 +456,9 @@ pub struct World {
     pub pending_item_deltas: Vec<(u64, f64, f64, f64)>,
     /// The network id the next added entity keeps instead of its constructor's (`PlayerManager.respawn`).
     pub preset_network_id: Option<i32>,
+    /// The internal key the next `add_entity` takes instead of a fresh one (reserved by the caller from `next_entity_id`, e.g.
+    /// a respawned player whose key is known before the chunks around it load their entities).
+    pub preset_entity_key: Option<u64>,
     /// The container blocks' own Randoms (`ChestBlock.random` ...) by block id, and the seed base they start from.
     pub container_randoms: HashMap<i32, mc_jvm::JavaRandom>,
     pub container_seed: i64,
@@ -742,6 +745,7 @@ impl World {
             add_snapshots: std::collections::HashMap::new(),
             pending_item_deltas: Vec::new(),
             preset_network_id: None,
+            preset_entity_key: None,
             container_randoms: HashMap::new(),
             container_seed: 6000,
             entity_add_log: Vec::new(),

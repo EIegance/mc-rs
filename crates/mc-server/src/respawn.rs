@@ -174,7 +174,9 @@ impl Net {
         self.send_world_info(world, i, tick);
         // chunkMap.addPlayer, then world.addEntity (the trackers), then players.add (done above: the list order is the
         // same), initMenu
-        let new_eid = world.next_entity_id + 1;
+        // (the internal key is reserved now: chunkMap.addPlayer can load chunks whose entities take keys before the player is added)
+        world.next_entity_id += 1;
+        let new_eid = world.next_entity_id;
         self.players[i].eid = new_eid;
         self.players[i].menu_tracked = vec![None; 45];
         self.players[i].open_id = 0;
@@ -186,6 +188,7 @@ impl Net {
         self.players[i].tracked_x = x;
         self.players[i].tracked_z = z;
         world.preset_network_id = Some(nid);
+        world.preset_entity_key = Some(new_eid);
         world.add_entity(Entity::Player(Box::new(p)));
         assert_eq!(*world.entity_order.last().expect("the player was added"), new_eid, "the new player's entity id");
         self.drain_entity_events(world);
