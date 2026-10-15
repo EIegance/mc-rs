@@ -23,6 +23,9 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D219 arrows vs mobs / plates / endermen, TNT-lit vehicle panic | porter | oracle_plates / arrowmobs / vehhaz identical on GCP; 13/24 mutants (survivors explained) | merged (1fef4ce), unverified |
 | D219 follow-up: dispenser arrows / throwables / dragon parts / creative arrows vs vehicles panics | porter | GCP | started 2026-10-15 |
 | D208 survivors (21) - stronger command oracles | porter | GCP | started 2026-10-15 |
+| PORT minecart variants (chest / furnace / hopper / TNT, named, items) | porter | vehicles.rs; GCP | started 2026-10-15 |
+| PORT block drops (drops.rs:187) + placement arms (mining.rs:1439) + named block entities | porter | GCP | started 2026-10-15 |
+| PORT mob AI when a target / owner / mate left the world (multiplayer logoffs) | porter | mobs / pets / villagers / golems; GCP | started 2026-10-15 |
 | Oracle VM mutation reruns with the baseline gate | triage | D208 7/28, D196 21/28, D197 18/38, D193 33/48, D195 10/27, D194 17/24; D204 / D210 / D184 running | in progress |
 
 ## Parked
