@@ -3,6 +3,16 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Handoff 2026-10-15 ~10:00 PDT (coordinator context 61%: fresh session)
+- State: main = origin/main (aeec7ca + docs), D227-D240 merged, verified (PC verify 1416 + screens 140 at 0.000%), pushed. GCP verify is green too (D240 java_math; worlddragonskull / worldendcreative / worldplace captured there) - GCP can gate pushes: `remote.py verify REV --vm gcp`.
+- No agents running. Weekly limit: ignore (user, 2026-10-15). Profile /aggressive, but pace 3-4 Sonnets per 5 h window (memory usage-normal-247) and follow memory token-efficiency.
+- Token rules now in .claude/agents/porter.md + architect.md: no reading CLAUDE.md / HANDOFF / ledger / PERF / DECISIONS.md in full; decision entries go to docs/decisions/pending/<slug>.md (coordinator appends + numbers on merge); agents wait in the foreground; reports <= 250 words. Briefs: point at porter.md and name the exact files; <= ~350 words.
+- Next (one Sonnet each, lean briefs):
+  1. Client perf-layer nondeterminism: nv_day renders 1 level off in 2-3 of 8 runs with MCR_CLIENT_FEATURES=perf-layer (round 6 mesh_ahead / round 2 layer features): bisect the client layer features with repeated `screens.py all nv_day` renders; then ask the user to approve shipping perf-layer (server first).
+  2. Fishing rod (interact.rs:631 item 346, EntityFishHook: cast, bobbing, catch timing and loot, reeling entities; client render of the line) with oracle scenarios.
+  3. Single-player world on its own thread (vanilla's integrated server), deterministic (D215 notes), behind perf-layer or core.
+  Also open: /spreadplayers; throwables / burning arrows on dragon parts (D238); client mob ticks: enderman client teleport, snow golem trail, horse animations, spider climbing, cart display blocks, minecart sounds (D237); mutation runs of D227-D240 slices.
+
 ## Session 38m - 2026-10-15 overnight (00:00-09:00 PDT): play-test 2, recovery, performance rounds 6-7
 - **Changed:** every item of .gib/Playtest notes worked through (ledger "User play-test 2 report" Q1-Q7): D227 verify-gate fixes (furnace pickup properties), D228 server crash sweep, D229 client crashes, D230 minecart variants, D231 remote riders / boats, D232 client UX, D233 fidelity (doDaylightCycle, creative void, End portal fly, sandbox saving), D234 gameplay, D235 remote entity renders / leads / pistons / client mob tick, D236 perf round 6 (perf-layer), D237 remote mob client tick + body control, D238 End creative / dragon-part panics, D239 perf round 7 (pending ticks in time buckets in the core). Many reports proven vanilla with oracles (lava levels 5-7, portal obsidian, sand at first load, /tp rate, passive mix / white sheep, ghast aim, pearl sound, slime).
 - **Verified:** every push gated by verify.py (1412 tests, both profiles, clippy) and screens.py (140 scenes 0.000%); last push 4c21cb4. PC goldens, reference, Zulu 8, Rust toolchain restored after the 14 Oct incident; screens oracle re-captured; screens.py -j race fixed.

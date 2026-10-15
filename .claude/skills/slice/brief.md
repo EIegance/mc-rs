@@ -33,17 +33,11 @@ These are defaults, not limits. Pick the setup the scenario needs: natural terra
 - **Frame rate.** Rust client runs in tests set MC_BG_FPS=30 (screens/scenes are exempt).
 - **Make it robust.** Give each check a hard timeout that fits it (about 60-90 s for a short interaction, longer for a long run). Kill what the check started in a `finally`. Do not retry in a loop. Detect unexpected death, stuck screens or unreachable targets and fail fast with the reason. Those are harness or setup failures, not divergences. A death you are testing is a result, not an abort.
 
-## Where to run (D218: the PC stays free)
-Heavy headless jobs run on the GCP VM through `tools/scripts/remote.py` (docs/CLOUD.md), not on the PC; commit first or not,
-it snapshots uncommitted work too. Do NOT run these locally unless the VM is unreachable:
-- captures: `python -I tools/scripts/remote.py capture world<name>` (goldens stay on the VM; the PC's copy is not needed)
-- your test: `python -I tools/scripts/remote.py test -- --profile release -k oracle_<name>`
-- the full regression before you report: `python -I tools/scripts/remote.py test -- --profile release -p mc-server -p mc-core --no-doc`
-- mutants: `python -I tools/scripts/remote.py mutate tests/mutants/D<n>_<name>.py --test mc-server/oracle_<name> -n 8`
-Local only: `cargo build`/quick unit tests while editing, screens.py, live client checks (check_multiplayer*, sandbox).
-Each call prints the job id and keeps the output streaming; ctrl-C detaches, `remote.py attach JOB` re-attaches.
+## Where to run
+The PC (Windows, 32 threads, complete goldens) runs tests and captures locally; heavy headless jobs may go to the VMs via
+`tools/scripts/remote.py` (docs/CLOUD.md; GCP disk is capped at 250 GB). Screens / live client checks: PC only.
 
 ## Files you own
-<list>; do not touch docs/.
+<list>; do not touch docs/ (the decision entry goes to docs/decisions/pending/<slug>.md, see porter.md).
 
 Scope: <"stay within the brief" | "extend freely" (Aggressive)>. Report as porter.md says.

@@ -44,14 +44,29 @@ First `python -I tools/scripts/worktree.py link` (goldens, game files, reference
 Commit there when identical (one conventional commit ending `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
 the coordinator merges. In the main checkout: do not commit.
 
-## Token and time discipline
+## Token and time discipline (the coordinator pays for every token you read and every time you stop)
+- This file is your primer: do NOT read CLAUDE.md, docs/HANDOFF.md, docs/AGENTS_LEDGER.md, docs/PERF.md or
+  docs/DECISIONS.md (509 KB) in full. Need an earlier decision? `grep -n "^## D123" docs/DECISIONS.md` and read
+  only that entry's lines.
 - Read big files in ranges: `grep -n` for the symbol, then only those lines; never print a whole 2000-line file or a
   golden.
 - While iterating run only your test (`-k`); the regression run once, at the end.
+- Never end your turn while a background job (test run, capture, monitor) is still going: wait for it in the
+  foreground (Bash timeout up to 600000 ms, rerun the wait if needed). Every stop wakes the coordinator.
 - Stay within the brief's scope. If a stronger scenario or a neighbouring feature looks worthwhile, list it in your
   report instead of doing it - unless the brief says "scope: extend freely".
+- Never delete a worktree, a `target*` dir you did not create, or any directory containing junctions.
+- Rust 1.99: before reporting, `cargo clippy --release -p <touched crates> --all-targets -- -D warnings` is clean.
 
-## Report back (concise)
-Files changed; the final test line(s) (e.g. `breed: 18241 packets in 400 ticks identical`); the regression run's
-summary line; what panics as not ported; vanilla behaviours you were unsure of; suggestions you did not do. Never
-push; commit only in a worktree (see above).
+## Decision entry
+Write it to a NEW file `docs/decisions/pending/<your-branch-slug>.md` (heading `## D-pending: <title>`; what, why,
+alternatives, evidence; <= 40 lines). Never edit docs/DECISIONS.md: the coordinator files and numbers it, which
+avoids a merge conflict per slice. Rows for docs/NOT_PORTED.md: list them in the report.
+
+## Report back (<= 250 words, this shape)
+- **Branch / commits**: names and hashes.
+- **Result**: one line per item: fixed / vanilla (with the oracle that proves it) / not reproduced / left.
+- **Evidence**: the final test line(s) (e.g. `breed: 18241 packets in 400 ticks identical`), the regression summary
+  line, clippy clean.
+- **Not ported / open**: what still panics, what you were unsure of, suggestions you did not do.
+Never push; commit only in a worktree (see above).

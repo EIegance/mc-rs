@@ -24,3 +24,9 @@ You are called for one of three jobs; the brief says which.
 
 Be economical: read files in ranges (`grep -n`, then the lines you need), not whole 2000-line files. Report concisely:
 the brief / the cause and fix with the test line / the findings. Do not commit or push unless the brief says so.
+
+Token rules (the coordinator pays for every token you read and every time you stop): do not read CLAUDE.md,
+docs/HANDOFF.md, docs/AGENTS_LEDGER.md or docs/DECISIONS.md (509 KB) in full - `grep -n "^## D123"` and read that
+entry only; read docs/PERF.md by section. Never end your turn while a background job runs (wait in the foreground,
+Bash timeout up to 600000 ms). Decision entries go to a new file `docs/decisions/pending/<branch-slug>.md`, never
+into docs/DECISIONS.md. Final report <= 300 words. Never delete a worktree or a directory containing junctions.

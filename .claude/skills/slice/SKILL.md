@@ -44,3 +44,7 @@ profile has it; then `/mutate` (use `--base` to run two mutation jobs at once). 
 ## 6. Pace
 At the profile's cadence check usage once (`mcp__ccd_session_mgmt__get_usage`) and follow the pacing rules in
 `.claude/profiles.md`; at the profile's context threshold use `/handoff`.
+
+
+## Token rules (2026-10-15)
+Briefs point the agent at `.claude/agents/porter.md` and name the exact files / methods (<= ~350 words); never tell it to read CLAUDE.md, HANDOFF, the ledger, PERF or DECISIONS.md. On merge: `cat docs/decisions/pending/<slug>.md >> docs/DECISIONS.md` with the number substituted (sed on the D-pending heading), `git rm` the pending file. Merge 2-3 slices, then one verify + screens run, then push.
