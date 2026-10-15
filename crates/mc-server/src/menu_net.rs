@@ -1056,7 +1056,7 @@ impl Net {
             Some(MenuKind::Cart(id, _)) => match world.entity_map.get(&id) {
                 Some(Entity::Minecart(m)) => {
                     let (dx, dy, dz) = (p.base.x - m.base.x, p.base.y - m.base.y, p.base.z - m.base.z);
-                    !m.base.removed && !(dx * dx + dy * dy + dz * dz > 64.0)
+                    !m.base.removed && dx * dx + dy * dy + dz * dz <= 64.0
                 }
                 _ => false,
             },

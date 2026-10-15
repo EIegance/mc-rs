@@ -834,14 +834,12 @@ impl World {
                 }
             }
             // HopperMinecartEntity.tick
-            5 => {
-                if !m.base.removed && m.hopper_enabled {
-                    m.transfer_cooldown -= 1;
-                    if m.transfer_cooldown <= 0 {
-                        m.transfer_cooldown = 0;
-                        if self.hopper_cart_transfer(m) {
-                            m.transfer_cooldown = 4;
-                        }
+            5 if !m.base.removed && m.hopper_enabled => {
+                m.transfer_cooldown -= 1;
+                if m.transfer_cooldown <= 0 {
+                    m.transfer_cooldown = 0;
+                    if self.hopper_cart_transfer(m) {
+                        m.transfer_cooldown = 4;
                     }
                 }
             }
@@ -877,11 +875,7 @@ impl World {
                     m.hopper_enabled = enabled;
                 }
             }
-            3 => {
-                if powered && m.fuse_ticks < 0 {
-                    self.tnt_cart_prime(m);
-                }
-            }
+            3 if powered && m.fuse_ticks < 0 => self.tnt_cart_prime(m),
             _ => {}
         }
     }
