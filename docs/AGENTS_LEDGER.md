@@ -57,7 +57,7 @@ Slices (S = server, C = client):
 - Sonnet + Opus review: mc_jvm::java_math per platform (D220 plan: linux-x86_64 x87 fsin / fcos below pi/4, glibc NaN sign of %); fixes cmds3 / math / strict_trig on Linux
 - GCP verify 6c1eb3f with all suites re-captured (D220 probe): only math, strict_trig, cmds3 (Linux math) and furnace, place (real divergences) fail, both profiles; worldstormsoak capture non-deterministic
 - GCP test dd1a7f3: 355 passed, 5 failed = furnace, place, cmds3, math + witherbuild: packets identical (15984 in 780 ticks) but its coverage assert finds 0 charged skulls on the D220-stream capture (the Oracle-VM capture had some): make ScenarioWitherbuild fire a charged skull robustly
-- PC verify a746b35 (fresh PC goldens): 1266 passed, 8 failed = furnace, place, witherbuild (coverage assert also on Windows), packets (new after the re-capture: investigate) in both profiles. Fix these 4 first after the reset, then push
+- DONE D227 (VERIFY OK 52eabf7, 1282 passed): furnace (pickup sends the furnace / brewing properties, port bug), place (scenario), witherbuild (scenario), packets + sboard goldens captured on the PC. Was: PC verify a746b35 (fresh PC goldens): 1266 passed, 8 failed = furnace, place, witherbuild (coverage assert also on Windows), packets (new after the re-capture: investigate) in both profiles. Fix these 4 first after the reset, then push
 - Then `remote.py verify` on GCP as the push gate (D220), and push the verified batch
 
 ## Parked
