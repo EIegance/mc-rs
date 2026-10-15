@@ -107,6 +107,15 @@ impl World {
         }
     }
 
+    /// A player that changed dimension is the same Java object, alive, now at its coordinates in the other world: that is what
+    /// the mobs of this world that still hold it see (its later moves in the other world are not followed).
+    pub fn ghost_changed_dimension(&mut self, id: u64, pos: (f64, f64, f64)) {
+        self.set_ghost_position(id, pos);
+        if let Some(g) = self.ghosts.get_mut(&id) {
+            g.base_mut().removed = false;
+        }
+    }
+
     /// An entity as a goal holding a Java reference to it sees it: the one in the world, else the object that left (see
     /// [`World::ghosts`]).
     pub(super) fn entity_or_ghost(&self, id: u64) -> Option<&Entity> {
