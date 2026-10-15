@@ -381,3 +381,48 @@ SKIP means the mutant's `old` text no longer occurs once in the current source (
 ### Failing oracle tests on the VM (not mutants)
 
 The same 18 fail in the release and checked profiles (`oracle_adventure`, `oracle_cmds3`, `oracle_death`, `oracle_farmland`, `oracle_furnace`, `oracle_namedkill`, `oracle_naturaljockey`, `oracle_place`, `oracle_protect`, `oracle_skeleton`, `oracle_soak`, `oracle_survival` hazards, `oracle_wolves`, `oracle_math`, `oracle_packets`, `oracle_strict_trig`, `oracle_d172_nbt`, and the client unit test `a_sandbox_throw_follows_the_original`). Not checked on Windows yet (the local `report.json` is stale), so they are not classed as VM-only yet. Two fail with a golden problem: `worldnaturaljockey` is NON-DETERMINISTIC in the capture on this VM (reran alone, still non-deterministic). `oracle_math` differs only in a NaN sign bit (`ffc00000` golden vs `7fc00000` Rust). `oracle_strict_trig` reports 'java.lang.Math facts changed' (the VM JVM's Math results differ from the recorded facts), which points to a Linux JVM difference, not the Rust code.
+
+## Rerun behind the baseline gate (code 091f89c)
+
+Run with `remote.py mutate ... --vm oracle -n 8 -- --recheck` (plus `--allow-baseline-fail` where noted). `mutate.py` now runs the unmutated `--test` list first and refuses on a failure. The tests excluded by `--allow-baseline-fail` are only the allowlisted platform failures. Every set below was rerun with the gate, and **0 FLAKY, 0 INVALID** in all of them. Each report is on the VM under `~/mcwt/reports/<set>-<timestamp>/`. The timestamps are in the table.
+
+| Set | Tests (`mc-server/` unless noted) | Excluded at baseline | Killed | Survived | Skip | Report |
+|---|---|---|---|---|---|---|
+| D208 | oracle_cmds, oracle_cmds2, oracle_cmds3, oracle_cmds4, oracle_fixes | oracle_cmds3 (1-ulp) | 7 | 21 | 0 | `D208-20261015-031122` |
+| D196 | oracle_farmland, oracle_beaconjump, oracle_netherbed, oracle_bedriding, oracle_eggnamed, oracle_eggdisp, oracle_namedkill, oracle_pvp, oracle_chestmulti, oracle_contags | oracle_farmland, oracle_namedkill | 21 | 7 | 5 | `D196-20261015-031548` |
+| D197 | oracle_protect, oracle_thornsmob, oracle_thornskill, oracle_mobnamed, oracle_endbed | oracle_protect | 18 | 20 | 0 | `D197-20261015-032019` |
+| D193 | oracle_pvp, oracle_creativeplace, oracle_adventure, oracle_namedcont, oracle_armortag | oracle_adventure | 33 | 14 | 1 | `D193-20261015-032521` |
+| D195 | creative_slot, riding_login | none | 10 | 17 | 3 | `D195-20261015-033000` |
+| D194 | oracle_creativemine, oracle_creativeuse, oracle_mobhelmets, oracle_cartchest | none | 17 | 7 | 0 | `D194-20261015-033207` |
+| D204 | oracle_tntcrater, mc-core/tnt_live_craters | none | 6 | 6 | 0 | `D204-20261015-033441` |
+| D210 | oracle_placeframe, oracle_throwarc, nether_spawning_live | none | 14 | 5 | 1 | `D210-20261015-033740` |
+| D184 | oracle_dyesheep, oracle_lead, oracle_creepermobs | none | 16 | 16 | 1 | `D184-20261015-034004` |
+
+Only the D208, D196, D197 and D193 numbers replace the earlier tainted ones. Earlier D195, D194, D204, D210 and D184 numbers are re-confirmed with the gate; their survivor sets are unchanged.
+
+Notes:
+- The D208 kills counted before are void. Of the earlier 28 kills, only 3 were valid. Now there are 7 kills and 21 survivors, all in the commands and vehicle paths the excluded `oracle_cmds3` would otherwise reach.
+- D193's 14 survivors include the adventure-only checks (mutants 1-7, 14-15, 47). Those are unverified because `oracle_adventure` is excluded. It fails at baseline (see the Validity section), so those mutants are not covered by a valid test.
+- D196 and D197 exclude farmland, namedkill and protect; mutants only those tests reach are unverified.
+
+### Survivors (mutant id: one-line description)
+
+D208 (21): 0 doFireTick default to false (rules); 1 whitelist insert deleted; 2 fall_distance reset to 0.1; 4 `i > 0` to `i > 1` (jv); 5 `seed` command gating inverted; 6 `players` index 2 to 3; 7 `xp` index 2 to 3; 8 invisibility potion id 14 to 15; 10 selector `r` 3 to 4; 11 parse_int_or default dropped; 14 health clamp condition; 16 doFireTick gate; 18 day time +24000 dropped; 19 `time_of_day == 0` branch; 21 minecart start offset; 22 minecart insert dropped; 23 plate collision ids; 24 `m & 8 == 0` branch; 25 fall_distance reset on a; 26 riding_pitch_delta reset dropped; 27 mob-riding condition.
+
+D196 (7): 11 bat custom name intern branch; 14 `set_block_with_metadata` arguments; 16 mob griefing check negated; 17 `id != 60` farmland check; 18 jump boost amplifier; 22 PathMob custom name intern branch; 23 thorns roll `< 0.15` level scaling.
+
+D197 (20): 0 `enchant_random` seed deleted; 3 armour skip flag; 4 `amount > 0` guard; 7 nether star id 399; 9 modify_on_fire_timer 300; 17 `level > 0` guard; 18 protection cap 25; 20 floor of `var3 * 1.25`; 21 fall branch `ty == 2`; 24 protection `p > 20` clamp; 25 fire protection tick reduction; 27 projectile damage classification; 28 explosive classification; 30 FALL flag; 31 FIRE flag; 32 EXPLOSIVE flag on mob; 33 explosion push through modify_explosion_damage; 34 PROJECTILE flag; 36 lava damage amount 4.0; 37 fire protection on_fire_ticks 160.
+
+D193 (14): 1 `may_build` check dropped; 2 and 3 `id > 0` checks; 4 and 47 breakable-in-adventure check; 5, 6, 7 `harvest || speed > 1.0` (adventure mining); 14, 15 mining gate `can_mine` in adventure; 17 `log_tick` set; 33 open inventory packet display name; 38 kept damage metadata; 41 `world_modification_refused` check removed (the wrong-mode placement).
+
+D195 (17): 0 teleport player condition; 7 drop cooldown `> 0`; 9, 10 `pk.slot < 0` throw test; 14 slot nbt copy; 15 Menu creative flag; 17 `open_id == 0`; 18 own_synced true; 19 drop cooldown +20; 20 drain entity events; 21 teleporting set true; 22 teleporting reset false; 25 tracker `has` condition; 26 player/teleporting condition (duplicate of 0); 27 `highest_section_offset` lookup; 28, 29 netio packet-id list (27 kept or dropped).
+
+D194 (7): 4 door `meta & 8` vs `& 9`; 11, 13, 14 `creative_use_item_restore` call deleted (boats, maps, brewing, pig); 16 potion `st.size -= 2`; 18 `max_damage > 0` vs `> 1`; 19 creative restore deleted (tools).
+
+D204 (6): 6, 7 client explosion position `at` shifted; 8 playerVelocity tuple; 9 remote velocity_x sign; 10 remote velocity_y assignment; 11 remote velocity_z uses v.1. These are client-side and need the LWJGL client, so the server oracle cannot catch them.
+
+D210 (5): 11 hook update state meta; 16 sleeping eye offset; 17 shooter y eye offset with 1.62 added; 18 eyes submerged check; 19 in-wall check eyes using `e.y + eye_height`.
+
+D184 (16): 0 painting motive fallback; 1 spawn-egg assert on bat; 7 leash UUID tag fallback; 8 bat base/living split; 11 block class match for cake / unsupported; 12 mob_living_mut return; 13 lay-egg cooldown decrement; 14, 15 chest/fence box shape; 17 `t = 0.1875` plate height; 18 meta stage shift; 19 box for block 151; 25 persistent flag; 27 attacker bypass-armour condition; 28 rider/vehicle attacker check; 32 Zombie/ZombiePigman match.
+
+Skipped mutants are mutate.py's own label (no mapping or compile skip) and are not counted above.
