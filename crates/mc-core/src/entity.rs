@@ -672,9 +672,55 @@ pub struct MinecartEntity {
     /// `HopperMinecartEntity.enabled` and `transferCooldown`.
     pub hopper_enabled: bool,
     pub transfer_cooldown: i32,
+    /// The custom display block: synced data 22 (`hasCustomDisplayBlock`), 20 (`block & 65535 | metadata << 16`) and 21 (the offset).
+    pub custom_display: bool,
+    pub display_data: i32,
+    pub display_offset: i32,
 }
 
 impl MinecartEntity {
+    /// `getDisplayBlock()`: the block id (None: nothing is drawn in the cart). A custom block is `data 20 & 65535`, when that is
+    /// above 0 and a block; otherwise `getDefaultDisplayBlock()` of the cart's class (chest 54, furnace cart the LIT furnace 62
+    /// whether or not it is fuelled, TNT 46, spawner 52, hopper 154, none for the rideable cart).
+    pub fn display_block(&self) -> Option<i32> {
+        if self.custom_display {
+            let id = self.display_data & 65535;
+            return (id > 0 && id < 4096 && crate::block::by_id(id).is_some()).then_some(id);
+        }
+        match self.variant {
+            1 => Some(54),
+            2 => Some(62),
+            3 => Some(46),
+            4 => Some(52),
+            5 => Some(154),
+            _ => None,
+        }
+    }
+
+    /// `getDisplayBlockMetadata()`: `data 20 >> 16`, by default 2 for the furnace cart and 0 otherwise.
+    pub fn display_block_meta(&self) -> i32 {
+        if self.custom_display {
+            self.display_data >> 16
+        } else if self.variant == 2 {
+            2
+        } else {
+            0
+        }
+    }
+
+    /// `getDisplayBlockOffset()`: data 21, by default 8 for the chest cart, 1 for the hopper cart and 6 otherwise.
+    pub fn display_block_offset(&self) -> i32 {
+        if self.custom_display {
+            self.display_offset
+        } else {
+            match self.variant {
+                1 => 8,
+                5 => 1,
+                _ => 6,
+            }
+        }
+    }
+
     /// `new MinecartEntity(world)` (the constructor `readNbt` uses): 0.98 x 0.7, eye height 0.35, at the origin.
     pub fn bare(variant: i32, seed: i64) -> Self {
         let mut base = EntityBase::new();
@@ -708,6 +754,9 @@ impl MinecartEntity {
             fuse_ticks: -1,
             hopper_enabled: true,
             transfer_cooldown: -1,
+            custom_display: false,
+            display_data: 0,
+            display_offset: 6,
         }
     }
 

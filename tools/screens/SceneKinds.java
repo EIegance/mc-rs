@@ -7,6 +7,9 @@ import net.minecraft.entity.FishingBobberEntity;
 import net.minecraft.entity.decoration.LeadKnotEntity;
 import net.minecraft.entity.living.mob.monster.boss.WitherEntity;
 import net.minecraft.entity.projectile.WitherSkullEntity;
+import net.minecraft.entity.vehicle.BoatEntity;
+import net.minecraft.entity.vehicle.MinecartEntity;
+import net.minecraft.entity.vehicle.TntMinecartEntity;
 import net.minecraft.entity.living.LivingEntity;
 import net.minecraft.entity.living.mob.IronGolemEntity;
 import net.minecraft.entity.living.mob.SnowGolemEntity;
@@ -132,6 +135,11 @@ final class SceneKinds {
                 return new ArrowEntity(w, s.x, s.y, s.z);
             case "tnt":
                 return new PrimedTntEntity(w, s.x, s.y, s.z, null);
+            case "boat":
+                return new BoatEntity(w, s.x, s.y, s.z);
+            case "minecart":
+                // variant: 0 rideable, 1 chest, 2 furnace, 3 TNT, 4 spawner, 5 hopper
+                return MinecartEntity.create(w, s.x, s.y, s.z, s.i("variant", 0));
             case "fallingblock":
                 return new FallingBlockEntity(w, s.x, s.y, s.z, s.i("block", 12), s.i("dmg", 0));
             case "crystal":
@@ -177,6 +185,9 @@ final class SceneKinds {
             ((ArrowEntity) e).shake = s.i("shake", 0);
         } else if (e instanceof PrimedTntEntity) {
             ((PrimedTntEntity) e).fuseTimer = s.i("fuse", 40);
+        } else if (e instanceof TntMinecartEntity) {
+            // fuseTicks: -1 unprimed (never 0: the client world's tick would explode it)
+            SceneEntities.set(e, "fuseTicks", s.i("fuse", -1));
         } else if (e instanceof EnderCrystalEntity) {
             ((EnderCrystalEntity) e).renderTicks = s.i("rt", 0);
         } else if (e instanceof WitherSkullEntity) {

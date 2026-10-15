@@ -641,8 +641,8 @@ fn shadow_of(e: &Entity) -> (f32, f32) {
 /// `Entity.getShadowHeightOffset()`: half the height (0 for another player on the client: `RemoteClientPlayerEntity`).
 fn shadow_height_offset(e: &Entity) -> f32 {
     match e {
-        // (an ender crystal and a falling block override it with 0)
-        Entity::Player(_) | Entity::Crystal(_) | Entity::FallingBlock(_) => 0.0,
+        // (an ender crystal, a falling block, a minecart and a boat override it with 0)
+        Entity::Player(_) | Entity::Crystal(_) | Entity::FallingBlock(_) | Entity::Minecart(_) | Entity::Boat(_) => 0.0,
         _ => e.base().height / 2.0,
     }
 }

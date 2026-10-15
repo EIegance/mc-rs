@@ -549,6 +549,7 @@ impl Entities {
                     n.base.yaw = yaw;
                     n.pitch = o.pitch;
                     (n.last_x, n.last_y, n.last_z, n.last_yaw, n.last_pitch) = (o.last_x, o.last_y, o.last_z, o.last_yaw, o.last_pitch);
+                    (n.fuse_ticks, n.custom_display, n.display_data, n.display_offset) = (o.fuse_ticks, o.custom_display, o.display_data, o.display_offset);
                 }
                 (Entity::Player(n), Entity::Player(o)) => n.item_use_timer = o.item_use_timer,
                 _ => {}
@@ -698,6 +699,9 @@ impl Entities {
             // a rebuild from a scene line would lose the rest (the rider, the place the packets eased to)
             (Entity::Minecart(m), _) => {
                 (m.damaged_timer, m.swing_direction, m.damage) = (int(&r.data, 17).unwrap_or(m.damaged_timer), int(&r.data, 18).unwrap_or(m.swing_direction), float(&r.data, 19).unwrap_or(m.damage));
+                // the custom display block: 22 the flag, 20 `block & 65535 | metadata << 16`, 21 the offset (`MinecartRenderer` reads them)
+                m.custom_display = byte(&r.data, 22).map_or(m.custom_display, |f| f == 1);
+                (m.display_data, m.display_offset) = (int(&r.data, 20).unwrap_or(m.display_data), int(&r.data, 21).unwrap_or(m.display_offset));
                 true
             }
             (Entity::Boat(b), _) => {
@@ -1115,6 +1119,12 @@ impl Entities {
                 if let Entity::PathMob(m) = &mut r.entity {
                     m.eat_grass_timer = 40;
                 }
+                // TntMinecartEntity.doEvent(10): `prime()` (the server's side is not repeated on a client)
+                if let Entity::Minecart(m) = &mut r.entity {
+                    if m.variant == 3 {
+                        m.fuse_ticks = 80;
+                    }
+                }
             }
             // IronGolemEntity.doEvent(4 | 11): the swing of the arms (with the throw sound), the rose offered to a villager
             4 | 11 => {
@@ -1283,6 +1293,14 @@ impl Entities {
                 let b = r.entity.base_mut();
                 let (x, y, z) = (b.x, b.y, b.z);
                 b.set_position(x, y, z);
+            }
+            // TntMinecartEntity.tick (after MinecartEntity.tick): the fuse burns down with a puff of smoke; at 0 `explode` is the
+            // server's (`!isMultiplayer`)
+            if let Entity::Minecart(m) = &mut r.entity {
+                if m.variant == 3 && m.fuse_ticks > 0 {
+                    m.fuse_ticks -= 1;
+                    particles.push(ClientParticle { name: "smoke".into(), pos: (m.base.x, m.base.y + 0.5, m.base.z), vel: (0.0, 0.0, 0.0) });
+                }
             }
             return;
         }
@@ -1894,6 +1912,67 @@ mod tests {
         e.tick(&mut w);
         let Entity::Minecart(m) = &e.map[&8].entity else { unreachable!() };
         assert_eq!((m.damaged_timer, m.damage), (8, 28.0));
+    }
+
+    /// The block a cart shows (U2): the variant of the spawn packet's data survives the server's full data packet (17 - 22 and the
+    /// furnace's 16), the default display blocks and offsets are the classes' (the furnace cart always shows the LIT furnace, 2), a
+    /// custom block of data 20 - 22 wins, and a TNT cart's fuse is primed by entity event 10 and burns down a tick at a time.
+    #[test]
+    fn a_cart_keeps_its_display_block() {
+        let mut w = world();
+        let mut e = Entities::new();
+        let full = |lit: bool| {
+            let mut v = vec![
+                Some(SyncedEntry { type_: 2, id: 17, value: Some(SyncedValue::Int(0)), dirty: true }),
+                Some(SyncedEntry { type_: 2, id: 18, value: Some(SyncedValue::Int(1)), dirty: true }),
+                Some(SyncedEntry { type_: 3, id: 19, value: Some(SyncedValue::Float(0.0)), dirty: true }),
+                Some(SyncedEntry { type_: 2, id: 20, value: Some(SyncedValue::Int(0)), dirty: true }),
+                Some(SyncedEntry { type_: 2, id: 21, value: Some(SyncedValue::Int(6)), dirty: true }),
+                Some(SyncedEntry { type_: 0, id: 22, value: Some(SyncedValue::Byte(0)), dirty: true }),
+            ];
+            if lit {
+                v.push(Some(SyncedEntry { type_: 0, id: 16, value: Some(SyncedValue::Byte(0)), dirty: true }));
+            }
+            Some(v)
+        };
+        // (variant, default block, metadata, offset)
+        let expect = [(0, None, 0, 6), (1, Some(54), 0, 8), (2, Some(62), 2, 6), (3, Some(46), 0, 6), (4, Some(52), 0, 6), (5, Some(154), 0, 1)];
+        for (n, (variant, block, meta, offset)) in expect.into_iter().enumerate() {
+            let id = 20 + n as i32;
+            assert!(e.add_object(id, 10, (8 * 32, 8 * 32, 8 * 32), 0, 0, (0, 0, 0), variant));
+            e.data(id, &full(variant == 2));
+            let Entity::Minecart(m) = &e.map[&id].entity else { panic!("a cart") };
+            assert_eq!((m.variant, m.display_block(), m.display_block_meta(), m.display_block_offset()), (variant, block, meta, offset), "variant {variant}");
+        }
+        // a custom display block: data 22 = 1, data 20 = id | metadata << 16, data 21 the offset
+        e.data(
+            21,
+            &Some(vec![
+                Some(SyncedEntry { type_: 2, id: 20, value: Some(SyncedValue::Int(41 | 3 << 16)), dirty: true }),
+                Some(SyncedEntry { type_: 2, id: 21, value: Some(SyncedValue::Int(12)), dirty: true }),
+                Some(SyncedEntry { type_: 0, id: 22, value: Some(SyncedValue::Byte(1)), dirty: true }),
+            ]),
+        );
+        let Entity::Minecart(m) = &e.map[&21].entity else { unreachable!() };
+        assert_eq!((m.display_block(), m.display_block_meta(), m.display_block_offset()), (Some(41), 3, 12));
+        // an id that is no block draws nothing
+        e.data(21, &Some(vec![Some(SyncedEntry { type_: 2, id: 20, value: Some(SyncedValue::Int(300)), dirty: true })]));
+        let Entity::Minecart(m) = &e.map[&21].entity else { unreachable!() };
+        assert_eq!(m.display_block(), None);
+        // the TNT cart: event 10 primes it (80), each tick burns one down with a puff of smoke
+        let Entity::Minecart(m) = &e.map[&23].entity else { unreachable!() };
+        assert_eq!(m.fuse_ticks, -1);
+        e.event(23, 10);
+        let Entity::Minecart(m) = &e.map[&23].entity else { unreachable!() };
+        assert_eq!(m.fuse_ticks, 80);
+        let puffs = e.tick(&mut w).iter().filter(|p| p.name == "smoke").count();
+        assert_eq!(puffs, 1);
+        let Entity::Minecart(m) = &e.map[&23].entity else { unreachable!() };
+        assert_eq!(m.fuse_ticks, 79);
+        // (another cart type ignores the event)
+        e.event(21, 10);
+        let Entity::Minecart(m) = &e.map[&21].entity else { unreachable!() };
+        assert_eq!(m.fuse_ticks, -1);
     }
 
     /// A boat's data packet is applied in place as well.

@@ -289,6 +289,8 @@ struct Shape {
     west_rot: i32,
     east_rot: i32,
     offset: (f64, f64, f64),
+    /// The `x, y, z` arguments of `tesselate<Face>Face(block, x, y, z, sprite)` (zero for every shape but the hopper's).
+    origin: (f64, f64, f64),
 }
 
 /// The texture coordinates of a sprite of its own texture, pulled in as the stitched atlas pulls them in
@@ -316,7 +318,7 @@ impl Shape {
         crate::entity_render::tb_begin();
         crate::entity_render::tb_normal(normal[0], normal[1], normal[2]);
         for (x, y, z, u, w) in v {
-            crate::entity_render::tvd(x + self.offset.0, y + self.offset.1, z + self.offset.2, u as f32, w as f32);
+            crate::entity_render::tvd(x + self.origin.0 + self.offset.0, y + self.origin.1 + self.offset.1, z + self.origin.2 + self.offset.2, u as f32, w as f32);
         }
         crate::entity_render::tb_end();
     }
@@ -678,6 +680,21 @@ pub fn render_block_as_item(ctx: &mut Ctx, id: i32, meta: i32, brightness: f32) 
         render_as_item(ctx, m, brightness);
         return true;
     }
+    // `FurnaceBlock.getSprite(face, metadata)` of the LIT furnace, which a furnace minecart shows with metadata 2 (the item table only
+    // has the metadata the inventory uses): top and bottom, the front on the face the metadata names, the side elsewhere
+    if id == 62 {
+        let sprite = |face: i32| Some(if face < 2 { "furnace_top" } else if face == meta { "furnace_front_on" } else { "furnace_side" });
+        let sprites = [sprite(0), sprite(1), sprite(2), sprite(3), sprite(4), sprite(5)];
+        let b = BlockGui { id, meta, render_type: 0, color: 0xFFFFFF, bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], sprites_meta: sprites, sprites };
+        render_as_item(ctx, &b, brightness);
+        return true;
+    }
+    // the hopper is drawn as an item by `renderHopper(block, 0, 0, 0, 0, true)` (render type 38; the inventory shows its flat sprite)
+    if id == 154 {
+        let b = BlockGui { id, meta, render_type: 38, color: 0xFFFFFF, bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], sprites_meta: [None; 6], sprites: [None; 6] };
+        render_as_item(ctx, &b, brightness);
+        return true;
+    }
     match block_gui(id, meta) {
         Some(b) => {
             render_as_item(ctx, b, brightness);
@@ -685,6 +702,41 @@ pub fn render_block_as_item(ctx: &mut Ctx, id: i32, meta: i32, brightness: f32) 
         }
         None => false,
     }
+}
+
+/// `BlockRenderer.renderHopper(block, 0, 0, 0, 0, true)` (the entity path: six faces of the bowl, the four walls and the floor
+/// drawn at an offset, then the neck as a box of its own).
+fn render_hopper_item(ctx: &mut Ctx, s: &mut Shape) {
+    let outside = Some("hopper_outside");
+    let inside = Some("hopper_inside");
+    let var9 = 0.625f64;
+    s.prepare([0.0, var9, 0.0, 1.0, 1.0, 1.0]);
+    // (`HopperBlock.getSprite(face, metadata)`: the top sprite on face 1, the outside one elsewhere)
+    s.six(ctx, [outside, Some("hopper_top"), outside, outside, outside, outside]);
+    let var26 = 0.125f32;
+    s.origin = ((-1.0f32 + var26) as f64, 0.0, 0.0);
+    ctx.bind_sprite(0, outside);
+    s.east();
+    s.origin = ((1.0f32 - var26) as f64, 0.0, 0.0);
+    s.west();
+    s.origin = (0.0, 0.0, (-1.0f32 + var26) as f64);
+    s.south();
+    s.origin = (0.0, 0.0, (1.0f32 - var26) as f64);
+    s.north();
+    s.origin = (0.0, -1.0 + var9, 0.0);
+    ctx.bind_sprite(0, inside);
+    s.top();
+    s.origin = (0.0, 0.0, 0.0);
+    // the forced sprite: every face of the neck is the outside one
+    let (var27, var28) = (0.25f64, 0.25f64);
+    s.prepare([var27, var28, var27, 1.0 - var27, var9 - 0.002, 1.0 - var27]);
+    ctx.bind_sprite(0, outside);
+    s.east();
+    s.west();
+    s.south();
+    s.north();
+    s.top();
+    s.bottom();
 }
 
 /// `BlockRenderer.prepareItemFrame(bounds)` then `renderAsItem(Block.PLANKS, 0, 1.0F)` with a forced sprite: the six faces of a
@@ -870,6 +922,11 @@ fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32) {
                 s.six(ctx, [Some(BEACON_SPRITES[i]); 6]);
                 translate(0.5, 0.5, 0.5);
             }
+        }
+        38 => {
+            translate(-0.5, -0.5, -0.5);
+            render_hopper_item(ctx, &mut s);
+            translate(0.5, 0.5, 0.5);
         }
         _ => panic!("renderAsItem for render type {t} is not ported"),
     }
