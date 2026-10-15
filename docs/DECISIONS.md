@@ -2581,3 +2581,13 @@ Trapdoor support now counts stone and wooden slabs (vanilla `instanceof SlabBloc
 Verified: `oracle_placeextra` (worldplaceextra, 60 ticks) identical; mutants 15 / 15 killed.
 
 Open: command block (137) placement still panics.
+
+## D219: mc_bot protocol bot and the first live mc_serve soak with players (a Sonnet)
+**What.** `mc_bot` (`crates/mc-server/src/bin/mc_bot.rs`): N offline players that log in over the real protocol (key exchange, no session server), tick at 20 Hz, walk, chat, run commands (`/gamemode`, `/tp` high up, `/kill`, `/give`, `/time`), dig / place, attack mobs, and respawn after every death. Results and rerun recipe: docs/SOAK_SERVE.md.
+**Why.** The 48-minute soak had no players, so no mob spawning, AI, combat or death path ran. A respawn panic had reached a real user.
+**Decisions.**
+- The bot has no world model: it falls with gravity until the server corrects it. Cheaper than parsing chunks, and it exercises the server's move validation; the price is "Flying is not enabled" kicks (kept: they exercise the disconnect paths).
+- Three panics found in about 1500 deaths over 7 runs, all fixed with regression tests (`dead_quit`, `arrow_gone_shooter`): a viewer without a connection in the trackers (quit while dead; several players leaving in one tick) and an arrow whose shooter left the world. For the tracker, vanilla leaves such a viewer in the set and sends to a closed handler, so skipping it (and dropping it when a dead player quits) is not observable; for the arrow, vanilla keeps the shooter object, so its last position and name are used (as D-thrown / fireball code did).
+- Alternatives: let the tracker panic keep surfacing (rejected: one stray disconnect would stop a hosted server); parse chunk data for ground (rejected for now).
+**Open.** An arrow shot by a player who has left still panics; the kick rate against the original server is unchecked; the `/tp` console line prints `%.2f` unsubstituted.
+**Verified.** Bot soak: last build `b4203d1` ran 35 min with 6 bots, no panic, clean stop. Tests via `remote.py test --vm gcp`: see the commit messages; the full regression run is in the report.

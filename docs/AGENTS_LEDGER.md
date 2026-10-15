@@ -17,7 +17,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight (started 2026-10-14 20:05 UTC, from the user's play test)
 | slice | agent | covers | state |
 |---|---|---|---|
-| headless bot + live mc_serve soak (Oracle VM) | porter | death / respawn / gamemode / walking bots vs mc_serve with monsters | started 2026-10-15 |
+| headless bot + live mc_serve soak (Oracle VM) | porter | death / respawn / gamemode / walking bots vs mc_serve with monsters | DONE D219: `mc_bot`; 3 panics found and fixed (branch worktree-agent-ab271b2e03c53b206); see docs/SOAK_SERVE.md |
 | mutate.py baseline gate | triage | refuse / exclude failing baseline tests, missing-golden = invalid | started 2026-10-15 |
 | Linux vs Windows goldens root cause (golden_diff.py) | architect | harness vs math vs OS; can GCP verify gate pushes | started 2026-10-15 |
 | D203 open server panics (arrows vs plates / tripwire / buttons, struck vehicles with riders, explosions vs vehicles) | porter | oracle-tested on GCP | started 2026-10-15 |
@@ -116,7 +116,8 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - Remote: install the D218 apt packages on the Oracle VM; remote.py mutate untested
 - Mutation gaps from the VMs (docs/MUTANTS_VM.md): D195 17 survivors, D194 7, D204 6, D210 5, D184 16
 - Client: remote moving pistons (block event 54); the inv_player scene at 0.255% (the lit Crafting label / armour icons); the creative inventory model; F5 edge cases (D214)
-- HIGH before friend hosting: a headless protocol bot (login, keepalive, stand / walk near spawn; mc-net) so mc_serve soaks actually spawn monsters. The 48-min soak (docs/SOAK_SERVE.md) had no players, so no panics but no mob coverage; then an mc_serve live soak with monsters on (D210 turned spawning on, so unported spawn paths would panic the tick loop); remote projectile simulation between packets; fence gate / cocoa / skull onPlaced (D210)
+- Soak follow-ups (D219): run the same bots against the ORIGINAL server (run_reference.py) to compare the "Flying is not enabled" kicks and the death counts; the console text of `/tp` prints `%.2f` unformatted (mc_serve); a quit player's arrow (shooter left the server) still panics ("not ported"); a longer soak with 10+ bots and the Nether (`/tp` through a portal); `mc_bot` has no ground knowledge (it falls until the server corrects it)
+- Remote projectile simulation between packets; fence gate / cocoa / skull onPlaced (D210)
 - Capture the oracle screenshots of D209's 26 new scenes (outline_*, ents_falling*, nv_*, hud_hotbar*) into the main checkout's run/screens: they were captured in the agent's worktree only, so main's screens diff checks 96 scenes (one scene at a time; Haiku)
 - Client: the sandbox world ticks on the main thread; vanilla's integrated server has its own thread (frames with a tick are 2-15 ms longer). Needs a deterministic design (D215) - Opus
 - Remote sleeping: packet 17 use-bed + wake-up animation on the client; no chunk loading in simulate_world while paused (D206)
