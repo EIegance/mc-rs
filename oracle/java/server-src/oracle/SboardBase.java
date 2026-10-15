@@ -28,6 +28,19 @@ abstract class SboardBase extends CmdBase {
         }
     }
 
+    java.lang.reflect.Field savedField;
+
+    /** {@code sbdirty i:tick z:flag}: whether the saved data was marked dirty since the last tick (the flag is reset here). */
+    void dirty(Ctx c) throws Exception {
+        if (savedField == null) {
+            savedField = Names.field(net.minecraft.server.scoreboard.ServerScoreboard.class, "savedData");
+            savedField.setAccessible(true);
+        }
+        SavedScoreboardData d = (SavedScoreboardData) savedField.get(c.world.getScoreboard());
+        c.lines.add("sbdirty i:" + c.i + " z:" + (d.isDirty() ? 1 : 0));
+        d.setDirty(false);
+    }
+
     /** scoreboard.dat as the server would write it, and as a plain Scoreboard reads and writes it again. */
     void dump(Ctx c, int tick) throws Exception {
         if (c.i != tick) return;
@@ -44,6 +57,7 @@ abstract class SboardBase extends CmdBase {
         SavedScoreboardData d2 = new SavedScoreboardData();
         d2.setScoreboard(plain);
         d2.readNbt(read);
+        c.lines.add("sbdirty2 i:" + c.i + " z:" + (d2.isDirty() ? 1 : 0));
         net.minecraft.nbt.NbtCompound n2 = new net.minecraft.nbt.NbtCompound();
         d2.writeNbt(n2);
         java.io.ByteArrayOutputStream bo2 = new java.io.ByteArrayOutputStream();

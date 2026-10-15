@@ -1,0 +1,21 @@
+"""The survivors of tests/mutants/D22x_scoreboard.py that the new scenarios (dirty flag, limits, colours, wolves) should kill."""
+MUTS = [
+    ('crates/mc-core/src/scoreboard.rs', '        // onObjectiveCreated\n        self.mark_dirty();', '        // onObjectiveCreated\n        // (mutant: deleted)'),
+    ('crates/mc-core/src/scoreboard.rs', '            self.out.push(self.objective_packet(id, 2));', '            // (mutant: deleted)'),
+    ('crates/mc-core/src/scoreboard.rs', '            self.stop_displaying_objective(id);\n        }\n        self.mark_dirty();', '            self.stop_displaying_objective(id);\n        }\n        // (mutant: deleted)'),
+    ('crates/mc-core/src/scoreboard.rs', '        let mut any = false;', '        let mut any = true;'),
+    ('crates/mc-core/src/scoreboard.rs', '        self.dirty = false;', '        self.dirty = true;'),
+    ('crates/mc-core/src/world/combat.rs', '        self.acting_player_names.pop();', '        // (mutant: deleted)'),
+    ('crates/mc-core/src/world/sb.rs', '        if !t.tamed {\n            return false;', '        if !t.tamed {\n            return true;'),
+    ('crates/mc-core/src/world/sb.rs', '            (Some(a), Some(b)) => a == b,', '            (Some(a), Some(b)) => a != b,'),
+    ('crates/mc-core/src/world/targets.rs', '                            _ => false,', '                            _ => true,'),
+    ('crates/mc-server/src/commands/scoreboard.rs', '    ("dark_blue", \'1\', false),', '    ("dark_blue", \'2\', false),'),
+    ('crates/mc-server/src/commands/scoreboard.rs', '    ("dark_aqua", \'3\', false),', '    ("dark_aqua", \'4\', false),'),
+    ('crates/mc-server/src/commands/scoreboard.rs', '    ("gold", \'6\', false),', '    ("gold", \'7\', false),'),
+    ('crates/mc-server/src/commands/scoreboard.rs', '    ("dark_gray", \'8\', false),', '    ("dark_gray", \'9\', false),'),
+    ('crates/mc-server/src/commands/scoreboard.rs', '                    if n > 3 {\n                        return Err(CmdErr::usage("commands.scoreboard.teams.list.usage"));', '                    if n > 4 {\n                        return Err(CmdErr::usage("commands.scoreboard.teams.list.usage"));'),
+    ('crates/mc-server/src/commands/scoreboard.rs', '        if js(&name).len() > 16 {\n            return Err(CmdErr::cmd("commands.scoreboard.objectives.add.tooLong", vec![Tx::lit(name), Tx::int(16)]));', '        if js(&name).len() > 17 {\n            return Err(CmdErr::cmd("commands.scoreboard.objectives.add.tooLong", vec![Tx::lit(name), Tx::int(16)]));'),
+    ('crates/mc-server/src/commands/scoreboard.rs', '            let display = self.parse_text(world, src, args, index, false)?;\n            if js(&display).len() > 32 {\n                return Err(CmdErr::cmd("commands.scoreboard.objectives.add.displayTooLong", vec![Tx::lit(display), Tx::int(32)]));', '            let display = self.parse_text(world, src, args, index, true)?;\n            if js(&display).len() > 32 {\n                return Err(CmdErr::cmd("commands.scoreboard.objectives.add.displayTooLong", vec![Tx::lit(display), Tx::int(32)]));'),
+    ('crates/mc-server/src/commands/scoreboard.rs', '            if js(&display).len() > 32 {\n                return Err(CmdErr::cmd("commands.scoreboard.teams.add.displayTooLong", vec![Tx::lit(display), Tx::int(32)]));', '            if js(&display).len() >= 32 {\n                return Err(CmdErr::cmd("commands.scoreboard.teams.add.displayTooLong", vec![Tx::lit(display), Tx::int(32)]));'),
+    ('crates/mc-server/src/commands/selector.rs', '            if k.starts_with("score_") && k.len() > "score_".len() {', '            if k.starts_with("score_") || k.len() > "score_".len() {'),
+]

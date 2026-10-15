@@ -16,6 +16,7 @@ final class ScenarioSboard extends SboardBase {
     void before(Ctx c) throws Exception {
         start(c);
         scan(c);
+        dirty(c);
         console(c, 3, "op probe");
         // ---- usage errors and empty lists
         many(c, 4, "/scoreboard", "/scoreboard objectives", "/scoreboard objectives list");
@@ -24,6 +25,7 @@ final class ScenarioSboard extends SboardBase {
         many(c, 6, "/scoreboard objectives add kills dummy", "/scoreboard objectives add hp health Hit Points", "/scoreboard objectives add deaths deathCount Deaths");
         many(c, 7, "/scoreboard objectives add pk playerKillCount", "/scoreboard objectives add tk totalKillCount", "/scoreboard objectives add kills dummy", "/scoreboard objectives add bad foo");
         many(c, 8, "/scoreboard objectives add averyveryverylongname dummy", "/scoreboard objectives add x dummy aaaaaaaaaabbbbbbbbbbccccccccccdddd", "/scoreboard objectives add one", "/scoreboard objectives list");
+        dump(c, 9);
         // ---- the sidebar and scores
         many(c, 9, "/scoreboard objectives setdisplay sidebar kills");
         many(c, 10, "/scoreboard players set probe kills 5", "/scoreboard players add probe kills 3", "/scoreboard players remove probe kills 2");
@@ -44,6 +46,17 @@ final class ScenarioSboard extends SboardBase {
         many(c, 23, "/scoreboard teams join red Alice Carol Bob", "/scoreboard teams empty blue", "/scoreboard teams remove green");
         many(c, 24, "/scoreboard players reset Bob", "/scoreboard players reset Nobody", "/scoreboard players reset", "/scoreboard teams option red friendlyfire true");
         many(c, 25, "/scoreboard teams option red friendlyfire false", "/scoreboard teams option red seeFriendlyInvisibles true", "/scoreboard teams option red SEEFRIENDLYINVISIBLES false");
+        // every color and modifier name (the prefix is its code, the suffix "reset"), the last one red again
+        String[] colors = {"black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray", "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white",
+            "obfuscated", "bold", "strikethrough", "underline", "italic", "reset", "RED", "Gold"};
+        for (int k = 0; k < colors.length; k++) chat(c, 27 + k / 4, "/scoreboard teams option red color " + colors[k]);
+        many(c, 34, "/scoreboard teams option red color red");
+        // the limits: 16 characters of a name, 32 of a display name (and one more)
+        String d32 = "abcdefghijklmnopqrstuvwxyzabcdef";
+        many(c, 35, "/scoreboard objectives add abcdefghijklmnop dummy " + d32, "/scoreboard objectives add abcdefghijklmnopq dummy", "/scoreboard objectives add lim dummy " + d32 + "g",
+                "/scoreboard teams add abcdefghijklmnop " + d32, "/scoreboard teams add abcdefghijklmnopq", "/scoreboard teams add lim " + d32 + "g");
+        many(c, 36, "/scoreboard objectives remove abcdefghijklmnop", "/scoreboard teams remove abcdefghijklmnop", "/scoreboard teams list red extra", "/scoreboard objectives add sel dummy @p",
+                "/scoreboard teams add selt @p", "/scoreboard objectives remove sel", "/scoreboard teams remove selt");
         dump(c, 39);
         // ---- probe2 joins at 40 (the teams, the sidebar, the list and the below-name objective are sent to it); an operator at 45
         console(c, 45, "op probe2");
@@ -53,7 +66,7 @@ final class ScenarioSboard extends SboardBase {
         // ---- selectors: the scores and the team
         many(c, 47, "/say @a[score_kills_min=3]", "/say @a[score_kills=2]", "/say @a[score_kills_min=1,score_kills=7]");
         many(c, 48, "/say @a[score_nope=1]", "/say @p[team=red]", "/say @a[team=!red]", "/say @a[team=blue]", "/say @a[team=]");
-        many(c, 49, "/say @a[score_hp_min=1]", "/say @a[score_deaths_min=1,team=blue]");
+        many(c, 49, "/say @a[score_=1]", "/say @a[score_hp_min=1]", "/say @a[score_deaths_min=1,team=blue]");
         many(c, 50, "/scoreboard players list probe", "/scoreboard players list probe2", "/scoreboard players list");
         many(c, 51, "/scoreboard players set @a deaths 7", "/scoreboard players add @p kills 1", "/scoreboard teams join red @a[team=!blue]");
         many(c, 52, "/scoreboard teams join red @a[team=!red]", "/scoreboard teams list red", "/scoreboard teams leave @p");

@@ -75,6 +75,7 @@ final class ScenarioSboard2 extends SboardBase {
     void before(Ctx c) throws Exception {
         start(c);
         scan(c);
+        if (c.i >= 4) dirty(c);
         int i = c.i;
         if (i == 2) {
             px = MathHelper.floor(c.p.x);

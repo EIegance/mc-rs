@@ -71,6 +71,35 @@ pub fn compare_pstate(run: &mut Run, t: i32) {
     }
 }
 
+/// D22x: the scoreboard's records of the probe's tick `t + 1` (the state after tick `t`): `scoreboard.dat` as the server writes it
+/// (`sbnbt`), read back by a plain Scoreboard and written again (`sbnbt2` with the `objhash2` hashes of its objectives), and
+/// whether the saved data was marked dirty since the last tick (`sbdirty`; the flag is reset, as the probe does).
+pub fn check_scoreboard(run: &mut Run, t: i32) {
+    fn bytes(sb: &mc_core::scoreboard::Scoreboard) -> Vec<u8> {
+        mc_core::nbt::write_ref(&mc_jvm::JString::new(), &sb.to_nbt()).expect("the scoreboard NBT")
+    }
+    if let Some(r) = run.records.iter().find(|r| r.op == "sbdirty" && r.v(0).i() == t + 1) {
+        assert_eq!(run.server.world.scoreboard.dirty, r.v(1).z(), "tick {t}: the scoreboard's saved data marked dirty");
+        run.server.world.scoreboard.dirty = false;
+    }
+    let recs: Vec<_> = run.records.iter().filter(|r| r.op == "sbnbt" && r.v(0).i() == t + 1).cloned().collect();
+    for r in recs {
+        let want = r.bytes(1).to_vec();
+        assert_eq!(bytes(&run.server.world.scoreboard), want, "tick {t}: scoreboard.dat as the server writes it");
+        let want2 = run.records.iter().find(|q| q.op == "sbnbt2" && q.v(0).i() == t + 1).expect("the sbnbt2 record").bytes(1).to_vec();
+        let mut sb = mc_core::scoreboard::Scoreboard::new();
+        for h in run.records.iter().filter(|q| q.op == "objhash2" && q.v(0).i() == t + 1) {
+            let name = String::from_utf16(h.units(1)).expect("an objective name");
+            sb.hash_hints.entry(name).or_default().push_back(h.v(2).i());
+        }
+        let parsed = mc_core::nbt::read(&want).expect("the recorded NBT");
+        sb.read_nbt(&parsed.compound);
+        let want_dirty = run.records.iter().find(|q| q.op == "sbdirty2" && q.v(0).i() == t + 1).expect("the sbdirty2 record").v(1).z();
+        assert_eq!(sb.dirty, want_dirty, "tick {t}: a scoreboard that was read is not dirty");
+        assert_eq!(bytes(&sb), want2, "tick {t}: scoreboard.dat read back and written again");
+    }
+}
+
 /// Replays `golden` (`ticks` ticks); `check` runs after each tick with the tick number.
 pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: impl FnMut(&mut Run, i32)) {
     let mut run = start(golden);
@@ -271,6 +300,7 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                         91 => MobKind::Sheep,
                         92 => MobKind::Cow,
                         93 => MobKind::Chicken,
+                        95 => MobKind::Wolf,
                         k => panic!("mob kind {k} is not ported in the stage test"),
                     };
                     let (x, y, z, yaw) = (r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());

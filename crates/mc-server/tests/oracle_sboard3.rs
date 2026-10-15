@@ -5,16 +5,7 @@
 mod common;
 mod stage;
 
-fn nbt_bytes(sb: &mc_core::scoreboard::Scoreboard) -> Vec<u8> {
-    mc_core::nbt::write_ref(&mc_jvm::JString::new(), &sb.to_nbt()).expect("the scoreboard NBT")
-}
-
 #[test]
 fn sboard3_matches_oracle() {
-    stage::run_stage("worldsboard3.golden", 230, "sboard3", |run, t| {
-        let recs: Vec<_> = run.records.iter().filter(|r| r.op == "sbnbt" && r.v(0).i() == t + 1).cloned().collect();
-        for r in recs {
-            assert_eq!(nbt_bytes(&run.server.world.scoreboard), r.bytes(1).to_vec(), "tick {t}: scoreboard.dat as the server writes it");
-        }
-    });
+    stage::run_stage("worldsboard3.golden", 230, "sboard3", |run, t| stage::check_scoreboard(run, t));
 }

@@ -19,6 +19,7 @@ final class ScenarioSboard3 extends SboardBase {
     void before(Ctx c) throws Exception {
         start(c);
         scan(c);
+        dirty(c);
         int i = c.i;
         if (i == 2) {
             int px = MathHelper.floor(c.p.x), py = MathHelper.floor(c.p.y), pz = MathHelper.floor(c.p.z);
