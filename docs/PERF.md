@@ -893,7 +893,7 @@ CFB8 4 %.
 - clippy `--all-targets -D warnings` clean with `mc-server/perf-probe,mc-server/perf-layer,client/perf-layer,client/perf-probe`.
 - Server determinism (`stress.py`, `MC_STRESS_ARGS="crowd save --crowd 8"`, reference = the faithful core):
   **identical** in all 5 layer configurations (off, w1, w8, w2 + jitter 7, w16): 3802 chunks, decompressed NBT and raw sectors, and the per-tick digest (every byte sent to the 9 players, `World.random`, counts).
-- Screens: `screens.py all` (default build): **138 / 138 scenes identical** (134 at 0.000 %, the 4 outline dumps with 0 different blocks); RESULT_SCREENS2.
+- Screens: `screens.py all` (default build): **138 / 138 scenes identical** (134 at 0.000 %, the 4 outline dumps with 0 different blocks), and the same 138 / 138 with `MCR_CLIENT_FEATURES=perf-layer` (scenes are meshed whole at load, so the meshes made ahead are proven by the unit test of 12.4, not by the scenes).
 
 ### 12.6 Gains
 
