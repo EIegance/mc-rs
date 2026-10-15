@@ -82,7 +82,19 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 - [keep] Dimension crossing is instant with no "loading terrain" screen: the user likes it, don't change it for now
 - [prepared] Friend build + hosting: `tools/scripts/package_friend.py` (refuses Mojang material), `docs/HOSTING.md`, friend README (cloud agent, merged). Gaps before hosting: mc_serve has no whitelist / kick / ban (vanilla 1.6.4 has white-list.txt, banned-players.txt, ops.txt); the binaries embed tables generated from Mojang's jar (the user's call before sharing)
 
-## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+## Compute offload plan (user, 2026-10-15: free the PC; VMs do the headless work)
+| Job | Where | Notes |
+|---|---|---|
+| verify.py (full testpar both profiles + clippy) | GCP (48 vCPU) | `tools/scripts/remote.py verify REV` (to build): bundle -> VM, git checkout REV, run, fetch the report; PC runs it only as a fallback |
+| mutate.py runs (all slices) | Oracle + GCP | one job per VM at a time, results in docs/MUTANTS_VM.md |
+| oracle.py captures (new suites) | GCP (all goldens there) | an agent's new suite is captured on the VM; the agent's tests run there too |
+| agent slices that are server / core only (no client) | GCP worktrees | each agent works in a VM worktree over SSH (edit locally, build / test remotely), or fully on the VM |
+| soaks (worldsoak long runs, mc_serve live soak with monsters) | Oracle | long and single-threaded |
+| perf measurements (perf_probe, regcmp) | GCP | a quieter, dedicated machine gives cleaner numbers |
+| screens.py (client screenshots) | PC | needs a GPU and the original client window |
+| live client checks (check_multiplayer*, sandbox) | PC | client windows; MC_NO_FOCUS + MC_BG_FPS |
+| release builds for the user | PC (or GCP + copy back the exe) | |
+
 - Client: remote moving pistons (block event 54); the inv_player scene at 0.255% (the lit Crafting label / armour icons); the creative inventory model; F5 edge cases (D214)
 - HIGH before friend hosting: an mc_serve live soak with monsters on (D210 turned spawning on, so unported spawn paths would panic the tick loop); remote projectile simulation between packets; fence gate / cocoa / skull onPlaced (D210)
 - Capture the oracle screenshots of D209's 26 new scenes (outline_*, ents_falling*, nv_*, hud_hotbar*) into the main checkout's run/screens: they were captured in the agent's worktree only, so main's screens diff checks 96 scenes (one scene at a time; Haiku)
