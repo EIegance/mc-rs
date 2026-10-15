@@ -239,7 +239,11 @@ def mirror(golden, dest, min_mb, dry_run):
     man = read_manifest(dest)
     failed = 0
     for i, (e, mode, stored) in enumerate(to_copy, 1):
-        ent = copy_one(golden / safe_rel(e["raw"]), mode, stored, dest, e["raw"], e["rawsize"], e["mtime"])
+        try:
+            ent = copy_one(golden / safe_rel(e["raw"]), mode, stored, dest, e["raw"], e["rawsize"], e["mtime"])
+        except FileNotFoundError:
+            # deleted since the listing (a capture replacing its golden, a porter's .bak): skip, the next run sees it
+            ent = None
         if ent is None:
             failed += 1
             continue
