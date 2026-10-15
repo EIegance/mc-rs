@@ -230,3 +230,25 @@ D199's file has one mutant (checked), so its result says little. D195's 17 survi
 - crates/mc-server/src/netio.rs:248 (0 | 3 | 7 | 10..=16 | 18 | 19 | 27 | 101 | 102 | 106 | 107 | 108 | 130 -> 0 | 3 | 7 | 10..=16 | 18 | 19 | 101 | 10)
 - crates/mc-server/src/netio.rs:248 (0 | 3 | 7 | 10..=16 | 18 | 19 | 27 | 101 | 102 | 106 | 107 | 108 | 130 -> 0 | 3 | 7 | 10..=16 | 18 | 19 | 27 | 101)
 
+## Second rerun and the classified baseline (VM, all 181 suites)
+
+Captures: all suites except `worldsoak` were captured at `-j 12` (the capture ran at load 25 to 58). `worldnaturaljockey` FAILED its determinism check (two runs differ), and it also fails when run alone at `-j 1`, so this is not a load effect. The capture's exit status was 1 for that reason. `worldsoak` was re-captured last (`-j 1`, 5.3 GB and still growing at the time of writing); the earlier golden was overwritten by the 01:31 run and the partial one was deleted. The soak test has not been rerun on the new golden.
+
+Baseline (unmutated release, `testpar --profile release -p mc-server -p mc-core`): 229 passed, 112 failed. A classified run (`cargo test --release --no-fail-fast`, 208 binaries and tests) shows 112 panics: 101 are missing goldens (`cannot read golden file`), and 11 are real or golden-content failures:
+- `oracle_cmds3`: 1-ulp float mismatch at tick 71 (`0.015064835706459008` vs `...006`).
+- `oracle_soak`: tick 32720, entity 28507 x `270.50020339556727` vs `270.4821451179007`.
+- `oracle_naturaljockey` (golden non-deterministic, see above).
+- `oracle_protect`, `oracle_skeleton`, `oracle_farmland`, `oracle_namedkill`, `oracle_adventure`, `oracle_survival` (hazards), `oracle_wolves`: mismatches in packets or entity state (the detail is in the log, not classified further).
+- `mc-core` `oracle_d172_nbt::d172_mobs_round_trip_like_the_original`, and `worldspawnernbt.golden: the golden holds entities` (a golden-content check, not a mismatch).
+
+Valid kills after this baseline (attribution as in the table above, using the classified baseline; 56 binaries FAIL):
+
+| Mutant file | Killed | Valid | Tainted | Note |
+|---|---|---|---|---|
+| D208 | 28 | 3 | 25 | 25 killed through `oracle_cmds3` (baseline FAIL) |
+| D196 | 28 | 13 | 15 | the rest through baseline-FAIL tests |
+| D197 | 38 | 4 | 34 | |
+| D193 | 47 | 0 | 47 | all through `oracle_adventure` (baseline FAIL) |
+| D199 | 1 | 1 | 0 | the file has one mutant |
+
+So D208, D196, D197 and D193 still have no valid survivor lists: a tainted kill hides a survivor from a passing test. The fix is to exclude the baseline-FAIL binaries from `--test` (or repair their goldens/data) and rerun. D193 needs `oracle_adventure` fixed first.
