@@ -20,11 +20,15 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | headless bot + live mc_serve soak (Oracle VM) | porter | death / respawn / gamemode / walking bots vs mc_serve with monsters | started 2026-10-15 |
 | mutate.py baseline gate | triage | refuse / exclude failing baseline tests, missing-golden = invalid | merged (900b417), VM-proven; unverified |
 | Linux vs Windows goldens root cause (golden_diff.py) | architect | harness vs math vs OS; can GCP verify gate pushes | started 2026-10-15 |
-| D203 open server panics (arrows vs plates / tripwire / buttons, struck vehicles with riders, explosions vs vehicles) | porter | oracle-tested on GCP | started 2026-10-15 |
+| D219 arrows vs mobs / plates / endermen, TNT-lit vehicle panic | porter | oracle_plates / arrowmobs / vehhaz identical on GCP; 13/24 mutants (survivors explained) | merged (1fef4ce), unverified |
+| D219 follow-up: dispenser arrows / throwables / dragon parts / creative arrows vs vehicles panics | porter | GCP | started 2026-10-15 |
+| D208 survivors (21) - stronger command oracles | porter | GCP | started 2026-10-15 |
+| Oracle VM mutation reruns with the baseline gate | triage | D208 7/28, D196 21/28, D197 18/38, D193 33/48, D195 10/27, D194 17/24; D204 / D210 / D184 running | in progress |
 
 ## Parked
 | slice | branch | note |
 |---|---|---|
+| (cleanup) | .claude/worktrees/agent-a2b4c1883e86ab5b5 | links removed; 181 long-path files left, delete by hand |
 | (old) | worktree-agent-ae47bed5d6ae1385e (962685f) | check what it is before removing it |
 
 ## Merged, waiting for a batch verify
