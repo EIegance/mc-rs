@@ -2569,6 +2569,26 @@ Open: remote orbs don't move locally, partial-stack pickups, and one flaky rust-
 - about 13 block items still panic on placing: pressure plates, trapdoor, fence gate, note block, jukebox, enchanting table, daylight sensor, tripwire hook, spawner, end portal frame (re-check after D210)
 - sandbox tab completion
 
+### D208 follow-up: the survivors (GCP; 28 mutants, 7 killed -> 21 killed)
+The 21 survivors of the first GCP run (`oracle_cmds`, `oracle_cmds2`, `oracle_cmds4`, `oracle_fixes`; `oracle_cmds3` fails on Linux by one ulp of a thrown stack, so the mutants only it caught survived) are killed by six new scenarios, all captured on the GCP VM:
+- `cmds5` = `cmds3`'s script without the one `/give @a` that differs on Linux, plus: the radius (4th positional argument) of `@a[x,y,z,r]` with two players apart, `/xp` tab completion, `/whitelist list` after a reload (a files directory; the saved-player count needs a `players/` directory), every game rule's default, every potion effect's name, the time packet with `doDaylightCycle` off at time 0, a burning primed TNT in the rain (the fizz, from its own Random, in a column where it rains) and a lightning bolt with `doFireTick` off. The stage replay did not compare the player's state (`pstate`); `stage::compare_pstate` does now, for `cmds5`, `cmds6` and `beds2`.
+- `cmds6`: `/defaultgamemode` on a `force-gamemode=true` server resets the fall distance (the player is kept off the ground by a not-on-ground move packet).
+- `fixes2` = `fixes` + a TNT that destroys the cart the pig rides and hurts a second cart without breaking it, a pig in a cart at rest, arrows into a stone and a wooden plate, a detector rail and a cobweb. `beds2`: a lone sleeper, `/time set 23999` in the tick the sleep timer reaches 100 (the night skip). `portal2pcmd`: selectors run by the overworld player while the other is in the Nether (`@a` reaches every dimension, a position or radius argument keeps to the sender's).
+
+**Two real divergences found and fixed (bug for bug):**
+- A pressure plate pressed or released played no click (`AbstractPressurePlateBlock.updateOutputState`: `random.click` 0.3 at `y + 0.1`, pitch 0.6 pressed / 0.5 released, after the neighbour updates).
+- A mob that stands in a cart destroyed in the same entity pass boards it again (`MinecartEntity.push` does not look at `removed`); the tracker then looks up the removed vehicle's network id: `World::removed_network_ids` keeps it for the tick (the Rust tracker panicked).
+
+**Survivors left (7), none observable:**
+- `commands/mod.rs` `seed` + `singleplayer`: the oracle is a dedicated server, `singleplayer` is never true there (the sandbox's flag is outside the oracle).
+- `commands/mod.rs` `scoreboard players` selector index: `scoreboard` answers "not ported", so the arguments are never used. Untestable until it is ported.
+- `effects.rs` `health > max_health` -> `>=`: assigns `max_health` to a health that equals it.
+- `projectiles.rs` plate (70) / detector rail (28) in an arrow's block-hit path: the arrow's box at that moment is the box the previous tick's `checkBlockCollisions` already used, so the same block was told then; the next call at the end of the tick follows. Mutating the match arm of the stone plate (70 -> 71) makes `rustc` 1.99 crash on `mc_serve` about one run in three, which is a compile error, not a kill.
+- `projectiles.rs` cobweb `fall_distance = 0.0` on a stuck arrow: `Entity.checkBlockCollisions` sets it again at the end of the same tick, and an arrow's fall distance is never read.
+- `vehicles.rs` `rider_remount`'s `riding_pitch_delta = 0.0` for a mob rider: the cart is removed in that call, the rider is let go at its next turn before `updateRiding` reads the delta, and boarding again resets it.
+
+Evidence: `remote.py mutate tests/mutants/D208.py --test mc-server/oracle_cmds{,2,4,5,6} --test mc-server/oracle_fixes{,2} --test mc-server/oracle_beds2 --test mc-server/oracle_portal --vm gcp -n 12 -- --recheck --allow-baseline-fail`: 18 killed, 7 survived, 3 compile errors (a `rustc` ICE under load; the effect clamp 14 survived and was flagged flaky because its recheck hit one); rerun alone: 3 killed (help footer, saturation, cart boarding), the clamp survived again, the plate arm crashed `rustc` again. Final: 21 killed, 7 survived.
+
 ## D217: Placing the remaining block items (verified; a Haiku)
 Pressure plates (4 kinds), trapdoors, fence gates, note blocks, jukeboxes, spawners, enchanting tables and daylight sensors now place through `block_item_use_on`:
 - Plates need a solid top or a fence below.
