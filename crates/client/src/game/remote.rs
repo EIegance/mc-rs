@@ -373,12 +373,16 @@ impl Game {
                                 let w = m.living.wither.as_deref();
                                 v.push(format!("{}:wither;invul={};hy={:.1}", e.id, w.map_or(0, |w| w.invulnerability), w.map_or(0.0, |w| w.side_head_yaws[0])));
                             }
+                            mc_core::entity::MobKind::Sheep => v.push(format!("{}:sheep;g={g};eat={};yaw={:.1};body={:.1};head={:.1}", e.id, m.eat_grass_timer, m.base.yaw, m.living.body_yaw, m.living.head_yaw)),
+                            mc_core::entity::MobKind::Wolf => v.push(format!("{}:wolf;g={g};wet={};shaking={};shake={:.3};roll={:.3}", e.id, m.tame.wet as i32, m.tame.shaking as i32, m.tame.shake_progress, m.tame.head_roll)),
                             _ if m.living.leashed => v.push(format!("{}:{:?};leash={}", e.id, m.kind, m.living.leash_holder.map_or(-1, |h| h as i64))),
                             _ => {}
                         }
                     }
                     En::FallingBlock(f) => v.push(format!("{}:falling;block={};meta={};ft={}", e.id, f.block, f.metadata, f.falling_ticks)),
                     En::EnderEye(_) => v.push(format!("{}:eye", e.id)),
+                    En::Bat(b) => v.push(format!("{}:bat;roost={};y={:.3};vy={:.3}", e.id, b.roosting as i32, b.base.y, b.base.velocity_y)),
+                    En::Minecart(m) => v.push(format!("{}:cart;shake={};dir={};damage={:.1}", e.id, m.damaged_timer, m.swing_direction, m.damage)),
                     En::Fireball(f) => v.push(format!("{}:fireball;small={};wither={};charged={}", e.id, f.small as i32, f.wither as i32, f.charged as i32)),
                     En::Crystal(c) => v.push(format!("{}:crystal;rt={}", e.id, c.render_ticks)),
                     En::Hanging(_) => v.push(format!("{}:hanging;{}", e.id, e.kind)),

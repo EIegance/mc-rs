@@ -805,6 +805,30 @@ def world_mp_remote():
     return w
 
 
+def world_mp_mobs():
+    """D237: the multiplayer world for the checks of the mobs' own client tick (tools/scripts/check_multiplayer_net.py `remote_mobs`): near
+    the standing spot (273.5, 254.5) two sheep, a blaze hovering over the floor, a bat hanging under a stone block, and a wild wolf in a
+    fenced pen with a one-deep pool (it gets wet in the water and shakes on the ground)."""
+    w = world_mp()
+    mob = dict(Health=sh(20), HealF=f(20.0), AbsorptionAmount=f(0.0), DeathTime=sh(0), HurtTime=sh(0), AttackTime=sh(0), CanPickUpLoot=b_(0),
+               PersistenceRequired=b_(1), CustomNameVisible=b_(0), Leashed=b_(0))
+    baby = dict(Age=i(0), InLove=i(0), ForcedAge=i(0))
+    w.entity("Sheep", 268.5, 4.0, 251.5, Sheared=b_(0), Color=b_(0), **mob, **baby)
+    w.entity("Sheep", 270.5, 4.0, 249.5, Sheared=b_(0), Color=b_(0), **mob, **baby)
+    w.entity("Blaze", 276.5, 5.0, 249.5, **mob)
+    # the bat: a stone block over its cell
+    w.set(278, 7, 252, 1)
+    w.entity("Bat", 278.5, 6.1, 252.5, BatFlags=b_(1), **mob)
+    # the pen: fence round a 5 x 5 floor with the pool (water over the stone, 3 x 3) in the middle
+    for x in range(284, 291):
+        for z in range(249, 256):
+            if x in (284, 290) or z in (249, 255):
+                w.set(x, 4, z, 85)
+    w.fill(286, 3, 251, 288, 3, 253, 9)
+    w.entity("Wolf", 287.5, 4.0, 252.5, Angry=b_(0), Sitting=b_(0), Owner=s(""), **mob, **baby)
+    return w
+
+
 def world_mp_dragon():
     """D232: the multiplayer world with an ender dragon flying over a crystal that heals it (a wither skull meeting a dragon's part is
     not ported on the server, so the wither has a world of its own: `mp_remote`)."""
@@ -938,7 +962,7 @@ def world_outline():
     return w
 
 
-WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
+WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_mobs": (world_mp_mobs, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
 
 
 def main():

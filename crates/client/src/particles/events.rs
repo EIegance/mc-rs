@@ -150,6 +150,19 @@ impl ParticleManager {
     /// statuses it does not make particles for.
     #[allow(clippy::too_many_arguments)]
     pub fn entity_status(&mut self, world: &mut World, status: i8, x: f64, y: f64, z: f64, w: f32, h: f32) -> bool {
+        if status == 15 {
+            // WitchEntity.doEvent(15): a cloud of `witchMagic` over the head; the count is drawn again for every particle
+            // (`i < random.nextInt(35) + 10`), the box's top is the entity's place plus its height
+            let mut i = 0;
+            while i < self.wrnd.next_int_bounded(35) + 10 {
+                let px = x + self.wrnd.next_gaussian() * 0.13f32 as f64;
+                let py = y + h as f64 + 0.5 + self.wrnd.next_gaussian() * 0.13f32 as f64;
+                let pz = z + self.wrnd.next_gaussian() * 0.13f32 as f64;
+                self.try_add(world, "witchMagic", px, py, pz, 0.0, 0.0, 0.0);
+                i += 1;
+            }
+            return true;
+        }
         let (name, count, y_off) = match status {
             3 => ("explode", 20, 0.0),
             6 => ("smoke", 7, 0.5),

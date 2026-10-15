@@ -465,7 +465,7 @@ impl ParticleManager {
         w.changed_blocks.clear();
         // what the world's own tick asked of a client (an arrow's trail), made as the client's entity would have
         for p in std::mem::take(&mut w.client_particles) {
-            self.try_add(w, p.name, p.pos.0, p.pos.1, p.pos.2, p.vel.0, p.vel.1, p.vel.2);
+            self.try_add(w, &p.name, p.pos.0, p.pos.1, p.pos.2, p.vel.0, p.vel.1, p.vel.2);
         }
         for ev in events {
             match ev {
