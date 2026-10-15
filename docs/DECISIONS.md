@@ -2598,3 +2598,12 @@ Open: command block (137) placement still panics.
 - An arrow vs an ender dragon part, creative-player arrows vs vehicles.
 - A lone iron golem in a cell diverges from tick 6 (its Random), unrelated to arrows.
 - The 12 older tests (`skeleton`, `protect`, `namedkill`, `wolves`, `naturaljockey`, `survival`, `death`, `furnace`, `cmds3`, `place`, `farmland`, `adventure`) fail on the VM with and without this change (Linux-captured goldens differ).
+
+## D22x: Placing every registered block id as a BlockItem (placeholder number; parallel agents; a Sonnet-class porter)
+Brief items 1 and 3 were already done: the drop arms of hopper, dropper, jukebox, fence gate, enchanting table, trapped chest, weighted plates and daylight sensor exist and are covered by `oracle_mineodd`; custom names on placed containers are D193 (`oracle_namedcont`). The NOT_PORTED rows for them were stale (the sandbox client's named menus remain unported).
+Real gap: `block_item_use_on` panicked for the 31 block ids whose item form is another id (bed 26, piston head 34, moving piston 36, fire 51, wire 55, wheat 59, lit furnace 62, signs 63/68, doors 64/71, cane 83, portal 90, cake 92, repeaters 93/94, April Fools chest 95, stems 104/105, wart 115, brewing stand 117, cauldron 118, end portal 119, cocoa 127, command block 137, pot 140, carrots 141, potatoes 142, skull 144, comparators 149/150), reachable with a /give of the block id. Now all place through the plain BlockItem path:
+- `can_be_placed`: piston head / moving piston never; April Fools chest always; fire (solid top or flammable neighbour); doors (solid top, both cells free); crops and stems need farmland, wart soul sand.
+- `onPlaced`: the lit furnace shares the furnace facing and naming; cocoa and skull take their yaw metadata; a named command block keeps its name.
+- The April Fools chest (95) is added to REMOVABLE / PLACEABLE in world.rs.
+Verified: `oracle_placeall` (worldplaceall, 70 ticks, 1325 packets identical), 33 clicks incl. refusals on wrong ground. Scenario lesson: clicks farther than 8 blocks from the feet are silently ignored by the server, so the grid keeps within 6 in x.
+Not done: the sandbox client's named-container menus (client/src/game.rs).
