@@ -196,6 +196,25 @@ fn is_blank(s: &Option<String>) -> bool {
     s.as_ref().is_none_or(|s| s.chars().all(|c| c.is_whitespace()))
 }
 
+/// `ItemStack.getHoverName()` of a stack without a custom name: `Item.getName(stack)`, the English name (the table is the
+/// recorded `getDisplayName`; the items that override `getName` are handled here or not ported).
+pub fn default_hover_name(s: &ItemStack) -> String {
+    match s.id {
+        // WrittenBookItem.getName: the title
+        387 => match s.nbt.as_ref().and_then(|t| t.get("title")) {
+            Some(Nbt::String(t)) => t.to_string(),
+            None => crate::item_display_names::display_name(s.id, s.metadata),
+            Some(_) => panic!("ClassCastException: a written book whose title is not a string is not ported"),
+        },
+        // PotionItem.getName (the prefix and effect names), SpawnEggItem.getName (the entity's name)
+        373 => panic!("the name of a potion (PotionItem.getName) is not ported"),
+        383 => panic!("the name of a spawn egg (SpawnEggItem.getName) is not ported"),
+        // SkullItem.getName: a player head with an owner
+        397 if s.metadata == 3 && s.nbt.as_ref().is_some_and(|t| t.contains("SkullOwner")) => panic!("the name of a player head with an owner is not ported"),
+        _ => crate::item_display_names::display_name(s.id, s.metadata),
+    }
+}
+
 /// The state `AnvilMenu` keeps besides its slots.
 #[derive(Clone, Debug, Default)]
 pub struct AnvilState {
@@ -300,10 +319,7 @@ pub fn update_result(st: &mut AnvilState, in0: &Option<ItemStack>, in1: &Option<
         // `!itemName.equals(var1.getHoverName())`: the custom name, else the item's English name
         let equals = match custom_hover_name(var1) {
             Some(n) => n == name,
-            None => {
-                assert!(!crate::item_names::DEFAULT_NAMES.contains(&name.as_str()), "renaming an item to the name of an item (its own default name?) is not ported");
-                false
-            }
+            None => default_hover_name(var1) == name,
         };
         if !equals {
             var4 = if is_damageable(var1.id) { 7 } else { var1.size * 5 };

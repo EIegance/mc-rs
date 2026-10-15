@@ -135,6 +135,7 @@ final class ScenarioAnvil2 extends Scenario {
         Object[] r = rows.get(k);
         switch (t) {
             case 0:
+                PotionUtil.fill(c, px, py, pz + 3, px, py, pz + 3, 145, 3);
                 c.p.addXp(40);
                 c.lines.add("xplevels i:" + c.i + " i:40");
                 nbt(c, 0, ((ItemStack) r[0]).copy());
