@@ -389,9 +389,13 @@ pub struct World {
     pub portal_change_pending: bool,
     /// `World.isMultiplayer`: the client's world of a server (the portal step of `Entity.baseTick` is the server's).
     pub is_multiplayer: bool,
-    /// A remote mob's physics run (`client_mobs`): `Entity.move` stops after the collisions - no fall damage, no step sounds, no
-    /// block touches (the server's tail of the move).
+    /// A remote mob's tick runs (`client_mobs`): what the original's client does with an entity the server runs - the physics, the
+    /// sounds and particles of `Entity.move` / `checkWaterCollisions` and the class' own `mobTick`, but no damage (`takeDamage` is
+    /// false when `isMultiplayer`) and no block changes. The sounds and particles go to [`World::remote_sounds`] /
+    /// [`World::remote_particles`] (the caller plays them) instead of the server's events.
     pub remote_mob_move: bool,
+    pub remote_sounds: Vec<client_mobs::ClientSound>,
+    pub remote_particles: Vec<client_ticks::ClientParticle>,
     /// A client's copy of a block event or a block entity tick runs: the blocks around are not told of the change (most of what they
     /// would do is guarded by `isMultiplayer` in the original; the server's block changes arrive as packets).
     pub quiet_neighbors: bool,
@@ -765,6 +769,8 @@ impl World {
             portal_change_pending: false,
             is_multiplayer: false,
             remote_mob_move: false,
+            remote_sounds: Vec::new(),
+            remote_particles: Vec::new(),
             quiet_neighbors: false,
             portal_forcer: portal::PortalForcer::new(0),
             portal_log: Vec::new(),

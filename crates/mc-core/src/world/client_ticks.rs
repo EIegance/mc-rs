@@ -12,13 +12,13 @@ use crate::entity::{Aabb, ArrowEntity, Entity, FireballEntity, FireworkEntity, T
 /// A particle one client tick asks for (`world.addParticle(name, x, y, z, vx, vy, vz)`).
 #[derive(Clone, Debug)]
 pub struct ClientParticle {
-    pub name: &'static str,
+    pub name: std::borrow::Cow<'static, str>,
     pub pos: (f64, f64, f64),
     pub vel: (f64, f64, f64),
 }
 
 fn part(name: &'static str, pos: (f64, f64, f64), vel: (f64, f64, f64)) -> ClientParticle {
-    ClientParticle { name, pos, vel }
+    ClientParticle { name: name.into(), pos, vel }
 }
 
 impl World {

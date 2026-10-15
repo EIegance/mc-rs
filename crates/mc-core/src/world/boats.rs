@@ -345,11 +345,11 @@ impl World {
                 if b.random.next_boolean() {
                     let x = b.base.x - var6 * var11 * 0.8 + var8 * var13;
                     let z = b.base.z - var8 * var11 * 0.8 - var6 * var13;
-                    out.push(ClientParticle { name: "splash", pos: (x, b.base.y - 0.125, z), vel: v });
+                    out.push(ClientParticle { name: "splash".into(), pos: (x, b.base.y - 0.125, z), vel: v });
                 } else {
                     let x = b.base.x + var6 + var8 * var11 * 0.7;
                     let z = b.base.z + var8 - var6 * var11 * 0.7;
-                    out.push(ClientParticle { name: "splash", pos: (x, b.base.y - 0.125, z), vel: v });
+                    out.push(ClientParticle { name: "splash".into(), pos: (x, b.base.y - 0.125, z), vel: v });
                 }
                 k += 1;
             }

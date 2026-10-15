@@ -87,10 +87,18 @@ impl World {
             }
             if t.shake_progress > 0.4f32 {
                 let n = (crate::math_helper::sin((t.shake_progress - 0.4f32) * std::f32::consts::PI) * 7.0f32) as i32;
+                let y = e.shape.min_y as f32 + 0.8f32;
                 for _ in 0..n {
-                    // the splash particle's offsets
-                    l.random.next_float();
-                    l.random.next_float();
+                    // the splash particle's offsets (a server only draws them)
+                    let dx = (l.random.next_float() * 2.0f32 - 1.0f32) * e.width * 0.5f32;
+                    let dz = (l.random.next_float() * 2.0f32 - 1.0f32) * e.width * 0.5f32;
+                    if self.remote_mob_move {
+                        self.remote_particles.push(super::client_ticks::ClientParticle {
+                            name: "splash".into(),
+                            pos: (e.x + dx as f64, y as f64, e.z + dz as f64),
+                            vel: (e.velocity_x, e.velocity_y, e.velocity_z),
+                        });
+                    }
                 }
             }
         }

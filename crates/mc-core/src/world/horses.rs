@@ -175,7 +175,7 @@ impl World {
             l.damage_flags = crate::entity::DamageFlags::FALL;
             Self::living_take_damage(self, e, l, d as f32, true, false, None);
             // the rider takes the same fall damage
-            if let Some(r) = e.rider {
+            if let Some(r) = e.rider.filter(|_| !self.remote_mob_move) {
                 match self.entity_map.get(&r).cloned() {
                     Some(Entity::Player(mut pl)) => {
                         self.player_take_damage(&mut pl, super::mining::PlayerDamage::Fall, d as f32);

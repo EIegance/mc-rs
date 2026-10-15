@@ -1019,6 +1019,7 @@ def scenario_remote_cart(run):
     d = dumps(textb).get("watch")
     run.check(d is not None, "remote_cart: the watcher printed its dump")
     run.check(Path(shot).exists(), "remote_cart: the watcher saved a shot")
+    run.check("is not ported" not in textb, "remote_cart: the cart's data packets are applied in place (no 'scene entity kind minecart is not ported')")
     if d:
         carts = d["table"].get("minecart", [])
         players = d["table"].get(rider, [])
@@ -1157,6 +1158,52 @@ def scenario_remote_ents(run):
     run.check(len(tm) >= 3, f"remote_ents: the squid's tentacles move ({sorted(tm)[:4]})")
     run.check(len({d["br"] for d in sq}) >= 2, "remote_ents: the squid's body rolls")
     run.check(Path(shot).exists(), "remote_ents: the shot was saved")
+
+
+def scenario_remote_mobs(run):
+    """D237: what a client's own tick makes of the mobs a server runs (`LivingEntity.mobTick` and the classes' own): a blaze smokes
+    (`largesmoke` particles) and crackles (`fire.fire`), sheep walk and make their step sounds (`Entity.move`, `playStepSound`) and turn their
+    body by the body control (`MobEntity.bodyMovement`: within 75 degrees of the head), a roosting bat hangs under its block with no motion, a
+    wolf in a pool is wet (`WolfEntity.tick`; the shake that follows is status 8). The sound log of the client is read; the cart of
+    `remote_cart` is checked there for the data packets that used to panic."""
+    name = "McSee"
+    env = {"MC_SOUND": "null", "MC_SOUND_LOG": "1"}
+    steps = ["wait:10", "untilentity:blaze", "untilentity:bat", "untilentity:sheep", "untilentity:wolf"]
+    for n in range(10):
+        steps += ["wait:50", f"dump:m{n}"]
+    steps += ["quit"]
+    a = run.spawn(name, "|".join(["stand:273.5,254.5", *steps]), "see.log", env=env)
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    text = run.finish(a, timeout=300)
+    dd = [anim_of(text, f"m{n}") for n in range(10)]
+    run.check(all(dd), "remote_mobs: the dumps were printed")
+    if not all(dd):
+        print(text[-3000:])
+        return
+    ents = [d[1] for d in dd]
+    sounds = sounds_of(text)
+    names = sorted({s[0] for s in sounds})
+    print("remote_mobs: the client heard", names)
+    smoke = [int(m.group(1)) for m in re.finditer(r"particle kinds m\d+: .*?[ ,]Smoke:(\d+)", text)]
+    run.check(bool(smoke) and max(smoke) > 0, f"remote_mobs: the blaze's smoke is in the particles ({smoke[:4]})")
+    run.check(any(s[0] == "fire.fire" for s in sounds), "remote_mobs: the blaze crackles")
+    run.check(any(s[0].startswith("mob.sheep.step") for s in sounds), "remote_mobs: a walking sheep is heard (its own step sounds)")
+    sheep = [d for e in ents for d in e.values() if d["kind"] == "sheep"]
+    run.check(len(sheep) >= 10, f"remote_mobs: the sheep are in the dumps ({len(sheep)})")
+
+    def wrap(a):
+        return (a + 180.0) % 360.0 - 180.0
+
+    off = [abs(wrap(float(d["body"]) - float(d["head"]))) for d in sheep]
+    run.check(all(o <= 75.5 for o in off), f"remote_mobs: a sheep's body stays within 75 degrees of its head ({max(off):.1f})")
+    bats = [d for e in ents for d in e.values() if d["kind"] == "bat"]
+    run.check(bool(bats) and all(d["roost"] == "1" and float(d["vy"]) == 0.0 for d in bats), f"remote_mobs: the bat hangs still ({bats[-1:]})")
+    if bats:
+        y = float(bats[-1]["y"])
+        run.check(abs(y - (int(y) + 1 - 0.9)) < 0.01, f"remote_mobs: and under its block ({y})")
+    wolves = [d for e in ents for d in e.values() if d["kind"] == "wolf"]
+    print("remote_mobs: the wolf (wet, shaking, shake) per dump", [(d["wet"], d["shaking"], d["shake"]) for d in wolves])
+    run.check(any(d["wet"] == "1" for d in wolves), "remote_mobs: the wolf in the pool is wet")
 
 
 def scenario_remote_dragon(run):
@@ -1314,9 +1361,9 @@ def scenario_remote_end(run):
 
 
 SCENARIOS = {"drop": scenario_drop, "dropcreative": scenario_dropcreative, "xp": scenario_xp, "pick": scenario_pick, "horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
-             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat, "remote_ents": scenario_remote_ents, "remote_dragon": scenario_remote_dragon, "remote_dispense": scenario_remote_dispense, "remote_piston": scenario_remote_piston, "remote_fall": scenario_remote_fall, "remote_end": scenario_remote_end}
+             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat, "remote_ents": scenario_remote_ents, "remote_dragon": scenario_remote_dragon, "remote_dispense": scenario_remote_dispense, "remote_piston": scenario_remote_piston, "remote_fall": scenario_remote_fall, "remote_end": scenario_remote_end, "remote_mobs": scenario_remote_mobs}
 ORIGINAL_ONLY = set()
-WORLD_OF = {"remote_boat": "mp_render", "remote_ents": "mp_remote", "remote_dragon": "mp_dragon", "remote_dispense": "mp_remote", "remote_piston": "mp_remote", "remote_fall": "mp_remote", "remote_end": "mp_end", "horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
+WORLD_OF = {"remote_boat": "mp_render", "remote_ents": "mp_remote", "remote_dragon": "mp_dragon", "remote_dispense": "mp_remote", "remote_piston": "mp_remote", "remote_fall": "mp_remote", "remote_end": "mp_end", "remote_mobs": "mp_mobs", "horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
 
 
 def main() -> int:

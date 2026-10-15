@@ -306,17 +306,33 @@ impl World {
                     self.living_sound(e, "liquid.splash", volume, pitch);
                 }
                 let n = 1.0f32 + e.width * 20.0f32;
+                // (the bubbles and the splash of `Entity.checkWaterCollisions`: a client shows them, a server only draws)
+                let surface = floor_d(e.shape.min_y) as f32 + 1.0f32;
                 let mut k = 0;
                 while (k as f32) < n {
-                    l.random.next_float();
-                    l.random.next_float();
-                    l.random.next_float();
+                    let dx = (l.random.next_float() * 2.0f32 - 1.0f32) * e.width;
+                    let dz = (l.random.next_float() * 2.0f32 - 1.0f32) * e.width;
+                    let dvy = l.random.next_float() * 0.2f32;
+                    if self.remote_mob_move {
+                        self.remote_particles.push(super::client_ticks::ClientParticle {
+                            name: "bubble".into(),
+                            pos: (e.x + dx as f64, surface as f64, e.z + dz as f64),
+                            vel: (e.velocity_x, e.velocity_y - dvy as f64, e.velocity_z),
+                        });
+                    }
                     k += 1;
                 }
                 let mut k = 0;
                 while (k as f32) < n {
-                    l.random.next_float();
-                    l.random.next_float();
+                    let dx = (l.random.next_float() * 2.0f32 - 1.0f32) * e.width;
+                    let dz = (l.random.next_float() * 2.0f32 - 1.0f32) * e.width;
+                    if self.remote_mob_move {
+                        self.remote_particles.push(super::client_ticks::ClientParticle {
+                            name: "splash".into(),
+                            pos: (e.x + dx as f64, surface as f64, e.z + dz as f64),
+                            vel: (e.velocity_x, e.velocity_y, e.velocity_z),
+                        });
+                    }
                     k += 1;
                 }
             }
@@ -411,6 +427,10 @@ impl World {
     pub(super) fn living_take_damage_from(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, mut amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>, attacker: Option<Attacker>) -> bool {
         // (the kind of the source, set by the caller for this call only)
         let flags = std::mem::take(&mut l.damage_flags);
+        if w.remote_mob_move {
+            // LivingEntity.takeDamage: `if (this.world.isMultiplayer) return false`
+            return false;
+        }
         if l.wither.is_some() && !w.wither_take_damage_gate(e, l, drown, flags.arrow, attacker) {
             return false;
         }
@@ -666,7 +686,7 @@ impl World {
             return;
         }
         // Entity.takeFallDamage: the rider takes the fall first
-        if let Some(r) = e.rider {
+        if let Some(r) = e.rider.filter(|_| !self.remote_mob_move) {
             self.rider_take_fall_damage(r, distance);
         }
         let boost = l.effect_amplifier(super::effects::JUMP_BOOST).map_or(0.0f32, |a| (a + 1) as f32);
@@ -1162,11 +1182,8 @@ impl World {
         assert!(l.armor >= 0);
         let (x0, y0, z0) = (e.x, e.y, e.z);
         let m = self.move_collide(e, vx, vy, vz);
-        if self.remote_mob_move {
-            // a client's copy of a mob the server runs: the collisions only
-            Self::move_zero_velocity(e, &m);
-            return;
-        }
+        // (a client's copy of a mob the server runs - `remote_mob_move` - goes on as the original's does: `takeDamage` is false there, the
+        // sounds and particles are the client's own, and the block changes are the server's)
         if l.checks_fall {
             self.living_check_fall_damage(e, l, m.dy);
         }
@@ -1237,6 +1254,7 @@ impl World {
         }
         let fire_protection = if l.hazard_ops.is_some() { l.fire_protection } else { super::protection::highest_level(&l.equipment, 1) };
         let (damage, fizz) = self.move_tail(e, l.in_water, fire_protection);
+        let damage = if self.remote_mob_move { Vec::new() } else { damage };
         // cactus (CACTUS) and fire (IN_FIRE): armor applies
         if let Some(ops) = l.hazard_ops.as_mut() {
             // a player: the damage is taken by the player code (`player_drain_hazards`), in order
@@ -1276,6 +1294,11 @@ impl World {
     /// A player's own sounds (`PlayerEntity.playSound`: `World.playSound(PlayerEntity, ...)`) go to the others only.
     pub(super) fn living_sound(&mut self, e: &EntityBase, name: &'static str, volume: f32, pitch: f32) {
         let (x, y, z) = (e.x, e.y - e.eye_height as f64, e.z);
+        if self.remote_mob_move {
+            // a client plays the sounds of the mobs it ticks itself
+            self.remote_sounds.push(super::client_mobs::ClientSound { name, pos: (x, y, z), volume, pitch });
+            return;
+        }
         let except = self.player_ids.contains(&e.id).then_some(e.network_id);
         self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except });
     }
@@ -1304,7 +1327,8 @@ impl World {
     /// (server side): `World.random.nextFloat() < fallDistance - 0.5F` turns it into dirt (`setBlock`, flags 3); a mob
     /// needs the mobGriefing rule, after the draw.
     pub(super) fn block_fallen_on(&mut self, id: i32, x: i32, y: i32, z: i32, is_player: bool, fall_distance: f32) {
-        if id != 60 {
+        // (FarmlandBlock.onFallenOn: `!world.isMultiplayer`)
+        if id != 60 || self.remote_mob_move {
             return;
         }
         if self.random.next_float() < fall_distance - 0.5f32 {

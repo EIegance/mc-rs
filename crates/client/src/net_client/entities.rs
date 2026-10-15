@@ -540,6 +540,13 @@ impl Entities {
                 (new.slime.stretch, new.slime.last_stretch, new.slime.target_stretch) = (old.slime.stretch, old.slime.last_stretch, old.slime.target_stretch);
                 (new.living.leashed, new.living.leash_holder, new.living.leash_holder_nid) = (old.living.leashed, old.living.leash_holder, old.living.leash_holder_nid);
                 new.living.random = old.living.random.clone();
+                // (the body control's counters, the wolf's wet fur and shaking, its begging head)
+                (new.mob.body_last_head_yaw, new.mob.body_active_ticks) = (old.mob.body_last_head_yaw, old.mob.body_active_ticks);
+                let (t, o) = (&mut new.tame, &old.tame);
+                (t.wet, t.shaking, t.shake_progress, t.last_shake_progress, t.head_roll, t.last_head_roll) =
+                    (o.wet, o.shaking, o.shake_progress, o.last_shake_progress, o.head_roll, o.last_head_roll);
+                new.eat_grass_timer = old.eat_grass_timer;
+                (new.vil.golem_attack_ticks, new.vil.golem_looking_ticks) = (old.vil.golem_attack_ticks, old.vil.golem_looking_ticks);
             }
             if let (Entity::Item(new), Entity::Item(old)) = (&mut e, &r.entity) {
                 new.age = old.age;
@@ -625,10 +632,6 @@ impl Entities {
         }
         self.rebuild(id);
         if let Some(r) = self.map.get_mut(&id) {
-            if let Entity::PathMob(m) = &mut r.entity {
-                // (the client's AI is off: the body turns as `LivingEntity.bodyMovement` does)
-                m.living.ai_enabled = false;
-            }
             // CreeperEntity: the state decides which way the fuse runs
             if r.kind == "creeper" {
                 r.creeper_state = byte(&r.data, 16).unwrap_or(-1);
@@ -670,6 +673,16 @@ impl Entities {
                 true
             }
             (Entity::Hanging(_), _) => true,
+            // MinecartEntity / BoatEntity: the shake of a hit vehicle is synced data 17 (the timer), 18 (the direction) and 19 (the damage);
+            // a rebuild from a scene line would lose the rest (the rider, the place the packets eased to)
+            (Entity::Minecart(m), _) => {
+                (m.damaged_timer, m.swing_direction, m.damage) = (int(&r.data, 17).unwrap_or(m.damaged_timer), int(&r.data, 18).unwrap_or(m.swing_direction), float(&r.data, 19).unwrap_or(m.damage));
+                true
+            }
+            (Entity::Boat(b), _) => {
+                (b.damaged_timer, b.swing_direction, b.damage) = (int(&r.data, 17).unwrap_or(b.damaged_timer), int(&r.data, 18).unwrap_or(b.swing_direction), float(&r.data, 19).unwrap_or(b.damage));
+                true
+            }
             _ => false,
         }
     }
@@ -710,10 +723,7 @@ impl Entities {
             ("body", (yaw as i32 * 360 / 256).to_string()),
         ];
         let s = spec(id, kind, (x, y, z), &BTreeMap::new(), &extra);
-        let Some(mut e) = self.build(&s) else { return false };
-        if let Some(l) = living_of(&mut e) {
-            l.ai_enabled = false;
-        }
+        let Some(e) = self.build(&s) else { return false };
         self.insert(id, kind, "", e, pos, type_id);
         self.merge(id, data);
         true
@@ -1026,20 +1036,47 @@ impl Entities {
     pub fn event(&mut self, id: i32, event: i8) {
         let Some(r) = self.map.get_mut(&id) else { return };
         match event {
-            2 => {
+            // LivingEntity.doEvent(2 | 3): the hurt flash and the sound (the server plays its own as well), the death sound
+            2 | 3 => {
+                let b = r.entity.base().clone();
                 if let Some(l) = living_of(&mut r.entity) {
-                    l.walk_animation_speed = 1.5;
-                    l.damaged_timer = 10;
+                    if event == 2 {
+                        l.walk_animation_speed = 1.5;
+                        l.invulnerable_timer = 20;
+                        l.damaged_timer = 10;
+                        l.damaged_time = 10;
+                        l.damaged_swing_dir = 0.0;
+                    } else {
+                        l.health = 0.0;
+                    }
+                    self.sounds.extend(World::client_status_sound(&b, l, event == 3));
                 }
             }
-            3 => {
-                if let Some(l) = living_of(&mut r.entity) {
-                    l.health = 0.0;
+            // WolfEntity.doEvent(8): the shaking starts
+            8 => {
+                if let Entity::PathMob(m) = &mut r.entity {
+                    if m.kind == mc_core::entity::MobKind::Wolf {
+                        (m.tame.shaking, m.tame.shake_progress, m.tame.last_shake_progress) = (true, 0.0, 0.0);
+                    }
                 }
             }
             10 => {
                 if let Entity::PathMob(m) = &mut r.entity {
                     m.eat_grass_timer = 40;
+                }
+            }
+            // IronGolemEntity.doEvent(4 | 11): the swing of the arms (with the throw sound), the rose offered to a villager
+            4 | 11 => {
+                let b = r.entity.base().clone();
+                if let Entity::PathMob(m) = &mut r.entity {
+                    if m.kind == mc_core::entity::MobKind::IronGolem {
+                        if event == 4 {
+                            m.vil.golem_attack_ticks = 10;
+                            self.sounds.push(mc_core::world::client_mobs::ClientSound { name: "mob.irongolem.throw", pos: (b.x, b.y - b.eye_height as f64, b.z), volume: 1.0, pitch: 1.0 });
+                        } else {
+                            m.vil.golem_looking_ticks = 400;
+                        }
+                    }
                 }
             }
             _ => {}
@@ -1167,8 +1204,14 @@ impl Entities {
             particles.extend(out);
             return;
         }
-        if let Entity::Minecart(_) = &r.entity {
-            // MinecartEntity.tick (`isMultiplayer`): the ease towards the packet, `lerpSteps` left
+        if let Entity::Minecart(m) = &mut r.entity {
+            // MinecartEntity.tick (`isMultiplayer`): the shake runs down, then the ease towards the packet, `lerpSteps` left
+            if m.damaged_timer > 0 {
+                m.damaged_timer -= 1;
+            }
+            if m.damage > 0.0 {
+                m.damage -= 1.0;
+            }
             if r.steps > 0 {
                 let n = r.steps as f64;
                 let t = r.target;
@@ -1228,9 +1271,20 @@ impl Entities {
                     })
                 };
                 let ctx = ClientMobCtx { crystals: &crystals, entity: &lookup };
-                if let Some(s) = world.client_mob_tick(m, lerped, &mut lerp, &ctx) {
-                    sounds.push(s);
-                }
+                let out = world.client_mob_tick(m, lerped, &mut lerp, &ctx);
+                sounds.extend(out.sounds);
+                particles.extend(out.particles);
+                *steps = lerp.steps;
+                mob_ticked = true;
+            }
+            // a bat: the physics of any mob, then its roost
+            if let Entity::Bat(b) = &mut *e {
+                use mc_core::world::client_mobs::ClientLerp;
+                let mut lerp = ClientLerp { steps: *steps, x: target.0, y: target.1, z: target.2, yaw: target.3, pitch: target.4 };
+                let lerped = World::client_lerp(&mut b.base, &mut b.living, &mut lerp);
+                let out = world.client_bat_tick(b, lerped);
+                sounds.extend(out.sounds);
+                particles.extend(out.particles);
                 *steps = lerp.steps;
                 mob_ticked = true;
             }
@@ -1247,9 +1301,9 @@ impl Entities {
                 }
                 *steps -= 1;
             }
-            let (x, z, yaw, on_ground) = {
+            let (x, z) = {
                 let b = e.base();
-                (b.x, b.z, b.yaw, b.on_ground)
+                (b.x, b.z)
             };
             if let Some(l) = living_of(e) {
                 if l.damaged_timer > 0 {
@@ -1282,53 +1336,18 @@ impl Entities {
                     l.walk_animation_speed += (s - l.walk_animation_speed) * 0.4f32;
                     l.walk_animation_progress += l.walk_animation_speed;
                 }
-                // the body: LivingEntity.bodyMovement
-                let d = (dx * dx + dz * dz) as f32;
-                let mut body = l.body_yaw;
-                if d > 0.0025000002f32 {
-                    body = (dz.atan2(dx) as f32) * 180.0f32 / std::f32::consts::PI - 90.0f32;
-                }
-                if l.attack_animation_progress > 0.0 {
-                    body = yaw;
-                }
-                let _ = on_ground;
-                l.body_yaw += wrap_degrees(body - l.body_yaw) * 0.3f32;
-                let mut turn = wrap_degrees(yaw - l.body_yaw);
-                let flip = !(-90.0f32..90.0f32).contains(&turn);
-                let _ = flip;
-                turn = turn.clamp(-75.0, 75.0);
-                l.body_yaw = yaw - turn;
-                if turn * turn > 2500.0f32 {
-                    l.body_yaw += turn * 0.2f32;
-                }
-                while yaw - l.last_yaw < -180.0 {
-                    l.last_yaw -= 360.0;
-                }
-                while yaw - l.last_yaw >= 180.0 {
-                    l.last_yaw += 360.0;
-                }
-                while l.body_yaw - l.last_body_yaw < -180.0 {
-                    l.last_body_yaw -= 360.0;
-                }
-                while l.body_yaw - l.last_body_yaw >= 180.0 {
-                    l.last_body_yaw += 360.0;
-                }
-                while l.pitch - l.last_pitch < -180.0 {
-                    l.last_pitch -= 360.0;
-                }
-                while l.pitch - l.last_pitch >= 180.0 {
-                    l.last_pitch += 360.0;
-                }
-                while l.head_yaw - l.last_head_yaw < -180.0 {
-                    l.last_head_yaw -= 360.0;
-                }
-                while l.head_yaw - l.last_head_yaw >= 180.0 {
-                    l.last_head_yaw += 360.0;
-                }
             }
+            // LivingEntity.tick after mobTick: the walk, `bodyMovement` (the body control of a mob with the new AI - `MobEntity.bodyMovement` -
+            // which most of the mobs of 1.6.4 have, the body turned by the velocity for the rest) and the ranges of the angles
+            world.client_living_rest(e);
             if let (Entity::PathMob(m), "creeper") = (&mut *e, r.kind.as_str()) {
                 // CreeperEntity.onUpdate: the fuse runs with the state, 30 ticks at most
                 let state = r.creeper_state;
+                if state > 0 && m.living.creeper_fuse.is_none() && m.living.is_alive(&m.base) {
+                    // the hiss when the fuse starts (`playSound("random.fuse", 1.0F, 0.5F)`)
+                    let b = &m.base;
+                    sounds.push(mc_core::world::client_mobs::ClientSound { name: "random.fuse", pos: (b.x, b.y - b.eye_height as f64, b.z), volume: 1.0, pitch: 0.5 });
+                }
                 let mut fuse = m.living.creeper_fuse.unwrap_or(0) + state;
                 fuse = fuse.clamp(0, 30);
                 m.living.creeper_fuse = (fuse > 0).then_some(fuse);
@@ -1762,5 +1781,242 @@ mod tests {
         let (tentacle, pitch, _) = squid_state(&e, 5);
         assert!(pitch < -50.0, "the body pitches down out of the water ({pitch})");
         assert!(tentacle >= 0.0);
+    }
+
+    fn entry(id: i32, value: SyncedValue) -> Option<Vec<Option<SyncedEntry>>> {
+        Some(vec![Some(SyncedEntry { type_: 0, id, value: Some(value), dirty: true })])
+    }
+
+    fn sound_names(e: &mut Entities) -> Vec<&'static str> {
+        e.sounds.drain(..).map(|s| s.name).collect()
+    }
+
+    /// The report: a mineshaft cart in a server game logged "scene entity kind minecart is not ported" at every data packet - the
+    /// rebuild from a scene line cannot make a cart. Its data (the shake: 17 the timer, 18 the direction, 19 the damage) is applied
+    /// in place, the cart is the same entity afterwards, and the shake runs down with `MinecartEntity.tick`.
+    #[test]
+    fn a_data_packet_of_a_cart_shakes_it_in_place() {
+        let mut w = world();
+        let mut e = Entities::new();
+        assert!(e.add_object(8, 10, (8 * 32, 8 * 32, 8 * 32), 0, 0, (0, 0, 0), 1));
+        let before = e.map[&8].entity.base().x;
+        e.data(
+            8,
+            &Some(vec![
+                Some(SyncedEntry { type_: 2, id: 17, value: Some(SyncedValue::Int(10)), dirty: true }),
+                Some(SyncedEntry { type_: 2, id: 18, value: Some(SyncedValue::Int(-1)), dirty: true }),
+                Some(SyncedEntry { type_: 3, id: 19, value: Some(SyncedValue::Float(30.0)), dirty: true }),
+            ]),
+        );
+        let Entity::Minecart(m) = &e.map[&8].entity else { panic!("still a cart") };
+        assert_eq!((m.damaged_timer, m.swing_direction, m.damage), (10, -1, 30.0));
+        assert_eq!(m.variant, 1, "a chest cart still");
+        assert_eq!(m.base.x, before);
+        e.tick(&mut w);
+        e.tick(&mut w);
+        let Entity::Minecart(m) = &e.map[&8].entity else { unreachable!() };
+        assert_eq!((m.damaged_timer, m.damage), (8, 28.0));
+    }
+
+    /// A boat's data packet is applied in place as well.
+    #[test]
+    fn a_data_packet_of_a_boat_shakes_it_in_place() {
+        let mut e = Entities::new();
+        assert!(e.add_object(8, 1, (8 * 32, 8 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        e.data(8, &entry(17, SyncedValue::Int(7)));
+        let Entity::Boat(b) = &e.map[&8].entity else { panic!("still a boat") };
+        assert_eq!(b.damaged_timer, 7);
+    }
+
+    /// `Entity.move` on a client: a mob that walks makes its step sounds (`playStepSound`), and landing from a fall of more than three
+    /// blocks plays the fall sound (`takeFallDamage`; `takeDamage` itself is false on a client).
+    #[test]
+    fn a_remote_mob_makes_its_step_and_fall_sounds() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 54, (8 * 32, 9 * 32, 8 * 32), 0, 0, 0, &None));
+        for _ in 0..20 {
+            e.tick(&mut w);
+        }
+        let names = sound_names(&mut e);
+        assert!(names.contains(&"damage.fallsmall"), "the landing: {names:?}");
+        let hp = match &e.map[&5].entity {
+            Entity::PathMob(m) => m.living.health,
+            _ => unreachable!(),
+        };
+        assert_eq!(hp, 20.0, "the fall does no damage on a client");
+        // walking: the server's velocity packets push it along the ground
+        for k in 0..60 {
+            if k % 4 == 0 {
+                e.velocity(5, (1000, 0, 0));
+            }
+            e.tick(&mut w);
+        }
+        let names = sound_names(&mut e);
+        assert!(names.contains(&"mob.zombie.step"), "walking steps: {names:?}");
+    }
+
+    /// `Entity.checkWaterCollisions` on a client: entering water splashes - the sound and the bubbles and the spray.
+    #[test]
+    fn a_remote_mob_entering_water_splashes() {
+        let mut w = world();
+        floor(&mut w);
+        for x in 5..12 {
+            for z in 5..12 {
+                for y in 4..8 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 90, (8 * 32, 12 * 32, 8 * 32), 0, 0, 0, &None));
+        let mut particles = Vec::new();
+        for _ in 0..30 {
+            particles.extend(e.tick(&mut w));
+        }
+        let names = sound_names(&mut e);
+        assert!(names.contains(&"liquid.splash"), "the splash: {names:?}");
+        assert!(particles.iter().any(|p| p.name == "bubble"), "bubbles");
+        assert!(particles.iter().any(|p| p.name == "splash"), "spray");
+    }
+
+    /// `BlazeEntity.mobTick` on a client: two puffs of smoke a tick, the fall slowed to 0.6 a tick, the crackle now and then.
+    #[test]
+    fn a_remote_blaze_smokes_and_glides() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 61, (8 * 32, 40 * 32, 8 * 32), 0, 0, 0, &None));
+        let mut smoke = 0;
+        for _ in 0..40 {
+            smoke += e.tick(&mut w).iter().filter(|p| p.name == "largesmoke").count();
+        }
+        assert_eq!(smoke, 80, "two a tick");
+        let y = e.map[&5].entity.base().y;
+        assert!(y > 20.0, "gliding, not falling freely ({y})");
+        for _ in 0..400 {
+            e.tick(&mut w);
+        }
+        assert!(sound_names(&mut e).contains(&"fire.fire"), "the crackle");
+    }
+
+    /// `WolfEntity.doEvent(8)` and `tick`: the shake starts at the status, plays its sound, sprays after 0.4, ends at 2.0; a begging wolf
+    /// rolls its head (`headRollAngle`).
+    #[test]
+    fn a_remote_wolf_shakes_and_begs() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 95, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+        e.event(5, 8);
+        let (mut spray, mut max_progress) = (0, 0.0f32);
+        for _ in 0..50 {
+            spray += e.tick(&mut w).iter().filter(|p| p.name == "splash").count();
+            let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+            max_progress = max_progress.max(m.tame.shake_progress);
+        }
+        assert!(sound_names(&mut e).contains(&"mob.wolf.shake"));
+        assert!(spray > 0, "the spray");
+        assert!(max_progress > 1.0, "{max_progress}");
+        // begging: synced data 19
+        e.data(5, &entry(19, SyncedValue::Byte(1)));
+        for _ in 0..10 {
+            e.tick(&mut w);
+        }
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        assert!(m.tame.head_roll > 0.9, "the head rolls: {}", m.tame.head_roll);
+        // a data packet (here: the owner's health copy) keeps what the tick built up
+        e.data(5, &Some(vec![Some(SyncedEntry { type_: 3, id: 18, value: Some(SyncedValue::Float(15.0)), dirty: true })]));
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        assert!(m.tame.head_roll > 0.9, "kept over a rebuild");
+    }
+
+    /// The status 2 / 3 of `LivingEntity.doEvent` play the hurt / death sound on the client as well; an iron golem's status 4 swings its arms.
+    #[test]
+    fn statuses_play_the_hurt_death_and_throw_sounds() {
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 54, (8 * 32, 8 * 32, 8 * 32), 0, 0, 0, &None));
+        e.event(5, 2);
+        assert_eq!(sound_names(&mut e), vec!["mob.zombie.hurt"]);
+        e.event(5, 3);
+        assert_eq!(sound_names(&mut e), vec!["mob.zombie.death"]);
+        assert!(e.add_mob(6, 99, (8 * 32, 8 * 32, 8 * 32), 0, 0, 0, &None));
+        e.event(6, 4);
+        assert_eq!(sound_names(&mut e), vec!["mob.irongolem.throw"]);
+        let Entity::PathMob(m) = &e.map[&6].entity else { unreachable!() };
+        assert_eq!(m.vil.golem_attack_ticks, 10);
+        e.event(6, 11);
+        let Entity::PathMob(m) = &e.map[&6].entity else { unreachable!() };
+        assert_eq!(m.vil.golem_looking_ticks, 400);
+    }
+
+    /// `SheepEntity.mobTick` on a client: the grazing counter runs down after the status 10.
+    #[test]
+    fn a_remote_sheep_grazes_for_forty_ticks() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 91, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+        e.event(5, 10);
+        for _ in 0..15 {
+            e.tick(&mut w);
+        }
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        assert_eq!(m.eat_grass_timer, 25);
+    }
+
+    /// `BatEntity.tick` on a client: a roosting bat hangs under its block with no motion, a flying one slows its fall.
+    #[test]
+    fn a_remote_bat_roosts_and_flies() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        let roosting = Some(vec![Some(SyncedEntry { type_: 0, id: 16, value: Some(SyncedValue::Byte(1)), dirty: true })]);
+        assert!(e.add_mob(5, 65, (8 * 32, 20 * 32, 8 * 32), 0, 0, 0, &roosting));
+        e.velocity(5, (0, -2000, 0));
+        for _ in 0..5 {
+            e.tick(&mut w);
+        }
+        let Entity::Bat(b) = &e.map[&5].entity else { unreachable!() };
+        assert!(b.roosting);
+        assert_eq!((b.base.velocity_x, b.base.velocity_y, b.base.velocity_z), (0.0, 0.0, 0.0));
+        assert_eq!(b.base.y, (b.base.y).floor() + 1.0 - b.base.height as f64, "hangs from the ceiling of its cell: {}", b.base.y);
+        e.data(5, &entry(16, SyncedValue::Byte(0)));
+        e.velocity(5, (0, -2000, 0));
+        let y0 = e.map[&5].entity.base().y;
+        for _ in 0..5 {
+            e.tick(&mut w);
+        }
+        let Entity::Bat(b) = &e.map[&5].entity else { unreachable!() };
+        assert!(!b.roosting);
+        assert!(b.base.y < y0 && b.base.velocity_y > -0.25, "falling slowly: {} {}", b.base.y, b.base.velocity_y);
+    }
+
+    /// `MobEntity.bodyMovement`: a sheep (new AI) turns its body by the body control - to the head within 75 degrees - not by its
+    /// velocity as `LivingEntity.bodyMovement` does; a spider (old AI) still does.
+    #[test]
+    fn a_remote_mob_with_the_new_ai_turns_its_body_by_the_body_control() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 91, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+        assert!(e.add_mob(6, 52, (12 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+        // both look 60 degrees to the side (the head-rotation packet), standing still
+        e.head(5, 43);
+        e.head(6, 43);
+        for _ in 0..40 {
+            e.tick(&mut w);
+        }
+        let body = |e: &Entities, id: i32| match &e.map[&id].entity {
+            Entity::PathMob(m) => (m.living.body_yaw, m.living.head_yaw, m.living.ai_enabled),
+            _ => unreachable!(),
+        };
+        let (b5, h5, ai5) = body(&e, 5);
+        let (b6, _, ai6) = body(&e, 6);
+        assert!(ai5 && !ai6);
+        assert!((h5 - 60.46875).abs() < 1e-3, "the head stays where the packet put it");
+        assert!((b5 - h5).abs() < 1e-3, "the body followed the head: {b5} {h5}");
+        assert!(b6.abs() < 1e-3, "the old-AI body does not: {b6}");
     }
 }

@@ -9,8 +9,9 @@
 //! The caller (`net_client::entities`) keeps the packet's target (`lerpX` ... `lerpSteps`) and ticks it first (for a dragon, inside).
 
 use super::*;
-use crate::entity::{Aabb, DragonState, Entity, EntityBase, LivingBase, MobKind, PathMob};
-use crate::math_helper::{cos, sin, sqrt_d, wrap_degrees_d, wrap_degrees_f};
+use super::client_ticks::ClientParticle;
+use crate::entity::{Aabb, BatEntity, DragonState, Entity, EntityBase, LivingBase, MobKind, PathMob};
+use crate::math_helper::{cos, floor_d, sin, sqrt_d, wrap_degrees_d, wrap_degrees_f};
 
 const PI_F: f32 = std::f32::consts::PI;
 const PI_FD: f64 = std::f32::consts::PI as f64;
@@ -33,6 +34,13 @@ pub struct ClientSound {
     pub pos: (f64, f64, f64),
     pub volume: f32,
     pub pitch: f32,
+}
+
+/// What one tick of a client mob makes: the sounds it plays itself and the particles it adds (`world.playSound`, `world.addParticle`).
+#[derive(Default)]
+pub struct ClientOut {
+    pub sounds: Vec<ClientSound>,
+    pub particles: Vec<ClientParticle>,
 }
 
 /// What a client mob reads of the other entities the client knows.
@@ -71,66 +79,110 @@ impl World {
 
     /// `LivingEntity.tick` of a mob on a client, from `Entity.baseTick`' water to the end of `mobTick` (the walk, the body and the angle
     /// ranges are the caller's). `lerped`: the interpolation ran this tick (`client_lerp`); a dragon takes `lerp` instead and runs it itself.
-    pub fn client_mob_tick(&mut self, c: &mut PathMob, lerped: bool, lerp: &mut ClientLerp, ctx: &ClientMobCtx) -> Option<ClientSound> {
+    /// The sounds and particles the tick makes - the steps, the splash, the fall, a blaze's smoke - are returned.
+    pub fn client_mob_tick(&mut self, c: &mut PathMob, lerped: bool, lerp: &mut ClientLerp, ctx: &ClientMobCtx) -> ClientOut {
+        self.remote_mob_move = true;
+        self.client_mob_tick_inner(c, lerped, lerp, ctx);
+        self.remote_mob_move = false;
+        ClientOut { sounds: std::mem::take(&mut self.remote_sounds), particles: std::mem::take(&mut self.remote_particles) }
+    }
+
+    /// `BatEntity.tick` on a client: the physics of any mob (the bat steers by the server's velocity packets), then a roosting bat is
+    /// held under its ceiling and a flying one slows its fall.
+    pub fn client_bat_tick(&mut self, b: &mut BatEntity, lerped: bool) -> ClientOut {
+        self.remote_mob_move = true;
+        self.living_check_water_pub(&mut b.base, &mut b.living);
+        b.base.first_tick = false;
+        self.client_living_physics(&mut b.base, &mut b.living, lerped);
+        if b.roosting {
+            b.base.velocity_x = 0.0;
+            b.base.velocity_y = 0.0;
+            b.base.velocity_z = 0.0;
+            // the position only, not the box
+            b.base.y = floor_d(b.base.y) as f64 + 1.0 - b.base.height as f64;
+        } else {
+            b.base.velocity_y *= 0.6f32 as f64;
+        }
+        self.remote_mob_move = false;
+        ClientOut { sounds: std::mem::take(&mut self.remote_sounds), particles: std::mem::take(&mut self.remote_particles) }
+    }
+
+    /// `LivingEntity.mobTick` as a client runs it (`lerpSteps` is 0 when it did not interpolate: not locally controlled -> the damping;
+    /// no AI), then `moveRelative` - the `Entity.move` with its sounds.
+    fn client_living_physics(&mut self, e: &mut EntityBase, l: &mut LivingBase, lerped: bool) {
+        if !lerped {
+            e.velocity_x *= 0.98;
+            e.velocity_y *= 0.98;
+            e.velocity_z *= 0.98;
+        }
+        if e.velocity_x.abs() < 0.005 {
+            e.velocity_x = 0.0;
+        }
+        if e.velocity_y.abs() < 0.005 {
+            e.velocity_y = 0.0;
+        }
+        if e.velocity_z.abs() < 0.005 {
+            e.velocity_z = 0.0;
+        }
+        if l.health <= 0.0 {
+            l.jumping = false;
+            l.sideways_speed = 0.0;
+            l.forward_speed = 0.0;
+            l.rotation_speed = 0.0;
+        }
+        // (`jumping` stays false: the jump block only resets the cooldown)
+        l.jumping = false;
+        l.jumping_cooldown = 0;
+        l.sideways_speed *= 0.98f32;
+        l.forward_speed *= 0.98f32;
+        l.rotation_speed *= 0.9f32;
+        let (s, f) = (l.sideways_speed, l.forward_speed);
+        if l.water_mob {
+            // SquidEntity.moveRelative: just move
+            self.living_move(e, l);
+        } else if l.flying_mob {
+            self.flying_move_relative(e, l, s, f);
+        } else {
+            self.living_travel(e, l, s, f, None);
+        }
+    }
+
+    fn client_mob_tick_inner(&mut self, c: &mut PathMob, lerped: bool, lerp: &mut ClientLerp, ctx: &ClientMobCtx) {
         let kind = c.kind;
         if kind == MobKind::EnderDragon {
-            return self.client_dragon_tick(c, lerp, ctx);
+            self.client_dragon_tick(c, lerp, ctx);
+            return;
         }
         if matches!(kind, MobKind::Slime | MobKind::MagmaCube) {
             Self::slime_stretch_pre(&mut c.slime);
         }
+        if kind == MobKind::Silverfish {
+            // SilverfishEntity.tick: bodyYaw = yaw before the tick
+            c.living.body_yaw = c.base.yaw;
+        }
         let was_on_ground = c.base.on_ground;
-        self.remote_mob_move = true;
         // Entity.baseTick: the water (and the flow's push) decides how the mob moves
         self.living_check_water_pub(&mut c.base, &mut c.living);
-        if kind == MobKind::Wither {
-            // WitherEntity.mobTick: the vertical damping, then the yaw along the horizontal velocity (the tracked target pull is the server's)
-            c.base.velocity_y *= 0.6f32 as f64;
-            let (vx, vz) = (c.base.velocity_x, c.base.velocity_z);
-            if vx * vx + vz * vz > 0.05f32 as f64 {
-                c.base.yaw = (mc_jvm::strict_trig::atan2(vz, vx) as f32) * (180.0f32 / PI_F) - 90.0f32;
+        // (the end of `Entity.baseTick`)
+        c.base.first_tick = false;
+        // the class' own mobTick, before `super.mobTick()`
+        match kind {
+            MobKind::Wither => {
+                // WitherEntity.mobTick: the vertical damping, then the yaw along the horizontal velocity (the tracked target pull is the server's)
+                c.base.velocity_y *= 0.6f32 as f64;
+                let (vx, vz) = (c.base.velocity_x, c.base.velocity_z);
+                if vx * vx + vz * vz > 0.05f32 as f64 {
+                    c.base.yaw = (mc_jvm::strict_trig::atan2(vz, vx) as f32) * (180.0f32 / PI_F) - 90.0f32;
+                }
             }
+            MobKind::Blaze => self.blaze_client_pre(c),
+            MobKind::Enderman => self.enderman_client_pre(c),
+            // SheepEntity.mobTick: `isMultiplayer` -> the grazing counts down
+            MobKind::Sheep => c.eat_grass_timer = (c.eat_grass_timer - 1).max(0),
+            _ => {}
         }
-        // LivingEntity.mobTick (lerpSteps is 0: not locally controlled -> damping)
-        {
-            let (e, l) = (&mut c.base, &mut c.living);
-            if !lerped {
-                e.velocity_x *= 0.98;
-                e.velocity_y *= 0.98;
-                e.velocity_z *= 0.98;
-            }
-            if e.velocity_x.abs() < 0.005 {
-                e.velocity_x = 0.0;
-            }
-            if e.velocity_y.abs() < 0.005 {
-                e.velocity_y = 0.0;
-            }
-            if e.velocity_z.abs() < 0.005 {
-                e.velocity_z = 0.0;
-            }
-            if l.health <= 0.0 {
-                l.jumping = false;
-                l.sideways_speed = 0.0;
-                l.forward_speed = 0.0;
-                l.rotation_speed = 0.0;
-            }
-            // (`jumping` stays false: the jump block only resets the cooldown)
-            l.jumping = false;
-            l.jumping_cooldown = 0;
-            l.sideways_speed *= 0.98f32;
-            l.forward_speed *= 0.98f32;
-            l.rotation_speed *= 0.9f32;
-            let (s, f) = (l.sideways_speed, l.forward_speed);
-            if l.water_mob {
-                // SquidEntity.moveRelative: just move
-                self.living_move(e, l);
-            } else if l.flying_mob {
-                self.flying_move_relative(e, l, s, f);
-            } else {
-                self.living_travel(e, l, s, f, None);
-            }
-        }
-        self.remote_mob_move = false;
+        // LivingEntity.mobTick
+        self.client_living_physics(&mut c.base, &mut c.living, lerped);
         // the class' own mobTick
         match kind {
             MobKind::Chicken => Self::chicken_client_tick(c),
@@ -153,9 +205,94 @@ impl World {
                 c.base.set_size(0.6f32 * size, 0.6f32 * size);
                 c.base.set_position(x, y, z);
             }
+            MobKind::IronGolem => self.iron_golem_client_tick(c),
             _ => {}
         }
-        None
+        // the class' own tick, after `LivingEntity.tick`
+        if kind == MobKind::Wolf {
+            self.wolf_tick_tail(&mut c.base, &mut c.living, &mut c.tame);
+        }
+    }
+
+    /// `LivingEntity.tick` after `mobTick` for a living entity of a client: the walk, `bodyMovement` and the ranges of the angles.
+    /// `MobEntity.bodyMovement` runs the body control when the class has the new AI (`aiEnabled()`), `LivingEntity`'s turning by the
+    /// velocity when it does not.
+    pub fn client_living_rest(&mut self, e: &mut Entity) {
+        match e {
+            Entity::PathMob(m) => self.living_tick_rest(&mut m.base, &mut m.living, Some(&mut m.mob)),
+            Entity::Bat(b) => self.living_tick_rest(&mut b.base, &mut b.living, Some(&mut b.mob)),
+            Entity::Player(p) => self.living_tick_rest(&mut p.base, &mut p.living, None),
+            _ => {}
+        }
+    }
+
+    /// `BlazeEntity.mobTick` before `super.mobTick()` on a client: the crackle now and then, the fall slowed to 0.6, and two puffs of
+    /// smoke inside the box (the hovering, the drowning and the fireballs are the server's).
+    fn blaze_client_pre(&mut self, c: &mut PathMob) {
+        let r = &c.living.random;
+        if r.next_int_bounded(24) == 0 {
+            let volume = 1.0f32 + r.next_float();
+            let pitch = r.next_float() * 0.7f32 + 0.3f32;
+            self.remote_sounds.push(ClientSound { name: "fire.fire", pos: (c.base.x + 0.5, c.base.y + 0.5, c.base.z + 0.5), volume, pitch });
+        }
+        if !c.base.on_ground && c.base.velocity_y < 0.0 {
+            c.base.velocity_y *= 0.6;
+        }
+        for _ in 0..2 {
+            let x = c.base.x + (r.next_double() - 0.5) * c.base.width as f64;
+            let y = c.base.y + r.next_double() * c.base.height as f64;
+            let z = c.base.z + (r.next_double() - 0.5) * c.base.width as f64;
+            self.remote_particles.push(ClientParticle { name: "largesmoke".into(), pos: (x, y, z), vel: (0.0, 0.0, 0.0) });
+        }
+    }
+
+    /// `EndermanEntity.mobTick` before `super.mobTick()` on a client: the portal particles round the body (the rain and the sun that
+    /// teleport it are acted on by the server's copy; the client's own `teleport` is not ported).
+    fn enderman_client_pre(&mut self, c: &mut PathMob) {
+        let r = &c.living.random;
+        for _ in 0..2 {
+            let x = c.base.x + (r.next_double() - 0.5) * c.base.width as f64;
+            let y = c.base.y + r.next_double() * c.base.height as f64 - 0.25;
+            let z = c.base.z + (r.next_double() - 0.5) * c.base.width as f64;
+            let vx = (r.next_double() - 0.5) * 2.0;
+            let vy = -r.next_double();
+            let vz = (r.next_double() - 0.5) * 2.0;
+            self.remote_particles.push(ClientParticle { name: "portal".into(), pos: (x, y, z), vel: (vx, vy, vz) });
+        }
+    }
+
+    /// `IronGolemEntity.mobTick` after `super.mobTick()` on a client: the attack and look timers count down; a moving golem now and then
+    /// kicks up fragments of the block below.
+    fn iron_golem_client_tick(&mut self, c: &mut PathMob) {
+        if c.vil.golem_attack_ticks > 0 {
+            c.vil.golem_attack_ticks -= 1;
+        }
+        if c.vil.golem_looking_ticks > 0 {
+            c.vil.golem_looking_ticks -= 1;
+        }
+        let (vx, vz) = (c.base.velocity_x, c.base.velocity_z);
+        if vx * vx + vz * vz > 2.5000003E-7f32 as f64 && c.living.random.next_int_bounded(5) == 0 {
+            let (x, y, z) = (floor_d(c.base.x), floor_d(c.base.y - 0.2f32 as f64 - c.base.eye_height as f64), floor_d(c.base.z));
+            let id = self.get_block(x, y, z);
+            if id > 0 {
+                let meta = self.get_block_metadata(x, y, z);
+                let r = &c.living.random;
+                let px = c.base.x + (r.next_float() as f64 - 0.5) * c.base.width as f64;
+                let pz = c.base.z + (r.next_float() as f64 - 0.5) * c.base.width as f64;
+                let pvx = 4.0 * (r.next_float() as f64 - 0.5);
+                let pvz = (r.next_float() as f64 - 0.5) * 4.0;
+                self.remote_particles.push(ClientParticle { name: format!("tilecrack_{id}_{meta}").into(), pos: (px, c.base.shape.min_y + 0.1, pz), vel: (pvx, 0.5, pvz) });
+            }
+        }
+    }
+
+    /// `LivingEntity.doEvent(2 | 3)`: the hurt or death sound a client plays on the status (`getHurtSound`, `getSoundVolume`, a pitch
+    /// round 1; `takeDamage` and `die` do nothing there).
+    pub fn client_status_sound(e: &EntityBase, l: &mut LivingBase, death: bool) -> Option<ClientSound> {
+        let horse = if l.horse.is_some() { Some(if death { Self::horse_death_sound(l) } else { Self::horse_hurt_sound(l) }) } else { None };
+        let name = horse.or(if death { l.death_sound } else { l.hurt_sound });
+        let pitch = (l.random.next_float() - l.random.next_float()) * 0.2f32 + 1.0f32;
+        name.map(|name| ClientSound { name, pos: (e.x, e.y - e.eye_height as f64, e.z), volume: l.sound_volume, pitch })
     }
 
     /// `ChickenEntity.mobTick` after `super.mobTick()` (the egg is the server's).
@@ -207,8 +344,8 @@ impl World {
 
     /// `EnderDragonEntity.mobTick()` on a client: the wings, the flight history, the interpolation towards the packet, the parts placed
     /// by the history (the flight itself is the server's).
-    fn client_dragon_tick(&mut self, c: &mut PathMob, lerp: &mut ClientLerp, ctx: &ClientMobCtx) -> Option<ClientSound> {
-        let mut d = c.living.dragon.take()?;
+    fn client_dragon_tick(&mut self, c: &mut PathMob, lerp: &mut ClientLerp, ctx: &ClientMobCtx) {
+        let Some(mut d) = c.living.dragon.take() else { return };
         // the wings' downbeat (`isMultiplayer`): the cosine of the wing position climbs through -0.3
         let mut sound = None;
         {
@@ -231,7 +368,8 @@ impl World {
             c.base.yaw += 20.0f32;
             c.living.body_yaw = c.base.yaw;
             c.living.dragon = Some(d);
-            return sound;
+            self.remote_sounds.extend(sound);
+            return;
         }
         // tickEndCrystalInteraction
         if let Some(cid) = d.connected_crystal {
@@ -298,7 +436,7 @@ impl World {
         c.living.body_yaw = c.base.yaw;
         self.dragon_place_parts(&mut c.base, &c.living, &mut d);
         c.living.dragon = Some(d);
-        sound
+        self.remote_sounds.extend(sound);
     }
 
     /// The part of `EnderDragonEntity.mobTick` that sizes the parts and places them by the flight history (no fling, no damage, no
