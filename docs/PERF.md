@@ -1074,6 +1074,9 @@ limit: 3-4 picks + one guess = 0.4-0.7 ms of a 11.6 ms frame; now below 0.02 ms.
   client 0.000 % in the full run. So a worker-thread path of the client layer (a one-level difference over 0.06-1.2 % of
   the pixels, in a scene with torch particles) is not bit-stable; round 6's single run happened to be clean. To be
   chased in its own slice (bisect the layer's client features with `nvloop`-style repeated renders).
+  **Resolved 2026-10-15** (decision perf-nvday): not the layer. The scene harness pinned the animation only inside the
+  first frame, so ticks run before it (more likely under CPU load, which the layer's threads add) stepped the torch
+  flicker's `Math.random()`. Pinned right after `Game::new`; 30/30 layer renders identical under load.
 
 ### 13.5 Next (ranked)
 
