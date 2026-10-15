@@ -60,8 +60,9 @@ fn reach(creative: bool) -> f64 {
         4.5
     }
 }
-/// Chunks around the camera that are kept loaded (generated on demand, two per tick).
-const VIEW_CHUNKS: i32 = 8;
+/// Chunks around the camera that are kept loaded (generated on demand, two per tick): the integrated server's view
+/// distance (F3 of the original shows 441 = 21 x 21 chunks).
+const VIEW_CHUNKS: i32 = 10;
 /// The performance layer's group budget for a frame without a time limit (frame rate "max": vanilla makes one
 /// `compileChunks` call; the layer merges up to this many milliseconds of calls into it).
 const MESH_GROUP_MS: f64 = 4.0;
@@ -254,6 +255,9 @@ pub struct Game {
     /// `MC_SANDBOX_PLAY=torch`: the hash of the mesh each section got last, and a snapshot of them (None: not recording).
     mesh_hashes: Option<MeshHashes>,
     known: HashSet<(i32, i32)>,
+    /// `ChunkMap`'s bookkeeping for the camera and the chunks it has yet to load, in vanilla's order.
+    view: mc_core::view_order::ViewTracker,
+    load_queue: std::collections::VecDeque<(i32, i32)>,
     paused: bool,
     /// The sneak key was down at the last tick (a sneaking click with an item in hand does not use the block).
     sneaking: bool,
@@ -499,6 +503,8 @@ impl Game {
             mesh_ahead: None,
             mesh_hashes: None,
             known,
+            view: Default::default(),
+            load_queue: Default::default(),
             paused: false,
             sneaking: false,
             screen_request: false,
@@ -2128,38 +2134,40 @@ impl Game {
             return;
         }
         let (cx, cz) = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
-        // chunks around the camera, nearest first, two per tick (more while the area a dimension change left is empty)
+        // the chunks that join the camera's view, in the order of vanilla's `ChunkMap` (the whole square x outer / z inner the
+        // first time, then the chunks entering the view x outer / z inner: population depends on the order chunks load, so
+        // the trees and ponds of the original's integrated server come out only in this order, D-pending tree-population),
+        // two per tick (more while the area a dimension change left is empty)
         let max_loads = if self.ticking_area_loaded() { 2 } else { 6 };
         let mut loaded = 0;
-        // (the other dimensions load what the integrated server's view distance of 10 does: a dragon far from the player ticks
-        // only where the 65 x 65 blocks around it are loaded)
-        let radius = if self.world.as_ref().is_some_and(|w| w.dimension != 0) { 10 } else { VIEW_CHUNKS };
+        // (the integrated server's view distance is 10 in every dimension: a dragon far from the player ticks only where the
+        // 65 x 65 blocks around it are loaded)
+        let radius = VIEW_CHUNKS;
         // the performance layer (feature perf-layer): the square about to be generated, made ahead on workers (a no-op
         // otherwise, and until the camera's chunk changes)
         self.world.as_mut().unwrap().prefetch_around(cx, cz, radius + 1);
-        'load: for r in 0..=radius {
-            for dx in -r..=r {
-                for dz in -r..=r {
-                    if dx.abs().max(dz.abs()) != r {
-                        continue;
-                    }
-                    let (x, z) = (cx + dx, cz + dz);
-                    if self.world.as_ref().unwrap().is_chunk_loaded_at(x, z) {
-                        continue;
-                    }
-                    let w = self.world.as_mut().unwrap();
-                    let res = catch_unwind(AssertUnwindSafe(|| w.load_chunk(x, z)));
-                    if let Err(e) = res {
-                        let t = panic_text(e);
-                        self.say(format!("Chunk {x},{z} could not be generated: {t}"));
-                        return;
-                    }
-                    loaded += 1;
-                    if loaded == max_loads {
-                        break 'load;
-                    }
-                }
+        let mut entering = Vec::new();
+        self.view.update(self.pos.0, self.pos.2, radius, &mut entering);
+        self.load_queue.extend(entering);
+        // (a teleport leaves the camera's own chunk behind the queue: that one at once, so the player does not stand over a
+        // hole; vanilla's server loads the whole entering area within the tick)
+        if !self.world.as_ref().unwrap().is_chunk_loaded_at(cx, cz) {
+            self.load_queue.push_front((cx, cz));
+        }
+        while loaded < max_loads {
+            let Some((x, z)) = self.load_queue.pop_front() else { break };
+            if self.world.as_ref().unwrap().is_chunk_loaded_at(x, z) {
+                continue;
             }
+            let w = self.world.as_mut().unwrap();
+            let res = catch_unwind(AssertUnwindSafe(|| w.load_chunk(x, z)));
+            if let Err(e) = res {
+                let t = panic_text(e);
+                self.load_queue.push_front((x, z));
+                self.say(format!("Chunk {x},{z} could not be generated: {t}"));
+                return;
+            }
+            loaded += 1;
         }
         // chunks that appeared (generated here, or by population next to them) are meshed with their neighbours
         let now: Vec<(i32, i32)> = self.world.as_ref().unwrap().chunk_map().keys().copied().filter(|k| !self.known.contains(k)).collect();

@@ -75,6 +75,9 @@ impl Game {
         next.set_allowed_mob_spawns(cur.spawn_monsters, cur.spawn_animals);
         self.others.push(cur);
         self.known = next.chunk_map().keys().copied().collect();
+        // (the player joins the other world's chunk map: `addPlayer` again)
+        self.view.reset();
+        self.load_queue.clear();
         self.world = Some(next);
         // the chunk meshes belong to the old world
         self.renderer.clear_world();

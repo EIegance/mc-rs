@@ -44,5 +44,6 @@ pub mod scoreboard;
 pub mod server;
 pub mod structure;
 pub mod tree;
+pub mod view_order;
 pub mod village;
 pub mod world;
