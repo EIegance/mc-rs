@@ -61,6 +61,12 @@ final class ScenarioNethertransfer3 extends ScenarioNether {
             int bx = net.minecraft.util.math.MathHelper.floor(c.p.x), by = net.minecraft.util.math.MathHelper.floor(c.p.y), bz = net.minecraft.util.math.MathHelper.floor(c.p.z);
             nfill(c, bx - 2, by - 1, bz - 2, bx + 2, by - 1, bz + 2, 87);
         }
+        if (since == 31 || since == 33) {
+            // an end portal block outside the overworld removes itself in its onAdded (flags 3, then flags 2)
+            int bx = net.minecraft.util.math.MathHelper.floor(c.p.x), by = net.minecraft.util.math.MathHelper.floor(c.p.y), bz = net.minecraft.util.math.MathHelper.floor(c.p.z);
+            nsetb(c, bx + 1, by - 1, bz, 119, 0, since == 31 ? 3 : 2);
+            c.lines.add("nblock i:" + c.i + " i:" + (bx + 1) + " i:" + (by - 1) + " i:" + bz + " i:" + c.server.worlds[1].getBlock(bx + 1, by - 1, bz));
+        }
         if (since >= 40 && (since - 40) % 12 == 0 && (since - 40) / 12 < SCRIPT.length) {
             int[] s = SCRIPT[(since - 40) / 12];
             make(c, s[0], s[1], s[2] == 1);

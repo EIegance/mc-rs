@@ -1768,8 +1768,9 @@ impl World {
             self.chest_on_added(id, wx, y, wz);
         }
         if id == 119 && !self.end_portal_force_place && self.dimension != 0 {
-            // EndPortalBlock.onAdded: outside the overworld the block removes itself (nothing places it there but the dragon)
-            panic!("an end portal block placed outside the overworld by anything but the dragon is not ported");
+            // EndPortalBlock.onAdded: outside the overworld the block removes itself (`world.removeBlock`; only the dragon's
+            // exit portal, `forcePlace`, stays)
+            self.set_block_with_metadata(wx, y, wz, 0, 0, 3);
         }
         if id == 50 {
             self.torch_on_added(50, wx, y, wz);

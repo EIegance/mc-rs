@@ -13,7 +13,14 @@ use mc_core::entity::Entity;
 #[test]
 fn nethertransfer3_matches_oracle() {
     let mut kinds = std::collections::BTreeSet::new();
-    let (total, in_nether) = run_nether("worldnethertransfer3.golden", 330, &["built", "found", "cached", "cached", "cached", "cached", "cached", "cached", "cached", "cached", "cached", "cached"], &mut |run, _t| {
+    let mut portal_blocks = 0;
+    let (total, in_nether) = run_nether("worldnethertransfer3.golden", 330, &["built", "found", "cached", "cached", "cached", "cached", "cached", "cached", "cached", "cached", "cached", "cached"], &mut |run, t| {
+        // the end portal blocks the probe set in the Nether took themselves away (`EndPortalBlock.onAdded`), as the original's did
+        for r in run.records.iter().filter(|r| r.op == "nblock" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let got = run.server.with_nether(|w| w.get_block(r.v(1).i(), r.v(2).i(), r.v(3).i()));
+            assert_eq!(got, r.v(4).i(), "tick {t}: the block the end portal block left");
+            portal_blocks += 1;
+        }
         run.server.with_nether(|w| {
             for e in w.entity_map.values() {
                 if !e.base().removed {
@@ -31,6 +38,7 @@ fn nethertransfer3_matches_oracle() {
             }
         });
     });
+    assert_eq!(portal_blocks, 2);
     eprintln!("nethertransfer3: kinds seen in the Nether {kinds:?}");
     for k in ["thrown Snowball", "thrown EnderPearl", "thrown Potion", "thrown XpBottle", "arrow", "orb", "boat", "minecart", "firework"] {
         assert!(kinds.contains(k), "no {k} reached the Nether: {kinds:?}");
