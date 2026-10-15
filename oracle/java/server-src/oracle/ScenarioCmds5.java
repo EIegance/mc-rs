@@ -192,7 +192,7 @@ final class ScenarioCmds5 extends CmdBase {
         // ---- every game rule's default
         chat(c, 153, "/gamerule doFireTick");
         chat(c, 154, "/gamerule doMobLoot");
-        chat(c, 155, "/gamerule doMobSpawning");
+        // (doMobSpawning is switched off by the probe's standStill: not its default)
         chat(c, 156, "/gamerule doTileDrops");
         chat(c, 157, "/gamerule doDaylightCycle");
         chat(c, 158, "/gamerule mobGriefing");

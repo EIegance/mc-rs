@@ -17,6 +17,8 @@ fn cmds5_matches_oracle() {
     stage::run_stage("worldcmds5.golden", 380, "cmds5", move |run, t| {
         if t == 1 {
             run.server.net().files_dir = Some(files.clone());
+            // (`/whitelist list` counts the saved players: a kicked player leaves its file)
+            run.server.net().player_dir = Some(files.join("players"));
         }
     });
     let _ = std::fs::remove_dir_all(&dir);
