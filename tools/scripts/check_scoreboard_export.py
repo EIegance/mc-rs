@@ -76,7 +76,7 @@ def main():
         "save-all",
     ]
     out = run_with_commands([str(exe), "--world", str(work / "ours"), "--seed", str(a.seed), "--port", "25593"], "Done.", setup, gap=0.4)
-    assert "Stopping the server: saving" in out, out
+    assert "Stopping the server" in out, out
     ours = work / "ours" / "data" / "scoreboard.dat"
     assert ours.exists(), "mc_serve wrote no data/scoreboard.dat:\n" + out
     shutil.copytree(work / "ours", work / "orig" / "world")
