@@ -125,3 +125,64 @@ Each line is the mutated source file and line (from the mutant's `old` text), th
 eports\D203-20261014-103725` has 15 survivors and 40 killed. Its survivor list differs from the VM's in mutant 3 (`Self::arrow_punch`): it survived locally (its `m003.log` shows `bowench_matches_oracle` passing) but the VM kills it (`bowench_matches_oracle` failing). The older local run `D203-20261014-094529` also differs on mutant 8 (`if flame > 0`), which the VM kills. Neither was rerun at the current HEAD, so the cause is unconfirmed. Not timing: `bowench` is a deterministic oracle and the VM kill is a real failure.
 - **D208 (3 killed, 25 survived)** and **D194 (12 survived)** are much weaker than the other slices. Their survivors are listed above; the existing `oracle_cmds`/`oracle_fixes` and `oracle_creativemine` tests may not reach most of those mutants.
 - **D204 survivors in `crates/client/`** (net_client, remote.rs) cannot be caught by server oracle tests; they are client-side and would need the client suite (LWJGL, not run on Linux).
+
+## Reruns with the full test sets
+
+Re-run after the coordinator's mapping (same `mutate.py -n 4 --recheck`, same committed mutant files). These supersede the earlier rows for D208, D194 and D204. D210 gave the same counts as before, so its extra test changed nothing. D199 and D195 are new. The earlier partial-test results above stay as the record of the weak mapping.
+
+| Mutant file | Tests | Killed | Survived | Skip | Report |
+|---|---|---|---|---|---|
+| D208.py | oracle_cmds, oracle_cmds2, oracle_cmds3, oracle_cmds4, oracle_fixes | 28 | 0 | 0 | `D208-20261015-003216` |
+| D194.py | oracle_creativemine, oracle_creativeuse, oracle_mobhelmets, oracle_cartchest | 17 | 7 | 0 | `D194-20261015-003515` |
+| D204.py | oracle_tntcrater, mc-core tnt_live_craters | 6 | 6 | 0 | `D204-20261015-003848` |
+| D210.py | oracle_placeframe, oracle_throwarc, mc-server nether_spawning_live | 14 | 5 | 1 | `D210-20261015-003216` |
+| D199.py | oracle_creativeslot, oracle_ridelogin, mc-server socket_forward | 1 | 0 | 0 | `D199-20261015-004052` |
+| D195.py | mc-server creative_slot, riding_login | 10 | 17 | 3 | `D195-20261015-003550` |
+
+D199's file has one mutant (checked), so its result says little. D195's 17 survivors are the main open item.
+
+### Survivors (reruns)
+
+#### D194.py (7)
+- crates/mc-core/src/world/mining.rs:334 ("DoorBlock" if meta & 8 != 0 => { -> "DoorBlock" if meta & 9 != 0 => {)
+- crates/mc-core/src/world/boats.rs:363 (super::tools::creative_use_item_restore(&mut stack, old_size, old_dama -> // (mutant: deleted))
+- crates/mc-core/src/world/maps.rs:288 (super::tools::creative_use_item_restore(&mut filled, old_size, old_dam -> // (mutant: deleted))
+- crates/mc-core/src/world/pig_ride.rs:170 (super::tools::creative_use_item_restore(&mut result, old_size, old_dam -> // (mutant: deleted))
+- crates/mc-core/src/world/potions.rs:40 (st.size -= 1; -> st.size -= 2;)
+- crates/mc-core/src/world/tools.rs:16 (if result.max_damage() > 0 { -> if result.max_damage() > 1 {)
+- crates/mc-core/src/world/tools.rs:121 (creative_use_item_restore(&mut result, old_size, old_damage); -> // (mutant: deleted))
+
+#### D204.py (6)
+- crates/client/src/net_client/mod.rs:846 (let at = (b.x, b.y, b.z); -> let at = (b.x + p.x as i32, b.y + p.y as)
+- crates/client/src/net_client/mod.rs:846 (let at = (b.x, b.y, b.z); -> let at = (b.x, b.y + 1, b.z);)
+- crates/client/src/net_client/mod.rs:850 (velocity: (p.playerVelocityX, p.playerVelocityY, p.playerVelocityZ) } -> velocity: (p.playerVelocityX, p.playerVe)
+- crates/client/src/game/remote.rs:98 (b.base.velocity_x += v.0 as f64; -> b.base.velocity_x -= v.0 as f64;)
+- crates/client/src/game/remote.rs:99 (b.base.velocity_y += v.1 as f64; -> b.base.velocity_y = v.1 as f64;)
+- crates/client/src/game/remote.rs:100 (b.base.velocity_z += v.2 as f64; -> b.base.velocity_z += v.1 as f64;)
+
+#### D210.py (5)
+- crates/mc-core/src/world/mining.rs:1571 (self.hook_update_state(x, y, z, block, meta, false, -1, 0); -> self.hook_update_state(x, y, z, block, m)
+- crates/mc-core/src/world/hazards.rs:252 (let offset = if p.living.sleeping { 0.0 } else { p.base.eye_height as  -> let offset = if p.living.sleeping { 0.0 )
+- crates/mc-core/src/world/projectiles.rs:827 (let y = shooter.base.y - shooter.base.eye_height as f64 + 1.62f32 as f -> let y = shooter.base.y + 1.62f32 as f64 )
+- crates/mc-core/src/world/hazards.rs:258 (self.is_submerged_in_water_eyes(&p.base, eyes) { -> self.is_submerged_in_water(&p.base, &p.l)
+- crates/mc-core/src/world/mobs.rs:780 (self.is_in_wall_eyes(e, e.y + l.eye_height(e) as f64) -> self.is_in_wall_eyes(e, e.y - l.eye_heig)
+
+#### D195.py (17)
+- crates/mc-core/src/world/entities.rs:174 (if (matches!(e, Entity::Player(_)) || e.base().teleporting) && self.so -> if (matches!(e, Entity::Player(_)) || e.)
+- crates/mc-server/src/lib.rs:766 (if sp.drop_item_cooldown > 0 { -> if sp.drop_item_cooldown > 1 {)
+- crates/mc-server/src/menu_net.rs:281 (let throw = pk.slot < 0; -> let throw = pk.slot <= 0;)
+- crates/mc-server/src/menu_net.rs:281 (let throw = pk.slot < 0; -> let throw = pk.slot < 1;)
+- crates/mc-server/src/menu_net.rs:-1 (s.nbt = i.nbt.as_ref().map(|n| {
+- crates/mc-server/src/menu_net.rs:299 (let mut m = Menu { inv: &mut p.inventory, menu: &mut p.menu, creative: -> let mut m = Menu { inv: &mut p.inventory)
+- crates/mc-server/src/menu_net.rs:304 (if sp.open_id == 0 { -> if sp.open_id == 1 {)
+- crates/mc-server/src/menu_net.rs:307 (sp.own_synced = true; -> sp.own_synced = false;)
+- crates/mc-server/src/menu_net.rs:310 (self.players[idx].drop_item_cooldown += 20; -> self.players[idx].drop_item_cooldown += )
+- crates/mc-server/src/menu_net.rs:-1 (self.drain_entity_events(world);
+- crates/mc-server/src/lib.rs:555 (e.base_mut().teleporting = true; -> e.base_mut().teleporting = false;)
+- crates/mc-server/src/lib.rs:562 (ve.base_mut().teleporting = false; -> ve.base_mut().teleporting = true;)
+- crates/mc-server/src/tracker.rs:1094 (if !has && (self.in_view_of_player(world, nid, player) || teleporting) -> if !has && (self.in_view_of_player(world)
+- crates/mc-core/src/world/entities.rs:174 (if (matches!(e, Entity::Player(_)) || e.base().teleporting) && self.so -> if (matches!(e, Entity::Player(_)) || e.)
+- crates/mc-core/src/world/spawner.rs:207 (let top = self.chunk_at(cx, cz).highest_section_offset(); -> let top = self.chunk(cx, cz).expect("a s)
+- crates/mc-server/src/netio.rs:248 (0 | 3 | 7 | 10..=16 | 18 | 19 | 27 | 101 | 102 | 106 | 107 | 108 | 130 -> 0 | 3 | 7 | 10..=16 | 18 | 19 | 101 | 10)
+- crates/mc-server/src/netio.rs:248 (0 | 3 | 7 | 10..=16 | 18 | 19 | 27 | 101 | 102 | 106 | 107 | 108 | 130 -> 0 | 3 | 7 | 10..=16 | 18 | 19 | 27 | 101)
+
