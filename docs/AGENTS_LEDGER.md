@@ -18,7 +18,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | slice | agent | covers | state |
 |---|---|---|---|
 | headless bot + live mc_serve soak (Oracle VM) | porter | death / respawn / gamemode / walking bots vs mc_serve with monsters | started 2026-10-15 |
-| mutate.py baseline gate | triage | refuse / exclude failing baseline tests, missing-golden = invalid | started 2026-10-15 |
+| mutate.py baseline gate | triage | refuse / exclude failing baseline tests, missing-golden = invalid | merged (900b417), VM-proven; unverified |
 | Linux vs Windows goldens root cause (golden_diff.py) | architect | harness vs math vs OS; can GCP verify gate pushes | started 2026-10-15 |
 | D203 open server panics (arrows vs plates / tripwire / buttons, struck vehicles with riders, explosions vs vehicles) | porter | oracle-tested on GCP | started 2026-10-15 |
 
@@ -107,7 +107,7 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 5. **mutate.py baseline** (above), so VM mutation results are trustworthy.
 6. **Steady state.** GCP = server verify + soaks + captures (Linux reference). Oracle = mutation runs + AMD cross-check. PC = screens + live client checks + release builds.
 
-- HIGH (tooling): mutate.py must run the unmutated --test list first and refuse when it fails. On the Oracle VM, missing goldens made panics count as kills: D193 / D197 / D199 had 0 valid kills, D208 3 / 28, D196 13 / 28 (docs/MUTANTS_VM.md). Then re-run those slices with goldens present (Haiku)
+- DONE 900b417 (tooling): mutate.py must run the unmutated --test list first and refuse when it fails. On the Oracle VM, missing goldens made panics count as kills: D193 / D197 / D199 had 0 valid kills, D208 3 / 28, D196 13 / 28 (docs/MUTANTS_VM.md). Then re-run those slices with goldens present (Haiku)
 - Soak on Linux: oracle_soak 300000 fails at tick 32720 on the Oracle VM (AMD), entity 28507 x 270.50020 vs 270.48215; GCP (Intel) run pending. Part of the platform-golden investigation
 - IMPORTANT (D218): goldens captured on Linux differ from the Windows ones (224 of 283 differ in size). On the GCP VM, verify gives 1172 passed / 36 failed (18 tests x 2 profiles): adventure, cmds3 (1 ulp), death, farmland, furnace, namedkill, naturaljockey, place, protect, skeleton, soak, survival, wolves, d172_nbt, oracle_math (NaN sign), oracle_strict_trig, plus packets missing. Likely the platform-dependent JVM math / NaN behaviour of the original itself. Plan agreed with the user (the production server will run on Linux):
   1. Classify every Windows-vs-Linux difference in the failing tests' goldens: (a) harness (paths / CRLF / directory order / env), which gets fixed; (b) CPU-dependent HotSpot math intrinsics (sin / cos / atan2 / exp, NaN sign) - capture on the Oracle VM (AMD) as well to separate CPU from OS; (c) true OS behaviour.
