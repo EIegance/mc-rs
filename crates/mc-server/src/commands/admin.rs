@@ -417,16 +417,25 @@ Reason: {}", e.reason));
 
     // ---- whitelist
 
+    /// `DedicatedPlayerManager.setEnforceWhitelist`: the flag, then the `white-list` property and `saveProperties()`.
+    pub fn set_enforce_whitelist(&mut self, enforce: bool) {
+        self.enforce_whitelist = enforce;
+        if let Some(p) = &mut self.properties {
+            p.set("white-list", enforce);
+            p.save();
+        }
+    }
+
     pub(super) fn cmd_whitelist(&mut self, src: &Source, args: &[String]) -> R<()> {
         if let Some(a) = args.first() {
             match a.as_str() {
                 "on" => {
-                    self.enforce_whitelist = true;
+                    self.set_enforce_whitelist(true);
                     self.send_success(src, 0, "commands.whitelist.enabled", Vec::new());
                     return Ok(());
                 }
                 "off" => {
-                    self.enforce_whitelist = false;
+                    self.set_enforce_whitelist(false);
                     self.send_success(src, 0, "commands.whitelist.disabled", Vec::new());
                     return Ok(());
                 }

@@ -39,12 +39,20 @@ The programs need the Microsoft Visual C++ Redistributable (x64; `VCRUNTIME140.d
 |---|---|---|
 | `--host H` | `127.0.0.1` | address to listen on. **Loopback only by default**: use `--host 0.0.0.0` so others can connect |
 | `--port P` | `25565` | TCP port |
-| `--world DIR` | `world-rs` | world folder (Anvil regions + `level.dat`, vanilla 1.6.4 format); loaded when present, else created |
-| `--seed N` | `3` | seed of a **new** world (ignored when the world exists) |
+| `--world DIR` | `level-name` (`world-rs`) | world folder (Anvil regions + `level.dat`, vanilla 1.6.4 format); loaded when present, else created |
+| `--seed N` | `level-seed` | seed of a **new** world (ignored when the world exists); without it the seed is the original's: empty or 0 = random, a number, else the text's `hashCode()` |
 | `--view D` | `10` | view distance in chunks |
 | `--max N` | `20` | maximum players |
 | `--spawn-protection N` | `16` | spawn protection radius |
 | `--motd TEXT` | `A Minecraft Server` | the server list message |
+
+`server.properties` (in `--files`, default the current folder) is read as the original server reads it, and completed with the
+defaults it did not have; the options above override it. Supported: server-ip, server-port, max-players, view-distance, motd,
+level-name, level-seed, level-type (DEFAULT, LARGEBIOMES, DEFAULT_1_1), generator-settings, generate-structures, gamemode,
+difficulty, pvp, allow-flight, spawn-animals, spawn-monsters, spawn-protection, op-permission-level, white-list (`whitelist
+on|off` writes it back). Offline accounts only: online-mode=true is ignored with a warning. A setting the port does not have
+(spawn-npcs=false, texture-pack, force-gamemode=true, player-idle-timeout, enable-query/rcon, allow-nether=false,
+enable-command-block, max-build-height other than 256, hardcore=true, level-type=FLAT) stops the start and names the line.
 
 For a friend:
 
