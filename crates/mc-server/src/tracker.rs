@@ -924,8 +924,18 @@ impl Net {
                     Some(i) => {
                         let snap = world.pickup_snapshots.remove(i);
                         self.menu_update_player(&snap, idx, true);
+                        // (the menu's data listeners too: a furnace's or stand's properties as they are now)
+                        self.furnace_properties(world, idx, &snap, false);
+                        self.brewing_properties(world, idx, &snap, 0);
                     }
-                    None => self.menu_update_listeners(world, idx),
+                    None => {
+                        self.menu_update_listeners(world, idx);
+                        if let Some(Entity::Player(p)) = world.entity_map.get(&player) {
+                            let p = (**p).clone();
+                            self.furnace_properties(world, idx, &p, false);
+                            self.brewing_properties(world, idx, &p, 0);
+                        }
+                    }
                 }
             }
         }

@@ -2793,3 +2793,24 @@ Ported `Scoreboard` + `ServerScoreboard` (one type: the server is the only user)
 
 **Mutants** (`tests/mutants/D226_scoreboard.py`, 157 from mutgen on the first commit, GCP, all four tests): 130 killed, 25 survived, 2 did not compile. A second list (`D226_scoreboard2.py`, the survivors the new scenarios were written for: dirty flag, early empty dump, the 16/32 limits, every colour, `score_`, selectors in display names, wolves) killed 13 of 18. Left, none observable: `onObjectiveUpdated` of a displayed objective and `stopDisplayingObjective` in `onObjectiveRemoved` (no command renames or can leave an objective displayed in no slot), `acting_player_names.pop()` (the stack is searched by id), the identity-hash generator, `alive`, `_ => false` of a boolean read that is guarded by `contains`, the `-1` of an unknown slot, `Thorns{player: true}` in `attacker_is_player` (the blow's check precedes it and both read one team's flag), `complete_health` reset constant, and in the binary `save_scoreboard` / its dirty flag / the console chat line (checked by the export script, not by a test). `pet_in_same_team` for an untamed pet and for a non-wolf mob has no scenario.
 **Evidence:** `oracle_sboard`..`oracle_sboard4` identical; regression `-p mc-server -p mc-core` on GCP: 349 passed, 4 failed (furnace, place, cmds3, math: the known Linux-golden failures); `check_scoreboard_export.py` OK on GCP.
+
+## D227: Fresh-golden failures on the PC - the pickup's menu update, and three scenarios that relied on the old world (a Sonnet)
+Four tests failed against the fresh PC goldens (verify of a746b35).
+- **oracle_furnace (port bug).** `ServerPlayerEntity.sendPickup` is `super.sendPickup(...)` followed by `menu.updateListeners()`;
+  the listener also sends a furnace's / brewing stand's properties (`onDataChanged`). The port ran the slot part only
+  (`Pickup` event in `tracker.rs`), so the experience orb picked up in `tickPlayer` (network phase, after the furnace's block-entity
+  tick) sent its cook / fuel properties one tick late, after the `Collect` packet instead of between it and the XP packet (tick 257 and 461
+  of `worldfurnace`). `EntityEvent::Pickup` now also runs `furnace_properties` / `brewing_properties` on the player as it was then.
+  The stale golden never had an open furnace at a pickup.
+- **oracle_place (scenario).** The port was right: in the fresh world the dug dirt fell into a gap beside the dig column, so the player
+  never picked it up, held nothing, and the placement was refused in the original too (`103` slot packet empty, the block change
+  back to air). The probe's "place" variant now (a) picks a dig column with a flat 3 x 3 floor of solid blocks and open air
+  above (offsets up to 4 away), (b) walks the player to the middle of the hole and down into it when the item lies lower than its
+  feet (`walkToDrop`), (c) places on the first free spot near the start that the player is not standing in. Recaptured; the dirt
+  is picked up and placed. Other variants using `walkToDrop` (dig, pickup) are unchanged unless their drop lies in a hole.
+- **oracle_witherbuild (scenario).** A charged skull needs a side head idle for 16 shots (10 to 19 ticks each) with no target. The
+  second group at 320 left a pig at a spot the withers could not hurt, so targets lasted until about 570 and the 780 ticks ended
+  just before the first charged shot. The second group has one pig fewer; recaptured; a charged skull is fired in the window.
+  (Still luck-dependent on the world and RNG: a different JVM platform could shift it again.)
+- **mc-net/oracle_packets.** `oracle/golden/packets.golden` was missing from the fresh golden directory (the full recapture had not
+  produced it); `oracle.py packets` re-created it and the test passes, no port change.

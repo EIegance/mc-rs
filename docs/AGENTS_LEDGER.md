@@ -31,6 +31,11 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D226 the scoreboard (objectives, scores, teams, packets 206-209, selectors, scoreboard.dat, friendly fire, wolves taking sides) | porter | 4 oracles identical (GCP); export check OK; 143/157 mutants | merged, unverified |
 | Play-test 2 Q1 + Q2 server crash sweep (beacon menu, book and quill, anvil rename / enchanted book, falling anvil on any mob, dragon vs mob, throwables / entities through portals, /summon, chest break) | porter | GCP | started 2026-10-15 |
 
+## Overnight run 2026-10-15 00:00-09:00 PDT (user asleep; report due ~09:00 PDT = 16:00 UTC)
+User: work through every item in .gib/Playtest notes (ledger "User play-test 2 report"), keep each 5 h window paced to ~99%, and keep refining performance (fast chunk rendering + server, 100% parity). PC fully free for tests; VMs too; up to 450 GB under D:\mc-offload.
+Window 07:00-12:00 UTC: resumed crash sweep (Q1/Q2) + minecart variants; new: verify-gate fixes (furnace / place / witherbuild / packets), client crashes Q3, client remote rendering Q4a, performance round 5 (architect)
+Next window 12:00-17:00 UTC: Q4b (missing entity renders, leads, pistons, End updates, leftover chunks), Q5 client UX, Q6 server fidelity, Q7 gameplay, java_math, push after a green verify
+
 ## INCIDENT 2026-10-14 20:35 PDT (coordinator)
 Recovery 2026-10-14 ~22:20 PDT (user: PC free again): Zulu 8.0.504 re-downloaded (SHA-256 checked), Rust stable 1.99 reinstalled (tools/rust/cargo/bin and the toolchains were also wiped; the registry survived), setup_reference.py all stages OK (verify within the baseline); oracle.py -j 10 re-capturing every suite on the PC (background).
 `git worktree remove --force` of agent-a2b4c1883e86ab5b5 followed its junctions and emptied the main checkout's oracle/golden (23 GB), reference/, tools/jdk, tools/bin (vendor-private, tools/rust, run/, U:/mcwt intact). Recovery needs the user's go-ahead (PC CPU or a download from the VMs). Rule: remove junctions first (memory: worktree-junction-deletion).
@@ -52,7 +57,7 @@ Slices (S = server, C = client):
 - Sonnet + Opus review: mc_jvm::java_math per platform (D220 plan: linux-x86_64 x87 fsin / fcos below pi/4, glibc NaN sign of %); fixes cmds3 / math / strict_trig on Linux
 - GCP verify 6c1eb3f with all suites re-captured (D220 probe): only math, strict_trig, cmds3 (Linux math) and furnace, place (real divergences) fail, both profiles; worldstormsoak capture non-deterministic
 - GCP test dd1a7f3: 355 passed, 5 failed = furnace, place, cmds3, math + witherbuild: packets identical (15984 in 780 ticks) but its coverage assert finds 0 charged skulls on the D220-stream capture (the Oracle-VM capture had some): make ScenarioWitherbuild fire a charged skull robustly
-- PC verify a746b35 (fresh PC goldens): 1266 passed, 8 failed = furnace, place, witherbuild (coverage assert also on Windows), packets (new after the re-capture: investigate) in both profiles. Fix these 4 first after the reset, then push
+- DONE D227 (VERIFY OK 52eabf7, 1282 passed): furnace (pickup sends the furnace / brewing properties, port bug), place (scenario), witherbuild (scenario), packets + sboard goldens captured on the PC. Was: PC verify a746b35 (fresh PC goldens): 1266 passed, 8 failed = furnace, place, witherbuild (coverage assert also on Windows), packets (new after the re-capture: investigate) in both profiles. Fix these 4 first after the reset, then push
 - Then `remote.py verify` on GCP as the push gate (D220), and push the verified batch
 
 ## Parked
