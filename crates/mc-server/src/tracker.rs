@@ -1050,6 +1050,15 @@ impl Net {
         }
     }
 
+    /// Takes a player that left the server out of every viewer set, without a packet (see `lost_connection`).
+    pub(crate) fn tracker_forget_viewer(&mut self, player: i32) {
+        for k in self.entity_map.entities.key_list() {
+            if let Some(Some(t)) = self.entity_map.entities.get_mut(&k) {
+                t.players.remove(&player);
+            }
+        }
+    }
+
     /// `TrackedEntity.removePlayer(player)`.
     fn tracker_remove_player(&mut self, nid: i32, player: i32) {
         let t = self.tracked_mut(nid);
