@@ -25,6 +25,7 @@
   - mc-rs-gcp, us-west4-b, n2-custom 48 vCPU / 64 GB, 250 GB disk (the quota maximum), Ubuntu 24.04. About $1.72/h from the user's $300 credit, which the user wants spent within about a week; budget alert set.
   - It captures ALL oracle suites (~25 GB) and runs the full testpar plus mutation sweeps of the older slices (Haiku driver). The Oracle VM runs the D183-D217 mutation backlog (Haiku driver; results in docs/MUTANTS_VM.md).
   - Both VMs get code via a git bundle + scp. Mojang files stay on the VMs, are never in git, and are never copied between machines.
+- **PC free (user):** no local tests, builds or verifies until the user says so; they are hosting a play test with serve-52047.bat plus the personal zip. Local main has unpushed commits after be209ad (D218 remote.py, package_personal.py, serve-52047.bat, docs) that still need a verify.
 - **Next (ledger queue):**
   1. Verify and push acf4709.
   2. Finish the VM set-up.
