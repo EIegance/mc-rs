@@ -2581,3 +2581,20 @@ Trapdoor support now counts stone and wooden slabs (vanilla `instanceof SlabBloc
 Verified: `oracle_placeextra` (worldplaceextra, 60 ticks) identical; mutants 15 / 15 killed.
 
 Open: command block (137) placement still panics.
+
+## D219: Arrows against every mob kind, plate clicks, TNT-lit vehicle breaking (verified; a Sonnet; panic sweep)
+**Found by the sweep of D203's open panics.** Of the listed "panics", most were stale: arrows on plates, tripwire and wooden buttons, a mob riding a struck boat or minecart, and a blast breaking boats and minecarts were already ported and matched the oracle. What really differed or panicked:
+- **Arrow vs mob kinds.** `arrow_damage_entity` handled only a hand-picked set (zombie, skeleton, creeper, spider ...); a zombie pigman panicked and an enderman took the animal branch. All path mobs now go through `pathmob_take_damage_src` with the PROJECTILE damage flag (the monsters' walk target, the pigman's anger, the animals' flee).
+- **Enderman** (`EndermanEntity.takeDamage`): a `ProjectileDamageSource` clears `attackedByPlayer` and teleports (up to 64 `teleport()` tries) instead of taking damage; it returns true on the first success. The arrow is not removed after hitting an enderman (it flies on).
+- **Pressure plate click** (`AbstractPressurePlateBlock.updateOutputState`): `random.click` 0.3 at `(x + 0.5, y + 0.1, z + 0.5)`, pitch 0.6 on, 0.5 off, was never sent (the older plate tests did not compare it).
+- **A TNT lit by a player breaking a boat or minecart** took the player out of the entity map while the broken vehicle's drops were added: the tracker indexed the missing player (panic). A copy of the player is hurt and put back.
+- `random_ticks.rs`: asserts for pressed plates / tripwire / buttons were dead code (`tick_block` dispatches them first); replaced by the real calls.
+
+**Tests** (golden captured on the GCP VM): `worldplates` (260 ticks), `worldarrowmobs` (140), `worldvehhaz` (160) identical. Mutants `tests/mutants/D218_hazards.py`: 13 of 24 killed; survivors are dead-code arms (6), 64 failed teleport tries (unobservable), a plate level of exactly 1, and the sound's x offset (equal at the packet's 1/8 resolution).
+
+**Not done / open:**
+- Arrow without a shooter (a dispenser) against a living mob still panics (`DamageSource.arrow(this, this)`: the arrow itself is the attacker, a non-living attacker the `Attacker` struct cannot express); a shooter that left the world panics too.
+- A snowball / egg thrown at an enderman should teleport it too (ProjectileDamageSource); not ported, untested. A dispensed throwable hitting a non-animal still panics.
+- An arrow vs an ender dragon part, creative-player arrows vs vehicles.
+- A lone iron golem in a cell diverges from tick 6 (its Random), unrelated to arrows.
+- The 12 older tests (`skeleton`, `protect`, `namedkill`, `wolves`, `naturaljockey`, `survival`, `death`, `furnace`, `cmds3`, `place`, `farmland`, `adventure`) fail on the VM with and without this change (Linux-captured goldens differ).
