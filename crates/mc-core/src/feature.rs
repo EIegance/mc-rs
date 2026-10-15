@@ -52,21 +52,33 @@ impl VeinFeature {
             let max_x = floor_d(cx + w / 2.0);
             let max_y = floor_d(cy + h / 2.0);
             let max_z = floor_d(cz + w / 2.0);
-            for bx in min_x..=max_x {
-                let dx = (bx as f64 + 0.5 - cx) / (w / 2.0);
-                if dx * dx < 1.0 {
-                    for by in min_y..=max_y {
-                        let dy = (by as f64 + 0.5 - cy) / (h / 2.0);
-                        if dx * dx + dy * dy < 1.0 {
-                            for bz in min_z..=max_z {
-                                let dz = (bz as f64 + 0.5 - cz) / (w / 2.0);
-                                if dx * dx + dy * dy + dz * dz < 1.0 && world.get_block(bx, by, bz) == self.replaceable {
+            // (the same double operations as `(bx + 0.5 - cx) / (w / 2.0)` and the sums `dx * dx + dy * dy + dz * dz`,
+            // evaluated left to right, with what does not change in an inner loop computed once; plain `while` loops: a
+            // `RangeInclusive` costs more than the test it guards)
+            let (half_w, half_h) = (w / 2.0, h / 2.0);
+            let mut bx = min_x;
+            while bx <= max_x {
+                let dx = (bx as f64 + 0.5 - cx) / half_w;
+                let dx2 = dx * dx;
+                if dx2 < 1.0 {
+                    let mut by = min_y;
+                    while by <= max_y {
+                        let dy = (by as f64 + 0.5 - cy) / half_h;
+                        let dxy = dx2 + dy * dy;
+                        if dxy < 1.0 {
+                            let mut bz = min_z;
+                            while bz <= max_z {
+                                let dz = (bz as f64 + 0.5 - cz) / half_w;
+                                if dxy + dz * dz < 1.0 && world.get_block(bx, by, bz) == self.replaceable {
                                     world.set_block_with_metadata(bx, by, bz, self.block, 0, 2);
                                 }
+                                bz += 1;
                             }
                         }
+                        by += 1;
                     }
                 }
+                bx += 1;
             }
         }
         true

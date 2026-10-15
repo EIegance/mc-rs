@@ -45,6 +45,9 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 
 - D238 server panics: a creative player in an unloaded End chunk stays in entity_map (as vanilla's object); projectiles over the dragon's parts (fireballs, skulls, burning parts); dragon parts' ids / Randoms after NBT read. Open: throwables / burning arrows on parts
 
+- D239 performance round 7: pending block ticks in time buckets (faithful core; crowd tick CPU -7..8 %, gen -14 %, peak RAM 690 -> 488 MB), ore veins (-1..2 %), client far-section pick per column (95 -> 1.5 us); FOUND: the client perf-layer is not bit-stable in nv_day (2-3 of 8 renders off, already in round 6) - must be fixed before the layer ships to players
+- PUSHED dce7827 (D238; VERIFY OK)
+
 ## Overnight run 2026-10-15 00:00-09:00 PDT (user asleep; report due ~09:00 PDT = 16:00 UTC)
 User: work through every item in .gib/Playtest notes (ledger "User play-test 2 report"), keep each 5 h window paced to ~99%, and keep refining performance (fast chunk rendering + server, 100% parity). PC fully free for tests; VMs too; up to 450 GB under D:\mc-offload.
 Window 07:00-12:00 UTC: resumed crash sweep (Q1/Q2) + minecart variants; new: verify-gate fixes (furnace / place / witherbuild / packets), client crashes Q3, client remote rendering Q4a, performance round 5 (architect)

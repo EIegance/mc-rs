@@ -36,6 +36,7 @@ pub mod overworld;
 #[cfg(feature = "perf-layer")]
 pub mod perf;
 pub mod populate;
+pub mod pending_ticks;
 pub mod pos_hash;
 pub mod potion;
 pub mod region;

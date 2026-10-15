@@ -14,8 +14,8 @@
 //!   `DirtyChunkSorter` (a visible one before any invisible one, then the nearer, then the lower `id`) is. The call reports
 //!   whether the dirty list is empty afterwards.
 
-// (position hashing: these sets and maps are only looked up, never iterated - the order lives in `list`)
-use mc_core::pos_hash::{PosMap as HashMap, PosSet as HashSet};
+// (position hashing: these sets and maps are only looked up, never iterated - the order lives in the columns' `seq`)
+use mc_core::pos_hash::PosMap as HashMap;
 
 /// A section: chunk x, section y (0..16), chunk z.
 pub type Key = (i32, i32, i32);
@@ -43,12 +43,33 @@ impl State {
     }
 }
 
+/// The dirty sections of one chunk column: which (a bit per section y) and when each was marked.
+struct Column {
+    x: i32,
+    z: i32,
+    mask: u16,
+    /// `seq` of the marking of each dirty section (its place in `dirtyChunks`).
+    seq: [u64; 16],
+}
+
+/// How far (in columns) the far pick looks round the camera before it falls back to every column.
+const RING_LIMIT: i32 = 12;
+
 pub struct MeshQueue {
     /// `chunkCountX` (= `chunkCountZ`).
     count: i32,
-    /// `dirtyChunks` (in insertion order) and the render chunks' `dirty` flags.
-    list: Vec<Key>,
-    dirty: HashSet<Key>,
+    /// `dirtyChunks` and the render chunks' `dirty` flags, kept by column: a section's place in the list is the `seq` it
+    /// was marked with (the list's order is the order of the marks; removing sections keeps the rest in order).
+    cols: Vec<Column>,
+    /// `(x, z)` -> index into `cols`.
+    col_index: HashMap<(i32, i32), u32>,
+    /// The number of dirty sections.
+    dirty_count: usize,
+    /// The next `seq`.
+    next_seq: u64,
+    /// Tests: every pick takes the plain scan of all sections.
+    #[cfg(test)]
+    scan_only: bool,
     /// The flags by column, one per section y (a column's entry holds the defaults until a section is touched: the same as absent).
     state: HashMap<(i32, i32), [State; 16]>,
     /// `cullStep`.
@@ -66,28 +87,60 @@ pub fn bounds(key: Key) -> ([f64; 3], [f64; 3]) {
 
 impl MeshQueue {
     pub fn new(chunk_count: i32) -> Self {
-        Self { count: chunk_count, list: Vec::new(), dirty: HashSet::default(), state: HashMap::default(), cull_step: 0, touched: None }
+        Self {
+            count: chunk_count,
+            cols: Vec::new(),
+            col_index: HashMap::default(),
+            dirty_count: 0,
+            next_seq: 0,
+            #[cfg(test)]
+            scan_only: false,
+            state: HashMap::default(),
+            cull_step: 0,
+            touched: None,
+        }
     }
 
     /// `WorldRenderer.reload()`: no render chunk is dirty or compiled; the caller marks the ones that exist.
     pub fn reload(&mut self, chunk_count: i32) {
         self.count = chunk_count;
-        self.list.clear();
-        self.dirty.clear();
+        self.cols.clear();
+        self.col_index.clear();
+        self.dirty_count = 0;
         self.state.clear();
     }
 
     pub fn len(&self) -> usize {
-        self.list.len()
+        self.dirty_count
     }
 
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty()
+        self.dirty_count == 0
     }
 
     #[cfg(test)]
     pub fn is_dirty(&self, key: Key) -> bool {
-        self.dirty.contains(&key)
+        self.col_index.get(&(key.0, key.2)).is_some_and(|&i| self.cols[i as usize].mask >> key.1 & 1 != 0)
+    }
+
+    /// The dirty sections in the order of `dirtyChunks` (the order they were marked in).
+    fn sections_in_order(&self) -> Vec<Key> {
+        let mut v: Vec<(u64, Key)> = Vec::with_capacity(self.dirty_count);
+        for c in &self.cols {
+            let mut m = c.mask;
+            while m != 0 {
+                let sy = m.trailing_zeros() as usize;
+                m &= m - 1;
+                v.push((c.seq[sy], (c.x, sy as i32, c.z)));
+            }
+        }
+        v.sort_unstable_by_key(|t| t.0);
+        v.into_iter().map(|t| t.1).collect()
+    }
+
+    #[cfg(test)]
+    fn keys(&self) -> Vec<Key> {
+        self.sections_in_order()
     }
 
     pub fn is_visible(&self, key: Key) -> bool {
@@ -96,11 +149,46 @@ impl MeshQueue {
 
     /// Marks one render chunk dirty unless it is.
     fn add(&mut self, key: Key) {
+        use std::collections::hash_map::Entry;
         if let Some(t) = self.touched.as_mut() {
             t.push(key);
         }
-        if self.dirty.insert(key) {
-            self.list.push(key);
+        assert!((0..16).contains(&key.1), "a render chunk's y index is 0..16");
+        let sy = key.1 as usize;
+        match self.col_index.entry((key.0, key.2)) {
+            Entry::Occupied(o) => {
+                let c = &mut self.cols[*o.get() as usize];
+                if c.mask >> sy & 1 == 0 {
+                    c.mask |= 1 << sy;
+                    c.seq[sy] = self.next_seq;
+                    self.next_seq += 1;
+                    self.dirty_count += 1;
+                }
+            }
+            Entry::Vacant(v) => {
+                v.insert(self.cols.len() as u32);
+                let mut seq = [0; 16];
+                seq[sy] = self.next_seq;
+                self.next_seq += 1;
+                self.cols.push(Column { x: key.0, z: key.2, mask: 1 << sy, seq });
+                self.dirty_count += 1;
+            }
+        }
+    }
+
+    /// A section leaves the dirty list (it is dirty).
+    fn remove(&mut self, key: Key) {
+        let i = self.col_index[&(key.0, key.2)] as usize;
+        let c = &mut self.cols[i];
+        debug_assert!(c.mask >> key.1 & 1 != 0);
+        c.mask &= !(1 << key.1);
+        self.dirty_count -= 1;
+        if c.mask == 0 {
+            self.cols.swap_remove(i);
+            self.col_index.remove(&(key.0, key.2));
+            if let Some(moved) = self.cols.get(i) {
+                *self.col_index.get_mut(&(moved.x, moved.z)).expect("a column's index") = i as u32;
+            }
         }
     }
 
@@ -124,8 +212,68 @@ impl MeshQueue {
         if n == 0 {
             return Vec::new();
         }
-        let mut v: Vec<(bool, f32, i32, Key)> = self.list.iter().map(|&k| (!self.is_visible(k), Self::squared_distance(k, cam), self.chunk_id(k), k)).collect();
-        let cmp = |a: &(bool, f32, i32, Key), b: &(bool, f32, i32, Key)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2));
+        type Item = (bool, f32, i32, Key);
+        let cmp = |a: &Item, b: &Item| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2));
+        #[cfg(test)]
+        let rings = !self.scan_only;
+        #[cfg(not(test))]
+        let rings = true;
+        if rings && Self::cam_usable(cam) && self.dirty_count > 4 * n {
+            // the visible ones round the camera's column, ring by ring, until the n nearest are certain (the same stop as
+            // `far_pick`: no column of the next ring holds a section nearer than the n-th)
+            let (cx, cz) = ((cam.0 / 16.0).floor() as i32, (cam.2 / 16.0).floor() as i32);
+            let mut v: Vec<Item> = Vec::new();
+            let offer = |col: (i32, i32), v: &mut Vec<Item>| {
+                let Some(&i) = self.col_index.get(&col) else { return };
+                let c = &self.cols[i as usize];
+                let st = self.state.get(&col);
+                let mut m = c.mask;
+                while m != 0 {
+                    let sy = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    if st.is_none_or(|s| s[sy].visible) {
+                        let key = (col.0, sy as i32, col.1);
+                        v.push((false, Self::squared_distance(key, cam), self.chunk_id(key), key));
+                    }
+                }
+            };
+            for r in 0..=RING_LIMIT + 1 {
+                if r >= 1 && v.len() >= n {
+                    v.select_nth_unstable_by(n - 1, cmp);
+                    if Self::ring_bound(r) > v[n - 1].1 {
+                        v.truncate(n);
+                        v.sort_unstable_by(cmp);
+                        return v.into_iter().map(|t| t.3).collect();
+                    }
+                }
+                if r > RING_LIMIT {
+                    break;
+                }
+                if r == 0 {
+                    offer((cx, cz), &mut v);
+                } else {
+                    for x in cx - r..=cx + r {
+                        offer((x, cz - r), &mut v);
+                        offer((x, cz + r), &mut v);
+                    }
+                    for z in cz - r + 1..cz + r {
+                        offer((cx - r, z), &mut v);
+                        offer((cx + r, z), &mut v);
+                    }
+                }
+            }
+        }
+        let mut v: Vec<Item> = Vec::with_capacity(self.dirty_count);
+        for c in &self.cols {
+            let st = self.state.get(&(c.x, c.z));
+            let mut m = c.mask;
+            while m != 0 {
+                let sy = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let key = (c.x, sy as i32, c.z);
+                v.push((st.is_some_and(|s| !s[sy].visible), Self::squared_distance(key, cam), self.chunk_id(key), key));
+            }
+        }
         if v.len() > n {
             v.select_nth_unstable_by(n - 1, cmp);
             v.truncate(n);
@@ -243,12 +391,145 @@ impl MeshQueue {
 
     /// `WorldRenderer.compileChunks(camera, force)`: the sections to compile now, in the order they are compiled, and
     /// whether that is every dirty one. They leave the dirty list. (`force` takes the visible ones instead of the near ones.)
+    ///
+    /// The result is that of [`MeshQueue::take_next_scan`], the loop over every dirty section; this finds the same
+    /// sections from the columns round the camera instead (PERF.md, round 7): the near sections (within 16 blocks) lie
+    /// in at most 5 x 5 columns, and the best far one is searched ring by ring of columns round the camera's, stopping
+    /// when no column of the next ring can hold a section as near as the best so far.
     pub fn take_next(&mut self, cam: (f64, f64, f64), force: bool) -> (Vec<Key>, bool) {
-        let total = self.list.len();
+        #[cfg(test)]
+        let scan_only = self.scan_only;
+        #[cfg(not(test))]
+        let scan_only = false;
+        if force || scan_only || !Self::cam_usable(cam) {
+            return self.take_next_scan(cam, force);
+        }
+        // the near ones, in the order of the list (what `Collections.sort` gets), sorted as vanilla does
+        let mut near: Vec<(u64, Key)> = Vec::new();
+        let (x0, x1) = Self::reach(cam.0);
+        let (z0, z1) = Self::reach(cam.2);
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                if let Some(&i) = self.col_index.get(&(x, z)) {
+                    let c = &self.cols[i as usize];
+                    let mut m = c.mask;
+                    while m != 0 {
+                        let sy = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let key = (x, sy as i32, z);
+                        if Self::squared_distance(key, cam) <= 256.0 {
+                            near.push((c.seq[sy], key));
+                        }
+                    }
+                }
+            }
+        }
+        near.sort_unstable_by_key(|t| t.0);
+        let far = self.far_pick(cam);
+        let mut sorted: Vec<Key> = near.into_iter().map(|t| t.1).collect();
+        // `Collections.sort` ascending, compiled from the end
+        sorted.sort_by(|&a, &b| self.compare(a, b, cam).cmp(&0));
+        sorted.reverse();
+        let mut out = sorted;
+        out.extend(far);
+        for &k in &out {
+            self.remove(k);
+        }
+        (out, self.dirty_count == 0)
+    }
+
+    /// Whether the column search's bounds hold for this camera (finite, and nowhere near the float range).
+    fn cam_usable(cam: (f64, f64, f64)) -> bool {
+        cam.0.abs() < 1.0e6 && cam.1.abs() < 1.0e6 && cam.2.abs() < 1.0e6
+    }
+
+    /// The columns whose centre is within 17 blocks of `p` along one axis, widened by one (a section within 16 blocks in
+    /// `float` distance is at most 16.000002 away along each).
+    fn reach(p: f64) -> (i32, i32) {
+        (((p - 25.0) / 16.0).floor() as i32 - 1, ((p + 9.0) / 16.0).floor() as i32 + 1)
+    }
+
+    /// The smallest `squared_distance` of any section in a column `r >= 1` rings from the camera's column: the column's
+    /// centre is at least `16 r - 8` blocks away along the axis of the ring, and the `float` operations are monotone.
+    fn ring_bound(r: i32) -> f32 {
+        let a = (16 * r - 8) as f32;
+        a * a
+    }
+
+    /// The best far section (distance over 256) by `DirtyChunkSorter`: visible before invisible, then the nearer, then the
+    /// lower id; among equals the one marked last (the scan's last replacement wins ties).
+    fn far_pick(&self, cam: (f64, f64, f64)) -> Option<Key> {
+        if self.dirty_count == 0 {
+            return None;
+        }
+        let (cx, cz) = ((cam.0 / 16.0).floor() as i32, (cam.2 / 16.0).floor() as i32);
+        // the visible ones, ring by ring: a visible one beats every invisible one, so the nearest visible is the pick
+        let mut best: Option<Candidate> = None;
+        for r in 0..=RING_LIMIT + 1 {
+            if r >= 1 && best.as_ref().is_some_and(|b| Self::ring_bound(r) > b.d) {
+                return best.map(|b| b.key);
+            }
+            if r > RING_LIMIT {
+                break;
+            }
+            if r == 0 {
+                self.consider((cx, cz), cam, true, &mut best);
+            } else {
+                for x in cx - r..=cx + r {
+                    self.consider((x, cz - r), cam, true, &mut best);
+                    self.consider((x, cz + r), cam, true, &mut best);
+                }
+                for z in cz - r + 1..cz + r {
+                    self.consider((cx - r, z), cam, true, &mut best);
+                    self.consider((cx + r, z), cam, true, &mut best);
+                }
+            }
+        }
+        // nothing decided near the camera: every column, visible or not
+        let mut best: Option<Candidate> = None;
+        for c in &self.cols {
+            self.consider((c.x, c.z), cam, false, &mut best);
+        }
+        best.map(|b| b.key)
+    }
+
+    /// Offers the far sections of a column to `best` (`visible_only`: just the visible ones).
+    fn consider(&self, col: (i32, i32), cam: (f64, f64, f64), visible_only: bool, best: &mut Option<Candidate>) {
+        let Some(&i) = self.col_index.get(&col) else { return };
+        let c = &self.cols[i as usize];
+        let st = self.state.get(&col);
+        let mut m = c.mask;
+        while m != 0 {
+            let sy = m.trailing_zeros() as usize;
+            m &= m - 1;
+            let key = (col.0, sy as i32, col.1);
+            let d = Self::squared_distance(key, cam);
+            if d <= 256.0 {
+                continue;
+            }
+            let visible = st.is_none_or(|s| s[sy].visible);
+            if visible_only && !visible {
+                continue;
+            }
+            if best.as_ref().is_some_and(|b| b.visible == visible && d > b.d) {
+                continue;
+            }
+            let cand = Candidate { visible, d, id: self.chunk_id(key), seq: c.seq[sy], key };
+            if best.as_ref().is_none_or(|b| cand.beats(b)) {
+                *best = Some(cand);
+            }
+        }
+    }
+
+    /// `take_next` as a loop over every dirty section in the list's order (the form this was ported in): the reference
+    /// for the column search, and the path for `force` and for cameras the search's bounds do not cover.
+    pub fn take_next_scan(&mut self, cam: (f64, f64, f64), force: bool) -> (Vec<Key>, bool) {
+        let list = self.sections_in_order();
+        let total = list.len();
         // the best far one so far with what `compare` reads of it (visible, distance, id), computed once per section
         let mut far: Option<(Key, bool, f32, i32)> = None;
         let mut near: Vec<Key> = Vec::new();
-        for &key in &self.list {
+        for &key in &list {
             if !force {
                 let d = Self::squared_distance(key, cam);
                 if d > 256.0 {
@@ -290,18 +571,41 @@ impl MeshQueue {
             out.push(f);
             far_count = 1;
         }
-        for k in &out {
-            self.dirty.remove(k);
+        for &k in &out {
+            self.remove(k);
         }
-        let taken: HashSet<Key> = out.iter().copied().collect();
-        self.list.retain(|k| !taken.contains(k));
         (out, total == near_count + far_count)
+    }
+}
+
+/// A far section in the search for the best one.
+struct Candidate {
+    visible: bool,
+    d: f32,
+    id: i32,
+    seq: u64,
+    key: Key,
+}
+
+impl Candidate {
+    /// Goes before `o` in `DirtyChunkSorter`'s order, or ties with it and was marked later.
+    fn beats(&self, o: &Candidate) -> bool {
+        if self.visible != o.visible {
+            self.visible
+        } else if self.d != o.d {
+            self.d < o.d
+        } else if self.id != o.id {
+            self.id < o.id
+        } else {
+            self.seq > o.seq
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mc_core::pos_hash::PosSet as HashSet;
 
     fn q() -> MeshQueue {
         // view distance 1: 64 << 2 = 256 blocks, 17 chunks
@@ -318,11 +622,11 @@ mod tests {
         let mut m = q();
         // inside a section: only that section
         m.notify_position(40, 70, 40);
-        assert_eq!(sorted(m.list.clone()), vec![(2, 4, 2)]);
+        assert_eq!(sorted(m.keys()), vec![(2, 4, 2)]);
         // on a corner (local 0, 0, 0): the eight sections touching it, diagonals included
         let mut m = q();
         m.notify_position(32, 64, 32);
-        assert_eq!(m.list.len(), 8);
+        assert_eq!(m.len(), 8);
         for dx in [1, 2] {
             for dy in [3, 4] {
                 for dz in [1, 2] {
@@ -333,13 +637,13 @@ mod tests {
         // on the far corner (local 15): the eight on the other side
         let mut m = q();
         m.notify_position(47, 79, 47);
-        assert_eq!(m.list.len(), 8);
+        assert_eq!(m.len(), 8);
         assert!(m.is_dirty((3, 5, 3)) && m.is_dirty((2, 4, 2)) && m.is_dirty((3, 4, 2)) && m.is_dirty((2, 5, 3)));
         // negative coordinates floor
         let mut m = q();
         m.notify_position(-1, 72, -1);
         assert!(m.is_dirty((-1, 4, -1)) && m.is_dirty((0, 4, 0)) && m.is_dirty((-1, 4, 0)) && m.is_dirty((0, 4, -1)));
-        assert_eq!(m.list.len(), 4);
+        assert_eq!(m.len(), 4);
     }
 
     #[test]
@@ -347,10 +651,10 @@ mod tests {
         let mut m = q();
         // y = 0 reaches y = -1: floor division gives section -1, which `% 16` maps to the top section
         m.notify_position(8, 0, 8);
-        assert_eq!(sorted(m.list.clone()), vec![(0, 0, 0), (0, 15, 0)]);
+        assert_eq!(sorted(m.keys()), vec![(0, 0, 0), (0, 15, 0)]);
         let mut m = q();
         m.notify_position(8, 255, 8);
-        assert_eq!(sorted(m.list.clone()), vec![(0, 0, 0), (0, 15, 0)]);
+        assert_eq!(sorted(m.keys()), vec![(0, 0, 0), (0, 15, 0)]);
     }
 
     #[test]
@@ -452,7 +756,7 @@ mod tests {
                 _ => (rng.next_double() * 100.0 - 50.0, rng.next_double() * 256.0, rng.next_double() * 100.0 - 50.0),
             };
             let mut old: Option<Key> = None;
-            for &key in &m.list {
+            for key in m.keys() {
                 if MeshQueue::squared_distance(key, cam) > 256.0 && old.is_none_or(|o| m.compare(o, key, cam) <= 0) {
                     old = Some(key);
                 }
@@ -460,6 +764,144 @@ mod tests {
             let (out, _) = m.take_next(cam, false);
             let far = out.last().copied().filter(|&k| MeshQueue::squared_distance(k, cam) > 256.0);
             assert_eq!(far, old, "round {round}");
+        }
+    }
+
+    /// The column search takes what the scan over every dirty section takes (the same sections, in the same order, the same
+    /// `done`), through random marks, culls and takes: queues of 1 to 40 window slots (ids alias), cameras on section
+    /// centres (exact distance ties), anywhere, far away, out of the search's range and not finite.
+    #[test]
+    fn the_column_search_is_the_scan() {
+        let rng = mc_jvm::JavaRandom::new(99);
+        let mut picks = 0;
+        for round in 0..300 {
+            let count = 1 + rng.next_int_bounded(40);
+            let (mut a, mut b) = (MeshQueue::new(count), MeshQueue::new(count));
+            b.scan_only = true;
+            let span = 1 + rng.next_int_bounded(30);
+            let key = |rng: &mc_jvm::JavaRandom| (rng.next_int_bounded(2 * span) - span, rng.next_int_bounded(16), rng.next_int_bounded(2 * span) - span);
+            for step in 0..80 {
+                match rng.next_int_bounded(8) {
+                    0..=2 => {
+                        for _ in 0..1 + rng.next_int_bounded(40) {
+                            let k = key(&rng);
+                            a.mark_section(k);
+                            b.mark_section(k);
+                        }
+                    }
+                    3 => {
+                        let (x, y, z) = (rng.next_int_bounded(16 * span), rng.next_int_bounded(256), rng.next_int_bounded(16 * span));
+                        a.notify_position(x, y, z);
+                        b.notify_position(x, y, z);
+                    }
+                    4 => {
+                        let (x, z) = (rng.next_int_bounded(span), rng.next_int_bounded(span));
+                        a.notify_chunk(x, z);
+                        b.notify_chunk(x, z);
+                    }
+                    5 => {
+                        let salt = rng.next_int_bounded(5);
+                        let all = a.keys();
+                        a.cull(all.clone().into_iter(), |k| (k.0 * 7 + k.1 * 3 + k.2 * 5 + salt) % 4 != 0);
+                        b.cull(all.into_iter(), |k| (k.0 * 7 + k.1 * 3 + k.2 * 5 + salt) % 4 != 0);
+                    }
+                    _ => {
+                        let cam = match rng.next_int_bounded(7) {
+                            0 => (8.0 + 16.0 * rng.next_int_bounded(span) as f64, 8.0 + 16.0 * rng.next_int_bounded(16) as f64, 8.0 + 16.0 * rng.next_int_bounded(span) as f64),
+                            1 => (rng.next_int_bounded(16 * span) as f64, rng.next_int_bounded(256) as f64, rng.next_int_bounded(16 * span) as f64),
+                            2 => (rng.next_double() * 16.0 * span as f64 - 8.0 * span as f64, rng.next_double() * 300.0, rng.next_double() * 16.0 * span as f64 - 8.0 * span as f64),
+                            3 => (5000.0 * (rng.next_double() - 0.5), 70.0, 5000.0 * (rng.next_double() - 0.5)),
+                            4 => (2.0e6 * (rng.next_double() - 0.5), 70.0, 3.0),
+                            5 => (f64::NAN, 70.0, 3.0),
+                            _ => (-7.5, 1.0e9, 1.0),
+                        };
+                        let force = rng.next_int_bounded(9) == 0;
+                        let (ra, rb) = (a.take_next(cam, force), b.take_next(cam, force));
+                        assert_eq!(ra, rb, "round {round} step {step} cam {cam:?} force {force}");
+                        picks += 1;
+                    }
+                }
+                assert_eq!(a.keys(), b.keys(), "round {round} step {step}");
+                assert_eq!(a.len(), b.len());
+            }
+        }
+        assert!(picks > 5000);
+    }
+
+    /// A tie across rings: the bound of ring 3 equals the best distance found in ring 2, and the farther section has the
+    /// lower id, so the search must go on while the bound only equals the best.
+    #[test]
+    fn a_tie_with_the_next_ring_is_not_cut_off() {
+        let cam = (0.0, 72.0, 8.0);
+        for scan in [true, false] {
+            let mut m = MeshQueue::new(33);
+            m.scan_only = scan;
+            // (-2, 2, 0): 24 blocks in x, 32 in y; (-3, 4, 0): 40 in x, none in y; both 1600 away, the second has the lower id
+            m.mark_section((-2, 2, 0));
+            m.mark_section((-3, 4, 0));
+            assert!(MeshQueue::squared_distance((-2, 2, 0), cam) == 1600.0 && MeshQueue::squared_distance((-3, 4, 0), cam) == 1600.0);
+            assert!(m.chunk_id((-3, 4, 0)) < m.chunk_id((-2, 2, 0)));
+            let (out, _) = m.take_next(cam, false);
+            assert_eq!(out, vec![(-3, 4, 0)], "scan {scan}");
+        }
+    }
+
+    /// `likely_next` lists the sections in `DirtyChunkSorter`'s order (the keys' (invisible, distance, id) agree with a sort
+    /// of every section).
+    #[test]
+    fn the_guess_is_the_sorted_prefix() {
+        let rng = mc_jvm::JavaRandom::new(5);
+        let mut m = MeshQueue::new(33);
+        for _ in 0..400 {
+            m.mark_section((rng.next_int_bounded(20) - 10, rng.next_int_bounded(16), rng.next_int_bounded(20) - 10));
+        }
+        let all = m.keys();
+        m.cull(all.clone().into_iter(), |k| (k.0 + k.1 * 2 + k.2) % 3 != 0);
+        for cam in [(13.0, 80.0, -41.0), (0.0, 0.0, 0.0), (-160.0, 255.0, 100.0), (900.0, 70.0, 900.0), (8.0, 72.0, 8.0)] {
+            let tuple = |k: Key| (!m.is_visible(k), MeshQueue::squared_distance(k, cam), m.chunk_id(k));
+            let mut want: Vec<_> = all.iter().map(|&k| tuple(k)).collect();
+            want.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+            for n in [1, 5, 40, 90, 400, 500] {
+                let got: Vec<_> = m.likely_next(cam, n).into_iter().map(tuple).collect();
+                assert_eq!(got, want[..n.min(want.len())], "n {n} cam {cam:?}");
+            }
+        }
+    }
+
+    /// Run with `--ignored --nocapture`: the cost of a pick in a queue the size of a chunk-load storm's.
+    #[test]
+    #[ignore]
+    fn pick_cost() {
+        for scan in [true, false] {
+            let mut m = MeshQueue::new(33);
+            m.scan_only = scan;
+            for x in -11..=11 {
+                for z in -11..=11 {
+                    for y in 0..16 {
+                        m.mark_section((x, y, z));
+                    }
+                }
+            }
+            let all = m.keys();
+            m.cull(all.into_iter(), |k| (k.0 + k.1 + k.2) % 5 != 0);
+            let cam = (3.0, 70.0, -5.0);
+            let t = std::time::Instant::now();
+            let n = 2000;
+            let mut taken = 0;
+            for i in 0..n {
+                let (out, _) = m.take_next((cam.0 + (i % 7) as f64 * 0.01, cam.1, cam.2), false);
+                taken += out.len();
+                // the next ones marked, so the queue keeps its size
+                for k in out {
+                    m.mark_section(k);
+                }
+            }
+            let dt = t.elapsed();
+            let tl = std::time::Instant::now();
+            for _ in 0..200 {
+                std::hint::black_box(m.likely_next(cam, 40));
+            }
+            println!("scan {scan}: take_next {:.1} us ({taken} taken), likely_next {:.1} us, {} dirty", dt.as_secs_f64() * 1e6 / n as f64, tl.elapsed().as_secs_f64() * 1e6 / 200.0, m.len());
         }
     }
 
