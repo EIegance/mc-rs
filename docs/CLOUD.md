@@ -94,3 +94,28 @@ sccache is used only if `tools/rust/sccache/sccache` exists, with its cache in `
   liveness check, `<checkout>/../mcwt`), the heavy-slot lock (`fcntl.flock`), the priority (`os.nice(10)`, which the
   children inherit), `oracle.py` (`JDK8/bin/java` resolves on both), `mutgen.py`. `mutate.py` has no WSL-specific
   `bash` handling; on Linux `--cmd` runs through `/bin/sh`.
+
+## remote.py: the PC hands its heavy jobs to the VMs (D218)
+
+`tools/scripts/remote.py` drives two always-on Linux VMs over ssh (keys `~/.ssh/gcp_build`, `~/.ssh/oracle_build.key`; `--vm gcp`
+is the default: 48 vCPU / 64 GB, all goldens; `--vm oracle`: 20 vCPU / 48 GB). The repo is `~/mc-rs` on each; it has no GitHub
+access, so new commits travel as an incremental `git bundle` (scp, `git fetch` into `refs/pc/*`). Goldens, jars and
+decompiled sources are fetched or captured on the VM and never copied off it. Only reports come back.
+
+| Command | What it does |
+|---|---|
+| `remote.py verify [REV] [--vm] [--no-clippy]` | sync, then `verify.py` on a VM snapshot (both testpar profiles + clippy); fetches `verify-<rev>-<vm>.json/.txt` into `U:/mcwt/reports/`; last line `VERIFY OK <rev> in Ns` or `VERIFY FAILED ...` (chains with `grep -q "VERIFY OK" && git push` work) |
+| `remote.py test [--vm] -- <testpar args>` | the working tree as it is now (HEAD, or a temporary commit holding uncommitted and new files, `.gitignore` respected; your index, branches and stash are untouched) in a per-checkout snapshot `~/mcwt/s-<checkout name>` with its own target dir, so repeat runs are incremental |
+| `remote.py capture SUITE... [-j N]` | `oracle.py` on the VM from the same snapshot (new Scenario / suite files included); goldens land in `~/mc-rs/oracle/golden` there |
+| `remote.py mutate FILE --test T... [-n N]` | `mutate.py` on the VM (worktrees `~/mcwt/w<N>`); the report directory comes back into `U:/mcwt/reports/` |
+| `remote.py status` / `clean [--days N] [--full]` / `sync [REV]` / `attach JOB` | load, running jobs, disk, goldens / remove snapshot, mutation and target dirs idle for N days (default 3; the verify / clippy targets stay unless `--full`), old jobs, bundles / only ship commits / follow a job again |
+
+How it behaves:
+- Jobs run detached (`setsid nohup`, log + exit code under `~/mcwt/jobs/<id>/`). The client polls the log every 8 s, so a
+  dropped connection or ctrl-C does not kill a job; `remote.py attach JOB --vm gcp` re-attaches. Brief ssh failures are retried.
+- Whole-suite runs take the D189 heavy slots inside `testpar.py` (`/tmp/mcwt-locks`, `MCR_HEAVY_SLOTS`, default 2), so remote
+  jobs and the Haiku jobs on the same VM queue ("all N slots busy; waiting") instead of thrashing. Check `remote.py status` first.
+- Goldens missing on the VM make that oracle test fail (the golden file is absent). Capture the suite first
+  (`remote.py capture world<x>`), or use the VM that has it (`status` shows the golden count).
+- Disk: the GCP disk is 250 GB. A target dir is 10-20 GB per profile; run `remote.py clean` regularly (nothing else deletes them).
+- Local only: `screens.py`, live client checks, the sandbox, release builds for the user.
