@@ -17,6 +17,10 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## In flight (started 2026-10-14 20:05 UTC, from the user's play test)
 | slice | agent | covers | state |
 |---|---|---|---|
+| headless bot + live mc_serve soak (Oracle VM) | porter | death / respawn / gamemode / walking bots vs mc_serve with monsters | started 2026-10-15 |
+| mutate.py baseline gate | triage | refuse / exclude failing baseline tests, missing-golden = invalid | started 2026-10-15 |
+| Linux vs Windows goldens root cause (golden_diff.py) | architect | harness vs math vs OS; can GCP verify gate pushes | started 2026-10-15 |
+| D203 open server panics (arrows vs plates / tripwire / buttons, struck vehicles with riders, explosions vs vehicles) | porter | oracle-tested on GCP | started 2026-10-15 |
 
 ## Parked
 | slice | branch | note |
