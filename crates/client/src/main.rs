@@ -160,7 +160,7 @@ impl Ctx {
         }
         let tex = match self.res.get(path).and_then(|b| Image::decode_png(&b)) {
             Ok(img) => {
-                let img = if path == skins::CAPE_KEY { skins::cape_sheet(img) } else { img };
+                let img = if path == skins::CAPE_KEY { skins::cape_sheet(img) } else if path == skins::SKIN_KEY { skins::skin_sheet(img) } else { img };
                 let t = Texture::upload(&img);
                 self.apply_mcmeta(path);
                 t

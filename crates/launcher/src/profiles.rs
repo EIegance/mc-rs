@@ -34,10 +34,10 @@ impl Asset {
         }
     }
 
-    /// The sizes accepted: a skin is 64x32; a cape is 64x32 or the old 22x17 layout (the cape box's own UV area).
+    /// The sizes accepted: a skin is 64x32, or the modern 64x64 (the Rust client folds it into 64x32); a cape is 64x32 or the old 22x17 layout (the cape box's own UV area).
     pub fn accepts(self, width: u32, height: u32) -> bool {
         match self {
-            Asset::Skin => (width, height) == (64, 32),
+            Asset::Skin => matches!((width, height), (64, 32) | (64, 64)),
             Asset::Cape => matches!((width, height), (64, 32) | (22, 17)),
         }
     }
@@ -144,7 +144,7 @@ impl ProfileStore {
         let (w, h) = png_size(bytes)?;
         if !asset.accepts(w, h) {
             let want = match asset {
-                Asset::Skin => "64x32".to_string(),
+                Asset::Skin => "64x32 or 64x64".to_string(),
                 Asset::Cape => "64x32 or 22x17".to_string(),
             };
             return Err(format!("A {} must be {want} pixels; this PNG is {w}x{h}.", asset.label()));
@@ -268,7 +268,8 @@ mod tests {
         assert_eq!(png_size(&skin).unwrap(), (64, 32));
         assert!(png_size(b"GIF89a....").is_err());
         assert!(Asset::Skin.accepts(64, 32));
-        assert!(!Asset::Skin.accepts(64, 64));
+        assert!(Asset::Skin.accepts(64, 64));
+        assert!(!Asset::Skin.accepts(32, 32));
         assert!(Asset::Cape.accepts(22, 17));
         assert!(!Asset::Cape.accepts(10, 10));
     }

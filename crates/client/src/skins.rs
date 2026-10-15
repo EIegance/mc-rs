@@ -52,6 +52,36 @@ impl Setup {
     }
 }
 
+/// The skin sheet 1.6.4's player model indexes: 64x32. A modern 64x64 skin (1.8+) keeps the 1.6.4 layout in its top half
+/// (head, hat layer, body, right arm, right leg), so that half is used, and its second-layer overlays from the bottom half
+/// (jacket, right sleeve, right trouser leg) are alpha-composited onto the matching base parts so they still show. The left
+/// limbs mirror the right ones, as in 1.6.4. Non-vanilla convenience: 1.6.4 itself only reads 64x32 skins.
+pub fn skin_sheet(img: Image) -> Image {
+    if (img.width, img.height) != (64, 64) {
+        return img;
+    }
+    let w = 64usize;
+    let mut rgba = img.rgba[..w * 32 * 4].to_vec();
+    // (overlay x, overlay y, base x, base y, width, height)
+    for (ox, oy, bx, by, ww, hh) in [(16usize, 32usize, 16usize, 16usize, 24usize, 16usize), (40, 32, 40, 16, 16, 16), (0, 32, 0, 16, 16, 16)] {
+        for y in 0..hh {
+            for x in 0..ww {
+                let si = ((oy + y) * w + ox + x) * 4;
+                let di = ((by + y) * w + bx + x) * 4;
+                let a = img.rgba[si + 3] as u32;
+                if a == 0 {
+                    continue;
+                }
+                for c in 0..3 {
+                    rgba[di + c] = ((img.rgba[si + c] as u32 * a + rgba[di + c] as u32 * (255 - a)) / 255) as u8;
+                }
+                rgba[di + 3] = rgba[di + 3].max(img.rgba[si + 3]);
+            }
+        }
+    }
+    Image { width: 64, height: 32, rgba }
+}
+
 /// The cape sheet the model's UVs index: 64x32. A 22x17 cape is the cape box's own UV area (the top-left corner of
 /// the sheet), so it is placed there; anything else is cut to the 64x32 corner.
 pub fn cape_sheet(img: Image) -> Image {
@@ -91,5 +121,19 @@ mod tests {
         let rgba: Vec<u8> = (0..64 * 32 * 4).map(|i| (i % 251) as u8).collect();
         let sheet = cape_sheet(Image { width: 64, height: 32, rgba: rgba.clone() });
         assert_eq!(sheet.rgba, rgba);
+    }
+
+    #[test]
+    fn a_64x64_skin_becomes_the_1_6_4_sheet_with_its_overlays() {
+        let mut rgba = vec![0u8; 64 * 64 * 4];
+        let px = |x: usize, y: usize| (y * 64 + x) * 4;
+        rgba[px(20, 20)..px(20, 20) + 4].copy_from_slice(&[10, 20, 30, 255]); // body base
+        rgba[px(20, 36)..px(20, 36) + 4].copy_from_slice(&[200, 100, 50, 255]); // jacket over it
+        rgba[px(1, 1)..px(1, 1) + 4].copy_from_slice(&[7, 7, 7, 255]); // head
+        let sheet = skin_sheet(Image { width: 64, height: 64, rgba });
+        assert_eq!((sheet.width, sheet.height), (64, 32));
+        let at = |x: usize, y: usize| (y * 64 + x) * 4;
+        assert_eq!(&sheet.rgba[at(20, 20)..at(20, 20) + 4], &[200, 100, 50, 255]);
+        assert_eq!(&sheet.rgba[at(1, 1)..at(1, 1) + 4], &[7, 7, 7, 255]);
     }
 }

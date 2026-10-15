@@ -43,7 +43,7 @@ README = """Minecraft 1.6.4 Rust port - personal test build (contains your own g
 Join a server:   double-click play.bat, enter a name, then Multiplayer > Direct Connect > host:port
 Host a server:   double-click host-server.bat (port 52047; Windows Firewall: allow mc_serve; for internet play forward
                  TCP 52047 on the router; whitelist: type "whitelist on" and "whitelist add NAME" in its console)
-Launcher:        mc-launcher.exe (all builds: "Rust port", and the original / named Java builds with the bundled Java 8)
+Launcher:        mc-launcher.exe - pick the "Rust port" build (the Java builds are not in this package)
 
 Saves and options go to the "game" folder next to play.bat.
 """
@@ -64,23 +64,21 @@ def main(argv):
     out.parent.mkdir(exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for exe in ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe"):
-            z.write(REL / exe, f"MC-RS/{exe}")
+            # a newer copy from a side target dir wins (built there while the release exe was running / locked)
+            alt = ROOT / "target" / "pkg" / "release" / exe
+            src = alt if alt.is_file() and alt.stat().st_mtime > (REL / exe).stat().st_mtime else REL / exe
+            z.write(src, f"MC-RS/{exe}")
         for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
             if (SYS32 / dll).is_file():
                 z.write(SYS32 / dll, f"MC-RS/{dll}")
-        # the complete game folder (client / server jars, libraries, natives, version JSON, assets): every launcher build
-        for f in GAME.rglob("*"):
+        # what the Rust port needs: the client jar (textures, models, lang), the version JSON (the launcher's root check)
+        # and the sound assets; no Java builds (no libraries / natives / reference jars / JDK)
+        z.write(GAME / "client.jar", "MC-RS/vendor-private/1.6.4/client.jar")
+        z.write(GAME / "1.6.4.json", "MC-RS/vendor-private/1.6.4/1.6.4.json")
+        legacy = GAME / "assets" / "virtual" / "legacy"
+        for f in legacy.rglob("*"):
             if f.is_file():
-                z.write(f, "MC-RS/vendor-private/1.6.4/" + f.relative_to(GAME).as_posix())
-        # the launcher's Java builds: the named reference jars and the project's Java 8
-        for side in ("client", "server"):
-            j = ROOT / "reference" / "jars" / f"{side}-named.jar"
-            if j.is_file():
-                z.write(j, f"MC-RS/reference/jars/{side}-named.jar")
-        jdk = ROOT / "tools" / "jdk" / "zulu8"
-        for f in jdk.rglob("*"):
-            if f.is_file():
-                z.write(f, "MC-RS/tools/jdk/zulu8/" + f.relative_to(jdk).as_posix())
+                z.write(f, "MC-RS/vendor-private/1.6.4/assets/virtual/legacy/" + f.relative_to(legacy).as_posix())
         z.writestr("MC-RS/play.bat", PLAY_BAT.replace("\n", "\r\n"))
         z.writestr("MC-RS/host-server.bat", HOST_BAT.replace("\n", "\r\n"))
         z.writestr("MC-RS/README.txt", README.replace("\n", "\r\n"))
