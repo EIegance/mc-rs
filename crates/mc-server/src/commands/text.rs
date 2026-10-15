@@ -110,6 +110,42 @@ impl Tx {
     }
 }
 
+/// `Language.ILLEGAL_CHARACTERS_PATTERN` (`%(\d+\$)?[\d\.]*[df]`) replaced by `%$1s` when a translation is loaded
+/// (`Language`, `Locale.loadFrom`): every `%d`, `%5d`, `%.2f`, `%1$d` of the .lang files becomes a `%s` (`%1$s`), so the arguments
+/// (always strings: `Text` renders a number argument with `toString`) are never run through a numeric conversion.
+pub fn replace_illegal_format(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '%' {
+            // the optional group `(\d+\$)?`
+            let mut j = i + 1;
+            while j < c.len() && c[j].is_ascii_digit() {
+                j += 1;
+            }
+            let group_end = if j > i + 1 && j < c.len() && c[j] == '$' { Some(j + 1) } else { None };
+            // `[\d\.]*[df]`
+            let mut k = group_end.unwrap_or(i + 1);
+            while k < c.len() && (c[k].is_ascii_digit() || c[k] == '.') {
+                k += 1;
+            }
+            if k < c.len() && (c[k] == 'd' || c[k] == 'f') {
+                out.push('%');
+                if let Some(g) = group_end {
+                    out.extend(&c[i + 1..g]);
+                }
+                out.push('s');
+                i = k + 1;
+                continue;
+            }
+        }
+        out.push(c[i]);
+        i += 1;
+    }
+    out
+}
+
 /// `I18n` / `StringTranslate`: the `key=value` lines of `lang/en_US.lang`.
 #[derive(Default, Debug)]
 pub struct Lang {
@@ -124,7 +160,7 @@ impl Lang {
                 continue;
             }
             if let Some((k, v)) = line.split_once('=') {
-                map.insert(k.to_string(), v.to_string());
+                map.insert(k.to_string(), replace_illegal_format(v));
             }
         }
         Self { map }
@@ -200,6 +236,27 @@ mod tests {
         assert_eq!(t.to_json(), r#"{"color":"gray","italic":true,"translate":"chat.type.admin","using":["Server",{"translate":"commands.time.set","using":["100"]}]}"#);
         assert_eq!(Tx::lit("probe, probe2").to_json(), r#"{"text":"probe, probe2"}"#);
         assert_eq!(Tx::key("commands.generic.permission").red().to_json(), r#"{"color":"red","translate":"commands.generic.permission"}"#);
+    }
+
+    #[test]
+    fn illegal_format_characters_become_s() {
+        // Locale.loadFrom: `%.2f` / `%d` / `%1$d` are `%s` / `%s` / `%1$s`; `%%` and `%s` stay
+        assert_eq!(replace_illegal_format("Teleported %s to %.2f,%.2f,%.2f"), "Teleported %s to %s,%s,%s");
+        assert_eq!(replace_illegal_format("+%d%% %s"), "+%s%% %s");
+        assert_eq!(replace_illegal_format("Cost: %1$d / %2$5.1f %3$s %"), "Cost: %1$s / %2$s %3$s %");
+        assert_eq!(replace_illegal_format("100% accurate %5x %.f"), "100% accurate %5x %s");
+        // (a digit run at the end of the text: no `$` to look for)
+        assert_eq!(replace_illegal_format("ends 12%12"), "ends 12%12");
+        // (a width without an index, an index without digits)
+        assert_eq!(replace_illegal_format("%12d %$$d %1$.3f"), "%s %$$d %1$s");
+    }
+
+    #[test]
+    fn tp_coordinates_render_as_double_to_string() {
+        // 1.6.4 en_US: `commands.tp.success.coordinates=Teleported %s to %.2f,%.2f,%.2f`; the Doubles are `Double.toString`
+        let l = Lang::load(b"commands.tp.success.coordinates=Teleported %s to %.2f,%.2f,%.2f\n");
+        let args: Vec<String> = ["Player", "100000.0", "64.0", "-1.0E7"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(l.format("commands.tp.success.coordinates", &args), "Teleported Player to 100000.0,64.0,-1.0E7");
     }
 
     #[test]

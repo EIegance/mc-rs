@@ -506,6 +506,11 @@ impl Game {
             let z = coordinate(pz, &args[k], -30000000, 30000000)?;
             if let Some(b) = self.body.as_mut() {
                 survival::place(b, x, y, z, yaw, pitch);
+                // `setPositionAndUpdate` / `setLocationAndAngles`: the player and the view are at the target at once (the camera is
+                // what loads the chunks around it and what the body waits on: a body moved alone would stand over an empty
+                // chunk that is never loaded, as the camera stays behind), no interpolation from where it was
+                self.pos = (b.base.x, b.base.y, b.base.z);
+                self.prev = self.pos;
             }
             let name = self.local_name.clone();
             self.success(

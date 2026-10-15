@@ -851,8 +851,10 @@ impl Game {
                 self.pos = (b.base.x, b.base.y, b.base.z);
                 self.yaw = b.base.yaw;
                 self.pitch = b.living.pitch;
+                // `updatePositionAndAngles` sets the last-tick position as well: the camera is at the target at once, not drawn
+                // sliding there from where it was
+                self.prev = self.pos;
                 if !r.started {
-                    self.prev = self.pos;
                     r.started = true;
                     r.entered = true;
                     eprintln!("[client] spawned at {:.2} {:.2} {:.2}", self.pos.0, self.pos.1, self.pos.2);
