@@ -10,7 +10,7 @@ import net.minecraft.util.math.MathHelper;
  * kind's {@code takeDamage} chain runs. Mobs are recorded as {@code mobat}, blocks as {@code wfill}.
  */
 final class ScenarioAnvilmobs extends Scenario {
-    static final int[] KINDS = {50, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 66, 90, 91, 92, 93, 94, 95, 96, 98, 65, 97, 120};
+    static final int[] KINDS = {50, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 66, 90, 91, 92, 93, 94, 95, 96, 98, 65, 97, 120, 41, 42};
     int px, py, pz;
 
     int sx(int k) {
@@ -36,7 +36,16 @@ final class ScenarioAnvilmobs extends Scenario {
             }
         }
         if (c.i == 6) {
-            for (int k = 0; k < KINDS.length; k++) D157.place(c, KINDS[k], sx(k) + 0.5, py, sz(k) + 0.5, 15.0F * k);
+            for (int k = 0; k < KINDS.length; k++) {
+                if (KINDS[k] == 41 || KINDS[k] == 42) {
+                    double x = sx(k) + 0.5, y = py, z = sz(k) + 0.5;
+                    net.minecraft.entity.Entity e = KINDS[k] == 41 ? new net.minecraft.entity.vehicle.BoatEntity(c.world, x, y, z) : new net.minecraft.entity.vehicle.RideableMinecartEntity(c.world, x, y, z);
+                    c.world.addEntity(e);
+                    c.lines.add("oent i:" + c.i + " i:" + KINDS[k] + " d:" + D157.d(x) + " d:" + D157.d(y) + " d:" + D157.d(z) + " d:0 d:0 d:0 i:0");
+                } else {
+                    D157.place(c, KINDS[k], sx(k) + 0.5, py, sz(k) + 0.5, 15.0F * k);
+                }
+            }
         }
         if (c.i == 10) {
             for (int k = 0; k < KINDS.length; k++) PotionUtil.fill(c, sx(k), py + 7, sz(k), sx(k), py + 7, sz(k), 145, 0);

@@ -77,6 +77,11 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
             };
             assert!(run.server.add_entity_at(e, t));
         }
+        // an entity of another kind the probe made (`oent i:tick i:kind d:x d:y d:z d:vx d:vy d:vz i:extra`)
+        for r in run.records.iter().filter(|r| r.op == "oent" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (kind, x, y, z, v, extra) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), (r.v(5).d(), r.v(6).d(), r.v(7).d()), r.v(8).i());
+            run.server.world_edit_at(t, |w| add_probe_entity(w, kind, x, y, z, v, extra));
+        }
         // horses the probe set up (D167): type, variant, tame, the attribute bases (negative: kept), the health
         for r in run.records.iter().filter(|r| r.op == "horsemod" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let nid = r.v(1).i();

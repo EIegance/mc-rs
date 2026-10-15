@@ -28,7 +28,7 @@ final class ScenarioEnddragonmobs extends ScenarioEndenter {
             c.lines.add("invul i:" + c.i);
         }
         if (since == 2) {
-            int[] kinds = {54, 51, 50, 90, 91, 92, 93, 95, 58, 52, 66, 96};
+            int[] kinds = {54, 51, 50, 90, 91, 92, 93, 95, 58, 52, 66, 96, 65};
             for (int k = 0; k < kinds.length; k++) {
                 xmob(c, kinds[k], 98.5 + (k % 4) * 1.0, 50.0, -1.5 + (k / 4) * 1.5, 30.0F * k, false);
             }

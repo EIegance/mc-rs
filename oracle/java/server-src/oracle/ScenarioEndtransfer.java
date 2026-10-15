@@ -15,14 +15,15 @@ import net.minecraft.world.World;
  * NBT. Recorded as {@code oent} (see ScenarioNethertransfer3; kinds also 1 item (3 cobblestone), 20 primed TNT, 90 pig).
  */
 final class ScenarioEndtransfer extends ScenarioEndenter {
-    static final int[][] SCRIPT = {{1, 0, 0}, {90, 0, 0}, {2, 3, 0}, {41, 0, 0}, {42, 0, 0}, {22, 0, 0}, {21, 12, 0}, {20, 0, 0}, {10, 0, 1}};
+    static final int[][] SCRIPT = {{1, 0, 0}, {90, 0, 0}, {2, 3, 0}, {41, 0, 0}, {42, 0, 0}, {22, 0, 0}, {21, 12, 0}, {20, 0, 0}, {10, 0, 1}, {2, 3, 2}, {22, 0, 2}, {1, 0, 2}};
 
     void script(Ctx c) throws Exception {
         super.script(c);
     }
 
-    void make(Ctx c, int kind, int extra, boolean flying) {
-        double x = px + 9.5, y = py + (flying ? 1.5 : 0.2), z = flying ? pz + 7.5 : pz + 9.5;
+    void make(Ctx c, int kind, int extra, int mode) {
+        boolean flying = mode == 1;
+        double x = px + 9.5, y = py + (flying ? 1.5 : mode == 2 ? -0.6 : 0.2), z = flying ? pz + 7.5 : pz + 9.5;
         double vx = 0.0, vy = 0.0, vz = flying ? 0.15 : 0.0;
         World w = c.world;
         Entity e;
@@ -65,7 +66,7 @@ final class ScenarioEndtransfer extends ScenarioEndenter {
         }
         if (since >= 10 && (since - 10) % 8 == 0 && (since - 10) / 8 < SCRIPT.length) {
             int[] s = SCRIPT[(since - 10) / 8];
-            make(c, s[0], s[1], s[2] == 1);
+            make(c, s[0], s[1], s[2]);
         }
     }
 }

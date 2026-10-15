@@ -9,5 +9,5 @@ mod d164;
 
 #[test]
 fn anvil2_match_oracle() {
-    d164::run_scenario("worldanvil2.golden", 960, "anvil2", d164::Hooks::none());
+    d164::run_scenario("worldanvil2.golden", 1220, "anvil2", d164::Hooks::none());
 }

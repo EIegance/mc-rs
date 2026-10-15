@@ -101,6 +101,14 @@ final class ScenarioAnvil2 extends Scenario {
         row(new ItemStack(373, 1, 0), null, "Water Bottle");
         row(new ItemStack(397, 1, 3), null, "Head");
         row(new ItemStack(383, 1, 90), null, "Spawn Pig");
+        row(new ItemStack(383, 1, 50), null, "Spawn Creeper");
+        row(new ItemStack(383, 1, 57), null, "Spawn Zombie Pigman");
+        row(new ItemStack(383, 1, 65), null, "Spawn Bat");
+        row(new ItemStack(383, 1, 95), null, "Spawn Wolf");
+        row(new ItemStack(383, 1, 9), null, "Spawn Painting");
+        row(new ItemStack(383, 1, 17), null, "Spawn entity.ThrownExpBottle.name");
+        row(new ItemStack(383, 1, 42), null, "Spawn entity.MinecartRideable.name");
+        row(new ItemStack(373, 1, 8195), null, "Potion of Fire Resistance");
         row(new ItemStack(373, 1, 8193), null, "Potion of Regeneration");
         row(new ItemStack(373, 1, 16386), null, "Splash Potion of Swiftness");
         row(new ItemStack(373, 1, 16), null, "Awkward Potion");

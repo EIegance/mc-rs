@@ -14,7 +14,7 @@ fn endtransfer_matches_oracle() {
     let mut kinds = std::collections::BTreeSet::new();
     let total = run_end(
         "worldendtransfer.golden",
-        200,
+        260,
         &mut |_run, _t| {},
         &mut |run, _t| {
             if player_of(run).base.dimension == 1 {
