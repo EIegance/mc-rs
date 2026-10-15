@@ -8,10 +8,11 @@ vanilla import/export, multiplayer, launcher (`docs/PROJECT_BRIEF.md`). Server l
 pixel-exact on 146 scenes; single-player still runs the sandbox, not the integrated server.
 
 ## State
-- main is ahead of origin (fa2ee82): fishing rod + client bobber, camera interpolation, population load order,
-  water splash, workflow docs. Land with `tools/scripts/land.py` (GCP verify `--perf-layer --export` + screens).
-- Player builds ship the performance layer (user decision 2026-10-15).
-- In progress and next: `docs/QUEUE.md`.
+- 2026-10-15: crash-safe mc_serve, vanilla server.properties / level.dat, safe region saves, fishing rod (server +
+  client), camera interpolation, vanilla chunk load order in the sandbox, per-tick entity NBT comparison (enbt),
+  stricter gates (land.py, screens exit codes, verify --perf-layer --export). Player builds ship the perf layer.
+- Usage: `/pace` (10-15 % of each 5-hour window, spread evenly, never idle). Headless jobs only on the VMs.
+- Next: `docs/QUEUE.md`.
 
 ## Areas (open the detail file only when the task needs it)
 | Area | Detail file |

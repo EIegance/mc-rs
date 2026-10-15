@@ -4,11 +4,7 @@ One row per item: status (`todo` / `running <agent>` / `landed <sha>`), size, mo
 live in the file it names; write a full brief from `.claude/skills/slice/brief.md` when starting it.
 
 ## Running
-| # | Item | Size | Model | Status |
-|---|---|---|---|---|
-| R1 | Entity NBT hash per tick (`enbt`) + widen `oracle_fly` to 400 ticks; fix what it exposes (REVIEW 2.2, 2.3) | M | Sonnet | running |
-| R2 | Kill D228-D240 mutation survivors (docs/MUTANTS_VM.md newest section) | M | Sonnet | running |
-| R3 | `tools/scripts/land.py` (docs/ref/WORKFLOW.md "Landing") | S | Sonnet | running |
+(none at handoff 2026-10-15 evening; landed today: enbt per-tick entity NBT + fly 400 ticks, D228-D240 survivors, land.py)
 
 ## Next
 | # | Item | Size | Model | Brief |
@@ -25,3 +21,6 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | 10 | DECISIONS.md gaps: missing D146, D154, D168, D173-D175, D181, D188, D218; duplicate D58, D193; D240 placeholder | S | Haiku | `grep -n "^## D" docs/DECISIONS.md` |
 | 12 | Per-worktree goldens: a capture in a worktree writes to its own golden dir (overlay over the shared junction), so one agent's recapture cannot wipe or change another's goldens mid-run (today: worldfishing* wiped, 4 tests failing on the PC) | S | Sonnet | tools/scripts/worktree.py, oracle.py, mc-golden lookup |
 | 11 | Mutation runs for slices landed since D240 | S | Haiku (VM) | tools/scripts/mutgen.py, remote.py mutate |
+| 13 | Recapture the Oracle VM's goldens after the enbt probe change (all suites with `estate` lines; list: grep on the VM) | S | none (script) | `remote.py capture ... --vm oracle -j 8` |
+| 14 | Player NBT per tick (enbt skips players: `combat.rs:574` fire survivor); `oracle_walk` compares only the player; `oracle_enddragon` is `#[ignore]` | M | Sonnet | pending note enbt |
+| 15 | Six mc-jvm `java_math.rs` survivors, the other D239 survivors; `a_sandbox_throw_follows_the_original` fails on Linux; `worldnight` nondeterministic on the Oracle VM | S | Sonnet | docs/MUTANTS_VM.md newest section |
