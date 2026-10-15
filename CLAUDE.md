@@ -16,7 +16,7 @@ multiplayer (offline accounts only), a Windows launcher.
 6. End of session: update `docs/PROGRESS.md` (an index, under 50 lines) and `docs/QUEUE.md`.
 
 ## Session start
-Read only `docs/PROGRESS.md` (the index) and the top of `docs/QUEUE.md`. Open other files when a task needs them;
+Read only `docs/PROGRESS.md` (the index) and the top of `docs/QUEUE.md`; follow the `/pace` skill for usage. Open other files when a task needs them;
 the index lists one detail file per area. Never read `docs/DECISIONS.md`, `docs/NOT_PORTED.md` or the history files
 whole - grep them.
 

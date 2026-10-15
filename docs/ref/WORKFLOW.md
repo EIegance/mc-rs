@@ -16,8 +16,8 @@ their primer is `.claude/agents/porter.md`.
 - The coordinator (Opus) specs, reviews one-line results, lands and pushes. It does not investigate or port itself;
   anything longer than a few tool calls goes to an agent.
 - Every agent runs in its own worktree (`isolation: "worktree"`). Two writers never own the same files.
-- 2-4 agents at once, added one at a time; pace by the 5-hour window (`mcp__ccd_session_mgmt__get_usage` about every
-  hour). The usage standard is being redefined by the user; until then: no Opus/Fable agent without a reason above.
+- Usage: the `/pace` skill (about 15% of each 5-hour window, spread evenly to its end, never idle). Agents are added
+  one at a time.
 - Heavy jobs (captures, testpar, verify, mutation runs) run on the GCP VM through `tools/scripts/remote.py`, never as
   load on the user's PC. GPU screenshot tests (`screens.py`) run locally.
 
