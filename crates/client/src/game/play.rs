@@ -86,6 +86,7 @@ impl Game {
             "d210" => self.play_d210(arg),
             "chestbreak" => self.play_chestbreak(arg),
             "pause" => self.play_pause(arg),
+            "save" => self.play_save(arg),
             _ => {
                 if self.age == 20 {
                     eprintln!("[play] unknown mode {mode}");

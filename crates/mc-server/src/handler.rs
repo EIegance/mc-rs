@@ -463,6 +463,14 @@ impl Net {
                 }
                 return;
             }
+            202 => {
+                let mut p = mc_net::packets::PlayerAbilities::default();
+                p.read(&mut r).expect("a well-formed packet");
+                // handlePlayerAbilities: `abilities.flying = packet.isFlying() && abilities.canFly` (nothing else of the packet counts)
+                let eid = self.players[idx].eid;
+                with_player(world, eid, |_w, pl| pl.abilities.flying = p.flying && pl.abilities.allow_flying);
+                return;
+            }
             204 => {
                 let mut p = mc_net::packets::ClientSettings::default();
                 p.read(&mut r).expect("a well-formed packet");

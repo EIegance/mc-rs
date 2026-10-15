@@ -15,8 +15,12 @@ testing tool, not a port of the vanilla UI (see D58 in `docs/DECISIONS.md`).
    `target\release\mc-client.exe --jar vendor-private\1.6.4\client.jar --gameDir run\sandbox`
    (the jar is your own legally obtained 1.6.4 client; it is never committed).
 3. Singleplayer -> Create New World (any seed; "Generate structures" works) or open a saved world. A new world
-   takes ~10 s to generate and populate. Worlds created here are saved as vanilla saves, but **changes made in the
-   sandbox are not saved** (not yet).
+   takes ~10 s to generate and populate. Worlds created here are vanilla saves, and **the sandbox saves them** (D233): on
+   "Save and Quit to Title", when the window is closed and every two minutes of play, every loaded chunk of the Overworld,
+   the Nether (`DIM-1`) and the End (`DIM1`) with its entities goes back to its region file, and level.dat gets the time,
+   weather, game rules and the player (position, dimension, inventory, health, food, experience, abilities); opening the world
+   puts you back there. Not saved: village, scoreboard and map data files (they stay as the save has them); a rider's vehicle
+   is saved without the rider; `MC_NO_SAVE=1` turns saving off (screenshots, tests).
 
 ## Controls
 

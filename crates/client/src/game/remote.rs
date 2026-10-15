@@ -91,6 +91,9 @@ pub fn loaded_world(info: &LoginInfo, name: &str, atlas: Arc<Atlas>, colors: Arc
         colors: Some(colors),
         fancy,
         sky: crate::sky::SkyEnv::default(),
+        dir: None,
+        saved_player: None,
+        saved_dimension: 0,
     }
 }
 
@@ -470,7 +473,9 @@ impl Game {
             wt.thunder = wt.thunder.clamp(0.0, 1.0);
         }
         world.time += 1;
-        world.day_time += 1;
+        if world.game_rules.get_bool("doDaylightCycle") {
+            world.day_time += 1;
+        }
         world.ambient_darkness = world.calculate_ambient_darkness(1.0);
         let events = r.net.tick(&mut world);
         // `World.updateEntities` on the client: the items the server told about fall, slide and bounce on their own between its packets
@@ -703,6 +708,18 @@ impl Game {
         }
         self.last_portal_time = self.portal_time;
         self.portal_time = (self.portal_time - 0.05).max(0.0);
+        // `syncAbilities` (the flight toggled by a double jump, dropped on landing) went out from inside `mobTick`, before the
+        // movement packet: the server needs the flag (it applies gravity to a player that is not flying)
+        for flying in std::mem::take(&mut self.walk.ability_syncs) {
+            r.net.send(&mc_net::packets::PlayerAbilities {
+                invulnerable: b.abilities.invulnerable,
+                flying,
+                allowFlying: b.abilities.allow_flying,
+                creativeMode: b.abilities.creative_mode,
+                flySpeed: b.abilities.fly_speed,
+                walkSpeed: b.abilities.walk_speed,
+            });
+        }
         r.net.send_movement(b.base.x, b.base.shape.min_y, b.base.y, b.base.z, b.base.yaw, b.living.pitch, b.base.on_ground, keys.sneak, b.base.sprinting);
     }
 
@@ -935,7 +952,16 @@ impl Game {
             }
             Event::Time { time, day_time } => {
                 if let Some(w) = self.world.as_mut() {
+                    // handleWorldTime: setTime, then ClientWorld.setTimeOfDay - a negative value is the server saying the cycle is
+                    // off (the doDaylightCycle rule flips) and its absolute value the time
                     w.time = time;
+                    let mut day_time = day_time;
+                    if day_time < 0 {
+                        day_time = day_time.wrapping_neg();
+                        w.game_rules.set("doDaylightCycle", "false");
+                    } else {
+                        w.game_rules.set("doDaylightCycle", "true");
+                    }
                     w.day_time = day_time;
                 }
             }
@@ -1059,6 +1085,11 @@ impl Game {
                 if let Some(w) = self.world.as_mut() {
                     self.particles.settings.camera = self.pos;
                     self.particles.entity_status(w, status, x, y, z, width, height);
+                }
+            }
+            Event::OwnVelocity(vx, vy, vz) => {
+                if let Some(b) = self.body.as_mut() {
+                    (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z) = (vx, vy, vz);
                 }
             }
             Event::Explosion { x, y, z, power, blocks, velocity } => {
