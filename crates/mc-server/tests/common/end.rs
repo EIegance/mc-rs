@@ -5,7 +5,7 @@
 //! randomTickLCG, entities).
 
 use super::*;
-use mc_core::entity::{Entity, MobKind};
+use mc_core::entity::Entity;
 
 /// The first player's entity, in whichever dimension it is in.
 pub fn player_of(run: &mut Run) -> mc_core::entity::PlayerEntity {

@@ -11,7 +11,7 @@
 use crate::handler::with_player;
 use crate::Net;
 use mc_core::entity::{Entity, PlayerEntity};
-use mc_core::world::{PortalSubject, World};
+use mc_core::world::World;
 use mc_net::packets::{GameMode, PlayerRespawn, GEN_DEFAULT};
 
 impl Net {
