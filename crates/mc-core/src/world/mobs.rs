@@ -3647,8 +3647,8 @@ impl World {
             Goal::LookAround { dx, dz, time } => {
                 let a = std::f64::consts::PI * 2.0 * l.random.next_double();
                 // Math.cos / Math.sin: fdlibm here (the JVM's intrinsics may differ by an ulp)
-                *dx = mc_jvm::strict_trig::cos(a);
-                *dz = mc_jvm::strict_trig::sin(a);
+                *dx = mc_jvm::java_math::cos(a);
+                *dz = mc_jvm::java_math::sin(a);
                 *time = 20 + l.random.next_int_bounded(20);
             }
             Goal::AvoidSunlight => nav.avoid_sunlight = true,

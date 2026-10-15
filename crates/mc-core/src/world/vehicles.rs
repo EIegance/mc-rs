@@ -98,8 +98,8 @@ impl World {
             }
             Entity::Boat(b) => {
                 let a = b.base.yaw as f64 * std::f64::consts::PI / 180.0;
-                let dx = mc_jvm::strict_trig::cos(a) * 0.4;
-                let dz = mc_jvm::strict_trig::sin(a) * 0.4;
+                let dx = mc_jvm::java_math::cos(a) * 0.4;
+                let dz = mc_jvm::java_math::sin(a) * 0.4;
                 let mount = b.base.height as f64 * 0.0 - 0.3f32 as f64;
                 (b.base.x + dx, b.base.y + mount + ride, b.base.z + dz)
             }
@@ -581,8 +581,8 @@ impl World {
             let var24 = r.forward_speed as f64;
             if var24 > 0.0 {
                 let ang = r.yaw * std::f32::consts::PI / 180.0f32;
-                let var26 = -mc_jvm::strict_trig::sin(ang as f64);
-                let var28 = mc_jvm::strict_trig::cos(ang as f64);
+                let var26 = -mc_jvm::java_math::sin(ang as f64);
+                let var28 = mc_jvm::java_math::cos(ang as f64);
                 let var30 = m.base.velocity_x * m.base.velocity_x + m.base.velocity_z * m.base.velocity_z;
                 if var30 < 0.01 {
                     m.base.velocity_x += var26 * 0.1;

@@ -123,7 +123,7 @@ impl World {
             STICKY_PISTON | PISTON => self.piston_do_event(e.block, e.x, e.y, e.z, e.kind, e.data),
             // NoteBlock.doEvent: the sound (3.0F volume, pitch 2^((note - 12) / 12)); the particle is the clients' only
             25 => {
-                let pitch = 2.0f64.powf((e.data - 12) as f64 / 12.0) as f32;
+                let pitch = mc_jvm::java_math::pow(2.0, (e.data - 12) as f64 / 12.0) as f32;
                 let name = match e.kind {
                     1 => "note.bd",
                     2 => "note.snare",

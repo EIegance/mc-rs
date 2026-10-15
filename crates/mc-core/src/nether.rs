@@ -79,7 +79,7 @@ impl NetherGenerator {
         let mut curve = vec![0f64; sy as usize];
         for (k, c) in curve.iter_mut().enumerate() {
             let k = k as i32;
-            *c = mc_jvm::strict_trig::cos(k as f64 * std::f64::consts::PI * 6.0 / sy as f64) * 2.0;
+            *c = mc_jvm::java_math::cos(k as f64 * std::f64::consts::PI * 6.0 / sy as f64) * 2.0;
             let mut d = k as f64;
             if k > sy / 2 {
                 d = (sy - 1 - k) as f64;

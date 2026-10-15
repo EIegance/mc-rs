@@ -233,8 +233,8 @@ impl World {
                 // (the constructor's `new Random()` took the seed `add_entity_id` has counted already)
                 t.random = mc_jvm::JavaRandom::new(self.entity_randoms - 1);
                 let a = (self.math_random.next_double() * std::f32::consts::PI as f64 * 2.0) as f32;
-                t.base.velocity_x = (-(mc_jvm::strict_trig::sin(a as f64) as f32) * 0.02f32) as f64;
-                t.base.velocity_z = (-(mc_jvm::strict_trig::cos(a as f64) as f32) * 0.02f32) as f64;
+                t.base.velocity_x = (-(mc_jvm::java_math::sin(a as f64) as f32) * 0.02f32) as f64;
+                t.base.velocity_z = (-(mc_jvm::java_math::cos(a as f64) as f32) * 0.02f32) as f64;
             }
             _ => {}
         }
@@ -304,8 +304,8 @@ impl World {
                 let r = JavaRandom::new(7000 + self.tnt_serial);
                 self.tnt_serial += 1;
                 let a = (r.next_float() as f64 * std::f32::consts::PI as f64 * 2.0) as f32;
-                t.base.velocity_x = (-(mc_jvm::strict_trig::sin(a as f64) as f32) * 0.02f32) as f64;
-                t.base.velocity_z = (-(mc_jvm::strict_trig::cos(a as f64) as f32) * 0.02f32) as f64;
+                t.base.velocity_x = (-(mc_jvm::java_math::sin(a as f64) as f32) * 0.02f32) as f64;
+                t.base.velocity_z = (-(mc_jvm::java_math::cos(a as f64) as f32) * 0.02f32) as f64;
             }
             Some(Entity::Item(it)) => {
                 // the k-th item's yaw and x / z velocity from new Random(9000 + k), its own Random seeded with k; the

@@ -130,8 +130,8 @@ impl World {
             let var25 = r.forward_speed as f64;
             if var25 > 0.0 {
                 let ang = r.yaw * std::f32::consts::PI / 180.0f32;
-                let var29 = -mc_jvm::strict_trig::sin(ang as f64);
-                let var36 = mc_jvm::strict_trig::cos(ang as f64);
+                let var29 = -mc_jvm::java_math::sin(ang as f64);
+                let var36 = mc_jvm::java_math::cos(ang as f64);
                 b.base.velocity_x += var29 * b.speed_boost * 0.05f32 as f64;
                 b.base.velocity_z += var36 * b.speed_boost * 0.05f32 as f64;
             }
@@ -336,7 +336,7 @@ impl World {
         let var23 = (b.base.velocity_x * b.base.velocity_x + b.base.velocity_z * b.base.velocity_z).sqrt();
         if var23 > 0.26249999999999996 {
             let a = b.base.yaw as f64 * std::f64::consts::PI / 180.0;
-            let (var6, var8) = (mc_jvm::strict_trig::cos(a), mc_jvm::strict_trig::sin(a));
+            let (var6, var8) = (mc_jvm::java_math::cos(a), mc_jvm::java_math::sin(a));
             let mut k = 0;
             while (k as f64) < 1.0 + var23 * 60.0 {
                 let var11 = (b.random.next_float() * 2.0f32 - 1.0f32) as f64;
@@ -392,8 +392,8 @@ impl World {
             let var25 = forward as f64;
             if var25 > 0.0 {
                 let ang = yaw * std::f32::consts::PI / 180.0f32;
-                let var29 = -mc_jvm::strict_trig::sin(ang as f64);
-                let var36 = mc_jvm::strict_trig::cos(ang as f64);
+                let var29 = -mc_jvm::java_math::sin(ang as f64);
+                let var36 = mc_jvm::java_math::cos(ang as f64);
                 b.base.velocity_x += var29 * b.speed_boost * 0.05f32 as f64;
                 b.base.velocity_z += var36 * b.speed_boost * 0.05f32 as f64;
             }

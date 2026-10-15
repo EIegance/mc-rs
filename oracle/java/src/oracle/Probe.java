@@ -53,6 +53,7 @@ public final class Probe {
                 else if (suite.equals("blocks")) new BlockProbe(w).blocks();
                 else if (suite.equals("chunknbt")) new ChunkProbe(w).chunkNbt();
                 else if (suite.equals("javamath")) p.javaMath();
+                else if (suite.equals("javamath2")) new JavaMath2Probe(w).javaMath2();
                 else if (suite.equals("items")) new ItemProbe(w).items();
                 else if (suite.equals("decorators")) new DecoratorProbe(w).decorators();
                 else if (suite.equals("packets")) new PacketProbe(w).packets();

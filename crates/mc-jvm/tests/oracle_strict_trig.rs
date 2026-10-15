@@ -11,8 +11,11 @@ fn strict_trig_matches_oracle() {
     for r in &records {
         match r.op.as_str() {
             "jmath" => {
-                // HotSpot's Math.sin/cos are within 1 ulp of StrictMath; Math.pow(x, 2.0) == x * x (D29)
-                assert!(r.v(1).z() && r.v(2).z() && r.v(3).z(), "line {}: java.lang.Math facts changed", r.line);
+                // HotSpot's Math.sin/cos are within 1 ulp of StrictMath; Math.pow(x, 2.0) == x * x (D29). The last fact
+                // holds for the Windows JVM only: on Linux the interpreter's pow(x, 2.0) is 1 ulp off x * x on some
+                // inputs (C2 compiles it to x * x), so which holds depends on the JIT state (D220 / java_math::pow2).
+                assert!(r.v(1).z() && r.v(2).z(), "line {}: java.lang.Math facts changed", r.line);
+                assert!(r.v(3).z() || cfg!(not(windows)), "line {}: Math.pow(x, 2.0) is not x * x on Windows", r.line);
             }
             "ssin" | "scos" => {
                 let x = r.v(0).d();
