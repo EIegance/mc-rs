@@ -39,6 +39,8 @@ impl World {
         if !creative {
             st.size -= 1;
         }
+        // (the entity holds this very stack: its size as the throw leaves it)
+        let count = st.size;
         if st.size == 0 {
             p.inventory.items[sel] = None;
         }
@@ -48,6 +50,7 @@ impl World {
         self.entity_notify(EntityEvent::Sound { name: "random.bow", x, y, z, volume: 0.5f32, pitch, except: None });
         let mut t = self.new_thrown_by(ThrownKind::Potion, p);
         t.potion = meta;
+        t.potion_count = count;
         self.add_entity(Entity::Thrown(t));
         true
     }

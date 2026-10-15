@@ -213,7 +213,7 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
             assert_eq!(have, want, "tick {t}: the entities added to the End");
         }
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         // the End: Random, scheduled ticks, randomTickLCG, entities
         if let Some(s) = run.records.iter().find(|r| r.op == "xtickstate" && r.v(0).i() == t).cloned() {
             run.server.with_end(|w| {

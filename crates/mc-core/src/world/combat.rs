@@ -99,7 +99,7 @@ impl World {
                             // ZombieEntity: the attack target, else the walk target (just set, alive), else the attacker:
                             // always a target here. Reinforcements: hard difficulty only (no draw before)
                             if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman) {
-                                self.zombie_reinforcements(m, Some(attacker));
+                                self.zombie_reinforcements(m, Some(attacker), Some(p.base.shape));
                             }
                         }
                         hit

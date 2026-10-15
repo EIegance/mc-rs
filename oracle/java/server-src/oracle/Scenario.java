@@ -55,6 +55,16 @@ abstract class Scenario {
         return true;
     }
 
+    /**
+     * Whether the per-tick NBT hash of every entity ({@code enbt}, EnbtProbe) is recorded. Writing an entity's NBT is not free
+     * of side effects in the original (stack tags are renamed, equipment modifiers come off and go on again), and a scenario that
+     * depends on a long chain of chance can take another course for it: Survival2 (14 lives, the first never ends in the capture
+     * with the hash on).
+     */
+    boolean enbt() {
+        return true;
+    }
+
     /** The scenario class for a variant name, or null (a built-in variant or none). */
     static Scenario byName(String variant) {
         if (variant == null || variant.isEmpty()) return null;

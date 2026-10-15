@@ -80,7 +80,7 @@ fn effects_matches_oracle() {
         set_identities(&mut run, k);
         run.server.tick();
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         // the first player's state: position, velocity, fall distance, health, food, saturation, exhaustion
         let s = &states[k];
         match &run.server.world.entity_map[&run.eid] {

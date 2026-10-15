@@ -35,6 +35,10 @@ import net.minecraft.util.math.MathHelper;
 final class ScenarioSurvival2 extends Scenario {
     static final int DEPTH = 12;
 
+    boolean enbt() {
+        return false;
+    }
+
     ServerPlayerEntity last;
     int base, life, deadAt = -1;
     int px, py, pz;

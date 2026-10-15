@@ -74,7 +74,7 @@ fn horseride_matches_oracle() {
         }
         set_identities(&mut run, k);
         run.server.tick();
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         // the first player's position
         if let Entity::Player(p) = &run.server.world.entity_map[&run.eid] {
             let s = &states[k];

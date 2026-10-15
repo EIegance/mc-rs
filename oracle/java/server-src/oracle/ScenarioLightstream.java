@@ -22,7 +22,7 @@ final class ScenarioLightstream extends Scenario {
     }
 
     boolean estates() {
-        return false;
+        return true;
     }
 
     static long crc(byte[] d) {

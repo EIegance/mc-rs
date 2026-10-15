@@ -325,7 +325,13 @@ impl World {
                     self.pathmob_take_damage_src(m, attacker, amount, false);
                 }
             }
-            Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {}
+            // Entity.takeDamage: `markDamaged` (a velocity packet follows) unless invulnerable
+            Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {
+                let b = target.base_mut();
+                if !b.invulnerable {
+                    b.damaged = true;
+                }
+            }
             // BatEntity.takeDamage: a roosting bat wakes; then LivingEntity.takeDamage at 0 damage
             Entity::Bat(b) => {
                 b.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
@@ -738,7 +744,17 @@ impl World {
         if (a.base.on_fire_timer > 0 || a.base.fire_flag) && !matches!(&t, Entity::PathMob(m) if m.kind == crate::entity::MobKind::Enderman) {
             Self::entity_set_on_fire_for_ent(&mut t, 5);
         }
-        let attacker = |w: &World| w.arrow_attacker(a);
+        // (an arrow that hits its own shooter - a bounce off something it hit first - finds him taken out of the map: he is `t`)
+        let own = if a.shooter == Some(hid) {
+            match &t {
+                Entity::PathMob(m) => Some(Attacker { id: hid, x: m.base.x, y: m.base.y, z: m.base.z, player: false, living: true }),
+                Entity::Bat(b) => Some(Attacker { id: hid, x: b.base.x, y: b.base.y, z: b.base.z, player: false, living: true }),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let attacker = |w: &World| own.unwrap_or_else(|| w.arrow_attacker(a));
         let took = match &mut t {
             Entity::Player(p) => {
                 let at = attacker(self);
@@ -777,7 +793,14 @@ impl World {
                 }
                 took
             }
-            Entity::FallingBlock(_) | Entity::PrimedTnt(_) => false,
+            // Entity.takeDamage: `markDamaged` (a velocity packet follows) unless invulnerable; it never takes the hit
+            Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {
+                let b = t.base_mut();
+                if !b.invulnerable {
+                    b.damaged = true;
+                }
+                false
+            }
             // MinecartEntity / BoatEntity.takeDamage(arrow source, amount): the shooter's creative mode would break it at once
             // (the attacker is the shooter: a creative player breaks it at once, without a drop for a boat or a minecart that
             // has a name; the shooter is in the map, a copy of it is the attacker and is put back)
@@ -830,7 +853,7 @@ impl World {
             Some(_) => panic!("an arrow whose shooter is neither a player nor a mob is not ported"),
             None => match self.removed_positions.get(&sid) {
                 Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: self.player_names.contains_key(&sid), living: true },
-                None => panic!("an arrow whose shooter is gone, with no position known, is not ported"),
+                None => panic!("an arrow whose shooter (entity {sid}) is gone, with no position known, is not ported"),
             },
         }
     }

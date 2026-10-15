@@ -14,6 +14,11 @@ import net.minecraft.util.math.MathHelper;
 final class ScenarioSilverfish extends Scenario {
     int px, py, pz;
 
+    /** (the silverfish alive at the end are what the NBT round trip dumps: the per-tick NBT hash re-rolls the course, and they are gone) */
+    boolean enbt() {
+        return false;
+    }
+
     void before(Ctx c) throws Exception {
         standStill(c);
         // the end: every mob saved, read back and saved again (the round trip the port's NBT is checked against)

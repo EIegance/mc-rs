@@ -99,6 +99,7 @@ class ScenarioPortal extends Scenario {
                 es.append(" l:").append(((java.util.concurrent.atomic.AtomicLong) fSeed.get(rf.get(e))).get());
             }
             c.lines.add(es.toString());
+            EnbtProbe.record(c.lines, "nenbt", t, e);
         }
     }
 

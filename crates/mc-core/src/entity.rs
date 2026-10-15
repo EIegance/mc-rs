@@ -1448,9 +1448,18 @@ pub struct TameState {
     pub variant: i32,
     /// Counts the changes of the flags byte (synced data 16): the tracker resends it after a change and back.
     pub flags_version: u32,
+    /// Counts the changes of the begging byte (synced data 19): a goal that stops and starts again in one tick leaves it dirty.
+    pub begging_version: u32,
 }
 
 impl TameState {
+    pub fn set_begging(&mut self, v: bool) {
+        if self.begging != v {
+            self.begging = v;
+            self.begging_version += 1;
+        }
+    }
+
     pub fn set_angry(&mut self, v: bool) {
         if self.angry != v {
             self.angry = v;
@@ -1492,6 +1501,7 @@ impl Default for TameState {
             sit_enabled: false,
             variant: 0,
             flags_version: 0,
+            begging_version: 0,
         }
     }
 }
@@ -2778,6 +2788,10 @@ pub struct ThrownEntity {
     pub thrower_name: String,
     /// A `PotionEntity`'s potion (the damage value of its `ItemStack`).
     pub potion: i32,
+    /// The size of that `ItemStack` as it was made: a thrown potion holds the player's own stack (its size after the throw's
+    /// decrement, none in creative), a dispensed one a copy of the dispenser's (before its decrement), a witch's a new one.
+    /// (The stack's later size changes through the player's slot are not followed.)
+    pub potion_count: i32,
 }
 
 impl ThrownEntity {
@@ -2806,6 +2820,7 @@ impl ThrownEntity {
             thrower: None,
             thrower_name: String::new(),
             potion: 0,
+            potion_count: 1,
         }
     }
 

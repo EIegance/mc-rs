@@ -1,0 +1,14 @@
+## D-pending: per-tick entity NBT hash (`enbt`) and the comparisons that stopped growing
+
+**What.** The probe now records, next to every `estate` line, `enbt i:tick i:networkId l:hash` (`nenbt` for the Nether, `xenbt` for the End): the FNV-1a 64 hash of `Entity.writeNbt` (uncompressed NbtIo bytes, UUIDMost / UUIDLeast zeroed at every depth, Riding chain included, leash knots and removed / unsaved entities skipped), for every non-player entity in `world.entities` order (`EnbtProbe.java`). With `ORACLE_ENBTFULL=<from>-<to>` the full bytes of those ticks are recorded too (`enbtfull`), so a mismatch prints a key-by-key diff. `ORACLE_NOENBT=1` switches it off. The Rust side (`compare_enbt` in `tests/common/mod.rs`, called by `compare_estates_op`) writes the same compound with `entity_nbt::write_entity_riding` / `zero_uuids` and is active only when the golden has `enbt` lines (old goldens still pass). Health, fire, air, age, hurt / death time, potion effects, riding, item stacks, etc. are now compared every tick even when no packet shows them.
+
+**Probe side effect (vanilla, now modelled in the tests).** `ItemStack.writeNbt` puts the stack's tag under "tag", which renames the live compound; the next `sendEquipmentChanges` sees a different `NbtCompound.equals` (names are compared) and resends the equipment. So a probe that saves every entity every tick changes the packet stream of mobs with enchanted gear (and the "tag" name shows in later item packets). The test replays it with `World::touch_listed_tags` (equipment of mobs and bats, item entities) after each `enbt` comparison, like `touch_saved_tags` for the saving probes. Consequence: every golden with `enbt` differs from its older capture also in unrelated random streams (identity hashes shift with the probe's allocations); that is expected, the Rust tests follow the golden.
+
+**Fixed because the stronger comparison exposed it.**
+- A thrown / dispensed potion's saved stack kept Count 1; Java's entity holds the player's own stack (size after the throw's decrement, unchanged in creative) or a dispenser's `item.copy()` (before its decrement). `ThrownEntity.potion_count`. Later changes of the player's stack are not followed (the alias is not modelled).
+- An arrow or thrown item hitting a primed TNT or a falling block: `Entity.takeDamage` still calls `markDamaged`, so the tracker sends a velocity packet (was nothing).
+- `oracle_fly`: no `SUPPORTED` cut-off, no ignored packet 38, all 400 ticks of the four fly suites, with `estate` + `enbt`.
+
+**Alternatives.** Hash of the packet-visible data only (rejected: misses the fire timers the mutants survive on); a probe that restores the tag names after writing (rejected: needs every stack of every entity kind); full NBT per tick (rejected: size).
+
+**Evidence.** See the report of the slice (recaptured suites, test lines).

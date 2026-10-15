@@ -200,7 +200,7 @@ pub fn run_nether_world(golden: &str, seed: i64, spawn_monsters: bool, ticks_exp
             assert_eq!(have, want, "tick {t}: the entities added to the Nether");
         }
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         // a debugging record: the Nether around the player, block for block (blocks, metadata, block light)
         let mut bad: Vec<(i32, i32, usize, usize, usize)> = Vec::new();
         for r in run.records.iter().filter(|r| r.op == "ndump" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {

@@ -112,7 +112,7 @@ fn portaldeath_matches_oracle() {
         }
         assert!(bad.is_empty(), "tick {t}: Nether chunks differ (chunk x, z, blocks, metadata, light): {bad:?}");
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         // the Nether: Random, scheduled ticks, randomTickLCG, entities
         if let Some(s) = run.records.iter().find(|r| r.op == "ntickstate" && r.v(0).i() == t).cloned() {
             run.server.with_nether(|w| {

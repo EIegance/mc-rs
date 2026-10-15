@@ -398,7 +398,7 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
         }
         check(&mut run, t);
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         compare(&mut run, t, &[]);
         if second.is_some() {
             let net = run.server.net();

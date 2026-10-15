@@ -67,7 +67,7 @@ fn snowboat_matches_oracle() {
             }
         }
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         compare(&mut run, t, &[]);
         if let Some(eid) = second {
             let net = run.server.net();

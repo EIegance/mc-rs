@@ -65,7 +65,7 @@ fn pigride_matches_oracle() {
         }
         set_identities(&mut run, k);
         run.server.tick();
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         compare(&mut run, t, &[]);
         check_world(&mut run, k);
         if let Some((_, eid)) = second {

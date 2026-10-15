@@ -164,7 +164,7 @@ fn stormsoak_matches_oracle() {
         assert_eq!(run.server.world.random.internal_seed(), s.v(2).l(), "tick {t}: World.random");
         assert_eq!(run.server.world.scheduled_ticks().count() as i32, s.v(3).i(), "tick {t}: pending scheduled ticks");
         assert_eq!(run.server.world.random_tick_lcg, s.v(4).i(), "tick {t}: randomTickLCG");
-        entities = compare_estates(&bucket, &run.server.world, t);
+        entities = compare_estates(&bucket, &mut run.server.world, t);
         // the bolts alive after this tick (the probe records them at the start of the next iteration)
         let want: Vec<_> = bucket
             .iter()

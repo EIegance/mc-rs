@@ -93,7 +93,7 @@ fn storm_matches_oracle() {
         set_identities(&mut run, k);
         run.server.tick();
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         // the bolts alive after this tick (the probe records them at the start of the next iteration)
         if t < ticks as i32 {
             let want: Vec<&mc_golden::Record> = bolt_records.iter().filter(|r| r.v(0).i() == t).collect();

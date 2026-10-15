@@ -423,7 +423,7 @@ impl World {
                 nav.can_float = false;
             }
             Goal::WolfBeg { timer, .. } => {
-                ax.tame.begging = true;
+                ax.tame.set_begging(true);
                 *timer = 40 + l.random.next_int_bounded(40);
             }
             other => unreachable!("{other:?}"),
@@ -439,7 +439,7 @@ impl World {
                 nav.can_float = *in_water;
             }
             Goal::WolfBeg { player, .. } => {
-                ax.tame.begging = false;
+                ax.tame.set_begging(false);
                 *player = None;
             }
             _ => {}

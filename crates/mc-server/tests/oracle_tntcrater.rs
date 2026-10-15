@@ -78,7 +78,7 @@ fn tntcrater_matches_oracle() {
         set_identities(&mut run, k);
         run.server.tick();
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         compare(&mut run, t, &[]);
         total += want_for(&run.records, t).len();
         explosions += want_for(&run.records, t).iter().filter(|w| w.0 == 60).count();

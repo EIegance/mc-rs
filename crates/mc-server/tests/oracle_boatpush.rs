@@ -70,7 +70,7 @@ fn boatpush_matches_oracle() {
             last_gap = gap;
         }
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         compare(&mut run, t, &[]);
         if let Some(eid) = second {
             let net = run.server.net();

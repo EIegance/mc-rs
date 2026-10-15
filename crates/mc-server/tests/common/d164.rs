@@ -177,7 +177,7 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
             run.server.world.touch_saved_tags();
         }
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         (hooks.after)(&mut run, t);
         check_player_state(&run, &states[k], t);
         compare(&mut run, t, &[]);

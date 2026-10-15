@@ -119,6 +119,15 @@ fn pitch_of(e: &Entity) -> f32 {
     }
 }
 
+/// `LivingEntity.writeCustomNbt` takes the modifiers of the equipment off the attributes (`removeModifiers(stack
+/// .getAttributeModifiers())` for every stack it holds), writes them, and puts them back: the written list lacks them (by
+/// UUID, so a modifier of a held tool that was not applied yet stays out, and an old one stays in), and in the port they
+/// stay where they are (the re-adding moves them to the end of their set, which shows only among equal buckets).
+fn without_held(mods: &[AttrMod], held: impl Iterator<Item = i32>) -> Vec<AttrMod> {
+    let ids: Vec<(i64, i64)> = held.filter_map(|id| crate::entity::item_attack_modifier(id).map(|m| m.id)).collect();
+    mods.iter().filter(|m| !ids.contains(&m.id)).cloned().collect()
+}
+
 /// The attribute instances of a living entity in `AbstractEntityAttributeContainer.getAll()` order (a `LinkedHashMap`: the
 /// order they were registered in): name, base, modifiers.
 fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, Vec<AttrMod>)> {
@@ -129,7 +138,7 @@ fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, 
         ("generic.followRange", l.follow_base, l.follow_mods.clone()),
     ];
     if let Some(d) = l.attack_damage {
-        all.push(("generic.attackDamage", d, l.attack_mods.clone()));
+        all.push(("generic.attackDamage", d, without_held(&l.attack_mods, l.equipment.iter().flatten().map(|s| s.id))));
     }
     if matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman)) {
         all.push(("zombie.spawnReinforcements", l.reinforcements, l.reinforce_mods.clone()));
@@ -238,6 +247,67 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
     write_entity_with_rider(e)
 }
 
+/// `Entity.writeNbt(nbt)` of an entity of the world, whole: the state and, last, the `Riding` compound of the vehicle it
+/// sits on (`writeNbtWithoutId`: the vehicle's own `writeNbt`, so its vehicle in turn; never a rider). None for an entity
+/// that is removed or has no saved form. The differential tests' per-tick entity record (`enbt`) is made from it.
+pub fn write_entity_riding(world: &World, e: &Entity) -> Option<NbtCompound> {
+    let mut n = write_entity_with_rider(e)?;
+    if let Some(v) = e.base().vehicle {
+        if let Some(ve) = world.entity_map.get(&v) {
+            if let Some(r) = write_entity_riding(world, ve) {
+                n.put("Riding", Nbt::Compound(r));
+            }
+        }
+    }
+    Some(n)
+}
+
+/// The probe's `EnbtProbe.canon`: every `Modifiers` list of the attributes (also in the Riding chain) sorted by (Operation,
+/// Name, Amount): the original's order is that of a `HashSet` hashed by random UUIDs, different in every run.
+pub fn canonical_modifiers(n: &mut NbtCompound) {
+    if let Some(Nbt::List(attrs)) = n.get_mut("Attributes") {
+        for a in &mut attrs.elements {
+            let Nbt::Compound(a) = a else { continue };
+            let Some(Nbt::List(ml)) = a.get_mut("Modifiers") else { continue };
+            let key = |m: &Nbt| match m {
+                Nbt::Compound(c) => {
+                    let get_i = |k: &str| if let Some(Nbt::Int(v)) = c.get(k) { *v } else { 0 };
+                    let name = if let Some(Nbt::String(s)) = c.get("Name") { s.to_string() } else { String::new() };
+                    let amount = if let Some(Nbt::Double(v)) = c.get("Amount") { *v } else { 0.0 };
+                    (get_i("Operation"), name, amount)
+                }
+                _ => (0, String::new(), 0.0),
+            };
+            ml.elements.sort_by(|x, y| {
+                let (a, b) = (key(x), key(y));
+                a.0.cmp(&b.0).then_with(|| a.1.encode_utf16().cmp(b.1.encode_utf16())).then_with(|| a.2.total_cmp(&b.2))
+            });
+        }
+    }
+    if let Some(Nbt::Compound(r)) = n.get_mut("Riding") {
+        canonical_modifiers(r);
+    }
+}
+
+/// The probe's `EntityNbtProbe.zeroUuids`: every `UUIDMost` / `UUIDLeast` long in the tree (random in the original) is 0.
+pub fn zero_uuids(n: &mut NbtCompound) {
+    let keys: Vec<String> = n.iter().map(|(k, _)| k.to_string()).collect();
+    for k in keys {
+        match n.get_mut(&k) {
+            Some(Nbt::Long(v)) if k == "UUIDMost" || k == "UUIDLeast" => *v = 0,
+            Some(Nbt::Compound(c)) => zero_uuids(c),
+            Some(Nbt::List(l)) => {
+                for el in &mut l.elements {
+                    if let Nbt::Compound(c) = el {
+                        zero_uuids(c);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// `Entity.writeNbt(nbt)` itself (the `Riding` compound of a player's save is its vehicle's, rider and all).
 pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
     let b = e.base();
@@ -340,7 +410,7 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
             if t.kind == ThrownKind::Potion {
                 // PotionEntity.writeCustomNbt: the potion's stack
                 let mut st = NbtCompound::new();
-                crate::item::ItemStack::new(373, 1, t.potion).write_nbt(&mut st);
+                crate::item::ItemStack::new(373, t.potion_count, t.potion).write_nbt(&mut st);
                 n.put("Potion", Nbt::Compound(st));
             }
         }
@@ -849,7 +919,10 @@ impl World {
                     if n.contains("Potion") {
                         let c = get_compound(n, "Potion").ok()?;
                         match read_item_stack_pub(&c).ok()? {
-                            Some(st) => t.potion = st.metadata,
+                            Some(st) => {
+                                t.potion = st.metadata;
+                                t.potion_count = st.size;
+                            }
                             // (a potion with no item: the entity removes itself)
                             None => t.base.removed = true,
                         }

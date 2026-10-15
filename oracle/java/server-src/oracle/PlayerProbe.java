@@ -266,10 +266,16 @@ final class PlayerProbe {
     static final class AttrRecorder implements net.minecraft.world.WorldEventListener {
         final List<String> lines;
         final int[] tick;
+        final boolean horses;
 
         AttrRecorder(List<String> lines, int[] tick) {
+            this(lines, tick, false);
+        }
+
+        AttrRecorder(List<String> lines, int[] tick, boolean horses) {
             this.lines = lines;
             this.tick = tick;
+            this.horses = horses;
         }
 
         @Override public void notifyEntityAdded(Entity e) {
@@ -280,6 +286,16 @@ final class PlayerProbe {
                 lines.add("attrhash i:" + e.networkId + " i:"
                         + System.identityHashCode(l.getAttribute(net.minecraft.entity.living.attribute.EntityAttributes.MAX_HEALTH)) + " i:"
                         + System.identityHashCode(l.getAttribute(net.minecraft.entity.living.attribute.EntityAttributes.MOVEMENT_SPEED)));
+                if (horses && l instanceof net.minecraft.entity.living.mob.passive.animal.HorseBaseEntity) {
+                    // a horse the chunk population made: its jump strength instance was hashed while it was made (the tracker's set)
+                    try {
+                        java.lang.reflect.Field f = Names.field(net.minecraft.entity.living.mob.passive.animal.HorseBaseEntity.class, "JUMP_STRENGTH_ATTRIBUTE");
+                        f.setAccessible(true);
+                        lines.add("horsehash i:" + e.networkId + " i:" + System.identityHashCode(l.getAttribute((net.minecraft.entity.living.attribute.EntityAttribute) f.get(null))));
+                    } catch (ReflectiveOperationException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }
             }
         }
 
@@ -333,7 +349,7 @@ final class PlayerProbe {
         @SuppressWarnings("unchecked")
         java.util.List<Object> listeners = (java.util.List<Object>) Names.field(net.minecraft.world.World.class, "eventListeners").get(world);
         listeners.add(new ServerProbe.ItemPinner());
-        listeners.add(new AttrRecorder(lines, tick));
+        listeners.add(new AttrRecorder(lines, tick, variant.startsWith("fly") || variant.equals("lightstream")));
         ServerProbe.resetEntityRandoms();
         // the keep-alive ids come from a static unseeded Random
         java.lang.reflect.Field kr = Names.field(ServerPlayNetworkHandler.class, "random");
@@ -1258,7 +1274,7 @@ final class PlayerProbe {
                 }
                 lines.add(so.toString());
             }
-            if (scn != null && scn.estates() || variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning") || variant.equals("attack") || variant.equals("breed") || variant.equals("shear") || variant.equals("signs")) {
+            if (scn != null && scn.estates() || variant.equals("orbs") || variant.equals("animals") || variant.equals("spawning") || variant.equals("attack") || variant.equals("breed") || variant.equals("shear") || variant.equals("signs") || variant.startsWith("fly")) {
                 // every non-player entity's state after the tick: estate i:tick i:nid d:x y z vx vy vz f:yaw pitch [f:headYaw]
                 for (Object o : world.entities) {
                     Entity e = (Entity) o;
@@ -1276,6 +1292,7 @@ final class PlayerProbe {
                         es.append(" l:").append(((java.util.concurrent.atomic.AtomicLong) sf.get(rf.get(e))).get());
                     }
                     lines.add(es.toString());
+                    if (scn == null || scn.enbt()) EnbtProbe.record(lines, "enbt", i, e);
                 }
             }
             lines.add("pstate i:" + i + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.x)) + " d:"
