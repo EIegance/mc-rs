@@ -6,7 +6,14 @@ the main tree's HEAD (the committed state: commit the slice first). Linux works 
 
 A mutants file is Python defining MUTS = [(path, old, new), ...]: `old` must occur exactly once in the file (else
 SKIP). Each mutant is applied, the test command run, the file restored byte for byte. Verdicts: KILLED only on "test
-result: FAILED" (or a timeout); SURVIVED on "test result: ok."; COMPILE-ERROR / NO-RESULT otherwise.
+result: FAILED" (or a timeout); SURVIVED on "test result: ok."; COMPILE-ERROR / NO-RESULT otherwise. A failure whose every
+failing test panicked on a missing golden file ("cannot read golden file", mc-golden) is INVALID, not KILLED: the
+oracle was not captured, so the test never reached the mutated code.
+
+Baseline (first, always): the unmutated tests run once in a locked worktree at HEAD, before any mutant. If a listed
+test fails there, mutate.py refuses (exit 2) and names the tests; its log is in the report dir (baseline.log).
+--allow-baseline-fail instead drops the failing --test entries from the run, with a printed warning and the names in
+the report. Only --test lists can be narrowed this way; --cmd and --testpar baselines must pass.
 
 Reliability (D153):
 - Cargo decides what to rebuild from mtimes, so every write of a mutated file (the mutant and the restore) takes an
@@ -134,6 +141,33 @@ def execute(cmd, testpar_args, d, wenv, a):
     return out, False
 
 
+GOLDEN_MISSING = "cannot read golden file"  # mc-golden's panic when the oracle has not captured the golden
+RERUN = re.compile(r"to rerun pass `([^`]*)`")  # cargo's line per failing test binary, e.g. `-p mc-server --test x`
+SECTION = re.compile(r"^---- (\S+) stdout ----$", re.M)  # cargo's header of each failing test's captured output
+
+
+def golden_only_failure(out):
+    """True when every failing test in `out` panicked on a missing golden file: the test never reached the mutated code,
+    so the failure is INVALID, not a kill."""
+    bodies = SECTION.split(out)[2::2]
+    return bool(bodies) and all(GOLDEN_MISSING in b for b in bodies)
+
+
+def test_cmd(by_pkg):
+    """The mutant test command for {package: [test binary, ...]}: one cargo test per package, stopping at the first failure."""
+    return " && ".join(f"cargo test -p {p} --release " + " ".join(f"--test {n}" for n in ns) for p, ns in by_pkg.items())
+
+
+def failing_tests(out):
+    """The (package, test binary) pairs cargo names as failing in `out`."""
+    pairs = set()
+    for spec in RERUN.findall(out):
+        pkg, tgt = PKG_FLAG.search(spec), re.search(r"--test[ =]+([\w.-]+)", spec)
+        if pkg and tgt:
+            pairs.add((pkg.group(1), tgt.group(1)))
+    return pairs
+
+
 def encode(text, raw):
     """The file's bytes for the mutated text: the original's line endings (the text is read with LF only)."""
     return (text.replace("\n", "\r\n") if b"\r\n" in raw else text).encode("utf-8")
@@ -150,18 +184,21 @@ def main(argv):
     ap.add_argument("--testpar", help="testpar.py arguments: run those tests in parallel per mutant")
     ap.add_argument("-j", type=int, default=8, help="test processes per worktree with --testpar")
     ap.add_argument("--recheck", action="store_true", help="re-run every SURVIVED mutant once; changed verdicts are FLAKY")
+    ap.add_argument("--allow-baseline-fail", action="store_true",
+                    help="if listed --test tests fail on the unmutated tree, exclude them (warned, listed in the report) "
+                         "instead of refusing to run")
     a = ap.parse_args(argv)
+    by_pkg = {}
     if a.testpar:
         cmd, pkgs = None, [m for m in PKG_FLAG.findall(a.testpar)] or None
     elif a.cmd:
         cmd = a.cmd
         pkgs = None if "--workspace" in cmd else (PKG_FLAG.findall(cmd) or None)
     else:
-        by_pkg = {}
         for t in a.test:
             pkg, name = t.split("/")
             by_pkg.setdefault(pkg, []).append(name)
-        cmd = " && ".join(f"cargo test -p {p} --release " + " ".join(f"--test {n}" for n in ns) for p, ns in by_pkg.items())
+        cmd = test_cmd(by_pkg)
         pkgs = list(by_pkg)
     testpar.lower_priority()
     testpar.heavy_slot()
@@ -182,6 +219,51 @@ def main(argv):
     print(f"[mutate] {len(muts)} mutants of {head[:8]} on {a.n} worktrees from w{a.base}: {cmd or 'testpar ' + a.testpar}",
           flush=True)
     t0 = time.time()
+
+    # the baseline: the unmutated tests, once, in a worktree locked the same way the mutants' ones are
+    base_num, base_lock = worktree.lock_worktree(a.base)
+    try:
+        d0 = worktree.prepare(f"w{base_num}", head)
+        wenv0 = dict(env)
+        wenv0["CARGO_TARGET_DIR"] = str(worktree.WT / f"target{base_num}")
+        if a.testpar:
+            outs = [execute(None, a.testpar, d0, wenv0, a)]
+        elif a.cmd:
+            outs = [execute(a.cmd, None, d0, wenv0, a)]
+        else:  # one cargo run per package, --no-fail-fast, so every failing test is named
+            outs = [execute(f"cargo test -p {p} --release --no-fail-fast " + " ".join(f"--test {n}" for n in ns),
+                            None, d0, wenv0, a) for p, ns in by_pkg.items()]
+    finally:
+        worktree.unlock_worktree(base_lock)
+    base_out = "".join(o for o, _ in outs)
+    base_timed_out = any(t for _, t in outs)
+    base_ok = (not base_timed_out and "test result: ok." in base_out and "test result: FAILED" not in base_out
+               and not failing_tests(base_out) and " failed; build" not in base_out)
+    (outdir / "baseline.log").write_text(base_out, encoding="utf-8", errors="replace")
+    excluded = []
+    if not base_ok:
+        failing = failing_tests(base_out) if not a.testpar and not a.cmd else set()
+        if a.allow_baseline_fail and failing and not a.testpar and not a.cmd:
+            excluded = sorted(f"{p}/{t}" for p, t in failing)
+            for p in list(by_pkg):
+                by_pkg[p] = [t for t in by_pkg[p] if (p, t) not in failing]
+                if not by_pkg[p]:
+                    del by_pkg[p]
+            if not by_pkg:
+                print("[mutate] REFUSED: every listed test fails on the unmutated tree:", " ".join(excluded), flush=True)
+                return 2
+            cmd, pkgs = test_cmd(by_pkg), list(by_pkg)
+            print(f"[mutate] WARNING: --allow-baseline-fail: excluding {len(excluded)} test(s) that fail on the unmutated "
+                  f"tree: {' '.join(excluded)} (see {outdir / 'baseline.log'})", flush=True)
+        else:
+            names = " ".join(f"{p}/{t}" for p, t in sorted(failing)) or "(none could be named; see baseline.log)"
+            print(f"[mutate] REFUSED: the unmutated tests fail (no mutant was run). Failing: {names}\n"
+                  f"  Missing goldens are the usual cause: capture them, or rerun with --allow-baseline-fail to exclude "
+                  f"the failing tests. Log: {outdir / 'baseline.log'}", flush=True)
+            if not failing:
+                print(base_out[-1500:], flush=True)
+            return 2
+    print(f"[mutate] baseline ok ({'excluded ' + str(len(excluded)) if excluded else 'all listed tests pass'})", flush=True)
     items = [(idx, f, old, new) for idx, (f, old, new) in enumerate(muts)]
     lock_mu = threading.Lock()
 
@@ -222,8 +304,10 @@ def main(argv):
                     continue
                 v = "STALE-BUILD"
             break
+        if v == "KILLED" and not timed_out and golden_only_failure(out):
+            v = "INVALID"  # every failure is a missing golden: the mutated code never ran
         (outdir / f"m{idx:03d}.log").write_text(out, encoding="utf-8", errors="replace")
-        tail = out[-400:] if v in ("COMPILE-ERROR", "NO-RESULT", "STALE-BUILD") else ""
+        tail = out[-400:] if v in ("COMPILE-ERROR", "NO-RESULT", "STALE-BUILD", "INVALID") else ""
         with lock_mu:
             print(idx, v, label, f"[rebuilt {', '.join(rebuilt) or 'none'}]", flush=True)
         return idx, v, label, rebuilt, tail
@@ -277,6 +361,8 @@ def main(argv):
             head_line += f" ({note})"
         lines.append(head_line + (f"\n    {tail}" if tail else ""))
     summary = f"summary {name}: {counts}{recheck_note} in {time.time() - t0:.0f}s"
+    if excluded:
+        summary += f" [baseline excluded: {' '.join(excluded)}]"
     (outdir / "results.txt").write_text("\n".join(lines + [summary]) + "\n", encoding="utf-8")
     print("--- sorted ---\n" + "\n".join(lines), flush=True)
     print(f"[mutate] report dir: {outdir}", flush=True)
