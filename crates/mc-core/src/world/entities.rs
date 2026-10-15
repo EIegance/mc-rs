@@ -552,11 +552,39 @@ impl World {
                 Entity::Crystal(c) => self.crystal_tick(c),
             }
         }
-        let nan = {
-            let b = e.base();
-            b.x.is_nan() || b.y.is_nan() || b.z.is_nan()
-        };
-        assert!(!nan, "an entity position became NaN: {}", format!("{:?} prev {} {} {} v {} {} {}", std::mem::discriminant(&e), e.base().prev_x, e.base().prev_y, e.base().prev_z, e.base().velocity_x, e.base().velocity_y, e.base().velocity_z));
+        // World.tickEntity: a position that became NaN or infinite goes back to where the tick began, an angle to the last one
+        {
+            let bad = |v: f64| v.is_nan() || v.is_infinite();
+            let b = e.base_mut();
+            if bad(b.x) {
+                b.x = b.prev_x;
+            }
+            if bad(b.y) {
+                b.y = b.prev_y;
+            }
+            if bad(b.z) {
+                b.z = b.prev_z;
+            }
+            match &mut e {
+                Entity::Arrow(a) => {
+                    if bad(a.pitch as f64) {
+                        a.pitch = a.last_pitch;
+                    }
+                    if bad(a.base.yaw as f64) {
+                        a.base.yaw = a.last_yaw;
+                    }
+                }
+                Entity::Thrown(t) => {
+                    if bad(t.pitch as f64) {
+                        t.pitch = t.last_pitch;
+                    }
+                    if bad(t.base.yaw as f64) {
+                        t.base.yaw = t.last_yaw;
+                    }
+                }
+                _ => {}
+            }
+        }
         let b = e.base_mut();
         let (cx, cy, cz) = (floor_d(b.x / 16.0), floor_d(b.y / 16.0), floor_d(b.z / 16.0));
         if !b.in_chunk || b.chunk_x != cx || b.chunk_y != cy || b.chunk_z != cz {
