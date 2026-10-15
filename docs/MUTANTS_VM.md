@@ -2,6 +2,50 @@
 
 Run on an Ubuntu VM on Oracle Cloud (20 vCPU, 47 GB) with `mutate.py ... -n 4 --recheck`. Captures ran with `oracle.py -j 6`. Every capture exited 0 (`oracle.py` runs each suite twice and checks for determinism). Killed and survived counts are the final results after the recheck pass; `SKIP` is `mutate.py`'s own label and is not counted in killed or survived. No run reported a flaky mutant (`0 FLAKY` on every report). The mutant files are the committed `tests/mutants/`; the test mapping is from each slice's commit and DECISIONS entry. Reports are on the VM under `~/mcwt/reports/<name>-<timestamp>/` (not copied; they stay on the VM).
 
+## Validity correction (read first)
+
+The kill counts below are **not all valid**. `mutate.py` counts a mutant as KILLED when any test fails, and it does not check the unmutated baseline. On the VM most oracle goldens were never captured, so many tests panic with `cannot read golden file` even on the unmutated tree. Those panics were counted as kills.
+
+Baseline (unmutated, `cargo test --release --no-fail-fast -p mc-server`, all 169 test binaries): 60 PASS and 126 FAIL. Of the failing binaries, 150 panics are missing goldens; 6 are real: `oracle_cmds3` (a 1-ulp float mismatch at tick 71, `0.015064835706459008` vs `...006`), `oracle_ridelogin`, `oracle_protect`, `oracle_mobnamed`, `oracle_farmland`, `oracle_namedkill`, `oracle_adventure`, and `oracle_soak` (below). The D203 pilot tests (bowench, boltmix, thornsmm) pass at baseline, so the D203 result stands.
+
+A kill is treated as **valid** only if some failing test binary in the mutant's log is outside that baseline-failing set. The attribution is from each mutant's log (`--test <binary>` in the cargo error), so it is a best effort:
+
+| Report | Killed | Valid kill | Tainted |
+|---|---|---|---|
+| D183_pvp | 8 | 8 | 0 |
+| D183_pvp2 | 5 | 5 | 0 |
+| D184 | 16 | 16 | 0 |
+| D186_caveegg | 1 | 1 | 0 |
+| D187 | 10 | 10 | 0 |
+| D193 | 47 | **0** | 47 |
+| D194 (first run) | 12 | 12 | 0 |
+| D194 (full tests) | 17 | 17 | 0 |
+| D195 | 10 | 10 | 0 |
+| D196 | 28 | 13 | 15 |
+| D197 | 38 | **0** | 38 |
+| D199 | 1 | **0** | 1 |
+| D200 | 24 | 24 | 0 |
+| D201 | 6 | 6 | 0 |
+| D203 (pilot) | 41 | 41 | 0 |
+| D204 (first run) | 1 | 1 | 0 |
+| D204 (full tests) | 6 | 6 | 0 |
+| D208 (first run) | 3 | 3 | 0 |
+| D208 (full tests) | 28 | **3** | 25 |
+| D210 | 14 | 14 | 0 |
+| D217 | 15 | 15 | 0 |
+
+So the earlier D208, D193, D197 and D199 numbers are wrong: the "28 killed, 0 survived" D208 rerun is 3 valid kills and 25 tainted. D196 is 13 valid of 28. D193, D197 and D199 have no valid kills at all. Their survivor lists are also unreliable, because a tainted kill hides a survivor from the real test. These slices need a rerun after the golden set is complete (or with the failing binaries removed from `--test`).
+
+## Oracle VM soaks
+
+- `worldsoak` captured (5.8 GB gzip golden, deterministic). `worldstormsoak` captured (64 MB, deterministic).
+- `SOAK_TICKS=300000 cargo test --release -p mc-server --test oracle_soak`: **FAILED** at tick 32720, after 39 s. Entity 28507 field 0 (x): `270.50020339556727` (ours) vs `270.4821451179007` (oracle). A real divergence, reported for the porter, not fixed here. Not yet rerun to confirm it is deterministic.
+- `oracle_stormsoak`: PASS (7 s).
+- `testpar --profile checked -k oracle_ -p mc-server`: 47 passed, 156 failed. The unmutated release baseline also fails cmds3 with the same 1-ulp mismatch, so it is not checked-only. The 156 failures were not classified; most are expected to be missing goldens (the release baseline has 126 failing binaries).
+- The checked profile is limited to `-p mc-server`: `mc-core` fails to link its `zbench` example on Linux (`-lkernel32`, a Windows-only link), so the `mc-core` oracle tests did not run here.
+- The VM needed `libasound2-dev` and `pkg-config` (the client crate's ALSA dependency).
+
+
 ## Summary
 
 | Mutant file | Killed | Survived | Skip | Wall (s) | Report |
