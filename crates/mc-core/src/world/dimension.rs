@@ -183,6 +183,10 @@ impl World {
     /// goes over (its dimension is the destination at once), the caller's flags it removed and ends its tick; the
     /// transfer follows ([`World::pending_transfers`]).
     pub(super) fn queue_dimension_change(&mut self, e: Entity) {
+        // (`Entity.changeDimension` does nothing for an entity that is already removed)
+        if e.base().removed {
+            return;
+        }
         let to = if self.dimension == -1 { 0 } else { -1 };
         let mut e = e;
         e.base_mut().dimension = to;
@@ -193,6 +197,10 @@ impl World {
     /// overworld or the Nether, the overworld from the End. The object as it is now goes over (its dimension is the destination
     /// at once); the caller flags it removed and ends its tick (what is left of the tick in the destination is not run).
     pub(super) fn queue_end_portal_change(&mut self, e: Entity) {
+        // (`Entity.changeDimension` does nothing for an entity that is already removed: a second touch in the same tick)
+        if e.base().removed {
+            return;
+        }
         let to = if self.dimension == 1 { 0 } else { 1 };
         let mut e = e;
         e.base_mut().dimension = to;
