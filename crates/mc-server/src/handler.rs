@@ -318,10 +318,13 @@ impl Net {
             self.handler_teleport(world, idx, tx, ty, tz, nyaw, npitch);
             return;
         }
-        let supported = with_player(world, eid, |w, p| {
-            let b = p.base.shape.grown(g, g, g).expanded(0.0, -0.55, 0.0);
-            p.abilities.creative_mode || w.contains_non_air(&b)
-        });
+        // NetServerHandler: `!isFlightAllowed() && !abilities.allowFlying && !checkBlockCollision(box)`
+        let allow_flight = self.allow_flight;
+        let supported = allow_flight
+            || with_player(world, eid, |w, p| {
+                let b = p.base.shape.grown(g, g, g).expanded(0.0, -0.55, 0.0);
+                p.abilities.allow_flying || p.abilities.creative_mode || w.contains_non_air(&b)
+            });
         if supported {
             self.players[idx].floating_time = 0;
         } else if dy >= -0.03125 {

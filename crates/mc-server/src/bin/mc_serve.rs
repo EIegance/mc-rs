@@ -169,6 +169,58 @@ fn main() {
     let mut files = PathBuf::from(".");
     let mut jar: Option<PathBuf> = None;
     let mut ops: Vec<String> = Vec::new();
+    let mut allow_flight = false;
+    let mut pvp = true;
+    let mut difficulty: Option<i32> = None;
+    // server.properties in the --files dir (vanilla's PropertyManager): read first, so command-line options still win.
+    // The dir has to be known first, so it is picked out of the arguments ahead of the main loop.
+    {
+        let argv: Vec<String> = std::env::args().collect();
+        if let Some(i) = argv.iter().position(|a| a == "--files") {
+            files = PathBuf::from(&argv[i + 1]);
+        }
+        let path = files.join("server.properties");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+                    let Some((k, v)) = line.split_once('=') else { continue };
+                    let (k, v) = (k.trim(), v.trim());
+                    match k {
+                        "server-port" => port = v.parse().unwrap_or(port),
+                        "server-ip" if !v.is_empty() => host = v.to_string(),
+                        "max-players" => max = v.parse().unwrap_or(max),
+                        "view-distance" => view = v.parse().unwrap_or(view),
+                        "spawn-protection" => spawn_protection = v.parse().unwrap_or(spawn_protection),
+                        "motd" => motd = v.to_string(),
+                        "spawn-monsters" => monsters = v == "true",
+                        "level-seed" if !v.is_empty() => seed = v.parse().unwrap_or(seed),
+                        "allow-flight" => allow_flight = v == "true",
+                        "pvp" => pvp = v == "true",
+                        "difficulty" => difficulty = v.parse().ok(),
+                        _ => {}
+                    }
+                }
+                eprintln!("Loaded {}", path.display());
+            }
+            Err(_) => {
+                let _ = std::fs::create_dir_all(&files);
+                let _ = std::fs::write(&path, format!("#Minecraft server properties (mc_serve reads these keys; command-line options override)
+server-ip=
+server-port={port}
+max-players={max}
+view-distance={view}
+spawn-protection={spawn_protection}
+motd={motd}
+spawn-monsters={monsters}
+level-seed=
+allow-flight=false
+pvp=true
+difficulty=1
+"));
+                eprintln!("Wrote a default {}", path.display());
+            }
+        }
+    }
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().expect("a value after the option");
@@ -185,6 +237,7 @@ fn main() {
             "--files" => files = PathBuf::from(v()),
             "--jar" => jar = Some(PathBuf::from(v())),
             "--op" => ops.push(v()),
+            "--allow-flight" => allow_flight = true,
             other => panic!("unknown option {other}"),
         }
     }
@@ -273,6 +326,11 @@ fn main() {
     server.track_existing_entities();
     server.net().player_dir = Some(dir.join("players"));
     server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);
+    server.net().allow_flight = allow_flight;
+    server.world.pvp = pvp;
+    if let Some(d) = difficulty {
+        server.world.difficulty = d;
+    }
     // the commands: the operators / ban lists / white list files, the level's default game mode, the English text of the console
     {
         let net = server.net();

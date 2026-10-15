@@ -155,6 +155,8 @@ pub struct Net {
     pub spawn_protection: i32,
     /// `ServerPlayNetworkHandler.random` (static, unseeded in vanilla).
     pub keepalive_random: JavaRandom,
+    /// server.properties `allow-flight` (`MinecraftServer.isFlightAllowed`, false by default).
+    pub allow_flight: bool,
     ping_update_time: i32,
     /// Keep the bytes of packets up to this length in the log.
     pub keep_bytes_up_to: usize,
@@ -258,6 +260,7 @@ impl Net {
             max_players,
             spawn_protection,
             keepalive_random: JavaRandom::new(0),
+            allow_flight: false,
             ping_update_time: 0,
             keep_bytes_up_to: 300,
             net_mode: false,
