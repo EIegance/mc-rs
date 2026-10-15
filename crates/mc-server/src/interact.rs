@@ -746,7 +746,10 @@ impl Net {
             }
             updates = true;
         } else {
-            panic!("the build-too-high message is not ported");
+            // the top face of a block at the height limit (y = 255; `getWorldHeight()` is 256): "build.tooHigh", in red
+            let json = crate::chat::translatable("build.tooHigh", Some("red"), &["256"]);
+            self.send(idx, tick, &mc_net::packets_gen::ChatMessage { message: mc_net::JString::from(json.as_str()), system: true });
+            updates = true;
         }
         if updates {
             let pkt = block_update(world, x, y, z);

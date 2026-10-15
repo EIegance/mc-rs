@@ -28,7 +28,20 @@ pub(super) struct MoveResult {
     pub dz: f64,
 }
 
+/// How many entries [`World::entity_add_log`] keeps.
+const ENTITY_ADD_LOG_CAP: usize = 1 << 16;
+
 impl World {
+    /// Appends to [`World::entity_add_log`] (a debugging aid for the tests). A server runs with `log_changes` on for its
+    /// whole life and nothing there drains the log, so it keeps the newest entries: when [`ENTITY_ADD_LOG_CAP`] are
+    /// held, the oldest half goes.
+    pub(super) fn log_entity_added(&mut self, network_id: i32, kind: &'static str) {
+        if self.entity_add_log.len() >= ENTITY_ADD_LOG_CAP {
+            self.entity_add_log.drain(..ENTITY_ADD_LOG_CAP / 2);
+        }
+        self.entity_add_log.push((network_id, kind));
+    }
+
     /// The entities in `World.entities` order.
     pub fn entities(&self) -> impl Iterator<Item = &Entity> {
         self.entity_order.iter().map(|id| &self.entity_map[id])
@@ -84,15 +97,26 @@ impl World {
         if self.entity_events.is_empty() {
             return;
         }
-        if let Some(mut h) = self.hooks.take() {
-            while !self.entity_events.is_empty() {
-                let ev = self.entity_events.remove(0);
-                let swapped = self.begin_entity_event(ev);
-                h.entity_event(self, ev);
-                self.end_entity_event(swapped);
-                self.after_entity_event(ev);
+        self.with_hooks(|h, w| {
+            while !w.entity_events.is_empty() {
+                let ev = w.entity_events.remove(0);
+                let swapped = w.begin_entity_event(ev);
+                h.entity_event(w, ev);
+                w.end_entity_event(swapped);
+                w.after_entity_event(ev);
             }
-            self.hooks = Some(h);
+        });
+    }
+
+    /// Runs `f` with the server's hooks taken out of the world (`None` when the world has none). The hooks go back even when `f`
+    /// panics (the panic goes on): a server that contains a panic (`catch_unwind`) still has its state afterwards.
+    pub fn with_hooks<R>(&mut self, f: impl FnOnce(&mut dyn ServerHooks, &mut World) -> R) -> Option<R> {
+        let mut h = self.hooks.take()?;
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut *h, self)));
+        self.hooks = Some(h);
+        match r {
+            Ok(r) => Some(r),
+            Err(e) => std::panic::resume_unwind(e),
         }
     }
 
@@ -280,7 +304,7 @@ impl World {
                 Entity::Boat(_) => "Boat",
                 Entity::Hanging(_) => "Hanging",
             };
-            self.entity_add_log.push((e.base().network_id, kind));
+            self.log_entity_added(e.base().network_id, kind);
         }
         self.entity_order.push(id);
         self.entity_map.insert(id, e);
@@ -365,7 +389,7 @@ impl World {
         let id = e.base().id;
         let unpinned = matches!(&e, Entity::Item(it) if it.base.velocity_y == 0.2f32 as f64);
         if self.log_changes {
-            self.entity_add_log.push((e.base().network_id, "loaded"));
+            self.log_entity_added(e.base().network_id, "loaded");
         }
         self.entity_order.push(id);
         self.entity_map.insert(id, e);
@@ -707,10 +731,7 @@ impl World {
         if let Some(f) = player_tick {
             f(self, p);
         } else {
-            if let Some(mut h) = self.hooks.take() {
-                h.player_tick(self, p);
-                self.hooks = Some(h);
-            }
+            self.with_hooks(|h, w| h.player_tick(w, p));
             self.flush_entity_events();
         }
     }
@@ -1728,3 +1749,26 @@ const DEFAULT_COLLISION: [i32; 75] = [
     58, 61, 62, 73, 74, 79, 80, 82, 84, 86, 87, 89, 91, 93, 94, 95, 97, 98, 99, 100, 103, 110, 112, 116, 121, 122, 123,
     124, 129, 130, 133, 137, 138, 140, 149, 150, 152, 153, 155, 158, 159, 170, 172, 173,
 ];
+
+#[cfg(test)]
+mod add_log_tests {
+    use super::*;
+
+    #[test]
+    fn the_entity_add_log_is_bounded_and_keeps_the_newest() {
+        let mut w = World::new(true);
+        for i in 0..(3 * ENTITY_ADD_LOG_CAP as i32) {
+            w.log_entity_added(i, "Item");
+            assert!(w.entity_add_log.len() <= ENTITY_ADD_LOG_CAP);
+        }
+        assert_eq!(w.entity_add_log.last().map(|e| e.0), Some(3 * ENTITY_ADD_LOG_CAP as i32 - 1));
+        // in order, without gaps
+        assert!(w.entity_add_log.windows(2).all(|p| p[1].0 == p[0].0 + 1));
+        // a short run keeps everything
+        let mut w = World::new(true);
+        for i in 0..100 {
+            w.log_entity_added(i, "Item");
+        }
+        assert_eq!(w.entity_add_log.len(), 100);
+    }
+}

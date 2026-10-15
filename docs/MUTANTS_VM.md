@@ -426,3 +426,98 @@ D210 (5): 11 hook update state meta; 16 sleeping eye offset; 17 shooter y eye of
 D184 (16): 0 painting motive fallback; 1 spawn-egg assert on bat; 7 leash UUID tag fallback; 8 bat base/living split; 11 block class match for cake / unsupported; 12 mob_living_mut return; 13 lay-egg cooldown decrement; 14, 15 chest/fence box shape; 17 `t = 0.1875` plate height; 18 meta stage shift; 19 box for block 151; 25 persistent flag; 27 attacker bypass-armour condition; 28 rider/vehicle attacker check; 32 Zombie/ZombiePigman match.
 
 Skipped mutants are mutate.py's own label (no mapping or compile skip) and are not counted above.
+
+## D227-D240 backlog (Oracle VM, 2026-10-15)
+
+Mutants: `tests/mutants/D2NN_<name>.py` (mutgen, `--max 40`, restricted to the slice's crates; hand-written mutants appended where mutgen found few mutable lines, marked in the file). Goldens missing on the VM were captured first (`remote.py capture`). Kills = `FAILED` only.
+
+| D | Rev | Tests (`--test`) | Killed / total | Report |
+|---|---|---|---|---|
+| D228 | 47cca27 | mc-server oracle_anvil2, anvilmobs, book, enddragonmobs, endtransfer, nethertransfer3, overopen | 20 / 40 | `D228_crashsweep-20261015-180711` |
+| D229 | 9f0989c | mc-core chest_rows, client_world_missing, portal_pending; mc-server end_void_death | 4 / 7 | `D229_playtest2-20261015-181528` |
+| D230 | ec97763 | mc-server oracle_cartdet, cartdisp, cartfur, carthop, cartmenu, carttnt, carttnt2, carttnt3 | 26 / 40 | `D230_cartvariants-20261015-182103` |
+| D233 | 5e4a5e6 | mc-server oracle_creativeportal, creativevoid, endportalfly, liquidmix, portalobs, tpfar | 1 / 9 | `D233_fidelity-20261015-182702` |
+| D234 | c2b070d | mc-core oracle_population; mc-server oracle_slimewater | 0 / 7 | `D234_slimewater-20261015-183241` |
+| D238 | dce7827 | mc-server oracle_dragonskull, oracle_endcreative | 24 / 40 | `D238_dragonend-20261015-183523` |
+| D239 | 4c21cb4 | mc-core oracle_ticks (existing; the slice added no test) | 12 / 38 (2 did not compile) | `D239_pendingticks-20261015-184328` |
+| D240 | aeec7ca | mc-jvm oracle_java_math, oracle_strict_trig | 2 / 25 | `D240_javamath-20261015-184921` |
+
+Not run:
+- D227 = D229 (same content; c36db6e is the feature commit). D237 = D239 (4c21cb4, renumbered).
+- D238 is the renumbered D236 End-portal slice (dce7827). D236 proper is 642b674 (perf round 6): no test added, not run.
+- D231 (bebb061) and D232 (f52101d): client-only, no Rust test added. D235: no commit carries its feature (54425dd is docs; dc2e9c7 merges main into the slice). Not run.
+
+### D228 survivors (20)
+- lang_names.rs:173, 177, 189, 194, 199, 204, 209, 218, 223, 228, 233, 238, 243 - id => name table entry shifted by one - name lookup not reached by the scenarios (display names not compared).
+- world/anvil.rs:87 - `living_take_damage_from` argument changed - damage path for that mob kind not reached.
+- world/anvil.rs:94 - `entity_map.insert(id, Minecart)` deleted - weak: entity state is masked in the golden for this scenario.
+- world/dimension.rs:209 - target dimension `if dimension == 1 {0} else {1}` swapped - only one transfer direction is checked. Worrying.
+- world/explosion.rs:68 - `_ => hurt = true` to `false` - branch not reached.
+- mc-server/dimension.rs:247 - `place_at(..., 0.0)` to `0.1` - weak: placed rotation not compared.
+- mc-server/dimension.rs:259 - assert `health > 0.0` to `> 0.1` - assert boundary not reached.
+- mc-server/dimension.rs:273 - `old.place_at(100.0, ...)` deleted - weak: old entity position not compared after transfer.
+
+### D229 survivors (3 of 7)
+- world.rs (empty_for_missing check) `&&` to `||` - branch not reached: the missing-chunk biome path is client-only and no test enters it.
+- world.rs `(id & 0xFF) as u8` to `0x7F` - likely equivalent for the biome ids the source produces (< 128).
+- world.rs `let b = biome_from_source(...)` with z replaced by x - client biome path only, not reached.
+
+### D230 survivors (14)
+- entity_nbt.rs:698 - MinecartChest id 1 to 2 - name mapping not observed.
+- world/hoppers.rs:417 - chest-half ids `54 || 146` to `!=` - double-chest branch not reached by the cart scenarios.
+- world/hoppers.rs:429 - matches! filter on carts - equivalent unless two carts share a chest.
+- world/lightning.rs:274 - `minecart_take_damage_src` deleted - no lightning strike on a cart in the scenarios.
+- world/redstone.rs:1083 - `& 8 > 0` to `>= 0` (always true) - branch with metadata bit 8 clear not reached. Worrying.
+- world/vehicles.rs:528 - cart fire/explosion damage 1.0 to 1.1 - damage value not compared on this path.
+- world/vehicles.rs:699 - drag threshold `1e-4` to `1e-5` - boundary not sampled.
+- world/vehicles.rs:706 - z drag 0.8 to 0.9 - z-axis drag not exercised.
+- world/vehicles.rs:858 - threshold 0.01 to 0.02 - boundary not sampled.
+- world/vehicles.rs:881 - `&&` to `||` in the push check - branch not reached.
+- world/vehicles.rs:887 - else arm `push_z = 0.0` to `0.1` - else arm not reached.
+- world/vehicles.rs:946 - `true` to `false` - constant on a path no scenario takes.
+- world/vehicles.rs:1022 - `rider_remount` deleted - no remount with an attacker in the scenarios.
+- world/vehicles.rs:1090 - `speed >= 0.01` to `> 0.01` - boundary not sampled.
+
+### D233 survivors (8 of 9)
+- world/walk.rs:226, 236 - `sync_abilities(p)` call deleted - weak: the ability-sync log is not compared by any oracle.
+- world/walk.rs:242 - `len() < 64` to `<= 64` and to `< 65` - cap never reached in the scenarios.
+- world/walk.rs:243 and the hand-written push flying to allow_flying - weak: log not compared.
+- mc-server/handler.rs:489 - packet 202 `p.flying && allow_flying` to `||` - the case flying true with allow_flying false is not sent by any test. Worrying.
+
+### D234 survivors (7 of 7, 0 killed)
+- world/projectiles.rs:633 - crit particle log `&&` to `||`; projectiles.rs:667 - bubble 0.25 to 0.26 - client particle log, off on the server (`log_client_particles` false), never reached.
+- world/projectiles.rs (hand-written, crit particle `pos` k/4 to k/2) - same client-only path.
+- world/mobs.rs (squid_mob_tick_on `multiplayer` true to false) - the client squid path is never called by a server test. Worrying: no test reaches this slice's client logic.
+- world/mobs.rs (velocity_x and velocity_z from target_x / target_z to target_y) - the `multiplayer` branch is client-only; not reached.
+
+### D238 survivors (16)
+- entity_nbt.rs:1270 - dragon-kind guard in the NBT load - branch not reached by the two tests.
+- entity_nbt.rs:1271, 1272 - `entity_randoms` / `next_network_id` += 7 to 8 - the counters are not observed after the load.
+- world/dragon.rs:392, 411 - LEFT_WING / HEAD `dragon_part_tick` deleted - part state not compared (weak).
+- world/dragon.rs:445 - hit box `grown(-0.1)` to `-0.2` - no arrow hit on that box in the scenarios.
+- world/dragon.rs:447 - void check `>= -64.0` to `> -64.0` and to `>= -64.1` - boundary not hit (no part at or below -64).
+- world/dragon.rs:448, 461 - fire tick `> 0` to `> 1` and `< ticks` to `<=` - fire-tick boundaries not reached.
+- world/dragon.rs:450 - other-source hit 1.0 to 1.1 - damage value not compared.
+- world/nether_mobs.rs:299 - fireball size `0.3125` to `0.3126` (with kind guard) - size not part of the golden (weak).
+- world/nether_mobs.rs:447 - dragon-part self-hit guard - branch not reached.
+- world/nether_mobs.rs:458 - `in_air_ticks < 25` to `<= 25` - boundary not hit.
+- world/wither.rs:435 - attacker fields in the Player damage tuple - weak: attacker not compared.
+- world/wither.rs:437 - PathMob damage kind and 8.0 - branch not reached (wither hitting a path mob).
+
+### D239 survivors (26 of 38 valid)
+- feature.rs:63 - `dx2 < 1.0` to `<=` - boundary not sampled.
+- world/storage.rs:227 - `v.extend(chunk_list(...))` deleted - save / chunk-list path not compared by oracle_ticks. Worrying.
+- pending_ticks.rs:343 - per-chunk bucket key `>> 4` to `>> 5` - a wrong bucket key survives: the per-chunk lookup is not checked. Worrying.
+- pending_ticks.rs:65, 108, 234, 245, 262, 268 - comparator tie, `len == 1`, the NONE assert, the counter, the partition point, the priority bound - branches not reached by oracle_ticks.
+- pending_ticks.rs:311, 351 - `free.push` and `b.remove(&o)` deleted - handle reuse and stale entries not observable in the output (weak or equivalent).
+- pending_ticks.rs:370-513 (15 mutants) - inside the file's own `#[cfg(test)]` model test. oracle_ticks does not run them, so they survive by construction; they need the lib unit tests (`--lib pending_ticks`) to be classified.
+- Compile errors (not counted): 2.
+
+### D240 survivors (23 of 25)
+- mc-core call sites (nether.rs:82, tree.rs:623-624, world/client_mobs.rs:403, world/dragon.rs:276, world/mining.rs:1663, 1665 (x2 each), world/mobs.rs:3650-3651, world/pistons.rs:126, world/the_end.rs:276-277, world/vehicles.rs:101-102) - 17 mutants - the mc-jvm tests never call these; they need an mc-core oracle test (e.g. oracle_ticks, oracle_population) to be caught. Worrying: the whole java_math use-site surface is unverified.
+- mc-jvm/src/java_math.rs:31, 50 - `out = 0.0` to `0.1` - likely equivalent (the asm overwrites `out`).
+- java_math.rs:72, 83 - `abs() < FRAC_PI_4` to `<=` - boundary x == pi/4 not sampled.
+- java_math.rs:126 (frem) and 143 (drem) - NaN bit pattern for a -inf divisor, `==` to `!=` - the NaN payload is not compared. Weak.
+- Note: the VM is Linux, so only the x87 branch runs; the Windows fdlibm branch is not covered by this run.
+
+Hand-written mutants in these files (not mutgen): D229 (6), D233 (4), D234 (5).

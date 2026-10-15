@@ -1,0 +1,342 @@
+//! What `DedicatedServer.init()` reads from `server.properties`, in its order, with its parsing: the seed
+//! (`DedicatedServer.java:152-165`), the build height, the world type, the difficulty clamp. A property whose non-default value
+//! changes behaviour the port does not have is listed by [`DedicatedSettings::unsupported`]; the binary then refuses to start
+//! and says which line to change (nothing is silently ignored).
+
+use crate::properties::{java_parse_long, ServerProperties};
+use mc_jvm::JString;
+
+/// `Long.parseLong(level-seed)`, else its `String.hashCode()`; an empty seed (and the number 0) is the random `random()`.
+pub fn level_seed(prop: &str, random: impl FnOnce() -> i64) -> i64 {
+    let mut seed = random();
+    if !prop.is_empty() {
+        match java_parse_long(prop) {
+            Some(v) => {
+                if v != 0 {
+                    seed = v;
+                }
+            }
+            None => seed = JString::from(prop).hash_code() as i64,
+        }
+    }
+    seed
+}
+
+/// `setWorldHeight((h + 8) / 16 * 16)` then `clamp(.., 64, 256)`.
+pub fn build_height(prop: i32) -> i32 {
+    ((prop.wrapping_add(8)) / 16).wrapping_mul(16).clamp(64, 256)
+}
+
+/// `new Random().nextLong()` for a JVM that has just started: `seedUniquifier() ^ System.nanoTime()` seeds it
+/// (`seedUniquifier` starts at 8682522807148012 and is multiplied by 181783497276652981 per `new Random()`).
+pub fn unseeded_random_long(nano_time: i64) -> i64 {
+    static UNIQUIFIER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(8_682_522_807_148_012);
+    let mut cur = UNIQUIFIER.load(std::sync::atomic::Ordering::Relaxed);
+    let next = loop {
+        let next = cur.wrapping_mul(181_783_497_276_652_981);
+        match UNIQUIFIER.compare_exchange(cur, next, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed) {
+            Ok(_) => break next,
+            Err(c) => cur = c,
+        }
+    };
+    mc_jvm::JavaRandom::new(next ^ nano_time).next_long()
+}
+
+/// `WorldGeneratorType.byKey(level-type)`: the key, ignoring case; an unknown one is "default".
+pub fn world_type_key(prop: &str) -> &'static str {
+    match prop.to_ascii_lowercase().as_str() {
+        "default" => "default",
+        "flat" => "flat",
+        "largebiomes" => "largeBiomes",
+        "default_1_1" => "default_1_1",
+        _ => "default",
+    }
+}
+
+/// The properties `DedicatedServer.init()` and the managers it makes read, as `init()` reads them.
+#[derive(Clone, Debug)]
+pub struct DedicatedSettings {
+    pub online_mode: bool,
+    pub server_ip: String,
+    pub spawn_animals: bool,
+    pub spawn_npcs: bool,
+    pub pvp: bool,
+    pub allow_flight: bool,
+    pub texture_pack: String,
+    pub motd: String,
+    pub force_gamemode: bool,
+    pub player_idle_timeout: i32,
+    pub difficulty: i32,
+    pub generate_structures: bool,
+    pub gamemode: i32,
+    /// None when the command line gave the port (`getServerPort() >= 0`: the property is not read).
+    pub server_port: Option<i32>,
+    pub view_distance: i32,
+    pub max_players: i32,
+    pub white_list: bool,
+    /// None when the command line named the world.
+    pub level_name: Option<String>,
+    pub level_seed: String,
+    pub level_type: String,
+    pub generator_settings: String,
+    pub max_build_height: i32,
+    pub enable_query: bool,
+    pub enable_rcon: bool,
+    pub spawn_monsters: bool,
+    /// Read when the world has no level.dat yet (`loadWorld`: `isHardcore()` for the new world's settings).
+    pub hardcore: Option<bool>,
+    pub snooper_enabled: bool,
+    pub allow_nether: bool,
+    pub spawn_protection: i32,
+    pub op_permission_level: i32,
+    pub enable_command_block: bool,
+}
+
+/// What the command line decides before the properties are read.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CommandLine {
+    pub port_given: bool,
+    pub world_given: bool,
+}
+
+impl DedicatedSettings {
+    /// The reads of `init()`, in order, each adding a missing property to the file (see [`ServerProperties`]). `default_level_name`
+    /// is what a missing `level-name` becomes (vanilla: "world"); `default_online_mode` what a missing `online-mode` becomes
+    /// (vanilla: true; this server has offline accounts only).
+    ///
+    /// `world_exists(level_name)` says whether the world (`--world`'s, else the `level-name` just read) has a level.dat: if not,
+    /// `loadWorld` reads `hardcore` for the new world's settings.
+    pub fn read(
+        p: &mut ServerProperties,
+        cl: CommandLine,
+        default_level_name: &str,
+        default_online_mode: bool,
+        world_exists: impl FnOnce(Option<&str>) -> bool,
+    ) -> Self {
+        let online_mode = p.get_bool("online-mode", default_online_mode);
+        let server_ip = p.get_string("server-ip", "");
+        let spawn_animals = p.get_bool("spawn-animals", true);
+        let spawn_npcs = p.get_bool("spawn-npcs", true);
+        let pvp = p.get_bool("pvp", true);
+        let allow_flight = p.get_bool("allow-flight", false);
+        let texture_pack = p.get_string("texture-pack", "");
+        let motd = p.get_string("motd", "A Minecraft Server");
+        let force_gamemode = p.get_bool("force-gamemode", false);
+        let player_idle_timeout = p.get_int("player-idle-timeout", 0);
+        // (the three reads of the original: below 0 and above 3 are written back clamped)
+        let mut difficulty = p.get_int("difficulty", 1);
+        if difficulty < 0 {
+            p.set("difficulty", 0);
+        } else if p.get_int("difficulty", 1) > 3 {
+            p.set("difficulty", 3);
+        }
+        difficulty = p.get_int("difficulty", 1);
+        let generate_structures = p.get_bool("generate-structures", true);
+        let gamemode = p.get_int("gamemode", 0);
+        let server_port = if cl.port_given { None } else { Some(p.get_int("server-port", 25565)) };
+        let view_distance = p.get_int("view-distance", 10);
+        let max_players = p.get_int("max-players", 20);
+        let white_list = p.get_bool("white-list", false);
+        let level_name = if cl.world_given { None } else { Some(p.get_string("level-name", default_level_name)) };
+        let level_seed = p.get_string("level-seed", "");
+        let level_type = p.get_string("level-type", "DEFAULT");
+        let generator_settings = p.get_string("generator-settings", "");
+        let mut max_build_height = p.get_int("max-build-height", 256);
+        max_build_height = build_height(max_build_height);
+        p.set("max-build-height", max_build_height);
+        let enable_query = p.get_bool("enable-query", false);
+        let enable_rcon = p.get_bool("enable-rcon", false);
+        // loadWorld: a new world reads `hardcore`; setDifficulty reads `spawn-monsters`
+        let hardcore = if world_exists(level_name.as_deref()) { None } else { Some(p.get_bool("hardcore", false)) };
+        let spawn_monsters = p.get_bool("spawn-monsters", true);
+        // what the server reads later, while it runs
+        let snooper_enabled = p.get_bool("snooper-enabled", true);
+        let allow_nether = p.get_bool("allow-nether", true);
+        let spawn_protection = p.get_int("spawn-protection", 16);
+        let op_permission_level = p.get_int("op-permission-level", 4);
+        let enable_command_block = p.get_bool("enable-command-block", false);
+        p.save();
+        Self {
+            online_mode,
+            server_ip,
+            spawn_animals,
+            spawn_npcs,
+            pvp,
+            allow_flight,
+            texture_pack,
+            motd,
+            force_gamemode,
+            player_idle_timeout,
+            difficulty,
+            generate_structures,
+            gamemode,
+            server_port,
+            view_distance,
+            max_players,
+            white_list,
+            level_name,
+            level_seed,
+            level_type,
+            generator_settings,
+            max_build_height,
+            enable_query,
+            enable_rcon,
+            spawn_monsters,
+            hardcore,
+            snooper_enabled,
+            allow_nether,
+            spawn_protection,
+            op_permission_level,
+            enable_command_block,
+        }
+    }
+
+    /// `WorldSettings.getGameModeById(gamemode)`: 0 survival, 1 creative, 2 adventure, -1 "not set"; anything else survival.
+    pub fn game_mode_id(&self) -> i32 {
+        if (-1..=2).contains(&self.gamemode) {
+            self.gamemode
+        } else {
+            0
+        }
+    }
+
+    /// The settings whose value this server cannot honour, each as a line for the start-up message.
+    pub fn unsupported(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        let mut no = |key: &str, why: &str| v.push(format!("{key}: {why}"));
+        if !self.spawn_npcs {
+            no("spawn-npcs=false", "removing villagers is not ported");
+        }
+        if !self.texture_pack.is_empty() {
+            no("texture-pack", "offering a resource pack (MC|TPack) is not ported; leave it empty");
+        }
+        if self.force_gamemode {
+            no("force-gamemode=true", "forcing the game mode at login is not ported");
+        }
+        if self.player_idle_timeout != 0 {
+            no("player-idle-timeout", "kicking idle players is not ported; use 0");
+        }
+        if self.enable_query {
+            no("enable-query=true", "the query listener is not ported");
+        }
+        if self.enable_rcon {
+            no("enable-rcon=true", "remote console is not ported");
+        }
+        if !self.allow_nether {
+            no("allow-nether=false", "a world without portals to the Nether is not ported");
+        }
+        if self.enable_command_block {
+            no("enable-command-block=true", "command blocks are not ported");
+        }
+        if self.max_build_height != 256 {
+            no("max-build-height", &format!("{} is not ported (only 256)", self.max_build_height));
+        }
+        if self.hardcore == Some(true) {
+            no("hardcore=true", "creating a hardcore world is not ported");
+        }
+        if world_type_key(&self.level_type) == "flat" {
+            no("level-type=FLAT", "the superflat generator is not ported");
+        }
+        if self.game_mode_id() == -1 {
+            no("gamemode=-1", "the \"not set\" game mode is not ported");
+        }
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_seed_is_read_like_dedicated_server() {
+        let r = || 4242;
+        assert_eq!(level_seed("", r), 4242, "empty: random");
+        assert_eq!(level_seed("0", r), 4242, "0: random");
+        assert_eq!(level_seed("12345", r), 12345);
+        assert_eq!(level_seed("-7", r), -7);
+        assert_eq!(level_seed("+7", r), 7);
+        assert_eq!(level_seed("9223372036854775808", r), "9223372036854775808".chars().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32)) as i64);
+        // a word: String.hashCode() (as an int, widened)
+        assert_eq!(level_seed("glacier", r), 108_181_935, "\"glacier\".hashCode()");
+        assert_eq!(level_seed("Minecraft", r), JString::from("Minecraft").hash_code() as i64);
+        assert_eq!(level_seed(" 5", r), JString::from(" 5").hash_code() as i64, "white space is not a number");
+        assert_eq!(level_seed("1.5", r), JString::from("1.5").hash_code() as i64);
+        // non-ASCII: UTF-16 units
+        assert_eq!(level_seed("caf\u{e9}", r), JString::from("caf\u{e9}").hash_code() as i64);
+    }
+
+    #[test]
+    fn the_unseeded_random_differs_between_calls() {
+        let a = unseeded_random_long(1_000);
+        let b = unseeded_random_long(1_000);
+        assert_ne!(a, b, "seedUniquifier moves on");
+    }
+
+    #[test]
+    fn height_and_world_type() {
+        assert_eq!(build_height(256), 256);
+        assert_eq!(build_height(255), 256);
+        assert_eq!(build_height(247), 240);
+        assert_eq!(build_height(0), 64);
+        assert_eq!(build_height(1000), 256);
+        assert_eq!(build_height(-100), 64);
+        assert_eq!(world_type_key("DEFAULT"), "default");
+        assert_eq!(world_type_key("LargeBiomes"), "largeBiomes");
+        assert_eq!(world_type_key("flat"), "flat");
+        assert_eq!(world_type_key("DEFAULT_1_1"), "default_1_1");
+        assert_eq!(world_type_key("nonsense"), "default");
+    }
+
+    #[test]
+    fn reading_adds_every_default_and_clamps_the_difficulty() {
+        let mut p = ServerProperties::from_text(b"difficulty=9\nmotd=Hi\nlevel-seed=glacier\nmax-players=abc\n").unwrap();
+        let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+        assert_eq!(s.difficulty, 3);
+        assert_eq!(s.motd, "Hi");
+        assert_eq!(s.level_seed, "glacier");
+        assert_eq!(s.max_players, 20, "a bad number is the default");
+        assert_eq!(s.server_port, Some(25565));
+        assert_eq!(s.level_name.as_deref(), Some("world"));
+        assert!(!s.online_mode);
+        assert!(s.unsupported().is_empty());
+        // the file lists what was read, with the values used
+        let text = p.store_text(0);
+        for k in ["online-mode=false", "server-port=25565", "level-name=world", "difficulty=3", "max-players=20", "view-distance=10", "white-list=false", "max-build-height=256", "spawn-protection=16", "op-permission-level=4"] {
+            assert!(text.contains(k), "{k} in\n{text}");
+        }
+    }
+
+    #[test]
+    fn what_the_command_line_names_is_not_read() {
+        let mut p = ServerProperties::in_memory();
+        let s = DedicatedSettings::read(&mut p, CommandLine { port_given: true, world_given: true }, "world", false, |name| {
+            assert_eq!(name, None);
+            true
+        });
+        assert_eq!(s.server_port, None);
+        assert_eq!(s.level_name, None);
+        assert_eq!(s.hardcore, None);
+        assert!(!p.contains("server-port") && !p.contains("level-name") && !p.contains("hardcore"));
+    }
+
+    #[test]
+    fn unported_settings_are_listed() {
+        let mut p = ServerProperties::from_text(
+            b"spawn-npcs=false\ntexture-pack=http://x/y.zip\nforce-gamemode=true\nplayer-idle-timeout=5\nenable-query=true\nenable-rcon=true\nallow-nether=false\nenable-command-block=true\nmax-build-height=128\nhardcore=true\nlevel-type=FLAT\ngamemode=-1\n",
+        )
+        .unwrap();
+        let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |name| {
+            assert_eq!(name, Some("world"));
+            false
+        });
+        assert_eq!(s.unsupported().len(), 12, "{:?}", s.unsupported());
+        // hardcore only matters when the world is created
+        let mut p = ServerProperties::from_text(b"hardcore=true\n").unwrap();
+        let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| true);
+        assert!(s.unsupported().is_empty());
+        // a gamemode id outside 0..2 is survival
+        let mut p = ServerProperties::from_text(b"gamemode=7\n").unwrap();
+        assert_eq!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| true).game_mode_id(), 0);
+    }
+}

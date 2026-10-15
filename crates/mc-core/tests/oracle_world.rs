@@ -56,6 +56,7 @@ fn new_level_dat_matches_oracle() {
             hardcore: false,
             allow_commands: false,
             last_played: 0,
+            size_on_disk: 0,
         };
         let mut root = level.to_nbt();
         let mut d = root.get_compound("Data").unwrap().copy();

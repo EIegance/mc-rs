@@ -11,12 +11,17 @@ use mc_net::{In, Packet};
 /// `&mut World` and the player).
 pub fn with_player<R>(world: &mut World, eid: u64, f: impl FnOnce(&mut World, &mut PlayerEntity) -> R) -> R {
     let mut e = world.entity_map.remove(&eid).expect("the player entity");
-    let r = match &mut e {
+    // (the entity goes back into the map even when `f` panics - the panic goes on: a server that contains a panic of one
+    // connection's handler kicks the player, and its entity has to be where the kick looks for it)
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut e {
         Entity::Player(p) => f(world, p),
         _ => unreachable!("not a player"),
-    };
+    }));
     world.entity_map.insert(eid, e);
-    r
+    match r {
+        Ok(r) => r,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
 }
 
 /// `PlayerMovePacket`: the four movement packets are one class in the original (flags say which parts they carry).
@@ -32,6 +37,11 @@ pub struct MoveIn {
     pub has_pos: bool,
     pub has_angles: bool,
 }
+
+/// The client packet ids `Net::handle_incoming` handles, one per arm of its dispatch `match` (the play state; 255, the
+/// connection closing, is handled by the socket layer). `netio::is_queued` passes exactly these ids to the tick.
+/// 202 (player abilities: `handlePlayerAbilities`) was missing from the socket layer's list, so a live server dropped it.
+pub const HANDLED_IDS: &[u8] = &[0, 3, 7, 10, 11, 12, 13, 14, 15, 16, 18, 19, 27, 101, 102, 106, 107, 108, 130, 202, 203, 204, 205, 250];
 
 impl Net {
     /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)`.
@@ -366,8 +376,16 @@ impl Net {
     }
 
     /// Handles a packet a client sent (id byte first).
+    ///
+    /// The ids this dispatch handles (the arms below) are listed in [`HANDLED_IDS`]; the socket layer
+    /// (`netio::is_queued`) passes exactly those on, so a new arm needs its id there too (the
+    /// `socket_forward` test checks the two agree).
     pub(crate) fn handle_incoming(&mut self, world: &mut World, idx: usize, bytes: &[u8]) {
         let id = bytes[0];
+        if self.test_panic_packet == Some(id) {
+            let eid = self.players[idx].eid;
+            with_player(world, eid, |_w, _p| panic!("crash-safety test: packet {id}"));
+        }
         let mut r = In::new(&bytes[1..]);
         let mv = match id {
             10 => {

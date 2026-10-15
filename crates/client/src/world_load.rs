@@ -222,6 +222,7 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
         hardcore: s.hardcore,
         allow_commands: s.allow_commands,
         last_played: crate::time::now_ms(),
+        size_on_disk: 0,
     };
     std::fs::write(dir.join("level.dat"), level.to_bytes()).map_err(|e| e.to_string())?;
     let (sx, _, sz) = started.spawn;

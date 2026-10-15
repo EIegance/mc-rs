@@ -133,7 +133,7 @@ impl World {
         self.section_add(e.base_mut(), cx, cz);
         let id = e.base().id;
         if self.log_changes {
-            self.entity_add_log.push((e.base().network_id, "Player"));
+            self.log_entity_added(e.base().network_id, "Player");
         }
         self.entity_order.push(id);
         self.entity_map.insert(id, e);

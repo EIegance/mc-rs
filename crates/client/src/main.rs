@@ -35,6 +35,7 @@ mod game;
 mod gui;
 mod hotkeys;
 mod inventory_screen;
+mod item_atlas_table;
 mod item_gui_table;
 mod item_render;
 mod keys;
@@ -105,6 +106,9 @@ pub struct Ctx {
     textures: HashMap<String, Texture>,
     /// The items atlas's compass and clock (D202).
     special: special_sprites::SpecialSprites,
+    /// The stitched blocks (0) and items (1) atlases as textures, built when a held or dropped item first needs them
+    /// (`bind_atlas_sprite`): the coordinates of a sprite are the atlas's own, so the GPU samples exactly as the original's.
+    atlases: [Option<(atlas::Atlas, Texture)>; 2],
     pub timer: timer::TickTimer,
     pub display_width: i32,
     pub display_height: i32,
@@ -149,6 +153,11 @@ impl Ctx {
     /// sprite that is a texture already gets the new frame uploaded.
     pub fn tick_special_sprites(&mut self, world: Option<special_sprites::SpriteWorld>) {
         for name in self.special.tick(world) {
+            if let (Some((a, t)), Some((size, rgba))) = (self.atlases[1].as_ref(), self.special.current(name)) {
+                let s = a.sprite(name);
+                t.bind();
+                unsafe { gl::TexSubImage2D(gl::TEXTURE_2D, 0, s.x, s.y, size, size, gl::RGBA, gl::UNSIGNED_BYTE, rgba.as_ptr() as *const _) };
+            }
             if let (Some(t), Some((size, rgba))) = (self.textures.get(&format!("#sprite/1/{name}")), self.special.current(name)) {
                 t.bind();
                 special_sprites::upload(size, rgba);
@@ -225,6 +234,34 @@ impl Ctx {
             gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, wrap);
             gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, wrap);
         }
+    }
+
+    /// Binds the stitched atlas (0 blocks, 1 items: the compass and the clock at their current frame) and returns the sprite's
+    /// texture coordinates in it as `TextureAtlasSprite.init` makes them: `[uMin, uMax, vMin, vMax]` (`missingno` for a
+    /// missing or unnamed sprite).
+    pub fn bind_atlas_sprite(&mut self, atlas: i32, name: Option<&str>) -> [f32; 4] {
+        let i = usize::from(atlas != 0);
+        if self.atlases[i].is_none() {
+            let a = if i == 0 { atlas::Atlas::stitch(&mut self.res, 16384) } else { atlas::Atlas::stitch_items(&mut self.res, 16384) };
+            let mut img = a.first_frames_image();
+            if i == 1 {
+                for n in ["compass", "clock"] {
+                    if let Some((size, rgba)) = self.special.current(n) {
+                        let s = a.sprite(n);
+                        for py in 0..size {
+                            let (from, to) = ((py * size * 4) as usize, (((s.y + py) * img.width as i32 + s.x) * 4) as usize);
+                            img.rgba[to..to + size as usize * 4].copy_from_slice(&rgba[from..from + size as usize * 4]);
+                        }
+                    }
+                }
+            }
+            let tex = Texture::upload(&img);
+            self.atlases[i] = Some((a, tex));
+        }
+        let (a, tex) = self.atlases[i].as_ref().unwrap();
+        tex.bind();
+        let s = name.map_or_else(|| a.missing(), |n| a.sprite(n));
+        [s.u_min(), s.u_max(), s.v_min(), s.v_max()]
     }
 
     /// Binds one sprite of the blocks (atlas 0) or items (atlas 1) atlas as a texture of its own: the first frame of
@@ -704,6 +741,10 @@ impl App {
                     g.debug |= s.debug;
                     g.fov_pin = Some(1.1);
                     g.pin_camera(s.camera);
+                    // (pinned from the start, not from the first frame: a tick that runs before it - the timer catches up
+                    // after a slow load, more likely with the performance layer's threads competing - would step the torch
+                    // flicker with `Math.random()` and the lightmap of the capture would differ by a level here and there)
+                    g.pin_render_ticks(s.anim);
                     g.set_scene_entities(scene_entities::build(&s.entities));
                     g.scene_name_tags = s.name_tags;
                     g.set_scene_outline(s.outline);
@@ -1819,6 +1860,7 @@ impl ApplicationHandler for App {
         let mut ctx = Ctx {
             res,
             special,
+            atlases: [None, None],
             local,
             look: None,
             tess: Tesselator::new(),

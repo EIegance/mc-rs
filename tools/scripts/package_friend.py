@@ -121,9 +121,14 @@ def cargo_env():
     return env, "cargo"
 
 
+# The player builds ship the performance layer (user, 2026-10-15; docs/PERF.md): same packets and files as the
+# default build, work on worker threads; MC_PERF_LAYER=0 turns it off at run time.
+PERF_LAYER = ["--features", "mc-server/perf-layer,client/perf-layer"]
+
+
 def build(target_dir):
     env, cargo = cargo_env()
-    cmd = [cargo, "build", "--release", *[x for p in PACKAGES for x in ("-p", p)]]
+    cmd = [cargo, "build", "--release", *[x for p in PACKAGES for x in ("-p", p)], *PERF_LAYER]
     if target_dir:
         cmd += ["--target-dir", str(target_dir)]
     print("[package]", " ".join(cmd), flush=True)

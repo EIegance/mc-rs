@@ -6,6 +6,7 @@
 //! `World.tickEntities`, the chunk map's inside `ServerWorld.tick`); [`Server`] is the handle.
 
 pub mod chunk_map;
+pub mod crash;
 pub mod data;
 #[cfg(feature = "perf-layer")]
 pub mod deferred;
@@ -22,6 +23,8 @@ use mc_net::{JString, Out, Packet};
 
 pub use chunk_map::ChunkMap;
 pub mod netio;
+pub mod properties;
+pub mod settings;
 pub mod console;
 pub mod interact;
 pub mod chat;
@@ -174,6 +177,10 @@ pub struct Net {
     pub player_dir: Option<std::path::PathBuf>,
     /// Console lines queued for the end of the tick's worlds (`DedicatedServer.queueCommand`; `console::run`).
     pub pending_console: Vec<String>,
+    /// Test hook (crash safety): handling a packet with this id panics, with the player taken out of the world's entity map.
+    pub test_panic_packet: Option<u8>,
+    /// Test hook (crash safety): the server tick with this number panics.
+    pub test_panic_tick: Option<i32>,
     /// The next connection number.
     pub next_conn: u32,
     /// Commands (D208): `PlayerManager.ops` (lower-cased names), the permission level operators have
@@ -203,6 +210,8 @@ pub struct Net {
     pub ip_bans: commands::admin::BanList,
     pub whitelist: mc_jvm::JavaHashMap<()>,
     pub enforce_whitelist: bool,
+    /// `DedicatedServer.properties` when the server keeps a server.properties: `setEnforceWhitelist` writes `white-list` to it.
+    pub properties: Option<properties::ServerProperties>,
     pub files_dir: Option<std::path::PathBuf>,
     pub idle_timeout: i32,
     /// `stop` / `save-all` asked for (the binary does it after the tick), `save-off`.
@@ -274,6 +283,8 @@ impl Net {
             log_tick: None,
             player_dir: None,
             pending_console: Vec::new(),
+            test_panic_packet: None,
+            test_panic_tick: None,
             next_conn: 1,
             ops: mc_jvm::JavaHashMap::new(),
             op_level: 4,
@@ -294,6 +305,7 @@ impl Net {
             ip_bans: Default::default(),
             whitelist: mc_jvm::JavaHashMap::new(),
             enforce_whitelist: false,
+            properties: None,
             files_dir: None,
             idle_timeout: 0,
             stop_requested: false,
@@ -765,7 +777,15 @@ impl Net {
         let conn = self.players[idx].conn;
         let mut idx = idx;
         for b in due {
-            self.handle_incoming(world, idx, &b);
+            // `ConnectionListener.tick`: an exception of one connection's handler kicks that player ("Internal server error"),
+            // the others go on; what the handler would have done after the exception does not happen
+            let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle_incoming(world, idx, &b)));
+            if let Err(payload) = handled {
+                if self.contain_packet_panic(world, conn, &*payload) {
+                    return;
+                }
+                std::panic::resume_unwind(payload);
+            }
             // (a respawn moves the player to the end of the list with a new entity)
             match self.players.iter().position(|p| p.conn == conn) {
                 Some(i) => idx = i,
@@ -886,10 +906,16 @@ impl Server {
     pub fn with_net<R>(&mut self, f: impl FnOnce(&mut Net, &mut World) -> R) -> R {
         let mut h = self.world.hooks.take().expect("the server's state");
         let net = h.as_any_mut().downcast_mut::<Net>().expect("a Net");
-        let r = f(net, &mut self.world);
+        // (the state goes back into the world even when `f` panics: a server that contains the panic still has it)
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(net, &mut self.world)));
         self.world.hooks = Some(h);
-        self.world.flush_entity_events();
-        r
+        match r {
+            Ok(r) => {
+                self.world.flush_entity_events();
+                r
+            }
+            Err(e) => std::panic::resume_unwind(e),
+        }
     }
 
     /// [`Server::with_net`] with the dimension `dim` in the world slot (the overworld again afterwards).
@@ -1102,6 +1128,9 @@ impl Server {
     pub fn tick(&mut self) {
         self.with_net(|net, world| {
             net.ticks += 1;
+            if net.test_panic_tick == Some(net.ticks) {
+                panic!("crash-safety test: the tick {} panics", net.ticks);
+            }
             if net.ticks % 20 == 0 {
                 // the time sync goes to the world's own players (`sendPacket(pkt, dimension)`)
                 let pkt = Net::world_time_packet(world);

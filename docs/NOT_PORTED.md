@@ -276,7 +276,6 @@ D225 closed the "X that left the world" rows (a goal / village / fireball holdin
 - `crates/mc-core/src/menu.rs:303` - crafting {}: not ported
 - `crates/mc-core/src/menu.rs:605` - a button click in a menu that is not the enchanting table is not ported
 - `crates/mc-core/src/menu.rs:795` - recipe remainders are not ported
-- `crates/mc-core/src/menu.rs:1144` - dragging over the enchanting table's slot and others is not ported
 
 ### Server: networking, commands, dimensions and menus (43)
 
@@ -311,7 +310,6 @@ D225 closed the "X that left the world" rows (a goal / village / fireball holdin
 - `crates/mc-server/src/interact.rs:627` - using a carrot on a stick with a menu open or an item in use is not ported
 - `crates/mc-server/src/interact.rs:631` - using item {id} is not ported
 - `crates/mc-server/src/interact.rs:638` - using an item with a menu open is not ported
-- `crates/mc-server/src/interact.rs:739` - the build-too-high message is not ported
 - `crates/mc-server/src/menu_net.rs:406` - opening a brewing stand menu over an open menu is not ported
 - `crates/mc-server/src/menu_net.rs:513` - opening a dispenser or hopper menu over an open menu is not ported
 - `crates/mc-server/src/menu_net.rs:547` - opening a trade menu over an open menu is not ported
@@ -321,7 +319,6 @@ D225 closed the "X that left the world" rows (a goal / village / fireball holdin
 - `crates/mc-server/src/menu_net.rs:622` - a horse that left the world is not ported
 - `crates/mc-server/src/menu_net.rs:744` - opening an enchanting table menu over an open menu is not ported
 - `crates/mc-server/src/menu_net.rs:811` - opening a beacon menu over an open menu is not ported
-- `crates/mc-server/src/menu_net.rs:850` - a non-ASCII item name is not ported
 - `crates/mc-server/src/menu_net.rs:866` - opening an anvil menu over an open menu is not ported
 
 ### Client rendering and GUI (15)

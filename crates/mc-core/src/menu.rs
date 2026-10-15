@@ -1154,10 +1154,9 @@ impl Menu<'_> {
                     self.menu.drag_slots.push(slot);
                 }
             } else if self.menu.drag_stage == 2 {
-                if matches!(self.menu.kind, MenuKind::Enchant(..)) && self.menu.drag_slots.len() > 1 && self.menu.drag_slots.contains(&0) {
-                    // (the slots are set in the iteration order of a HashSet of InventorySlot objects: identity hashes)
-                    panic!("dragging over the enchanting table's slot and others is not ported");
-                }
+                // (the original sets the slots in the iteration order of a HashSet of InventorySlot objects - identity hashes. Each slot
+                // gets its own copy of the stack and the cursor is only replaced after the loop, so the order cannot show: the
+                // enchanting table's slot, the one slot with a side effect, is a single draw of the menu's Random whatever the order)
                 if !self.menu.drag_slots.is_empty() {
                     let base = self.inv.cursor.clone().unwrap();
                     let mut left = base.size;

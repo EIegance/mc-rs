@@ -16,11 +16,19 @@ itself (`remove()` clears the thrower's field). A bite needs the fish timer: the
 counts down only in water. An entity hit replaces a block hit (`HitResult(entity)`), and a player can never be hooked (`takeDamage(.., 0)` is false): a bobber cast
 straight up falls back through its thrower's box (grown by 0.3, after 5 air ticks) without hooking or stopping, and lands in the ground below.
 `liquid.splash` of the bobber entering water is sent (the throwables' port draws the same floats but sends no sound: see open).
-**Oracle.** `ScenarioFishing` / `worldfishing` (320 ticks, a stage with a pond; Item.random and the bobbers' `nextInt(500)` / `(300)` pinned with
+**Oracle.** `ScenarioFishing` / `worldfishing` (400 ticks, a stage with a pond; Item.random and the bobbers' `nextInt(500)` / `(300)` pinned with
 `PinRandom`): cast + bite + reel (fish, orb, stat, wear 1), reel without a bite, onto the stone (wear 2), a cow hooked and pulled (wear 3), slot
-change and 40 blocks of walking (bobber removed by its own tick), rain (bound 300), straight up through the thrower, a rod that breaks, creative.
-`ScenarioFishing2` / `worldfishing2` (1300 ticks, rain, lava): a bobber burning in lava, 1200 ticks in the ground, a new cast after that, the
-player's death. `oracle_fishing`: 10211 packets in 320 ticks identical; `oracle_fishing2`: 1300 ticks identical (both connections, every entity).
+change and 40 blocks of walking (bobber removed by its own tick), rain (bound 300), straight up through the thrower, the thrower's 5-tick
+exemption against a wall (the player steps into the path before the 4th / the 5th air tick: the wall is hit / the entity hit overrules it), the
+distance rule on a bobber in the ground (squared distance 1023.9 kept, 1024.5 removed), a rod that breaks (the second player hears it), creative.
+`ScenarioFishing2` / `worldfishing2` (1300 ticks, rain, lava, no animals): a bobber burning in lava, 1200 ticks in the ground, a new cast after that,
+the player's death. `oracle_fishing`: 12969 packets in 400 ticks identical (13 casts, 10 reeled in, 3 removed by the bobber's own checks, 2 fish,
+2 orbs, hooked, in the ground); `oracle_fishing2`: 1300 ticks identical; both connections and every entity's state. The two goldens are
+byte-identical on Windows and on the GCP VM (sha256 dce44130... / 43ef7c63...). Regression on GCP: mc-server + mc-core release 448 passed, 0 failed.
+**Mutants** (by hand, 22, each killed by `oracle_fishing` / `oracle_fishing2`): drag, water factor, bite dip / timer / sound volume, rain bound,
+the 1200 ticks, the 32-block rule (1023 and 1025), the thrower exemption (4 and 6), the held-item check, wear 2 / 3, the pull velocities, the
+orb value and place, the hooked entity's y, the swim sound volume, the cast's sound and 0.16 offset, the in-ground block comparison. Three
+survived at first (the exemption 4 and 6, the distance 1025): scenario K was added for them.
 **Alternatives rejected.** Setting `blockX / Y / Z` on the hit (a "fix"); folding the bobber into `ThrownEntity` (different tick, base tick and
 retrieval; a separate kind keeps the throwables' tests untouched).
 **Open.** The client draws neither the bobber nor its line (the client port ignores spawn type 90); the `random.fizz` path of a burning bobber put

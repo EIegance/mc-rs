@@ -405,9 +405,18 @@ impl Atlas {
     /// Loads and stitches the sprites of `ATLAS_SPRITES` from the resources (`TextureAtlas.loadAndStitch`); a
     /// sprite that cannot be read becomes `missingno`.
     pub fn stitch(res: &mut crate::resources::Resources, max_size: i32) -> Atlas {
+        Self::stitch_dir(res, "blocks", ATLAS_SPRITES, max_size)
+    }
+
+    /// `TextureAtlas(1, "textures/items")`: the items atlas (the sprites of `item_atlas_table`).
+    pub fn stitch_items(res: &mut crate::resources::Resources, max_size: i32) -> Atlas {
+        Self::stitch_dir(res, "items", crate::item_atlas_table::ITEM_ATLAS_SPRITES, max_size)
+    }
+
+    fn stitch_dir(res: &mut crate::resources::Resources, dir: &str, names: &[&str], max_size: i32) -> Atlas {
         let mut sprites: Vec<Sprite> = Vec::new();
-        for name in ATLAS_SPRITES {
-            let bytes = res.get(&format!("textures/blocks/{name}.png")).ok();
+        for name in names {
+            let bytes = res.get(&format!("textures/{dir}/{name}.png")).ok();
             let img = bytes.and_then(|b| Image::decode_png(&b).ok());
             let Some(img) = img else { continue };
             let w = img.width as i32;
@@ -423,7 +432,7 @@ impl Atlas {
                 frames.push(px);
             }
             let anim = res
-                .get(&format!("textures/blocks/{name}.png.mcmeta"))
+                .get(&format!("textures/{dir}/{name}.png.mcmeta"))
                 .ok()
                 .and_then(|m| SpriteAnim::parse(&m, frames_n as usize));
             let frame_order = anim.as_ref().filter(|a| a.explicit).map(|a| a.index.clone()).unwrap_or_default();
@@ -511,6 +520,11 @@ impl Atlas {
         Image { width: w, height: h, rgba }
     }
 
+    /// The atlas image of the first frames (see `upload_first_frames`), for a caller that patches sprites before uploading it.
+    pub fn first_frames_image(&self) -> Image {
+        self.image_with(|s| &s.frames[0])
+    }
+
     /// Uploads the atlas at animation tick `anim` (nearest filtering, no mipmaps, as `TextureUtil.upload`).
     pub fn upload(&self, anim: i32) -> Texture {
         Texture::upload(&self.image(anim))
@@ -546,6 +560,39 @@ mod tests {
             let s = atlas.sprite(f[0]);
             assert_eq!(s.name, f[0], "{l}: not stitched");
             assert_eq!((s.x, s.y, s.width, s.height), (f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap()), "{l}");
+            n += 1;
+        }
+        assert_eq!(n, atlas.sprites.len(), "sprite count");
+    }
+
+    /// The items atlas's layout against the original client's `atlas_items.txt` of a scene capture (when the golden exists).
+    #[test]
+    fn items_layout_matches_captured_atlas() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let golden = root.join("oracle/golden/screens/hand_pickaxe/atlas_items.txt");
+        let jar = root.join("vendor-private/1.6.4/client.jar");
+        let Ok(text) = std::fs::read_to_string(&golden) else {
+            eprintln!("no items atlas golden at {}: skipped", golden.display());
+            return;
+        };
+        if !jar.exists() {
+            eprintln!("no client jar: skipped");
+            return;
+        }
+        let mut res = crate::resources::Resources::open(&jar).expect("resources");
+        let atlas = Atlas::stitch_items(&mut res, 16384);
+        let mut lines = text.lines();
+        let size = lines.next().unwrap();
+        assert_eq!(size, format!("size {} {}", atlas.width, atlas.height));
+        let mut n = 0;
+        for l in lines {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let s = atlas.sprite(f[0]);
+            assert_eq!(s.name, f[0], "{l}: not stitched");
+            assert_eq!((s.x, s.y, s.width, s.height), (f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap()), "{l}");
+            // (the dump lists 0 frames for a still sprite)
+            let want: usize = f[5].parse().unwrap();
+            assert_eq!(if s.frames.len() > 1 { s.frames.len() } else { 0 }, want, "{l}: frames");
             n += 1;
         }
         assert_eq!(n, atlas.sprites.len(), "sprite count");
