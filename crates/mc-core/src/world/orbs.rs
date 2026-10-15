@@ -11,7 +11,14 @@ use crate::math_helper::floor_d;
 impl World {
     /// `ExperienceOrbEntity.tick`.
     pub(super) fn orb_tick(&mut self, o: &mut XpOrbEntity) {
-        assert!(!self.small_base_tick(&mut o.base, &mut o.health), "an experience orb changing dimension is not ported");
+        let (lx, lz) = (o.base.x, o.base.z);
+        if self.small_base_tick(&mut o.base, &mut o.health) {
+            // Entity.changeDimension: the orb as it is now goes over, this one is removed
+            self.queue_dimension_change(Entity::XpOrb(o.clone()));
+            o.base.removed = true;
+            return;
+        }
+        self.portal_resume = false;
         if o.pickup_delay > 0 {
             o.pickup_delay -= 1;
         }
@@ -56,8 +63,13 @@ impl World {
             }
         }
         let (vx, vy, vz) = (o.base.velocity_x, o.base.velocity_y, o.base.velocity_z);
-        let (damage, fizz) = self.move_entity(&mut o.base, vx, vy, vz, false);
+        let (damage, fizz) = self.move_entity_ex(&mut o.base, vx, vy, vz, false, true);
         for op in damage {
+            if op == crate::entity::HazardOp::Portal {
+                // PortalBlock.onEntityCollision
+                o.base.on_portal_block_collision(lx, lz);
+                continue;
+            }
             if op == crate::entity::HazardOp::EndPortal {
                 // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): in the End the orb goes to the overworld's spawn
                 // (the rest of this object's tick is thrown away); in the overworld to the End (not ported)

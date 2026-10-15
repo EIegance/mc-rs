@@ -320,7 +320,7 @@ impl World {
         f.base.velocity_z *= 1.15;
         f.base.velocity_y += 0.04;
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
-        let _ = self.move_entity(&mut f.base, vx, vy, vz, false);
+        let _ = self.move_entity_ex(&mut f.base, vx, vy, vz, false, true);
         let h = (f.base.velocity_x * f.base.velocity_x + f.base.velocity_z * f.base.velocity_z).sqrt() as f32;
         let pi_f = (std::f64::consts::PI as f32) as f64;
         f.base.yaw = (mc_jvm::strict_trig::atan2(f.base.velocity_x, f.base.velocity_z) * 180.0 / pi_f) as f32;
