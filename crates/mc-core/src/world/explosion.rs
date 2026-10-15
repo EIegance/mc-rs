@@ -331,13 +331,11 @@ impl World {
                 // MinecartEntity.takeDamage / BoatEntity.takeDamage(explosion source): the swing and the damage; the attacker is
                 // the creeper or the igniting player (a creative one breaks it at once)
                 Entity::Minecart(_) | Entity::Boat(_) => {
-                    let mut igniter = igniter_pos.and_then(|(ig, _, _)| match self.entity_map.remove(&ig) {
-                        Some(Entity::Player(p)) => Some((ig, p)),
-                        Some(other) => {
-                            self.entity_map.insert(ig, other);
-                            None
-                        }
-                        None => None,
+                    // (the igniter stays in the map - the tracker looks the players up when the broken vehicle's drops are added -: a copy
+                    // is hurt and put back)
+                    let mut igniter = igniter_pos.and_then(|(ig, _, _)| match self.entity_map.get(&ig) {
+                        Some(Entity::Player(p)) => Some((ig, p.clone())),
+                        _ => None,
                     });
                     match self.entity_map.remove(&id).expect("entity") {
                         Entity::Minecart(mut m) => {

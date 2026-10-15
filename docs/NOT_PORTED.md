@@ -185,7 +185,6 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/projectiles.rs:587` - an arrow touching an end portal block is not ported
 - `crates/mc-core/src/world/projectiles.rs:619` - an arrow whose shooter is gone is not ported
 - `crates/mc-core/src/world/projectiles.rs:621` - an arrow without a shooter hitting a living entity is not ported
-- `crates/mc-core/src/world/projectiles.rs:644` - an arrow hitting a monster is not ported
 - `crates/mc-core/src/world/projectiles.rs:669` - a creative player's arrow hitting a minecart is not ported
 - `crates/mc-core/src/world/projectiles.rs:673` - a creative player's arrow hitting a boat is not ported
 - `crates/mc-core/src/world/projectiles.rs:709` - an arrow hitting its own shooter in thorns armour is not ported

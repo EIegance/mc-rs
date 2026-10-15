@@ -148,13 +148,11 @@ impl World {
             }
             // no tick of their own (Block.tick): pumpkin, jack o'lantern, cake, carpet
             86 | 91 | 92 | 171 => {}
-            // TripwireBlock.tick: only a triggered wire (meta & 1) checks its entities
-            132 => assert!(self.get_block_metadata(x, y, z) & 1 == 0, "triggered tripwire tick (entities) not ported yet"),
-            // pressure plates: only a pressed plate re-checks entities
-            70 | 72 => assert!(self.get_block_metadata(x, y, z) != 1, "pressed plate tick (entities) not ported yet"),
-            147 | 148 => assert!(self.get_block_metadata(x, y, z) == 0, "pressed weighted plate tick not ported yet"),
-            // ButtonBlock.tick: only a pressed button releases
-            77 | 143 => assert!(self.get_block_metadata(x, y, z) & 8 == 0, "pressed button tick not ported yet"),
+            // TripwireBlock.tick / AbstractPressurePlateBlock.tick / ButtonBlock.tick: the same `tick` as the scheduled one (these
+            // blocks tick randomly; an unpressed one does nothing)
+            132 => self.tripwire_tick(x, y, z),
+            70 | 72 | 147 | 148 => self.plate_tick(id, x, y, z),
+            77 | 143 => self.button_tick(id, x, y, z),
             _ => return false,
         }
         true

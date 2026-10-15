@@ -326,6 +326,13 @@ impl World {
             self.update_neighbors(x, y, z, id);
             self.update_neighbors(x, y - 1, z, id);
         }
+        // the click: world.playSound(x + 0.5, y + 0.1, z + 0.5, "random.click", 0.3F, 0.5F off / 0.6F on)
+        let (was_on, now_on) = (current > 0, new > 0);
+        if !now_on && was_on {
+            self.entity_notify(EntityEvent::Sound { name: "random.click", x: x as f64 + 0.5, y: y as f64 + 0.1, z: z as f64 + 0.5, volume: 0.3f32, pitch: 0.5f32, except: None });
+        } else if now_on && !was_on {
+            self.entity_notify(EntityEvent::Sound { name: "random.click", x: x as f64 + 0.5, y: y as f64 + 0.1, z: z as f64 + 0.5, volume: 0.3f32, pitch: 0.6f32, except: None });
+        }
         if new > 0 {
             let rate = if id == 147 || id == 148 { 10 } else { 20 };
             self.schedule_tick(x, y, z, id, rate, 0);

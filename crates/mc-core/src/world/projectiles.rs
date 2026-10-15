@@ -518,7 +518,10 @@ impl World {
                 let pitch = 1.2f32 / (a.random.next_float() * 0.2f32 + 0.9f32);
                 let (x, y, z) = (a.base.x, a.base.y - a.base.eye_height as f64, a.base.z);
                 self.entity_notify(EntityEvent::Sound { name: "random.bowhit", x, y, z, volume: 1.0f32, pitch, except: None });
-                a.base.removed = true;
+                // (an arrow that hit an enderman flies on)
+                if !matches!(self.entity_map.get(&hid), Some(Entity::PathMob(m)) if m.kind == MobKind::Enderman) {
+                    a.base.removed = true;
+                }
             } else {
                 // takeDamage of a falling block or a primed TNT is false: the arrow bounces back
                 a.base.velocity_x *= -0.1f32 as f64;
@@ -664,31 +667,10 @@ impl World {
                 took
             }
             Entity::PathMob(m) => {
-                if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::Skeleton | crate::entity::MobKind::Creeper | crate::entity::MobKind::Spider | crate::entity::MobKind::CaveSpider | crate::entity::MobKind::Silverfish | crate::entity::MobKind::Witch) {
-                    // MonsterEntity.takeDamage (a zombie's reinforcements too) with the shooter as the attacker
-                    let at = attacker(self);
-                    m.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
-                    let took = self.pathmob_take_damage(m, at, amount);
-                    if took {
-                        m.living.stuck_arrows = ((m.living.stuck_arrows + 1) as i8) as i32;
-                        Self::arrow_punch(a, &mut m.base);
-                        let (damage, worn) = self.arrow_thorns(a, m.base.id, (m.base.x, m.base.y, m.base.z), false, &m.living.equipment, super::hazards::path_mob_name(m));
-                        self.thorns_wear_mob(&m.base, &mut m.living, worn, damage.is_some());
-                    }
-                    self.entity_map.insert(hid, t);
-                    return took;
-                }
-                if matches!(m.kind, crate::entity::MobKind::ZombiePigman) {
-                    panic!("an arrow hitting a monster is not ported");
-                }
-                if m.kind != crate::entity::MobKind::Squid {
-                    // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
-                    m.fast_movement_cooldown = 60;
-                    m.in_love = 0;
-                }
+                // every kind's own takeDamage (monsters, the pigman's anger, the enderman's teleport, animals) with the shooter as attacker
                 let at = attacker(self);
                 m.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
-                let took = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, Some(at));
+                let took = self.pathmob_take_damage_src(m, Some(at), amount, false);
                 if took {
                     m.living.stuck_arrows = ((m.living.stuck_arrows + 1) as i8) as i32;
                     Self::arrow_punch(a, &mut m.base);
