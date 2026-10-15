@@ -3,8 +3,9 @@
 //! CPU, and a hash of all output bytes (two builds must print the same hash). A scratch tool for PERF.md 10.5.
 use std::io::Read;
 
+#[cfg(windows)]
 fn cpu() -> f64 {
-    #[cfg_attr(windows, link(name = "kernel32"))]
+    #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentThread() -> *mut std::ffi::c_void;
         fn GetThreadTimes(h: *mut std::ffi::c_void, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> i32;
