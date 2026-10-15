@@ -174,6 +174,10 @@ def encode(text, raw):
 
 
 def main(argv):
+    # Mutation runs never run on the user's Windows PC (user, 2026-10-15): slower than the VM and they starve other work.
+    if os.name == "nt" and os.environ.get("MCR_ALLOW_LOCAL_MUTATE") != "1":
+        print("[mutate] refused on the PC: run it on the VM - python -I tools/scripts/remote.py mutate <file> --test <t> --vm gcp")
+        return 2
     ap = argparse.ArgumentParser()
     ap.add_argument("mutants")
     ap.add_argument("--cmd")
@@ -238,7 +242,9 @@ def main(argv):
     base_out = "".join(o for o, _ in outs)
     base_timed_out = any(t for _, t in outs)
     base_ok = (not base_timed_out and "test result: ok." in base_out and "test result: FAILED" not in base_out
-               and not failing_tests(base_out) and " failed; build" not in base_out)
+               and not failing_tests(base_out) and (a.testpar or " failed; build" not in base_out))
+    # (testpar's summary line always reads "N passed, M failed; build ..": for it `execute` has already appended
+    # " test result: FAILED" when a test failed)
     (outdir / "baseline.log").write_text(base_out, encoding="utf-8", errors="replace")
     excluded = []
     if not base_ok:

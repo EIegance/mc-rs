@@ -78,6 +78,7 @@ fn object_kind(type_id: i32) -> Option<&'static str> {
         72 => "eye",
         73 => "potion",
         75 => "xpbottle",
+        90 => "bobber",
         _ => return None,
     })
 }
@@ -118,6 +119,8 @@ fn lerp_position_and_angles(world: &mut World, r: &mut RemoteEntity, x: f64, y: 
             r.target = (x, y, z, yaw, pitch);
             r.steps = 3;
         }
+        // FishingBobberEntity.lerpPositionAndAngles: the target and 3 steps (its own tick eases towards it)
+        Entity::Bobber(b) => b.lerp_position_and_angles(x, y, z, yaw, pitch, 3),
         e => {
             place_at_once(world, e, x, y, z, yaw, pitch);
             r.steps = 0;
@@ -297,7 +300,7 @@ fn wrap_degrees(a: f32) -> f32 {
 /// The projectiles the client moves itself between the server's packets (`ThrownEntity`, `ArrowEntity`, the fireballs, `FireworksEntity`
 /// tick on the client): their position packets set the place at once (`Entity.lerpPositionAndAngles`) instead of easing towards it.
 fn simulated(e: &Entity) -> bool {
-    matches!(e, Entity::Thrown(_) | Entity::Arrow(_) | Entity::Fireball(_) | Entity::Firework(_) | Entity::EnderEye(_) | Entity::FallingBlock(_))
+    matches!(e, Entity::Thrown(_) | Entity::Arrow(_) | Entity::Fireball(_) | Entity::Firework(_) | Entity::EnderEye(_) | Entity::FallingBlock(_) | Entity::Bobber(_))
 }
 
 /// `Entity.setRotation(yaw, pitch)` of the entities that keep a pitch of their own.
@@ -306,6 +309,7 @@ fn set_rotation(e: &mut Entity, yaw: f32, pitch: f32) {
     let p = pitch % 360.0;
     match e {
         Entity::Thrown(t) => t.pitch = p,
+        Entity::Bobber(t) => t.pitch = p,
         Entity::Arrow(a) => a.pitch = p,
         Entity::Fireball(f) => f.pitch = p,
         Entity::Firework(f) => f.pitch = p,
@@ -319,6 +323,7 @@ fn set_rotation(e: &mut Entity, yaw: f32, pitch: f32) {
 fn pitch_of(e: &Entity) -> f32 {
     match e {
         Entity::Thrown(t) => t.pitch,
+        Entity::Bobber(t) => t.pitch,
         Entity::Arrow(a) => a.pitch,
         Entity::Fireball(f) => f.pitch,
         Entity::Firework(f) => f.pitch,
@@ -358,6 +363,11 @@ fn place_at_once(world: &mut World, e: &mut Entity, x: f64, y: f64, z: f64, yaw:
 /// `lerpVelocity` of the projectile classes: the velocity, and - while no angle has been taken yet (`lastPitch` and `lastYaw` 0, as
 /// the constructor leaves them) - the angles of its direction.
 fn lerp_velocity(e: &mut Entity, v: (f64, f64, f64)) {
+    if let Entity::Bobber(b) = e {
+        // FishingBobberEntity.lerpVelocity: no angles are taken from it
+        b.lerp_velocity(v.0, v.1, v.2);
+        return;
+    }
     {
         let b = e.base_mut();
         (b.velocity_x, b.velocity_y, b.velocity_z) = v;
@@ -391,6 +401,14 @@ fn lerp_velocity(e: &mut Entity, v: (f64, f64, f64)) {
     }
 }
 
+/// The thrower of a fishing bobber.
+fn thrower_of(e: &Entity) -> Option<u64> {
+    match e {
+        Entity::Bobber(b) => Some(b.thrower),
+        _ => None,
+    }
+}
+
 /// `Item.getUseDuration` of what a player can be using: a bow and a sword 72000, the rest (food, a potion, milk) 32.
 fn use_duration(id: i32) -> i32 {
     match id {
@@ -412,6 +430,9 @@ pub struct Entities {
     pub own_pos: Option<(f64, f64, f64, f32)>,
     /// The sounds the entities' own ticks made this tick (the dragon's wings): the connection hands them on.
     pub sounds: Vec<mc_core::world::client_mobs::ClientSound>,
+    /// The local player's `fishingBobber` (the bobber's entity id) and its box (what a bobber can run into).
+    pub own_hook: Option<u64>,
+    pub own_box: Option<mc_core::entity::Aabb>,
 }
 
 impl Default for Entities {
@@ -428,7 +449,7 @@ impl Entities {
                 w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
             }
         }
-        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, own_pos: None, sounds: Vec::new() }
+        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None }
     }
 
     /// Builds the entity of a scene line: made at a spot of the scratch world (the constructors look at the ground), pinned at its place.
@@ -768,6 +789,17 @@ impl Entities {
             1 => Some(self.scratch.new_boat(x, y, z)),
             10 => Some(self.scratch.new_minecart(data, x, y, z)),
             76 => Some(Entity::Firework(mc_core::entity::FireworkEntity::new(x, y, z, None, self.scratch.entity_randoms))),
+            // `Entity var9 = this.getEntity(packet.data); if (var9 instanceof PlayerEntity) new FishingBobberEntity(world, x, y, z, player)`:
+            // the local player or a player of the table; the bobber becomes that player's `fishingBobber`
+            90 => {
+                let known = Some(data) == self.own_id || matches!(self.map.get(&data).map(|r| &r.entity), Some(Entity::Player(_)));
+                if !known {
+                    return true;
+                }
+                let mut b = mc_core::entity::BobberEntity::new(data.max(0) as u64, data, self.hover.next_long());
+                b.base.set_position(x, y, z);
+                Some(Entity::Bobber(b))
+            }
             // ItemFrameEntity(world, (int) x, (int) y, (int) z, direction) and LeadKnotEntity(world, (int) x, (int) y, (int) z): hung on
             // the block, not at the packet's place
             71 | 77 => {
@@ -818,6 +850,7 @@ impl Entities {
         set_rotation(&mut e, yawd, pitchd);
         match &mut e {
             Entity::Thrown(t) => (t.last_yaw, t.last_pitch) = (0.0, 0.0),
+            Entity::Bobber(t) => (t.last_yaw, t.last_pitch) = (0.0, 0.0),
             Entity::Arrow(a) => (a.last_yaw, a.last_pitch) = (0.0, 0.0),
             Entity::Fireball(f) => (f.last_yaw, f.last_pitch) = (0.0, 0.0),
             Entity::Firework(f) => (f.last_yaw, f.last_pitch) = (0.0, 0.0),
@@ -862,6 +895,10 @@ impl Entities {
         if let Some(r) = self.map.get_mut(&id) {
             r.hidden = kind == "item";
         }
+        if type_id == 90 {
+            // `thrower.fishingBobber = this`
+            self.set_hook(thrower_of(&self.map[&id].entity), Some(id as u64));
+        }
         true
     }
 
@@ -880,7 +917,21 @@ impl Entities {
         self.merge(id, entries);
     }
 
+    /// `thrower.fishingBobber = bobber`: the local player's or a table player's field.
+    fn set_hook(&mut self, thrower: Option<u64>, hook: Option<u64>) {
+        let Some(t) = thrower else { return };
+        if Some(t as i32) == self.own_id {
+            self.own_hook = hook;
+        } else if let Some(Entity::Player(p)) = self.map.get_mut(&(t as i32)).map(|r| &mut r.entity) {
+            p.fish_hook = hook;
+        }
+    }
+
     pub fn remove(&mut self, id: i32) {
+        // `FishingBobberEntity.remove()`: the thrower's field is cleared, whichever bobber it held
+        if let Some(t) = self.map.get(&id).and_then(|r| thrower_of(&r.entity)) {
+            self.set_hook(Some(t), None);
+        }
         self.map.remove(&id);
         // MobEntity.updateLeashStatus: a holder that is gone lets the mob go
         for r in self.map.values_mut() {
@@ -1092,6 +1143,7 @@ impl Entities {
             .values()
             .filter(|r| matches!(r.entity, Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_) | Entity::Boat(_) | Entity::Minecart(_)))
             .map(|r| (r.entity.base().id, r.entity.base().shape))
+            .chain(self.own_id.zip(self.own_box).map(|(id, b)| (id as u64, b)))
             .collect();
         let mut particles = Vec::new();
         let ids: Vec<i32> = self.map.keys().copied().collect();
@@ -1113,6 +1165,10 @@ impl Entities {
                 }
             }
             self.tick_entity(world, id, &boxes, &mut particles);
+            // a bobber that removed itself (1200 ticks in the ground, the void) is gone from the world
+            if self.map.get(&id).is_some_and(|r| matches!(&r.entity, Entity::Bobber(b) if b.base.removed)) {
+                self.remove(id);
+            }
         }
         particles
     }
@@ -1770,6 +1826,28 @@ mod tests {
         assert!(pitch != 0.0, "the pitch follows the velocity ({pitch})");
     }
 
+    /// `EnderDragonEntity.mobTick` on a client: the wings move by `0.2F / (horizontal speed * 10 + 1) * (float) Math.pow(2.0, motionY)`
+    /// each tick (D240 mutant: the base of the power, `client_mobs.rs`).
+    #[test]
+    fn a_dragons_wings_follow_its_climb_on_the_client() {
+        let mut w = world();
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 63, (16 * 32, 64 * 32, 16 * 32), 0, 0, 0, &None));
+        // the server's velocity packet: climbing at 0.4 blocks a tick, no horizontal speed
+        e.velocity(5, (0, 3200, 0));
+        let vy = {
+            let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+            m.base.velocity_y
+        };
+        assert!(vy > 0.39 && vy < 0.41, "the climb ({vy})");
+        e.tick(&mut w);
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        let d = m.living.dragon.as_ref().expect("the dragon's state");
+        let want = 0.2f32 * (2.0f64.powf(vy) as f32);
+        let got = d.wing_position - d.last_wing_position;
+        assert!((got - want).abs() < 1e-6, "the wings moved {got}, 0.2 * 2^{vy} = {want}");
+    }
+
     #[test]
     fn a_squid_out_of_water_sinks_into_its_pose() {
         let mut w = world();
@@ -2018,5 +2096,81 @@ mod tests {
         assert!((h5 - 60.46875).abs() < 1e-3, "the head stays where the packet put it");
         assert!((b5 - h5).abs() < 1e-3, "the body followed the head: {b5} {h5}");
         assert!(b6.abs() < 1e-3, "the old-AI body does not: {b6}");
+    }
+
+    /// `handleAddEntity` type 90: a bobber of a player the client knows becomes that player's `fishingBobber` (the local player's, or a
+    /// table player's); a thrower it does not know makes no entity; the remove packet (`FishingBobberEntity.remove()`) clears the field.
+    #[test]
+    fn a_bobber_is_the_fishing_bobber_of_its_player() {
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        e.add_player(2, "Angler", (3 * 32, 4 * 32, 3 * 32), 0, 0, 346, &None);
+        assert!(e.add_object(9, 90, (5 * 32, 4 * 32, 5 * 32), 0, 0, (0, 0, 0), 1));
+        assert!(e.add_object(10, 90, (6 * 32, 4 * 32, 6 * 32), 0, 0, (0, 0, 0), 2));
+        assert!(e.add_object(11, 90, (7 * 32, 4 * 32, 7 * 32), 0, 0, (0, 0, 0), 77), "a stranger's bobber is skipped, not an error");
+        assert_eq!(e.own_hook, Some(9));
+        assert!(matches!(&e.map[&2].entity, Entity::Player(p) if p.fish_hook == Some(10)));
+        assert!(matches!(&e.map[&9].entity, Entity::Bobber(b) if b.thrower == 1 && (b.base.x, b.base.y, b.base.z) == (5.0, 4.0, 5.0)));
+        assert!(!e.map.contains_key(&11));
+        e.remove(9);
+        assert_eq!(e.own_hook, None);
+        e.remove(10);
+        assert!(matches!(&e.map[&2].entity, Entity::Player(p) if p.fish_hook.is_none()));
+    }
+
+    /// `FishingBobberEntity.tick` on a client: in a pond the bobber sinks, floats up and settles at the surface (the buoyancy of its five
+    /// slices), the velocity packet is its velocity (`lerpVelocity`) and the position packet an ease over three ticks.
+    #[test]
+    fn a_bobber_floats_in_a_pond_and_eases_towards_the_packets() {
+        let mut w = world();
+        for x in 0..40 {
+            for z in 0..40 {
+                w.set_block_with_metadata(x, 3, z, 1, 0, 0);
+                for y in 4..7 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        assert!(e.add_object(9, 90, (10 * 32, 8 * 32, 10 * 32), 0, 0, (0, 0, 0), 1));
+        e.velocity(9, (0, -2000, 0));
+        for _ in 0..100 {
+            e.tick(&mut w);
+        }
+        let Entity::Bobber(b) = &e.map[&9].entity else { unreachable!() };
+        assert!(b.base.y > 6.0 && b.base.y < 7.2, "floating at the surface: {}", b.base.y);
+        assert!(b.base.velocity_y.abs() < 0.02, "settled: {}", b.base.velocity_y);
+        // a position packet: three steps of an ease
+        let start = b.base.x;
+        e.moved(&mut w, 9, (96, 0, 0), None);
+        for k in 1..=3 {
+            e.tick(&mut w);
+            let Entity::Bobber(b) = &e.map[&9].entity else { unreachable!() };
+            assert!(b.base.x > start && b.base.x < start + 3.0 + 1e-6, "step {k}: {}", b.base.x);
+        }
+        let Entity::Bobber(b) = &e.map[&9].entity else { unreachable!() };
+        assert!((b.base.x - (start + 3.0)).abs() < 0.2, "arrived: {} from {start}", b.base.x);
+    }
+
+    /// A bobber that touched a block hangs in the air where it was (the vanilla quirk: `blockX / Y / Z` stay -1), is removed after 1200
+    /// ticks - the table drops it and the player's field is cleared.
+    #[test]
+    fn a_bobber_in_the_ground_removes_itself_after_1200_ticks() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        assert!(e.add_object(9, 90, (10 * 32, 5 * 32, 10 * 32), 0, 0, (0, 0, 0), 1));
+        e.velocity(9, (0, -4000, 0));
+        for k in 0..1210 {
+            e.tick(&mut w);
+            if !e.map.contains_key(&9) {
+                assert!(k > 1190, "removed at {k}");
+                assert_eq!(e.own_hook, None);
+                return;
+            }
+        }
+        panic!("the bobber was never removed");
     }
 }

@@ -148,8 +148,12 @@ impl Game {
 
     /// `GameRenderer.transformCamera` after the bobbing: the eye 0.1 in front of the origin and the rotations - or, for a sleeping
     /// player, the view from the pillow (turned to the bed's direction, the head's yaw and pitch reversed).
-    pub(super) fn transform_camera(&self, third_person: Option<f64>) {
+    pub(super) fn transform_camera(&self, third_person: Option<f64>, partial: f32) {
         let sleeping = self.sleeping();
+        // (the angles are drawn between the last tick's and the current ones: `lastYaw + (yaw - lastYaw) * tickDelta`, the mouse
+        // having turned `yaw` since the tick)
+        let lerp_yaw = self.last_yaw + (self.yaw - self.last_yaw) * partial;
+        let lerp_pitch = self.last_pitch + (self.pitch - self.last_pitch) * partial;
         // (a scene's sleeper has the eyes 0.2 up, as `trySleep` leaves it)
         let mut var3 = if sleeping { self.body.as_ref().map_or(0.2, |b| b.base.eye_height) - 1.62 } else { 0.0 };
         unsafe {
@@ -160,8 +164,8 @@ impl Game {
                 if let Some((26, meta)) = self.chunk_at(x >> 4, z >> 4).filter(|_| (0..256).contains(&y)).map(|c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15))) {
                     gl::Rotatef((meta & 3) as f32 * 90.0, 0.0, 1.0, 0.0);
                 }
-                gl::Rotatef(self.yaw + 180.0, 0.0, -1.0, 0.0);
-                gl::Rotatef(self.pitch, -1.0, 0.0, 0.0);
+                gl::Rotatef(lerp_yaw + 180.0, 0.0, -1.0, 0.0);
+                gl::Rotatef(lerp_pitch, -1.0, 0.0, 0.0);
             } else if let Some(dist) = third_person {
                 // options.perspective > 0: back by thirdPersonDistance (the walls cut it); 2 looks back at the player
                 let pitch = self.pitch;
@@ -175,8 +179,8 @@ impl Game {
             } else {
                 gl::Translatef(0.0, 0.0, -0.1);
             }
-            gl::Rotatef(self.pitch, 1.0, 0.0, 0.0);
-            gl::Rotatef(self.yaw + 180.0, 0.0, 1.0, 0.0);
+            gl::Rotatef(lerp_pitch, 1.0, 0.0, 0.0);
+            gl::Rotatef(lerp_yaw + 180.0, 0.0, 1.0, 0.0);
             gl::Translatef(0.0, var3, 0.0);
         }
     }
@@ -346,8 +350,11 @@ impl Game {
                     gl::Rotatef(180.0, 0.0, 1.0, 0.0);
                 }
             }
-            // the pulled bow's sprite (PlayerEntity.getItemSprite: an item in use that is the bow)
-            let bow_sprite = if s.id == 261 && use_timer > 0 {
+            // PlayerEntity.getItemSprite: the rod with a bobber out is the cast one; an item in use that is the bow is its pulled sprite
+            let cast = s.id == 346 && self.body.as_ref().map_or_else(|| self.scene_hand.is_some_and(|h| h.cast), |b| b.fish_hook.is_some());
+            let bow_sprite = if cast {
+                Some("fishing_rod_cast")
+            } else if s.id == 261 && use_timer > 0 {
                 let used = 72000 - use_timer;
                 if used >= 18 {
                     Some("bow_pulling_2")

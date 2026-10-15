@@ -57,6 +57,7 @@ mod fireworks;
 mod spawn_eggs;
 pub mod signs;
 mod projectiles;
+mod fishing;
 pub mod client_ticks;
 pub mod client_mobs;
 mod potions;
@@ -237,6 +238,9 @@ pub enum EntityEvent {
     RainChanged { begin: bool },
     /// `EntityMap.sendPacketToAll(entity, EntityAnimationPacket)`: the trackers and the player itself.
     Animation { entity: i32, action: i32 },
+    /// `LivingEntity.swingArm()`: `EntityMap.sendPacket(entity, EntityAnimationPacket(entity, 1))`, to the trackers only
+    /// (not to the player itself).
+    Swing { entity: i32 },
     /// `ServerPlayerEntity.addCritParticles(target)` (animation 6) or `addEnchantedCritParticles` (7) of the target, to
     /// the player's trackers and itself.
     CritAnimation { player: u64, target: i32, action: i32 },
@@ -447,7 +451,8 @@ pub struct World {
     /// The container blocks' own Randoms (`ChestBlock.random` ...) by block id, and the seed base they start from.
     pub container_randoms: HashMap<i32, mc_jvm::JavaRandom>,
     pub container_seed: i64,
-    /// (network id, kind) of every entity added while `log_changes` (a debugging aid for the tests).
+    /// (network id, kind) of every entity added while `log_changes` (a debugging aid for the tests; it keeps the newest 65536:
+    /// a server never drains it).
     pub entity_add_log: Vec<(i32, &'static str)>,
     /// The entities removed since the last drain of [`World::entity_events`] (while `log_changes`).
     pub removed_entities: HashMap<u64, crate::entity::Entity>,

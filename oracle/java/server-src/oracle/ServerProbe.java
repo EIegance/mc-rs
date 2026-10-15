@@ -184,6 +184,7 @@ public final class ServerProbe {
             for (int cx = -10; cx <= 10; cx++)
                 for (int cz = -10; cz <= 10; cz++) nw.getChunkAt(cx, cz);
         }
+        if (args.length > 2 && args[1].equals("popworld")) PopOrderProbe.load(server.worlds[0], args[2], tickLines); // chunk load order
         server.shutdown();
         try (Writer w = streamOut != null ? streamOut : openGolden(out)) {
             for (String l : tickLines) w.write(l + "\n");

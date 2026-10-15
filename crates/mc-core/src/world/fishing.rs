@@ -1,0 +1,549 @@
+//! `FishingBobberEntity` and `FishingRodItem` (the fishing rod, id 346), bug-for-bug: the cast (the thrower's
+//! constructor and `thrown`), the tick (the thrower checks, a hooked entity, in-ground, `Entity.move` with its step
+//! sounds, the water slices, the bite timer with the rain bonus and the splash), and `retrieve()` (pulling a hooked
+//! entity, the raw fish and the experience orb, the rod's wear 1 / 2 / 3).
+//!
+//! Quirks kept: a bobber that hit a block never learns which one (`blockX / Y / Z` stay -1, `block` 0), so it sits in the
+//! air where it was, "in the ground" for 1200 ticks; a bite needs `fishTravelTimer > 0` when the line is reeled in.
+//!
+//! Not ported (panics): a bobber touching a nether portal or changing dimension.
+
+use super::*;
+use crate::entity::{Aabb, BobberEntity, Entity, ItemEntity, PlayerEntity, XpOrbEntity};
+use crate::item::ItemStack;
+use crate::math_helper::{floor_d, sqrt_d};
+
+const FISHING_ROD: i32 = 346;
+const RAW_FISH: i32 = 349;
+
+impl World {
+    /// `Entity.baseTick` of a bobber (as the throwable's, with the water splash's sound).
+    fn bobber_base_tick(&mut self, t: &mut BobberEntity) -> bool {
+        if !self.portal_resume {
+            t.last_pitch = t.pitch;
+            t.last_yaw = t.base.yaw;
+            if !self.empty_for_missing && Self::portal_step(&mut t.base, false) {
+                return true;
+            }
+        }
+        let b = t.base.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);
+        if self.apply_liquid_drag_pub(&b, Material::Water, &mut t.base) {
+            if !t.in_water && !t.base.first_tick {
+                let v = &t.base;
+                let sum = v.velocity_x * v.velocity_x * 0.2f32 as f64 + v.velocity_y * v.velocity_y + v.velocity_z * v.velocity_z * 0.2f32 as f64;
+                let mut vol = sqrt_d(sum) * 0.2f32;
+                if vol > 1.0f32 {
+                    vol = 1.0f32;
+                }
+                let pitch = 1.0f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
+                self.living_sound(&t.base, "liquid.splash", vol, pitch);
+                let n = 1.0f32 + t.base.width * 20.0f32;
+                let mut k = 0;
+                while (k as f32) < n {
+                    t.random.next_float();
+                    t.random.next_float();
+                    t.random.next_float();
+                    k += 1;
+                }
+                let mut k = 0;
+                while (k as f32) < n {
+                    t.random.next_float();
+                    t.random.next_float();
+                    k += 1;
+                }
+            }
+            t.base.fall_distance = 0.0;
+            t.in_water = true;
+            t.base.on_fire_timer = 0;
+        } else {
+            t.in_water = false;
+        }
+        if t.base.on_fire_timer > 0 {
+            if t.base.on_fire_timer % 20 == 0 {
+                // takeDamage(ON_FIRE, 1): Entity.takeDamage only marks it damaged (a velocity packet follows)
+                t.base.damaged |= !t.base.invulnerable;
+            }
+            t.base.on_fire_timer -= 1;
+        }
+        let s = t.base.shape;
+        let lava_box = Aabb::new(
+            s.min_x + 0.1f32 as f64,
+            s.min_y + 0.4f32 as f64,
+            s.min_z + 0.1f32 as f64,
+            s.max_x - 0.1f32 as f64,
+            s.max_y - 0.4f32 as f64,
+            s.max_z - 0.1f32 as f64,
+        );
+        if self.contains_material_pub(&lava_box, Material::Lava) {
+            // takeLavaDamage: takeDamage(LAVA, 4) marks it damaged, setOnFireFor(15)
+            t.base.damaged |= !t.base.invulnerable;
+            if t.base.on_fire_timer < 300 {
+                t.base.on_fire_timer = 300;
+            }
+            t.base.fall_distance *= 0.5f32;
+        }
+        if t.base.y < -64.0 {
+            // voidTick: remove()
+            self.bobber_remove(t);
+        }
+        t.base.set_fire_flag(t.base.on_fire_timer > 0);
+        t.base.first_tick = false;
+        false
+    }
+
+    /// `FishingBobberEntity.remove()`: removed, and the thrower's `fishingBobber` cleared (unconditionally).
+    fn bobber_remove(&mut self, t: &mut BobberEntity) {
+        t.base.removed = true;
+        if let Some(Entity::Player(p)) = self.entity_map.get_mut(&t.thrower) {
+            p.fish_hook = None;
+        }
+    }
+
+    /// `FishingBobberEntity.tick()` on the server.
+    pub(super) fn bobber_tick(&mut self, t: &mut BobberEntity) {
+        if self.bobber_base_tick(t) {
+            panic!("a fishing bobber changing dimension is not ported");
+        }
+        self.portal_resume = false;
+        // (lerpSteps is the client's interpolation: 0 here)
+        // the thrower is gone, dead, holds no fishing rod, or is 32 blocks away
+        let gone = match self.entity_map.get(&t.thrower) {
+            Some(Entity::Player(p)) => {
+                let held = p.inventory.items[p.selected_slot as usize].as_ref();
+                let (dx, dy, dz) = (t.base.x - p.base.x, t.base.y - p.base.y, t.base.z - p.base.z);
+                // (isAlive: not removed and `getHealth() > 0.0F`)
+                let alive = !p.base.removed && p.living.health > 0.0;
+                !alive || held.is_none_or(|s| s.id != FISHING_ROD) || dx * dx + dy * dy + dz * dz > 1024.0
+            }
+            _ => true,
+        };
+        if gone {
+            self.bobber_remove(t);
+            return;
+        }
+        if let Some(h) = t.hooked_entity {
+            match self.entity_map.get(&h) {
+                Some(e) if !e.base().removed => {
+                    let b = e.base();
+                    t.base.x = b.x;
+                    t.base.y = b.shape.min_y + b.height as f64 * 0.8;
+                    t.base.z = b.z;
+                    return;
+                }
+                _ => t.hooked_entity = None,
+            }
+        }
+        if t.shake > 0 {
+            t.shake -= 1;
+        }
+        if t.in_ground {
+            if self.get_block(t.block_x, t.block_y, t.block_z) == t.block {
+                t.in_block_ticks += 1;
+                if t.in_block_ticks == 1200 {
+                    self.bobber_remove(t);
+                }
+                return;
+            }
+            t.in_ground = false;
+            t.base.velocity_x *= (t.random.next_float() * 0.2f32) as f64;
+            t.base.velocity_y *= (t.random.next_float() * 0.2f32) as f64;
+            t.base.velocity_z *= (t.random.next_float() * 0.2f32) as f64;
+            t.in_block_ticks = 0;
+            t.in_air_ticks = 0;
+        } else {
+            t.in_air_ticks += 1;
+        }
+        let from = (t.base.x, t.base.y, t.base.z);
+        let mut to = (t.base.x + t.base.velocity_x, t.base.y + t.base.velocity_y, t.base.z + t.base.velocity_z);
+        let block_hit = self.ray_trace(from, to);
+        if let Some(h) = &block_hit {
+            to = h.point;
+        }
+        // the nearest entity the path clips (the thrower is passed by for its first 5 ticks)
+        let area = t.base.shape.expanded(t.base.velocity_x, t.base.velocity_y, t.base.velocity_z).grown(1.0, 1.0, 1.0);
+        let mut hit_entity = None;
+        let mut best = 0.0f64;
+        for id in self.entities_in_box(Some(t.base.id), &area) {
+            assert!(super::dragon::dragon_part_of(id).is_none(), "a fishing bobber hitting an ender dragon part is not ported");
+            let e = &self.entity_map[&id];
+            if !e.has_collision() {
+                continue;
+            }
+            if id == t.thrower && t.in_air_ticks < 5 {
+                continue;
+            }
+            let g = 0.3f32 as f64;
+            if let Some(p) = e.base().shape.grown(g, g, g).clip(from, to) {
+                let d = ((p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2)).sqrt();
+                if d < best || best == 0.0 {
+                    hit_entity = Some(id);
+                    best = d;
+                }
+            }
+        }
+        if let Some(hid) = hit_entity {
+            // takeDamage(DamageSource.thrown(this, thrower), 0): hooked when it took the hit
+            if self.thrown_damage_entity(hid, Some(t.thrower), None) {
+                t.hooked_entity = Some(hid);
+            }
+        } else if block_hit.is_some() {
+            t.in_ground = true;
+        }
+        if t.in_ground {
+            return;
+        }
+        let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
+        self.bobber_move(t, vx, vy, vz);
+        self.bobber_after_move(t, None);
+    }
+
+    /// The rest of `FishingBobberEntity.tick` after `move`: the angles, the five water slices, the bite roll with its splash, the
+    /// drag. `particles`: a client's `addParticle` calls (the bubbles and the splash of a bite) are collected there; a server draws
+    /// the same floats and shows nothing.
+    fn bobber_after_move(&mut self, t: &mut BobberEntity, mut particles: Option<&mut Vec<super::client_ticks::ClientParticle>>) {
+        let h = sqrt_d(t.base.velocity_x * t.base.velocity_x + t.base.velocity_z * t.base.velocity_z);
+        let pi_f = (std::f64::consts::PI as f32) as f64; // Java: atan2(..) * 180.0 / (float) Math.PI, left to right
+        t.base.yaw = (mc_jvm::strict_trig::atan2(t.base.velocity_x, t.base.velocity_z) * 180.0 / pi_f) as f32;
+        t.pitch = (mc_jvm::strict_trig::atan2(t.base.velocity_y, h as f64) * 180.0 / pi_f) as f32;
+        while t.pitch - t.last_pitch < -180.0f32 {
+            t.last_pitch -= 360.0f32;
+        }
+        while t.pitch - t.last_pitch >= 180.0f32 {
+            t.last_pitch += 360.0f32;
+        }
+        while t.base.yaw - t.last_yaw < -180.0f32 {
+            t.last_yaw -= 360.0f32;
+        }
+        while t.base.yaw - t.last_yaw >= 180.0f32 {
+            t.last_yaw += 360.0f32;
+        }
+        t.pitch = t.last_pitch + (t.pitch - t.last_pitch) * 0.2f32;
+        t.base.yaw = t.last_yaw + (t.base.yaw - t.last_yaw) * 0.2f32;
+        let mut drag = 0.92f32; // var27
+        if t.base.on_ground || t.base.colliding_horizontally {
+            drag = 0.5f32;
+        }
+        let slices = 5;
+        let mut wet = 0.0f64;
+        for k in 0..slices {
+            let s = t.base.shape;
+            let y0 = s.min_y + (s.max_y - s.min_y) * k as f64 / slices as f64 - 0.125 + 0.125; // (var30 + 0)
+            let y1 = s.min_y + (s.max_y - s.min_y) * (k + 1) as f64 / slices as f64 - 0.125 + 0.125;
+            let slice = Aabb::new(s.min_x, y0, s.min_z, s.max_x, y1, s.max_z);
+            if self.contains_liquid_material(&slice, Material::Water) {
+                wet += 1.0 / slices as f64;
+            }
+        }
+        if wet > 0.0 {
+            if t.fish_travel_timer > 0 {
+                t.fish_travel_timer -= 1;
+            } else {
+                let mut bound = 500;
+                if self.is_raining_at(floor_d(t.base.x), floor_d(t.base.y) + 1, floor_d(t.base.z)) {
+                    bound = 300;
+                }
+                if t.random.next_int_bounded(bound) == 0 {
+                    // a bite: the timer, the dip, the splash (the sound's pitch, then the particles' draws)
+                    t.fish_travel_timer = t.random.next_int_bounded(30) + 10;
+                    t.base.velocity_y -= 0.2f32 as f64;
+                    let pitch = 1.0f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
+                    self.living_sound(&t.base, "random.splash", 0.25f32, pitch);
+                    let n = 1.0f32 + t.base.width * 20.0f32;
+                    let surface = floor_d(t.base.shape.min_y) as f32 + 1.0f32;
+                    let width = t.base.width;
+                    let mut k = 0;
+                    while (k as f32) < n {
+                        let dx = (t.random.next_float() * 2.0f32 - 1.0f32) * width;
+                        let dz = (t.random.next_float() * 2.0f32 - 1.0f32) * width;
+                        let dvy = t.random.next_float() * 0.2f32;
+                        if let Some(out) = particles.as_deref_mut() {
+                            let b = &t.base;
+                            out.push(super::client_ticks::ClientParticle {
+                                name: "bubble".into(),
+                                pos: (b.x + dx as f64, surface as f64, b.z + dz as f64),
+                                vel: (b.velocity_x, b.velocity_y - dvy as f64, b.velocity_z),
+                            });
+                        }
+                        k += 1;
+                    }
+                    let mut k = 0;
+                    while (k as f32) < n {
+                        let dx = (t.random.next_float() * 2.0f32 - 1.0f32) * width;
+                        let dz = (t.random.next_float() * 2.0f32 - 1.0f32) * width;
+                        if let Some(out) = particles.as_deref_mut() {
+                            let b = &t.base;
+                            out.push(super::client_ticks::ClientParticle {
+                                name: "splash".into(),
+                                pos: (b.x + dx as f64, surface as f64, b.z + dz as f64),
+                                vel: (b.velocity_x, b.velocity_y, b.velocity_z),
+                            });
+                        }
+                        k += 1;
+                    }
+                }
+            }
+        }
+        if t.fish_travel_timer > 0 {
+            let a = t.random.next_float();
+            let b = t.random.next_float();
+            let c = t.random.next_float();
+            t.base.velocity_y -= (a * b * c) as f64 * 0.2;
+        }
+        let lift = wet * 2.0 - 1.0;
+        t.base.velocity_y += 0.04f32 as f64 * lift;
+        if wet > 0.0 {
+            drag = (drag as f64 * 0.9) as f32;
+            t.base.velocity_y *= 0.8;
+        }
+        t.base.velocity_x *= drag as f64;
+        t.base.velocity_y *= drag as f64;
+        t.base.velocity_z *= drag as f64;
+        let (x, y, z) = (t.base.x, t.base.y, t.base.z);
+        t.base.set_position(x, y, z);
+    }
+
+    /// `FishingBobberEntity.tick()` on a client (`world.isMultiplayer`): the thrower and hooked-entity checks are the server's, the
+    /// bobber eases towards the position packets (`lerpSteps`), otherwise it flies and floats as on the server, with the entities
+    /// the client knows (`others`: ids and boxes of those that `hasCollision()`; `takeDamage` of a client entity hooks nothing the
+    /// client reads). The bubbles and the splash of a bite are returned; the sounds are a client's own and are not made.
+    pub(super) fn bobber_client_tick(&mut self, t: &mut BobberEntity, others: &[(u64, Aabb)], out: &mut Vec<super::client_ticks::ClientParticle>) {
+        let _ = self.bobber_base_tick(t);
+        if t.lerp_steps > 0 {
+            let n = t.lerp_steps as f64;
+            let (lx, ly, lz, lyaw, lpitch) = t.lerp;
+            let x = t.base.x + (lx - t.base.x) / n;
+            let y = t.base.y + (ly - t.base.y) / n;
+            let z = t.base.z + (lz - t.base.z) / n;
+            let dyaw = crate::math_helper::wrap_degrees_d(lyaw - t.base.yaw as f64);
+            t.base.yaw = (t.base.yaw as f64 + dyaw / n) as f32;
+            t.pitch = (t.pitch as f64 + (lpitch - t.pitch as f64) / n) as f32;
+            t.lerp_steps -= 1;
+            t.base.set_position(x, y, z);
+            // setRotation(yaw, pitch): the angles modulo 360
+            t.base.yaw %= 360.0;
+            t.pitch %= 360.0;
+            return;
+        }
+        if t.shake > 0 {
+            t.shake -= 1;
+        }
+        if t.in_ground {
+            if self.get_block(t.block_x, t.block_y, t.block_z) == t.block {
+                t.in_block_ticks += 1;
+                if t.in_block_ticks == 1200 {
+                    t.base.removed = true;
+                }
+                return;
+            }
+            t.in_ground = false;
+            t.base.velocity_x *= (t.random.next_float() * 0.2f32) as f64;
+            t.base.velocity_y *= (t.random.next_float() * 0.2f32) as f64;
+            t.base.velocity_z *= (t.random.next_float() * 0.2f32) as f64;
+            t.in_block_ticks = 0;
+            t.in_air_ticks = 0;
+        } else {
+            t.in_air_ticks += 1;
+        }
+        let from = (t.base.x, t.base.y, t.base.z);
+        let mut to = (t.base.x + t.base.velocity_x, t.base.y + t.base.velocity_y, t.base.z + t.base.velocity_z);
+        let block_hit = self.ray_trace(from, to);
+        if let Some(h) = &block_hit {
+            to = h.point;
+        }
+        let area = t.base.shape.expanded(t.base.velocity_x, t.base.velocity_y, t.base.velocity_z).grown(1.0, 1.0, 1.0);
+        let mut hit_entity = false;
+        let mut best = 0.0f64;
+        for (id, shape) in others {
+            if *id == t.base.id || !shape.intersects(&area) {
+                continue;
+            }
+            if *id == t.thrower && t.in_air_ticks < 5 {
+                continue;
+            }
+            let g = 0.3f32 as f64;
+            if let Some(p) = shape.grown(g, g, g).clip(from, to) {
+                let d = ((p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2)).sqrt();
+                if d < best || best == 0.0 {
+                    hit_entity = true;
+                    best = d;
+                }
+            }
+        }
+        // an entity hit replaces the block hit; `takeDamage` hooks nothing on a client
+        if !hit_entity && block_hit.is_some() {
+            t.in_ground = true;
+        }
+        if t.in_ground {
+            return;
+        }
+        let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
+        self.bobber_move(t, vx, vy, vz);
+        self.bobber_after_move(t, Some(out));
+    }
+
+    /// `Entity.move(dx, dy, dz)` of a bobber (`makesSteps()` is true: the step distance, the swim sound in water, the
+    /// block's step sound), then block collisions and fire.
+    fn bobber_move(&mut self, t: &mut BobberEntity, dx: f64, dy: f64, dz: f64) {
+        if t.base.no_clip {
+            Self::move_no_clip(&mut t.base, dx, dy, dz);
+            return;
+        }
+        let (x0, y0, z0) = (t.base.x, t.base.y, t.base.z);
+        let m = self.move_collide(&mut t.base, dx, dy, dz);
+        Self::entity_check_fall(&mut t.base, m.dy);
+        Self::move_zero_velocity(&mut t.base, &m);
+        if t.base.vehicle.is_none() {
+            let e = &mut t.base;
+            let (ddx, mut ddy, ddz) = (e.x - x0, e.y - y0, e.z - z0);
+            let id = self.block_under_feet(e);
+            if id != 65 {
+                ddy = 0.0;
+            }
+            e.walk_distance = (e.walk_distance as f64 + sqrt_d(ddx * ddx + ddz * ddz) as f64 * 0.6) as f32;
+            e.distance_moved = (e.distance_moved as f64 + sqrt_d(ddx * ddx + ddy * ddy + ddz * ddz) as f64 * 0.6) as f32;
+            if e.distance_moved > e.blocks_walked_on as f32 && id > 0 {
+                e.blocks_walked_on = e.distance_moved as i32 + 1;
+                if t.in_water {
+                    let mut v = sqrt_d(e.velocity_x * e.velocity_x * 0.2f32 as f64 + e.velocity_y * e.velocity_y + e.velocity_z * e.velocity_z * 0.2f32 as f64) * 0.35f32;
+                    if v > 1.0f32 {
+                        v = 1.0f32;
+                    }
+                    let pitch = 1.0f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
+                    self.living_sound(e, "liquid.swim", v, pitch);
+                }
+                // playStepSound: the block's step sound (snow on top; not for liquids); onSteppedOn
+                let (x, y, z) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
+                let b = crate::block::by_id(id).expect("registered");
+                let snow = self.get_block(x, y + 1, z) == 78;
+                let s = if snow { &crate::block::by_id(78).expect("registered").sounds } else { &b.sounds };
+                if snow || !b.material.props().liquid {
+                    self.living_sound(e, s.step_sound, s.volume * 0.15f32, s.pitch);
+                }
+                // RedstoneOreBlock.onSteppedOn: interact; the other blocks' is a no-op
+                if id == 73 || id == 74 {
+                    self.redstone_ore_interact(x, y, z);
+                }
+            }
+        }
+        let (damage, fizz) = self.move_tail(&mut t.base, t.in_water, 0);
+        for op in damage {
+            match op {
+                // (a client only flags the portal; the server's dimension change is not ported)
+                crate::entity::HazardOp::Portal | crate::entity::HazardOp::EndPortal if self.remote_mob_move => {}
+                crate::entity::HazardOp::Portal | crate::entity::HazardOp::EndPortal => panic!("a fishing bobber touching a portal is not ported"),
+                // takeDamage(CACTUS / FIRE, 1): Entity.takeDamage only marks it damaged
+                _ => t.base.damaged |= !t.base.invulnerable,
+            }
+        }
+        if fizz {
+            let pitch = 1.6f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
+            self.living_sound(&t.base, "random.fizz", 0.7f32, pitch);
+        }
+    }
+
+    /// `new FishingBobberEntity(world, thrower)`: at the thrower's feet plus 1.62 (`thrower.y + 1.62 - thrower.eyeHeight`),
+    /// 0.16 back and 0.1 lower, aimed by the thrower's yaw and pitch at speed 0.4, then `thrown(.., 1.5F, 1.0F)` with the
+    /// entity's Random. The entity takes the next entity seed (`World::add_entity` counts it).
+    pub fn new_bobber_by(&self, p: &PlayerEntity) -> BobberEntity {
+        let mut t = BobberEntity::new(p.base.id, p.base.network_id, self.entity_randoms);
+        let pi = std::f32::consts::PI;
+        let (yaw, pitch) = (p.base.yaw, p.living.pitch);
+        t.base.yaw = yaw;
+        t.pitch = pitch;
+        let x = p.base.x - (crate::math_helper::cos(yaw / 180.0f32 * pi) * 0.16f32) as f64;
+        let y = p.base.y + 1.62 - p.base.eye_height as f64 - 0.1f32 as f64;
+        let z = p.base.z - (crate::math_helper::sin(yaw / 180.0f32 * pi) * 0.16f32) as f64;
+        t.base.set_position(x, y, z);
+        t.base.eye_height = 0.0;
+        let var3 = 0.4f32;
+        let vx = -crate::math_helper::sin(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi) * var3;
+        let vz = crate::math_helper::cos(yaw / 180.0f32 * pi) * crate::math_helper::cos(pitch / 180.0f32 * pi) * var3;
+        let vy = -crate::math_helper::sin(pitch / 180.0f32 * pi) * var3;
+        t.thrown(vx as f64, vy as f64, vz as f64, 1.5f32, 1.0f32);
+        t
+    }
+
+    /// `LivingEntity.swingArm()` of a player: the animation goes to the trackers (not to the player).
+    fn player_swing_arm(&mut self, p: &mut PlayerEntity) {
+        if !p.arm_swinging || p.arm_swinging_ticks >= p.living.arm_swing_duration() / 2 || p.arm_swinging_ticks < 0 {
+            p.arm_swinging_ticks = -1;
+            p.arm_swinging = true;
+            self.entity_notify(EntityEvent::Swing { entity: p.base.network_id });
+        }
+    }
+
+    /// `FishingRodItem.startUsing` through `ServerPlayerInteractionManager.useItem`: with no bobber out the rod is cast
+    /// (the `random.bow` sound from the static Item.random, the bobber added); otherwise the line is reeled in and the rod
+    /// takes the wear `retrieve()` returned; the arm swings either way. True when the stack changed (damage or size):
+    /// `useItem` then stores it and the caller sends the menu again (an emptied stack leaves the slot first).
+    pub fn player_use_fishing_rod(&mut self, p: &mut PlayerEntity) -> bool {
+        let sel = p.selected_slot as usize;
+        let (old_size, old_damage) = {
+            let s = p.inventory.items[sel].as_ref().expect("the held fishing rod");
+            (s.size, s.metadata)
+        };
+        if let Some(bid) = p.fish_hook {
+            let Some(Entity::Bobber(mut b)) = self.entity_map.remove(&bid) else { panic!("a fishing bobber that is gone but still held is not ported") };
+            let damage = self.bobber_retrieve(&mut b, p);
+            self.entity_map.insert(bid, Entity::Bobber(b));
+            if self.take_damage_and_break(p, sel, damage) {
+                self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16973824 + FISHING_ROD, amount: 1 });
+            }
+        } else {
+            let r = self.item_random.as_ref().expect("Item.random (unseeded, static) is not pinned");
+            let pitch = 0.4f32 / (r.next_float() * 0.4f32 + 0.8f32);
+            let (x, y, z) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z);
+            self.entity_notify(EntityEvent::Sound { name: "random.bow", x, y, z, volume: 0.5f32, pitch, except: None });
+            let b = self.new_bobber_by(p);
+            let id = self.add_entity_id(Entity::Bobber(b)).expect("a fishing bobber that could not be added is not ported");
+            p.fish_hook = Some(id);
+        }
+        self.player_swing_arm(p);
+        let st = p.inventory.items[sel].as_mut().expect("the held fishing rod");
+        let changed = st.size != old_size || st.metadata != old_damage;
+        if st.size == 0 {
+            p.inventory.items[sel] = None;
+        }
+        changed
+    }
+
+    /// `FishingBobberEntity.retrieve()`: pulls a hooked entity towards the thrower (3), or, when a fish was biting
+    /// (`fishTravelTimer > 0`), adds a raw fish flying to the thrower and an experience orb (1 to 6) at the thrower, with
+    /// the fish-caught statistic (1); 2 when the bobber sits in the ground. The bobber is removed.
+    fn bobber_retrieve(&mut self, b: &mut BobberEntity, p: &mut PlayerEntity) -> i32 {
+        let mut wear = 0;
+        if let Some(h) = b.hooked_entity {
+            let (dx, dy, dz) = (p.base.x - b.base.x, p.base.y - b.base.y, p.base.z - b.base.z);
+            let d = sqrt_d(dx * dx + dy * dy + dz * dz) as f64;
+            let k = 0.1;
+            let target = if h == p.base.id { Some(&mut p.base) } else { self.entity_map.get_mut(&h).map(|e| e.base_mut()) };
+            if let Some(e) = target {
+                e.velocity_x += dx * k;
+                e.velocity_y += dy * k + sqrt_d(d) as f64 * 0.08;
+                e.velocity_z += dz * k;
+            }
+            wear = 3;
+        } else if b.fish_travel_timer > 0 {
+            let mut it = ItemEntity::new(b.base.x, b.base.y, b.base.z, ItemStack::new(RAW_FISH, 1, 0));
+            let (dx, dy, dz) = (p.base.x - b.base.x, p.base.y - b.base.y, p.base.z - b.base.z);
+            let d = sqrt_d(dx * dx + dy * dy + dz * dz) as f64;
+            let k = 0.1;
+            it.base.velocity_x = dx * k;
+            it.base.velocity_y = dy * k + sqrt_d(d) as f64 * 0.08;
+            it.base.velocity_z = dz * k;
+            self.add_entity(Entity::Item(it));
+            self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 2025, amount: 1 });
+            let xp = b.random.next_int_bounded(6) + 1;
+            let orb = XpOrbEntity::new(p.base.x, p.base.y + 0.5, p.base.z + 0.5, xp, self.entity_randoms);
+            self.add_entity(Entity::XpOrb(orb));
+            wear = 1;
+        }
+        if b.in_ground {
+            wear = 2;
+        }
+        // remove(), and the thrower's field
+        b.base.removed = true;
+        p.fish_hook = None;
+        wear
+    }
+}

@@ -95,6 +95,13 @@ pub fn build(lines: &[String]) -> Vec<Entity> {
         }
         out.push(e);
     }
+    // a bobber is its thrower's `fishingBobber` (the constructor sets it; `thrower=me` is the camera's player, id 0)
+    let hooks: Vec<(u64, u64)> = out.iter().filter_map(|e| if let Entity::Bobber(b) = e { Some((b.thrower, b.base.id)) } else { None }).collect();
+    for (thrower, bobber) in hooks {
+        if let Some(Entity::Player(p)) = out.iter_mut().find(|e| e.base().id == thrower) {
+            p.fish_hook = Some(bobber);
+        }
+    }
     // the vehicles know their riders (`startRiding` sets `vehicle.rider`)
     let riders: Vec<(u64, u64)> = out.iter().filter_map(|e| e.base().vehicle.map(|v| (v, e.base().id))).collect();
     for (vehicle, rider) in riders {
@@ -191,6 +198,16 @@ pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
             (h.block_x, h.block_y, h.block_z) = (x as i32, y as i32, z as i32);
             h.set_direction(s.i("dir", 2));
             Entity::Hanging(h)
+        }
+        "bobber" => {
+            // `thrower=me`: the camera's own player (id 0, which no scene entity has); `thrower=<N>`: the player of entity N
+            let thrower = match s.kv.get("thrower").map(String::as_str) {
+                None | Some("me") => 0,
+                Some(n) => n.parse().unwrap_or_else(|_| panic!("scene entity e{}: thrower {n}", s.index)),
+            };
+            let mut b = mc_core::entity::BobberEntity::new(thrower, 0, 0);
+            b.base.set_position(x, y, z);
+            Entity::Bobber(b)
         }
         "player" => {
             // RemoteClientPlayerEntity: yOffset 0

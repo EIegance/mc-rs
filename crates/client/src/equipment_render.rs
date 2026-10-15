@@ -28,7 +28,8 @@ pub fn mob_equip(l: &LivingBase) -> Equip {
 
 /// A player's equipment: the selected hotbar item and the armour slots.
 pub fn player_equip(p: &PlayerEntity) -> Equip {
-    let held = p.equipment(0).cloned();
+    // PlayerRenderer.renderSpecials: with a bobber out (`fishingBobber != null`) the held item is drawn as a stick
+    let held = p.equipment(0).cloned().map(|h| if p.fish_hook.is_some() { ItemStack::new(280, 1, 0) } else { h });
     let mut use_action = 0;
     if let Some(h) = &held {
         if p.item_use_timer > 0 {
@@ -113,7 +114,8 @@ pub fn item_in_hand(ctx: &mut Ctx, stack: &ItemStack, layer: usize, bow_sprite: 
             unsafe { gl::PopMatrix() };
             return;
         };
-        ctx.bind_sprite(gui.map_or(1, |g| g.atlas), Some(sprite));
+        // (the sprite's place in the stitched atlas: the texture coordinates are the original's, so the GPU's rounding is too)
+        let [u_min, u_max, v_min, v_max] = ctx.bind_atlas_sprite(gui.map_or(1, |g| g.atlas), Some(sprite));
         unsafe {
             gl::Enable(RESCALE_NORMAL);
             gl::Translatef(-0.0, -0.3, 0.0);
@@ -122,7 +124,7 @@ pub fn item_in_hand(ctx: &mut Ctx, stack: &ItemStack, layer: usize, bow_sprite: 
             gl::Rotatef(335.0, 0.0, 0.0, 1.0);
             gl::Translatef(-0.9375, -0.0625, 0.0);
         }
-        crate::entity_render::draw_extruded(item_render::UMAX, item_render::UMIN, item_render::UMIN, item_render::UMAX, 16, 16, 0.0625);
+        crate::entity_render::draw_extruded(u_max, v_min, u_min, v_max, 16, 16, 0.0625);
         if layer == 0 && gui.is_some_and(|g| g.glint) {
             hand_glint(ctx);
         }

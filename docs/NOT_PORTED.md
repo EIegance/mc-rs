@@ -350,3 +350,11 @@ D225 closed the "X that left the world" rows (a goal / village / fireball holdin
 - `crates/mc-core/src/world/sb.rs:101` - a kill count for a killer that is out of the entity map (kill objectives exist) **[FALLBACK]**
 - Closed: `/scoreboard` no longer answers "not ported"; a wolf taking its owner's side in a fight between players (`pets.rs`) is ported.
 - Still unported: `/spreadplayers` (uses teams).
+
+### Fishing (2026-10-15, `crates/mc-core/src/world/fishing.rs`)
+- a fishing bobber changing dimension is not ported
+- a fishing bobber touching a portal is not ported
+- a fishing bobber hitting an ender dragon part is not ported
+- a fishing bobber that could not be added is not ported
+- a fishing bobber that is gone but still held is not ported
+- client: the bobber and its line are not drawn (spawn type 90 ignored)

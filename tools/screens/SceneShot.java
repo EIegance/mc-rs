@@ -352,6 +352,19 @@ public final class SceneShot extends Minecraft {
         p.yaw = p.lastYaw = yaw;
         p.pitch = p.lastPitch = pitch;
         p.setPosition(x, y, z);
+        // lastx lasty lastz lastyaw lastpitch (leaves_far_lerp): where the camera was at the last tick (lastX and the world renderer's prevX); the frame is drawn between
+        // that and x y z / yaw pitch at the pinned partial tick (GameRenderer.transformCamera lerps all of them)
+        if (scene.getProperty("lastx") != null) {
+            p.lastX = p.prevX = Double.parseDouble(scene.getProperty("lastx"));
+        }
+        if (scene.getProperty("lasty") != null) {
+            p.lastY = p.prevY = Double.parseDouble(scene.getProperty("lasty"));
+        }
+        if (scene.getProperty("lastz") != null) {
+            p.lastZ = p.prevZ = Double.parseDouble(scene.getProperty("lastz"));
+        }
+        p.lastYaw = f("lastyaw", String.valueOf(yaw));
+        p.lastPitch = f("lastpitch", String.valueOf(pitch));
         // remove every other entity (the Rust side renders the save without them)
         List<Entity> others = new ArrayList<Entity>();
         if (specs == null) {
@@ -371,6 +384,8 @@ public final class SceneShot extends Minecraft {
         }
         if (!entitiesCreated && ticksInWorld >= 30) {
             entitiesCreated = true;
+            SceneEntities.me = this.player;
+            SceneEntities.all = specs;
             for (SceneEntities.Spec sp : specs) {
                 Entity en = SceneEntities.create(this.world, sp);
                 if (!this.world.addEntity(en)) {
@@ -691,7 +706,8 @@ public final class SceneShot extends Minecraft {
         // the camera as resolved ("spawn+N" keys): the Rust side pins the same eye
         cw.write("# camera " + scene.getProperty("x") + " " + scene.getProperty("y") + " " + scene.getProperty("z") + "\n");
         cw.close();
-        writeAtlas(new File(out.getParentFile(), "atlas.txt"));
+        writeAtlas(new File(out.getParentFile(), "atlas.txt"), TextureAtlas.BLOCKS_LOCATION);
+        writeAtlas(new File(out.getParentFile(), "atlas_items.txt"), TextureAtlas.ITEMS_LOCATION);
         if (specs != null && !specs.isEmpty()) {
             // what the entity renderers read of each scene entity, for comparing with the port
             Writer ew = new OutputStreamWriter(new FileOutputStream(new File(out.getParentFile(), "entities.txt")), "UTF-8");
@@ -789,8 +805,8 @@ public final class SceneShot extends Minecraft {
     }
 
     /** The stitched block atlas: "size W H", then "name x y w h frames" per sprite (sorted by name). */
-    private void writeAtlas(File file) throws Exception {
-        TextureAtlas atlas = (TextureAtlas) this.getTextureManager().get(TextureAtlas.BLOCKS_LOCATION);
+    private void writeAtlas(File file, Object location) throws Exception {
+        TextureAtlas atlas = (TextureAtlas) this.getTextureManager().get((net.minecraft.client.resource.Identifier) location);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, atlas.getGlId());
         int aw = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH);
         int ah = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT);

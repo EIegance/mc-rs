@@ -55,6 +55,7 @@ fn save_id(e: &Entity) -> &'static str {
         },
         Entity::Bat(_) => "Bat",
         Entity::EnderEye(_) => "EyeOfEnderSignal",
+        Entity::Bobber(_) => unreachable!("a fishing bobber is not registered in Entities: it is not saved"),
         Entity::Crystal(_) => "EnderCrystal",
         Entity::PathMob(c) => match c.kind {
             MobKind::Chicken => "Chicken",
@@ -317,7 +318,7 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
     }
     // Entity.writeNbt: an entity with no registry key (EggEntity, D141) is not written; neither is a player
     // (EntityPlayerMP has no getEntityString, so writeToNBTOptional is false: players are saved in players/<name>.dat)
-    if b.removed || matches!(e, Entity::Player(_)) || matches!(e, Entity::Thrown(t) if t.kind == ThrownKind::Egg) {
+    if b.removed || matches!(e, Entity::Player(_)) || matches!(e, Entity::Thrown(t) if t.kind == ThrownKind::Egg) || matches!(e, Entity::Bobber(_)) {
         return None;
     }
     let mut n = NbtCompound::new();
@@ -392,6 +393,7 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
         }
         // (EnderEyeEntity / EnderCrystalEntity: no custom tags)
         Entity::EnderEye(_) | Entity::Crystal(_) => {}
+        Entity::Bobber(_) => unreachable!("a fishing bobber is not saved"),
         Entity::XpOrb(o) => {
             // putShort((byte) health): the low byte, sign-extended
             n.put("Health", Nbt::Short(o.health as i8 as i16));
@@ -1314,6 +1316,7 @@ impl World {
                 e.pitch = pitch % 360.0f32;
             }
             Entity::Crystal(_) => {}
+            Entity::Bobber(_) => unreachable!("a fishing bobber is not loaded"),
             Entity::Minecart(m) => {
                 m.last_x = last[0];
                 m.last_y = last[1];

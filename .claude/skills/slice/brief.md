@@ -34,10 +34,22 @@ These are defaults, not limits. Pick the setup the scenario needs: natural terra
 - **Make it robust.** Give each check a hard timeout that fits it (about 60-90 s for a short interaction, longer for a long run). Kill what the check started in a `finally`. Do not retry in a loop. Detect unexpected death, stuck screens or unreachable targets and fail fast with the reason. Those are harness or setup failures, not divergences. A death you are testing is a result, not an abort.
 
 ## Where to run
-The PC (Windows, 32 threads, complete goldens) runs tests and captures locally; heavy headless jobs may go to the VMs via
-`tools/scripts/remote.py` (docs/CLOUD.md; GCP disk is capped at 250 GB). Screens / live client checks: PC only.
+Heavy jobs (captures, testpar, mutation runs) run on the GCP VM via `tools/scripts/remote.py ... --vm gcp`; the PC is
+for editing, `cargo check`, one final clippy and GPU screenshot tests (`screens.py`). No load generators on the PC.
 
 ## Files you own
 <list>; do not touch docs/ (the decision entry goes to docs/decisions/pending/<slug>.md, see porter.md).
 
-Scope: <"stay within the brief" | "extend freely" (Aggressive)>. Report as porter.md says.
+Scope: <"stay within the brief" | "extend freely">.
+
+## Done (all required; a report missing one is sent back)
+1. The test command and its pass line (`identical` / `N passed, 0 failed`), on GCP for heavy runs.
+2. clippy `-D warnings` clean for the touched crates.
+3. One conventional commit in the worktree.
+4. `docs/decisions/pending/<slug>.md` if anything was non-obvious.
+5. No helper processes left running.
+6. Mutants on your own commit before reporting: `python -I tools/scripts/mutgen.py HEAD -o tests/mutants/<slug>.py --max 30`
+   and `python -I tools/scripts/remote.py mutate tests/mutants/<slug>.py --test <crate>/<test> -n 8 --vm gcp`; every survivor
+   is killed (stronger scenario) or explained in the decision note. (Done while the slice is still in context: cheaper than a
+   second agent re-reading it later.)
+7. Report <= 200 words: branch + commit, result, evidence, open items.

@@ -87,6 +87,7 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Arrow(a) => a.pitch,
         Entity::Fireball(f) => f.pitch,
         Entity::Thrown(t) => t.pitch,
+        Entity::Bobber(t) => t.pitch,
         Entity::Firework(f) => f.pitch,
         Entity::EnderEye(e) => e.pitch,
         Entity::Minecart(m) => m.pitch,
@@ -116,6 +117,8 @@ fn track_params(e: &Entity) -> Option<(i32, i32, bool)> {
         // SmallFireballEntity and ProjectileEntity: 64, 10, no velocity sync
         Entity::Fireball(_) => (64, 10, false),
         Entity::Thrown(_) => (64, 10, true),
+        // FishingBobberEntity: 64, 5, velocity
+        Entity::Bobber(_) => (64, 5, true),
         Entity::Firework(_) => (64, 10, true),
         Entity::Item(_) => (64, 20, true),
         Entity::Bat(_) => (80, 3, false),
@@ -191,7 +194,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
         }
         // WitherSkullEntity.registerSyncedData: 10 (isCharged)
         Entity::Fireball(f) if f.wither => v.push((10, Byte(0))),
-        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) | Entity::EnderEye(_) | Entity::Hanging(_) | Entity::Firework(_) => {}
+        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Bobber(_) | Entity::Fireball(_) | Entity::XpOrb(_) | Entity::EnderEye(_) | Entity::Hanging(_) | Entity::Firework(_) => {}
         Entity::Crystal(_) => v.push((8, Int(0))),
         Entity::Arrow(_) => v.push((16, Byte(0))),
         Entity::Minecart(m) => {
@@ -823,6 +826,10 @@ impl Net {
                     self.tracker_send(entity, &AttachEntity { r#type: 1, id: entity, attachedId: holder.unwrap_or(-1) });
                 }
             }
+            EntityEvent::Swing { entity } => {
+                // LivingEntity.swingArm: EntityMap.sendPacket(entity, EntityAnimationPacket(entity, 1)): the trackers only
+                self.tracker_send_others(entity, &EntityAnimation { id: entity, action: 1 });
+            }
             EntityEvent::Animation { entity, action } => {
                 let pkt = EntityAnimation { id: entity, action };
                 if matches!(self.entity_map.entities.get(&entity), Some(Some(_))) {
@@ -1370,6 +1377,8 @@ impl Net {
                 Box::new(p)
             }
             Entity::EnderEye(_) => Box::new(add(72, 0)),
+            // the bobber names its thrower (a player: a positive id, so the velocity goes along)
+            Entity::Bobber(t) => Box::new(add(90, t.thrower_network_id)),
             Entity::Crystal(_) => Box::new(add(51, 0)),
             Entity::XpOrb(o) => Box::new(AddExperienceOrb { id: b.network_id, x: floor_d(b.x * 32.0), y: floor_d(b.y * 32.0), z: floor_d(b.z * 32.0), xp: o.xp }),
             // EntityMap / TrackedEntity: an AddEntityPacket of the throwable's type with no data (no velocity)

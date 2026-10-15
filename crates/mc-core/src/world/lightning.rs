@@ -293,7 +293,7 @@ impl World {
                     Self::fireball_take_damage(f, None, 0);
                 }
             }
-            Some(Entity::Arrow(_) | Entity::Thrown(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Firework(_) | Entity::EnderEye(_)) => {
+            Some(Entity::Arrow(_) | Entity::Thrown(_) | Entity::Bobber(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Firework(_) | Entity::EnderEye(_)) => {
                 // Entity.takeDamage: only `markDamaged` (a velocity packet follows)
                 let b = self.entity_map.get_mut(&id).expect("entity").base_mut();
                 if !b.immune_to_fire && !b.invulnerable {

@@ -997,6 +997,8 @@ pub enum Entity {
     /// `FireworksEntity`: a firework rocket.
     Firework(FireworkEntity),
     Thrown(ThrownEntity),
+    /// `FishingBobberEntity` (a fishing rod's cast).
+    Bobber(BobberEntity),
     Arrow(ArrowEntity),
     /// `FireballEntity` / `SmallFireballEntity` (`ProjectileEntity`): a ghast's or a blaze's fireball.
     Fireball(FireballEntity),
@@ -1769,6 +1771,8 @@ pub struct PlayerEntity {
     /// `itemInUse` (as the inventory slot it is in) and `itemUseTimer`.
     pub item_in_use: Option<usize>,
     pub item_use_timer: i32,
+    /// `fishingBobber`: the entity id of the bobber this player cast (None: none out).
+    pub fish_hook: Option<u64>,
     /// `sleepingPos` (set by `trySleep`, kept after waking), `sleepingTime`.
     pub sleeping_pos: Option<(i32, i32, i32)>,
     pub sleeping_time: i32,
@@ -2860,6 +2864,107 @@ impl ThrownEntity {
     }
 }
 
+/// `FishingBobberEntity`: 0.25 x 0.25, its own Random (`Entity.random`, seeded by construction order in the oracle, D69).
+/// `block` / `block_*` are never set on the server (the bobber that hit a block stays in the air where it was).
+#[derive(Clone, Debug)]
+pub struct BobberEntity {
+    pub base: EntityBase,
+    pub pitch: f32,
+    pub last_yaw: f32,
+    pub last_pitch: f32,
+    pub block_x: i32,
+    pub block_y: i32,
+    pub block_z: i32,
+    pub block: i32,
+    pub in_ground: bool,
+    pub shake: i32,
+    /// `thrower`: the entity id and network id of the player that cast it (the spawn packet names the network id).
+    pub thrower: u64,
+    pub thrower_network_id: i32,
+    pub in_block_ticks: i32,
+    pub in_air_ticks: i32,
+    pub fish_travel_timer: i32,
+    /// `hookedEntity`: the entity id.
+    pub hooked_entity: Option<u64>,
+    pub in_water: bool,
+    pub random: mc_jvm::JavaRandom,
+    /// A client's interpolation towards the server's last position packet (`lerpSteps`, `lerpX / Y / Z`, `lerpYaw`, `lerpPitch`) and
+    /// the velocity packet's values (`lerpVelocityX / Y / Z`).
+    pub lerp_steps: i32,
+    pub lerp: (f64, f64, f64, f64, f64),
+    pub lerp_velocity: (f64, f64, f64),
+}
+
+impl BobberEntity {
+    /// `new FishingBobberEntity(world)` at the origin: `setSize(0.25F, 0.25F)`; the Random takes the entity seed.
+    pub fn new(thrower: u64, thrower_network_id: i32, seed: i64) -> Self {
+        let mut base = EntityBase::new();
+        base.set_size(0.25, 0.25);
+        Self {
+            base,
+            pitch: 0.0,
+            last_yaw: 0.0,
+            last_pitch: 0.0,
+            block_x: -1,
+            block_y: -1,
+            block_z: -1,
+            block: 0,
+            in_ground: false,
+            shake: 0,
+            thrower,
+            thrower_network_id,
+            in_block_ticks: 0,
+            in_air_ticks: 0,
+            fish_travel_timer: 0,
+            hooked_entity: None,
+            in_water: false,
+            random: mc_jvm::JavaRandom::new(seed),
+            lerp_steps: 0,
+            lerp: (0.0, 0.0, 0.0, 0.0, 0.0),
+            lerp_velocity: (0.0, 0.0, 0.0),
+        }
+    }
+
+    /// `FishingBobberEntity.lerpPositionAndAngles(x, y, z, yaw, pitch, steps)`: the target and the steps, and the velocity the last
+    /// velocity packet gave.
+    pub fn lerp_position_and_angles(&mut self, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, steps: i32) {
+        self.lerp = (x, y, z, yaw as f64, pitch as f64);
+        self.lerp_steps = steps;
+        (self.base.velocity_x, self.base.velocity_y, self.base.velocity_z) = self.lerp_velocity;
+    }
+
+    /// `FishingBobberEntity.lerpVelocity(vx, vy, vz)`.
+    pub fn lerp_velocity(&mut self, vx: f64, vy: f64, vz: f64) {
+        self.lerp_velocity = (vx, vy, vz);
+        (self.base.velocity_x, self.base.velocity_y, self.base.velocity_z) = (vx, vy, vz);
+    }
+
+    /// `FishingBobberEntity.thrown(vx, vy, vz, scale, min)`: as [`ThrownEntity::dispense`] (normalized by a float length,
+    /// `gaussian * 0.0075F * min` evaluated left to right, times the scale; yaw and pitch from atan2).
+    pub fn thrown(&mut self, mut vx: f64, mut vy: f64, mut vz: f64, scale: f32, min: f32) {
+        let len = (vx * vx + vy * vy + vz * vz).sqrt() as f32;
+        vx /= len as f64;
+        vy /= len as f64;
+        vz /= len as f64;
+        vx += self.random.next_gaussian() * 0.0075f32 as f64 * min as f64;
+        vy += self.random.next_gaussian() * 0.0075f32 as f64 * min as f64;
+        vz += self.random.next_gaussian() * 0.0075f32 as f64 * min as f64;
+        vx *= scale as f64;
+        vy *= scale as f64;
+        vz *= scale as f64;
+        self.base.velocity_x = vx;
+        self.base.velocity_y = vy;
+        self.base.velocity_z = vz;
+        let h = (vx * vx + vz * vz).sqrt() as f32;
+        let pi_f = (std::f64::consts::PI as f32) as f64;
+        self.base.yaw = (mc_jvm::strict_trig::atan2(vx, vz) * 180.0 / pi_f) as f32;
+        self.last_yaw = self.base.yaw;
+        self.pitch = (mc_jvm::strict_trig::atan2(vy, h as f64) * 180.0 / pi_f) as f32;
+        self.last_pitch = self.pitch;
+        self.in_block_ticks = 0;
+    }
+}
+
 impl Entity {
     pub fn base(&self) -> &EntityBase {
         match self {
@@ -2868,6 +2973,7 @@ impl Entity {
             Entity::PrimedTnt(t) => &t.base,
             Entity::Firework(t) => &t.base,
             Entity::Thrown(t) => &t.base,
+            Entity::Bobber(t) => &t.base,
             Entity::Arrow(a) => &a.base,
             Entity::Fireball(f) => &f.base,
             Entity::XpOrb(o) => &o.base,
@@ -2889,6 +2995,7 @@ impl Entity {
             Entity::PrimedTnt(t) => &mut t.base,
             Entity::Firework(t) => &mut t.base,
             Entity::Thrown(t) => &mut t.base,
+            Entity::Bobber(t) => &mut t.base,
             Entity::Arrow(a) => &mut a.base,
             Entity::Fireball(f) => &mut f.base,
             Entity::XpOrb(o) => &mut o.base,
@@ -2916,6 +3023,7 @@ impl Entity {
                 b.set_position(x, ey, z);
                 match other {
                     Entity::Thrown(t) => t.pitch = pitch,
+                    Entity::Bobber(t) => t.pitch = pitch,
                     Entity::Arrow(a) => a.pitch = pitch,
                     Entity::Boat(b) => b.pitch = pitch,
                     Entity::Minecart(m) => m.pitch = pitch,
@@ -2934,6 +3042,7 @@ impl Entity {
             Entity::Arrow(a) => a.pitch,
             Entity::Fireball(f) => f.pitch,
             Entity::Thrown(t) => t.pitch,
+            Entity::Bobber(t) => t.pitch,
             Entity::EnderEye(e) => e.pitch,
             Entity::Player(p) => p.living.pitch,
             Entity::Minecart(m) => m.pitch,
@@ -2948,7 +3057,7 @@ impl Entity {
         match self {
             Entity::FallingBlock(f) => !f.base.removed,
             Entity::PrimedTnt(t) => !t.base.removed,
-            Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) | Entity::XpOrb(_) | Entity::Firework(_) => false,
+            Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) | Entity::XpOrb(_) | Entity::Firework(_) | Entity::Bobber(_) => false,
             // ProjectileEntity.hasCollision() is true, SmallFireballEntity's false
             Entity::Fireball(f) => !f.small && !f.wither,
             Entity::Bat(b) => !b.base.removed,

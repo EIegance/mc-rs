@@ -5,12 +5,17 @@ and compare them pixel by pixel.
     python -I tools/scripts/screens.py rust [SCENE ...]     mc-client (release build) -> run/screens/<scene>/rust.png
     python -I tools/scripts/screens.py diff [SCENE ...]     mismatch % per scene, diff images run/screens/<scene>/diff.png
     python -I tools/scripts/screens.py all [SCENE ...]      rust + diff (the oracle capture is kept; re-run it explicitly)
+
+diff / all end with `SCREENS OK n/n` (exit 0) or `SCREENS FAILED k of n: <names>` (exit 1). A scene fails when any pixel
+differs above --tol, when its render or oracle file is missing, or (outlinedump scenes, D209) when the client's block
+outline comparison did not cover every block of the original's outline.txt or found a difference (see diff_outline).
     MCR_CLIENT_FEATURES=perf-layer python -I tools/scripts/screens.py all    the same with the client's performance layer
 
 Scenes are tools/screens/scenes/<name>.txt (key=value): seed, x y z (the player position = the eye), yaw, pitch,
 time, weather (clear|rain|thunder), wait (ticks before the capture), anim (the pinned animation counter), and
 opt.<key>=<value> lines for options.txt (vanilla's own option names; both clients read the same file).
-Also: partial (the pinned partial tick, default 0), nametags=1 (the GUI counts as displayed, so name tags are drawn; no HUD,
+Also: partial (the pinned partial tick, default 0), lastx lasty lastz lastyaw lastpitch (the camera at the last tick; the
+frame is drawn between it and x y z yaw pitch at `partial`, default = the camera: no interpolation), width / height (the window),nametags=1 (the GUI counts as displayed, so name tags are drawn; no HUD,
 no hand), world=<name> (a synthetic world of tools/screens/build_world.py), and entities (D170):
 
     e<N>=<kind> <x> <y> <z> key=value ...      N counts from 1; x y z = the feet (a painting: its wall block)
@@ -40,6 +45,7 @@ reads the frame with glReadPixels and saves the world: oracle/golden/screens/<sc
 (Mojang-derived output: gitignored, never commit). The Rust side renders that saved world with `mc-client --scene`.
 """
 import os
+import re
 import shutil
 import threading
 import subprocess
@@ -204,16 +210,63 @@ def masks_of(name):
     return out
 
 
-def diff(name, tol):
+def diff_outline(name):
+    """An `outlinedump` scene (D209): the client compared the selection box of every block of the original's outline.txt
+    in its own world and printed `outline dump: N blocks, B different` to rust.log. Passes when N is the original's block
+    count (no block left out of the comparison) and B is 0. `outline note` lines are blocks the comparison skips by design
+    (a random tick changed the block, or a block keeps the bounds of an earlier one): counted and printed, not failures."""
+    gold, log = GOLD / name / "outline.txt", RUN / name / "rust.log"
+    missing = [str(p) for p in (gold, log) if not p.exists()]
+    if missing:
+        print(f"{name:14} MISSING {', '.join(missing)}")
+        return False
+    want = sum(1 for line in gold.read_text(encoding="utf-8").splitlines() if len(line.split()) == 11)
+    text = log.read_text(encoding="utf-8", errors="replace")
+    summary = re.findall(r"^outline dump: (\d+) blocks, (\d+) different$", text, re.M)
+    if not summary:
+        print(f"{name:14} MISSING no `outline dump:` summary in {log} (the client crashed?)")
+        return False
+    got, bad = (int(v) for v in summary[-1])
+    notes = len(re.findall(r"^outline note", text, re.M))
+    ok = got == want and bad == 0
+    print(f"{name:14} outline {got} of {want} blocks, {bad} different, {notes} not compared  {'ok' if ok else 'FAILED'}")
+    if VERBOSE or not ok:
+        for line in text.splitlines():
+            if line.startswith("outline:"):
+                print(f"    {line}")
+    return ok
+
+
+def diff_scene(name, tol):
+    """One scene's verdict: True when it matches. Prints its line; a missing file or a size difference fails the scene."""
     if "outlinedump" in load_scene(name)[1]:
-        return None
+        return diff_outline(name)
     a, b = GOLD / name / "vanilla.png", RUN / name / "rust.png"
-    r = screendiff.compare(a, b, RUN / name / "diff.png", tol, masks_of(name))
+    missing = [str(p) for p in (a, b) if not p.exists()]
+    if missing:
+        print(f"{name:14} MISSING {', '.join(missing)}")
+        return False
+    try:
+        r = screendiff.compare(a, b, RUN / name / "diff.png", tol, masks_of(name))
+    except SystemExit as e:  # screendiff refuses a size difference or a file it cannot read
+        print(f"{name:14} FAILED {e}")
+        return False
     print(f"{name:14} mismatch {r['mismatch']:7.3f}%  mean {r['mean']:6.3f}  max {r['max']:3}  {RUN / name / 'diff.png'}")
     if VERBOSE:
         for b in r["boxes"][:12]:
             print(f"    box x {b[0]}-{b[2]} y {b[1]}-{b[3]}: {b[4]} pixels")
-    return r
+    return r["pixels"] == 0
+
+
+def summary(results):
+    """results: [(scene, matches)]. Returns (the final line, exit code): 0 only when every scene matches."""
+    n = len(results)
+    if n == 0:
+        return "SCREENS FAILED 0 of 0: no scenes", 1
+    bad = [name for name, ok in results if not ok]
+    if bad:
+        return f"SCREENS FAILED {len(bad)} of {n}: {', '.join(bad)}", 1
+    return f"SCREENS OK {n}/{n}", 0
 
 
 def main(argv):
@@ -252,8 +305,10 @@ def main(argv):
         for n in names:
             render_rust(n, exe)
     if cmd in ("diff", "all"):
-        for n in names:
-            diff(n, tol)
+        results = [(n, diff_scene(n, tol)) for n in names]
+        line, rc = summary(results)
+        print(line, flush=True)
+        return rc
     return 0
 
 

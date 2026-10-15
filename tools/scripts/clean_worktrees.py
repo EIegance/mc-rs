@@ -52,14 +52,20 @@ def main(argv):
     if not WT.is_dir():
         print("[clean] no .claude/worktrees")
         return 0
-    branch_of = {}
+    branch_of, locked = {}, set()
     for block in git("worktree", "list", "--porcelain").stdout.split("\n\n"):
         lines = dict(l.split(" ", 1) for l in block.splitlines() if " " in l)
         if "worktree" in lines and "branch" in lines:
             branch_of[os.path.normcase(os.path.abspath(lines["worktree"]))] = lines["branch"].removeprefix("refs/heads/")
+        # a running agent's worktree is locked (a fresh one has no commits yet and would look merged): never touch it
+        if "worktree" in lines and any(l == "locked" or l.startswith("locked ") for l in block.splitlines()):
+            locked.add(os.path.normcase(os.path.abspath(lines["worktree"])))
     freed = 0
     for d in sorted(p for p in WT.iterdir() if p.is_dir()):
         br = branch_of.get(os.path.normcase(str(d.resolve())))
+        if os.path.normcase(str(d.resolve())) in locked:
+            print(f"[clean] keep {d.name}: locked (an agent is working in it)")
+            continue
         if br and git("merge-base", "--is-ancestor", br, "main").returncode != 0:
             print(f"[clean] keep {d.name}: branch {br} is not merged into main")
             continue

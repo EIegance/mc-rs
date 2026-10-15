@@ -28,7 +28,20 @@ pub(super) struct MoveResult {
     pub dz: f64,
 }
 
+/// How many entries [`World::entity_add_log`] keeps.
+const ENTITY_ADD_LOG_CAP: usize = 1 << 16;
+
 impl World {
+    /// Appends to [`World::entity_add_log`] (a debugging aid for the tests). A server runs with `log_changes` on for its
+    /// whole life and nothing there drains the log, so it keeps the newest entries: when [`ENTITY_ADD_LOG_CAP`] are
+    /// held, the oldest half goes.
+    pub(super) fn log_entity_added(&mut self, network_id: i32, kind: &'static str) {
+        if self.entity_add_log.len() >= ENTITY_ADD_LOG_CAP {
+            self.entity_add_log.drain(..ENTITY_ADD_LOG_CAP / 2);
+        }
+        self.entity_add_log.push((network_id, kind));
+    }
+
     /// The entities in `World.entities` order.
     pub fn entities(&self) -> impl Iterator<Item = &Entity> {
         self.entity_order.iter().map(|id| &self.entity_map[id])
@@ -278,6 +291,7 @@ impl World {
                 Entity::PrimedTnt(_) => "PrimedTnt",
                 Entity::Firework(_) => "Firework",
                 Entity::Thrown(_) => "Thrown",
+                Entity::Bobber(_) => "Bobber",
                 Entity::Arrow(_) => "Arrow",
                 Entity::Fireball(_) => "Fireball",
                 Entity::XpOrb(_) => "XpOrb",
@@ -290,7 +304,7 @@ impl World {
                 Entity::Boat(_) => "Boat",
                 Entity::Hanging(_) => "Hanging",
             };
-            self.entity_add_log.push((e.base().network_id, kind));
+            self.log_entity_added(e.base().network_id, kind);
         }
         self.entity_order.push(id);
         self.entity_map.insert(id, e);
@@ -375,7 +389,7 @@ impl World {
         let id = e.base().id;
         let unpinned = matches!(&e, Entity::Item(it) if it.base.velocity_y == 0.2f32 as f64);
         if self.log_changes {
-            self.entity_add_log.push((e.base().network_id, "loaded"));
+            self.log_entity_added(e.base().network_id, "loaded");
         }
         self.entity_order.push(id);
         self.entity_map.insert(id, e);
@@ -629,6 +643,7 @@ impl World {
                 Entity::PrimedTnt(t) => self.tnt_tick(t),
                 Entity::Firework(f) => self.firework_tick(f),
                 Entity::Thrown(t) => self.thrown_tick(t),
+                Entity::Bobber(b) => self.bobber_tick(b),
                 Entity::Arrow(a) => self.arrow_tick(a),
                 Entity::Fireball(f) => self.fireball_tick(f),
                 Entity::XpOrb(o) => self.orb_tick(o),
@@ -662,6 +677,14 @@ impl World {
                     }
                 }
                 Entity::Thrown(t) => {
+                    if bad(t.pitch as f64) {
+                        t.pitch = t.last_pitch;
+                    }
+                    if bad(t.base.yaw as f64) {
+                        t.base.yaw = t.last_yaw;
+                    }
+                }
+                Entity::Bobber(t) => {
                     if bad(t.pitch as f64) {
                         t.pitch = t.last_pitch;
                     }
@@ -1726,3 +1749,26 @@ const DEFAULT_COLLISION: [i32; 75] = [
     58, 61, 62, 73, 74, 79, 80, 82, 84, 86, 87, 89, 91, 93, 94, 95, 97, 98, 99, 100, 103, 110, 112, 116, 121, 122, 123,
     124, 129, 130, 133, 137, 138, 140, 149, 150, 152, 153, 155, 158, 159, 170, 172, 173,
 ];
+
+#[cfg(test)]
+mod add_log_tests {
+    use super::*;
+
+    #[test]
+    fn the_entity_add_log_is_bounded_and_keeps_the_newest() {
+        let mut w = World::new(true);
+        for i in 0..(3 * ENTITY_ADD_LOG_CAP as i32) {
+            w.log_entity_added(i, "Item");
+            assert!(w.entity_add_log.len() <= ENTITY_ADD_LOG_CAP);
+        }
+        assert_eq!(w.entity_add_log.last().map(|e| e.0), Some(3 * ENTITY_ADD_LOG_CAP as i32 - 1));
+        // in order, without gaps
+        assert!(w.entity_add_log.windows(2).all(|p| p[1].0 == p[0].0 + 1));
+        // a short run keeps everything
+        let mut w = World::new(true);
+        for i in 0..100 {
+            w.log_entity_added(i, "Item");
+        }
+        assert_eq!(w.entity_add_log.len(), 100);
+    }
+}

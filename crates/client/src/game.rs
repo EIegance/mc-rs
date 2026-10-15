@@ -60,8 +60,9 @@ fn reach(creative: bool) -> f64 {
         4.5
     }
 }
-/// Chunks around the camera that are kept loaded (generated on demand, two per tick).
-const VIEW_CHUNKS: i32 = 8;
+/// Chunks around the camera that are kept loaded (generated on demand, two per tick): the integrated server's view
+/// distance (F3 of the original shows 441 = 21 x 21 chunks).
+const VIEW_CHUNKS: i32 = 10;
 /// The performance layer's group budget for a frame without a time limit (frame rate "max": vanilla makes one
 /// `compileChunks` call; the layer merges up to this many milliseconds of calls into it).
 const MESH_GROUP_MS: f64 = 4.0;
@@ -254,6 +255,9 @@ pub struct Game {
     /// `MC_SANDBOX_PLAY=torch`: the hash of the mesh each section got last, and a snapshot of them (None: not recording).
     mesh_hashes: Option<MeshHashes>,
     known: HashSet<(i32, i32)>,
+    /// `ChunkMap`'s bookkeeping for the camera and the chunks it has yet to load, in vanilla's order.
+    view: mc_core::view_order::ViewTracker,
+    load_queue: std::collections::VecDeque<(i32, i32)>,
     paused: bool,
     /// The sneak key was down at the last tick (a sneaking click with an item in hand does not use the block).
     sneaking: bool,
@@ -499,6 +503,8 @@ impl Game {
             mesh_ahead: None,
             mesh_hashes: None,
             known,
+            view: Default::default(),
+            load_queue: Default::default(),
             paused: false,
             sneaking: false,
             screen_request: false,
@@ -548,12 +554,14 @@ impl Game {
         }
     }
 
-    /// A scene capture pins the camera every frame (the eye position, yaw, pitch; no interpolation).
-    pub fn pin_camera(&mut self, cam: (f64, f64, f64, f32, f32)) {
+    /// A scene capture pins the camera every frame (the eye position, yaw, pitch and the previous tick's, which the frame lerps by the partial tick).
+    pub fn pin_camera(&mut self, cam: (f64, f64, f64, f32, f32), last: (f64, f64, f64, f32, f32)) {
         self.pos = (cam.0, cam.1, cam.2);
-        self.prev = self.pos;
+        self.prev = (last.0, last.1, last.2);
         self.yaw = cam.3;
         self.pitch = cam.4;
+        self.last_yaw = last.3;
+        self.last_pitch = last.4;
     }
 
     /// The first person hand of a viewed scene (`hand=<id>[:<damage>]`, `swing=<progress>`): what the original shows once its equip
@@ -2126,38 +2134,40 @@ impl Game {
             return;
         }
         let (cx, cz) = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
-        // chunks around the camera, nearest first, two per tick (more while the area a dimension change left is empty)
+        // the chunks that join the camera's view, in the order of vanilla's `ChunkMap` (the whole square x outer / z inner the
+        // first time, then the chunks entering the view x outer / z inner: population depends on the order chunks load, so
+        // the trees and ponds of the original's integrated server come out only in this order, D-pending tree-population),
+        // two per tick (more while the area a dimension change left is empty)
         let max_loads = if self.ticking_area_loaded() { 2 } else { 6 };
         let mut loaded = 0;
-        // (the other dimensions load what the integrated server's view distance of 10 does: a dragon far from the player ticks
-        // only where the 65 x 65 blocks around it are loaded)
-        let radius = if self.world.as_ref().is_some_and(|w| w.dimension != 0) { 10 } else { VIEW_CHUNKS };
+        // (the integrated server's view distance is 10 in every dimension: a dragon far from the player ticks only where the
+        // 65 x 65 blocks around it are loaded)
+        let radius = VIEW_CHUNKS;
         // the performance layer (feature perf-layer): the square about to be generated, made ahead on workers (a no-op
         // otherwise, and until the camera's chunk changes)
         self.world.as_mut().unwrap().prefetch_around(cx, cz, radius + 1);
-        'load: for r in 0..=radius {
-            for dx in -r..=r {
-                for dz in -r..=r {
-                    if dx.abs().max(dz.abs()) != r {
-                        continue;
-                    }
-                    let (x, z) = (cx + dx, cz + dz);
-                    if self.world.as_ref().unwrap().is_chunk_loaded_at(x, z) {
-                        continue;
-                    }
-                    let w = self.world.as_mut().unwrap();
-                    let res = catch_unwind(AssertUnwindSafe(|| w.load_chunk(x, z)));
-                    if let Err(e) = res {
-                        let t = panic_text(e);
-                        self.say(format!("Chunk {x},{z} could not be generated: {t}"));
-                        return;
-                    }
-                    loaded += 1;
-                    if loaded == max_loads {
-                        break 'load;
-                    }
-                }
+        let mut entering = Vec::new();
+        self.view.update(self.pos.0, self.pos.2, radius, &mut entering);
+        self.load_queue.extend(entering);
+        // (a teleport leaves the camera's own chunk behind the queue: that one at once, so the player does not stand over a
+        // hole; vanilla's server loads the whole entering area within the tick)
+        if !self.world.as_ref().unwrap().is_chunk_loaded_at(cx, cz) {
+            self.load_queue.push_front((cx, cz));
+        }
+        while loaded < max_loads {
+            let Some((x, z)) = self.load_queue.pop_front() else { break };
+            if self.world.as_ref().unwrap().is_chunk_loaded_at(x, z) {
+                continue;
             }
+            let w = self.world.as_mut().unwrap();
+            let res = catch_unwind(AssertUnwindSafe(|| w.load_chunk(x, z)));
+            if let Err(e) = res {
+                let t = panic_text(e);
+                self.load_queue.push_front((x, z));
+                self.say(format!("Chunk {x},{z} could not be generated: {t}"));
+                return;
+            }
+            loaded += 1;
         }
         // chunks that appeared (generated here, or by population next to them) are meshed with their neighbours
         let now: Vec<(i32, i32)> = self.world.as_ref().unwrap().chunk_map().keys().copied().filter(|k| !self.known.contains(k)).collect();
@@ -2330,8 +2340,9 @@ impl Game {
     /// `RemoteClientPlayerEntity`s with `viewDistanceScaling` 10.
     fn entity_drawn(e: &Entity, cam: (f64, f64, f64), frustum: &Frustum, loaded: &dyn Fn(i32, i32) -> bool, remote: bool) -> bool {
         let b = e.base();
-        let scale = if remote && matches!(e, Entity::Player(_)) { 10.0 } else { 1.0 };
-        let ignore = matches!(e, Entity::PathMob(m) if m.kind == mc_core::entity::MobKind::EnderDragon);
+        // (`FishingBobberEntity.shouldRender`: four times the distance; it ignores the camera frustum, as the dragon does)
+        let scale = if remote && matches!(e, Entity::Player(_)) { 10.0 } else if matches!(e, Entity::Bobber(_)) { 4.0 } else { 1.0 };
+        let ignore = matches!(e, Entity::PathMob(m) if m.kind == mc_core::entity::MobKind::EnderDragon) || matches!(e, Entity::Bobber(_));
         Self::base_drawn_scaled(b, cam, frustum, loaded, scale, ignore)
     }
 
@@ -3619,7 +3630,7 @@ impl Game {
             }
         }
         let third = (self.perspective > 0 && !self.sleeping()).then(|| self.third_person_distance(cam));
-        self.transform_camera(third);
+        self.transform_camera(third, partial);
         self.camera_offset.set(third.map_or((0.0, 0.0, 0.0), |d| self.third_person_offset(d)));
         if ctx.options.view_distance < 2 {
             self.setup_fog(ctx, -1, cam);
@@ -3646,7 +3657,7 @@ impl Game {
         lighting::turn_off();
         // the terrain through the lightmap (WorldRenderer.renderLastChunks enables it around the chunk lists)
         self.lightmap.enable();
-        crate::frame_log::span("terrain", || self.renderer.render_pass(cam, ctx.options.view_distance, 0));
+        crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 0));
         render_gl::LightMapTexture::disable();
         unsafe { gl::ShadeModel(gl::FLAT) };
         self.lightmap.enable();
@@ -3709,18 +3720,18 @@ impl Game {
             }
             unsafe { gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE) };
             self.lightmap.enable();
-            let drawn = self.renderer.render_pass(cam, ctx.options.view_distance, 1);
+            let drawn = self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1);
             render_gl::LightMapTexture::disable();
             unsafe { gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) };
             if drawn > 0 {
                 self.lightmap.enable();
-                self.renderer.render_pass(cam, ctx.options.view_distance, 1);
+                self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1);
                 render_gl::LightMapTexture::disable();
             }
             unsafe { gl::ShadeModel(gl::FLAT) };
         } else {
             self.lightmap.enable();
-            self.renderer.render_pass(cam, ctx.options.view_distance, 1);
+            self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1);
             render_gl::LightMapTexture::disable();
         }
         unsafe {
@@ -4168,6 +4179,51 @@ impl Game {
                 None => self.world.as_ref()?.entity_map.get(&id).map(|e| of(e, false)),
             }
         };
+        // `FishingBobberEntity.thrower`: a player of the table, the local player, or (a viewed scene) one of its entities / the camera's
+        // own player (id 0)
+        let thrower = |id: u64| -> Option<crate::entity_render::BobberThrower> {
+            use crate::entity_render::BobberThrower;
+            let of_player = |p: &mc_core::entity::PlayerEntity, local: bool| BobberThrower {
+                local,
+                last: (p.living.last_x, p.living.last_y, p.living.last_z),
+                pos: (p.base.x, p.base.y, p.base.z),
+                angles: (p.living.last_yaw, p.base.yaw, p.living.last_pitch, p.living.pitch),
+                body: (p.living.last_body_yaw, p.living.body_yaw),
+                attack: (p.living.last_attack_animation_progress, p.living.attack_animation_progress),
+                // (`RemoteClientPlayerEntity.getEyeHeight()`; the local player's is not read)
+                eye_height: 1.82,
+            };
+            if self.remote.is_none() && self.world.is_none() {
+                if id == 0 {
+                    let Entity::Player(mut p) = crate::scene_entities::own_player((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch)) else { return None };
+                    // (the oracle's pin: `lastYaw = yaw` exactly, after the range checks of its ticks)
+                    p.living.last_yaw = p.base.yaw;
+                    if let Some(h) = self.scene_hand {
+                        (p.living.last_attack_animation_progress, p.living.attack_animation_progress) = (h.swing, h.swing);
+                    }
+                    return Some(of_player(&p, true));
+                }
+                return match self.scene_entities.iter().find(|e| e.base().id == id)? {
+                    Entity::Player(p) => Some(of_player(p, false)),
+                    _ => None,
+                };
+            }
+            match self.remote.as_ref() {
+                Some(r) => {
+                    if Some(id as i32) == r.net.entities.own_id {
+                        return self.body.as_ref().map(|b| of_player(b, true));
+                    }
+                    match &r.net.entities.map.get(&(id as i32))?.entity {
+                        Entity::Player(p) => Some(of_player(p, false)),
+                        _ => None,
+                    }
+                }
+                None => match self.world.as_ref()?.entity_map.get(&id)? {
+                    Entity::Player(p) => Some(of_player(p, Some(id) == self.mirror_id)),
+                    _ => None,
+                },
+            }
+        };
         let map = |id: i32| self.world.as_ref().and_then(|w| w.maps.get(&id));
         // `FallingBlockRenderer`'s tesselation over the world around the entity
         let falling = |id: i32, meta: i32, x: i32, y: i32, z: i32| {
@@ -4193,13 +4249,28 @@ impl Game {
             vehicle: &vehicle,
             map: &map,
             falling: &falling,
+            perspective: self.perspective,
+            thrower: &thrower,
         };
         let Some(w) = self.world.as_ref() else {
             // a viewed scene: its frozen entities
             crate::entity_render::begin();
             // a `view=` scene: the camera's own player (the first entity of the world's list), drawn from the third person views
             if self.perspective != 0 && self.scene_hand.is_none_or(|h| h.sleep.is_none()) {
-                let e = crate::scene_entities::own_player((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch));
+                let mut e = crate::scene_entities::own_player((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch));
+                // a scene bobber thrown by the camera's player (`thrower=me`): its `fishingBobber` (the model holds a stick)
+                if let Entity::Player(p) = &mut e {
+                    // (`swing=<progress>`: the arm's swing, pinned as the last and the current value)
+                    if let Some(h) = self.scene_hand {
+                        (p.living.last_attack_animation_progress, p.living.attack_animation_progress) = (h.swing, h.swing);
+                    }
+                    // (`hand=<id>` gave the item: the first hotbar slot, which is selected)
+                    if let Some((id, dmg)) = self.scene_hand.and_then(|h| h.item).filter(|i| i.0 > 0) {
+                        p.selected_slot = 0;
+                        p.inventory.items[0] = Some(mc_core::item::ItemStack::new(id, 1, dmg));
+                    }
+                    p.fish_hook =self.scene_entities.iter().find(|e| matches!(e, Entity::Bobber(b) if b.thrower == 0)).map(|e| e.base().id);
+                }
                 crate::entity_render::set_camera_entity(true);
                 crate::entity_render::render_entity(ctx, &e, &view);
                 crate::entity_render::set_camera_entity(false);

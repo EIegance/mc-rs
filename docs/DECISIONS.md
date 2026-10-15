@@ -2990,3 +2990,348 @@ Both found by the D235 live runs (`mc_serve` + the Rust client); each reproduced
 **Evidence.** `oracle_java_math`, `oracle_strict_trig`, `oracle_math`, `oracle_cmds3`: PC (Windows, Windows goldens) 4 of 4 pass; GCP (Linux, Intel) and Oracle (Linux, AMD) 5 of 5 pass each with their own Linux goldens (math, sine and javamath captured on Oracle for this; cmds3 was the tick-71 `dropItem` cos scatter: ...4b43 on Linux, ...4b44 on Windows). Mutants of the Linux branch, run on GCP against `oracle_java_math`: x87 off (always fdlibm) is killed (`mcos(0x3fe921fb54442d17)`, line 6); the boundary moved by one ulp (`<=` pi/4, or `< pi/4 + 1 ulp`) survives even with +-1500 ulps recorded each side: at the single input each of them changes, fsin / fcos and fdlibm give the same double, so the golden cannot tell them apart (and neither can the game). The boundary is pinned to where the two models disagree, not to the ulp.
 **Verify (commit 55f1e237).** PC: `verify.py` -> `VERIFY OK 55f1e237` (1416 passed in both profiles, clippy clean). GCP (Linux, Intel): the first `remote.py verify` gave 1396 passed, 18 failed = 9 tests x 2 profiles: 7 had **no golden on the VM** (suites added after the D220 capture: tpfar, creativevoid, liquidmix, portalobs, creativeportal, slimewater, endportalfly), `witherbuild` ("0 charged skulls") and `place` ("the dirt was placed"). Capturing the seven suites and `worldwitherbuild` on GCP (`remote.py capture ... -j 8`, all deterministic) fixed eight; the second verify gave **1412 passed, 2 failed = `mc-server/oracle_place` in both profiles**, a stale scenario (D220: re-captured with today's probe the world no longer matches what the test assumed; the PC golden predates D150), not platform math. **`oracle_soak` (300000 ticks, the skeleton's x at tick 32720), `oracle_cmds3`, `oracle_math`, `oracle_strict_trig`, `oracle_furnace`, `oracle_d172_nbt` all pass on GCP now.** So GCP verify is a valid push gate for everything except `oracle_place`.
 **Not done / open.** `Math.sin` in C2-compiled code on Windows stays unreproducible (D29); `float`/`double` `%` NaN % NaN payloads; client crate still on `strict_trig`; the Math table of `MathHelper` (built with Rust's `sin`) is untouched (its golden agrees on both platforms).
+
+## D241: One list of client packet ids for the socket layer and the handler dispatch
+
+**What.** `netio.rs`'s `is_queued` was a hand-written `matches!` list of the play-state ids passed to `queue_incoming`; every other id was dropped with "handling it is not ported". Packet 202 (`PlayerAbilities`, `handlePlayerAbilities`) is handled by the dispatch in `handler.rs` but was missing from the list, so a live creative player's flying was lost. Now:
+- `handler::HANDLED_IDS` (`pub const`, module level) lists the 24 ids the dispatch handles: 0, 3, 7, 10-16, 18, 19, 27, 101, 102, 106, 107, 108, 130, 202, 203, 204, 205, 250.
+- `netio::is_queued` is `HANDLED_IDS.contains(&id)`. 255 (connection closing) stays a socket-layer case.
+
+**Why.** Two lists drifted (D199 patched 27 / 107 the same way). One list cannot drift from the dispatch arms unless an arm is added without the constant.
+
+**Guard.** `socket_forward::every_dispatch_arm_is_passed_to_the_tick` reads the arms of `handle_incoming` from `handler.rs` (lines indented exactly 12 spaces, up to `other => panic!`) and asserts they equal `HANDLED_IDS`; it also checks `is_queued` for all ids 0..=254.
+
+**Vanilla check.** `reference/src/client/.../ServerPlayNetworkHandler.java:806`: `handlePlayerAbilities` sets `abilities.flying = packet.isFlying() && abilities.canFly`. The Rust arm does the same, so 202 is handled, not ignored. Only 202 changes behaviour: the other ids already had arms and were already queued (their vanilla checks are unchanged here).
+
+**Alternatives.** A `fn handles(id)` with a `match` (same drift, one more place); a macro generating both the arms and the list (cleaner, but harder to read). The source-scan test is textual; it is only a guard for the drift direction the bug came from.
+
+**Evidence.** Mutation: removing 202 from `HANDLED_IDS` fails `every_dispatch_arm_is_passed_to_the_tick` and `player_abilities_flying_reaches_the_handler`. Restored: `socket_forward` 3 passed. Regression: `testpar --profile release -p mc-server -p mc-core --no-doc`: 418 passed, 0 failed. Clippy `-D warnings` on mc-server all targets: clean.
+
+
+## D242: crash safety for mc_serve, and three reachable panics ported
+
+**What.** (A) The port keeps its "not ported" panics, but contains them as vanilla contains exceptions.
+- A panic while one connection's packets are handled (`Net::handler_tick`, `catch_unwind` around `handle_incoming`) is
+  `ConnectionListener.tick`'s `catch (Exception)`: log "Failed to handle packet for NAME/IP: <message>" (+ the hook's
+  location and backtrace), then `disconnect("Internal server error")` = the normal kick/disconnect path. The rest of that
+  player's tick does not run (the exception skips it in vanilla). Other players and the server go on.
+- It is only contained when the state can be trusted (`Net::contain_packet_panic`): the player is still on the list, its
+  dimension can be entered and its entity is in that world's map, and the kick itself does not panic. Otherwise the
+  panic goes on as a tick panic.
+- Panics no longer lose state on the way out: `handler::with_player` puts the entity back, `Server::with_net` and the three
+  `hooks.take()` sites (`World::with_hooks`) put the `Net` back, then re-raise.
+- A panic of the tick (`mc_serve` main loop, `catch_unwind` around poll/tick/save) is `MinecraftServer.run`'s catch +
+  `finally`: `FILES/crash-reports/crash-<yyyy-MM-dd_HH.mm.ss UTC>-server.txt` (message, location, backtrace, tick),
+  then the overworld is put back in the slot (`Server::recover_after_panic`) and the same `save()` as `stop` runs (players,
+  chunks of all three dimensions, data files, level.dat), exit code 1.
+- Test hooks: `Net::test_panic_packet` / `test_panic_tick`; `mc_serve` reads `MC_SERVE_TEST_PANIC_TICK`.
+- (B) Ported, each with the oracle `crashfix` (ScenarioCrashfix, `oracle_crashfix`: 2273 packets in 100 ticks identical):
+  1. block at y=255, face 1: "build.tooHigh" (red, arg 256) as a system chat packet, then the two block updates.
+  2. anvil rename: `new String(data)` in the JVM default charset (`mc_jvm::JString::from_default_charset`: windows-1252 on
+     Windows, UTF-8 elsewhere, like `java_math` per platform), `stripInvalidChars` per UTF-16 unit, limit 30.
+  3. enchanting table drag: no panic; the HashSet order of `InventorySlot` identity hashes cannot show (copies per slot,
+     cursor replaced after the loop, the table's slot is one Random draw); the golden is `deterministic` over reruns.
+
+**Found by the oracle.** `SharedConstants.isValidChatChar` is `c != 167 && (font.txt contains c || c > ' ')`; the server
+jar's font.txt only has the space below 33, so DEL (127) is valid. `chat.rs::valid_chat_char` wrongly rejected it (also in
+chat); now `c != 167 && c >= 32`.
+
+**Alternatives.** Treat every packet panic as a tick panic (rejected: one crafted packet stops everyone); catch inside
+each handler (rejected: the catch belongs where vanilla has it); a feature-gated panic hook for the tests (rejected: the
+plain hook field costs one compare).
+
+**Evidence.** `crash_safety` (3 tests, 127.0.0.1 sockets; the tick test runs the real `mc_serve` binary, checks the crash
+report, `players/keeper.dat`, and `level.dat` time >= the panic tick), `oracle_crashfix` identical, regression run
+421 passed, clippy `-D warnings` clean on mc-jvm / mc-core / mc-server.
+
+**Open.** The golden's charset is the machine's (the test asserts `charset` against `DEFAULT_CHARSET`); a Linux VM whose JVM
+defaults to ASCII needs its own handling. UTF-8 malformed-input replacement was not checked on a UTF-8 JVM.
+
+## D243: The gates report their own verdict (screens, verify, export)
+
+**What.** Review 2.4 found three gates that could pass by being unread. Now:
+- `screens.py diff` / `all` end with `SCREENS OK n/n` (exit 0) or `SCREENS FAILED k of n: <names>` (exit 1). A scene fails
+  when a pixel differs above `--tol` (the `--tol` meaning is unchanged: per-channel), when its render or oracle file is
+  missing, or when screendiff refuses it (size). `summary()` is the one place the verdict is made; `test_screens.py` covers it.
+- The four `outlinedump` scenes (outline_b1a, outline_b1b, outline_gridA, outline_gridB) are compared, not skipped. The
+  client's `outline dump: N blocks, B different` line (rust.log) must have N equal to the block count of the original's
+  outline.txt and B = 0. `outline note` lines (blocks the random ticks changed, or blocks that keep earlier bounds) are
+  counted and printed but do not fail; today they are 1, 0, 27 and 8 notes.
+- `verify.py --perf-layer` (off by default): testpar `--profile release --features mc-server/perf-layer,client/perf-layer`
+  in its own target dir, then clippy `--all-targets` with the same features. `verify.py --export`: builds the snapshot's
+  mc_serve and runs `check_world_export.py --exe <it>`. Passes run in order and each runs only when the ones before are
+  green; `VERIFY OK` only if every requested pass is green. `remote.py verify` forwards both flags.
+
+**Why.** "140 / 140" depended on someone reading the output; the outline scenes were never compared; the perf layer and the
+export purity check were not part of any gate.
+
+**Alternatives.** A per-scene `--max-mismatch` percentage (rejected: the gate is exact, 0 pixels, as before). Counting
+notes as failures (rejected for now: the 36 notes on the grid scenes are the accepted "not comparable" cases; the
+coordinator may tighten this once the random-tick cases are understood).
+
+**Evidence.** `test_screens.py`: 12 tests pass (summary exit codes and line, outline pass / count / difference / missing
+summary / crash, missing files). The four real outline logs from the main checkout compare `SCREENS OK 4/4`.
+`verify.py --help` and `remote.py verify --help` print without running the suite. No full verify was run (PC busy).
+
+## D244: golden data backup and VM pull (`tools/scripts/backup_goldens.py`)
+
+**What.** A script that keeps a second copy of `oracle/golden` (27 GB on the PC) on another disk, and pulls the cloud VMs'
+goldens that the PC lacks. Default PC backup dir `D:/mc-golden-backup/pc`; VM dir `D:/mc-golden-backup/<vm>`.
+- Mirror: only new or changed files (source size and whole-second mtime against `MANIFEST.txt`). Plain `*.golden` files
+  outside `golden_gz.DIRECT` are stored as `<name>.golden.gz` (mode `gzip`), every other file byte for byte (mode `copy`).
+  Each copy is verified by reading it back (gzip: decompressed) against the source SHA-256, and the source must not change
+  while it is read. Nothing is deleted.
+- `--restore`: copies back into the golden dir; identical files are skipped; a local file newer than the backed-up mtime is
+  refused unless `--force`; restored files get the backed-up mtime.
+- `--vm gcp|oracle`: lists the VM's goldens with the same listing code (run by `python3 -I` on the VM over ssh stdin) and
+  pulls only the files whose logical name (without `.gz`) or size is missing on the PC. Logical size of a `.gz` is the gzip
+  ISIZE trailer, so a gzipped VM copy compares with the PC's plain copy.
+
+**Why.** Review 2.6 / item 8: the goldens have no backup, the VMs' credits end within a week, and the Linux goldens and the
+GCP push gate depend on the VMs. The text goldens are gzipped on the backup disk to save space (ratio not measured yet).
+
+**Alternatives.** rsync over ssh (not installed in Git Bash here; would need cygpath translation for D:): not used.
+Tar stream over the existing ssh plumbing (`remote.py` VMS / REPO / `_opts`) was chosen: it needs nothing new, and the
+extraction is checked against the listed sizes. Compressing all goldens in place (golden_gz.py) was rejected: the PC
+copy must stay plain for the tests that read goldens directly.
+Symlinks and junctions inside a golden dir are skipped, never followed; the default source is the main checkout's
+`oracle/golden` even when run from a worktree (whose `oracle/golden` is a junction).
+
+**Evidence.** `python -I tools/scripts/test_backup_goldens.py`: 12 tests (junction and gzip listing, mirror idempotence,
+change detection, dry run writes nothing, restore round trip, newer-file refusal, corrupt backup detected, unsafe manifest
+names refused, the VM tar stream takes only wanted and size-matching members, differing() by name and size). Dry runs on
+the real data only (no writes): PC mirror lists 2372 files (26.55 GB) to copy; `--vm gcp --dry-run` lists 342 VM files,
+40 differing (307.5 MB).
+
+**Open.** Not run yet, as the brief asked: the full PC mirror (26.5 GB to D:), the VM pulls, and a restore on the real
+data. The oracle VM dry run is not done.
+
+## D245: a scene pins the render ticks from the start (the `nv_day` flake was the torch flicker, not the layer)
+
+**What.** `main.rs` calls `Game::pin_render_ticks(s.anim)` right after `Game::new` for a `--scene` run (before the first
+tick), not only in each rendered frame. `pin_render_ticks` sets `anim_pinned`, which `tick_light_map` (torch flicker),
+the atlas animation tick and the table-book tick respect.
+
+**Why.** PERF.md 13.4 saw `nv_day` with the performance layer at 0.061 % / 1.240 % (blue channel off by one) in 2-3 of 8
+renders. The cause is not a worker thread and not the layer: the scene's meshes are bit-identical in every run (hash of
+every section's vertex data over 16 runs, bad runs included). What differs is the lightmap. A scene pinned its render
+ticks (`anim_pinned`) only inside the first rendered frame, but the timer can run ticks before that frame (after a slow
+load it catches up, up to 10 per frame). `Game::tick_light_map` steps the torch flicker with `Math.random()` while
+`anim_pinned` is false (`DBG` trace: 2-9 flicker steps before the first frame, flicker up to +-0.4), and the pinned frame
+then uses that flicker (`flicker * 0.1 + 1.5` in `light_map`): a one-level change in a few pixels (blue first, near a
+rounding boundary). The layer only changes the odds (threads competing for the CPU during load make a long first frame
+more likely): the layer build with `MC_PERF_LAYER=0` also failed (4 of 16) under CPU load. The default build was 10/10
+clean only because an idle machine runs no tick before the first frame.
+
+**Alternatives.** Resetting the flicker to 0 when pinning (hides the ticks that already ran: the atlas animation and
+table books would still have ticked); removing the pre-frame ticks (a timer change for every run).
+
+**Evidence.** With 12 busy-loop processes on 32 threads: before, 12-20 of 30 layer renders bad (flicker steps in every
+bad run, none in the clean ones except tiny flickers); after, layer 30/30, `MC_PERF_LAYER=0` 20/20, layer without load
+12/12 at 0.000 %. Mesh digests identical in all runs before the fix.
+
+## D246: held and dropped items sample the stitched atlas (the last three scene pixels)
+
+**What.** `ents_invisible`, `hand_bow_pull2` and `hand_pickaxe` each differed from the original by one pixel
+(max channel difference 38 / 47 / 50; `screens.py` printed `0.000 %` before it failed on any pixel). Pre-existing: the
+same three pixels at aeec7ca (rendered in a scratch worktree), so not a regression. The pixel is a stair of the
+sprite's alpha-tested front face: an opaque texel in one picture, a transparent one (the extruded slab behind it shows)
+in the other.
+
+**Why.** The port bound every item sprite as a texture of its own (16 x 16, coordinates pulled in by `0.01 / 16`),
+the original samples the stitched 512 x 256 items atlas (`uMin = x / 512 + 0.01 / 512` ...). The two agree to ~3e-5
+texel, but a pixel centre that lies that close to a texel edge flips with the rounding of the interpolated coordinate.
+The sampled texel depends on the exact floats the GPU interpolates, so only the same texture size and the same
+coordinates reproduce it.
+
+**Fix.** `Ctx::bind_atlas_sprite(atlas, name)` binds the stitched atlas (blocks: the world's `Atlas::stitch`; items:
+new `Atlas::stitch_items` over `item_atlas_table::ITEM_ATLAS_SPRITES`, 206 names + `missingno`, 512 x 256) and returns
+`[uMin, uMax, vMin, vMax]` from `TextureAtlasSprite.init`. Used by the extruded held item (`item_in_hand`: the hand and
+every mob / player), the dropped item (fancy extrusion and the flat billboard). The compass and clock frames are
+patched into the atlas image and `tick_special_sprites` updates their region with `glTexSubImage2D`.
+Other `bind_sprite` users (GUI items, particles, vehicles, projectiles) keep the sprite textures; they have no pixel
+difference in the 140 scenes, but the same tie can occur there (list: `item_render.rs` GUI items, `particles/mod.rs`,
+`vehicle_render.rs`, `entity_render.rs` potion / fireball).
+
+**Evidence.** The three scenes exact (`max 0`); `screens.py all` = `SCREENS OK 140/140`;
+`atlas::tests::items_layout_matches_captured_atlas` checks the stitched layout and frame counts against the original's
+`atlas_items.txt`. `SceneShot.java` now also writes `atlas_items.txt`; the capture of `hand_pickaxe` was redone and its
+`vanilla.png` is byte-identical to the old golden (deterministic).
+
+**Alternatives.** Loosen the gate (`--tol`): refused. Perturb the sprite UVs until the pixel matches: a special case.
+
+## D247: server.properties and level.dat as vanilla; region storage that cannot lose a region (review 3.2, 3.3)
+
+**What.** (A) `mc_serve` reads server.properties as `DedicatedServer.init()` does: `mc_server::properties` is
+`java.util.Properties` + `ServerProperties` (Latin-1 `load`, a missing key written back with its default and saved, `store`
+in JDK 8 `Hashtable` bucket order), `mc_server::settings` the reads in vanilla order. `level-seed`: empty or 0 -> `new
+Random().nextLong()` (seedUniquifier ^ nanoTime), a `Long.parseLong` number, else `String.hashCode()`; `--seed` still wins.
+Now honoured: server-ip, spawn-animals, difficulty (and the hardcore rule), generate-structures, gamemode (every start, as
+`loadWorld` does), level-type (default / largeBiomes / default_1_1), generator-settings, level-name, white-list (persisted by
+`whitelist on|off`), op-permission-level, plus the ones already read. Refused at start with the line to change (exit 1):
+spawn-npcs=false, texture-pack, force-gamemode=true, player-idle-timeout!=0, enable-query/rcon, allow-nether=false,
+enable-command-block, max-build-height!=256, hardcore=true for a new world, level-type=FLAT, gamemode=-1; a level.dat whose
+`version` is not 19133 (vanilla converts such a world). online-mode=true only warns (offline accounts, rule 4); a missing
+online-mode is written as false, a missing level-name as `world-rs` (this server's gitignored folder; vanilla: true / `world`).
+level.dat: a re-save writes what `WorldData.writeNbt` writes - `LastPlayed` = now, `SizeOnDisk` kept (the original never sets it),
+`generatorOptions` kept, `LevelName` = the name the server was given, `version` 19133 - through `level.dat_new`.
+**Review 3.2 was wrong about `Player`:** a dedicated server saves with `getSingleplayerData() == null`, so vanilla writes no
+`Player` compound and keeps no unknown tag; the original is the oracle (`check_leveldat_export.py`).
+"default" read with `generatorVersion` 0 is the 1.1 generator (`default_1_1`); `generator_type` ignored the version before.
+(B) `RegionStorage`: a read error other than NotFound panics with the file name (was: empty region, overwritten at the next
+flush); a file written through `<file>.tmp` + fsync + rename (same bytes); `new RegionFile` throwing (damaged sector table) =
+no chunks, saves into it dropped and printed, file untouched (`loadChunkFromStorage` catches it in the original); at 256
+open files all are written (if changed) and dropped (`RegionIo.getRegionFile`); `entity_add_log` keeps the newest 65536.
+
+**Why.** A friend's `level-seed=glacier` gave seed 3; `whitelist on` was lost at restart; a vanilla world's level.dat got
+`LastPlayed = 0`; a sharing violation or a crash during `fs::write` lost regions; the maps never shrank.
+
+**Alternatives.** Read the 11 properties by hand (what was there): no file completion, no order. Keep `Player` (the review's
+claim): refuted by the original. Silently ignoring unported properties: against the "panic, never approximate" rule.
+Evicting without writing: loses changes (a test found the first draft dropping a dirty mark).
+
+**Evidence.** `tools/java/PropOrder.java` under zulu8 gave the `Hashtable` order and the stored text (unit tests copy them);
+`check_properties_export.py`: six server.properties (seeds empty/0/number/word/too big, clamps, bad numbers, LargeBiomes) on the
+original and on mc_serve -> same seed, level.dat fields, property values and line order, and `whitelist on/off` in the file;
+`check_leveldat_export.py`: patched level.dat (SizeOnDisk, generatorOptions, generatorVersion 0, name, Player, unknown tag)
+re-saved by both -> identical tags; `check_world_export.py` passes (its "Stopping the server: saving" assert was stale: the
+console says "Stopping the server"). Unit tests: properties 7, settings 6, level resave 3, region_safety 6, add log 1.
+Not done: `setidletimeout` does not persist `player-idle-timeout` (unenforced); `check_unported_entities.py` has the same stale assert.
+
+## D248: The fishing rod (346) and its bobber, server side (a Sonnet; verified on the oracle)
+**What.** `FishingRodItem.startUsing` (`World::player_use_fishing_rod`) and `FishingBobberEntity` (`Entity::Bobber(BobberEntity)`,
+`world/fishing.rs`): the cast (`random.bow` from the static Item.random, the thrower's constructor at `y + 1.62 - eyeHeight`, 0.16 back and
+0.1 down, `thrown(.., 1.5F, 1.0F)` with the bobber's own Random), the tick (thrower gone / dead / not holding a rod / more than 32 blocks
+away: removed; hooked entity: copies its place and returns; in-ground; ray trace and the nearest entity box grown by 0.3 - the thrower is
+passed by for 5 ticks -, `takeDamage(thrown, 0)` hooks what takes the hit; `Entity.move` with its step distance, the swim sound and the
+block's step sound (`makesSteps()` is true for a bobber); the five water slices, the bite roll `nextInt(500)` / `300` in rain, the splash
+sound and the particles' draws, the drag), `retrieve()` (wear 3 for a hooked entity, which gets `0.1 * d + sqrt(d) * 0.08` as velocity; wear 1
+and a raw fish flying to the thrower, the fish-caught statistic 2025 and an orb `nextInt(6) + 1` at the thrower when `fishTravelTimer > 0`;
+wear 2 when in the ground), `swingArm` (new `EntityEvent::Swing`: the trackers only, not the player), the AddEntity packet (type 90, data
+the thrower's network id, so the velocity goes along) and the tracker entry (64, 5, velocity). `thrown_damage_entity` now returns
+`takeDamage`'s result. `Entity::Bobber` is not saved (not in `Entities`), has no collision, and is listed with the lightning's `markDamaged` kinds.
+**Vanilla quirks kept (all seen on the oracle).** A bobber that hits a block sets `inGround` but never `blockX / Y / Z` / `block` (-1 / -1 / -1 / 0):
+the next ticks read the block at (-1, -1, -1) (air, equal to `block` 0), so it hangs in the air where it was for exactly 1200 ticks and removes
+itself (`remove()` clears the thrower's field). A bite needs the fish timer: the line reeled in the tick after a dip gives a fish, `fishTravelTimer`
+counts down only in water. An entity hit replaces a block hit (`HitResult(entity)`), and a player can never be hooked (`takeDamage(.., 0)` is false): a bobber cast
+straight up falls back through its thrower's box (grown by 0.3, after 5 air ticks) without hooking or stopping, and lands in the ground below.
+`liquid.splash` of the bobber entering water is sent (the throwables' port draws the same floats but sends no sound: see open).
+**Oracle.** `ScenarioFishing` / `worldfishing` (400 ticks, a stage with a pond; Item.random and the bobbers' `nextInt(500)` / `(300)` pinned with
+`PinRandom`): cast + bite + reel (fish, orb, stat, wear 1), reel without a bite, onto the stone (wear 2), a cow hooked and pulled (wear 3), slot
+change and 40 blocks of walking (bobber removed by its own tick), rain (bound 300), straight up through the thrower, the thrower's 5-tick
+exemption against a wall (the player steps into the path before the 4th / the 5th air tick: the wall is hit / the entity hit overrules it), the
+distance rule on a bobber in the ground (squared distance 1023.9 kept, 1024.5 removed), a rod that breaks (the second player hears it), creative.
+`ScenarioFishing2` / `worldfishing2` (1300 ticks, rain, lava, no animals): a bobber burning in lava, 1200 ticks in the ground, a new cast after that,
+the player's death. `oracle_fishing`: 12969 packets in 400 ticks identical (13 casts, 10 reeled in, 3 removed by the bobber's own checks, 2 fish,
+2 orbs, hooked, in the ground); `oracle_fishing2`: 1300 ticks identical; both connections and every entity's state. The two goldens are
+byte-identical on Windows and on the GCP VM (sha256 dce44130... / 43ef7c63...). Regression on GCP: mc-server + mc-core release 448 passed, 0 failed.
+**Mutants** (by hand, 22, each killed by `oracle_fishing` / `oracle_fishing2`): drag, water factor, bite dip / timer / sound volume, rain bound,
+the 1200 ticks, the 32-block rule (1023 and 1025), the thrower exemption (4 and 6), the held-item check, wear 2 / 3, the pull velocities, the
+orb value and place, the hooked entity's y, the swim sound volume, the cast's sound and 0.16 offset, the in-ground block comparison. Three
+survived at first (the exemption 4 and 6, the distance 1025): scenario K was added for them.
+**Alternatives rejected.** Setting `blockX / Y / Z` on the hit (a "fix"); folding the bobber into `ThrownEntity` (different tick, base tick and
+retrieval; a separate kind keeps the throwables' tests untouched).
+**Open.** The client draws neither the bobber nor its line (the client port ignores spawn type 90); the `random.fizz` path of a burning bobber put
+out by rain/water is ported but not reached (a bobber in lava is under the rain's precipitation height); a bobber in a nether portal or changing
+dimension panics; `ThrownEntity` still sends no `liquid.splash` when entering water (vanilla does: `Entity.checkWaterCollisions`), found while porting.
+
+## D249: leaf shimmer report - the terrain filtering was right, the camera angles were not lerped
+
+**Report**: distant leaves look more shimmery in motion and less resolved in the Rust client than in 1.6.4.
+
+**Checked, vanilla = port (no change)**
+- Terrain atlas filtering: 1.6.4 has no mipmaps, no anisotropic filtering and no LOD bias. `TextureUtil.upload` sets
+  `GL_TEXTURE_MIN_FILTER` / `MAG_FILTER` to `GL_NEAREST` (`blur` false) and the atlas is one level; the port's
+  `Texture::upload` and `apply_mcmeta` do the same (`grep MIPMAP|ANISOTROPY|GenerateMipmap crates/client` finds nothing, and
+  vanilla has nothing to port). The only `GL_LINEAR` uses are the lightmap, the title panorama and `blur` mcmeta textures.
+- Window / pixel format: the client asks for a 24-bit depth, 8-bit alpha config, no MSAA, no sRGB framebuffer, physical
+  pixel sizes (`PhysicalSize`), so no DPI upscaling. Hardening: the config picker now takes the one with the fewest samples
+  (it took `configs.next()`: a driver listing an MSAA config first would have smoothed edges that vanilla leaves hard).
+- Oracle scenes at the user's window size (2000x1125, a swamp's leaves out to 128 blocks): `leaves_big` and `leaves_big_step`
+  (0.35 degrees turn) are pixel-exact: the static render, fog and leaf alpha test are not the cause.
+
+**Found and fixed (motion only; every old scene pins last == current, so none could see it)**
+- `GameRenderer.transformCamera` draws the first-person view at `lastYaw + (yaw - lastYaw) * tickDelta` and the same for
+  pitch (also the sleeper's view); the port rotated by the current `yaw` / `pitch`. Now lerped (`game/hand.rs`).
+- `WorldRenderer.render` re-sorts the chunks (when the camera moved 4 blocks) and orders them by `camera.x/y/z`, not by the
+  interpolated position; the port used the interpolated one (`render_world.rs`, `render_pass(cam, pos, ..)`).
+- Scenes can now pin the previous tick: `lastx lasty lastz lastyaw lastpitch` (SceneShot sets `lastX` and the world
+  renderer's `prevX`, which vanilla keeps apart; the port's `prev`, `last_yaw`, `last_pitch`). Scenes `leaves_big_lerp` (all
+  five + partial 0.37) and `leaves_big_yaw` (yaw only, partial 0.5) are exact; with the old rotation `leaves_big_yaw`
+  differs in 60 % of the pixels (negative control).
+
+**Open**: `leaves_far.pending` = the same camera at view distance 0 (far plane 512): 0.012 % of the pixels differ by <= 3
+levels, only on the fog-attenuated far rim (hill and tree silhouettes at ~250 blocks); view distance 1 and a 854x480 window
+at distance 0 (max 2) show the same kind, so it is the far range, not the size. Not chased: invisible, and not a filter.
+Scripted demo / play-test setups that assign `self.yaw` directly now sweep the lerp for one tick (`last_yaw` catches up at the
+next tick); cosmetic.
+Alternatives rejected: adding mipmaps (not in 1.6.4; would make the port differ from the oracle).
+
+## D250: Different trees / ponds between the original single-player and the sandbox = chunk LOAD ORDER (not a population bug)
+
+**Report (play-test 2026-10-15).** Seed 570934497, spot 895 / -255 (chunk 55,-16, Forest), the original 1.6.4 single-player
+(MultiMC "Vanillia 1.6.4", save `seed test`) vs the Rust sandbox (`run/sandbox/saves/seed test`): same terrain, other trees,
+slightly other ponds, "more apparent in oak forests".
+
+**Saves compared** (copied read-only; both level.dat seed 570934497; biome arrays identical in all 365 compared chunks).
+614 chunks populated in both worlds, block for block: tree blocks (log / leaves) 26 715 differ (window 50..60 x -20..-12:
+5 230), ground / ore veins 41 244, ponds and lakes (water / ice) 4 457, plants 1 539, lava flow state 16 981 and snow
+layers 7 863 (those two partly just the time of the saves: 15 985 vs 5 460 ticks), mineshaft blocks 371. Tree trunks mostly
+agree (1 270 of 1 428 / 1 395 trunk bases), the leaf shapes and a tenth of the trees do not; chunk 55,-16 itself has 187 other
+blocks, its neighbours 50-400 each. 195 chunks the original populated at its fringe the sandbox did not (different view set).
+
+**Cause: order.** `populateChunk` seeds from the chunk position, so a chunk's own features are order independent, but they
+spill into the +x / +z neighbour, see what is already there (trees refuse spots and take their leaves from air only), and
+the big oak generator keeps per-biome state for the JVM's life (D31). So WHICH chunk is loaded when decides.
+- Test 1 (GCP, original server, suites `worldpopvan` / `worldpopring`, `ServerProbe` mode `popworld`, `PopOrderProbe.java`):
+  seed 570934497, spawn area, then a player at chunk (42,-16) moving to (56,-16), view 8, chunks loaded (a) in `ChunkMap`
+  order, (b) in the sandbox's old ring order. The port loading the same lists: **1152 / 1152 saved chunks byte-identical
+  in both orders** (`oracle_population_order`). The ORIGINAL's two worlds differ from each other: 293 of 1152 chunks,
+  178 327 blocks (leaves -> air 65 921, air -> leaves 41 912, logs 4 815 / 4 576 ...; chunk 55,-16: 187). So the port
+  populates right; the order alone makes the other trees.
+- Test 2: the integrated server loads through `ChunkMap` (whole view square x outer / z inner on `addPlayer`, the entering
+  chunks the same way in `movePlayer` after 8 blocks of drift), view distance 10 (the original's F3 shows 441 = 21 x 21;
+  the sandbox: 17 x 17). The sandbox loaded Chebyshev rings nearest first, view 8: another order and another set.
+
+**Fix (small, order only).** `mc_core::view_order::ViewTracker` (= `addPlayer` / `movePlayer` without the world; test
+`view_tracker_is_the_vanilla_order` proves it yields the golden's vanilla list); the sandbox's `simulate_world` queues what it
+returns and loads two per tick (six while the area is empty) in that order, view radius 10 in every dimension; the camera's
+own chunk jumps the queue after a teleport (deviation: vanilla loads the entering area within the tick).
+**Left (not vanilla yet):** no chunk unloading / reload (vanilla drops chunks outside the view, which changes when a
+fringe chunk's neighbours "exist"), `world_load.rs` preloads rings for a saved world, vanilla loads the spawn area
+every session, other loads (mob / fluid / entity code touching unloaded chunks) are not modelled, and big oak state across
+worlds in one JVM (vanilla single-player keeps it from earlier worlds of the session; the sandbox starts fresh per process).
+The real fix is the planned integrated-server slice. Existing saves keep the trees they already have.
+
+## D251: the fishing bobber and its line on the client; throwables splash when they enter water (a Sonnet; verified on the oracle)
+**What (client).** `handleAddEntity` type 90 (`Entities::add_object`): a bobber of a player the client knows (the local player, or a table player;
+a stranger's makes no entity) becomes that player's `fishingBobber` (`Entities::own_hook` for the local player, copied to `body.fish_hook` after
+the net tick; `PlayerEntity.fish_hook` of a table player); `remove()` clears the field unconditionally, as vanilla's does. The velocity packet is
+`lerpVelocity` (kept apart: `BobberEntity.lerp_velocity`), a position packet `lerpPositionAndAngles` (3 steps). `World::bobber_client_tick`
+(`fishing.rs`, dispatched from `client_tick_projectile`): `Entity.tick`'s water, the lerp branch, then the server's flight without the server-only
+parts (no thrower / hooked-entity checks, entities from the client's table, `takeDamage` hooks nothing); the bite's bubbles / splash are returned
+as particles (the server's `bobber_after_move` is the same code with the draws only). A bobber that removed itself (1200 ticks in the "ground",
+the void) leaves the table. `FishingBobberRenderer` (`entity_render::render_bobber`): the particle sheet's cell (1, 2) billboarded, then the
+line as a 16-segment `GL_LINE_STRIP` (colour 0, lighting and texture off) from the rod's tip (first person: `Vec3d(-0.5, 0.03, 0.8)` turned by the
+thrower's pitch, yaw and swing) or the model's hand (`bodyYaw`, `eyeHeight` 1.82 of a remote player; any third person view). `View` got
+`perspective` and `thrower` (a `BobberThrower`: last / current place, angles, body yaw, attack progress, eye height). A player with a bobber out
+holds a stick in the model (`player_equip`, `PlayerRenderer.renderSpecials`); the first person hand shows `fishing_rod_cast`
+(`PlayerEntity.getItemSprite`). Client use (`FishingRodItem.startUsing` with `isMultiplayer`): the cast plays `random.bow` and swings the arm,
+a retrieve (`retrieve()` returns 0 at once) only swings; the server's packets make and remove the bobber. The sandbox casts through
+`World::player_use_fishing_rod` (the stale `the_fishing_rod_is_not_ported` test is replaced).
+**Oracle.** Six screenshot scenes against the original client (`SceneShot` builds `FishingBobberEntity(world, x, y, z, thrower)`, `thrower=me` the
+camera's player or `thrower=<N>` another scene player; the new `pond` world): `fish_cast_fp`, `fish_cast_fp_swing` (yaw 345, swing, partial 0.6:
+found the `lastYaw` pin), `fish_cast_tp` / `fish_cast_tp_front` (views 1 and 2: the stick, the arm's swing, the body yaw), `fish_other` (two
+other players, attack progress wrapping 0.9 -> 0.1, body yaw between ticks), `fish_bobber_close` (the sprite): all 0.000 %, `max 0`.
+The client's tick and spawn handling are not an oracle matter (no packets): unit tests `a_bobber_is_the_fishing_bobber_of_its_player`,
+`a_bobber_floats_in_a_pond_and_eases_towards_the_packets`, `a_bobber_in_the_ground_removes_itself_after_1200_ticks`, `the_fishing_rod_casts_and_reels_in`.
+**Server (Part B).** `Entity.checkWaterCollisions` of a throwable (and, through `arrow_base_tick`, of an arrow; and of a firework rocket) sends
+`liquid.splash` (volume `sqrt(vx^2 * 0.2 + vy^2 + vz^2 * 0.2) * 0.2` capped at 1, pitch `1 + (nextFloat - nextFloat) * 0.4` from the entity's Random)
+to every listener; the port drew the two floats and sent nothing. The bubbles / splash particles are no-ops on a server (draws only, already there).
+New scenario `ScenarioThrowwater` / `worldthrowwater` (a pond corridor; snowballs at pitch -20 / 60 / -5, an egg, an xp bottle, a splash potion,
+an ender pearl) and `oracle_throwwater`. A client-ticked projectile (`remote_mob_move` on for the tick) collects its sounds instead of sending them.
+**Alternatives rejected.** Drawing the line with immediate-mode GL (the original goes through the Tesselator's vertex arrays: same bytes);
+a bobber of the table with the thrower as a pointer (an id lookup in `View.thrower` keeps the renderer free of the tables).
+**Open.** The client plays none of its own sounds for ticked projectiles / bobbers (the splash of entering water, `random.splash` of a bite,
+the step sounds: collected and dropped, as for the arrows); a bobber hooking a client boat is not modelled (`hookedEntity` is read only on a server);
+`FishingBobberEntity` in a nether portal on the client only flags.

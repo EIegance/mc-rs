@@ -557,6 +557,10 @@ impl Game {
         }
         world.ambient_darkness = world.calculate_ambient_darkness(1.0);
         let events = r.net.tick(&mut world);
+        // `PlayerEntity.fishingBobber` of the local player: the first person hand shows the cast rod and the third person body a stick
+        if let Some(b) = self.body.as_mut() {
+            b.fish_hook = r.net.entities.own_hook;
+        }
         // the block-entity phase of `World.tickEntities`: the moving blocks of the pistons
         world.client_tick_block_entities();
         // `World.updateEntities` on the client: the items the server told about fall, slide and bounce on their own between its packets
@@ -740,6 +744,7 @@ impl Game {
         r.net.entities.local_ride = None;
         // (the local player's place and eye height, for what looks at it)
         r.net.entities.own_pos = Some((b.base.x, b.base.y, b.base.z, 0.12));
+        r.net.entities.own_box = Some(b.base.shape);
         if let Some(vid) = r.vehicle {
             if let Some(e) = r.net.entities.map.get(&vid) {
                 let (yaw, pitch) = (self.yaw, self.pitch);
@@ -1316,7 +1321,24 @@ impl Game {
             }
             self.sync_use_to_body();
             self.hand.on_item_used();
+            if held.as_ref().is_some_and(|s| s.id == 346) {
+                self.client_use_rod();
+            }
         }
+    }
+
+    /// `FishingRodItem.startUsing` on the client (`isMultiplayer`): with no bobber out the cast plays its sound
+    /// (`random.bow`, 0.5, `0.4F / (random.nextFloat() * 0.4F + 0.8F)`) and no bobber is made; with one out `retrieve()` does nothing
+    /// (the server's remove packet takes the bobber away); the arm swings either way.
+    fn client_use_rod(&mut self) {
+        if self.body.as_ref().is_some_and(|b| b.fish_hook.is_none()) {
+            let pitch = 0.4f32 / (self.drop_random.next_float() * 0.4f32 + 0.8f32);
+            let at = (self.pos.0, self.pos.1 - 1.62, self.pos.2);
+            let ev = EntityEvent::Sound { name: "random.bow", x: at.0, y: at.1, z: at.2, volume: 0.5, pitch, except: None };
+            let (camera, rng) = (self.pos, &self.drop_random);
+            crate::sound::with(|e| super::audio::play_event(e, camera, &ev, rng));
+        }
+        self.swing_arm();
     }
 
     /// `Item.startUsing` of the held stack on the client's player: the timer of `setItemInUse` when it uses the item for a while

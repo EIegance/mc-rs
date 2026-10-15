@@ -23,6 +23,8 @@ use mc_net::{JString, Out, Packet};
 
 pub use chunk_map::ChunkMap;
 pub mod netio;
+pub mod properties;
+pub mod settings;
 pub mod console;
 pub mod interact;
 pub mod chat;
@@ -208,6 +210,8 @@ pub struct Net {
     pub ip_bans: commands::admin::BanList,
     pub whitelist: mc_jvm::JavaHashMap<()>,
     pub enforce_whitelist: bool,
+    /// `DedicatedServer.properties` when the server keeps a server.properties: `setEnforceWhitelist` writes `white-list` to it.
+    pub properties: Option<properties::ServerProperties>,
     pub files_dir: Option<std::path::PathBuf>,
     pub idle_timeout: i32,
     /// `stop` / `save-all` asked for (the binary does it after the tick), `save-off`.
@@ -301,6 +305,7 @@ impl Net {
             ip_bans: Default::default(),
             whitelist: mc_jvm::JavaHashMap::new(),
             enforce_whitelist: false,
+            properties: None,
             files_dir: None,
             idle_timeout: 0,
             stop_requested: false,
