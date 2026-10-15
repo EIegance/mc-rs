@@ -64,6 +64,12 @@ fn parse<T: Packet + Default>(raw: &[u8]) -> T {
     p
 }
 
+/// The play-state packets the server's tick handles (`queue_incoming`); every other id is ignored with a note. 203 is the Tab
+/// completion of the chat line (`handleCommandSuggestions`: it was missing, so a client's Tab never got an answer).
+fn is_queued(id: u8) -> bool {
+    matches!(id, 0 | 3 | 7 | 10..=16 | 18 | 19 | 27 | 101 | 102 | 106 | 107 | 108 | 130 | 203 | 204 | 205 | 250)
+}
+
 fn who(c: &Conn) -> &str {
     c.name.as_deref().unwrap_or(&c.addr)
 }
@@ -245,7 +251,7 @@ impl Listener {
     fn handle(&self, c: &mut Conn, server: &mut Server, next_tick: i32, id: u8, raw: &[u8]) {
         match c.state {
             State::Play => match id {
-                0 | 3 | 7 | 10..=16 | 18 | 19 | 27 | 101 | 102 | 106 | 107 | 108 | 130 | 204 | 205 | 250 => {
+                id if is_queued(id) => {
                     if let Some(eid) = c.player {
                         if let Some(idx) = server.net().players.iter().position(|p| p.conn == eid) {
                             server.queue_incoming(idx, next_tick, raw.to_vec());
@@ -325,6 +331,23 @@ impl Listener {
                 _ => Self::disconnect(c, "Protocol error"),
             },
             State::Closed => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_queued;
+
+    #[test]
+    fn the_tab_completion_request_reaches_the_server_tick() {
+        assert!(is_queued(203), "CommandSuggestionsPacket");
+        // chat, the movement packets and the menu clicks as before; the login-only and unknown ids stay out
+        for id in [0u8, 3, 7, 10, 13, 15, 27, 102, 205, 250] {
+            assert!(is_queued(id), "{id}");
+        }
+        for id in [1u8, 2, 9, 17, 252, 254] {
+            assert!(!is_queued(id), "{id}");
         }
     }
 }
