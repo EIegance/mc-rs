@@ -43,7 +43,7 @@ README = """Minecraft 1.6.4 Rust port - personal test build (contains your own g
 Join a server:   double-click play.bat, enter a name, then Multiplayer > Direct Connect > host:port
 Host a server:   double-click host-server.bat (port 52047; Windows Firewall: allow mc_serve; for internet play forward
                  TCP 52047 on the router; whitelist: type "whitelist on" and "whitelist add NAME" in its console)
-Launcher:        mc-launcher.exe also works ("Rust port" build)
+Launcher:        mc-launcher.exe (all builds: "Rust port", and the original / named Java builds with the bundled Java 8)
 
 Saves and options go to the "game" folder next to play.bat.
 """
@@ -68,12 +68,19 @@ def main(argv):
         for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
             if (SYS32 / dll).is_file():
                 z.write(SYS32 / dll, f"MC-RS/{dll}")
-        z.write(GAME / "client.jar", "MC-RS/vendor-private/1.6.4/client.jar")
-        z.write(GAME / "1.6.4.json", "MC-RS/vendor-private/1.6.4/1.6.4.json")
-        legacy = GAME / "assets" / "virtual" / "legacy"
-        for f in legacy.rglob("*"):
+        # the complete game folder (client / server jars, libraries, natives, version JSON, assets): every launcher build
+        for f in GAME.rglob("*"):
             if f.is_file():
-                z.write(f, "MC-RS/vendor-private/1.6.4/assets/virtual/legacy/" + f.relative_to(legacy).as_posix())
+                z.write(f, "MC-RS/vendor-private/1.6.4/" + f.relative_to(GAME).as_posix())
+        # the launcher's Java builds: the named reference jars and the project's Java 8
+        for side in ("client", "server"):
+            j = ROOT / "reference" / "jars" / f"{side}-named.jar"
+            if j.is_file():
+                z.write(j, f"MC-RS/reference/jars/{side}-named.jar")
+        jdk = ROOT / "tools" / "jdk" / "zulu8"
+        for f in jdk.rglob("*"):
+            if f.is_file():
+                z.write(f, "MC-RS/tools/jdk/zulu8/" + f.relative_to(jdk).as_posix())
         z.writestr("MC-RS/play.bat", PLAY_BAT.replace("\n", "\r\n"))
         z.writestr("MC-RS/host-server.bat", HOST_BAT.replace("\n", "\r\n"))
         z.writestr("MC-RS/README.txt", README.replace("\n", "\r\n"))
