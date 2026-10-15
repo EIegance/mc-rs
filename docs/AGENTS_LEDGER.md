@@ -40,7 +40,9 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## Overnight run 2026-10-15 00:00-09:00 PDT (user asleep; report due ~09:00 PDT = 16:00 UTC)
 User: work through every item in .gib/Playtest notes (ledger "User play-test 2 report"), keep each 5 h window paced to ~99%, and keep refining performance (fast chunk rendering + server, 100% parity). PC fully free for tests; VMs too; up to 450 GB under D:\mc-offload.
 Window 07:00-12:00 UTC: resumed crash sweep (Q1/Q2) + minecart variants; new: verify-gate fixes (furnace / place / witherbuild / packets), client crashes Q3, client remote rendering Q4a, performance round 5 (architect)
-Next window 12:00-17:00 UTC: Q4b (missing entity renders, leads, pistons, End updates, leftover chunks), Q5 client UX, Q6 server fidelity, Q7 gameplay, java_math, push after a green verify
+Window 07:00-12:00 UTC result: merged + verified + pushed D227-D234 (2e61378 ... 235e770), screens oracle re-captured (138 scenes, all 0.000%). Weekly usage 69% -> 82%.
+Window 12:00-17:00 UTC: resumed Q4b (entity renders) and performance round 5 (architect); then java_math / remote-mob client physics if room; report at ~09:00 PDT
+Old plan for this window: Q4b (missing entity renders, leads, pistons, End updates, leftover chunks), Q5 client UX, Q6 server fidelity, Q7 gameplay, java_math, push after a green verify
 
 ## INCIDENT 2026-10-14 20:35 PDT (coordinator)
 Recovery 2026-10-14 ~22:20 PDT (user: PC free again): Zulu 8.0.504 re-downloaded (SHA-256 checked), Rust stable 1.99 reinstalled (tools/rust/cargo/bin and the toolchains were also wiped; the registry survived), setup_reference.py all stages OK (verify within the baseline); oracle.py -j 10 re-capturing every suite on the PC (background).
