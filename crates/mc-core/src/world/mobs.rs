@@ -1685,6 +1685,8 @@ impl World {
         if kind == MobKind::Wither {
             // WitherEntity(): immuneToFire, armour 4 (`getArmorProtection`), takeFallDamage and addStatusEffect do nothing
             base.immune_to_fire = true;
+            // (onCobwebCollision does nothing)
+            base.ignores_cobweb = true;
             living.armor = 4;
             living.wither = Some(Box::default());
         }

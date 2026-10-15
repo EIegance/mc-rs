@@ -228,6 +228,33 @@ impl World {
                 self.entity_map.insert(target, Entity::Bat(b));
                 hit
             }
+            // EnderCrystalEntity.takeDamage: any damage destroys it (its explosion)
+            Some(Entity::Crystal(_)) => self.crystal_take_damage(target),
+            // MinecartEntity / BoatEntity.takeDamage(mob source): the swing and the damage (no player: no creative break)
+            Some(Entity::Minecart(_)) => {
+                let Some(Entity::Minecart(mut m)) = self.entity_map.remove(&target) else { unreachable!() };
+                let hit = self.minecart_take_damage(&mut m, amount, None);
+                self.entity_map.insert(target, Entity::Minecart(m));
+                hit
+            }
+            Some(Entity::Boat(_)) => {
+                let Some(Entity::Boat(mut b)) = self.entity_map.remove(&target) else { unreachable!() };
+                let hit = self.boat_take_damage(&mut b, amount, None);
+                self.entity_map.insert(target, Entity::Boat(b));
+                hit
+            }
+            // DecorationEntity.takeDamage(mob source): removed, its items dropped
+            Some(Entity::Hanging(_)) => {
+                let Some(Entity::Hanging(mut h)) = self.entity_map.remove(&target) else { unreachable!() };
+                let hit = self.hanging_take_damage(&mut h, None);
+                self.entity_map.insert(target, Entity::Hanging(h));
+                hit
+            }
+            // Entity.takeDamage: markDamaged, false
+            Some(Entity::FallingBlock(_)) | Some(Entity::PrimedTnt(_)) => {
+                self.entity_map.get_mut(&target).expect("entity").base_mut().damaged = true;
+                false
+            }
             other => panic!("a mob hurting {other:?} is not ported"),
         }
     }
