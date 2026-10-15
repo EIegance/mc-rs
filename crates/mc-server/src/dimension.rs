@@ -252,7 +252,7 @@ impl Net {
     /// is added and the original is removed. What was left of its tick is not run.
     fn transfer_to_end(&mut self, world: &mut World, mut old: Entity) {
         assert!(self.has_dimension(world, 1), "the End is not enabled: an end portal block was used");
-        assert!(!old.base().removed, "a dead entity changing dimension is not ported");
+        assert!(!old.base().removed, "a dead entity changing dimension is not ported: {}", format!("{old:?}").chars().take(60).collect::<String>());
         if let Entity::PathMob(m) = &old {
             assert!(m.living.health > 0.0, "a dead mob changing dimension is not ported");
         }
