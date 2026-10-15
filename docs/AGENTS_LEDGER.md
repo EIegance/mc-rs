@@ -96,7 +96,10 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 | release builds for the user | PC (or GCP + copy back the exe) | |
 
 ## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
-- IMPORTANT (D218): goldens captured on Linux differ from the Windows ones (224 of 283 differ in size). On the GCP VM, verify gives 1172 passed / 36 failed (18 tests x 2 profiles): adventure, cmds3 (1 ulp), death, farmland, furnace, namedkill, naturaljockey, place, protect, skeleton, soak, survival, wolves, d172_nbt, oracle_math (NaN sign), oracle_strict_trig, plus packets missing. Likely the platform-dependent JVM math / NaN behaviour of the original itself. Decide which golden set is authoritative (Windows = the user's platform) and whether the port must match per platform; until then the PC verify gates pushes (Opus)
+- IMPORTANT (D218): goldens captured on Linux differ from the Windows ones (224 of 283 differ in size). On the GCP VM, verify gives 1172 passed / 36 failed (18 tests x 2 profiles): adventure, cmds3 (1 ulp), death, farmland, furnace, namedkill, naturaljockey, place, protect, skeleton, soak, survival, wolves, d172_nbt, oracle_math (NaN sign), oracle_strict_trig, plus packets missing. Likely the platform-dependent JVM math / NaN behaviour of the original itself. Plan agreed with the user (the production server will run on Linux):
+  1. Classify every Windows-vs-Linux difference in the failing tests' goldens: (a) harness (paths / CRLF / directory order / env), which gets fixed; (b) CPU-dependent HotSpot math intrinsics (sin / cos / atan2 / exp, NaN sign) - capture on the Oracle VM (AMD) as well to separate CPU from OS; (c) true OS behaviour.
+  2. For (b) / (c): the server side follows the server's platform (a Linux server matches Java-on-Linux), the client follows Windows. Platform golden sets `golden/<os>-<arch>` chosen by the tests, and a small per-platform `java_math` module for the few non-MathHelper calls.
+  Until then the PC verify gates pushes (Opus)
 - Remote: install the D218 apt packages on the Oracle VM; remote.py mutate untested
 - Mutation gaps from the VMs (docs/MUTANTS_VM.md): D195 17 survivors, D194 7, D204 6, D210 5, D184 16
 - Client: remote moving pistons (block event 54); the inv_player scene at 0.255% (the lit Crafting label / armour icons); the creative inventory model; F5 edge cases (D214)
