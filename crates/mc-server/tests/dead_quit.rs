@@ -1,8 +1,9 @@
-//! A player who quits (or is kicked) while dead, after the body left the world (`tickPostDeath`, 20 ticks after the death), must not
-//! leave a viewer without a connection in the trackers: the tick used to panic in `player_by_network_id` ("a connected player")
+//! A player who quits (or is kicked) while dead, after the body left the world (`tickPostDeath`, 20 ticks after the death, D193), must
+//! not leave a viewer without a connection in the trackers: the tick used to panic in `player_by_network_id` ("a connected player")
 //! the next time a tracked entity sent a packet to its viewers (found by the mc_bot soak, D219).
 
 use mc_core::biome_layer::WorldGeneratorType;
+use mc_core::entity::Entity;
 use mc_server::Server;
 
 #[test]
@@ -12,20 +13,36 @@ fn a_player_who_quits_dead_does_not_break_the_trackers() {
     world.spawn_animals = false;
     world.do_mob_spawning = false;
     let mut server = Server::new(world, 3, 20, 16);
+    server.net().arbitrary_attr_hashes = true;
     let alice = server.login("alice");
-    let _bob = server.login("bob");
+    let bob = server.login("bob");
     for _ in 0..10 {
         server.tick();
     }
     let t = server.net().ticks + 1;
     assert!(server.damage_player_at(alice, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0));
-    // the body leaves the world 20 ticks after the death; the client has not asked for the respawn
-    for _ in 0..30 {
+    // the state 20 ticks after the death: the body is flagged removed and has left the world's entity list (the real thing is
+    // reached by the client's move packets; the soak did it for real), the client has not asked for the respawn
+    let aeid = server.net().players[alice].eid;
+    if let Some(Entity::Player(p)) = server.world.entity_map.get_mut(&aeid) {
+        p.base.removed = true;
+    }
+    server.world.entity_order.retain(|&e| e != aeid);
+    // a new tracked entity near: it is offered to every player of the world, the dead one too
+    let beid = server.net().players[bob].eid;
+    let (x, y, z) = match server.world.entity_map.get(&beid) {
+        Some(Entity::Player(p)) => (p.base.x, p.base.shape.min_y, p.base.z),
+        _ => panic!("the player"),
+    };
+    let cart = server.world.new_minecart(0, x, y, z);
+    let t = server.net().ticks + 1;
+    assert!(server.add_entity_at(cart, t));
+    for _ in 0..3 {
         server.tick();
     }
     let t = server.net().ticks + 1;
     server.lost_connection(alice, t);
-    // bob's entity sends its periodic position packet to its viewers (every 60 ticks)
+    // the cart sends its periodic position packet to its viewers (every 60 ticks)
     for _ in 0..130 {
         server.tick();
     }
