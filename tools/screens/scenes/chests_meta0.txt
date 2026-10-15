@@ -1,0 +1,11 @@
+# play-test 2: chests with metadata 0 (the world generator's): ChestBlock.updateState while rendering gives them a facing
+world=chest0
+seed=1
+x=14.5
+y=10.0
+z=5.0
+yaw=0
+pitch=50
+time=6000
+weather=clear
+wait=200

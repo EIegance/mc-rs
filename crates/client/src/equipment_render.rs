@@ -176,11 +176,21 @@ fn hand_glint(ctx: &mut Ctx) {
 }
 
 /// The helmet of `renderMore` (`UndeadMobRenderer` and `PlayerRenderer`): a block (a pumpkin) on the head, turned and
-/// scaled when it is drawn as a 3D block. Skulls are not ported.
+/// scaled when it is drawn as a 3D block; a skull item (id 397) is the `SkullRenderer`.
 pub fn render_helmet(ctx: &mut Ctx, head: &Part, stack: &ItemStack) {
     if stack.id >= 256 {
         if stack.id == 397 {
-            panic!("a mob skull helmet is not ported");
+            // `else if (item.id == Item.SKULL.id)`: scaled 1.0625 (flipped), `SkullRenderer.render(-0.5, 0, -0.5, 1, 180, damage, owner)`
+            unsafe { gl::PushMatrix() };
+            head.transform(0.0625);
+            let s = 1.0625f32;
+            unsafe { gl::Scalef(s, -s, -s) };
+            let owner = match stack.nbt.as_ref().and_then(|t| t.get("SkullOwner")) {
+                Some(mc_core::nbt::Nbt::String(o)) => o.to_string_lossy(),
+                _ => String::new(),
+            };
+            crate::block_entity_render::render_skull(ctx, -0.5, 0.0, -0.5, 1, 180.0, stack.metadata, &owner);
+            unsafe { gl::PopMatrix() };
         }
         return;
     }

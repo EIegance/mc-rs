@@ -73,7 +73,7 @@ impl Game {
         self.known = next.chunk_map().keys().copied().collect();
         self.world = Some(next);
         // the chunk meshes belong to the old world
-        self.renderer = WorldRenderer::new(&self.atlas, 0, self.view_distance, &[]);
+        self.renderer.clear_world();
         self.mesh.reload(render_world::chunk_count(self.view_distance));
         let keys: Vec<(i32, i32)> = self.known.iter().copied().collect();
         for (x, z) in keys {

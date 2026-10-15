@@ -71,6 +71,7 @@ pub fn client_world(info: &LoginInfo) -> World {
     w.spawn_point = (8, 64, 8);
     w.log_changes = false;
     w.empty_for_missing = true;
+    w.is_multiplayer = true;
     w
 }
 
@@ -971,7 +972,8 @@ impl Game {
                     info.difficulty = difficulty;
                     self.world = Some(Box::new(client_world(&info)));
                     self.mesh = MeshQueue::new(render_world::chunk_count(ctx.options.view_distance));
-                    self.renderer.reset_window();
+                    // (the new world's renderers: nothing of the old dimension stays drawn)
+                    self.renderer.clear_world();
                     r.net.chunks_loaded = 0;
                     r.downloading_again = true;
                 }

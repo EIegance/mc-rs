@@ -98,6 +98,7 @@ impl Net {
             });
         }
         with_player(world, eid, |w, p| w.player_tick_rest(p, start, None));
+        assert!(!world.portal_change_pending, "a player changing dimension outside the server's tick is not ported");
         // (what the player's tick made the listeners see: sounds, pickups, entities)
         self.drain_entity_events(world);
         // ServerPlayerEntity.tickPlayer: the network-synced items (filled maps) send their update packets

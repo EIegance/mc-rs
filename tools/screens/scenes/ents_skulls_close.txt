@@ -1,0 +1,18 @@
+# play-test 2: skulls worn on the head, close up (the five types; zombie, skeleton, player, pigman, baby zombie)
+world=ents
+seed=1
+x=12.0
+y=5.62
+z=2.0
+yaw=0
+pitch=0
+time=6000
+weather=clear
+wait=200
+e1=zombie 8.2 4 5.5 yaw=165 helmet=397 helmetdmg=0
+e2=skeleton 10.0 4 5.5 yaw=175 helmet=397 helmetdmg=1 held=261
+e3=player 12.0 4 5.5 yaw=185 helmet=397 helmetdmg=3 chest=299
+e4=pigman 14.0 4 5.5 yaw=195 helmet=397 helmetdmg=2 held=283
+e5=zombie 15.8 4 5.5 yaw=180 helmet=397 helmetdmg=4 baby=1
+e6=player 10.0 4 4.0 yaw=200 helmet=397 helmetdmg=2 sneak=1
+e7=skeleton 14.0 4 4.0 yaw=160 helmet=397 helmetdmg=4

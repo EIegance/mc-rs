@@ -591,6 +591,39 @@ def world_ents():
     return w
 
 
+def world_chest0():
+    """Chests the world generator made (metadata 0, no facing yet): the renderer's `ChestBlock.updateState` gives each a facing from its
+    neighbours (play-test 2: the Rust client panicked on them). Singles with a stone beside them (south, west, east, north), doubles along
+    x and z (a stone row behind them), trapped chests."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    chest(w, 8, 4, 8, 54, 0)
+    chest(w, 11, 4, 8, 54, 0)
+    w.set(11, 4, 9, 1)
+    chest(w, 14, 4, 8, 54, 0)
+    w.set(13, 4, 8, 1)
+    chest(w, 17, 4, 8, 54, 0)
+    w.set(18, 4, 8, 1)
+    chest(w, 20, 4, 8, 54, 0)
+    w.set(20, 4, 7, 1)
+    chest(w, 8, 4, 12, 54, 0)
+    chest(w, 9, 4, 12, 54, 0)
+    chest(w, 12, 4, 12, 54, 0)
+    chest(w, 13, 4, 12, 54, 0)
+    w.set(12, 4, 13, 1)
+    w.set(13, 4, 13, 1)
+    chest(w, 16, 4, 12, 54, 0)
+    chest(w, 16, 4, 13, 54, 0)
+    w.set(15, 4, 12, 1)
+    chest(w, 19, 4, 12, 54, 0)
+    chest(w, 19, 4, 13, 54, 0)
+    w.set(20, 4, 13, 1)
+    chest(w, 8, 4, 16, 146, 0)
+    chest(w, 11, 4, 16, 146, 0)
+    chest(w, 12, 4, 16, 146, 0)
+    return w
+
+
 def world_ents_torch():
     """D170 entities under torch light: torches (placed standing on grass) in a row beside the line-up, a stone wall behind."""
     w = World()
@@ -815,7 +848,7 @@ def world_outline():
     return w
 
 
-WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents":(world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18))}
+WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents":(world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18))}
 
 
 def main():
