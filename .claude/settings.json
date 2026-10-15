@@ -1,0 +1,44 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./target/**)",
+      "Read(./target*/**)",
+      "Read(./oracle/golden/**)",
+      "Read(./oracle/build/**)",
+      "Read(./vendor-private/**)",
+      "Read(./run/**)",
+      "Read(./dist/**)",
+      "Read(./tools/jdk/**)",
+      "Read(./tools/rust/**)",
+      "Read(./tools/bin/**)",
+      "Read(./reference/build/**)",
+      "Read(./reference/jars/**)",
+      "Read(./reference/src-pristine/**)",
+      "Read(./reference/verify/**)",
+      "Read(./docs/history/**)",
+      "mcp__claude-in-chrome",
+      "mcp__Claude_Browser",
+      "mcp__visualize",
+      "mcp__mcp-registry",
+      "mcp__scheduled-tasks"
+    ]
+  },
+  "disableClaudeAiConnectors": true,
+  "skillOverrides": {
+    "anthropic-skills:docx": "off",
+    "anthropic-skills:pptx": "off",
+    "anthropic-skills:xlsx": "off",
+    "anthropic-skills:pdf": "off",
+    "anthropic-skills:docs": "off",
+    "anthropic-skills:google-workspace": "off",
+    "anthropic-skills:morning": "off",
+    "anthropic-skills:deep-research": "off",
+    "anthropic-skills:import-memory": "off",
+    "anthropic-skills:setup-claude": "off",
+    "anthropic-skills:chrome-browser": "off",
+    "anthropic-skills:built-in-browser": "off",
+    "anthropic-skills:computer-use": "off",
+    "dataviz": "off",
+    "artifact-diagramming": "off"
+  }
+}
