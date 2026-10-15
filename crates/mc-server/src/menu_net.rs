@@ -451,8 +451,8 @@ impl Net {
     /// `addListener` (the slots and cursor, `updateListeners` with the brew time when it is not 0, then the brew time
     /// again).
     pub(crate) fn open_brewing_stand(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
-        // (vanilla replaces the open menu without closing it: its cursor and syncing would carry over)
-        assert!(self.players[idx].open_id == 0, "opening a brewing stand menu over an open menu is not ported");
+        // (vanilla replaces the open menu without closing it: no onClose, the old menu's items are lost, the cursor stays;
+        // the player's own menu's sync state is the one saved before the first replacement)
         // (getInventoryName / hasCustomName: a custom name of at least one character)
         let (name, custom) = match world.get_block_entity(pos.0, pos.1, pos.2) {
             Some(mc_core::block_entity::BlockEntity::BrewingStand(b)) if b.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty()) => (b.custom_name.clone().expect("a name"), true),
@@ -472,7 +472,9 @@ impl Net {
             p.open_menu = Some(m);
         });
         let sp = &mut self.players[idx];
-        sp.own_synced = sp.menu_synced;
+        if sp.open_id == 0 {
+            sp.own_synced = sp.menu_synced;
+        }
         sp.menu_synced = true;
         sp.open_id = id;
         sp.open_tracked = vec![None; 40];
@@ -525,7 +527,9 @@ impl Net {
             p.open_menu = Some(m);
         });
         let sp = &mut self.players[idx];
-        sp.own_synced = sp.menu_synced;
+        if sp.open_id == 0 {
+            sp.own_synced = sp.menu_synced;
+        }
         sp.menu_synced = true;
         sp.open_id = id;
         sp.open_tracked = vec![None; 39];
@@ -558,8 +562,8 @@ impl Net {
             Some(mc_core::block_entity::BlockEntity::Hopper(h)) if h.custom_name.as_ref().is_some_and(|n| !n.to_string().is_empty()) => (h.custom_name.clone().expect("a name"), true),
             _ => (mc_net::JString::from(name), false),
         };
-        // (vanilla replaces the open menu without closing it: its cursor and syncing would carry over)
-        assert!(self.players[idx].open_id == 0, "opening a dispenser or hopper menu over an open menu is not ported");
+        // (vanilla replaces the open menu without closing it: no onClose, the old menu's items are lost, the cursor stays;
+        // the player's own menu's sync state is the one saved before the first replacement)
         let tick = self.ticks;
         let sp = &mut self.players[idx];
         // incrementSyncId (no other menu is closed first)
@@ -575,7 +579,9 @@ impl Net {
             p.open_menu = Some(m);
         });
         let sp = &mut self.players[idx];
-        sp.own_synced = sp.menu_synced;
+        if sp.open_id == 0 {
+            sp.own_synced = sp.menu_synced;
+        }
         sp.menu_synced = true;
         sp.open_id = id;
         sp.open_tracked = vec![None; size as usize + 36];
@@ -593,7 +599,6 @@ impl Net {
         sp.menu_counter = sp.menu_counter % 100 + 1;
         let id = sp.menu_counter;
         let eid = self.players[idx].eid;
-        assert!(self.players[idx].open_id == 0, "opening a trade menu over an open menu is not ported");
         let name = match world.entity_map.get(&villager) {
             Some(Entity::PathMob(v)) => v.living.custom_name.clone(),
             _ => panic!("a trader that left the world is not ported"),
@@ -602,7 +607,9 @@ impl Net {
             p.open_menu = Some(PlayerMenu::new(MenuKind::Trade(TradeCtx { villager, offers: Vec::new(), offer_index: 0, current: None })));
         });
         let sp = &mut self.players[idx];
-        sp.own_synced = sp.menu_synced;
+        if sp.open_id == 0 {
+            sp.own_synced = sp.menu_synced;
+        }
         sp.menu_synced = true;
         sp.open_id = id;
         sp.open_tracked = vec![None; 39];
@@ -679,7 +686,9 @@ impl Net {
             p.open_menu = Some(m);
         });
         let sp = &mut self.players[idx];
-        sp.own_synced = sp.menu_synced;
+        if sp.open_id == 0 {
+            sp.own_synced = sp.menu_synced;
+        }
         sp.menu_synced = true;
         sp.open_id = id;
         sp.open_tracked = vec![None; size + 36];
@@ -721,7 +730,9 @@ impl Net {
         });
         let slots = 27 * parts.len() + 36;
         let sp = &mut self.players[idx];
-        sp.own_synced = sp.menu_synced;
+        if sp.open_id == 0 {
+            sp.own_synced = sp.menu_synced;
+        }
         sp.menu_synced = true;
         sp.open_id = id;
         sp.open_tracked = vec![None; slots];
@@ -749,7 +760,9 @@ impl Net {
             p.open_menu = Some(m);
         });
         let sp = &mut self.players[idx];
-        sp.own_synced = sp.menu_synced;
+        if sp.open_id == 0 {
+            sp.own_synced = sp.menu_synced;
+        }
         sp.menu_synced = true;
         sp.open_id = id;
         sp.open_tracked = vec![None; 27 + 36];
@@ -789,8 +802,8 @@ impl Net {
     /// slots), the menu, `addListener` (the slots and cursor, `updateListeners` with the three costs, then the three
     /// costs again).
     pub(crate) fn open_enchant_table(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32), name: Option<mc_net::JString>) {
-        // (vanilla replaces the open menu without closing it: its cursor and syncing would carry over)
-        assert!(self.players[idx].open_id == 0, "opening an enchanting table menu over an open menu is not ported");
+        // (vanilla replaces the open menu without closing it: no onClose, the old menu's items are lost, the cursor stays;
+        // the player's own menu's sync state is the one saved before the first replacement)
         let tick = self.ticks;
         let sp = &mut self.players[idx];
         sp.menu_counter = sp.menu_counter % 100 + 1;
@@ -804,7 +817,9 @@ impl Net {
             p.open_menu = Some(m);
         });
         let sp = &mut self.players[idx];
-        sp.own_synced = sp.menu_synced;
+        if sp.open_id == 0 {
+            sp.own_synced = sp.menu_synced;
+        }
         sp.menu_synced = true;
         sp.open_id = id;
         sp.open_tracked = vec![None; 37];
@@ -852,12 +867,62 @@ impl Net {
         }
     }
 
+    /// `MC|BEdit` and `MC|BSign` (`ServerPlayNetworkHandler.handleCustomPayload`): the book the client edited or signed.
+    /// The payload is an item (`Packet.readItem`) whose tag must be valid (`BookAndQuillItem.isValid`: "pages" a list of
+    /// strings of at most 256 characters; a written book also a "title" string of at most 16 characters and an "author");
+    /// the held stack must be a book and quill (an edit also needs the payload's item to be one: its pages are put in the
+    /// held stack's tag; a signature needs a written book in the payload: author (the player's name), title and pages are
+    /// put, and the held stack becomes a written book). Anything that throws in vanilla (an unreadable item, a missing
+    /// tag, a wrong tag type, an empty hand: `printStackTrace`) changes nothing.
+    pub(crate) fn book_payload(&mut self, world: &mut World, idx: usize, data: Option<&[u8]>, sign: bool) {
+        use mc_core::nbt::Nbt;
+        let Some(data) = data else { return };
+        let Ok(Some(item)) = mc_net::In::new(data).item() else { return };
+        let Some(tag) = item.nbt.as_ref().map(|n| &n.compound) else { return };
+        // BookAndQuillItem.isValid
+        let Some(Nbt::List(pages)) = tag.get("pages") else { return };
+        for e in &pages.elements {
+            match e {
+                Nbt::String(v) if v.len() <= 256 => {}
+                _ => return,
+            }
+        }
+        let mut title = None;
+        if sign {
+            // WrittenBookItem.isValid
+            let Some(Nbt::String(t)) = tag.get("title") else { return };
+            if t.len() > 16 || !tag.contains("author") {
+                return;
+            }
+            title = Some(t.clone());
+        }
+        let pages = pages.clone();
+        let author = mc_net::JString::from(self.players[idx].name.as_str());
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |_w, p| {
+            let sel = p.selected_slot as usize;
+            // (an empty hand: NullPointerException)
+            let Some(held) = p.inventory.items[sel].as_mut() else { return };
+            if sign {
+                if item.id == 387 && held.id == 386 {
+                    let nbt = held.nbt.get_or_insert_with(Default::default);
+                    nbt.put("author", Nbt::String(author));
+                    nbt.put("title", Nbt::String(title.expect("a title")));
+                    nbt.put("pages", Nbt::List(pages));
+                    held.id = 387;
+                }
+            } else if item.id == 386 && held.id == 386 {
+                held.nbt.get_or_insert_with(Default::default).put("pages", Nbt::List(pages));
+            }
+        });
+    }
+
     /// `ServerPlayerEntity.openBeaconMenu(beacon)`: `OpenInventoryMenu` (type 7, the beacon's name, 1 slot, a custom name
     /// or not), the menu, `addListener` (the slots and cursor, the changed slots, then the levels and the two effects as
     /// window properties 0..2).
     pub(crate) fn open_beacon(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
-        // (vanilla replaces the open menu without closing it: its cursor and syncing would carry over)
-        assert!(self.players[idx].open_id == 0, "opening a beacon menu over an open menu is not ported");
+        // (vanilla replaces the open menu without closing it: no onClose, the old menu's items are lost, the cursor stays;
+        // the player's own menu's sync state is the one saved before the first replacement)
         let Some((item, levels, primary, secondary, name)) = world.beacon_state(pos.0, pos.1, pos.2) else { return };
         let tick = self.ticks;
         let sp = &mut self.players[idx];
@@ -874,7 +939,9 @@ impl Net {
             p.open_menu = Some(m);
         });
         let sp = &mut self.players[idx];
-        sp.own_synced = sp.menu_synced;
+        if sp.open_id == 0 {
+            sp.own_synced = sp.menu_synced;
+        }
         sp.menu_synced = true;
         sp.open_id = id;
         sp.open_tracked = vec![None; 37];
@@ -911,8 +978,8 @@ impl Net {
     /// `ServerPlayerEntity.openAnvilMenu(x, y, z)`: `OpenInventoryMenu` (type 8, "Repairing", 9 slots, a custom name), the
     /// menu, `addListener` (the slots and cursor, the changed slots, then the repair cost as window property 0).
     pub(crate) fn open_anvil(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
-        // (vanilla replaces the open menu without closing it: its cursor and syncing would carry over)
-        assert!(self.players[idx].open_id == 0, "opening an anvil menu over an open menu is not ported");
+        // (vanilla replaces the open menu without closing it: no onClose, the old menu's items are lost, the cursor stays;
+        // the player's own menu's sync state is the one saved before the first replacement)
         let tick = self.ticks;
         let sp = &mut self.players[idx];
         sp.menu_counter = sp.menu_counter % 100 + 1;
@@ -923,7 +990,9 @@ impl Net {
             p.open_menu = Some(PlayerMenu::new(MenuKind::Anvil(pos.0, pos.1, pos.2)));
         });
         let sp = &mut self.players[idx];
-        sp.own_synced = sp.menu_synced;
+        if sp.open_id == 0 {
+            sp.own_synced = sp.menu_synced;
+        }
         sp.menu_synced = true;
         sp.open_id = id;
         sp.open_tracked = vec![None; 39];
@@ -946,7 +1015,9 @@ impl Net {
             p.open_menu = Some(PlayerMenu::new(MenuKind::CraftingTable(pos.0, pos.1, pos.2)));
         });
         let sp = &mut self.players[idx];
-        sp.own_synced = sp.menu_synced;
+        if sp.open_id == 0 {
+            sp.own_synced = sp.menu_synced;
+        }
         sp.menu_synced = true;
         sp.open_id = id;
         sp.open_tracked = vec![None; 46];

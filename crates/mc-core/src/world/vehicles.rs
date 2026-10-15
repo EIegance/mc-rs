@@ -490,7 +490,7 @@ impl World {
     fn minecart_move(&mut self, m: &mut MinecartEntity, dx: f64, dy: f64, dz: f64) {
         // Entity.checkFallDamage -> takeFallDamage -> rider.takeFallDamage: a ridden cart landing with a fall is not ported
         let had_fall = m.base.fall_distance > 0.0 && m.base.rider.is_some();
-        let (ops, fizz) = self.move_entity(&mut m.base, dx, dy, dz, false);
+        let (ops, fizz) = self.move_entity_ex(&mut m.base, dx, dy, dz, false, true);
         let _ = (had_fall, fizz);
         // Entity.checkFallDamage -> takeFallDamage: the rider takes the fall
         if m.base.landed_fall > 0.0 {
@@ -502,6 +502,14 @@ impl World {
             match op {
                 crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Fire => {
                     self.minecart_take_damage(m, 1.0, None);
+                }
+                // PortalBlock.onEntityCollision
+                crate::entity::HazardOp::Portal => m.base.on_portal_block_collision(m.last_x, m.last_z),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::Minecart(m.clone()));
+                    m.base.removed = true;
+                    return;
                 }
                 other => panic!("a minecart meeting {other:?} is not ported"),
             }
@@ -689,21 +697,28 @@ impl World {
 
     /// `MinecartEntity.tick()` on the server.
     pub(super) fn minecart_tick(&mut self, m: &mut MinecartEntity) {
-        // (World.tickEntity: lastYaw / lastPitch)
-        m.last_yaw = m.base.yaw;
-        m.last_pitch = m.pitch;
-        if m.damaged_timer > 0 {
-            m.damaged_timer -= 1;
+        if !self.portal_resume {
+            // (World.tickEntity: lastYaw / lastPitch)
+            m.last_yaw = m.base.yaw;
+            m.last_pitch = m.pitch;
+            if m.damaged_timer > 0 {
+                m.damaged_timer -= 1;
+            }
+            if m.damage > 0.0 {
+                m.damage -= 1.0;
+            }
+            if m.base.y < -64.0 {
+                self.minecart_remove(m);
+            }
+            // the portal step (the nether is allowed; a rider does not count)
+            if !self.empty_for_missing && Self::portal_step(&mut m.base, false) {
+                // Entity.changeDimension: the cart as it is now goes over, this one is removed
+                self.queue_dimension_change(Entity::Minecart(m.clone()));
+                m.base.removed = true;
+                return;
+            }
         }
-        if m.damage > 0.0 {
-            m.damage -= 1.0;
-        }
-        if m.base.y < -64.0 {
-            self.minecart_remove(m);
-        }
-        // the portal step (the nether is allowed; a rider does not count)
-        let change = Self::portal_step(&mut m.base, false);
-        assert!(!change, "a minecart changing dimension is not ported");
+        self.portal_resume = false;
         m.last_x = m.base.x;
         m.last_y = m.base.y;
         m.last_z = m.base.z;
@@ -728,9 +743,21 @@ impl World {
         }
         let mut hz = Vec::new();
         self.check_block_collisions(&mut m.base, &mut hz);
-        assert!(hz.iter().all(|h| matches!(h, crate::entity::HazardOp::Cactus)), "a minecart meeting {hz:?} is not ported");
-        for _ in hz {
-            self.minecart_take_damage(m, 1.0, None);
+        assert!(hz.iter().all(|h| matches!(h, crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Portal | crate::entity::HazardOp::EndPortal)), "a minecart meeting {hz:?} is not ported");
+        for h in hz {
+            match h {
+                // PortalBlock.onEntityCollision
+                crate::entity::HazardOp::Portal => m.base.on_portal_block_collision(m.last_x, m.last_z),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::Minecart(m.clone()));
+                    m.base.removed = true;
+                    return;
+                }
+                _ => {
+                    self.minecart_take_damage(m, 1.0, None);
+                }
+            }
         }
         m.pitch = 0.0;
         let var23 = m.last_x - m.base.x;

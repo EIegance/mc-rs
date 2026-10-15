@@ -399,6 +399,13 @@ impl EntityBase {
         }
     }
 
+    /// `PortalBlock.onEntityCollision`: `Entity.onPortalCollision` for an entity with no vehicle and no rider.
+    pub fn on_portal_block_collision(&mut self, last_x: f64, last_z: f64) {
+        if self.vehicle.is_none() && self.rider.is_none() {
+            self.on_portal_collision(last_x, last_z);
+        }
+    }
+
     /// `setSize(width, height)` before the first tick (the growing case's `move` only runs after it).
     pub fn set_size(&mut self, width: f32, height: f32) {
         if width != self.width || height != self.height {
@@ -2840,6 +2847,46 @@ impl Entity {
             Entity::Minecart(m) => &mut m.base,
             Entity::Boat(b) => &mut b.base,
             Entity::Hanging(h) => &mut h.base,
+        }
+    }
+
+    /// `Entity.setPositionAndAngles(x, y, z, yaw, pitch)` for the kinds that change dimension: the position is `y` plus the
+    /// entity's `yOffset` (`eye_height` here), the angles are the entity's own (an item has no pitch).
+    pub fn place_at(&mut self, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        match self {
+            Entity::PathMob(m) => crate::world::PortalSubject::place(m, x, y, z, yaw, pitch),
+            Entity::Item(i) => crate::world::PortalSubject::place(i, x, y, z, yaw, 0.0),
+            other => {
+                let b = other.base_mut();
+                b.yaw = yaw;
+                let ey = y + b.eye_height as f64;
+                b.set_position(x, ey, z);
+                match other {
+                    Entity::Thrown(t) => t.pitch = pitch,
+                    Entity::Arrow(a) => a.pitch = pitch,
+                    Entity::Boat(b) => b.pitch = pitch,
+                    Entity::Minecart(m) => m.pitch = pitch,
+                    Entity::Firework(f) => f.pitch = pitch,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// `rotationPitch` of the kinds that have one (0 for the rest).
+    pub fn pitch(&self) -> f32 {
+        match self {
+            Entity::PathMob(c) => c.living.pitch,
+            Entity::Bat(b) => b.living.pitch,
+            Entity::Arrow(a) => a.pitch,
+            Entity::Fireball(f) => f.pitch,
+            Entity::Thrown(t) => t.pitch,
+            Entity::EnderEye(e) => e.pitch,
+            Entity::Player(p) => p.living.pitch,
+            Entity::Minecart(m) => m.pitch,
+            Entity::Boat(b) => b.pitch,
+            Entity::Firework(f) => f.pitch,
+            _ => 0.0,
         }
     }
 

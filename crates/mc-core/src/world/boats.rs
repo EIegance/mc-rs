@@ -11,19 +11,22 @@ const BOAT_ITEM: i32 = 333;
 impl World {
     /// `Entity.baseTick` of a boat: the portal step, the water check (`checkWaterCollisions`: the splash draws), fire and
     /// lava (not ported), the void.
-    fn boat_base_tick(&mut self, b: &mut BoatEntity) {
-        if let Some(v) = b.base.vehicle {
-            if self.entity_map.get(&v).is_none_or(|e| e.base().removed) {
-                b.base.vehicle = None;
+    fn boat_base_tick(&mut self, b: &mut BoatEntity) -> bool {
+        if !self.portal_resume {
+            if let Some(v) = b.base.vehicle {
+                if self.entity_map.get(&v).is_none_or(|e| e.base().removed) {
+                    b.base.vehicle = None;
+                }
+            }
+            b.last_x = b.base.x;
+            b.last_y = b.base.y;
+            b.last_z = b.base.z;
+            b.last_pitch = b.pitch;
+            b.last_yaw = b.base.yaw;
+            if !self.empty_for_missing && Self::portal_step(&mut b.base, false) {
+                return true;
             }
         }
-        b.last_x = b.base.x;
-        b.last_y = b.base.y;
-        b.last_z = b.base.z;
-        b.last_pitch = b.pitch;
-        b.last_yaw = b.base.yaw;
-        let change = Self::portal_step(&mut b.base, false);
-        assert!(!change, "a boat changing dimension is not ported");
         // checkWaterCollisions
         let shape = b.base.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);
         if self.apply_liquid_drag_pub(&shape, Material::Water, &mut b.base) {
@@ -71,11 +74,18 @@ impl World {
         }
         b.base.set_fire_flag(b.base.on_fire_timer > 0);
         b.base.first_tick = false;
+        false
     }
 
     /// `BoatEntity.tick()` on the server.
     pub(super) fn boat_tick(&mut self, b: &mut BoatEntity) {
-        self.boat_base_tick(b);
+        if self.boat_base_tick(b) {
+            // Entity.changeDimension: the boat as it is now goes over, this one is removed
+            self.queue_dimension_change(Entity::Boat(b.clone()));
+            b.base.removed = true;
+            return;
+        }
+        self.portal_resume = false;
         if b.damaged_timer > 0 {
             b.damaged_timer -= 1;
         }
@@ -150,7 +160,7 @@ impl World {
             b.base.velocity_z *= 0.5;
         }
         let (vx, vy, vz) = (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z);
-        let (ops, fizz) = self.move_entity(&mut b.base, vx, vy, vz, false);
+        let (ops, fizz) = self.move_entity_ex(&mut b.base, vx, vy, vz, false, true);
         if fizz {
             // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from
             // its own Random, at its position less yOffset (as `orb_sound`); D203 follow-up, not yet oracle-checked
@@ -168,6 +178,14 @@ impl World {
             match op {
                 crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Fire => {
                     self.boat_take_damage(b, 1.0, None);
+                }
+                // PortalBlock.onEntityCollision
+                crate::entity::HazardOp::Portal => b.base.on_portal_block_collision(b.last_x, b.last_z),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::Boat(b.clone()));
+                    b.base.removed = true;
+                    return;
                 }
                 other => panic!("a boat meeting {other:?} is not ported"),
             }

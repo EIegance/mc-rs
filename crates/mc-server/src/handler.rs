@@ -497,7 +497,10 @@ impl Net {
                 if ch == "MC|Beacon" {
                     return self.beacon_payload(world, idx, p.data.as_deref());
                 }
-                if matches!(ch.as_str(), "MC|BEdit" | "MC|BSign" | "MC|AdvCdm") {
+                if ch == "MC|BEdit" || ch == "MC|BSign" {
+                    return self.book_payload(world, idx, p.data.as_deref(), ch == "MC|BSign");
+                }
+                if ch == "MC|AdvCdm" {
                     panic!("the {ch} plugin channel is not ported");
                 }
                 return;

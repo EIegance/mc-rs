@@ -171,9 +171,43 @@ impl World {
         match e {
             Entity::PathMob(m) => self.animal_tick(m),
             Entity::Item(i) => self.item_tick(i),
-            _ => unreachable!("only mobs and items are carried over"),
+            Entity::Thrown(t) => self.thrown_tick(t),
+            Entity::Arrow(a) => self.arrow_tick(a),
+            Entity::XpOrb(o) => self.orb_tick(o),
+            Entity::Boat(b) => self.boat_tick(b),
+            Entity::Minecart(m) => self.minecart_tick(m),
+            Entity::Firework(f) => self.firework_tick(f),
+            _ => unreachable!("only mobs, items, throwables, arrows, orbs, vehicles and rockets are carried over"),
         }
         self.portal_resume = false;
+    }
+
+    /// `Entity.baseTick`'s portal step called `changeDimension` for `e` (a throwable, an arrow, ...): the object as it is now
+    /// goes over (its dimension is the destination at once), the caller's flags it removed and ends its tick; the
+    /// transfer follows ([`World::pending_transfers`]).
+    pub(super) fn queue_dimension_change(&mut self, e: Entity) {
+        // (`Entity.changeDimension` does nothing for an entity that is already removed)
+        if e.base().removed {
+            return;
+        }
+        let to = if self.dimension == -1 { 0 } else { -1 };
+        let mut e = e;
+        e.base_mut().dimension = to;
+        self.pending_transfers.push((e, to));
+    }
+
+    /// `EndPortalBlock.onEntityCollision` called `Entity.changeDimension(1)` for `e` in the middle of its move: the End from the
+    /// overworld or the Nether, the overworld from the End. The object as it is now goes over (its dimension is the destination
+    /// at once); the caller flags it removed and ends its tick (what is left of the tick in the destination is not run).
+    pub(super) fn queue_end_portal_change(&mut self, e: Entity) {
+        // (`Entity.changeDimension` does nothing for an entity that is already removed: a second touch in the same tick)
+        if e.base().removed {
+            return;
+        }
+        let to = if self.dimension == 1 { 0 } else { 1 };
+        let mut e = e;
+        e.base_mut().dimension = to;
+        self.pending_transfers.push((e, to));
     }
 
     /// How many chunks are loaded (statistics for the tests).

@@ -1,4 +1,4 @@
-"""Generate crates/mc-server/src/item_names.rs from oracle/golden/worldcmds2.golden (the `iname` records of the original
+"""Generate crates/mc-core/src/item_display_names.rs from oracle/golden/worldcmds2.golden (the `iname` records of the original
 server's `Item.getDisplayName(new ItemStack(id, 1, meta))`: every registered item, metadata 0 to 15 for the items with
 subtypes, and a few larger metadata).
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "oracle" / "golden" / "worldcmds2.golden"
-OUT = ROOT / "crates" / "mc-server" / "src" / "item_names.rs"
+OUT = ROOT / "crates" / "mc-core" / "src" / "item_display_names.rs"
 
 
 def rs(s):

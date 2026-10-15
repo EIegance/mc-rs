@@ -2,7 +2,7 @@
 //! the launch sound, the end of the flight (entity event 17, which only a client turns into particles), and the item
 //! that launches one (`FireworksItem.useOn`; the dispenser's behaviour is in `dispense.rs`).
 //!
-//! Not ported (panic): a rocket in a nether portal, step sounds of a rocket that touches the ground.
+//! Not ported (panic): step sounds of a rocket that touches the ground.
 
 use super::*;
 use crate::entity::{Entity, FireworkEntity, PlayerEntity};
@@ -13,9 +13,15 @@ const PI_F: f64 = std::f32::consts::PI as f64;
 impl World {
     /// `Entity.baseTick` of a rocket (the same as a throwable's): the water check (the splash draws from the entity's
     /// Random), the fire timer, lava, the void.
-    pub(super) fn firework_base_tick(&mut self, t: &mut FireworkEntity) {
-        t.last_pitch = t.pitch;
-        t.last_yaw = t.base.yaw;
+    pub(super) fn firework_base_tick(&mut self, t: &mut FireworkEntity) -> bool {
+        if !self.portal_resume {
+            t.last_pitch = t.pitch;
+            t.last_yaw = t.base.yaw;
+            // the portal step: true when `changeDimension` is due (the caller carries the rocket over)
+            if !self.empty_for_missing && Self::portal_step(&mut t.base, false) {
+                return true;
+            }
+        }
         let b = t.base.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);
         if self.apply_liquid_drag_pub(&b, Material::Water, &mut t.base) {
             if !t.in_water && !t.base.first_tick {
@@ -71,18 +77,26 @@ impl World {
         }
         t.base.set_fire_flag(t.base.on_fire_timer > 0);
         t.base.first_tick = false;
+        false
     }
 
     /// `FireworksEntity.tick`.
     pub(super) fn firework_tick(&mut self, f: &mut FireworkEntity) {
-        self.firework_base_tick(f);
+        let (lx, lz) = (f.base.x, f.base.z);
+        if self.firework_base_tick(f) {
+            // Entity.changeDimension: the rocket as it is now goes over, this one is removed
+            self.queue_dimension_change(Entity::Firework(f.clone()));
+            f.base.removed = true;
+            return;
+        }
+        self.portal_resume = false;
         f.base.velocity_x *= 1.15;
         f.base.velocity_z *= 1.15;
         f.base.velocity_y += 0.04;
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
         // (`makesSteps()` is true: the step logic only plays a sound for a block under it once `distanceMoved` passes
         // `blocksWalkedOn`, which the horizontal flight of a rocket does not reach near a block)
-        let (damage, fizz) = self.move_entity(&mut f.base, vx, vy, vz, false);
+        let (damage, fizz) = self.move_entity_ex(&mut f.base, vx, vy, vz, false, true);
         if fizz {
             // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from
             // its own Random, at its position less yOffset (as `orb_sound`); D203 follow-up, not yet oracle-checked
@@ -91,9 +105,29 @@ impl World {
             self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
         }
         // takeDamage of a rocket (fire, lava): Entity.takeDamage marks it damaged and nothing else
-        if !damage.is_empty() {
+        let mut hurt = false;
+        for op in damage {
+            match op {
+                // PortalBlock.onEntityCollision
+                crate::entity::HazardOp::Portal => f.base.on_portal_block_collision(lx, lz),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::Firework(f.clone()));
+                    f.base.removed = true;
+                    return;
+                }
+                _ => hurt = true,
+            }
+        }
+        if hurt {
             f.base.damaged = true;
         }
+        self.firework_tail(f);
+    }
+
+    /// What `FireworksEntity.tick` does after its move: the angles from the velocity, the launch sound at age 0, the age. It also
+    /// runs on the removed old rocket in the End after `changeDimension(1)` (see `Net::transfer_to_end`).
+    pub fn firework_tail(&mut self, f: &mut FireworkEntity) {
         let h = (f.base.velocity_x * f.base.velocity_x + f.base.velocity_z * f.base.velocity_z).sqrt() as f32;
         f.base.yaw = (mc_jvm::strict_trig::atan2(f.base.velocity_x, f.base.velocity_z) * 180.0 / PI_F) as f32;
         f.pitch = (mc_jvm::strict_trig::atan2(f.base.velocity_y, h as f64) * 180.0 / PI_F) as f32;

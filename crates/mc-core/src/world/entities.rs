@@ -617,8 +617,40 @@ impl World {
                 Entity::Crystal(c) => self.crystal_tick(c),
             }
         }
+        // World.tickEntity: a position that became NaN or infinite goes back to where the tick began, an angle to the last one
+        {
+            let bad = |v: f64| v.is_nan() || v.is_infinite();
+            let b = e.base_mut();
+            if bad(b.x) {
+                b.x = b.prev_x;
+            }
+            if bad(b.y) {
+                b.y = b.prev_y;
+            }
+            if bad(b.z) {
+                b.z = b.prev_z;
+            }
+            match &mut e {
+                Entity::Arrow(a) => {
+                    if bad(a.pitch as f64) {
+                        a.pitch = a.last_pitch;
+                    }
+                    if bad(a.base.yaw as f64) {
+                        a.base.yaw = a.last_yaw;
+                    }
+                }
+                Entity::Thrown(t) => {
+                    if bad(t.pitch as f64) {
+                        t.pitch = t.last_pitch;
+                    }
+                    if bad(t.base.yaw as f64) {
+                        t.base.yaw = t.last_yaw;
+                    }
+                }
+                _ => {}
+            }
+        }
         let b = e.base_mut();
-        assert!(!(b.x.is_nan() || b.y.is_nan() || b.z.is_nan()), "an entity position became NaN");
         let (cx, cy, cz) = (floor_d(b.x / 16.0), floor_d(b.y / 16.0), floor_d(b.z / 16.0));
         if !b.in_chunk || b.chunk_x != cx || b.chunk_y != cy || b.chunk_z != cz {
             if b.in_chunk && self.is_chunk_loaded_at(b.chunk_x, b.chunk_z) {
@@ -671,11 +703,12 @@ impl World {
             return;
         }
         (f.last_x, f.last_y, f.last_z) = (f.base.x, f.base.y, f.base.z);
+        let (lx, lz) = (f.base.x, f.base.z);
         f.falling_ticks += 1;
         f.base.velocity_y -= 0.04f32 as f64;
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
         // (damage does nothing to a falling block but Entity.takeDamage's markDamaged)
-        let (damage, fizz) = self.move_entity(&mut f.base, vx, vy, vz, false);
+        let (damage, fizz) = self.move_entity_ex(&mut f.base, vx, vy, vz, false, true);
         if fizz {
             // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from
             // its own Random, at its position less yOffset (as `orb_sound`); D203 follow-up, not yet oracle-checked
@@ -683,8 +716,21 @@ impl World {
             let (sx, sy, sz) = (f.base.x, f.base.y - f.base.eye_height as f64, f.base.z);
             self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
         }
-        assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an entity but an item or an experience orb touching an end portal block is not ported");
-        if !damage.is_empty() {
+        // (a falling block has no base tick: touching a nether portal sets `inPortal` and nothing follows)
+        let mut hurt = false;
+        for op in damage {
+            match op {
+                crate::entity::HazardOp::Portal => f.base.on_portal_block_collision(lx, lz),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::FallingBlock(f.clone()));
+                    f.base.removed = true;
+                    return;
+                }
+                _ => hurt = true,
+            }
+        }
+        if hurt {
             f.base.damaged = true;
         }
         // takeFallDamage (run by checkFallDamage inside move): an anvil hurts what it lands on
@@ -1581,10 +1627,12 @@ impl World {
                         }
                         // EndPortalBlock.onEntityCollision: changeDimension(1) for an entity with no vehicle or rider
                         119 => {
-                            if e.portal_player {
-                                self.end_portal_hit = true;
-                            } else {
-                                damage.push(crate::entity::HazardOp::EndPortal);
+                            if e.vehicle.is_none() && e.rider.is_none() {
+                                if e.portal_player {
+                                    self.end_portal_hit = true;
+                                } else {
+                                    damage.push(crate::entity::HazardOp::EndPortal);
+                                }
                             }
                         }
                         77 => {} // stone button: only wooden ones (143) react

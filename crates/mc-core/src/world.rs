@@ -578,6 +578,9 @@ pub struct World {
     /// Set while the rest of a transferred entity's tick runs (see [`World::resume_after_portal`]): its tick goes on after
     /// the portal step, without repeating what came before it.
     pub portal_resume: bool,
+    /// A mob's body and living state at the moment its move touched an end portal block (`Entity.changeDimension(1)` copies the
+    /// entity there, in the middle of the move; the port carries it over when the mob's tick ends).
+    pub end_portal_snapshot: Option<(crate::entity::EntityBase, crate::entity::LivingBase)>,
     /// `EndPortalBlock.forcePlace` (static): set while the dragon's death makes the exit portal.
     pub end_portal_force_place: bool,
     /// A player's `Entity.move` touched an end portal block: `changeDimension(1)` is due (the server carries it out right after
@@ -823,6 +826,7 @@ impl World {
             explosion_random: JavaRandom::new(0x5DEECE66D),
             pending_transfers: Vec::new(),
             portal_resume: false,
+            end_portal_snapshot: None,
             end_portal_force_place: false,
             end_portal_hit: false,
             projectile_entity_hits: 0,
@@ -1794,8 +1798,9 @@ impl World {
             self.chest_on_added(id, wx, y, wz);
         }
         if id == 119 && !self.end_portal_force_place && self.dimension != 0 {
-            // EndPortalBlock.onAdded: outside the overworld the block removes itself (nothing places it there but the dragon)
-            panic!("an end portal block placed outside the overworld by anything but the dragon is not ported");
+            // EndPortalBlock.onAdded: outside the overworld the block removes itself (`world.removeBlock`; only the dragon's
+            // exit portal, `forcePlace`, stays)
+            self.set_block_with_metadata(wx, y, wz, 0, 0, 3);
         }
         if id == 50 {
             self.torch_on_added(50, wx, y, wz);
