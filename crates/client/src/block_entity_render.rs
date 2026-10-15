@@ -857,6 +857,8 @@ fn render_spawner(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), d: (f64, f64, f
             vehicle: &vehicle,
             map: &map,
             falling: &falling,
+            perspective: 0,
+            thrower: &|_| None,
         };
         crate::entity_render::render_entity_with(ctx, entity, &ev, Some((0.0, 0.0, 0.0)));
         unsafe { gl::PopMatrix() };

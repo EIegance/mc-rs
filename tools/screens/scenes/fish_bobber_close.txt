@@ -1,0 +1,14 @@
+# D233: the bobber sprite (particle sheet cell 1, 2) close to the camera, billboarded to its yaw and pitch; its line to another player
+world=pond
+seed=1
+x=16.5
+y=5.62
+z=1.5
+yaw=15
+pitch=25
+time=6000
+weather=clear
+wait=200
+partial=0.5
+e1=player 19.0 4 3.0 yaw=160 body=170 lbody=165 attack=0.5 lattack=0.4 held=346
+e2=bobber 16.2 4.3 3.4 thrower=1 px=16.0 py=4.5 pz=3.3

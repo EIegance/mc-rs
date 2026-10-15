@@ -350,8 +350,11 @@ impl Game {
                     gl::Rotatef(180.0, 0.0, 1.0, 0.0);
                 }
             }
-            // the pulled bow's sprite (PlayerEntity.getItemSprite: an item in use that is the bow)
-            let bow_sprite = if s.id == 261 && use_timer > 0 {
+            // PlayerEntity.getItemSprite: the rod with a bobber out is the cast one; an item in use that is the bow is its pulled sprite
+            let cast = s.id == 346 && self.body.as_ref().map_or_else(|| self.scene_hand.is_some_and(|h| h.cast), |b| b.fish_hook.is_some());
+            let bow_sprite = if cast {
+                Some("fishing_rod_cast")
+            } else if s.id == 261 && use_timer > 0 {
                 let used = 72000 - use_timer;
                 if used >= 18 {
                     Some("bow_pulling_2")

@@ -234,6 +234,8 @@ pub struct SceneHand {
     pub fire: bool,
     /// `sleep=<x>:<y>:<z>`: the player lies in the bed whose head block is there.
     pub sleep: Option<(i32, i32, i32)>,
+    /// A scene entity is a fishing bobber thrown by the camera's player (`thrower=me`): `fishingBobber` is set (the cast rod sprite).
+    pub cast: bool,
 }
 
 pub struct SelectWorldScreen {

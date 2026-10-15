@@ -1,0 +1,16 @@
+# D233: the view in front of the player (options.perspective 2), the arm swinging
+world=pond
+seed=1
+x=13.5
+y=5.62
+z=2.5
+yaw=20
+pitch=10
+time=6000
+weather=clear
+wait=200
+partial=0.5
+view=2
+hand=346
+swing=0.3
+e1=bobber 11.6 3.75 6.5 thrower=me px=11.7 py=3.76 pz=6.4

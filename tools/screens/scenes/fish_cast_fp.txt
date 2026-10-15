@@ -1,0 +1,14 @@
+# D233: a cast fishing rod in the first person: the cast rod sprite in the hand, the bobber floating in the pond and the line from the rod's tip
+world=pond
+seed=1
+x=16.5
+y=5.62
+z=1.5
+yaw=0
+pitch=20
+time=6000
+weather=clear
+wait=200
+partial=0.35
+hand=346
+e1=bobber 16.9 3.75 6.0 thrower=me px=17.0 py=3.76 pz=5.8
