@@ -737,9 +737,15 @@ impl World {
         }
         let mut hz = Vec::new();
         self.check_block_collisions(&mut m.base, &mut hz);
-        assert!(hz.iter().all(|h| matches!(h, crate::entity::HazardOp::Cactus)), "a minecart meeting {hz:?} is not ported");
-        for _ in hz {
-            self.minecart_take_damage(m, 1.0, None);
+        assert!(hz.iter().all(|h| matches!(h, crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Portal)), "a minecart meeting {hz:?} is not ported");
+        for h in hz {
+            match h {
+                // PortalBlock.onEntityCollision
+                crate::entity::HazardOp::Portal => m.base.on_portal_block_collision(m.last_x, m.last_z),
+                _ => {
+                    self.minecart_take_damage(m, 1.0, None);
+                }
+            }
         }
         m.pitch = 0.0;
         let var23 = m.last_x - m.base.x;
