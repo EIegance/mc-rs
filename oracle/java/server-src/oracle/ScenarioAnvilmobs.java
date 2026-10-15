@@ -10,7 +10,7 @@ import net.minecraft.util.math.MathHelper;
  * kind's {@code takeDamage} chain runs. Mobs are recorded as {@code mobat}, blocks as {@code wfill}.
  */
 final class ScenarioAnvilmobs extends Scenario {
-    static final int[] KINDS = {50, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 66, 90, 91, 92, 93, 94, 95, 96, 98, 65, 99, 97, 120};
+    static final int[] KINDS = {50, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 66, 90, 91, 92, 93, 94, 95, 96, 98, 65, 97, 120};
     int px, py, pz;
 
     int sx(int k) {

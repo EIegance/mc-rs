@@ -78,7 +78,9 @@ impl World {
                 // have no attacker and no flags)
                 let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
                 assert!(m.living.equipment[4].is_none(), "an anvil or a falling block on a mob wearing a helmet is not ported");
+                let s0 = m.living.random.internal_seed();
                 self.pathmob_take_damage_src(&mut m, None, amount, false);
+                eprintln!("DBG {:?} {} {} {}", m.kind, m.base.network_id, s0, m.living.random.internal_seed());
                 self.entity_map.insert(id, Entity::PathMob(m));
             }
             Entity::Bat(_) => {
