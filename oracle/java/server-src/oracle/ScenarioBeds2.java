@@ -38,6 +38,6 @@ final class ScenarioBeds2 extends CmdBase {
             PlayerProbe.queue(c.conn, c.lines, i, PlayerProbe.use(px + 1, py, pz, 1, held == null ? -1 : held.id, held == null ? 0 : held.size, 0, 0.5F, 0.5F, 0.5F));
         }
         chat(c, SET_AT, "/time set 23999");
-        c.lines.add("dt i:" + i + " l:" + c.world.getData().getTimeOfDay());
+        c.lines.add("dt i:" + i + " l:" + c.world.getData().getTimeOfDay() + " z:" + (c.p.isSleeping() ? 1 : 0) + " i:" + c.p.getSleepingTime() + " z:" + (c.world.isSunny() ? 1 : 0));
     }
 }
