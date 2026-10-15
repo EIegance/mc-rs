@@ -31,6 +31,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D226 the scoreboard (objectives, scores, teams, packets 206-209, selectors, scoreboard.dat, friendly fire, wolves taking sides) | porter | 4 oracles identical (GCP); export check OK; 143/157 mutants | merged, unverified |
 | Play-test 2 Q1 + Q2 server crash sweep (beacon menu, book and quill, anvil rename / enchanted book, falling anvil on any mob, dragon vs mob, throwables / entities through portals, /summon, chest break) | porter | GCP | started 2026-10-15 |
 
+- PUSHED 2e61378 (VERIFY OK on the PC, 1282 passed, clippy clean): D218-D227 batch (remote.py, mutate baseline, D219-D227)
+
 ## Overnight run 2026-10-15 00:00-09:00 PDT (user asleep; report due ~09:00 PDT = 16:00 UTC)
 User: work through every item in .gib/Playtest notes (ledger "User play-test 2 report"), keep each 5 h window paced to ~99%, and keep refining performance (fast chunk rendering + server, 100% parity). PC fully free for tests; VMs too; up to 450 GB under D:\mc-offload.
 Window 07:00-12:00 UTC: resumed crash sweep (Q1/Q2) + minecart variants; new: verify-gate fixes (furnace / place / witherbuild / packets), client crashes Q3, client remote rendering Q4a, performance round 5 (architect)
