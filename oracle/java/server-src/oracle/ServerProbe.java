@@ -62,8 +62,47 @@ public final class ServerProbe {
         lines.clear();
     }
 
+    /**
+     * D220: the main thread's identity-hash stream. HotSpot 8 (-XX:hashCode=5) draws identity hashes from a per-thread
+     * xorshift; the main thread's state is seeded by the VM's first os::random() (1422014746 on every platform) and
+     * advanced by every draw. The goldens record these hashes (tickorder, attrhash, ...) and depend on them (tree-bin
+     * orders), and the JDK draws a platform-dependent number of them on this thread: the Linux JDK one fewer than the
+     * Windows JDK before the world is generated. A Linux capture with one extra draw at the start of main is
+     * byte-identical to the Windows golden (worldbowench, worldcreativeplace, worldcmds4, worldfixes, worldplaceextra,
+     * worldthrowarc), so the probe makes that draw off Windows: the Windows stream stays the reference and the
+     * existing Windows goldens stay valid. The draw also checks the stream position, so a JDK whose start-up draws a
+     * different number fails loudly instead of capturing silently different goldens. Allocation and identityHashCode
+     * only (no class load, no reflection); -Doracle.noalign: the platform's own stream.
+     */
+    static final long LINUX_MAIN_DRAW = 111L;
+
+    /** Draws one identity hash on this thread and returns its index in the main thread's stream. */
+    static long identityDraw() {
+        int h = System.identityHashCode(new Object());
+        int x = 1422014746, y = 842502087, z = 0x8767, w = 273326509;
+        for (long i = 0; i < (1L << 28); i++) {
+            int t = x;
+            t ^= t << 11;
+            x = y;
+            y = z;
+            z = w;
+            w = (w ^ (w >>> 19)) ^ (t ^ (t >>> 8));
+            int v = w & 0x7FFFFFFF;
+            if ((v == 0 ? 0xBAD : v) == h) return i;
+        }
+        throw new IllegalStateException("identity-hash stream not recognised (HotSpot 8, -XX:hashCode=5, main thread expected)");
+    }
+
     public static void main(String[] args) {
         try {
+            // -Doracle.hashperturb=N (diagnosis): N extra identity hashes drawn first, as another platform's JDK might
+            for (int i = Integer.getInteger("oracle.hashperturb", 0); i > 0; i--) System.identityHashCode(new Object());
+            if (System.getProperty("oracle.noalign") == null && !System.getProperty("os.name").startsWith("Windows")) {
+                long at = identityDraw(); // D220: the draw the Windows JDK makes and this one does not
+                if (at != LINUX_MAIN_DRAW)
+                    throw new IllegalStateException("D220: the main thread's identity-hash stream is at draw " + at + ", expected " + LINUX_MAIN_DRAW
+                            + " (a different JDK build?): captures would differ from the Windows goldens; see docs/DECISIONS.md D220");
+            }
             // for the oracle's java.util.Random (boot class path, D69): which constructor's new Random() is an entity's
             System.setProperty("oracle.entityClass", net.minecraft.entity.Entity.class.getName());
             run(args);
