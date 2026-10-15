@@ -317,6 +317,19 @@ impl WorldRenderer {
         self.reload(self.view_distance);
     }
 
+    /// `Minecraft.setWorld`'s `renderGlobal.setWorldAndLoadRenderers` for another world (a dimension change): every compiled section of
+    /// the old world is dropped (its display lists freed), the window and the sort start over.
+    pub fn clear_world(&mut self) {
+        for (_, lists) in self.sections.drain() {
+            for l in lists.0 {
+                if l != 0 {
+                    unsafe { gl::DeleteLists(l, 1) };
+                }
+            }
+        }
+        self.reload(self.view_distance);
+    }
+
     /// The atlas at another animation tick (a scene pins the animated sprites' frames).
     pub fn set_atlas(&mut self, atlas: &Atlas, anim: i32) {
         if anim == self.atlas_anim {

@@ -381,6 +381,11 @@ pub struct World {
     /// Set by the network layer when it ran a player's portal step (and `changeDimension`) ahead of `tickPlayer`: the
     /// base tick skips its own.
     pub portal_step_done: bool,
+    /// A player's base tick found `changeDimension` due without the caller having hoisted the step (see `player_base_tick`): the caller
+    /// carries the change out after the tick.
+    pub portal_change_pending: bool,
+    /// `World.isMultiplayer`: the client's world of a server (the portal step of `Entity.baseTick` is the server's).
+    pub is_multiplayer: bool,
     /// `ServerWorld.portalForcer`.
     pub portal_forcer: portal::PortalForcer,
     /// Which paths the portal forcer took (statistics for the tests): "cached", "found", "built" (a site with room for
@@ -678,6 +683,12 @@ pub struct World {
     /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
     /// metadata, the height and the sky access of a missing chunk read as the `EmptyChunk`'s 0 / false instead of panicking.
     pub empty_for_missing: bool,
+    /// A client world's `Dimension.biomeSource` (no chunk source): `new BiomeSource(world)` over the settings' seed, which the client makes
+    /// 0 (`new WorldSettings(0L, ..)`); made on first use.
+    client_biome_source: Option<Box<crate::biome_source::BiomeSource>>,
+    /// The client's one shared `EmptyChunk(world, 0, 0)`: its biome bytes (255 = not computed yet) answer `getBiome` for every chunk that
+    /// has not arrived, each computed once from the biome source at the chunk-0 column of the same local coordinates.
+    empty_biomes: Box<[u8; 256]>,
     /// The shared state of the `FlowingLiquidBlock` objects (water 0, lava 1): `adjacentSources`, `spread`,
     /// `distanceToGap`. Fields of the static block objects in vanilla, so recursive ticks share them.
     liquid_adjacent_sources: [i32; 2],
@@ -733,6 +744,8 @@ impl World {
             yeets_water: false,
             dimension: 0,
             portal_step_done: false,
+            portal_change_pending: false,
+            is_multiplayer: false,
             portal_forcer: portal::PortalForcer::new(0),
             portal_log: Vec::new(),
             fall_immediately: false,
@@ -815,6 +828,8 @@ impl World {
             dropped_items: Vec::new(),
             assumed_loaded: Default::default(),
             empty_for_missing: false,
+            client_biome_source: None,
+            empty_biomes: Box::new([255; 256]),
             source: None,
             random: std::rc::Rc::new(JavaRandom::new(0)),
             torch_toggles: Vec::new(),
@@ -1021,8 +1036,7 @@ impl World {
     }
 
     /// `getBiome(x, z)`: the loaded chunk's biome byte (`WorldChunk.getBiomeAt`; unregistered ids give PLAINS; a byte
-    /// of 255 is computed by the biome source and stored), else the biome source (no chunk is loaded). Without a
-    /// chunk source the biome-source fallbacks panic.
+    /// of 255 is computed by the biome source and stored), else the dimension's biome source (no chunk is loaded).
     pub fn get_biome(&mut self, x: i32, z: i32) -> &'static Biome {
         // isChunkLoaded(x, 0, z): y 0 is in range
         if in_world(x, z) && self.is_chunk_loaded_at(x >> 4, z >> 4) {
@@ -1030,23 +1044,50 @@ impl World {
             let mut id = self.loaded(x >> 4, z >> 4).biomes[col] as i32;
             if id == 255 {
                 let (cx, cz) = (x >> 4, z >> 4);
-                let b = self.biome_source_mut().get_biome((cx << 4) + (x & 15), (cz << 4) + (z & 15));
+                let b = self.biome_from_source((cx << 4) + (x & 15), (cz << 4) + (z & 15));
                 id = b.id;
                 self.loaded_mut(cx, cz).biomes[col] = (id & 0xFF) as u8;
             }
             return Biome::by_id(id).unwrap_or_else(|| Biome::get(1));
         }
-        self.biome_source_mut().get_biome(x, z)
+        if self.empty_for_missing {
+            // `ClientChunkCache.hasChunk` is always true and `getChunk` answers the shared `EmptyChunk(world, 0, 0)`: its `getBiomeAt` asks the
+            // source for the column of chunk 0 and keeps the answer for every missing chunk after
+            let col = ((z & 15) << 4 | (x & 15)) as usize;
+            let mut id = self.empty_biomes[col] as i32;
+            if id == 255 {
+                id = self.biome_from_source(x & 15, z & 15).id;
+                self.empty_biomes[col] = (id & 0xFF) as u8;
+            }
+            return Biome::by_id(id).unwrap_or_else(|| Biome::get(1));
+        }
+        self.biome_from_source(x, z)
     }
 
-    fn biome_source_mut(&mut self) -> &mut crate::biome_source::BiomeSource {
-        &mut self.source.as_mut().expect("getBiome needs the biome source (no chunk source)").generator.biome_source
+    /// `world.dimension.biomeSource.getBiome(x, z)`: the Nether's and the End's are `FixedBiomeSource`s (Hell, Sky); the overworld's is the
+    /// layered `BiomeSource`, the chunk source's on a server and the client's own (seed 0) without one.
+    fn biome_from_source(&mut self, x: i32, z: i32) -> &'static Biome {
+        match self.dimension {
+            -1 => Biome::get(crate::biome_layer::biome::HELL),
+            1 => Biome::get(crate::biome_layer::biome::THE_END),
+            _ => match self.source.as_mut() {
+                Some(s) => s.generator.biome_source.get_biome(x, z),
+                None => self
+                    .client_biome_source
+                    .get_or_insert_with(|| Box::new(crate::biome_source::BiomeSource::new(0, crate::biome_layer::WorldGeneratorType::Default)))
+                    .get_biome(x, z),
+            },
+        }
     }
 
     /// `getPrecipitationHeight(x, z)` -> `WorldChunk.getPrecipitationHeightAt`: computed lazily (cached until a
     /// block change at or above it resets it to -999): one above the highest block whose material blocks movement
     /// or is liquid, scanning down from the top of the highest section to y 1; -1 if none.
     pub fn get_precipitation_height(&mut self, x: i32, z: i32) -> i32 {
+        if self.empty_for_missing && !self.chunks.contains_key(&(x >> 4, z >> 4)) {
+            // the client's `EmptyChunk`: nothing blocks, nothing is liquid -> -1 (its map is only ever computed that way)
+            return -1;
+        }
         let c = self.loaded_mut(x >> 4, z >> 4);
         let (lx, lz) = (x & 15, z & 15);
         let col = (lx | lz << 4) as usize;

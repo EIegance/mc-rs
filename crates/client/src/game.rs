@@ -303,6 +303,8 @@ pub struct Game {
     view_distance: i32,
     /// A scripted scene's patch: x, ground, z; and the tick a scene noted an event (arriving in another dimension).
     scene_anchor: Option<(i32, i32, i32)>,
+    /// The cells a scripted play mode built something in (`MC_SANDBOX_PLAY=chestbreak:..`).
+    scene_cells: Vec<(i32, i32)>,
     scene_mark: Option<i32>,
     /// The scripted scenes hold keys down (`MC_SANDBOX_VEHICLES`): used in place of the real ones.
     scripted_keys: Option<WalkKeys>,
@@ -518,6 +520,7 @@ impl Game {
             last_portal_time: 0.0,
             particles: crate::particles::ParticleManager::new(crate::clock_seed()),
             scene_anchor: None,
+            scene_cells: Vec::new(),
             scene_mark: None,
             last_world_render: None,
             remote: None,
@@ -1262,6 +1265,11 @@ impl Game {
             self.portal_time = (self.portal_time + 0.0125).min(1.0);
         } else {
             self.portal_time = (self.portal_time - 0.05).max(0.0);
+        }
+        // `Entity.baseTick` found the portal step due though the hoist (before the tick) had not: the change is made now
+        if self.world.as_mut().is_some_and(|w| std::mem::take(&mut w.portal_change_pending)) {
+            let from = self.world.as_ref().map_or(0, |w| w.dimension);
+            self.change_dimension(if from == -1 { 0 } else { -1 });
         }
         // an end portal block touched in the move: the way into the End, or out of it
         self.end_portal_after_tick();
