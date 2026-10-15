@@ -109,6 +109,11 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
                 _ => panic!("the player is not in its dimension"),
             });
         }
+        // an entity of another kind the probe made in the overworld (`oent i:tick i:kind d:x d:y d:z d:vx d:vy d:vz i:extra`)
+        for r in run.records.iter().filter(|r| r.op == "oent" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (kind, x, y, z, v, extra) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), (r.v(5).d(), r.v(6).d(), r.v(7).d()), r.v(8).i());
+            run.server.world_edit_at(t, |w| super::add_probe_entity(w, kind, x, y, z, v, extra));
+        }
         // crystals the probe made in the overworld (`setPositionAndAngles(x, y, z, yaw, 0)`, `addEntity`)
         for r in run.records.iter().filter(|r| r.op == "ocrystal" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (x, y, z, yaw) = (r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f());

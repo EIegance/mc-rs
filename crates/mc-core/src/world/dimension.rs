@@ -189,6 +189,16 @@ impl World {
         self.pending_transfers.push((e, to));
     }
 
+    /// `EndPortalBlock.onEntityCollision` called `Entity.changeDimension(1)` for `e` in the middle of its move: the End from the
+    /// overworld or the Nether, the overworld from the End. The object as it is now goes over (its dimension is the destination
+    /// at once); the caller flags it removed and ends its tick (what is left of the tick in the destination is not run).
+    pub(super) fn queue_end_portal_change(&mut self, e: Entity) {
+        let to = if self.dimension == 1 { 0 } else { 1 };
+        let mut e = e;
+        e.base_mut().dimension = to;
+        self.pending_transfers.push((e, to));
+    }
+
     /// How many chunks are loaded (statistics for the tests).
     pub fn loaded_chunk_count(&self) -> usize {
         self.chunks.len()

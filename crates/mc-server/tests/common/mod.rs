@@ -275,3 +275,44 @@ pub fn make_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64
     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
     Entity::PathMob(m)
 }
+
+/// An entity of a kind the probes make in a world (`oent i:tick i:kind d:x d:y d:z d:vx d:vy d:vz i:extra`): `Entities.create` /
+/// the constructor with the position, the velocity set (except for the kinds whose constructor throws them in a random direction:
+/// items, orbs and primed TNT), `addEntity`. Kinds: 1 item (3 cobblestone), 2 orb (value `extra`), 7 egg, 10 arrow, 11 snowball,
+/// 14 ender pearl, 16 splash potion (damage `extra`), 17 experience bottle, 20 primed TNT, 21 falling block (`extra`), 22 firework
+/// rocket, 41 boat, 42 minecart, 90 pig (not initialized, facing 90).
+pub fn add_probe_entity(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64, v: (f64, f64, f64), extra: i32) {
+    use mc_core::entity::{ArrowEntity, Entity, FallingBlockEntity, FireworkEntity, ItemEntity, PrimedTntEntity, ThrownEntity, ThrownKind, XpOrbEntity};
+    let seed = w.entity_randoms;
+    let mut e = match kind {
+        1 => Entity::Item(ItemEntity::new(x, y, z, mc_core::item::ItemStack::new(4, 3, 0))),
+        2 => Entity::XpOrb(XpOrbEntity::new(x, y, z, extra, seed)),
+        7 | 11 | 14 | 16 | 17 => {
+            let k = match kind {
+                7 => ThrownKind::Egg,
+                11 => ThrownKind::Snowball,
+                14 => ThrownKind::EnderPearl,
+                16 => ThrownKind::Potion,
+                _ => ThrownKind::XpBottle,
+            };
+            let mut t = ThrownEntity::new(k, x, y, z, seed);
+            if kind == 16 {
+                t.potion = extra;
+            }
+            Entity::Thrown(t)
+        }
+        10 => Entity::Arrow(ArrowEntity::new(x, y, z, seed)),
+        20 => Entity::PrimedTnt(PrimedTntEntity::new(x, y, z)),
+        21 => Entity::FallingBlock(FallingBlockEntity::new(x, y, z, extra, 0)),
+        22 => Entity::Firework(FireworkEntity::new(x, y, z, Some(&mc_core::item::ItemStack::new(401, 1, 0)), seed)),
+        41 => w.new_boat(x, y, z),
+        42 => w.new_minecart(0, x, y, z),
+        90 => make_mob(w, 90, x, y, z, 90.0),
+        other => panic!("the probe made an entity of kind {other}"),
+    };
+    if !matches!(kind, 1 | 2 | 20 | 90) {
+        let b = e.base_mut();
+        (b.velocity_x, b.velocity_y, b.velocity_z) = v;
+    }
+    assert!(w.add_entity(e));
+}

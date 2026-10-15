@@ -181,6 +181,12 @@ impl World {
                 }
                 // PortalBlock.onEntityCollision
                 crate::entity::HazardOp::Portal => b.base.on_portal_block_collision(b.last_x, b.last_z),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::Boat(b.clone()));
+                    b.base.removed = true;
+                    return;
+                }
                 other => panic!("a boat meeting {other:?} is not ported"),
             }
         }

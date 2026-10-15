@@ -110,7 +110,12 @@ impl World {
             match op {
                 // PortalBlock.onEntityCollision
                 crate::entity::HazardOp::Portal => f.base.on_portal_block_collision(lx, lz),
-                crate::entity::HazardOp::EndPortal => panic!("a rocket touching an end portal block is not ported"),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::Firework(f.clone()));
+                    f.base.removed = true;
+                    return;
+                }
                 _ => hurt = true,
             }
         }

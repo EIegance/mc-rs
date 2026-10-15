@@ -505,6 +505,12 @@ impl World {
                 }
                 // PortalBlock.onEntityCollision
                 crate::entity::HazardOp::Portal => m.base.on_portal_block_collision(m.last_x, m.last_z),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::Minecart(m.clone()));
+                    m.base.removed = true;
+                    return;
+                }
                 other => panic!("a minecart meeting {other:?} is not ported"),
             }
         }
@@ -737,11 +743,17 @@ impl World {
         }
         let mut hz = Vec::new();
         self.check_block_collisions(&mut m.base, &mut hz);
-        assert!(hz.iter().all(|h| matches!(h, crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Portal)), "a minecart meeting {hz:?} is not ported");
+        assert!(hz.iter().all(|h| matches!(h, crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Portal | crate::entity::HazardOp::EndPortal)), "a minecart meeting {hz:?} is not ported");
         for h in hz {
             match h {
                 // PortalBlock.onEntityCollision
                 crate::entity::HazardOp::Portal => m.base.on_portal_block_collision(m.last_x, m.last_z),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::Minecart(m.clone()));
+                    m.base.removed = true;
+                    return;
+                }
                 _ => {
                     self.minecart_take_damage(m, 1.0, None);
                 }

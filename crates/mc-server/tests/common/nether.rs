@@ -125,38 +125,7 @@ pub fn run_nether_world(golden: &str, seed: i64, spawn_monsters: bool, ticks_exp
         // an entity of another kind the probe made in the overworld (`oent i:tick i:kind d:x d:y d:z d:vx d:vy d:vz i:extra`)
         for r in run.records.iter().filter(|r| r.op == "oent" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (kind, x, y, z, v, extra) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), (r.v(5).d(), r.v(6).d(), r.v(7).d()), r.v(8).i());
-            run.server.world_edit_at(t, |w| {
-                use mc_core::entity::{ArrowEntity, FallingBlockEntity, FireworkEntity, ThrownEntity, ThrownKind, XpOrbEntity};
-                let seed = w.entity_randoms;
-                let mut e = match kind {
-                    2 => Entity::XpOrb(XpOrbEntity::new(x, y, z, extra, seed)),
-                    7 | 11 | 14 | 16 | 17 => {
-                        let k = match kind {
-                            7 => ThrownKind::Egg,
-                            11 => ThrownKind::Snowball,
-                            14 => ThrownKind::EnderPearl,
-                            16 => ThrownKind::Potion,
-                            _ => ThrownKind::XpBottle,
-                        };
-                        let mut t = ThrownEntity::new(k, x, y, z, seed);
-                        if kind == 16 {
-                            t.potion = extra;
-                        }
-                        Entity::Thrown(t)
-                    }
-                    10 => Entity::Arrow(ArrowEntity::new(x, y, z, seed)),
-                    21 => Entity::FallingBlock(FallingBlockEntity::new(x, y, z, extra, 0)),
-                    22 => Entity::Firework(FireworkEntity::new(x, y, z, Some(&mc_core::item::ItemStack::new(401, 1, 0)), seed)),
-                    41 => w.new_boat(x, y, z),
-                    42 => w.new_minecart(0, x, y, z),
-                    other => panic!("the probe made an entity of kind {other}"),
-                };
-                if kind != 2 {
-                    let b = e.base_mut();
-                    (b.velocity_x, b.velocity_y, b.velocity_z) = v;
-                }
-                assert!(w.add_entity(e));
-            });
+            run.server.world_edit_at(t, |w| add_probe_entity(w, kind, x, y, z, v, extra));
         }
         for r in run.records.iter().filter(|r| r.op == "omob" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (kind, x, y, z, yaw, init) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f(), r.v(6).i() != 0);

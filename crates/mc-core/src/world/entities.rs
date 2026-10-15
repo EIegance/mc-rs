@@ -619,14 +619,18 @@ impl World {
             let (sx, sy, sz) = (f.base.x, f.base.y - f.base.eye_height as f64, f.base.z);
             self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
         }
-        assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an entity but an item or an experience orb touching an end portal block is not ported");
         // (a falling block has no base tick: touching a nether portal sets `inPortal` and nothing follows)
         let mut hurt = false;
         for op in damage {
-            if op == crate::entity::HazardOp::Portal {
-                f.base.on_portal_block_collision(lx, lz);
-            } else {
-                hurt = true;
+            match op {
+                crate::entity::HazardOp::Portal => f.base.on_portal_block_collision(lx, lz),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::FallingBlock(f.clone()));
+                    f.base.removed = true;
+                    return;
+                }
+                _ => hurt = true,
             }
         }
         if hurt {
@@ -1526,10 +1530,12 @@ impl World {
                         }
                         // EndPortalBlock.onEntityCollision: changeDimension(1) for an entity with no vehicle or rider
                         119 => {
-                            if e.portal_player {
-                                self.end_portal_hit = true;
-                            } else {
-                                damage.push(crate::entity::HazardOp::EndPortal);
+                            if e.vehicle.is_none() && e.rider.is_none() {
+                                if e.portal_player {
+                                    self.end_portal_hit = true;
+                                } else {
+                                    damage.push(crate::entity::HazardOp::EndPortal);
+                                }
                             }
                         }
                         77 => {} // stone button: only wooden ones (143) react

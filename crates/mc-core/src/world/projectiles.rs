@@ -633,10 +633,18 @@ impl World {
         a.base.set_position(x, y, z);
         let mut damage = Vec::new();
         self.check_block_collisions(&mut a.base, &mut damage); // damage does nothing to an arrow
-        assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an arrow touching an end portal block is not ported");
-        if damage.contains(&crate::entity::HazardOp::Portal) {
-            // PortalBlock.onEntityCollision: Entity.onPortalCollision
-            a.base.on_portal_block_collision(lx, lz);
+        for op in damage {
+            match op {
+                // PortalBlock.onEntityCollision: Entity.onPortalCollision
+                crate::entity::HazardOp::Portal => a.base.on_portal_block_collision(lx, lz),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1) (the last thing the arrow's tick does)
+                    self.queue_end_portal_change(Entity::Arrow(a.clone()));
+                    a.base.removed = true;
+                    return;
+                }
+                _ => {}
+            }
         }
     }
 

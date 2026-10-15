@@ -46,15 +46,29 @@ impl World {
         t.base.velocity_y -= 0.04f32 as f64;
         let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
         // damage does nothing to it; a fizz (a burning TNT in water or rain) plays a sound
-        let (damage, fizz) = self.move_entity(&mut t.base, vx, vy, vz, false);
+        let (lx, lz) = (t.base.x, t.base.z);
+        let (damage, fizz) = self.move_entity_ex(&mut t.base, vx, vy, vz, false, true);
         if fizz {
             // Entity.move: `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from its own Random, at its position less yOffset
             let pitch = 1.6f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
             let (sx, sy, sz) = (t.base.x, t.base.y - t.base.eye_height as f64, t.base.z);
             self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
         }
-        assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an entity but an item or an experience orb touching an end portal block is not ported");
-        if !damage.is_empty() {
+        // (primed TNT has no base tick: a nether portal only sets `inPortal`)
+        let mut hurt = false;
+        for op in damage {
+            match op {
+                crate::entity::HazardOp::Portal => t.base.on_portal_block_collision(lx, lz),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::PrimedTnt(t.clone()));
+                    t.base.removed = true;
+                    return;
+                }
+                _ => hurt = true,
+            }
+        }
+        if hurt {
             t.base.damaged = true; // Entity.takeDamage: markDamaged
         }
         t.base.velocity_x *= 0.98f32 as f64;
