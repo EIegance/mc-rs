@@ -50,6 +50,8 @@ Slices (S = server, C = client):
 - Batch check 60e2bb6 on GCP (`remote.py test -p mc-server -p mc-core`, release): 346 passed, 4 failed = math, place, furnace, cmds3 (known); soak (default ticks) passes now
 - Porter: oracle_furnace (one packet at tick 257) and oracle_place ("the dirt was placed") fail against FRESH goldens: real divergences hidden by stale PC goldens (D220)
 - Sonnet + Opus review: mc_jvm::java_math per platform (D220 plan: linux-x86_64 x87 fsin / fcos below pi/4, glibc NaN sign of %); fixes cmds3 / math / strict_trig on Linux
+- GCP verify 6c1eb3f with all suites re-captured (D220 probe): only math, strict_trig, cmds3 (Linux math) and furnace, place (real divergences) fail, both profiles; worldstormsoak capture non-deterministic
+- GCP test dd1a7f3: 355 passed, 5 failed = furnace, place, cmds3, math + witherbuild: packets identical (15984 in 780 ticks) but its coverage assert finds 0 charged skulls on the D220-stream capture (the Oracle-VM capture had some): make ScenarioWitherbuild fire a charged skull robustly
 - Then `remote.py verify` on GCP as the push gate (D220), and push the verified batch
 
 ## Parked
