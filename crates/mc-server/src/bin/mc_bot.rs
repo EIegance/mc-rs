@@ -425,7 +425,10 @@ impl<'a> Bot<'a> {
                 self.conn.send(&PlayerInteractEntity { playerId: self.eid, targetId: t, action: 1 });
                 self.st.attacks += 1;
             }
-            18 => self.chat(&format!("/time set {}", if self.rng.gen_bool(0.7) { 13000 } else { 18000 })),
+            18 => {
+                let t = if self.rng.gen_bool(0.7) { 13000 } else { 18000 };
+                self.chat(&format!("/time set {t}"));
+            }
             _ => {}
         }
     }
