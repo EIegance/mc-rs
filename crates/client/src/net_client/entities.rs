@@ -1826,6 +1826,28 @@ mod tests {
         assert!(pitch != 0.0, "the pitch follows the velocity ({pitch})");
     }
 
+    /// `EnderDragonEntity.mobTick` on a client: the wings move by `0.2F / (horizontal speed * 10 + 1) * (float) Math.pow(2.0, motionY)`
+    /// each tick (D240 mutant: the base of the power, `client_mobs.rs`).
+    #[test]
+    fn a_dragons_wings_follow_its_climb_on_the_client() {
+        let mut w = world();
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 63, (16 * 32, 64 * 32, 16 * 32), 0, 0, 0, &None));
+        // the server's velocity packet: climbing at 0.4 blocks a tick, no horizontal speed
+        e.velocity(5, (0, 3200, 0));
+        let vy = {
+            let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+            m.base.velocity_y
+        };
+        assert!(vy > 0.39 && vy < 0.41, "the climb ({vy})");
+        e.tick(&mut w);
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        let d = m.living.dragon.as_ref().expect("the dragon's state");
+        let want = 0.2f32 * (2.0f64.powf(vy) as f32);
+        let got = d.wing_position - d.last_wing_position;
+        assert!((got - want).abs() < 1e-6, "the wings moved {got}, 0.2 * 2^{vy} = {want}");
+    }
+
     #[test]
     fn a_squid_out_of_water_sinks_into_its_pose() {
         let mut w = world();

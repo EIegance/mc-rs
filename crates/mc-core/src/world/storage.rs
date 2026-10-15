@@ -905,3 +905,49 @@ mod region_safety {
         assert_eq!(ra[8192..], rb[8192..]);
     }
 }
+
+#[cfg(test)]
+mod chunk_tick_tests {
+    //! `World::chunk_ticks` takes a chunk's pending ticks from the per-chunk buckets: the same subsequence of the ordered set the
+    //! plain filter would pick (D239: the bucket path was only cross-checked by a debug assertion).
+    use super::*;
+    use crate::chunk::StoredTick;
+
+    fn world_with_ticks() -> World {
+        let mut w = World::new(false);
+        let mut n = 0;
+        // positions around the borders of chunks (0, 0), (1, 0), (0, 1), (1, 1), (-1, -1): the ticks at x or z in the last two
+        // columns of a chunk belong to the save of the neighbour at its low side too
+        for &x in &[-3, -2, -1, 0, 1, 13, 14, 15, 16, 17, 18, 30, 31, 32] {
+            for &z in &[-2, 0, 14, 15, 16, 17, 31, 32] {
+                n += 1;
+                let t = StoredTick { block: 1 + (n % 5), x, y: 64 + (n % 3), z, delay: 1 + (n % 7), priority: n % 4 - 2 };
+                w.load_scheduled_tick(&t);
+            }
+        }
+        w
+    }
+
+    #[test]
+    fn chunk_ticks_from_the_buckets_equal_the_filter() {
+        let w = world_with_ticks();
+        let mut some = 0;
+        for cx in -1..=2 {
+            for cz in -1..=2 {
+                let (x0, z0) = ((cx << 4) - 2, (cz << 4) - 2);
+                let want: Vec<crate::chunk::TickEntry> =
+                    w.scheduled_ticks().filter(|t| t.x >= x0 && t.x < x0 + 18 && t.z >= z0 && t.z < z0 + 18).copied().collect();
+                assert!(w.tick_buckets_usable(cx, cz));
+                let got = w.chunk_ticks(cx, cz, None);
+                assert_eq!(got, want, "chunk ({cx}, {cz}) from the buckets");
+                if !want.is_empty() {
+                    some += 1;
+                }
+                if let Some(ix) = w.tick_index() {
+                    assert_eq!(w.chunk_ticks(cx, cz, Some(&ix)), want, "chunk ({cx}, {cz}) from the index");
+                }
+            }
+        }
+        assert_eq!(some, 16);
+    }
+}

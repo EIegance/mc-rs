@@ -221,3 +221,52 @@ impl World {
         self.day_time = overworld.day_time;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ItemEntity;
+    use crate::item::ItemStack;
+
+    fn item() -> Entity {
+        Entity::Item(ItemEntity::new(0.5, 64.0, 0.5, ItemStack::new(1, 1, 0)))
+    }
+
+    /// `Entity.changeDimension(1)` of an end portal block: the End from the overworld and the Nether, the overworld from the End;
+    /// the entity's `dimension` is the destination at once (D228 mutants: transfer direction, the dimension assignment).
+    #[test]
+    fn end_portal_change_direction_and_dimension() {
+        for (from, to) in [(0, 1), (-1, 1), (1, 0)] {
+            let mut w = World::new(false);
+            w.dimension = from;
+            w.queue_end_portal_change(item());
+            assert_eq!(w.pending_transfers.len(), 1, "from {from}");
+            let (e, dest) = &w.pending_transfers[0];
+            assert_eq!(*dest, to, "from {from}");
+            assert_eq!(e.base().dimension, to, "from {from}");
+        }
+    }
+
+    /// An entity that is already removed does not change dimension.
+    #[test]
+    fn portal_change_ignores_removed() {
+        let mut w = World::new(false);
+        let mut e = item();
+        e.base_mut().removed = true;
+        w.queue_end_portal_change(e.clone());
+        w.queue_dimension_change(e);
+        assert!(w.pending_transfers.is_empty());
+    }
+
+    /// The Nether portal: overworld -> Nether, Nether -> overworld.
+    #[test]
+    fn nether_portal_change_direction_and_dimension() {
+        for (from, to) in [(0, -1), (-1, 0)] {
+            let mut w = World::new(false);
+            w.dimension = from;
+            w.queue_dimension_change(item());
+            let (e, dest) = &w.pending_transfers[0];
+            assert_eq!((*dest, e.base().dimension), (to, to), "from {from}");
+        }
+    }
+}

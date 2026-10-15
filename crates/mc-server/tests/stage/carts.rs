@@ -13,7 +13,7 @@ thread_local! {
 
 /// Replays this tick's minecart records (before the tick).
 pub fn apply(run: &mut Run, t: i32) {
-    let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "cart" | "cartitem" | "cartname" | "cartreload" | "cartfuel" | "cartvel" | "cartcname" | "cartitemat" | "cartreloadall") && r.v(0).i() == t).cloned().collect();
+    let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "cart" | "cartitem" | "cartname" | "cartreload" | "cartfuel" | "cartvel" | "cartcname" | "cartitemat" | "cartreloadall" | "cartmeta" | "cartput") && r.v(0).i() == t).cloned().collect();
     for r in recs {
         match r.op.as_str() {
             "cart" => {
@@ -60,6 +60,20 @@ pub fn apply(run: &mut Run, t: i32) {
                 let id = CARTS.with(|c| c.borrow()[r.v(1).i() as usize]);
                 let Some(Entity::Minecart(m)) = run.server.world.entity_map.get_mut(&id) else { panic!("the minecart") };
                 m.custom_name = Some(String::from_utf16(r.units(2)).expect("a name"));
+            }
+            // a block's metadata set with `setBlockMetadata` (`cartmeta i:tick i:x i:y i:z i:meta i:flags`; D241)
+            "cartmeta" => {
+                let (x, y, z, meta, flags) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i());
+                run.server.world_edit_at(t, |w| {
+                    w.set_block_metadata(x, y, z, meta, flags);
+                });
+            }
+            // a block set after the tick's other cart records, in file order (`cartput i:tick i:x i:y i:z i:id i:meta i:flags`; D241)
+            "cartput" => {
+                let (x, y, z, id, meta, flags) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i());
+                run.server.world_edit_at(t, |w| {
+                    w.set_block_with_metadata(x, y, z, id, meta, flags);
+                });
             }
             // an item entity (`cartitemat i:tick d:x d:y d:z i:id i:count i:meta`)
             "cartitemat" => {
