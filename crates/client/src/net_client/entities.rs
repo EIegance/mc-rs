@@ -94,6 +94,8 @@ pub struct RemoteEntity {
     swinging: bool,
     swing_ticks: i32,
     creeper_state: i32,
+    /// `RemoteClientPlayerEntity.usingItem`: the item in use has been taken from the synced flag.
+    using_item: bool,
 }
 
 /// What `handleEntityMove` / `handleEntityTeleport` call: `entity.lerpPositionAndAngles(x, y, z, yaw, pitch, 3)`. A living entity
@@ -377,6 +379,14 @@ fn lerp_velocity(e: &mut Entity, v: (f64, f64, f64)) {
     }
 }
 
+/// `Item.getUseDuration` of what a player can be using: a bow and a sword 72000, the rest (food, a potion, milk) 32.
+fn use_duration(id: i32) -> i32 {
+    match id {
+        261 | 267 | 268 | 272 | 276 | 283 => 72000,
+        _ => 32,
+    }
+}
+
 /// The table.
 pub struct Entities {
     pub map: BTreeMap<i32, RemoteEntity>,
@@ -475,6 +485,37 @@ impl Entities {
             b.velocity_y = vy;
             b.velocity_z = vz;
             b.ticks = ticks;
+            // (the ride, and what only the client's tick knows of a vehicle or a player: a data packet - a sneak flag, a boat's damage - must
+            // not take a rider off its cart)
+            {
+                let o = r.entity.base();
+                let nb = e.base_mut();
+                nb.vehicle = o.vehicle;
+                nb.rider = o.rider;
+                (nb.prev_x, nb.prev_y, nb.prev_z) = (o.prev_x, o.prev_y, o.prev_z);
+            }
+            match (&mut e, &r.entity) {
+                (Entity::Boat(n), Entity::Boat(o)) => {
+                    let (x, y, z, yaw) = (o.base.x, o.base.y, o.base.z, o.base.yaw);
+                    n.base.set_position(x, y, z);
+                    n.base.yaw = yaw;
+                    n.pitch = o.pitch;
+                    (n.last_x, n.last_y, n.last_z, n.last_yaw, n.last_pitch) = (o.last_x, o.last_y, o.last_z, o.last_yaw, o.last_pitch);
+                    (n.empty, n.lerp_steps, n.lerp, n.lerp_velocity) = (o.empty, o.lerp_steps, o.lerp, o.lerp_velocity);
+                    n.speed_boost = o.speed_boost;
+                    n.in_water = o.in_water;
+                    n.base.first_tick = o.base.first_tick;
+                }
+                (Entity::Minecart(n), Entity::Minecart(o)) => {
+                    let (x, y, z, yaw) = (o.base.x, o.base.y, o.base.z, o.base.yaw);
+                    n.base.set_position(x, y, z);
+                    n.base.yaw = yaw;
+                    n.pitch = o.pitch;
+                    (n.last_x, n.last_y, n.last_z, n.last_yaw, n.last_pitch) = (o.last_x, o.last_y, o.last_z, o.last_yaw, o.last_pitch);
+                }
+                (Entity::Player(n), Entity::Player(o)) => n.item_use_timer = o.item_use_timer,
+                _ => {}
+            }
             if let (Entity::Item(new), Entity::Item(old)) = (&mut e, &r.entity) {
                 new.age = old.age;
                 new.pickup_delay = old.pickup_delay;
@@ -526,6 +567,7 @@ impl Entities {
                 swinging: false,
                 swing_ticks: 0,
                 creeper_state: -1,
+                using_item: false,
             },
         );
     }
@@ -1120,6 +1162,21 @@ impl Entities {
                 fuse = fuse.clamp(0, 30);
                 m.living.creeper_fuse = (fuse > 0).then_some(fuse);
             }
+            if let Entity::Player(p) = &mut *e {
+                // PlayerEntity.tick: the use timer of an item in use counts down (`itemInUseCount`)
+                if p.item_use_timer > 0 {
+                    p.item_use_timer -= 1;
+                }
+                // RemoteClientPlayerEntity.tick: the synced flag 4 (`isUsingItem`) starts and ends the use of the item in hand
+                let flag = r.data.get(&0).is_some_and(|v| matches!(v, SyncedValue::Byte(b) if *b as i32 & 16 != 0));
+                if !r.using_item && flag && r.equipment[0].is_some() {
+                    p.item_use_timer = use_duration(r.equipment[0].as_ref().map_or(0, |h| h.id));
+                    r.using_item = true;
+                } else if r.using_item && !flag {
+                    p.item_use_timer = 0;
+                    r.using_item = false;
+                }
+            }
     }
 
     /// What to draw this frame.
@@ -1130,5 +1187,136 @@ impl Entities {
     /// What to draw this frame, cloned.
     pub fn list(&self) -> Vec<Entity> {
         self.map.values().filter(|r| !r.hidden).map(|r| r.entity.clone()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn world() -> World {
+        let mut w = World::new(true);
+        for cx in 0..4 {
+            for cz in 0..4 {
+                w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
+            }
+        }
+        w
+    }
+
+    /// `BoatEntity.lerpPositionAndAngles`: an empty boat eases over 3 + 5 steps, and what the renderer interpolates from (`last_x`,
+    /// `last_yaw`) is the position of the tick before - not the place of the spawn (the boat that rubber-banded to its placement point).
+    #[test]
+    fn an_empty_boat_eases_over_eight_ticks_and_keeps_its_last_position() {
+        let mut w = world();
+        let mut e = Entities::new();
+        assert!(e.add_object(7, 1, (8 * 32, 64 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        let start = match &e.map[&7].entity {
+            Entity::Boat(b) => b.base.x,
+            _ => unreachable!(),
+        };
+        e.moved(&mut w, 7, (32, 0, 0), Some((64, 0)));
+        let mut last = start;
+        for k in 1..=8 {
+            e.tick(&mut w);
+            let Entity::Boat(b) = &e.map[&7].entity else { unreachable!() };
+            assert!(b.base.x > last, "tick {k}: the boat moves on");
+            assert!((b.last_x - last).abs() < 1e-9, "tick {k}: last_x is the position before the tick");
+            last = b.base.x;
+        }
+        let Entity::Boat(b) = &e.map[&7].entity else { unreachable!() };
+        assert!((b.base.x - (start + 1.0)).abs() < 1e-6, "arrived at the packet's place after 8 ticks: {} from {}", b.base.x, start);
+        assert!((b.base.yaw - 90.0).abs() < 1e-3);
+    }
+
+    /// `MinecartEntity.lerpPositionAndAngles`: 3 + 2 steps, and the previous position is kept for the renderer.
+    #[test]
+    fn a_minecart_eases_over_five_ticks() {
+        let mut w = world();
+        let mut e = Entities::new();
+        assert!(e.add_object(8, 10, (8 * 32, 64 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        let x0 = e.map[&8].entity.base().x;
+        e.moved(&mut w, 8, (32, 0, 0), None);
+        for k in 1..=5 {
+            e.tick(&mut w);
+            let Entity::Minecart(m) = &e.map[&8].entity else { unreachable!() };
+            assert!(m.base.x > m.last_x, "tick {k}");
+        }
+        let Entity::Minecart(m) = &e.map[&8].entity else { unreachable!() };
+        assert!((m.base.x - (x0 + 1.0)).abs() < 1e-6);
+        e.tick(&mut w);
+        let Entity::Minecart(m) = &e.map[&8].entity else { unreachable!() };
+        assert_eq!(m.base.x, m.last_x, "at rest after the ease");
+    }
+
+    /// `handleAttachEntity` for a player that is not the camera's: it rides the cart, the cart's tick carries it
+    /// (`updateRiderPositon`: -0.3 mounted, -0.5 the player's ride height with a remote player's eye height of 0).
+    #[test]
+    fn a_remote_rider_is_carried_by_the_cart() {
+        let mut w = world();
+        let mut e = Entities::new();
+        assert!(e.add_object(8, 10, (8 * 32, 64 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        e.add_player(9, "Rider", (3 * 32, 64 * 32, 3 * 32), 0, 0, 0, &None);
+        e.own_id = Some(1);
+        e.attach(9, 8, 1);
+        assert_eq!(e.map[&9].entity.base().vehicle, Some(8));
+        assert_eq!(e.map[&8].entity.base().rider, Some(9));
+        // a data packet (the sneak flag) rebuilds the entity: the ride stays
+        e.data(9, &Some(vec![Some(mc_net::packets::SyncedEntry { type_: 0, id: 0, value: Some(SyncedValue::Byte(2)), dirty: true })]));
+        assert_eq!(e.map[&9].entity.base().vehicle, Some(8));
+        e.moved(&mut w, 8, (32, 0, 0), None);
+        for _ in 0..6 {
+            e.tick(&mut w);
+            let (c, p) = (e.map[&8].entity.base().clone(), e.map[&9].entity.base().clone());
+            assert!((p.x - c.x).abs() < 1e-9 && (p.z - c.z).abs() < 1e-9, "the rider is at the cart's x and z");
+            assert!((p.y - (c.y - 0.3f32 as f64 - 0.5)).abs() < 1e-6, "the rider sits at -0.8 from the cart's centre: {} {}", p.y, c.y);
+        }
+        // startRiding(null): put on top of the cart
+        e.attach(9, -1, 1);
+        assert_eq!(e.map[&9].entity.base().vehicle, None);
+        assert_eq!(e.map[&8].entity.base().rider, None);
+    }
+
+    /// `RemoteClientPlayerEntity.tick`: the synced flag 4 starts the use of the item in hand, and a rebuild from a data packet keeps the
+    /// timer and the ride.
+    #[test]
+    fn a_remote_player_draws_a_bow_while_the_flag_is_set() {
+        use mc_net::packets::SyncedEntry;
+        let mut w = world();
+        let mut e = Entities::new();
+        e.add_player(9, "Archer", (3 * 32, 64 * 32, 3 * 32), 0, 0, 261, &None);
+        let flag = |v: i8| Some(vec![Some(SyncedEntry { type_: 0, id: 0, value: Some(SyncedValue::Byte(v)), dirty: true })]);
+        let timer = |e: &Entities| match &e.map[&9].entity {
+            Entity::Player(p) => p.item_use_timer,
+            _ => unreachable!(),
+        };
+        e.tick(&mut w);
+        assert_eq!(timer(&e), 0);
+        e.data(9, &flag(16));
+        e.tick(&mut w);
+        assert_eq!(timer(&e), 72000, "the use begins with the bow's duration");
+        e.tick(&mut w);
+        assert_eq!(timer(&e), 71999, "and counts down");
+        // a data packet that only changes the sneak flag keeps the use
+        e.data(9, &flag(16 | 2));
+        assert_eq!(timer(&e), 71999);
+        e.data(9, &flag(0));
+        e.tick(&mut w);
+        assert_eq!(timer(&e), 0, "the flag ending ends the use");
+    }
+
+    /// `handleAttachEntity` sets a boat empty or not: the rider of the camera makes it ridden (it then runs its own physics).
+    #[test]
+    fn a_boat_knows_whether_it_is_ridden() {
+        let mut e = Entities::new();
+        assert!(e.add_object(7, 1, (8 * 32, 64 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        e.add_player(9, "Rider", (3 * 32, 64 * 32, 3 * 32), 0, 0, 0, &None);
+        e.own_id = Some(1);
+        e.attach(1, 7, 1);
+        let Entity::Boat(b) = &e.map[&7].entity else { unreachable!() };
+        assert!(!b.empty);
+        e.attach(9, 7, 1);
+        let Entity::Boat(b) = &e.map[&7].entity else { unreachable!() };
+        assert!(b.empty, "a remote rider does not make it the client's to drive");
     }
 }

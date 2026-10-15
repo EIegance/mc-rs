@@ -1033,27 +1033,75 @@ def scenario_remote_cart(run):
 
 
 def scenario_remote_high(run):
-    """D227: a player high above the floor (a creative flyer in the original report) is lit like the terrain at dusk, not pitch black:
-    the watcher's shot is kept (run/.../remote-high.png) and its own light at the flyer is printed."""
+    """D228: a player high above the floor (a creative flyer in the original report) is lit like the terrain at dusk, not pitch black:
+    the watcher's shot is kept (run/.../remote-high.png). The server keeps teleporting the flyer to the same spot."""
     watcher, flyer = "McWatch", "McFlyer"
     shot = (run.work / "remote-high.png").as_posix()
     run.server.proc.send("time set 11800")
-    a = start_player(run, flyer, ["wait:600", "quit"], "flyer.log", gives=None)
+    a = start_player(run, flyer, ["wait:2000", "quit"], "flyer.log", gives=None)
     run.server.proc.send("gamemode 1 " + flyer)
-    b = run.spawn(watcher, "|".join(["stand:275.5,267.5", "wait:10", "untilentity:player", "wait:5", "look:0,-20", "wait:10", f"shot:{shot}", "wait:20", "quit"]), "watcher.log", game="game-b")
+    b = run.spawn(watcher, "|".join(["stand:275.5,267.5", "wait:10", f"untilentity:{flyer}", "lookat:275.5,15.6,262.5", "wait:12", "dump:w", f"shot:{shot}", "wait:20", "quit"]), "watcher.log", game="game-b")
     run.check(wait_login(run, watcher), f"{watcher}: the client is in")
     run.server.proc.send("gamemode 1 " + watcher)
-    time.sleep(3.0)
-    run.server.proc.send(f"tp {flyer} 275.5 14.5 262.5")
-    run.finish(b, timeout=200)
+    end = time.time() + 200
+    while b.p.poll() is None and time.time() < end:
+        run.server.proc.send(f"tp {flyer} 275.5 14.5 262.5")
+        run.server.proc.send(f"tp {watcher} 275.5 14.5 267.5")
+        time.sleep(0.4)
+    run.finish(b, timeout=30)
     run.check(Path(shot).exists(), "remote_high: the watcher saved a shot")
-    run.finish(a, timeout=200)
+    a.stop()
+
+
+def scenario_remote_boat(run):
+    """D228: a boat on a server (the pool of the `mp_render` world). The rider places it, gets in and rows forward; the watcher's table
+    follows the boat (no rubber band to the placement point: the boat's x only grows once it moves) and shows the rider seated in it; the
+    rider's own client rides where the boat is (a boat seats aside by 0.4 and 0.3 below its centre)."""
+    watcher, rider = "McWatch", "McRower"
+    shot = (run.work / "remote-boat.png").as_posix()
+    run.server.proc.send("time set 6000")
+    steps_a = ["untilitem:36", "wait:10", "slotitem:333", "lookat:281.5,3.9,267.5", "wait:8", "use", "wait:15", "untilentity:boat", "wait:20",
+               "lookat:281.5,3.9,267.5", "wait:8", "use", "untilride", "wait:10", "dump:ridden", "keys:f,22", "wait:5", "dump:rowed", "wait:60", "dump:late", "quit"]
+    a = run.spawn(rider, "|".join(["stand:279.5,267.5", "wait:10", "look:0,90", *steps_a]), "rower.log")
+    run.check(wait_login(run, rider), f"{rider}: the client is in")
+    run.server.proc.send("gamemode 1 " + rider)
+    time.sleep(2.0)
+    run.give(rider, [(333, 1)])
+    steps_b = ["untilentity:boat", "wait:5", "lookat:281.5,4.0,267.5", "dump:w1", "wait:25", "dump:w2", "wait:25", f"shot:{shot}", "dump:w3", "wait:40", "dump:w4", "quit"]
+    b = run.spawn(watcher, "|".join(["stand:277.5,260.5", "wait:10", *steps_b]), "watcher.log", game="game-b")
+    run.check(wait_login(run, watcher), f"{watcher}: the client is in")
+    run.server.proc.send("gamemode 1 " + watcher)
+    tb = run.finish(b, timeout=200)
+    ta = run.finish(a, timeout=200)
+    da, db = dumps(ta), dumps(tb)
+    print("remote_boat: rider dumps", {k: (v["pos"], v["ride"]) for k, v in da.items()})
+    boats = []
+    for k in ("w1", "w2", "w3", "w4"):
+        v = db.get(k)
+        if v:
+            bt = v["table"].get("boat", [])
+            pl = v["table"].get(rider, [])
+            print("remote_boat:", k, "boat", [b_[1:4] for b_ in bt], "rower", [p_[1:4] for p_ in pl])
+            if bt:
+                boats.append((bt[0][1:4], pl[0][1:4] if pl else None))
+    # (the boat runs on and breaks on the pool's far wall, as in the original: the later dumps may miss it)
+    run.check(len(boats) >= 3, "remote_boat: the watcher saw the boat in the first dumps")
+    if len(boats) >= 3:
+        # (the first dumps may come before the rider has got in: the later ones are seated)
+        seated = [(b_, p_) for b_, p_ in boats if p_ and abs(p_[0] - b_[0]) < 1.5]
+        run.check(len(seated) >= 2, "remote_boat: the rower is seated in the boat in at least two dumps")
+        for bpos, ppos in seated:
+            run.check(abs(ppos[0] - bpos[0]) < 0.6 and abs(ppos[2] - bpos[2]) < 0.6 and ppos[1] < bpos[1], f"remote_boat: the rower sits at the boat ({ppos} on {bpos})")
+        xs = [b_[0][0] for b_ in boats]
+        run.check(all(xs[i + 1] >= xs[i] - 0.2 for i in range(len(xs) - 1)), f"remote_boat: the boat never goes back towards where it was placed ({xs})")
+    if "ridden" in da:
+        run.check(da["ridden"]["ride"] != -1, "remote_boat: the rider rides the boat")
 
 
 SCENARIOS = {"drop": scenario_drop, "dropcreative": scenario_dropcreative, "xp": scenario_xp, "pick": scenario_pick, "horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
-             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high}
+             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat}
 ORIGINAL_ONLY = set()
-WORLD_OF = {"horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
+WORLD_OF = {"remote_boat": "mp_render", "horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
 
 
 def main() -> int:
