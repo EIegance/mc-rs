@@ -41,7 +41,11 @@ impl World {
             c.blaze.eye_offset = 0.5f32 + l.random.next_gaussian() as f32 * 3.0f32;
         }
         if let Some(t) = c.mob.walk_target {
-            if let Some((_, ty, _, eye, ..)) = self.target_body(t) {
+            // (the target may be a dead object - an arrow, a mob that left: `MobEntity.updateAITasks` clears it after this - which keeps its position)
+            let body = self.target_body(t).map(|b| (b.1, b.3)).or_else(|| {
+                self.removed_positions.get(&t).map(|p| (p.1, self.removed_eyes.get(&t).copied().unwrap_or(0.0f32)))
+            });
+            if let Some((ty, eye)) = body {
                 if ty + eye as f64 > e.y + l.eye_height(e) as f64 + c.blaze.eye_offset as f64 {
                     e.velocity_y += (0.3f32 as f64 - e.velocity_y) * 0.3f32 as f64;
                 }
@@ -531,10 +535,10 @@ impl World {
     /// whose shooter is a player takes 1000 (the kill-ghast-with-fireball achievement).
     fn fireball_damage_entity(&mut self, f: &FireballEntity, hid: u64, amount: f32) -> bool {
         let shooter = f.shooter.map(|sid| match self.entity_map.get(&sid) {
-            Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true },
-            Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false },
+            Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true },
+            Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
             _ => match self.removed_positions.get(&sid) {
-                Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: false },
+                Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: false, living: true },
                 None => panic!("a fireball whose shooter is gone is not ported"),
             },
         });

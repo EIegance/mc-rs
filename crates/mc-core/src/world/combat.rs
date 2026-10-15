@@ -70,7 +70,7 @@ impl World {
                 dmg *= 1.5f32;
             }
             let total = dmg + extra;
-            let attacker = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true };
+            let attacker = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true };
             let hit = match &mut t {
                 Entity::PathMob(m) => {
                     if m.kind == MobKind::Enderman {
@@ -507,7 +507,7 @@ impl World {
                     if let Some(d) = damage {
                         // (a zombie hurt on hard difficulty calls reinforcements, a walk target is the attacker's: neither is modelled here)
                         assert!(self.difficulty < 3 || !matches!(kind, MobKind::Zombie | MobKind::ZombiePigman), "thorns hurting a zombie on hard difficulty is not ported");
-                        let atk = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true };
+                        let atk = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true };
                         Self::living_take_damage_from(self, e, l, d as f32, false, false, None, Some(atk));
                         self.living_sound(e, "damage.thorns", 0.5f32, 1.0f32);
                     }
@@ -536,7 +536,7 @@ impl World {
                 let target_kind = m.kind;
                 amount += super::monsters::ench_extra_damage(held, super::monsters::mob_type_of(Some(target_kind)));
                 assert!(super::monsters::ench_level(held, 19) == 0 && super::monsters::ench_level(held, 20) == 0, "knockback and fire aspect on a mob's weapon hitting a mob are not ported");
-                let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false };
+                let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true };
                 // ZombieEntity.onKill draws from the zombie's own Random while the victim dies: lend it to the world
                 if kind == MobKind::Zombie {
                     self.killer_random = Some(std::mem::replace(&mut l.random, mc_jvm::JavaRandom::new(0)));
@@ -555,7 +555,7 @@ impl World {
                     if let Some(d) = damage {
                         // (a zombie hurt on hard difficulty calls reinforcements, a walk target is the attacker's: neither is modelled here)
                         assert!(self.difficulty < 3 || !matches!(kind, MobKind::Zombie | MobKind::ZombiePigman), "thorns hurting a zombie on hard difficulty is not ported");
-                        let atk = Attacker { id: target, x: vpos.0, y: vpos.1, z: vpos.2, player: false };
+                        let atk = Attacker { id: target, x: vpos.0, y: vpos.1, z: vpos.2, player: false, living: true };
                         Self::living_take_damage_from(self, e, l, d as f32, false, false, None, Some(atk));
                         self.living_sound(e, "damage.thorns", 0.5f32, 1.0f32);
                     }

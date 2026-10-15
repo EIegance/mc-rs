@@ -76,6 +76,9 @@ pub struct Attacker {
     pub y: f64,
     pub z: f64,
     pub player: bool,
+    /// The attacker is a `LivingEntity` (`setAttacker` runs for it). False for an arrow that has no shooter:
+    /// `DamageSource.arrow(arrow, null)` makes the arrow itself the attacker (a dispenser's arrow).
+    pub living: bool,
 }
 use crate::math_helper::{cos, floor_d, sin, sqrt_d, sqrt_f, wrap_degrees_f};
 
@@ -426,8 +429,9 @@ impl World {
         if l.is_wolf {
             // WolfEntity.takeDamage: sitGoal.setEnabledWithOwner(false); an attacker that is not a player halves it
             l.sit_enabled = false;
+            // (`attacker != null && !(attacker instanceof PlayerEntity) && !(attacker instanceof ArrowEntity)`)
             if let Some(a) = attacker {
-                if !a.player {
+                if !a.player && a.living {
                     amount = (amount + 1.0f32) / 2.0f32;
                 }
             }
@@ -468,12 +472,14 @@ impl World {
         }
         l.damaged_swing_dir = 0.0;
         if let Some(a) = attacker {
-            // setAttacker; a player: playerHitTimer 100, attackingPlayer
-            l.attacker = Some(a.id);
-            l.last_attacked_time = e.ticks;
-            if l.is_villager {
-                // VillagerEntity.setAttacker
-                w.villager_set_attacker(e, l, a);
+            // setAttacker (a LivingEntity only: not an arrow that is its own attacker); a player: playerHitTimer 100, attackingPlayer
+            if a.living {
+                l.attacker = Some(a.id);
+                l.last_attacked_time = e.ticks;
+                if l.is_villager {
+                    // VillagerEntity.setAttacker
+                    w.villager_set_attacker(e, l, a);
+                }
             }
             if a.player {
                 l.player_hit_timer = 100;
@@ -572,7 +578,7 @@ impl World {
             }
         }
         if let Some(a) = attacker {
-            if !a.player {
+            if !a.player && a.living {
                 // Entity.onKill of a mob attacker: ZombieEntity.onKill
                 self.zombie_on_kill(a, e, l);
             }

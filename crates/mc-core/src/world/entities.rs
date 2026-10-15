@@ -93,6 +93,28 @@ impl World {
         }
     }
 
+    /// What is remembered of an entity that left the world (a living one may still be some arrow's shooter or attacker): its last
+    /// position and, for a mob or a player, its display name.
+    pub(super) fn note_removed(&mut self, id: u64, gone: &Entity) {
+        self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
+        let name = match gone {
+            Entity::PathMob(c) => Some(super::hazards::path_mob_name(c)),
+            Entity::Bat(b) => Some(super::hazards::bat_name(b)),
+            Entity::Player(p) => Some(super::hazards::intern_name(&p.name)),
+            _ => None,
+        };
+        if let Some(n) = name {
+            self.removed_names.insert(id, n);
+        }
+        let eye = match gone {
+            Entity::PathMob(c) => c.living.eye_height(&c.base),
+            Entity::Bat(b) => b.living.eye_height(&b.base),
+            Entity::Player(_) => 1.62f32,
+            _ => 0.0f32,
+        };
+        self.removed_eyes.insert(id, eye);
+    }
+
     /// Where the object of the removed entity `id` stands now (a respawned player's old object is moved by the new one's teleport).
     pub fn set_ghost_position(&mut self, id: u64, pos: (f64, f64, f64)) {
         self.removed_positions.insert(id, pos);
@@ -311,17 +333,6 @@ impl World {
         self.entity_sections.entry((cx, cz)).or_insert_with(|| vec![Vec::new(); 16])[cy as usize].push(b.id);
     }
 
-    /// The display name a mob that left the world had: an arrow it shot may still hit something, and the damage source names its
-    /// shooter (vanilla's arrow keeps the shooter object).
-    fn note_removed_name(&mut self, id: u64, gone: &Entity) {
-        let name = match gone {
-            Entity::PathMob(c) => super::hazards::path_mob_name(c),
-            Entity::Bat(b) => super::hazards::bat_name(b),
-            _ => return,
-        };
-        self.removed_names.insert(id, name);
-    }
-
     /// `WorldChunk.removeEntity(entity, chunkY)` (`List.remove(Object)`: the first occurrence).
     /// `World.removeEntityNow(entity)`: removed, out of its chunk section and the list at once. (Its
     /// `notifyEntityRemoved` comes after the caller's own `EntityMap.onEntityRemoved` - the respawn - and changes
@@ -400,9 +411,8 @@ impl World {
                 self.entity_order.remove(p);
             }
             if let Some(gone) = self.entity_map.remove(&id) {
-                self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
                 self.removed_network_ids.insert(id, gone.base().network_id);
-                self.note_removed_name(id, &gone);
+                self.note_removed(id, &gone);
                 if let Some(b) = Self::body_snapshot(&gone) {
                     self.removed_bodies.insert(id, b);
                 }
@@ -448,9 +458,8 @@ impl World {
                     continue;
                 }
                 let gone = self.entity_map.remove(&id).unwrap();
-                self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
                 self.removed_network_ids.insert(id, gone.base().network_id);
-                self.note_removed_name(id, &gone);
+                self.note_removed(id, &gone);
                 if let Some(b) = Self::body_snapshot(&gone) {
                     self.removed_bodies.insert(id, b);
                 }

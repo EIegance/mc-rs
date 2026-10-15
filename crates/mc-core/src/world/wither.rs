@@ -426,7 +426,7 @@ impl World {
         if let Some(hid) = hit {
             let Some(sid) = f.shooter else { panic!("a wither skull without a shooter hitting something is not ported") };
             let attacker = match self.entity_map.get(&sid) {
-                Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false },
+                Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
                 other => panic!("a wither skull whose shooter is {other:?} is not ported"),
             };
             if self.mob_deal_damage(attacker, hid, 8.0f32) && !self.entity_alive(hid) {

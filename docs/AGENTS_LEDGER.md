@@ -21,7 +21,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | mutate.py baseline gate | triage | refuse / exclude failing baseline tests, missing-golden = invalid | merged (900b417), VM-proven; unverified |
 | D220 Linux vs Windows goldens: identity-hash stream (probe fix, Linux captures byte-identical) + Linux x87 sin/cos, NaN sign, pow | architect | merged; java_math + furnace/place stale goldens open | merged, unverified |
 | D219 arrows vs mobs / plates / endermen, TNT-lit vehicle panic | porter | oracle_plates / arrowmobs / vehhaz identical on GCP; 13/24 mutants (survivors explained) | merged (1fef4ce), unverified |
-| D219 follow-up: dispenser arrows / throwables / dragon parts / creative arrows vs vehicles panics | porter | GCP | started 2026-10-15 |
+| D224 dispenser / shooterless arrows (non-living attacker), throwables vs endermen and every mob, dragon parts, creative arrows vs vehicles; blaze eye height of a removed target | porter | 5 oracles identical (GCP); 30/48 mutants | merged, unverified |
 | D208 survivors: cmds5 / cmds6 / fixes2 / beds2 / portal2pcmd oracles; tracker panic on a cart destroyed in the pass fixed | porter | 7 -> 21 of 28 killed (7 explained) | merged, unverified |
 | PORT minecart variants (chest / furnace / hopper / TNT, named, items) | porter | vehicles.rs; GCP | started 2026-10-15 |
 | D221 every block id places (31 missing arms: beds, doors, signs, cake, repeaters, comparators, skull, ...); drops were already complete | porter | oracle_placeall identical; 10/12 mutants | merged, unverified |
