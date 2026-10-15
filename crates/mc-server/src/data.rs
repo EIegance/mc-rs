@@ -72,19 +72,29 @@ pub fn deflate_into_input_sized(bytes: &[u8]) -> Vec<u8> {
 
 /// `new WorldChunkPacket(chunk, full, sections)`.
 pub fn chunk_packet(world: &World, cx: i32, cz: i32, full: bool, sections: i32) -> WorldChunk {
+    let (mut p, bytes) = chunk_packet_parts(world, cx, cz, full, sections);
+    let compressed = deflate_into_input_sized(&bytes);
+    p.compressedSize = compressed.len() as i32;
+    p.compressedData = Some(compressed);
+    p
+}
+
+/// [`chunk_packet`] up to the compression: the packet without its compressed data (size 0), and the bytes to
+/// compress (the chunk's data as it is now, also kept in the packet's `data`).
+pub fn chunk_packet_parts(world: &World, cx: i32, cz: i32, full: bool, sections: i32) -> (WorldChunk, Vec<u8>) {
     let chunk = world.chunk(cx, cz).expect("a chunk sent to a player is loaded");
     let (bytes, secs, upper) = write_chunk_data(chunk, full, sections, world.has_sky_light);
-    let compressed = deflate_into_input_sized(&bytes);
-    WorldChunk {
+    let p = WorldChunk {
         chunkX: cx,
         chunkZ: cz,
         sectionsWithData: secs,
         sectionsWithBlockIdsUpper: upper,
-        compressedSize: compressed.len() as i32,
-        compressedData: Some(compressed),
-        data: Some(bytes),
+        compressedSize: 0,
+        compressedData: None,
+        data: Some(bytes.clone()),
         full,
-    }
+    };
+    (p, bytes)
 }
 
 /// `new WorldChunksPacket(chunks)`.

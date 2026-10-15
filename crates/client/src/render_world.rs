@@ -87,6 +87,22 @@ pub fn compile_chunk(
     has_sky: bool,
     key: (i32, i32, i32),
 ) -> Option<CompiledChunk> {
+    compile_chunk_in(chunks, atlas, colors, fancy, ao, has_sky, key, None)
+}
+
+/// [`compile_chunk`] over a view that may be bounded (a copy of part of the world: `mesh_ahead`; a read outside it is
+/// flagged in the bound).
+#[allow(clippy::too_many_arguments)]
+pub fn compile_chunk_in(
+    chunks: &mc_core::pos_hash::ChunkMap<Chunk>,
+    atlas: &Atlas,
+    colors: &Colormaps,
+    fancy: bool,
+    ao: i32,
+    has_sky: bool,
+    key: (i32, i32, i32),
+    bound: Option<&crate::block_renderer::ViewBound>,
+) -> Option<CompiledChunk> {
     let (cx, sy, cz) = key;
     if !(0..16).contains(&sy) {
         return None;
@@ -97,7 +113,8 @@ pub fn compile_chunk(
     }
     // (`has_sky`: the dimension has sky light; the Nether's and the End's sections store none)
     // the section's column and its eight neighbours, looked up once (every block the compile reads is in them)
-    let view = ChunkMapView::around(chunks, has_sky, cx, cz);
+    let mut view = ChunkMapView::around(chunks, has_sky, cx, cz);
+    view.bound = bound;
     let mut r = BlockRenderer::new(&view, atlas, colors, fancy, ao);
     let (ox, oy, oz) = (cx * 16, sy * 16, cz * 16);
     let mut layers: [Option<TessBuffer>; 2] = [None, None];

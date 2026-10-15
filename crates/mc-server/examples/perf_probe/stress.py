@@ -60,7 +60,8 @@ def main():
                 env['MC_PERF_JITTER'] = j
         d = os.path.join(out, c)
         os.makedirs(d, exist_ok=True)
-        r = subprocess.run([exe, '--out', d, '--digest'], env=env, capture_output=True, text=True)
+        # (MC_STRESS_ARGS: probe arguments, e.g. the phases "crowd save --crowd 8")
+        r = subprocess.run([exe, '--out', d, '--digest'] + os.environ.get('MC_STRESS_ARGS', '').split(), env=env, capture_output=True, text=True)
         open(os.path.join(d, 'run.txt'), 'w').write(r.stdout + r.stderr)
         phases = ' '.join(f'{l.split()[1]}={l.split()[3]}/{l.split()[6]}' for l in r.stdout.splitlines() if l.startswith('phase'))
         n, nbt, raw, first = compare(ref, d)

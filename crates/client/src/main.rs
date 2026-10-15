@@ -40,6 +40,8 @@ mod item_render;
 mod keys;
 mod lang;
 mod map_render;
+#[cfg(feature = "perf-layer")]
+mod mesh_ahead;
 mod mesh_queue;
 mod mining;
 mod mob_models;

@@ -58,12 +58,22 @@ pub struct ChunkMapView<'a> {
     /// The chunks of a 3 x 3 window looked up ahead (`around`): the lowest chunk x and z, and the map's answer for each
     /// (the same references a lookup gives: a cache of an unchanging map).
     pub window: Option<(i32, i32, [Option<&'a Chunk>; 9])>,
+    /// A view of a copy of part of the world (`mesh_ahead::MeshInput`): the copy holds the window's columns and only
+    /// the sections `lo..=hi` of each; a read anywhere else is flagged (the copy cannot answer it as the world would).
+    pub bound: Option<&'a ViewBound>,
+}
+
+/// What a copied part of the world holds (see [`ChunkMapView::bound`]), and whether a read went outside it.
+pub struct ViewBound {
+    pub lo: i32,
+    pub hi: i32,
+    pub escaped: std::cell::Cell<bool>,
 }
 
 impl<'a> ChunkMapView<'a> {
     /// A view of the map.
     pub fn new(chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool) -> Self {
-        Self { chunks, has_sky, window: None }
+        Self { chunks, has_sky, window: None, bound: None }
     }
 
     /// A view with the chunks round (cx, cz) looked up once.
@@ -73,7 +83,19 @@ impl<'a> ChunkMapView<'a> {
             let (dx, dz) = ((i % 3) as i32 - 1, (i / 3) as i32 - 1);
             *slot = chunks.get(&(cx.wrapping_add(dx), cz.wrapping_add(dz)));
         }
-        Self { chunks, has_sky, window: Some((cx.wrapping_sub(1), cz.wrapping_sub(1), w)) }
+        Self { chunks, has_sky, window: Some((cx.wrapping_sub(1), cz.wrapping_sub(1), w)), bound: None }
+    }
+
+    /// A read of the section of block y (0..256) of a chunk that is there: flagged when a bounded view's copy does not
+    /// hold that section.
+    #[inline]
+    fn touch(&self, y: i32) {
+        if let Some(b) = self.bound {
+            let s = y >> 4;
+            if s < b.lo || s > b.hi {
+                b.escaped.set(true);
+            }
+        }
     }
 
     fn chunk(&self, x: i32, z: i32) -> Option<&'a Chunk> {
@@ -84,12 +106,17 @@ impl<'a> ChunkMapView<'a> {
                 return w[(dx + dz * 3) as usize];
             }
         }
+        if let Some(b) = self.bound {
+            // (the copy holds the window only)
+            b.escaped.set(true);
+        }
         self.chunks.get(&(cx, cz))
     }
 
     /// `WorldChunk.getLightAt(type, x, y, z)` (y already clamped to 0..255); an `EmptyChunk` gives 0.
     fn light(&self, sky: bool, x: i32, y: i32, z: i32) -> i32 {
         let Some(c) = self.chunk(x, z) else { return 0 };
+        self.touch(y);
         match &c.sections[(y >> 4) as usize] {
             None => {
                 if c.has_sky_access_at(x & 15, y, z & 15) {
@@ -146,6 +173,7 @@ impl ChunkMapView<'_> {
             return 15;
         }
         let Some(c) = self.chunk(x, z) else { return 0 };
+        self.touch(y);
         match &c.sections[(y >> 4) as usize] {
             None => {
                 if self.has_sky { 15 } else { 0 }
@@ -167,6 +195,7 @@ impl BlockView for ChunkMapView<'_> {
         if !(0..256).contains(&y) {
             return 0;
         }
+        self.touch(y);
         self.chunk(x, z).map_or(0, |c| c.get_block(x & 15, y, z & 15))
     }
 
@@ -174,6 +203,7 @@ impl BlockView for ChunkMapView<'_> {
         if !(0..256).contains(&y) {
             return 0;
         }
+        self.touch(y);
         self.chunk(x, z).map_or(0, |c| c.get_metadata(x & 15, y, z & 15))
     }
 

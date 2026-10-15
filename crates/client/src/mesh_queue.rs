@@ -53,6 +53,9 @@ pub struct MeshQueue {
     state: HashMap<(i32, i32), [State; 16]>,
     /// `cullStep`.
     cull_step: i32,
+    /// The performance layer's hint (`mesh_ahead`): every section marked since the last `take_touched`, dirty already
+    /// or not; None: not kept.
+    touched: Option<Vec<Key>>,
 }
 
 /// The bounds `RenderChunk.setOrigin` computes: the section grown by 6 blocks (`float` 6.0).
@@ -63,7 +66,7 @@ pub fn bounds(key: Key) -> ([f64; 3], [f64; 3]) {
 
 impl MeshQueue {
     pub fn new(chunk_count: i32) -> Self {
-        Self { count: chunk_count, list: Vec::new(), dirty: HashSet::default(), state: HashMap::default(), cull_step: 0 }
+        Self { count: chunk_count, list: Vec::new(), dirty: HashSet::default(), state: HashMap::default(), cull_step: 0, touched: None }
     }
 
     /// `WorldRenderer.reload()`: no render chunk is dirty or compiled; the caller marks the ones that exist.
@@ -93,9 +96,42 @@ impl MeshQueue {
 
     /// Marks one render chunk dirty unless it is.
     fn add(&mut self, key: Key) {
+        if let Some(t) = self.touched.as_mut() {
+            t.push(key);
+        }
         if self.dirty.insert(key) {
             self.list.push(key);
         }
+    }
+
+    /// Keeps the sections marked from now on (`take_touched`).
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn keep_touched(&mut self) {
+        self.touched.get_or_insert_with(Vec::new);
+    }
+
+    /// The sections marked since the last call (see `touched`).
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn take_touched(&mut self) -> Vec<Key> {
+        self.touched.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Up to `n` dirty sections in the order successive `take_next` calls would pick them if nothing changed (visible
+    /// before invisible, then nearer, then the lower id: `DirtyChunkSorter`); a guess for work done ahead, it decides
+    /// nothing.
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn likely_next(&self, cam: (f64, f64, f64), n: usize) -> Vec<Key> {
+        if n == 0 {
+            return Vec::new();
+        }
+        let mut v: Vec<(bool, f32, i32, Key)> = self.list.iter().map(|&k| (!self.is_visible(k), Self::squared_distance(k, cam), self.chunk_id(k), k)).collect();
+        let cmp = |a: &(bool, f32, i32, Key), b: &(bool, f32, i32, Key)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2));
+        if v.len() > n {
+            v.select_nth_unstable_by(n - 1, cmp);
+            v.truncate(n);
+        }
+        v.sort_unstable_by(cmp);
+        v.into_iter().map(|t| t.3).collect()
     }
 
     /// `WorldRenderer.markDirty(minX, minY, minZ, maxX, maxY, maxZ)` (block coordinates, inclusive).
