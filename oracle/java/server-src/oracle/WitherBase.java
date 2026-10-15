@@ -52,7 +52,18 @@ abstract class WitherBase extends StageMode {
         c.lines.add("whealth i:" + c.i + " i:" + w.networkId + " f:" + f(hp));
     }
 
-    /** The first wither of the world (alive or not), or null. */
+    /** The saved NBT of an entity (what {@code Entity.writeNbt} gives, the UUIDs zeroed), recorded as {@code wnbt i:tick i:networkId x:<bytes>}
+     * where {@code tick} is the tick after which the state is the one saved. */
+    void nbt(Ctx c, Entity e, int tick) throws Exception {
+        net.minecraft.nbt.NbtCompound n = new net.minecraft.nbt.NbtCompound();
+        if (!e.writeNbt(n)) return;
+        EntityNbtProbe.zeroUuids(n);
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        net.minecraft.nbt.NbtIo.write(n, new java.io.DataOutputStream(bo));
+        c.lines.add("wnbt i:" + tick + " i:" + e.networkId + " " + ServerProbe.hex(bo.toByteArray()));
+    }
+
+    /** The nth wither of the world (alive or not), or null. */
     WitherEntity wither(Ctx c, int nth) {
         int k = 0;
         for (Object o : c.world.entities) {

@@ -455,14 +455,14 @@ impl World {
                 return false;
             }
             let d = amount - l.last_damage_taken;
-            Self::living_apply_damage(w, l, flags, d, bypasses_armor, attacker.is_some_and(|a| a.id == e.id));
+            Self::living_apply_damage(w, l, flags, d, bypasses_armor, attacker.is_some_and(|a| a.id == e.id), e.ticks, attacker);
             l.last_damage_taken = amount;
             fresh = false;
         } else {
             l.last_damage_taken = amount;
             l.prev_health = l.health;
             l.invulnerable_timer = 20;
-            Self::living_apply_damage(w, l, flags, amount, bypasses_armor, attacker.is_some_and(|a| a.id == e.id));
+            Self::living_apply_damage(w, l, flags, amount, bypasses_armor, attacker.is_some_and(|a| a.id == e.id), e.ticks, attacker);
             l.damaged_timer = 10;
             l.damaged_time = 10;
         }
@@ -557,7 +557,8 @@ impl World {
         if l.is_iron_golem {
             self.golem_die_hook(l);
         }
-        let killer = l.attacking_player.or(l.attacker);
+        // getLastAttacker(): the damage tracker's initial attacker, else the attacking player, else the attacker
+        let killer = l.initial_attacker().or(l.attacking_player).or(l.attacker);
         if let Some(k) = killer {
             if matches!(self.entity_map.get(&k), Some(Entity::Player(_))) || attacker.is_some_and(|a| a.player && a.id == k) {
                 self.entity_notify(EntityEvent::Stat { player: k, stat: 2023, amount: 1 });
@@ -686,7 +687,8 @@ impl World {
 
     /// `LivingEntity.applyDamage`: armor (bypassed), resistance (a mob has none here), the enchantment protection of the
     /// equipment (D197: the static Random is drawn for every damage above 0); absorption first, then health (clamped).
-    fn living_apply_damage(w: &mut World, l: &mut LivingBase, flags: crate::entity::DamageFlags, mut damage: f32, bypasses_armor: bool, from_self: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn living_apply_damage(w: &mut World, l: &mut LivingBase, flags: crate::entity::DamageFlags, mut damage: f32, bypasses_armor: bool, from_self: bool, ticks: i32, attacker: Option<Attacker>) {
         if !bypasses_armor {
             // getDamageAfterArmor: (25 - armor) / 25 (no armor items to damage)
             let f = damage * (25 - super::protection::mob_armor_protection(l)) as f32;
@@ -712,6 +714,8 @@ impl World {
         if rest != 0.0 {
             let h = l.health;
             l.health = (h - rest).clamp(0.0, l.max_health);
+            // getDamageTracker().recordDamage(source, health, damage)
+            l.record_damage(ticks, attacker.map(|a| (a.id, a.player)), rest);
             l.absorption = (l.absorption - rest).max(0.0);
         }
     }

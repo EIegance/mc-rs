@@ -5,7 +5,7 @@
 mod boatfall;
 mod carts;
 mod combat;
-mod wither;
+pub mod wither;
 
 use crate::common::*;
 use mc_core::entity::{Entity, MobKind};

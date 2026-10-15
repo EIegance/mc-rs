@@ -78,3 +78,44 @@ pub fn apply(run: &mut Run, t: i32) {
         }
     }
 }
+
+/// The saved NBT of an entity the probe recorded (`wnbt i:tick i:networkId x:<bytes>`, the state after tick `tick`): the port's entity
+/// writes the same bytes, and the original's bytes read into a world of their own and written again are the same.
+pub fn check_nbt(run: &mut Run, t: i32) -> usize {
+    use mc_core::nbt;
+    use mc_jvm::JString;
+    let recs: Vec<_> = run.records.iter().filter(|r| r.op == "wnbt" && r.v(0).i() == t).cloned().collect();
+    for r in &recs {
+        let nid = r.v(1).i();
+        let want = r.bytes(2).to_vec();
+        let w = &run.server.world;
+        let e = w.entity_map.values().find(|e| e.base().network_id == nid).expect("the entity");
+        let out = mc_core::entity_nbt::write_entity(e).expect("a written entity");
+        let ours = nbt::write_ref(&JString::from(""), &out).expect("encodes");
+        if ours != want {
+            let theirs = nbt::read(&want).unwrap().compound;
+            let mut diff = Vec::new();
+            for (k, v) in theirs.iter() {
+                match out.get_j(k) {
+                    None => diff.push(format!("missing {k}")),
+                    Some(o) if format!("{o:?}") != format!("{v:?}") => diff.push(format!("{k}: want {v:?} have {o:?}")),
+                    _ => {}
+                }
+            }
+            for (k, _) in out.iter() {
+                if theirs.get_j(k).is_none() {
+                    diff.push(format!("extra {k}"));
+                }
+            }
+            panic!("tick {t}: the saved NBT of entity {nid} differs: {}", diff.join("; "));
+        }
+        // read back into a world of its own and written again
+        let root = nbt::read(&want).expect("entity nbt");
+        let mut world = World::new(true);
+        let back = world.read_entity(&root.compound).expect("the entity is read");
+        let again = mc_core::entity_nbt::write_entity(&back).expect("a written entity");
+        let again = nbt::write_ref(&JString::from(""), &again).expect("encodes");
+        assert_eq!(again, want, "tick {t}: the NBT of entity {nid} read and written again");
+    }
+    recs.len()
+}

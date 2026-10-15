@@ -15,7 +15,9 @@ fn witherfight_matches_oracle() {
     let mut dead = false;
     let mut star = false;
     let mut skulls = 0usize;
-    stage::run_stage("worldwitherfight.golden", 380, "witherfight", |run, _t| {
+    let mut nbts = 0usize;
+    stage::run_stage("worldwitherfight.golden", 380, "witherfight", |run, t| {
+        nbts += stage::wither::check_nbt(run, t);
         let w = &run.server.world;
         let alive = w.entity_map.values().any(|e| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Wither && !m.base.removed));
         seen |= alive;
@@ -27,4 +29,5 @@ fn witherfight_matches_oracle() {
     });
     assert!(seen && skulls >= 1, "seen {seen}, skulls {skulls}");
     assert!(dead && star, "dead {dead}, star {star}");
+    assert!(nbts >= 3, "{nbts} saved entities");
 }

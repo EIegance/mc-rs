@@ -1,9 +1,10 @@
 //! Differential test (D22x): building a wither and its first minutes (oracle/golden/worldwitherbuild.golden, ScenarioWitherbuild).
-//! The client puts three T shapes of soul sand (an x-axis one, a z-axis one and a decoy with a skeleton skull in the middle) and
-//! wither skeleton skulls on them: `SkullBlock.trySpawn` in both orientations (ten blocks cleared, the wither summoned, 120
-//! particles' draws), nothing for the decoy; the withers' 220 ticks of invulnerability (the health ramp, the explosion and the
-//! global event at the end), then their heads, skulls, targets, the wither effect, kills and block breaking against animals and
-//! other mobs. The packets and every entity's state (with its Random) match the original's.
+//! The client puts four T shapes of soul sand (two along x, two along z) and wither skeleton skulls on them: a complete T at difficulty
+//! peaceful (nothing happens), one with a skeleton skull in the middle (nothing), and one of each orientation that summons a wither
+//! (`SkullBlock.trySpawn`: ten blocks cleared, the wither summoned, 120 particles' draws); the withers' 220 ticks of invulnerability
+//! (hit by the client: refused; the health ramp, the explosion and the global event at the end), then their heads, skulls (charged ones
+//! too, after a long time without targets), targets, the wither effect, kills and block breaking against animals and other mobs; the
+//! saved NBT of the first wither three times. The packets and every entity's state (with its Random) match the original's.
 
 mod common;
 mod stage;
@@ -16,20 +17,37 @@ fn witherbuild_matches_oracle() {
     let (px, py, pz) = (first.v(0).i() + 8, first.v(1).i() + 1, first.v(2).i() + 4);
     let mut withers = 0usize;
     let mut skulls = 0usize;
-    stage::run_stage("worldwitherbuild.golden", 400, "witherbuild", |run, t| {
+    let mut charged = 0usize;
+    let mut nbts = 0usize;
+    stage::run_stage("worldwitherbuild.golden", 620, "witherbuild", |run, t| {
+        nbts += stage::wither::check_nbt(run, t);
         let w = &mut run.server.world;
         withers = withers.max(w.entity_map.values().filter(|e| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Wither && !m.base.removed)).count());
         skulls = skulls.max(w.entity_map.values().filter(|e| matches!(e, Entity::Fireball(f) if f.wither)).count());
-        if t == 53 {
-            // the x-axis T is gone: the stem, the arm and the skulls
+        charged = charged.max(w.entity_map.values().filter(|e| matches!(e, Entity::Fireball(f) if f.wither && f.charged)).count());
+        if t == 60 {
+            // the T at z + 6 was built at difficulty peaceful: nothing came of it
+            assert_eq!(w.get_block(px, py + 1, pz + 6), 88);
+            for dx in -1..=1 {
+                assert_eq!(w.get_block(px + dx, py + 2, pz + 6), 144, "a skull of the peaceful T");
+            }
+        }
+        if t == 72 {
+            // the skeleton skull T stands; the x-axis T is gone: the stem, the arm and the skulls
+            assert_eq!(w.get_block(px - 4, py + 2, pz + 3), 144);
             for (x, y, z) in [(px, py, pz + 3), (px - 1, py + 1, pz + 3), (px, py + 1, pz + 3), (px + 1, py + 1, pz + 3), (px - 1, py + 2, pz + 3), (px, py + 2, pz + 3), (px + 1, py + 2, pz + 3)] {
                 assert_eq!(w.get_block(x, y, z), 0, "the x-axis T at {x} {y} {z}");
             }
-            // the decoy stays: sand and three skulls
-            assert_eq!(w.get_block(px, py + 1, pz + 6), 88);
-            assert_eq!(w.get_block(px, py + 2, pz + 6), 144);
+        }
+        if t == 80 {
+            // the z-axis T is gone too
+            for (x, y, z) in [(px + 4, py, pz + 3), (px + 4, py + 1, pz + 2), (px + 4, py + 1, pz + 3), (px + 4, py + 1, pz + 4), (px + 4, py + 2, pz + 2), (px + 4, py + 2, pz + 3), (px + 4, py + 2, pz + 4)] {
+                assert_eq!(w.get_block(x, y, z), 0, "the z-axis T at {x} {y} {z}");
+            }
         }
     });
     assert!(withers >= 2, "{withers} withers");
     assert!(skulls >= 1, "{skulls} skulls");
+    assert!(charged >= 1, "{charged} charged skulls");
+    assert!(nbts >= 3, "{nbts} saved entities");
 }

@@ -2060,6 +2060,12 @@ pub struct LivingBase {
     /// flags describe the damage being taken (set by its source, cleared when it is applied).
     pub is_witch: bool,
     pub damage_magic: bool,
+    /// `DamageTracker` of a mob: the records (the attacker - entity id, whether a player - and the damage taken), the tick of the last
+    /// one, `takingDamage` and `inCombatWithMob`. Only `getInitialAttacker` (the kill score of `die`) is read.
+    pub damage_records: Vec<(Option<(u64, bool)>, f32)>,
+    pub damage_last_time: i32,
+    pub damage_taking: bool,
+    pub damage_in_combat: bool,
     /// The kind of the damage source a mob is about to take (set by the caller, taken when the damage is applied: D197).
     pub damage_flags: DamageFlags,
     /// A player's highest fire protection level among the armour, set by the player code before the move (the player's
@@ -2133,6 +2139,43 @@ pub struct LivingBase {
 }
 
 impl LivingBase {
+    /// `DamageTracker.recordDamage(source, originalHealth, damage)`: the old records go when the last damage is over 100 ticks ago (300
+    /// in combat with a mob); the record, with the source's attacker (a living entity: an entity id, whether it is a player).
+    pub fn record_damage(&mut self, ticks: i32, attacker: Option<(u64, bool)>, damage: f32) {
+        let limit = if self.damage_in_combat { 300 } else { 100 };
+        if self.damage_taking && ticks.wrapping_sub(self.damage_last_time) > limit {
+            self.damage_records.clear();
+            self.damage_taking = false;
+            self.damage_in_combat = false;
+        }
+        self.damage_records.push((attacker, damage));
+        self.damage_last_time = ticks;
+        self.damage_taking = true;
+        self.damage_in_combat |= attacker.is_some();
+    }
+
+    /// `DamageTracker.getInitialAttacker()`: the player who did the most damage in one hit, if that is at least a third of the
+    /// largest hit of any living attacker, else that attacker.
+    pub fn initial_attacker(&self) -> Option<u64> {
+        let mut living: Option<(u64, f32)> = None;
+        let mut player: Option<(u64, f32)> = None;
+        for &(attacker, damage) in &self.damage_records {
+            let Some((id, is_player)) = attacker else { continue };
+            if is_player && player.is_none_or(|(_, d)| damage > d) {
+                player = Some((id, damage));
+            }
+            if living.is_none_or(|(_, d)| damage > d) {
+                living = Some((id, damage));
+            }
+        }
+        let var3 = living.map_or(0.0f32, |l| l.1);
+        let var4 = player.map_or(0.0f32, |p| p.1);
+        match player {
+            Some((id, _)) if var4 >= var3 / 3.0f32 => Some(id),
+            _ => living.map(|l| l.0),
+        }
+    }
+
     /// `EndermanEntity.setAngry`: `syncedData.update(18, ...)`, which marks the entry dirty when the value changes.
     pub fn set_ender_angry(&mut self, v: bool) {
         if self.ender_angry != v {
@@ -2333,6 +2376,10 @@ impl LivingBase {
             max_health_dirty: false,
             is_witch: false,
             damage_magic: false,
+            damage_records: Vec::new(),
+            damage_last_time: 0,
+            damage_taking: false,
+            damage_in_combat: false,
             damage_flags: DamageFlags::default(),
             fire_protection: 0,
             is_ocelot: false,
