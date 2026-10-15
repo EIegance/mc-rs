@@ -567,11 +567,9 @@ impl World {
             let k = *kind;
             self.set_breeding_age(base, living, k, age, 6000);
         }
-        if self.entity_map.contains_key(&mate) {
-            self.entity_map.insert(mate, Entity::PathMob(o));
-        } else {
-            // (a mate that left the world: the object the goal holds changes, nothing else sees it)
-            self.ghosts.insert(mate, Entity::PathMob(o));
+        // (a mate that left the world: the object the goal holds changes, nothing else sees it)
+        if let Some(slot) = self.entity_or_ghost_mut(mate) {
+            *slot = Entity::PathMob(o);
         }
         let mut age = ax.age;
         self.set_breeding_age(e, l, MobKind::Villager, &mut age, 6000);
