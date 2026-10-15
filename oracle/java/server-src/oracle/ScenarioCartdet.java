@@ -17,9 +17,9 @@ final class ScenarioCartdet extends CartBase {
             stage(c);
             for (int x = px - 3; x <= px + 3; x++) put(c, x, py, pz + 3, 66, 1);
             put(c, px, py, pz + 3, 28, 1);
-            put(c, px, py, pz + 2, 149, 2);
+            put(c, px, py, pz + 2, 149, 0);
             put(c, px, py, pz + 1, 123, 0);
-            put(c, px, py, pz + 4, 149, 0);
+            put(c, px, py, pz + 4, 149, 2);
             put(c, px, py, pz + 5, 123, 0);
         }
         if (i == 3) give(c, 1, 276, 1, 0);
