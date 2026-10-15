@@ -20,6 +20,7 @@ fn cmds5_matches_oracle() {
             // (`/whitelist list` counts the saved players: a kicked player leaves its file)
             run.server.net().player_dir = Some(files.join("players"));
         }
+        stage::compare_pstate(run, t);
     });
     let _ = std::fs::remove_dir_all(&dir);
 }

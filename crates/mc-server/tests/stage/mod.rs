@@ -27,6 +27,50 @@ fn enchanted(id: i32, count: i32, damage: i32, r: &mc_golden::Record, first: usi
     st
 }
 
+/// The probe's `pstate i:tick ...` record against the first player's state after tick `t` (x, y, z, yaw, pitch, velocity, fall
+/// distance, on ground, health, food, saturation, exhaustion), as raw bits. `run_stage` does not compare it by itself.
+#[allow(dead_code)]
+pub fn compare_pstate(run: &mut Run, t: i32) {
+    let s = run.records.iter().find(|r| r.op == "pstate" && r.v(0).i() == t).cloned().expect("a pstate record");
+    let p = player_mut(run).clone();
+    let have: Vec<u64> = vec![
+        p.base.x.to_bits(),
+        p.base.y.to_bits(),
+        p.base.z.to_bits(),
+        p.base.yaw.to_bits() as u64,
+        p.living.pitch.to_bits() as u64,
+        p.base.velocity_x.to_bits(),
+        p.base.velocity_y.to_bits(),
+        p.base.velocity_z.to_bits(),
+        p.base.fall_distance.to_bits() as u64,
+        p.base.on_ground as u64,
+        p.living.health.to_bits() as u64,
+        p.food_level as u64,
+        p.saturation.to_bits() as u64,
+        p.exhaustion.to_bits() as u64,
+    ];
+    let want: Vec<u64> = vec![
+        s.v(1).d_bits(),
+        s.v(2).d_bits(),
+        s.v(3).d_bits(),
+        s.v(4).f_bits() as u64,
+        s.v(5).f_bits() as u64,
+        s.v(7).d_bits(),
+        s.v(8).d_bits(),
+        s.v(9).d_bits(),
+        s.v(10).f_bits() as u64,
+        s.v(11).z() as u64,
+        s.v(12).f_bits() as u64,
+        s.v(13).i() as u64,
+        s.v(14).f_bits() as u64,
+        s.v(15).f_bits() as u64,
+    ];
+    let names = ["x", "y", "z", "yaw", "pitch", "vx", "vy", "vz", "fall", "onGround", "health", "food", "saturation", "exhaustion"];
+    for i in 0..have.len() {
+        assert_eq!(have[i], want[i], "tick {t}: the player state field {} (f32 / f64 as raw bits)", names[i]);
+    }
+}
+
 /// Replays `golden` (`ticks` ticks); `check` runs after each tick with the tick number.
 pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: impl FnMut(&mut Run, i32)) {
     let mut run = start(golden);

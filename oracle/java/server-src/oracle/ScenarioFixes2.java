@@ -105,19 +105,19 @@ final class ScenarioFixes2 extends StageMode {
             put(c, px - 2, py, pz + 7, 30, 0);
         }
         if (i == 4) {
-            double tx = px + 5.5, ty = py - 5.0, tz = pz + 2.5;
+            double tx = px + 5.5, ty = py - 4.5, tz = pz + 2.5;
             net.minecraft.entity.PrimedTntEntity t = new net.minecraft.entity.PrimedTntEntity(c.world, tx, ty, tz, null);
             c.world.addEntity(t);
             c.lines.add("tntfire i:" + i + " d:" + hx(tx) + " d:" + hx(ty) + " d:" + hx(tz) + " i:0");
-            double cx = px + 10.5, cy = py - 5.0, cz = pz + 8.5;
+            double cx = px + 10.5, cy = py - 4.5, cz = pz + 8.5;
             c.world.addEntity(new net.minecraft.entity.vehicle.RideableMinecartEntity(c.world, cx, cy, cz));
             c.lines.add("cart i:" + i + " i:0 d:" + hx(cx) + " d:" + hx(cy) + " d:" + hx(cz));
         }
         if (i == 6) {
             // a cart at rest on the floor and a pig that stands in it
             double cx = px - 9.5, cz = pz + 1.5;
-            c.world.addEntity(new net.minecraft.entity.vehicle.RideableMinecartEntity(c.world, cx, py, cz));
-            c.lines.add("cart i:" + i + " i:0 d:" + hx(cx) + " d:" + hx((double) py) + " d:" + hx(cz));
+            c.world.addEntity(new net.minecraft.entity.vehicle.RideableMinecartEntity(c.world, cx, py + 0.5, cz));
+            c.lines.add("cart i:" + i + " i:0 d:" + hx(cx) + " d:" + hx(py + 0.5) + " d:" + hx(cz));
         }
         if (i == 7) D157.place(c, 90, px - 9.5 + 0.3, py, pz + 1.5 + 0.2, 0.0F);
         if (i == 8 || i == 12 || i == 16 || i == 20) {

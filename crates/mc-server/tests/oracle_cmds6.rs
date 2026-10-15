@@ -10,5 +10,6 @@ fn cmds6_matches_oracle() {
         if t == 1 {
             run.server.net().force_game_mode = true;
         }
+        stage::compare_pstate(run, t);
     });
 }
