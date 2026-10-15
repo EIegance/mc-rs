@@ -48,3 +48,29 @@ fn a_player_who_quits_dead_does_not_break_the_trackers() {
     }
     assert_eq!(server.net().players.len(), 1);
 }
+
+/// Two players who track each other leave in one tick (the soak's bots quitting together): the removal of the first tells the viewers
+/// of its entity, and the second is one of them but has no connection any more.
+#[test]
+fn two_players_leaving_in_one_tick_do_not_break_the_trackers() {
+    let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+    let mut world = started.world;
+    world.spawn_animals = false;
+    world.do_mob_spawning = false;
+    let mut server = Server::new(world, 3, 20, 16);
+    server.net().arbitrary_attr_hashes = true;
+    let a = server.login("alice");
+    let _b = server.login("bob");
+    let _c = server.login("carol");
+    for _ in 0..10 {
+        server.tick();
+    }
+    let t = server.net().ticks + 1;
+    // (the connection phase of one tick: both handlers see the end of their streams)
+    server.lost_connection(a, t);
+    server.lost_connection(0, t);
+    for _ in 0..130 {
+        server.tick();
+    }
+    assert_eq!(server.net().players.len(), 1);
+}
