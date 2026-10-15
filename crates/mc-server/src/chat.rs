@@ -45,9 +45,11 @@ pub fn normalize_space(s: &str) -> String {
     out
 }
 
-/// `SharedConstants.isValidChatChar(c)`.
-fn valid_chat_char(c: u16) -> bool {
-    c != 167 && c >= 32 && c != 127
+/// `SharedConstants.isValidChatChar(c)`: `c != 167 && (VALID_CHAT_CHARACTERS.indexOf(c) >= 0 || c > ' ')`. The server jar's `font.txt`
+/// has no character below a space except the space itself, so this is every character from 32 up but the section sign. DEL (127)
+/// counts: it is above a space (found by the crashfix oracle).
+pub(crate) fn valid_chat_char(c: u16) -> bool {
+    c != 167 && c >= 32
 }
 
 /// `Text.translatable(key, args...)` with an optional color, as serialized (color first, then translate, using).

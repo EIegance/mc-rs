@@ -1012,13 +1012,13 @@ impl Net {
         }
         let name = match data {
             Some(d) if !d.is_empty() => {
-                // (`new String(data)` decodes with the JVM's default charset: only ASCII is the same everywhere)
-                assert!(d.is_ascii(), "a non-ASCII item name is not ported");
-                let s: String = String::from_utf8_lossy(d).chars().filter(|&c| c != '\u{a7}' && c >= ' ').collect();
-                if s.encode_utf16().count() > 30 {
+                // `new String(data)`: the JVM's default charset (windows-1252 / UTF-8 by platform); then
+                // `SharedConstants.stripInvalidChars`, per UTF-16 character: not the section sign, not below a space, not DEL
+                let kept: Vec<u16> = mc_jvm::JString::from_default_charset(d).units().iter().copied().filter(|&c| crate::chat::valid_chat_char(c)).collect();
+                if kept.len() > 30 {
                     return;
                 }
-                s
+                mc_jvm::JString(kept).to_string_lossy()
             }
             _ => String::new(),
         };
