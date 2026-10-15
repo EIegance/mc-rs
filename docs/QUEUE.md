@@ -14,7 +14,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | 1 | Single-player through the real server (vanilla's integrated server on its own thread); also removes the sandbox's own load order (decisions pending/tree-population.md) | L | Opus spec, then Sonnet | REVIEW_2026-10-15 item 7 |
 | 2 | Renderer seam (backend trait) before Vulkan | L | Opus design, Sonnet | REVIEW item 9 |
 | 3 | Mod-loader seams: named ids, height constant, entity extension point | L | Opus | REVIEW item 10 |
-| 4 | Reachable panics left: `MC|AdvCdm` command block, zombie / skeleton horse menu (now kick only) | S | Sonnet | REVIEW 3.1 items 5-6 |
+| 4 | Reachable panics left: `MC|AdvCdm` command block, zombie / skeleton horse menu (now kick only) | S | Sonnet | running porter (calibration) |
 | 5 | Item sprites from the atlas for GUI items, particles, vehicles, potions, fireballs | S | Sonnet | decisions pending/scene-pixels.md |
 | 6 | Client sounds for ticked projectiles / bobbers; bobber hooking a client boat | S | Sonnet | pending/fishing-client.md |
 | 7 | `ents_end` scene flaky under GPU load; `leaves_far` (view distance 0) rim 0.012 % | S | Sonnet | pending/leaf-filtering.md |
