@@ -234,3 +234,44 @@ pub fn compare_estates_op(records: &[Record], world: &mc_core::world::World, t: 
     }
     want.len()
 }
+
+/// The mob `Entities.create(kind, world)` makes for an entity id the probes place (not initialized), at a position.
+pub fn make_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64, yaw: f32) -> mc_core::entity::Entity {
+    use mc_core::entity::{Entity, MobKind};
+    let mk = match kind {
+        50 => MobKind::Creeper,
+        51 => MobKind::Skeleton,
+        52 => MobKind::Spider,
+        54 => MobKind::Zombie,
+        55 => MobKind::Slime,
+        56 => MobKind::Ghast,
+        57 => MobKind::ZombiePigman,
+        58 => MobKind::Enderman,
+        59 => MobKind::CaveSpider,
+        60 => MobKind::Silverfish,
+        61 => MobKind::Blaze,
+        62 => MobKind::MagmaCube,
+        66 => MobKind::Witch,
+        90 => MobKind::Pig,
+        91 => MobKind::Sheep,
+        92 => MobKind::Cow,
+        93 => MobKind::Chicken,
+        94 => MobKind::Squid,
+        95 => MobKind::Wolf,
+        96 => MobKind::MushroomCow,
+        97 => MobKind::SnowGolem,
+        98 => MobKind::Ocelot,
+        99 => MobKind::IronGolem,
+        100 => MobKind::Horse,
+        120 => MobKind::Villager,
+        65 => {
+            let mut b = w.new_bat(x, y, z);
+            mc_core::world::World::set_position_and_angles(&mut b.base, &mut b.living, x, y, z, yaw, 0.0);
+            return Entity::Bat(b);
+        }
+        other => panic!("placed entity {other} is not known"),
+    };
+    let mut m = w.new_animal(mk, x, y, z);
+    mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+    Entity::PathMob(m)
+}

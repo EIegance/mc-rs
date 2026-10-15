@@ -227,7 +227,19 @@ impl World {
                     self.player_take_damage(&mut p, PlayerDamage::Mob { id: c.base.id, x: c.base.x, z: c.base.z }, 10.0f32);
                     self.entity_map.insert(id, Entity::Player(p));
                 }
-                Some(Entity::PathMob(_) | Entity::Bat(_)) => panic!("the ender dragon hurting a mob is not ported"),
+                Some(Entity::PathMob(_)) => {
+                    // (the dragon itself is not in the list; its parts take nothing here)
+                    let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
+                    let by = Attacker { id: c.base.id, x: c.base.x, y: c.base.y, z: c.base.z, player: false };
+                    self.pathmob_take_damage_src(&mut m, Some(by), 10.0f32, false);
+                    self.entity_map.insert(id, Entity::PathMob(m));
+                }
+                Some(Entity::Bat(_)) => {
+                    let Some(Entity::Bat(mut b)) = self.entity_map.remove(&id) else { unreachable!() };
+                    let by = Attacker { id: c.base.id, x: c.base.x, y: c.base.y, z: c.base.z, player: false };
+                    Self::living_take_damage_from(self, &mut b.base, &mut b.living, 10.0f32, false, false, Some(&mut b.roosting), Some(by));
+                    self.entity_map.insert(id, Entity::Bat(b));
+                }
                 _ => {}
             }
         }

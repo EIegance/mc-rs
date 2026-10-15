@@ -23,16 +23,14 @@ pub fn player_of(run: &mut Run) -> mc_core::entity::PlayerEntity {
 /// A mob the probe made in the End with `Entities.create(kind, world)`, `setPositionAndAngles`, `initialize(null)` and
 /// `addEntity`.
 pub fn make_end_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64, yaw: f32, init: bool) {
-    let k = match kind {
-        58 => MobKind::Enderman,
-        other => panic!("the probe made an entity of type {other} in the End, which is not ported"),
-    };
-    let mut m = w.new_animal(k, x, y, z);
-    mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+    let mut e = super::make_mob(w, kind, x, y, z, yaw);
     if init {
-        w.initialize_mob(&mut m);
+        match &mut e {
+            Entity::PathMob(m) => w.initialize_mob(m),
+            _ => panic!("initializing a mob of type {kind} is not ported"),
+        }
     }
-    assert!(w.add_entity(Entity::PathMob(m)));
+    assert!(w.add_entity(e));
 }
 
 /// The `xdragon` records of tick `t` (the dragon's point, wings, flags and the parts' positions) against the End's dragon.
